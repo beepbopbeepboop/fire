@@ -1506,7 +1506,7 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
         # box each site by its struct. The for-only consumer rule is checked last,
         # because it walks the whole module.
         _struct_tagged = (_cpp_tag_struct_yield_sites(body_lines)
-                          if value_ctype == 'int64_t' and not has_tuple_yield else None)
+                          if gimple_ctypes.TypeLattice.is_word(value_ctype) and not has_tuple_yield else None)
         if (_struct_tagged is not None
                 and not coro_mod._struct_tagged_consumers_ok(fn.name)):
             _struct_tagged = None
@@ -1637,7 +1637,7 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
     # the struct-tagged path above. If that path declined (a consumer outside a
     # `for` loop), the promise is still int64_t and the unboxed struct pointer
     # would not convert to it: refuse here rather than emit that C.
-    if (value_ctype == 'int64_t' and _struct_tag_names is None
+    if (gimple_ctypes.TypeLattice.is_word(value_ctype) and _struct_tag_names is None
             and any('/*Y:obj:' in _bl for _bl in body_lines)):
         raise gimple_exprtypes._UnsupportedGeneratorShape(
             f"{fn.name}: yields instances of two different structs, which is "

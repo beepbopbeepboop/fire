@@ -18,7 +18,9 @@ neither can be caught by a corpus diff:
 The rest of the subject is the ratchet: test_type_string_ratchet.py counts
 `gen._emit(` (and `build.raw(`) and may only let them shrink, and
 test_line_directives_per_generated_line.py checks the directives in a real
-.build.  Run directly: python3 test_gir_builder.py
+.build.  Registered as `gir-builder` (the `check` bucket) so a lowering
+change that moves this body cannot go unseen again; it can also be run
+directly: python3 test_gir_builder.py
 """
 import sys
 
@@ -193,8 +195,21 @@ def test_compiled_function_keeps_its_shape():
     text = gimple_codegen.compile_to_gimple(src, False, 'builder_pin.mojo')
     lines = text.splitlines()
     # The pinned block is the whole loop body: a label, the comparison, the
-    # copy of the loop counter, and the arithmetic -- one of each shape this
-    # round moved, in the order the lowering emits them.
+    # copy of the loop counter, the arithmetic and the stores -- one of each
+    # shape this round moved, in the order the lowering emits them. The
+    # arithmetic is a helper call plus a box, not a native `+`: both locals
+    # carry the BARE `Int` annotation, and bare `Int` is the interpreter's
+    # UNBOUNDED int, so `+ - *` over it stays on `mojo_add_words`/
+    # `mojo_box_word` -- the rule test_regress_int64_native_arith.py pins
+    # (only a fixed-width `Int64` annotation seeds native arithmetic; the
+    # native binop SHAPE is pinned at the builder level by
+    # test_shapes_render_as_the_backend_spelled_them above, and
+    # end-to-end by that registered test). This block pinned the native
+    # `total + i` (green at ddcc3b9c2, 2026-11-28) until 74a87cd62
+    # (2026-12-06, BUG-2026-035 adjustment) dropped bare `Int` from the
+    # fixed-width evidence set: bare `Int` IS the unbounded interpreter
+    # int, so its `+ - *` stays on the helper. The test was in no bucket,
+    # so the drift went unseen until 2026-12-10.
     want = [
         '  _mojo_classattr_init ();',
         '#line 2 "builder_pin.mojo"',
@@ -214,15 +229,19 @@ def test_compiled_function_keeps_its_shape():
         '',
         'bb_4:  /* count(guessed_local(10)) */',
         '#line 5 "builder_pin.mojo"',
-        '  _t3 = total + i;',
+        '  _t3 = mojo_add_words (total, i);',
         '#line 5 "builder_pin.mojo"',
-        '  total = _t3;',
+        '  _t4 = mojo_box_word (_t3);',
+        '#line 5 "builder_pin.mojo"',
+        '  total = _t4;',
         '#line 6 "builder_pin.mojo"',
-        '  _t4 = 1LL;',
+        '  _t5 = 1LL;',
         '#line 6 "builder_pin.mojo"',
-        '  _t5 = i + _t4;',
+        '  _t6 = mojo_add_words (i, _t5);',
         '#line 6 "builder_pin.mojo"',
-        '  i = _t5;',
+        '  _t7 = mojo_box_word (_t6);',
+        '#line 6 "builder_pin.mojo"',
+        '  i = _t7;',
         '#line 4 "builder_pin.mojo"',
         '  goto bb_3;',
     ]

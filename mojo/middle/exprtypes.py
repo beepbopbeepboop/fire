@@ -1215,10 +1215,12 @@ def _is_known_struct_ptr_ctype(ctype, known_structs) -> bool:
     arbitrary/unvalidated pointer-ish string — `known_structs` (a set of
     struct names this compile actually has a layout for, e.g.
     `self.struct_field_types.keys()`) is the single source of truth this
-    checks against, mirroring `_gen_cpp_generator_unit`'s own identical
-    `TypeLattice.ends_in_star(ctype) and ctype[:-2] in self.struct_field_types` check
-    for a struct-typed generator PARAMETER — reused here rather than
-    re-deriving a second notion of "is this really a struct pointer"."""
+    checks against. THE one definition of "is this really a struct
+    pointer": the yield join in `_generator_value_ctype`, the struct-yield
+    site marking in the cpp emitter (`_cps_expr_stmt`, cpp_core.py), and
+    the gimple_codegen/resolve_shared checks all ask it here rather than
+    re-deriving a second notion (the ratchet's `endswith(' *')` spelling
+    it replaced answered only the one `' *'` shape)."""
     return known_structs is not None and isinstance(ctype, str) and TypeLattice.ends_in_star(ctype) and (_base_ctype(ctype) in known_structs)
 
 def _infer_simple_expr_ctype(e, known: dict | None=None, self_fields: dict | None=None, async_api: dict | None=None, closure_api: dict | None=None, known_structs: frozenset | None=None, dict_val_types: dict | None=None, method_return_types: dict | None=None, fn_return_types: dict | None=None, self_struct_ctype: str | None=None, module_global_types: dict | None=None) -> str | None:
@@ -2142,7 +2144,7 @@ def _generator_yield_ctype(fn: FunctionDef, known: dict | None=None, generator_a
             # `_word_only` declaration above).
             _word_only = False
             if _struct_join:
-                if not _is_known_struct_ptr(t, known_structs):
+                if not _is_known_struct_ptr_ctype(t, known_structs):
                     return None
                 continue
             if ctype is None:
@@ -2150,8 +2152,8 @@ def _generator_yield_ctype(fn: FunctionDef, known: dict | None=None, generator_a
             elif ctype != t:
                 if 'MojoList *' in (ctype, t) and 'char *' in (ctype, t):
                     return None
-                if (_is_known_struct_ptr(ctype, known_structs)
-                        and _is_known_struct_ptr(t, known_structs)):
+                if (_is_known_struct_ptr_ctype(ctype, known_structs)
+                        and _is_known_struct_ptr_ctype(t, known_structs)):
                     # Two DIFFERENT struct pointers (`yield Table(..)` beside
                     # `yield Section(..)`): no single C pointer type holds both,
                     # so the promise becomes the TAGGED word. Each site is boxed
@@ -2271,12 +2273,6 @@ def _generator_yield_ctype(fn: FunctionDef, known: dict | None=None, generator_a
                 return None
     return ctype
 
-
-def _is_known_struct_ptr(ct, known_structs) -> bool:
-    """True when `ct` is a pointer to a user struct of this module (`Table *`).
-    Used by the yield join to recognise the one pointer join it can tag."""
-    return (bool(known_structs) and isinstance(ct, str) and ct.endswith(' *')
-            and ct[:-2] in known_structs)
 
 def _dict_literal_spread_operand(key_expr):
     """The mapping a `**expr` pair spreads, or None if this pair is not one.

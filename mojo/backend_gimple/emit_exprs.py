@@ -184,6 +184,10 @@ def lower_expr(gen, node) -> tuple[str, str]:
         return gen._lower_FloatLiteral(node)
     elif isinstance(node, gimple_ctypes.BoolLiteral):
         return gen._lower_BoolLiteral(node)
+    elif isinstance(node, gimple_ctypes.NoneLiteral) or (
+            isinstance(node, gimple_ctypes.IdentExpr)
+            and gimple_ctypes.TypeLattice.is_none_type(node.name)):
+        return gen._lower_NoneLiteral(node)
     elif isinstance(node, gimple_ctypes.EllipsisLiteral):
         return gen._lower_EllipsisLiteral(node)
     elif isinstance(node, gimple_ctypes.DottedLiteral):
@@ -413,6 +417,19 @@ def _lower_FloatLiteral(gen, node) -> tuple[str, str]:
 
 def _lower_BoolLiteral(gen, node) -> tuple[str, str]:
     return 'int', ('1' if node.value else '0')
+
+
+def _lower_NoneLiteral(gen, node) -> tuple[str, str]:
+    """Lower a None literal to the shared None box (`mojo_box_none()`).
+    
+    The None word is a tagged word (int64_t) that renders as None when printed,
+    and correctly compares as None in identity checks. A bare integer 0 would
+    print as 0 and compare falsely in `is None` checks.
+    """
+    t = gen._call_expr('int64_t', 'mojo_box_none', [])
+    gen._word_mark_boxed(t)
+    gen._word_mark_tagged(t)
+    return 'int64_t', t
 
 
 def _lower_EllipsisLiteral(gen, node) -> tuple[str, str]:
@@ -1362,6 +1379,21 @@ def _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_fields, _imp_hom
     # store-time element type. Keyed by the temp, which is unique per gen, so
     # a same-named local in another function is never touched.
     gen._global_read_src[t] = _as_str(name)
+    if (_as_str(name) in gen._box_global_names
+            and gimple_ctypes.TypeLattice.is_word(ctype)
+            and not gimple_ctypes.TypeLattice.ends_in_star(gtype)):
+        # A box-holding global (see `_gen_stmt_AssignStmt`'s toplevel store):
+        # the read is the box, so consumers render it by kind
+        # (`mojo_repr_boxed`) and test it as None (`mojo_word_is_none`),
+        # exactly as a box-holding local's read is. Guarded on the field
+        # being the word itself with a non-pointer semantic type: a
+        # lazy-singleton global seeded from its `x = None` initialiser but
+        # later retyped to a container pointer keeps its field in the
+        # `int64_t` box the container convention uses, and marking THAT
+        # read a box would hand container consumers a pointer bit pattern
+        # to read by kind.
+        gen._word_mark_boxed(t)
+        gen._word_mark_tagged(t)
     # Use the overridden actual type (set during global store, e.g.
     # a MojoDict* stored in an int64_t global field) if available,
     # falling back to the declared gtype.
@@ -1929,7 +1961,18 @@ def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
             # register temp first; a plain register-to-register copy of
             # an addressable variable is fine (only a raw, unmaterialized
             # use of the variable ITSELF is rejected).
-            return ctype, gen._new_val(ctype, cname)
+            _av = gen._new_val(ctype, cname)
+            if (gimple_ctypes.TypeLattice.is_word(ctype)
+                    and name in refs_only_locals(gen)):
+                # Stage 5c rule 1 for a plain local (see
+                # `refs_only_locals`): the bare 0 in this slot IS None, so
+                # the read's temp is marked for the print/str arms that
+                # spell a refs-only word.
+                gen._word_mark_refs_none(_av)
+            return ctype, _av
+        if (gimple_ctypes.TypeLattice.is_word(ctype)
+                and name in refs_only_locals(gen)):
+            gen._word_mark_refs_none(cname)
         return ctype, cname
     # A nested function (closure) referenced as a VALUE (`return add`,
     # `var f = add`, `foo(add)`) — materialize a first-class callable
@@ -5149,10 +5192,8 @@ def _lower_binary(gen, node: gimple_ctypes.BinaryOp) -> tuple[str, str]:
     # truncate it — a silent wrong answer, exactly the failure those
     # stages closed (flow/19's `3 ** 40 % 1000` printed 185).
     if node.op in ('+', '-', '*', '//', '%', '**'):
-        _folded = _eval_const_int_fold(gen, node)
-        if (_folded is not None and isinstance(_folded, int)
-                and not isinstance(_folded, bool)
-                and -0x8000000000000000 <= _folded <= 0x7FFFFFFFFFFFFFFF):
+        _folded = _const_int_fold_text(gen, node)
+        if _folded != '':
             _ft = gen._new_val('int64_t', f"{_folded}LL")
             gen._word_mark_int_word(_ft)
             # NOTE: deliberately NOT recorded in `_fw_temps` — a folded
@@ -6158,6 +6199,26 @@ def _eval_const_int_fold(gen, node):
     return ginf._eval_const_int(gen, node)
 
 
+def _const_int_fold_text(gen, node) -> str:
+    """The decimal text of `node` folded to an int64 constant, or '' when it is not one.
+
+    The text, not the number, is what callers test: the fold answers "not a constant" with None,
+    and the self-hosted binary hands that back as a boxed None for which `is not None` and
+    `isinstance(_, int)` are both true, so a caller formatted it as the literal `NoneLL`
+    (`return x + 1` compiled to `return None`)."""
+    _v = _eval_const_int_fold(gen, node)
+    if _v is None or isinstance(_v, bool):
+        return ''
+    _t = f"{_v}"
+    _digits = _t[1:] if _t.startswith('-') else _t
+    if _digits == '' or not _digits.isdigit():
+        return ''
+    _n = int(_t)
+    if not (-0x8000000000000000 <= _n <= 0x7FFFFFFFFFFFFFFF):
+        return ''
+    return _t
+
+
 def _fw_param_evidenced(gen, name) -> bool:
     """Is `name` a parameter annotated with a fixed-width dtype
     (`_FW_INT_DTYPE_ANN`), uncontradicted by the call-site-evidence tables?
@@ -6557,10 +6618,7 @@ def _fw_field_store_plain(gen, value_node, v) -> bool:
     if isinstance(value_node, gimple_ctypes.MemberExpr) \
             and _fw_field_read_evidenced(gen, value_node):
         return True
-    _cv = _eval_const_int_fold(gen, value_node)
-    if (_cv is not None and isinstance(_cv, int)
-            and not isinstance(_cv, bool)
-            and -0x8000000000000000 <= _cv <= 0x7FFFFFFFFFFFFFFF):
+    if _const_int_fold_text(gen, value_node) != '':
         return True
     return False
 
@@ -6686,10 +6744,7 @@ def _fw_evidenced_operand(gen, node, ctype: str, val: str,
         return False
     # Positive evidence 1: a compile-time constant that fits int64.
     if allow_const:
-        _cv = _eval_const_int_fold(gen, node)
-        if (_cv is not None and isinstance(_cv, int)
-                and not isinstance(_cv, bool)
-                and -0x8000000000000000 <= _cv <= 0x7FFFFFFFFFFFFFFF):
+        if _const_int_fold_text(gen, node) != '':
             return True
     # Positive evidence 3: an fw-evidenced operation's temp.
     if val in gen._fw_temps:
@@ -7299,11 +7354,10 @@ def _fw_lit_divmod(gen, op, left_node, lt, lv, right_node, rt, rv):
     and the correction's sign test is meaningless there). Narrow types
     materialize to int64 first — the value is unchanged, and every operand
     the binops see is a same-type temp (GIMPLE's type strictness)."""
-    _dv = _eval_const_int_fold(gen, right_node)
-    if (_dv is None or not isinstance(_dv, int) or isinstance(_dv, bool)
-            or _dv == 0 or _dv == -1
-            or not (-0x8000000000000000 <= _dv <= 0x7FFFFFFFFFFFFFFF)):
+    _dv_text = _const_int_fold_text(gen, right_node)
+    if _dv_text == '' or _dv_text == '0' or _dv_text == '-1':
         return None
+    _dv = int(_dv_text)
     if (lt.startswith('uint') or rt.startswith('uint')
             or not gimple_ctypes.TypeLattice.is_int_word(lt)
             or not gimple_ctypes.TypeLattice.is_int_word(rt)):
@@ -10656,33 +10710,63 @@ def _membership_container_type(gen, right_node) -> str | None:
 
 def _lower_in_range(gen, x_val: str, range_args: list,
                     negate: bool) -> tuple[str, str]:
-    if len(range_args) == 1:
-        _, n_val = gen.lower_expr(range_args[0])
-        t1 = gen._new_temp('_Bool')
-        t2 = gen._new_temp('_Bool')
-        t3 = gen._new_temp('_Bool')
-        gen._binop_into(t1, x_val, '>=', '0')
-        gen._binop_into(t2, x_val, '<', n_val)
-        gen._binop_into(t3, t1, '&', t2)
-    elif len(range_args) == 2:
-        _, a_val = gen.lower_expr(range_args[0])
-        _, b_val = gen.lower_expr(range_args[1])
-        t1 = gen._new_temp('_Bool')
-        t2 = gen._new_temp('_Bool')
-        t3 = gen._new_temp('_Bool')
-        gen._binop_into(t1, x_val, '>=', a_val)
-        gen._binop_into(t2, x_val, '<', b_val)
-        gen._binop_into(t3, t1, '&', t2)
+    """`x in range(...)` without building the range value.
+
+    The plain two-compare spelling is only sound when every operand is a
+    PROVEN plain int word (`_word_is_int_word`): a bound or needle that is
+    an unbounded int travels as an 'I' box, whose word is a heap address,
+    and comparing addresses answered membership by allocation luck
+    (`(2**100 + 2) in range(2**100, 2**100 + 5)` was False); a float needle
+    compared in double lost the exact conversion; and a three-argument
+    range answered False unconditionally. Everything outside the proven
+    spelling goes through the runtime's bounds-taking membership helpers
+    (`mojo_range_contains_words` / `_double_words`), which answer from the
+    same exact quotient a built lazy range does — step included — in
+    O(limbs), never by materializing the range."""
+    bounds = [gen.lower_expr(a) for a in range_args[:3]]
+    if not bounds:
+        bounds = [('int64_t', '0')]   # `range()`: no bounds to lower; the
+        # word path below answers False for the empty range (the arity
+        # error itself is the ordinary range() call's business).
+    if len(bounds) == 1:
+        start_v, stop_v, step_v = '0', bounds[0][1], '1'
+    elif len(bounds) == 2:
+        start_v, stop_v, step_v = bounds[0][1], bounds[1][1], '1'
     else:
-        # Skip emitting comment to avoid GIMPLE global-passing issues
-        t3 = gen._new_val('_Bool', "0")
-    if negate:
-        ti = gen._new_temp('int')
-        tn = gen._new_temp('_Bool')
-        build.assign(gen, f'{ti}', f'(int) {t3}')
-        gen._binop_into(tn, ti, '==', '0')
-        return '_Bool', tn
-    return '_Bool', t3
+        start_v, stop_v, step_v = bounds[0][1], bounds[1][1], bounds[2][1]
+    proven_plain = (len(bounds) < 3
+                    and gen._word_is_int_word(x_val)
+                    and all(gen._word_is_int_word(v) for _, v in bounds))
+    if proven_plain:
+        t1 = gen._new_temp('_Bool')
+        t2 = gen._new_temp('_Bool')
+        t3 = gen._new_temp('_Bool')
+        gen._binop_into(t1, x_val, '>=', start_v)
+        gen._binop_into(t2, x_val, '<', stop_v)
+        gen._binop_into(t3, t1, '&', t2)
+        if negate:
+            ti = gen._new_temp('int')
+            tn = gen._new_temp('_Bool')
+            build.assign(gen, f'{ti}', f'(int) {t3}')
+            gen._binop_into(tn, ti, '==', '0')
+            return '_Bool', tn
+        return '_Bool', t3
+    needle_t = gimple_ctypes.TypeLattice.is_double(
+        gimple_ctypes._var_of(gen, x_val)) or gimple_ctypes.TypeLattice.is_c_float(
+        gimple_ctypes._var_of(gen, x_val))
+    if needle_t:
+        res = gen._rt_call('int', 'mojo_range_contains_double_words',
+                           [gen._cast('int64_t', start_v),
+                            gen._cast('int64_t', stop_v),
+                            gen._cast('int64_t', step_v),
+                            gen._cast('double', x_val)])
+    else:
+        res = gen._rt_call('int', 'mojo_range_contains_words',
+                           [gen._cast('int64_t', start_v),
+                            gen._cast('int64_t', stop_v),
+                            gen._cast('int64_t', step_v),
+                            gen._cast('int64_t', x_val)])
+    return _in_question_result(gen, res, negate)
 
 
 def _lower_in_impl(gen, node: gimple_ctypes.BinaryOp, negate: bool) -> tuple[str, str]:
@@ -11884,6 +11968,105 @@ def none_only_locals(gen) -> set:
                     if name not in bound or True:  # be lenient
                         out.add(name)
     gen._none_only_names = out
+    return out
+
+
+def refs_only_locals(gen) -> set:
+    """The locals of the function being lowered whose EVERY binding is
+    provably the literal `None` or a reference -- stage 5c rule 1's
+    refs-only slot, for a plain local (`args = None`, then maybe
+    `args = dec` under an `isinstance(dec, list)` guard).
+
+    Such a local is declared the `int64_t` word (the join has no single C
+    type), and its stores spell None as the bare word 0
+    (`mojo_box_word(mojo_box_none())` returns the box's `bits`), so
+    `print(args)` routed the word through `mojo_cstr_or_int_str` and
+    spelled the integer `0` where CPython prints `None` (the list arm was
+    right only because the runtime recognises a registered list pointer).
+    `_lower_IdentExpr` marks a read of one of these names refs-none, so
+    the print/str arms that already consult `_word_is_refs_none` spell
+    the 0 as `None` through `mojo_word_str_or_none` -- the same answer a
+    refs-only FIELD read gets at its marking site.
+
+    Flow-insensitive, like `none_only_locals`: the classification covers
+    ALL the name's bindings in the body, judged by `value_class_of` (the
+    one stage-5c predicate). A name qualifies only when every binding
+    classifies `'none'` or `'refs'`; every other binding shape -- a
+    for/with/except target, an augmented assignment, a walrus whose value
+    is unproven, a nested def's binding of the same name, a `global` --
+    disqualifies it through `_names_bound_by`, so an unproven binding can
+    never be marked by accident. A parameter is never qualified here: its
+    slot's representation is the call-site pass's decision, not this
+    body's. `match` captures are not classified (the same bail-out
+    `none_only_locals` makes), and module-level code has no locals to
+    qualify. Cached per function (`_reset_func` clears it)."""
+    cached = getattr(gen, '_refs_only_names', None)
+    if cached is not None:
+        return cached
+    out: set = set()
+    body = gen._cur_func_body
+    if body is not None and not getattr(gen, '_in_toplevel_gen', False):
+        nodes = gimple_exprtypes._walk_ast(body)
+        if not any(isinstance(n, MatchStmt) for n in nodes):
+            annotated = ginf._scalar_mixed_prescan(gen, body)[1]
+            caller_key = _as_str(getattr(gen, 'current_func_name', ''))
+            caller_struct = _as_str(getattr(gen, '_current_struct_name', ''))
+            classes: dict = {}
+            bad: set = set()
+
+            def note(name, value):
+                _nm = _as_str(name)
+                try:
+                    _c = ginf.value_class_of(gen, value, caller_key,
+                                              caller_struct, 0)
+                except Exception:
+                    _c = 'unknown'
+                _ks = classes.setdefault(_nm, set())
+                _ks.add(_as_str(_c))
+
+            for n in nodes:
+                if isinstance(n, AssignStmt):
+                    _t = n.target
+                    if isinstance(_t, gimple_ctypes.IdentExpr):
+                        note(_t.name, n.value)
+                    elif (isinstance(_t, gimple_ctypes.TupleExpr)
+                            and isinstance(n.value, gimple_ctypes.TupleExpr)
+                            and len(n.value.elements) == len(_t.elements)):
+                        for _i in range(len(_t.elements)):
+                            _e = _t.elements[_i]
+                            if isinstance(_e, gimple_ctypes.IdentExpr):
+                                note(_e.name, n.value.elements[_i])
+                            else:
+                                bad |= _target_names(_e)
+                    else:
+                        bad |= _names_bound_by(n)
+                elif isinstance(n, MultiAssignStmt):
+                    for _t in (n.targets or []):
+                        if isinstance(_t, gimple_ctypes.IdentExpr):
+                            note(_t.name, n.value)
+                        else:
+                            bad |= _target_names(_t)
+                elif isinstance(n, VarDecl):
+                    if (isinstance(n.name, str) and ',' not in n.name
+                            and getattr(n, 'type_ann', None) is None
+                            and n.value is not None):
+                        note(n.name, n.value)
+                    else:
+                        bad |= _names_bound_by(n)
+                elif isinstance(n, WalrusExpr):
+                    note(n.name, n.value)
+                else:
+                    bad |= _names_bound_by(n)
+            _globals = getattr(gen, '_global_var_types', None) or {}
+            _params = ginf.cur_func_param_set(gen)
+            for _nm in classes:
+                _ks = classes[_nm]
+                if (_nm in bad or _nm in annotated or _nm in _globals
+                        or _nm in _params):
+                    continue
+                if _ks and _ks <= {'none', 'refs'}:
+                    out.add(_nm)
+    gen._refs_only_names = out
     return out
 
 

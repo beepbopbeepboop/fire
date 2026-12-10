@@ -1,3 +1,5 @@
+SPLIT: FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1, FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2, FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part3
+
 # FORMAL_eval_eq_mojo_bridge_red_on_head-part2: Compositional universal walk over the block sequence in `_gen_universal_e2e_cfg`
 
 ## Goal
@@ -1271,3 +1273,422 @@ Still open, unchanged: step 4 (the single-chain walk; `_sum_x0`, `_cond` and
 `_frame_x{R}` are now cited by ordinary visits for `_cond`, but the continuation
 is still re-emitted per leaf), the Done-when test's marker (removed by the walk),
 and the `lib/Refine.lean` stubs. This doc is NOT deleted.
+
+## Status 2026-12-09 (round 11, `bug-mid-formal-eval-eq-mojo-bridge-red-o-2`):
+## step 4's FIRST INCREMENT landed — the merge's continuation is ONE shared lemma; `condassign` walks
+
+Real partial fix (output 2).  The Done-when test still does not pass — it
+asserts per-block counts for ALL FOUR fixtures and `bigbody`'s nested merges
+are not covered yet — but round 9's prescribed first step is landed and
+kernel-verified: "first emit the merge for `condassign` alone (one join, one
+`h_adv_4`) and check that its `h_adv_4` count goes to 1 before touching
+`bigbody`".  It goes to 1, and the proof checks.
+
+### What landed (`formal/arm64_proof_gen.py`)
+
+- `_WALK_COMPOSITIONAL` (module level, beside `_DEFAULT_TERM_PROP`, default
+  True): the bisect point.  Off, the planner plans nothing and the DFS emits
+  byte-identically; on, only shapes the planner covers walk, and every
+  uncovered shape plans nothing and keeps the DFS.
+- `_plan_terminal_walk()`: the coverage gate.  Plans ONLY the one-merge
+  "terminal-at-merge" shape: the default value-flow lane (no frame /
+  halt-only / no_change / svc sites / recursion / tree / loop contract /
+  narrow typed parameter / wide entry / non-default proposition), no `bl`
+  reachable, an entry path of seq/b/dead-fall-guard cbz blocks, the first
+  LIVE branch an ordinary source cbz carrying its generic `_cond` fact (not
+  a short-circuit chain's branch or merge, not a range-loop head), both arms
+  disjoint seq-only chains converging at the RET block with its standard
+  certificate (not the `_halts` shape), and the plan covering exactly
+  `_reach_i`.  Anything else returns None.
+- `_emit_walk_cont()`: the shared continuation lemma `{name}_cont_1`,
+  emitted ONCE before the universal theorem: generic in the merge entry
+  state `st` and fuel `f`, hypotheses `(hf : m+1 ≤ f)`, `(hpc : st.pc =
+  <merge entry>)`, `(hx30 : (b{R}_qS{m-1} st).x30 = ofNat exit)` and
+  `(hres : (b{R}_exit st).x0 = <prop rhs>)`; its body is the ret advance
+  (citing `_adv`/`_eq`/`_runs`), the hit, and `exact hres`.
+- `_emit_walk_body()`: the theorem body — the entry-path advances, the guard
+  arms (taken edge continues the walk; the dead fall arm closes by absurd,
+  as today), the merge's `hprior` + `hcond` citation (round 7's text, ONCE),
+  `by_cases`, and the two arms: each emits its edge, its arm-block advances,
+  the three hypotheses over its own CONCRETE state (today's `hx30` and
+  terminal-flow texts), then `exact {name}_cont_1 n <E> <F> (by omega) …`.
+  The block below the merge is advanced once per merge, not once per leaf.
+- A correction to round 9's correction: `go_exit_cbz_taken`/`go_exit_cbz_fall`
+  DO exist (`lib/ProofLib.lean:4379` and `:4421`, used by the hand-written
+  loop contracts there).  The generator's cbz edges go through
+  `go_exit_step` + `if_pos`/`if_neg`, and the walk keeps that (the edges are
+  per-arm either way), but clause (b) of the Done-when does have names to
+  pin when the walk covers the nested shape.
+
+### Measured
+
+- `condassign` fixture: `have h_adv_4` 2 → 1; `h_adv_0/2/3` and `hcond_2`
+  all 1.  File 256 056 → 255 478 bytes.
+- `ifonly`/`elif3`/`bigbody` fixtures: BYTE-IDENTICAL (`cmp`) — the planner
+  refuses their shapes (`bigbody`: six merges, the continuation below M_1
+  contains the next branch).
+- Corpus scan (generation only, `git archive HEAD` tree vs this tree, all 94
+  `formal/examples/`): 73 byte-identical, 18 refused IDENTICALLY by both
+  trees, 3 changed — `condassign`, `condassign2`, `ifonly2`, all the
+  terminal-at-merge shape, each ~580 bytes smaller.
+- Lean, fresh `check_proof_cached`, ok=True, 0 sorries, peak 1.9 GB each:
+  the regenerated `condassign` fixture proof AND all three changed examples.
+  `bigbody` stays the integrator's heavy check (10.9 GB > the light lane's
+  8 GB ceiling; its output is byte-identical this round, so nothing changed
+  for it to re-measure).
+- Pin: new `test_formal_eval_eq_mojo_bridge.py::TestBridgeSimpset::test_the_shared_continuation_lemma_carries_the_block_below_the_merge`
+  — RED on a `git archive HEAD` tree run with the new test file (no
+  `_cont_1`, `h_adv_4` ×2, no citations), green after (1 passed, 3 subtests).
+- `test_formal_eval_eq_mojo_bridge.py -k "not BridgeTypechecks"` =>
+  `42 passed, 1 deselected, 1 xfailed, 134 subtests` — the xfailed is the
+  Done-when test (its `condassign` subtest now passes; `bigbody` still
+  fails, so the marker stays).  `test_formal_call_proof_gen.py -k
+  "UniversalWalk or walk or FlagLemma or flag_lemma or both_shapes or
+  every_hcond or lemma_is_the_one"` => `14 passed`.
+  `test_formal_proof_shape.py` => `28 passed`.
+
+### The round-9 question, answered for this shape — and what bigbody needs
+
+The open question was whether the per-merge invariant can be stated without
+an `if` over the condition.  For the terminal-at-merge shape: yes, trivially
+— nothing branches below the merge, so the invariant IS the terminal fact
+(`hres`) stated at the merge, and each arm proves it with today's leaf
+terminal flow over its own state.  No `if` appears anywhere, and round 1's
+term-exponential trap (`if c then sT else sF`) cannot arise: the continuation
+below the merge is one straight-line chain.
+
+The nested-merge shape (`bigbody`) is different.  The measurements and the
+design for it, so the next round does not re-derive them:
+
+- The terminal fact is NOT determinable at M_1 (the branches below select
+  b2..b6), so the invariant must carry the branch-selected VALUES.  For each
+  merge k: `arm64_reg R st = (if src_k then vT else vF)` for the registers
+  the arms write — bigbody's locals are x20..x25 and every arm is
+  `x0 := <0|1>; xR := x0 + 0` (measured on b3/b4/b6/b7: the then-arm stores
+  1, the else-arm 0), so vT/vF are closed
+  constants resolvable from the arm block's own `_step_rhs`/`_regs_written`
+  chain (the same inputs `_gen_block_state_summaries` reads) plus a small
+  constant evaluator; anything not resolvable to a closed or n-form must
+  refuse to the DFS, not be stated.  Plus `arm64_reg 19 st = n` (the
+  citation's `hx` binder) and `arm64_reg R st = 0` for the not-yet-written
+  registers (block 2 zero-initialises all six before the first cbz —
+  measured on `bigbody_b2_qT2..qT12`).
+- The cont lemmas NEST: cont_k's body contains the next split and cites
+  cont_{k+1}; emission order deepest-first (cont_6 .. cont_1), each
+  elaborated once, each cited twice.
+- The hard fact is the ret block's `x30` side condition under an opaque
+  state: bigbody's epilogue (b40) RESTORES x30 from the frame (`mem_read`
+  at an sp-based address, measured on `bigbody_b40_qT5`), so
+  `(b40_qS6 st).x30 = exit` does not follow from register facts alone — the
+  read must pass through the intermediate blocks' mem writes, and the
+  address-disequality side conditions (`mem_read_after_write_u64_ne`'s `h`)
+  are OPEN terms under an opaque `st`, which `simp (disch := decide)`
+  cannot discharge (every existing mem proof in the tree runs over a
+  CONCRETE chain down to `Arm64State.init`).  The design that closes it:
+  carry `arm64_reg 31 st = UInt64.ofNat L` — sp IS register 31, and every
+  sp delta on the value path is a constant (the prologue's five stp pairs,
+  block 2's 131072, scratch frames balanced within their block), so L is a
+  per-merge literal the generator can compute; rewriting with it makes every
+  address closed and the disequalities `decide`-able.  The carried
+  `(b40_qS6 st).x30 = exit` shape then passes through the levels by the same
+  rewrite plus `exact`.
+- The sum guards' taken arms are trap-`bl` closures (step = none at the
+  out-of-image target, closed `exact True.intro` under `none => True` —
+  measured at `bigbody`'s `hnone_22`): the bl arm's closure text must become
+  reusable inside a cont lemma's bullet.  And bigbody's then-arms are
+  `b`-kind blocks (`bigbody_b3/b6/...`), so the arm-path emitter needs the
+  b-edge text too; this increment's planner refuses `b` arms, and the gate
+  must widen with the emitter.
+- Verification: bigbody's own Lean check is not available in the light lane
+  (10.9 GB).  A NEW two-sequential-if fixture (two merges, registers
+  x20/x21, Lean-checkable at ~2 GB per the fixture measurements above) is
+  the kernel witness for the nested mechanism before bigbody goes text-only.
+
+### What still has to happen
+
+1. The nested-merge walk (the design above): `bigbody` and every corpus
+   shape with two or more converging merges.  The Done-when test's
+   `expectedFailure` marker comes off in the commit where its counts go to 1
+   for all four fixtures — the `condassign` subtest already passes.
+2. The doc's Done-when test stays red on `bigbody`; the doc stays.
+3. `lib/Refine.lean`'s `walk_sound`/`block_refines` stubs: unchanged (round
+   1); the walk's Lean proof does not need them — it emits `rec1_glue_gen`/
+   `go_exit_step` applications, as round 8 predicted.
+
+### Verified this round
+
+- `python3 tools/memslot.py --gb 8 --label genfix2 -- python3 .tmp/gen_fixtures.py`
+  and the same against the HEAD tree: `cmp` on all four fixtures (three
+  identical, condassign changed).
+- `python3 tools/memslot.py --gb 8 --label lean-condassign2 -- python3
+  .tmp/lean_condassign.py .tmp/walkgen2/condassign_proof.lean` =>
+  `ok = True cached = False sorries = 0`, peak 1.9 GB.  Same verdict for
+  the three changed examples (`condassign`, `condassign2`, `ifonly2`).
+- The corpus scan above (94 examples, generation only, both trees).
+- The new pin: red on the `git archive HEAD` tree, green here.
+- The three test files above.
+- The doc is NOT deleted: the Done-when test still fails on `bigbody`.
+
+## Status 2026-12-09 (round 12, `bug-mid-formal-eval-eq-mojo-bridge-red-o-3`):
+## the walk covers a merge whose arm is an unconditional `b`; the nested merge is still the DFS
+
+Real partial fix (output 2).  Round 11's first increment refused every `b`-kind
+arm, which is the one-line refusal its own comment called "the next increment's".
+That refusal was not a property of the walk: an `if`/`else` whose `else` (or
+`then`) arm ends in a `b` to the merge is the same terminal-at-merge shape, and
+the whole `if c: x = 1 / else: x = 0; return x` family kept the per-path DFS.
+
+### What landed (`formal/arm64_proof_gen.py`, `_plan_terminal_walk` and `_emit_walk_body`)
+
+- `_plan_terminal_walk`'s arm chains follow `seq` AND `b` blocks (through
+  `_walk_next`, the same successor the entry path uses); the arm-kind check
+  accepts `seq`/`b`.  Everything else in the gate is unchanged: the convergence
+  must still be the ret block, the plan must still cover exactly `_reach_i`, and
+  a branch below the merge is still refused.
+- `_emit_arm`: a `b` block on an arm path emits its edge with `_emit_b_edge`
+  (the same text `_walk_entry` uses), and the state after it is the merge's
+  state by construction, so `hpc_c` is `by rfl` there instead of the `seq`
+  run's `hpc_s_*`.
+
+### Measured
+
+- Probe (`ifelse`: `if n > 0: x = 1 / else: x = 0; return x`): the pre-change
+  planner refused it (block 2 is the source `cbz`, its fall arm is block 3, a
+  `b` to the ret block 5; no `_cont_1`, `h_adv_0/2/3/4/5`).  Post-change:
+  `ifelse_cont_1` declared, `have h_adv_5` count 1, `exact ifelse_cont_1 n`
+  count 2.
+- Lean, fresh `check_proof_cached`-equivalent (`formal.lean.check_proof`, no
+  cache), 0 sorries (`proof_census`: `n_sorries=0`): `ifelse` ok=True 16.4 s,
+  `ifelse_rev` (the `b` on the other arm) ok=True 14.1 s, `ifelse_ret`
+  (`x = 0` then an `if` with a non-zero else value) ok=True 30.0 s.  Peak 2.0 GB.
+- Corpus, generation only (`compile_formal(prove=True, check=False)`), this
+  tree vs `git archive HEAD`, all 100 `formal/examples/*.mojo`: 76 emit a proof
+  and 18 are refused identically by both trees; 0 of the 76 proofs differ
+  byte-for-byte.  `condassign` and `ifonly2` still carry `_cont_1` (round 11's
+  increment is untouched).  So no corpus proof changes; the widening is reached
+  only by the `b`-armed shape, which the corpus does not contain.
+
+### Tests
+
+- New `TestBridgeSimpset::test_a_branch_arm_that_ends_in_b_shares_the_continuation`
+  (generation only): asserts `ifelse_b_arm_cont_1` exists with the
+  `(hx30 : (…_b5_qS4 st).x30` hypothesis, `have h_adv_5 ` once, both arms cite
+  the lemma, `have hs_3 : arm64_step` once (the `b` arm's edge is in its arm),
+  `have hpc_c : ` twice.  RED on `git archive HEAD` with the new test file
+  (`'ifelse_b_arm_cont_1' not found`), GREEN here.
+- New `TestABranchArmThatIsAnUnconditionalBranchTypechecks` (Lean-gated, skipped
+  without `lib/ProofLib.olean`): the fresh kernel verdict above, 0 sorries.  Its
+  own class, not a `PROGRAMS` entry, so the per-program pins are unchanged.
+- `test_formal_eval_eq_mojo_bridge.py -k "not BridgeTypechecks"` =>
+  `44 passed, 1 deselected, 1 xfailed, 134 subtests` (the xfailed is the
+  Done-when test; `bigbody` is still red, so the marker stays).
+- `test_formal_call_proof_gen.py -k "UniversalWalk or walk or FlagLemma or
+  flag_lemma or both_shapes or every_hcond or lemma_is_the_one"` => `14 passed`.
+- `test_formal_proof_shape.py` => `28 passed`.
+
+### What still has to happen (unchanged from round 11 except as noted)
+
+1. The NESTED merge (`bigbody`: six merges, each continuation contains the next
+   branch) is the work that remains.  Round 11's design is still the plan:
+   carry the branch-selected values across merges, nested `_cont_k` lemmas
+   emitted deepest-first, the `x30`/sp side condition via `arm64_reg 31 st =
+   UInt64.ofNat L`, the trap-`bl` guard closures reusable inside a cont bullet.
+   The `b`-arm widening above was one of its prerequisites (bigbody's then-arms
+   are `b`-kind) and is now done; the `bl` guard closure and the nested `_cont`
+   emission are not.
+2. A two-sequential-`if` fixture (two merges, Lean-checkable at ~2 GB) is still
+   the kernel witness for the nested mechanism before `bigbody` goes text-only.
+3. The doc stays: the Done-when test is red on `bigbody`.
+
+## Status 2026-12-09 (round 13, `bug-mid-formal-eval-eq-mojo-bridge-red-o-2`):
+## the NESTED-merge walk landed -- a cont chain carrying the branch-selected
+## values; seq2 is the kernel witness; bigbody is 4x smaller but Lean-inconclusive in the light lane
+
+Real partial fix (output 2).  The nested-merge shape -- K >= 1 source branches
+in sequence, each merge's arms (seq/b chains) converging at the NEXT branch,
+and below the last merge the stack-floor guard chain + the ret -- is now
+walked.  The walk emits a chain of shared continuation lemmas
+`{name}_cont_K` .. `{name}_cont_1`, deepest-first, each generic in the merge
+entry state and carrying the branch-selected register values as hypotheses
+`hv_k : (st).xR_k = (if src_k then vT_k else vF_k)`.  Every block below a
+merge is advanced ONCE per merge, not once per CFG path.
+
+### What landed (`formal/arm64_proof_gen.py`)
+
+- `_plan_nested_walk`: the planner.  Gated on the terminal walk's lane, plus:
+  `_none_br == "True"`; a reachable `bl` only as a guard-trap (target outside
+  the image, fall unreachable); the first live branch a source cbz carrying its
+  `_cond` fact and reading only the parameter; each merge's arms a disjoint
+  seq/b chain with no sp/mem write whose written register resolves to a closed
+  constant on both sides (`_arm_run_const`); below the last merge a guard chain
+  (cbz without a source condition, taken arm the trap-`bl` closure, fall arm
+  continuing) ending at the ret; coverage exactly `_reach_i`; the guards/fall
+  chains write no carried register.
+- `_emit_nested_conts` + `_emit_nested_body`: the cont chain + the theorem
+  body.  The hv hypotheses are FIELD-projection form (`(st).xR = ...`): the
+  terminal fold reads the registers through `arm64_reg`, which unfolds to the
+  field projections, so an `arm64_reg R st` spelling does not rewrite (measured:
+  the goal stayed `st.x20 + st.x21` unre-written).
+- The frame step (the carried x30 through an arm) discharges the address
+  disequalities with `simp (disch := omega) [UInt64.toNat_sub, UInt64.toNat_add,
+  mem lemmas]` -- the condition block's spill writes sit at sp-based addresses
+  that omega cannot relate under an opaque sp unless the `.toNat` of the add/sub
+  is normalized first (measured: without the normalization the kernel hit
+  maxRecDepth 100000 on the defeq).
+- `_emit_trap_bl_closure` / `_emit_bl_step`: the DFS's trap-`BL` closure and BL
+  step text, extracted verbatim and shared with the guard's taken arm (the
+  closure reads only the state's pc field, so it serves an opaque state).
+- `_walk_helpers`: the per-body emission helpers hoisted to a factory so the
+  cont lemmas and the theorem body share them.
+
+### Verified
+
+- **seq2** (two sequential ifs -- the kernel witness round 11 prescribed):
+  fresh `check_proof`, ok=True, 0 sorries, peak 3.9 GB, 90 s.  The nested
+  mechanism (carried hv hypotheses, the frame steps, the guard-trap closure,
+  the terminal case split) is kernel-checked.
+- **bigbody**: the walk engages -- every `hcond`/`h_adv` count is 1 (was
+  1/2/4/8/16/32), the file is 1.4 MB (DFS 5.37 MB), peak 6.1 GB (DFS 10.9 GB).
+  Its Lean check does NOT complete in the light lane: Lean's generated-proof
+  ceiling (`LEAN_MEMORY_MB = 6144`) fires at cont_1 + the theorem with
+  "excessive memory consumption" -- a CEILING FIRING, which `formal/lean.py`
+  classifies as "the checker ran out", NOT a verdict on the proof.  cont_6..
+  cont_2 elaborate clean, including the 64-case terminal.  The walk proof
+  (6.1 GB) is SMALLER than the DFS (10.9 GB) the integrator already checked, so
+  the integrator's heavy run should confirm it.
+- The named Done-when test passes for all four fixtures (text-only); its
+  `expectedFailure` marker is OFF.
+- Corpus: 0 of 94 `formal/examples/` proofs differ (generation-only, this tree
+  vs HEAD) -- the nested planner accepts no corpus shape.
+- `test_formal_eval_eq_mojo_bridge.py -k "not Typechecks"`: 41 passed.
+  `test_formal_call_proof_gen.py` walk subset: 14 passed.
+  `test_formal_proof_shape.py`: 28 passed.
+- The new regression pin
+  `test_the_nested_merge_walk_shares_one_continuation_chain` FAILS on the
+  pre-change generator (no cont lemma) and passes after.
+
+### What still has to happen
+
+1. **bigbody's Lean check** -- the integrator's heavy run.  The light lane's
+   generated-proof ceiling (6 GB) fires at cont_1 + the theorem; the walk proof
+   (6.1 GB) is smaller than the DFS (10.9 GB) the integrator already checked, so
+   a heavy run with a sufficient ceiling should confirm it.  If the ceiling
+   firing persists even at a higher ceiling, cont_1/the theorem need to shrink
+   further (the candidates are the frame-step simp and the theorem's concrete
+   arm proofs over the zero-init chain).
+2. The doc stays until bigbody's proof is Lean-verified (fixed-but-not-verified).
+
+## Status 2026-12-10 (round 14, `bug-mid-formal-eval-eq-mojo-bridge-red-o-3`):
+## the named Done-when test is GREEN; the doc stays for the bigbody Lean check only
+
+Measured, no emitter change this round (the round-12 walk is the head).
+
+- `python3 test_formal_eval_eq_mojo_bridge.py TestBridgeSimpset.test_the_universal_proof_walks_blocks_once_not_per_leaf`
+  => `OK` (text-only, 2.0 s, peak 0.1 GB under memslot 8 GB).  Its `expectedFailure`
+  marker is off.
+- `pytest test_formal_eval_eq_mojo_bridge.py -k "not Typechecks"` =>
+  `38 passed, 3 skipped, 7 deselected, 125 subtests passed`.
+- The round-12 regression pin `test_the_nested_merge_walk_shares_one_continuation_chain`
+  is part of that green set.
+
+Why the doc is NOT deleted: the defect's acceptance is text-only and is met, but
+round 13 recorded that `bigbody`'s Lean check is unverified (the light lane's
+6 GB generated-proof ceiling fires at `cont_1` + the theorem, which is a ceiling
+firing, not a verdict).  That is fixed-but-not-verified, which is the case the
+bug-doc policy keeps a doc for.  Verifying it is a heavy Lean run, outside a
+light worker's remit.
+
+### What still has to happen
+
+1. Integrator's heavy run: Lean-check the `bigbody` proof (the Typechecks class
+   case for it) with a ceiling above 6 GB.  If the ceiling still fires, shrink
+   `cont_1` and the theorem (the frame-step simp and the concrete arm proofs over
+   the zero-init chain are the candidates; see round 13).  Only a clean Lean
+   verdict with 0 sorries lets the doc be `git rm`'d, with the ratchet run.
+
+## Status 2026-12-10 (round 15, LAND `bug-land-mid-formal-eval-eq-mojo-bridge`):
+## rounds 11-14 (step 4's three increments + the green Done-when test) landed onto master
+
+Decision **LAND**, adapted to the master this round started from (`a13cb9c42`),
+recorded by deleting the branch's LAND task doc in the same commit.  The branch
+`work/bug-mid-formal-eval-eq-mojo-bridge-red-o-2` (8 commits, tip `c3a57b985`,
+whose first four commits are master's rounds 7-9 cherry-picked in round 10) is
+NOT obsolete: master's round 10 still emits the per-leaf DFS for the merge
+shapes the last four commits walk, and the branch's Done-when test fails on
+master and passes here.  Those four commits are rounds 11-14 above (renumbered
+from the branch's 10-13, because master used "round 10" for that LAND).
+
+### What landed
+
+- Rounds 11-14 are now on this tree verbatim in substance: `_WALK_COMPOSITIONAL`
+  (the bisect switch), `_plan_terminal_walk` (the one-merge terminal-at-merge
+  shape, `condassign`), `_plan_nested_walk` (the K-merge continuation chain,
+  `bigbody`), `_emit_walk_cont`/`_emit_walk_body`/`_emit_nested_conts`/
+  `_emit_nested_body`, `_arm_run_const`, and the `_emit_bl_step` /
+  `_emit_trap_bl_closure` extractions the walk shares with the DFS.
+- `test_formal_eval_eq_mojo_bridge.py`: the three branch pins
+  (`test_the_shared_continuation_lemma_carries_the_block_below_the_merge`,
+  `test_a_branch_arm_that_ends_in_b_shares_the_continuation`,
+  `test_the_nested_merge_walk_shares_one_continuation_chain`), the two
+  Lean-gated classes, and the Done-when test **with its `expectedFailure`
+  marker removed**.
+- `test_formal_call_proof_gen.py`: `TestTheBranchFlagLemmaIsTheBranchOwns`'
+  `_fact_lines`/`_proof_lines` readers, so a cited `hcond` is judged by the
+  fact's own closer text (the citation round 10 landed).
+- `bugs/CODEGEN_none_module_constant_printf_d_conversion_refused.md` (filed on
+  the branch, re-verified still red here: `test_formal_run.py
+  none_module_constant_is_the_word_zero` => `PASS=108 FAIL=1`).
+
+### Merged against master's 2026-12-08..10 drift (three conflicts)
+
+- `formal/arm64_proof_gen.py`: (a) both sides inserted a block at the same
+  anchor -- master's `_gen_wp_walk` section and the branch's
+  `_emit_trap_bl_closure`; both kept. (b) the `{S}_cond` citation site and its
+  emission site: master's version taken, because master's carries the
+  narrow-range binders (`narrow_bounds` / `_cite_narrow`) the branch's
+  pre-dates; the branch's only delta there was identical to master's.
+  (c) the walk dispatch: master's `if _wp is not None: …` and the branch's
+  `if _walk_plan is not None: …` became one chain -- `_gen_wp_walk` first (it
+  returns None for every shape it does not cover, and its `_WP_MIN_PATHS =
+  10**9` switch keeps it dormant), then `_walk_plan`, then the DFS.  The two
+  planners never claim the same fixture today (measured: `_gen_wp_walk` is not
+  even reached for the four bridge fixtures).
+- `test_formal_eval_eq_mojo_bridge.py`: branch side taken for the shared test.
+- this doc: master's history through round 10 kept, the branch's rounds 11-14
+  appended (see the renumbering note above).
+
+### Measured
+
+- **Red before**: the four new/asserting pins run against master's
+  `formal/arm64_proof_gen.py` (a shadow tree in `.tmp/`, everything else this
+  tree's) => `5 failed, 1 passed`; the Done-when test fails on
+  `condassign: h_adv_4 is emitted 2 times` and on `bigbody`, exactly the
+  round-9 measurement.
+- **Green after**: `pytest test_formal_eval_eq_mojo_bridge.py -k "not
+  BridgeTypechecks"` => `50 passed, 1 deselected, 317 subtests passed` (157 s,
+  peak 4.1 GB) once `lib/ProofLib.olean` existed in this tree (a concurrent
+  process built it at 05:56); the same command before the library landed gave
+  `41 passed, 9 skipped, 1 deselected, 305 subtests` with the Lean-gated
+  classes skipped.  The library-present run includes the walk's two Lean
+  witnesses (`TestABranchArmThatIsAnUnconditionalBranchTypechecks`,
+  `TestTheNestedMergeWalkTypechecks`), so the `ifelse`/`seq2`-shaped walk
+  proofs check with 0 sorries.  The named command
+  `python3 test_formal_eval_eq_mojo_bridge.py
+  TestBridgeSimpset.test_the_universal_proof_walks_blocks_once_not_per_leaf`
+  => `OK`; `pytest test_formal_call_proof_gen.py` => `309 passed, 18 skipped,
+  883 subtests` (164 s, peak 2.0 GB); `pytest test_formal_proof_shape.py` =>
+  `28 passed`.  All under `tools/memslot.py --gb 8`.
+- **No collateral change** (generation only, the four fixtures, this tree's
+  generator vs master's in a shadow tree): `ifonly` and `elif3` byte-identical
+  (the planner refuses their shapes), `condassign` 243 635 -> 243 067 B,
+  `bigbody` 5 143 977 -> 1 268 169 B (the walk's whole point).
+- Master moved to `1f694d628` during the round (coro.py + tools only); nothing
+  in it touches these files, and this branch was not rebased onto it.
+
+### Still open
+
+1. The `bigbody` Lean check (round 14's item 1) -- unchanged, the integrator's.
+2. Consolidation, not a bug: master's `_gen_wp_walk` and this tree's
+   `_plan_*_walk` are two strategies for the same job, both switched (by
+   `_WP_MIN_PATHS` and `_WALK_COMPOSITIONAL` respectively).  They do not
+   collide today; merging them into one planner is a separate refactor.

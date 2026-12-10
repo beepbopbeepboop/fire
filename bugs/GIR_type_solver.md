@@ -566,12 +566,17 @@ until then each stage has its own acceptance, in order:
     is the honest "the solver has no answer" accounting. The `op_div` REFINED-`void` row is
     gone; the remaining REFINED-`void` row (`params/39:sort_and_return`,
     `return items.sort()`) is the next bug, filed below.
-  - Filed, not fixed here: `bugs/CODEGEN_none_literal_unboxed_positions.md` — the backend
-    lowers a None literal in a direct `return` / tuple-literal slot / list-literal element
-    to `0LL` / a raw address instead of `mojo_box_none()`, printing `0` / an address where
-    python prints `None`; no cycle involved (the reference path), so it dominates that
-    probe's output. The other half of the `void` problem — a RESOLVED `none` answer (a
-    function with an explicit `return` whose value is None) still lowering to `void` and
+  - Fixed: the backend lowering a None literal in a direct `return` / tuple-literal
+    slot / list-literal element to `0LL` / a raw address instead of `mojo_box_none()`,
+    printing `0` / an address where python prints `None` (no cycle involved, the
+    reference path, so it dominated that probe's output) — fixed by
+    `_lower_NoneLiteral` (`mojo/backend_gimple/emit_exprs.py`) for the literal
+    itself, and by seeding box-holding globals in the Phase 1.7 pre-pass
+    (`_gmp_seed_box_global_names`, `mojo/backend_gimple/module_gen.py`) so a
+    toplevel box global reads as a box from function bodies lowered before it;
+    pinned by `test_gimple_none_literal_unboxed_positions.py`. The other half of the
+    `void` problem — a RESOLVED `none` answer (a function with an explicit `return`
+    whose value is None) still lowering to `void` and
     freezing at a back-edge, a `conflict` ledger row against the measured `int64_t` (the S1
     acceptance "no conflicts" is violable), with the report mislabelling the row REFINED
     ("S3 adopts the solver's") although the backend never adopts `void`
@@ -581,3 +586,10 @@ until then each stage has its own acceptance, in order:
     do not decide it (`FnSummary.none_shape`, `Solution.ret_ctype`,
     `lower.none_ret_ctype`; pinned by `test_tsolve.py::NoneReturnShapes` and
     `test_import_cycle_sigs.py`'s fourth case).
+
+### 2026-12-10
+`mojo/tsolve/*` now compiles module by module like the rest of the closure (see
+`bugs/hard/GIR_selfhost_compiled_output_diverges.md` Status 2026-12-10). The `AttributeError: key`
+crash in the self-hosted binary is believed to come from importers not knowing `STy`'s fields;
+`py_class_init_fields` now gives them the layout. Not re-run in a built binary yet. S3 erased rows and
+S4-S6 unchanged.

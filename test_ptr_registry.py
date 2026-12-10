@@ -33,7 +33,13 @@ runtime is built on (doc/MEMORY.html sections 10 and 3.A):
     union: a tuple's slot keeps its content key beside its word);
   * MojoList's 2-slot inline buffer: growth across the boundary, a stack
     struct that is init'd/destroyed repeatedly, and (under AddressSanitizer,
-    when the toolchain has it) that destroy never frees the inline storage.
+    when the toolchain has it) that destroy never frees the inline storage;
+  * a collection FORCED inside the allocating step of the dict's remove path:
+    the conservative root scanner reads ASan-poisoned stack words by design and
+    so opts out of instrumentation (`_GC_SCANNER`), and that attribute's
+    absence is visible only when a collection runs during an allocation. The
+    `gcscan` group forces one instead of waiting for the 1 MB threshold, so
+    the ASan variant cannot quietly stop exercising the scanner.
 
 The harness `#include`s fire_runtime.c so it can reach the static `_pr_*`
 functions; it is built and run at -O0 and -O2, because the runtime is shipped
@@ -63,14 +69,13 @@ sitting in this file unnoticed, plus one live runtime bug:
     bugs/RUNTIME_int64_key_above_2gb_dereferenced_as_pointer.md.
 """
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
 
 REPO = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, REPO)
-from build_config import find_gcc  # noqa: E402
+from build_config import find_asan_cc, find_gcc  # noqa: E402
 
 HARNESS = r'''
 #include "fire_runtime.c"
@@ -622,6 +627,39 @@ static void test_dict_int_keys(void) {
     for (int i = 0; i < M; i++) { assert(mojo_dict_contains_kw(m, keyv[i]) == present[i]); live += present[i]; }
     assert(m->used == live);
     mojo_dict_free(m);
+}
+
+/* A collection FORCED at the allocating step inside the dict's own remove path.
+ *
+ * The GC's conservative root scanner reads every word of a root range by
+ * design, including the words AddressSanitizer poisons on the machine stack
+ * (redzones, alloca guards). Those reads are the mechanism, not a defect, so
+ * `_gc_scan_range` opts out of instrumentation with `_GC_SCANNER`. Losing that
+ * attribute is invisible to the -O0/-O2 variants: it only shows when a
+ * collection runs inside an allocating call, and under the default 1 MB
+ * threshold that is a matter of how big the heap happens to get. So the case
+ * forces the collection instead of inheriting one, and it forces it at
+ * `mojo_dict_pop_int_kw`, the allocating call `_dict_remove_slot` makes.
+ * Measured with the attribute removed: the ASan variant aborts here
+ * (stack-buffer-underflow in `_gc_scan_range`, from `_gc_mark_roots` <-
+ * `_gc_collect` <- `_gc_before_alloc` <- `_dict_remove_slot` <-
+ * `mojo_dict_pop_int_kw`) while -O0/-O2 stay green.
+ */
+static void test_gc_collect_during_dict_pop(void) {
+    enum { G = 256 };
+    MojoDict *d = mojo_dict_new();
+    for (int i = 0; i < G; i++) mojo_dict_set_int_kw(d, i, i * 3 + 1);
+    assert(d->used == G);
+    /* The collect runs with the dict, its table and the loop's key passages
+     * live at once: the roots a conservative scan has to find in this frame. */
+    for (int i = 0; i < 64; i++) {
+        assert(mojo_dict_pop_int_kw(d, i, 0) == i * 3 + 1);
+        mojo_gc_collect_now();
+        assert(d->used == G - i - 1);
+        assert(mojo_dict_contains_kw(d, i) == 0);
+        assert(mojo_dict_get_int_kw(d, i + 1) == (i + 1) * 3 + 1);
+    }
+    mojo_dict_free(d);
 }
 
 static void test_dict_set_inline(void) {
@@ -1270,6 +1308,7 @@ int main(int argc, char **argv) {
     GROUP("list_inline", test_list_inline)
     GROUP("dict_and_itoa", test_dict_and_itoa)
     GROUP("dict_int_keys", test_dict_int_keys)
+    GROUP("gcscan", test_gc_collect_during_dict_pop)
     GROUP("dict_set_inline", test_dict_set_inline)
     GROUP("set_order", test_set_order_roundtrip)
     GROUP("dict_float_keys", test_dict_float_keys)
@@ -1380,7 +1419,7 @@ def _build_and_run(tmp, cc, opt, extra=(), group=None):
 
 
 # The harness's groups. `ptrreg` (the suite test that runs without `--group`)
-# covers the eleven always-green groups; `boxedstr` (a bare int64 in the
+# covers the twelve always-green groups; `boxedstr` (a bare int64 in the
 # pointer-shaped window must render as its decimal, not be dereferenced) is its
 # own dedicated suite test, `ptrreg-boxed-str`, so it is named rather than
 # folded in. It was the one known-failing group, expect-marked until the sound
@@ -1388,7 +1427,7 @@ def _build_and_run(tmp, cc, opt, extra=(), group=None):
 # made it pass; it stays a separate green test so the case that found the bug
 # is still the case that guards it.
 GREEN_GROUPS = ("ptrreg", "kinds_table", "list_inline", "dict_and_itoa",
-                "dict_int_keys", "dict_set_inline", "set_order",
+                "dict_int_keys", "gcscan", "dict_set_inline", "set_order",
                 "dict_float_keys", "dict_container_keys", "dict_bool_keys",
                 "type_tag", "boxkinds")
 DEDICATED_GROUPS = ("boxedstr",)
@@ -1409,14 +1448,28 @@ def main():
     groups = (only,) if only else GREEN_GROUPS
 
     gcc = find_gcc()
-    clang = shutil.which("clang")
-    # (compiler, opt, extra flags, required). The sanitizer build uses clang:
-    # the MacPorts gcc this project builds with ships no ASan runtime, Apple's
-    # clang does. It is what catches `free()` of the inline buffer and any
-    # out-of-range registry slot, which -O0/-O2 asserts alone cannot see.
+    # The sanitizer build uses the compiler whose ASan runtime RUNS on this
+    # machine (`build_config.find_asan_cc`): the MacPorts gcc this project
+    # builds with ships no usable ASan runtime, Apple's clang does. It is what
+    # catches `free()` of the inline buffer, any out-of-range registry slot and
+    # an instrumented read of conservatively scanned stack memory, which
+    # -O0/-O2 asserts alone cannot see.
+    asan_cc = find_asan_cc()
+    # (compiler, opt, extra flags, required).
+    #
+    # The sanitizer variant is REQUIRED when an ASan-capable compiler exists.
+    # It used to be optional, so a sanitizer that could not build or run was
+    # reported as `SKIP` and the file still printed PASS -- the one variant
+    # that can see that class of defect silently not running is the exact
+    # failure this job exists to catch, and a green line over it is worse than
+    # no test. A skip is honest only when the capability is ABSENT.
     variants = [(gcc, "-O0", (), True), (gcc, "-O2", (), True)]
-    if clang:
-        variants.append((clang, "-O1", ("-g", "-fsanitize=address", "-fno-omit-frame-pointer"), False))
+    if asan_cc:
+        variants.append((asan_cc, "-O1",
+                         ("-g", "-fsanitize=address", "-fno-omit-frame-pointer"),
+                         True))
+    else:
+        print("SKIP  -fsanitize=address: no ASan-capable C compiler on PATH")
     passed = failed = 0
     with tempfile.TemporaryDirectory() as tmp:
         with open(os.path.join(tmp, "harness.c"), "w") as f:

@@ -2576,6 +2576,76 @@ int mojo_is_listiter(int64_t v)
     return _pr_has(&_reg_listiter, (uint64_t)v);
 }
 
+/* ── Lazy range VALUES ───────────────────────────────────────────────────────
+ *
+ * `range(...)` with a bound this representation cannot materialize — an
+ * unbounded-int ('I' box) bound, or a plain-word span whose element count
+ * does not fit int64_t — is a lazy record, not a MojoList: CPython's range
+ * is lazy, `r[0]` and `r[1]` answer without the bound ever being built out.
+ * The compiler cannot see a
+ * bignum statically (a `**` result is an int64_t WORD at the C level), so
+ * the tag is a runtime fact: `mojo_range`/`mojo_range3` (further below)
+ * build the existing list for bounds that fit and a MojoRange for the
+ * rest, and every list entry point that can receive one asks
+ * `_range_is_lazy_ptr` first. The predicate is a _PtrReg membership probe —
+ * the same mechanism as the listiter above — never a dereference of an
+ * arbitrary word, which a word-shaped double's bit pattern would not
+ * survive. The probe is one `used == 0` branch until the first lazy range
+ * exists in the process.
+ *
+ * The record's first three words alias MojoList's `data`/`len`/`cap` slots
+ * deliberately: `data` holds MOJO_RANGE_MAGIC (a value no real `data`
+ * pointer can have), so a consumer this runtime has not taught about lazy
+ * ranges fails loudly on the magic pointer instead of reading a plausible
+ * wrong answer; `len`/`cap` mirror the exact count when it fits int64_t
+ * (so an inline `->len` read is accidentally right for a small lazy range)
+ * and -1/0 when it does not (the count `mojo_range_len` refuses on). The
+ * record's own fields are WORDS: a bound that is an 'I' box travels as its
+ * box word, exactly as everywhere else in this runtime, and `count` is a
+ * word too (plain when it fits, an 'I' box when it does not), so a range
+ * of 2**100 elements keeps its exact count for negative indexing.
+ *
+ * Lifetime: a record is plain malloc and is registered like a listiter —
+ * untracked by the collector, so the registry entry is never swept, and
+ * the record itself is never freed (the box rule: it lives for the
+ * process). `mojo_list_free`/`mojo_list_destroy` on one are no-ops for the
+ * same reason `r` may outlive the scope that allocated it. */
+#define MOJO_RANGE_MAGIC 0x4D4F4A4F52474E31ULL   /* "MOJORNG1" */
+typedef struct {
+    int64_t magic;   /* aliases MojoList.data */
+    int64_t len;     /* aliases MojoList.len: exact count, or -1 (overflow) */
+    int64_t cap;     /* aliases MojoList.cap: len when it fits, else 0 */
+    int64_t start;   /* word: plain int64, or an 'I' box */
+    int64_t stop;    /* word */
+    int64_t step;    /* word, never 0 */
+    int64_t count;   /* word: the exact element count */
+} MojoRange;
+static _PtrReg _reg_range;
+static int _range_is_lazy_ptr(const void *p)
+{
+    return p && _pr_has(&_reg_range, (uint64_t)(uintptr_t)p);
+}
+int mojo_is_lazy_range(int64_t w)
+{
+    if (w < 65536) return 0;
+    return _pr_has(&_reg_range, (uint64_t)w);
+}
+/* Defined with the range family further below, beside the bignum helpers
+ * they need; declared here so the list entry points above them can ask. */
+void *mojo_range_lazy(int64_t start, int64_t stop, int64_t step);
+int64_t mojo_range_len(void *r);
+int64_t mojo_range_get(void *r, int64_t i);
+int mojo_range_truthy(void *r);
+static int _range_contains_word(void *r, int64_t v);
+static int _range_contains_double(void *r, double dv);
+static int64_t _range_index_of_word(void *r, int64_t v);
+static int64_t _range_index_of_double(void *r, double dv);
+static int _range_eq_lazy(MojoList *a, MojoList *b);
+static char *_range_repr_lazy(MojoList *l);
+static MojoList *_range_materialize(MojoList *l);
+static MojoList *_range_slice_lazy(void *r, int has_start, int64_t start,
+                                   int has_stop, int64_t stop, int64_t step);
+
 static int64_t _norm_idx(MojoList *l, int64_t i);
 
 static int64_t _slot_box_cached(MojoList *l, int64_t idx, char kind);
@@ -2589,6 +2659,9 @@ static MojoClassRec *_class_find(int64_t tag);
 int64_t mojo_list_get_boxed(MojoList *l, int64_t i)
 {
     if (!l) return 0;
+    /* A lazy range's elements are ints by construction, so the bare word
+     * `mojo_range_get` answers is exactly what an int slot returns below. */
+    if (_range_is_lazy_ptr(l)) return mojo_range_get(l, i);
     int64_t idx = _norm_idx(l, i);
     if (idx < 0 || idx >= l->len) {
         /* A source-level subscript of a kinded list (`*args`, a hetero
@@ -2675,6 +2748,10 @@ static int64_t _int_slot_word(int64_t v)
 int64_t mojo_list_get_boxed_tagged(MojoList *l, int64_t i)
 {
     if (!l) return 0;
+    /* As in mojo_list_get_boxed: every element is an int, and the bare
+     * word is the tagged answer for an int slot (the zero-boxing there
+     * disambiguates a None slot, which a range can never hold). */
+    if (_range_is_lazy_ptr(l)) return mojo_range_get(l, i);
     int64_t idx = _norm_idx(l, i);
     if (idx < 0 || idx >= l->len)
         return mojo_list_get_boxed(l, i);      /* raises IndexError */
@@ -2775,10 +2852,20 @@ int64_t mojo_float_to_bits(float v) {
  * too — and promoting an int to a double is exactly what an operation with a
  * float operand already does to it. A non-double box unwraps to its raw word
  * first, which is what that same slot returned before it was boxed at all. */
+/* Defined with the bignum helpers below; `mojo_box_double` needs it for an
+ * 'I' box, whose `bits` is the limb vector, not a number. */
+struct MojoBigInt;
+static double _bi_to_double(const struct MojoBigInt *a);
+
 double mojo_box_double(int64_t v)
 {
     if (!mojo_is_boxed(v)) return (double)v;
     MojoBox *bx = (MojoBox *)(intptr_t)v;
+    /* An unbounded int: `bits` is its limb vector, and `(double)bits`
+     * read the POINTER as a number — `float(2**100)` answered a heap
+     * address's decimal. Convert the integer exactly instead. */
+    if (bx->kind == 'I')
+        return _bi_to_double((struct MojoBigInt *)(intptr_t)bx->bits);
     if (bx->kind != 'd' && !(bx->kind >= 'A' && bx->kind <= 'G'))
         return (double)bx->bits;
     return mojo_double_from_bits(bx->bits);
@@ -3154,7 +3241,7 @@ static char _slot_kind_derive(int64_t w, char prior)
     }
     if (mojo_boxed_is_str(w)) return 'p';
     if (mojo_is_registered_bytes(w)) return MOJO_KIND_BYTES;
-    if (mojo_is_registered_list(w)) return MOJO_KIND_LIST;
+    if (mojo_is_registered_list(w) || mojo_is_lazy_range(w)) return MOJO_KIND_LIST;
     if ((uint64_t)w <= 0x10000) return 'i';
     return prior;
 }
@@ -3252,8 +3339,10 @@ static char _word_slot_store(int64_t w, int64_t *raw)
      * list reads and prints it as bytes (not as its address, an int) */
     if (mojo_is_registered_bytes(w)) { *raw = w; return MOJO_KIND_BYTES; }
     /* a list (or tuple) pointer is a nested container: its own kind, so the element is read and
-     * printed as that container (`[1, 2]` inside `([1, 2], 0)`), not as its address, an int */
-    if (mojo_is_registered_list(w)) { *raw = w; return MOJO_KIND_LIST; }
+     * printed as that container (`[1, 2]` inside `([1, 2], 0)`), not as its address, an int.
+     * A lazy range value is the same shape — a range inside a list prints
+     * `range(...)`, not the record's address decimal. */
+    if (mojo_is_registered_list(w) || mojo_is_lazy_range(w)) { *raw = w; return MOJO_KIND_LIST; }
     /* A registered SET is a container too, and a set has no slot kind of its
      * own. It takes the OBJECT kind: "kind unknown, dispatch on the VALUE",
      * which mojo_repr_slot_kind hands to mojo_repr_word -> mojo_repr_boxed, the
@@ -3774,6 +3863,22 @@ static char *_bi_str(const MojoBigInt *a)
     return buf;
 }
 
+/* float(bigint): the correctly rounded double of the exact integer. Going
+ * through the exact decimal spelling makes the rounding strtod's —
+ * correctly rounded on every libc this targets — where a Horner
+ * accumulation in double would be off by ulps (`float(2**100)` must be
+ * exactly `2.0**100`: it is one membership test away). Overflow is
+ * CPython's OverflowError, not inf. */
+static double _bi_to_double(const MojoBigInt *a)
+{
+    char *s = _bi_str(a);
+    double v = strtod(s, NULL);
+    free(s);
+    if (isinf(v))
+        mojo_raise_overflow_error((char *)"int too large to convert to float");
+    return v;
+}
+
 /* Parse `[+-]?[0-9](_?[0-9])*` with surrounding whitespace, Python's int(str)
  * rules for the shapes the compiler accepts; NULL with *ok = 0 otherwise. */
 static MojoBigInt *_bi_from_str(const char *s, int *ok)
@@ -4096,6 +4201,10 @@ int64_t mojo_none_unary_guard_pending(int64_t v, const char *op)
 int mojo_truthy_word(int64_t w)
 {
     if (w == 0) return 0;
+    /* A lazy range's truth is its exact count being non-zero — asked of
+     * the count word directly, because `mojo_list_len` on an overflow
+     * count raises, and CPython's `bool(range(2**100))` is True. */
+    if (mojo_is_lazy_range(w)) return mojo_range_truthy((void *)(intptr_t)w);
     if (mojo_is_registered_list(w)) return mojo_list_len((MojoList *)(intptr_t)w) != 0;
     if (mojo_is_registered_dict(w)) return mojo_dict_len((MojoDict *)(intptr_t)w) != 0;
     if (mojo_is_registered_set(w)) return mojo_set_len((MojoSet *)(intptr_t)w) != 0;
@@ -4674,9 +4783,13 @@ int mojo_boxed_is_str(int64_t v) {
      * adding one kind now and the other two later is how the list-only version
      * shipped in the first place. */
     if (!(_mojo_ptr_shaped(v))) return 0;
+    /* A lazy range record is a live heap block too, so without its
+     * exclusion a `range(...)` word classified as a string and printed as
+     * the bytes of its own record (`1NGROJOM...`). It is a container, and
+     * the exclusion above is for containers of every kind. */
     if (mojo_is_registered_list(v) || mojo_is_registered_dict(v)
         || mojo_is_registered_set(v) || mojo_is_boxed(v)
-        || mojo_is_registered_bytes(v)
+        || mojo_is_registered_bytes(v) || mojo_is_lazy_range(v)
         || mojo_is_re_pattern(v) || mojo_is_re_match(v)) return 0;
     /* Pointer-shaped and not a container: the sound half the range test could
      * never give. A LIVE heap allocation is a real pointer and no bare integer
@@ -5495,6 +5608,9 @@ void mojo_list_init(MojoList *l)
 
 void mojo_list_destroy(MojoList *l)
 {
+    /* A lazy range is never freed (see the MojoRange note): its `data`
+     * slot is the magic tag, and freeing it would be freeing the tag. */
+    if (_range_is_lazy_ptr(l)) return;
     _pr_del(&_reg_list, (uint64_t)(uintptr_t)l);
     _pr_del(&_reg_tuple, (uint64_t)(uintptr_t)l);
     _kinds_forget((uint64_t)(uintptr_t)l);
@@ -5510,6 +5626,10 @@ MojoList *mojo_list_new(void)
 
 void mojo_list_free(MojoList *l)
 {
+    /* Ownership cleanup frees every list local at scope exit; a lazy
+     * range record leaks instead (the box lifetime rule), because other
+     * aliases may still hold it and it is one small allocation. */
+    if (_range_is_lazy_ptr(l)) return;
     mojo_list_destroy(l);
     free(l);
 }
@@ -5534,7 +5654,7 @@ void mojo_list_free(MojoList *l)
  * very same pointers its own intermediate list holds. */
 void mojo_list_free_owned_strs(MojoList *l)
 {
-    if (!l) return;
+    if (!l || _range_is_lazy_ptr(l)) return;
     for (int64_t i = 0; i < l->len; i++) free((void *)(intptr_t)l->data[i]);
     mojo_list_free(l);
 }
@@ -5708,7 +5828,13 @@ static int64_t _norm_idx(MojoList *l, int64_t i) {
     return i < 0 ? i + l->len : i;
 }
 
-int64_t mojo_list_get_int(MojoList *l, int64_t i)   { if (!l || l->len == 0) return 0; return l->data[_norm_idx(l, i)]; }
+int64_t mojo_list_get_int(MojoList *l, int64_t i)
+{
+    if (!l) return 0;
+    if (_range_is_lazy_ptr(l)) return mojo_range_get(l, i);
+    if (l->len == 0) return 0;
+    return l->data[_norm_idx(l, i)];
+}
 
 /* `lst[i]` at an EXPLICIT subscript — the same read as mojo_list_get_int
  * above, but an out-of-range index RAISES a catchable IndexError instead of
@@ -5722,6 +5848,7 @@ int64_t mojo_list_get_int(MojoList *l, int64_t i)   { if (!l || l->len == 0) ret
  * anything more negative is out of range. */
 int64_t mojo_list_get_int_checked(MojoList *l, int64_t i)
 {
+    if (_range_is_lazy_ptr(l)) return mojo_range_get(l, i);
     int64_t n = l ? l->len : 0;
     int64_t j = i < 0 ? i + n : i;
     if (j < 0 || j >= n) {
@@ -5750,10 +5877,22 @@ double mojo_list_get_double_checked(MojoList *l, int64_t i)
 }
 
 
-int64_t mojo_list_len(MojoList *l) { return l ? l->len : 0; }
+int64_t mojo_list_len(MojoList *l)
+{
+    /* A lazy range whose count does not fit int64_t raises here, with
+     * CPython's own message — that is the answer `len(range(2**100))`
+     * gives, and it is also what keeps a materialization (`list(r)`,
+     * iterating `r` by length) from ever trying to build the elements. */
+    if (_range_is_lazy_ptr(l)) return mojo_range_len(l);
+    return l ? l->len : 0;
+}
 
 int mojo_list_contains_int(MojoList *l, int64_t v)
 {
+    /* Membership in a lazy range is arithmetic, not a scan: `v` is in
+     * `range(start, stop, step)` iff (v - start) is a multiple of step
+     * whose quotient is a valid index. */
+    if (_range_is_lazy_ptr(l)) return _range_contains_word(l, v);
     /* A None slot holds the NULL word, which is 0, so `0 in [1, None]` would
      * match it. Only the word 0 can be a None slot, so the kinds row is
      * consulted only for that needle and costs nothing on the common path. */
@@ -5776,6 +5915,9 @@ int mojo_list_contains_int(MojoList *l, int64_t v)
 
 int mojo_list_contains_double(MojoList *l, double v)
 {
+    /* A lazy range's elements are ints, so the needle is compared
+     * numerically (exactly), not by its IEEE bits against int slots. */
+    if (_range_is_lazy_ptr(l)) return _range_contains_double(l, v);
     int64_t bits;
     memcpy(&bits, &v, sizeof(bits));
     return mojo_list_contains_int(l, bits);
@@ -5787,6 +5929,8 @@ int mojo_list_contains_double(MojoList *l, double v)
  * the pointer identity mojo_list_contains_int would give. */
 int mojo_list_contains_bytes(MojoList *l, MojoBytes *v)
 {
+    /* A lazy range's elements are ints: a bytes needle equals none of them. */
+    if (_range_is_lazy_ptr(l)) return 0;
     for (int64_t i = 0; i < l->len; i++) {
         MojoBytes *e = (MojoBytes *)(uintptr_t)l->data[i];
         if (mojo_bytes_eq(e, v)) return 1;
@@ -5796,6 +5940,9 @@ int mojo_list_contains_bytes(MojoList *l, MojoBytes *v)
 
 int mojo_list_contains_str(MojoList *l, char *v)
 {
+    /* A lazy range's elements are ints: no str slot exists to match (the
+     * walk below would dereference the record's magic `data` tag). */
+    if (_range_is_lazy_ptr(l)) return 0;
     /* Only a list that CARRIES per-slot kinds can say a slot is not a
      * string. `mojo_list_slot_kind` answers 'i' for a slot its table does
      * not describe, and that fallback is right for repr (an undescribed
@@ -5852,6 +5999,8 @@ int mojo_list_contains_str(MojoList *l, char *v)
  * so the answer is False, which is what CPython gives. */
 int mojo_list_contains_none(MojoList *l)
 {
+    /* A lazy range's elements are ints: None is never among them. */
+    if (_range_is_lazy_ptr(l)) return 0;
     for (int64_t i = 0; i < l->len; i++)
         if (mojo_list_slot_kind(l, i) == 'n') return 1;
     return 0;
@@ -5941,6 +6090,9 @@ static void _list_remove_slot(MojoList *l, int64_t i)
 
 int mojo_list_contains_mixed_int(MojoList *l, int64_t v)
 {
+    /* A lazy range: membership is arithmetic (see _range_contains_word),
+     * not a slot scan over the record's magic `data` tag. */
+    if (_range_is_lazy_ptr(l)) return _range_contains_word(l, v);
     for (int64_t i = 0; i < l->len; i++)
         if (_list_slot_equals_int(l, i, v)) return 1;
     return 0;
@@ -5967,6 +6119,10 @@ int mojo_list_contains_mixed_int(MojoList *l, int64_t v)
 int mojo_list_contains_word(MojoList *l, int64_t w)
 {
     if (!l) return 0;
+    /* A lazy range, BEFORE any needle unwrapping: an 'I' box needle would
+     * otherwise become its limb-vector pointer below and be compared as a
+     * plain integer word. */
+    if (_range_is_lazy_ptr(l)) return _range_contains_word(l, w);
     if (mojo_is_str_box(w))
         return mojo_list_contains_str(l, (char *)(intptr_t)mojo_str_box_word(w));
     if (mojo_is_boxed(w)) {
@@ -5987,6 +6143,7 @@ int mojo_list_contains_word(MojoList *l, int64_t w)
 
 int mojo_list_contains_mixed_double(MojoList *l, double v)
 {
+    if (_range_is_lazy_ptr(l)) return _range_contains_double(l, v);
     for (int64_t i = 0; i < l->len; i++)
         if (_list_slot_equals_double(l, i, v)) return 1;
     return 0;
@@ -6011,6 +6168,7 @@ static char _list_slot_kind_in_double_list(MojoList *l, int64_t i)
  * True, as CPython's `==` says. */
 int mojo_list_contains_int_in_double_list(MojoList *l, int64_t v)
 {
+    if (_range_is_lazy_ptr(l)) return _range_contains_word(l, v);
     for (int64_t i = 0; i < l->len; i++)
         if (_slot_equals_int_as(l, i, v, _list_slot_kind_in_double_list(l, i)))
             return 1;
@@ -6023,6 +6181,7 @@ int mojo_list_contains_int_in_double_list(MojoList *l, int64_t v)
  * compare in mojo_list_contains_double used. */
 int mojo_list_contains_double_in_double_list(MojoList *l, double v)
 {
+    if (_range_is_lazy_ptr(l)) return _range_contains_double(l, v);
     for (int64_t i = 0; i < l->len; i++)
         if (_slot_equals_double_as(l, i, v, _list_slot_kind_in_double_list(l, i)))
             return 1;
@@ -6037,6 +6196,8 @@ int mojo_list_contains_double_in_double_list(MojoList *l, double v)
  * as a raw int64_t slot would compare addresses). */
 int64_t mojo_list_count_int(MojoList *l, int64_t v)
 {
+    /* A lazy range's elements are distinct ints, so the count is 0 or 1. */
+    if (_range_is_lazy_ptr(l)) return _range_contains_word(l, v) ? 1 : 0;
     int64_t n = 0;
     for (int64_t i = 0; i < l->len; i++)
         if (_list_slot_equals_int(l, i, v)) n++;
@@ -6052,6 +6213,7 @@ int64_t mojo_list_count_int(MojoList *l, int64_t v)
  * kind via _list_slot_equals_double. */
 int64_t mojo_list_count_double(MojoList *l, double v)
 {
+    if (_range_is_lazy_ptr(l)) return _range_contains_double(l, v) ? 1 : 0;
     int64_t n = 0;
     for (int64_t i = 0; i < l->len; i++)
         if (_list_slot_equals_double(l, i, v)) n++;
@@ -6065,6 +6227,7 @@ int64_t mojo_list_count_none(MojoList *l)
 {
     int64_t n = 0;
     if (!l) return 0;
+    if (_range_is_lazy_ptr(l)) return 0;
     for (int64_t i = 0; i < l->len; i++)
         if (mojo_list_slot_kind(l, i) == 'n') n++;
     return n;
@@ -6072,6 +6235,7 @@ int64_t mojo_list_count_none(MojoList *l)
 
 int64_t mojo_list_count_str(MojoList *l, char *v)
 {
+    if (_range_is_lazy_ptr(l)) return 0;
     /* Same per-slot rule as mojo_list_contains_str: a described list may
      * hold ints/None/bools beside strings, and strcmp'ing an integer slot as
      * a char * is a wild read (containers/05 and /09 died here). */
@@ -6222,6 +6386,12 @@ char *mojo_list_get_str_checked(MojoList *l, int64_t i)
 
 MojoList *mojo_list_slice(MojoList *l, int64_t start, int64_t stop)
 {
+    /* A lazy range slices to a lazy range (CPython's type), never to a
+     * materialized list: the bounds are index words against the exact
+     * count word, so `range(2**100)[2:5]` stays O(1). */
+    if (_range_is_lazy_ptr(l))
+        return _range_slice_lazy(l, 1, start,
+                                 stop != MOJO_SLICE_STOP_OMITTED, stop, 1);
     /* stop == MOJO_SLICE_STOP_OMITTED means "no stop given" (`lst[start:]`)
      * — without this check, that omitted bound fell into `stop < 0` below
      * and got treated as a literal `stop=-1` (`lst[start:-1]`), silently
@@ -6451,6 +6621,8 @@ MojoList *mojo_list_slice_step(MojoList *l,
         fprintf(stderr, "ValueError: slice step cannot be zero\n");
         exit(1);
     }
+    if (_range_is_lazy_ptr(l))
+        return _range_slice_lazy(l, has_start, start, has_stop, stop, step);
     int64_t s, e;
     _mojo_slice_indices(l->len, step, has_start, start, has_stop, stop, &s, &e);
     MojoList *r = mojo_list_new();
@@ -6509,6 +6681,11 @@ MojoList *mojo_list_concat(MojoList *a, MojoList *b)
 {
     if (!a) a = mojo_list_new();
     if (!b) b = mojo_list_new();
+    /* Concatenation is a list operation, so a lazy operand materializes
+     * first (a range too large to materialize refuses in its len, with
+     * CPython's message, exactly as `list(r)` does). */
+    if (_range_is_lazy_ptr(a)) a = _range_materialize(a);
+    if (_range_is_lazy_ptr(b)) b = _range_materialize(b);
     MojoList *r = mojo_list_new();
     for (int64_t i = 0; i < a->len; i++) mojo_list_append_int(r, a->data[i]);
     for (int64_t i = 0; i < b->len; i++) mojo_list_append_int(r, b->data[i]);
@@ -11062,12 +11239,27 @@ int64_t mojo_dict_slot_boxed(MojoDict *d, char *key)
  * spelling (the int-to-key conversion made it), so it stays bare, as CPython's
  * `KeyError: 5` does; any other text is a str key and is repr-quoted, as
  * CPython's `KeyError: 'x'` is. A NULL key is the str-typed None. */
-static void _raise_key_error_text(char *key)
+static void _raise_key_error_owned(char *heap_msg);
+static void _release_key_text(char *s);
+
+/* The owned KeyError message for a missing key given as TEXT: the text itself
+ * for an integer key's spelling, CPython's repr for any other (a str key). */
+static char *_key_error_text_msg(char *key)
 {
-    if (!key) { mojo_raise_key_error((char *)"None"); return; }
-    if (_key_is_int_text(key)) { mojo_raise_key_error(key); return; }
-    mojo_raise_key_error_str(key);
+    if (!key) return strdup("None");
+    if (_key_is_int_text(key)) return strdup(key);
+    return mojo_repr_str(key);
 }
+
+static void _raise_key_error_text(char *key)
+{ _raise_key_error_owned(_key_error_text_msg(key)); }
+
+/* The KeyError for a missing BYTES key: CPython's `KeyError: b'y'` is
+ * `repr(key)`, and mojo_bytes_repr is that repr (NULL is None). Bytes keys
+ * live in their own key domain, so they never reach `_raise_key_error_text`,
+ * whose str/int provenance test has no answer for them. */
+static void _raise_key_error_bytes(MojoBytes *key)
+{ _raise_key_error_owned(mojo_bytes_repr(key)); }
 
 static _DictSlot *_dict_subscr_slot(MojoDict *d, char *key)
 {
@@ -11364,11 +11556,7 @@ int64_t mojo_dict_slot_boxed_bytes(MojoDict *d, MojoBytes *key)
 static _DictSlot *_dict_subscr_slot_bytes(MojoDict *d, MojoBytes *key)
 {
     _DictSlot *sl = _dict_lookup_bytes(d, key);
-    if (!sl) {
-        char *k = mojo_bytes_cstr_key(key);
-        mojo_raise_key_error(k);
-        free(k);
-    }
+    if (!sl) _raise_key_error_bytes(key);
     return sl;
 }
 
@@ -12105,12 +12293,17 @@ char *mojo_set_struct_slot_repr(MojoSet *s, int64_t idx)
 }
 
 /* `set.remove` semantics for a struct element: discard plus CPython's
- * KeyError when absent. The message is the struct's own repr when the codegen
- * supplied one (so it names the value), else its type. */
+ * KeyError when absent. CPython's KeyError carries the VALUE asked for, so the
+ * message is that value's repr: the codegen's element-repr shim applied to the
+ * probe value `ptr`. Without a shim the message falls back to the type name. */
 void mojo_set_remove_struct(MojoSet *s, void *ptr, int64_t hash,
-                            char *type, void *eq)
+                            char *type, void *eq, void *repr)
 {
     if (!mojo_set_contains_struct(s, ptr, hash, type, eq)) {
+        if (repr) {
+            char *r = ((char *(*)(int64_t))repr)((int64_t)(intptr_t)ptr);
+            if (r) { _raise_key_error_owned(r); return; }
+        }
         char buf[256];
         snprintf(buf, sizeof buf, "%s", type ? type : "struct");
         mojo_raise_key_error(buf);
@@ -12424,7 +12617,14 @@ void mojo_set_remove_none(MojoSet *s)
 void mojo_set_remove_word(MojoSet *s, int64_t w)
 {
     if (!mojo_set_contains_word(s, w)) {
-        mojo_raise_key_error(mojo_cstr_or_int_str(w));
+        /* The word is an int element or a str element, and only its text says
+         * which: a str is quoted by CPython's repr, an int is bare. The message
+         * is copied out first, then the transient text is released under
+         * mojo_cstr_or_int_str's contract, because mojo_raise does not return. */
+        char *k = mojo_cstr_or_int_str(w);
+        char *msg = _key_error_text_msg(k);
+        mojo_cstr_or_int_release(w, k);
+        _raise_key_error_owned(msg);
     }
     mojo_set_discard_word(s, w);
 }
@@ -13049,6 +13249,15 @@ int mojo_in_dispatch_str(int64_t container, char *needle)
 int mojo_in_dispatch_int(int64_t container, int64_t needle)
 {
     if (container == 0) return 0;
+    /* A lazy range container answers arithmetically from the ORIGINAL
+     * needle word. This must precede the needle unwrapping below, which
+     * replaces an 'I' box by its limb-vector pointer (`bits`) — a word
+     * `_range_contains_word` would read as a plain int64 and answer False
+     * for every bignum member (`2**100 + 2 in range(2**100, 2**100 + 5)`).
+     * The lazy record is not a registered list, so without this arm every
+     * membership test fell off the end as False. */
+    if (mojo_is_lazy_range(container))
+        return _range_contains_word((void *)(intptr_t)container, needle);
     /* A kind-'p' STRING box: `mojo_boxed_is_str` deliberately rejects every
      * box, so a boxed str needle fell through to the integer predicates and
      * compared the box's own ADDRESS. This is the tagged-word spelling of a
@@ -13119,6 +13328,11 @@ int mojo_word_contains(int64_t container, int64_t needle)
         mojo_raise_type_error((char *)"a bytes-like object is required");
         return 0;
     }
+    /* A lazy range: answer from the ORIGINAL needle word, not `n` — the
+     * box-word unwrapping above turns a None box into the plain word 0,
+     * which would make `None in range(...)` answer as `0 in range(...)`. */
+    if (mojo_is_lazy_range(c))
+        return _range_contains_word((void *)(intptr_t)c, needle);
     if (mojo_is_registered_list(c) || mojo_is_registered_dict(c)
         || mojo_is_registered_set(c) || mojo_boxed_is_str(c))
         return mojo_in_dispatch_int(c, n);
@@ -13278,6 +13492,12 @@ int mojo_list_eq(MojoList *a, MojoList *b, int ea, int eb)
 {
     if (a == b) return 1;                    /* the same storage: equal */
     if (!a || !b) return 0;
+    /* Range equality is sequence equality (see _range_eq_lazy): two lazy
+     * ranges compare by count/first/last, and a lazy range equals no list
+     * — CPython's `range(...) == [...]` is False. This must precede the
+     * `a->len` read below, whose slot in a lazy record is the count alias. */
+    if (_range_is_lazy_ptr(a) || _range_is_lazy_ptr(b))
+        return _range_eq_lazy(a, b);
     /* A tuple and a list are both MojoList at the C level and Python says
      * they are never equal, so the marker decides (see mojo_mark_as_tuple). */
     if (mojo_is_tuple(a) != mojo_is_tuple(b)) return 0;
@@ -13324,7 +13544,7 @@ static char _word_slot_kind(int64_t v)
         return MOJO_KIND_INT;
     }
     if (mojo_is_registered_dict(v) || mojo_is_registered_set(v)
-        || mojo_is_registered_list(v))
+        || mojo_is_registered_list(v) || mojo_is_lazy_range(v))
         return MOJO_KIND_LIST;
     if (mojo_is_registered_bytes(v)) return MOJO_KIND_BYTES;
     if (mojo_boxed_is_str(v)) return MOJO_KIND_STR;
@@ -13359,6 +13579,9 @@ static int _slot_eq_value(MojoList *l, int64_t i, int64_t v, char kv)
 int64_t mojo_list_index_value(MojoList *l, int64_t v)
 {
     if (!l) return -1;
+    /* A lazy range, like its `contains` sibling below: the scan would
+     * dereference the record's magic `data` tag. */
+    if (_range_is_lazy_ptr(l)) return _range_index_of_word(l, v);
     char kv = _word_slot_kind(v);
     for (int64_t i = 0; i < l->len; i++)
         if (_slot_eq_value(l, i, v, kv)) return i;
@@ -13367,12 +13590,18 @@ int64_t mojo_list_index_value(MojoList *l, int64_t v)
 
 int mojo_list_contains_value(MojoList *l, int64_t v)
 {
+    /* A lazy range: no element is a container, and an int word needle is
+     * answered arithmetically — either way `_range_contains_word` is the
+     * exact answer, where the index scan below would dereference the
+     * record's magic `data` tag. */
+    if (_range_is_lazy_ptr(l)) return _range_contains_word(l, v);
     return mojo_list_index_value(l, v) >= 0;
 }
 
 int64_t mojo_list_count_value(MojoList *l, int64_t v)
 {
     if (!l) return 0;
+    if (_range_is_lazy_ptr(l)) return _range_contains_word(l, v) ? 1 : 0;
     char kv = _word_slot_kind(v);
     int64_t n = 0;
     for (int64_t i = 0; i < l->len; i++)
@@ -13532,6 +13761,8 @@ int64_t mojo_word_slice(int64_t w, int64_t start, int64_t stop)
         else if (bx->kind == 's') w = bx->bits;
         else { mojo_raise_type_error((char *)"object is not sliceable"); return 0; }
     }
+    if (mojo_is_lazy_range(w))
+        return (int64_t)(intptr_t)mojo_list_slice((MojoList *)(intptr_t)w, start, stop);
     if (mojo_is_registered_list(w))
         return (int64_t)(intptr_t)mojo_list_slice((MojoList *)(intptr_t)w, start, stop);
     if (mojo_is_registered_bytes(w))
@@ -13565,6 +13796,8 @@ int64_t mojo_word_subscript(int64_t w, int64_t i)
         mojo_raise_type_error((char *)"object is not subscriptable");
         return 0;
     }
+    if (mojo_is_lazy_range(w))
+        return mojo_range_get((void *)(intptr_t)w, i);
     if (mojo_is_registered_list(w))
         return mojo_list_get_boxed((MojoList *)(intptr_t)w, i);
     if (mojo_is_registered_bytes(w))
@@ -14071,6 +14304,13 @@ int mojo_value_eq(int64_t a, int64_t b, int elem)
     if (mojo_is_boxed(b) && ((MojoBox *)(intptr_t)b)->kind == 'l')
         b = ((MojoBox *)(intptr_t)b)->bits;
     if (a == b) return 1;
+    /* A lazy range is a container `_value_kind` cannot see (it is not a
+     * registered list), so without this arm two ranges fell into the
+     * scalar `_slot_eq` below with kind 'l' — which answered by asking
+     * `mojo_value_eq` again, recursing until the stack went. Range
+     * equality is `_range_eq_lazy`'s, and a range equals no non-range. */
+    if (mojo_is_lazy_range(a) || mojo_is_lazy_range(b))
+        return _range_eq_lazy((MojoList *)(intptr_t)a, (MojoList *)(intptr_t)b);
     int ka = _value_kind(a), kb = _value_kind(b);
     if (ka != kb || ka == MOJO_VK_NONE) {
         /* At least one side is not a registered container — the MIXED-DICT
@@ -15049,6 +15289,11 @@ char *mojo_repr_list_doubles(MojoList *l) {
 }
 
 char *mojo_repr_list_ints(MojoList *l) {
+    /* A lazy range reprs as CPython reprs it — `range(start, stop[, step])`
+     * — which is O(1) however large the count is. Before the kinds probe:
+     * a lazy record has no kinds row, and the walk below would materialize
+     * it through len/get (raising on an overflow count). */
+    if (_range_is_lazy_ptr(l)) return _range_repr_lazy(l);
     /* A list that brought its own per-slot kinds is described by them
        (see _mojo_repr_defers_to_kinds). */
     char *_dk = _mojo_repr_defers_to_kinds(l);
@@ -15505,6 +15750,7 @@ char *mojo_repr_list_kinds(MojoList *l, const char *kinds) {
     if (live_kinds) kinds = live_kinds;
     int _is_tup = l && mojo_is_tuple(l);
     if (!l) return strdup("None");
+    if (_range_is_lazy_ptr(l)) return _range_repr_lazy(l);
     int64_t _n = mojo_list_len(l);
     char *_buf = strdup(_is_tup ? "(" : "[");
     for (int64_t _i = 0; _i < _n; _i++) {
@@ -19362,6 +19608,21 @@ void mojo_dict_del_item(MojoDict *d, char *key) {
     _dict_del_k(d, key, 0 /* str key */);
 }
 
+/* `del d[b'k']`: the bytes-key twin of mojo_dict_del_item. A bytes key is its
+ * own key domain (see _DictSlot.keykind), so the deletion probes that domain;
+ * routing it through the str-key text (as the codegen used to) either missed
+ * a present key or, on a miss, spelled the message from the wrong domain.
+ * Order matches _dict_del_k: an absent dict and a frozen one are checked
+ * before the key, so a frozendict's TypeError is not shadowed by a KeyError. */
+void mojo_dict_del_item_bytes(MojoDict *d, MojoBytes *key) {
+    if (!d) { _raise_key_error_bytes(key); return; }
+    if (d->frozen)
+        mojo_raise_type_error((char *)"'frozendict' object does not support item deletion");
+    _DictSlot *sl = _dict_lookup_bytes(d, key);
+    if (!sl) { _raise_key_error_bytes(key); return; }
+    _dict_remove_slot(d, sl);
+}
+
 MojoDict *mojo_dict_copy(MojoDict *d) {
     MojoDict *out = mojo_dict_new();
     if (d) mojo_dict_update(out, d);
@@ -19636,6 +19897,10 @@ MojoDict *mojo_dict_fromkeys_on(MojoDict *self, MojoList *keys, int64_t val, int
 }
 
 MojoList *mojo_list_copy(MojoList *l) {
+    /* The copy callers need a real list (`list(r)`, `reversed(r)`), so a
+     * lazy range materializes here — its len refuses first when the count
+     * does not fit, which is CPython's materialization answer. */
+    if (_range_is_lazy_ptr(l)) return _range_materialize(l);
     MojoList *out = mojo_list_new();
     if (!l) return out;
     for (int64_t i = 0; i < l->len; i++)
@@ -19655,6 +19920,12 @@ MojoList *mojo_list_copy(MojoList *l) {
 
 int mojo_list_all(MojoList *l) {
     if (!l) return 1;
+    if (_range_is_lazy_ptr(l)) {
+        int64_t n = mojo_list_len(l);
+        for (int64_t i = 0; i < n; i++)
+            if (!mojo_truthy_word(mojo_list_get_int(l, i))) return 0;
+        return 1;
+    }
     for (int64_t i = 0; i < l->len; i++)
         /* A slot's word is not always a truth value: an empty string is a
          * NON-NULL pointer, a None box is a NON-ZERO address, and an empty
@@ -19668,6 +19939,12 @@ int mojo_list_all(MojoList *l) {
 
 int mojo_list_any(MojoList *l) {
     if (!l) return 0;
+    if (_range_is_lazy_ptr(l)) {
+        int64_t n = mojo_list_len(l);
+        for (int64_t i = 0; i < n; i++)
+            if (mojo_truthy_word(mojo_list_get_int(l, i))) return 1;
+        return 0;
+    }
     for (int64_t i = 0; i < l->len; i++)
         if (mojo_truthy_word(l->data[i])) return 1;
     return 0;
@@ -20422,6 +20699,7 @@ int64_t MojoList_index(MojoList *l, int v) {
 }
 int64_t mojo_list_index_str(MojoList *l, const char *v) {
     if (!l) return -1;
+    if (_range_is_lazy_ptr(l)) return -1;
     const char *kinds = mojo_list_get_kinds(l);
     for (int64_t i = 0; i < l->len; i++) {
         char *s = (char *)l->data[i];
@@ -20433,6 +20711,7 @@ int64_t mojo_list_index_str(MojoList *l, const char *v) {
 }
 int64_t mojo_list_index_int(MojoList *l, int64_t v) {
     if (!l) return -1;
+    if (_range_is_lazy_ptr(l)) return _range_index_of_word(l, v);
     for (int64_t i = 0; i < l->len; i++) {
         if (_list_slot_equals_int(l, i, v)) return i;
     }
@@ -20445,6 +20724,7 @@ int64_t mojo_list_index_int(MojoList *l, int64_t v) {
  * a different value). */
 int64_t mojo_list_index_double(MojoList *l, double v) {
     if (!l) return -1;
+    if (_range_is_lazy_ptr(l)) return _range_index_of_double(l, v);
     for (int64_t i = 0; i < l->len; i++) {
         if (_list_slot_equals_double(l, i, v)) return i;
     }
@@ -20455,6 +20735,7 @@ int64_t mojo_list_index_double(MojoList *l, double v) {
  * `(0, "", None, "abc")` answered 0, containers/12_in_tuple_str_dict). */
 int64_t mojo_list_index_none(MojoList *l) {
     if (!l) return -1;
+    if (_range_is_lazy_ptr(l)) return -1;
     for (int64_t i = 0; i < l->len; i++) {
         if (mojo_list_slot_kind(l, i) == 'n') return i;
     }
@@ -20905,6 +21186,9 @@ int64_t mojo_word_slice_step(int64_t w, int has_start, int64_t start,
         if (bx->kind == 'l' || bx->kind == 'p' || bx->kind == 's') w = bx->bits;
         else { mojo_raise_type_error((char *)"object is not sliceable"); return 0; }
     }
+    if (mojo_is_lazy_range(w))
+        return (int64_t)(intptr_t)_range_slice_lazy((void *)(intptr_t)w, has_start,
+                                                    start, has_stop, stop, step);
     if (mojo_is_registered_list(w))
         return (int64_t)(intptr_t)mojo_list_slice_step((MojoList *)(intptr_t)w, has_start,
                                                        start, has_stop, stop, step);
@@ -22337,6 +22621,9 @@ char *mojo_cstr_or_int_str(int64_t v) {
      * elements by mojo_repr_boxed (the arm a set word takes there); the result
      * is a fresh heap string, which mojo_cstr_or_int_release frees. */
     if (mojo_is_registered_set(v)) return mojo_repr_boxed(v);
+    /* A lazy range: `range(start, stop[, step])`, never the decimal of its
+     * address. A fresh heap string, released by the fallthrough below. */
+    if (mojo_is_lazy_range(v)) return mojo_range_repr((void *)(intptr_t)v);
     return _int_str_transient(v);
 }
 
@@ -22494,7 +22781,8 @@ void mojo_cstr_or_int_release(int64_t orig, char *s) {
      * larger than _INT_STR_BLOCK out as an Int key's scratch. Freed outright,
      * like the other two non-integer spellings. */
     if (mojo_is_registered_list(orig) || mojo_is_registered_bytes(orig)
-            || mojo_is_registered_set(orig) || mojo_is_re_match(orig)) { free(s); return; }
+            || mojo_is_registered_set(orig) || mojo_is_re_match(orig)
+            || mojo_is_lazy_range(orig)) { free(s); return; }
     /* Anything else is an ordinary heap string of some other producer's (a
      * content key's repr, a box's repr, a borrowed literal that was copied).
      * Never pooled: `_release_key_text` is the only place that links a block
@@ -23478,24 +23766,32 @@ char *mojo_dict_setdefault_str_kw(MojoDict *d, int64_t kw, char *dflt)
 }
 
 
-/* ── range(): refuse a bound this representation cannot materialize ──────────
+/* ── range(): a materialized list when the bounds fit, a lazy record when
+ * they do not ────────────────────────────────────────────────────────────────
  *
- * `mojo_range`/`mojo_range3` build a real MojoList, so a range VALUE is
- * materialized (a `for i in range(n)` never comes through here — it lowers to
- * a counted C loop — but `r = range(n)` / `r[i]` / `len(r)` do). A bignum
- * bound is an 'I' box, so its WORD is the box's heap address: `range(2**100)`
- * used to read that address as the stop and start appending ~10^17 elements —
- * OOM-killed, or still running at a 20 s timeout, with no answer for the
- * caller (the 2026-12-07 coercion-site sweep, fixed 2026-12-08).
+ * A `for i in range(n)` never comes through here (it lowers to a counted C
+ * loop, with its own bignum mode below); `r = range(n)` / `r[i]` / `len(r)`
+ * do. A bignum bound is an 'I' box, so its WORD is the box's heap address:
+ * `range(2**100)` used to read that address as the stop and start appending
+ * ~10^17 elements — OOM-killed, or still running at a 20 s timeout, with no
+ * answer for the caller (the 2026-12-07 coercion-site sweep, fixed
+ * 2026-12-08 by refusing at this site).
  *
- * The chosen semantics are a REFUSAL at the materialization site: CPython's
- * own range is lazy, but this representation is a list, and CPython raises
- * exactly this error when a range is materialized into one whose length does
- * not fit `Py_ssize_t` (`list(range(2**100))`). Refusing here turns “no answer
- * at all, and the machine pays for the attempt” into a catchable
- * OverflowError with CPython's message. A lazy range object is the other
- * direction the bug doc records; it is a real feature (every consumer of a
- * list-shaped range), not this fix. */
+ * The refusal is now only where CPython itself refuses: at MATERIALIZATION.
+ * `mojo_range`/`mojo_range3` build the existing list-backed value when every
+ * bound is a plain word and the count fits int64_t (unchanged), and a lazy
+ * MojoRange record (see its note beside the listiter registry) when a bound
+ * is an 'I' box or the count does not fit. Indexing and `len()` answer from
+ * the record exactly; `list(r)` and every other materialization goes through
+ * `mojo_range_len`, which raises CPython's OverflowError ("Python int too
+ * large to convert to C ssize_t") when the count does not fit `Py_ssize_t`,
+ * before any element is built. (the bignum coercion-site gaps, part 1;
+ * iteration of a lazy VALUE by a variable `for` is the remaining
+ * consumer family, along with its typed-`bool` len spelling.) */
+/* Normalize one bound that is NOT an 'I' box: a float box is CPython's
+ * TypeError, any other box converts through `mojo_box_int`. The 'I' arm
+ * stays as a refusal for a caller that missed the lazy branch in
+ * `mojo_range`/`mojo_range3` — those check `_bi_word_is_big` first. */
 static int64_t _range_bound_word(int64_t w)
 {
     if (!mojo_is_boxed(w)) return w;
@@ -23536,16 +23832,399 @@ static int64_t _range_count(int64_t start, int64_t stop, int64_t step)
     return (int64_t)n;
 }
 
-void *mojo_range(int64_t start, int64_t stop) {
-    MojoList *l;
-    int64_t n;
-    start = _range_bound_word(start);
-    stop  = _range_bound_word(stop);
-    n = _range_count(start, stop, 1);
-    if (n < 0) {
+/* The exact element count of `range(start, stop, step)` as a WORD (plain
+ * when it fits int64_t, an 'I' box when it does not) — `_range_count`'s
+ * contract without the int64 ceiling, computed on the limb vectors the
+ * bounds may already be. ceil(span / |step|) in the step's direction;
+ * span <= 0 in that direction is the empty range. A zero step is
+ * CPython's ValueError, raised here so `mojo_range_lazy` and every slice
+ * of an existing record share the one check. Ownership follows
+ * `mojo_add_words`: `_bi_of_word` borrows an 'I' box's vector (never
+ * freed) and allocates for a plain word (freed). */
+static int64_t _range_count_word(int64_t start, int64_t stop, int64_t step)
+{
+    MojoBigInt *bs = _bi_of_word(start), *be = _bi_of_word(stop), *bt = _bi_of_word(step);
+    int own_s = !_bi_word_is_big(start);
+    int own_e = !_bi_word_is_big(stop);
+    int own_t = !_bi_word_is_big(step);
+    MojoBigInt *span, *am1, *num, *q, *rem;
+    MojoBigInt astack = *bt;   /* |step|, sharing bt's limbs read-only */
+    MojoBigInt *one;
+    int64_t res;
+    if (bt->sign == 0) {
+        if (own_s) _bi_free(bs);
+        if (own_e) _bi_free(be);
+        if (own_t) _bi_free(bt);
+        mojo_raise_value_error((char *)"range() arg 3 must not be zero");
+        return 0;  /* unreached */
+    }
+    astack.sign = 1;
+    span = bt->sign > 0 ? _bi_sub(be, bs) : _bi_sub(bs, be);
+    if (span->sign <= 0) {
+        _bi_free(span);
+        if (own_s) _bi_free(bs);
+        if (own_e) _bi_free(be);
+        if (own_t) _bi_free(bt);
+        return 0;
+    }
+    one = _bi_from_i64(1);
+    am1 = _bi_sub(&astack, one);
+    _bi_free(one);
+    num = _bi_add(span, am1);
+    _bi_divmod(num, &astack, &q, &rem);
+    res = _bi_result(q);   /* frees q when the count fits the word */
+    _bi_free(rem);
+    _bi_free(num);
+    _bi_free(am1);
+    _bi_free(span);
+    if (own_s) _bi_free(bs);
+    if (own_e) _bi_free(be);
+    if (own_t) _bi_free(bt);
+    return res;
+}
+
+/* `start + idx * step` as a word: plain when it fits, an 'I' box when it
+ * leaves the word — the exact element at INDEX (which may be the count
+ * itself, for a slice's exclusive end). */
+static int64_t _range_elem_word(const MojoRange *r, int64_t idx)
+{
+    return mojo_add_words(r->start, mojo_mul_word(idx, r->step));
+}
+
+void *mojo_range_lazy(int64_t start, int64_t stop, int64_t step)
+{
+    MojoRange *r;
+    int64_t count = _range_count_word(start, stop, step);
+    r = (MojoRange *)malloc(sizeof(MojoRange));
+    if (!r) {
         mojo_raise_overflow_error((char *)"Python int too large to convert to C ssize_t");
         return NULL;  /* unreached */
     }
+    r->magic = (int64_t)MOJO_RANGE_MAGIC;
+    /* The MojoList-alias slots: the exact count when it fits (an inline
+     * `->len` read is then accidentally right), -1/0 when it does not. */
+    if (_bi_word_is_big(count)) {
+        r->len = -1;
+        r->cap = 0;
+    } else {
+        r->len = count;
+        r->cap = count;
+    }
+    r->start = start;
+    r->stop  = stop;
+    r->step  = step;
+    r->count = count;
+    _pr_add(&_reg_range, (uint64_t)(uintptr_t)r);
+    return r;
+}
+
+int64_t mojo_range_len(void *rp)
+{
+    MojoRange *r = (MojoRange *)rp;
+    /* CPython's message, verbatim: len() of a range whose length does not
+     * fit Py_ssize_t. Materializers reach this before building anything. */
+    if (_bi_word_is_big(r->count))
+        mojo_raise_overflow_error((char *)"Python int too large to convert to C ssize_t");
+    return r->count;
+}
+
+int mojo_range_truthy(void *rp)
+{
+    MojoRange *r = (MojoRange *)rp;
+    /* Counts are never negative: a boxed count is a positive overflow. */
+    return _bi_word_is_big(r->count) || r->count != 0;
+}
+
+/* `r[i]` of a lazy range: normalize a negative index against the exact
+ * count word (so `range(2**100)[-1]` answers without ever asking for a
+ * len that fits), refuse out-of-range with CPython's IndexError text, and
+ * compute the element in exact word arithmetic. The index itself may be
+ * an 'I' box (`r[2**100]`), which the word compares absorb. */
+int64_t mojo_range_get(void *rp, int64_t i)
+{
+    MojoRange *r = (MojoRange *)rp;
+    int64_t idx = i;
+    if (mojo_cmp_word(idx, 0) < 0) idx = mojo_add_words(r->count, idx);
+    if (mojo_cmp_word(idx, 0) < 0 || mojo_cmp_word(idx, r->count) >= 0)
+        mojo_raise_index_error((char *)"range object index out of range");
+    return _range_elem_word(r, idx);
+}
+
+/* The index of `v` in a lazy range, as a fresh BigInt the caller frees —
+ * or NULL when `v` is not a member: (v - start) must be an exact multiple
+ * of step whose quotient is a valid index. A bool needle is its 0/1;
+ * every other boxed kind (a float is handled by the callers through
+ * `_range_contains_double` / `_range_index_of_double`) is not an int and
+ * matches nothing, which is also what keeps a string pointer's bits from
+ * being read as an arithmetic operand. The ONE quotient computation
+ * behind both `in` and `range.index`, so the two cannot disagree. */
+static MojoBigInt *_range_index_bi(void *rp, int64_t v)
+{
+    MojoRange *r = (MojoRange *)rp;
+    MojoBigInt *bd, *bt, *bc, *q, *rem;
+    int own_d, own_t, own_c, ok;
+    int64_t delta;
+    if (mojo_is_boxed(v)) {
+        MojoBox *bx = (MojoBox *)(intptr_t)v;
+        if (bx->kind == 'b' || bx->kind == 'v') v = bx->bits;
+        else if (bx->kind != 'I') return NULL;
+    } else if (mojo_is_registered_list(v) || mojo_is_registered_dict(v)
+               || mojo_is_registered_set(v) || mojo_is_registered_bytes(v)
+               || mojo_is_lazy_range(v) || mojo_boxed_is_str(v)) {
+        /* An unboxed POINTER word (a string, container or range value
+         * arriving through an untyped slot): its address is not an integer
+         * operand, whatever its magnitude against the bounds. */
+        return NULL;
+    }
+    delta = mojo_sub_words(v, r->start);
+    bd = _bi_of_word(delta);
+    bt = _bi_of_word(r->step);
+    bc = _bi_of_word(r->count);
+    own_d = !_bi_word_is_big(delta);
+    own_t = !_bi_word_is_big(r->step);
+    own_c = !_bi_word_is_big(r->count);
+    _bi_divmod(bd, bt, &q, &rem);
+    ok = rem->sign == 0 && q->sign >= 0 && _bi_cmp_abs(q, bc) < 0;
+    _bi_free(rem);
+    if (own_d) _bi_free(bd);
+    if (own_t) _bi_free(bt);
+    if (own_c) _bi_free(bc);
+    if (!ok) {
+        _bi_free(q);
+        return NULL;
+    }
+    return q;
+}
+
+/* `v in range(...)`: a float needle goes through the exact double
+ * spelling; every other word asks `_range_index_bi` for its quotient. */
+static int _range_contains_word(void *rp, int64_t v)
+{
+    MojoBigInt *q;
+    if (mojo_is_boxed(v) && ((MojoBox *)(intptr_t)v)->kind == 'd')
+        return _range_contains_double(rp, mojo_box_double(v));
+    q = _range_index_bi(rp, v);
+    if (!q) return 0;
+    _bi_free(q);
+    return 1;
+}
+
+/* `dv in lazy range` for the typed contains spellings, whose needle is a
+ * bare C double rather than a word. Only a finite integral float can equal
+ * an int element, and it must convert EXACTLY: `_bi_of_word`'s `(int64_t)`
+ * cast on a double saturates outside ±2^63 (the `int(float)` bug
+ * `mojo_int_of_double` exists to fix), so the conversion goes through that
+ * helper. inf/NaN match nothing — CPython: `float('inf') in range(5)` is
+ * False, not an error. */
+static int _range_contains_double(void *rp, double dv)
+{
+    if (isnan(dv) || isinf(dv)) return 0;
+    if (dv != trunc(dv)) return 0;
+    return _range_contains_word(rp, mojo_int_of_double(dv));
+}
+
+/* A bounds-only MojoRange on the stack, for `needle in range(...)` spelled
+ * at the COMPILE site (emit_exprs._lower_in_range), where no range VALUE
+ * is ever built: the bounds are normalized exactly as `mojo_range3`
+ * normalizes them (a float box is the TypeError, a zero step the
+ * ValueError from `_range_count_word`), and the membership arithmetic is
+ * `_range_contains_word`'s — the same quotient a built lazy range answers
+ * with, so `x in range(a, b, s)` and `x in range(a, b, s)`-as-a-value can
+ * never disagree. The record is never registered (its count is recomputed
+ * per test), so nothing here can be freed twice or swept. */
+static MojoRange _range_bounds_tmp(int64_t start, int64_t stop, int64_t step)
+{
+    MojoRange tmp;
+    tmp.magic = (int64_t)MOJO_RANGE_MAGIC;
+    tmp.start = _bi_word_is_big(start) ? start : _range_bound_word(start);
+    tmp.stop  = _bi_word_is_big(stop) ? stop : _range_bound_word(stop);
+    tmp.step  = _bi_word_is_big(step) ? step : _range_bound_word(step);
+    tmp.count = _range_count_word(tmp.start, tmp.stop, tmp.step);
+    if (_bi_word_is_big(tmp.count)) {
+        tmp.len = -1;
+        tmp.cap = 0;
+    } else {
+        tmp.len = tmp.count;
+        tmp.cap = tmp.count;
+    }
+    return tmp;
+}
+
+int mojo_range_contains_words(int64_t start, int64_t stop, int64_t step, int64_t v)
+{
+    MojoRange tmp = _range_bounds_tmp(start, stop, step);
+    return _range_contains_word(&tmp, v);
+}
+
+int mojo_range_contains_double_words(int64_t start, int64_t stop, int64_t step, double dv)
+{
+    MojoRange tmp = _range_bounds_tmp(start, stop, step);
+    return _range_contains_double(&tmp, dv);
+}
+
+/* `range.index(v)`: the member's index, or -1 when `v` is not a member
+ * (the callers raise CPython's ValueError on -1). The int64_t return
+ * cannot SPELL an index past ±2^63 — CPython returns the exact bignum —
+ * so that one case raises the len() OverflowError rather than answering
+ * a truncated index. */
+static int64_t _range_index_of_word(void *rp, int64_t v)
+{
+    MojoBigInt *q;
+    int ok;
+    int64_t idx;
+    if (mojo_is_boxed(v) && ((MojoBox *)(intptr_t)v)->kind == 'd')
+        return _range_index_of_double(rp, mojo_box_double(v));
+    q = _range_index_bi(rp, v);
+    if (!q) return -1;
+    idx = _bi_to_i64(q, &ok);
+    _bi_free(q);
+    if (!ok)
+        mojo_raise_overflow_error((char *)"Python int too large to convert to C ssize_t");
+    return idx;
+}
+
+static int64_t _range_index_of_double(void *rp, double dv)
+{
+    if (isnan(dv) || isinf(dv)) return -1;
+    if (dv != trunc(dv)) return -1;
+    return _range_index_of_word(rp, mojo_int_of_double(dv));
+}
+
+/* Sequence equality, CPython's range rule: equal counts, and (for a
+ * non-empty range) equal first and last elements — for an arithmetic
+ * progression that fixes the step. A lazy range equals no list. */
+static int _range_eq_lazy(MojoList *a, MojoList *b)
+{
+    MojoRange *ra, *rb;
+    int64_t last_a, last_b, idx;
+    if (!_range_is_lazy_ptr(a) || !_range_is_lazy_ptr(b)) return 0;
+    ra = (MojoRange *)a;
+    rb = (MojoRange *)b;
+    if (mojo_cmp_word(ra->count, rb->count) != 0) return 0;
+    if (mojo_cmp_word(ra->count, 0) == 0) return 1;
+    if (mojo_cmp_word(ra->start, rb->start) != 0) return 0;
+    idx = mojo_sub_words(ra->count, 1);
+    last_a = _range_elem_word(ra, idx);
+    last_b = _range_elem_word(rb, idx);
+    return mojo_cmp_word(last_a, last_b) == 0;
+}
+
+/* CPython's repr: `range(start, stop)` with the step spelled only when it
+ * is not 1. Each bound is a word, so `mojo_repr_int`'s boxed spelling is
+ * the exact decimal. */
+static char *_range_repr_lazy(MojoList *l)
+{
+    MojoRange *r = (MojoRange *)l;
+    char *s1 = mojo_repr_int(r->start);
+    char *s2 = mojo_repr_int(r->stop);
+    char *buf = mojo_str_cat_free(strdup("range("), s1);
+    free(s1);
+    buf = mojo_str_cat_free(buf, ", ");
+    buf = mojo_str_cat_free(buf, s2);
+    free(s2);
+    if (mojo_cmp_word(r->step, 1) != 0) {
+        char *s3 = mojo_repr_int(r->step);
+        buf = mojo_str_cat_free(buf, ", ");
+        buf = mojo_str_cat_free(buf, s3);
+        free(s3);
+    }
+    return mojo_str_cat_free(buf, ")");
+}
+
+/* The public spelling of `_range_repr_lazy`, for the repr walkers the
+ * compiler emits into each module (`_mojo_repr_list`,
+ * `_mojo_generic_elem_repr` in module_gen.py): they meet a lazy range as a
+ * `MojoList *` / word that is not a registered list, and without this arm
+ * they walked the record's alias slots as a materialized list (or printed
+ * its address as a decimal). Returns a fresh heap string, like
+ * `_mojo_repr_list` itself — the caller owns it. */
+char *mojo_range_repr(void *rp)
+{
+    return _range_repr_lazy((MojoList *)rp);
+}
+
+/* The materialized list form, through the intercepted len/get pair: an
+ * overflow count refuses in `mojo_range_len` before the loop, which is
+ * exactly `list(r)`'s CPython answer; a fitting count builds the exact
+ * elements as words (plain or boxed, per element). */
+static MojoList *_range_materialize(MojoList *l)
+{
+    MojoRange *r = (MojoRange *)l;
+    MojoList *out = mojo_list_new();
+    int64_t n = mojo_range_len(r);
+    for (int64_t i = 0; i < n; i++)
+        mojo_list_append_int(out, _range_elem_word(r, i));
+    mojo_list_set_kinds_uniform(out, MOJO_KIND_INT);
+    return out;
+}
+
+static int64_t _range_clamp_word(int64_t v, int64_t lo, int64_t hi)
+{
+    if (mojo_cmp_word(v, lo) < 0) return lo;
+    if (mojo_cmp_word(v, hi) > 0) return hi;
+    return v;
+}
+
+/* `r[a:b:c]` of a lazy range: another lazy range. The slice indices are
+ * normalized against the count WORD (Python slice semantics in each
+ * direction: negative bounds add the count, then clamp), and the result
+ * is the range from element(lo) to element(hi) stepping by step*c — the
+ * exclusive end element(hi) is the one-past value the arithmetic already
+ * gives, including element(-1) for a reversed slice's omitted stop. An
+ * empty selection is built empty at element(lo) rather than trusting the
+ * val(lo)..val(hi) span to come out empty in the step's direction. */
+static MojoList *_range_slice_lazy(void *rp, int has_start, int64_t start,
+                                   int has_stop, int64_t stop, int64_t step)
+{
+    MojoRange *r = (MojoRange *)rp;
+    int64_t C = r->count;
+    int64_t lo, hi, vlo, vhi, nstep;
+    int empty;
+    if (mojo_cmp_word(step, 0) > 0) {
+        lo = has_start ? start : 0;
+        if (mojo_cmp_word(lo, 0) < 0) lo = mojo_add_words(C, lo);
+        lo = _range_clamp_word(lo, 0, C);
+        hi = has_stop ? stop : C;
+        if (has_stop && mojo_cmp_word(hi, 0) < 0) hi = mojo_add_words(C, hi);
+        hi = _range_clamp_word(hi, 0, C);
+        empty = mojo_cmp_word(lo, hi) >= 0;
+    } else {
+        int64_t last = mojo_sub_words(C, 1);
+        lo = has_start ? start : last;
+        if (has_start && mojo_cmp_word(lo, 0) < 0) lo = mojo_add_words(C, lo);
+        lo = _range_clamp_word(lo, -1, last);
+        hi = has_stop ? stop : -1;
+        if (has_stop && mojo_cmp_word(hi, 0) < 0) hi = mojo_add_words(C, hi);
+        hi = _range_clamp_word(hi, -1, last);
+        empty = mojo_cmp_word(lo, hi) <= 0;
+    }
+    vlo = mojo_cmp_word(lo, 0) < 0 ? r->start : _range_elem_word(r, lo);
+    if (empty) {
+        vhi = vlo;
+    } else if (mojo_cmp_word(hi, 0) < 0) {
+        vhi = mojo_sub_words(r->start, r->step);   /* element(-1) */
+    } else {
+        vhi = _range_elem_word(r, hi);
+    }
+    nstep = mojo_mul_word(r->step, step);
+    return (MojoList *)mojo_range_lazy(vlo, vhi, nstep);
+}
+
+void *mojo_range(int64_t start, int64_t stop) {
+    MojoList *l;
+    int64_t n;
+    /* A bignum bound builds the lazy record; the OTHER bound still goes
+     * through `_range_bound_word` so a float bound is CPython's TypeError
+     * here, not a lazy record carrying a float word. */
+    if (_bi_word_is_big(start) || _bi_word_is_big(stop)) {
+        if (!_bi_word_is_big(start)) start = _range_bound_word(start);
+        if (!_bi_word_is_big(stop)) stop = _range_bound_word(stop);
+        return mojo_range_lazy(start, stop, 1);
+    }
+    start = _range_bound_word(start);
+    stop  = _range_bound_word(stop);
+    n = _range_count(start, stop, 1);
+    if (n < 0) return mojo_range_lazy(start, stop, 1);
     l = mojo_list_new();
     for (int64_t i = start; i < stop; i++)
         mojo_list_append_int(l, i);
@@ -23590,9 +24269,59 @@ static void _range_append_big_step(MojoList *l, int64_t start, int64_t stop,
     }
 }
 
+/* ── counted `for` over range(): the bignum mode ────────────────────────────
+ *
+ * A range-for (emit_loops._gen_for_range) is a counted loop over int64 words.
+ * A bound that is an unbounded int is an 'I' box, so its WORD is a heap
+ * address: the plain int64 compare and add then run on pointers, and the loop
+ * visits garbage (`for i in range(2**100): break` was fine only because the
+ * first iteration happens before any compare; `range(2**100, 2**100+3)` ran
+ * ~4e9 iterations). CPython's range iterates lazily and exactly, so the loop
+ * decides ONCE at entry whether any bound is an unbounded int
+ * (`mojo_range_is_big`); when it is, the counter is a word that may be a
+ * box and every compare and step goes through the exact word arithmetic
+ * (`mojo_cmp_word` / `mojo_add_words`). A plain loop never calls these, so a
+ * range whose bounds all fit the word keeps the int64 loop unchanged. */
+int mojo_range_is_big(int64_t start, int64_t stop, int64_t step)
+{
+    return _bi_word_is_big(start) || _bi_word_is_big(stop) || _bi_word_is_big(step);
+}
+
+/* 1 while the counter `cur` is still inside [.., stop) for a positive step
+ * (or (stop, ..] for a negative one). CPython's answer for a zero step is
+ * ValueError, raised here rather than looping forever. */
+int mojo_range_big_more(int64_t cur, int64_t stop, int64_t step)
+{
+    int s = mojo_cmp_word(step, 0);
+    if (s == 0) {
+        mojo_raise_value_error((char *)"range() arg 3 must not be zero");
+        return 0;  /* unreached */
+    }
+    return s > 0 ? mojo_cmp_word(cur, stop) < 0 : mojo_cmp_word(cur, stop) > 0;
+}
+
+/* The next counter value: exact, and a box once the sum leaves the word. */
+int64_t mojo_range_big_next(int64_t cur, int64_t step)
+{
+    return mojo_add_words(cur, step);
+}
+
 void *mojo_range3(int64_t start, int64_t stop, int64_t step) {
     MojoList *l;
     int64_t n;
+    /* A bignum start/stop builds the lazy record (a bignum step rides
+     * along as its word, and a zero step still raises in the count). The
+     * non-bignum arguments normalize first, so a float argument is
+     * CPython's TypeError here. A bignum STEP alone keeps the exact
+     * materialized walk below: its count over plain bounds is at most
+     * two elements, and `list(range(0, 10, 2**100))` has always answered
+     * `[0]` that way. */
+    if (_bi_word_is_big(start) || _bi_word_is_big(stop)) {
+        if (!_bi_word_is_big(start)) start = _range_bound_word(start);
+        if (!_bi_word_is_big(stop)) stop = _range_bound_word(stop);
+        if (!_bi_word_is_big(step)) step = _range_bound_word(step);
+        return mojo_range_lazy(start, stop, step);
+    }
     start = _range_bound_word(start);
     stop  = _range_bound_word(stop);
     if (mojo_is_boxed(step)) {
@@ -23611,10 +24340,7 @@ void *mojo_range3(int64_t start, int64_t stop, int64_t step) {
         step = mojo_box_int(step);
     }
     n = _range_count(start, stop, step);
-    if (n < 0) {
-        mojo_raise_overflow_error((char *)"Python int too large to convert to C ssize_t");
-        return NULL;  /* unreached */
-    }
+    if (n < 0) return mojo_range_lazy(start, stop, step);
     l = mojo_list_new();
     if (step > 0) {
         for (int64_t i = start; i < stop; i += step)
@@ -23629,6 +24355,10 @@ void *mojo_range3(int64_t start, int64_t stop, int64_t step) {
 
 void *mojo_reversed(void *iterable) {
     MojoList *src = (MojoList *)iterable;
+    /* `reversed(r)` materializes in this runtime (it returns a list), so a
+     * lazy range materializes first — its len refuses when the count does
+     * not fit, before any element is built. */
+    if (_range_is_lazy_ptr(src)) src = _range_materialize(src);
     MojoList *dst = mojo_list_copy(src);
     mojo_list_reverse(dst);
     return dst;
@@ -24342,6 +25072,7 @@ int64_t mojo_len_word(int64_t v)
         mojo_raise_type_error((char *)"object has no len()");
         return 0;
     }
+    if (mojo_is_lazy_range(v)) return mojo_range_len((void *)(intptr_t)v);
     if (mojo_is_registered_list(v)) return mojo_list_len((MojoList *)(intptr_t)v);
     if (mojo_is_registered_dict(v)) return mojo_dict_len((MojoDict *)(intptr_t)v);
     if (mojo_is_registered_set(v)) return mojo_set_len((MojoSet *)(intptr_t)v);
@@ -25751,6 +26482,7 @@ int64_t mojo_re_m_group(int64_t mh, int64_t g)
 char *mojo_repr_word(int64_t v)
 {
     if (mojo_is_registered_interp(v)) return mojo_interpolation_repr((MojoTStrInterpolation *)(intptr_t)v);
+    if (mojo_is_lazy_range(v)) return mojo_range_repr((void *)(intptr_t)v);
     if (mojo_is_re_match(v)) return mojo_re_match_repr(v);
     if (mojo_is_registered_bytes(v)) return mojo_bytes_repr((MojoBytes *)(intptr_t)v);
     if (!mojo_is_boxed(v) && mojo_boxed_is_str(v)) return mojo_repr_str((char *)(intptr_t)v);

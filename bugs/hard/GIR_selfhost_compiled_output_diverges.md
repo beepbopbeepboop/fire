@@ -708,6 +708,63 @@ recurs, capture `log show --predicate 'process == "kernel"'` for the minute of t
    registry/address reuse), so its first step is the arena and the `free` dispatch with collection disabled and
    `test_runtime_diff.py` / the bootstrap byte-identity check green, then collection behind an env switch.
 
+## Status 2026-12-10b (the self-hosted compiler runs: 155 of 293 corpus programs byte-identical)
+
+`fire.py build fire.py` now links in link mode (12 min warm, 27 MB `mojoc`) and the binary compiles.
+The measurement is `--dump-full` of each program in `tools/pydiff_ok.txt` by the binary against
+`python3 fire.py --dump-full`, `cmp` on the `.ci` (run from a directory that does NOT contain the
+program: the binary's `_SELFHOST_DIR` is its cwd, so a program beside it is taken for compiler source).
+Series: 8 same -> 17 -> **155 same / 110 differ / 28 crash** (293 programs).
+
+Fixed on the way (each found by a 3-line program, not the closure): `-fgimple` externs spelled with the
+definer's class in a shared translation unit (`module_gen`, `funcs_shared._upgrade_home_struct_*`);
+`--emit`/`--sanitize` erased-None (`fire.py`, `driver.py`); `_generator_api_for_call` result tested
+`is not None` (a plain call took the generator path); the constant folder's boxed None became the
+literal `NoneLL` (`_const_int_fold_text`); the type solver read `STy` fields through the dynamic
+getattr table (typed returns/params in `mojo/tsolve`, `Solution.prog: Program`).
+
+Remaining, measured on the 155/110/28 run: crashes `AttributeError: bit_length` x13, `copy.deepcopy`
+not compiled in x4, `tsolve: no fixpoint` x3, `object is not subscriptable` x1. Smallest diffs (2-6
+lines) are all the `Type` wall below.
+
+**The `Type` wall, tried again and reverted (commit 4f63488ff, reverted by 3fda802e8).** A NAME import
+`from mojo.ir.types import Type as _GirType` in `mojo/middle/types.py` + `emit_infra.py` (so `isinstance`
+is true) with typed `_tname/_tptr/_tstar` readers links fine, but EVERY program then segfaults at startup
+in `ast_rewriter_build_trie` (`_list_raw_push` on a string pointer) before any `Type` is touched: the new
+import changes module initialization order in the linked binary and an `ast_rewriter` global list is not
+initialised yet. So the next step is not more typing: either keep the import out of `types.py` (put the
+`isinstance` discriminator in a leaf module that nothing in the init chain depends on), or stop storing
+`Type` in `_actual_types` / `_elem_types` for the compiled path (they are declared `dict[str, str]`).
+Probe: `r.xs = []; r.xs.append(E(..)); print(r.xs[1].amount)` -> `_t.amount` where Python emits `_t->amount`.
+
+## Status 2026-12-10 (the compiler closure compiles module by module: 90 of 90; the second bootstrap is not built yet)
+
+Measured with `fire.py dylib` semantics (`build_stdlib_dylib.build`, CAS-cached, one module per
+process, 6 at a time): the 90 modules of the self-host closure each build to an object on their own
+in about 4 min warm / 15 min cold (it was 62 of 90 at the start of the day). What landed
+(commits 39f1bc3c1..e75722029 on gir-perf2, merged to master):
+
+- Symbols: a module under a package is qualified by its package path (`mojo/middle/types.py` is
+  `mojo_middle_types`), so definer, call site and extern stub agree; a function-local
+  `from X import f` records the call's C symbol for the end-of-module extern; a project sibling's
+  export entry is rebuilt from the definer's parse so unannotated parameters hash the same.
+- Imported Python classes: an importer re-parses the home module, so a class whose fields are
+  `self.x: T = v` in `__init__` has NO fields there. `py_class_init_fields` derives the layout when
+  every stored field is annotated; otherwise the old behaviour. 107 closure classes are NOT
+  derivable; annotating them (plus a lint) is the remaining work for typed access across modules.
+- Container-kind guesses by field name coerce instead of refusing (`_guessed_container_reads`).
+- `build_stdlib_dylib` runs the A3 generator lowering for `.py` modules, so no C++20 coroutine
+  definitions are left that this path cannot link (elaborate, myinterpreter were the last two).
+  `MOJO_DYLIB_RELAXED=1` (stub unsupported generators instead of refusing) is no longer needed.
+- Two whole-program link failures found by `fire.py build fire.py` and fixed: `_gmm_sms_key`
+  parameter types, and a generator's bare name shadowing `coro._walk` (master fixed it too).
+
+Not done: (1) the second bootstrap (link the 90 objects into one dylib + a `fire.py` driver, run
+tiny programs against CPython); `fire.py dylib <90 files>` is serial and timed out at 40 min, so use
+the per-module parallel loop and link the objects. `--link-dylib` is formal-only. (2) the
+self-hosted solver `AttributeError: key` has not been re-run since these fixes. (3) a full
+`--dump-full` has still not finished.
+
 ## Status 2026-12-09 (a conservative GC is always on; the unpack ValueError is fixed; the full dump has not finished yet)
 
 - **Landed (see `doc/GC.md`):** the conservative mark-sweep collector (`runtime/fire_gc.inc`), on by default (`MOJO_GC=0` off).

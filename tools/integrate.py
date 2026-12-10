@@ -546,7 +546,14 @@ def land_doc(name, t, reason, detail=""):
     if sha:
         C.git("update-ref", C.ARCHIVE_REF + t["branch"], sha, cwd=C.MAIN, check=False)
     stamp = time.strftime("%F %T")
-    entry = "- %s: %s (%s)%s\n" % (stamp, reason, branch_age(t), ("\n  " + detail.strip().replace("\n", "\n  ")) if detail.strip() else "")
+    # The Status entry's detail gets the same sanitize as the summary below, on BOTH paths (a new
+    # doc and an append to an existing one): `hand_to_land_doc` puts the merge's conflicting-file
+    # paths in it, and a modify/delete conflict names a doc master has already deleted -- written
+    # verbatim, that path is a dangling citation from the entry's first commit, and a brand-new
+    # LAND doc's 0 ratchet ceiling makes doc-refs red on arrival. A citation that resolves is
+    # left alone, so a conflicting file that still exists keeps its path.
+    import dangling_doc_refs as DDR  # lazy: see the summary sanitize below
+    entry = "- %s: %s (%s)%s\n" % (stamp, reason, branch_age(t), ("\n  " + DDR.sanitize_text(detail.strip()).replace("\n", "\n  ")) if detail.strip() else "")
     if os.path.exists(p):
         with open(p) as f:
             body = f.read()
@@ -555,7 +562,6 @@ def land_doc(name, t, reason, detail=""):
         with open(p, "w") as f:
             f.write(body.rstrip("\n") + "\n" + entry)
     else:
-        import dangling_doc_refs as DDR  # lazy: its checked_run -> build_config -> module_loader chain imports the compiler; the integrator needs it only when it files a doc
         # The task summary quotes the worker's task file, which names the bug doc as `bugs/<doc>.md`; when the
         # branch being filed is the fix, that doc has already been deleted, and the citation would be dangling
         # from the doc's first commit (a brand-new file has a 0 ceiling in the doc-refs ratchet). Sanitize it:

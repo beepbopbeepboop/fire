@@ -43,7 +43,7 @@ STEMS = ("wide_expr", "list_literal_index")
 #: has no peels, so its peel counts stay 0 and its numbers are part 3's.
 PINNED = {
     "wide_expr": {
-        "chars": 488716,
+        "chars": 525225,
         "hval": 5,
         "hmem": 155,
         "hs": 178,

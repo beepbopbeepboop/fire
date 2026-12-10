@@ -1022,6 +1022,11 @@ def _reset_func(gen, body: list = None, params: list = None,
     # `None` at every read (a membership needle). Per function, for the same
     # reason.
     gen._none_only_names = None
+    # Lazily filled by `emit_exprs.refs_only_locals`: the locals whose every
+    # binding is provably None or a reference (stage 5c rule 1), so the bare
+    # 0 word in the slot IS None and print/str spell it None. Per function,
+    # for the same reason.
+    gen._refs_only_names = None
     # Flow-sensitive None tracking: for each local, whether it's definitely None
     # at the current program point (join points merge states).
     gen._flow_none_state = {}
@@ -1232,6 +1237,7 @@ class FuncState:
         self.fs_tagged_opt_read: object = None
         self.fs_none_bound_names: object = None
         self.fs_none_only_names: object = None
+        self.fs_refs_only_names: object = None
         self.fs_flow_none_state: object = None
         self.fs_dict_val_types: dict = {}
         self.fs_dict_key_types: dict = {}
@@ -1362,6 +1368,7 @@ def save_func_state(gen) -> FuncState:
     st.fs_tagged_opt_read = gen._tagged_opt_read
     st.fs_none_bound_names = gen._none_bound_names
     st.fs_none_only_names = gen._none_only_names
+    st.fs_refs_only_names = gen._refs_only_names
     st.fs_flow_none_state = dict(gen._flow_none_state or {})
     st.fs_dict_val_types = gen._dict_val_types
     st.fs_dict_key_types = gen._dict_key_types
@@ -1502,6 +1509,7 @@ def restore_func_state(gen, st: FuncState) -> None:
     gen._tagged_opt_read = st.fs_tagged_opt_read
     gen._none_bound_names = st.fs_none_bound_names
     gen._none_only_names = st.fs_none_only_names
+    gen._refs_only_names = st.fs_refs_only_names
     gen._flow_none_state = dict(st.fs_flow_none_state or {})
     gen._dict_val_types = st.fs_dict_val_types
     gen._dict_key_types = st.fs_dict_key_types
@@ -2742,6 +2750,12 @@ class EmitFrame:
         self.gctx_bases: list = []
         self.gctx_vs: list = []
         self.teardown_done: bool = False
+        # True while this frame's protected region is still on the exception
+        # stack when its body runs, so an exit must `mojo_exc_pop` it. False
+        # for an except-handler body: the landing at `bb_exc` already popped
+        # the try's region before the handler runs, and a second pop per
+        # return walks `_mojo_exc_top` one level too low on every call.
+        self.region_open: bool = True
 
 
 def new_emit_frame(kind: str) -> EmitFrame:
@@ -2797,8 +2811,10 @@ def _emit_cf(gen, kind: str, line: str, val: str, level: int) -> None:
         # much as falling off the end of it does: it must pop the
         # exception stack (_mojo_exc_top) like the normal-exit path, or a
         # whole compiler run creeps `_mojo_exc_top` past the end of
-        # `_mojo_exc_stack[MOJO_EXC_STACK_MAX]`.
-        _emit_raw(gen, "  mojo_exc_pop ();")
+        # `_mojo_exc_stack[MOJO_EXC_STACK_MAX]`. A frame whose region was
+        # already left (`region_open` False) must not pop it again.
+        if fr.region_open:
+            _emit_raw(gen, "  mojo_exc_pop ();")
         if fr.bb_finally != '':
             _emit_cf(gen, 'goto', f"  goto {fr.bb_finally};", fr.bb_finally, level - 1)
         else:
@@ -11048,12 +11064,17 @@ def emit_set_probe_struct(gen, fname: str, set_val: str, ctype, val,
     ops = set_struct_elem_operands(gen, ctype, val)
     if ops is None:
         return False
-    eq_operand, hashv, _repr_operand, type_name = ops
+    eq_operand, hashv, repr_operand, type_name = ops
+    args = [('MojoSet *', set_val), ('void *', val),
+            ('int64_t', hashv), ('char *', type_name),
+            ('void *', eq_operand)]
+    # `remove` is the one probe whose miss RAISES, and CPython's KeyError names
+    # the value asked for, so it also takes the element-repr shim (the runtime
+    # applies it to the probe value). contains/discard never raise on a miss.
+    if fname == 'remove':
+        args.append(('void *', repr_operand))
     gen._emit_call('int' if fname == 'contains' else 'void', result_var,
-                   f'mojo_set_{fname}_struct',
-                   [('MojoSet *', set_val), ('void *', val),
-                    ('int64_t', hashv), ('char *', type_name),
-                    ('void *', eq_operand)])
+                   f'mojo_set_{fname}_struct', args)
     return True
 
 

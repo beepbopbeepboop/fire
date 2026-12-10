@@ -903,12 +903,10 @@ def _gen_stmt_VarDecl(gen, node):
             _fw_seed = False
             if (isinstance(node.type_ann, str)
                     and _as_str(node.type_ann) in _gex_fw._FW_INT_DTYPE_ANN):
-                _cv = _gex_fw._eval_const_int_fold(gen, node.value)
+                _cv = _gex_fw._const_int_fold_text(gen, node.value)
                 _fw_seed = (v in gen._fw_temps
                             or _gex_fw._fw_store_evidence(gen, node.value, v)
-                            or (_cv is not None and isinstance(_cv, int)
-                                and not isinstance(_cv, bool)
-                                and -0x8000000000000000 <= _cv <= 0x7FFFFFFFFFFFFFFF))
+                            or _cv != '')
             else:
                 _fw_seed = _gex_fw._fw_store_evidence(gen, node.value, v)
                 if not _fw_seed:
@@ -925,10 +923,8 @@ def _gen_stmt_VarDecl(gen, node):
                     # shadows, loop/branch stores, walrus and comprehension
                     # targets all put the count at 2 or mark the name
                     # ineligible (`boundnames.single_store_names`).
-                    _cv = _gex_fw._eval_const_int_fold(gen, node.value)
-                    if (_cv is not None and isinstance(_cv, int)
-                            and not isinstance(_cv, bool)
-                            and -0x8000000000000000 <= _cv <= 0x7FFFFFFFFFFFFFFF
+                    _cv = _gex_fw._const_int_fold_text(gen, node.value)
+                    if (_cv != ''
                             and _as_str(node.name)
                             in _gex_fw._fw_single_store_names(gen)):
                         # The TWO-SET design: the mark goes to
@@ -1700,7 +1696,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             _dst = gen._ensure_local(_self_t, 'self')
             _sv = gen._new_temp(_self_t)
             gen._safe_coerce_emit(_as_str(_rv_t), _self_t, _rv_v, _sv)
-            gen._emit(f'  *{_dst} = *{_sv};')
+            build.assign(gen, f'*{_dst}', f'*{_sv}')
             return
     if _lower_out_param_store(gen, node):
         return
@@ -2207,6 +2203,28 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         _untyped_elem_box = (isinstance(node.value, gimple_ctypes.SubscriptExpr)
                              and gimple_ctypes.TypeLattice.is_word(vtype)
                              and gen._word_bind_box(v) and gen._word_is_dyn(v))
+        # Will THIS store land in the module-global field? The same three
+        # shapes the two global-store branches below route on (toplevel,
+        # a `global` declaration in this function, and BUG-2026-018's
+        # bare-name write to an own global no local shadows), decided NOW,
+        # before the keep-box arm below can declare a shadowing local and
+        # change the answer.
+        _will_global_store = (
+            _as_str(tname) in gen._global_var_types
+            and (gen._in_toplevel_gen
+                 or tname in gen._func_declared_globals
+                 or (tname not in gen.var_types
+                     and getattr(gen, '_global_to_module', {}).get(tname) in (
+                         None, (gen.module_name if len(gen.module_name) > 0 else "root")))))
+        # A box-holding global destination keeps the box: unwrapping a None
+        # box with `mojo_box_word` below stores the bare word 0 in the
+        # field, and every later read (now marked a box read by the seeded
+        # `_box_global_names`) would spell that 0 as its own bits — a plain
+        # `x = None` into a toplevel box global, a `global x; x = None`, or
+        # the BUG-2026-018 bare-name form all printed `0`
+        # (CODEGEN_none_literal_unboxed_positions remainders 1 and 2).
+        _box_global_dest = (_will_global_store
+                            and _as_str(tname) in getattr(gen, '_box_global_names', ()))
         _keep_tagged_box = (gimple_ctypes.TypeLattice.is_word(vtype)
                             and (gen._word_bind_tagged(v)
                                  or _for_copy or _call_tagged or _untyped_elem_box)
@@ -2214,7 +2232,8 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                             and (_call_tagged or _untyped_elem_box or _tern_none_rhs
                                  or _as_str(tname) in getattr(gen, '_tuple_none_targets', ())
                                  or ginf.tagged_next_bind_name(gen, _as_str(tname))
-                                 or ginf.tagged_recv_name(gen, _as_str(tname))))
+                                 or ginf.tagged_recv_name(gen, _as_str(tname))
+                                 or (_box_global_dest and gen._word_bind_box(v))))
         # A MIXED name (`x = 0` beside `x = v` over a tagged generator) is a
         # box-holding local too, so every int64 store into it must be a box:
         # a plain value is boxed here (`mojo_box_int`), and the local keeps
@@ -2285,6 +2304,26 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             _decl_t_before is not None
             and gimple_ctypes.TypeLattice.ends_in_star(str(_decl_t_before))
             and not (gimple_ctypes.TypeLattice.is_const_cstr(_decl_t_before) or gimple_ctypes.TypeLattice.is_cstr(_decl_t_before)))
+        if (_unboxable_ptr and not _box_holding
+                and gen._is_none_literal(node.value)):
+            # A DIRECT `x = None` into a pointer-declared name is the NULL
+            # spelling in that slot, not a tagged-generator claim on it:
+            # `_lower_NoneLiteral`'s temp is bind-tagged (the word-destination
+            # keep-box rule above needs that), but a `MojoList *` slot cannot
+            # hold the box, and the name's other stores (`args = dec.args`
+            # beside `args = None` in `Parser._validate_align_decorators`)
+            # stopped the whole module
+            # compiling at the refusal below. Replace the value with the
+            # plain word 0 the pre-boxing lowering emitted (`info = 0LL`):
+            # the store coerces it to the NULL pointer, exactly as before,
+            # and a word-typed destination never reaches here (`_var_of`
+            # above already refused keep-box for a pointer declaration).
+            # A pointer GLOBAL field needs no conversion: its branches
+            # below route through `_safe_coerce_emit`, which unwraps a
+            # boxed word to 0 before casting to the pointer type.
+            v = gen._new_val('int64_t', '0')
+            vtype = 'int64_t'
+            _tagged_bind = False
         if _tagged_bind and _unboxable_ptr and not _box_holding:
             raise RuntimeError(
                 f"{tname!r}: a name bound to a container or pointer value "
@@ -2300,7 +2339,22 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             raise RuntimeError(
                 f"internal: copy of a tagged for-loop target into {tname!r} "
                 f"did not keep the box (source {_copy_src!r})")
-        if _keep_tagged_box:
+        if _keep_tagged_box and _will_global_store:
+            # A store into a module GLOBAL keeps the box in the global's own
+            # field (the global-store branch below writes it). `_will_
+            # global_store` covers the toplevel store, a `global`-declared
+            # store in a function, and the BUG-2026-018 bare-name route —
+            # all three write the field, so none of them may declare the
+            # shadowing local the `elif` below declares for a genuine local.
+            # Declaring a local here as well made the name two storages: the
+            # store went to `_root_globals.<name>` while every later bare read
+            # of the name resolved to the stray local, which was never
+            # assigned (CODEGEN_none_literal_unboxed_positions: a toplevel
+            # `x = [None][0]` printed a raw address). So no local is declared;
+            # the global is recorded as box-holding and each read of it is
+            # marked a box by `_lie_global_window`.
+            gen._box_global_names.add(_as_str(tname))
+        elif _keep_tagged_box:
             if tname not in gen.var_types:
                 gen._declare_var(tname, 'int64_t')
             _tn = gen._cname(tname)
@@ -2869,10 +2923,8 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             # nested/conditional position, which the census marks ineligible)
             # puts the count at 2 and disqualifies both sides. The contract
             # rule holds: flow/20's `x = 1` + reassigning loop is two stores.
-            _cv = _gex_fw._eval_const_int_fold(gen, node.value)
-            if (_cv is not None and isinstance(_cv, int)
-                    and not isinstance(_cv, bool)
-                    and -0x8000000000000000 <= _cv <= 0x7FFFFFFFFFFFFFFF
+            _cv = _gex_fw._const_int_fold_text(gen, node.value)
+            if (_cv != ''
                     and _as_str(tname) in _gex_fw._fw_single_store_names(gen)):
                 # Two-set design, as the VarDecl hook above: `_fw_const_locals`
                 # (arithmetic evidence), NOT `_fw_locals` (the contract side
@@ -4079,11 +4131,8 @@ def _gen_stmt_AugAssignStmt(gen, node):
                 _gex_fw._fw_note_field_store(gen, struct_name,
                                              node.target.member, node.value, v)
             else:
-                _fw_cv = _gex_fw._eval_const_int_fold(gen, node.value)
-                _fw_ldm = (_fw_cv is not None and isinstance(_fw_cv, int)
-                           and not isinstance(_fw_cv, bool)
-                           and _fw_cv not in (0, -1)
-                           and -0x8000000000000000 <= _fw_cv <= 0x7FFFFFFFFFFFFFFF)
+                _fw_cv = _gex_fw._const_int_fold_text(gen, node.value)
+                _fw_ldm = (_fw_cv != '' and _fw_cv != '0' and _fw_cv != '-1')
                 if not (_fw_aug_op in ('//', '%') and _fw_ldm):
                     _gex_fw._fw_note_field_store_force(gen, struct_name,
                                                        node.target.member)
@@ -5687,6 +5736,26 @@ def _gen_stmt_StructDef(gen, node: gimple_ctypes.StructDef) -> None:
             value=field.value, line=node.line))
 
 
+def _emit_dict_item_del(gen, dict_val: str, index_node) -> None:
+    """`del d[k]` on a dict whose C value is `dict_val` (a `MojoDict *`).
+
+    CPython's item deletion: a miss RAISES, unlike `d.pop(k, 0)` (whose miss
+    answers the default and made the statement a silent no-op). A bytes key
+    lives in its own key domain in the runtime (see `_DictSlot.keykind`), so it
+    goes to `mojo_dict_del_item_bytes`; every other key is spelled as text and
+    goes to `mojo_dict_del_item`. The two call sites in `_gen_stmt_DelStmt`
+    (a statically-typed dict and the dynamic-container dispatch) share this so
+    the key-domain decision cannot drift between them."""
+    key_type, key_val = gen.lower_expr(index_node)
+    if gimple_ctypes.TypeLattice.is_bytes(key_type):
+        gen._emit_call('void', '', 'mojo_dict_del_item_bytes',
+                       [('MojoDict *', dict_val), ('MojoBytes *', key_val)])
+        return
+    key_type, key_val = gen._char_to_cstr(key_type, key_val, True, True)
+    gen._emit_call('void', '', 'mojo_dict_del_item',
+                   [('MojoDict *', dict_val), (key_type, key_val)])
+
+
 def _gen_stmt_DelStmt(gen, node):
     """`del a[b]`, `del a[b:c]`, `del a[b], c[d]` — one DelStmt per
     statement, node.targets holding each comma-separated target (see
@@ -5780,14 +5849,7 @@ def _gen_stmt_DelStmt(gen, node):
             gen._rt_void('mojo_bytearray_delitem', [ov, idx64])
             continue
         if gimple_ctypes.TypeLattice.is_dict(ot):
-            key_type, key_val = gen.lower_expr(target.index)
-            key_type, key_val = gen._char_to_cstr(key_type, key_val, True, True)
-            # `del d[k]` is CPython's item deletion, whose miss RAISES — not
-            # `d.pop(k, 0)`, whose miss returned the default 0 and made the
-            # statement a silent no-op on a missing key. The runtime function
-            # raises the same catchable KeyError a bare `d[k]` does.
-            gen._emit_call('void', '', 'mojo_dict_del_item',
-                             [('MojoDict *', ov), (key_type, key_val)])
+            _emit_dict_item_del(gen, ov, target.index)
         elif gimple_ctypes.TypeLattice.is_list(ot):
             idx_type, idx_val = gen.lower_expr(target.index)
             idx64 = gen._to_int64(idx_type, idx_val)
@@ -5815,10 +5877,7 @@ def _gen_stmt_DelStmt(gen, node):
             gen._cond_goto(isl, bb_list, bb_after)
             gen._emit_label(bb_dict)
             dp = gen._coerce_to_type('int64_t', 'MojoDict *', it64)
-            dkey_type, dkey_val = gen.lower_expr(target.index)
-            dkey_type, dkey_val = gen._char_to_cstr(dkey_type, dkey_val, True, True)
-            gen._emit_call('void', '', 'mojo_dict_del_item',
-                             [('MojoDict *', dp), (dkey_type, dkey_val)])
+            _emit_dict_item_del(gen, dp, target.index)
             gen._goto(bb_after)
             gen._emit_label(bb_list)
             lp = gen._coerce_to_type('int64_t', 'MojoList *', it64)
@@ -8129,6 +8188,9 @@ def _emit_except_handler(gen, handler, node, bb_after: str):
     if node.finally_body:
         _hframe = ginf.new_emit_frame('try')
         _hframe.bb_finally = gen._new_bb()
+        # The try's region was popped at the `bb_exc` landing before this
+        # handler ran, so a return here must not pop it a second time.
+        _hframe.region_open = False
         ginf.push_emit_frame(gen, _hframe)
     try:
         _bscope = ginf._open_block_scope(gen)

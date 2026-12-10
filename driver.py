@@ -84,8 +84,14 @@ def _build(c_code, stdlib, dylibs, objects, target, gcc, objflags, link_driver,
     def _client():
         cf, of = os.path.join(wd, 'client.c'), os.path.join(wd, 'client.o')
         open(cf, 'w').write(c_code)
-        subprocess.run([gcc, *objflags, '-c', '-o', of, cf], check=True,
-                       capture_output=True)
+        r = subprocess.run([gcc, *objflags, '-c', '-o', of, cf],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            # The compiler's own words, and the unit kept on disk: a bare
+            # CalledProcessError says only that gcc failed.
+            errs = [l for l in r.stderr.splitlines() if ': error:' in l]
+            raise BuildFailed(f"compiling the client unit {cf} failed:\n"
+                              + '\n'.join(errs[:20] or r.stderr.splitlines()[-20:]))
         return open(of, 'rb').read()
 
     client_o = cas.get_or_build(ckey, '.o', _client)[0]
@@ -217,7 +223,7 @@ def compile_program(input_file, src, output=None, run=True,
     objflags = ('-fgimple', '-fPIC', f'-I{RUNTIME}') + flags
     asan_cc = ''
     link_flags = ()
-    if sanitize is not None:
+    if sanitize:
         if sanitize != 'address':
             raise ValueError(f"unsupported sanitizer: {sanitize!r}")
         asan_cc = find_asan_cc()
@@ -242,7 +248,7 @@ def compile_program(input_file, src, output=None, run=True,
     # it calls.
     c_code, dylibs, objects, cpp_code, needs_cxx = compile_linked(
         src, filename=input_file, auto_gpu=auto_gpu, gpu_target=gpu_target)
-    if sanitize is not None:
+    if sanitize:
         if needs_cxx:
             # The companion/generic C++ objects are built by g++ (find_gxx),
             # i.e. against libstdc++, while the ASan runtime and the final
@@ -349,7 +355,7 @@ def compile_program(input_file, src, output=None, run=True,
     # CAS key and the program key must record, and what `_build` must run.
     client_cc = gcc
     link_driver = find_gxx() if needs_cxx else gcc
-    if sanitize is not None:
+    if sanitize:
         client_cc = asan_cc
         link_driver = asan_cc
     target = os.path.abspath(output or os.path.splitext(os.path.basename(input_file))[0])

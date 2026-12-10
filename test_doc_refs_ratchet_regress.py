@@ -318,6 +318,202 @@ def test_gate_doc_refs_2026_12_09_gain_is_retargeted():
         'the open-work index lost its arm64 coverage row'
 
 
+def test_gate_doc_refs_c57b6813_gains_are_retargeted():
+    """The gate filing at c57b6813a0 (the `gate-doc-refs` ledger doc; last
+    good a919d90d6d): the ratchet was red for three gains, each a citation
+    of a doc deleted with its fix —
+      * the ELF part4 doc cited the part2 and part3 docs (the runtime
+        manifest and the `runtime_library` ELF-runtime bugs) by their
+        `bugs/` paths in a merge-conflict measurement made before both
+        landed (704e9d578 and f240fbe91, each deleting its doc);
+      * the mach-O load-routines LAND doc named the LC_ROUTINES_64
+        load-command doc by path (fixed in 498a18992, doc removed in
+        06234eb7d); and
+      * the receiver-position LAND doc named the receiver-position doc
+        by path (a list subscript lowered to the count instead of the
+        element).
+    All three citations now name the bug (symptom or landing commit)
+    instead of the deleted doc, and the job's `disabled=` marker and the
+    ledger doc leave with the fix (pinned above). This pin asserts the
+    citing texts themselves so raising a baseline ceiling cannot mask a
+    reintroduced citation; the deleted stems are assembled below so this
+    file does not itself become a citation. The mach-O and receiver
+    claims lines keep their bare claim identifiers, which neither walk
+    counts as a citation (no directory, no suffix), so this pin checks
+    the path and suffix spellings plus the retargeted wording."""
+    result = subprocess.run(
+        [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
+        capture_output=True, text=True, cwd=HERE)
+    assert result.returncode == 0, \
+        f'ratchet red after the c57b6813a0 gains were retargeted:\n' \
+        f'{result.stdout}{result.stderr}'
+    elf_part4 = os.path.join(
+        HERE, 'bugs', 'FORMAL_elf_runtime_not_built-part4' + '.md')
+    with open(elf_part4, encoding='utf-8') as f:
+        elf_text = f.read()
+    for part in ('-part2', '-part3'):
+        deleted = 'FORMAL_elf_runtime_not_built' + part
+        assert deleted + '.md' not in elf_text, \
+            f'the ELF part4 doc cites the deleted {part} doc again'
+        assert 'bugs/' + deleted not in elf_text, \
+            f'the ELF part4 doc cites the deleted {part} doc by path again'
+    assert '704e9d578' in elf_text and 'f240fbe91' in elf_text, \
+        'the ELF part4 doc no longer names the part2/part3 landing commits'
+    macho_deleted = 'FORMAL_macho_load_routines_64_cmd_size'
+    with open(os.path.join(HERE, 'bugs',
+                           'LAND-formal-macho-load-routines-64-cmd-si.md'),
+              encoding='utf-8') as f:
+        macho_text = f.read()
+    assert macho_deleted + '.md' not in macho_text, \
+        'the mach-O LAND doc cites the deleted load-routines doc again'
+    assert 'bugs/' + macho_deleted not in macho_text, \
+        'the mach-O LAND doc cites the deleted load-routines doc by path again'
+    assert '498a18992' in macho_text, \
+        'the mach-O LAND doc no longer names the LC_ROUTINES_64 fix commit'
+    receiver_deleted = 'FORMAL_receiver_position'
+    with open(os.path.join(HERE, 'bugs',
+                           'LAND-formal-receiver-position.md'),
+              encoding='utf-8') as f:
+        receiver_text = f.read()
+    assert receiver_deleted + '.md' not in receiver_text, \
+        'the receiver LAND doc cites the deleted receiver-position doc again'
+    assert 'bugs/' + receiver_deleted not in receiver_text, \
+        'the receiver LAND doc cites the deleted doc by path again'
+    assert 'instead of the element' in receiver_text, \
+        'the receiver LAND doc no longer names the bug by its symptom'
+
+
+def test_gate_doc_refs_af228_gains_are_retargeted():
+    """The gate filing at af228f61dd (last working a919d90d6d, first bad
+    66987893e7 -- the segment aa38ff597 fixed; the job went red AGAIN after
+    that re-enable, on two gains, each a citation of a doc deleted with its
+    fix --
+      * the two-path disjunction doc was deleted by 41ec1df3b, which did not
+        regenerate `bugs/OPEN_WORK.md`, so the derived index kept its row
+        (and the index's other added docs were likewise missing -- the fix
+        is `formal_doc_index.py --write`, not a hand-dropped row); and
+      * the stale-GATE-doc deletion 58eee558d removed the ratchet-over-
+        baseline doc that the mod-8 LAND doc's integrator-written Status
+        entry had named as a conflicting file, by its `bugs/` path.
+    The OPEN_WORK row is gone with the regenerated index, and the LAND
+    entry was retargeted to name the bug and its deleting commit instead
+    of the path (bfee3cbde). The mod-8 doc has since been deleted by its
+    own recorded decision -- its branch was DROPped as stale and the
+    mod-3 round landed that decision from master -- so this pin now
+    asserts the deletion: a resurrection is noticed and needs its own
+    decision commit. The ratchet check above is the living half: it fails
+    if any file gains a citation of a deleted doc, baseline ceilings
+    included."""
+    result = subprocess.run(
+        [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
+        capture_output=True, text=True, cwd=HERE)
+    assert result.returncode == 0, \
+        f'ratchet red after the af228 gains were retargeted:\n' \
+        f'{result.stdout}{result.stderr}'
+    disj = 'FORMAL_arm64_disjunction_over_conditional_out_of_image_calls'
+    with open(os.path.join(HERE, 'bugs', 'OPEN_WORK.md'), encoding='utf-8') as f:
+        open_work = f.read()
+    assert 'bugs/' + disj + '.md' not in open_work, \
+        'the open-work index cites the deleted disjunction doc by path again'
+    assert disj + '.md' not in open_work, \
+        'the open-work index cites the deleted disjunction doc again'
+    # The mod-8 LAND doc was retargeted by bfee3cbde, then deleted by its
+    # own recorded decision: the mod-2 branch DROPped the mod-8 branch as
+    # stale (its GATE carry-over named a doc master deleted in 58eee558d;
+    # the mod-4 doc deletion belongs to the mod task), and the mod-3 round
+    # landed that decision. The stem is assembled so this file does not
+    # itself become a citation.
+    land8 = os.path.join(
+        HERE, 'bugs', 'LAND-formal-pep750-tstring-proof-mod-8' + '.md')
+    assert not os.path.exists(land8), \
+        'the mod-8 LAND doc is back; its DROP decision landed in the mod-3 ' \
+        'round (the mod-8 branch was stale: its GATE carry-over named a doc ' \
+        'deleted in 58eee558d, and the mod-4 doc deletion belongs to the ' \
+        'mod task) -- a re-file needs its own decision commit'
+
+
+def test_gate_doc_refs_9f6376bc_gains_are_retargeted():
+    """The gate filing at 9f6376bc37 (the `gate-doc-refs` ledger doc; last
+    good a919d90d6d, first bad 66987893e7 -- that window is the segment
+    already fixed before the af228 re-enable, so the gains at 9f6376bc37
+    were two fresh ones, each a citation of the ceil-3 LAND doc deleted by
+    899e06a32 (DROP: obsolete, master already adjudicated its work in
+    077fc9afd) --
+      * the ceil-4 LAND doc's generated "Original work" line named the
+        ceil-3 doc by its `bugs/` path when it was written -- it resolved
+        then, and the later DROP of ceil-3 stranded it; and
+      * the GATE finding doc filed afterwards to report that exact gain
+        quoted the deleted ceil-3 path verbatim in its own text, so the
+        report itself was a second gain from its first commit.
+    The ceil-4 line now names the bug and its deleting commits instead of
+    the path; the ceil-4 doc itself stays, its LAND decision still open.
+    The finding doc was the report of this exact red, so it leaves with
+    the fix, the way a fixed bug's doc does -- a new occurrence takes a
+    new doc name, it does not resurrect this one. This pin asserts the
+    citing text itself so raising a baseline ceiling cannot mask a
+    reintroduced citation; the deleted stem is assembled below so this
+    file does not itself become a citation."""
+    result = subprocess.run(
+        [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
+        capture_output=True, text=True, cwd=HERE)
+    assert result.returncode == 0, \
+        f'ratchet red after the 9f6376bc37 gains were retargeted:\n' \
+        f'{result.stdout}{result.stderr}'
+    deleted = 'LAND-formal-x86-endtoend-memory-ceil-3'
+    ceil4 = os.path.join(HERE, 'bugs',
+                         'LAND-formal-x86-endtoend-memory-ceil-4' + '.md')
+    assert os.path.exists(ceil4), \
+        'the ceil-4 LAND doc is gone; its decision is still open, so the ' \
+        'citation should have been retargeted, not the doc deleted'
+    with open(ceil4, encoding='utf-8') as f:
+        ceil4_text = f.read()
+    assert deleted + '.md' not in ceil4_text, \
+        'the ceil-4 LAND doc cites the deleted ceil-3 doc again'
+    assert 'bugs/' + deleted not in ceil4_text, \
+        'the ceil-4 LAND doc cites the deleted ceil-3 doc by path again'
+    assert '899e06a32' in ceil4_text and '077fc9afd' in ceil4_text, \
+        'the ceil-4 LAND doc no longer names the ceil-3 deleting and ' \
+        'adjudicating commits'
+    assert not os.path.exists(
+        os.path.join(HERE, 'bugs', 'GATE_doc_refs_ratchet_red' + '.md')), \
+        'the GATE finding doc is back in the queue after its fix; it ' \
+        'reported this exact red and cited the deleted doc itself, so ' \
+        'it leaves with the fix'
+
+
+def test_land_pep750_tstring_proof_mod_decision_is_recorded():
+    """The mod LAND doc asked whether the finished branch of that name
+    should land. That branch's only change was deleting the mod-4 LAND
+    doc and recording DROP of the mod-4 branch, whose PEP 750 part-2
+    work (the x86_64 field-less Template tie, landed via 698cbdcdf) is
+    already on master: the mod-4 branch tip is an ancestor of master
+    and the tie's named test passes its text layer there. The mod-3
+    branch then landed that DROP decision from its then-master; its
+    tip is not on today's master, its pin was written against a master
+    whose ratchet was red, and its copy of this file has since been
+    rewritten by the doc-refs fix (7bfc234c3) -- this round adapts the
+    pin to today's master, asserting the ratchet green as the other
+    pins here now do. All three decision docs leave the queue together:
+    a resurrection is noticed and needs its own decision commit. The
+    stems are assembled below so this file does not itself become a
+    citation of any deleted doc."""
+    result = subprocess.run(
+        [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
+        capture_output=True, text=True, cwd=HERE)
+    assert result.returncode == 0, \
+        f'ratchet red after the pep750 tstring-proof-mod decision landed:\n' \
+        f'{result.stdout}{result.stderr}'
+    for stem in ('LAND-formal-pep750-tstring-proof-mod',
+                 'LAND-formal-pep750-tstring-proof-mod-3',
+                 'LAND-formal-pep750-tstring-proof-mod-4'):
+        assert not os.path.exists(
+            os.path.join(HERE, 'bugs', stem + '.md')), \
+            f'{stem} LAND doc is back; its decision (land the mod ' \
+            f'branch\'s DROP of the already-on-master mod-4 work, then ' \
+            f'delete all three decision docs) is recorded -- a re-file ' \
+            f'needs its own decision commit'
+
+
 if __name__ == '__main__':
     test_doc_is_deleted()
     test_ratchet_does_not_gain_after_doc_removal()
@@ -331,4 +527,8 @@ if __name__ == '__main__':
     test_doc_refs_job_is_enabled()
     test_gate_doc_refs_svc_and_gpu_citations_are_retargeted()
     test_gate_doc_refs_2026_12_09_gain_is_retargeted()
+    test_gate_doc_refs_c57b6813_gains_are_retargeted()
+    test_gate_doc_refs_af228_gains_are_retargeted()
+    test_gate_doc_refs_9f6376bc_gains_are_retargeted()
+    test_land_pep750_tstring_proof_mod_decision_is_recorded()
     print('regression: PASS')

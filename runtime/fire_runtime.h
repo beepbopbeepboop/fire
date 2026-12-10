@@ -2051,6 +2051,7 @@ int64_t     mojo_dict_pop_boxed(MojoDict *d, char *key);
  * 0)` made a missing key a silent no-op, so a `except KeyError:` handler
  * never ran. */
 void        mojo_dict_del_item(MojoDict *d, char *key);
+void        mojo_dict_del_item_bytes(MojoDict *d, MojoBytes *key);
 MojoDict   *mojo_dict_copy(MojoDict *d);
 MojoDict   *mojo_dict_union(MojoDict *a, MojoDict *b);  /* a | b */
 /* Store every (key, value) pair of `pairs` into an EXISTING dict — `d.update([(k,
@@ -2436,7 +2437,7 @@ int      mojo_set_contains_struct(MojoSet *s, void *ptr, int64_t hash,
 void     mojo_set_discard_struct(MojoSet *s, void *ptr, int64_t hash,
                                  char *type, void *eq);
 void     mojo_set_remove_struct(MojoSet *s, void *ptr, int64_t hash,
-                                char *type, void *eq);
+                                char *type, void *eq, void *repr);
 /* The fresh spelling of the struct element in slot `idx` (`{Tok(...)}` via the
  * element-repr shim, or `<Tok object>` when the struct got no shim). ONE
  * implementation, read by the emitted `_mojo_repr_set`, the boxed-set arm and
@@ -2709,6 +2710,25 @@ int64_t mojo_len(int obj);
 int64_t mojo_len_word(int64_t v);   /* len() of a word of unknown kind */
 void *mojo_range(int64_t start, int64_t stop);
 void *mojo_range3(int64_t start, int64_t stop, int64_t step);
+/* Lazy range VALUES: `mojo_range`/`mojo_range3` return one of these
+ * (behind the same `void *`) when a bound is an unbounded int or the
+ * element count does not fit int64_t, instead of a MojoList. The list
+ * entry points (len/get/slice/...) recognize the record through
+ * `mojo_is_lazy_range` and answer from it exactly; `mojo_range_len`
+ * raises CPython's OverflowError when the count does not fit Py_ssize_t,
+ * which is what stops a materialization before it builds anything. */
+void *mojo_range_lazy(int64_t start, int64_t stop, int64_t step);
+int64_t mojo_range_len(void *r);
+int64_t mojo_range_get(void *r, int64_t i);
+int mojo_is_lazy_range(int64_t w);
+char *mojo_range_repr(void *r);   /* fresh heap string; caller frees */
+int mojo_range_contains_words(int64_t start, int64_t stop, int64_t step, int64_t v);
+int mojo_range_contains_double_words(int64_t start, int64_t stop, int64_t step, double v);
+/* Counted range-for with an unbounded-int bound (emit_loops._gen_for_range):
+ * decided once per loop entry, then the exact per-step helpers. */
+int mojo_range_is_big(int64_t start, int64_t stop, int64_t step);
+int mojo_range_big_more(int64_t cur, int64_t stop, int64_t step);
+int64_t mojo_range_big_next(int64_t cur, int64_t step);
 void *mojo_enumerate(void *iterable);
 void *mojo_zip(void *a, void *b);
 /* `zip(a,b)` with the two inputs' element kinds known statically (the pair's
