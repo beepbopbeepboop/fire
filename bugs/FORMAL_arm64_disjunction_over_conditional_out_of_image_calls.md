@@ -178,3 +178,38 @@ or ReachedWalk or two_calls_on_separate or two_straight"` under
 image (one `compile_formal` run, prove=False is enough to get `info`), confirm
 they are disjoint and each non-empty, then write the disjunction emission against
 them (step 2 and 3 together, because the raise and the theorem are one change).
+
+## Status (2026-12-10, round 3): partial — step 2's premise measured on the real image
+
+Still refused: `TWO_OPAQUE_CALLS` raises the CONDITIONAL refusal (`compile_formal`
+with `prove=True`, 2.5 s, peak 0.1 GB). The Done-when is NOT met, so the doc stays.
+
+**Measured** (`_must_source_selections` over `_proof_code_slice` of the built
+image, `cond_branches = {0x100000784}`):
+
+- call A, `0x100000798`, is in block `0x100000788`; its must-selection is
+  `{(0x100000784, False)}`.
+- call B (the `else` printf) is in block `0x1000007a4`; its must-selection is
+  `{(0x100000784, True)}`.
+- The two sets are non-empty, disjoint, and take opposite arms of the one
+  condition. The prediction in round 2 was right.
+
+**Landed:** `test_formal_call_proof_gen.py::TestTheTwoPathCallsSelectDisjointEdgesOnTheRealImage`
+pins that measurement on the real image (`prove=False`, no Lean). 7 quick tests
+pass under `tools/memslot.py --gb 8`: the new test, the two `two_calls_on_separate`
+/ `two_straight` tests, and the four must-selection unit tests.
+
+**Still missing (step 2 and 3 together, unchanged from round 2):**
+
+1. Emit the per-call premises and the disjunction. Reuse `_gen_universal_e2e_cfg`
+   per terminal. Terminal B needs an `exit_at` of `B`'s call address; the
+   `else` path must be closed there (the `bl` arm, `rfl` closure of the
+   out-of-slice `hnone`, unconfirmed on this fixture).
+2. Replace the raise at the call site (~line 18042) for this two-path shape only.
+3. Assembly: a `{f}_reaches_some_call` theorem stating `reaches A ∨ reaches B`,
+   and a boundary note that names both terminals.
+4. Rewrite `test_two_calls_on_separate_paths_are_refused_as_conditional` to
+   assert the generated proof and the disjunction theorem name.
+
+Lean has not been run on any of this. The integrator runs `TestLean` once 1-3
+exist.

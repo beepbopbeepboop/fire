@@ -11600,6 +11600,69 @@ class TestTheMustSelectionsAreTheEdgesEveryPathCrosses(unittest.TestCase):
             "a pc outside the function's blocks is reached by no path")
 
 
+class TestTheTwoPathCallsSelectDisjointEdgesOnTheRealImage(unittest.TestCase):
+    """The must-selections the two-path disjunction needs, on a REAL image.
+
+    `TWO_OPAQUE_CALLS` (`if n > 0: printf(..) else: printf(..)`) is refused by
+    `_reached_without_a_condition`, and the disjunction over its two terminals
+    is built from one fact per call: the source edge that EVERY path to that
+    call crosses. The synthetic encodings above prove the analysis; this pins
+    what it says for the shape the disjunction has to close, measured on the
+    compiled image the generator reads (`_proof_code_slice`, the same bytes
+    `compile_formal` hands `generate_proof`).
+
+    The two calls must each have a NON-EMPTY selection, and the two selections
+    must be DISJOINT and differ in direction on the one condition, so the
+    disjunction's two premises are the two arms of that condition and not one
+    premise twice. Built with `prove=False`, which runs no Lean.
+    """
+
+    SRC = TWO_OPAQUE_CALLS["two_opaque_calls"][0]
+
+    def test_each_call_is_selected_by_its_own_arm_of_the_condition(self):
+        import formal.build as fb
+        import formal.arm64_proof_gen as G
+        tmp = tempfile.mkdtemp(prefix="a2-two-path-selections-")
+        try:
+            srcp = os.path.join(tmp, "two.mojo")
+            with open(srcp, "w") as fh:
+                fh.write(self.SRC)
+            r = fb.compile_formal(srcp, arch="arm64",
+                                  output=os.path.join(tmp, "two.aout"),
+                                  prove=False, check=False)
+            info = r["info"]
+            code = fb._proof_code_slice(r["code"], info, r["binary"],
+                                        fb.default_format("arm64"))
+            base = info["base_addr"]
+            fe = info["labels"]["main"]
+            calls = [c for c in G._unfollowable_calls(code, base, fe, None)
+                     if c["kind"] == "opaque"]
+            cond = set(info.get("cond_branches") or ())
+            sels = {c["pc"]: G._source_selections_for_pc(
+                        code, base, fe, c["func_end"], c["pc"], cond)
+                    for c in calls}
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        self.assertEqual(len(calls), 2,
+                         f"the fixture must have two out-of-image calls: {calls}")
+        for pc, s in sels.items():
+            self.assertTrue(s, f"the call at {pc:#x} is reached by no path, or "
+                               f"by a path crossing no condition: {s}")
+        a, b = sels.values()
+        self.assertEqual(len(a), 1, f"one selecting edge per call: {a}")
+        self.assertEqual(len(b), 1, f"one selecting edge per call: {b}")
+        self.assertEqual(a & b, set(),
+                         "the two calls' selections must be disjoint, or one "
+                         "premise would be the other's")
+        (pa, ta), = a
+        (pb, tb), = b
+        self.assertEqual(pa, pb, "both calls are selected by the SAME condition")
+        self.assertNotEqual(ta, tb, "the two calls take OPPOSITE arms of it")
+        self.assertIn(pa, cond,
+                      "the selecting edge must be a SOURCE condition, not a "
+                      "branch the walk merely follows")
+
+
 class TestAComparisonWithTheImmediateOnTheLeft(unittest.TestCase):
     """`if 0 == n:` elaborates, exactly as `if n == 0:` does.
 
