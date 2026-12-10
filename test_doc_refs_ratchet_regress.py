@@ -396,10 +396,14 @@ def test_gate_doc_refs_af228_gains_are_retargeted():
         baseline doc that the mod-8 LAND doc's integrator-written Status
         entry had named as a conflicting file, by its `bugs/` path.
     The OPEN_WORK row is gone with the regenerated index, and the LAND
-    entry now names the bug and its deleting commit instead of the path.
-    This pin asserts the citing texts themselves so raising a baseline
-    ceiling cannot mask a reintroduced citation; the deleted stems are
-    assembled below so this file does not itself become a citation."""
+    entry was retargeted to name the bug and its deleting commit instead
+    of the path (bfee3cbde). The mod-8 doc has since been deleted by its
+    own recorded decision -- its branch was DROPped as stale and the
+    mod-3 round landed that decision from master -- so this pin now
+    asserts the deletion: a resurrection is noticed and needs its own
+    decision commit. The ratchet check above is the living half: it fails
+    if any file gains a citation of a deleted doc, baseline ceilings
+    included."""
     result = subprocess.run(
         [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
         capture_output=True, text=True, cwd=HERE)
@@ -413,20 +417,19 @@ def test_gate_doc_refs_af228_gains_are_retargeted():
         'the open-work index cites the deleted disjunction doc by path again'
     assert disj + '.md' not in open_work, \
         'the open-work index cites the deleted disjunction doc again'
-    gate_stem = 'GATE_dangling_doc_refs_ratchet_over_baseline'
+    # The mod-8 LAND doc was retargeted by bfee3cbde, then deleted by its
+    # own recorded decision: the mod-2 branch DROPped the mod-8 branch as
+    # stale (its GATE carry-over named a doc master deleted in 58eee558d;
+    # the mod-4 doc deletion belongs to the mod task), and the mod-3 round
+    # landed that decision. The stem is assembled so this file does not
+    # itself become a citation.
     land8 = os.path.join(
         HERE, 'bugs', 'LAND-formal-pep750-tstring-proof-mod-8' + '.md')
-    assert os.path.exists(land8), \
-        'the mod-8 LAND doc is gone; its decision is still open, so the ' \
-        'citation should have been retargeted, not the doc deleted'
-    with open(land8, encoding='utf-8') as f:
-        land8_text = f.read()
-    assert gate_stem + '.md' not in land8_text, \
-        'the mod-8 LAND doc cites the deleted GATE doc again'
-    assert 'bugs/' + gate_stem not in land8_text, \
-        'the mod-8 LAND doc cites the deleted GATE doc by path again'
-    assert '58eee558d' in land8_text, \
-        'the mod-8 LAND doc no longer names the deleting commit'
+    assert not os.path.exists(land8), \
+        'the mod-8 LAND doc is back; its DROP decision landed in the mod-3 ' \
+        'round (the mod-8 branch was stale: its GATE carry-over named a doc ' \
+        'deleted in 58eee558d, and the mod-4 doc deletion belongs to the ' \
+        'mod task) -- a re-file needs its own decision commit'
 
 
 if __name__ == '__main__':
