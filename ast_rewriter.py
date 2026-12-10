@@ -743,7 +743,12 @@ _MAX_REWRITES_PER_NODE = 4
 
 
 def try_rewrite(term, trie):
-    """Return a replacement node if some rule fully matches `term`, else None."""
+    """Return a replacement node if some rule fully matches `term`, else `term` ITSELF.
+
+    "No rule applies" is `term`, not None: the one caller tests `replacement is node`, which
+    holds on a pointer in the compiled compiler, whereas `replacement is None` never matched the
+    erased None word there, so a module-level `v = 7` had its literal replaced by the None box
+    (`TODO: unknown expr NoneType`, `_root_globals.v = 0`)."""
     for rule in candidate_rules(term, trie):
         bindings = match_pattern(rule.pattern, term, {})
         if bindings is None:
@@ -751,7 +756,7 @@ def try_rewrite(term, trie):
         if not rule.guard(bindings):
             continue
         return rule.build(bindings)
-    return None
+    return term
 
 
 def _rewrite_assign_stmt(node, trie):
@@ -805,7 +810,7 @@ def _rewrite_node(node, trie):
     count = 0
     while count < _MAX_REWRITES_PER_NODE:
         replacement = try_rewrite(node, trie)
-        if replacement is None or replacement is node:
+        if replacement is node:
             break
         node = replacement
         if not dataclasses.is_dataclass(node):
