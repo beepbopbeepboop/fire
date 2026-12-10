@@ -434,6 +434,16 @@ NON_RUN_BUDGET_NAMES = frozenset(("COMPILE_TIMEOUT_S", "BUILD_TIMEOUT",
 RUN_BUDGET_NAMES = frozenset(("RUN_TIMEOUT_S", "RUN_TIMEOUT", "EXE_TIMEOUT_S"))
 
 
+def _budget_name(value):
+    """The budget's name: `X` for a bare name, `X` for `mod.X`, else None."""
+    import ast
+    if isinstance(value, ast.Name):
+        return value.id
+    if isinstance(value, ast.Attribute):
+        return value.attr
+    return None
+
+
 def wall_timeout_sites(tree, exempt=NON_RUN_BUDGET_NAMES):
     """`(line, called-name, budget)` for every call passing a wall `timeout=`.
 
@@ -447,6 +457,10 @@ def wall_timeout_sites(tree, exempt=NON_RUN_BUDGET_NAMES):
     `wall_timeout_lines` is the pinned shape; this one carries the called name
     and the budget spelling for `--census`, which has to tell a run
     (`subprocess.run`) apart from a wait (`lock.acquire`) without a second walk.
+
+    The budget is matched by its LAST name component, so `BUILD_TIMEOUT` and
+    `J.BUILD_TIMEOUT` (a constant imported as a module attribute) are the same
+    budget: a compile spelled through a module is exempt like one spelled bare.
     """
     import ast
     found = []
@@ -456,7 +470,7 @@ def wall_timeout_sites(tree, exempt=NON_RUN_BUDGET_NAMES):
         for kw in node.keywords:
             if kw.arg != "timeout":
                 continue
-            if isinstance(kw.value, ast.Name) and kw.value.id in exempt:
+            if _budget_name(kw.value) in exempt:
                 continue
             found.append((node.lineno, ast.unparse(node.func),
                           ast.unparse(kw.value)))

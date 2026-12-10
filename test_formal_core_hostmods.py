@@ -64,6 +64,7 @@ Run:  python3 test_formal_core_hostmods.py [-v] [group]
 """
 
 import argparse
+import ast
 import builtins
 import enum
 import operator
@@ -81,6 +82,7 @@ sys.path.insert(0, HERE)
 
 from test_formal_json import Failure, check  # noqa: E402
 import test_formal_json as J  # noqa: E402
+from exec_budget import run_captured, wall_timeout_lines  # noqa: E402
 
 TEMP = None
 
@@ -114,8 +116,7 @@ def build(src, name, backend=None):
 
 def run(out):
     """Execute the image and return what it printed."""
-    r = subprocess.run([out], capture_output=True, timeout=J.RUN_TIMEOUT,
-                       cwd=HERE)
+    r = run_captured([out], cwd=HERE, text=False)
     check(r.returncode == 0,
           f"image exited {r.returncode}: "
           f"{(r.stderr or b'').decode('utf-8', 'replace').strip()[-300:]}")
@@ -134,8 +135,7 @@ def run_streams(out):
     latin-1 for both, for the reason `run` gives: it round-trips every byte, so
     a body that contains one is not silently mangled into the separator.
     """
-    r = subprocess.run([out], capture_output=True, timeout=J.RUN_TIMEOUT,
-                       cwd=HERE)
+    r = run_captured([out], cwd=HERE, text=False)
     check(r.returncode == 0,
           f"image exited {r.returncode}: "
           f"{(r.stderr or b'').decode('utf-8', 'replace').strip()[-300:]}")
@@ -1298,13 +1298,30 @@ def main() -> int:
 """
     for backend in BACKENDS:
         out = build(src, f"functools_buildable_{backend}", backend=backend)
-        r = subprocess.run([out], capture_output=True, timeout=J.RUN_TIMEOUT,
-                           cwd=HERE)
+        r = run_captured([out], cwd=HERE, text=False)
         check(r.returncode == 0,
               f"[{backend}] image exited {r.returncode}")
     if verbose:
         print("    functools host module imports and calls work on both backends")
     return True, "functools host module builds and runs on both backends"
+
+
+def group_run_cpu_bounded(tmpdir, verbose):
+    """Every child run in this file is bounded by CPU time, not wall clock.
+
+    Regression pin for bugs/GATE_run_wall_budget_still_load_reachable.md: a wall
+    `timeout=` on a run reads a loaded machine as a compile bug (2026-12-09).
+    Reads this file's own AST, so it cannot drift from the call sites it pins.
+    Compile budgets (`BUILD_TIMEOUT`) are exempt; a compile is wall on purpose.
+    """
+    with open(os.path.abspath(__file__)) as f:
+        wall_runs = wall_timeout_lines(ast.parse(f.read()))
+    if wall_runs:
+        return False, (f"wall-clock timeout= on a call at line(s) {wall_runs}; "
+                       "route the run through exec_budget.run_captured")
+    if verbose:
+        print("    no child run in this file carries a wall timeout=")
+    return True, "every child run goes through exec_budget (CPU-bounded)"
 
 GROUPS = {
     "enum-value": group_enum_value,
@@ -1322,6 +1339,7 @@ GROUPS = {
     "op": group_op,
     "op-absent": group_op_absent,
     "resolve": group_resolve,
+    "run-cpu-bounded": group_run_cpu_bounded,
 }
 
 

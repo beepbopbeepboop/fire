@@ -305,3 +305,37 @@ The pin in `test_gimple_async_runner.py` generalises: a tree-wide version of
 that spell their budget as a number. The broad walk (`--census` without
 `--run-budget`) is a census, not the criterion: it also holds `tools/suite.py`'s
 job timeouts and the lock waits, which are wall clocks on purpose.
+
+### Fifth round (2026-12-10): `test_formal_core_hostmods.py`, and the walker's module-attribute gap
+
+Landed:
+
+* `test_formal_core_hostmods.py` (suite `formal-core-hostmods`): its 3 run
+  sites (`run`, `run_streams`, `functools-buildable`) now go through
+  `exec_budget.run_captured(..., text=False)`. Its compiles keep `J.BUILD_TIMEOUT`
+  on purpose (a compile is a wall budget).
+* `exec_budget.wall_timeout_sites` matched only a BARE name against the exempt
+  list, so `timeout=J.BUILD_TIMEOUT` (a constant reached through a module) was
+  counted as a wall run site: the pin would have failed on every compile in
+  this file. The walker now matches the budget's last name component
+  (`_budget_name`), which is what the census's name-based definition already
+  meant. No behaviour change for bare names.
+* New group `run-cpu-bounded` (AST pin, same shape as `test_formal_argparse.py`'s
+  `test_every_run_is_cpu_bounded`). Measured on HEAD's file the walk returns
+  `[117, 137, 1301]` (FAIL); the worktree returns `[]` (PASS).
+* `--census --run-budget` is now 343 sites in 160 files (was 346 in 161).
+
+Measured (quick tests only, `memslot --gb 8`):
+
+* `test_runner.py` (exec_budget's own self-tests): 22 passed, 0 failed.
+* `test_formal_core_hostmods.py`, all groups: 13/16 PASS. The 3 reds
+  (`enum-shape`, `ctx`, `op`) are byte-identical on HEAD's file
+  (run as a copy with the same groups): a `type_system.py` refusal on
+  `import enum`, an x86_64 build symbol-binding refusal for `contextlib`, and
+  an integer-width wrap in `op`. They are not run timeouts; filed as
+  `bugs/FORMAL_core_hostmods_three_groups_red.md`.
+
+Still open: the tree-wide pin (343 run-budget sites in 160 files). Next
+largest unclaimed files are the `test_formal_*` 3s (`test_formal_dylib.py`,
+`test_formal_interop.py`, `test_formal_monomorph.py`, `test_formal_returned_frame.py`,
+`test_formal_sweep.py`), each with the same pin and a measured run.
