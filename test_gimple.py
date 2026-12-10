@@ -12437,6 +12437,55 @@ print("%r" % p)
         print(f"PASS  {name}")
         _PASS += 1
 
+    def test_dataclass_instance_direct_print_value():
+        """`print(obj)` of a `@dataclass` instance prints its field dump.
+
+        A `@dataclass` synthesizes its repr at COMPILE time (the reflection
+        generated `_mojo_repr_<S>`), so the instance has no `__str__`/
+        `__repr__` for `_gen_print`'s dunder arm to find: its single-argument
+        form fell to the generic numeric tail and printed the instance
+        POINTER as a decimal, while `print([obj])` and `print(str(obj))`
+        printed the right text (they reach the dump through the container
+        element shim and the `str()` fallback). CPython on the same text is
+        the expectation, on BOTH pipelines, since `_gen_print`'s struct arm is
+        shared by them.
+        """
+        global _PASS, _FAIL
+        name = 'dataclass_instance_direct_print_value'
+        src = '''\
+from dataclasses import dataclass
+
+@dataclass(frozen=True)
+class P:
+    x: int
+    y: str
+
+a = P(1, "a")
+print(a)
+print(a, 7)
+print([a])
+print(str(a))
+'''
+        want = cpython_stdout(src)
+        if want is None:
+            print(f"FAIL  {name}: CPython cannot run the fixture")
+            _FAIL += 1
+            return
+        bad = []
+        for mode, runner in (('single-TU', program_stdout),
+                             ('link-mode', program_stdout_linked)):
+            got, _c_src, err = runner(src)
+            if got is None:
+                bad.append(f'{mode}: {err}')
+            elif got != want:
+                bad.append(f'{mode}: printed {got!r}, CPython printed {want!r}')
+        if bad:
+            print(f"FAIL  {name}: " + '; '.join(bad))
+            _FAIL += 1
+            return
+        print(f"PASS  {name}")
+        _PASS += 1
+
     def test_aliased_and_reexported_imports_resolve_to_the_defining_module():
         """`from M import X as A` and `from R import X` where `R` only
         RE-EXPORTS `X`, on both the single-TU and link-mode pipelines, with
@@ -16739,6 +16788,7 @@ print(run('x/y.txt'))
     _run_isolated(lambda: test_self_delegating_generator_kind_ignores_its_own_yield_from(), 'test_self_delegating_generator_kind_ignores_its_own_yield_from')
     _run_isolated(lambda: test_user_defined_dunder_repr_is_called(), 'test_user_defined_dunder_repr_is_called (line 12700)')
     _run_isolated(lambda: test_user_defined_dunder_repr_value(), 'test_user_defined_dunder_repr_value (line 12701)')
+    _run_isolated(lambda: test_dataclass_instance_direct_print_value(), 'test_dataclass_instance_direct_print_value')
     _run_isolated(lambda: test_aliased_and_reexported_imports_resolve_to_the_defining_module(), 'test_aliased_and_reexported_imports_resolve_to_the_defining_module (line 12702)')
     _run_isolated(lambda: test_a_diamond_import_does_not_give_an_imported_function_a_void_prototype(), 'test_a_diamond_import_does_not_give_an_imported_function_a_void_prototype (line 12703)')
     _run_isolated(lambda: test_inlined_def_only_module_registers_no_toplevel_without_a_body(), 'test_inlined_def_only_module_registers_no_toplevel_without_a_body')
