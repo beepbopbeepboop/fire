@@ -5149,10 +5149,8 @@ def _lower_binary(gen, node: gimple_ctypes.BinaryOp) -> tuple[str, str]:
     # truncate it — a silent wrong answer, exactly the failure those
     # stages closed (flow/19's `3 ** 40 % 1000` printed 185).
     if node.op in ('+', '-', '*', '//', '%', '**'):
-        _folded = _eval_const_int_fold(gen, node)
-        if (_folded is not None and isinstance(_folded, int)
-                and not isinstance(_folded, bool)
-                and -0x8000000000000000 <= _folded <= 0x7FFFFFFFFFFFFFFF):
+        _folded = _const_int_fold_text(gen, node)
+        if _folded != '':
             _ft = gen._new_val('int64_t', f"{_folded}LL")
             gen._word_mark_int_word(_ft)
             # NOTE: deliberately NOT recorded in `_fw_temps` — a folded
@@ -6158,6 +6156,26 @@ def _eval_const_int_fold(gen, node):
     return ginf._eval_const_int(gen, node)
 
 
+def _const_int_fold_text(gen, node) -> str:
+    """The decimal text of `node` folded to an int64 constant, or '' when it is not one.
+
+    The text, not the number, is what callers test: the fold answers "not a constant" with None,
+    and the self-hosted binary hands that back as a boxed None for which `is not None` and
+    `isinstance(_, int)` are both true, so a caller formatted it as the literal `NoneLL`
+    (`return x + 1` compiled to `return None`)."""
+    _v = _eval_const_int_fold(gen, node)
+    if _v is None or isinstance(_v, bool):
+        return ''
+    _t = f"{_v}"
+    _digits = _t[1:] if _t.startswith('-') else _t
+    if _digits == '' or not _digits.isdigit():
+        return ''
+    _n = int(_t)
+    if not (-0x8000000000000000 <= _n <= 0x7FFFFFFFFFFFFFFF):
+        return ''
+    return _t
+
+
 def _fw_param_evidenced(gen, name) -> bool:
     """Is `name` a parameter annotated with a fixed-width dtype
     (`_FW_INT_DTYPE_ANN`), uncontradicted by the call-site-evidence tables?
@@ -6557,10 +6575,7 @@ def _fw_field_store_plain(gen, value_node, v) -> bool:
     if isinstance(value_node, gimple_ctypes.MemberExpr) \
             and _fw_field_read_evidenced(gen, value_node):
         return True
-    _cv = _eval_const_int_fold(gen, value_node)
-    if (_cv is not None and isinstance(_cv, int)
-            and not isinstance(_cv, bool)
-            and -0x8000000000000000 <= _cv <= 0x7FFFFFFFFFFFFFFF):
+    if _const_int_fold_text(gen, value_node) != '':
         return True
     return False
 
@@ -6686,10 +6701,7 @@ def _fw_evidenced_operand(gen, node, ctype: str, val: str,
         return False
     # Positive evidence 1: a compile-time constant that fits int64.
     if allow_const:
-        _cv = _eval_const_int_fold(gen, node)
-        if (_cv is not None and isinstance(_cv, int)
-                and not isinstance(_cv, bool)
-                and -0x8000000000000000 <= _cv <= 0x7FFFFFFFFFFFFFFF):
+        if _const_int_fold_text(gen, node) != '':
             return True
     # Positive evidence 3: an fw-evidenced operation's temp.
     if val in gen._fw_temps:
@@ -7299,11 +7311,10 @@ def _fw_lit_divmod(gen, op, left_node, lt, lv, right_node, rt, rv):
     and the correction's sign test is meaningless there). Narrow types
     materialize to int64 first — the value is unchanged, and every operand
     the binops see is a same-type temp (GIMPLE's type strictness)."""
-    _dv = _eval_const_int_fold(gen, right_node)
-    if (_dv is None or not isinstance(_dv, int) or isinstance(_dv, bool)
-            or _dv == 0 or _dv == -1
-            or not (-0x8000000000000000 <= _dv <= 0x7FFFFFFFFFFFFFFF)):
+    _dv_text = _const_int_fold_text(gen, right_node)
+    if _dv_text == '' or _dv_text == '0' or _dv_text == '-1':
         return None
+    _dv = int(_dv_text)
     if (lt.startswith('uint') or rt.startswith('uint')
             or not gimple_ctypes.TypeLattice.is_int_word(lt)
             or not gimple_ctypes.TypeLattice.is_int_word(rt)):

@@ -14904,12 +14904,10 @@ def _gmp_fw_field_census(self, stmts) -> None:
     for _cs in (stmts or []):
         if isinstance(_cs, ComptimeVarStmt) and not (_cs.comptime_params or []):
             try:
-                _cv = _gex_fw._eval_const_int_fold(self, _cs.value)
+                _cv = _gex_fw._const_int_fold_text(self, _cs.value)
             except Exception:
-                _cv = None
-            if (_cv is not None and isinstance(_cv, int)
-                    and not isinstance(_cv, bool)
-                    and -0x8000000000000000 <= _cv <= 0x7FFFFFFFFFFFFFFF):
+                _cv = ''
+            if _cv != '':
                 _comptime.add(_as_str(_cs.target))
 
     # Every collected store: (keys, value_node, kind, ctx) where ctx is

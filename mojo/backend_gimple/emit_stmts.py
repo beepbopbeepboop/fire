@@ -903,12 +903,10 @@ def _gen_stmt_VarDecl(gen, node):
             _fw_seed = False
             if (isinstance(node.type_ann, str)
                     and _as_str(node.type_ann) in _gex_fw._FW_INT_DTYPE_ANN):
-                _cv = _gex_fw._eval_const_int_fold(gen, node.value)
+                _cv = _gex_fw._const_int_fold_text(gen, node.value)
                 _fw_seed = (v in gen._fw_temps
                             or _gex_fw._fw_store_evidence(gen, node.value, v)
-                            or (_cv is not None and isinstance(_cv, int)
-                                and not isinstance(_cv, bool)
-                                and -0x8000000000000000 <= _cv <= 0x7FFFFFFFFFFFFFFF))
+                            or _cv != '')
             else:
                 _fw_seed = _gex_fw._fw_store_evidence(gen, node.value, v)
                 if not _fw_seed:
@@ -925,10 +923,8 @@ def _gen_stmt_VarDecl(gen, node):
                     # shadows, loop/branch stores, walrus and comprehension
                     # targets all put the count at 2 or mark the name
                     # ineligible (`boundnames.single_store_names`).
-                    _cv = _gex_fw._eval_const_int_fold(gen, node.value)
-                    if (_cv is not None and isinstance(_cv, int)
-                            and not isinstance(_cv, bool)
-                            and -0x8000000000000000 <= _cv <= 0x7FFFFFFFFFFFFFFF
+                    _cv = _gex_fw._const_int_fold_text(gen, node.value)
+                    if (_cv != ''
                             and _as_str(node.name)
                             in _gex_fw._fw_single_store_names(gen)):
                         # The TWO-SET design: the mark goes to
@@ -2869,10 +2865,8 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             # nested/conditional position, which the census marks ineligible)
             # puts the count at 2 and disqualifies both sides. The contract
             # rule holds: flow/20's `x = 1` + reassigning loop is two stores.
-            _cv = _gex_fw._eval_const_int_fold(gen, node.value)
-            if (_cv is not None and isinstance(_cv, int)
-                    and not isinstance(_cv, bool)
-                    and -0x8000000000000000 <= _cv <= 0x7FFFFFFFFFFFFFFF
+            _cv = _gex_fw._const_int_fold_text(gen, node.value)
+            if (_cv != ''
                     and _as_str(tname) in _gex_fw._fw_single_store_names(gen)):
                 # Two-set design, as the VarDecl hook above: `_fw_const_locals`
                 # (arithmetic evidence), NOT `_fw_locals` (the contract side
@@ -4079,11 +4073,8 @@ def _gen_stmt_AugAssignStmt(gen, node):
                 _gex_fw._fw_note_field_store(gen, struct_name,
                                              node.target.member, node.value, v)
             else:
-                _fw_cv = _gex_fw._eval_const_int_fold(gen, node.value)
-                _fw_ldm = (_fw_cv is not None and isinstance(_fw_cv, int)
-                           and not isinstance(_fw_cv, bool)
-                           and _fw_cv not in (0, -1)
-                           and -0x8000000000000000 <= _fw_cv <= 0x7FFFFFFFFFFFFFFF)
+                _fw_cv = _gex_fw._const_int_fold_text(gen, node.value)
+                _fw_ldm = (_fw_cv != '' and _fw_cv != '0' and _fw_cv != '-1')
                 if not (_fw_aug_op in ('//', '%') and _fw_ldm):
                     _gex_fw._fw_note_field_store_force(gen, struct_name,
                                                        node.target.member)
