@@ -1,7 +1,7 @@
 # CODEGEN: `x in <set of frozen-dataclass values>` compares by identity, not by value
 
-**Status: open. Found 2026-12-09 while chasing `bugs/CODEGEN_globals_subscript_store_new_module_global.md`
-(the analyzer's `check_escaping_calls`). Not the cause of that analyzer failure: the
+**Status: open. Found 2026-12-09 while chasing the compiled analyzer's
+`check_escaping_calls` failure (the module-scope `globals()[k] = v` store work). Not the cause of that analyzer failure: the
 analyzer's escaping-call raise was the captured-Optional None bug, fixed on this branch
 (`test_nonlocal_optional_none.py`). This membership gap is real and separate.**
 
