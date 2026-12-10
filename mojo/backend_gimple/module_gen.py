@@ -16670,31 +16670,42 @@ def _gmp_emit_device_sidecar(self, _device_kernels_meta: dict, _device_parts: li
                 _device_parts, sorted(self._device_kernels), _device_kernels_meta,
                 module_name=_as_str(self.module_name),
                 grids=getattr(self, '_device_launch_grids', None)))
-        # The full sidecar defines the same four introspection entry points
-        # as EMPTY_SIDECAR does, so mark them here too -- otherwise a
-        # kernel-free module later in the closure emits EMPTY_SIDECAR and the
-        # two collide. Measured: 2 definitions, `mojoc` and `selfhost` red.
+        # The full sidecar defines the four introspection entry points, so
+        # the unit is marked as having them: `finish_translation_unit` then
+        # supplies EMPTY_SIDECAR only when no device sidecar was emitted in
+        # the whole unit (one definition of each name per unit, never two).
         _mg_introspected.add('definitions')
-    elif len(_mg_introspected) == 0:
-        # `len(...) == 0`, not `not _mg_introspected`: the shared set arrives
-        # through an erased local on the self-hosted path, where a bare truth
-        # test is a pointer-nullity check -- true for an EMPTY set -- so the
-        # empty sidecar (the four weak `_mojo_gpu_*` introspection entry
-        # points) was never emitted and every stage2 `.ci` lost its tail.
-        # No device code in this module -- an ordinary module, or one compiled
-        # with `--no-gpu` and no marked kernels. Emit the introspection entry
-        # points anyway, reporting 0. Without them a program that ASKS whether
-        # anything offloaded cannot be linked at all, which makes the question
-        # unaskable exactly where it is most worth asking. No GPU include and
-        # no device initialisation, so a kernel-free module still does not
-        # depend on the GPU runtime and still runs on a machine without one.
-        # ONCE PER TRANSLATION UNIT, not once per module -- see the flag's own
-        # note at its initialisation above.
-        _mg_introspected.add('definitions')
-        if _gpu_target == 'nvidia':
-            parts.append(_gmi_device_glue_nvidia.EMPTY_SIDECAR)
-        else:
-            parts.append(_gmi_device_glue.EMPTY_SIDECAR)
+
+
+def finish_translation_unit(self, code: str, _mg_introspected) -> str:
+    """Append the GPU introspection entry points to a finished translation unit.
+
+    The four ``_mojo_gpu_*`` entry points are program-wide: a program that
+    asks whether anything offloaded must be able to link, and a translation
+    unit may hold exactly ONE definition of each. So they are NOT emitted per
+    module. A module with device code emits its full sidecar (which defines
+    them, with its own kernel count) in ``_gmp_emit_device_sidecar``; this
+    runs once per translation unit, after every module in it, and supplies
+    the empty definitions (reporting 0) only when no device sidecar was
+    emitted anywhere in the unit.
+
+    Per-module emission was the bug: an ordinary module imported BEFORE a
+    kernel module (``std.gpu.host`` is kernel-free and every GPU program
+    imports it) emitted the empty set, and the kernel module's full sidecar
+    then redefined the same four names in the same unit -- "redefinition of
+    '_mojo_gpu_kernel_count'" on every such build. The old fix covered only
+    the opposite order.
+
+    Called from ``GimpleGen.gen_module`` for the outermost call only; the
+    shared set makes the decision per unit even when nested modules were
+    compiled through ``temp_gen``s sharing it by reference.
+    """
+    if 'definitions' in _mg_introspected:
+        return code
+    _mg_introspected.add('definitions')
+    if getattr(self, '_gpu_target', 'metal') == 'nvidia':
+        return code + '\n' + _gmi_device_glue_nvidia.EMPTY_SIDECAR
+    return code + '\n' + _gmi_device_glue.EMPTY_SIDECAR
 
 
 def _gmp_emit_str_pool_registration(self, parts: list[str]) -> None:
