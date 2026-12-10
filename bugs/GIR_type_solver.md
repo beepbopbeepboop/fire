@@ -607,3 +607,15 @@ until then each stage has its own acceptance, in order:
   of the corpus report that were methods (`BinaryTree._insert`) should now be adopted: re-run
   `python3 tools/tsolve_report.py --corpus tools/pydiff_corpus` to confirm (not run here: a corpus sweep is the integrator's).
   Remaining S3: the `erased` rows, and deleting the four `_gmp_infer_return_types*` passes.
+  - Verified 2026-12-09 on `work/bug-gir-type-solver` (the two commits above, not rebased): `python3 test_tsolve.py`
+    148/148 OK (under `memslot --gb 8`), and `python3 tools/tsolve_report.py --corpus tools/pydiff_corpus` gives
+    **MATCH 289, CONFLICT 0** (the gate), REFINED 1, ERASED 8, SOLVER ONLY 0. The remaining REFINED row is
+    `params/39_sorted_copy_vs_inplace.py:sort_and_return` (`return items.sort()`, solver `void`, backend `int64_t`):
+    this branch predates `01179824f` on master, which lowers a solved `none` by its return shape, so that row is
+    resolved there; the report's `classify_mismatch` label is fixed there too. The method-adoption row
+    (`BinaryTree._insert`) is no longer REFINED, as this commit predicted.
+  - Branch state: `master` has 62 commits this branch lacks, and the solver files diverged (master has the
+    `none_shape` lowering and the unknown-join wait; this branch has the `mul` term and the method adoption). The
+    two branch commits are not on master (`git cherry`), so the integrator must reconcile them on landing.
+    Remaining S3 work (the `erased` adoption to the boxed word, deleting the four `_gmp_infer_return_types*`
+    passes) needs a whole-closure `bootstrap-verify` run and is not quick-testable here.
