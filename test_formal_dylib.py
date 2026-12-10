@@ -47,7 +47,7 @@ LC_SEGMENT_64 = 0x19
 LC_ID_DYLIB = 0x0D
 LC_UUID = 0x1B
 LC_BUILD_VERSION = 0x32
-LC_DYLD_INFO_ONLY = 0x80000022
+LC_DYLD_CHAINED_FIXUPS = 0x80000034
 LC_DYLD_EXPORTS_TRIE = 0x80000033
 LC_CODE_SIGNATURE = 0x1D
 
@@ -465,7 +465,10 @@ def test_dylib_structure_and_exports(tmpdir, shared):
     check(info["commands"]["LC_ID_DYLIB"].endswith("libmath.dylib"),
           f"LC_ID_DYLIB names {info['commands']['LC_ID_DYLIB']!r}, "
           f"expected it to end with the output file name")
-    for cmd in (LC_UUID, LC_BUILD_VERSION, LC_DYLD_INFO_ONLY):
+    # The emitter writes chained fixups (macOS 15+) and deliberately no classic
+    # LC_DYLD_INFO_ONLY; the imports table that replaces the classic bind stream
+    # is what the row 2 reader decodes.
+    for cmd in (LC_UUID, LC_BUILD_VERSION, LC_DYLD_CHAINED_FIXUPS):
         check(hex(cmd) in info["commands"],
               f"missing load command {hex(cmd)}")
 

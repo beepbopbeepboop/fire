@@ -43,8 +43,9 @@ not on macOS).
    counts it (search `ROUTINES`, `LC_ROUTINES`, the `32` literal at the header-size
    sums). Changing the header size moves `executable_entry_offset`, so the codegen
    entry-point comment at ~585 applies: check the entry offset test still agrees.
-2. Re-run `dyld_info -fixups` on the probe image; if it then reports the chained
-   fixups, the import-encoding question in `bugs/FORMAL_dylib_bind_readers_assume_classic_dyld_info.md`
-   can be answered on the executable too.
+2. Re-run `dyld_info -imports` and `-fixups` on the probe image. The import encoding is
+   already fixed and decoded in-tree (`formal/macho_linker.chained_imports`, 2026-12-09);
+   this step is only the external confirmation that the executable's chained imports
+   are the names a real dyld resolves.
 3. Quick tests: the new `dyld_info` regression test, and `test_formal_external_call.py`
    (covers the executable extern path).

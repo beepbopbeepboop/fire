@@ -65,8 +65,9 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/FORMAL_dylib_bind_readers_assume_classic_dyld_info.md` | **unclaimed** | `formal-dylib` rows: no LC_DYLD_INFO_ONLY, bind reader sees no binds (chained-fixups migration) |
 | `bugs/FORMAL_macho_load_routines_64_cmd_size.md` | **unclaimed** | executable's LC_ROUTINES_64 is cmd 0x11 / size 32; dyld_info refuses the image |
+| `bugs/FORMAL_macho_dead_classic_bind_stream.md` | **unclaimed** | classic bind opcodes still built and written to __LINKEDIT with no LC_DYLD_INFO command pointing at them; DEBUG prints in the emitter |
+| `bugs/FORMAL_sweep_dyld_probe_unresolved_after_real_binds.md` | **unclaimed** | `test_formal_sweep.py` dyld probe: `@rpath` install names are never expanded, and libSystem data imports read as not exported. Exposed when the bind reader began returning real names (2026-12-09) |
 | `bugs/FORMAL_dylib_stack_floor_traps_as_sigsegv.md` | **unclaimed** | `formal-dylib` row: stack-floor export takes SIGSEGV, not exit 2 |
 | `bugs/FORMAL_dylib_got_data_const_segment_missing.md` | **unclaimed** | `formal-dylib` row: a library with externs has no __DATA_CONST GOT segment |
 
