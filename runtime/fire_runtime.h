@@ -2045,6 +2045,14 @@ double      mojo_dict_pop_double(MojoDict *d, char *key, double dflt);
  * `mojo_dict_get_boxed` answers, and 0 on a miss. */
 int64_t     mojo_dict_pop_tagged(MojoDict *d, char *key, int64_t dflt);
 int64_t     mojo_dict_pop_boxed(MojoDict *d, char *key);
+/* The None-key spellings of the pops above (`d.pop(None, ...)`): the same
+ * five shapes probing the None key domain (keykind 3) instead of the str
+ * domain, which a `None` key lowered to the int 0 would otherwise hit. */
+int64_t     mojo_dict_pop_none_key_int(MojoDict *d, int64_t dflt);
+char       *mojo_dict_pop_none_key_str(MojoDict *d, char *dflt);
+double      mojo_dict_pop_none_key_double(MojoDict *d, double dflt);
+int64_t     mojo_dict_pop_none_key_tagged(MojoDict *d, int64_t dflt);
+int64_t     mojo_dict_pop_none_key_boxed(MojoDict *d);
 /* `del d[k]` is CPython's item deletion, not `pop`: an ABSENT key raises the
  * same catchable KeyError `mojo_dict_subscript_*` raises, and a frozen dict
  * raises the item-deletion TypeError. Lowering it to `mojo_dict_pop_int(...,
