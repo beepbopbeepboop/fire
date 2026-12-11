@@ -66,6 +66,7 @@ DT_STRSZ = 10
 DT_SONAME = 14
 DT_INIT_ARRAY = 25
 DT_INIT_ARRAYSZ = 27
+DT_GNU_HASH = 0x6FFFFEF5
 STB_GLOBAL = 1
 STB_WEAK = 2
 STT_NOTYPE = 0
@@ -771,6 +772,9 @@ def dyn_tag(entries: list, tag: int) -> int:
         raise ValueError(f"the image's .dynamic carries {len(vals)} entries "
                          f"for tag {tag:#x}; the caller asked for one and there "
                          f"is no right answer")
+    if not vals:
+        raise ValueError(f"the image carries no entry for tag {tag:#x}, so "
+                         f"there is no value to read")
     return vals[0]
 
 
@@ -797,15 +801,18 @@ def _at_vaddr(data: bytes, head: dict, vaddr: int, size: int) -> bytes:
 def _dynsym_entries(data: bytes, head: dict) -> list:
     """`[(st_name, st_info, st_shndx, st_value), …]` for every `.dynsym` entry.
 
-    The COUNT comes from `DT_HASH`'s `nchain` — the loader's own way of learning
-    how many symbols there are, since this emitter writes no section headers to
-    say. A library with no hash table has no `nchain` to read, so it has no
-    findable exports either, and this refuses rather than guessing a count from
-    `.dynstr`'s length.
+    The COUNT comes from the image's own hash table — `DT_HASH`'s `nchain`
+    when it carries one (`_hash_nchain`), or, for a library linked
+    `--hash-style=gnu`, which carries NO SysV table at all, derived from
+    `DT_GNU_HASH` (`_gnu_hash_symbol_count`). Both are the loader's own way
+    of learning how many symbols there are, since neither this emitter nor
+    a shared library needs section headers to say. A library with neither
+    hash table has no findable exports either, and this refuses rather
+    than guessing a count from `.dynstr`'s length.
     """
     dyn = _dyn_entries(data, head)
     sym_vaddr = dyn_tag(dyn, DT_SYMTAB)
-    nchain = _hash_nchain(data, head, dyn)
+    nchain = _symbol_count(data, head, dyn)
     sym_bytes = _at_vaddr(data, head, sym_vaddr, nchain * _SYMSZ)
     out = []
     for i in range(nchain):
@@ -823,6 +830,71 @@ def _hash_nchain(data: bytes, head: dict, dyn: dict) -> int:
         raise ValueError(f"a DT_HASH table with {nbucket} bucket(s) and "
                          f"{nchain} chain(s) is not one a loader can use")
     return nchain
+
+
+def _symbol_count(data: bytes, head: dict, dyn: list) -> int:
+    """The `.dynsym` COUNT, from whichever hash table the image carries.
+
+    A SysV `DT_HASH` answers directly (`nchain`). A library linked
+    `--hash-style=gnu` -- which is what a host `ld` emits on a distro
+    configured that way, and therefore what `gcc -shared` hands
+    `runtime_manifest` for the runtime on such a host -- carries no
+    `DT_HASH` entry at all, so asking for one is not a refusal a caller
+    can act on but a crash in `dyn_tag`. The count is then DERIVED from
+    `DT_GNU_HASH` the way any reader without section headers derives it.
+    Neither table means no findable exports, and that refuses by name.
+    """
+    tags = {t for t, _v in dyn}
+    if DT_HASH in tags:
+        return _hash_nchain(data, head, dyn)
+    if DT_GNU_HASH in tags:
+        return _gnu_hash_symbol_count(data, head, dyn)
+    raise ValueError("the image carries neither a DT_HASH nor a "
+                     "DT_GNU_HASH table, so there is no symbol count to "
+                     "read and no findable exports")
+
+
+def _gnu_hash_symbol_count(data: bytes, head: dict, dyn: list) -> int:
+    """The `.dynsym` count DERIVED from a `DT_GNU_HASH` table.
+
+    The table is a header (`nbuckets`, `symoffset`, `bloom_size`,
+    `bloom_shift`), a bloom filter of `bloom_size` ELF64 words, `nbuckets`
+    bucket heads, then one chain word per symbol at or after `symoffset`.
+    A bucket head is the SMALLEST symbol index in that bucket, or 0 when
+    the bucket is empty; the chain words for one bucket's symbols carry
+    the low bit clear except the LAST, which sets it. So the largest
+    symbol in the table is the end of the chain the largest non-zero
+    bucket starts, and the count is one past it. No non-zero bucket means
+    every symbol sits below `symoffset` (the unhashed head of `.dynsym`),
+    and the count is `symoffset` itself. This module reads ELF64 images
+    only (see `_program_headers`), so the bloom word is 8 bytes here.
+    """
+    ghash_vaddr = dyn_tag(dyn, DT_GNU_HASH)
+    nbuckets, symoffset, bloom_size, _shift = struct.unpack_from(
+        "<IIII", _at_vaddr(data, head, ghash_vaddr, 16), 0)
+    if nbuckets < 1:
+        raise ValueError(f"a DT_GNU_HASH table with {nbuckets} bucket(s) "
+                         f"is not one a loader can use")
+    buckets_vaddr = ghash_vaddr + 16 + bloom_size * 8
+    buckets = struct.unpack_from(
+        f"<{nbuckets}I",
+        _at_vaddr(data, head, buckets_vaddr, 4 * nbuckets), 0)
+    top = max(buckets)
+    if top == 0:
+        return symoffset
+    if top < symoffset:
+        raise ValueError(f"a DT_GNU_HASH table whose largest bucket names "
+                         f"symbol {top}, below its own symoffset "
+                         f"{symoffset}, is not one a loader can use")
+    chain_vaddr = buckets_vaddr + 4 * nbuckets
+    idx = top
+    while True:
+        (word,) = struct.unpack_from(
+            "<I",
+            _at_vaddr(data, head, chain_vaddr + 4 * (idx - symoffset), 4), 0)
+        idx += 1
+        if word & 1:
+            return idx
 
 
 def _st_name(strings: bytes, offset: int) -> str:

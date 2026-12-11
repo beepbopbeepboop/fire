@@ -42,7 +42,17 @@ wrong:
      error.** An empty table is a fact the manifest can record; the Mach-O
      reader refuses one ("exports nothing") and that contract stays as it was.
 
-No Lean, no proofs, no host compiler for cases 2-4:
+  5. **A gnu-hash-only ELF `.so`** -- the shape a Linux host linker emits
+     when it is configured `--hash-style=gnu` (no SysV `DT_HASH` entry at
+     all), which is therefore the shape `gcc -shared` would hand
+     `runtime_manifest` for the real runtime on such a host. Built here by
+     overwriting the tree emitter's SysV table in place with a
+     loader-correct GNU hash table and retagging its dynamic entry, so the
+     manifest must still carry the exports: the reader derives the
+     `.dynsym` count from `DT_GNU_HASH` rather than asking for a `DT_HASH`
+     that is not there.
+
+No Lean, no proofs, no host compiler for cases 2-5:
 
     python3 tools/memslot.py --gb 8 --label formal-elf-manifest -- \\
         python3 test_formal_runtime_manifest_elf.py
@@ -50,6 +60,7 @@ No Lean, no proofs, no host compiler for cases 2-4:
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -113,6 +124,96 @@ def build_macho(tmpdir, name, exports):
         exports, path, arch="arm64")
     with open(path, "wb") as f:
         f.write(data)
+    return path
+
+
+def _gnu_hash(name):
+    """The GNU (djb2) hash `ld` writes into a DT_GNU_HASH table."""
+    h = 5381
+    for c in name.encode():
+        h = (h * 33 + c) % (1 << 32)
+    return h
+
+
+def build_gnu_hash_only_elf(tmpdir, name, symbols, hashed=True):
+    """A gnu-hash-only ELF shared object exporting `symbols`, built from
+    one of this tree's own SysV-hashed images by rewriting its hash table
+    in place.
+
+    The tree emitter writes a SysV `DT_HASH`. This fixture raises its
+    bucket count while building so the reserved room is at least the
+    smallest GNU table over the same `.dynsym`, overwrites the SysV bytes
+    with a loader-correct GNU table (one bucket; every symbol chained;
+    the last chain word's low bit set), and retags the dynamic entry
+    `DT_HASH` -> `DT_GNU_HASH`. Nothing else moves, so what differs from
+    `build_elf`'s fixture is exactly the hash-style question a Linux host
+    linker answers differently. With `hashed=False` the table's
+    `symoffset` is the total symbol count and its one bucket is zero --
+    the shape carrying no hashed symbols at all.
+    """
+    old_buckets = elf._HASH_BUCKETS
+    elf._HASH_BUCKETS = 6
+    try:
+        blob = bytearray(elf.build_elf_dylib(
+            b"",
+            exports=[{"symbol": s, "entry": elf.DYLIB_BASE + 16 * i}
+                     for i, s in enumerate(symbols)],
+            soname=name))
+    finally:
+        elf._HASH_BUCKETS = old_buckets
+    data = bytes(blob)
+    head = elf._read_header(data, name)
+    hash_vaddr = elf.dyn_tag(elf._dyn_entries(data, head), elf.DT_HASH)
+    hash_off = None
+    for p_type, _flags, p_offset, p_vaddr, p_filesz, _memsz in \
+            elf._program_headers(data, head):
+        if p_type == elf.PT_LOAD \
+                and p_vaddr <= hash_vaddr < p_vaddr + p_filesz:
+            hash_off = p_offset + (hash_vaddr - p_vaddr)
+            break
+    check(hash_off is not None, "no PT_LOAD maps the fixture's hash table")
+    nbucket, nchain = struct.unpack_from("<II", data, hash_off)
+    # `_build_hash` writes chain links for indices 1..nchain-1, so the
+    # reserved SysV room is (2 + nbucket + nchain - 1) words.
+    sysv_size = (2 + nbucket + nchain - 1) * 4
+    hashes = [_gnu_hash(s) for s in symbols]
+    if hashed:
+        symoffset, bucket = 1, 1
+        chain = [h & ~1 for h in hashes]
+        chain[-1] |= 1
+    else:
+        symoffset, bucket, chain = 1 + len(symbols), 0, []
+    bloom = 0
+    for h in hashes:
+        bloom |= (1 << (h % 64)) | (1 << ((h >> 6) % 64))
+    table = struct.pack("<IIIIQ", 1, symoffset, 1, 6, bloom)
+    table += struct.pack("<I", bucket)
+    if chain:
+        table += struct.pack("<%dI" % len(chain), *chain)
+    check(len(table) <= sysv_size,
+          f"the GNU table ({len(table)} bytes) does not fit the SysV room "
+          f"({sysv_size} bytes) this fixture reserved")
+    blob[hash_off:hash_off + len(table)] = table
+    # The literal, not the module constant: the fixture must be buildable
+    # against a reader that has never heard of DT_GNU_HASH, so that such a
+    # reader fails below at the EXPORT READ -- the defect -- rather than
+    # here at fixture construction.
+    gnu_tag = getattr(elf, "DT_GNU_HASH", 0x6FFFFEF5)
+    for p_type, _flags, p_offset, _pv, p_filesz, _memsz in \
+            elf._program_headers(bytes(blob), head):
+        if p_type != elf.PT_DYNAMIC:
+            continue
+        for i in range(0, p_filesz - 15, 16):
+            tag, _val = struct.unpack_from("<QQ", blob, p_offset + i)
+            if tag == elf.DT_HASH:
+                struct.pack_into("<Q", blob, p_offset + i, gnu_tag)
+    path = os.path.join(tmpdir, name)
+    with open(path, "wb") as f:
+        f.write(bytes(blob))
+    tags = {t for t, _v in elf._dyn_entries(bytes(blob), head)}
+    check(elf.DT_HASH not in tags and gnu_tag in tags,
+          f"the fixture's .dynamic tags are "
+          f"{[hex(t) for t in sorted(tags)]}, not gnu-hash-only")
     return path
 
 
@@ -305,6 +406,54 @@ def test_empty_elf_exports_is_an_empty_manifest(tmpdir):
             "refusal was removed")
 
 
+# ── 5. a gnu-hash-only ELF object ────────────────────────────────────────────
+
+def test_gnu_hash_only_elf_exports_are_read(tmpdir):
+    """An ELF `.so` with no `DT_HASH` yields its exports through the GNU table.
+
+    This is the shape `gcc -shared` produces on a Linux host whose linker
+    defaults to `--hash-style=gnu`, and therefore the shape
+    `runtime_manifest` is handed for the real runtime library there. A
+    reader that derives the `.dynsym` count only from a SysV `DT_HASH`
+    finds no such entry; the manifest must instead carry the exports,
+    spelled as C names, from the GNU table's own chain.
+    """
+    path = build_gnu_hash_only_elf(
+        tmpdir, "libgnu.so", ["mojo_probe", "not_a_runtime_entry"])
+    check("mojo_probe" in elf.elf_dylib_exports(path),
+          "the fixture does not define mojo_probe in its .dynsym, so the "
+          "manifest assertion below would be about the wrong thing")
+    _manifest, payload = manifest_exports(path)
+    entries = _ports(payload)
+    check(sorted(entries) == ["mojo_probe", "not_a_runtime_entry"],
+          f"a gnu-hash-only ELF object produced exports {sorted(entries)}")
+    check(entries["mojo_probe"]["symbol"] == "mojo_probe",
+          f"the export's symbol is {entries['mojo_probe']['symbol']!r}")
+    check(payload["install_name"] == "@rpath/libgnu.so",
+          f"install_name is {payload['install_name']!r}")
+
+
+def test_gnu_hash_only_elf_with_no_hashed_symbols(tmpdir):
+    """A GNU table whose buckets are all zero still yields the exports.
+
+    `symoffset` is then the whole `.dynsym` count (every symbol sits
+    below the hashed range), so deriving the count from the table must
+    answer `symoffset` rather than stop at the first symbol -- a reader
+    that treated an all-zero bucket array as an empty table would
+    manifest a library that exports nothing.
+    """
+    names = ["mojo_probe", "mojo_strlen", "not_a_runtime_entry"]
+    path = build_gnu_hash_only_elf(tmpdir, "libgnuempty.so", names,
+                                   hashed=False)
+    check(all(n in elf.elf_dylib_exports(path) for n in names),
+          "the fixture does not define its symbols in .dynsym, so the "
+          "manifest assertion below would be about the wrong thing")
+    _manifest, payload = manifest_exports(path)
+    check(sorted(_ports(payload)) == sorted(names),
+          f"an unhashed gnu-hash ELF object produced "
+          f"{sorted(_ports(payload))}")
+
+
 TESTS = (
     ("a host-built probe library yields its export under the C name",
      test_host_built_probe),
@@ -318,6 +467,10 @@ TESTS = (
      test_macho_manifest_is_unchanged),
     ("an ELF object with no exports yields an empty manifest, no error",
      test_empty_elf_exports_is_an_empty_manifest),
+    ("a gnu-hash-only ELF object's exports are read through DT_GNU_HASH",
+     test_gnu_hash_only_elf_exports_are_read),
+    ("a gnu-hash-only ELF object with no hashed symbols yields its exports",
+     test_gnu_hash_only_elf_with_no_hashed_symbols),
 )
 
 
