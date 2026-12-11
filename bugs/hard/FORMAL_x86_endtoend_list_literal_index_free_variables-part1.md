@@ -1,4 +1,4 @@
-SPLIT: FORMAL_x86_endtoend_list_literal_index_free_variables-part1-part1, FORMAL_x86_endtoend_list_literal_index_free_variables-part1-part2
+SPLIT: FORMAL_x86_endtoend_list_literal_index_free_variables-part1-part1 (the freshness test -- landed 2026-12-11, doc deleted with the fix), FORMAL_x86_endtoend_list_literal_index_free_variables-part1-part2
 
 # FORMAL x86 endtoend list_literal_index: measure the whole generated file and record the verdict
 
