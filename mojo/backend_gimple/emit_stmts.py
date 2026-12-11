@@ -7835,10 +7835,19 @@ def _gen_stmt_AssertStmt(gen, node):
             'comptime assert: condition not provable at compile time; '
             'no runtime lowering emitted')
         return
-    _, v = gen.lower_expr(node.value)
+    # The condition's truthiness is the same read an `if` arm makes
+    # (`_ensure_bool_cond`: `mojo_truthy_cstr` for a string, a length test for
+    # a container) -- not a branch on the raw value, which tested a string's
+    # or container's pointer nullness and passed `assert ""`/`assert []`.
+    _cond_type, _cond_v = gen.lower_expr(node.value)
+    _cond_b = gen._ensure_bool_cond(_cond_type, _cond_v)
+    # The read is emitted; a fresh condition temp's only consumer was that
+    # read, so it is freed here, before the branch, as the `if` arm does. The
+    # trap block never reads the condition, so the free needs no edge of its own.
+    ginf.free_fresh_read_operand(gen, node.value, _cond_type, _cond_v)
     bb_trap = gen._new_bb()
     bb_ok   = gen._new_bb()
-    gen._cond_goto(v, bb_ok, bb_trap)
+    gen._cond_goto(_cond_b, bb_ok, bb_trap)
     gen._emit_label(bb_trap)
     # `stderr`/`stdout` are macOS macros (`__stderrp`) that are not legal in
     # -fgimple's restricted subset, so the message goes through the runtime's
