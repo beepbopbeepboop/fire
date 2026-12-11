@@ -1,3 +1,5 @@
+SPLIT: FORMAL_elf_runtime_not_built-part4-part1-part1, FORMAL_elf_runtime_not_built-part4-part1-part2, FORMAL_elf_runtime_not_built-part4-part1-part3
+
 # FORMAL ELF: a word-shaped runtime call builds and binds as an ELF image (Linux host)
 
 Part 1 of bugs/hard/FORMAL_elf_runtime_not_built-part4.md (which carries the SPLIT line).
