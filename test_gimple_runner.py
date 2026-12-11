@@ -17135,6 +17135,7 @@ def main():
                   test_and_chain_with_a_bool_call_on_a_class_defined_later,
                   test_repr_of_struct_union_return_results_and_their_list,
                   test_parser_shaped_node_list_none_returns_keep_struct_reprs,
+                  test_struct_union_word_is_none_matches_cpython,
                   test_untyped_dict_word_subscripted_by_a_str_key_after_a_copy,
                   test_fstring_of_a_str_slot_of_a_mixed_dict_is_not_quoted,
                   test_none_beside_a_scalar_arm_returns_the_tagged_word,
@@ -19356,6 +19357,63 @@ def main():
     ast = P().module()
     print(repr(ast))
     print(len(ast))
+
+main()
+""")
+
+
+def test_struct_union_word_is_none_matches_cpython():
+    """`r = self.pick(k)` where `pick` is a METHOD returning one of several
+    unrelated struct types or `None`: the return slot is a word marked
+    struct-union, and its `None` arm is the SHARED NONE BOX (`mojo_box_none()`),
+    not the bare word 0. The local that binds a method call result keeps that
+    box (`r = _t1` in the generated C), so the identity lowering -- which
+    unboxed only the `None` LITERAL to 0 -- compared `r` with 0, answered all
+    four None tests backwards for the None arm (`r is None` False, `r is not
+    None` True, `r == None` False, `r != None` True), and appended a spurious
+    `None` element to a list built from such a call. Real: the compiled parser
+    appended a spurious `None` node to its statement list
+    (`gimple_parser_shaped_node_list_none_returns`). `_lbt_boxed_none_compare`
+    now takes a struct-union word the same way it takes a MAYBE_NONE one: the
+    answer is the box's kind (`mojo_word_is_none`)."""
+    test_gimple_matches_cpython("gimple_struct_union_word_is_none", """\
+from dataclasses import dataclass
+
+@dataclass
+class Pos:
+    line: int
+
+@dataclass
+class Tok:
+    text: str
+
+class P:
+    def __init__(self):
+        self.n = 0
+    def pick(self, kind):
+        if kind == 0:
+            return Pos(1)
+        if kind == 1:
+            return Tok('t')
+        return None
+    def probe(self, kind):
+        r = self.pick(kind)
+        print(r is None, r is not None, r == None, r != None)
+        if r is None:
+            print('none arm')
+        else:
+            print('struct arm')
+
+def main():
+    p = P()
+    p.probe(0)
+    p.probe(1)
+    p.probe(2)
+    r = p.pick(2)
+    if r is None:
+        print('skipped the None arm')
+    if p.pick(0) is not None:
+        print('kept the struct arm')
 
 main()
 """)
