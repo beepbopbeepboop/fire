@@ -2500,6 +2500,23 @@ BUILTIN_REFUSALS = [
      "    print(\"v:\", len(str(n)))\n"
      "    return 0\n",
      "str(n) is refused on this path"),
+    # `sorted` and `zip` are refused by the pre-pass sentence, by name. The
+    # sorted row pins the deletion of the qsort rewrite in
+    # `rewrite_interpolated_literals_to_printf`: that pass hid the call from
+    # this pre-pass and emitted a call to a symbol nothing provides, so the
+    # refusal arrived as a link-audit sentence (or as `len()` of an `int`)
+    # rather than naming `sorted`. `zip` is the same shape as `enumerate` /
+    # `reversed`, already in the table; it was simply missing from it.
+    ("a_sorted_call_is_refused_by_name",
+     "def main(n):\n"
+     "    print(\"v:\", len(sorted([3, 1, 2])))\n"
+     "    return 0\n",
+     "`sorted(...)` is not lowered on this path"),
+    ("a_zip_call_is_refused_by_name",
+     "def main(n):\n"
+     "    print(\"v:\", len(zip([1, 2], [3, 4])))\n"
+     "    return 0\n",
+     "`zip(...)` is not lowered on this path"),
 ]
 
 # The direction that must NOT move: `str` of something that IS text is the
