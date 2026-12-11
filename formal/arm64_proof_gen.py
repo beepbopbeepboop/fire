@@ -1425,6 +1425,31 @@ def _entry_env(fn, arity: int, typed: bool = False,
     return {params[i]: names[i] for i in range(span)}
 
 
+def _entry_var_regs(fn, arity: int, var_regs: dict) -> dict:
+    """`var_regs` re-keyed by the names a RENDERED condition uses.
+
+    `var_register_map` is keyed by SOURCE parameter names, but every condition
+    text this generator matches against it is rendered through `_entry_env`,
+    which spells each parameter as its theorem binder (`n`, `n1`, ...).  Matching
+    the rendered text against the source keys therefore finds the first
+    parameter only, and at arity two the second parameter's per-block fact is
+    stated over a free binder (`main_b2_cond` cited `n1`, which nothing bound).
+    This returns the same register map with each mapped parameter re-keyed to
+    the binder `_entry_env` gives it; locals and any parameter past the entry
+    arity keep their own names.  At arity one over an `n` parameter it is the
+    identity, which is why the corpus was byte-identical.
+    """
+    out = dict(var_regs)
+    if fn is None:
+        return out
+    enames = _entry_arg_names(arity)
+    for i, (pname, _ptype) in enumerate(fn.params or []):
+        if pname in var_regs and i < len(enames):
+            out.pop(pname)
+            out[enames[i]] = var_regs[pname]
+    return out
+
+
 def _cond_nodes(fn, param: str, env: dict = None, vtypes: dict = None,
                 call_types: dict = None, scope=None):
     """`(node, env)` for every condition `_collect_conds` renders, in ITS order.
@@ -12706,11 +12731,16 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
     # nested-condition value flow can name the prior-block register carrying a
     # variable instead of unfolding that block inline (kernel-depth).
     _var_regs = var_register_map(fn) if fn is not None else {}
+    # The same map keyed by the names the rendered condition text uses (entry
+    # binders).  Every site below that matches rendered source text against the
+    # variables reads this one; `_var_regs` stays keyed by source names for the
+    # sites that look up a source parameter (`pat_bt["param"]` and the like).
+    _entry_regs = _entry_var_regs(fn, entry_arity, _var_regs)
     # The registers a condition reads: the frame facts below are emitted for
     # these (and only these), so a block's frame set is what the walk needs to
     # carry a condition variable's value across it, not every register.
-    _frame_regs = sorted({_var_regs[_v] for _src in _cbz_src_map.values()
-                          for _v in _var_regs
+    _frame_regs = sorted({_entry_regs[_v] for _src in _cbz_src_map.values()
+                          for _v in _entry_regs
                           if re.search(rf"\b{re.escape(_v)}\b", _src)})
 
     # --- one arm of one source conditional, and the two-path disjunction ----
@@ -12895,7 +12925,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         if _cb_src is not None and not _cb_sc and not _cb_loop_head:
             _cfact = _gen_block_cond_fact(
                 name, f"b{bi}", words, block, run_pcs, exit_expr, _cb_src,
-                _var_regs, _tw_defs,
+                _entry_regs, _tw_defs,
                 narrow_bounds=dict(_narrow_param_bound(fn)) if fn else None)
             if _cfact:
                 _cond_fact_blocks.add(bi)
@@ -14267,7 +14297,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                 _prior_blocks = (ctx.get("flow_blocks") or [bi])[:-1]
                 _hpriors = []
                 if _prior_blocks:
-                        _vars = [v for v in _var_regs
+                        _vars = [v for v in _entry_regs
                                  if re.search(rf"\b{re.escape(v)}\b", _src)]
                         # A `for i in range(…)` loop head compares the counter
                         # register against the bound register; the counter is
@@ -14301,11 +14331,11 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                             # identifier rather than a no-op.
                             for _v in _vars:
                                 _hp = f"hprior_{_pb}_{_v}"
-                                if (_pb, _var_regs[_v], _v) in _memo:
+                                if (_pb, _entry_regs[_v], _v) in _memo:
                                     _hpriors.append(_hp)
                                     continue
-                                _memo[(_pb, _var_regs[_v], _v)] = _hp
-                                A(f"{IND}have {_hp} : (s_{_pb}).x{_var_regs[_v]} = {_v} := by")
+                                _memo[(_pb, _entry_regs[_v], _v)] = _hp
+                                A(f"{IND}have {_hp} : (s_{_pb}).x{_entry_regs[_v]} = {_v} := by")
                                 A(f"{IND}  rw [hsid_{_pb}]")
                                 A(f"{IND}  simp only [{', '.join(_pb_defs + ['arm64_reg', 'arm64_set_reg', 'Arm64State.init'])}]")
                                 A(f"{IND}  all_goals try simp (disch := decide) [mem_read_after_write_u64, "
@@ -14414,7 +14444,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                     if _cite_ok:
                         # The fact's binders, in the fact's own order: the
                         # same comprehension `_gen_block_cond_fact` spells.
-                        _cite_vars = [v for v in _var_regs
+                        _cite_vars = [v for v in _entry_regs
                                       if re.search(rf"\b{re.escape(v)}\b", _src)]
                         _entry_base = None
                         _sb = re.fullmatch(r"s_(\d+)", state)
@@ -16873,7 +16903,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             # --- the first branch: the split, the citation, the two arms ---
             BIND = IND + "  "
             _src = _src_of(bi)
-            _cite_vars = [v for v in _var_regs
+            _cite_vars = [v for v in _entry_regs
                           if re.search(rf"\b{re.escape(v)}\b", _src)]
             _base = None
             _sb = re.fullmatch(r"s_(\d+)", state.strip())
@@ -16891,7 +16921,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             for v in _cite_vars:
                 pb_defs = list(run_info[_base][4])
                 A(f"{IND}have hprior_{_base}_{v} : (s_{_base})."
-                  f"x{_var_regs[v]} = {v} := by")
+                  f"x{_entry_regs[v]} = {v} := by")
                 A(f"{IND}  rw [hsid_{_base}]")
                 _pb_set = pb_defs + ['arm64_reg', 'arm64_set_reg',
                                      'Arm64State.init']
@@ -17024,7 +17054,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             # --- the merge: the split, the citation, the two arms ---
             BIND = IND + "  "
             _src = _cbz_src_map.get(b["start"])
-            _cite_vars = [v for v in _var_regs
+            _cite_vars = [v for v in _entry_regs
                           if re.search(rf"\b{re.escape(v)}\b", _src)]
             # The citation's entry hypotheses come from the block the entry
             # state is built from -- `s_{pb}` or `{ s_{pb} with pc := … }` --
@@ -17044,7 +17074,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             for v in _cite_vars:
                 pb_defs = list(run_info[_base][4])
                 A(f"{IND}have hprior_{_base}_{v} : (s_{_base})."
-                  f"x{_var_regs[v]} = {v} := by")
+                  f"x{_entry_regs[v]} = {v} := by")
                 A(f"{IND}  rw [hsid_{_base}]")
                 _pb_set = pb_defs + ['arm64_reg', 'arm64_set_reg',
                                      'Arm64State.init']
