@@ -328,6 +328,23 @@ def _raw_gimple_operand(gen, ctype: str, val: str) -> str:
     return gen._ensure_local(ctype, val)
 
 
+def _spread_operand_type_name(ctype: str) -> str:
+    """The Python type name a `**` spread operand's STATIC C type renders as
+    in CPython's "Value after ** must be a mapping, not X" TypeError. Only
+    the statically non-mapping shapes call it (list/set/bytes/str); anything
+    else answers 'object' -- a word-typed operand goes through the runtime
+    test, whose message does not name a type."""
+    if gimple_ctypes.TypeLattice.is_list(ctype):
+        return 'list'
+    if gimple_ctypes.TypeLattice.is_set(ctype):
+        return 'set'
+    if gimple_ctypes.TypeLattice.is_bytes(ctype):
+        return 'bytes'
+    if gimple_ctypes.TypeLattice.is_cstr(ctype):
+        return 'str'
+    return 'object'
+
+
 def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
                                       expected_params, defaults,
                                       param_names, kwslot=-1,
@@ -360,9 +377,12 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
     # `_mojo_minmax(True, *args, **kwargs)`, and a refusal here made
     # myinterpreter.py uncompilable. The decision is taken BEFORE anything is
     # lowered, so the fallback evaluates each argument once.
-    #   - several `**` spreads, or `*` mixed with `**`;
+    #   - a `*` spread whose arity is not a compile-time fact;
     #   - a callee whose parameter names are not known statically;
-    #   - more positional arguments than named slots;
+    #   - more positional arguments than named slots, when the callee has no
+    #     `*args` pack to absorb them (a pack slot takes ANY surplus, so its
+    #     callee is never refused for count -- CPython packs, and so does
+    #     the `_var_slot` arm below);
     #   - a `double` parameter (no runtime pop for it yet).
     # A `*` spread of a LITERAL beside the `**` one: its arity is a
     # compile-time fact, so its elements become positional argument NODES and
@@ -387,14 +407,112 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
                 _expanded.append(_a)
         pos_nodes = _expanded
         has_star_spread = False
-    if len(spread_args) != 1 or has_star_spread:
+    if has_star_spread:
         return None
-    if not param_names or not expected_params or len(param_names) != len(expected_params):
+    # Several `**` spreads are a shape this binder OWNS: CPython binds
+    # `f(**d1, **d2)` by merging the mappings left to right, and the old
+    # `len(spread_args) != 1` refusal passed each dict AS a positional
+    # argument instead (`add3(**{"a": 1, "b": 2}, **{"c": 3})` on
+    # `def add3(a, b, c)` printed a heap pointer). The merge below unions
+    # copies into one working dict, so no caller's dict is mutated. Keys
+    # repeated ACROSS the spreads are CPython's "got multiple values for
+    # keyword argument" TypeError; `mojo_dict_union` takes the LAST value,
+    # which is also what the interpreter's `kwargs.update` does -- the
+    # missing raise is recorded in bugs/mid/GIR_selfhost_worklist-part2-part4.md.
+    if not param_names and not expected_params:
         return None
+    # `_func_param_names` STRIPS the `*`/`**` spellings (module_gen's
+    # registration loop keeps only the ordinary names) while
+    # `expected_params` keeps every emitted C slot, so a callee with a
+    # `*args` pack or a `**kwargs` dict has FEWER names than slots. The old
+    # length equality therefore declined EVERY such callee here, and the
+    # positional path passed the spread dict as parameter 0: `g(**{"a": 1,
+    # "b": 2})` on `def g(a, **kw)` printed `0|2` (a took the null default,
+    # kw took both keys) and `f(**{"a": 1})` on `def f(a, *xs)` printed a
+    # heap pointer. The binder fills the star slots itself (the `_var_slot`
+    # pack below, the kwslot dict after the named fill), so the guard
+    # compares the names against the slots that CARRY one: when this compile
+    # defines the callee, `_callee_slot_layout` aligns the parameter names
+    # with the C slots and names the pack slot (-1 when there is none).
+    # A callee the compile does not define keeps the old equality -- a
+    # star-slot callee's name list is shorter than its slot list by
+    # construction, so it declines here exactly as before.
+    #
+    # TRAILING-STARS condition: the fill loops below walk `param_names`
+    # positionally, so they are slot-aligned only when every star slot comes
+    # AFTER the last named parameter (`def f(a, *xs, **kw)`, the shape
+    # Python itself enforces for `**`). A pack BEFORE a named parameter
+    # (`def f(*xs, a)`) would fill the wrong slots and keeps declining to
+    # the paths that own it.
+    _slot_names_b, _star_slot_b = _callee_slot_layout(gen, fname_raw,
+                                                      len(expected_params))
+    if _slot_names_b is not None:
+        if _star_slot_b >= 0 and _star_slot_b < len(param_names):
+            return None
+        if (kwslot is not None and 0 <= kwslot < len(expected_params)
+                and kwslot < len(param_names)):
+            return None
+        _n_named_b = len(expected_params)
+        if _star_slot_b >= 0:
+            _n_named_b -= 1
+        if kwslot is not None and 0 <= kwslot < len(expected_params):
+            _n_named_b -= 1
+        if len(param_names) != _n_named_b:
+            return None
+        # The layout answered: every C slot has an aligned name and the pack
+        # slot is known, so this binder's one-slot-per-parameter model fits
+        # -- a vararg-only callee's `'...'` pack slot included (see
+        # `_sentinel_tail` below for how that slot is returned).
+    else:
+        if not param_names or len(param_names) != len(expected_params):
+            return None
+        # The collapsed packing sentinel: WITHOUT an aligned layout, a
+        # `'...'` in the slot list means the callee's trailing parameters
+        # collapsed into the pack (`def f(a, *xs, b)` -- `_signature_ctypes`
+        # drops everything after the first `*` when there is no `**kwargs`),
+        # so the slots are not the one-per-parameter list this binder models
+        # and the name list is NOT slot-aligned (`param_names` would bind
+        # `b` into the pack's place). `_pack_vararg_trailing_params` owns
+        # that shape; declining costs nothing the binder could answer.
+        for _ep in expected_params:
+            if '...' in _as_str(_ep):
+                return None
+    if not expected_params:
+        return None
+    # The `*args` pack's C slot. The aligned layout answers it for any callee
+    # this compile defines -- a vararg-ONLY callee has no `_func_vararg_slot`
+    # row (module_gen registers that table only beside a `**kwargs` slot), so
+    # the layout leads and the registration tables are the fallback.
+    _var_slot = None
+    if _star_slot_b >= 0:
+        _var_slot = _star_slot_b
+    if _var_slot is None and kwslot is not None and kwslot >= 0:
+        _var_slot = gen._func_vararg_slot.get(fname_raw)
+        if _var_slot is None:
+            _var_slot = gen._func_vararg_slot.get(fname)
+        if _var_slot is None and gen._func_kwargs_has_vararg.get(
+                fname_raw, gen._func_kwargs_has_vararg.get(fname, False)):
+            _var_slot = kwslot - 1
+    # The TRAILING packing sentinel: `_emit_call` packs `arg_pairs` past its
+    # fixed prefix into the callee's `*args` tuple ITSELF (the trailing-'...'
+    # arm), with the per-slot kinds that arm records. A pre-packed list at
+    # the slot would therefore become an ELEMENT of its own pack (measured:
+    # `f(**{"a": 1})` on `def f(a, *xs)` printed len(xs)==1 -- the empty
+    # tuple wrapped into a one-element list holding it). For this shape the
+    # binder returns the fixed pairs plus the surplus POSITIONALS raw and
+    # omits the pack slot entirely: empty varargs make `_emit_call` build
+    # the empty tuple, non-empty ones it packs itself.
+    _sentinel_tail = False
+    if (_var_slot is not None and _var_slot == len(expected_params) - 1
+            and '...' in _as_str(expected_params[_var_slot])):
+        _sentinel_tail = True
+    _raw_surplus: list = []
     _named_slots = len(expected_params)
     if kwslot is not None and 0 <= kwslot < _named_slots:
         _named_slots -= 1
-    if len(pos_nodes) > _named_slots:
+    if _var_slot is not None and 0 <= _var_slot < len(expected_params):
+        _named_slots -= 1
+    if _var_slot is None and len(pos_nodes) > _named_slots:
         return None
     if 'double' in expected_params:
         return None
@@ -461,14 +579,8 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
     # belongs; positional pairs after it are appended into the same list, and
     # a lone list pair that IS the star passes through (it already has the
     # right shape, and re-wrapping it would box the pointer as one element).
-    _var_slot = None
-    if kwslot is not None and kwslot >= 0:
-        _var_slot = gen._func_vararg_slot.get(fname_raw)
-        if _var_slot is None:
-            _var_slot = gen._func_vararg_slot.get(fname)
-        if _var_slot is None and gen._func_kwargs_has_vararg.get(
-                fname_raw, gen._func_kwargs_has_vararg.get(fname, False)):
-            _var_slot = kwslot - 1
+    # The pack slot itself was discovered above (the layout's star slot, else
+    # the registration tables): `_var_slot`.
     for _i in range(nparams):
         if pos_i >= len(pos_pairs):
             break
@@ -477,6 +589,14 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
             # **kwargs slot isn't a positional param. skip it.
             continue
         if _var_slot is not None and _i == _var_slot:
+            if _sentinel_tail:
+                # The surplus positionals ride RAW past the fixed prefix:
+                # `_emit_call`'s trailing-'...' arm packs them (see
+                # `_sentinel_tail`). The pack slot itself is omitted from
+                # the returned list.
+                _raw_surplus = pos_pairs[pos_i:]
+                pos_i = len(pos_pairs)
+                continue
             _rest = pos_pairs[pos_i:]
             _rest_nodes = pos_nodes[pos_i:] if len(pos_nodes) == len(pos_pairs) else []
             _starred = (len(_rest_nodes) == 1
@@ -527,11 +647,56 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
                     f"cannot compile module: unexpected keyword argument {_k!r} "
                     f"in call to {fname_raw!r} with **dict spread")
 
-    # Prepare spread dict (copy so pops don't mutate original in unexpected ways).
-    _spr_t, _spr_v = gen.lower_expr(spread_args[0])
-    if not gimple_ctypes.TypeLattice.is_dict(_spr_t):
-        _spr_v = gen._cast('MojoDict *', _spr_v)
-    _dvar = gen._rt_call('MojoDict *', 'mojo_dict_copy', [f"{_spr_v}"])
+    # Prepare the spread dict. CPython binds `f(**d1, **d2)` by MERGING the
+    # mappings left to right, so every operand is lowered and unioned into
+    # one working dict: the first is copied, each further union builds a
+    # fresh dict (`mojo_dict_union` copies the entries), so no caller's dict
+    # is mutated and the pops below cannot empty one. A non-mapping operand
+    # is CPython's TypeError ("Value after ** must be a mapping, not list")
+    # -- the old bare cast handed the dict readers a LIST's bits and the
+    # program segfaulted (measured: `add3(**[1, 2])` died rc=139, and so did
+    # `**"ab"` and `**5`). A statically non-mapping container or string can
+    # never BE a dict, so its raise is unconditional (the binding code after
+    # it is dead at run time but must still typecheck, exactly as the
+    # conditional raises below); a word-typed operand keeps a runtime test
+    # (`mojo_is_registered_dict`), because an untyped slot may hold a dict
+    # pointer the static type cannot see.
+    _dvar = None
+    for _si in range(len(spread_args)):
+        _spr_t, _spr_v = gen.lower_expr(spread_args[_si])
+        if not gimple_ctypes.TypeLattice.is_dict(_spr_t):
+            _spr_t_s = _as_str(_spr_t)
+            if (gimple_ctypes.TypeLattice.is_list(_spr_t_s)
+                    or gimple_ctypes.TypeLattice.is_set(_spr_t_s)
+                    or gimple_ctypes.TypeLattice.is_bytes(_spr_t_s)
+                    or gimple_ctypes.TypeLattice.is_cstr(_spr_t_s)):
+                # CPython's exact text for this TypeError carries NO function
+                # name ("Value after ** must be a mapping, not list", measured
+                # 2026-12-11) -- unlike the binding errors above, which do.
+                _emit_binding_type_error(
+                    gen, 'Value after ** must be a mapping, not %s'
+                    % _spread_operand_type_name(_spr_t_s))
+                _spr_v = gen._cast('MojoDict *', _spr_v)
+            else:
+                _isd = gen._call_expr(
+                    'int', 'mojo_is_registered_dict',
+                    [('int64_t', gen._cast('int64_t', _spr_v))])
+                _bb_isd = gen._new_bb()
+                _bb_nisd = gen._new_bb()
+                gen._cond_goto(f"{_isd} != 0", f"{_bb_isd}", f"{_bb_nisd}")
+                gen._emit_label(_bb_nisd)
+                # The runtime test cannot name the operand's type (no
+                # type-name helper in the runtime), so the message is the
+                # catchable part of CPython's without the "not X" tail.
+                _emit_binding_type_error(
+                    gen, 'Value after ** must be a mapping')
+                gen._emit_label(_bb_isd)
+                _spr_v = gen._cast('MojoDict *', _spr_v)
+        if _dvar is None:
+            _dvar = gen._rt_call('MojoDict *', 'mojo_dict_copy', [f"{_spr_v}"])
+        else:
+            _dvar = gen._rt_call('MojoDict *', 'mojo_dict_union',
+                                 [f"{_dvar}", f"{_spr_v}"])
 
     # Fill remaining slots by name from spread dict or defaults.
     # For kwslot, build a kwargs dict: start with copy? easier to merge remaining
@@ -627,6 +792,20 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
         if bound[_i] is None:
             if kwslot is not None and _i == kwslot and kwslot >= 0:
                 bound[_i] = ('MojoDict *', gen._rt_call('MojoDict *', 'mojo_dict_new', []))
+            elif (_var_slot is not None and _i == _var_slot
+                    and not _sentinel_tail):
+                # A `*args` pack the call never reached: CPython passes the
+                # EMPTY tuple. The null default bound the pack slot to the
+                # word 0 (`f(**{"a": 1})` on `def f(a, *xs, **kw)` gave the
+                # callee's `len(xs)` a zero word to read), so the empty pack
+                # is marked as a tuple exactly as the positional arm's pack
+                # is -- marking an empty list is safe; the "never before the
+                # fills" rule exists because mutation refuses a marked list.
+                # (A `_sentinel_tail` pack slot is OMITTED from the return
+                # instead -- `_emit_call` builds that empty tuple itself.)
+                _pl0 = gen._rt_call('MojoList *', 'mojo_list_new', [])
+                _mark_varargs_pack(gen, _pl0)
+                bound[_i] = ('MojoList *', _pl0)
             else:
                 _pct = expected_params[_i]
                 _name_s = _as_str(param_names[_i]) if _i < len(param_names) else ''
@@ -635,6 +814,10 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
                     bound[_i] = gen._default_expr_to_pair(_dflt_expr, param_ctype=_pct)
                 else:
                     bound[_i] = _null_default_pair(_pct)
+    if _sentinel_tail:
+        # Fixed pairs + the raw surplus positionals; the pack slot is
+        # `_emit_call`'s to build (see `_sentinel_tail`).
+        return bound[:_var_slot] + _raw_surplus
     return bound
 
 
@@ -15515,9 +15698,38 @@ def _direct_call_binding_message(gen, fname_raw: str, node: gimple_ctypes.CallEx
     # walked as a list (nondeterministic SIGSEGV, 'iiii...' as the list).
     _cargs: list = node.args
     _ckwargs: list = node.kwargs
+    # A `**` spread never contributes a POSITIONAL argument, and a LITERAL
+    # `*` spread's arity is a compile-time fact, so the positional count is
+    # static for those shapes and the surplus judgment below applies:
+    # CPython raises "takes N positional arguments but M were given" even
+    # beside a `**` spread (`add3(1, 2, 3, 4, **{"c": 4})` on
+    # `def add3(a, b, c)` used to print 6 -- the binder declined the surplus
+    # and the positional path dropped it silently). A `*` spread of a
+    # NON-literal keeps the count a runtime value and the whole call out of
+    # the judgment, as before.
+    _n_static_pos = 0
+    _has_dstar = False
+    _static = True
     for _a in _cargs:
-        if isinstance(_a, gimple_ctypes.UnaryOp) and _as_str(_a.op) in ('*', '**'):
-            return ''
+        if isinstance(_a, gimple_ctypes.UnaryOp):
+            _aop = _as_str(_a.op)
+            if _aop == '**':
+                _has_dstar = True
+                continue
+            if _aop == '*':
+                _aopnd = _a.operand
+                if isinstance(_aopnd, (gimple_ctypes.ListExpr, gimple_ctypes.TupleExpr)):
+                    for _ael in list(_aopnd.elements):
+                        if isinstance(_ael, gimple_ctypes.UnaryOp) and _as_str(_ael.op) in ('*', '**'):
+                            _static = False
+                            break
+                        _n_static_pos += 1
+                else:
+                    _static = False
+                continue
+        _n_static_pos += 1
+    if not _static:
+        return ''
     _kwonly: set = set()
     if fname_raw in gen._func_kwonly:
         _kwonly = gen._func_kwonly[fname_raw]
@@ -15539,7 +15751,12 @@ def _direct_call_binding_message(gen, fname_raw: str, node: gimple_ctypes.CallEx
                 break
     _has_kwargs = fname_raw in gen._func_kwargs_slot
     _n_pos = len(_names) - len(_kwonly)
-    _nargs = len(_cargs)
+    # The POSITIONAL count: plain arguments plus the elements of LITERAL `*`
+    # spreads (a `**` spread contributes none -- see the static-count loop
+    # above). `len(_cargs)` counted the spread ARGUMENTS themselves, which
+    # is neither CPython's positional count nor a runtime value the surplus
+    # judgment could use.
+    _nargs = _n_static_pos
     if not _has_star and _nargs > _n_pos:
         return '%s() takes %d positional argument%s but %d %s given' % (
             _as_str(fname_raw), _n_pos, '' if _n_pos == 1 else 's',
@@ -15562,7 +15779,13 @@ def _direct_call_binding_message(gen, fname_raw: str, node: gimple_ctypes.CallEx
     # "missing" here: a positional one is covered by the pad-with-0 convention
     # (a call the compile cannot see the argument for), which is deliberately
     # left alone, and a `**kwargs` callee accepts anything by name.
-    if _kwonly and not _has_kwargs:
+    #
+    # A `**` spread on the call also answers this question at run time --
+    # `f(1, **{"b": 9})` supplies the required kwonly `b` from the dict --
+    # so the check stands down whenever a spread is present: the binder
+    # pops the name from the dict, and a name the dict lacks is the binder's
+    # missing-required raise, not a compile-time fact this function can see.
+    if _kwonly and not _has_kwargs and not _has_dstar:
         _given = set()
         for _kn, _kv in _ckwargs:
             _given.add(_as_str(_kn))
@@ -16176,7 +16399,13 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     arg_pairs = gen._expand_sole_spread_into_fixed_slots(
         node, fname, fname_raw, arg_pairs, expected_params)
 
-    if len(expected_params) > 0 and len(arg_pairs) < len(expected_params):
+    if (_spread_bound is None and len(expected_params) > 0
+            and len(arg_pairs) < len(expected_params)):
+        # A binder-bound call is never padded: it returns one pair per named
+        # slot (defaults and nulls already applied), and the `_sentinel_tail`
+        # shape deliberately returns FEWER pairs than slots -- the pack slot
+        # is `_emit_call`'s to build -- so padding here would install a null
+        # over the empty `*args` tuple it is about to pack.
         _arm_r = _lnc_pad_args(gen, fname_raw, node, _call_has_spread, arg_pairs, expected_params, fname, kwarg_dict)
         if _arm_r:
             return _arm_r
