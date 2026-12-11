@@ -5034,6 +5034,46 @@ def main():
 main()
 """, "/t/d/abc.c\nTrue\n", filename='joinword.py')
 
+    # ROOT CAUSE (symptom: `os.path.join(self.attr, f"...")` dropped its first
+    # operand when `self.attr` was None-initialised and later bound to a str):
+    # `self.x = None` in `__init__` stored the shared None BOX into a field
+    # whose other store is a reference, while the field's `is None` test
+    # compared it with the NULL word (`mojo_box_word(None)` == 0). So the test
+    # was False after the field was bound, and `os.path.join` then read the
+    # box's bytes as a path. Stage 5c rule 1: a refs-only field stores None as
+    # the NULL word. Both spellings below must agree with CPython.
+    test_gimple_stdout("gimple_none_attribute_later_bound_to_str_literal", """\
+class J:
+    def __init__(self):
+        self.name = None
+    def go(self) -> bool:
+        if self.name is None:
+            self.name = "/t/d"
+        print(self.name)
+        print(self.name is None)
+        return True
+
+def main():
+    j = J()
+    print(j.go())
+main()
+""", "/t/d\nFalse\nTrue\n", filename='nonefield.py')
+
+    test_gimple_stdout("gimple_none_field_identity_after_str_store_in_method", """\
+class K:
+    def __init__(self):
+        self.tag = None
+    def set_tag(self):
+        self.tag = "t"
+
+def main():
+    k = K()
+    print(k.tag is None)
+    k.set_tag()
+    print(k.tag, k.tag is None, k.tag is not None)
+main()
+""", "True\nt False True\n", filename='nonefield2.py')
+
     # Unpacking `(list, list, dict)` returned by a call read each slot with
     # `mojo_list_get_boxed`, which boxed the list slots: `out` then pointed at a
     # box header and the first `for s in out` crashed (the self-hosted compiler

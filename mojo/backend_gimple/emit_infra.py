@@ -5933,6 +5933,14 @@ _PV_SCALAR_BUILTINS = frozenset({
 # The arithmetic operators whose two proven-scalar operands are a scalar; `/`
 # is always a scalar (Python's true division answers a float).
 _PV_SCALAR_BINOPS = SCALAR_ARITH_OPS   # one definition: mojo.middle.infra_infer
+# Calls whose result is always a REFERENCE (a str or bytes object: never None,
+# never a scalar). `os.path.join` and friends are the dotted callees
+# `mojo.middle.exprtypes` types as `char *`; the parser spells them as a
+# MemberExpr chain at this layer, so the callee is matched by its dotted name.
+_PV_REF_CALLS = frozenset({
+    'str', 'repr', 'os.path.join', 'os.path.basename', 'os.path.dirname',
+    'os.path.splitext',
+})
 
 
 def param_value_key(func_name, param_name) -> str:
@@ -6087,6 +6095,21 @@ def _pv_bind_local_structs(node, structs: dict, out: dict,
                         out[_nm2] = _ft
 
 
+def _pv_dotted_callee(func) -> str:
+    """The dotted name of a call's callee (`os.path.join`), or '' when it is not a plain name chain.
+
+    A bare name is an IdentExpr; an attribute chain is nested MemberExprs
+    ending in one. Anything else (a call result, a subscript) has no name."""
+    if isinstance(func, gimple_ctypes.IdentExpr):
+        return _as_str(func.name)
+    if not isinstance(func, gimple_ctypes.MemberExpr):
+        return ''
+    head = _pv_dotted_callee(func.obj)
+    if head == '':
+        return ''
+    return head + '.' + _as_str(func.member)
+
+
 def value_class_of(gen, node, caller_key, caller_struct, depth) -> str:
     """The value class of one expression evaluated inside `caller_key` (a
     callee key, `'<toplevel>'` for module code), owned by struct
@@ -6144,6 +6167,8 @@ def value_class_of(gen, node, caller_key, caller_struct, depth) -> str:
         return 'unknown'
     structs = getattr(gen, '_pv_structs', None) or {}
     if isinstance(node, gimple_ctypes.CallExpr):
+        if _pv_dotted_callee(node.func) in _PV_REF_CALLS:
+            return 'refs'
         if isinstance(node.func, gimple_ctypes.IdentExpr):
             _cn = _as_str(node.func.name)
             if _cn in _PV_SCALAR_BUILTINS:

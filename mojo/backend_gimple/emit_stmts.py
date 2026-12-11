@@ -3239,6 +3239,20 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                     and gimple_ctypes.TypeLattice.is_word(field_type)
                     and _mixed_target):
                 v, vtype = ginf.box_word_value(gen, node.value, vtype, v)
+            elif (ginf.is_none_literal_node(node.value)
+                    and gimple_ctypes.TypeLattice.is_word(field_type)
+                    and ginf.field_value_class(
+                        gen, struct_name, node.target.member, 0) == 'refs'):
+                # Stage 5c rule 1: a REFS-ONLY field (every non-None store is
+                # a reference) represents None as the bare NULL word, because
+                # a live reference is never 0. The read side already spells
+                # that word as None (`_lower_MemberExpr`'s `refs_none` mark)
+                # and the `is None` test compares it with `0`; storing the
+                # shared None box here instead made `self.x is None` False
+                # after `self.x = None` and `self.x = "..."` in a method
+                # (`__init__` / `go` pattern), so the first `os.path.join`
+                # ran on the box's bytes.
+                v, vtype = '0', 'int64_t'
             gen._safe_coerce_emit(vtype, field_type, v, f"{ov}{op}{gimple_ctypes._safe_field(node.target.member)}")
             gimple_ctypes.presence_set_emit(gen, gen._struct_name_owner.get(struct_name), node.target.member, ov, op)
             # BUG CODEGEN_fw_provenance_struct_fields: the field-store hook —
