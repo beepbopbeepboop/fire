@@ -1,3 +1,5 @@
+SPLIT: FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3-part1, FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3-part2
+
 # FORMAL: register `bigbody_proof` in `PROOF_MEMORY_MB` per the ceiling policy (part 2-part2 of 3, registration)
 
 Part of the split of `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2.md`.
