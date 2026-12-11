@@ -10316,9 +10316,30 @@ def _lower_bytes_method(gen, ov: str, method: str, args: list, kwargs=None) -> t
         return 'int64_t', at
 
     if method in ('split', 'rsplit'):
+        # The separator is the first positional or the `sep=` keyword. An
+        # absent one, or a None one, is the whitespace split: NULL to
+        # mojo_bytes_split_max. Only an explicit zero-length `b''` may raise
+        # "empty separator", so a None must never reach it as bytes. A None
+        # is known statically (literal / flow-None) or only at run time (a
+        # word-typed value that holds the None box).
         sep = 'NULL'
-        if arg_pairs and not gimple_ctypes.TypeLattice.is_void(arg_pairs[0][0]):
-            sep = _coerce_to_bytes(gen, *arg_pairs[0])
+        sep_pair = arg_pairs[0] if arg_pairs else None
+        sep_node = args[0] if args else None
+        if sep_pair is None:
+            for k, v in (kwargs or []):
+                if k == 'sep':
+                    sep_pair = gen.lower_expr(v)
+                    sep_node = v
+        if (sep_pair is not None and not gimple_ctypes.TypeLattice.is_void(sep_pair[0])
+                and not is_none_needle(gen, sep_node)):
+            if gimple_ctypes.TypeLattice.is_word(sep_pair[0]):
+                # The word may be the None box. The conversion is unconditional
+                # (a cast), and the helper picks NULL when the word is None.
+                _conv = _coerce_to_bytes(gen, *sep_pair)
+                sep = gen._call_expr('MojoBytes *', 'mojo_bytes_sep_or_none',
+                                     [('MojoBytes *', _conv), ('int64_t', sep_pair[1])])
+            else:
+                sep = _coerce_to_bytes(gen, *sep_pair)
         maxsplit = 'MOJO_SLICE_STOP_OMITTED'
         for k, v in (kwargs or []):
             if k == 'maxsplit':
