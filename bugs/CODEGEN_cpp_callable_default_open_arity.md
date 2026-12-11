@@ -44,6 +44,19 @@ Regression test `_regression_csv_row_tuple_through_generator`
   consumer's remaining shapes (`with infile:`, `.read().splitlines()`,
   `try/except FileNotFoundError`, `logger.debug(f'...')`) need the same check.
 
+**Status 2026-12-10 (round 5): Done-when 1 re-verified PASSING on this branch;
+Done-when 2 still blocked by the separate generator-`open` refusal.** Re-ran
+`_regression_file_param_iteration`, `_regression_csv_row_tuple_through_generator`
+and `_regression_callable_open_default_arity` (driver imports
+`test_gimple_generator_runner`, each called directly): all three PASS.
+`test_codegen_container_param_unknown_arg.py` PASSES (negative control holds).
+Done-when 2 (`MOJO_CORO=cpp python3 test_gimple_tables_consumer_link.py`) is the
+remaining red and its cause is the separate bug
+`bugs/CODEGEN_generator_builtin_open_call_refused.md` (a generator body's
+builtin `open(...)` is refused, and the refusal stubs out a sibling generator),
+not this one. This bug's doc stays until that blocker lands and Done-when 2
+passes; no code change this round.
+
 ## Done when
 
 The bug is fixed when BOTH of these pass, and then this doc is deleted in the
