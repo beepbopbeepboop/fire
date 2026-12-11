@@ -172,6 +172,50 @@ def test_keyed_min_of_display_frees_operand_and_keys():
     _assert_freed_once_after_read(lines, keys, fn="mojo_list_free")
 
 
+def test_keyed_max_frees_the_sorted_copy_after_its_final_read():
+    # `mojo_sorted_by_keys` returns a fresh COPY of the operand. The answer is
+    # one word read out of that copy, and nothing else references the copy, so
+    # its shell is released once that read has been emitted.
+    lines = _function_of(_lines(_compile(
+        'def k(v: int) -> int:\n'
+        '    return -v\n'
+        '\n'
+        'def f() -> int:\n'
+        '    return max([3, 1, 2], key=k)\n')), "mojo_list_new")
+    srt = _temp_from(lines, "mojo_sorted_by_keys")
+    _assert_freed_once_after_read(lines, srt, fn="mojo_list_free")
+
+
+def test_keyed_max_with_default_frees_the_sorted_copy_once_after_both_arms():
+    # The default form reads the copy in one arm and not in the other, so the
+    # free belongs at the join (after both arms), not in either arm alone.
+    lines = _function_of(_lines(_compile(
+        'def k(v: int) -> int:\n'
+        '    return -v\n'
+        '\n'
+        'def f() -> int:\n'
+        '    return max([3, 1, 2], key=k, default=0)\n')), "mojo_list_new")
+    srt = _temp_from(lines, "mojo_sorted_by_keys")
+    _assert_freed_once_after_read(lines, srt, fn="mojo_list_free")
+
+
+def test_keyed_min_of_packed_arguments_frees_packed_list_and_sorted_copy():
+    # `min(a, b, c, key=f)` packs its arguments into a list the sort reads
+    # (`_lst`) and answers one word of the sorted copy. Both are dead after the
+    # winner is read: the packed list is the operand of the sort, and its shell
+    # is released with the copy's.
+    lines = _function_of(_lines(_compile(
+        'def k(v: int) -> int:\n'
+        '    return -v\n'
+        '\n'
+        'def f() -> int:\n'
+        '    return min(3, 1, 2, key=k)\n')), "mojo_list_new")
+    packed, _keys = _keyed_sort_args(lines)
+    srt = _temp_from(lines, "mojo_sorted_by_keys")
+    _assert_freed_once_after_read(lines, packed, fn="mojo_list_free")
+    _assert_freed_once_after_read(lines, srt, fn="mojo_list_free")
+
+
 def test_keyed_max_of_named_list_keeps_operand_and_frees_keys():
     # A name owns its value: `t` is read by the sort and freed by nobody here.
     # The keys list is still a temp this lowering built, and still freed.

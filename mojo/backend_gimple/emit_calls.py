@@ -9635,6 +9635,25 @@ def _lower_builtin_sorted_keyed(gen, node, arg0, key_expr, reverse: bool):
 _LIST_CTYPES = ('MojoList *',)
 
 
+def _free_keyed_sort_result(gen, srt: str, packed_lst) -> None:
+    """Release what a keyed min/max is finished with, once its winner is read.
+
+    `srt` is the sorted COPY `mojo_sorted_by_keys` made; the winner was read
+    out of it, and nothing else references it. `packed_lst` is the packed
+    argument list of the multi-argument form (`min(a, b, key=f)`), which the
+    sort read as its operand and nothing else holds; None otherwise.
+
+    Only the SHELLS are freed (`mojo_list_free`, never an owned-strings free):
+    the copy and the packed list hold the element words of the operand and the
+    arguments, pointers included, and never own the storage those point at.
+    So freeing a shell cannot dangle a winner that is a string or a container,
+    whatever the element type; the owned-strings question belongs to the
+    OPERAND, and `_free_fresh_minmax_operand` guards that one."""
+    gen._void_call('mojo_list_free', [('MojoList *', srt)])
+    if packed_lst is not None:
+        gen._void_call('mojo_list_free', [('MojoList *', packed_lst)])
+
+
 def _lower_minmax_keyed(gen, fname_raw: str, node, arg_pairs: list) -> tuple:
     """`max(xs, key=f)` / `min(xs, key=f)`: the element whose key is extreme.
 
@@ -9659,6 +9678,7 @@ def _lower_minmax_keyed(gen, fname_raw: str, node, arg_pairs: list) -> tuple:
     # kinded read keeps each argument's own type (a str argument stays a
     # string, a tuple stays a list).
     _packed_args = len(arg_pairs) > 1
+    _packed_lst = None
     _elem = None
     if _packed_args:
         _lst = gen._rt_call('MojoList *', 'mojo_list_new', [])
@@ -9669,6 +9689,7 @@ def _lower_minmax_keyed(gen, fname_raw: str, node, arg_pairs: list) -> tuple:
         _pack_vararg_kinds(gen, _lst, ''.join(_kbytes))
         gen._word_mark_slot_kinds(_lst)
         av = _lst
+        _packed_lst = _lst
         _elem = 'int64_t'
     else:
         at, av = _resolve_container_kind(gen, at, av)
@@ -9722,6 +9743,9 @@ def _lower_minmax_keyed(gen, fname_raw: str, node, arg_pairs: list) -> tuple:
         gen._copy(res, _w)
         gen._goto(bb_after)
         gen._emit_label(bb_after)
+        # Both arms are done with `srt` at the join (the empty arm never read
+        # it), so this is the one place the sorted copy is released.
+        _free_keyed_sort_result(gen, srt, _packed_lst)
         gen._word_mark_boxed(res)
         gen._word_mark_dyn(res)
         return 'int64_t', res
@@ -9729,14 +9753,18 @@ def _lower_minmax_keyed(gen, fname_raw: str, node, arg_pairs: list) -> tuple:
         # The winning ARGUMENT, by its own runtime kind.
         _pw = gen._call_expr('int64_t', 'mojo_list_get_boxed',
                              [('MojoList *', srt), ('int64_t', zero)])
+        _free_keyed_sort_result(gen, srt, _packed_lst)
         gen._word_mark_boxed(_pw)
         gen._word_mark_dyn(_pw)
         return 'int64_t', _pw
     if gimple_ctypes.TypeLattice.is_float(elem):
-        return 'double', gen._call_expr('double', 'mojo_list_get_double',
-                                        [('MojoList *', srt), ('int64_t', zero)])
+        _dv = gen._call_expr('double', 'mojo_list_get_double',
+                             [('MojoList *', srt), ('int64_t', zero)])
+        _free_keyed_sort_result(gen, srt, None)
+        return 'double', _dv
     w = gen._call_expr('int64_t', 'mojo_list_get_int',
                        [('MojoList *', srt), ('int64_t', zero)])
+    _free_keyed_sort_result(gen, srt, None)
     if gimple_ctypes.TypeLattice.is_cstr(elem):
         return 'char *', gen._cast('char *', w)
     return 'int64_t', w
