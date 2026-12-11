@@ -46,6 +46,7 @@ import tempfile
 os.environ['MOJO_CORO'] = 'cpp'
 
 import test_gimple_async_runner as R
+from exec_budget import run_captured
 
 _PASS = 0
 _FAIL = 0
@@ -108,8 +109,10 @@ def _build_and_run_imported(mojo_src: str) -> str:
         raise RuntimeError(f"link_executable(cxx=True) failed: {r.stderr}")
 
     os.chmod(exe, 0o755)
-    return subprocess.run([exe], capture_output=True, text=True,
-                          timeout=R.RUN_TIMEOUT_S).stdout
+    # A run is CPU-bounded (exec_budget.run_captured), not wall-clocked: a
+    # wall `timeout=` on the run is the pattern test_gimple_async_runner's
+    # `_run_children_are_cpu_bounded` pin forbids.
+    return run_captured([exe]).stdout
 
 
 def run_tests():
