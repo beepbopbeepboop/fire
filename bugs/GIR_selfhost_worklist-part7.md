@@ -75,3 +75,24 @@ and asserts verdict OK. It fails when `SELFHOST_OUT` is unset.
 - Item 4 (`_gen_print` in `emit_infra.py`, `kw_name == 'file' / 'end' / 'sep'` on raw names)
   is unchanged. It may hit the same erased-word problem, but it is unverified; check it with
   the probe result, not before.
+
+### 2026-12-10 round (part7-3): planning note for item 4 (no code change)
+
+Read-only check; no heavy run (self-host build is the integrator's).
+
+- `_gen_stmt_ExprStmt` returns early for `print` at `emit_stmts.py` (the
+  `raw_name == 'print'` branch, `gen._gen_print(node.value.args, node.value.kwargs)`)
+  BEFORE the `ggc._ggc_as_str` normalisation of `kwarg_dict`/`_kwarg_exprs` (~line 7412).
+  So the landed fix does NOT cover a statement-level `print(..., file=..., end=..., sep=...)`.
+- `_gen_print` (`emit_infra.py` ~12934) compares raw names: `kw_name == 'file'`,
+  `'end'`, `'sep'`. In the self-hosted path these can be erased words, in which case
+  `file=sys.stderr` silently goes to stdout and `end=`/`sep=` are dropped (same class as
+  the kwargs bug, but for print).
+- Planned fix if the probe confirms it (or a targeted print-kwargs repro shows it):
+  normalise `kw_name` in `_gen_print` with the same-module `str` view. `emit_infra.py`
+  cannot import `emit_calls._ggc_as_str` without checking for an import cycle, so either
+  add a same-module `-> str` helper in `emit_infra.py` or verify the `ggc` alias resolves
+  there first. Test: a `print("x", file=sys.stderr)` / `print("a", "b", sep="")` statement
+  in a struct method, compiled and compared against the reference.
+- Next step is unchanged: run the probe (step 1 above). Only then decide between this
+  item-4 fix and closing the doc.
