@@ -1,3 +1,5 @@
+SPLIT: FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2-part1, FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2-part2
+
 # FORMAL: the ret block's x30 frame carry is a named window lemma, not an inline simp (part 2 of 3 of the frame-carry split)
 
 Part of the split of `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1.md`
