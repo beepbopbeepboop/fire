@@ -315,3 +315,62 @@ mem_frames removed (and the test updated), or (b) with the frames widened.**
   against master, not against `1fec4054e`, which is what the branch sits on.
 - Doc line numbers drifted from the previous Status (`_ret_and_terminal`
   L16499 then, L16639 now). Use grep on the names, not the numbers.
+
+## Status update (2026-12-11, round on `work/bug-mid-formal-eval-eq-mojo-bridge-red-o-10`)
+
+No code lands this round. It corrects the decision above and records why this
+branch cannot take the change.
+
+### Measured
+
+- Branch `work/bug-mid-formal-eval-eq-mojo-bridge-red-o-10` is at `b4a086ffc`, based
+  on `1fec4054e`. `grep -c _ret_frame formal/arm64_proof_gen.py` is **0**.
+  `TestBridgeSimpset` (generation only, memslot 8 GB, peak 0.2 GB): 21 tests, **21 OK**.
+- Master is at `ba286ea18` (187 commits ahead). It has `77621612a` (the
+  `{S}_ret_frame` window lemma, `_gen_block_walk_lemmas`, `arm64_proof_gen.py`
+  L8613). The citation in `_ret_and_terminal` is not on master, and the part-2
+  citation doc `bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2-part2.md`
+  is on master and unclaimed by any worker.
+
+### Option (a) is not sound as written
+
+Option (a) says: instantiate `{S_R}_ret_frame` at the arm exit `E`, and get
+`E.sp = st.sp` and `E.mem` agreeing with `st.mem` on the window offsets from the
+chain's memory frame. That chain frame does not exist. `{S}_mem_frame` states
+only `_FRAME_WORDS = (0, 8)`, and `{S}_ret_frame` (master L8613) states facts about
+the exit of its argument, not about `E` against `st`. The carry
+`(qS E).x30 = (qS st).x30` therefore needs a per-arm memory frame over the ten
+window words, which no emitted lemma states.
+
+So the choice is not "(a) vs (b)" with (a) cheap. The real options are:
+
+- **(b) Widen the frame per chain.** Each net-zero block's `{S}_mem_frame` states
+  the window words it leaves alone, not just `(0, 8)`. This changes every
+  `{S}_mem_frame`, so `bigbody` bytes grow past 1 149 819 unless the 22 uncited
+  lemmas are removed in the same change.
+- **(c) A per-arm frame lemma.** Emit one `{S}_arm_frame` per cont arm, stating
+  `E.sp = st.sp` and the window words of `E.mem` equal to `st.mem`, proved by
+  composing the arm's net-zero visits with `Eq.trans`. It is emitted only for
+  arms that carry an x30 fact, so the 22 uncited `{S}_mem_frame` lemmas can be
+  removed without widening them.
+
+**My recommendation: (c).** It keeps `_FRAME_WORDS` and the existing frame
+shape, it removes the uncited lemmas instead of widening them, and it only pays
+for the arms that need the fact. The owner still decides between (b) and (c).
+
+### Why this branch stops here
+
+The prerequisite (`{S_R}_ret_frame` cited from `_ret_and_terminal`) is on master
+only. Rule 4 forbids merging or rebasing onto master, and cherry-picking
+`77621612a` would duplicate another lane's landed work. Without the window lemma
+on this branch, neither the arm carry nor the pin can be written against a real
+citation, and a pin written now would be red for the wrong reason.
+
+Next step, in order, for whoever holds this doc:
+
+1. Land part-2's citation on master (`bugs/FORMAL_..._part2-part1-part2-part2.md`).
+2. Decide (b) or (c) above. Recommended: (c).
+3. Implement (c) in `_emit_cont_arm` (master L16782, carry `have hfr` L16818), with
+   the pin `TestBridgeSimpset.test_the_frame_carries_are_named_not_inline_simps`
+   measured red first (3 `seq2` sites, 6 `bigbody` cont sites on master).
+4. Record the post-change `bigbody` bytes against 1 149 819 in this Status.
