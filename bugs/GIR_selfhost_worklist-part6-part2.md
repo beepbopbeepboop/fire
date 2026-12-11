@@ -1,8 +1,9 @@
 # GIR self-host worklist part 6 part 2: re-tag the f-string loop's conversion and spec slots
 
-Split from `GIR_selfhost_worklist-part6` (hard). Fallback for `GIR_selfhost_worklist-part6-part1`: it
-applies only if the self-hosted probe still reads `DIFFERENT` after part 1 lands. If the probe reads
-`identical` after part 1, close this part without landing it (delete this doc in the same commit).
+Split from `GIR_selfhost_worklist-part6` (hard). Fallback for the `gen` annotation on
+`_lower_StringLiteral` (part 1, landed on this branch): it applies only if the self-hosted probe still
+reads `DIFFERENT` after that annotation lands. If the probe reads `identical` after it, close this part
+without landing it (delete this doc in the same commit).
 
 ## Goal
 
