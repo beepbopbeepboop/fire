@@ -1,3 +1,4 @@
+SPLIT: GIR_selfhost_worklist-part8-part1, GIR_selfhost_worklist-part8-part2, GIR_selfhost_worklist-part8-part3
 # GIR self-host worklist part 8: `*extra` slot padded with 0
 
 Split from `GIR_selfhost_worklist` (hard). In the compiled path, a `*extra` varargs parameter that
