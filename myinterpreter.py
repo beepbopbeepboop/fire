@@ -11379,13 +11379,15 @@ class Interpreter:
         (MojoCoroutine only) so plain generators are entirely unaffected."""
         if isinstance(func, (MojoFunction, MojoOverloadSet, _MojoBoundComptimeFunction)):
             return func(self, *args, **kwargs)
-        args = _mojo_builtin_args(func, args)
+        # A new name, not `args = ...`: rebinding the parameter to the helper's
+        # result put two kinds of value in one name, which the self-host build refuses.
+        _bargs = _mojo_builtin_args(func, args)
         tls = self._gen_tls
         if hasattr(tls, 'is_coroutine') and tls.is_coroutine:
             yield_fn = getattr(tls, 'yield_fn') if hasattr(tls, 'yield_fn') else None
             if yield_fn is not None:
-                return yield_fn(_RealThreadCall(func, args, kwargs))
-        return func(*args, **kwargs)
+                return yield_fn(_RealThreadCall(func, _bargs, kwargs))
+        return func(*_bargs, **kwargs)
 
     def eval_MemberExpr(self, expr):
         """Evaluate member access."""
