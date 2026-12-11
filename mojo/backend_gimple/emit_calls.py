@@ -172,6 +172,25 @@ def _call_has_double_star_spread(node) -> bool:
     return False
 
 
+def _call_has_star_spread(node) -> bool:
+    """Whether a call carries a `*x` or `**x` argument (a UnaryOp spread).
+
+    Written as an explicit loop over `_as_str(op)` rather than
+    `any(... _a.op in ('*', '**') for _a in node.args)`: the generator form
+    is evaluated by the self-hosted binary as truthy for a spread-free call
+    (`f("y", "-", 2)` against `def f(text, *args, **kwargs)`), which made
+    `_pack_kwargs_slot_call` skip its packing (`call_has_spread=1` observed
+    at entry under lldb) and pass the three literals straight into the
+    `(list, dict)` slots (seen on corpus params/20-style wrappers).
+    """
+    for _a in getattr(node, 'args', None) or []:
+        if isinstance(_a, gimple_ctypes.UnaryOp):
+            _op = _as_str(_a.op)
+            if _op == '*' or _op == '**':
+                return True
+    return False
+
+
 def _callee_expected_params(gen, fname, fname_raw):
     """The C parameter types the callee `fname_raw` (emitted as `fname`)
     expects, or an empty list when nothing is known about it."""
@@ -16314,8 +16333,7 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     # FunctionDef registration pass), so this never fires for struct
     # methods (a separate call-lowering path, out of scope here) or
     # unresolved/imported names with no recorded signature.
-    _call_has_spread = any(isinstance(_a, gimple_ctypes.UnaryOp) and _a.op in ('*', '**')
-                           for _a in node.args)
+    _call_has_spread = _call_has_star_spread(node)
     if _spread_bound is not None:
         _call_has_spread = False
     else:
