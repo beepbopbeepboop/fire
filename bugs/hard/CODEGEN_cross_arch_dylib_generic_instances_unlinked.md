@@ -1,3 +1,5 @@
+SPLIT: CODEGEN_cross_arch_dylib_generic_instances_unlinked-part1, CODEGEN_cross_arch_dylib_generic_instances_unlinked-part2, CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3
+
 # Cross-architecture stdlib dylib still leaves monomorphized generic instances undefined
 
 ## Symptom
