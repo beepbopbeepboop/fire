@@ -34,3 +34,46 @@ and asserts all three verdicts are OK. It fails when `SELFHOST_OUT` is unset.
   `test_mixed_kind_name_representation.py`, `test_rowless_list_repr.py`). Read them first; the
   gap is the tag, not the table.
 - Keep to the one tag-loss site. Do not add a second repr dispatch path beside the existing one.
+
+## Status (2026-12-10, part5 integration)
+
+Parts 1–4 have NOT landed on this branch (their docs `bugs/GIR_selfhost_worklist-part4-part{1,2,3,4}.md`
+are all still open), so the three-program acceptance is not yet met. Part 5 landed the Done-when
+test `test_gir_selfhost_worklist_part4.py` (fails when `SELFHOST_OUT` is unset; probes
+strings/17, 19, 20 and asserts `identical`, plus `mojo_repr_list_kinds (` in the self-hosted `.ci`
+wherever the reference `.ci` has it). It has not been run against a built binary here: that needs
+`tools/selfhost_probe.py build`, which is the integrator's job.
+
+### Tag-loss sites (recorded, file and function)
+
+Where `_RuntimeKinded` is SET in the reference (the placeholder `_struct_slot_kinds[t] = _RuntimeKinded([...])`):
+- `mojo/backend_gimple/emit_exprs.py::_lower_list_literal` — box-word arm and not-provably-int arm
+  (part 1); the shared `_append_container_word_element` (part 1, list and tuple).
+- `mojo/backend_gimple/emit_exprs.py::_lower_tuple_literal` — box-word, `None`-literal and
+  not-provably-int arms (part 2).
+- `mojo/backend_gimple/emit_resolve.py` — the only two sites that pair the placeholder with
+  `gen._word_mark_runtime_kinded(res)` (lines ~6424, ~6436): the precedent.
+- Other writers, unpaired (part 4 census, 23 `_RuntimeKinded(` occurrences over `mojo/backend_gimple/`):
+  `emit_calls.py` (chain, `_lower_slice` static-kinds propagation), `emit_infra.py` (`*args` packing,
+  tagged-word generator drain), `emit_methods.py` (kind-mixing `append`), `emit_exprs.py` concat arms.
+
+Where it is DROPPED compiled:
+- `mojo/backend_gimple/emit_infra.py::_list_repr_fn` — its `isinstance(gen._struct_slot_kinds.get(rav),
+  _RuntimeKinded)` branch is the only route to `mojo_repr_list_kinds` for a container whose
+  `_elem_stored` is None. The compiled `_RuntimeKinded([...])` lowers to a sentinel 0 (comment in
+  `_list_repr_fn`), so the `isinstance` is False and the value falls through to `_mojo_repr_list`.
+  The surviving bit is `FLAG_RUNTIME_KINDED` in `mojo/middle/valueinfo.py`, which the reference
+  consults via `gen._word_is_runtime_kinded` and which the unpaired writers above never set.
+- `mojo/backend_gimple/emit_infra.py::fold_kinds_may_mix` and `_struct_slot_kind_bytes` — readers that
+  `isinstance`-check the tag (part 4).
+
+`b`/`n` byte detection (part 3, not a tag problem):
+- `mojo/backend_gimple/emit_exprs.py::_is_none_literal` (`isinstance(e, NoneLiteral)`) and
+  `mojo/middle/exprtypes.py::is_python_bool_expr` drive `_list_literal_slot_kind` / `_literal_slot_kinds`.
+  Note: a second `_is_none_literal` exists in `mojo/middle/resolve_shared.py`; the two should be
+  consolidated when part 3 lands (CLAUDE.md: no parallel implementations).
+- `_LITERAL_SLOT_KIND_LONG` (`emit_exprs.py`) and `_STRUCT_KIND_BYTE` (`emit_infra.py`) carry no
+  `b`/`n` entries.
+
+Line numbers in the part docs have drifted (e.g. `_list_repr_fn` is now near 8885, not 8954); the
+function names above are the stable anchors.
