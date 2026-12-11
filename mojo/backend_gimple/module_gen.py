@@ -12487,9 +12487,15 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
                 # functions'.
                 _mpn: list = []
                 _mfirst = True
+                # The `*args` pack's slot among those names (the names omit it),
+                # recorded like a free function's so `_box_param_call_args`
+                # re-indexes the names by C slot (see `_func_vararg_slot`).
+                _mstar_slot = -1
                 for _mp in (_pm_pb.params or []):
                     _mpname = _as_str(_mp[0])
                     if _mpname.startswith('*'):
+                        if _mstar_slot < 0 and not _mpname.startswith('**'):
+                            _mstar_slot = len(_mpn)
                         continue
                     if _mfirst and (_mpname == 'self' or _mpname == 'cls'):
                         _mfirst = False
@@ -12497,6 +12503,8 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
                     _mfirst = False
                     _mpn.append(_mpname)
                 self._method_param_names[_pbk] = _mpn
+                if _mstar_slot >= 0:
+                    self._func_vararg_slot[_pbk] = _mstar_slot
                 self._full_param_names[_pbk] = [
                     _as_str(_mp2[0]) for _mp2 in (_pm_pb.params or [])]
                 self._param_box_defaults[_pbk] = ginf.param_tagged_defaults(
@@ -16682,20 +16690,29 @@ def _gmp_annotated_return_types(self, stmts: list, all_functions: list) -> None:
                     # list at (see `_func_vararg_slot`).
                     _star_i = _ci
                 _ci += 1
+            # The `*args` pack's C slot is recorded for ANY callee that has one,
+            # not only one that also takes `**kwargs`: `_box_param_call_args`
+            # re-indexes the parameter names by C slot through this table, and
+            # without it `def f(first=111, *extra, need=222, flag=False)` read
+            # `need`'s slot as `flag`, boxed `need` as a bool, and printed it
+            # `True` (test_gir_selfhost_worklist_part8_part3.py). The kwargs
+            # readers in emit_calls gate on `_func_kwargs_slot` themselves, so
+            # recording the pack's slot alone changes none of them.
+            if _seen_star and _star_i >= 0:
+                self._func_vararg_slot[s.name] = _star_i
             if _kw_i >= 0:
                 self._func_kwargs_slot[s.name] = _kw_i
                 self._func_kwargs_has_vararg[s.name] = _seen_star
-                if _seen_star and _star_i >= 0:
-                    self._func_vararg_slot[s.name] = _star_i
-                if _s_owns_tiers:
-                    try:
-                        _mangled_kw_name = self._func_csym(s.name)
+            if (_kw_i >= 0 or (_seen_star and _star_i >= 0)) and _s_owns_tiers:
+                try:
+                    _mangled_kw_name = self._func_csym(s.name)
+                    if _kw_i >= 0:
                         self._func_kwargs_slot[_mangled_kw_name] = _kw_i
                         self._func_kwargs_has_vararg[_mangled_kw_name] = _seen_star
-                        if _seen_star and _star_i >= 0:
-                            self._func_vararg_slot[_mangled_kw_name] = _star_i
-                    except Exception:
-                        pass
+                    if _seen_star and _star_i >= 0:
+                        self._func_vararg_slot[_mangled_kw_name] = _star_i
+                except Exception:
+                    pass
             # Same walk, recording the packed-parameter shape for a function
             # taken as a VALUE (see `_variadic_func_shape`'s own comment).
             # `_kw_i` above stops at the first `**`; this one needs the
@@ -21927,18 +21944,18 @@ def gen_module_impl(self, stmts: list):
                 # arguments than the callee's real signature ("too few
                 # arguments to function '_singlefileMailbox__lookup'").
                 # Mirrors the free-function registration at ~line 1351:
-                # `param_defaults` holds ONLY the params that have one,
-                # starting at the first defaulted position (BUG-2026-020's
-                # finding), so consumers index from
-                # `len(expected) - len(defaults)`. Vararg/`**kwargs`-taking
-                # methods are skipped — their flat positional model doesn't
-                # apply (same exclusion `_signature_ctypes`' branch above
-                # already makes).
-                if not (gimple_ctypes._params_have_vararg(m.params)):
-                    _m_dflts = getattr(m, 'param_defaults', None) or {}
-                    if _m_dflts:
-                        self._func_param_defaults.setdefault(method_full_name,
-                                                             param_default_pairs(_m_dflts))
+                # Consumers resolve each omitted slot's default BY PARAMETER
+                # NAME (`_lsmc_pad_defaults` and `_build_call_args_for_candidate`
+                # both take the name-keyed map), never by tail offset. So a
+                # method with a `*args`/`**kwargs` parameter records its defaults
+                # too: skipping it left `c.m()` against `def m(self, first=111,
+                # *extra, need=222, flag=False)` with no defaults at all, and
+                # every omitted slot padded with 0 (test_gir_selfhost_worklist_
+                # part8_part3.py).
+                _m_dflts = getattr(m, 'param_defaults', None) or {}
+                if _m_dflts:
+                    self._func_param_defaults.setdefault(method_full_name,
+                                                         param_default_pairs(_m_dflts))
 
     for s in all_structs_for_methods:
         if not isinstance(s, StructDef):
