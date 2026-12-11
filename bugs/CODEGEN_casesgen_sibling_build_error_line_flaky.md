@@ -143,3 +143,79 @@ never the machine CAS:
 Still unmeasured: the exact site that prints the `error:` text on the failing
 runs (step 0 for the next round: run the cold build with the driver's argv and
 capture `stdout`/`stderr` separately to see which stream the text arrives on).
+
+## Done when
+
+`python3 test_concrete_type_arg.py` passes (the value-attribute shapes such as
+`exp.dtype` / `self.length` are refused as type arguments), AND a cold
+`fire.py build` of `test_casesgen_dataclass_ctor_literal_union.py` on a scratch
+`GMOJO_HOME` exits 0 with no `error:` on stdout or stderr and no `skip` line for
+`std/simd.mojo`. The doc is deleted in the commit where both hold.
+
+## Status (2026-12-11, round 2): partial fix landed; the second instance remains
+
+Landed in this round (behaviour changed, quick test passes):
+
+1. **The bogus instance is refused.** The first failing instantiation was
+   `SIMD[exp.dtype, self.length]`, the `else` branch of `SIMD.__pow__`
+   (`std/simd.mojo` ~1255), elaborated in an isolated unit where `exp` is an
+   unbound `SIMD[_, _]`. `exprtypes._is_concrete_type_arg` accepted `exp.dtype`
+   and `self.length` as concrete (no brackets, not `Self`, not one letter). A
+   value attribute of an in-scope variable (lowercase head and tail) is now
+   refused, and `test_concrete_type_arg.py` pins it (it returned True for both
+   shapes before the change, verified against `HEAD`'s `exprtypes.py`). With the
+   instance no longer built, its three gcc errors are gone.
+2. **gcc rejections are no longer retried.** `monomorphize.instantiate`'s loop
+   retried a positive exit three times, reproducing the same stderr each time
+   (`attempt 1 of 3` ... `attempt 3 of 3`). It now retries only a signal-killed
+   gcc and raises at once on a rejection, with one attempt recorded.
+
+Measured facts that correct the earlier Status above:
+
+- **The error text reaches stderr through a `skip` line, not a retry print.**
+  `build_stdlib_dylib`'s per-module skip embeds the elaboration `RuntimeError`
+  (with its gcc stderr) as `skip ../new-modular/Mojo/stdlib/std/simd.mojo:
+  elaboration: N generic struct elaboration(s) failed ...`. The build exits 0
+  because a degraded module is skipped and the program falls back. So the
+  `error:` lines are on stderr (measured: `err.txt`, none on `out.txt`).
+- **The failing instance is NOT always float64.** Cold run 1 (before the change)
+  failed on `SIMD_5_dtype_14_exp_x002Edtype_6_length_16_self_x002Elength`, the
+  `exp.dtype` instance above. Cold run 2 (after change 1) failed on
+  `SIMD_5_dtype_14__x002Ebfloat16_6_length_1_2`, i.e. `SIMD[.bfloat16, 2]`
+  (the `else` branch of `__pow__` for a bfloat16 exponent, which is a real
+  concrete instantiation). The earlier "float64 `_mlir_type` does not resolve"
+  reading was from the first instance's name, which is a bogus instance.
+- **The remaining defect (the second instance).** In the kept
+  `mojo_inst_*/SIMD_5_dtype_14__x002Ebfloat16_6_length_1_2.mojo` the alias is
+  `comptime _mlir_type = __mlir_type[`!kgen.simd<`, 2._mlir_value, `, `,
+  .bfloat16._mlir_value, `>`]` and the field is `var _mlir_value: Self._mlir_type`.
+  `elaborate.resolve_struct_aliases` (mojo/middle/comptime_fn.py:755) folds a
+  TYPE alias by textual substitution only (`_type_alias_text`), so the field's
+  annotation stays the `__mlir_type[...]` bracket spelling. `types._mojo_type`
+  (mojo/middle/types.py:2251) handles only the dotted `__mlir_type.<name>` form,
+  so the bracket form falls through to `int64_t` (C line 831/836). Every
+  float-returning intrinsic on the value then mis-types (`_t4 = __builtin_floor
+  (_t3)` into an `int64_t`), which is the 3 gcc errors per attempt.
+
+Cold run after both changes (scratch cache `GMOJO_HOME=.tmp/cas-s2`):
+`rc=0`, 3 `error:` lines on stderr, 1 `skip ... simd.mojo` line, and the binary's
+stdout matches CPython. So the driver still fails on this run. The flake's
+cause (why some cold runs reach the bfloat16 instance and some do not) is NOT
+measured yet.
+
+### Next step (for the next round)
+
+1. Resolve the bracket form. The clean place is a `__mlir_type[`!kgen.simd<`, N,
+   `, `, D, `>`]` alias: evaluate `N._mlir_value` and `D._mlir_value` in
+   `resolve_struct_aliases` (the `_Evaluator` already decides dtype values, see
+   `dtype_name`), and rewrite the alias to a spelling `mlir.type_to_c` can map.
+   DECISION NEEDED first: how a `!kgen.simd<N, D>` field is represented when N > 1
+   (one scalar word, as the `int64_t` fallback implies, or a vector). The current
+   `MLIR_TYPES` table has only scalar spellings (`mojo/middle/types.py` ~2251,
+   `mlir.py:81`). Read how `SIMD[DType.float32, 16]` is laid out today before
+   choosing.
+2. Quick test: extend `test_concrete_type_arg.py` (or a sibling) with the
+   `SIMD[.bfloat16, 2].__floor__` shape: a cold build with `GMOJO_HOME` scratch
+   must produce no `error:` and no `skip ... simd.mojo`.
+3. Then re-run the cold sibling build 3x on fresh scratch caches to measure the
+   flake, and delete this doc only if the `## Done when` clause holds.
