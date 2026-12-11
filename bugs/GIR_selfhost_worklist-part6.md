@@ -154,3 +154,37 @@ The mechanism above is inferred from source comments, not observed.
    (`_as_str`-retag) to the `kind, text, _spec, _conv` loop in `emit_exprs.py` (~line 563).
 3. Only once the probe reads `identical`: `git rm` this doc in the same commit, run
    `python3 tools/dangling_doc_refs.py --ratchet`, and register the test in `tools/suite.py`.
+
+## Status (2026-12-10, round 4): candidate fix (b) landed; self-host effect NOT verified
+
+### Landed
+
+- `mojo/backend_gimple/emit_exprs.py::_lower_StringLiteral`: the call-site local is now annotated,
+  `parts: list[tuple[str, str, str, str]] = gen._parse_fstring_parts(val)`. This is the candidate
+  (b) from round 2. The annotation is a type-only change on the reference path.
+
+### Measured
+
+- Reference path unchanged: `fire.py --dump-full` of `10_fstring_conversions.py` before and after
+  the edit gives byte-identical `.ci` files (`cmp`), with 2 `mojo_ascii_escape` calls both times.
+- `test_gir_selfhost_worklist_part6.py` (the Done-when test): the reference guard passes; the
+  self-host check FAILS with `SELFHOST_OUT is unset`, as designed. It cannot pass in a light
+  worker, which cannot build the self-hosted binary.
+
+### Not verified (integrator's job)
+
+- Whether the annotation types the loop targets on the self-hosted path. The mechanism is still
+  inferred, not observed.
+
+### Next step
+
+1. Integrator: `python3 tools/memcap.py --limit-gb 30 -- python3 tools/selfhost_probe.py build <dir>`,
+   then `probe <dir> tools/pydiff_corpus/strings/10_fstring_conversions.py -v`, then
+   `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part6.py`.
+2. If the probe still reads `DIFFERENT`, apply (a) (`_as_str` re-tag of `_conv`/`_spec`) to the
+   `kind, text, _spec, _conv` loop in `emit_exprs.py` (~line 568) and re-probe.
+3. Only once the probe reads `identical`: `git rm` this doc in the same commit, run
+   `python3 tools/dangling_doc_refs.py --ratchet`, and register the test in `tools/suite.py`.
+- Quick test not completed: `test_gimple.py` (18k lines, no case filter) ran for over 10 minutes
+  under `memslot --gb 8` with no result and was stopped by hand before it reported. This is NOT a
+  pass. The integrator should run it, or the `_lower_StringLiteral` f-string cases, on a gate.

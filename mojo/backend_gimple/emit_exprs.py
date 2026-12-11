@@ -528,7 +528,12 @@ def _lower_StringLiteral(gen, node):
         return 'char *', temp
     # F-string: for now, just extract literal parts and return as plain string
     # Full f-string formatting with snprintf requires static buffers, which aren't allowed in __GIMPLE
-    parts = gen._parse_fstring_parts(val)
+    # The local's annotation is what types the 4-slot unpacks below on the
+    # self-hosted path: `gen` is an untyped parameter, so the callee's own
+    # return annotation does not reach this call site, and an unannotated
+    # `parts` left the `_conv` slot boxed (`_conv == 'a'` then compared an
+    # address and the `!a` / `!r` arms were skipped — GIR part6).
+    parts: list[tuple[str, str, str, str]] = gen._parse_fstring_parts(val)
     # Explicit loops, NOT `all(... for k, _v, _s, _c in parts)` /
     # `''.join(v for k, v, _s, _c in parts)` — a genexpr's 4-way tuple-
     # unpack target boxes every slot to int64_t self-hosted, and joining
