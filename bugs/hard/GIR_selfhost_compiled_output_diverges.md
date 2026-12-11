@@ -790,6 +790,155 @@ self-hosted solver `AttributeError: key` has not been re-run since these fixes. 
   `overload_suffix_for` (g8): rerun poisoned to read the sweeping collection from the tombstone; (d) stage 3, `bootstrap-verify`
   and `bootstrap-validate` have not run on the GC build.
 
+## Status 2026-12-09 — design (1) increment: a fresh temp tested only for truthiness is freed
+
+Landed on branch `work/bug-gate-native-dumpfull-2`: one helper,
+`emit_infra.free_fresh_truthiness_operand(gen, node, ctype, val)`, called after
+`_ensure_bool_cond` has emitted the truthiness read at the six pure-truthiness
+sites — the plain `if` condition and each `elif` (`emit_stmts._gen_stmt_IfStmt`),
+`while` (`_gen_stmt_WhileStmt`), the `not` operand's delegated branch
+(`emit_exprs._lower_UnaryOp`), the ternary condition (`_lower_TernaryExpr`),
+the comprehension filter (`emit_resolve._gen_compr_append`) and `bool(x)` when
+`_lnc_bool` answered (`emit_calls`, judged on the ORIGINAL argument node so the
+`_truthy_operand` `and`/`or` rewrite cannot free a selected operand). The guard
+is the standing one (`is_fresh_container_operand` plus still in `_fresh_vals`
+after the read): a name, a walrus binding and an `and`/`or` operand selected AS
+the result are never freed (the `and`/`or` sites do not call the helper at all;
+their merge temp is never credited fresh, verified in the lowering). Loop
+conditions emit the free inside the condition block, so each iteration frees
+its own temp. The pattern-match arm is deliberately untouched: a binding
+pattern re-reads the value into the arm body.
+
+Pin: `test_truthiness_frees_fresh_temp.py` (17 cases: slice/strip/list-display/
+fresh-call temps freed once after `mojo_truthy_cstr`/`mojo_list_len`; named,
+walrus, plain-name and `and`/`or`-selected operands never freed; `if not <fresh>`
+freed exactly once). Red before, green after. Runtime-checked separately:
+11 compiled-and-linked snippets (via `test_gimple.program_stdout_linked`)
+match CPython, including a `while s[1:2]:` loop (no double free), walrus and
+named survival, and `and`/`or` selection. Existing pins still pass
+(`test_print_frees_fresh_temp.py`, `test_statement_call_result_free.py`).
+`test_gimple.py`: 483 passed, 2 failed — the identical 2 failures on an
+unmodified HEAD worktree (482 passed: `test_aliased_and_reexported_imports...`
+`_full_param_names` AttributeError, and `func_state_snapshot_covers_reset_func`
+for `_cur_bigint_params`, both pre-existing and unrelated).
+
+Not done here, by design: the gate job `native-dumpfull` (and `bootstrap-*`)
+still needs the integrator's heavy run (`./mojoc --dump-full fire.py`); this
+increment does not claim them. Measured remaining design-(1) consumer classes
+(same probe method, `compile_to_gimple` on snippets): `repr(<fresh>)` operand;
+`",".join(<fresh list>)`, `sorted(<fresh>)`, `sum`/`min`/`max(<fresh>)` input
+lists; `in` operands (`s[1:4] in s`, list membership); the `str_repeat` result
+operand (`s[0:1] * 3`); slice-of-call receiver (`s.replace(...)[1:3]`);
+subscript-of-slice (`s[1:4][0]` — receiver freeing is UNSAFE in general there:
+a list subscript returns a borrowed element); and the general call-argument
+class (`take(s[1:4])`), which needs a per-callee non-escaping-parameter summary
+at codegen call sites — `ownership_destruct._summarize_params`
+(`ownership_destruct.py:398`) already computes exactly that summary and is
+imported by `emit_infra`/`infra_infer`, but no call-site lowering consumes it
+for argument temps yet. That wiring is the next increment.
+
+## Status 2026-12-09b — design (1) next increment: a fresh argument of a non-escaping parameter is freed after the call
+
+Landed on `work/bug-gate-native-dumpfull`: the wiring the 2026-12-09 entry named as next. A call to THIS
+unit's single top-level definition (`_local_def_overloads` with one node, the symbol the call emitted) frees
+each fresh container/string argument (`is_fresh_container_operand`: the argument expression produces the value,
+and the temp is still in `_fresh_vals`) whose parameter `ownership_destruct._summarize_params` proves does not
+escape the callee. Two call sites: `emit_calls._lower_named_call` (value and void returns) and
+`emit_stmts._gen_stmt_ExprStmt`'s bare-statement user-call path, both through
+`emit_calls._free_fresh_args_of_local_call` -> `emit_infra.free_fresh_nonescaping_call_args`. The summary memo
+is `gen._nonescape_summary_memo`, declared in `gimple_codegen.py`'s generator init beside `_fresh_vals`.
+
+Declined, so the owner is kept (no free): keyword arguments; a `*`/`**` spread or any star parameter; keyword-only
+or comptime parameters; a call whose argument count differs from the parameter list; a summary with no name in it.
+The summary is computed with EMPTY `funcs`/`methods` tables, so a parameter forwarded to another function is
+treated as escaping. That is conservative (the owner is kept), and it is also why the forwarding case is NOT
+freed yet.
+
+Pin: `test_call_arg_nonescaping_frees.py` (7 cases, red before and green after): a reader callee frees its slice
+argument after the call (expression and bare-statement forms); a callee that returns its parameter (directly and
+through a local) and one that forwards it keep the argument; a named argument is never freed; a loop frees once
+per iteration; and a linked 1000-iteration run prints 3000 (`program_stdout_linked`). Verified: the new file 7/7,
+`test_truthiness_frees_fresh_temp.py` + `test_print_frees_fresh_temp.py` + `test_statement_call_result_free.py`
+29/29, `test_gimple.py` 483 passed / 2 failed. The 2 failures are the ones the 2026-12-09 entry recorded on an
+unmodified HEAD (`_full_param_names`, `func_state_snapshot_covers_reset_func`). Adversarial probes (`global`
+append, rebinding a global, return-through-local, return-in-tuple) emit no free.
+
+NOT verified here, and owed to the integrator: the stdlib compile, and the self-host build (`emit_infra.py` and
+`emit_calls.py` are themselves compiled by the compiled compiler, so the new helper's `in`-on-list test and
+`callee.params[i][0]` reads must be checked there). The byte-identity and the `native-dumpfull` job are not run.
+
+Still open, measured not changed: (a) callees across modules and methods (`obj.m(s[1:4])`), which need the unit's
+`funcs`/`methods` tables (`infra_infer._build_analysis_funcs`) passed to the summary, so a forwarded parameter can
+be judged; (b) an argument freed only on the normal return path, so a `raise` out of the callee still leaks it
+(`claim_fresh_temp` would cover that with a cleanup thunk); (c) the remaining design-(1) classes listed in the
+2026-12-09 entry (`repr(<fresh>)`, `join`/`sorted`/`sum` inputs, `in` operands, slice-of-call receivers).
+
+## Status 2026-12-09d — planning guide for design (1) open item (a): METHOD callees (no code landed this round)
+
+Measured, not changed. The next round should land item (a) as code; this is the map so it does not re-derive it.
+
+**What already exists (verified by reading):**
+- `infra_infer._build_analysis_structs(stmts)` (mojo/middle/infra_infer.py) returns `{struct: {method: FunctionDef}}`,
+  ALREADY per-struct, so it fixes the `methods`-keyed-by-member-name problem noted in 2026-12-09c. It excludes
+  structs with bases, structs defining `__new__`, and any method name defined twice, decorated, async or a generator.
+  Stored as `gen._analysis_structs` (gimple_codegen.py `_prepare_analysis_funcs`).
+- `ownership_destruct._summarize_params(callee, funcs, methods, memo, visiting, structs)` (ownership_destruct.py:398)
+  takes a `methods` table. Currently `free_fresh_nonescaping_call_args` passes `{}` for it
+  (mojo/backend_gimple/emit_infra.py ~2758). The `self` parameter is `callee.params[0]`; the argument list maps to
+  `callee.params[1:]`, so the offset is one, not zero.
+- The method-call lowering is `emit_methods._lower_struct_method_call(gen, ov, ot, method, node, virtual=True)`
+  (emit_methods.py:10734). The receiver's C type is `ot`; `gimple_exprtypes._struct_name_of(ot)` gives the struct name
+  (the same test the `_lower_struct_method_call` `get_ref_with_*` arm uses). Its `virtual=True` path dispatches
+  through a helper, so the call may reach an OVERRIDE.
+- Base-class info: `gen._struct_bases` (gimple_codegen.py ~2374) maps struct -> base list.
+
+**Design of the increment:**
+1. In `_lower_struct_method_call`, after the call is emitted on EVERY path that emits a direct call to the method's
+   symbol (not the early pass-through arms), compute `sn = _struct_name_of(ot)` and
+   `callee = gen._analysis_structs.get(sn, {}).get(method)`.
+2. Free only when the dispatch is provably the static one: `virtual=False`, OR no struct in `gen._struct_bases`
+   names `sn` as a base (directly or transitively), so no override can run. Without this check a subclass override
+   that stores its argument would be freed under it. This is the subtle part; a test for it is mandatory.
+3. Reuse `ginf.free_fresh_nonescaping_call_args`'s checks, generalised to take an offset of 1 and the per-struct table:
+   pass `gen._analysis_funcs` as `funcs` and `_analysis_structs[sn]` as `methods`, with `structs=gen._analysis_structs`.
+   Keep the same declines (kwargs, `*` params, kwonly, comptime, arity).
+4. The method's own arguments are the `arg_pairs` the caller already built; find where `_lower_struct_method_call`
+   builds them (it does not take `arg_pairs` today, so the implementer must thread them or re-lower nothing and read
+   the args from `node.args` with their emitted values).
+
+**Tests that prove it (add to test_call_arg_nonescaping_frees.py, same style):**
+- `c.method(s[1:4])` where `method` only reads its parameter: the slice temp is freed once, after the call. RED before.
+- `method` that returns or stores its parameter: NOT freed.
+- Override case: `class A` with `m` that only reads, `class B(A)` overriding `m` to store the argument, and a call
+  `a.m(s[1:4])` where `a` is typed `A` and bound to a `B`. Must NOT free (the summary of `A.m` is not the dispatched
+  behaviour). Use `virtual` dispatch and assert no free.
+- A linked run (`test_gimple.program_stdout_linked`) of a 1000-iteration method call printing a value derived from its argument.
+
+**Unverified; the first step of the next round:** (i) which branches of `_lower_struct_method_call` emit a direct call to
+the method symbol (a grep for `_call_expr` / `_void_call` in that function, and the `virtual` helper's shape); (ii)
+whether `ot` is `Struct *` at every call site, or only in the `self.m()` form. Measure both with `compile_to_gimple`
+on the three test shapes before writing the free. Byte-identity and `native-dumpfull` stay the integrator's.
+
+**Still open, unchanged:** (b) the raise path (a `raise` out of the callee leaks the argument; `claim_fresh_temp` would
+cover it with a cleanup thunk, but it frees at statement end, not after the call, so it needs the loop-scope analysis
+first); (c) the remaining consumer classes from the 2026-12-09 entry.
+
+## Status 2026-12-09f — design (1) consumer class: `in` / `not in` operands (code landed, not measured)
+
+The 2026-12-09 list's `in` operands are freed now: `emit_exprs._lower_in_impl_values` frees a fresh left or right
+operand after the membership test reads it (`emit_infra.free_fresh_read_operand`, renamed from
+`free_fresh_truthiness_operand`). Compare chains are excluded (the middle operand is the next link's left operand).
+Pin: `test_in_frees_fresh_operand.py` (5 red before, 9 green after; sibling free pins 51 passed). Still open from
+the list: `repr(<fresh>)`, `join`/`sorted`/`sum`/`min`/`max` inputs, slice-of-call receivers, subscript-of-slice,
+the raise path (b), and cross-module methods (a). The self-host measurement is the integrator's.
+
+## Status 2026-12-09g — design (1) consumer class: `repr(<fresh>)` (code landed, not measured)
+
+`emit_calls._lc_repr_arm` frees a fresh operand behind the `_repr_value` read (`free_fresh_read_operand`). The repr
+result is a new string, so the operand is released after it. Pin: `test_repr_frees_fresh_operand.py` (3 red before,
+6 green after). Still open from the 2026-12-09 list: `join`/`sorted`/`sum`/`min`/`max` inputs, `%r`/`!r` operands,
+slice-of-call receivers, subscript-of-slice, the raise path (b), and cross-module methods (a).
+
 ## Method (so the next round does not rediscover it)
 
     python3 tools/memcap.py --limit-gb 24 -- python3 tools/selfhost_probe.py build /tmp/shb   # 15 min
@@ -881,3 +1030,51 @@ for `classes_01/05/06/08` (all four now byte-identical). What is left in `pydiff
 `x is None` is false), and the four remaining class programs still SIGSEGV the compiler with a `None`
 argument in the body. Fix that binding (the box-holding-parameter decision) next, then take
 `pydiff:40` as the corpus. `make bootstrap`'s `bootstrap-verify` remains the owner's acceptance.
+
+## Status 2026-12-09c — design (1): a forwarded argument is judged through the module's function table
+
+Landed on `work/bug-gate-native-dumpfull-2`, closing the first of the 2026-12-09b open items that is
+self-contained: `emit_infra.free_fresh_nonescaping_call_args` passes `gen._analysis_funcs` (the module's
+defined-once, undecorated function table the ownership analysis already resolves calls against) to
+`_summarize_params`, not `{}`. A parameter forwarded to another such function now takes that function's
+escape summary, so `fwd(s[1:4])` with `def fwd(s): return count(s)` frees the slice after the call; a forward
+into a keeper still keeps it. Pins: `test_call_arg_nonescaping_frees.py` (the old "forwarding keeps the
+argument" pin is replaced by the reader case and a keeper case, plus a linked forwarded run). 38 passed with
+the other three free pins. Still open from 2026-12-09b: (a) METHOD callees (`obj.m(s[1:4])`, `self.m(...)`)
+and the cross-module case, which need a struct-method table passed the same way (`_analysis_structs`), with the
+caveat that `methods` is keyed by member name only, so it must be per-struct; (b) the raise path; (c) the
+remaining consumer classes. The self-host build and `native-dumpfull` are the integrator's to run:
+`emit_infra.py` is itself compiled by the compiled compiler, so the new `gen._analysis_funcs` read must be checked
+there.
+
+## Status 2026-12-10c — design (1) consumer class: a fresh string receiver of a slice is freed
+
+`emit_calls._lower_slice` frees a fresh `char *` receiver after `mojo_cstr_slice_cp` / `mojo_cstr_slice_step` has
+read it (`ginf.free_fresh_read_operand`). Both helpers return a new malloc on every path, never the receiver, so
+`s.upper()[1:3]`, `s.replace(...)[::2]` and the inner slice of `s[1:4][1:2]` are released behind the copy. Named
+receivers are untouched. Pin: `test_slice_frees_fresh_receiver.py` (RED 3/5 before, GREEN 5/5 after; a linked
+1000-iteration loop matches CPython). Still open from design (1): `sorted`/`min`/`max` inputs (their elements
+can be owned by the list, so a plain list free is unsafe there), `%`-format operands, subscript-of-slice (a list
+subscript yields a borrowed element), the raise path (b), and cross-module methods (a). The job is not measured
+green; the integrator's `native-dumpfull` run is the measurement.
+
+## Status 2026-12-10e — design (1) consumer class: a `%d`-family piece's sprintf buffer is freed
+
+`_lower_percent_format` marks a piece fresh when its conversion is one of `d i o u x X f F e E g G`
+(`_PERCENT_SPRINTF_CONVS`): `_format_percent_spec` renders those through `_sprintf_n`, a fresh `malloc`, so the cat that copies
+it releases it (`"%d!" % n` leaked a 256-byte block per evaluation). Pinned by `test_percent_format_frees_fresh_operand.py`
+(RED 2 failed before, GREEN 9 passed after; `test_gimple.py` 483 passed, 2 failed as before). Not measured by the job. Still open:
+`%r`/`%5s` inner results, `%c`, a lone `%d` piece returned unfreed, `sorted`/`min`/`max`, subscript-of-slice, the raise path (b),
+cross-module methods (a). Detail in `bugs/mid/gate-native-dumpfull.md` Status 2026-12-10e.
+
+## Status 2026-12-10f — design (1) consumer class: the `%`-format width forms (code landed, not measured)
+
+`_format_percent_spec`'s `%s`/`%r`/`%c` width arms free their `_sprintf_n` buffer (registered via
+`note_fresh_result`, released by the cat's new `part_val in gen._fresh_vals` membership term) and the
+operand/render the spec consumed (via `free_fresh_read_operand` / the new `free_fresh_render_temp`); a
+bare `%r` frees the operand the repr read, and a bare `%s` of a fresh container frees the list. Pin:
+`test_percent_format_frees_fresh_operand.py` (RED 8 failed / GREEN 18 passed); sibling free pins 76
+passed; `test_gimple.py` 483 passed, 2 failed (the pre-existing two). Not measured by the job. Also
+filed: `bugs/CODEGEN_percent_c_static_width_dropped.md` (a `%c` static-width correctness gap found
+while measuring — not a leak, not fixed this round). Detail in `bugs/mid/gate-native-dumpfull.md` Status
+2026-12-10f.

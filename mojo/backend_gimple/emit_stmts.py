@@ -5283,6 +5283,13 @@ def _gen_stmt_IfStmt(gen, node):
         return gen._gen_stmt_ComptimeIfStmt(node)
     # Handle pattern match if: if case pattern = value:
     cond = node.condition
+    # Fresh-operand snapshot for the post-truthiness free after the common
+    # `_ensure_bool_cond` below: set ONLY on the plain (non-pattern) path,
+    # so a pattern binding -- which re-reads the value into the arm body --
+    # is never freed out from under that body.
+    _truth_node = None
+    _truth_val = ''
+    _truth_type = ''
     if type(cond).__name__ == 'MatchCaseIf' or getattr(getattr(cond, '__class__', None), '__name__', '') == 'MatchCaseIf':
         try:
             pattern = cond.pattern
@@ -5525,7 +5532,14 @@ def _gen_stmt_IfStmt(gen, node):
             pass
     else:
         cond_type, cond_v = gen.lower_expr(node.condition)
+        _truth_node = node.condition
+        _truth_val = cond_v
+        _truth_type = cond_type
     cond_v  = gen._ensure_bool_cond(cond_type, cond_v)
+    if _truth_node is not None:
+        # The truthiness read is emitted; a fresh condition temp's only
+        # consumer was that read, so it is freed here, before the branch.
+        ginf.free_fresh_read_operand(gen, _truth_node, _truth_type, _truth_val)
     bb_true     = gen._new_bb()
     bb_merge    = gen._new_bb()
     # Explicit length tests, NOT `bool(node.elifs or node.else_body)` — an
@@ -5588,7 +5602,9 @@ def _gen_stmt_IfStmt(gen, node):
         # truthiness test (`if (result_var)`), treating the empty string ""
         # as truthy and emitting `  = call (...)` with an empty LHS (the
         # list_ops/list_append corruption).
+        _ec_val0 = ev
         ev = gen._ensure_bool_cond(ec_t, ev)
+        ginf.free_fresh_read_operand(gen, ec, ec_t, _ec_val0)
         gen._cond_goto(f"{ev}", next_true, f"{next_false}")
         gen._emit_label(next_true)
         _elif_narrowed = gen._apply_isinstance_narrowings(ec)
@@ -6434,7 +6450,12 @@ def _gen_stmt_WhileStmt(gen, node):
     gen._goto(bb_cond)
     gen._emit_label(bb_cond)
     cond_type, cond_v = gen.lower_expr(node.condition)
+    _cond_val0 = cond_v
     cond_v = gen._ensure_bool_cond(cond_type, cond_v)
+    # Freed behind the truthiness read, in the condition block itself: the
+    # loop jumps back to bb_cond, so each iteration's fresh temp is freed
+    # by its own iteration's free.
+    ginf.free_fresh_read_operand(gen, node.condition, cond_type, _cond_val0)
     gen._cond_goto(f"{cond_v}", bb_body, bb_after)
     gen._loop_depth += 1
     gen._emit_label(bb_body, f'count(guessed_local({10 ** gen._loop_depth}))')
@@ -7640,6 +7661,10 @@ def _gen_stmt_ExprStmt(gen, node):
             _stmt_arg_nodes = (node.value.args
                                if len(node.value.args) == len(arg_pairs) else None)
             gen._emit_call(ret_type, '', fname, arg_pairs, _stmt_arg_nodes)
+            # The bare-statement twin of `_lower_named_call`'s free: a fresh
+            # argument of a non-escaping parameter of this unit's local def
+            # is owed a free once the call has returned.
+            _ec_stmt._free_fresh_args_of_local_call(gen, raw_name, fname, node.value, arg_pairs)
     else:
         _free_discarded_call_result(gen, node.value,
                                     gen.lower_expr(node.value))

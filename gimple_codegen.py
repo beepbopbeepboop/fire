@@ -3338,6 +3338,10 @@ class GimpleGen:
         # ANDed by `_gen_stmt_ReturnStmt`, so a single non-fresh path (a
         # literal, a field, a bare `return`) keeps the whole method unowned.
         self._repr_returns_fresh: dict = {}
+        # callee name -> '|'-joined non-escaping parameter names, the memo
+        # `ownership_destruct._summarize_params` keeps for one unit's calls
+        # (see emit_infra.free_fresh_nonescaping_call_args).
+        self._nonescape_summary_memo: dict = {}
         # TEMP names holding a FRESH CLOSURE a vetted call returned (the
         # caller-side counterpart of `_closure_vals`'s local lambdas): the callee
         # passed returns_fresh_closure, so the local bound to the result may own
@@ -6294,10 +6298,12 @@ class GimpleGen:
         return gex._lower_in_impl(self, node, negate)
     def _lower_in_impl_values(self, xt: str, xv: str, right_node, negate: bool,
                               x_is_none: bool = False,
-                              x_is_word: bool = False) -> tuple[str, str]:
+                              x_is_word: bool = False,
+                              left_node=None) -> tuple[str, str]:
         return gex._lower_in_impl_values(self, xt, xv, right_node, negate,
                                          x_is_none=x_is_none,
-                                         x_is_word=x_is_word)
+                                         x_is_word=x_is_word,
+                                         left_node=left_node)
     def _lower_in_dispatch(self, xt: str, xv: str, rt: str, rv: str, negate: bool,
                            x_is_none: bool = False,
                            x_is_word: bool = False) -> tuple[str, str]:

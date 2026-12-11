@@ -2607,7 +2607,11 @@ def carry_callable_ret_from_call(gen, value_node, dst: str) -> None:
 def note_fresh_result(gen, t: str) -> None:
     """A container-display lowering (`[...]`, `{...}`, a comprehension) calls
     this with the temp it is about to return: the display always builds a new
-    container, so the value is fresh for whoever consumes it next."""
+    container, so the value is fresh for whoever consumes it next. The
+    `%`-format width specs call it with the `_sprintf_n` buffer they hand to
+    the cat: the buffer is a fresh malloc the cat copies out of and keeps
+    nothing of, so the cat may release it (Status 2026-12-10f of
+    `bugs/mid/gate-native-dumpfull.md`)."""
     gen._fresh_vals.add(t)
 
 
@@ -2677,6 +2681,130 @@ def free_fresh_container(gen, val: str, ctype: str) -> None:
         gen._rt_void(f"{fn}", [val])
         gen._fresh_vals.discard(val)
         gen._owned_str_elem_vals.discard(val)
+
+
+def free_fresh_read_operand(gen, node, ctype: str, val: str) -> None:
+    """Free a fresh operand whose ONLY consumer was a read that keeps nothing.
+
+    The call sites are the positions whose consumer reads the value once and
+    never names the operand temp again: the pure-truthiness positions (an
+    `if`/`elif`/`while` condition, a `not` operand delegated to
+    `_ensure_bool_cond`, a ternary condition, a comprehension filter and the
+    `bool(x)` builtin, which ask the runtime for the truth value through
+    `mojo_truthy_cstr`, a container `len`, `mojo_truthy_word`) and the two
+    operands of a plain `in`/`not in` (`_lower_in_impl_values`, which asks
+    the container's membership test and keeps neither operand). A provably-fresh
+    container or string temp there (`s[1:4]`, `s.strip()`, `[1, 2]`, a
+    fresh-returning call) leaked on every evaluation -- the containers-and-strings
+    live set of the 2026-12-08c census (85M lists, 135M small strings). Callers
+    invoke this AFTER the read has been emitted, so the free lands behind it in
+    the same basic block; a loop-carried condition block re-executes the free
+    every iteration, against that iteration's temp.
+
+    The guard is the same predicate every other consumer uses
+    (`is_fresh_container_operand`): `node` must be an expression that
+    PRODUCES the value and `val` must still be in `_fresh_vals` when the
+    truthiness read is done (a read that claimed the value removes it, and
+    this then declines). That is what keeps the retained shapes safe: a
+    name (`t = s[1:4]; if t:` -- the node is an identifier), a walrus
+    (`if (t := s[1:4]): print(t)` -- the node binds a name the body reads),
+    and an `and`/`or` operand selected AS the result (those call sites do
+    not call this at all: their merge temp is never credited fresh, and the
+    operand temp itself may be the value the expression returns).
+    `free_fresh_container` forgets the value, so no later consumer can free
+    it a second time, and it answers '' for word/struct types, so a value
+    with no free function is simply left alone."""
+    if val == '' or val not in gen._fresh_vals:
+        return
+    if not is_fresh_container_operand(gen, node, val):
+        return
+    free_fresh_container(gen, val, ctype)
+
+
+def free_fresh_render_temp(gen, val: str) -> None:
+    """Free a fresh `char *` render temp this unit's own lowering built and a
+    consumer has now copied out of, leaving nothing behind.
+
+    The `%`-format width specs are the caller: `_stringify_value` /
+    `_repr_value` render the operand into a string that `_sprintf_n` copies
+    into its buffer, and the render is dead once the sprintf returns (the
+    f-string `!a` arm makes the same free for its repr temp, inline, in
+    `_lower_StringLiteral`). The registry membership is the whole guard --
+    there is no operand NODE to judge here, the render is this lowering's own
+    product -- so a value not in `_fresh_vals` (a name, a pooled literal from
+    the `None` arm, a cast temp, a render whose producer is deliberately not
+    in `_OWNED_REPR_FNS` because some arm answers a literal) is left alone.
+    `free_fresh_container` discards the value, so no second consumer can
+    release it twice."""
+    if val == '' or val not in gen._fresh_vals:
+        return
+    free_fresh_container(gen, val, 'char *')
+
+
+def free_fresh_nonescaping_call_args(gen, callee, node, arg_pairs, methods=None) -> None:
+    """Free the fresh container/string arguments of a call to ONE local
+    definition whose matching parameter provably does not escape the callee.
+
+    `callee` is the unit's single top-level `FunctionDef` the call resolves to
+    (the caller checks that; anything else passes None and frees nothing).
+    `methods` is None for a plain function call. For a METHOD call
+    (`obj.m(s[1:4])`) the caller passes `callee` = the method's `FunctionDef`
+    and `methods` = the module's `_analysis_structs` row for the receiver's
+    struct; the receiver is `callee.params[0]`, so argument `i` maps to
+    `callee.params[i + 1]`. The caller also owns the dispatch check: it must
+    pass a method only when the emitted call is the STATIC binding (no
+    virtual-dispatch helper), because an override would run a different body.
+    The escape facts are `ownership_destruct._summarize_params`: a parameter
+    the callee never returns, stores, aliases, captures or hands to something
+    that might keep it. Called AFTER the call has been emitted, so the callee
+    has finished reading its argument; `mojo_*` consumers copy what they read
+    and never retain the pointer, which is the premise the summary is built on.
+
+    Declined (no free) for: keyword arguments, a `**`/`*` spread or any star
+    parameter (positional mapping is not 1:1), keyword-only or comptime
+    parameters, a call with fewer or more arguments than the parameter list
+    (defaults and varargs are not modelled here), and a summary that names
+    nothing. The summary resolves forwarding calls through the module's
+    `_analysis_funcs` table (the same names the ownership analysis may resolve,
+    defined once, undecorated), so a parameter handed to another such function
+    is judged by that function's own summary; a call it cannot resolve, or a
+    method call, still counts as an escape (conservative: the caller keeps its
+    owner rather than guess what the inner callee keeps).
+
+    The per-argument guard is the standing one: `node.args[i]` must produce
+    the value and `arg_pairs[i]`'s temp must still be in `_fresh_vals`, so an
+    argument the call lowering coerced or boxed (a new temp) or a named value
+    is never freed. `free_fresh_container` forgets the value, so a second
+    consumer cannot free it again."""
+    if not isinstance(callee, FunctionDef) or node is None:
+        return
+    if len(node.kwargs) != 0 or len(callee.kwonly) != 0 or len(callee.comptime_params) != 0:
+        return
+    # `self` is parameter 0 of a method; argument i is parameter i + offset.
+    offset = 0 if methods is None else 1
+    if len(arg_pairs) != len(node.args) or len(arg_pairs) + offset > len(callee.params):
+        return
+    if offset == 1 and len(callee.params) == 0:
+        return
+    for i in range(len(arg_pairs)):
+        if _as_str(callee.params[i + offset][0]).startswith('*'):
+            return
+    if methods is None:
+        names = ownership_destruct._summarize_params(
+            callee, gen._analysis_funcs, {}, gen._nonescape_summary_memo, [], None).split('|')
+    else:
+        # The summary memo is keyed by the callee's BARE name, so a method
+        # `count` must not read or write the module function `count`'s entry:
+        # a fresh memo per method summary.
+        names = ownership_destruct._summarize_params(
+            callee, gen._analysis_funcs, methods, {}, [], gen._analysis_structs).split('|')
+    for i in range(len(arg_pairs)):
+        if _as_str(callee.params[i + offset][0]) not in names:
+            continue
+        av = _as_str(arg_pairs[i][1])
+        if not is_fresh_container_operand(gen, node.args[i], av):
+            continue
+        free_fresh_container(gen, av, _as_str(arg_pairs[i][0]))
 
 
 def claim_loop_iterable_temp(gen, node, val: str, ctype: str) -> None:

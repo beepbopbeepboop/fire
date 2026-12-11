@@ -3963,27 +3963,70 @@ def _format_percent_spec(gen, full_spec: str, conv: str, et: str, ev: str,
     if conv == 's':
         sval = gen._stringify_value(et, ev, enode)
         if full_spec == '%s':
+            # The piece IS the render: a char* operand's own value (the cat
+            # frees it when fresh, through `_lower_percent_format`), or a
+            # fresh stringify result for any other operand. The operand was
+            # read by the render and kept nothing, so when the render is not
+            # the operand itself a fresh one is released behind that read
+            # (`"%s" % [1, 2]` leaked the list; the piece is the walker's
+            # string, not the list).
+            if sval != ev:
+                ginf.free_fresh_read_operand(gen, enode, et, ev)
             return sval
+        # Width/precision form: `_sprintf_n` copies the render into a buffer
+        # it mallocs. The render and the operand it read are both dead once
+        # the sprintf returns; the buffer is the piece, registered fresh so
+        # the cat that copies it releases it.
         args = list(width_ints)
         args.append(sval)
-        return gen._sprintf_n(full_spec[:-1] + 's', args)
+        buf = gen._sprintf_n(full_spec[:-1] + 's', args)
+        if sval != ev:
+            ginf.free_fresh_render_temp(gen, sval)
+        ginf.free_fresh_read_operand(gen, enode, et, ev)
+        ginf.note_fresh_result(gen, buf)
+        return buf
     if conv == 'r':
         rval = gen._repr_value(et, ev, enode)
+        # The repr reads its operand and keeps nothing of it (the result is
+        # a new string), so a fresh operand is released behind that read --
+        # the same free the `repr()` builtin's arm and the f-string `!r` arm
+        # make. A repr that handed back the operand itself keeps it (it never
+        # does today; the guard is those arms').
+        if rval != ev:
+            ginf.free_fresh_read_operand(gen, enode, et, ev)
         if full_spec == '%r':
             return rval
+        # Width form: the sprintf copies the repr into a buffer it mallocs.
+        # The repr is dead once it returns; the buffer is the piece.
         args = list(width_ints)
         args.append(rval)
-        return gen._sprintf_n(full_spec[:-1] + 's', args)
+        buf = gen._sprintf_n(full_spec[:-1] + 's', args)
+        ginf.free_fresh_render_temp(gen, rval)
+        ginf.note_fresh_result(gen, buf)
+        return buf
     if conv == 'c':
         # CPython's `%c` accepts an integer CODE or a ONE-CHARACTER STRING;
         # a str operand is the character itself, never its pointer. Reading
         # it as an int printed the pointer's low byte -- `"%c%c" % (72, "i")`
         # gave `Hx` where CPython gives `Hi` (strings/12). A width applies to
         # the character as text, so the spec's conversion becomes `s`.
+        # NOTE: a STATIC width (`%5c`, no `*`) reaches neither sprintf arm
+        # below -- `width_ints` only carries `*`/`.*` operands -- and the
+        # char_to_str/operand paths drop it (`"%5c" % 72` prints `H`, not
+        # `    H`); that correctness gap is filed separately, and it is not
+        # a leak: `mojo_char_to_str` answers a pointer into a static 256-entry
+        # table (fire_runtime.c), never a fresh block, so its result must NOT
+        # be freed here or anywhere.
         if gimple_ctypes.TypeLattice.is_cstr(et):
             if width_ints:
-                return gen._sprintf_n(full_spec[:-1] + 's',
-                                      list(width_ints) + [ev])
+                # The sprintf copies the character out of the operand into a
+                # buffer it mallocs: the operand is dead once it returns, and
+                # the buffer is the piece.
+                buf = gen._sprintf_n(full_spec[:-1] + 's',
+                                     list(width_ints) + [ev])
+                ginf.free_fresh_read_operand(gen, enode, et, ev)
+                ginf.note_fresh_result(gen, buf)
+                return buf
             return ev
         nv = gen._to_int64(et, ev)
         if width_ints:
@@ -3992,7 +4035,9 @@ def _format_percent_spec(gen, full_spec: str, conv: str, et: str, ev: str,
             # to apply and takes a `char`).
             args = list(width_ints)
             args.append(nv)
-            return gen._sprintf_n(full_spec[:-1] + 'c', args)
+            buf = gen._sprintf_n(full_spec[:-1] + 'c', args)
+            ginf.note_fresh_result(gen, buf)
+            return buf
         cv = gen._cast('char', nv)
         return gen._call_expr('char *', 'mojo_char_to_str', [('char', cv)])
     if conv in 'diouxX':
@@ -4005,12 +4050,20 @@ def _format_percent_spec(gen, full_spec: str, conv: str, et: str, ev: str,
         c_spec = full_spec[:-1] + 'll' + conv
         args = list(width_ints)
         args.append(nv)
-        return gen._sprintf_n(c_spec, args)
+        # The render is a fresh malloc whatever the operand was (`"%d" % n`
+        # of a NAMED int too), so the piece is registered fresh: a cat that
+        # copies it releases it, and so does any single consumer of a lone
+        # piece (`print("%d" % n)`), exactly as for the width forms below.
+        buf = gen._sprintf_n(c_spec, args)
+        ginf.note_fresh_result(gen, buf)
+        return buf
     if conv in 'fFeEgG':
         dv = ev if gimple_ctypes.TypeLattice.is_double(et) else gen._cast('double', ev)
         args = list(width_ints)
         args.append(dv)
-        return gen._sprintf_n(full_spec, args)
+        buf = gen._sprintf_n(full_spec, args)
+        ginf.note_fresh_result(gen, buf)
+        return buf
     # Unknown/unsupported conversion (e.g. '%a') -- degrade to str().
     return gen._stringify_value(et, ev)
 
@@ -6204,7 +6257,12 @@ def _gen_compr_append(gen, node: gimple_ctypes.Comprehension, gen0, res: str,
             # A bare `if x` filter where `x` is a string must test
             # non-EMPTY (Python truthiness), not merely non-NULL — an
             # empty `char *` "" pointer is non-null and would wrongly pass.
+            _cv0 = cv
             cv = gen._ensure_bool_cond(_ct, cv)
+            # The filter's only use of its operand is this test, and the
+            # test re-runs per element inside the loop block, so a fresh
+            # filter temp is freed behind its own read each iteration.
+            ginf.free_fresh_read_operand(gen, cond_expr, _ct, _cv0)
             bb_next = gen._new_bb()
             gen._cond_goto(f"{cv}", bb_next, bb_skip)
             gen._emit_label(bb_next)
