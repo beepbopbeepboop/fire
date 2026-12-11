@@ -593,6 +593,88 @@ def test_gate_doc_refs_688759c0_gains_are_retargeted():
         'the gate-doc-refs doc is back in the queue after its fix'
 
 
+def test_gate_doc_refs_bb5c5b23_and_2361498_gains_are_retargeted():
+    """ADAPT of `work/fix-gate-doc-refs` (244b0a5fd), landed against
+    today's master instead of cherry-picked. The branch's own round
+    (the bb5c5b23a6 gate filing) was two gains in the DERIVED
+    open-work index: the eval-eq bridge part-2-part2-part1 doc had
+    been deleted with its fix and the x86-endtoend
+    part-4-part1-part1 doc had moved into `bugs/mid/`, neither
+    regenerating the index (b314ef1f7). On current master that half
+    is already fixed -- 662e65724 regenerated the index (30
+    documents, `formal_doc_index --check` PASS) dropping the deleted
+    row and retargeting the moved one -- so the branch's
+    regenerated index (29 documents) is superseded: taking it
+    conflicts in `bugs/OPEN_WORK.md` and would regress rows master
+    gained since. It is NOT taken here; its two assertions are kept
+    below so the superseded fix stays pinned.
+
+    What is still red on master at 236149860 is the same
+    move-artefact shape one round later: 14f728eba moved the ELF
+    part-1 doc from the bugs/ root into `bugs/mid/` and rewrote the
+    open-work row it could see, but `test_formal_elf_runtime_bind.py`
+    (fd18910e2) and the ELF part-2 doc (236149860) were cut before
+    that move and landed after it still citing the part-1 doc at
+    the root. Both citations now name `bugs/mid/`, where the doc
+    lives (its work is open, so a retarget rather than a delete is
+    the fix). The gate doc leaves with the fix and the job's
+    `disabled=` marker goes with it, pinned by
+    test_doc_refs_job_is_enabled above. This pin asserts the citing
+    texts themselves, not only a green ratchet, so raising a
+    baseline ceiling cannot mask a reintroduction. The stems are
+    assembled below so this file does not itself become a citation
+    of a deleted doc or of a retired root path."""
+    result = subprocess.run(
+        [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
+        capture_output=True, text=True, cwd=HERE)
+    assert result.returncode == 0, \
+        f'ratchet red after the bb5c5b23/2361498 gains were retargeted:\n' \
+        f'{result.stdout}{result.stderr}'
+    with open(os.path.join(HERE, 'bugs', 'OPEN_WORK.md'), encoding='utf-8') as f:
+        open_work = f.read()
+    # The branch's original (bb5c5b23) half, already true on master
+    # via 662e65724's regeneration and pinned so it cannot regress.
+    deleted = 'FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part1'
+    assert not os.path.exists(os.path.join(HERE, 'bugs', deleted + '.md')), \
+        'the deleted bridge part-1 doc is back at the bugs/ root; its ' \
+        'fix deleted it, so its index row cannot come back'
+    assert 'bugs/' + deleted + '.md' not in open_work, \
+        'the open-work index cites the deleted bridge part-1 doc by ' \
+        'path again'
+    assert deleted + '.md' not in open_work, \
+        'the open-work index cites the deleted bridge part-1 doc again'
+    moved_x86 = 'FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1'
+    assert os.path.exists(os.path.join(HERE, 'bugs', 'mid', moved_x86 + '.md')), \
+        f'{moved_x86} left its class directory; its work is still open, so ' \
+        f'the index row should follow it, not name the retired root path'
+    assert 'bugs/' + moved_x86 + '.md' not in open_work, \
+        'the open-work index cites the moved x86-endtoend doc at the ' \
+        'bugs/ root again, where it no longer lives'
+    assert 'bugs/mid/' + moved_x86 + '.md' in open_work, \
+        'the open-work index lost its row for the moved x86-endtoend doc'
+    # The current (2361498) half: the ELF part-1 move's two
+    # late-landing citations.
+    elf_part1 = 'FORMAL_elf_runtime_not_built-part4-part1'
+    assert os.path.exists(os.path.join(HERE, 'bugs', 'mid', elf_part1 + '.md')), \
+        f'{elf_part1} left its class directory; its work is still open, ' \
+        f'so the citations should follow it, not name the retired root path'
+    assert 'bugs/mid/' + elf_part1 + '.md' in open_work, \
+        'the open-work index lost its row for the moved ELF part-1 doc'
+    for rel in ('test_formal_elf_runtime_bind.py',
+                os.path.join('bugs',
+                             'FORMAL_elf_runtime_not_built-part4-part2' + '.md')):
+        with open(os.path.join(HERE, rel), encoding='utf-8') as f:
+            text = f.read()
+        assert 'bugs/' + elf_part1 + '.md' not in text, \
+            f'{rel} cites the ELF part-1 doc at the bugs/ root again, ' \
+            f'where it no longer lives'
+        assert 'bugs/mid/' + elf_part1 + '.md' in text, \
+            f'{rel} lost its pointer to the ELF part-1 doc in bugs/mid/'
+    assert not os.path.exists(
+        os.path.join(HERE, 'bugs', 'gate-doc-refs' + '.md')), \
+        'the gate-doc-refs doc is back in the queue after its fix'
+
+
 if __name__ == '__main__':
     test_doc_is_deleted()
     test_ratchet_does_not_gain_after_doc_removal()
@@ -610,5 +692,6 @@ if __name__ == '__main__':
     test_gate_doc_refs_af228_gains_are_retargeted()
     test_gate_doc_refs_9f6376bc_gains_are_retargeted()
     test_gate_doc_refs_688759c0_gains_are_retargeted()
+    test_gate_doc_refs_bb5c5b23_and_2361498_gains_are_retargeted()
     test_land_pep750_tstring_proof_mod_decision_is_recorded()
     print('regression: PASS')

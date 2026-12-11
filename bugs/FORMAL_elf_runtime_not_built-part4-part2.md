@@ -1,7 +1,7 @@
 # FORMAL ELF: an ELF image with a runtime call executes and exits with the interpreter's value
 
 Part 2 of bugs/hard/FORMAL_elf_runtime_not_built-part4.md (which carries the SPLIT line).
-Depends on FORMAL_elf_runtime_not_built-part4-part1 (the build and bind of the same program).
+Depends on bugs/mid/FORMAL_elf_runtime_not_built-part4-part1.md (the build and bind of the same program).
 
 ## Goal
 
@@ -45,7 +45,7 @@ part being done; the run must happen on a Linux runner.
     `x86_64-linux-gnu-gcc` on PATH. No Linux runner is reachable from this worktree, so the
     Done-when run (`test_formal_elf_runtime_bind.py`, then this doc's `test_formal_elf_runtime_run.py`)
     cannot exit 0 here. A darwin-only skip is not the part being done.
-  - Ownership: the build-and-bind half is `bugs/FORMAL_elf_runtime_not_built-part4-part1.md`, claimed by
+  - Ownership: the build-and-bind half is `bugs/mid/FORMAL_elf_runtime_not_built-part4-part1.md`, claimed by
     another worker (`bug:FORMAL_elf_runtime_not_built-part4-part1`). This part consumes its output
     (a built ELF image) and cannot start before part1 lands.
   - Next step, in order: (1) part1 lands on a Linux runner, so an ELF image exists and the bind audit
