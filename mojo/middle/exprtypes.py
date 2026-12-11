@@ -628,6 +628,56 @@ def async_method_key(struct_name: str, method_name: str) -> str:
     arm -- the one place the spelling lives."""
     return f"{struct_name}.{method_name}"
 
+def async_callee_first_order(items: list) -> list:
+    """Reorder `(key, FunctionDef)` pairs so every async callee is lowered
+    before the async function that awaits it.
+
+    Module_gen's async pass 2 registers each compiled unit in `_async_api`
+    as it goes, and an `await <call>` / `await <recv>.<method>(...)` site
+    resolves only against units already registered (the callee's typed
+    awaiter/impl must exist earlier in the TU). Pass 2 used to visit the
+    functions in plain name order, so `__aexit__` (which sorts before
+    `athrow`) was lowered before `Gen.athrow` existed and its
+    `await self.gen.athrow(...)` was refused as an unsupported shape.
+
+    The input order is kept wherever no dependency forces a change (a
+    depth-first post-order over the input sequence), so output is
+    deterministic. Dependencies are over-approximated by callee NAME: any
+    call target `f(...)` or `x.f(...)` in a body counts as a dependency on
+    every pending item named `f`. That can only reorder, never drop or
+    duplicate an item, and an extra edge between two same-named units is
+    harmless. A cycle (mutual recursion) is broken at the back edge, which
+    is the same position the unordered walk would have used."""
+    by_name: dict[str, list[int]] = {}
+    for _idx, (_key, _fn) in enumerate(items):
+        by_name.setdefault(str(getattr(_fn, 'name', '')), []).append(_idx)
+    deps: list[list[int]] = []
+    for _idx, (_key, _fn) in enumerate(items):
+        _called: set[str] = set()
+        for _n in _walk_ast(getattr(_fn, 'body', None) or []):
+            if isinstance(_n, CallExpr):
+                if isinstance(_n.func, IdentExpr):
+                    _called.add(str(_n.func.name))
+                elif isinstance(_n.func, MemberExpr):
+                    _called.add(str(_n.func.member))
+        deps.append(sorted({_j for _nm in _called for _j in by_name.get(_nm, ())
+                            if _j != _idx}))
+    _state = [0] * len(items)  # 0 unvisited, 1 on the stack, 2 emitted
+    _order: list = []
+
+    def _visit(_i: int) -> None:
+        if _state[_i]:
+            return
+        _state[_i] = 1
+        for _j in deps[_i]:
+            _visit(_j)
+        _state[_i] = 2
+        _order.append(items[_i])
+
+    for _i in range(len(items)):
+        _visit(_i)
+    return _order
+
 
 def resolve_async_method_api(async_api: dict, method_name: str, recv_ctype: str | None) -> dict | None:
     """The `_async_api` entry an `await <recv>.<method>(...)` dispatches to,

@@ -90,7 +90,7 @@ def _is_enum_class_def(node):
 # in the wrong direction. Same rule and same precedent as
 # `emit_funcs._struct_method_qualifier`'s function-local
 # `from mojo.middle.module_shared import module_qualifier`.
-from mojo.middle.exprtypes import _walk_ast, _walk_ast_invalidate, expr_provably_str as _gmi_expr_provably_str, async_method_key
+from mojo.middle.exprtypes import _walk_ast, _walk_ast_invalidate, expr_provably_str as _gmi_expr_provably_str, async_method_key, async_callee_first_order
 from mojo.middle.boundnames import bound_name_set, global_declared_names
 from mojo.middle.literal_bindings import (
     binding_index as _gmi_binding_index, scope_index as _gmi_scope_index,
@@ -24305,7 +24305,12 @@ def gen_module_impl(self, stmts: list):
             for _m_sd in _sd_m.methods:
                 if isinstance(_m_sd, FunctionDef):
                     _async_method_structs.setdefault(id(_m_sd), []).append(_as_str(_sd_m.name))
-        for _gm_id, s in sorted(list(_async_fns.items()), key=lambda _x: (_as_str(getattr(_x[1], 'name', '')), _x[0])):
+        # Callees before callers: an `await <call>` site resolves only
+        # against units already registered in `_async_api` (see
+        # exprtypes.async_callee_first_order). Name order is the base order
+        # the reordering preserves wherever no dependency forces a move.
+        for _gm_id, s in async_callee_first_order(
+                sorted(list(_async_fns.items()), key=lambda _x: (_as_str(getattr(_x[1], 'name', '')), _x[0]))):
             if _gm_id in _generator_fns:
                 continue  # async generator — separate path
             if _gm_id in _nested_in_fn_ids:
