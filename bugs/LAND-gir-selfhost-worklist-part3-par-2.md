@@ -33,4 +33,4 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 ## Status
 - 2026-12-11 03:37:46: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 29 behind it; task started 2026-12-11 03:34:48)
   Branch: work/bug-land-gir-selfhost-worklist-part3-par-2
-  Conflicting files: bugs/LAND-gir-selfhost-worklist-part3-par.md
+  Conflicting files: the worklist-part3-par LAND decision (bug:LAND-gir-selfhost-worklist-part3-par, decided and deleted 2026-12-11)
