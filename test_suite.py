@@ -4604,6 +4604,15 @@ _OPEN_STDLIB_DYLIB_PROBE_REASON = (
     '(`python3 test_stdlib_dylib_lazy_undefined_refs_probes.py <prefix>`); '
     'part 1 landed 2026-11-14 and parts 2 and 3 are still open.')
 
+_GIR_TUPLE_SPREAD_PART_REASON = (
+    'The per-part Done-when probe of one open part of '
+    'GIR_selfhost_worklist-part2-part3 (hard; split into easy parts on '
+    '2026-12-11): the shapes it names are RED until that part lands, so it is '
+    'not a registered job. Each is run by its own part doc\'s command '
+    '(`python3 <file>`, ~4 s: tools/pydiff.py compiles and runs one tiny '
+    'program per case, no self-hosted binary). Delete the entry with the part '
+    'doc when the part lands, or register it in a bucket then.')
+
 UNREGISTERED = {
     # The Mathlib coexistence regression (ProofLib + Mathlib + Aesop in one
     # file). Its coexistence half needs `.lake/`, a Lake fetch and the Mathlib
@@ -5540,6 +5549,17 @@ UNREGISTERED = {
     # register a job, and a cheap one wants a bucket beside
     # test_nvidia_ptx_emitter.py when one is next touched.
     'test_nvidia_ptx_emitter_index_dims.py': _STANDALONE_TEST_REASON,
+    # The four per-part Done-when probes of the 2026-12-11 split of
+    # bugs/hard/GIR_selfhost_worklist-part2-part3.md (the tuple-slot spread arm
+    # of lower_call_args): None/bool slot kinds, a dict slot through an untyped
+    # parameter, the bare-statement twin's expansion, and module-scope tuple
+    # facts. Each is red on exactly its part's shapes today, so none can be a
+    # registered job; each runs in ~4 s through tools/pydiff.py (gcc on a tiny
+    # program, no self-hosted binary).
+    'test_gir_tuple_spread_none_bool.py': _GIR_TUPLE_SPREAD_PART_REASON,
+    'test_gir_tuple_spread_dict_slot.py': _GIR_TUPLE_SPREAD_PART_REASON,
+    'test_gir_stmt_spread_expansion.py': _GIR_TUPLE_SPREAD_PART_REASON,
+    'test_gir_module_tuple_kinds.py': _GIR_TUPLE_SPREAD_PART_REASON,
 }
 
 
