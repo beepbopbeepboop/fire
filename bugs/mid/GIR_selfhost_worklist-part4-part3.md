@@ -71,3 +71,36 @@ It fails (not skips) when `SELFHOST_OUT` is unset.
 - Extend a long-form table only on measured need: a static row spelling `'none'`/`'bool'`
   changes what `_struct_slot_kind_bytes` can answer, so if the probe shows the runtime
   row alone carries these shapes, fix detection and leave the tables alone.
+
+## Status
+
+### 2026-12-10 — planning round (no fix landed; self-host build not available to this worker)
+
+Landed: `test_gir_selfhost_worklist_part4_part3.py`, the `## Done when` test, implemented as
+specified. Its kinds parser is checked against the reference `.ci` (rows `['ipnb', 'n']`,
+`check_ci` returns no problems). Run with `SELFHOST_OUT` unset it FAILS, as required; it has
+NOT yet been run against a built self-hosted binary, so it is unproven red-before/green-after.
+
+Measured, reference (`python3 fire.py --dump-full` of `[1, "two", None, True]` and
+`{"outer": {"inner": [None]}}`, 2026-12-10):
+- `[1, "two", None, True]`: `mojo_list_set_kinds(_t1, _slit "ipnb")`, slot order correct.
+- `{"outer": {"inner": [None]}}`: inner list gets `mojo_list_set_kinds(_t14, _slit "n")`.
+- No `_struct_slot_kinds` static row is emitted for `ipnb` (`set(_kinds) <= _LITERAL_SLOT_KIND_LONG`
+  fails because `b`/`n` are absent from that table). The runtime row alone carries the shape,
+  so per the Notes, the long-form tables should be left alone unless the self-host probe shows otherwise.
+
+Not measured (the blocker): the self-hosted binary's `set_kinds` strings for the same two
+literals. Building it is ~15 min / ~10 GB (`tools/selfhost_probe.py build`), which a light worker
+may not run; the integrator must run it.
+
+Next step (exact):
+1. `python3 tools/selfhost_probe.py build <dir>`, then
+   `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part4_part3.py`. Record the result.
+2. If it fails, the self-hosted `.ci` for `k.mojo`-style probes shows which kinds string is
+   produced. Hypothesis to test first: `_is_none_literal` (emit_exprs.py ~11865) is
+   `isinstance(e, gimple_ctypes.NoneLiteral)`, and `is_python_bool_expr` walks expression shape. In
+   the compiled compiler, if the AST arrives boxed, both return False. A `None` slot then falls to
+   `slot_kind_byte(int64_t)` = `'i'` and a `True` slot to `'i'`. The fix is detection (a
+   presence test that does not depend on the node's boxing class), not a table change.
+3. Confirm the hypothesis with a single-literal probe before changing code, then fix in
+   `_is_none_literal` / `_list_literal_slot_kind` only. Do not add a second repr dispatch path.
