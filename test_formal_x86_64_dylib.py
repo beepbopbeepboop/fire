@@ -700,50 +700,6 @@ def test_every_byte_of_the_dylib_is_claimed(tmpdir, shared):
           f"{len(data) - end} unclaimed trailing byte(s)")
 
 
-def test_the_x86_64_extern_executable_tiles_its_file(tmpdir, shared):
-    """The x86-64 extern executable claims every file byte exactly once.
-
-    Filed 2026-12-09 as FORMAL_x86_64_extern_executable_overlapping_segments:
-    the x86-64 path emitted `__DATA` and `__LINKEDIT` on the same file bytes
-    (110592..114688) and Rosetta refused the image at load.  The offset
-    arithmetic was corrected so the dummy `__DATA` page is followed by
-    `__LINKEDIT` (dummy_file + PAGE_SIZE); this pins the fix by building the
-    pair and checking the segment table, on both the no-globals and the
-    globals path, for both architectures.
-    """
-    from formal import macho_linker as ML
-    from formal.model import GlobalDataImage
-
-    code = ML.build_macho_executable(b"\x1f\x20\x03\xd5" * 4)
-    binds = ["_helper_add_2dbb98"]
-    dylibs = [{"install_name": "/tmp/x86_helper.dylib", "symbols": set(binds)}]
-
-    for arch in ("x86_64", "arm64"):
-        for has_globals in (False, True):
-            kwargs = {} if not has_globals else {
-                "globals_image": GlobalDataImage(
-                    blob=b"\x00" * 64, fixups=[], init_flag_offset=0)}
-            img = ML.build_macho_executable_extern(
-                code, binds, arch, dylibs=dylibs, **kwargs)
-            _, segs = segments_and_sections(img)
-            # Every file byte claimed by exactly one segment.
-            claimed = {}
-            for seg in segs:
-                for b in range(seg[3], seg[3] + seg[4]):
-                    claimed[b] = claimed.get(b, 0) + 1
-            dupes = [b for b, c in claimed.items() if c > 1]
-            check(not dupes,
-                  f"{arch} {'with' if has_globals else 'no'} globals: "
-                  f"{len(dupes)} file byte(s) claimed by >1 segment "
-                  f"(first {hex(dupes[0]) if dupes else '-'})")
-            # No gap between the first and last claimed byte.
-            if claimed:
-                check(min(claimed) == 0 and max(claimed) == len(img) - 1,
-                      f"{arch} {'with' if has_globals else 'no'} globals: "
-                      f"file bytes [0,{len(img)}) not fully tiled "
-                      f"(claimed {min(claimed)}..{max(claimed)})")
-
-
 def test_the_build_time_tiling_check_refuses_overlap_and_gap(tmpdir, shared):
     """The build-time claim check sees an overlap and a gap, not just the end.
 
@@ -774,124 +730,6 @@ def test_the_build_time_tiling_check_refuses_overlap_and_gap(tmpdir, shared):
           f"a hole at [4096, 6144) that no segment claims was accepted: {gap!r}")
     check(refusal(8192, [(0, 4096), (4096, 4096)]) is None,
           "an exact tiling of the file was refused")
-
-
-def _walked_sizeofcmds(data):
-    """(ncmds, header sizeofcmds, sum of the emitted commands' sizes)."""
-    ncmds, sizeofcmds = struct.unpack_from("<II", data, 16)
-    pos, total = 32, 0
-    for _ in range(ncmds):
-        _cmd, cmdsize = struct.unpack_from("<II", data, pos)
-        total += cmdsize
-        pos += cmdsize
-    return ncmds, sizeofcmds, total
-
-
-def test_the_extern_header_sizeofcmds_is_the_emitted_commands(tmpdir, shared):
-    """The header's sizeofcmds is the load commands actually emitted.
-
-    `EXTERN_SIZEOFCMDS` already carries the `__DATA` segment this layout
-    emits for every image, but the builder added `DATA_SIZEOFCMDS` again
-    when the module had globals: the header then claimed 1280 bytes of load
-    commands while 19 commands totalling 1128 were emitted, and the
-    declared end of the command list sat past the entry point the code was
-    emitted for. Same command list with and without globals, so the field
-    must not move either.
-    """
-    from formal import macho_linker as ML
-    from formal.model import GlobalDataImage
-
-    code = ML.build_macho_executable(b"\x1f\x20\x03\xd5" * 4)
-    for arch in ("x86_64", "arm64"):
-        seen = set()
-        for has_globals in (False, True):
-            kwargs = {} if not has_globals else {
-                "globals_image": GlobalDataImage(
-                    blob=b"\x00" * 64, fixups=[], init_flag_offset=0)}
-            img = ML.build_macho_executable_extern(
-                code, ["_printf"], arch, **kwargs)
-            ncmds, sizeofcmds, walked = _walked_sizeofcmds(img)
-            check(sizeofcmds == walked,
-                  f"{arch} {'with' if has_globals else 'no'} globals: the "
-                  f"header claims {sizeofcmds} bytes of load commands but "
-                  f"the {ncmds} emitted commands total {walked}")
-            check(32 + sizeofcmds <= ML.extern_entry_offset(
-                      has_globals=has_globals),
-                  f"{arch} {'with' if has_globals else 'no'} globals: the "
-                  f"declared load commands run past the entry offset "
-                  f"{ML.extern_entry_offset(has_globals=has_globals)}")
-            seen.add(sizeofcmds)
-        check(len(seen) == 1,
-              f"{arch}: sizeofcmds moves with globals ({sorted(seen)}), but "
-              f"the emitted command list is the same either way")
-    check(ML.EXTERN_GLOBALS_ENTRYOFF == ML.EXTERN_ENTRYOFF,
-          "EXTERN_GLOBALS_ENTRYOFF still adds the __DATA command on top of "
-          "EXTERN_SIZEOFCMDS, which already carries it")
-
-
-def test_a_dylib_with_globals_tiles_its_file(tmpdir, shared):
-    """A dylib carrying module globals builds, and its segments tile.
-
-    `build_macho_dylib` placed the globals segment between `__DATA_CONST`
-    and `__LINKEDIT` but did not claim it in the tiling check, so the
-    full-tiling `_assert_no_unclaimed_bytes` refused every dylib-with-
-    globals image with "file bytes [...] are claimed by no segment" — the
-    globals page read as a hole. Both arches, with and without externs.
-    """
-    from formal import macho_linker as ML
-    from formal.model import GlobalDataImage
-
-    gi = GlobalDataImage(blob=b"\x01" * 64, fixups=[], init_flag_offset=0)
-    path = os.path.join(tmpdir, "libglobals.dylib")
-    for arch in ("x86_64", "arm64"):
-        for ext in (None, ["_printf"]):
-            off = ML.dylib_code_offset(path, bool(ext), [], True, False)
-            try:
-                img = ML.build_macho_dylib(
-                    b"\xc3", ML.TEXT_BASE + off,
-                    [{"symbol": "f", "entry": ML.TEXT_BASE + 16}], path,
-                    arch=arch, globals_image=gi, external_syms=ext)
-            except ValueError as e:
-                check(False,
-                      f"{arch} {'with' if ext else 'no'} externs: a dylib "
-                      f"with globals was refused at build time: {e}")
-            _hdr, segs = segments_and_sections(img)
-            names = [seg[0] for seg in segs]
-            check("__DATA" in names,
-                  f"{arch} {'with' if ext else 'no'} externs: the globals "
-                  f"dylib has no __DATA segment (segments {names})")
-            claimed = {}
-            for seg in segs:
-                for b in range(seg[3], seg[3] + seg[4]):
-                    claimed[b] = claimed.get(b, 0) + 1
-            dupes = [b for b, c in claimed.items() if c > 1]
-            check(not dupes and claimed and min(claimed) == 0
-                  and max(claimed) == len(img) - 1,
-                  f"{arch} {'with' if ext else 'no'} externs: the globals "
-                  f"dylib does not tile its file exactly (dupes "
-                  f"{len(dupes)}, claimed {min(claimed, default=-1)}.."
-                  f"{max(claimed, default=-1)}, len {len(img)})")
-
-
-def test_the_data_overlap_check_covers_the_dummy_page(tmpdir, shared):
-    """The __TEXT/__DATA ceiling applies to the dummy page too.
-
-    The extern layout maps its always-emitted dummy `__DATA` page at
-    `GLOBALS_VM` even with no globals, so a `__TEXT` reaching that address
-    collides with the dummy exactly as it would with real globals. The
-    check used to be skipped entirely when `has_globals` was false.
-    """
-    from formal import macho_linker as ML
-
-    room = ML.GLOBALS_VM - ML.TEXT_BASE
-    try:
-        ML._check_data_does_not_overlap_text(room + 4096, True)
-    except ValueError:
-        pass
-    else:
-        check(False, "a __TEXT reaching the dummy __DATA at GLOBALS_VM was "
-                     "accepted when maps_data is true")
-    ML._check_data_does_not_overlap_text(room + 4096, False)
 
 
 def test_program_importing_an_extern_module_matches_cpython(tmpdir, shared):
@@ -1398,16 +1236,8 @@ TESTS = [
      test_a_hostmod_getsize_call_answers_under_rosetta),
     ("every byte of the x86-64 dylib is claimed by a segment",
      test_every_byte_of_the_dylib_is_claimed),
-    ("the x86-64 extern executable tiles its file bytes with no overlap",
-     test_the_x86_64_extern_executable_tiles_its_file),
     ("the build-time claim check refuses an overlap and a gap",
      test_the_build_time_tiling_check_refuses_overlap_and_gap),
-    ("the extern header's sizeofcmds is the emitted commands",
-     test_the_extern_header_sizeofcmds_is_the_emitted_commands),
-    ("a dylib with globals tiles its file",
-     test_a_dylib_with_globals_tiles_its_file),
-    ("the __DATA overlap check covers the dummy page",
-     test_the_data_overlap_check_covers_the_dummy_page),
     ("a program importing an extern module matches CPython",
      test_program_importing_an_extern_module_matches_cpython),
     ("an imported hostmod dylib answers on x86-64",

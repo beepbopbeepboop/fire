@@ -3654,38 +3654,6 @@ def float_comparison(op: str, left_kind, right_kind):
     return (first == FLOAT_FIRST_OPERAND, reading)
 
 
-def float_comparison_promotes(kind) -> bool:
-    """Whether one operand of a double comparison is an INTEGER to convert.
-
-    `float_comparison` answers "is this pair a double comparison", and once it
-    does, both operands have to reach the FP unit as doubles.  A double's word
-    IS its bit pattern and moves with `FMOV`/`MOVQ`; an integer's word is a
-    VALUE and has to be converted (`SCVTF`/`CVTSI2SD`).  Moving an integer's
-    word instead compares its bits against a double, and that is right for
-    almost every pairing and wrong for the ordinary ones — `2.0 == 2` answers
-    FALSE, and it did so on both backends while `1.5 + 2` was already refused
-    by `float_binary_refusal`.  CPython compares the numbers and so does the C
-    the gimple backend emits, so a mixed comparison is the one float shape
-    where the two paths of this compiler must agree rather than be refused.
-
-    DELIBERATELY NARROW: only a kind the source SAYS is an integer is
-    converted.  `None` is not — an unclassified word may be the bit pattern of
-    a double the kind analysis lost (a float read out of a container, the case
-    `cf0d8869c` repaired for `rows[0] > 1.0`), and reading it as its bits is
-    the answer that case needs.  Converting it would be the guess this path
-    exists to refuse.
-
-    The rounding promotion cannot avoid is the one `float_binary_refusal`'s
-    docstring states for arithmetic: above 2**53 an integer has no double to
-    promote TO, so `2.0**53 == 9007199254740993` reads TRUE here where CPython
-    compares exactly and answers FALSE.  That is a limit of the conversion,
-    stated rather than silent — the alternative is refusing the mixed
-    comparison outright, which would refuse `comptime c = 2.0; c == 2`, a
-    program the source plainly means.
-    """
-    return is_number_kind(kind)
-
-
 def float_unary_refusal(op: str, operand_kind, spelled: str,
                         operand=None) -> str | None:
     """Why this unary operation is not a double operation here, or None.
@@ -4523,18 +4491,12 @@ def len_operand_lowering(kind, expr=None) -> str | None:
     shape that decides the answer, is the honest form: the answer does not
     depend on the kind being right, it depends on what the range lowers to.
 
-    That inconsistency stood until the kind table gained its row
-    (`_kind_of_call`'s `range` arm): a name bound to a `range(...)` now
-    classifies as the list of ints the materialised blob holds, so `len(r)`
-    and `r[0]` answer through the kind like any other blob. The shape check
-    stays because this function is also asked with `kind=None` by callers
-    that never classified the operand, and recognising the range by its
-    lowering is cheaper than classifying it twice. `print(range(3))`
-    changed with the kind, as this paragraph warned it would have to be
-    considered together with: it no longer formats the blob's address as a
-    number — it takes the container path and prints the elements. CPython
-    prints `range(0, 3)`; neither spelling is that, and nothing pins the old
-    number.
+    That inconsistency is left in place rather than papered over on both sides:
+    a `range(...)` is a list blob and calling it an `int` is wrong, but
+    `print(range(3))` currently formats it as a number and is therefore already
+    printing a blob address as if it were a count. Correcting the kind fixes
+    `len` and has to be considered together with that, which is a change to the
+    kind table rather than to the string representation.
 
     **`== STR_KIND` here and `string_operand_is_string` everywhere else is not an
     oversight, and it is the one decision this row has to get right.**
@@ -4556,13 +4518,11 @@ def len_operand_lowering(kind, expr=None) -> str | None:
     return None
 
 
-# The call-shaped things this path materialises as a `[count][elements]` blob.
-# `range` is the only member, and since `_kind_of_call` gained its row the
-# kind table classifies it as one too; this predicate stays for the
-# `kind=None` callers `len_operand_lowering`'s docstring names. The container
-# LITERALS are `list_kind(...)` by `ValueKinds.kind_of`, and a comprehension
-# too, so neither needs a row here. Named rather than inlined so that the
-# reason above has one place to live.
+# The call-shaped things this path materialises as a `[count][elements]` blob
+# and that the kind table does not (yet) classify as one. `range` is the only
+# member; the container LITERALS are already `list_kind(...)` by
+# `ValueKinds.kind_of`, and a comprehension too, so they need no row here.
+# Named rather than inlined so that the reason above has one place to live.
 _COUNTED_BLOB_CALLEES = ("range",)
 
 
@@ -4717,12 +4677,9 @@ def len_refusal(kind, spelled: str, slot_ann: str = None,
             f"strings array pointer, so neither a `strlen` nor a blob "
             f"count field answers the question. The counts a Template "
             f"does carry are `len(...strings)` and "
-            f"`len(...interpolations)` in the source language; the "
-            f"member reads this path lowers (`strings[i]`, "
-            f"`interpolations[i].value`/`.expression`/`.format_spec`) "
-            f"go through the field loader, and the members it does "
-            f"not lower are refused by name there (see "
-            f"`template_member_refusal`)")
+            f"`len(...interpolations)` in the source language; member "
+            f"access on a Template is refused by name on this path for "
+            f"now (see `template_member_refusal`)")
     if kind == TYPE_KIND:
         # Its own row rather than the `None` one above, and this is the whole of
         # what the TYPE_KIND kind is for. The source DOES say what the operand

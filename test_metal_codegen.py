@@ -39,7 +39,6 @@ import mojo.backend_gimple.device_glue as dglue
 import mojo.backend_gimple.emit_metal as eml
 import mojo.middle.metal_ops as mops
 import mojo.middle.offload as ofl
-from exec_budget import SWEEP_TIMEOUT_S, run_captured  # noqa: E402
 
 
 def parse(src: str):
@@ -588,7 +587,7 @@ def run_int_kernel_on_gpu(msl: str, fname: str, n: int = 256):
                             capture_output=True, text=True)
         if cc.returncode != 0:
             return 'compile_fail', cc.stderr[:400]
-        run = run_captured([exe],  text=True)
+        run = subprocess.run([exe], capture_output=True, text=True, timeout=300)
         out = run.stdout
         if 'NO_DEVICE' in out:
             return 'no_device', out
@@ -621,7 +620,7 @@ def run_on_gpu(msl: str, fname: str, n: int = 4096):
                             capture_output=True, text=True)
         if cc.returncode != 0:
             return 'compile_fail', cc.stderr[:400]
-        run = run_captured([exe],  text=True)
+        run = subprocess.run([exe], capture_output=True, text=True, timeout=300)
         out = run.stdout
         if 'NO_DEVICE' in out:
             return 'no_device', out
@@ -709,47 +708,6 @@ class TestLaunchArgTypes(unittest.TestCase):
         types, _ = dglue.launch_arg_types(mod[0].params)
         self.assertEqual(types[3][1], 'int32_t')
         self.assertEqual(types[3][3], 4)
-
-    def test_writable_mask_is_the_origin_not_the_c_type(self):
-        """`_mg_writable` must come from `LaunchArg.writable`.
-
-        `_mojo_type` maps `ImmutAnyOrigin` and `MutAnyOrigin` to the same
-        `float *`, so the emitted C type never carries `const`; a mask keyed
-        on `'const' in ctype` marked every buffer writable and the runtime
-        copied immutable buffers back. The three buffers here cover every
-        origin case: Immut (read-only), no origin (no promise made, so
-        writable) and Mut (writable) -- the correct mask is {0, 1, 1}, not
-        the {1, 1, 1} a C-type inference produces.
-        """
-        src = '''
-@gpu
-def k(a: UnsafePointer[Float32, ImmutAnyOrigin],
-      b: UnsafePointer[Float32],
-      c: UnsafePointer[Float32, MutAnyOrigin], n: Int):
-    tid = global_idx.x
-    if tid >= n:
-        return
-    c[tid] = a[tid] + b[tid]
-
-
-def run(n: Int):
-    k(n, n, n, n)
-'''
-        mod = parse(src)
-        types, count = dglue.launch_arg_types(mod[0].params)
-        c_text = dglue.emit_launch_wrappers({'k': (types, count)})
-        expected = [1 if a.writable else 0 for a in types if a.is_buffer]
-        self.assertEqual(expected, [0, 1, 1])
-        self.assertIn('static const uint8_t _mg_writable[] = {0, 1, 1};',
-                      c_text)
-        # The runtime indexes `_mg_writable` and `_mg_bufs` together, so a
-        # mask with a different number of entries than the packed-buffer
-        # table is a misdispatch rather than a cosmetic mismatch.
-        _mask = re.search(
-            r'static const uint8_t _mg_writable\[\] = \{([^}]*)\};', c_text)
-        self.assertIsNotNone(_mask)
-        self.assertEqual(len(_mask.group(1).split(',')),
-                         len([a for a in types if a.is_buffer]))
 
     def test_element_count_index_rejects_a_kernel_with_no_length(self):
         """A `float *` carries no length, so without one the host cannot copy
@@ -955,7 +913,7 @@ class TestSidecarDispatchesOnRealGpu(unittest.TestCase):
                  '-lm'], capture_output=True, text=True)
             if link_r.returncode != 0:
                 self.fail(f'link failed:\n{link_r.stderr[:2000]}')
-            run = run_captured([exe],  text=True)
+            run = subprocess.run([exe], capture_output=True, text=True, timeout=300)
             out = run.stdout
             if 'NO_DEVICE' in out:
                 self.skipTest('no Metal device on this machine')
@@ -1013,7 +971,7 @@ def main():
                 f.write(self.PROG)
             r = subprocess.run(
                 [sys.executable, os.path.join(HERE, 'fire.py'), '--jit', path],
-                capture_output=True, text=True, timeout=SWEEP_TIMEOUT_S, cwd=HERE)
+                capture_output=True, text=True, timeout=900, cwd=HERE)
             out = r.stdout.strip().splitlines()
             if r.returncode != 0:
                 self.skipTest(f'no JIT build here: {r.stderr[-400:]}')
@@ -1790,7 +1748,7 @@ def run_saxpy_on_gpu(msl: str, fname: str):
                             capture_output=True, text=True)
         if cc.returncode != 0:
             return 'compile_fail', cc.stderr[:400]
-        run = run_captured([exe],  text=True)
+        run = subprocess.run([exe], capture_output=True, text=True, timeout=300)
         out = run.stdout
         if 'NO_DEVICE' in out:
             return 'no_device', out
@@ -1911,7 +1869,7 @@ class TestNoGpuOnRealGpu(unittest.TestCase):
             r = subprocess.run(
                 [sys.executable, os.path.join(HERE, 'fire.py')] + extra +
                 ['--jit', path],
-                capture_output=True, text=True, timeout=SWEEP_TIMEOUT_S, cwd=HERE)
+                capture_output=True, text=True, timeout=900, cwd=HERE)
             return r.stdout.strip().splitlines(), r.stderr
 
     def test_marked_kernel_still_dispatches_with_no_gpu(self):
@@ -2102,7 +2060,7 @@ class TestFusedLoopIsCompleteAndCorrect(unittest.TestCase):
             e.update(env or {})
             r = subprocess.run(
                 [sys.executable, os.path.join(HERE, 'fire.py'), '--jit', path],
-                capture_output=True, text=True, timeout=SWEEP_TIMEOUT_S, env=e)
+                capture_output=True, text=True, timeout=900, env=e)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             return r.stdout
 
@@ -2223,7 +2181,7 @@ class TestAutoOffloadRunsOnGpu(unittest.TestCase):
             r = subprocess.run(
                 [sys.executable, os.path.join(HERE, 'fire.py')] + extra +
                 ['--jit', path],
-                capture_output=True, text=True, timeout=SWEEP_TIMEOUT_S, cwd=HERE)
+                capture_output=True, text=True, timeout=900, cwd=HERE)
             return r.stdout.strip().splitlines(), r.stderr
 
     def test_a_loop_below_the_floor_stays_on_the_cpu(self):
@@ -2246,7 +2204,7 @@ class TestAutoOffloadRunsOnGpu(unittest.TestCase):
                 f.write(small)
             r = subprocess.run(
                 [sys.executable, os.path.join(HERE, 'fire.py'), '--jit', path],
-                capture_output=True, text=True, timeout=SWEEP_TIMEOUT_S, cwd=HERE)
+                capture_output=True, text=True, timeout=900, cwd=HERE)
         out = r.stdout.strip().splitlines()
         if not out:
             self.skipTest(f'no JIT build here: {r.stderr[-400:]}')

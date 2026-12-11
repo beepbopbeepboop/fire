@@ -295,29 +295,22 @@ def starred_slot_index(slots: list) -> int:
     return -1
 
 
-def enumerate_start_nodes(node) -> list:
-    """The `start=` expression of an `enumerate(...)` call, as a one-element
-    list, or `[]` when the call has no start.
+def enumerate_start_node(node):
+    """The `start=` expression of an `enumerate(...)` call, or None.
 
     Both spellings Python allows: a second POSITIONAL argument and the
     `start=` KEYWORD. The keyword one was silently dropped by the
     `for`-statement and comprehension lowerings (only `node.args` was read), so
     `for i, ch in enumerate(letters, start=1)` counted from 0 — containers/30
     printed `0 'c'` where CPython prints `1 'c'`, with no error anywhere.
-
-    Returns a list rather than the node or None: in the self-hosted compiler
-    an untyped `None` return is the erased word 0, so a caller's
-    `node is not None` test answered True and lowered the `NoneType` as an
-    expression (`/* TODO: unknown expr NoneType */`, and enumerate counted
-    from a bogus start). A list's truthiness is reliable there.
     """
     _args = getattr(node, 'args', None) or []
     if len(_args) >= 2:
-        return [_args[1]]
+        return _args[1]
     for _k, _v in (getattr(node, 'kwargs', None) or []):
         if _as_str(_k) == 'start':
-            return [_v]
-    return []
+            return _v
+    return None
 
 
 def loop_elem_needs_kinded_read(gen, it_val: str, list_ptr: str) -> bool:
@@ -412,7 +405,7 @@ def _emit_starred_slot_list(gen, list_ptr: str, name: str, start: str,
         _rd = gen._rt_call('double', 'mojo_list_get_double', [_lp, _i])
         gen._void_call('mojo_list_append_double', [('MojoList *', _dst), ('double', _rd)])
     else:
-        _rd = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [_lp, _i])
+        _rd = gen._rt_call('int64_t', 'mojo_list_get_int', [_lp, _i])
         gen._void_call('mojo_list_append_int', [('MojoList *', _dst), ('int64_t', _rd)])
     gen._loop_tail(_i, _cond, '', _after, False)
 

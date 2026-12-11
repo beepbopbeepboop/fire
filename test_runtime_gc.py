@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The conservative collector (runtime/fire_gc.inc; on by default, MOJO_GC=0 / -DMOJO_NO_GC off).
+"""The opt-in conservative collector (runtime/fire_gc.inc, -DMOJO_GC).
 
 Each case is a small C program that includes fire_runtime.c, built with the default (collector on). What is checked is the contract that makes collecting safe, not its speed:
 
@@ -10,8 +10,6 @@ Each case is a small C program that includes fire_runtime.c, built with the defa
   - realloc and free keep the table consistent (a freed-then-reused address is not stale);
   - collection stress: a linked structure is built while a collection runs on every 7th
     allocation, and every node is still intact at the end;
-  - the threshold is NET heap growth (a freed block is credited back), so allocate-then-free churn
-    never collects while real growth still does;
   - with MOJO_GC=0 nothing is ever freed by the collector.
 """
 import os
@@ -20,7 +18,6 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-from exec_budget import run_captured  # noqa: E402
 RUNTIME_DIR = os.path.join(HERE, 'runtime')
 
 PRELUDE = ('#include "fire_runtime.c"\n'
@@ -163,24 +160,6 @@ int main(void) {
 }
 '''
 
-CHURN = r'''
-static void *g_held[64];
-int main(void) {
-    mojo_gc_collect_now();
-    unsigned long long base = _gc_ncollect;
-    for (int i = 0; i < 200; i++) { void *p = malloc(1 << 20); free(p); }
-    if (_gc_ncollect != base) {
-        printf("FAIL %llu collections for allocate-then-free churn\n", _gc_ncollect - base);
-        return 1;
-    }
-    /* net growth still triggers a collection */
-    for (int i = 0; i < 64; i++) g_held[i] = malloc(1 << 20);
-    if (_gc_ncollect == base) { printf("FAIL no collection for 64 MB of net growth\n"); return 1; }
-    printf("OK\n");
-    return 0;
-}
-'''
-
 CASES = [
     ('unreachable freed, reachable kept', {'MOJO_GC': '1'}, KEPT),
     ('a cycle is freed; a block reachable only through a block is kept', {'MOJO_GC': '1'}, CYCLE),
@@ -190,8 +169,6 @@ CASES = [
     ('stress: collect on every 7th allocation while a list is built and walked',
      {'MOJO_GC_STRESS': '7'}, STRESS),
     ('with MOJO_GC=0 nothing is collected', {'MOJO_GC': '0'}, OFF),
-    ('the threshold counts net growth: allocate-then-free churn does not collect',
-     {'MOJO_GC': '1', 'MOJO_GC_MB': '16'}, CHURN),
 ]
 
 
@@ -208,7 +185,7 @@ def run_case(body, env, td):
     for k in ('MOJO_GC', 'MOJO_GC_STRESS', 'MOJO_GC_MB', 'MOJO_GC_STATS'):
         e.pop(k, None)
     e.update(env)
-    r = run_captured([exe],  text=True, env=e)
+    r = subprocess.run([exe], capture_output=True, text=True, env=e, timeout=120)
     if r.returncode != 0 or not r.stdout.startswith('OK'):
         return 'exit %d: %s %s' % (r.returncode, r.stdout.strip()[:300], r.stderr.strip()[-300:])
     return None

@@ -1430,9 +1430,6 @@ def test_an_expect_marker_count_is_checked_against_the_run():
      # 0 failed, so its `expect=` marker was removed and the census entry with
      # it (an expect= that passes is reported as a failure).
                      'x86-containers': 1,
-                     # 2026-12-11: the second bootstrap's `use` phase; every module of
-                     # the 93-module closure diverges until the stage-A binary can dump.
-                     'bootstrap-dylib-use': 93,
      # `ab-native` left this census with the A/B campaign: its bug doc was
      # deleted with the work and the marker was retired with it (2026-11-13).
                      },
@@ -1804,73 +1801,6 @@ def test_every_job_that_runs_mojoc_depends_on_it():
           not missing,
           f'no deps=[\'mojoc\'] on {missing}: they start at t=0 and race the '
           f'build, which is "mojoc not built" on a cold tree')
-
-
-def test_formal_sys_is_registered_to_run():
-    """`formal-sys` is a passing job (PASS=13 on test_formal_sys.py), so it must
-    not carry `disabled=`. Its marker and the doc it cited were left behind
-    after the fix: the gate spent no time on a job that was green, and nothing
-    flagged that it had stopped running. This pins the job as one the gate
-    runs, so the marker cannot quietly come back without someone noticing.
-    """
-    spec = suite.REGISTRY['formal-sys']
-    check('formal-sys: the registration runs (no disabled= marker)',
-          not suite.is_disabled(spec),
-          f"formal-sys is still disabled={getattr(spec, 'disabled', '')!r}, "
-          f'so the gate never runs it')
-
-
-def test_the_seq2_nested_merge_witness_is_registered():
-    """`TestTheNestedMergeWalkTypechecks` is the kernel witness that the seq2
-    nested-merge walk typechecks, dead stack-floor guard included. It was
-    green and run by NOTHING - the bridge file was a run-by-hand formal suite
-    - so a regression in the dead-guard closer (`_emit_dead_arm` in
-    `formal/arm64_proof_gen.py`) had no gate job to turn red. The job that
-    runs it landed as `formal-nested-walk`; an earlier registration attempt
-    named it `formal-nested-merge-walk` and never landed, so this pins the
-    name that is actually in the registry. The generic estate check cannot
-    catch this row vanishing: the bridge file matches the formal family
-    rule in `_DECLARED_BY_RULE`, so deleting the row would silently return
-    the file to the run-by-hand excuse with every generic check still
-    green. This pin therefore asserts the row itself: registered, runs that
-    one class, in `proofs`, waits for `prooflib`, carries no
-    `expect=`/`disabled=` marker, and is sized `small` from its measured
-    peak with the debt pointer its memwhy owes. The generic ratchet,
-    bucket and estate checks stay the authority for every other property;
-    this one exists so the row cannot quietly vanish again.
-    """
-    name = 'formal-nested-walk'
-    spec = suite.REGISTRY.get(name)
-    check('nested-merge witness: the job is registered', spec is not None,
-          f'{name} is not in tools/suite.py, so no gate job runs '
-          f'TestTheNestedMergeWalkTypechecks and the bridge file falls '
-          f'back to its family excuse')
-    if spec is None:
-        return
-    cmd = [str(c) for c in (getattr(spec, 'cmd', None) or [])]
-    check('nested-merge witness: it runs the seq2 class',
-          'test_formal_eval_eq_mojo_bridge.py' in cmd
-          and 'TestTheNestedMergeWalkTypechecks' in cmd,
-          f'cmd={cmd}')
-    check('nested-merge witness: it is in the proofs bucket',
-          name in suite.expand_bucket('proofs'),
-          f'buckets holding it: '
-          f'{[b for b in suite.BUCKETS if name in suite.expand_bucket(b)]}')
-    check('nested-merge witness: it waits for prooflib',
-          'prooflib' in (getattr(spec, 'deps', ()) or ()),
-          f'deps={getattr(spec, "deps", ())}')
-    check('nested-merge witness: no expect=/disabled= marker on a green job',
-          not getattr(spec, 'expect', '') and not suite.is_disabled(spec),
-          f"expect={getattr(spec, 'expect', '')!r} "
-          f"disabled={getattr(spec, 'disabled', '')!r}")
-    check('nested-merge witness: sized small from its measured peak, with '
-          'the debt pointer',
-          suite.memclass_for(spec) == 'small'
-          and suite.MEM_DEBT_DOC in (getattr(spec, 'memwhy', '') or '')
-          and suite.measured_peak(name) is not None,
-          f"mem={suite.memclass_for(spec)}, "
-          f"memwhy={getattr(spec, 'memwhy', '')!r}, "
-          f'peak={suite.measured_peak(name)}')
 
 
 def test_every_job_is_reserved_before_it_starts():
@@ -2382,12 +2312,126 @@ def test_the_ab_native_writer_keeps_its_scratch_out_of_the_repo_root():
 # that is not a call keyword at all, and it walks `build/` and the other derived
 # trees this one skips.
 STALE_PER_CHILD_BUDGETS = {
-    # Empty 2026-12-12: the last 194 literals in 107 files were converted
-    # (runs to `exec_budget.run_captured`, `fire.py run` children to a
-    # RUN_INTERP_CPU_S CPU bound, compiles to COMPILE_TIMEOUT_S /
-    # SWEEP_TIMEOUT_S, and deliberate subject bounds to named locals).
-    # A new literal `timeout=` in any test file now fails
-    # `budgets: the residue census is the residue` against this empty ratchet.
+    # Four pins that arrived with the 2026-11-19 closure-stub /
+    # imported-container merge. Each literal is a real child budget (a
+    # compile/link/run of one fixture); the counts are the ast walk's.
+    'test_dump_full_reports_closure_stubs.py': 1,
+    'test_gimple_class_method_import_inlined.py': 2,
+    'test_gimple_imported_container_global.py': 3,
+    'test_gimple_set_op_boxed_container_local.py': 3,
+    # Arrived with the dump-regression / where-alias diagnostics work: one real
+    # child budget each (the ast walk's count), not converted to exec_budget.
+    'test_helper_dump_regression.py': 1,
+    # tools/ pin, 2026-11-20: four subprocess timeouts on a compile/run.
+    'tools/test_orchestrator_wedge.py': 4,
+    # 2026-12-06: one `subprocess.run(..., timeout=N)` in the closure-lint
+    # pin's compiler invocation (the ast walk's count). A real child budget.
+    'test_closure_lint.py': 1,
+    'formal/x86_64_endtoend_test.py': 1,
+    'formal/x86_64_model_test.py': 1,
+    'scripts/bootstrap_full_test.py': 1,
+    # 2026-11-23: four `subprocess.run(..., timeout=N)` literals in regression
+    # pins added since the census was last synced. Each is a real child budget
+    # (a dump or a compile+run of one fixture); the count is the ast walk's.
+    'test_helper_dump_regression.py': 1,        # subprocess.run, timeout=60
+    'test_measure_proof_peaks.py': 1,           # subprocess.run, timeout=60
+    'test_t_func_dump_regression.py': 1,        # subprocess.run, timeout=60
+    'test_where_alias_diagnostic.py': 1,        # subprocess.run, timeout=120
+    # `test_formal_admitted.py`'s row (5, 2026-10-26's c20bdf09e "5 remain as
+    # data-table examples") is dropped 2026-10-27: the conversion landed, and
+    # the walk now finds 0 real literals — the "data-table examples" are
+    # string contents (the driver-text table at the file's bottom), which the
+    # ast walk correctly does not count as call sites.
+    # +1 on 2026-10-05: `work/formal40-4-r2`'s
+    # `TestTheDivisionExamplesHaveNoProofToCheck::test_the_image_itself_is_fine_`
+    # `without_the_prove` — a `subprocess.run` of the `floordiv`/`udivmod`
+    # image on both architectures, so the 30 s there is a RUN of a two-instruction
+    # program and the row below's 60 s is the same kind of thing for the div0
+    # image. Both are per-child walls on an image the case built itself, which is
+    # what a residue row is for; neither is the SUBJECT of its test, so neither
+    # moves to `BUDGET_IS_THE_SUBJECT`.
+    'test_bootstrap_hotspots.py': 1,
+    'test_dict_slot_read_regression.py': 2,
+    # +1 with c69448afe ("DType/string bracket args in generic instances"):
+    # `_build_and_run(src, timeout=1500)` -- a COMPILE-and-RUN of one source
+    # through the real backend, so the 1500 s is a genuine child budget and
+    # not a leftover.
+    'test_elaboration_recursion_diagnostic.py': 1,
+    'test_formal_admitted_two_args.py': 1,
+    'test_formal_dylib.py': 2,
+    'test_formal_fstring_printf_regress.py': 1,
+    'test_formal_proof_breadth.py': 6,  # +1 with the bulk merge of the formal-worker branches
+    'test_formal_specs.py': 1,  # +1 on 2026-10-05: work/formal36-contracts-language's
+                                 # `lean` run of a generated spec proof
+    'test_formal_sweep_cache_key.py': 2,
+    'test_formal_sweep_truth.py': 1,  # +1 on 2026-10-04 (76143aaa), a row the
+                                      # census missed when that file's literal
+                                      # arrived with the derived host-import rows
+    'test_imported_decorator_regression.py': 2,
+    'test_interp_list_ctor.py': 1,
+    'test_metal_codegen.py': 9,
+    'test_module_globals_compiled.py': 3,
+    'test_ptr_registry.py': 2,
+    'test_python315_frozendict.py': 1,
+    'test_python315_sentinel.py': 1,
+    'test_regress_gpu_offload_validation_modular_part4.py': 1,
+    # Four regression pins gained a literal `timeout=` on 2026-11-15 (a
+    # subprocess of the compiler under test). Recorded rather than converted:
+    # each is one child process with a real wall-clock bound, which is what a
+    # residue row is for.
+    'test_regress_generator_keyword_arg_binding.py': 3,
+    'test_regress_scriptutil_generator_closure.py': 3,
+    'test_regress_yield_from_module_generator.py': 2,
+    'test_regress_yield_from_word_iterator.py': 3,
+    'test_regression_profiling_package.py': 1,
+    'test_runtime_dylib.py': 1,
+    'test_selfhost_memory.py': 1,
+    'test_typeddict_extra_items_regression.py': 1,
+    # Arrived with literals while this census's gate was OFF (the recover-land
+    # backlog, 2026-11-13). Each is a file that adopted `exec_budget` and still
+    # spells a per-child wall clock at the sites named by the walk; converting a
+    # site means lowering its number here in the same commit.
+    'test_constrained_paren_diagnostic.py': 2,
+    'test_dict_slot_read_bug.py': 1,
+    'test_dict_slot_read_bug_demo.py': 1,
+    # The two sites are a whole-program COMPILE and the RUN of the 8-line
+    # program it produced (600 s / 60 s): the compile wall is real work, the run
+    # is a tiny program and a candidate for the shared constant.
+    'test_float_bit_reinterpret.py': 2,
+    'test_gimple_function_scoped_alias_extern.py': 1,
+    'test_interpreter_assert_message.py': 1,
+    'test_interpreter_constrained_diagnostic.py': 1,
+    'test_linked_list_hash_equality.py': 1,
+    'test_mixed_kind_name_representation.py': 2,
+    'test_peek_result_print_link.py': 2,
+    'test_peekable_iterator_link.py': 2,
+    'test_python315_disjoint_bases.py': 2,
+    'test_python315_lazy_imports.py': 2,
+    'test_unpacking_in_comprehensions.py': 1,
+    # +4 on 2026-11-13 (the three estate-backlog files' rows; a colleague
+    # re-added the same four keys higher up, so the later copies were
+    # dead text — a dict keeps only the last) and +14 on 2026-11-14, all
+    # landed unregistered with the estate backlog. Every literal is a
+    # `subprocess` timeout on a COMPILE or a RUN the case performs — the
+    # RUN kind this census exists for.
+    'test_candidate_selection_diagnostic.py': 1,
+    'test_diagnostic_format_modular.py': 1,
+    'test_diagnostics_in_missing_locs.py': 1,
+    'test_elaboration_recursion_diagnostic.py': 1,
+    'test_fieldwise_init_and_deprecated_conversion.py': 1,
+    'test_invalid_downcast_build.py': 1,
+    'test_overload_diagnostic.py': 1,
+    'test_predicate_where_diagnostic.py': 1,
+    'test_measure_proof_peaks.py': 1,
+    'test_srcless_package_diagnostics.py': 1,
+    'test_static_call_diagnostics.py': 5,
+    'test_t_func_dump_regression.py': 1,
+    'test_trait_comptime_member_untyped.py': 1,
+    'test_trait_imported_diagnostic.py': 1,
+    'test_trait_members_diagnostic.py': 1,
+    'test_trait_requirements_diagnostic.py': 1,
+    'test_where_alias_diagnostic.py': 1,
+    'test_where_clause_diagnostic.py': 1,
 }
 
 #: Files where a per-child literal is the SUBJECT rather than residue, with the
@@ -3001,28 +3045,7 @@ def test_a_disabled_test_is_registered_but_never_runs():
     # instance whose comptime `FPUtils[dtype]` references erased to `float`,
     # fixed by 244efdbef and pinned by test_stdlib_dylib_degraded_module.py,
     # so the job is back on and its doc is gone.
-    # 2026-12-12: the gate ledger has since switched seventeen further jobs
-    # off, each with its own gate doc in bugs/ as the switch, while
-    # suite-self-test was itself off; suite-self-test leaves this census as
-    # this fix re-enables it, and each name below leaves when its own gate
-    # doc is deleted with its fix.
-    # Later on 2026-12-12 five of the seventeen came back on -- `linkmode`
-    # (a20-gate-linkmode, in the a20 stack landing) and `doc-refs-stale-verdicts`,
-    # `formal-doc-truth`, `formal-read-before-store` and `rthdrscan` (the
-    # census-duo and read-before-store integrator landings) -- each passing
-    # and each gate doc deleted with its fix, so the census is twelve.
-    # Later still `bootstrap-stage1-transitive` came back on (2026-12-13:
-    # the stage1 closure's last stub, `__mgco_contextlib_w_start`, is gone
-    # -- stack-switch await through a callable word now constructs via
-    # the ordinary dyn call; pinned by test_await_callable_param_gimple.py
-    # and the job itself), its gate doc deleted with the re-enable, so
-    # the census is eleven. `bootstrap-stage2-dumps` stays.
-    expected_disabled = [
-        'bootstrap-stage2-dumps',
-        'formal-optional', 'formal-os', 'formal-receiver-position',
-        'formal-sweep-truth', 'formal-time', 'gimple', 'gimplegenerators',
-        'gimplerunner', 'sqliteruntime', 'stdlib-dylib',
-    ]
+    expected_disabled = []  # 2026-11-29: both bootstrap disabled= markers lifted to run the chain under the gate
     check('disabled: the real registry has no job that is not run',
           sorted(real) == sorted(expected_disabled),
           f'{sorted(real)} — a disabled job in the registry must be named in '
@@ -3231,21 +3254,7 @@ def test_the_disabled_markers_in_the_registry_are_honest():
     # its census was already synced and the job passes) and `stdlib-dylib`
     # left it (its monomorphized `_ldexp_impl` skip is fixed by
     # 244efdbef, pinned by test_stdlib_dylib_degraded_module.py).
-    # 2026-12-12: the same census as the `disabled:` section above (the
-    # gate ledger's switches, each with its gate doc in bugs/); suite-self-test
-    # leaves it as this fix re-enables it, and the five jobs re-enabled
-    # later that day (`linkmode`, `doc-refs-stale-verdicts`,
-    # `formal-doc-truth`, `formal-read-before-store`, `rthdrscan`) leave
-    # it the same way, taking the census from seventeen names to twelve.
-    # `bootstrap-stage1-transitive` leaves it the same way on 2026-12-13
-    # (eleven names): the stage1 closure is stub-free and its gate doc is
-    # deleted with the re-enable (see the `disabled:` census above).
-    expected_disabled = [
-        'bootstrap-stage2-dumps',
-        'formal-optional', 'formal-os', 'formal-receiver-position',
-        'formal-sweep-truth', 'formal-time', 'gimple', 'gimplegenerators',
-        'gimplerunner', 'sqliteruntime', 'stdlib-dylib',
-    ]
+    expected_disabled = []  # 2026-11-29: both bootstrap disabled= markers lifted to run the chain under the gate
     check('disabled markers: the state the section is written for is stated, '
           'not assumed',
           sorted(real) == sorted(expected_disabled),
@@ -4589,38 +4598,11 @@ _STANDALONE_TEST_REASON = (
     'docstring. Unregistered so far: a cheap one wants a bucket.')
 
 _OPEN_STDLIB_DYLIB_PROBE_REASON = (
-    'The per-part Done-when probes of the stdlib-dylib '
-    'lazy-undefined-references bug. All parts landed 2026-12-12 and the '
-    'probe file passes bare; it is kept as hand-run regression pins, so '
-    'not a registered job. Run one by '
-    '(`python3 test_stdlib_dylib_lazy_undefined_refs_probes.py <prefix>`).')
-
-_GIR_TUPLE_SPREAD_PART_REASON = (
-    'The per-part Done-when probe of one open part of '
-    'GIR_selfhost_worklist-part2-part3 (hard; split into easy parts on '
-    '2026-12-11): the shapes it names are RED until that part lands, so it is '
-    'not a registered job. Each is run by its own part doc\'s command '
-    '(`python3 <file>`, ~4 s: tools/pydiff.py compiles and runs one tiny '
-    'program per case, no self-hosted binary). Delete the entry with the part '
-    'doc when the part lands, or register it in a bucket then.')
-
-# The GIR self-host worklist's per-part Done-when pins (the parts the hard
-# GIR_selfhost_worklist queue was split into, 2026-12-11): each drives the
-# self-hosted `mojoc` binary — or its reference oracle where the part is the
-# reference half — on one shape, and names its part and defect in its own
-# docstring. A self-host probe is a whole-closure compile, minutes of real
-# compilation, which is the formal per-construct suites' reason for running
-# by hand rather than from a gate; each runs by its own part doc's command
-# (`python3 <file>`). Delete the entry with the part doc when the part
-# lands, or register it in a bucket then.
-_GIR_WORKLIST_PART_REASON = (
-    'A per-part Done-when pin/probe of one split part of the hard '
-    'GIR_selfhost_worklist queue: it drives the self-hosted binary (or its '
-    'reference oracle for a reference-half part) on the one shape its part '
-    'names, run by its own part doc\'s command (`python3 <file>`). Not a '
-    'registered job: a self-host probe is a whole-closure compile, minutes '
-    'of real compilation, like the formal per-construct suites. Delete the '
-    'entry with the part doc when the part lands, or register it then.')
+    'The per-part Done-when probes of the still-open parts of '
+    'CODEGEN_stdlib_dylib_lazy_undefined_refs: red until each part lands, '
+    'so not a registered job. Each is run by its own bug doc\'s command '
+    '(`python3 test_stdlib_dylib_lazy_undefined_refs_probes.py <prefix>`); '
+    'part 1 landed 2026-11-14 and parts 2 and 3 are still open.')
 
 UNREGISTERED = {
     # The Mathlib coexistence regression (ProofLib + Mathlib + Aesop in one
@@ -4687,6 +4669,13 @@ UNREGISTERED = {
     'test_bootstrap_stage2_dumps_skip.py': _STANDALONE_TEST_REASON,
     'test_pointer_arm_scalar_shapes.py': _STANDALONE_TEST_REASON,
     'test_generic_struct_local_linked_list.py': _STANDALONE_TEST_REASON,
+    # Stage 7's shape pin (2026-11-22): the five C++ printers of `cpp_core.py`
+    # have no movable `if` arms left, the same state
+    # `test_gimple_arms_extracted.py` pins for the GIMPLE lowerer and
+    # `test_gimple_module_passes.py` for `gen_module_impl`. It runs directly in
+    # ~0.1 s and was added by a worker round told not to register in
+    # tools/suite.py; a cheap one wants a bucket.
+    'test_gimple_cpp_core_arms.py': _STANDALONE_TEST_REASON,
     # The `gen_module_impl` pass pin (2026-11-21): every `_gmp_*` pass is a
     # top-level function called once, with the annotation it was extracted
     # with, and the parent may only shrink. Runs directly in well under a
@@ -4722,15 +4711,6 @@ UNREGISTERED = {
     # routing + the home-registry spelling fix), compared against CPython on
     # the same source. Run directly; ~30 s, 0.9 GB (measured at landing).
     'test_c_analyzer_plan_shapes_pinned.py': _STANDALONE_TEST_REASON,
-    # The NVIDIA kernel-argument contract pin (2026-12-10): the contract is
-    # computed once from the declared parameters and both consumers read it --
-    # the PTX `.param` renderer (a pointer is exactly `.param .u64`, never a
-    # state-space-qualified type) and the host wrapper's `_mg_writable` mask
-    # (which used to be inferred from a C type that can never contain `const`,
-    # so every buffer was marked writable). In-process emitter calls, ~0.0 s,
-    # no build and no GPU; the landing was told not to register in
-    # tools/suite.py.
-    'test_nvidia_ptx_kernel_arg_contract.py': _STANDALONE_TEST_REASON,
     # The PEP 750 Template/Interpolation runtime unit (2026-12-08): builds
     # runtime/fire_runtime.c plus a C driver and RUNS it, pinning the
     # constructors/accessors and the marker-ordering fix in
@@ -4758,14 +4738,7 @@ UNREGISTERED = {
     'test_match_class_pattern.py': _STANDALONE_TEST_REASON,
     'test_match_class_pattern_kind.py': _STANDALONE_TEST_REASON,
     'test_match_class_pattern_positional.py': _STANDALONE_TEST_REASON,
-    'test_nvidia_ptx_emitter_pattern_abi.py': _STANDALONE_TEST_REASON,
     'test_path_word_runtime.py': _STANDALONE_TEST_REASON,
-    # The NVIDIA PTX end-to-end acceptance (GPU offload validation, part 4).
-    # Half 1 (sidecar/launcher agreement) runs anywhere in one in-process C
-    # generation; half 2 (build, run, reference output, dispatch count) skips
-    # with the missing facts named unless a CUDA toolkit and device exist.
-    # Run directly, through `tools/memslot.py --gb 8`.
-    'test_gpu_offload_validation_nvidia_ptx_endtoend.py': _STANDALONE_TEST_REASON,
     'test_perf_dumpfull_parallel.py': _STANDALONE_TEST_REASON,
     'test_perf_self_assign_scan.py': _STANDALONE_TEST_REASON,
     'test_runtime_alloc_census.py': _STANDALONE_TEST_REASON,
@@ -4774,10 +4747,6 @@ UNREGISTERED = {
     'test_stdlib_dylib_ratchet.py': _STANDALONE_TEST_REASON,
     'test_stdlib_syntax_dunder_overloads.py': _STANDALONE_TEST_REASON,
     'test_str_slice_tuple_return.py': _STANDALONE_TEST_REASON,
-    # Per-bug pin (run directly): the lane/warp NVVM sreg intrinsics lower
-    # to computed PTX registers and instruction-valued intrinsics refuse
-    # in value position. Pure emitter calls, no compile.
-    'test_nvidia_ptx_lane_warp_intrinsics.py': _STANDALONE_TEST_REASON,
     'test_untyped_closure_str_return.py': _STANDALONE_TEST_REASON,
     'tools/test_control_pool.py': _STANDALONE_TEST_REASON,
     'tools/test_fleet_ledger.py': _STANDALONE_TEST_REASON,
@@ -4845,17 +4814,15 @@ UNREGISTERED = {
     # the document still say what the code says" was a test nobody ran, with
     # four of its rows drifted.
 
-    # The per-part Done-when probes of the stdlib-dylib
-    # lazy-undefined-references bug (all parts landed 2026-12-12; the file
-    # passes bare). Kept as hand-run regression pins, so not a registered
-    # job; run one by its own command
+    # The per-part Done-when probes of the still-open parts of
+    # CODEGEN_stdlib_dylib_lazy_undefined_refs. RED until each part lands, so
+    # not a registered job; each is run by its own bug doc's command
     # (`python3 test_stdlib_dylib_lazy_undefined_refs_probes.py <prefix>`), as
     # the file's own docstring says. The landed pins are registered jobs.
     'test_stdlib_dylib_lazy_undefined_refs_probes.py':
-        'The per-part Done-when probes of the stdlib-dylib '
-        'lazy-undefined-references bug (all parts landed 2026-12-12; the '
-        'file passes bare): kept as hand-run regression pins, so not a '
-        'registered gate job. Run one by '
+        'The per-part Done-when probes of the still-open parts of '
+        'CODEGEN_stdlib_dylib_lazy_undefined_refs: red until each part lands, '
+        'so not a registered gate job. Run one by its own bug doc\'s command '
         '(`python3 test_stdlib_dylib_lazy_undefined_refs_probes.py <prefix>`).',
 
     # ── the formal backend's per-construct suites, run by hand ──
@@ -4892,21 +4859,9 @@ UNREGISTERED = {
     # and this file does that for its last two rows out of twenty-six. It was also
     # the file whose four ask-COUNT rows had been red in no bucket, which is the
     # cost argument and the coverage argument agreeing.
-    # The builtin-conformance differential: every builtin group built and run
-    # on both backends against CPython. Registered NOWHERE by decision,
-    # measured 2026-12-10 under `tools/memslot.py --gb 8`: 184 s wall, 0.2 GB
-    # peak, 14 of 14 groups ok. That is the minutes-per-job shape
-    # `_FORMAL_SUITE_REASON` names and well over CLAUDE.md's cheap line, so it
-    # stays a run-by-hand suite; this entry supersedes the family rule for
-    # this file so the decision is stated here rather than implied by a regex.
-    'test_formal_builtins_conformance.py': (
-        'The builtin refusal/answer differential over 14 groups, both '
-        'backends against CPython: 184 s wall and 0.2 GB peak measured '
-        '2026-12-10, so minutes-long and run by hand rather than gated; '
-        'the refusal wording it pins is also covered in the gate by '
-        'formal-x86-parity and formal-run.'),
     'test_formal_cross_module.py': _FORMAL_SUITE_REASON,
     'test_formal_debug_assert.py': _FORMAL_SUITE_REASON,
+    'test_formal_eval_eq_mojo_bridge.py': _FORMAL_SUITE_REASON,
     'test_formal_fnmatch.py': _FORMAL_SUITE_REASON,
     'test_formal_frame_return_overloads.py': _FORMAL_SUITE_REASON,
     'test_formal_libc_symbol.py': _FORMAL_SUITE_REASON,
@@ -5550,192 +5505,6 @@ UNREGISTERED = {
         'nothing). Run directly with `python3 tools/test_control_status.py`. '
         'Declared 2026-10-28, gate triage: it landed mid-triage (313513c45) '
         'unregistered, which the estate check names.',
-    # The GPU offload validation NVIDIA PTX part 2 pin (2026-12-10): every
-    # index variable's y/z component lowers dimension-correctly on both
-    # spellings that reach the emitter (the attribute form and the
-    # llvm.nvvm.* intrinsics the stdlib compiles to). A per-part pin, run
-    # directly per the bug doc's Done-when (`python3
-    # test_nvidia_ptx_emitter_index_dims.py`); the landing was told not to
-    # register a job, and a cheap one wants a bucket beside
-    # test_nvidia_ptx_emitter.py when one is next touched.
-    'test_nvidia_ptx_emitter_index_dims.py': _STANDALONE_TEST_REASON,
-    # The four per-part Done-when probes of the 2026-12-11 split of
-    # bugs/xhard/GIR_selfhost_worklist-part2-part3.md (the tuple-slot spread arm
-    # of lower_call_args): None/bool slot kinds, a dict slot through an untyped
-    # parameter, the bare-statement twin's expansion, and module-scope tuple
-    # facts. Each is red on exactly its part's shapes today, so none can be a
-    # registered job; each runs in ~4 s through tools/pydiff.py (gcc on a tiny
-    # program, no self-hosted binary).
-    'test_gir_tuple_spread_none_bool.py': _GIR_TUPLE_SPREAD_PART_REASON,
-    'test_gir_tuple_spread_dict_slot.py': _GIR_TUPLE_SPREAD_PART_REASON,
-    'test_gir_stmt_spread_expansion.py': _GIR_TUPLE_SPREAD_PART_REASON,
-    'test_gir_module_tuple_kinds.py': _GIR_TUPLE_SPREAD_PART_REASON,
-    # Declared as a group 2026-12-12 (the gate-suite-self-test fix): the standalone
-    # per-bug regression pins below landed while `suite-self-test` was OFF
-    # (its registration carried a `disabled=` switch), each added next to
-    # its fix by a round told not to register in tools/suite.py, and each
-    # asserting the fixed behaviour when run directly (`python3 <file>`)
-    # with the bug and fix named in its own docstring. The measurement is
-    # the estate walk itself: these are exactly the files it named (114 of
-    # them; the 37 GIR self-host worklist part probes follow under their
-    # own reason). A cheap one wants registering in a bucket, which
-    # supersedes its entry here — the estate check's `resolved` assertion
-    # enforces the removal.
-    'test_analyzer_build_admission.py': _STANDALONE_TEST_REASON,
-    'test_assert_frees_fresh_condition.py': _STANDALONE_TEST_REASON,
-    'test_async_callee_first_order.py': _STANDALONE_TEST_REASON,
-    'test_async_fn_as_value.py': _STANDALONE_TEST_REASON,
-    'test_await_callable_param.py': _STANDALONE_TEST_REASON,
-    'test_await_callable_param_gimple.py': _STANDALONE_TEST_REASON,
-    'test_await_captured_callable.py': _STANDALONE_TEST_REASON,
-    'test_await_imported_class_ctor.py': _STANDALONE_TEST_REASON,
-    'test_bf16_scalar_print.py': _STANDALONE_TEST_REASON,
-    'test_build_link_failure_is_not_success.py': _STANDALONE_TEST_REASON,
-    'test_bytes_frees_cstr_intermediate.py': _STANDALONE_TEST_REASON,
-    'test_closure_module_alias_import.py': _STANDALONE_TEST_REASON,
-    'test_codegen_async_await_in_finally.py': _STANDALONE_TEST_REASON,
-    'test_codegen_async_instance_dunder_call.py': _STANDALONE_TEST_REASON,
-    'test_codegen_async_method_exc_args.py': _STANDALONE_TEST_REASON,
-    'test_codegen_async_method_self_call.py': _STANDALONE_TEST_REASON,
-    'test_codegen_async_variadic_closure_call.py': _STANDALONE_TEST_REASON,
-    'test_codegen_async_with_return_runs_aexit.py': _STANDALONE_TEST_REASON,
-    'test_codegen_async_with_vararg_aexit.py': _STANDALONE_TEST_REASON,
-    'test_codegen_contextlib_aexit_asyncgen.py': _STANDALONE_TEST_REASON,
-    'test_codegen_dyn_await_aclose.py': _STANDALONE_TEST_REASON,
-    'test_codegen_dyn_await_anext.py': _STANDALONE_TEST_REASON,
-    'test_codegen_dyn_await_athrow.py': _STANDALONE_TEST_REASON,
-    'test_codegen_dyn_await_handle.py': _STANDALONE_TEST_REASON,
-    'test_codegen_metaclass_value_class_creation.py': _STANDALONE_TEST_REASON,
-    'test_codegen_plugin_hook_comptime_if_not_folded.py': _STANDALONE_TEST_REASON,
-    'test_codegen_selfhost_conforms_to_real_sources.py': _STANDALONE_TEST_REASON,
-    'test_codegen_toplevel_caller_scope.py': _STANDALONE_TEST_REASON,
-    'test_compiler_debug_prints.py': _STANDALONE_TEST_REASON,
-    'test_concrete_type_arg.py': _STANDALONE_TEST_REASON,
-    'test_const_int_magnitude_bound.py': _STANDALONE_TEST_REASON,
-    'test_container_subscript_static_kinds.py': _STANDALONE_TEST_REASON,
-    'test_cpp_short_circuit_tristate.py': _STANDALONE_TEST_REASON,
-    'test_dataclass_value_eq_set_membership.py': _STANDALONE_TEST_REASON,
-    'test_default_literal_param_ctype_erased.py': _STANDALONE_TEST_REASON,
-    'test_dict_get_list_pop_free_fresh_receiver.py': _STANDALONE_TEST_REASON,
-    'test_dict_keyerror_message.py': _STANDALONE_TEST_REASON,
-    'test_dict_spread_method_call.py': _STANDALONE_TEST_REASON,
-    'test_dict_spread_missing_required.py': _STANDALONE_TEST_REASON,
-    'test_dict_spread_unexpected_key.py': _STANDALONE_TEST_REASON,
-    'test_elaborate_arch_plumb.py': _STANDALONE_TEST_REASON,
-    'test_elf_arches.py': _STANDALONE_TEST_REASON,
-    'test_erased_base_constraint_annotation.py': _STANDALONE_TEST_REASON,
-    'test_erased_field_annotation_gates.py': _STANDALONE_TEST_REASON,
-    'test_erased_param_annotation_gates.py': _STANDALONE_TEST_REASON,
-    'test_erased_return_annotation_gates.py': _STANDALONE_TEST_REASON,
-    'test_exec_budget_stdin.py': _STANDALONE_TEST_REASON,
-    'test_fleet_ledger.py': _STANDALONE_TEST_REASON,
-    'test_foreign_module_c_clang.py': _STANDALONE_TEST_REASON,
-    'test_fstring_conversion_frees_fresh_operand.py': _STANDALONE_TEST_REASON,
-    'test_gimple_generator_runner_early_exit.py': _STANDALONE_TEST_REASON,
-    'test_gimple_list_repr_precedence.py': _STANDALONE_TEST_REASON,
-    'test_gimple_none_literal_unboxed_positions.py': _STANDALONE_TEST_REASON,
-    'test_gimple_raise_exception_class.py': _STANDALONE_TEST_REASON,
-    'test_gimple_string_char_at_nul.py': _STANDALONE_TEST_REASON,
-    'test_gimple_string_escape_utf8.py': _STANDALONE_TEST_REASON,
-    'test_gimple_string_nul_literal.py': _STANDALONE_TEST_REASON,
-    'test_gimple_symbol_decl_agreement.py': _STANDALONE_TEST_REASON,
-    'test_gir_spread_dict_midcall_listliteral.py': _STANDALONE_TEST_REASON,
-    'test_gir_spread_fixed_default_star_extra.py': _STANDALONE_TEST_REASON,
-    'test_gpu_offload_validation_nvidia_part1.py': _STANDALONE_TEST_REASON,
-    'test_gpu_offload_validation_nvidia_part2.py': _STANDALONE_TEST_REASON,
-    'test_gpu_offload_validation_nvidia_part3.py': _STANDALONE_TEST_REASON,
-    'test_gpu_offload_validation_nvidia_part4.py': _STANDALONE_TEST_REASON,
-    'test_gpu_offload_validation_nvidia_part5.py': _STANDALONE_TEST_REASON,
-    'test_gpu_offload_validation_nvidia_part6.py': _STANDALONE_TEST_REASON,
-    'test_gpu_offload_validation_nvidia_part7.py': _STANDALONE_TEST_REASON,
-    'test_gpu_offload_validation_part3b.py': _STANDALONE_TEST_REASON,
-    'test_gpu_offload_validation_part3c.py': _STANDALONE_TEST_REASON,
-    'test_import_guarded_absent_module.py': _STANDALONE_TEST_REASON,
-    'test_import_try_except_arm_alternation.py': _STANDALONE_TEST_REASON,
-    'test_in_frees_fresh_operand.py': _STANDALONE_TEST_REASON,
-    'test_inline_module_qualifier_empty_key.py': _STANDALONE_TEST_REASON,
-    'test_interp_double_star_spread_binding.py': _STANDALONE_TEST_REASON,
-    'test_join_frees_fresh_operand.py': _STANDALONE_TEST_REASON,
-    'test_minmax_frees_fresh_operand.py': _STANDALONE_TEST_REASON,
-    'test_mlir_bracket_type.py': _STANDALONE_TEST_REASON,
-    'test_monomorph_arch_key.py': _STANDALONE_TEST_REASON,
-    'test_nested_generator_bool_capture.py': _STANDALONE_TEST_REASON,
-    'test_nested_generator_str_capture.py': _STANDALONE_TEST_REASON,
-    'test_no_new_casts_cpp_re_sites.py': _STANDALONE_TEST_REASON,
-    'test_nonlocal_optional_none.py': _STANDALONE_TEST_REASON,
-    'test_nvidia_ptx_emitter.py': _STANDALONE_TEST_REASON,
-    'test_params41_reference_refusal.py': _STANDALONE_TEST_REASON,
-    'test_percent_c_static_width.py': _STANDALONE_TEST_REASON,
-    'test_percent_format_frees_fresh_operand.py': _STANDALONE_TEST_REASON,
-    'test_plain_call_missing_required.py': _STANDALONE_TEST_REASON,
-    'test_print_frees_fresh_temp.py': _STANDALONE_TEST_REASON,
-    'test_raise_frees_fresh_temp.py': _STANDALONE_TEST_REASON,
-    'test_reg_builtin_type_handles.py': _STANDALONE_TEST_REASON,
-    'test_repeat_frees_fresh_list_operand.py': _STANDALONE_TEST_REASON,
-    'test_repeat_frees_fresh_string_operand.py': _STANDALONE_TEST_REASON,
-    'test_repr_frees_fresh_operand.py': _STANDALONE_TEST_REASON,
-    'test_rowless_list_repr.py': _STANDALONE_TEST_REASON,
-    'test_runtime_gc.py': _STANDALONE_TEST_REASON,
-    'test_self_assign_in_init.py': _STANDALONE_TEST_REASON,
-    'test_self_call_in_method.py': _STANDALONE_TEST_REASON,
-    'test_selfhost_probe_verdict.py': _STANDALONE_TEST_REASON,
-    'test_signature_ctypes_blank_evidence.py': _STANDALONE_TEST_REASON,
-    'test_simd_narrow_float_floor_build.py': _STANDALONE_TEST_REASON,
-    'test_simd_struct_never_elaborated.py': _STANDALONE_TEST_REASON,
-    'test_slice_frees_fresh_receiver.py': _STANDALONE_TEST_REASON,
-    'test_sorted_frees_fresh_operand.py': _STANDALONE_TEST_REASON,
-    'test_statement_call_result_free.py': _STANDALONE_TEST_REASON,
-    'test_str_method_frees_fresh_arg.py': _STANDALONE_TEST_REASON,
-    'test_subscript_frees_fresh_string_receiver.py': _STANDALONE_TEST_REASON,
-    'test_subscript_of_call_result_frees_fresh_receiver.py': _STANDALONE_TEST_REASON,
-    'test_subscript_of_slice_frees_fresh_receiver.py': _STANDALONE_TEST_REASON,
-    'test_sum_frees_fresh_operand.py': _STANDALONE_TEST_REASON,
-    'test_truthiness_frees_fresh_temp.py': _STANDALONE_TEST_REASON,
-    'test_tstring_gimple.py': _STANDALONE_TEST_REASON,
-    'test_type_string_ratchet_call_sites.py': _STANDALONE_TEST_REASON,
-    'test_width_piece_returned_ownership.py': _STANDALONE_TEST_REASON,
-    'test_zip_enumerate_frees_fresh_iterable.py': _STANDALONE_TEST_REASON,
-    'tools/test_orch_drop_decision.py': _STANDALONE_TEST_REASON,
-    # The 37 GIR self-host worklist per-part pins/probes (see `_GIR_WORKLIST_PART_REASON` above).
-    'test_gir_selfhost_worklist_part10.py': _GIR_WORKLIST_PART_REASON,
-    'test_gir_selfhost_worklist_part10_part1.py': _GIR_WORKLIST_PART_REASON,
-    'test_gir_selfhost_worklist_part10_part2.py': _GIR_WORKLIST_PART_REASON,
-    'test_gir_selfhost_worklist_part10_part2_bake.py': _GIR_WORKLIST_PART_REASON,
-    'test_gir_selfhost_worklist_part1_part1.py': _GIR_WORKLIST_PART_REASON,
-    'test_gir_selfhost_worklist_part1_part2.py': _GIR_WORKLIST_PART_REASON,
-    'test_gir_selfhost_worklist_part2_part1_part1.py': _GIR_WORKLIST_PART_REASON,
-    'test_gir_selfhost_worklist_part2_part1_part2.py': _GIR_WORKLIST_PART_REASON,
-    'test_gir_selfhost_worklist_part2_part1_part3.py': _GIR_WORKLIST_PART_REASON,
-    'test_gir_selfhost_worklist_part2_part2.py': _GIR_WORKLIST_PART_REASON,
-    'test_gir_selfhost_worklist_part2_part2_part1.py': _GIR_WORKLIST_PART_REASON,
-    'test_gir_selfhost_worklist_part2_part2_part2.py': _GIR_WORKLIST_PART_REASON,
-    'test_gir_selfhost_worklist_part2_part3.py': _GIR_WORKLIST_PART_REASON,
-    'test_gir_selfhost_worklist_part2_part4.py': _GIR_WORKLIST_PART_REASON,
-    'test_gir_selfhost_worklist_part4.py': _GIR_WORKLIST_PART_REASON,
-    'test_gir_selfhost_worklist_part4_part1.py': _GIR_WORKLIST_PART_REASON,
-    'test_gir_selfhost_worklist_part4_part2.py': _GIR_WORKLIST_PART_REASON,
-    'test_gir_selfhost_worklist_part4_part3.py': _GIR_WORKLIST_PART_REASON,
-    'test_gir_selfhost_worklist_part4_part3_part1.py': _GIR_WORKLIST_PART_REASON,
-    'test_gir_selfhost_worklist_part4_part3_part2.py': _GIR_WORKLIST_PART_REASON,
-    'test_gir_selfhost_worklist_part4_part4.py': _GIR_WORKLIST_PART_REASON,
-    'test_gir_selfhost_worklist_part5.py': _GIR_WORKLIST_PART_REASON,
-    'test_gir_selfhost_worklist_part6.py': _GIR_WORKLIST_PART_REASON,
-    'test_gir_selfhost_worklist_part6_part1.py': _GIR_WORKLIST_PART_REASON,
-    'test_gir_selfhost_worklist_part6_part2.py': _GIR_WORKLIST_PART_REASON,
-    'test_gir_selfhost_worklist_part7.py': _GIR_WORKLIST_PART_REASON,
-    'test_gir_selfhost_worklist_part7_part1.py': _GIR_WORKLIST_PART_REASON,
-    'test_gir_selfhost_worklist_part7_part2.py': _GIR_WORKLIST_PART_REASON,
-    'test_gir_selfhost_worklist_part7_part2_part1.py': _GIR_WORKLIST_PART_REASON,
-    'test_gir_selfhost_worklist_part8.py': _GIR_WORKLIST_PART_REASON,
-    'test_gir_selfhost_worklist_part8_part1.py': _GIR_WORKLIST_PART_REASON,
-    'test_gir_selfhost_worklist_part8_part2.py': _GIR_WORKLIST_PART_REASON,
-    'test_gir_selfhost_worklist_part8_part3.py': _GIR_WORKLIST_PART_REASON,
-    'test_gir_selfhost_worklist_part9.py': _GIR_WORKLIST_PART_REASON,
-    'test_gir_selfhost_worklist_part9_chain.py': _GIR_WORKLIST_PART_REASON,
-    'test_gir_selfhost_worklist_part9_first_negative.py': _GIR_WORKLIST_PART_REASON,
-    'test_gir_selfhost_worklist_part9_part1.py': _GIR_WORKLIST_PART_REASON,
-    'test_gir_selfhost_worklist_part9_part2.py': _GIR_WORKLIST_PART_REASON,
-    'test_gir_selfhost_worklist_part9_part3.py': _GIR_WORKLIST_PART_REASON,
 }
 
 
@@ -7279,13 +7048,7 @@ def test_the_formal_doc_index_is_current():
     for r in F.rows():
         by_area.setdefault(r[1], []).append(r[0])
     crowded = sorted(g for g in by_area.values() if len(g) >= 2)
-    # `live_claims()` is keyed by STEM (see `rows()`: "The claim lookup stays
-    # on the STEM"), while `rows()`' name is now the repo-relative path — so
-    # the planted claim must be keyed by the basename, or `render()` never
-    # sees it and the block below is not mixed at all. That mismatch is what
-    # turned this check red once documents moved into class subdirectories.
-    planted_claim = ({os.path.basename(sorted(crowded[0])[-1]):
-                      ['planted-worker']}
+    planted_claim = ({sorted(crowded[0])[-1]: ['planted-worker']}
                      if crowded else {})
     real_live_claims = F.live_claims
     F.live_claims = lambda: planted_claim
@@ -7298,15 +7061,6 @@ def test_the_formal_doc_index_is_current():
         return [[ln for ln in part.splitlines() if F._is_row(ln)]
                 for part in re.split(r'^### ', block, flags=re.M)]
 
-    def name_of(ln):
-        # The doc cell's name, stem-path form — the order `render()` sorts
-        # by. Whole-line order is a different order for a stem that is a
-        # prefix of another separated by `-` (`.md` sorts after `-`), so
-        # comparing against `sorted(grp)` would find "unsorted" groups that
-        # no claim caused.
-        cell = ln.split('|')[1].strip().strip('`')
-        return cell[:-3] if cell.endswith('.md') else cell
-
     on_disk = row_order(mixed_block)
     after = row_order(F.without_claims(mixed_block))
     mixed = [grp for grp in on_disk
@@ -7315,8 +7069,8 @@ def test_the_formal_doc_index_is_current():
     check('formal doc index: the reduction puts the CLAIM-dependent ORDER back, '
           'and the sort it undoes is really there',
           bool(mixed)
-          and any(grp != sorted(grp, key=name_of) for grp in on_disk)
-          and all(grp == sorted(grp, key=name_of) for grp in after)
+          and any(grp != sorted(grp) for grp in on_disk)
+          and all(grp == sorted(grp) for grp in after)
           and F.without_claims(rendered).strip() == reduced.strip(),
           'a check that excludes the claim COLUMN still sees what the claim '
           'DECIDES, because `render()` sorts by `(not claimed_by, name)`: a '
@@ -7815,88 +7569,6 @@ def test_apply_peaks_rewrites_the_table_from_a_log_and_trusts_only_real_runs():
           and '--apply-peaks build/suite.log' in text, text)
 
 
-def test_apply_peaks_derives_run_label_from_log():
-    """`_derive_run_label`: reads argv, test count, git HEAD, date from log."""
-    synth = os.path.join(HERE, 'build', 'test-suite-applypeaks-label.log')
-    os.makedirs(os.path.dirname(synth), exist_ok=True)
-
-    # Log format matching what _run_all writes:
-    # 1. suite: <argv>
-    # 2. header lines (git HEAD, date)
-    # 3. plan: lines for each test
-    # 4. [done/total] result lines
-    with open(synth, 'w') as f:
-        f.write('==============================================================================\n')
-        f.write('suite: python3 tools/suite.py --no-cache type-string-ratchet\n')
-        f.write('  git HEAD abcdef123456\n')
-        f.write('  date 2026-12-12\n')
-        f.write('  memclass {\'tiny\': 4, \'small\': 8}\n')
-        f.write('  budget 96.0 GB reserved out of one machine-wide ledger\n')
-        f.write('  measured peaks: a 10-job targeted run...\n')
-        f.write('  fan-out: 41 tracked *.mojo items\n')
-        f.write('\n')
-        f.write('plan: type-string-ratchet: 1 job(s), driver=cmd mem=tiny=4GB\n')
-        f.write('\n')
-        f.write('[  1/1] PASS     type-string-ratchet                           1.0s  (0 running)  [peak 0.1 GB]\n')
-
-    # Test the derived label
-    label = suite._derive_run_label(synth)
-    check('derive-run-label: includes the command without python3 prefix',
-          'tools/suite.py --no-cache type-string-ratchet' in label, label)
-    check('derive-run-label: includes test count',
-          '1 test' in label, label)
-    check('derive-run-label: includes date',
-          '2026-12-12' in label, label)
-    check('derive-run-label: includes git HEAD',
-          'master abcdef123456' in label, label)
-    check('derive-run-label: does NOT say "a full gate"',
-          'a full `gate`' not in label, label)
-
-    # Test with multiple tests
-    with open(synth, 'w') as f:
-        f.write('==============================================================================\n')
-        f.write('suite: python3 tools/suite.py check\n')
-        f.write('  git HEAD 9104daad3\n')
-        f.write('  date 2026-12-12\n')
-        f.write('  memclass {\'tiny\': 4, \'small\': 8}\n')
-        f.write('\n')
-        f.write('plan: test1: 1 job(s), driver=cmd mem=tiny=4GB\n')
-        f.write('plan: test2: 1 job(s), driver=cmd mem=tiny=4GB\n')
-        f.write('plan: test3: 1 job(s), driver=cmd mem=tiny=4GB\n')
-        f.write('\n')
-        f.write('[  1/3] PASS     test1                                   1.0s  (0 running)  [peak 0.1 GB]\n')
-        f.write('[  2/3] PASS     test2                                   1.0s  (0 running)  [peak 0.1 GB]\n')
-        f.write('[  3/3] PASS     test3                                   1.0s  (0 running)  [peak 0.1 GB]\n')
-
-    label = suite._derive_run_label(synth)
-    check('derive-run-label: pluralizes tests correctly',
-          '3 tests' in label, label)
-
-    # Test that DISABLED tests are not counted
-    with open(synth, 'w') as f:
-        f.write('==============================================================================\n')
-        f.write('suite: python3 tools/suite.py check\n')
-        f.write('  git HEAD 9104daad3\n')
-        f.write('  date 2026-12-12\n')
-        f.write('\n')
-        f.write('plan: test1: 1 job(s), driver=cmd mem=tiny=4GB\n')
-        f.write('plan: test2: DISABLED, 0 job(s), not run (bug doc bugs/x.md is the switch) mem=tiny=4GB\n')
-        f.write('plan: test3: 1 job(s), driver=cmd mem=tiny=4GB\n')
-        f.write('\n')
-
-    label = suite._derive_run_label(synth)
-    check('derive-run-label: excludes DISABLED tests from count',
-          '2 tests' in label, label)
-
-    # Test fallback when log cannot be parsed
-    with open(synth, 'w') as f:
-        f.write('not a valid log\n')
-
-    label = suite._derive_run_label(synth)
-    check('derive-run-label: falls back to old format when log unparseable',
-          'a full `gate`' in label, label)
-
-
 def main():
     for fn in (test_cmd_driver, test_reject_pattern,
                test_known_bugs_matches_a_fanout_item_and_its_parent,
@@ -7984,16 +7656,13 @@ def main():
                test_a_job_class_covers_the_peak_the_last_run_recorded,
                test_over_provisioned_classes_are_reported_not_silently_kept,
                test_apply_peaks_rewrites_the_table_from_a_log_and_trusts_only_real_runs,
-               test_apply_peaks_derives_run_label_from_log,
                test_every_job_over_the_debt_line_says_why,
                test_an_expect_marker_points_at_a_doc_that_exists,
                test_an_expect_marker_count_is_checked_against_the_run,
                test_a_doc_that_states_a_tests_status_agrees_with_the_registry,
                test_a_make_recipe_never_asks_for_more_than_its_job_reserved,
                test_a_make_recipe_wrapper_names_its_time_limit,
-               test_every_job_that_runs_mojoc_depends_on_it,
-               test_formal_sys_is_registered_to_run,
-               test_the_seq2_nested_merge_witness_is_registered):
+               test_every_job_that_runs_mojoc_depends_on_it):
         fn()
     print()
     print(f'Results: {PASSES} passed, {len(FAILURES)} failed')

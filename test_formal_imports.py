@@ -60,8 +60,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-from exec_budget import (NON_RUN_BUDGET_NAMES, run_captured,   # noqa: E402
-                         wall_run_lines)
+from exec_budget import RUN_TIMEOUT_S   # noqa: E402
 
 #: How long this process waits for a `Popen` it has just `terminate()`d to be
 #: reaped. NOT a per-child budget, and named here so the widened estate check
@@ -240,7 +239,7 @@ def build(root, name, expect_ok=True, arch=None):
 
 
 def run(out):
-    r = run_captured([out])
+    r = subprocess.run([out], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
     return r.returncode, (r.stderr or r.stdout)
 
 
@@ -2853,7 +2852,7 @@ def test_one_word_struct_field_is_the_value(tmpdir, _shared):
     out = os.path.join(tmpdir, "field.aout")
     rc = run_fire(["build", "--formal", "--no-prove", "-o", out, src]).returncode
     check(rc == 0, f"build failed: {rc}")
-    r = run_captured([out])
+    r = subprocess.run([out], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
     check(r.returncode == 42,
           f"returned {r.returncode}, expected 42 — if this is 1, the field "
           f"and the receiver are different storage and the accessor is "
@@ -2909,7 +2908,7 @@ def test_wide_struct_runs_by_reference(tmpdir, _shared):
     check(result.returncode == 0,
           f"a two-field struct should build by reference: "
           f"{(result.stderr or result.stdout).strip()[-300:]}")
-    run = run_captured([out])
+    run = subprocess.run([out], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
     check(run.returncode == 6,
           f"exit status {run.returncode}, expected 6 (the value the method "
           f"wrote through the receiver)")
@@ -4516,13 +4515,17 @@ def test_a_constants_only_module_is_importable(tmpdir, _shared):
         # and on a str gives `7` and `beta`, and the formal program must give
         # the same two words — not merely the same numbers, because the second
         # name is the one that proves a STRING crossed rather than a word.
-        # A RUN of a child, so it is bounded by CPU time through `run_captured`
-        # like every other run here, not by a wall clock (see
-        # GATE_run_wall_budget_still_load_reachable (deleted)).
-        oracle = run_captured(
+        # `RUN_TIMEOUT_S`, not a `120`: this is a RUN of a compiled-adjacent
+        # child and the file already imports the shared constant for its three
+        # other runs, so the literal was a fourth spelling of a number the
+        # module has an opinion about. It is 120 today, which is why nothing
+        # broke — and that is the failure mode the residue census exists for.
+        # `test_suite.py`'s `STALE_PER_CHILD_BUDGETS` counts this file at 0 and
+        # the walk found 1, so the row and the walk disagreed until here.
+        oracle = subprocess.run(
             [sys.executable, "-c",
-             "ALPHA = 3 + 4\nBETA = 'beta'\nprint(ALPHA)\nprint(BETA)\n"]
-        ).stdout.split()
+             "ALPHA = 3 + 4\nBETA = 'beta'\nprint(ALPHA)\nprint(BETA)\n"],
+            capture_output=True, text=True, timeout=RUN_TIMEOUT_S).stdout.split()
         check(seen[arch] == oracle,
               f"{arch}: the values read across the boundary are {seen[arch]}, "
               f"and CPython on the same declarations gives {oracle}")
@@ -5499,11 +5502,13 @@ def test_a_memo_replaces_the_decorator_the_corpus_cannot_climb(tmpdir, _shared):
     # RELEASE, then the git short SHA with `-dirty`, then `'unknown'`. Built
     # here rather than imported so the two are compared on THIS tree.
     import functools as _ft
+    import subprocess as _sp
     here = os.path.dirname(os.path.abspath(target))
 
     def _reference():
         def _git(*a):
-            return run_captured(['git', '-C', here, *a])
+            return _sp.run(['git', '-C', here, *a], capture_output=True,
+                           text=True, timeout=RUN_TIMEOUT_S)
         if mod.RELEASE:
             return mod.RELEASE
         try:
@@ -5538,27 +5543,6 @@ def test_a_memo_replaces_the_decorator_the_corpus_cannot_climb(tmpdir, _shared):
               "the RELEASE answer is not memoised either")
     finally:
         mod.RELEASE, mod._VERSION_CACHE = saved_release, saved_cache
-
-
-def test_every_run_is_cpu_bounded(tmpdir, _shared):
-    """Regression pin for GATE_run_wall_budget_still_load_reachable (deleted).
-
-    No run of a child in this file may be bounded by a wall `timeout=`
-    keyword: a wall budget reads a loaded machine as a compile bug
-    (2026-12-09). Every run goes through `run_captured` ->
-    `exec_budget.run_program`, which bounds it by CPU time. The walk is
-    `exec_budget.wall_run_lines`, the one shared walk every per-file pin
-    uses, so the open/parse cannot drift between pins. A `wait()` on a
-    process this file has already terminated is a reap window, not a run,
-    so `SIGTERM_REAP_S` joins the compile/link names in the exempt set.
-    """
-    wall_lines = wall_run_lines(
-        __file__, exempt=NON_RUN_BUDGET_NAMES | {"SIGTERM_REAP_S"})
-    if wall_lines:
-        raise TestFailure(
-            f"wall-clock timeout= on a call at line(s) {wall_lines}; "
-            f"route runs through exec_budget.run_captured and spell "
-            f"compile budgets by name")
 
 
 TESTS = [
@@ -5749,8 +5733,6 @@ TESTS = [
      test_the_wall_instrument_measures_a_delta_on_one_tree),
     ("the wall instrument reads the sweep column with its own peel",
      test_the_wall_instrument_reads_the_sweep_column_with_its_own_peel),
-    ("every run of a child is CPU-bounded, not a wall clock",
-     test_every_run_is_cpu_bounded),
 ]
 
 

@@ -15,7 +15,7 @@ import fire_compiler
 import mojo.middle.infra_infer
 import platform
 from build_config import find_gcc
-from exec_budget import COMPILE_TIMEOUT_S, run_captured
+from exec_budget import COMPILE_TIMEOUT_S, RUN_TIMEOUT_S
 
 # This file's 51 per-child budgets were 60, 120, 300 and 30 seconds, spelled at
 # the call site, and every one of them is now a named constant — a quarter of the
@@ -26,14 +26,9 @@ from exec_budget import COMPILE_TIMEOUT_S, run_captured
 #   | was | count | argv | constant |
 #   |---|---|---|---|
 #   | 300 | 17 | `[GCC, '-fgimple', …]` — a compile of the generated C plus `fire_runtime.c` | `COMPILE_TIMEOUT_S` |
-#   | 60 | 16 | `[sys.executable, entry]` — the CPython ORACLE, i.e. a reference run of the case's own source | `run_captured` |
-#   | 30 | 17 | `[exe]` — the executable those two produced | `run_captured` |
-#   | 120 | 1 | `[sys.executable, fire.py, 'run', entry]` — this project's own interpreter | `run_captured` |
-#
-# GATE run-budget part8: the run rows are no longer wall budgets at all. Every
-# child RUN goes through `exec_budget.run_captured`, bounded by its own CPU time
-# (see `exec_budget`'s docstring), because a wall clock on a 0.1 s program is a
-# claim about the machine's load. The compile rows stay `COMPILE_TIMEOUT_S`.
+#   | 60 | 16 | `[sys.executable, entry]` — the CPython ORACLE, i.e. a reference run of the case's own source | `RUN_TIMEOUT_S` |
+#   | 30 | 17 | `[exe]` — the executable those two produced | `RUN_TIMEOUT_S` |
+#   | 120 | 1 | `[sys.executable, fire.py, 'run', entry]` — this project's own interpreter | `RUN_TIMEOUT_S` |
 #
 # Every substitution is a WIDENING (30/60/120 -> 120 and 300 -> 600), which is
 # the direction `exec_budget`'s docstring asks for: the old numbers were sized
@@ -85,8 +80,6 @@ _WALK_AST_MUTATION_ALLOWLIST = {
     "mojo/backend_gimple/cpp_core.py::_cpp_next_lambda_ex": "writes fields of an `Ex` (mojo/ir/instr.py), the typed IR, not an AST node: `_walk_ast` never sees one",
     "mojo/backend_gimple/cpp_core.py::_cpp_not_ex": "writes fields of an `Ex` (mojo/ir/instr.py), the typed IR, not an AST node: `_walk_ast` never sees one",
     "mojo/backend_gimple/cpp_core.py::_cpp_raise_tuple_msg_expr": "writes fields of an `Ex` (mojo/ir/instr.py), the typed IR, not an AST node: `_walk_ast` never sees one",
-    "mojo/backend_gimple/cpp_core.py::_cpp_re_dynamic_call_ex": "writes `body` of an `Ex('lambda')` built in this call (mojo/ir/instr.py), the typed IR, not an AST node: `_walk_ast` never sees one",
-    "mojo/backend_gimple/cpp_core.py::_cpp_re_module_call_ex": "writes `body` of an `Ex('lambda')` built in this call (mojo/ir/instr.py), the typed IR, not an AST node: `_walk_ast` never sees one",
     "mojo/backend_gimple/cpp_core.py::_cpp_rethrow_pending": "writes fields of an `Ex` (mojo/ir/instr.py), the typed IR, not an AST node: `_walk_ast` never sees one",
     "mojo/backend_gimple/cpp_core.py::_cpp_struct_word_lambda": "writes fields of an `Ex` (mojo/ir/instr.py), the typed IR, not an AST node: `_walk_ast` never sees one",
     "mojo/backend_gimple/cpp_core.py::_cpp_try_kwargs_forward_call": "writes fields of an `Ex` (mojo/ir/instr.py), the typed IR, not an AST node: `_walk_ast` never sees one",
@@ -118,7 +111,6 @@ _WALK_AST_MUTATION_ALLOWLIST = {
     "mojo/backend_gimple/elab_intu.py::_Work.enqueue": "ditto",
     "mojo/backend_gimple/elab_intu.py::run": "ditto",
     "mojo/backend_gimple/emit_exprs.py::_lower_comprehension": "`Comprehension.target` is a str and `for_target_single_name` returns a str — a scalar write",
-    "mojo/backend_gimple/emit_exprs.py::_PercentPart.__init__": "the %-template parser's own dataclass (`kind`/`text`/`conv`/`dyn`), not an AST node",
     "mojo/backend_gimple/emit_metal.py::MetalEmitter.__init__": "the MSL emitter's own dataclass",
     "mojo/backend_gimple/emit_nvidia.py::NvidiaEmitter.__init__": "the PTX emitter's own value object (`name`/`params` are its attributes), not an AST node",
     "mojo/backend_gimple/emit_stmts.py::_gen_stmt_ForStmt": "`ForStmt.target` is rewritten only when it is a str, and to a str",
@@ -126,7 +118,6 @@ _WALK_AST_MUTATION_ALLOWLIST = {
     "mojo/backend_gimple/module_gen.py::_gmp_solve_dispatch": "`_dt.methods` is a row list of the dispatch solver's own table (`self._dispatch_tables`), not an AST node",
     "mojo/backend_gimple/module_gen.py::_gmi_hoist_nested_structs": "`StructDef.name` is a rename of a str",
     "mojo/backend_gimple/module_gen.py::_gmi_rebind_stmt": "`copy.copy` of a def (rebound, or one whose body changed), so the new node is unwalked and its `name`/`decorators`/`body` are set before anything walks it",
-    "mojo/backend_gimple/module_gen.py::_gmi_split_self_rebound_defs": "`copy.copy` of a def (renamed to `__undecorated`), so the new node is unwalked and its `name` is set before anything walks it; the statement list is a new list, not a mutated one",
     "mojo/backend_gimple/module_gen.py::_gmi_with_blocks": "`copy.copy` of a compound statement or its handler/case, whose child blocks are set on the copy before anything walks it",
     "mojo/middle/closures.py::_scan_for_closures": "`ClosureInfo.captures` is the closure scanner's own record",
     "mojo/middle/closures.py::discover_closures": "ditto",
@@ -325,7 +316,8 @@ def program_stdout(mojo_src: str):
         if cc.returncode != 0:
             errs = [ln for ln in cc.stderr.splitlines() if ' error:' in ln]
             return None, c_src, 'gcc -fgimple failed:\n' + '\n'.join(errs[:6])
-        run = run_captured([exe])
+        run = subprocess.run([exe], capture_output=True, text=True,
+                             timeout=RUN_TIMEOUT_S)
         if run.returncode != 0:
             return None, c_src, (f'the compiled program exited '
                                  f'{run.returncode} printing {run.stdout!r}')
@@ -365,7 +357,8 @@ def program_stdout_linked(mojo_src: str):
             errs = [ln for ln in cc.stderr.splitlines()
                     if 'undefined' in ln or ' error:' in ln]
             return None, c_src, 'link failed:\n' + '\n'.join(errs[:8])
-        run = run_captured([exe])
+        run = subprocess.run([exe], capture_output=True, text=True,
+                             timeout=RUN_TIMEOUT_S)
         if run.returncode != 0:
             return None, c_src, (f'the compiled program exited '
                                  f'{run.returncode} printing {run.stdout!r}')
@@ -378,7 +371,8 @@ def cpython_stdout(mojo_src: str):
         entry = os.path.join(td, 'oracle_case.py')
         with open(entry, 'w') as fh:
             fh.write(mojo_src)
-        py = run_captured([sys.executable, entry], cwd=td)
+        py = subprocess.run([sys.executable, entry], capture_output=True,
+                            text=True, cwd=td, timeout=RUN_TIMEOUT_S)
     if py.returncode != 0:
         return None
     return py.stdout
@@ -429,272 +423,6 @@ def main() raises:
     else:
         print(f"PASS  {name}  (stdout={got!r})")
         _PASS += 1
-
-
-def test_scalar_fill_list_element_type_is_proven():
-    """A `List(length=n, fill=Scalar[X](...))` local's element type is
-    provable from its own bracket (`List[Scalar[DType.int8]]`), so a
-    `Span[T, origin]` argument can bind `T := Scalar[DType.int8]` — the
-    remaining shape of the prelude-`sort` work, whose fill proof covered
-    only numeric literals before (`_list_ctor_fill_type`). A fill that is
-    a bare name proves nothing and stays unproven, exactly as before."""
-    problems = []
-    got = _proven_local_types("""\
-def f():
-    var p = List(length=5, fill=Scalar[DType.int8](3))
-    return p
-""")
-    if got.get('p') != 'List[Scalar[DType.int8]]':
-        problems.append(f'Scalar fill proven as {got.get("p")!r}, '
-                        f'want List[Scalar[DType.int8]]')
-    got = _proven_local_types("""\
-def f(x):
-    var p = List(length=5, fill=x)
-    return p
-""")
-    if 'p' in got:
-        problems.append(f'ident fill proven as {got["p"]!r}; want unproven')
-    if problems:
-        raise AssertionError('; '.join(problems))
-    print("PASS  scalar_fill_list_element_type_is_proven")
-
-
-def test_prelude_sort_scalar_fill_runs_the_real_sort():
-    """The bug doc's top program: `sort` on a
-    `List(length=5, fill=Scalar[DType.int8](3))` with no import links and
-    runs the REAL sort (no stub, no `_conforms_to`/`_is_defined` link
-    failure from the `Span[Scalar[DType.int8], _]` instance chain) and
-    prints the program's own `5`. Before the fill proof it printed the
-    honest stub; with the fill proof alone it failed to link on
-    `_conforms_to` from `Span.fill`'s `where` clause."""
-    global _PASS, _FAIL
-    name = 'prelude_sort_scalar_fill_runs_the_real_sort'
-    got, c_src, err = program_stdout_linked("""\
-def main() raises:
-    var p = List(length=5, fill=Scalar[DType.int8](3))
-    sort(p)
-    print(len(p))
-""")
-    problems = []
-    if got is None:
-        problems.append(err or 'the program did not build and run')
-    else:
-        if 'unavailable in compiled mode' in got:
-            problems.append(
-                f'the prelude call still reached a stub: stdout {got!r}')
-        if got != '5\n':
-            problems.append(f'compiled stdout {got!r} is not the '
-                            f"program's own `5\\n`")
-    if 'void sort(...);' in c_src:
-        problems.append('the declaration-only `void sort(...)` stub is back')
-    if problems:
-        print(f"FAIL  {name}: " + '; '.join(problems))
-        _FAIL += 1
-    else:
-        print(f"PASS  {name}  (stdout={got!r})")
-        _PASS += 1
-
-
-def test_prelude_sort_scalar_fill_reorders():
-    """`sort` on a `List[Scalar[DType.int8]]` REORDERS the elements (and
-    sign-extends negative values back into their word slots).
-
-    Two defects stood between the stub-free link and a correct sort,
-    both measured on this program: the 1-arg `sort` body's bracketed
-    call to the 2-arg overload declined inference for a bracketed
-    element type (`_SPAN_ANN_RE` excluded brackets, so a proven
-    `Span[Scalar[DType.int8], MutOrigin]` never matched — the body
-    emitted an indirect-call-0 and returned), and the List->Span
-    conversion viewed word-slot storage as packed bytes, sorting the
-    first `len` bytes of the word array. The conversion now packs
-    sub-word elements for the call and copies them back."""
-    global _PASS, _FAIL
-    cases = [
-        ("""\
-def main() raises:
-    var p = List(length=3, fill=Scalar[DType.int8](2))
-    p[0] = Scalar[DType.int8](3)
-    p[1] = Scalar[DType.int8](1)
-    p[2] = Scalar[DType.int8](2)
-    sort(p)
-    print(p[0], p[1], p[2])
-""", '1 2 3\n'),
-        ("""\
-def main() raises:
-    var p = List(length=3, fill=Scalar[DType.int8](2))
-    p[0] = Scalar[DType.int8](-1)
-    p[1] = Scalar[DType.int8](2)
-    p[2] = Scalar[DType.int8](-3)
-    sort(p)
-    print(p[0], p[1], p[2])
-""", '-3 -1 2\n'),
-    ]
-    problems = []
-    for src, want in cases:
-        got, _c, err = program_stdout_linked(src)
-        if got != want:
-            problems.append(f'stdout {got!r} != {want!r} ({err or ""})')
-    if problems:
-        print("FAIL  prelude_sort_scalar_fill_reorders: " + '; '.join(problems))
-        _FAIL += 1
-    else:
-        print("PASS  prelude_sort_scalar_fill_reorders")
-        _PASS += 1
-
-
-def test_prelude_sort_scalar_float_reorders():
-    """`sort` on `List[Scalar[DType.float32]]` (and float64) REORDERS.
-
-    The comparator `cmp_fn` is a function VALUE: its call travelled the
-    int64_t word ABI (`mojo_fnptr_call_2` with each float argument cast
-    `(int64_t)` — truncated to its integer part in a GP register) while
-    the callee `__cmp_fn(float, float)` reads FP registers, so every
-    comparison answered from garbage and the sort scrambled instead of
-    ordering. Homogeneous float/double argument lists now take the
-    typed `mojo_fnptr_call_fN`/`_DN` twins, which call with the real
-    signature. Link mode, CPython-identical stdout."""
-    global _PASS, _FAIL
-    cases = [
-        ("""\
-def main() raises:
-    var p = List(length=3, fill=Scalar[DType.float32](2.5))
-    p[0] = Scalar[DType.float32](3.5)
-    p[1] = Scalar[DType.float32](1.5)
-    p[2] = Scalar[DType.float32](2.5)
-    sort(p)
-    print(p[0], p[1], p[2])
-""", '1.5 2.5 3.5\n'),
-        ("""\
-def main() raises:
-    var p = List(length=3, fill=Scalar[DType.float32](0.5))
-    p[0] = Scalar[DType.float32](-1.5)
-    p[1] = Scalar[DType.float32](2.5)
-    p[2] = Scalar[DType.float32](-3.5)
-    sort(p)
-    print(p[0], p[1], p[2])
-""", '-3.5 -1.5 2.5\n'),
-        ("""\
-def main() raises:
-    var p = List(length=3, fill=Scalar[DType.float64](2.5))
-    p[0] = Scalar[DType.float64](3.5)
-    p[1] = Scalar[DType.float64](1.5)
-    p[2] = Scalar[DType.float64](2.5)
-    sort(p)
-    print(p[0], p[1], p[2])
-""", '1.5 2.5 3.5\n'),
-    ]
-    problems = []
-    for src, want in cases:
-        got, _c, err = program_stdout_linked(src)
-        if got != want:
-            problems.append(f'stdout {got!r} != {want!r} ({err or ""})')
-    if problems:
-        print("FAIL  prelude_sort_scalar_float_reorders: " + '; '.join(problems))
-        _FAIL += 1
-    else:
-        print("PASS  prelude_sort_scalar_float_reorders")
-        _PASS += 1
-
-
-def test_span_param_binds_from_a_proven_bracketed_element_span():
-    """`Span[T, origin]` infers `T` from a proven `Span[Scalar[DType.int8],
-    MutOrigin]` argument: the proven element is itself bracketed, so the
-    split must be at top-level commas. The regex this replaced excluded
-    brackets from both groups and declined every bracketed element, which
-    left the 1-arg prelude `sort[stable=...](span, cmp_fn)` call inside
-    its own instance a silent indirect-call-0 for Scalar elements while
-    the plain-`Int` spelling worked."""
-    import elaborate
-    src = ('def sort[T: Copyable, origin: MutOrigin, //, *, stable: Bool = False]'
-           '(span: Span[T, origin], cmp_fn: Some[def(T, T) -> Bool]):\n    pass\n')
-    problems = []
-    got = elaborate.infer_type_args(
-        src, ['Span *', 'int64_t'],
-        ['Span[Scalar[DType.int8], MutOrigin]', None])
-    want = ['Scalar[DType.int8]', 'MutOrigin', 'False']
-    if got != want:
-        problems.append(f'bracketed element Span: got {got!r}, want {want!r}')
-    got = elaborate.infer_type_args(
-        src, ['Span *', 'int64_t'], ['Span[Int, MutOrigin]', None])
-    if got != ['Int', 'MutOrigin', 'False']:
-        problems.append(f'plain element Span regressed: got {got!r}')
-    if problems:
-        raise AssertionError('; '.join(problems))
-    print("PASS  span_param_binds_from_a_proven_bracketed_element_span")
-
-
-def test_disproved_struct_method_is_not_in_the_instance():
-    """A generic struct METHOD whose `where` clause is DISPROVED for the
-    concrete type arguments is not part of the instance: it is dropped
-    from the template before monomorphization, so it is absent from both
-    the elaborated method table (what `_register_generic_struct` puts in
-    `func_return_types`) and the instance object's own symbols — dropping
-    it only from registration would leave the object defining a body
-    whose undecided `conforms_to(...)` references an undefined symbol at
-    link time. An undecided or proved clause keeps its method:
-    `conforms_to(T, TrivialRegisterPassable)` and the intersection
-    `conforms_to(T, Copyable & Deinitable)` both prove for `Int` and for
-    `Scalar[DType.int8]`, and neither proves for the plain `Blob`."""
-    import elaborate
-    synth = '''
-struct Blob(Copyable):
-    var v: Int
-
-    def __init__(out self):
-        self.v = 0
-
-struct Box[T](Copyable):
-    var v: Int
-
-    def __init__(out self):
-        self.v = 0
-
-    def ok(self) -> Int:
-        return 1
-
-    def never(self) -> Int where False:
-        return 2
-
-    def gated(self) -> Int where conforms_to(T, TrivialRegisterPassable):
-        return 3
-
-    def both(self) -> Int where conforms_to(T, Copyable & Deinitable):
-        return 4
-'''
-    problems = []
-    elab = elaborate.Elaborator(gcc=None, arch=None)
-    for targ, want_methods, want_syms in (
-            ('Int', ('ok', 'gated', 'both'), ('gated', 'both')),
-            ('Blob', ('ok',), ())):
-        info = elab.elaborate_generic_struct(synth, 'Box', [targ])
-        if info is None:
-            problems.append(f'Box[{targ}] elaboration declined')
-            continue
-        got_methods = [m[0] for m in info['methods']]
-        for w in want_methods:
-            if w not in got_methods:
-                problems.append(f'Box[{targ}]: kept method {w!r} missing '
-                                f'from {got_methods!r}')
-        if 'never' in got_methods:
-            problems.append(f'Box[{targ}]: disproved method `never` '
-                            f'still registered in {got_methods!r}')
-        syms = ' '.join(info.get('symbols') or [])
-        if 'never' in syms:
-            problems.append(f'Box[{targ}]: instance object still defines '
-                            f'a `never` symbol')
-        for w in want_syms:
-            if w not in syms:
-                problems.append(f'Box[{targ}]: kept method {w!r} has no '
-                                f'symbol in the instance object')
-    if targ == 'Blob':
-        syms = ' '.join((info or {}).get('symbols') or [])
-        for w in ('gated', 'both'):
-            if w in syms:
-                problems.append(f'Box[Blob]: disproved method {w!r} '
-                                f'still defined by the instance object')
-    if problems:
-        raise AssertionError('; '.join(problems))
-    print("PASS  disproved_struct_method_is_not_in_the_instance")
 
 
 def test_user_generic_struct_parameter_reads_the_instance():
@@ -1475,7 +1203,8 @@ def main():
                 problems.append('link failed: ' +
                                 '; '.join(cc.stderr.splitlines()[:6]))
             else:
-                run = run_captured([exe])
+                run = subprocess.run([exe], capture_output=True, text=True,
+                                     timeout=RUN_TIMEOUT_S)
                 if run.returncode != 0 or run.stdout != '1\n':
                     problems.append(
                         f'printed {run.stdout!r} (exit {run.returncode}), '
@@ -1540,7 +1269,8 @@ def upto[T](seed: T) -> Int:
                 problems.append('the instance did not link: '
                                 + cc.stderr[-400:])
             else:
-                run = run_captured([exe])
+                run = subprocess.run([exe], capture_output=True, text=True,
+                                     timeout=RUN_TIMEOUT_S)
                 if run.stdout != '3\n':
                     problems.append(f'the instance printed {run.stdout!r}; '
                                     f'want "3\\n" (the constant erased to 0)')
@@ -1610,7 +1340,8 @@ def upto[T](seed: T) -> Int:
                 problems.append('the instance did not link: '
                                 + cc.stderr[-400:])
             else:
-                run = run_captured([exe])
+                run = subprocess.run([exe], capture_output=True, text=True,
+                                     timeout=RUN_TIMEOUT_S)
                 if run.stdout != '4\n':
                     problems.append(f'the instance printed {run.stdout!r}; '
                                     f'want "4\\n" (LIMIT2 erased to 0)')
@@ -1672,7 +1403,8 @@ def pick(x: Int32) -> Int64:
                 problems.append('the overload instance did not link: '
                                 + cc.stderr[-400:])
             else:
-                run = run_captured([exe])
+                run = subprocess.run([exe], capture_output=True, text=True,
+                                     timeout=RUN_TIMEOUT_S)
                 if run.stdout != '5\n':
                     problems.append(f'the overload instance printed '
                                     f'{run.stdout!r}; want "5\\n" (BIAS '
@@ -3679,8 +3411,9 @@ def test_inlined_def_only_module_registers_no_toplevel_without_a_body():
             with open(os.path.join(td, rel), 'w') as fh:
                 fh.write(body)
         entry = os.path.join(td, 'main.py')
-        py = run_captured([sys.executable, entry], cwd=td,
-                          env=dict(os.environ, PYTHONPATH=td))
+        py = subprocess.run([sys.executable, entry], capture_output=True,
+                            text=True, cwd=td, timeout=RUN_TIMEOUT_S,
+                            env=dict(os.environ, PYTHONPATH=td))
         if py.returncode != 0 or not py.stdout:
             print(f"FAIL  {name}: CPython on the same program exited "
                   f"{py.returncode} printing {py.stdout!r} "
@@ -3715,7 +3448,8 @@ def test_inlined_def_only_module_registers_no_toplevel_without_a_body():
                   f"{cc.stderr[:1200]}")
             _FAIL += 1
             return
-        run = run_captured([exe])
+        run = subprocess.run([exe], capture_output=True, text=True,
+                             timeout=RUN_TIMEOUT_S)
         if run.stdout != want:
             print(f"FAIL  {name}: printed {run.stdout!r}, CPython "
                   f"printed {want!r}")
@@ -6964,51 +6698,22 @@ def main():
         """, "Unsupported shape(s): outer: a call to unresolved callee 'helper(...)'")
 
     # A STR-KEYED subscript in a generator body whose subject is not a
-    # declared container (an untyped parameter here) is a mapping lookup:
-    # the coroutine emitter dispatches on the runtime kind through
-    # `mojo_word_subscript_str` (a registered dict takes the boxed dict
-    # read; any other receiver raises TypeError at run time, as CPython
-    # refuses a str key on a non-mapping). It must NOT emit
-    # `mojo_char_at_str((char *)(d), "k")`: a `const char *` where the
-    # char-at helper takes an int64_t index, a hard g++ error for every
-    # such subscript. Real shape: libpython.py's
+    # declared container (an untyped parameter here) is a mapping lookup on
+    # a value this scalar model cannot represent. It must refuse honestly.
+    # It must NOT emit `mojo_char_at_str((char *)(d), "k")`: a `const char *`
+    # where the char-at helper takes an int64_t index, a hard g++ error for
+    # every such subscript. Real shape: libpython.py's
     # items_from_keys_and_values, `ep['me_key']` on a gdb.Value entry.
-    # The fixture has NO call site: with one, the call-site contract for
-    # the yielded parameter `d` (`_ambiguous_yielded_params`) is refused
-    # first, for the untypable dict argument, and the subscript body
-    # itself is never reached. Build-and-run behaviour (dict read,
-    # catchable TypeError) is pinned in test_gimple_generator_runner.py's
-    # cpp-path libpython-shape cases.
-    def test_generator_str_key_subscript_word_dispatch_via_cpp_path():
-        global _PASS, _FAIL
-        import gimple_codegen
-        src = """\
+    # The fixture has NO call site: with one, the call-site contract for the
+    # yielded parameter `d` (`_ambiguous_yielded_params`) is refused first, for
+    # the untypable dict argument, and the str-keyed refusal below never runs.
+    # That refusal is also honest, so it is not what this case pins; this case
+    # pins that the subscript body itself is refused, not emitted.
+    with _force_cpp_coro():
+        test_raises("generator_str_key_subscript_honest_refusal", """\
 def gen(d):
     yield d['k']
-"""
-        try:
-            with _force_cpp_coro():
-                _c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(
-                    src, do_imports=False, filename="gen_str_key.py")
-        except Exception as e:
-            print(f"FAIL  generator_str_key_subscript_word_dispatch_via_cpp_path: "
-                  f"raised {type(e).__name__}: {e}")
-            _FAIL += 1
-            return
-        if "mojo_word_subscript_str" not in cpp_code or "mojo_char_at_str" in cpp_code:
-            print("FAIL  generator_str_key_subscript_word_dispatch_via_cpp_path: expected a "
-                  "`mojo_word_subscript_str` dispatch, not a string-index read")
-            _FAIL += 1
-            return
-        if not _gxx_syntax_ok(cpp_code):
-            print("FAIL  generator_str_key_subscript_word_dispatch_via_cpp_path: the "
-                  "generated .cpp does not compile")
-            _FAIL += 1
-            return
-        print("PASS  generator_str_key_subscript_word_dispatch_via_cpp_path")
-        _PASS += 1
-    _run_isolated(lambda: test_generator_str_key_subscript_word_dispatch_via_cpp_path(),
-                  'test_generator_str_key_subscript_word_dispatch_via_cpp_path')
+        """, "Unsupported shape(s): gen: a str-keyed subscript")
 
     # A str-keyed subscript on a local whose type is a USER STRUCT that defines
     # `__getitem__` is the dunder protocol, not a mapping this model refuses:
@@ -11312,7 +11017,7 @@ def main():
             exe = os.path.join(d, 'flagged')
             b = _sp.run([sys.executable, os.path.join(_PROJECT_DIR, 'fire.py'), 'build',
                          '-o', exe, sp], capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
-            got = (run_captured([exe]).stdout
+            got = (_sp.run([exe], capture_output=True, text=True, timeout=RUN_TIMEOUT_S).stdout
                    if b.returncode == 0 and os.path.exists(exe) else None)
         if got != want or want != 'a\na\n':
             print(f"FAIL  {name}: got {got!r}, want {want!r}")
@@ -11689,7 +11394,8 @@ main()
             with open(entry, 'w') as fh:
                 fh.write(preamble)
                 fh.write(src)
-            py = run_captured([sys.executable, entry], cwd=td)
+            py = subprocess.run([sys.executable, entry], capture_output=True,
+                                text=True, cwd=td, timeout=RUN_TIMEOUT_S)
         if py.returncode != 0:
             return None
         return py.stdout
@@ -11717,7 +11423,8 @@ main()
                 capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
             if cc.returncode != 0:
                 return ('BUILD-FAILED', cc.stderr)
-            run = run_captured([exe])
+            run = subprocess.run([exe], capture_output=True, text=True,
+                                 timeout=RUN_TIMEOUT_S)
         return run.stdout
 
     def test_callable_return_type_survives_its_carrier():
@@ -12815,8 +12522,10 @@ def scale(k):
                 # PYTHONPATH=td: running a script puts the SCRIPT'S directory
                 # on sys.path, and the dotted case's package is a sibling of
                 # it, exactly as the `p/p_main` tests note.
-                py = run_captured([sys.executable, entry], cwd=td,
-                                  env=dict(os.environ, PYTHONPATH=td))
+                py = subprocess.run(
+                    [sys.executable, entry], capture_output=True, text=True,
+                    cwd=td, timeout=RUN_TIMEOUT_S,
+                    env=dict(os.environ, PYTHONPATH=td))
                 if py.returncode != 0 or not py.stdout:
                     print(f"FAIL  {name} [{label}]: CPython on the same "
                           f"program exited {py.returncode} printing "
@@ -12840,80 +12549,14 @@ def scale(k):
                           f"{cc.stderr[:1200]}")
                     _FAIL += 1
                     return
-                run = run_captured([exe], cwd=td)
+                run = subprocess.run([exe], capture_output=True, text=True,
+                                     timeout=RUN_TIMEOUT_S, cwd=td)
                 if run.stdout != py.stdout:
                     print(f"FAIL  {name} [{label}]: compiled printed "
                           f"{run.stdout!r}, CPython printed {py.stdout!r} — "
                           f"the decorator was not applied")
                     _FAIL += 1
                     return
-        print(f"PASS  {name}")
-        _PASS += 1
-
-    def test_decorator_through_an_object_attribute_is_applied_at_runtime():
-        """A decorator reached through an OBJECT (`@h.deco`, `h = Holder()`),
-        and the hand-applied shape it is the same program as (`step =
-        h.deco(step)`), must call the decorated function.
-
-        Before, `_gmi_is_rebindable` only recognised a dotted decorator whose
-        ROOT was an imported module, so `@h.deco` was left on the `def` and
-        the binary called the UNDECORATED body (`8` where CPython prints `16`).
-        The hand-applied shape was worse: the def and the global `step` shared
-        one name, so every call site took the def's own symbol and the RHS
-        read the global before it was ever assigned. CPython is the oracle
-        for each case. Covers module scope and a function local `h`, and a
-        second call through the rebound name."""
-        global _PASS, _FAIL
-        name = "decorator_through_an_object_attribute_is_applied_at_runtime"
-        holder = (
-            "class Holder:\n"
-            "    def deco(self, f):\n"
-            "        def wrap(x):\n"
-            "            return f(x) * 2\n"
-            "        return wrap\n"
-            "\n"
-        )
-        cases = {
-            'attribute-module':
-                holder + "h = Holder()\n\n@h.deco\ndef step(x):\n"
-                "    return x + 1\n\nprint(step(7))\n",
-            'hand-applied-module':
-                holder + "h = Holder()\n\ndef step(x):\n    return x + 1\n\n"
-                "step = h.deco(step)\n\nprint(step(7))\n",
-            'hand-applied-module-called-twice':
-                holder + "h = Holder()\n\ndef step(x):\n    return x + 1\n\n"
-                "step = h.deco(step)\n\nprint(step(7))\nprint(step(1))\n",
-            'attribute-function-local':
-                holder + "def outer(n):\n    h = Holder()\n\n    @h.deco\n"
-                "    def step(x):\n        return x + 1\n\n    return step(n)\n"
-                "\n\nprint(outer(7))\n",
-            'hand-applied-function-local':
-                holder + "def outer(n):\n    h = Holder()\n\n    def step(x):\n"
-                "        return x + 1\n\n    step = h.deco(step)\n"
-                "    return step(n)\n\n\nprint(outer(7))\n",
-            # The decorator root is a function PARAMETER: nothing in the body
-            # assigns `h`, so it is not an instance name of this scope.
-            'attribute-parameter-root':
-                holder + "def outer(h, n):\n    @h.deco\n"
-                "    def step(x):\n        return x + 1\n\n    return step(n)\n"
-                "\n\nprint(outer(Holder(), 7))\n",
-        }
-        for label, src in cases.items():
-            want = _cpython_stdout(src)
-            if want is None:
-                print(f"FAIL  {name} [{label}]: CPython does not run the fixture")
-                _FAIL += 1
-                return
-            got = _compiled_stdout(src, 'single-TU')
-            if isinstance(got, tuple):
-                print(f"FAIL  {name} [{label}]: gcc -fgimple failed:\n{got[1][:800]}")
-                _FAIL += 1
-                return
-            if got != want:
-                print(f"FAIL  {name} [{label}]: compiled stdout {got!r} != "
-                      f"CPython {want!r}")
-                _FAIL += 1
-                return
         print(f"PASS  {name}")
         _PASS += 1
 
@@ -13080,7 +12723,8 @@ print("%r" % p)
             entry = os.path.join(td, 'repr_case.py')
             with open(entry, 'w') as fh:
                 fh.write(src)
-            py = run_captured([sys.executable, entry], cwd=td)
+            py = subprocess.run([sys.executable, entry], capture_output=True,
+                                text=True, cwd=td, timeout=RUN_TIMEOUT_S)
             if py.returncode != 0 or not py.stdout:
                 print(f"FAIL  {name}: CPython on the same program exited "
                       f"{py.returncode} printing {py.stdout!r} "
@@ -13108,7 +12752,8 @@ print("%r" % p)
                           f"{cc.stderr[:800]}")
                     _FAIL += 1
                     return
-                run = run_captured([exe])
+                run = subprocess.run([exe], capture_output=True, text=True,
+                                     timeout=RUN_TIMEOUT_S)
                 results.append((mode, run.stdout))
             bad = [m for m, out in results if out != want]
             if bad:
@@ -13271,8 +12916,9 @@ print(str(a))
             # CPython would fail with ModuleNotFoundError and the test
             # would report "the test program itself is wrong" for a
             # harness mistake.
-            py = run_captured([sys.executable, entry], cwd=td,
-                              env=dict(os.environ, PYTHONPATH=td))
+            py = subprocess.run([sys.executable, entry], capture_output=True,
+                                text=True, cwd=td, timeout=RUN_TIMEOUT_S,
+                                env=dict(os.environ, PYTHONPATH=td))
             if py.returncode != 0 or not py.stdout:
                 print(f"FAIL  {name}: CPython on the same program exited "
                       f"{py.returncode} printing {py.stdout!r} "
@@ -13299,7 +12945,8 @@ print(str(a))
                           f"{cc.stderr[:1200]}")
                     _FAIL += 1
                     return
-                run = run_captured([exe])
+                run = subprocess.run([exe], capture_output=True, text=True,
+                                     timeout=RUN_TIMEOUT_S)
                 if run.stdout != want:
                     print(f"FAIL  {name} [{mode}]: printed {run.stdout!r}, "
                           f"CPython printed {want!r}")
@@ -13360,8 +13007,9 @@ print(str(a))
                 with open(fp, 'w') as fh:
                     fh.write(body)
             entry = os.path.join(td, 'p', 'main.py')
-            py = run_captured([sys.executable, entry], cwd=td,
-                              env=dict(os.environ, PYTHONPATH=td))
+            py = subprocess.run([sys.executable, entry], capture_output=True,
+                                text=True, cwd=td, timeout=RUN_TIMEOUT_S,
+                                env=dict(os.environ, PYTHONPATH=td))
             if py.returncode != 0 or not py.stdout:
                 print(f"FAIL  {name}: CPython on the same program exited "
                       f"{py.returncode} printing {py.stdout!r} "
@@ -13388,7 +13036,8 @@ print(str(a))
                           f"{cc.stderr[:1200]}")
                     _FAIL += 1
                     return
-                run = run_captured([exe])
+                run = subprocess.run([exe], capture_output=True, text=True,
+                                     timeout=RUN_TIMEOUT_S)
                 if run.stdout != want:
                     print(f"FAIL  {name} [{mode}]: printed {run.stdout!r}, "
                           f"CPython printed {want!r}")
@@ -13553,8 +13202,9 @@ print(str(a))
                 with open(fp, 'w') as fh:
                     fh.write(body)
             entry = os.path.join(td, 'q', 'main.py')
-            py = run_captured([sys.executable, entry], cwd=td,
-                              env=dict(os.environ, PYTHONPATH=td))
+            py = subprocess.run([sys.executable, entry], capture_output=True,
+                                text=True, cwd=td, timeout=RUN_TIMEOUT_S,
+                                env=dict(os.environ, PYTHONPATH=td))
             if py.returncode != 0 or not py.stdout:
                 return (f"{label}: CPython on the same program exited "
                         f"{py.returncode} printing {py.stdout!r} "
@@ -13577,7 +13227,8 @@ print(str(a))
                 if cc.returncode != 0:
                     return (f"{label} [{mode}]: gcc -fgimple failed:\n"
                             f"{cc.stderr[:1200]}")
-                run = run_captured([exe])
+                run = subprocess.run([exe], capture_output=True, text=True,
+                                     timeout=RUN_TIMEOUT_S)
                 if run.stdout != want:
                     return (f"{label} [{mode}]: printed {run.stdout!r}, "
                             f"CPython printed {want!r}")
@@ -15297,7 +14948,8 @@ outer([10, 20, 30])
             entry = os.path.join(td, 'cursor_advance.py')
             with open(entry, 'w') as fh:
                 fh.write(src)
-            py = run_captured([sys.executable, entry], cwd=td)
+            py = subprocess.run([sys.executable, entry], capture_output=True,
+                                text=True, cwd=td, timeout=RUN_TIMEOUT_S)
             if py.returncode != 0 or not py.stdout:
                 print(f"FAIL  {name}: CPython on the same program exited "
                       f"{py.returncode} printing {py.stdout!r} "
@@ -15333,7 +14985,8 @@ outer([10, 20, 30])
                           + "\n".join(errs[:6]))
                     _FAIL += 1
                     return
-                run = run_captured([exe])
+                run = subprocess.run([exe], capture_output=True, text=True,
+                                     timeout=RUN_TIMEOUT_S)
                 results.append((mode, run.stdout))
             bad = [m for m, out in results if out != want]
             if bad:
@@ -15409,7 +15062,8 @@ print([y for y in [(1,), (2,)]])
             entry = os.path.join(td, 'paren_target.py')
             with open(entry, 'w') as fh:
                 fh.write(src)
-            py = run_captured([sys.executable, entry], cwd=td)
+            py = subprocess.run([sys.executable, entry], capture_output=True,
+                                text=True, cwd=td, timeout=RUN_TIMEOUT_S)
             if py.returncode != 0 or not py.stdout:
                 print(f"FAIL  {name}: CPython on the same program exited "
                       f"{py.returncode} printing {py.stdout!r} "
@@ -15421,9 +15075,9 @@ print([y for y in [(1,), (2,)]])
             # The interpreter is the third engine: it had the OPPOSITE wrong
             # answer (`for (a,) in` bound the whole item), so a compiled-only
             # comparison could not have caught the bug.
-            it = run_captured([sys.executable, os.path.join(_PROJECT_DIR, 'fire.py'),
-                                'run', entry],
-                              cwd=td)
+            it = subprocess.run([sys.executable, os.path.join(_PROJECT_DIR, 'fire.py'),
+                                 'run', entry], capture_output=True, text=True,
+                                cwd=td, timeout=RUN_TIMEOUT_S)
             if it.returncode != 0 or it.stdout != want:
                 print(f"FAIL  {name} [interp]: exit {it.returncode}, printed "
                       f"{it.stdout!r}, CPython printed {want!r} "
@@ -15457,7 +15111,8 @@ print([y for y in [(1,), (2,)]])
                           + "\n".join(errs[:6]))
                     _FAIL += 1
                     return
-                run = run_captured([exe])
+                run = subprocess.run([exe], capture_output=True, text=True,
+                                     timeout=RUN_TIMEOUT_S)
                 results.append((mode, run.stdout))
             bad = [m for m, out in results if out != want]
             if bad:
@@ -15539,7 +15194,8 @@ print(resumes_after_next([7, 8, 9]))
             entry = os.path.join(td, 'cursor_once.py')
             with open(entry, 'w') as fh:
                 fh.write(src)
-            py = run_captured([sys.executable, entry], cwd=td)
+            py = subprocess.run([sys.executable, entry], capture_output=True,
+                                text=True, cwd=td, timeout=RUN_TIMEOUT_S)
             if py.returncode != 0 or not py.stdout:
                 print(f"FAIL  {name}: CPython on the same program exited "
                       f"{py.returncode} printing {py.stdout!r} "
@@ -15575,7 +15231,8 @@ print(resumes_after_next([7, 8, 9]))
                           + "\n".join(errs[:6]))
                     _FAIL += 1
                     return
-                run = run_captured([exe])
+                run = subprocess.run([exe], capture_output=True, text=True,
+                                     timeout=RUN_TIMEOUT_S)
                 results.append((mode, run.stdout))
             bad = [m for m, out in results if out != want]
             if bad:
@@ -15635,7 +15292,8 @@ print(one([3, 9, 2]), two(3, 9), three(1, 7, 4), R().read1(3))
             entry = os.path.join(td, 'scalar_arity.py')
             with open(entry, 'w') as fh:
                 fh.write(src)
-            py = run_captured([sys.executable, entry], cwd=td)
+            py = subprocess.run([sys.executable, entry], capture_output=True,
+                                text=True, cwd=td, timeout=RUN_TIMEOUT_S)
             if py.returncode != 0 or not py.stdout:
                 print(f"FAIL  {name}: CPython on the same program exited "
                       f"{py.returncode} printing {py.stdout!r} "
@@ -15671,7 +15329,8 @@ print(one([3, 9, 2]), two(3, 9), three(1, 7, 4), R().read1(3))
                           + "\n".join(errs[:6]))
                     _FAIL += 1
                     return
-                run = run_captured([exe])
+                run = subprocess.run([exe], capture_output=True, text=True,
+                                     timeout=RUN_TIMEOUT_S)
                 results.append((mode, run.stdout))
             bad = [m for m, out in results if out != want]
             if bad:
@@ -15744,7 +15403,8 @@ relay('hi')
             entry = os.path.join(td, 'forwarded.py')
             with open(entry, 'w') as fh:
                 fh.write(src)
-            py = run_captured([sys.executable, entry], cwd=td)
+            py = subprocess.run([sys.executable, entry], capture_output=True,
+                                text=True, cwd=td, timeout=RUN_TIMEOUT_S)
             if py.returncode != 0 or not py.stdout:
                 print(f"FAIL  {name}: CPython on the same program exited "
                       f"{py.returncode} printing {py.stdout!r} "
@@ -15780,7 +15440,8 @@ relay('hi')
                           + "\n".join(errs[:6]))
                     _FAIL += 1
                     return
-                run = run_captured([exe])
+                run = subprocess.run([exe], capture_output=True, text=True,
+                                     timeout=RUN_TIMEOUT_S)
                 results.append((mode, run.stdout))
             bad = [m for m, out in results if out != want]
             if bad:
@@ -15873,7 +15534,8 @@ relay_s({7})
             entry = os.path.join(td, 'forwarded_container.py')
             with open(entry, 'w') as fh:
                 fh.write(src)
-            py = run_captured([sys.executable, entry], cwd=td)
+            py = subprocess.run([sys.executable, entry], capture_output=True,
+                                text=True, cwd=td, timeout=RUN_TIMEOUT_S)
             if py.returncode != 0 or not py.stdout:
                 print(f"FAIL  {name}: CPython on the same program exited "
                       f"{py.returncode} printing {py.stdout!r} "
@@ -15909,7 +15571,8 @@ relay_s({7})
                           + "\n".join(errs[:6]))
                     _FAIL += 1
                     return
-                run = run_captured([exe])
+                run = subprocess.run([exe], capture_output=True, text=True,
+                                     timeout=RUN_TIMEOUT_S)
                 results.append((mode, run.stdout))
             bad = [m for m, out in results if out != want]
             if bad:
@@ -15961,7 +15624,8 @@ C().sort()
             entry = os.path.join(td, 'list_sort.py')
             with open(entry, 'w') as fh:
                 fh.write(src)
-            py = run_captured([sys.executable, entry], cwd=td)
+            py = subprocess.run([sys.executable, entry], capture_output=True,
+                                text=True, cwd=td, timeout=RUN_TIMEOUT_S)
             if py.returncode != 0 or not py.stdout:
                 print(f"FAIL  {name}: CPython on the same program exited "
                       f"{py.returncode} printing {py.stdout!r} "
@@ -15997,7 +15661,8 @@ C().sort()
                           + "\n".join(errs[:6]))
                     _FAIL += 1
                     return
-                run = run_captured([exe])
+                run = subprocess.run([exe], capture_output=True, text=True,
+                                     timeout=RUN_TIMEOUT_S)
                 results.append((mode, run.stdout))
             bad = [m for m, out in results if out != want]
             if bad:
@@ -16284,7 +15949,8 @@ inside()
             entry = os.path.join(td, 'modlevel.py')
             with open(entry, 'w') as fh:
                 fh.write(src)
-            py = run_captured([sys.executable, entry], cwd=td)
+            py = subprocess.run([sys.executable, entry], capture_output=True,
+                                text=True, cwd=td, timeout=RUN_TIMEOUT_S)
             if py.returncode != 0 or not py.stdout:
                 print(f"FAIL  {name}: CPython on the same program exited "
                       f"{py.returncode} printing {py.stdout!r} "
@@ -16320,7 +15986,8 @@ inside()
                           + "\n".join(errs[:6]))
                     _FAIL += 1
                     return
-                run = run_captured([exe])
+                run = subprocess.run([exe], capture_output=True, text=True,
+                                     timeout=RUN_TIMEOUT_S)
                 results.append((mode, run.stdout))
             bad = [m for m, out in results if out != want]
             if bad:
@@ -16406,7 +16073,8 @@ print({'p': 1} | {'q': 2})
             entry = os.path.join(td, 'dict_union.py')
             with open(entry, 'w') as fh:
                 fh.write(src)
-            py = run_captured([sys.executable, entry], cwd=td)
+            py = subprocess.run([sys.executable, entry], capture_output=True,
+                                text=True, cwd=td, timeout=RUN_TIMEOUT_S)
             if py.returncode != 0 or not py.stdout:
                 print(f"FAIL  {name}: CPython on the same program exited "
                       f"{py.returncode} printing {py.stdout!r} "
@@ -16442,7 +16110,8 @@ print({'p': 1} | {'q': 2})
                           + "\n".join(errs[:6]))
                     _FAIL += 1
                     return
-                run = run_captured([exe])
+                run = subprocess.run([exe], capture_output=True, text=True,
+                                     timeout=RUN_TIMEOUT_S)
                 results.append((mode, run.stdout))
             bad = [m for m, out in results if out != want]
             if bad:
@@ -16526,7 +16195,8 @@ print(sorted(e({'k': 1}).items()))
             entry = os.path.join(td, 'dict_spread.py')
             with open(entry, 'w') as fh:
                 fh.write(src)
-            py = run_captured([sys.executable, entry], cwd=td)
+            py = subprocess.run([sys.executable, entry], capture_output=True,
+                                text=True, cwd=td, timeout=RUN_TIMEOUT_S)
             if py.returncode != 0 or not py.stdout:
                 print(f"FAIL  {name}: CPython on the same program exited "
                       f"{py.returncode} printing {py.stdout!r} "
@@ -16562,7 +16232,8 @@ print(sorted(e({'k': 1}).items()))
                           + "\n".join(errs[:6]))
                     _FAIL += 1
                     return
-                run = run_captured([exe])
+                run = subprocess.run([exe], capture_output=True, text=True,
+                                     timeout=RUN_TIMEOUT_S)
                 results.append((mode, run.stdout, run.stderr))
             bad = [m for m, out, _e in results if out != want]
             if bad:
@@ -16674,7 +16345,8 @@ strings(['a', 'b'])
             entry = os.path.join(td, 'next_ahead.py')
             with open(entry, 'w') as fh:
                 fh.write(src)
-            py = run_captured([sys.executable, entry], cwd=td)
+            py = subprocess.run([sys.executable, entry], capture_output=True,
+                                text=True, cwd=td, timeout=RUN_TIMEOUT_S)
             if py.returncode != 0 or not py.stdout:
                 print(f"FAIL  {name}: CPython on the same program exited "
                       f"{py.returncode} printing {py.stdout!r} "
@@ -16710,7 +16382,8 @@ strings(['a', 'b'])
                           + "\n".join(errs[:6]))
                     _FAIL += 1
                     return
-                run = run_captured([exe])
+                run = subprocess.run([exe], capture_output=True, text=True,
+                                     timeout=RUN_TIMEOUT_S)
                 results.append((mode, run.stdout))
             bad = [m for m, out in results if out != want]
             if bad:
@@ -16809,7 +16482,8 @@ report()
             entry = os.path.join(td, 'cur_len.py')
             with open(entry, 'w') as fh:
                 fh.write(cpython_src)
-            py = run_captured([sys.executable, entry], cwd=td)
+            py = subprocess.run([sys.executable, entry], capture_output=True,
+                                text=True, cwd=td, timeout=RUN_TIMEOUT_S)
             if py.returncode != 0 or not py.stdout:
                 print(f"FAIL  {name}: CPython on the same program exited "
                       f"{py.returncode} printing {py.stdout!r} "
@@ -16848,7 +16522,8 @@ report()
                               f"failed:\n" + "\n".join(errs[:6]))
                         _FAIL += 1
                         return
-                    run = run_captured([exe])
+                    run = subprocess.run([exe], capture_output=True,
+                                         text=True, timeout=RUN_TIMEOUT_S)
                     results.append((f'{tag}/{mode}', run.stdout, want))
             bad = [t for t, out, want in results if out != want]
             if bad:
@@ -16937,7 +16612,8 @@ walk_span()
                           + "\n".join(errs[:6]))
                     _FAIL += 1
                     return
-                run = run_captured([exe])
+                run = subprocess.run([exe], capture_output=True, text=True,
+                                     timeout=RUN_TIMEOUT_S)
                 results.append((mode, run.stdout))
             bad = [m for m, out in results if out != want]
             if bad:
@@ -17058,8 +16734,9 @@ walk_span()
             # OWN directory on sys.path, and this program imports `p` as a
             # sibling of it — see the same note in
             # `aliased_and_reexported_imports_resolve_to_the_defining_module`.
-            py = run_captured([sys.executable, entry], cwd=td,
-                              env=dict(os.environ, PYTHONPATH=td))
+            py = subprocess.run([sys.executable, entry], capture_output=True,
+                                text=True, cwd=td, timeout=RUN_TIMEOUT_S,
+                                env=dict(os.environ, PYTHONPATH=td))
             if py.returncode != 0 or not py.stdout:
                 print(f"FAIL  {name}: CPython on the same program exited "
                       f"{py.returncode} printing {py.stdout!r} "
@@ -17082,7 +16759,8 @@ walk_span()
                       f"{cc.stderr[:1200]}")
                 _FAIL += 1
                 return
-            run = run_captured([exe])
+            run = subprocess.run([exe], capture_output=True, text=True,
+                                 timeout=RUN_TIMEOUT_S)
             if run.stdout != py.stdout:
                 print(f"FAIL  {name}: printed {run.stdout!r}, CPython "
                       f"printed {py.stdout!r}")
@@ -17350,7 +17028,9 @@ print(run('x/y.txt'))
                 entry = os.path.join(td, f'rb_{i}.py')
                 with open(entry, 'w') as fh:
                     fh.write(src)
-                py = run_captured([sys.executable, entry], cwd=td)
+                py = subprocess.run([sys.executable, entry],
+                                    capture_output=True, text=True, cwd=td,
+                                    timeout=RUN_TIMEOUT_S)
                 if py.returncode != 0 or not py.stdout:
                     print(f"FAIL  {name}: shape {i}: CPython exited "
                           f"{py.returncode} printing {py.stdout!r} — the test "
@@ -17380,7 +17060,8 @@ print(run('x/y.txt'))
                           + "\n".join(errs[:4]))
                     _FAIL += 1
                     return
-                run = run_captured([exe])
+                run = subprocess.run([exe], capture_output=True, text=True,
+                                     timeout=RUN_TIMEOUT_S)
                 if run.stdout != py.stdout or run.returncode != 0:
                     print(f"FAIL  {name}: shape {i}: compiled printed "
                           f"{run.stdout!r} (exit {run.returncode}), CPython "
@@ -17474,7 +17155,6 @@ print(run('x/y.txt'))
     _run_isolated(lambda: test_decorator_rebinding_is_applied_at_runtime(), 'test_decorator_rebinding_is_applied_at_runtime')
     _run_isolated(lambda: test_decorator_in_a_compound_block_is_applied_at_runtime(), 'test_decorator_in_a_compound_block_is_applied_at_runtime')
     _run_isolated(lambda: test_decorator_from_an_imported_module_is_applied_at_runtime(), 'test_decorator_from_an_imported_module_is_applied_at_runtime')
-    _run_isolated(lambda: test_decorator_through_an_object_attribute_is_applied_at_runtime(), 'test_decorator_through_an_object_attribute_is_applied_at_runtime')
     _run_isolated(lambda: test_a_local_rebound_from_a_scalar_to_a_container_is_the_box(), 'test_a_local_rebound_from_a_scalar_to_a_container_is_the_box (line 12726)')
 
     # A `@deco def f` whose decorator returns a scalar rebinds `f` to a
@@ -17846,7 +17526,8 @@ main()
             entry = os.path.join(td, 'regex_tables.py')
             with open(entry, 'w') as fh:
                 fh.write(src)
-            py = run_captured([sys.executable, entry])
+            py = subprocess.run([sys.executable, entry], capture_output=True,
+                                text=True, timeout=RUN_TIMEOUT_S)
             c_file = os.path.join(td, 'regex_tables.ci')
             with open(c_file, 'w') as fh:
                 fh.write(c_src)
@@ -17861,7 +17542,8 @@ main()
                       + "\n".join(errs[:6]))
                 _FAIL += 1
                 return
-            run = run_captured([exe])
+            run = subprocess.run([exe], capture_output=True, text=True,
+                                 timeout=RUN_TIMEOUT_S)
         if run.returncode != 0 or run.stdout != py.stdout:
             print(f"FAIL  {name}: compiled printed {run.stdout!r} "
                   f"(exit {run.returncode}), CPython printed {py.stdout!r}")
@@ -18012,7 +17694,8 @@ main()
             entry = os.path.join(td, 'regex_method_scan.py')
             with open(entry, 'w') as fh:
                 fh.write(src)
-            py = run_captured([sys.executable, entry])
+            py = subprocess.run([sys.executable, entry], capture_output=True,
+                                text=True, timeout=RUN_TIMEOUT_S)
             c_file = os.path.join(td, 'regex_method_scan.ci')
             with open(c_file, 'w') as fh:
                 fh.write(c_src)
@@ -18027,7 +17710,8 @@ main()
                       + "\n".join(errs[:6]))
                 _FAIL += 1
                 return
-            run = run_captured([exe])
+            run = subprocess.run([exe], capture_output=True, text=True,
+                                 timeout=RUN_TIMEOUT_S)
         if run.returncode != 0 or run.stdout != py.stdout:
             print(f"FAIL  {name}: compiled printed {run.stdout!r} "
                   f"(exit {run.returncode}), CPython printed {py.stdout!r}")
@@ -18097,7 +17781,8 @@ main()
             entry = os.path.join(td, 'named_cb_re_sub.py')
             with open(entry, 'w') as fh:
                 fh.write(src)
-            py = run_captured([sys.executable, entry])
+            py = subprocess.run([sys.executable, entry], capture_output=True,
+                                text=True, timeout=RUN_TIMEOUT_S)
             c_file = os.path.join(td, 'named_cb_re_sub.ci')
             with open(c_file, 'w') as fh:
                 fh.write(c_src)
@@ -18112,7 +17797,8 @@ main()
                       + "\n".join(errs[:6]))
                 _FAIL += 1
                 return
-            run = run_captured([exe])
+            run = subprocess.run([exe], capture_output=True, text=True,
+                                 timeout=RUN_TIMEOUT_S)
         if run.returncode != 0 or run.stdout != py.stdout:
             print(f"FAIL  {name}: compiled printed {run.stdout!r} "
                   f"(exit {run.returncode}), CPython printed {py.stdout!r}")
@@ -18402,7 +18088,8 @@ def main():
                       + "\n".join(errs[:6]))
                 _FAIL += 1
                 return
-            run = run_captured([exe])
+            run = subprocess.run([exe], capture_output=True, text=True,
+                                 timeout=RUN_TIMEOUT_S)
         want = '2\n1 2\n4 7 7\n0\n2 2\n3 3\n'
         if run.returncode != 0 or run.stdout != want:
             print(f"FAIL  {name}: printed {run.stdout!r} "
@@ -18469,7 +18156,8 @@ main()
             entry = os.path.join(td, 'spread.py')
             with open(entry, 'w') as fh:
                 fh.write(src)
-            py = run_captured([sys.executable, entry], cwd=td)
+            py = subprocess.run([sys.executable, entry], capture_output=True,
+                                text=True, cwd=td, timeout=RUN_TIMEOUT_S)
             if py.returncode != 0:
                 print(f"FAIL  {name}: CPython reference failed: {py.stderr[:300]}")
                 _FAIL += 1
@@ -18503,7 +18191,8 @@ main()
                 print(f"FAIL  {name}: gcc failed:\n" + "\n".join(errs[:8]))
                 _FAIL += 1
                 return
-            run = run_captured([exe], cwd=td)
+            run = subprocess.run([exe], capture_output=True, text=True,
+                                 cwd=td, timeout=RUN_TIMEOUT_S)
         if run.returncode != 0 or run.stdout != py.stdout:
             print(f"FAIL  {name}: compiled printed {run.stdout!r} "
                   f"(exit {run.returncode}), CPython printed {py.stdout!r}")
@@ -18526,18 +18215,6 @@ main()
 
     _run_isolated(test_prelude_sort_without_import_runs_the_real_sort,
                   'prelude_sort_without_import_runs_the_real_sort')
-    _run_isolated(test_scalar_fill_list_element_type_is_proven,
-                  'scalar_fill_list_element_type_is_proven')
-    _run_isolated(test_prelude_sort_scalar_fill_runs_the_real_sort,
-                  'prelude_sort_scalar_fill_runs_the_real_sort')
-    _run_isolated(test_prelude_sort_scalar_fill_reorders,
-                  'prelude_sort_scalar_fill_reorders')
-    _run_isolated(test_prelude_sort_scalar_float_reorders,
-                  'prelude_sort_scalar_float_reorders')
-    _run_isolated(test_span_param_binds_from_a_proven_bracketed_element_span,
-                  'span_param_binds_from_a_proven_bracketed_element_span')
-    _run_isolated(test_disproved_struct_method_is_not_in_the_instance,
-                  'disproved_struct_method_is_not_in_the_instance')
     _run_isolated(test_user_generic_struct_parameter_reads_the_instance,
                   'user_generic_struct_parameter_reads_the_instance')
     _run_isolated(test_dotted_base_does_not_graft_a_later_local_class,

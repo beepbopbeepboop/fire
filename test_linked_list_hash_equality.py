@@ -9,8 +9,6 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-from exec_budget import run_captured  # noqa: E402
-RUN_INTERP_CPU_S = 20  # `fire.py run` interpreter child: ~100x its measured ~0.2 s CPU (exec_budget precedent)
 
 SRC = '''from std.collections import LinkedList
 
@@ -28,10 +26,10 @@ def test_linked_list_hash_equality():
         f.write(SRC)
     env = os.environ.copy()
     env.setdefault('TMPDIR', os.path.join(HERE, '.tmp'))
-    proc = run_captured(
+    proc = subprocess.run(
         [sys.executable, 'tools/memslot.py', '--gb', '8', '--label', 'll-hash-eq',
          '--', sys.executable, 'fire.py', 'run', path],
-        cwd=HERE, env=env,  text=True, cpu_s=RUN_INTERP_CPU_S,
+        cwd=HERE, env=env, capture_output=True, text=True, timeout=300,
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     # memcap/memslot emit progress; the program prints "True".

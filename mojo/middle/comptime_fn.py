@@ -637,19 +637,15 @@ _ALIAS_LINE = re.compile(r'^    comptime ([A-Za-z_]\w*) = (.+)$', re.M)
 #: value `_Evaluator` can fold nor a type mention, so `Self._PointerType`
 #: survived into the instance and erased to
 #: `(int64_t)0 /* ct param or undeclared: Self */` — measured on std's `Span`,
-#: whose `as_ref` then returned 0 (the prelude-`sort` work).
+#: whose `as_ref` then returned 0 (part 5 of
+#: CODEGEN_prelude_sort_is_not_resolved).
 _ALIAS_HEAD = re.compile(r'^    comptime ([A-Za-z_]\w*) = ', re.M)
 
 #: A TYPE mention: a capital-initial name and one bracketed argument list that
 #: closes at the end of the text (`Pointer[Self.T, ...]`, `Span[...]`). The
 #: capital initial is the same convention `elaborate._default_type_arg` proves
 #: a type name by; a lowercase head (`f[T]()`) is a call, not a type.
-# A type mention is a capitalised type name (`Pointer[...]`) or the MLIR type
-# bracket `__mlir_type[`...`]`, which names an MLIR type from Mojo values
-# (`comptime _mlir_type = __mlir_type[`!kgen.simd<`, Self.length._mlir_value,
-# ...]`): its field annotation `Self._mlir_type` has to fold to this text too,
-# or the field keeps the bare alias and erases to int64_t.
-_TYPE_MENTION_HEAD = re.compile(r'^(__mlir_type|[A-Z]\w*)\s*\[')
+_TYPE_MENTION_HEAD = re.compile(r'^([A-Z]\w*)\s*\[')
 
 _SELF_MEMBER = re.compile(r'\bSelf\.([A-Za-z_]\w*)')
 

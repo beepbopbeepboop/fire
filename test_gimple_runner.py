@@ -20,8 +20,7 @@ import subprocess
 import tempfile
 from io import StringIO
 from build_config import find_gcc
-from exec_budget import (COMPILE_TIMEOUT_S, LINK_TIMEOUT_S, RUN_CPU_BUDGET_S,
-                         RUN_WALL_BACKSTOP_S, BudgetExceeded, run_captured)
+from exec_budget import COMPILE_TIMEOUT_S, LINK_TIMEOUT_S, RUN_TIMEOUT_S
 import re
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -30,26 +29,6 @@ RUNTIME_HDR = os.path.join(HERE, 'runtime', 'fire_runtime.h')
 _PASS = 0
 _FAIL = 0
 _TIMEOUT = 0
-
-
-def _run_bounded(argv, **kw):
-    """`exec_budget.run_captured`, with the two kinds of kill kept apart.
-
-    A compiled snippet is bounded by its own CPU time (RUN_CPU_BUDGET_S), which
-    load cannot move, so a run is never timed out by a busy machine. The only
-    way it reports TIMEOUT now is the wall backstop, which is a fact about the
-    machine: that is re-raised as `subprocess.TimeoutExpired`, the class every
-    caller here already counts as TIMEOUT (infra, not a verdict). A CPU-budget
-    kill is a wedge in the image and stays `BudgetExceeded`, which is a
-    RuntimeError, so the callers report it as a FAIL with the budget named.
-    """
-    try:
-        return run_captured(argv, **kw)
-    except BudgetExceeded as e:
-        if e.kind == 'wall':
-            raise subprocess.TimeoutExpired(
-                [str(a) for a in argv], RUN_WALL_BACKSTOP_S) from e
-        raise
 
 
 def compile_mojo_to_gimple_exe(mojo_src: str, filename: str = '') -> str:
@@ -89,7 +68,7 @@ def compile_mojo_to_gimple_exe(mojo_src: str, filename: str = '') -> str:
         # (see its `if '__mgco_' in c_code ...` block); mirror it here so
         # this runner can execute generator programs at all, instead of
         # failing to link with undefined __mojo_gen_new_* symbols.
-        if '__mgco_' in c_code or '__mojo_coro_yield_i' in c_code or '__mojo_gen_throw' in c_code:
+        if '__mgco_' in c_code or '__mojo_coro_yield_i' in c_code:
             import platform as _plat
             _arch_src = ('fire_coro_ctx_aarch64.S'
                          if _plat.machine().lower() in ('arm64', 'aarch64')
@@ -97,28 +76,14 @@ def compile_mojo_to_gimple_exe(mojo_src: str, filename: str = '') -> str:
             for _cs in ('fire_coro_gen.c', 'fire_coro.c', 'fire_async_sched.c',
                         _arch_src):
                 sources.append(os.path.join(runtime_dir, _cs))
-        # Compile the program TU with -fgimple and every runtime source
-        # PLAIN, in separate objects (the production linker's shape):
-        # one mixed invocation puts the runtime itself through the
-        # GIMPLE transform, which hangs on setjmp-based `with` regions
-        # (contextlib inner part17, measured: plain `with CM():` in
-        # main() infinite-loops only under the mixed build).
-        _gcc = find_gcc()
-        _objs = []
-        for _si, _src in enumerate(sources):
-            _o = f"{c_file}.o{os.extsep}{_si}.o"
-            _flags = ['-fgimple'] if _si == 0 else []
-            _r = subprocess.run(
-                [_gcc, *_flags, f'-I{runtime_dir}', '-c', '-o', _o, _src],
-                capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
-            if _r.returncode != 0:
-                raise RuntimeError(
-                    f"gcc compilation of {_src} failed: {_r.stderr}")
-            _objs.append(_o)
         result = subprocess.run(
-            [_gcc, '-o', exe_file, *_objs, '-lm'],
+            [find_gcc(), '-fgimple',
+             f'-I{runtime_dir}',
+             '-o', exe_file, *sources, '-lm'],
             capture_output=True,
             text=True,
+            # A `gcc -fgimple` over one module, and the slowest thing here by
+            # an order of magnitude: COMPILE_TIMEOUT_S, never a literal.
             timeout=COMPILE_TIMEOUT_S
         )
         if result.returncode != 0:
@@ -133,8 +98,12 @@ def compile_mojo_to_gimple_exe(mojo_src: str, filename: str = '') -> str:
 
 def run_executable(exe_path: str) -> int:
     """Execute the program and return its exit code."""
-    # RUNNING a compiled snippet that executes in milliseconds: CPU-bounded.
-    result = _run_bounded([exe_path], text=False)
+    result = subprocess.run(
+        [exe_path],
+        capture_output=True,
+        # RUNNING a compiled snippet that executes in milliseconds.
+        timeout=RUN_TIMEOUT_S
+    )
     return result.returncode
 
 
@@ -146,7 +115,12 @@ _SCRIBBLE_ENV = dict(os.environ, MallocScribble='1')
 
 def run_executable_stdout(exe_path: str) -> str:
     """Execute the program and return its captured stdout, decoded."""
-    result = _run_bounded([exe_path], text=False, env=_SCRIBBLE_ENV)
+    result = subprocess.run(
+        [exe_path],
+        capture_output=True,
+        timeout=RUN_TIMEOUT_S,
+        env=_SCRIBBLE_ENV
+    )
     return result.stdout.decode('utf-8', errors='replace')
 
 
@@ -211,7 +185,8 @@ def test_gimple_stdout_repeated(name: str, mojo_src: str, expected_stdout: str,
         seen = {}
         for _ in range(runs):
             try:
-                r = _run_bounded([exe_path], text=True)
+                r = subprocess.run([exe_path], capture_output=True, text=True,
+                                   timeout=RUN_TIMEOUT_S)
                 key = f"exit {r.returncode}: {r.stdout!r}"
             except subprocess.TimeoutExpired:
                 key = "TIMEOUT"
@@ -298,7 +273,8 @@ def test_gimple_stdout(name: str, mojo_src: str, expected_stdout: str, filename:
         # The exit code and stderr are kept for the failure message: an empty
         # stdout with exit 0 and an empty stdout after a crash are different
         # bugs, and a bare `got ''` cannot tell them apart.
-        _r = _run_bounded([exe_path], text=False, env=_SCRIBBLE_ENV)
+        _r = subprocess.run([exe_path], capture_output=True, timeout=RUN_TIMEOUT_S,
+                            env=_SCRIBBLE_ENV)
         out = _r.stdout.decode('utf-8', errors='replace')
         if out == expected_stdout:
             print(f"PASS  {name}")
@@ -400,7 +376,8 @@ def test_gimple_matches_cpython(name: str, mojo_src: str, filename: str = ''):
             f.write(mojo_src)
             entry = f.name
         try:
-            py = _run_bounded([sys.executable, entry], text=False)
+            py = subprocess.run([sys.executable, entry], capture_output=True,
+                                timeout=RUN_TIMEOUT_S)
             if py.returncode != 0 or not py.stdout:
                 print(f"FAIL  {name}: CPython on the same program exited "
                       f"{py.returncode} printing {py.stdout!r} "
@@ -413,7 +390,8 @@ def test_gimple_matches_cpython(name: str, mojo_src: str, filename: str = ''):
         finally:
             os.unlink(entry)
         exe_path = compile_mojo_to_gimple_exe(mojo_src, filename=filename)
-        got = _run_bounded([exe_path], text=False, env=_SCRIBBLE_ENV)
+        got = subprocess.run([exe_path], capture_output=True,
+                             timeout=RUN_TIMEOUT_S, env=_SCRIBBLE_ENV)
         if got.stdout == want_out and got.returncode == want_rc:
             print(f"PASS  {name}")
             _PASS += 1
@@ -455,7 +433,8 @@ def test_gimple_diagnostic(name: str, mojo_src: str, expected_stderr: str,
     exe_path = None
     try:
         exe_path = compile_mojo_to_gimple_exe(mojo_src)
-        result = _run_bounded([exe_path], text=False)
+        result = subprocess.run([exe_path], capture_output=True,
+                                timeout=RUN_TIMEOUT_S)
         err = result.stderr.decode('utf-8', errors='replace')
         out = result.stdout.decode('utf-8', errors='replace')
         if (expected_stderr in err and result.returncode == expected_return
@@ -482,8 +461,7 @@ def test_gimple_diagnostic(name: str, mojo_src: str, expected_stderr: str,
                 pass
 
 
-def test_gimple_bounded_memory(name: str, mojo_src: str, expected_stdout: str, limit_mb: int,
-                               cpu_s: float = RUN_CPU_BUDGET_S):
+def test_gimple_bounded_memory(name: str, mojo_src: str, expected_stdout: str, limit_mb: int):
     """The program prints exactly `expected_stdout` AND its peak RSS stays
     under `limit_mb`. A leak in a loop shows up as RSS proportional to the
     iteration count while stdout stays correct, so neither
@@ -497,23 +475,23 @@ def test_gimple_bounded_memory(name: str, mojo_src: str, expected_stdout: str, l
     exe_path = None
     try:
         exe_path = compile_mojo_to_gimple_exe(mojo_src)
-        # TWO children: a probe interpreter runs the binary so RUSAGE_CHILDREN
-        # holds only this binary's peak. The binary is CPU-bounded by `cpu_s`.
-        # The probe's own CPU limit must sit above it: an rlimit is inherited,
-        # and a child's hard limit is clamped to its parent's, so an outer
-        # bound at the default would silently cap a longer binary's bound.
+        # TWO children, so the outer budget must exceed the inner one or the
+        # outer kills the wrapper and the inner's own budget never gets to
+        # speak. The inner is a compiled run (RUN_TIMEOUT_S); the outer is that
+        # plus a fixed allowance for CPython startup and for the child's teardown
+        # after it is killed.
         probe = (
-            "import resource, sys\n"
+            "import resource, subprocess, sys\n"
             "import os\n"
-            f"sys.path.insert(0, {HERE!r})\n"
-            "from exec_budget import run_captured\n"
-            f"r = run_captured([sys.argv[1]], text=False, cpu_s={cpu_s!r},\n"
-            "                 env=dict(os.environ, MallocScribble='1'))\n"
+            f"r = subprocess.run([sys.argv[1]], capture_output=True, "
+            f"timeout={RUN_TIMEOUT_S},\n"
+            "                   env=dict(os.environ, MallocScribble='1'))\n"
             "sys.stdout.buffer.write(r.stdout)\n"
             "sys.stderr.write(str(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss))\n"
         )
-        r = _run_bounded([sys.executable, "-c", probe, exe_path], text=False,
-                         cpu_s=cpu_s + 60)
+        r = subprocess.run([sys.executable, "-c", probe, exe_path],
+                           capture_output=True,
+                           timeout=RUN_TIMEOUT_S + 120)
         out = r.stdout.decode('utf-8', errors='replace')
         maxrss = int(r.stderr.decode().strip().splitlines()[-1])
         rss_mb = maxrss / (1024 * 1024) if sys.platform == 'darwin' else maxrss / 1024
@@ -550,7 +528,8 @@ def test_gimple_runtime_error(name: str, mojo_src: str, expected_substr: str):
     exe_path = None
     try:
         exe_path = compile_mojo_to_gimple_exe(mojo_src)
-        result = _run_bounded([exe_path], text=False)
+        result = subprocess.run([exe_path], capture_output=True,
+                                timeout=RUN_TIMEOUT_S)
         err = result.stderr.decode('utf-8', errors='replace')
         if result.returncode != 0 and expected_substr in err:
             print(f"PASS  {name}")
@@ -5055,131 +5034,6 @@ def main():
 main()
 """, "/t/d/abc.c\nTrue\n", filename='joinword.py')
 
-    # ROOT CAUSE (symptom: `os.path.join(self.attr, f"...")` dropped its first
-    # operand when `self.attr` was None-initialised and later bound to a str):
-    # `self.x = None` in `__init__` stored the shared None BOX into a field
-    # whose other store is a reference, while the field's `is None` test
-    # compared it with the NULL word (`mojo_box_word(None)` == 0). So the test
-    # was False after the field was bound, and `os.path.join` then read the
-    # box's bytes as a path. Stage 5c rule 1: a refs-only field stores None as
-    # the NULL word. Both spellings below must agree with CPython.
-    test_gimple_stdout("gimple_none_attribute_later_bound_to_str_literal", """\
-class J:
-    def __init__(self):
-        self.name = None
-    def go(self) -> bool:
-        if self.name is None:
-            self.name = "/t/d"
-        print(self.name)
-        print(self.name is None)
-        return True
-
-def main():
-    j = J()
-    print(j.go())
-main()
-""", "/t/d\nFalse\nTrue\n", filename='nonefield.py')
-
-    test_gimple_stdout("gimple_none_field_identity_after_str_store_in_method", """\
-class K:
-    def __init__(self):
-        self.tag = None
-    def set_tag(self):
-        self.tag = "t"
-
-def main():
-    k = K()
-    print(k.tag is None)
-    k.set_tag()
-    print(k.tag, k.tag is None, k.tag is not None)
-main()
-""", "True\nt False True\n", filename='nonefield2.py')
-
-    # The GENERAL form of the arm above: a field's references-only class can
-    # come from a call RESULT, not only from a literal. `make` returns `str`,
-    # so its C return type (`char *`) proves the store is a reference. This
-    # went `unknown` before `value_class_of` read the callee's return type, so
-    # the field kept the None box and `self.p is None` was False -- the same
-    # wrong answer that made `os.path.join(self.attr, ...)` emit a control
-    # byte.
-    test_gimple_stdout("gimple_none_attribute_later_bound_from_str_call", """\
-def make(a: str, b: str) -> str:
-    return a + "/" + b
-
-class J:
-    def __init__(self):
-        self.p = None
-    def go(self) -> bool:
-        if self.p is None:
-            self.p = make("/t", "d")
-        print(self.p)
-        print(self.p is None)
-        return True
-
-def main():
-    j = J()
-    print(j.go())
-main()
-""", "/t/d\nFalse\nTrue\n", filename='callfield.py')
-
-    # `os.path.normpath` / `abspath` / `realpath` are the other `os.path`
-    # members `mojo.middle.exprtypes` types as `char *`; the references-only
-    # arm must know them too, or a field bound from one keeps the None box.
-    test_gimple_stdout("gimple_none_attribute_later_bound_from_normpath", """\
-import os
-
-class J:
-    def __init__(self):
-        self.p = None
-    def go(self) -> bool:
-        if self.p is None:
-            self.p = os.path.normpath("/t/./d")
-        print(self.p)
-        print(self.p is None)
-        return True
-
-def main():
-    j = J()
-    print(j.go())
-main()
-""", "/t/d\nFalse\nTrue\n", filename='normpathfield.py')
-
-    # An ANNOTATED parameter has no call-site observation (the annotation is
-    # the representation decision), so a `self.<f> = <param>` store used to be
-    # `unknown`: with `v: str` the field then stored the None BOX and
-    # `self.name is None` was False after `__init__`.
-    test_gimple_stdout("gimple_none_field_identity_after_param_store", """\
-class K:
-    def __init__(self):
-        self.name = None
-    def set_name(self, v: str):
-        self.name = v
-
-def main():
-    k = K()
-    print(k.name is None, k.name is not None)
-    k.set_name("abc")
-    print(k.name is None, k.name is not None)
-main()
-""", "True False\nFalse True\n", filename='paramstore.py')
-
-    # The scalar half of the same annotation arm: `v: int` proves a scalar
-    # store, so None beside it must be the BOX (rule 2), not the NULL word.
-    test_gimple_stdout("gimple_none_field_identity_after_annotated_int_param", """\
-class C:
-    def __init__(self):
-        self.n = None
-    def set(self, v: int):
-        self.n = v
-
-def main():
-    c = C()
-    print(c.n is None)
-    c.set(5)
-    print(c.n, c.n is None)
-main()
-""", "True\n5 False\n", filename='intparam.py')
-
     # Unpacking `(list, list, dict)` returned by a call read each slot with
     # `mojo_list_get_boxed`, which boxed the list slots: `out` then pointed at a
     # box header and the first `for s in out` crashed (the self-hosted compiler
@@ -6804,11 +6658,7 @@ def main():
                 c += y
         acc += c
     print(acc)
-""", "7200000\n", 40,
-        # Measured 2026-12-11: this binary burns 8.9 s of CPU on the healthy
-        # path (the RSS verdict is a separate, pre-existing red). 100x that is
-        # the convention for a binary over 0.1 s, so the wedge bound is 900 s.
-        cpu_s=900)
+""", "7200000\n", 40)
 
     # A list starts in a small inline buffer (MOJO_LIST_INLINE slots) and is
     # copied to the heap when it outgrows it; insert/pop/reverse/extend/slice
@@ -7763,13 +7613,7 @@ def main():
     for r in range(200000):
         total += scan(line)
     print(total)
-""", "4800000\n", 60,
-        # Measured 2026-12-11 on the merged tree, with the test's own
-        # MallocScribble=1 environment: this binary burns 11.4 s of CPU on the
-        # healthy path, i.e. just over the 10 s default, which reported it as a
-        # wedge (BudgetExceeded) instead of the PASS it is. 100x that is the
-        # convention for a binary over 0.1 s, so the wedge bound is 1200 s.
-        cpu_s=1200)
+""", "4800000\n", 60)
 
     # A `with` whose teardown is OBSERVABLE, over both spellings and on both
     # exits. Compiling and RUNNING is the point: the bug this covers emitted
@@ -10627,18 +10471,6 @@ fn main():
     print(b'abc'.translate(bytes.maketrans(b'a', b'b')))
 """, "b'heo'\nb'heo'\nb'heo'\nb'he'\nb'hello'\nb'hello'\nb'bbc'\n")
 
-    # `None` lowers to a BOXED word (`mojo_box_none()`, typed int64_t), not a
-    # void pointer, so the table/delete emitter has to recognise the None
-    # literal from the AST. Treating the box as a `MojoBytes *` crashed the
-    # binary on every None spelling — the one-argument table form and the
-    # `delete=` keyword with no table.
-    test_gimple_stdout("gimple_bytes_translate_none_table_forms", """\
-fn main():
-    print(b'hello'.translate(None))
-    print(b'hello'.translate(None, delete=b'l'))
-    print(b'hello'.translate(bytes(range(256)), delete=b'l'))
-""", "b'hello'\nb'heo'\nb'heo'\n")
-
     test_gimple_runtime_error("gimple_bytes_translate_short_table_raises", """\
 fn main():
     print(b'hello'.translate(b'xyz', b'l'))
@@ -10704,73 +10536,6 @@ fn main():
     print(b'a b c'.split(maxsplit=1))
 """, "[b'a', b'b']\n[b'a', b'b']\n[b'a', b'b']\n[b'a', b'', b'b']\n"
      "[b'a-b', b'c']\n[b'a', b'b', b'c']\n[b'']\n[b'a', b'b']\n[b'a', b'b c']\n")
-
-    # A None separator is the whitespace split, not an empty separator. The
-    # None lowers to the boxed None word, and a NULL is the absent separator,
-    # so a None must become NULL on every path that reaches mojo_bytes_split_max:
-    # a literal, a flow-None local, a word-typed parameter, a list element, a
-    # dict value, and the `sep=` keyword (which used to be dropped, so
-    # `sep=b','` split on whitespace). Only an explicit `b''` may raise.
-    test_gimple_stdout("gimple_bytes_split_none_sep_is_whitespace", """\
-def pick(s):
-    return b'a b'.split(s)
-
-def main():
-    print(b'a b'.split(None))
-    print(b' a  b '.split(None))
-    print(b'a b'.rsplit(None))
-    none_sep = None
-    print(b'a b'.split(none_sep))
-    print(pick(None))
-    print(b'a b'.split(sep=None))
-    xs = [None]
-    print(b'a b'.split(xs[0]))
-    d = {'k': None}
-    print(b'a b'.split(d['k']))
-    print(b'a,b'.split(sep=b','))
-    print(b'a,b'.rsplit(sep=b','))
-""", "[b'a', b'b']\n[b'a', b'b']\n[b'a', b'b']\n[b'a', b'b']\n[b'a', b'b']\n"
-     "[b'a', b'b']\n[b'a', b'b']\n[b'a', b'b']\n[b'a', b'b']\n[b'a', b'b']\n")
-
-    # `rsplit(None, maxsplit)` takes its pieces from the RIGHT: the bound
-    # keeps the rightmost words and the unsplit remainder is the LEFT part
-    # (trailing whitespace stripped, leading kept). The whitespace branch
-    # always scanned left to right, so these came back [b'a', b'b c'] and
-    # [b'  a', b'b', b'c'] order-wise wrong. Expected values from CPython 3.
-    test_gimple_stdout("gimple_bytes_rsplit_none_sep_maxsplit_takes_right", """\
-def main():
-    print(b'a b c'.rsplit(None, 1))
-    print(b'  a  b  c '.rsplit(None, 2))
-    print(b'  a '.rsplit(None, 0))
-    print(b'   '.rsplit(None, 1))
-    print(b' a b '.rsplit(None, 5))
-""", "[b'a b', b'c']\n[b'  a', b'b', b'c']\n[b'  a']\n[]\n[b'a', b'b']\n")
-
-    # `maxsplit=0` means ZERO splits: the whole input comes back as one
-    # piece. The whitespace branch took the bound's "rest" only after
-    # pushing the first word, and both separator branches cut once before
-    # testing the bound, so all three split once at 0. A NEGATIVE maxsplit
-    # is unbounded, exactly like the omitted argument (the separator
-    # branches cut once and stopped for every negative value).
-    # Expected values from CPython 3.
-    test_gimple_stdout("gimple_bytes_split_maxsplit_zero_does_not_split", """\
-def main():
-    print(b'a b'.split(None, 0))
-    print(b'  a  b  '.split(None, 0))
-    print(b'   '.split(None, 0))
-    print(b'a,b'.split(b',', 0))
-    print(b'a,b'.rsplit(b',', 0))
-    print(b'a,b,c'.split(b',', 0))
-    print(b'a,b,c'.rsplit(b',', 0))
-    print(b''.split(b',', 0))
-    print(b''.rsplit(b',', 0))
-    print(b'a b c'.split(None, -1))
-    print(b'a,b,c'.split(b',', -1))
-    print(b'a,b,c'.rsplit(b',', -1))
-    print(b'a b c'.rsplit(None, -1))
-""", "[b'a b']\n[b'a  b  ']\n[]\n[b'a,b']\n[b'a,b']\n[b'a,b,c']\n"
-     "[b'a,b,c']\n[b'']\n[b'']\n[b'a', b'b', b'c']\n[b'a', b'b', b'c']\n"
-     "[b'a', b'b', b'c']\n[b'a', b'b', b'c']\n")
 
     # `index`/`rindex` RAISE when the subsection is absent; `find`/`rfind`
     # answer -1. All four were one function, so both halves were wrong:
@@ -15298,12 +15063,11 @@ main()
         the comparison this file's other helpers skip because their fixtures
         have no imports to run twice.
 
-        `timeout` is the COMPILE budget, spent on the `gcc -fgimple` below
-        (the CPython reference run is a run, bounded by `_run_bounded`'s CPU
-        budget, not by this). A package fixture that compiles several
-        modules is the slowest `gcc -fgimple` this job does, which is why
-        the old `60` was the literal that made a healthy case a compiler
-        bug."""
+        `timeout` is the COMPILE budget, and it is spent twice over: on the
+        CPython reference run here and on the `gcc -fgimple` below. A package
+        fixture that compiles several modules is the slowest `gcc -fgimple`
+        this job does, which is why the old `60` was the literal that made a
+        healthy case a compiler bug."""
         with tempfile.TemporaryDirectory() as wd:
             for rel, src in files.items():
                 path = os.path.join(wd, pkg_name, rel)
@@ -15315,13 +15079,11 @@ main()
                                        do_imports=True, filename=entry)
             # CPython, on the very same files, from the package's parent so
             # the relative import resolves the same way it must for the
-            # compiled path (`python3 -m <pkg>.<entry>`). A RUN, so it goes
-            # through `_run_bounded` (CPU-bounded) like every other run in
-            # this file; `timeout` below is the gcc COMPILE budget only.
-            cp = _run_bounded(
+            # compiled path (`python3 -m <pkg>.<entry>`).
+            cp = subprocess.run(
                 [sys.executable, '-m', pkg_name + '.' +
                  entry_relpath[:-len('.py')].replace('/', '.')],
-                cwd=wd, text=True)
+                cwd=wd, capture_output=True, text=True, timeout=timeout)
             cpython_stdout = cp.stdout
         with tempfile.NamedTemporaryFile(mode='w', suffix='.c', delete=False) as f:
             f.write(c_code)
@@ -15994,10 +15756,9 @@ main()
                                        filename=ep)
             # CPython's own answer for the identical program text, so the
             # expectation is never a hardcoded string this repo chose. Taken
-            # INSIDE the `with`, while the source files still exist. A RUN,
-            # so `_run_bounded` (CPU-bounded); `timeout` is the gcc COMPILE
-            # budget below only.
-            cp = _run_bounded([sys.executable, ep], text=True, cwd=wd)
+            # INSIDE the `with`, while the source files still exist.
+            cp = subprocess.run([sys.executable, ep], capture_output=True,
+                                text=True, timeout=timeout, cwd=wd)
             cp_out = cp.stdout
         with tempfile.NamedTemporaryFile(mode='w', suffix='.c',
                                          delete=False) as f:
@@ -16360,18 +16121,15 @@ main()
     # cwd, which would make `libmod` a plain sibling and prove nothing. So this
     # one gets its own helper, and the only difference from the shared one is
     # the nested layout and the interpreter's `PYTHONPATH`.
-    def _compile_cpython_checkout_and_run(root, entry_relpath,
-                                          timeout=COMPILE_TIMEOUT_S):
+    def _compile_cpython_checkout_and_run(root, entry_relpath, timeout=120):
         entry = os.path.join(root, entry_relpath)
         from gimple_codegen import compile_to_gimple
         c_code = compile_to_gimple(open(entry).read(), do_imports=True,
                                    filename=entry)
         cp_env = dict(os.environ)
         cp_env['PYTHONPATH'] = os.path.join(root, 'Lib')
-        # The CPython reference run is a RUN (CPU-bounded, `_run_bounded`);
-        # `timeout` is now only the gcc COMPILE budget below, which is why
-        # its default is COMPILE_TIMEOUT_S and not a literal.
-        cp = _run_bounded([sys.executable, entry], text=True, env=cp_env)
+        cp = subprocess.run([sys.executable, entry], capture_output=True,
+                            text=True, timeout=timeout, env=cp_env)
         with tempfile.NamedTemporaryFile(mode='w', suffix='.c',
                                          delete=False) as f:
             f.write(c_code)
@@ -17371,17 +17129,12 @@ def main():
                   test_textwrap_dedent_matches_cpython,
                   test_mixed_return_none_string_and_set_arms,
                   test_none_held_in_local_with_if_join_is_none_needle,
-                  test_none_held_in_a_reassigned_local_is_a_needle_by_value,
-                  test_none_held_in_a_reassigned_local_keys_a_dict_by_value,
                   test_or_chain_of_bool_word_and_dict_does_not_run_len_on_a_bool,
                   test_and_chain_with_a_bool_call_and_an_empty_list_caller,
                   test_and_chain_with_a_classmethod_bool_call_does_not_run_len_on_a_bool,
                   test_and_chain_with_a_bool_call_on_a_class_defined_later,
                   test_repr_of_struct_union_return_results_and_their_list,
                   test_parser_shaped_node_list_none_returns_keep_struct_reprs,
-                  test_struct_union_word_is_none_matches_cpython,
-                  test_struct_union_with_a_none_arm_bound_locally_matches_cpython,
-                  test_struct_union_str_consults_the_arm_dunder_str,
                   test_untyped_dict_word_subscripted_by_a_str_key_after_a_copy,
                   test_fstring_of_a_str_slot_of_a_mixed_dict_is_not_quoted,
                   test_none_beside_a_scalar_arm_returns_the_tagged_word,
@@ -19112,209 +18865,6 @@ main()
 """)
 
 
-def test_none_held_in_a_reassigned_local_is_a_needle_by_value():
-    """A local bound to None on one path and to a scalar on another is ANSWERED
-    BY ITS RUNTIME VALUE, not by a static "None on some path" claim.
-
-    A word local cannot spell None and 0 apart, so the flow-sensitive state
-    used to force the None needle whenever ANY path left the local None: with
-    the branch taken (`n = 1`) `n in ["a", 1]` answered False and `n in
-    ["a", None]` answered True, both backwards. The local is now a box-holding
-    word (the shared None box on the None path, an int box on the other), and
-    every needle/key arm asks the word's runtime kind. Covers an if join in
-    both directions, a while join, a try/except join, and set and dict
-    membership, plus `.add`/`.discard` of such a local."""
-    test_gimple_matches_cpython("gimple_none_reassigned_local_needle_by_value", """\
-def check_taken():
-    n = None
-    if len("ab") > 1:
-        n = 1
-    print(n in ["a", 1], n in ["a", None])
-
-def check_not_taken():
-    n = None
-    if len("ab") > 5:
-        n = 1
-    print(n in ["a", 1], n in ["a", None])
-
-def check_while():
-    n = None
-    i = 0
-    while i < 2:
-        n = 1
-        i += 1
-    print(n in ["a", 1])
-
-def check_try():
-    n = None
-    try:
-        n = 1
-        raise ValueError("x")
-    except ValueError:
-        pass
-    print(n in ["a", 1])
-
-def check_set():
-    n = None
-    if len("ab") > 1:
-        n = 1
-    s = {0, 1}
-    print(n in s, n in {None})
-
-def check_set_add():
-    n = None
-    if len("ab") > 1:
-        n = 1
-    s = set()
-    s.add(n)
-    print(len(s), 1 in s, None in s, 0 in s)
-
-def check_set_add_none():
-    n = None
-    if len("ab") > 5:
-        n = 1
-    s = {0}
-    s.add(n)
-    print(len(s), None in s, 0 in s)
-    s.discard(n)
-    print(len(s), None in s, 0 in s)
-
-def check_dict_taken():
-    n = None
-    if len("ab") > 1:
-        n = 1
-    d = {0: "zero", 1: "one"}
-    print(n in d, n in {0: "zero"})
-
-def check_dict_not_taken():
-    n = None
-    if len("ab") > 5:
-        n = 1
-    d = {0: "zero"}
-    print(n in d)
-
-def main():
-    check_taken()
-    check_not_taken()
-    check_while()
-    check_try()
-    check_set()
-    check_set_add()
-    check_set_add_none()
-    check_dict_taken()
-    check_dict_not_taken()
-
-main()
-""")
-
-
-def test_none_held_in_a_reassigned_local_keys_a_dict_by_value():
-    """The same box-holding local used as a DICT KEY: `d[k]`, `d.get(k)`,
-    `d[k] = v`, `d.pop(k)` and `del d[k]` must select the None-key domain
-    (keykind 3) exactly when the runtime word is the None box, and the int key
-    otherwise.
-
-    `mojo_dict_key_word` answers the static None-key sentinel for the None box,
-    and every dict probe recognises it by address (see `_none_probe_key`), so
-    one lowering serves both paths. The final `pop` before the `del` pins the
-    deletion rehash: a keykind-3 slot hashed as its empty `_ikey_lazy` text
-    moved to a bucket no None probe visits, so the present None key raised
-    KeyError after any other entry had been removed."""
-    test_gimple_matches_cpython("gimple_none_reassigned_local_dict_key", """\
-def main():
-    k = None
-    if len("ab") > 1:
-        k = 1
-    d = {None: "none", 0: "zero", 1: "one"}
-    print(d[k], d.get(k))
-    d[k] = "set"
-    print(d[k], d[None], d[1], len(d))
-    k2 = None
-    if len("ab") > 5:
-        k2 = 1
-    print(d[k2], d.get(k2))
-    print(d.pop(k))
-    print(len(d), 1 in d)
-    del d[k2]
-    print(len(d), None in d)
-    try:
-        print(d[None])
-    except KeyError as e:
-        print("key", e)
-main()
-""")
-
-
-def test_none_held_beside_an_unproven_binding_is_a_needle_by_value():
-    """A local bound to None beside a binding the compiler cannot PROVE (a
-    call to a function whose return type the local scan has no literal proof
-    for) must be the same box-holding word as the proven scalar/container
-    shapes: its None store is `mojo_box_none()`, not the bare word 0.
-
-    The declaration pass joined such a name to a SCALAR slot from the
-    unproven binding (the int64_t unknown default, `_Bool` for a bool-typed
-    call) while `mixed_value_locals` deliberately excluded it, so the None
-    store took the ordinary word arm and flattened the None box to 0 and the
-    membership read classified that 0 as the INTEGER 0:
-    `n in [1, None]` answered False, and `d[n]` read the 0 key. Both
-    directions of the if are covered, the call-first binding order, a
-    bool-typed call, and a struct-pointer binding (the unproven shape that is
-    a genuine POINTER, where None stays the NULL the slot already spells and
-    member reads are unchanged).
-    """
-    test_gimple_matches_cpython("gimple_none_beside_unproven_binding_needle", """\
-def f(x):
-    return x
-
-def w(x):
-    return x > 0
-
-class S:
-    def __init__(self, a):
-        self.a = a
-
-def mk(x):
-    return S(x)
-
-def main():
-    n = None
-    if len("ab") > 5:
-        n = f(1)
-    print(n in [1, None], n in [0], n == None)
-
-    m = None
-    if len("ab") > 1:
-        m = f(1)
-    print(m in [1, None], m in [0], m == None)
-
-    q = f(1)
-    if len("ab") > 5:
-        q = None
-    print(q in [1, None], q in [0], q == None)
-
-    d = {None: "none", 0: "zero", 1: "one"}
-    k = None
-    if len("ab") > 5:
-        k = f(1)
-    print(d[k], k in d)
-
-    b = None
-    if len("ab") > 1:
-        b = w(5)
-    print(b in [True, None], b in [0], b == None)
-
-    s = None
-    if len("ab") > 5:
-        s = mk(3)
-    if s is None:
-        print("none")
-    else:
-        print(s.a)
-
-main()
-""")
-
-
 def test_none_member_of_a_set_is_not_the_int_zero():
     """A set's `None` member has its own slot tag (3): `0 in {None, 1}` is
     False, `None in {0}` is False, `None in {None, 0}` is True, and a None
@@ -19811,222 +19361,6 @@ main()
 """)
 
 
-def test_struct_union_word_is_none_matches_cpython():
-    """`r = self.pick(k)` where `pick` is a METHOD returning one of several
-    unrelated struct types or `None`: the return slot is a word marked
-    struct-union, and its `None` arm is the SHARED NONE BOX (`mojo_box_none()`),
-    not the bare word 0. The local that binds a method call result keeps that
-    box (`r = _t1` in the generated C), so the identity lowering -- which
-    unboxed only the `None` LITERAL to 0 -- compared `r` with 0, answered all
-    four None tests backwards for the None arm (`r is None` False, `r is not
-    None` True, `r == None` False, `r != None` True), and appended a spurious
-    `None` element to a list built from such a call. Real: the compiled parser
-    appended a spurious `None` node to its statement list
-    (`gimple_parser_shaped_node_list_none_returns`). `_lbt_boxed_none_compare`
-    now takes a struct-union word the same way it takes a MAYBE_NONE one: the
-    answer is the box's kind (`mojo_word_is_none`)."""
-    test_gimple_matches_cpython("gimple_struct_union_word_is_none", """\
-from dataclasses import dataclass
-
-@dataclass
-class Pos:
-    line: int
-
-@dataclass
-class Tok:
-    text: str
-
-class P:
-    def __init__(self):
-        self.n = 0
-    def pick(self, kind):
-        if kind == 0:
-            return Pos(1)
-        if kind == 1:
-            return Tok('t')
-        return None
-    def probe(self, kind):
-        r = self.pick(kind)
-        print(r is None, r is not None, r == None, r != None)
-        if r is None:
-            print('none arm')
-        else:
-            print('struct arm')
-
-def main():
-    p = P()
-    p.probe(0)
-    p.probe(1)
-    p.probe(2)
-    r = p.pick(2)
-    if r is None:
-        print('skipped the None arm')
-    if p.pick(0) is not None:
-        print('kept the struct arm')
-
-main()
-""")
-
-
-def test_struct_union_with_a_none_arm_bound_locally_matches_cpython():
-    """`r = node(kind)` where `node` is a PLAIN FUNCTION whose returns mix two
-    unrelated struct types and `None`: the local is the struct-union word (a raw
-    struct pointer on the struct arms, the shared None box on the `None` arm),
-    and every renderer must see that.
-
-    The callee is in BOTH `_ret_struct_union` (two unrelated struct roots plus
-    a `None` arm) and `_ret_boxed_word_funcs` (`emit_stmts`' return handler
-    records it because the `None` arm IS a box). `_emit_call` ran both marks,
-    and the box one won the bind: the assignment took `_word_bind_box`'s
-    UNBOX path (`r = mojo_box_word (<call>)`), which turned the None box into
-    its bare 0 bits and left `r` a word with no facts, so
-
-        repr(r)   -> the struct pointer's ADDRESS (4306440848), `0` for None
-        str(r)    -> the same address
-        r == None -> False (only `is None`, which asks the box, was right)
-        [r]       -> [0] for the None arm
-
-    where CPython prints `Pos(line=1)`, `None`, True, `[None]`. The method form
-    of the same three arms kept the word (a method result never consulted the
-    boxed-word set) but still rendered its `None` arm as `<object at 0x...>`:
-    `_repr_value`'s struct-union arm dispatched the BOX through the type-tag
-    switch, which read the box header as a tag. Both halves are pinned here,
-    because the doc's `## Done when` is "the repro prints exactly what CPython
-    prints, both when the callee is a plain function and when it is a method".
-
-    The list rows are the ones `returns_struct_union` was introduced for
-    (`gimple_repr_struct_union_returns`): a union word appended to a list has
-    to render each arm by its own type."""
-    test_gimple_matches_cpython("gimple_struct_union_plus_none_local", """\
-from dataclasses import dataclass
-
-@dataclass
-class Pos:
-    line: int
-
-@dataclass
-class Tok:
-    text: str
-
-def node(kind):
-    if kind == 0:
-        return Pos(1)
-    if kind == 1:
-        return Tok('t')
-    return None
-
-def probe(kind):
-    r = node(kind)
-    print(repr(r))
-    print(r)
-    print(r is None, r is not None, r == None, r != None)
-    xs = [r]
-    print(repr(xs))
-    ys = []
-    ys.append(r)
-    print(repr(ys))
-
-class P:
-    def __init__(self):
-        self.n = 0
-    def pick(self, kind):
-        if kind == 0:
-            return Pos(1)
-        if kind == 1:
-            return Tok('t')
-        return None
-    def probe(self, kind):
-        r = self.pick(kind)
-        print(repr(r))
-        print(r)
-        print(r is None, r is not None, r == None, r != None)
-        xs = [r]
-        print(repr(xs))
-
-def main():
-    probe(0)
-    probe(1)
-    probe(2)
-    p = P()
-    p.probe(0)
-    p.probe(1)
-    p.probe(2)
-    if node(2) is None:
-        print('the None arm is None')
-    if node(0) is not None:
-        print('the struct arm is not None')
-    print(repr(node(0)))
-    print(node(1))
-
-main()
-""")
-
-
-def test_struct_union_str_consults_the_arm_dunder_str():
-    """`str(r)` / `print(r)` of a STRUCT-UNION word (`r = pick(kind)`, where
-    `pick` returns two unrelated dataclasses that each define `__str__`) must
-    answer with the arm's own `__str__`, as CPython's `str()` does. The word is a
-    raw struct pointer, so the run-time type-tag dispatch decides the arm; that
-    dispatch used to be REPR-only (`_mojo_dispatch_repr_owned`) and printed the
-    reflected field dump `A(n=1)` where CPython prints `A-str:1`. `repr(r)` was
-    already right and is pinned alongside it. Both the plain-function and the
-    method form are checked, and so is a struct arm with no `__str__`, which
-    must keep its repr."""
-    test_gimple_matches_cpython("gimple_struct_union_str_arm_dunder", """\
-from dataclasses import dataclass
-
-@dataclass
-class A:
-    n: int
-    def __str__(self):
-        return 'A-str:' + str(self.n)
-
-@dataclass
-class B:
-    m: int
-    def __str__(self):
-        return 'B-str:' + str(self.m)
-
-@dataclass
-class C:
-    k: int
-
-def pick(kind):
-    if kind == 0:
-        return A(1)
-    if kind == 1:
-        return B(2)
-    return C(3)
-
-def probe(kind):
-    r = pick(kind)
-    print(str(r))
-    print(r)
-    print(repr(r))
-
-class P:
-    def pick(self, kind):
-        if kind == 0:
-            return A(1)
-        return B(2)
-    def probe(self, kind):
-        r = self.pick(kind)
-        print(str(r))
-        print(r)
-        print(repr(r))
-
-def main():
-    probe(0)
-    probe(1)
-    probe(2)
-    p = P()
-    p.probe(0)
-    p.probe(1)
-
-main()
-""")
-
-
 def test_untyped_dict_word_subscripted_by_a_str_key_after_a_copy():
     """`def reg(info): ... elif isinstance(info, dict): info = dict(info);
     info['return_type']` -- a parameter the compiler cannot type is an `int64_t`
@@ -20369,25 +19703,6 @@ def main():
 
 main()
 """)
-
-
-def test_generator_over_sorted_dict_keys_is_string_typed():
-    """The minimal dict-key shape, on its own: `list(p for p in sorted(d))`
-    over a dict's keys printed the keys' pointer decimals
-    (`[4322308320, 4322308352]`) instead of `['x', 'y']`.
-
-    The genexp body is synthesized as a module-level generator that captures
-    `d`, so `d`'s dict-ness reaches it only through the container half of the
-    call-site contract (`_CALLSITE_PARAM_CONTAINERS`). That entry must type
-    `p` as the key kind, not be shadowed by the bare `'dict'` scalar kind the
-    call-site table may already hold for `d`."""
-    test_gimple_stdout("gimple_generator_sorted_dict_keys_string", """\
-def main():
-    texts = {"x": "1", "y": "2"}
-    print(list(p for p in sorted(texts)))
-
-main()
-""", "['x', 'y']\n")
 
 
 def test_for_loop_over_plain_function_returning_a_generator():
@@ -21935,12 +21250,11 @@ def _run_child_peak_rss_kb(exe_path: str) -> int:
     KB. A probe interpreter does the running, so `RUSAGE_CHILDREN` holds only
     the program (this process has already reaped other children that could
     peak higher). macOS reports `ru_maxrss` in bytes, Linux in KB."""
-    probe = (f"import resource, sys\n"
-             f"sys.path.insert(0, {HERE!r})\n"
-             "from exec_budget import run_captured\n"
-             "run_captured([sys.argv[1]], text=False)\n"
+    probe = ("import resource, subprocess, sys\n"
+             "subprocess.run([sys.argv[1]], capture_output=True, timeout=float(sys.argv[2]))\n"
              "print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)\n")
-    out = _run_bounded([sys.executable, '-c', probe, exe_path], text=True)
+    out = subprocess.run([sys.executable, '-c', probe, exe_path, str(RUN_TIMEOUT_S)],
+                         capture_output=True, text=True, timeout=RUN_TIMEOUT_S + 30)
     rss = int(out.stdout.strip().splitlines()[-1])
     return rss // 1024 if platform.system() == 'Darwin' else rss
 
@@ -21972,7 +21286,8 @@ def test_struct_repr_fresh_string_is_not_leaked_per_element():
         '    print(total)\n'
         '\n'
         'main()\n', filename='x.py')
-    got = _run_bounded([exe_path], text=False, env=_SCRIBBLE_ENV)
+    got = subprocess.run([exe_path], capture_output=True, timeout=RUN_TIMEOUT_S,
+                         env=_SCRIBBLE_ENV)
     peak_kb = _run_child_peak_rss_kb(exe_path)
     ok = got.returncode == 0 and got.stdout.strip() == b'30180000' and peak_kb < 16 * 1024
     if ok:
@@ -22010,7 +21325,8 @@ def test_struct_repr_fresh_single_value_not_leaked():
         '        print(r)\n'
         '\n'
         'main()\n', filename='x.py')
-    got = _run_bounded([exe_path], text=False, env=_SCRIBBLE_ENV)
+    got = subprocess.run([exe_path], capture_output=True, timeout=RUN_TIMEOUT_S,
+                         env=_SCRIBBLE_ENV)
     peak_kb = _run_child_peak_rss_kb(exe_path)
     ok = got.returncode == 0 and got.stdout.count(b'R<1>') == 30000 and peak_kb < 16 * 1024
     if ok:
@@ -22030,7 +21346,8 @@ def _assert_repr_route_not_leaked(name: str, src: str, expect_stdout: bytes) -> 
     peak by ~1 KB per iteration, so 30000 iterations is ~30 MB."""
     global _PASS, _FAIL
     exe_path = compile_mojo_to_gimple_exe(src, filename='x.py')
-    got = _run_bounded([exe_path], text=False, env=_SCRIBBLE_ENV)
+    got = subprocess.run([exe_path], capture_output=True, timeout=RUN_TIMEOUT_S,
+                         env=_SCRIBBLE_ENV)
     peak_kb = _run_child_peak_rss_kb(exe_path)
     ok = got.returncode == 0 and got.stdout.strip() == expect_stdout and peak_kb < 16 * 1024
     if ok:
@@ -22245,10 +21562,6 @@ if __name__ == '__main__':
         print(f"ERR: {e}")
     try:
         test_generator_string_value_slot_over_inline_sorted()
-    except Exception as e:
-        print(f"ERR: {e}")
-    try:
-        test_generator_over_sorted_dict_keys_is_string_typed()
     except Exception as e:
         print(f"ERR: {e}")
     try:

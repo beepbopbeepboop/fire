@@ -34,7 +34,6 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from exec_budget import SWEEP_TIMEOUT_S, run_captured  # noqa: E402
 RUNTIME = os.path.join(HERE, 'runtime')
 TMP = os.path.join(HERE, '.tmp')
 
@@ -112,10 +111,10 @@ def _run_program(c, name):
     r = subprocess.run(
         [build_config.find_gcc(), '-fgimple', '-I' + RUNTIME, '-o', exe,
          c_file, os.path.join(RUNTIME, 'fire_runtime.c')],
-        capture_output=True, text=True, timeout=SWEEP_TIMEOUT_S)
+        capture_output=True, text=True, timeout=900)
     assert r.returncode == 0, (
         'gcc/link rejected the generated C:\n' + r.stderr[-3000:])
-    p = run_captured([exe],  text=True)
+    p = subprocess.run([exe], capture_output=True, text=True, timeout=60)
     assert p.returncode == 0, (p.returncode, p.stderr[-2000:])
     return p.stdout
 

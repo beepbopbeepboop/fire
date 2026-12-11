@@ -17,14 +17,12 @@ module's `instantiate()`.
 import hashlib
 import json
 import os
-import platform
 import re
 import tempfile
 import subprocess
 import sys
 
 import cas
-import target_arch
 from build_config import find_gcc, find_gxx
 from gimple_codegen import GimpleGen
 from fire_compiler import py_tokenize, Parser
@@ -1219,86 +1217,7 @@ _RECEIVER_MODS = frozenset(
      'borrowed', 'borrow', 'delete'})
 
 
-def _instance_target(arch) -> str:
-    """The canonical FOREIGN arch `arch` names, or '' for the host / unset.
-
-    Returning '' for the host is what keeps the host path byte-identical: the
-    toolchain and object verification below are no-ops for it, so `compile_fn`
-    and `instantiate` compute exactly the keys and run exactly the compiles they
-    did before a target existed. Every artifact check compares in ONE spelling
-    (`target_arch.normalize_arch`, which folds `aarch64`/`arm64` and
-    `amd64`/`x86_64`)."""
-    if not arch:
-        return ''
-    want = target_arch.normalize_arch(arch)
-    return '' if want == target_arch.normalize_arch(None) else want
-
-
-def _object_toolchain(gcc, arch=None) -> tuple:
-    """(driver, object flags, C++ flags) for an elaborated instance built for `arch`.
-
-    The host answer is `(gcc, _OBJ_FLAGS, _CPP_FLAGS)` — exactly what every call
-    used before this existed — so host CAS keys and argv do not move. A foreign
-    target goes through `build_stdlib_dylib._module_toolchain_for`, the same
-    seam `build()` uses for module objects, so an instance object and the
-    module objects around it are compiled by the same MEASURED driver for the
-    target arch:
-
-    * gimple path — the seam's module flags carry `-fgimple`, which is what
-      makes them the gimple path's flags by definition: the answer is
-      today's, this module's `_OBJ_FLAGS`/`_CPP_FLAGS` plus the target flags
-      under the driver `gimple_driver_for` measured for `arch`.
-    * clang fallback — no `-fgimple` in the seam's flags: on this host
-      `gcc-mp-15` accepts `-arch x86_64` and emits an arm64 object while
-      `/usr/bin/gcc` rejects `-fgimple`, so the seam measured Apple clang
-      instead. The C side takes `build_stdlib_dylib.clang_module_flags` —
-      the ONE clang flag definition — minus `-D__MOJO_STDLIB_MODE__`, the
-      one flag this module's tuples have never carried (an instance unit is
-      not a stdlib-mode unit; its host flags say so). The C++ side keeps
-      `_CPP_FLAGS` plus the target flags: C++ never carried `-fgimple`, and
-      its driver was already the measured `toolchain_for` one at the compile
-      site in `instantiate`.
-
-    Either way a wrong-arch object is never published under a foreign key:
-    the seam refuses naming the target when nothing can target it,
-    `_target_extra_flags` keeps its own refusal off Darwin, and
-    `_verify_object_target` reads the arch back out of every object before
-    publication. `build_stdlib_dylib` is imported INSIDE the function: it
-    imports `gimple_codegen`, which imports this module, so a module-level
-    import would be a cycle."""
-    extra = _target_extra_flags(arch)
-    if not extra:
-        return gcc, _OBJ_FLAGS, _CPP_FLAGS
-    import build_stdlib_dylib as _bsd
-    driver, module_flags = _bsd._module_toolchain_for(
-        _instance_target(arch), gcc)
-    if '-fgimple' in module_flags:
-        return driver, _OBJ_FLAGS + extra, _CPP_FLAGS + extra
-    clang_flags = tuple(
-        f for f in _bsd.clang_module_flags(_instance_target(arch))
-        if f != '-D__MOJO_STDLIB_MODE__')
-    return driver, clang_flags, _CPP_FLAGS + extra
-
-
-def _verify_object_target(path: str, arch=None) -> None:
-    """Refuse an instance object that came out for the wrong architecture.
-
-    The compile says which `-arch` it was given; the artifact is what decides.
-    `build_stdlib_dylib._arch_or_die` reads the arch back out of the file (the
-    same check module objects get), so a driver that silently ignored the flag
-    cannot put a host object on a foreign link line — and this runs inside the
-    CAS `build()` closure, before the bytes are returned for publication, so the
-    wrong-arch object never reaches the CAS under the foreign key. The host path
-    is a no-op: the host is what the driver emits."""
-    tgt = _instance_target(arch)
-    if not tgt:
-        return
-    import build_stdlib_dylib as _bsd
-    _bsd._arch_or_die(path, tgt, 'generic-instance object')
-
-
-def compile_fn(fn_src: str, gcc: str = None, prelude_text: str = '',
-               arch: str = None) -> tuple:
+def compile_fn(fn_src: str, gcc: str = None, prelude_text: str = '') -> tuple:
     """Compile a concrete (non-generic) single-`fn` source to a CAS-cached object,
     keyed by its content. Used for overload instances (slice 4). Returns
     (object_path, hit).
@@ -1309,33 +1228,25 @@ def compile_fn(fn_src: str, gcc: str = None, prelude_text: str = '',
     generic's can, and this unit carries it otherwise (measured: an overload
     body reading `comptime BIAS = 3` emitted `x + 0`). Folded into the key
     only when it is non-empty, so every overload whose home module supplies
-    nothing keeps its exact key and cached object.
-
-    `arch` is the target the object is FOR (None/unset = the host), exactly as
-    for `instantiate`: an overload instance is a real object on the dylib's link
-    line, so a foreign build must not link a host-arch one. The host path keeps
-    the same driver, flags and key."""
+    nothing keeps its exact key and cached object."""
     gcc = gcc or find_gcc()
-    gcc, objflags, _cppflags = _object_toolchain(gcc, arch)
     m = re.search(r'\b(?:fn|def)\s+(\w+)', fn_src)
     name = m.group(1) if m else 'fn'
     key = cas.instantiation_key(
-        fn_src, {'__fn__': name}, None, gcc, objflags,
+        fn_src, {'__fn__': name}, None, gcc, _OBJ_FLAGS,
         extra=(('comptime_v1', prelude_text) if prelude_text else None))
     unit = prelude_text + fn_src
 
     def build():
         # The unit exports exactly `name` (the overload's own symbol): no module
         # qualifier and no overload suffix are added on top of it.
-        gen = GimpleGen(emit_entry_points=False, module_name=name, no_mangle=(name,),
-                        arch=arch)
+        gen = GimpleGen(emit_entry_points=False, module_name=name, no_mangle=(name,))
         c = gen.gen_module(Parser(py_tokenize(unit)).parse_module())
         wd = tempfile.mkdtemp(prefix='mojo_ovl_')
         cf, of = os.path.join(wd, name + '.c'), os.path.join(wd, name + '.o')
         with open(cf, 'w') as f:
             f.write(c)
-        subprocess.run([gcc, *objflags, '-c', '-o', of, cf], check=True)
-        _verify_object_target(of, arch)
+        subprocess.run([gcc, *_OBJ_FLAGS, '-c', '-o', of, cf], check=True)
         with open(of, 'rb') as f:
             return f.read()
 
@@ -1366,31 +1277,7 @@ def _instance_import_modules(import_text: str) -> list:
     return out
 
 
-def _target_extra_flags(arch) -> tuple:
-    """The flags that move an object compile to `arch`, beyond the host's.
-
-    `()` for `arch=None` and for the host's own arch, so every key and argv
-    that has no foreign target is exactly the one it was before the target
-    existed. A foreign arch on Darwin adds `-arch <arch>` (the same rule
-    `build_stdlib_dylib` uses for the dylib). A foreign arch OFF Darwin is
-    refused: `arch_flags` is empty there, and an empty tuple would build the
-    HOST's object under a key that claims the foreign target.
-    """
-    if arch is None:
-        return ()
-    want = target_arch.normalize_arch(arch)
-    if want == target_arch.normalize_arch(None):
-        return ()
-    if platform.system() != 'Darwin':
-        raise ValueError(
-            f"monomorphize: cannot build generic instances for {want!r} on "
-            f"{platform.system()}: only the host architecture is supported "
-            f"off Darwin")
-    return target_arch.arch_flags(arch)
-
-
-def _instance_module_object(gen, module: str, gcc: str, flags: tuple,
-                            arch=None):
+def _instance_module_object(gen, module: str, gcc: str):
     """The CAS object for `module` compiled STANDALONE, or None.
 
     An isolated instantiation unit carries only its home module's import LINES,
@@ -1410,12 +1297,7 @@ def _instance_module_object(gen, module: str, gcc: str, flags: tuple,
 
     `build_stdlib_dylib` is imported INSIDE the builder: it imports
     `gimple_codegen`, which imports this module, so a module-level import would
-    be a cycle.
-
-    `arch` is the target this object is FOR, exactly as for the instance object
-    that links it: the caller passes the same measured driver and flags, and
-    the object is read back the same way, so a host-arch module object cannot
-    reach a foreign link line either."""
+    be a cycle."""
     src_path = ''
     src_text = ''
     try:
@@ -1427,49 +1309,22 @@ def _instance_module_object(gen, module: str, gcc: str, flags: tuple,
     try:
         key = cas.instantiation_key(
             'instance-module-object\x1f' + module + '\x1f' + str(src_path),
-            {}, None, gcc, flags)
+            {}, None, gcc, _OBJ_FLAGS)
     except Exception:
         return None
     if key in _INSTANCE_MODULE_OBJECTS:
-        _memo = _INSTANCE_MODULE_OBJECTS[key]
-        if not _memo:
-            return None
-        # The memoised module object's OWN dependencies ride along on
-        # every call: a different unit gen may link this object next, and
-        # its `_link_objects` is where the caller records link needs.
-        for _d in _memo[1]:
-            if _d and _d != _memo[0] and _d not in gen._link_objects:
-                gen._link_objects.append(_d)
-        return _memo[0]
-
-    _deps_box: dict = {}
+        return _INSTANCE_MODULE_OBJECTS[key] or None
 
     def build():
         import build_stdlib_dylib as _bsd
         _c = _bsd.compile_module_to_c(src_text, src_path,
-                                      module.replace('.', '_'),
-                                      arch=getattr(gen, '_target_arch', None))
-        # The objects THIS module's elaborated generic calls produced
-        # (`compile_module_to_c` records its gen's `_link_objects` in
-        # `_LAST_INSTANCE_OBJECTS`): the module object only DECLARES those
-        # callees (`std.sys._build`'s `is_defined["DEBUG"]()` instance and
-        # kin), so without recording them here the object links against
-        # symbols nothing on the caller's link line defines — measured:
-        # `_is_defined_4_name_17__...DEBUG...` undefined from
-        # `_std_sys__build_is_debug_build` in the prelude-`sort` program,
-        # one level below the instance whose TU recorded the module
-        # object. Recorded as a `.links` sidecar under the same key,
-        # exactly as `instantiate` records a unit's own dependencies, so
-        # a cache hit can hand them back without recompiling.
-        _deps_box['links'] = json.dumps(
-            list(_bsd._LAST_INSTANCE_OBJECTS or [])).encode()
+                                      module.replace('.', '_'))
         _wd = tempfile.mkdtemp(prefix='mojo_modobj_')
         _cf = os.path.join(_wd, 'm.c')
         _of = os.path.join(_wd, 'm.o')
         with open(_cf, 'w') as _f:
             _f.write(_c)
-        subprocess.run([gcc, *flags, '-c', '-o', _of, _cf], check=True)
-        _verify_object_target(_of, arch)
+        subprocess.run([gcc, *_OBJ_FLAGS, '-c', '-o', _of, _cf], check=True)
         with open(_of, 'rb') as _f:
             return _f.read()
 
@@ -1478,25 +1333,7 @@ def _instance_module_object(gen, module: str, gcc: str, flags: tuple,
     except Exception:
         _INSTANCE_MODULE_OBJECTS[key] = ''
         return None
-    if _hit and cas.lookup(key, '.links') is None:
-        # Built before the sidecar existed (or a crash between the two
-        # publishes): rebuild once to learn the dependency list, leaving
-        # the object itself published by the same build.
-        _path = cas.publish(key, '.o', build())
-    if 'links' in _deps_box:
-        cas.publish(key, '.links', _deps_box['links'])
-    _deps: tuple = ()
-    _lpath = cas.lookup(key, '.links')
-    if _lpath is not None:
-        try:
-            with open(_lpath, 'rb') as _f:
-                _deps = tuple(str(x) for x in json.loads(_f.read().decode()))
-        except Exception:
-            _deps = ()
-    for _d in _deps:
-        if _d and _d != _path and _d not in gen._link_objects:
-            gen._link_objects.append(_d)
-    _INSTANCE_MODULE_OBJECTS[key] = (_path, _deps)
+    _INSTANCE_MODULE_OBJECTS[key] = _path
     return _path
 
 
@@ -1531,8 +1368,7 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
                 renames: list = None, conformance_bases: dict = None,
                 origin_module: str = None, generic_paths: dict = None,
                 links_out: list = None, import_text: str = '',
-                generic_struct_paths: dict = None,
-                arch: str = None) -> tuple:
+                generic_struct_paths: dict = None) -> tuple:
     """Instantiate template_src for type_args, via the shared CAS.
     Returns (mangled_name, object_path_or_None, hit, cpp_object_path_or_None)
     — both object results are PATHS into the CAS (cas.get_or_build's own
@@ -1571,23 +1407,10 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
     materialize them instead of erasing each mention to its builtin C type (an
     erased `Span[Int, MutOrigin]` parameter kept the unqualified
     `Span_unsafe_ptr` call and nothing defined it; part 5 of
-    the prelude-`sort` instance-chain work). Registered on the unit's generator
+    CODEGEN_prelude_sort_is_not_resolved). Registered on the unit's generator
     before it compiles, and folded into the CAS key with their source digests —
     the same reasoning as `_sibling_fingerprints`, because a changed struct
     source changes the unit's meaning without changing its text.
-
-    `arch` is the TARGET architecture the instance's objects are built for
-    (`target_arch.normalize_arch` spelling; None means the host). The host arch
-    and None produce exactly the flags and key they always did. A foreign arch
-    selects the driver `build_stdlib_dylib._module_toolchain_for` MEASURED
-    for that arch (`_object_toolchain`: the gimple driver where one can
-    target it, else the measured clang fallback with its flag set), adds the
-    target flags to every object compile this call makes (the unit's object,
-    its `.cpp.o`, and each sibling-module object it links), reads each emitted
-    object's arch back (`_verify_object_target`) before it can be published,
-    and is folded into the CAS key, so a foreign object never shares an entry
-    with the host's and a host object can never be served for a foreign
-    target.
 
     `cpp_object_path` is non-None exactly when the instantiated template
     contains a nested `async def`/generator this codegen compiles to a real
@@ -1616,13 +1439,6 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
     see bugs/CODEGEN_comptime_bracket_parametrized_function_calls_
     silently_wrong.md's test_tracing.mojo analysis)."""
     gcc = gcc or find_gcc()
-    # The target: `_object_toolchain` returns exactly `(gcc, _OBJ_FLAGS,
-    # _CPP_FLAGS)` for the host/None (so the key and argv are unchanged), and
-    # for a foreign arch the driver `_module_toolchain_for` measured (gimple
-    # where one targets it, else the clang fallback) plus the matching flag
-    # set. `_instance_target`/`_verify_object_target` read the target back
-    # out of the object before it can be published under the foreign key.
-    gcc, _obj_flags, _cpp_flags = _object_toolchain(gcc, arch)
     # Check where clause constraints before instantiation
     try:
         import elaborate as _elab
@@ -1716,7 +1532,7 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
         _nested_extra = (_nested_extra, ('imports', import_text))
         concrete = import_text + concrete
     key = cas.instantiation_key(template_src, type_args, comptime_args, gcc,
-                                _obj_flags, extra=_nested_extra)
+                                _OBJ_FLAGS, extra=_nested_extra)
 
     _log = os.environ.get('MOJO_ELAB_LOG')
     if _log:
@@ -1805,8 +1621,7 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
         # cannot see it. The top-level function needs no qualifier either and
         # is protected by `no_mangle` below, so `''` changes nothing about it
         # (`empty_Int` measures identical before and after).
-        gen = GimpleGen(emit_entry_points=False, module_name='', no_mangle={mangled},
-                        arch=arch)
+        gen = GimpleGen(emit_entry_points=False, module_name='', no_mangle={mangled})
         gen._current_filename = mfile
         # Compiling a monomorphized instantiation elaborates every method body
         # in the concrete struct, including `@__allow_legacy_custom_self_type`
@@ -1814,7 +1629,7 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
         # than this one. Those overloads often carry `comptime assert(False)`
         # / `constrained[False]` poison-pill guards that are correct when the
         # overload is selected but false-positive hard errors when compiled
-        # out of context here (diagnostics missing-validation work).
+        # out of context here (bugs/hard/DIAGNOSTICS_missing_validation_modular.md).
         # Mark the gen so the backend can suppress such inapplicable-overload
         # diagnostics without hiding real diagnostics in normal compilation.
         gen._is_elaborated_instantiation = True
@@ -1861,7 +1676,7 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
         # unit declares. Appended here, before the `.links` sidecar is written,
         # so the caller links them transitively like any other dependency.
         for _imod in _instance_import_modules(import_text):
-            _iobj = _instance_module_object(gen, _imod, gcc, _obj_flags, arch)
+            _iobj = _instance_module_object(gen, _imod, gcc)
             if _iobj and _iobj not in gen._link_objects:
                 gen._link_objects.append(_iobj)
         _links_data['links'] = json.dumps(list(gen._link_objects)).encode()
@@ -1869,7 +1684,7 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
         # identity of the generator that produced the list and its contents, so
         # a dependency that never reaches a caller can be followed from the unit
         # that was supposed to record it (part 5 of
-        # the prelude-`sort` link chain). Inert without the variable.
+        # CODEGEN_prelude_sort_is_not_resolved). Inert without the variable.
         if os.environ.get('MOJO_LINKS_DEBUG'):
             sys.stderr.write('BUILD %s gen=%s nobj=%d links=%r\n' % (
                 mangled[:36], hex(id(gen)), len(gen._link_objects),
@@ -1884,63 +1699,43 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
         # elaborates a struct into a constructor call) turned it into a
         # silently different program. See that function's own comment.
         #
-        # ...and a gcc killed by a signal is RETRIED, because this one step is
-        # the only impure thing in `elaborate_generic_struct` and it is impure
-        # in a way that has produced a one-off: on an 18-worker sweep every
-        # worker spawns gcc for every instantiation it needs, and a `gcc -c`
-        # killed by the OS is not the same failure as a `gcc -c` that rejected
-        # the source. The build is CONTENT-KEYED and DETERMINISTIC
-        # (`cas.instantiation_key` covers the template source, the type args,
-        # the gcc and the flags), so a rejection repeats exactly and a retry
-        # cannot turn a red into a green; it can only catch a transient. The
-        # loop below therefore stops at once on a positive exit.
+        # …and it is RETRIED, because this one step is the only impure thing
+        # in `elaborate_generic_struct` and it is impure in a way that has
+        # produced a one-off: on an 18-worker sweep every worker spawns gcc for
+        # every instantiation it needs, and a `gcc -c` that loses its output
+        # file to the OS is not the same failure as a `gcc -c` that rejected
+        # the source. A retry is defensible here precisely because the build is
+        # CONTENT-KEYED and DETERMINISTIC (`cas.instantiation_key` covers the
+        # template source, the type args, the gcc and the flags): a second
+        # attempt either succeeds — which is the transient, caught — or fails
+        # with the SAME stderr, which is a real defect and still raised. So the
+        # retry cannot turn a red into a green; it can only catch a signal.
         #
-        # Only a transient is retried: a child killed by a signal (negative
-        # returncode on POSIX). A positive exit is gcc REJECTING the source,
-        # which is deterministic — the retry reproduces the same stderr, so
-        # it only tripled the diagnostics ("attempt 2 of 3 ... error: ...")
-        # without catching anything (three `error:` lines on stderr for one
-        # defect, each followed by a build that still exited 0). Such a
-        # rejection is raised on the first attempt.
         # Every failed attempt's stderr is kept and printed with the final
-        # exception, so a retried transient is still visible.
+        # exception, so "it worked on the third try" is visible to whoever
+        # reads the next occurrence rather than being silently smoothed over.
         _OBJ_ATTEMPTS = 3
         _cc = None
         _seen_err: list = []
         for _attempt in range(_OBJ_ATTEMPTS):
-            _cc = subprocess.run([gcc, *_obj_flags, '-c', '-o', ofile, cfile],
+            _cc = subprocess.run([gcc, *_OBJ_FLAGS, '-c', '-o', ofile, cfile],
                                  capture_output=True, text=True)
             if _cc.returncode == 0:
                 break
-            _seen_err.append(f"attempt {_attempt + 1}: "
+            _seen_err.append(f"attempt {_attempt + 1} of {_OBJ_ATTEMPTS}: "
                              + (_cc.stderr or _cc.stdout or '<no output>')[-1200:])
-            if _cc.returncode > 0:
-                break
         if _cc.returncode != 0:
-            _tries = len(_seen_err)
             raise RuntimeError(
                 f"gcc -c failed for the monomorphized {mangled} "
-                f"(exit {_cc.returncode}, {_tries} attempt"
-                f"{'s' if _tries != 1 else ''}); generated C "
+                f"(exit {_cc.returncode}, {_OBJ_ATTEMPTS} attempts); generated C "
                 f"is at {cfile}\n" + '\n---\n'.join(_seen_err))
-        # Inside the build closure: a wrong-arch object must never be returned
-        # for publication under the foreign key.
-        _verify_object_target(ofile, arch)
         if gen.generated_cpp:
-            # The C++20 companion is a real link input too, so it follows the
-            # same target as the `.c` side: a foreign build needs a C++ driver
-            # that targets it, or the dylib carries a host-arch companion.
             gxx = find_gxx()
-            _tgt = _instance_target(arch)
-            if _tgt:
-                import build_stdlib_dylib as _bsd
-                gxx = _bsd.toolchain_for(_tgt)[1]
             cppfile = os.path.join(wd, _fname + '_async.cpp')
             cppofile = os.path.join(wd, _fname + '_async.o')
             with open(cppfile, 'w') as f:
                 f.write(gen.generated_cpp)
-            subprocess.run([gxx, *_cpp_flags, '-c', '-o', cppofile, cppfile], check=True)
-            _verify_object_target(cppofile, arch)
+            subprocess.run([gxx, *_CPP_FLAGS, '-c', '-o', cppofile, cppfile], check=True)
             with open(cppofile, 'rb') as f:
                 _cpp_bytes['data'] = f.read()
         with open(ofile, 'rb') as f:

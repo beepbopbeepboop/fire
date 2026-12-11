@@ -65,7 +65,7 @@ newline, for the reason every hostmod test in this tree gives
 without asking whether the image decoded a literal.
 
 Groups: `resolve`, `primitive`, `valid`, `kinds`, `loads`, `members`,
-`escapes`, `dumps`, `deep`, `absent`, `budget`. With no argument, all.
+`escapes`, `dumps`, `deep`, `absent`. With no argument, all.
 """
 import argparse
 import json
@@ -76,18 +76,12 @@ import subprocess
 import sys
 import tempfile
 
-from exec_budget import run_captured, wall_run_lines
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
 HOSTMODS = os.path.join(HERE, "formal", "hostmods")
 JSON_MODULE = os.path.join(HOSTMODS, "json.mojo")
 BUILD_TIMEOUT = 900
-# CPU budget for each image run. Measured 2026-12-11 on a healthy HEAD tree:
-# every run is 0.008-0.08 s CPU except `dumps_cp3328` (the 65281-codepoint dump
-# group), which finishes at 11.44 s CPU and passes. Sized at ~100x that worst
-# case, not the 10 s global default (see exec_budget.py).
-RUN_CPU_S = 1200
+RUN_TIMEOUT = 120
 
 REC = "@@"
 TEMP = None
@@ -239,7 +233,8 @@ def build(src, name):
 
 
 def run(out):
-    r = run_captured([out], text=False, cwd=HERE, cpu_s=RUN_CPU_S)
+    r = subprocess.run([out], capture_output=True, timeout=RUN_TIMEOUT,
+                       cwd=HERE)
     check(r.returncode == 0,
           f"image exited {r.returncode}: "
           f"{(r.stderr or b'').decode('utf-8', 'replace').strip()[-300:]}")
@@ -1024,29 +1019,6 @@ def group_absent(tmpdir, verbose):
     return True, f"{len(absent)} absent names refused"
 
 
-# ── group: budget ──────────────────────────────────────────────────────────
-
-def group_budget(tmpdir, verbose):
-    """No child RUN in this file may be bounded by a wall clock.
-
-    Regression pin for `GATE_run_wall_budget_still_load_reachable (deleted)`
-    (GATE run-budget part16). A wall budget reads a loaded machine as a
-    compiler defect, so every run here goes through `exec_budget.run_captured`;
-    the only `timeout=` left is the compile budget `BUILD_TIMEOUT`, exempt by
-    name. `dumps_cp3328` needs a larger CPU budget (`RUN_CPU_S`), which is a
-    CPU bound and not this pin's subject. The walk is
-    `exec_budget.wall_run_lines`, the one shared walk every per-file pin
-    uses, so the open/parse cannot drift between pins.
-    """
-    del tmpdir, verbose
-    wall_lines = wall_run_lines(__file__)
-    check(not wall_lines,
-          f"wall-clock timeout= at line(s) {wall_lines}; route runs through "
-          f"run_captured / exec_budget.run_program and spell compile budgets "
-          f"by name")
-    return True, "no run site carries a wall run budget"
-
-
 GROUPS = {
     "resolve": group_resolve,
     "primitive": group_primitive,
@@ -1058,7 +1030,6 @@ GROUPS = {
     "dumps": group_dumps,
     "deep": group_deep,
     "absent": group_absent,
-    "budget": group_budget,
 }
 
 

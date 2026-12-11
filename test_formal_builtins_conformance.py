@@ -101,12 +101,14 @@ import os
 import platform
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
 BUILD_TIMEOUT = 300
+RUN_TIMEOUT = 60
 BACKENDS = ("arm64", "x86_64")
 
 sys.path.insert(0, HERE)
@@ -115,7 +117,6 @@ sys.path.insert(0, HERE)
 # `test_formal_hostmods_conformance.py`'s reason: this file's cases are built and
 # run the same way that file's are, so a second driver is a second thing that can
 # disagree about what an image did.
-from exec_budget import run_captured  # noqa: E402
 from test_formal_dylib import (Failure, TestFailure, check, rosetta,  # noqa: E402
                                run_fire)
 
@@ -854,16 +855,12 @@ group(
         # `model.not_lowered_builtin_refusal`'s docstring applies to
         # `FOREIGN_ABI_BUILTINS`: a pre-pass claiming a name the emitter owns
         # would refuse a program the backend can answer.
-        # `chr(65)` of a LITERAL folds (pinned as an oracle row by
-        # `test_formal_unicode.py`'s `chr_of_an_ascii_literal_folds`); it is
-        # `chr` of a run-time value that the emitter refuses with the
-        # NEW-one-character-`String` sentence. `repr(12)` is the same shape:
-        # an integer LITERAL's text folds in both emitters, and `repr` of a
-        # run-time value is refused by `string_conversion_refusal`.
-        ("chr", ["var v = chr(65)", "printf(\"L%lld\\n\", 1)"]),
+        ("chr", ["var v = chr(65)", "printf(\"L%lld\\n\", 1)"],
+         "refuse:is a NEW one-character `String`"),
         ("ord_of_a_name", ["var s = \"A\"", "printf(\"L%lld\\n\", 1 if ord(s) else 0)"],
          "refuse:cannot see what character"),
-        ("repr", ["var v = repr(12)", "printf(\"L%lld\\n\", len(v))"]),
+        ("repr", ["var v = repr(12)", "printf(\"L%lld\\n\", len(v))"],
+         "refuse:`repr(...)` is not lowered on this path"),
         ("hash_of_an_int", ["printf(\"L%lld\\n\", hash(3))"],
          "refuse:hash(3) is refused"),
         ("hash_of_a_negative_int", ["printf(\"L%lld\\n\", hash(0 - 1))"],
@@ -1107,7 +1104,7 @@ def run_image(image, backend):
     and the comparison would then be about the decoder.
     """
     argv = [image] if backend == "arm64" else ["arch", "-x86_64", image]
-    result = run_captured(argv, text=False)
+    result = subprocess.run(argv, capture_output=True, timeout=RUN_TIMEOUT)
     return result.returncode, result.stdout
 
 
@@ -1132,7 +1129,8 @@ def cpython_answer(lines, tmpdir, tag):
     path = os.path.join(tmpdir, f"{tag}.py")
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(cpython_source(mojo_source(lines)))
-    result = run_captured([sys.executable, path], text=False)
+    result = subprocess.run([sys.executable, path], capture_output=True,
+                            timeout=RUN_TIMEOUT)
     stderr = result.stderr.decode("utf-8", "replace")
     raised = None
     if stderr.strip():

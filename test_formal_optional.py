@@ -53,18 +53,10 @@ import subprocess
 import sys
 import tempfile
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from exec_budget import BudgetExceeded, run_captured  # noqa: E402
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
-# `BUILD_TIMEOUT` is this file's COMPILE budget and keeps its wall clock. Every
-# run — the CPython oracle and both backend images — goes through `run_captured`
-# -> `exec_budget.run_program`, bounded by CPU time
-# (`RUN_CPU_BUDGET_S`). The wall budget it replaces was `RUN_TIMEOUT = 60`, and
-# a loaded machine reaches a wall bound with a healthy child, which inside a
-# test file reads as a defect in `Optional`, not in the harness.
 BUILD_TIMEOUT = 180
+RUN_TIMEOUT = 60
 
 # ── the CPython translation ────────────────────────────────────────────────
 #
@@ -732,7 +724,8 @@ def run_cpython(source, tmpdir, verbose):
     path = os.path.join(tmpdir, "oracle.py")
     with open(path, "w") as f:
         f.write(cpython_source(source))
-    proc = run_captured([sys.executable, path])
+    proc = subprocess.run([sys.executable, path], capture_output=True,
+                          text=True, timeout=RUN_TIMEOUT)
     if verbose:
         print(f"      cpython: {proc.stdout!r} exit={proc.returncode}"
               + (f" stderr={proc.stderr.strip()[:300]}" if proc.stderr else ""))
@@ -753,7 +746,8 @@ def run_case(name, source, want_stdout, tmpdir, verbose):
         rc, text = build_formal(src, exe, backend)
         if rc != 0:
             return False, f"--backend={backend} refused: {text.strip()[-400:]}"
-        proc = run_captured([exe])
+        proc = subprocess.run([exe], capture_output=True, text=True,
+                              timeout=RUN_TIMEOUT)
         if proc.stdout != want_out or proc.returncode != want_exit:
             return False, (
                 f"--backend={backend} answered {proc.stdout!r} exit="
@@ -775,7 +769,8 @@ def run_fixed_case(name, source, want_stdout, tmpdir, verbose):
         rc, text = build_formal(src, exe, backend)
         if rc != 0:
             return False, f"--backend={backend} refused: {text.strip()[-400:]}"
-        proc = run_captured([exe])
+        proc = subprocess.run([exe], capture_output=True, text=True,
+                              timeout=RUN_TIMEOUT)
         if proc.stdout != want_stdout:
             return False, (f"--backend={backend} answered {proc.stdout!r} "
                            f"where this case pins {want_stdout!r}")
@@ -1093,7 +1088,7 @@ def main():
                 else:
                     ok, detail = run_case(entry[0], entry[1], entry[2], tmpdir,
                                           args.verbose)
-            except (subprocess.TimeoutExpired, BudgetExceeded):
+            except subprocess.TimeoutExpired:
                 ok, detail = False, "timed out"
             except Exception as e:  # unexpected: report, do not mask
                 ok, detail = False, f"{type(e).__name__}: {e}"

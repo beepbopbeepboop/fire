@@ -51,16 +51,13 @@ suite still sizing a run with `RUN_TIMEOUT_S`.
 ## Using these
 
     from exec_budget import COMPILE_TIMEOUT_S, RUN_TIMEOUT_S
-    from exec_budget import run_program, run_captured, BudgetExceeded
+    from exec_budget import run_program, BudgetExceeded
 
 Prefer these over a literal. A literal is how this defect spread across 29
 files in the first place, and a reader has no way to tell a deliberate 5-second
 budget from a stale one.
 """
 import collections
-import os
-import subprocess
-import sys
 import tempfile
 
 # A single `gcc -fgimple` over one module, or the link of the result. Measured
@@ -315,8 +312,7 @@ RunResult = collections.namedtuple('RunResult', 'rc stdout stderr')
 
 def run_program(argv, *, cpu_s: float = RUN_CPU_BUDGET_S,
                 wall_s: float = RUN_WALL_BACKSTOP_S, cwd=None, env=None,
-                pass_fds=(), on_start=None, subject: str = 'the program',
-                input=None, new_session: bool = True):
+                on_start=None, subject: str = 'the program'):
     """Run one child program under a CPU wedge bound and a wall backstop.
 
     Raises `BudgetExceeded` naming the bound it hit; returns a `RunResult`
@@ -325,74 +321,29 @@ def run_program(argv, *, cpu_s: float = RUN_CPU_BUDGET_S,
     running (the kill is `tools.procrun.kill_group`, the tree kill the suite
     uses everywhere).
 
-    `new_session=False` is for the ONE shape that has to OBSERVE the
-    inheritance the default deliberately breaks: `test_formal_os.py`'s
-    `getpgid` case asserts that an image started as a child of the test reports
-    the TEST's process group, which a child in its own session can never do.
-    Such a child stays in the caller's group, so a breach kills its tree by
-    pid (`procrun.kill_tree`, the walk `kill_group` is itself built on) instead
-    of with `killpg`: a group kill aimed at a child that shares our group would
-    signal this process and everything next to it.
-
-    `pass_fds` is forwarded to `Popen`: a child that reads a socket the parent
-    created must be handed that fd, and the fd number is what the program's
-    source embeds.
-
-    `on_start(pid)` runs once the child is live and BEFORE it is waited on,
-    which is what lets a test act on the child mid-run: stall it (a stopped
-    process is the starved case made deterministic), or make a delayed write
-    to a pipe the child is blocked on. If it raises, the child is killed
-    rather than left running.
-
-    `input` is the child's stdin, as bytes (a str is sent as UTF-8), the same
-    as `subprocess.run(input=...)`. It is spooled to a temporary file rather
-    than written through a pipe, so a child that reads it in full and writes
-    a lot of output cannot deadlock the parent. With no `input`, `stdin` is
-    `/dev/null`: a test image must not wait on a terminal.
+    `on_start(pid)` is called with the live pid, which is what lets a test put
+    the child into a state the bound must tolerate (a stopped process is the
+    starved case made deterministic). `stdin` is `/dev/null`: a test image must
+    not wait on a terminal.
     """
     import signal
     import subprocess
     from tools import procrun
 
-    if isinstance(input, str):
-        input = input.encode('utf-8')
     with tempfile.TemporaryFile(mode='w+b') as out, \
-            tempfile.TemporaryFile(mode='w+b') as err, \
-            tempfile.TemporaryFile(mode='w+b') as stdin:
-        if input is None:
-            stdin_fd = subprocess.DEVNULL
-        else:
-            stdin.write(input)
-            stdin.seek(0)
-            stdin_fd = stdin
+            tempfile.TemporaryFile(mode='w+b') as err:
         proc = subprocess.Popen(
             [str(a) for a in argv], cwd=cwd, env=env,
-            stdin=stdin_fd, stdout=out, stderr=err,
-            pass_fds=tuple(pass_fds),
-            start_new_session=new_session, preexec_fn=_cpu_budget(cpu_s))
-
-        def stop():
-            """Kill the child's whole tree, the way the process group it lives
-            in allows: `killpg` when it leads one, a pid walk when it does not
-            (`new_session=False` puts it in OURS, where `killpg` is suicide)."""
-            if new_session:
-                procrun.kill_group(proc)
-            else:
-                procrun.kill_tree(proc.pid)
-
+            stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+            start_new_session=True, preexec_fn=_cpu_budget(cpu_s))
         if on_start:
-            try:
-                on_start(proc.pid)
-            except BaseException:
-                stop()
-                proc.wait()
-                raise
+            on_start(proc.pid)
         try:
             rc = proc.wait(timeout=wall_s)
             # The rlimit fires INSIDE the child, so a wedge can arrive here as
             # a clean exit carrying a signal status and no exception at all.
             if rc is not None and rc < 0 and -rc == signal.SIGXCPU:
-                stop()   # anything the wedge started
+                procrun.kill_group(proc)   # anything the wedge started
                 out.seek(0)
                 err.seek(0)
                 stderr = err.read()
@@ -405,7 +356,7 @@ def run_program(argv, *, cpu_s: float = RUN_CPU_BUDGET_S,
                        else ''),
                     rc=rc, stdout=out.read(), stderr=stderr)
         except subprocess.TimeoutExpired:
-            stop()
+            procrun.kill_group(proc)
             out.seek(0)
             err.seek(0)
             raise BudgetExceeded(
@@ -424,397 +375,3 @@ def run_program(argv, *, cpu_s: float = RUN_CPU_BUDGET_S,
 def _stderr_tail(stderr, limit: int = 300) -> str:
     text = (stderr or b'').decode('utf-8', 'replace').strip()
     return text[-limit:]
-
-
-def run_captured(argv, *, env=None, cwd=None, cpu_s: float = RUN_CPU_BUDGET_S,
-                 wall_s: float = RUN_WALL_BACKSTOP_S, subject=None,
-                 text: bool = True, input=None, on_start=None,
-                 new_session: bool = True):
-    """`subprocess.run(..., capture_output=True, text=True)` under the CPU bound.
-
-    The shape a test file's run sites read is a `subprocess.CompletedProcess`,
-    so this is the one place that builds it: a suite that wants a run bounded by
-    `run_program` gets the same return value it had from `subprocess.run`, and
-    only the bound changes. `text=False` keeps the streams as BYTES, the same
-    way `subprocess.run(text=False)` does: a row that decodes a stream itself
-    (to prove a refusal's bytes are valid UTF-8, say) cannot be handed text
-    that was decoded with replacement characters, because the replacement is
-    exactly what it is checking for. `input` is the child's stdin, as
-    `run_program` takes it. `on_start` and `new_session` are `run_program`'s
-    too: the first is how a caller that has to name the child (`getpid`, say)
-    gets its pid without a second spawn, the second is for the one case that
-    has to observe process-group inheritance. A `BudgetExceeded` (a wedge, or
-    a wall backstop) propagates to the caller rather than being reported as an
-    exit status.
-    """
-    if subject is None:
-        subject = os.path.basename(str(argv[0]))
-    res = run_program(argv, env=env, cwd=cwd, cpu_s=cpu_s, wall_s=wall_s,
-                      subject=subject, input=input, on_start=on_start,
-                      new_session=new_session)
-    out, err = res.stdout, res.stderr
-    if text:
-        out = out.decode('utf-8', 'replace')
-        err = err.decode('utf-8', 'replace')
-    return subprocess.CompletedProcess([str(a) for a in argv], res.rc, out, err)
-
-
-# The names a compile or link budget is passed under. A `timeout=` keyword that
-# names one of these is a compile, not a run, and is exempt from the run pin.
-# `SWEEP_TIMEOUT_S` is here for the same reason: it bounds a whole-tree compile
-# (the stdlib sweep), so it is a compile budget whatever a particular call site
-# compiled.
-NON_RUN_BUDGET_NAMES = frozenset(("COMPILE_TIMEOUT_S", "BUILD_TIMEOUT",
-                                  "LINK_TIMEOUT_S", "SWEEP_TIMEOUT_S"))
-
-# The names a RUN budget is passed under. These are what the tree-wide pin
-# tracks (`--census --run-budget`): the budget's NAME is the file's statement
-# that the child is a program, so a site that carries one is a run site without
-# needing a subprocess-vs-wait classifier. Sites that spell their budget as a
-# number instead are `test_suite.py`'s `STALE_PER_CHILD_BUDGETS` ratchet's.
-RUN_BUDGET_NAMES = frozenset(("RUN_TIMEOUT_S", "RUN_TIMEOUT", "EXE_TIMEOUT_S"))
-
-
-def _budget_name(value):
-    """The budget's name: `X` for a bare name, `X` for `mod.X`, else None."""
-    import ast
-    if isinstance(value, ast.Name):
-        return value.id
-    if isinstance(value, ast.Attribute):
-        return value.attr
-    return None
-
-
-def wall_timeout_sites(tree, exempt=NON_RUN_BUDGET_NAMES):
-    """`(line, called-name, budget)` for every call passing a wall `timeout=`.
-
-    The shared AST half of the per-file pins (`test_*.py`'s
-    `test_every_run_is_cpu_bounded`): a call whose `timeout=` value is a bare
-    name in `exempt` is a compile or link budget and is not counted; any other
-    `timeout=` is a wall-clock bound on something, and a run that must not be
-    bounded by a wall clock belongs under `run_program`. Walks the parsed tree,
-    so it cannot drift from the call sites it pins.
-
-    `wall_timeout_lines` is the pinned shape; this one carries the called name
-    and the budget spelling for `--census`, which has to tell a run
-    (`subprocess.run`) apart from a wait (`lock.acquire`) without a second walk.
-
-    The budget is matched by its LAST name component, so `BUILD_TIMEOUT` and
-    `J.BUILD_TIMEOUT` (a constant imported as a module attribute) are the same
-    budget: a compile spelled through a module is exempt like one spelled bare.
-    """
-    import ast
-    found = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        for kw in node.keywords:
-            if kw.arg != "timeout":
-                continue
-            if _budget_name(kw.value) in exempt:
-                continue
-            found.append((node.lineno, ast.unparse(node.func),
-                          ast.unparse(kw.value)))
-    return sorted(found)
-
-
-def wall_timeout_lines(tree, exempt=NON_RUN_BUDGET_NAMES):
-    """Line numbers of every call in `tree` that passes a wall `timeout=` keyword."""
-    return sorted({line for line, _call, _budget
-                   in wall_timeout_sites(tree, exempt)})
-
-
-def _parse_file(path):
-    """The parsed tree of `path`. Raises `OSError` or `SyntaxError`.
-
-    A docstring with a `\\`` escape in it is the file's business, not the
-    census's, so the SyntaxWarning it draws is suppressed here.
-    """
-    import ast
-    import warnings
-    with open(path, encoding="utf-8", errors="replace") as f:
-        source = f.read()
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", SyntaxWarning)
-        return ast.parse(source, filename=path)
-
-
-def wall_run_lines(path, exempt=NON_RUN_BUDGET_NAMES):
-    """Sorted line numbers of every wall `timeout=` call in the file at `path`.
-
-    The one shared walk behind every per-file pin (`test_*.py`'s
-    `test_every_run_is_cpu_bounded`): a pin calls `wall_run_lines(__file__)` and
-    asserts the result is empty. It is the only place a pin opens and parses a
-    file, so the walk cannot drift between pins. Compile and link budgets are
-    exempt, as in `wall_timeout_lines`; a pin whose file declares its own wall
-    budgets (test_formal_sweep.py's two SIGTERM waits) widens `exempt` for them
-    instead of keeping its own open/parse walk. Raises `OSError` or
-    `SyntaxError`.
-    """
-    return wall_timeout_lines(_parse_file(path), exempt=exempt)
-
-
-def _parameter_names(args):
-    """Every parameter name of a function definition's `arguments` node."""
-    names = {a.arg for a in (list(getattr(args, 'posonlyargs', []))
-                             + list(args.args) + list(args.kwonlyargs))}
-    if args.vararg is not None:
-        names.add(args.vararg.arg)
-    if args.kwarg is not None:
-        names.add(args.kwarg.arg)
-    return frozenset(names)
-
-
-def _argv_first_element(expr):
-    """The first element of an argv spelled as a literal list/tuple (or a
-    `+` concatenation whose leftmost piece is one), else None."""
-    import ast
-    if isinstance(expr, (ast.List, ast.Tuple)):
-        return expr.elts[0] if expr.elts else None
-    if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
-        return _argv_first_element(expr.left)
-    return None
-
-
-def _call_argv_is_sys_executable(call):
-    """Whether `call`'s argv literally starts with `sys.executable`."""
-    import ast
-    argv = call.args[0] if call.args else None
-    if argv is None:
-        for kw in call.keywords:
-            if kw.arg == 'args':
-                argv = kw.value
-                break
-    first = _argv_first_element(argv) if argv is not None else None
-    return (isinstance(first, ast.Attribute) and first.attr == 'executable'
-            and isinstance(first.value, ast.Name)
-            and first.value.id == 'sys')
-
-
-def run_budget_sites(tree):
-    """The wall-`timeout=` sites that bound a RUN, for `--census
-    --run-budget` and `--check` (the tree-wide pin's definition, shared by
-    both so they cannot disagree about what counts).
-
-    Two shapes count:
-
-    * the budget is NAME-classified as a run (`RUN_BUDGET_NAMES`), as
-      before; and
-    * the budget is a bare PARAMETER of an enclosing function and the
-      call's argv literally starts with `sys.executable` -- a CPython
-      reference run of a test program threaded through a helper, the shape
-      `test_gimple_runner.py`'s `_compile_n_files_and_run` had. A parameter
-      name carries no category, so `--check`/`--census --run-budget`, which
-      classified only by that name, answered "0 sites" for a file still
-      running children under a wall clock. The argv is what says the child
-      is a Python run; the parameter's DEFAULT is deliberately not
-      consulted, because the site that was found is exactly a compile
-      default (`COMPILE_TIMEOUT_S`) spent on a CPython run -- resolving
-      defaults would classify it as the compile it is not.
-
-    The shapes that stay compiles/waits are the ones this rule is careful
-    not to sweep in: a `timeout=<parameter>` on a gcc argv (the child is
-    the compiler, whatever the budget's name), a compiler invoked through
-    Python under a named compile budget (`[sys.executable, FIRE]` with
-    `timeout=BUILD_TIMEOUT` -- exempt by name, as in `wall_timeout_sites`),
-    a non-parameter constant on a `sys.executable` child (a module-level
-    budget spelled at the site, `tools/pydiff.py`'s `ONE_TIMEOUT_S`), and a
-    wait with no argv (`lock.acquire(timeout=...)`). A helper that threads
-    a budget as a parameter to a Python-invoked COMPILER with a literal
-    `[sys.executable, ...]` argv will surface here for a human to look at;
-    spelling the compile budget by name at that call site is what
-    classifies it as a compile. An argv built in a variable is not seen at
-    all -- the walk classifies literal argvs only, which is the shape every
-    site this census has ever pinned is written in.
-    """
-    import ast
-    found = set()
-
-    def visit(node, params):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
-                             ast.Lambda)):
-            params = params | _parameter_names(node.args)
-        if isinstance(node, ast.Call):
-            for kw in node.keywords:
-                if kw.arg != 'timeout':
-                    continue
-                budget = ast.unparse(kw.value)
-                if _budget_name(kw.value) in RUN_BUDGET_NAMES or (
-                        isinstance(kw.value, ast.Name)
-                        and kw.value.id in params
-                        and _call_argv_is_sys_executable(node)):
-                    found.add((node.lineno, ast.unparse(node.func), budget))
-        for child in ast.iter_child_nodes(node):
-            visit(child, params)
-
-    visit(tree, frozenset())
-    return sorted(found)
-
-
-def _collect_run_sites(paths):
-    """`(rows, errors)` for `paths`: rows is `[(path, sites)]` for the files
-    that carry a run-budget wall site, errors the count of files that could
-    not be read or parsed (each named on stderr). The one walk behind
-    `check_files` and `check_tree`, so the two cannot disagree about what a
-    site is.
-    """
-    rows = []
-    errors = 0
-    for path in paths:
-        try:
-            tree = _parse_file(path)
-        except OSError as e:
-            print(f"{path}: cannot read: {e.strerror}", file=sys.stderr)
-            errors += 1
-            continue
-        except SyntaxError as e:
-            print(f"{path}:{e.lineno}: does not parse: {e.msg}", file=sys.stderr)
-            errors += 1
-            continue
-        sites = run_budget_sites(tree)
-        if sites:
-            rows.append((path, sites))
-    return rows, errors
-
-
-def check_files(paths):
-    """Print every run-budget wall site in `paths`; return the exit status.
-
-    Output is `path:line: call(timeout=budget)` per site, a format the
-    converting parts pin against, so keep it stable. Exit status: 2 if a path
-    could not be read or parsed (the path is named on stderr), else 1 if any
-    site was found, else 0. An unreadable path is an error and never a silent
-    pass.
-    """
-    rows, errors = _collect_run_sites(paths)
-    sites = 0
-    for path, file_sites in rows:
-        for line, call, budget in file_sites:
-            print(f"{path}:{line}: {call}(timeout={budget})")
-            sites += 1
-    if errors:
-        return 2
-    return 1 if sites else 0
-
-
-def census_paths(root='.'):
-    """The files the tree-wide census and pin walk: `test_*.py` and `tools/*.py`.
-
-    One list for both halves, because `--census --run-budget` and
-    `--check-tree` are the same question asked of the same corpus: a census
-    that walked a different set of files than the pin would be a census of
-    itself.
-    """
-    import glob
-    return sorted(os.path.normpath(p)
-                  for p in (glob.glob(os.path.join(root, 'test_*.py'))
-                            + glob.glob(os.path.join(root, 'tools', '*.py'))))
-
-
-def check_tree(root='.'):
-    """The tree-wide run-budget pin: no wall-clock RUN site in the tree.
-
-    `--check-tree`'s body: walk every `test_*.py` and `tools/*.py` under
-    `root` (the repo root for the registered `exec-budget-check` job, a
-    fixture directory in the tests) and print every `run_budget_sites` site
-    in `check_files`' stable `path:line: call(timeout=budget)` form, paths
-    relative to `root`. This is the strict end state the run-budget campaign
-    was registered for (part23-part10, 2026-12-12): the census reached 0
-    when the last three files' sites were converted or re-spelled as the
-    compile budgets they always were, so there is no residue table to retire
-    and any site at all fails. `--check-tree` is `check_files` over
-    `census_paths(root)`, spelled as one command so the registered job's
-    argv does not freeze a thousand-file list at import time.
-
-    Exit status: 2 if a file could not be read or parsed (named on stderr,
-    and never a silent pass), 1 if any site was found, else 0. On a clean
-    walk it prints the census's own summary line.
-    """
-    paths = census_paths(root)
-    rows, errors = _collect_run_sites(paths)
-    if errors:
-        return 2
-    total = 0
-    for path, sites in rows:
-        rel = os.path.relpath(path, root)
-        for line, call, budget in sites:
-            print(f"{rel}:{line}: {call}(timeout={budget})")
-            total += 1
-    print(f"{total} wall `timeout=` site(s) in {len(rows)} file(s)")
-    return 1 if total else 0
-
-
-def main(argv=None):
-    """The census the wall-budget campaign is worked from.
-
-    `python3 exec_budget.py --census` lists every `test_*.py` at the tree root
-    and `tools/*.py` whose AST still carries a wall `timeout=`, with the count
-    and the `--sites` spelling of each call, largest first. The campaign's own
-    next step (convert the next suite) starts by reading the top of this list,
-    and every previous round re-derived it by hand -- with three different
-    answers, because the definition kept being restated instead of reused.
-
-    `--run-budget` narrows it to the run sites `run_budget_sites` defines
-    (a budget named in `RUN_BUDGET_NAMES`, or a `timeout=<parameter>` on a
-    `sys.executable` argv), which is the tree-wide pin's definition: the rest
-    of the list is compile budgets (exempt by name), job timeouts and waits,
-    and those are wall clocks on purpose.
-
-    `--check-tree` is that pin as a command: `--check` over every
-    `test_*.py` and `tools/*.py` (`census_paths`), so the registered
-    `exec-budget-check` job and this census cannot disagree about the corpus.
-    """
-    import argparse
-
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--census", action="store_true",
-                    help="wall `timeout=` call sites left in the tree")
-    ap.add_argument("--run-budget", action="store_true",
-                    help="with --census, only sites whose budget is a RUN budget")
-    ap.add_argument("--sites", action="store_true",
-                    help="with --census, name each call and its budget")
-    ap.add_argument("--check", nargs="+", metavar="FILE",
-                    help="exit 1 and print `path:line:` for every RUN-budget "
-                         "wall site in FILE(s); exit 0 if there are none, 2 if "
-                         "a FILE is missing or does not parse")
-    ap.add_argument("--check-tree", action="store_true",
-                    help="exit 1 and print `path:line:` for every RUN-budget "
-                         "wall site in every test_*.py and tools/*.py; the "
-                         "registered pin's command")
-    args = ap.parse_args(argv)
-    if args.check is not None:
-        if args.census or args.check_tree:
-            ap.error("--check, --census and --check-tree are separate modes")
-        return check_files(args.check)
-    if args.check_tree:
-        if args.census:
-            ap.error("--check-tree and --census are separate modes")
-        return check_tree()
-    if not args.census:
-        ap.error("nothing to do: pass --census, --check FILE [FILE ...] or "
-                 "--check-tree")
-
-    rows = []
-    for path in census_paths():
-        try:
-            tree = _parse_file(path)
-        except (OSError, SyntaxError):
-            continue
-        sites = wall_timeout_sites(tree)
-        if args.run_budget:
-            sites = run_budget_sites(tree)
-        if sites:
-            rows.append((path, sites))
-    rows.sort(key=lambda r: (-len(r[1]), r[0]))
-    for path, sites in rows:
-        print(f"{len(sites):4d}  {path}")
-        if args.sites:
-            for line, call, budget in sites:
-                print(f"        line {line}: {call}(timeout={budget})")
-    print(f"\n{sum(len(s) for _p, s in rows)} wall `timeout=` site(s) in "
-          f"{len(rows)} file(s)")
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

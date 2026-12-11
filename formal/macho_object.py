@@ -205,6 +205,8 @@ class MachOObjectBuilder:
         """
         if not init_symbols:
             return
+        import sys
+        print(f"DEBUG add_mod_init_func: adding {len(init_symbols)} symbols: {init_symbols}", file=sys.stderr)
         
         # Create the __mod_init_func section
         # Type: S_MOD_INIT_FUNC_POINTERS (0x9)

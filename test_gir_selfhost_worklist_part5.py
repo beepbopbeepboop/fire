@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Done-when test for bugs/hard/GIR_selfhost_worklist-part5.md: the self-hosted binary's repr of a NUL string.
+"""Done-when test for bugs/GIR_selfhost_worklist-part5.md: the self-hosted binary's repr of a NUL string.
 
 The doc's acceptance #1 is that `strings/18_repr_string_quotes.py` is OK under
 the SELF-HOSTED binary. That needs a built self-host (`tools/selfhost_probe.py
@@ -23,7 +23,6 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-from exec_budget import SWEEP_TIMEOUT_S  # noqa: E402
 PROGRAM = os.path.join('tools', 'pydiff_corpus', 'strings', '18_repr_string_quotes.py')
 
 
@@ -42,7 +41,7 @@ def main() -> int:
          '--label', 'selfhost-probe-worklist-part5', '--',
          sys.executable, os.path.join(HERE, 'tools', 'selfhost_probe.py'),
          'probe', out_dir, os.path.join(HERE, PROGRAM)],
-        capture_output=True, text=True, cwd=HERE, timeout=SWEEP_TIMEOUT_S)
+        capture_output=True, text=True, cwd=HERE, timeout=1200)
     report = run.stdout + run.stderr
     name = os.path.splitext(os.path.basename(PROGRAM))[0]
     line = next((ln for ln in report.splitlines() if ln.startswith(name)), '')

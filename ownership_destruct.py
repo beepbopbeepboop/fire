@@ -409,14 +409,6 @@ def _summarize_params(callee, funcs, methods, memo: dict, visiting: list, struct
     reachable after the caller frees it. The body analysis has no such gap:
     an alias (`y = param`) disqualifies `param` exactly as it would a local.
 
-    A container parameter that is iterated hands out ELEMENT pointers into its
-    own storage (`for v in param`), and a set or dict owns those elements. So
-    the same `key_views_consumed` rule that guards a local set/dict applies
-    here: a loop variable that is returned or stored (`out.append(v)`) would
-    outlive the caller's free of a fresh argument. Without it a
-    `return`-ed list of a parameter's elements dangled after the caller freed
-    `{'r', 'q'}` (CODEGEN_set_literal_param_loses_element_type).
-
     Conservative by construction: '' (nothing proven) for a callee that is
     async/a generator (its parameters live in a frame that outlives the
     call) or decorated (a wrapper may keep them), for a recursive call, and
@@ -440,7 +432,7 @@ def _summarize_params(callee, funcs, methods, memo: dict, visiting: list, struct
     out = ''
     for pname, _ in callee.params:
         p = pname.lstrip('*')
-        if p not in sub.disqualified and key_views_consumed(callee.body, p):
+        if p not in sub.disqualified:
             out = out + p + '|'
     memo[key] = out
     return out
@@ -1638,14 +1630,6 @@ def receiver_results_consumed(node, name: str, consumed: bool = False) -> bool:
             if not receiver_results_consumed(v, name, f.name == 'condition'):
                 return False
         return True
-    if isinstance(node, N.AugAssignStmt):
-        # `t += x` is `t = t + x`: the value is an operand of the same
-        # read-only operator the BinaryOp arm above accepts, and the target
-        # is written. The generic field walk below gave the value
-        # `consumed=False`, so a receiver method result read by `+=` looked
-        # like an alias kept past the statement.
-        return (receiver_results_consumed(node.target, name, False)
-                and receiver_results_consumed(node.value, name, True))
     for f in dataclasses.fields(node):
         if not receiver_results_consumed(getattr(node, f.name), name, False):
             return False
@@ -1714,17 +1698,6 @@ def _name_uses_consumed(node, name: str, consumed: bool = False) -> bool:
             if not _name_uses_consumed(v, name, f.name == 'condition'):
                 return False
         return True
-    if isinstance(node, N.AugAssignStmt):
-        # `t += x` is `t = t + x`: the value is an operand of the same
-        # read-only operator the BinaryOp arm above accepts, and the target is
-        # written. The generic field walk below gave the value
-        # `consumed=False`, so `for x in l: t += x` looked like a RETAINED use
-        # of the loop variable. That made a callee which merely sums its list
-        # argument (`total(l)`) summarise as retaining `l`, so a caller never
-        # freed a fresh list argument: measured +600 B per iteration on
-        # gimplerunner's gimple_solver_callee_summaries_iteration_sibling_loops.
-        return (_name_uses_consumed(node.target, name, False)
-                and _name_uses_consumed(node.value, name, True))
     for f in dataclasses.fields(node):
         if not _name_uses_consumed(getattr(node, f.name), name, False):
             return False
@@ -2362,19 +2335,6 @@ def _exc_name_text(x) -> str:
     return ''
 
 
-def _starts_upper(s: str) -> bool:
-    """Is the first character of `s` an uppercase letter? An ASCII range test, not
-    `s[:1].isupper()`: that slice-then-method form answered False in the compiled
-    compiler, so `except ValueError:` looked like a bind-all `except e:` and its
-    handler was never listed by `analyze_bare_exc_handlers` (no `mojo_exc_free`)."""
-    if len(s) == 0:
-        return False
-    c: int = ord(s[0])
-    if c < 128:
-        return c >= 65 and c <= 90
-    return s[0].isupper()
-
-
 def _exc_candidate_name(handler) -> str:
     """The local `handler` binds the caught exception to, as this analysis
     can tell without a symbol table, or '' when it binds nothing.
@@ -2392,7 +2352,7 @@ def _exc_candidate_name(handler) -> str:
     if nm:
         return nm
     et = _exc_name_text(handler.exc_type)
-    if et and not _starts_upper(et):
+    if et and not et[:1].isupper():
         return et
     return ''
 
@@ -2538,20 +2498,8 @@ def analyze_exc_bindings(fn: N.FunctionDef) -> set:
     return out
 
 
-def exc_handler_key(handler: N.ExceptHandler) -> str:
-    """The identity of one handler in `analyze_bare_exc_handlers`'s result.
-
-    Its source position, not `id(handler)`: an `id()`-keyed set is unreliable
-    in the self-hosted compiler (the compiled binary's object ids do not
-    survive the set's round trip through the frame), so the nameless-handler
-    free silently stopped firing there (funcs/20: `except StopIteration:`
-    lost its `mojo_exc_free`). Two `except` clauses never share a position.
-    The parser records it (`ExceptHandler.line/col`)."""
-    return f'{handler.line}:{handler.col}'
-
-
-def analyze_bare_exc_handlers(fn: N.FunctionDef) -> list:
-    """The `exc_handler_key`s of `fn`'s own-scope handlers that bind NO name -- a bare
+def analyze_bare_exc_handlers(fn: N.FunctionDef) -> set:
+    """The `id()`s of `fn`'s own-scope handlers that bind NO name -- a bare
     `except:` or a typed `except ValueError:` with no `as` -- whose caught
     exception object codegen may free at the handler's fall-through exit.
 
@@ -2570,16 +2518,13 @@ def analyze_bare_exc_handlers(fn: N.FunctionDef) -> list:
     bare `except:` (`gimple_loop_scoped_containers_freed_on_exception_
     unwind`), so a named-binding rule alone frees nothing there."""
     if _exc_mentions_text(fn.body, 'exc_info'):
-        return []
+        return set()
     handlers = []
     _exc_own_handlers(fn.body, handlers)
-    # A list, not a set: the keys are freshly built f-strings, and a set's
-    # membership test compares them by ADDRESS in the compiled compiler, so
-    # the lookup in emit_stmts never found a key this function had stored.
-    out = []
+    out = set()
     for h in handlers:
         if not _exc_candidate_name(h):
-            out.append(exc_handler_key(h))
+            out.add(id(h))
     return out
 
 

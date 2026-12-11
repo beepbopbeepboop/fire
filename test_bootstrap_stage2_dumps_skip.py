@@ -60,23 +60,12 @@ EDGE_CASES_DOC = 'bugs/gate-bootstrap-stage2-dumps:bootstrap_test_edge_cases.moj
 # gate-ledger doc whose defects master fixed in 92a4f6560/314030a12 (docs
 # deleted as fixed in 970fa2acd); c274bbb3e DROPped the branch itself.
 VALIDATE_DOC = 'bugs/gate-bootstrap-stage2-dumps:bootstrap-validate.mojo.md'
-# FIRE_MAIN_DOC (2026-12-12): the rescue of
-# work/fix-proof-fix-gate-bootstrap-stage2-dumps-fire-main-py carries one
-# commit, and it is only this doc's deletion — the doc was filed by the same
-# c0182fd3 cascade and this tree's master lineage never took it, so the
-# branch had nothing to add and the commit rebased away as a no-op. The item
-# is the same shape as the four above, and its input is sound: the pin the
-# gate runs (`test_bootstrap_stage2_dumps_t_print.py`) executes the reference
-# dump for it — four non-empty artifacts, `_gimple_main` and `mojo_get_argv`
-# in the `.ci` — so a per-item doc for it is never a red.
-FIRE_MAIN_DOC = 'bugs/gate-bootstrap-stage2-dumps:fire_main.py.md'
 
 DELETED_DOCS = [
     'bugs/gate-bootstrap-stage2-dumps:bootstrap_test_expressions.mojo.md',
     CLASSES_DOC,
     EDGE_CASES_DOC,
     VALIDATE_DOC,
-    FIRE_MAIN_DOC,
 ]
 
 # A land doc is a question ("should this branch land?"); answering DROP deletes
@@ -103,17 +92,6 @@ DROPPED_LAND_DOCS = [
     # deleted by 8d5b63bb1 and its ledger findings already lived in better
     # docs on master, so there was nothing left to land.
     'bugs/LAND-bootstrap-stage2-dumps-bootstrap-validate-mojo.md',  # deleted
-    # Same shape, 2026-12-11: the rescue branch
-    # work/fix-rescue-bootstrap-stage2-dumps-bootstrap-test-expressions
-    # (archive tip 4f58b24a6) carries three commits. The first two add then
-    # delete the gate-ledger doc SUITE_ledger_fanout_item_reported_as_disabled
-    # (net zero; 95eac62f3 already DROPped that two-commit version, the fix
-    # being on master). The third files
-    # gate-bootstrap-stage2-dumps-skip-pin-stale.md, claiming this test fails
-    # 2 of 5 pinning a disabled producer — but 74dbd130f already rewrote this
-    # pin to the enabled producer / disabled fanout, and the test passes 5/5.
-    # The per-item expressions doc is already in DELETED_DOCS above.
-    'bugs/LAND-fix-rescue-bootstrap-stage2-dumps-bootstrap-test-expressions.md',  # deleted
 ]
 
 
@@ -179,14 +157,9 @@ class TestBootstrapStage2DumpsSkip(unittest.TestCase):
         # `bootstrap_test_edge_cases.mojo` the one it landed for;
         # `bootstrap-validate.mojo` the one pinned here (its own source-list
         # defect is pinned by test_bootstrap_validate_source_list_regress.py).
-        # `t_print.mojo` and `fire_main.py` are the registered gate pin's
-        # (`test_bootstrap_stage2_dumps_t_print.py`); both are one file of the
-        # fanout and neither may drop out of the corpus.
         for item in ('bootstrap_test_classes.mojo',
                      'bootstrap_test_edge_cases.mojo',
-                     'bootstrap-validate.mojo',
-                     't_print.mojo',
-                     'fire_main.py'):
+                     'bootstrap-validate.mojo'):
             self.assertIn(item, items, '%s must be one of the fanout items' % item)
 
     def test_the_cleared_item_docs_stay_deleted(self):

@@ -40,18 +40,6 @@ from mojo.middle.types import _var_put, _var_setdefault
 import mojo.middle.comptime as comptime_eval
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
-# The one literal-`None` predicate lives in exprtypes; this module's
-# `_is_none_literal` name is kept for its importers (emit_methods, emit_resolve).
-from mojo.middle.exprtypes import is_none_literal_expr
-
-
-def _is_none_literal(e) -> bool:
-    """The literal-`None` predicate, a real definition rather than the renamed import
-    `from ... import is_none_literal_expr as _is_none_literal`: the self-hosted compiler
-    does not resolve a RENAMED import, so that name became the weak "unavailable in
-    compiled mode" stub returning 0 and every `gen._is_none_literal(...)` answered False
-    (`None in xs`, `xs.index(None)`, `d[None]`, ...)."""
-    return is_none_literal_expr(e)
 
 # Bound-name walk lives in the light mojo.middle.boundnames module (formal
 # imports that directly; this file re-exports so emit_resolve's
@@ -252,19 +240,6 @@ def _module_attr_call_return_type(gen, node):
     must stay the default. Keyed by (module, member) and gated on the
     receiver being a registered module alias, so a method called `which` on
     a struct is never typed by a module function of that name.
-
-    `mod.ClassName(...)` is a CLASS CONSTRUCTOR, not a module function: the
-    lowering (`_lower_method_call`'s qualified-constructor arm) builds the
-    real struct through `_ctor_cname_via_module`, so the value's C type is
-    that struct pointer. Without this row the estimator answered the
-    `int64_t` default, and a module global bound to the constructor
-    (`q = a.Queue()`) was DECLARED `int64_t`: every later `q.add(...)` read a
-    word receiver and the int-word method dispatch coerced it to `MojoSet *`
-    by the method NAME, freeing a word that was never a set (exit 134; see
-    the S3-methods Status entry in bugs/hard/GIR_type_solver.md). The class test is
-    the same one the lowering's constructor arm uses, so the two agree by
-    construction; the C name is the lowering's own spelling, so a class that
-    collided with a same-named one in another module still matches.
     """
     f = node.func
     if not isinstance(f.obj, gimple_ctypes.IdentExpr):
@@ -272,15 +247,6 @@ def _module_attr_call_return_type(gen, node):
     name = _as_str(f.obj.name)
     if name not in getattr(gen, '_module_alias_names', ()):
         return None
-    # Use-site import: `funcs_shared` is the tier that owns class/home
-    # resolution, and importing it at this module's top level would be a
-    # middle-tier cycle (see this module's header comment).
-    from mojo.middle.funcs_shared import (
-        _ctor_cname_via_module, module_member_is_struct)
-    if module_member_is_struct(gen, name, _as_str(f.member)):
-        _cls = _as_str(_ctor_cname_via_module(gen, name, _as_str(f.member)))
-        if _cls in (getattr(gen, 'struct_field_types', None) or {}):
-            return _cls + ' *'
     info = gen.imported_symbols.get(name)
     ref = info.get('module') if isinstance(info, dict) else None
     try:
@@ -512,17 +478,6 @@ def _quick_type_raw(gen, node) -> str:
                     return _as_str(_de)
                 # Fallback if element table missing: value type itself.
                 return _as_str(_dvt)
-    if (isinstance(node, gimple_ctypes.CallExpr)
-            and isinstance(node.func, gimple_ctypes.MemberExpr)
-            and isinstance(node.func.obj, gimple_ctypes.IdentExpr)
-            and _as_str(node.func.obj.name) == 'sys'
-            and _as_str(node.func.member) == 'exception'
-            and not node.args and not node.kwargs):
-        # `sys.exception()` is the handled-exception WORD (an int64_t; see the
-        # coroutine emitter's _cpp_sys_exception_word). Answering it here keeps a
-        # local bound to it typed for a nested helper's capture, the same as the
-        # coroutine body's own declaration of it.
-        return 'int64_t'
     if (isinstance(node, gimple_ctypes.CallExpr)
             and isinstance(node.func, gimple_ctypes.IdentExpr)
             and _as_str(node.func.name) == 'next'
@@ -1692,37 +1647,23 @@ def _list_literal_tuple_slots(gen, v):
     list could not tell its string slot from an int one."""
     if not isinstance(v, gimple_ctypes.ListExpr) or not v.elements:
         return None
-    # Explicit typed loops, no `any(<generator>)` / `next(iter(<set>))` /
-    # list-of-sets: the self-hosted binary evaluates the generator form
-    # truthy and answered `next(iter(ts))` with `TypeError: object is not
-    # iterable`. The per-slot "one type across the elements" test is a plain
-    # compare of every row's slot against the first row's.
-    arity: int = -1
-    nrows: int = 0
-    cells: list[str] = []
+    arity = None
+    slots = None
     for el in v.elements:
         if not isinstance(el, gimple_ctypes.TupleExpr) or not el.elements:
             return None
-        for _sub in el.elements:
-            if isinstance(_sub, gimple_ctypes.UnaryOp) and _as_str(_sub.op) == '*':
-                return None
-        if arity < 0:
+        if any(isinstance(sub, gimple_ctypes.UnaryOp) and sub.op == '*' for sub in el.elements):
+            return None
+        if arity is None:
             arity = len(el.elements)
+            slots = [set() for _ in range(arity)]
         if len(el.elements) != arity:
             return None
-        for _sub in el.elements:
-            _qt: str = _as_str(gen._quick_type(_sub))
-            cells.append(_qt)
-        nrows += 1
-    out: list[str] = []
-    for _i in range(arity):
-        _first: str = cells[_i]
-        for _r in range(nrows):
-            _cur: str = cells[_r * arity + _i]
-            if _cur != _first:
-                return None
-        out.append(_first)
-    return out
+        for i, sub in enumerate(el.elements):
+            slots[i].add(gen._quick_type(sub))
+    if any(len(ts) != 1 for ts in slots):
+        return None
+    return [next(iter(ts)) for ts in slots]
 
 
 def _collect_local_container_elems(gen, stmts: list) -> None:
@@ -1778,57 +1719,33 @@ def _collect_local_container_elems(gen, stmts: list) -> None:
         elif isinstance(node, gimple_ctypes.WithStmt):
             gen._collect_local_container_elems(node.body)
 
-def _quick_row_elem(gen, node) -> str | None:
-    """The element type of the ROWS a returned list holds, when each row is a
-    container display: `[(it, it + "!") for it in items]` and `[(a, b), (c, d)]`
-    have rows whose slots are `char *`. The answer is the join of those slots
-    (the same `_prepass_list_elem` a row's own elements get), so a caller that
-    iterates the list can read each row's slots by their real type. None when the
-    returned value does not hold container rows of a known slot type."""
-    if isinstance(node, gimple_ctypes.Comprehension):
-        if isinstance(node.element, (gimple_ctypes.ListExpr, gimple_ctypes.TupleExpr)):
-            return gen._quick_container_elem(node.element)
-        return None
-    if isinstance(node, (gimple_ctypes.ListExpr, gimple_ctypes.TupleExpr)):
-        slots = [gen._quick_container_elem(el) for el in node.elements
-                 if isinstance(el, (gimple_ctypes.ListExpr, gimple_ctypes.TupleExpr))]
-        slots = [x for x in slots if x is not None]
-        return gimple_ctypes.TypeLattice.join_all(slots) if slots else None
-    return None
-
-
-def _collect_return_elems(gen, stmts: list, acc, rows=None) -> None:
+def _collect_return_elems(gen, stmts: list, acc) -> None:
     """Collect container element types of return values (structural walk
-    mirroring _collect_return_types). With `rows` (a list), also collect the
-    row slot type of each returned list of containers (`_quick_row_elem`)."""
+    mirroring _collect_return_types)."""
     for node in stmts:
         if isinstance(node, gimple_ctypes.ReturnStmt):
             if node.value is not None:
                 e = gen._quick_container_elem(node.value)
                 if e is not None:
                     acc.append(e)
-                if rows is not None:
-                    r = _quick_row_elem(gen, node.value)
-                    if r is not None:
-                        rows.append(r)
         elif isinstance(node, gimple_ctypes.IfStmt):
-            gen._collect_return_elems(node.then_body, acc, rows)
+            gen._collect_return_elems(node.then_body, acc)
             for _, eb in node.elifs:
-                gen._collect_return_elems(eb, acc, rows)
+                gen._collect_return_elems(eb, acc)
             if node.else_body:
-                gen._collect_return_elems(node.else_body, acc, rows)
+                gen._collect_return_elems(node.else_body, acc)
         elif isinstance(node, (gimple_ctypes.WhileStmt, gimple_ctypes.ForStmt)):
-            gen._collect_return_elems(node.body, acc, rows)
+            gen._collect_return_elems(node.body, acc)
         elif isinstance(node, gimple_ctypes.TryStmt):
-            gen._collect_return_elems(node.body, acc, rows)
+            gen._collect_return_elems(node.body, acc)
             for h in node.handlers:
-                gen._collect_return_elems(h.body, acc, rows)
+                gen._collect_return_elems(h.body, acc)
             if node.else_body:
-                gen._collect_return_elems(node.else_body, acc, rows)
+                gen._collect_return_elems(node.else_body, acc)
             if node.finally_body:
-                gen._collect_return_elems(node.finally_body, acc, rows)
+                gen._collect_return_elems(node.finally_body, acc)
         elif isinstance(node, gimple_ctypes.WithStmt):
-            gen._collect_return_elems(node.body, acc, rows)
+            gen._collect_return_elems(node.body, acc)
 
 def _scan_scratch_dict(gen) -> dict:
     """The next reusable scratch dict of the type-scan pool, emptied.
@@ -1868,7 +1785,7 @@ def _scratch_dict_copy(gen, src) -> dict:
 
 
 def _infer_return_elem_type(gen, body, func_def=None,
-                            _base_var_types=None, rows_out=None) -> str | None:
+                            _base_var_types=None) -> str | None:
     """Infer the container ELEMENT type a function returns, or None when it
     returns no statically-identifiable container. See _quick_container_elem.
 
@@ -1966,7 +1883,7 @@ def _infer_return_elem_type(gen, body, func_def=None,
         _seed_scalar_assigns(body)
         gen._collect_local_container_elems(body)
         acc = []
-        gen._collect_return_elems(body, acc, rows_out)
+        gen._collect_return_elems(body, acc)
         if not acc:
             return None
         # A heterogeneous tuple whose elements mix a float with a pointer
@@ -2239,9 +2156,7 @@ def _infer_local_var_types(gen, func: gimple_ctypes.FunctionDef) -> dict[str, st
         _saved_lif = getattr(gen, '_local_inference_func', None)
         gen._local_inference_func = _as_str(func.name)
         try:
-            # S6 (FIRE_TSOLVE_LOCALS=1, default off): a local boxed to `int64_t` takes the solver's pointer type.
-            from mojo.middle.funcs_shared import _solver_local_adoption
-            return _solver_local_adoption(gen, func, _infer_local_var_types_core(gen, func))
+            return _infer_local_var_types_core(gen, func)
         finally:
             gen._lambda_call_ret_types = _saved_lr
             gen._local_inference_func = _saved_lif
@@ -2608,67 +2523,6 @@ def _infer_local_var_types_core(gen, func: gimple_ctypes.FunctionDef) -> dict[st
         if not types:
             types = ['int64_t']
         result[_as_str(vname)] = gimple_ctypes.TypeLattice.join_all(types)
-
-    # A local that holds `None` on one path and a value this pass cannot prove
-    # is a POINTER on another is the box-holding word, and its slot is forced
-    # to `int64_t` here, at the DECLARATION, not only at the emission that
-    # happens to lower the store first. `None` and the integer 0 share the
-    # bare word, so a scalar slot (`int64_t`/`int`/`_Bool`/`double`) cannot
-    # spell None at all: `n = None; if cond: n = f()` where `f`'s return type
-    # is unknown declared `n` from that one binding and the None store became
-    # a bare 0, so `n in [1, None]` answered as the INTEGER 0 and missed (the
-    # same shape read the 0 key out of `d[n]`). The box is the declaration's
-    # answer whenever the joined type is a scalar, and `mixed_value_locals`
-    # boxes exactly the names recorded here (`gen._none_box_bodies`), so the
-    # slot and the stores cannot disagree.
-    #
-    # A POINTER-joined name is deliberately NOT forced: None is this
-    # codegen's NULL there (see `_local_value_type`), so a container, a string
-    # or a known struct pointer keeps its pointer slot and its own consumers.
-    # An ANNOTATED local is a deliberate single type, a module-level name is a
-    # struct field, and an UNPACK TARGET's `int64_t` is the storage DEFAULT
-    # rather than evidence (`unpacked_locals`: "the element may be a
-    # container"), so none of the three is a box name here — the same three
-    # exclusions the rest of this pass and `mixed_value_locals` already make.
-    _none_box: set = set()
-    try:
-        from mojo.middle.infra_infer import annotated_local_names
-        _ann_names: set = annotated_local_names(func.body or [])
-    except Exception:
-        _ann_names = set()
-    _globals_tbl = getattr(gen, '_global_var_types', None) or {}
-    for _nb in inferred:
-        _nb_name = _as_str(_nb)
-        _nb_binds = _as_list(inferred[_nb])
-        _nb_has_none = False
-        for _nb_t in _nb_binds:
-            if _as_str(_nb_t) == _NONE_TYPE_MARKER:
-                _nb_has_none = True
-                break
-        if not _nb_has_none:
-            continue
-        if (_nb_name in _ann_names or _nb_name in _globals_tbl
-                or _nb_name in unpacked_locals):
-            continue
-        _nb_rt = _as_str(result.get(_nb_name))
-        if not (gimple_ctypes.TypeLattice.is_int(_nb_rt)
-                or gimple_ctypes.TypeLattice.is_float(_nb_rt)
-                or gimple_ctypes.TypeLattice.is_bool(_nb_rt)):
-            continue
-        result[_nb_name] = 'int64_t'
-        _none_box.add(_nb_name)
-    if _none_box:
-        # Keyed by BODY IDENTITY, not by function name: this pass is handed a
-        # bare `FunctionDef` (so a struct method's row is keyed
-        # `Struct.method` by its caller) while the emission holds
-        # `gen._cur_func_body`, and a lifted closure's row is written at its
-        # lift. The body is the one thing both sides have in common, and the
-        # AST is alive for the whole compile.
-        _nbb = getattr(gen, '_none_box_bodies', None)
-        if _nbb is None:
-            _nbb = {}
-            gen._none_box_bodies = _nbb
-        _nbb[gimple_exprtypes._nid(func.body)] = _none_box
 
     # A name the scan called a confident scalar is only that if NONE of its
     # bindings is a container. `confident_scalars.add` is decided while the
@@ -3582,6 +3436,15 @@ def _refine_generic_return_type(gen, info: dict, module_src: str, g: str,
                     # registration made here is seen by it.
                     gen._ensure_tuple_struct(ret_ann)
             break
+
+def _is_none_literal(el) -> bool:
+    """`None` is parsed as a bare `IdentExpr(name='None')`, not a
+    dedicated literal node (see `_lower_IdentExpr`'s/`_quick_type`'s own
+    `name == 'None'` checks — this file has no case that ever
+    constructs `NoneLiteral`, despite fire_compiler.py defining the
+    class). Centralized here so every None-in-a-literal check in this
+    file recognizes the same shape."""
+    return isinstance(el, gimple_ctypes.IdentExpr) and gimple_ctypes.TypeLattice.is_none_type(el.name)
 
 def _is_sys_stderr(expr) -> bool:
     """Structural check for `sys.stderr` — deliberately not lowered as a

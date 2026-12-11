@@ -76,9 +76,39 @@ DEFAULT_OUT = os.path.join(HERE, 'build', f'libmojostdlib{_dylib_ext()}')
 # MEASURES what each candidate driver can target and `object_arch` reads the
 # arch back out of the emitted Mach-O.
 
-# The arch spelling and the flags that select it live in `target_arch`, shared
-# with `monomorphize` (which must not import this module: see target_arch).
-from target_arch import normalize_arch, arch_flags, coro_ctx_source
+_ARCH_ALIASES = {
+    'aarch64': 'arm64', 'arm64e': 'arm64', 'armv8': 'arm64', 'arm': 'arm64',
+    'amd64': 'x86_64', 'x86-64': 'x86_64', 'x64': 'x86_64', 'x86': 'i386',
+    'i686': 'i386',
+}
+_HOST_ARCH = platform.machine().lower()
+
+
+def normalize_arch(arch: str = None) -> str:
+    """`arch` in one canonical spelling; the host's when `arch` is None or ''.
+
+    Every arch that reaches an artifact's identity passes through here, so
+    'aarch64' and 'arm64' — which `uname -m` and Apple's `-arch` respectively
+    report, and which therefore both occur in this tree — name ONE cache
+    entry rather than two identical builds, and cannot be mistaken for two
+    architectures by a caller that only ever used one spelling.
+    """
+    if not arch:
+        arch = _HOST_ARCH
+    return _ARCH_ALIASES.get(arch.lower(), arch.lower())
+
+
+def arch_flags(arch: str) -> tuple:
+    """The per-target flags for a driver that HONOURS them (see above).
+
+    Empty off Darwin on purpose: the artifact here is a Mach-O dylib (install
+    name, `-dynamiclib`, `@rpath`), so a cross-architecture build of it is a
+    Darwin question, and mapping a foreign arch onto `-m32`/`-m64` would be a
+    different artifact pretending to be the same one.
+    """
+    if platform.system() != 'Darwin':
+        return ()
+    return ('-arch', normalize_arch(arch))
 
 
 # ELF `e_machine` values (the header's machine field, bytes 18-19) for the
@@ -227,14 +257,9 @@ class _StagingDir:
         return False
 
 
-def _driver_targets(driver: str, arch: str, extra: tuple = ()) -> tuple:
-    """(works, why) — can `driver` emit an object FOR `arch`? Measured, not assumed.
-
-    `extra` is any further flag the probed object must be compiled with (the
-    gimple driver's `-fgimple`): a driver that targets the arch but rejects that
-    flag does not work for the caller, and the probe says so."""
-    extra = tuple(extra)
-    key = (driver, arch, extra)
+def _driver_targets(driver: str, arch: str) -> tuple:
+    """(works, why) — can `driver` emit an object FOR `arch`? Measured, not assumed."""
+    key = (driver, arch)
     if key in _driver_probe:
         return _driver_probe[key]
     result = (False, 'not probed')
@@ -248,7 +273,7 @@ def _driver_targets(driver: str, arch: str, extra: tuple = ()) -> tuple:
             out = os.path.join(wd, 'probe.o')
             with open(src, 'w') as f:
                 f.write(_PROBE_SRC)
-            proc = subprocess.run([driver, *extra, *arch_flags(arch), '-c', '-o', out, src],
+            proc = subprocess.run([driver, *arch_flags(arch), '-c', '-o', out, src],
                                   capture_output=True, text=True)
             if proc.returncode == 0 and os.path.exists(out):
                 made = arches_of(out)
@@ -324,138 +349,6 @@ def toolchain_for(arch: str, gcc: str = None, gxx: str = None) -> tuple:
     return cc, cxx
 
 
-def gimple_driver_for(arch: str, gcc: str = None) -> str:
-    """The driver module objects are compiled with for `arch`, measured, or ArchError.
-
-    Module objects are NOT compiled with whichever driver `toolchain_for`
-    picks for the runtime: the runtime's C is plain C any driver that can
-    target `arch` accepts, but a module's generated C is GCC-shaped — it is
-    compiled with `-fgimple`, and it carries bare-`...` declarations
-    (`int64_t String(...);`) that clang rejects outright (measured:
-    `clang -arch x86_64` on a real stdlib module's `.c` fails on the first of
-    them). So for a foreign target the question is not "can some driver here
-    target `arch`?" — clang usually can — but "can THE GIMPLE DRIVER?". The
-    configured driver is build_config.find_gcc()'s, the same one every module
-    compile has always used, and `_driver_targets` measures it the same way
-    `toolchain_for` measures its candidates.
-
-    Measured on this tree: `/opt/local/bin/gcc-mp-15 -arch x86_64 -c` warns
-    that the `-arch` option is ignored and emits an ARM64 object, exit 0.
-    A build that trusted the flag linked that object into an x86_64 dylib,
-    `ld` discarded it with a warning, and the dylib shipped without its
-    modules — the module object silently dropped. Refusing here, before any
-    module compiles, is that bug's fix.
-
-    Which driver this is, when the caller names none, is `toolchain_for`'s
-    shape rather than one name: `find_gcc()` is tried first and is what the
-    host build has always used, and if it cannot produce a `-fgimple` object
-    for `arch`, the `gcc`/`cc`/`clang` on PATH are tried in that order (by
-    resolved path, deduplicated) so a GCC that CAN target `arch` is found
-    here instead of the refusal sending the reader to install a compiler
-    that is already on their PATH. An explicit `gcc=` is exclusive: the
-    caller asked for that driver, so only that driver is measured.
-
-    The probe compiles with `-fgimple` as well as `-arch`: a driver that
-    targets the arch but rejects that flag (clang: "unknown argument:
-    '-fgimple'") cannot build a module object, whatever its arch.
-    """
-    arch = normalize_arch(arch)
-    if gcc:
-        # An explicit driver is exclusive: the caller chose it, so a driver
-        # that rejects `-fgimple` is refused rather than silently replaced by
-        # one from PATH.
-        ok, why = _driver_targets(gcc, arch, extra=('-fgimple',))
-        if not ok:
-            raise ArchError(_gimple_refusal(arch, [f"{gcc} {why}"]))
-        return gcc
-    tried = []
-    seen = set()
-    for c in (find_gcc(), 'gcc', 'cc', 'clang'):
-        if not c:
-            continue
-        # Absolute existing paths pass through; a bare name is resolved. The
-        # resolution is also what the refusal reports: "gcc: cannot target
-        # x86_64" when it means /usr/bin/gcc sends the next reader to
-        # install a gcc that is already installed and already works.
-        path = shutil.which(c) or (c if os.path.isabs(c) and os.path.exists(c) else '')
-        if not path:
-            continue
-        # `gcc`, `cc` and `clang` are frequently the same binary; probing it
-        # once and reporting it once is the difference between a `tried` list
-        # that explains the refusal and one that repeats an entry.
-        real = os.path.realpath(path)
-        if real in seen:
-            continue
-        seen.add(real)
-        ok, why = _driver_targets(path, arch, extra=('-fgimple',))
-        if ok:
-            return path
-        tried.append(f"{path}: {why}")
-    raise ArchError(_gimple_refusal(arch, tried))
-
-
-def _gimple_refusal(arch: str, tried: list) -> str:
-    """The one refusal message `gimple_driver_for` raises, for both its paths."""
-    return (
-        f"no gimple driver here can target {arch}: "
-        + ("; ".join(tried) if tried else "none found")
-        + f"; module objects need a GCC-family driver that accepts -fgimple "
-          f"and targets {arch} (clang cannot compile their generated C), so "
-          f"a {arch} dylib built here would link without its module objects")
-
-
-def _module_toolchain_for(arch: str, gcc: str = None) -> tuple:
-    """(driver, objflags) — the module-object toolchain for `arch`, measured.
-
-    The one seam every module-object compile for a TARGET goes through:
-    `build()` for module objects and `monomorphize._object_toolchain` for
-    generic-instance objects, so both compile with the same measured driver
-    and flag set for the arch.
-
-    * FIRST, `gimple_driver_for(arch, gcc)` — its contract is unchanged
-      (cases 8, 9a and 9b pin it), and it is called through this module's
-      global so patching `B.gimple_driver_for` intercepts the seam exactly
-      as it intercepted `build`'s direct call before the seam existed
-      (case 2d's premise: the host driver stands in for the foreign row, and
-      the mock's objects are still checked per-object downstream). The
-      gimple path's flags are `_OBJ_FLAGS + arch_flags(arch)` — byte-identical
-      to what `build` computed inline, so the host path (same driver, same
-      flags, same CAS keys) does not move.
-    * On its `ArchError`, the measured clang fallback: Apple clang targets
-      both Darwin arches, and with `clang_module_flags` (no `-fgimple`,
-      `-D__GIMPLE=` erasing the tag, `-std=gnu17` for the dual-spelled `()`
-      declarations) it compiles the same emitted C. The candidate is
-      MEASURED with `_driver_targets` (no `-fgimple` extra — the probe the
-      runtime's `toolchain_for` uses) before it is trusted. Whoever compiles
-      with the returned flags folds them into the CAS key (`cas.module_key`
-      for modules, `cas.instantiation_key` for instances), so a clang-built
-      object can never collide with, or be served for, a gimple-built key —
-      and `_arch_or_die`/`_verify_object_target` still read the arch back
-      out of every object, hit included.
-    * When neither works, the refusal is the gimple refusal extended with
-      what the clang probe measured, naming the arch and both candidates.
-      Off Darwin `arch_flags(arch)` is empty — there is no `-arch` a clang
-      could honour and `monomorphize._target_extra_flags` already refuses —
-      so the fallback is not attempted and today's `ArchError` propagates
-      unchanged.
-    """
-    arch = normalize_arch(arch)
-    try:
-        return gimple_driver_for(arch, gcc), _OBJ_FLAGS + arch_flags(arch)
-    except ArchError as first:
-        if not arch_flags(arch):
-            raise
-        clang = shutil.which('clang') or ''
-        measured_ok, measured_why = (
-            _driver_targets(clang, arch) if clang
-            else (False, 'no clang on PATH'))
-        if not measured_ok:
-            raise ArchError(
-                f"{first}; clang fallback for {arch}: "
-                f"{clang or 'clang'}: {measured_why}") from first
-        return clang, clang_module_flags(arch)
-
-
 # ── The runtime's translation units: ONE table, two callers ─────────────────
 #
 # `build()`'s production path and `runtime_dylib()` used to carry two
@@ -466,28 +359,24 @@ def _module_toolchain_for(arch: str, gcc: str = None) -> tuple:
 # artifacts, and a caller who believed the flag had been honoured was wrong.
 # One table, one flag computation, used by both.
 #
-# (source, language) for a unit every architecture builds.
-#
-# The Layer-3 context switch (`doc/COROUTINE.html`) is NOT in this table: its
-# file is chosen on two axes, and the table can only express one. It is
-# `target_arch.coro_ctx_source(arch)`, which answers the TARGET-architecture
-# axis (an x86-64 build must never assemble aarch64 instructions — the
-# assembler rejects registers that do not exist there) and the HOST-container
-# axis (the aarch64 switch is Mach-O — `__TEXT,__text`, `@PAGE`/`@PAGEOFF` —
-# so an ELF assembler rejects it at its first directive, and a Linux arm64 host
-# takes the portable `<ucontext.h>` unit instead). Selecting that file by
-# architecture alone is how a Linux arm64 runtime dylib became unbuildable;
-# `runtime_units` splices the answer in, so the decision has one home.
+# (source, language, arch predicate or None for "every architecture").
+# The aarch64 context-switch file is hand-written assembly and has no x86-64
+# counterpart, which is why the pair below is selected on the TARGET and not
+# on the host: selecting on the host is how an x86-64 build ends up assembling
+# aarch64 instructions and getting an assembler error naming a register that
+# does not exist on that architecture.
 _C_UNIT = 'c'
 _CPP_UNIT = 'fire_async_runtime.cpp'
 _ASM_UNIT = 'asm'
 
 _RUNTIME_UNITS = (
-    ('fire_runtime.c', _C_UNIT),
-    (_CPP_UNIT, 'c++'),
-    ('fire_coro.c', _C_UNIT),
-    ('fire_coro_gen.c', _C_UNIT),
-    ('fire_async_sched.c', _C_UNIT),
+    ('fire_runtime.c', _C_UNIT, None),
+    (_CPP_UNIT, 'c++', None),
+    ('fire_coro.c', _C_UNIT, None),
+    ('fire_coro_gen.c', _C_UNIT, None),
+    ('fire_async_sched.c', _C_UNIT, None),
+    ('fire_coro_ctx_aarch64.S', _ASM_UNIT, 'arm64'),
+    ('fire_coro_ctx_generic.c', _C_UNIT, 'x86_64'),
 )
 
 # Per-language base flags. `fire_async_runtime.cpp` is a real C++20 translation
@@ -520,19 +409,12 @@ def runtime_units(arch: str, opt_flag: str = None, extra_flags: tuple = ()) -> l
     the C/C++ units), and the caller's `extra_flags` — in that order, so a
     caller's flag is the last word and an optimization level applies to every
     unit rather than to whichever one a caller remembered.
-
-    The Layer-3 context-switch unit is appended from
-    `target_arch.coro_ctx_source(arch)` rather than read out of
-    `_RUNTIME_UNITS`: which file that is depends on the host's container as
-    well as on the target architecture, and it is the only unit for which that
-    is true.
     """
     arch = normalize_arch(arch)
-    ctx = coro_ctx_source(arch)
-    units = list(_RUNTIME_UNITS) + [
-        (ctx, _ASM_UNIT if ctx.endswith('.S') else _C_UNIT)]
     out = []
-    for src, lang in units:
+    for src, lang, only in _RUNTIME_UNITS:
+        if only is not None and normalize_arch(only) != arch:
+            continue
         flags = tuple(_UNIT_FLAGS[lang]) + (f'-I{RUNTIME}',) + arch_flags(arch)
         if opt_flag:
             flags += (opt_flag,)
@@ -540,6 +422,8 @@ def runtime_units(arch: str, opt_flag: str = None, extra_flags: tuple = ()) -> l
             flags += (_RUNTIME_DEFAULT_OPT,)
         flags += tuple(extra_flags)
         out.append((os.path.join(RUNTIME, src), lang, flags))
+    if not out:
+        raise ArchError(f"no runtime units are defined for {arch}")
     return out
 
 
@@ -585,37 +469,6 @@ def stdlib_modules() -> list:
 # definitions of symbols the runtime header would otherwise declare
 # (write/open/close/...), and the header guards those under this macro.
 _OBJ_FLAGS = ('-fgimple', '-fPIC', '-D__MOJO_STDLIB_MODE__', f'-I{RUNTIME}')
-
-
-def clang_module_flags(arch: str = '') -> tuple:
-    """The flags that compile one emitted module's C with Apple clang.
-
-    clang is the only driver on this host that targets a FOREIGN Darwin arch,
-    and it needs a different flag set from `_OBJ_FLAGS` in three ways:
-
-    * no `-fgimple` — clang rejects it as an unknown argument, and
-      `-D__GIMPLE=` erases the tag instead. Nothing in the tree branches on
-      the tag (`grep -rn 'ifdef __GIMPLE'` is empty) and the tagged bodies
-      (`_alloc_*`) are plain C once it is gone.
-    * `-std=gnu17` — LOAD-BEARING, not cosmetic. The emitted C spells each
-      bare-variadic declaration/definition `#if defined(__clang__)`/`#else`
-      (clang rejects `(...)`), and the `()` spelling this selects is the
-      *unprototyped* declaration of C17 and earlier. Under C23 `()` means ZERO
-      parameters, so the calls those declarations exist for would fail. Pinning
-      the standard keeps a future clang from changing what the clang branch
-      means; see `module_gen.dual_spell_variadic_decls`.
-    * the emitted C must spell each bare-variadic declaration with that
-      `#if defined(__clang__)`/`#else` block, which
-      `module_gen.dual_spell_variadic_decls` does for every module; nothing
-      here asks clang to accept the gcc spelling.
-
-    `arch` is the target to build for (`None`/`''` = the host); `arch_flags`
-    supplies the `-arch` pair. ONE definition, because the foreign module
-    driver seam and `test_foreign_module_c_clang.py` must agree byte for byte
-    on what "compile with clang" means.
-    """
-    return (('-std=gnu17', '-fPIC', '-D__MOJO_STDLIB_MODE__', '-D__GIMPLE=',
-             f'-I{RUNTIME}') + arch_flags(arch))
 
 
 class _DylibGeneratedCppError(RuntimeError):
@@ -704,15 +557,8 @@ def _publish_cross_module_signatures(gen, stmts, module_name: str) -> None:
 
 def compile_module_to_c(src: str, path: str, module_name: str,
                         linkable: bool = True, no_mangle: tuple = (),
-                        publish_signatures: bool = False,
-                        arch: str = None) -> str:
+                        publish_signatures: bool = False) -> str:
     """Compile one library module to GIMPLE C with no main/entry points.
-
-    `arch` is the TARGET architecture the module is being built for (None =
-    the host). It is compile-side only — it never changes the C — and rides on
-    the generator into every `elaborate.Elaborator` this compile constructs, so
-    a generic instance the C references is compiled (and CAS-keyed) for the
-    target. See `GimpleGen.__init__`'s `arch` and cross-arch dylib part 2.
 
     `no_mangle`: free-function names whose C symbol is emitted EXACTLY as
     written instead of being module-qualified and overload-suffixed. The
@@ -750,7 +596,7 @@ def compile_module_to_c(src: str, path: str, module_name: str,
             # refusing the whole module, as the whole-closure compile does. Opt-in: a library
             # build should still refuse and fall back to source.
             gen = GimpleGen(emit_entry_points=False, module_name=module_name,
-                            no_mangle=no_mangle, stdlib_mode=True, arch=arch,
+                            no_mangle=no_mangle, stdlib_mode=True,
                             relaxed_imports=os.environ.get('MOJO_DYLIB_RELAXED') == '1')
             gen._current_filename = path
             # Stash the text the parser consumes, exactly as gimple_codegen's
@@ -1031,8 +877,7 @@ def stdlib_codegen_key(src: str, path: str, module_name: str,
 
 
 def compile_module_to_c_cached(src: str, path: str, module_name: str,
-                              linkable: bool = True,
-                              arch: str = None) -> str:
+                              linkable: bool = True) -> str:
     """Like compile_module_to_c but CAS-cached under stdlib-compile/<hash>.
 
     The key folds in the compiler fingerprint (a codegen change invalidates
@@ -1095,8 +940,7 @@ def compile_module_to_c_cached(src: str, path: str, module_name: str,
         degraded = []
     else:
         cas.stats['misses'] += 1
-        text = compile_module_to_c(src, path, module_name, linkable=linkable,
-                                   arch=arch)
+        text = compile_module_to_c(src, path, module_name, linkable=linkable)
         degraded = last_degradations()
         if degraded:
             _record_refusal(path, degraded)
@@ -1729,8 +1573,7 @@ def _generic_instance_requests(modules: list, results: list) -> dict:
 
 
 def _compile_one_object(src: str, path: str, name: str, workdir: str, gcc: str,
-                         objflags: tuple = _OBJ_FLAGS, no_mangle: tuple = (),
-                         arch: str = None) -> bytes:
+                         objflags: tuple = _OBJ_FLAGS, no_mangle: tuple = ()) -> bytes:
     """Cold-path builder: Mojo → C → .o; returns the object's bytes.
 
     `src` may already carry the cross-module generic instances a caller in
@@ -1745,8 +1588,7 @@ def _compile_one_object(src: str, path: str, name: str, workdir: str, gcc: str,
     caller's per-module skip path handles it the same way the sweep does."""
     cfile = os.path.join(workdir, name + '.c')
     ofile = os.path.join(workdir, name + '.o')
-    c_text = compile_module_to_c(src, path, name, no_mangle=no_mangle,
-                                 arch=arch)
+    c_text = compile_module_to_c(src, path, name, no_mangle=no_mangle)
     _OBJECT_CSYMS.clear()
     _OBJECT_CSYMS.update(_LAST_CSYMS)
     _OBJECT_INSTANCE_OBJECTS[:] = _LAST_INSTANCE_OBJECTS
@@ -1758,24 +1600,13 @@ def _compile_one_object(src: str, path: str, name: str, workdir: str, gcc: str,
     with open(cfile, 'w') as f:
         f.write(c_text)
     subprocess.run([gcc, *objflags, '-c', '-o', ofile, cfile], check=True)
-    # The arch is read back out of the object just made, before its bytes can
-    # be published: a driver that accepts `-arch` and ignores it (gcc-mp-15
-    # for the other Darwin arch) exits 0 having emitted a HOST object, and
-    # publishing that under a foreign-arch key poisons the CAS for every
-    # later build. `build()` refuses that case up front
-    # (`gimple_driver_for`); this is the same refusal for a direct caller,
-    # and the reason it sits HERE rather than only in the job below.
-    if arch is not None:
-        _arch_or_die(ofile, normalize_arch(arch),
-                     f'gimple object for module {name}')
     with open(ofile, 'rb') as f:
         return f.read()
 
 
 def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tuple = _OBJ_FLAGS,
                          known_structs: frozenset = frozenset(), dep_fingerprint: str = '',
-                         instances: dict = None, cross_snapshot: dict = None,
-                         arch: str = None, gcc: str = None):
+                         instances: dict = None, cross_snapshot: dict = None):
     """Per-module independent work (source → object): read, collect exports,
     compile (cache-or-build). Each module is fully independent — no shared
     state — so this parallelizes across processes the same way
@@ -1811,23 +1642,7 @@ def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tupl
     is the list of CAS objects holding the monomorphized generic instances this
     module's own C references (see `_LAST_INSTANCE_OBJECTS`); `build()` must put
     every one of them on the dylib's link line or those references stay
-    undefined. It is `[]` when the job failed and when the module needs none.
-
-    `arch` is the TARGET architecture (None = host) and reaches
-    `compile_module_to_c`, i.e. the elaborator. `objflags` already carries the
-    matching `-arch` flags from `build()`, and those flags are part of the
-    module's CAS key (`cas.module_key`), so the object and the instance-object
-    sidecar beside it are keyed per architecture without an extra key input.
-
-    `gcc` is the driver `build()` measured for `arch`
-    (`gimple_driver_for`); None (a direct caller) means `find_gcc()`'s, as
-    before. The object the cache-or-build hands back is checked against
-    `arch` either way — on a CAS HIT too, which is the path that serves an
-    object published by a driver that ignored its `-arch` — and a mismatch
-    raises `ArchError` out of this job instead of returning the usual
-    per-module error: every module would mismatch the same way, so treating
-    it as one more `skip` would link a dylib with no modules in it and call
-    that success."""
+    undefined. It is `[]` when the job failed and when the module needs none."""
     if cross_snapshot:
         # H2: this worker process starts with an empty registry; the parent's
         # whole-closure pre-pass handed it the call-site evidence so THIS
@@ -1838,7 +1653,7 @@ def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tupl
             _xm_cross.seed(cross_snapshot)
         except Exception:
             pass
-    gcc = gcc or find_gcc()
+    gcc = find_gcc()
     name = _module_name_for(path)
     src = open(path).read()
     try:
@@ -1865,7 +1680,7 @@ def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tupl
                                  dep_fingerprint=dep_fingerprint)
             ofile, hit = cas.get_or_build(
                 key, '.o', lambda: _compile_one_object(src, path, name, workdir, gcc,
-                                                       objflags, no_mangle, arch))
+                                                       objflags, no_mangle))
             # Two records are published beside the object: the codegen symbol
             # map (so the export table can use the names codegen actually
             # emitted) and the list of monomorphization objects this module's C
@@ -1885,7 +1700,7 @@ def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tupl
             if csyms is None or inst_objs is None or _gone:
                 if hit:
                     ofile = cas.publish(key, '.o', _compile_one_object(
-                        src, path, name, workdir, gcc, objflags, no_mangle, arch))
+                        src, path, name, workdir, gcc, objflags, no_mangle))
                 csyms = dict(_OBJECT_CSYMS)
                 inst_objs = list(_OBJECT_INSTANCE_OBJECTS)
                 import json
@@ -1895,17 +1710,9 @@ def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tupl
             ofile = os.path.join(workdir, name + '.o')
             with open(ofile, 'wb') as f:
                 f.write(_compile_one_object(src, path, name, workdir, gcc,
-                                            objflags, no_mangle, arch))
+                                            objflags, no_mangle))
             csyms = dict(_OBJECT_CSYMS)
             inst_objs = list(_OBJECT_INSTANCE_OBJECTS)
-        # The CAS-HIT half of _compile_one_object's own check: a hit returns
-        # bytes published by an earlier process, which may have used a driver
-        # that ignored `-arch` before that check existed. Measured here, on
-        # the object about to be linked, and fatal (see the ArchError arm
-        # below) rather than a per-module skip.
-        if arch is not None:
-            _arch_or_die(ofile, normalize_arch(arch),
-                         f'gimple object for module {name}')
         exports = _apply_codegen_csyms(exports, csyms, _defined_symbols(gcc, ofile, include_weak=True))
         # A degraded compile must never reach the dylib. The cached path only
         # serves objects published by a clean build (_compile_one_object refuses
@@ -1918,8 +1725,6 @@ def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tupl
                     f"elaboration: {len(refusals)} generic struct elaboration(s) failed, "
                     f"so the C is not the program its source describes: {refusals[0]}",
                     hit, [])
-    except ArchError:
-        raise
     except Exception as e:
         return path, name, None, exports, str(e), hit, []
     return path, name, ofile, exports, None, hit, inst_objs
@@ -2086,26 +1891,7 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
     gxx = find_gxx()
     arch = normalize_arch(arch)
     ext = _dylib_ext()
-    # The module driver is picked and MEASURED before anything compiles:
-    # the per-module jobs would otherwise each call find_gcc() themselves
-    # and compile with `-arch <arch>` whether or not that driver honours it
-    # (gcc-mp-15 warns, ignores it, and emits a host object the foreign link
-    # then discards — a dylib that reports `arch` and contains none of its
-    # modules). toolchain_for's verdict further down does not cover this:
-    # it may pick clang for the RUNTIME, whose plain C clang compiles fine,
-    # while a module's generated C is GCC-shaped. With no modules there is
-    # no module object to drop, so an empty build keeps its old behaviour.
-    # `_module_toolchain_for` is that measurement, seam-shaped: the gimple
-    # driver first (host objects byte-identical to the inline computation
-    # this replaced), then — for a foreign arch no gimple driver here can
-    # target — the measured clang fallback, whose flags replace `_OBJ_FLAGS`
-    # in `objflags` and therefore in every module's CAS key. `opt_flag`
-    # folds in AFTER the seam on both paths, as it did inline.
-    if modules:
-        module_gcc, _module_flags = _module_toolchain_for(arch, gcc)
-    else:
-        module_gcc, _module_flags = gcc, _OBJ_FLAGS + arch_flags(arch)
-    objflags = _module_flags + ((opt_flag,) if opt_flag else ())
+    objflags = _OBJ_FLAGS + arch_flags(arch) + ((opt_flag,) if opt_flag else ())
     os.makedirs(os.path.dirname(out), exist_ok=True)
     # Every object, the generated reflection C and its object, and the staged
     # dylib live under this work directory, and `os.replace` moves only the
@@ -2211,8 +1997,7 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
                     [workdir] * len(modules), [use_cache] * len(modules),
                     [objflags] * len(modules), [known_structs] * len(modules),
                     [dep_fps[p] for p in modules],
-                    [None] * len(modules), [cross_snapshot] * len(modules),
-                    [arch] * len(modules), [module_gcc] * len(modules)))
+                    [None] * len(modules), [cross_snapshot] * len(modules)))
             # Merge each job's own CAS hit/miss into this process's cas.stats —
             # see _compile_module_job's docstring on why worker-process stats
             # don't propagate on their own. Only needed here: the jobs<=1 path
@@ -2226,8 +2011,7 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
                     cas.stats['misses'] += 1
         else:
             results = [_compile_module_job(path, workdir, use_cache, objflags, known_structs,
-                                           dep_fps[path], cross_snapshot=cross_snapshot,
-                                           arch=arch, gcc=module_gcc)
+                                           dep_fps[path], cross_snapshot=cross_snapshot)
                        for path in modules]
 
         # Cross-module generic FREE FUNCTION instances (bug:CODEGEN_stdlib_
@@ -2258,8 +2042,7 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
                 _inst = instance_jobs[_ipath]
                 _ires = _compile_module_job(
                     _ipath, workdir, use_cache, objflags, known_structs,
-                    dep_fps[_ipath], _inst, cross_snapshot, arch=arch,
-                    gcc=module_gcc)
+                    dep_fps[_ipath], _inst, cross_snapshot)
                 if _ires[4] is not None:
                     print("  instances for %s: not emitted (%s)"
                           % (os.path.basename(_ipath), _ires[4]), file=sys.stderr)
@@ -2283,18 +2066,21 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
         # body; the object has to be on THIS link line or the dylib carries the
         # declaration and no definition — the `@inline(.always)`
         # `polynomial_evaluate` undefined-reference failure in `std/math`.
-        # These objects are compiled by `monomorphize` for the dylib's TARGET
-        # arch (`elaborate` threads `arch` into `mm.instantiate`), so they link
-        # for every arch. The instances a caller could NOT elaborate are the
-        # other route and are handled by `_generic_instance_requests` above.
+        # These objects are compiled by `monomorphize` for the HOST toolchain,
+        # so a cross-architecture dylib must not link them; that path keeps its
+        # previous (undefined-reference) behaviour and says so once below. The
+        # instances a caller could NOT elaborate are the other route and are
+        # handled by `_generic_instance_requests` above.
         _inst_objs = []
         for _row in results:
             for _o in (_row[6] or []):
                 if _o not in _inst_objs:
                     _inst_objs.append(_o)
-        _inst_defs = _defined_symbols_by_object(_inst_objs) if _inst_objs else {}
+        _inst_ok = (arch == normalize_arch(None))
+        _inst_defs = _defined_symbols_by_object(_inst_objs) if (_inst_ok and _inst_objs) else {}
         _inst_seen = set()
         _inst_dropped = 0
+        _inst_cross = 0 if _inst_ok else len(_inst_objs)
         for path, name, ofile, exports, error, _hit, inst_objs in results:
             if error is not None:
                 print(f"  skip {os.path.relpath(path)}: {error}", file=sys.stderr)
@@ -2329,23 +2115,24 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
             # symbol clashes and cannot be localized is left off the link (its
             # reference stays undefined, the documented source-fallback state)
             # rather than failing the whole dylib.
-            for _io in inst_objs:
-                if _io in _inst_seen:
-                    continue
-                _inst_seen.add(_io)
-                _idefs = _inst_defs.get(_io, set())
-                _iclash = _idefs & seen_syms
-                if _iclash:
-                    _iedit = _localize_symbols(
-                        _io, _iclash, workdir,
-                        'inst_' + os.path.basename(_io))
-                    if not _iedit:
-                        _inst_dropped += 1
+            if _inst_ok:
+                for _io in inst_objs:
+                    if _io in _inst_seen:
                         continue
-                    _io = _iedit
-                    _idefs = _idefs - _iclash
-                seen_syms |= _idefs
-                objs.append(_io)
+                    _inst_seen.add(_io)
+                    _idefs = _inst_defs.get(_io, set())
+                    _iclash = _idefs & seen_syms
+                    if _iclash:
+                        _iedit = _localize_symbols(
+                            _io, _iclash, workdir,
+                            'inst_' + os.path.basename(_io))
+                        if not _iedit:
+                            _inst_dropped += 1
+                            continue
+                        _io = _iedit
+                        _idefs = _idefs - _iclash
+                    seen_syms |= _idefs
+                    objs.append(_io)
         if skipped:
             print(f"  ({skipped} modules skipped)", file=sys.stderr)
         if excluded:
@@ -2353,6 +2140,10 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
         if _inst_dropped:
             print(f"  ({_inst_dropped} generic-instance objects left off the link: "
                   f"a symbol they define could not be localized)", file=sys.stderr)
+        if _inst_cross:
+            print(f"  ({_inst_cross} generic-instance objects not linked: they are "
+                  f"built for the host toolchain and this dylib targets {arch})",
+                  file=sys.stderr)
 
         # Runtime handling:
         # - For production (link_runtime=False): compile each unit of the runtime
@@ -2911,7 +2702,7 @@ def runtime_export_entries(gcc: str, objs: list) -> tuple:
         `_X`, and `reflect.export_csym` resolved the entry to some OTHER
         symbol. Nothing is missing; the shared export-csym rule is computing
         a Mojo overload-mangled name for a C prototype. This is a real,
-        currently-live defect measured on this tree: of `fire_runtime.h`'s 1080
+        currently-live defect measured on this tree: of `fire_runtime.h`'s 1054
         entry points, only a handful survive `build_stdlib()`'s `nm`
         cross-check, and the rest are dropped for exactly this reason. So the
         stdlib dylib has never advertised most of the runtime entry points it
@@ -3129,13 +2920,8 @@ def stdlib_dylib_currency_key(arch: str) -> str:
     object, which is what made a `fire.py build` of a three-line program take
     the same time as a stdlib build (and made `silentnoop`'s first case
     exhaust its 300 s budget)."""
-    # The seam `build` itself uses, so the stamp names the toolchain the
-    # modules were really compiled with: for the host arch this is exactly
-    # `(find_gcc(), _OBJ_FLAGS + arch_flags(arch))` as before (the gimple
-    # path returns its explicit driver unchanged), and for a foreign arch
-    # it is the measured gimple-or-clang pair `build` would use — never a
-    # gcc/`-fgimple` fingerprint for objects clang built.
-    gcc, objflags = _module_toolchain_for(arch, find_gcc())
+    gcc = find_gcc()
+    objflags = _OBJ_FLAGS + arch_flags(arch)
     # The link key folds `extra_exports` in, so the currency key must too. A
     # plain loop rather than a nested comprehension: this file is in `mojoc`'s
     # own compile closure (`cas.selfhost_inputs()`).

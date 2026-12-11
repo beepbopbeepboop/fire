@@ -464,45 +464,6 @@ def unmerged_branches():
     return set(r.stdout.split())
 
 
-def dropped_branches(main=None):
-    """{branch: tip} for every branch whose LAND doc master deleted under a DROP decision.
-
-    The land worker decides DROP by deleting bugs/LAND-<root>.md in a commit whose subject says so ("drop ...",
-    "land DROP: ..."). That decision is terminal for the branch TIP the worker assessed: the rescue survey and
-    pick_candidates must not re-queue or re-file it. The tip is the one land_doc archived under refs/archive/<branch>
-    when it filed the doc, so the decision needs no state of its own and cannot be lost with the registry. A branch
-    that has moved past that tip is a new question, so callers compare with branch_head().
-
-    Read from master's history, once per call. The branch is the doc's own `**Branch:**` line at the parent of the
-    deleting commit. A deletion whose subject does not say DROP (a landed doc, a rename) is not a drop."""
-    main = main or MAIN
-    r = subprocess.run(["git", "log", "master", "--diff-filter=D", "--format=%x1e%H%x1f%s", "--name-only",
-                        "--", "bugs/LAND-*.md"], capture_output=True, text=True, cwd=main)
-    out = {}
-    if r.returncode != 0:
-        return out
-    for rec in r.stdout.split("\x1e")[1:]:
-        head, _, rest = rec.partition("\x1f")
-        subject, _, paths = rest.partition("\n")
-        if not (re.match(r"drop\b", subject, re.I) or re.search(r"\bDROP\b", subject)):
-            continue
-        for path in paths.split():
-            if not path.startswith("bugs/LAND-"):
-                continue
-            doc = subprocess.run(["git", "show", head + "^:" + path], capture_output=True, text=True, cwd=main)
-            m = re.search(r"^\*\*Branch:\*\* `([^`]+)`", doc.stdout if doc.returncode == 0 else "", re.M)
-            if not m:
-                continue
-            branch = m.group(1)
-            if branch in out:
-                continue                       # the newest DROP wins: git log lists newest first
-            tip = subprocess.run(["git", "rev-parse", "--verify", "-q", ARCHIVE_REF + branch],
-                                 capture_output=True, text=True, cwd=main).stdout.strip()
-            if tip:
-                out[branch] = tip
-    return out
-
-
 def done_and_gone(t, unmerged):
     """A finished task with nothing left to look at: terminal state, no worktree directory, and no commits
     outside master (its branch is merged or deleted). Such an entry holds no claim (terminal claims are
@@ -1997,15 +1958,7 @@ def doc_exists_for(claims):
     read as `-`. Sync and restart both ask this, so they cannot disagree about whether work still has a doc."""
     for c in claims:
         tail = c.split(":")[-1].lower().replace("_", "-")
-        bugs = os.path.join(MAIN, "bugs")
-        for _root, _dirs, files in os.walk(bugs):
-            # bugs/xhard/ holds PARKED cold-resume records (owner directive 2026-12-13), not live
-            # bug docs: claims whose only doc is parked there do not hold sync/restart back, and
-            # the feeder (which enumerates bugs/, bugs/mid/, bugs/hard/ only) never re-feeds them.
-            # swarm.py's rescue survey deliberately still counts xhard via bug_docs(), so parked
-            # families are not re-rescued either. A parked doc resumes by moving back to a class dir.
-            if _root == bugs and "xhard" in _dirs:
-                _dirs.remove("xhard")
+        for _root, _dirs, files in os.walk(os.path.join(MAIN, "bugs")):
             if any(fn.endswith(".md") and tail in fn.lower().replace("_", "-") for fn in files):
                 return True
     return False

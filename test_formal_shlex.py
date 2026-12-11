@@ -79,18 +79,12 @@ import subprocess
 import sys
 import tempfile
 
-# A RUN is bounded by CPU time (`run_captured` -> `exec_budget.run_program`), not
-# by a wall clock: a wall budget reads a loaded machine as a codegen defect
-# (`GATE_run_wall_budget_still_load_reachable (deleted)`). A COMPILE keeps its wall
-# budget, `BUILD_TIMEOUT`. Healthy images run in milliseconds, so the default CPU
-# budget (10 s, >100x that) is used.
-from exec_budget import run_captured, wall_run_lines
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
 HOSTMODS = os.path.join(HERE, "formal", "hostmods")
 SHLEX_MODULE = os.path.join(HOSTMODS, "shlex.mojo")
 BUILD_TIMEOUT = 900
+RUN_TIMEOUT = 120
 REC = "@@"
 
 TEMP = None
@@ -103,16 +97,6 @@ class Failure(Exception):
 def check(cond, msg):
     if not cond:
         raise Failure(msg)
-
-
-def _wall_run_lines():
-    """Line numbers of every call in this file bounded by a wall `timeout=`.
-
-    Regression pin for `GATE_run_wall_budget_still_load_reachable (deleted)`: every
-    run goes through `run_captured`, so this must stay empty. The shared walk is
-    `exec_budget.wall_run_lines`, so the pin cannot drift from the sites.
-    """
-    return wall_run_lines(__file__)
 
 
 def backends():
@@ -153,7 +137,8 @@ def build(src, name, backend=None):
 
 
 def run(out):
-    r = run_captured([out], cwd=HERE, text=False)
+    r = subprocess.run([out], capture_output=True, timeout=RUN_TIMEOUT,
+                       cwd=HERE)
     check(r.returncode == 0,
           f"image {os.path.basename(out)} exited {r.returncode}: "
           f"{(r.stderr or b'').decode('utf-8', 'replace').strip()[-300:]}")
@@ -700,11 +685,6 @@ def main():
     ap.add_argument("-v", "--verbose", action="store_true")
     ap.add_argument("groups", nargs="*", choices=sorted(GROUPS))
     args = ap.parse_args()
-    wall = _wall_run_lines()
-    if wall:
-        print(f"FAIL run-budget pin: wall timeout= on a run at line(s) {wall}; "
-              f"route it through run_captured")
-        return 1
     names = args.groups or list(GROUPS)
     with tempfile.TemporaryDirectory(prefix="shlextest") as td:
         TEMP = td

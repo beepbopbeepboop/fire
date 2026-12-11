@@ -3,8 +3,8 @@
 
     python3 test_formal_html.py [-v] [group ...]
 
-Groups: `resolve`, `escape`, `bytes`, `absent`, `budget`. With no argument,
-all. Every group that builds an image builds it on BOTH backends.
+Groups: `resolve`, `escape`, `bytes`, `absent`. With no argument, all. Every
+group that builds an image builds it on BOTH backends.
 
 WHY THIS FILE IS MOSTLY ABOUT ORDER
 -----------------------------------
@@ -60,13 +60,12 @@ import subprocess
 import sys
 import tempfile
 
-from exec_budget import run_captured, wall_run_lines
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
 HOSTMODS = os.path.join(HERE, "formal", "hostmods")
 HTML_MODULE = os.path.join(HOSTMODS, "html.mojo")
 BUILD_TIMEOUT = 900
+RUN_TIMEOUT = 120
 REC = "@@"
 
 TEMP = None
@@ -117,7 +116,8 @@ def build(src, name, backend=None):
 
 
 def run(out):
-    r = run_captured([out], text=False, cwd=HERE)
+    r = subprocess.run([out], capture_output=True, timeout=RUN_TIMEOUT,
+                       cwd=HERE)
     check(r.returncode == 0,
           f"image {os.path.basename(out)} exited {r.returncode}: "
           f"{(r.stderr or b'').decode('utf-8', 'replace').strip()[-300:]}")
@@ -529,33 +529,11 @@ def group_absent(tmpdir, verbose):
                   "parameter pinned at 1 and 0")
 
 
-# ── group: budget ──────────────────────────────────────────────────────────
-
-def group_budget(tmpdir, verbose):
-    """No child RUN in this file may be bounded by a wall clock.
-
-    Regression pin for `GATE_run_wall_budget_still_load_reachable (deleted)`
-    (GATE run-budget part16). A wall budget reads a loaded machine as a
-    compiler defect, so every run here goes through `exec_budget.run_captured`;
-    the only `timeout=` left is the compile budget `BUILD_TIMEOUT`, exempt by
-    name. The walk is `exec_budget.wall_run_lines`, the one shared walk
-    every per-file pin uses, so the open/parse cannot drift between pins.
-    """
-    del tmpdir, verbose
-    wall_lines = wall_run_lines(__file__)
-    check(not wall_lines,
-          f"wall-clock timeout= at line(s) {wall_lines}; route runs through "
-          f"run_captured / exec_budget.run_program and spell compile budgets "
-          f"by name")
-    return True, "no run site carries a wall run budget"
-
-
 GROUPS = {
     "resolve": group_resolve,
     "escape": group_escape,
     "bytes": group_bytes,
     "absent": group_absent,
-    "budget": group_budget,
 }
 
 

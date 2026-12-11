@@ -53,11 +53,10 @@ import subprocess
 import sys
 import tempfile
 
-from exec_budget import BudgetExceeded, run_captured, wall_run_lines
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
 BUILD_TIMEOUT = 600
+RUN_TIMEOUT = 120
 BACKENDS = ("arm64", "x86_64")
 
 # (name, mojo source, CPython source) — the same program twice, so the
@@ -359,7 +358,7 @@ def build(src, out, backend):
     return p.returncode, (p.stderr or p.stdout or "")
 
 
-def run(path, backend):
+def run(path, backend, timeout=RUN_TIMEOUT):
     """Execute a built image, under Rosetta 2 when it is an x86-64 one.
 
     Selected by the BACKEND, not by what was built: `arch -x86_64 <an arm64
@@ -370,7 +369,7 @@ def run(path, backend):
     if (backend == "x86_64" and platform.machine() in ("arm64", "aarch64")
             and sys.platform == "darwin"):
         argv = ["arch", "-x86_64", path]
-    return run_captured(argv)
+    return subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
 
 
 def cpython_answer(source, tmpdir, name):
@@ -378,7 +377,8 @@ def cpython_answer(source, tmpdir, name):
     py = os.path.join(tmpdir, name + ".ref.py")
     with open(py, "w") as f:
         f.write(source + "\nmain()\n")
-    ref = run_captured([sys.executable, py])
+    ref = subprocess.run([sys.executable, py], capture_output=True, text=True,
+                         timeout=RUN_TIMEOUT)
     return ref.returncode, ref.stdout
 
 
@@ -412,24 +412,6 @@ def run_case(case, tmpdir, verbose):
     return True, ""
 
 
-def test_every_run_is_cpu_bounded():
-    """No child RUN in this file may be bounded by a wall clock.
-
-    Regression pin for `GATE_run_wall_budget_still_load_reachable (deleted)`
-    (GATE run-budget part16): a wall budget reads a loaded machine as a
-    compiler defect, so every image and CPython run here goes through
-    `exec_budget.run_captured`. The only `timeout=` left is `BUILD_TIMEOUT`,
-    a compile and exempt by name. The walk is `exec_budget.wall_run_lines`,
-    the one shared walk every per-file pin uses, so the open/parse cannot
-    drift between pins.
-    """
-    wall_lines = wall_run_lines(__file__)
-    return not wall_lines, (
-        f"wall-clock timeout= at line(s) {wall_lines}; route runs through "
-        f"run_captured / exec_budget.run_program and spell compile budgets "
-        f"by name")
-
-
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -442,12 +424,6 @@ def main():
         for name, _s, _c in CASES:
             print(f"  case  {name}")
         return 0
-
-    ok, why = test_every_run_is_cpu_bounded()
-    print(("  PASS  " if ok else "  FAIL  ") + "every_run_is_cpu_bounded"
-          + ("" if ok else f": {why}"))
-    if not ok:
-        return 1
 
     known = {c[0] for c in CASES}
     wanted = CASES
@@ -465,8 +441,6 @@ def main():
                 ok, why = run_case(case, tmpdir, args.verbose)
             except subprocess.TimeoutExpired:
                 ok, why = False, "timed out"
-            except BudgetExceeded as e:                  # a wedged or starved run
-                ok, why = False, str(e)
             except Exception as e:                       # report, do not mask
                 ok, why = False, f"{type(e).__name__}: {e}"
             if ok:

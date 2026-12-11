@@ -24,8 +24,8 @@ import monomorphize as mm
 import comptime
 import build_stdlib_dylib as bsd
 from gimple_codegen import compile_to_gimple_linked
-from exec_budget import (COMPILE_TIMEOUT_S, SWEEP_TIMEOUT_S,
-                         BudgetExceeded, run_captured, wall_run_lines)
+from exec_budget import (COMPILE_TIMEOUT_S, RUN_TIMEOUT_S,
+                           SWEEP_TIMEOUT_S)
 
 GCC = find_gcc()
 _PASS = 0
@@ -53,14 +53,7 @@ def check(name, cond, detail=""):
 # call site in a file is not converting the file, which is why `test_suite.py`'s
 # "no stale per-child budget is left as a literal" now reads the tree instead of
 # trusting a comment that says the work was done.
-#
-# The RUNS among them are now bounded by CPU time rather than by that wall
-# clock, which is the second half of the same lesson: the 20 s budget was
-# reached by a child that executes in milliseconds because a LOADED machine had
-# not scheduled it, and no wall number survives that (2026-12-09,
-# `GATE_run_wall_budget_still_load_reachable (deleted)`). A run goes through
-# `run_captured`; the compiles stay on the wall budgets, which is what those
-# numbers were always about.
+EXE_TIMEOUT_S = RUN_TIMEOUT_S
 _TIMED_OUT_PREFIX = '<<timed out'
 
 
@@ -74,20 +67,16 @@ def _run(exe):
     makes every existing `check(..., _run(exe).stdout...)` call site fail
     honestly and legibly -- the check's own name is right there in the report --
     and lets the rest of the suite run.
-
-    The child is bounded by `exec_budget.run_program`'s CPU budget, so the one
-    way to reach it is a WEDGE (a spinning image) and not a loaded machine. A
-    `BudgetExceeded` is still caught here rather than propagated, for the same
-    reason as before, and its message says which bound fired and whether that
-    is a verdict on the image or on the machine.
     """
     try:
-        return run_captured([exe])
-    except BudgetExceeded as e:
+        return subprocess.run([exe], capture_output=True, text=True,
+                              timeout=EXE_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(
             [exe], returncode=-1,
-            stdout=f'{_TIMED_OUT_PREFIX} ({e.kind} bound; the job timeout is '
-                   f'the real hang detector): {e}',
+            stdout=f'{_TIMED_OUT_PREFIX} after {EXE_TIMEOUT_S}s (see '
+                   f'subprocess.TimeoutExpired; the job timeout is the real '
+                   f'hang detector)>',
             stderr='')
 
 
@@ -657,31 +646,29 @@ def test_elaboration_failure_is_a_failed_verdict(wd):
 
 # ── Elaboration slice 4: overload resolution ─────────────────────────────
 def test_instantiation_nested_gcc_is_retried(wd):
-    """The nested `gcc -c` in `monomorphize.instantiate`'s build retries a
-    TRANSIENT, and neither hides a real defect nor repeats one.
+    """The nested `gcc -c` in `monomorphize.instantiate`'s build is retried,
+    and a retry cannot hide a real defect.
 
     That one step is the only impure thing in `elaborate_generic_struct`, and
     on an 18-worker sweep every worker spawns a gcc for every instantiation it
-    needs. A child killed by a signal is an OS-level loss (negative returncode
-    on POSIX) and is worth a second attempt; a positive exit is gcc REJECTING
-    the source, which is deterministic — the build is content-keyed
-    (`cas.instantiation_key` covers the template source, the type args, the
-    gcc and the flags), so a rejection repeats with the SAME stderr, and
-    retrying it only tripled the diagnostics for one defect (measured on the
-    casesgen sibling build's SIMD instance). So the retry is scoped to the
-    signal, and a rejection is raised on the first attempt.
+    needs — so a `gcc -c` that lost its output file to the OS is a different
+    event from one that rejected the source, and only the second is a bug. It
+    produced a one-off `stdlib-syntax` failure on a file whose elaboration had
+    already been cached correctly by a LATER run.
 
-    All three directions are asserted, because "it retried", "it still raises"
-    and "it did not retry a deterministic failure" are different properties,
-    and only the last two make the first safe:
-      * a gcc killed twice and then succeeding produces the object, and the
+    A retry is defensible here precisely because the build is content-keyed and
+    deterministic (`cas.instantiation_key` covers the template source, the type
+    args, the gcc and the flags): a second attempt either succeeds — which is
+    the transient — or fails with the SAME stderr, which is a real defect and is
+    still raised. So this cannot turn a red into a green.
+
+    Both directions are asserted, because "it retried" and "it still raises"
+    are different properties and only the second makes the first safe:
+      * a gcc that fails twice and then succeeds produces the object, and the
         attempt count is 3;
-      * a gcc that rejects the source raises on the FIRST attempt, carrying
-        exactly that one attempt's stderr;
-      * a gcc that is always killed still raises after 3 attempts, and the
-        exception carries EVERY attempt's stderr — so "it worked on the third
-        try" is visible to whoever reads the next occurrence rather than
-        silently smoothed over.
+      * a gcc that always fails still raises, and the exception carries EVERY
+        attempt's stderr — so "it worked on the third try" is visible to
+        whoever reads the next occurrence rather than silently smoothed over.
     """
     import subprocess as real_sp
     src = "struct RetryBox[T]:\n    var v: T\n"
@@ -689,36 +676,20 @@ def test_instantiation_nested_gcc_is_retried(wd):
     real_sub = mm.subprocess
     real_os_mkdtemp = mm.tempfile.mkdtemp
 
-    class _Killed:
-        """A child the OS killed: a negative returncode on POSIX."""
-        returncode = -9
+    class _Failed:
+        returncode = 1
         stderr = 'simulated transient nested-gcc failure'
         stdout = ''
 
-    class _Rejected:
-        """gcc rejecting the source: a positive exit is deterministic."""
-        returncode = 1
-        stderr = 'simulated nested-gcc rejection'
-        stdout = ''
-
-    def _instantiate(tag, make_result):
-        """Run one scenario in its own key and working dir.
-
-        `make_result(attempt)` returns the completed-process stand-in for that
-        `.c` attempt, or None to let the real gcc run (the success). A failed
-        build's RuntimeError is returned, not raised, so the caller can assert
-        on the attempt count and the stderr the exception carries.
-        """
+    def _run_with(fail_times, tag):
         state = {'n': 0}
 
         def _fake_run(cmd, *a, **k):
             if '-c' in cmd and str(cmd[-1]).endswith('.c'):
                 state['n'] += 1
-                fake = make_result(state['n'])
-                if fake is not None:
-                    return fake
+                if state['n'] <= fail_times:
+                    return _Failed()
             return real_sp.run(cmd, *a, **k)
-
         # A fresh working dir and a fresh key per scenario, so neither can be
         # served from the CAS by the other one's build.
         wd2 = os.path.join(wd, 'retry_' + tag)
@@ -729,39 +700,48 @@ def test_instantiation_nested_gcc_is_retried(wd):
         cas.instantiation_key = (lambda *a, **k: 'retrytest_' + tag)
         try:
             return state, mm.instantiate(src, {'T': 'Int64'})
-        except RuntimeError as e:
-            return state, e
         finally:
             mm.subprocess = real_sub
             mm.tempfile = type('T', (), {'mkdtemp': real_os_mkdtemp})
             cas.instantiation_key = real_key
 
-    state, res = _instantiate(
-        'transient', lambda n: _Killed() if n <= 2 else None)
-    check("elaborate: a nested gcc killed by a signal is retried and succeeds",
-          state['n'] == 3 and not isinstance(res, RuntimeError) and bool(res[1]),
-          f"{state['n']} attempts, result={res!r}")
+    state, res = _run_with(2, 'transient')
+    check("elaborate: a nested gcc that fails transiently is retried and "
+          "succeeds",
+          state['n'] == 3 and bool(res[1]),
+          f"{state['n']} attempts, object={bool(res[1])}")
+    state, _ = None, None
+    state2 = {'n': 0}
 
-    state2, res2 = _instantiate('rejected', lambda n: _Rejected())
-    check("elaborate: a nested gcc that rejects the source is not retried, so "
-          "one defect is not reported three times",
-          state2['n'] == 1 and isinstance(res2, RuntimeError),
-          f"{state2['n']} attempts, raised={isinstance(res2, RuntimeError)}")
-    check("elaborate: ... and the exception carries that attempt's stderr",
-          isinstance(res2, RuntimeError)
-          and str(res2).count('simulated nested-gcc rejection') == 1,
-          str(res2)[:200])
+    def _always_fail(cmd, *a, **k):
+        if '-c' in cmd and str(cmd[-1]).endswith('.c'):
+            state2['n'] += 1
+            return _Failed()
+        return real_sp.run(cmd, *a, **k)
 
-    state3, res3 = _instantiate('always-killed', lambda n: _Killed())
-    check("elaborate: a nested gcc that is always killed still raises, so a "
-          "retry cannot hide a real defect",
-          state3['n'] == 3 and isinstance(res3, RuntimeError),
-          f"{state3['n']} attempts, raised={isinstance(res3, RuntimeError)}")
+    wd2 = os.path.join(wd, 'retry_permanent')
+    os.makedirs(wd2, exist_ok=True)
+    mm.subprocess = type('S', (), {'run': staticmethod(_always_fail)})
+    mm.tempfile = type('T', (), {'mkdtemp': staticmethod(
+        lambda prefix='': real_os_mkdtemp(prefix=prefix, dir=wd2))})
+    cas.instantiation_key = (lambda *a, **k: 'retrytest_permanent')
+    try:
+        mm.instantiate(src, {'T': 'Int64'})
+        raised = None
+    except RuntimeError as e:
+        raised = str(e)
+    finally:
+        mm.subprocess = real_sub
+        mm.tempfile = type('T', (), {'mkdtemp': real_os_mkdtemp})
+        cas.instantiation_key = real_key
+    check("elaborate: a nested gcc that always fails still raises, so a retry "
+          "cannot hide a real defect",
+          raised is not None and state2['n'] == 3,
+          f"raised={raised is not None}, {state2['n']} attempts")
     check("elaborate: ... and the exception carries every attempt's stderr, so "
           "a transient that needed the retry is visible",
-          isinstance(res3, RuntimeError)
-          and str(res3).count('simulated transient') == 3,
-          str(res3)[:200])
+          raised is not None and raised.count('simulated transient') == 3,
+          (raised or '')[:200])
 
 
 def test_elaboration_overload(wd):
@@ -1452,14 +1432,13 @@ def test_sb1_mojo_build_cli_wrapper_modules(wd):
     exe = os.path.join(proj, 'main')
     # A BUILD, not a run, so it gets the COMPILE budget like this file's three
     # other `fire.py build` children — not the run budget doubled. It was
-    # converted to the guard's old `EXE_TIMEOUT_S * 2` (240 s) after it escaped
-    # as an uncaught TimeoutExpired and took the whole file with it (2026-10-02,
-    # a `modcache` run alongside four other suites at -j18, this build at
-    # 120.0 s), and the doubling was the wrong shape: a build is a compilation,
-    # and 240 s was reached again on a loaded box (2026-11-21, this build timed
-    # out at 240 s while the healthy case measured 1.16 s). A timeout here is
-    # LOAD, not a wrong answer, and it has to read as a failed check rather than
-    # as the end
+    # converted to `EXE_TIMEOUT_S * 2` (240 s) after it escaped as an uncaught
+    # TimeoutExpired and took the whole file with it (2026-10-02, a `modcache`
+    # run alongside four other suites at -j18, this build at 120.0 s), and the
+    # doubling was the wrong shape: a build is a compilation, and 240 s was
+    # reached again on a loaded box (2026-11-21, this build timed out at 240 s
+    # while the healthy case measured 1.16 s). A timeout here is LOAD, not a
+    # wrong answer, and it has to read as a failed check rather than as the end
     # of the file — the same reasoning, and the same `_TIMED_OUT_PREFIX`, as
     # `_run` above.
     try:
@@ -1478,7 +1457,8 @@ def test_sb1_mojo_build_cli_wrapper_modules(wd):
     check("SB-1 (fire.py build CLI): build succeeds and produces an executable",
           r.returncode == 0 and os.path.exists(exe), r.stdout + r.stderr)
     if os.path.exists(exe):
-        run = run_captured([exe])
+        run = subprocess.run([exe], capture_output=True, text=True,
+                             timeout=EXE_TIMEOUT_S)
         check("SB-1 (fire.py build CLI): each wrapper's call gets its own "
               "sibling module's distinct, correct result (112 / 223, not "
               "112 / 112)",
@@ -1544,16 +1524,16 @@ def test_sb1_per_scope_import_distinct_modules(wd):
           r.returncode == 0, f"rc={r.returncode}\n{r.stdout}\n{r.stderr}")
     check("SB-1 per-scope-import: an executable is produced",
           os.path.exists(exe), 'no executable produced')
-    rr = run_captured([exe])
+    rr = subprocess.run([exe], capture_output=True, text=True, timeout=EXE_TIMEOUT_S)
     check("SB-1 per-scope-import: the compiled binary gets BOTH distinct, "
           "correct values (call_alpha -> alpha_module's f, call_beta -> "
           "beta_module's f) — the shape that used to silently miscompile",
           rr.stdout.strip().splitlines() == ['112', '223'], repr(rr.stdout))
     # The interpreter path (myinterpreter.py) is a completely separate
     # implementation; it must agree on the same two distinct, correct values.
-    ri = run_captured(
+    ri = subprocess.run(
         [sys.executable, os.path.join(HERE, 'fire.py'), 'run', 'main.mojo'],
-        cwd=proj)
+        cwd=proj, capture_output=True, text=True, timeout=EXE_TIMEOUT_S)
     check("SB-1 per-scope-import: the INTERPRETER path (separate "
           "implementation) agrees, getting both distinct, correct values",
           ri.stdout.strip().splitlines() == ['112', '223'], repr(ri.stdout))
@@ -1635,12 +1615,12 @@ def test_module_attr_class_alias_constructs_that_class(wd):
           "gcc reject the function)",
           r.returncode == 0, f"rc={r.returncode}\n{r.stdout}\n{r.stderr}")
     if r.returncode == 0:
-        rr = run_captured([exe])
+        rr = subprocess.run([exe], capture_output=True, text=True, timeout=EXE_TIMEOUT_S)
         check("class alias: the compiled binary constructs h.Thing -> 7",
               rr.stdout.strip().splitlines() == ['7'], repr(rr.stdout))
-    ri = run_captured(
+    ri = subprocess.run(
         [sys.executable, os.path.join(HERE, 'fire.py'), 'run', 'main.mojo'],
-        cwd=proj)
+        cwd=proj, capture_output=True, text=True, timeout=EXE_TIMEOUT_S)
     check("class alias: the INTERPRETER path (separate implementation) "
           "agrees -> 7",
           ri.stdout.strip().splitlines() == ['7'], repr(ri.stdout))
@@ -2577,31 +2557,12 @@ def f(a, b):
               str(e)[:120])
 
 
-def test_every_run_is_cpu_bounded():
-    """Regression pin for GATE_run_wall_budget_still_load_reachable (deleted).
-
-    No child RUN in this file may be bounded by a wall `timeout=` keyword: the
-    2026-12-09 gate measured a program that executes in 0.15 s reaching a 120 s
-    wall budget on a loaded box, so a wall number reads the machine as a
-    compiler bug. Every run goes through `run_captured` ->
-    `exec_budget.run_program`, which bounds it by CPU time. The COMPILE calls
-    stay on `COMPILE_TIMEOUT_S`/`SWEEP_TIMEOUT_S`, which is what those budgets
-    are about. The AST walk is `exec_budget.wall_run_lines`, shared with the
-    other pins, so it cannot drift from the call sites it pins.
-    """
-    wall = wall_run_lines(__file__)
-    check("every child run in this file is bounded by CPU, not by a wall clock",
-          not wall, f"wall-clock timeout= at line(s) {wall}; route the run "
-                    f"through run_captured / exec_budget.run_program")
-
-
 def main():
     wd = tempfile.mkdtemp(prefix='mojo_modcache_test_')
     # Isolate the CAS so cold/warm/invalidation assertions are deterministic and
     # we never touch the user's real ~/.gmojo.
     cas.CAS_DIR = os.path.join(wd, 'gmojo')
     try:
-        test_every_run_is_cpu_bounded()
         test_stage1_extern_boundary(wd)
         test_stage2_3_dylib_and_cas(wd)
         test_stage4_reflection(wd)

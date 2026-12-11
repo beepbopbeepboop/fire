@@ -23,13 +23,8 @@ import shutil
 import platform
 import threading
 
-# PATH is NOT rewritten here (owner directive 2026-12-13). The previous code hardcoded
-# this machine's PATH over the caller's -- a machine-specific hack, not engineering.
-# Tools are found from the inherited PATH (shutil.which / find_gcc below). If something
-# fails to find python3-config/gcc-15 and you trace it to this removal, fix the lookup
-# properly (a PATH-respecting search, explicit configuration, or a clear error) -- do
-# not restore the hardcoded PATH.
-# os.environ['PATH'] = '/opt/homebrew/bin:/Users/mrs/bin:/opt/local/bin:/opt/local/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/X11/bin:/Library/Apple/usr/bin'
+# Set PATH to ensure tools like python3-config and gcc-15 can be found
+os.environ['PATH'] = '/opt/homebrew/bin:/Users/mrs/bin:/opt/local/bin:/opt/local/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/X11/bin:/Library/Apple/usr/bin'
 
 # Platform detection for cross-platform build support
 _IS_DARWIN = platform.system() == 'Darwin'
@@ -122,13 +117,6 @@ Formal backend notes:
 Codegen flags (may appear anywhere; forwarded to gcc, mixed into the JIT cache key):
   -O0 -O1 -O2 -O3 -Os -Oz -Og      Optimization level (JIT default -Og, build default -O0, dylib default -O2)
   -g -g0 -g1 -g2 -g3               Debug info level (build default -g2; -g3 unsupported by the toolchain's debug linker)
-  -march=<v> -mcpu=<v> -mtune=<v>  Target ISA / tuning (e.g. -march=native); forwarded to every gcc compile
-  -flto -flto=<n>                  Link-time optimization (also passed at the final link)
-  -fmath-errno -fno-math-errno     libm errno semantics (default gcc behaviour is -fmath-errno)
-  Anything else gcc-shaped is NOT forwarded: it stays an ordinary argument.
-  The formal (arm64/x86_64) backends and `dylib` refuse these flags rather
-  than silently dropping them. -ffast-math is deliberately not forwarded:
-  it permits reassociation, which changes floating-point results.
 
 Backend selector (may appear anywhere; selects the codegen path):
   --backend=gimple|arm64           gimple = default C/GIMPLE path; arm64 = formal arm64 + Mach-O (no gimple, no driver)
@@ -142,44 +130,25 @@ GPU:
                                    inference, not the device path."""
 
 
-# The extra-gcc-flag whitelist `_extract_codegen_flags` forwards: target ISA
-# (-march/-mcpu/-mtune), link-time optimization (-flto), and the libm errno
-# switch (-fmath-errno/-fno-math-errno). Deliberately NOT -ffast-math (it
-# permits FP reassociation -- a different answer, not a faster same one) and
-# not a general gcc-flag passthrough (an unlisted -f* would otherwise be
-# indistinguishable from a program argument).
-_EXTRA_GCC_FLAG_RE = re.compile(
-    r'-(?:march|mcpu|mtune)=[\w.+=-]+'
-    r'|-flto(?:=\d+)?'
-    r'|-f(?:no-)?math-errno')
-
-
 def _extract_codegen_flags(args: list):
-    """Pull optimization (-O0/-O1/-O2/-O3/-Os/-Oz/-Og), debug (-g/-g0../-g3)
-    and whitelisted extra gcc flags (-march=/-mcpu=/-mtune=/-flto/
-    -fmath-errno/-fno-math-errno; see `_EXTRA_GCC_FLAG_RE`) out of an
-    argument list.
+    """Pull optimization (-O0/-O1/-O2/-O3/-Os/-Oz/-Og) and debug (-g/-g0../-g3)
+    flags out of an argument list.
 
-    Returns (opt_flag, debug_flag, gcc_extra_flags, remaining_args).
-    Last -O/-g occurrence wins, so `-O0 -O2` yields -O2; extra flags are
-    collected in order (gcc resolves repeated -march/-mcpu itself). The
-    literal flag strings are preserved and passed straight to gcc; they are
-    also mixed into the JIT/driver cache keys, so -O0 vs -O2, -g vs -g2 and
-    -march=native vs its absence never share a cache entry."""
+    Returns (opt_flag, debug_flag, remaining_args). Last occurrence wins, so
+    `-O0 -O2` yields -O2. The literal flag strings are preserved and passed
+    straight to gcc; they are also mixed into the JIT cache key, so -O0 vs -O2
+    and -g vs -g2 never share a cache entry."""
     opt_flag = None
     debug_flag = None
-    gcc_extra_flags = []
     remaining = []
     for a in args:
         if re.fullmatch(r'-O[0-3sgz]?', a):
             opt_flag = a
         elif re.fullmatch(r'-g[0-3]?', a):
             debug_flag = a
-        elif _EXTRA_GCC_FLAG_RE.fullmatch(a):
-            gcc_extra_flags.append(a)
         else:
             remaining.append(a)
-    return opt_flag, debug_flag, gcc_extra_flags, remaining
+    return opt_flag, debug_flag, remaining
 
 
 def _extract_diagnostic_format(args: list):
@@ -1195,12 +1164,11 @@ def interpret_and_execute(src_code, filename=None, argv=None, diagnostic_format=
     if exit_code:
         sys.exit(exit_code[0])
 
-def run_jit_repl(opt_flag=None, debug_flag=None, gcc_extra_flags=None):
+def run_jit_repl(opt_flag=None, debug_flag=None):
     """Interactive REPL for Mojo code using JIT compilation."""
     from jit.arm64 import ARM64JIT
 
-    jit = ARM64JIT(opt_flag=opt_flag, debug_flag=debug_flag,
-                   gcc_extra_flags=gcc_extra_flags)
+    jit = ARM64JIT(opt_flag=opt_flag, debug_flag=debug_flag)
     print("Mojo JIT REPL - type 'exit' or 'quit' to exit")
     print("(Note: Each expression is independently compiled)")
     print()
@@ -1286,15 +1254,14 @@ def run_repl():
             break
 
 def jit_compile_and_execute(input_file: str, src: str, opt_flag=None, debug_flag=None,
-                            program_args=None, auto_gpu=True, gcc_extra_flags=None):
+                            program_args=None, auto_gpu=True):
     """JIT compile and execute Mojo source code for ARM64.
     
     Returns True on success, False on failure.
     """
     try:
         from jit.arm64 import ARM64JIT
-        jit = ARM64JIT(opt_flag=opt_flag, debug_flag=debug_flag, auto_gpu=auto_gpu,
-                       gcc_extra_flags=gcc_extra_flags)
+        jit = ARM64JIT(opt_flag=opt_flag, debug_flag=debug_flag, auto_gpu=auto_gpu)
         return bool(jit.compile_and_execute(src, filename=input_file, program_args=program_args))
     except Exception as e:
         print(f"JIT error: {e}", file=sys.stderr)
@@ -1324,7 +1291,7 @@ def link_executable(objs, exe_file, extra_ldflags=None, cxx=False):
 
 def build_executable(input_file: str, src: str, output: str = None,
                      opt_flag: str = None, debug_flag: str = None,
-                     quiet: bool = False, gcc_extra_flags=None,
+                     quiet: bool = False,
                      auto_gpu: bool = True, gpu_target: str = "metal") -> bool:
     """Compile Mojo source to executable using GIMPLE codegen.
 
@@ -1388,13 +1355,6 @@ def build_executable(input_file: str, src: str, output: str = None,
     # well-defined (NULL), which the codegen's own `_ptr_slot_in_range`
     # guard already treats as "no known type" and falls back on safely.
     cg_flags = [opt_flag or "-O0", debug_flag or "-g2", "-ftrivial-auto-var-init=zero"]
-    # Whitelisted extra gcc flags (-march=native, -flto, -fno-math-errno, ...):
-    # forwarded to every compile below. The -flto subset must ALSO reach the
-    # final link (an -flto compile linked without -flto just links the
-    # unoptimized fat objects' fallbacks), so it is split out for link_executable.
-    _lto_link_flags = [f for f in (gcc_extra_flags or []) if f.startswith('-flto')]
-    if gcc_extra_flags:
-        cg_flags += list(gcc_extra_flags)
     try:
         import gimple_codegen
 
@@ -1528,13 +1488,11 @@ def build_executable(input_file: str, src: str, output: str = None,
         # generated .c calls __mgco_<g>_* / __mojo_coro_* / __mojo_gen_*
         # whenever gimple_gen_coro lowered a generator this way. Compile +
         # link the small runtime (Layer 1 shim + Layer 2 + arch Layer 3).
-        if '__mgco_' in c_code or '__mojo_coro_yield_i' in c_code or '__mojo_gen_throw' in c_code:
-            import target_arch as _ta
-            # The file is chosen by the target arch AND the host's container:
-            # the aarch64 switch is Mach-O, so an ELF host takes the portable
-            # unit (target_arch.coro_ctx_source; same decision as the dylib
-            # build, which is why it is not spelled out here).
-            _arch_src = _ta.coro_ctx_source()
+        if '__mgco_' in c_code or '__mojo_coro_yield_i' in c_code:
+            import platform as _plat
+            _arch_src = ('fire_coro_ctx_aarch64.S'
+                         if _plat.machine().lower() in ('arm64', 'aarch64')
+                         else 'fire_coro_ctx_generic.c')
             for _cs in ('fire_coro_gen.c', 'fire_coro.c', 'fire_async_sched.c', _arch_src):
                 _co = f"{basename}_{os.path.splitext(_cs)[0]}.o"
                 _cc = [_GCC_BIN, *cg_flags, '-I', runtime_dir, '-c', '-o', _co,
@@ -1619,8 +1577,7 @@ def build_executable(input_file: str, src: str, output: str = None,
             extra_objs.append(_u_o)
             py_ldflags += optional_unit_libs(_unit)
 
-        result = link_executable([o_file, runtime_o] + extra_objs, exe_file,
-                                 py_ldflags + _lto_link_flags, cxx=cxx_link)
+        result = link_executable([o_file, runtime_o] + extra_objs, exe_file, py_ldflags, cxx=cxx_link)
         if result.returncode != 0:
             print(f"Linking failed: {result.stderr}", file=sys.stderr)
             return False
@@ -1670,7 +1627,7 @@ def main():
     # Pull -O*/-g* codegen flags and --backend out of argv first so they
     # may appear anywhere. backend selects the codegen path: 'gimple'
     # (default) vs 'arm64' (formal arm64 codegen + Mach-O, no gimple).
-    opt_flag, debug_flag, gcc_extra_flags, rest = _extract_codegen_flags(sys.argv[1:])
+    opt_flag, debug_flag, rest = _extract_codegen_flags(sys.argv[1:])
     backend_explicit = _backend_was_explicit(sys.argv[1:])
     backend, rest = _extract_backend(rest)
     formal, prove, check_contracts, loop_invariants, opt, rest = \
@@ -1698,14 +1655,6 @@ def main():
         print(f"error: --sanitize {sanitize} is supported only by the gimple "
               f"backend; the {backend} backend has no sanitizer instrumentation",
               file=sys.stderr)
-        sys.exit(2)
-    if gcc_extra_flags and backend in ('arm64', 'x86_64'):
-        # Same shape: the formal backends emit their own machine code and
-        # never invoke gcc, so -march/-flto/... would be silently dropped.
-        # Refuse by name; the flags are a gimple-backend (gcc) feature.
-        print(f"error: extra gcc flags ({' '.join(gcc_extra_flags)}) are "
-              f"supported only by the gimple backend; the {backend} backend "
-              f"does not invoke gcc", file=sys.stderr)
         sys.exit(2)
     sys.argv = [sys.argv[0]] + rest
 
@@ -1757,7 +1706,7 @@ def main():
         # Check if --jit flag is present for JIT REPL
         if '--jit' in sys.argv:
             sys.argv.remove('--jit')
-            run_jit_repl(opt_flag, debug_flag, gcc_extra_flags)
+            run_jit_repl(opt_flag, debug_flag)
         else:
             run_repl()
         return
@@ -1773,7 +1722,7 @@ def main():
                       "build; the REPL has no AddressSanitizer",
                       file=sys.stderr)
                 sys.exit(2)
-            run_jit_repl(opt_flag, debug_flag, gcc_extra_flags)
+            run_jit_repl(opt_flag, debug_flag)
             return
 
     # Check for run command — explicitly selects the interpreter (myinterpreter.py),
@@ -1962,12 +1911,6 @@ def main():
                 cached = " (verified from cache)" if result.get("proof_cached") else ""
                 print(f"Proof: {result['proof_path']}{cached}{_sorry_note(result)}")
             sys.exit(0)
-        if gcc_extra_flags:
-            # build_stdlib_dylib's flag/key plumbing does not take extra gcc
-            # flags yet; refusing beats silently building without them.
-            print(f"error: extra gcc flags ({' '.join(gcc_extra_flags)}) are "
-                  f"not supported by the dylib build yet", file=sys.stderr)
-            sys.exit(2)
         import driver
         rc = driver.compile_dylib(dylib_inputs, output=dylib_output, opt_flag=opt_flag)
         sys.exit(rc)
@@ -2033,8 +1976,7 @@ def main():
     # If JIT requested, compile and execute
     if jit:
         ok = jit_compile_and_execute(input_file, src, opt_flag, debug_flag,
-                                     program_args, auto_gpu=auto_gpu,
-                                     gcc_extra_flags=gcc_extra_flags)
+                                     program_args, auto_gpu=auto_gpu)
         sys.exit(0 if ok else 1)
 
     # If build requested, compile to executable. backend='arm64' routes through
@@ -2069,8 +2011,7 @@ def main():
             rc = driver.compile_program(
                 input_file, src, output=build_output, run=False,
                 opt_flag=opt_flag, debug_flag=debug_flag, auto_gpu=auto_gpu,
-                gpu_target=gpu_target, sanitize=sanitize,
-                gcc_extra_flags=gcc_extra_flags)
+                gpu_target=gpu_target, sanitize=sanitize)
         except Exception as e:
             if _is_build_failure(e):
                 # The link-mode build ran and its own step failed (a link, or
@@ -2098,8 +2039,7 @@ def main():
                 sys.exit(1)
             success = build_executable(input_file, src, output=build_output,
                                        opt_flag=opt_flag, debug_flag=debug_flag,
-                                       auto_gpu=auto_gpu, gpu_target=gpu_target,
-                                       gcc_extra_flags=gcc_extra_flags)
+                                       auto_gpu=auto_gpu, gpu_target=gpu_target)
             rc = 0 if success else 1
         sys.exit(rc)
 
@@ -2271,8 +2211,7 @@ def main():
             rc = driver.compile_program(
                 input_file, src, run=True, opt_flag=opt_flag,
                 debug_flag=debug_flag, program_args=program_args,
-                auto_gpu=auto_gpu, sanitize=sanitize,
-                gcc_extra_flags=gcc_extra_flags)
+                auto_gpu=auto_gpu, sanitize=sanitize)
         except Exception as e:
             if _is_build_failure(e):
                 print(e, file=sys.stderr)

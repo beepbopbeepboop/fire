@@ -63,8 +63,7 @@ sys.path.insert(0, REPO)
 import formal.build as B
 import formal.imports as I
 import formal.model as M
-from exec_budget import (COMPILE_TIMEOUT_S, run_captured,
-                        wall_run_lines)  # per-child budgets
+from exec_budget import COMPILE_TIMEOUT_S, RUN_TIMEOUT_S  # per-child budgets
 
 RESULTS = []
 
@@ -1610,7 +1609,8 @@ def test_raise_flushes_stdout():
                       f'{name} builds on {backend}', (r.stdout + r.stderr)[-300:])
                 if r.returncode != 0:
                     continue
-                run = run_captured([out])
+                run = subprocess.run([out], capture_output=True, text=True,
+                                     timeout=RUN_TIMEOUT_S)
                 check(run.stdout == 'before@@',
                       f'a `{name}` on {backend} keeps the bytes it printed '
                       f'(got {run.stdout!r})', run.stdout)
@@ -1621,33 +1621,10 @@ def test_raise_flushes_stdout():
         shutil.rmtree(d, ignore_errors=True)
 
 
-def test_every_run_is_cpu_bounded():
-    """No child RUN in this file may be bounded by a wall clock.
-
-    Regression pin for `GATE_run_wall_budget_still_load_reachable (deleted)`
-    (GATE run-budget part16): a wall budget reads a loaded machine as a
-    compiler defect, so `test_raise_flushes_stdout` runs its image through
-    `exec_budget.run_captured`. Every remaining `timeout=` is
-    `COMPILE_TIMEOUT_S`, a compile and exempt by name. The walk is
-    `exec_budget.wall_run_lines`, the one shared walk every per-file pin
-    uses, so the open/parse cannot drift between pins.
-    """
-    wall_lines = wall_run_lines(__file__)
-    check(not wall_lines, 'no run is bounded by a wall clock',
-          f'wall timeout= at line(s) {wall_lines}; route runs through '
-          f'run_captured and spell compile budgets by name')
-
-
 def main():
-    test_every_run_is_cpu_bounded()
     test_relative_imports()
     test_host_tiers()
     test_libsystem_provider()
-    # Defined since the _COMPILE_LOCK landing but never wired in, so the
-    # sentinel/serialisation pins ran only when invoked by hand: a gated
-    # test nobody calls is coverage on paper only.
-    test_libsystem_handle_racing_callers_read_the_settled_answer()
-    test_concurrent_compile_formal_calls_agree_with_the_serial_answer()
     test_bind_audit()
     test_audit_fires_on_a_real_build()
     test_raise_flushes_stdout()

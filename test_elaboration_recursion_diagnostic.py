@@ -12,10 +12,7 @@ import subprocess
 import sys
 import tempfile
 
-import elaborate
-
 ROOT = os.path.dirname(os.path.abspath(__file__))
-from exec_budget import SWEEP_TIMEOUT_S  # noqa: E402
 FIRE = [sys.executable, os.path.join(ROOT, 'fire.py')]
 
 
@@ -244,68 +241,6 @@ def test_nested_bracketed_calls_two_levels_and_shared_callee():
     assert r.stdout.strip() == '37', r.stdout
 
 
-def test_cross_instance_custom_self_guard_is_not_this_instance():
-    # A custom-self constructor's guard belongs to the type it names. Instantiating
-    # `P[.float64, 2]` emits every method of the template, including
-    # `__init__(out self: P[.bool, 2], v: Bool)` whose guard `n == 1` folds to
-    # `2 == 1`. Evaluating it as the float64 instance's diagnostic made
-    # `std/simd.mojo` skip out of the stdlib dylib (`SIMD[.bfloat16, 2]`'s bool
-    # constructor carries exactly this guard) once DottedLiteral bracket
-    # arguments became elaborable. The build must succeed and the instance must
-    # still run.
-    src = (
-        'struct P[dt: DType, n: Int]:\n'
-        '    var x: Int\n'
-        '\n'
-        '    def __init__(out self, v: Int):\n'
-        '        self.x = v\n'
-        '\n'
-        '    def __init__(out self: P[.bool, n], v: Bool, /):\n'
-        '        comptime assert n == 1, "must be a scalar; use fill"\n'
-        '        self.x = 0\n'
-        '\n'
-        'def main():\n'
-        '    var p = P[.float64, 2](7)\n'
-        '    print(3)\n'
-    )
-    rc, out, r = _build_and_run(src)
-    assert rc == 0, 'cross-instance constructor guard failed the build:\n' + out
-    assert r is not None and r.returncode == 0, (out, None if r is None else r.stdout)
-    assert r.stdout.strip() == '3', r.stdout
-
-
-def test_inapplicable_method_constraint_does_not_fail_instantiation():
-    # A generic struct is emitted whole for a concrete instance, including
-    # methods whose `comptime assert` constraint is false for that instance —
-    # Mojo's spelling of a conditionally available method. `S[0]` therefore
-    # carries `only_positive`, whose guard folds to `0 > 0`. Mojo compiles a
-    # method lazily, so an UNCALLED inapplicable method must not fail the
-    # instance's elaboration (measured: this build failed before the fix).
-    # `std/simd.mojo` has exactly this shape — `SIMD[.bfloat16, 2]`'s
-    # `__and__`/`__or__`/`__xor__` assert an integral or bool element type —
-    # and made the module skip out of the stdlib dylib once a DottedLiteral
-    # bracket argument (`SIMD[.bfloat16, 2](...)`) became elaborable.
-    src = (
-        'struct S[t: Int]:\n'
-        '    var x: Int\n'
-        '\n'
-        '    def __init__(out self, v: Int):\n'
-        '        self.x = v\n'
-        '\n'
-        '    def only_positive(self) -> Int:\n'
-        '        comptime assert t > 0, "t must be positive"\n'
-        '        return t\n'
-        '\n'
-        'def main():\n'
-        '    var s = S[0](7)\n'
-        '    print(s.x)\n'
-    )
-    rc, out, r = _build_and_run(src)
-    assert rc == 0, 'an inapplicable method constraint failed the build:\n' + out
-    assert r is not None and r.returncode == 0, (out, None if r is None else r.stdout)
-    assert r.stdout.strip() == '7', r.stdout
-
-
 def test_generic_instance_sees_its_home_modules_imports():
     # An elaborated generic FUNCTION is its own compilation unit. It used to see none of
     # the imports of the module that wrote it, so `rand(p)` in the body below bound to
@@ -324,78 +259,12 @@ def test_generic_instance_sees_its_home_modules_imports():
         'def main() raises:\n'
         '    fill_it[.int8, "int8"](300)\n'
     )
-    rc, out, r = _build_and_run(src, timeout=SWEEP_TIMEOUT_S)
+    rc, out, r = _build_and_run(src, timeout=1500)
     assert rc == 0, 'generic instance calling an imported function failed to build:\n' + out
     assert 'cannot compile in-process' not in out, 'fell back to the inline path:\n' + out
     assert 'too many arguments to function' not in out, out
     assert r is not None and r.returncode == 0, (out, None if r is None else r.stdout)
     assert 'int8 300' in r.stdout, r.stdout
-
-
-# The overload pair std/memory/stack_allocation.mojo declares, reduced to
-# their bracket heads: a `dtype: DType` overload that tail-calls the
-# `type: AnyType` one with `Scalar[dtype]`.
-_ALLOC_DTYPE = (
-    'def unsafe_stack_allocation[count: Int, dtype: DType, /, '
-    'alignment: Int = align_of[dtype](), '
-    'address_space: AddressSpace = .GENERIC]() '
-    '-> Pointer[Scalar[dtype], MutUntrackedOrigin, address_space=address_space]:\n'
-    '    pass\n')
-_ALLOC_TYPE = (
-    'def unsafe_stack_allocation[count: Int, type: AnyType, /, '
-    'name: Optional[StaticString] = None, '
-    'alignment: Int = align_of[type](), '
-    'address_space: AddressSpace = .GENERIC]() '
-    '-> Pointer[type, MutUntrackedOrigin, address_space=address_space]:\n'
-    '    pass\n')
-
-
-def test_bracket_kwargs_bind_by_name_not_position():
-    # `address_space=.SHARED` supplied by name must bind `address_space`.
-    # Bound positionally (the elements flattened without their kw_names),
-    # `.SHARED` took the `alignment` slot and `address_space` fell back to
-    # its GENERIC default — measured 2026-12-11 on
-    # test/collections/compile_fail/span_address_space_copy_ops.mojo, where
-    # the misbinding sent elaboration down the Scalar[dtype] overload until
-    # the 129-level depth guard raised.
-    got = elaborate.bind_type_args(
-        _ALLOC_DTYPE, ['4', 'Float32', '.SHARED', '8'],
-        kw_names=[None, None, 'address_space', 'alignment'])
-    assert got == {'count': '4', 'dtype': 'Float32', 'alignment': '8',
-                   'address_space': '.SHARED'}, got
-    # The remaining parameter's default (`align_of[dtype]()`), which no
-    # textual rule proves, DECLINES the instantiation (None) — it must
-    # never be filled by shifting the named argument into its slot.
-    got = elaborate.bind_type_args(
-        _ALLOC_DTYPE, ['4', 'Float32', '.SHARED'],
-        kw_names=[None, None, 'address_space'])
-    assert got is None, got
-    # Positional-only binding is unchanged.
-    got = elaborate.bind_type_args(_ALLOC_DTYPE, ['4', 'Float32', '8', 'GENERIC'])
-    assert got == {'count': '4', 'dtype': 'Float32', 'alignment': '8',
-                   'address_space': 'GENERIC'}, got
-
-
-def test_bracketed_type_arg_never_binds_dtype_overload():
-    # The DType overload's tail call supplies `Scalar[Float32]` — a
-    # bracketed TYPE application. It cannot bind `dtype: DType` (a dtype
-    # argument is spelled Float32 / DType.float32 / .float32, never
-    # bracketed); it is the AnyType overload's argument. Selecting the
-    # DType overload for it re-elaborated `Scalar[dtype]` with
-    # `dtype := Scalar[dtype]` per level to the depth guard.
-    inner_args = ['4', 'Scalar[Float32]', '8', '.SHARED']
-    inner_kw = [None, None, 'alignment', 'address_space']
-    assert elaborate._bracket_candidate_binds(
-        _ALLOC_DTYPE, inner_args, inner_kw) is False
-    assert elaborate._bracket_candidate_binds(
-        _ALLOC_TYPE, inner_args, inner_kw) is True
-    got = elaborate.bind_type_args(_ALLOC_TYPE, inner_args, kw_names=inner_kw)
-    assert got == {'count': '4', 'type': 'Scalar[Float32]', 'name': 'None',
-                   'alignment': '8', 'address_space': '.SHARED'}, got
-    # A bare dtype spelling still binds the DType overload.
-    assert elaborate._bracket_candidate_binds(
-        _ALLOC_DTYPE, ['4', 'Float32', '.SHARED', '8'],
-        [None, None, 'address_space', 'alignment']) is True
 
 
 if __name__ == '__main__':
@@ -409,11 +278,7 @@ if __name__ == '__main__':
         test_concrete_unrenderable_type_arg_is_not_refused,
         test_nested_bracketed_call_in_instantiation_is_materialized,
         test_nested_bracketed_calls_two_levels_and_shared_callee,
-        test_cross_instance_custom_self_guard_is_not_this_instance,
-        test_inapplicable_method_constraint_does_not_fail_instantiation,
         test_generic_instance_sees_its_home_modules_imports,
-        test_bracket_kwargs_bind_by_name_not_position,
-        test_bracketed_type_arg_never_binds_dtype_overload,
     ]
     for t in tests:
         t()

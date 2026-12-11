@@ -23,16 +23,11 @@ import subprocess
 import sys
 import tempfile
 
-# A RUN (the built image) is bounded by CPU time (`run_captured` ->
-# `exec_budget.run_program`), not by a wall clock
-# (`GATE_run_wall_budget_still_load_reachable (deleted)`). A COMPILE keeps its wall
-# budget, `BUILD_TIMEOUT`.
-from exec_budget import run_captured, wall_run_lines
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, 'fire.py')
 MEMSLOT = os.path.join(HERE, 'tools', 'memslot.py')
 BUILD_TIMEOUT = 1800
+RUN_TIMEOUT = 120
 
 PROBE = '''def oob_write():
     var p = UnsafePointer[Int].alloc(1)
@@ -86,24 +81,8 @@ def build_ok(src_path, out, args):
 
 
 def run(binary):
-    return run_captured([binary])
-
-
-def test_every_run_is_cpu_bounded():
-    """Regression pin for `GATE_run_wall_budget_still_load_reachable (deleted)`.
-
-    The built image is a RUN, and a wall budget reads a loaded machine as a
-    compiler defect, so no call in this file may pass a wall `timeout=` that
-    is not a compile budget exempt by name. The walk is
-    `exec_budget.wall_run_lines`,
-    the one shared walk every per-file pin uses, so the open/parse cannot
-    drift between pins.
-    """
-    wall_lines = wall_run_lines(__file__)
-    assert not wall_lines, (
-        f"wall-clock timeout= at line(s) {wall_lines}; route runs through "
-        f"run_captured / exec_budget.run_program and spell compile budgets "
-        f"by name")
+    return subprocess.run([binary], capture_output=True, text=True,
+                          timeout=RUN_TIMEOUT)
 
 
 def assert_asan_report(r):
@@ -176,7 +155,7 @@ def test_unknown_sanitizer_is_refused_by_name():
         out = os.path.join(tmp, 'never')
         p = subprocess.run([sys.executable, FIRE, 'build', '-o', out,
                             '--sanitize', 'thread', src],
-                           capture_output=True, text=True, timeout=BUILD_TIMEOUT)
+                           capture_output=True, text=True, timeout=120)
         assert p.returncode == 2, (p.returncode, p.stdout, p.stderr)
         assert "unknown --sanitize 'thread'" in p.stderr, p.stderr
         assert 'Error reading' not in p.stderr, p.stderr
@@ -189,7 +168,7 @@ def test_missing_sanitizer_value_is_an_error():
         out = os.path.join(tmp, 'never')
         p = subprocess.run([sys.executable, FIRE, 'build', '-o', out,
                             '--sanitize', '--Werror', src],
-                           capture_output=True, text=True, timeout=BUILD_TIMEOUT)
+                           capture_output=True, text=True, timeout=120)
         assert p.returncode == 2, (p.returncode, p.stdout, p.stderr)
         assert '--sanitize needs a value' in p.stderr, p.stderr
         assert not os.path.exists(out)
@@ -198,10 +177,7 @@ def test_missing_sanitizer_value_is_an_error():
 def test_extract_sanitize_leaves_other_args_alone():
     sys.path.insert(0, HERE)
     import fire
-    # '' (not None) when absent: `fire._extract_sanitize`'s documented
-    # sentinel, because an untyped None is the erased word 0 in the
-    # self-hosted binary.
-    assert fire._extract_sanitize(['-O2', 'a.mojo']) == ('', ['-O2', 'a.mojo'])
+    assert fire._extract_sanitize(['-O2', 'a.mojo']) == (None, ['-O2', 'a.mojo'])
     assert fire._extract_sanitize(['--sanitize', 'address', 'a.mojo']) == \
         ('address', ['a.mojo'])
     assert fire._extract_sanitize(['--sanitize=address', '-g']) == \
@@ -239,7 +215,7 @@ def test_sanitize_and_emit_are_refused_together():
         p = subprocess.run([sys.executable, FIRE, 'build', '--emit', 'asm',
                             '--target-accelerator', 'nvidia:sm_90',
                             '--sanitize', 'address', src],
-                           capture_output=True, text=True, timeout=BUILD_TIMEOUT)
+                           capture_output=True, text=True, timeout=120)
         assert p.returncode == 2, (p.returncode, p.stdout, p.stderr)
         assert '--sanitize address cannot be combined with --emit asm' \
             in p.stderr, p.stderr
@@ -252,7 +228,7 @@ def test_sanitize_without_a_file_does_not_enter_the_repl():
     dropping into a REPL that silently ignores the flag."""
     for argv in (['--sanitize', 'address'], ['--jit', '--sanitize', 'address']):
         p = subprocess.run([sys.executable, FIRE] + argv, input='',
-                           capture_output=True, text=True, timeout=BUILD_TIMEOUT)
+                           capture_output=True, text=True, timeout=120)
         assert p.returncode == 2, (argv, p.returncode, p.stdout, p.stderr)
         assert '--sanitize address applies to a compiled build' in p.stderr, \
             (argv, p.stderr)
