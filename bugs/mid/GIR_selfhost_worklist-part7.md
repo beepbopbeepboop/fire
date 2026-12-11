@@ -22,7 +22,8 @@ an expression-level call, so `my_func(x, b=20)` as a statement passes `b=20` as 
 
 New test `test_gir_selfhost_worklist_part7.py` (added by this part). It runs
 `tools/selfhost_probe.py probe <SELFHOST_OUT> tools/pydiff_corpus/funcs/26_kwargs_sorted_items.py`
-and asserts verdict OK. It fails when `SELFHOST_OUT` is unset.
+and asserts the line for funcs/26 reads `identical` (the probe prints `identical`/`DIFFERENT`,
+not `OK`). It fails when `SELFHOST_OUT` is unset.
 
 ## Notes
 
