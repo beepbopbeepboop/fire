@@ -1,0 +1,134 @@
+# FORMAL x86 endtoend list_literal_index: the `terminates` walk exhausts `maxHeartbeats` at step 89
+
+## Symptom, measured 2026-12-11
+
+    python3 tools/measure_proof_peaks.py list_literal_index
+
+    list_literal_index: lean exited 1 after 4065.0s (4813 MB peak); it said:
+      .../list_literal_index.lean:5102:4: error: (deterministic) timeout at
+      `tactic execution`, maximum number of heartbeats (20000000) has been reached
+    list_literal_index: rc=1 peak=4813 MB wall=4065.0s
+
+The record this run produced (`ran_at` 2026-12-11T21:00:38Z,
+`returncode` 1, `peak_rss_mb` 4813, `wall_s` 4064.99, `text_sha256`
+`410241d0dc58b65f1204f0fd174fa0ef519ac0d83a44f261bc7fc41d6922c11c`) is
+NOT in the tree. It lives in commit `d3174d47c` on branch
+`work/fix-proof-bug-formal-x86-endtoend-list-literal-ind-2`. The run was
+produced by the harness above under `tools/memslot.py --gb 8` with
+`-M 8192`. This is the first whole-file measurement since the `hcnt{k}`
+shift-count fix (`28050468c`). Against that record,
+`test_list_literal_index_record_is_fresh` passes, because the error it
+names is not the free-variables one.
+
+## Status (2026-12-11)
+
+Why the record was not landed: committing it makes
+`test_formal_lean_proof_memory_ceiling.py::TestMemoryCeilingTableMatchesRecord::test_table_matches_the_measured_peaks`
+red on master. `formal/lean.py` still holds `"list_literal_index": 6656`,
+which is `proof_ceiling_mb(5018)` from the stale 2026-12-10 record. The
+new peak 4813 gives `6144`, so the test fails with `6656 != 6144`.
+Removing the entry instead gives a `KeyError` in the same test, since
+the record still names the stem.
+
+Resolving that needs a policy decision, and it is not one this round
+can make. The parent doc and `bugs/mid/FORMAL_x86_endtoend_list_literal_index_free_variables-part2.md`
+say a refused record cannot back a ceiling, so the entry should go. The
+test currently treats every record's peak as ceiling-backing. A test
+change that exempts refused records would also cover `wide_recv`
+(`returncode` 1, peak 6349, table 8192, no `text_sha256`), which is a
+different stem with its own docs. Owner's call: (a) exempt
+`returncode != 0` records from `test_table_matches_the_measured_peaks`
+and drop the stem's entry, or (b) keep the entry and let the table track
+the refused peak. Until then the record stays on the branch.
+
+Next step once that is decided: land the record from `d3174d47c`
+together with the policy change and the table edit, then run
+`test_list_literal_index_record_is_fresh` and
+`test_table_matches_the_measured_peaks`.
+
+The 4813 MB peak is how far Lean got before the heartbeat abort at step
+89, not the cost of elaborating the file, and must not be entered in
+`formal/lean.py::PROOF_MEMORY_MB` as if it were (that decision is
+`bugs/mid/FORMAL_x86_endtoend_list_literal_index_free_variables-part2.md`'s,
+branch 2: a refused record cannot back a ceiling).
+
+## What this is
+
+The error is NOT the free-variables refusal the `hcnt{k}` fix removed:
+that error was at `hval40` (generated line 2879, step 40), and this run
+elaborated past steps 40, 60 and 86 — the three shift blocks
+`test_formal_x86_endtoend_shift_count_elaborates.py` pins — and reached
+step 89 of 98. Line 5102 of the generated text is the first tactic of
+step 89's successor fact, inside the one `terminates` theorem (generated
+lines 878-5539, the file's last command):
+
+    have hs89 := by
+      rw [h88] at hstep88        -- <- 5102:4, where the budget runs out
+      exact Option.some.inj hstep88
+
+`maxHeartbeats` is a per-command budget, and the file sets it once, for
+the whole file, in `formal/x86_64_endtoend_test.py::_header` (line 3852:
+`set_option maxHeartbeats 20000000`). One `terminates` command carries
+all 98 step blocks plus the closing `simp`, so the budget accumulates
+across every step and exhausts 437 lines from the end of the file. The
+`rw` at 5102 is not itself expensive; it is where the cumulative count
+crosses 20,000,000. A heartbeat timeout is not catchable by `try`
+(`_header`'s own comment says so), so the `try (... all_goals sorry)`
+guards around the step-lemma side conditions cannot admit their way out
+of it — the file dies, as the `_BYTES` comment (line 1021) records for
+the earlier `maxHeartbeats 4000000` exhaustion.
+
+Why it surfaced only now: the pre-fix runs aborted at `hval40`'s
+free-variables error (4683.7 s, 4915 MB) and never reached step 89, so
+the cumulative budget was never exhausted on the record. The fix did
+land on this text; it exposed the next limit behind it.
+
+The corpus verdict is unchanged in kind: `formal-x86-endtoend` runs this
+stem under the 1500 s `PROOF_WALL_S` bound, which kills it at 1500 s —
+before either the heartbeat abort at ~4065 s wall or elaboration — so
+the stem still counts as the one `list_literal_index` failure inside the
+marker’s checked `3 of 68` (`tools/suite.py`, `formal-x86-endtoend`
+registration). That marker’s prose still describes the pre-fix error
+(4915 MB free-variables); updating it is part 2’s, above, since this
+part records the measurement only.
+
+## Next step
+
+Decide between raising the budget and splitting the command; do not do
+both blindly, because they have different blast radii:
+
+1. **Raise `maxHeartbeats` in `_header`** (line 3852). One line, but it
+   is in every x86-64 endtoend file’s header, so it changes the
+   generated text of every stem: the `wide_expr` and `wide_recv`
+   records’ `text_sha256` fingerprints go stale, the hval cost baselines
+   move, and every proof pays whatever wall/memory the extra budget
+   actually consumes. How much headroom the file needs past step 89 is
+   unmeasured — steps 89-97 plus the closing `simp` remain.
+2. **Split `terminates` into several top-level commands**, one per chunk
+   of steps, each with its own heartbeat budget. `CHAIN_BLOCK`
+   (line 4078, `wide_expr` only) is not this: it cuts only the closing
+   `rw` into `have hblk` runs inside the same command to release simp
+   proof memory; it does not reset the heartbeat counter. A real split
+   changes the theorem structure the walk emits (each chunk must state
+   the state the next chunk starts from) and touches only the stems
+   keyed into it.
+3. **Reduce per-step cost** in the `hval{k}` proofs (`simp [...] <;>
+   decide` sets in `emit_value_facts`), which lowers both the heartbeat
+   count and the wall time. `test_formal_x86_endtoend_hval_cost_baseline.py`
+   is the existing pin for generated-text size, not for heartbeat cost.
+
+First measurement to make the decision (a heavy run, integrator’s slot):
+copy the generated text, raise only the copy’s `maxHeartbeats` (e.g.
+80,000,000) and re-run `lean` on the copy under
+`tools/memslot.py --gb 8`. That one run names the file’s true total
+heartbeat demand, wall and peak, and whether option 1 suffices at all
+inside the 8192 MB ceiling. It changes no emitter text, so no record
+goes stale from the experiment itself.
+
+## Done when
+
+`python3 tools/measure_proof_peaks.py list_literal_index` records
+`returncode` 0 (counted `sorry` holes aside), the freshness test above
+passes on the new record, and the `formal-x86-endtoend` corpus verdict
+for the stem is quoted in the same commit that updates its `expect=`
+prose/count.
