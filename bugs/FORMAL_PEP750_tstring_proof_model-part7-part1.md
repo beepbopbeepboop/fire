@@ -125,6 +125,13 @@ Both pass on the host (arm64). The first row prints `[]`, the second
 (`refuse:Template`, exactly what the deleted row pinned), so a green run here
 is the refusal disappearing rather than a row that was never red.
 
+The pre-fix shape of the COMMAND itself is exit 2, `ERROR: unknown case(s)` —
+`main()` refuses a filter naming no row (test_formal_run.py L27748-27753), so
+the run before the rows exist cannot be mistaken for a green empty one. To see
+the red the rows are written against, build either source once before adding
+them (it refuses the way the deleted row pinned); this round's measurement of
+that refusal is above.
+
 Cost: `test_formal_run.py` is the suite's `formal-run` job — `check` bucket,
 `mem='tiny'`, no Lean. Measured this round on the row this part replaces
 (two small builds plus the file's census sections): 1m38s wall, 1.3 GB peak.
