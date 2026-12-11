@@ -1003,11 +1003,18 @@ class TestBridgeSimpset(unittest.TestCase):
         self.assertEqual(
             text.count("by_cases hc_s1 : ((n &&& 1) = 1) <;> by_cases "
                        "hc_s2 : ((n &&& 2) = 2)"), 1)
-        # the guard's taken arm closes at the trap closure, inside cont_2
+        # the guard's taken arm is a DEAD edge (no run reaches its trap), so
+        # it closes by absurdity inside cont_2, the negated condition proved
+        # from the block's own run.  It must NOT close with the trap closure:
+        # that closure is valid only under a `none => True` statement, and
+        # `seq2` states `none => False`.
         self.assertIn("theorem seq2_cont_2", text)
         cont2_body = thms["seq2_cont_2"].split(":= by", 1)[1]
-        self.assertEqual(cont2_body.count("exact True.intro"), 1,
-                         "the guard's trap arm does not close once")
+        self.assertEqual(cont2_body.count("exact True.intro"), 0,
+                         "a dead trap arm closed with the trap closure")
+        self.assertEqual(
+            len(re.findall(r"exact absurd hc_(\d+) hguard_\1\b", cont2_body)),
+            1, "the guard's dead taken arm does not close once by absurdity")
 
     # The walk rewrite landed (doc: FORMAL_eval_eq_mojo_bridge_red_on_head-
     # part2): the compositional walk emits each block's `hcond_{bi}` /

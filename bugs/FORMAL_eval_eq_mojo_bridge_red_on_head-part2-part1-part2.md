@@ -1,8 +1,10 @@
 # FORMAL: the ret block's x30 frame carry is a named window lemma, not an inline simp (part 2 of 3 of the frame-carry split)
 
 Part of the split of `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1.md`
-(replanned 2026-12-10). Depends on `bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part1.md`
-(the walk must plan the `_cont_K` chain again, or `_emit_nested_conts` never runs).
+(replanned 2026-12-10). Depends on part 1 of the split (the nested-merge walk planner
+accepting the `_cont_K` shape again: the up-front `_none_br` refusal and the dead-taken
+guard refusal in `_plan_nested_walk`, fixed in the commit that deleted the part-1 doc),
+or `_emit_nested_conts` never runs.
 Part 3 depends on this part.
 
 ## Goal
