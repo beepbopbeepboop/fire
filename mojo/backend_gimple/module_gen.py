@@ -25622,26 +25622,36 @@ def gen_module_impl(self, stmts: list):
     self._fn_returns_generator: dict[str, str] = {}
 
 
-    def _arg_generator_prov(caller_name, arg):
+    def _arg_generator_prov(caller_name, arg) -> str:
         """The generator function name behind call-site argument `arg`
-        (typed `MojoGenerator *` in the caller), or None."""
+        (typed `MojoGenerator *` in the caller), or '' when there is none.
+
+        '' and not None: this module is self-hosted, where an untyped None
+        return is the erased word 0, so the caller's `prov is None` test was
+        False for EVERY non-generator argument (`f(3)`) and the cross-call
+        generator contract retyped the callee's unannotated parameter to
+        `MojoGenerator *`."""
         if isinstance(arg, IdentExpr):
             t = (self._inferred_var_types.get(caller_name, {}).get(arg.name)
                  or self._inferred_param_types.get(caller_name, {}).get(arg.name))
             if not gimple_ctypes.TypeLattice.is_generator(t):
-                return None
+                return ''
             fn = _fn_by_name.get(caller_name)
             if fn is not None:
                 p = _gmh_walk_gen_prov(self, fn.body, arg.name,
                                    self._param_generator_api.get(caller_name, {}))
                 if p is not None:
-                    return p
-            return self._param_generator_api.get(caller_name, {}).get(arg.name)
+                    return _as_str(p)
+            _pga_c = self._param_generator_api.get(caller_name, {})
+            if arg.name in _pga_c:
+                return _as_str(_pga_c[arg.name])
+            return ''
         if isinstance(arg, CallExpr) and isinstance(arg.func, IdentExpr):
             if arg.func.name in self._generator_api:
-                return arg.func.name
-            return self._fn_returns_generator.get(arg.func.name)
-        return None
+                return _as_str(arg.func.name)
+            if arg.func.name in self._fn_returns_generator:
+                return _as_str(self._fn_returns_generator[arg.func.name])
+        return ''
 
     # A function returns a generator when every value it returns is a call to
     # a generator, directly or through a function that already returns one:
@@ -25692,8 +25702,8 @@ def gen_module_impl(self, stmts: list):
                 for _i, _a in enumerate(_call.args):
                     if _i >= len(_pnames):
                         break
-                    prov = _arg_generator_prov(_cl_name, _a)
-                    if prov is None:
+                    prov: str = _arg_generator_prov(_cl_name, _a)
+                    if len(prov) == 0:
                         continue
                     _pobs = _param_gen_obs.setdefault(_callee, {})
                     _fmap = _pobs.setdefault(_pnames[_i], {})
