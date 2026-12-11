@@ -41,8 +41,8 @@ and the all-int statement spreads that already work must keep working.
 - CONTROL the expression twin `return f(*t)` / `print(f(*({"k": 1}, 3)))` — OK.
 - CONTROL bare `add3(*t)` with `t = (1, 2, 3)` — OK.
 - The emitted C for the failing shape shows the packing path: `mojo_args_extend_word (_t9, _t10)`, then
-  `mojo_list_get_int (_t9, ...)` for the first parameter and `mojo_list_get_int (_t9, ...)` for the
-  second, i.e. the dict was packed as a word and is read back as the dict's element type.
+  `mojo_list_get_int (_t9, ...)` twice — the dict was packed as a word and every slot is read back
+  with the int accessor.
 
 ## Acceptance
 
