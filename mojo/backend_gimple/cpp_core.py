@@ -3094,15 +3094,21 @@ def _cpp_is_struct_pointer_elem(gen, el) -> bool:
 
 def _cpp_typed_list_elem(gen, el):
     """One NON-literal element of a flat list literal -> `(kind, expr)`. The
-    element's inferred scalar ctype picks its accessor (`char *` -> str,
-    `double` -> flt, `int64_t`/`_Bool` -> the int64_t box). An element whose
-    kind cannot be inferred REFUSES: at a call-argument position nothing
-    later re-types the box, so defaulting it to int64_t would hand a string
-    to an integer accessor. (The statement-level `_cpp_container_literal_init`
-    keeps its int64_t default; a container-typed local is re-typed by its
-    own uses.) A dict/set element has no flat representation here and
-    refuses. Nested list/tuple and struct-pointer elements never reach this
-    point (`_cpp_list_literal_arg_expr` boxes those)."""
+    element's scalar ctype picks its accessor (`char *` -> str, `double` ->
+    flt, `int64_t`/`_Bool` -> the int64_t box). The ctype is answered in the
+    same order the rest of the coroutine body uses: the inferred ctype, then
+    `_cpp_receiver_ctype` and `_cpp_expr_static_ctype` (the pair
+    `_cpp_dyn_call_expr` uses for "no scalar kind known"). An element that
+    still has no kind — an attribute read off an untyped parameter
+    (`exc.__traceback__`), say — takes the boxed int64_t word, the same
+    default `_cpp_container_literal_init` gives an unresolvable element. The
+    word is lossless here: the runtime stores the value's bits unchanged and
+    records the slot's kind, so a consumer that reads the slot with its own
+    accessor sees the bits its declared type expects. A string or double is
+    NEVER guessed from nothing; only a ctype the body actually answers picks
+    one of those accessors. A dict/set element has no flat representation
+    here and refuses. Nested list/tuple and struct-pointer elements never
+    reach this point (`_cpp_list_literal_arg_expr` boxes those)."""
     if isinstance(el, (gimple_ctypes.DictExpr, gimple_ctypes.SetExpr)):
         raise gimple_exprtypes._UnsupportedGeneratorShape(
             "a nested dict/set literal has no representation as a list "
@@ -3111,10 +3117,10 @@ def _cpp_typed_list_elem(gen, el):
         el, gen._cpp_declared, getattr(gen, '_cpp_gen_self_fields', None),
         gen._async_api)
     if ct is None:
-        raise gimple_exprtypes._UnsupportedGeneratorShape(
-            "an element of a list-literal argument of a compiled-generator "
-            "call has a value kind that cannot be resolved in a coroutine body")
+        ct = _cpp_receiver_ctype(gen, el) or _cpp_expr_static_ctype(gen, el)
     ev = gen._cpp_expr(el)
+    if ct is None:
+        return ('int', f"(int64_t)({ev})")
     if gimple_ctypes.TypeLattice.is_cstr(ct):
         return ('str', f"(char *)({ev})")
     if gimple_ctypes.TypeLattice.is_double(ct):
