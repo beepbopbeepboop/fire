@@ -59,3 +59,63 @@ pin change is checked, but the named Done-when test is the split-chain test.
   peak is known, if it exceeds 6554 MB, implement option A (shared simp set
   hoisted per path, `PINNED["wide_expr"]["chars"]` updated, verified by
   `test_formal_x86_endtoend_split_chain.py` under memslot --gb 8).
+- 2026-12-10 (round 7, planning round: gate still unresolved; no emitter change
+  landed; the doc stays open).
+  - Measurement state, re-read this round: `formal/proof_memory_peaks.json`
+    `wide_expr` is still the pre-split record (peak 7987 MB, returncode 1, fields
+    `lean_version, mem_limit_mb, peak_rss_mb, ran_at, returncode, stem, wall_s`,
+    NO `text_sha256`). Part 1 round 6 says the same. The split-text peak is
+    therefore still unknown, and this part's gate ("runs only if the split-text
+    peak > 6554 MB") cannot be decided by a light worker: the measurement is a
+    ~2 h `tools/measure_proof_peaks.py wide_expr` run under memslot that the
+    integrator owns. Nothing here changes until it lands.
+  - Why no option A edit this round, even though the plan is clear: any emitter
+    edit changes the 525225-char text that the pending measurement reads, and it
+    would apply option A before the gate has said it is needed. Both break the
+    doc's own sequence ("if part 1 fits, close this part … file nothing").
+  - Correction to option A's mechanism (found by reading the emitter, so the next
+    round does not repeat the wrong plan). The Acceptance text says "emit one
+    `have` per path holding the shared names, and make each step's simp call
+    reference it". A `have` cannot hold a simp set: `simp [h]` takes one rewrite
+    rule per NAME, so a `have` that holds facts still needs every name cited at
+    every step, and the text does not shrink. The per-step list is built in
+    `_path_simp(forms, path, extra)` (`formal/x86_64_endtoend_test.py` ~2560): it
+    is `path` (the per-step `hs` name, which DIFFERS per step) plus
+    `sorted(names)`, where `names` = `extra` (the `hc*` cases) plus
+    `_SIMP_FORMS` of the forms on the path. Only the `sorted(names)` part is
+    shared between steps of one path, and it is constant between forks.
+    Two Lean-legal forms that do shrink the text:
+      (i) a per-path conjunction hypothesis: `have hshared : hc1 ∧ … ∧ hdec4 :=
+          ⟨…⟩` and cite `hshared` once (simp splits a conjunction of hypotheses
+          into its conjuncts as rewrite rules). Only the `hc*` / `hdec4` names
+          bundle; the `x86_*` DEFINITIONS are not propositions and still need
+          their names listed.
+      (ii) a per-path tactic macro, emitted once at top level before the theorem:
+          `macro "x86_simp_p<n>" h:ident : tactic => `(tactic| simp [$h, <shared
+          names>])`, with each step's `rw` argument `(by x86_simp_p<n> hs<k>)`.
+          The `hs<k>` argument is per step, so it stays a macro parameter. This
+          covers the defs as well, so it saves the most text.
+    Recommended: (ii), because the `x86_*` defs are most of the ~25 names. The
+    macro is new Lean syntax in generated output and has not been elaborated
+    anywhere in this tree; the first thing to verify is that the macro elaborates
+    on `ifonly` at `CHAIN_BLOCK` 2 (the split-chain test).
+  - Exact sites: `_emit_leaf_rw` (~line 4037, the `have hblk` emitter); the
+    per-step `step_rule` construction (~4530-4550, `_Rule(... _path_simp(fs_path,
+    (hs_in or ("hs%d" % k),), extra=cases) ...)`, where `prev_defs` is computed
+    ~4524); `CHAIN_BLOCK` (~4078). The macro emission belongs in the file
+    header/`emit_terminates`' caller, and must not change the text of any stem
+    whose `chain_block` is None (`test_default_is_unchanged` must still hold for
+    `ifonly`).
+  - Gate decision, in order (owner's/integrator's call):
+    1. Integrator runs `python3 tools/measure_proof_peaks.py wide_expr` alone
+       under memslot. The record must carry `text_sha256` (the freshness test
+       then goes green on the right text).
+    2. If the peak is <= 6554 MB: close this part. Delete this doc in the commit
+       that says so, and run `python3 tools/dangling_doc_refs.py --ratchet`.
+    3. If the peak is > 6554 MB: implement form (ii) here. Pin
+       `PINNED["wide_expr"]["chars"]` to the new measured value; the
+       `all_goals sorry` counts do not change. Quick tests:
+       `test_formal_x86_endtoend_split_chain.py` (memslot --gb 8) and
+       `test_formal_x86_endtoend_hval_cost_baseline.py`. Then the integrator
+       re-measures.
+  - The doc stays open.
