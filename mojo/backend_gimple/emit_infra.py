@@ -95,7 +95,7 @@ from mojo.middle.stmts_shared import _annotation_container_elem_type, _iter_ast
 # `_compr_list_loop`'s own comment and `starred_slot_index`'s docstring.
 from mojo.middle.loops_shared import (
     _emit_starred_slot_list, _single_loop_target_name, starred_slot_index,
-    starred_slot_name, loop_elem_needs_kinded_read, enumerate_start_node,
+    starred_slot_name, loop_elem_needs_kinded_read,
     _tuple_unpack_slot_elems,
 )
 
@@ -14988,7 +14988,7 @@ def _reset_scope_state(gen) -> None:
     _fet['_scoped_free_candidates'] = 'char *'
     _fet['_str_accumulators'] = 'char *'
     _fet['_exc_free_names'] = 'char *'
-    _fet['_exc_free_bare'] = 'int64_t'
+    _fet['_exc_free_bare'] = 'char *'
     _fet['_scope_armed'] = 'char *'
     _fet['_scope_live'] = 'char *'
     _fet['_scope_live_fn'] = 'char *'

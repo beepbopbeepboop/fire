@@ -1123,6 +1123,26 @@ def _list_literal_slot_kinds(gen, node, param_kinds=None) -> list:
             gen._quick_type(_el)), 'int'))
     return out
 
+def _text_eq(x: str, y: str) -> bool:
+    """Text equality of two strings, on typed `str` parameters: a `==` or a set/list `in` over
+    untyped strings compared ADDRESSES in the compiled compiler."""
+    if x == y:
+        return True
+    return False
+
+
+def _kind_seen(kinds: list, k: str) -> bool:
+    for _i in range(len(kinds)):
+        if _text_eq(_as_str(kinds[_i]), k):
+            return True
+    return False
+
+
+def _kind_add(kinds: list, k: str) -> None:
+    if not _kind_seen(kinds, k):
+        kinds.append(k)
+
+
 def _returns_kinds_valued(gen, node, param_kinds=None) -> bool:
     """True when `node` is an expression that produces a value whose
     per-slot element kinds are recorded on the VALUE itself — a
@@ -1183,7 +1203,7 @@ wrong-static-answer failure the whole table exists to avoid.
     `_lower_list_literal`'s: a tuple literal is a list literal that prints
     with parentheses, and its per-slot kinds are recorded the same way."""
     if isinstance(node, (gimple_ctypes.ListExpr, gimple_ctypes.TupleExpr)):
-        _kinds = set()
+        _kinds: list = []
         _saw_typed = False
         for _el in (node.elements or []):
             if isinstance(_el, gimple_ctypes.UnaryOp) and _el.op == '*':
@@ -1191,7 +1211,7 @@ wrong-static-answer failure the whole table exists to avoid.
             if (isinstance(_el, gimple_ctypes.NoneLiteral) or (
                     isinstance(_el, gimple_ctypes.IdentExpr)
                     and gimple_ctypes.TypeLattice.is_none_type(_el.name))):
-                _kinds.add('n')
+                _kind_add(_kinds, 'n')
                 _saw_typed = True
                 continue
             if gen is None:
@@ -1199,16 +1219,16 @@ wrong-static-answer failure the whole table exists to avoid.
             if isinstance(_el, gimple_ctypes.IdentExpr) and param_kinds:
                 _pk = param_kinds.get(_as_str(_el.name))
                 if _pk is not None:
-                    _kinds.add(_pk)
+                    _kind_add(_kinds, _as_str(_pk))
                     _saw_typed = True
                     continue
-            _kinds.add(gimple_ctypes.TypeLattice.slot_kind_byte(
-                gen._quick_type(_el)))
+            _kind_add(_kinds, _as_str(gimple_ctypes.TypeLattice.slot_kind_byte(
+                gen._quick_type(_el))))
             _saw_typed = True
         # A `None` slot keeps its kind even when EVERY slot is None
         # (`return None, None`): the box must survive the return, or the
         # caller destructures/prints the integer 0.
-        return _saw_typed and (len(_kinds) > 1 or 'n' in _kinds)
+        return _saw_typed and (len(_kinds) > 1 or _kind_seen(_kinds, 'n'))
     if not isinstance(node, gimple_ctypes.CallExpr):
         return False
     f = node.func

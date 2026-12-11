@@ -6781,6 +6781,11 @@ class Parser:
             body = self._parse_block()
             handlers = []
             while self._is_kw("except"):
+                # The `except` keyword's own position: a handler is identified
+                # by it (ownership_destruct.exc_handler_key), so it must be
+                # recorded here, not left at the 0/0 default.
+                _hline = self._peek().line
+                _hcol = self._peek().col
                 self._advance()
                 # `except*` exception groups (PEP 654): the star is cosmetic for
                 # our tag-based dispatch — accept and ignore it.
@@ -6860,7 +6865,8 @@ class Parser:
                         exc_name = self._ident()
                 self._expect("COLON")
                 handlers.append(ExceptHandler(exc_type=exc_type, name=exc_name,
-                                               body=self._parse_block()))
+                                               body=self._parse_block(),
+                                               line=_hline, col=_hcol))
             else_body = None
             if self._is_kw("else"):
                 self._advance(); self._expect("COLON"); else_body = self._parse_block()

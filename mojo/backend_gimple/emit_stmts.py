@@ -31,6 +31,7 @@ from fire_compiler import (
     _as_str, _pair_key,
 )
 import regex_compile
+import ownership_destruct
 import mlir
 # Direct imports of fire_compiler's target helpers (not `gimple_ctypes.X`): the
 # re-export is invisible to the self-hosted call lowering while this module is
@@ -8241,7 +8242,7 @@ def _emit_except_handler(gen, handler, node, bb_after: str):
         if not _exc_obj_bound and _box_dest is None \
                 and bind_name in gen._exc_free_names:
             _exc_free_ptr = bound
-    elif id(handler) in gen._exc_free_bare:
+    elif ownership_destruct.exc_handler_key(handler) in gen._exc_free_bare:
         # A nameless handler (bare `except:` / typed with no `as`) the
         # analysis cleared (analyze_bare_exc_handlers): capture the live
         # exception object now, at handler entry, so the fall-through free
