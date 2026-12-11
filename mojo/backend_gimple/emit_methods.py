@@ -10948,6 +10948,57 @@ def _lsmc_autostub(gen, method: str, mangled: str, struct_name: str) -> tuple | 
     return None
 
 
+def _lsmc_dict_spread_pairs(gen, mangled, struct_name, method, node,
+                            full_param_list, drop_receiver, dflts):
+    """`obj.method(..., **dict)`: bind the method's parameters from `dict` by name.
+
+    The spread arm of `_lower_struct_method_call`. The ordinary path lowers
+    the `**dict` pair as a positional argument, so it lands in the first slot
+    after the receiver (`c.m(**d)` printed a heap address); the free-function
+    binder `_try_lower_call_with_dict_spreads` does the by-name binding
+    correctly, and this hands it the method's own slots. Returns the arguments
+    in C slot order WITHOUT the receiver when `drop_receiver` (the caller
+    prepends it as for any direct call), with every parameter bound, or None
+    when the binder declines the shape so the ordinary path runs unchanged.
+
+    Declined: a method whose parameter names are not recorded (an imported
+    struct's method), and a `*args` pack, whose positional binding the binder
+    does not model for a method. A class-reference call (`C.m(**d)`) keeps the
+    receiver as an ordinary parameter, which is Python's own rule: the dict
+    must then supply `self` by name.
+    """
+    _mkey = f"{struct_name}_{method}"
+    if _as_str(mangled) in gen._full_param_names:
+        _mkey = _as_str(mangled)
+    _names_src = gen._full_param_names.get(_mkey)
+    _kwonly_src = gen._func_kwonly.get(_mkey)
+    if _names_src is None or _kwonly_src is None or not full_param_list:
+        return None
+    _pnames = []
+    for _pn in _names_src:
+        _pnames.append(_as_str(_pn))
+    if len(_pnames) != len(full_param_list):
+        return None
+    _ptypes = []
+    for _pt in full_param_list:
+        _ptypes.append(_pt)
+    if drop_receiver:
+        if not _pnames:
+            return None
+        _pnames = _pnames[1:]
+        _ptypes = _ptypes[1:]
+    _kwslot = -1
+    for _i in range(len(_pnames)):
+        _n = _pnames[_i]
+        if _n.startswith('**'):
+            _kwslot = _i
+        elif _n.startswith('*'):
+            return None
+    return ggc._try_lower_call_with_dict_spreads(
+        gen, node, _as_str(mangled), method, _ptypes, dflts, _pnames,
+        kwslot=_kwslot, kwonly=_kwonly_src, star_slot=-1)
+
+
 def _lsmc_pad_defaults(gen, _is_cls_receiver: bool, _method_dflt_map: dict, _slot_names: list, arg_pairs: list, expected_non_self, full_param_list, is_class_ref: bool) -> tuple | None:
     """call that omits trailing method arguments: appends each missing slot's recorded default, or a typed NULL for a pointer parameter, so the emitted call matches the method's C signature.
 
@@ -11563,16 +11614,6 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
             continue
         _pn0, _dv0 = _dflt
         _method_dflt_map[_gmm_as_str(_pn0)] = _dv0
-    if _chosen_method is not None:
-        arg_pairs = ggc._build_call_args_for_candidate(
-            gen, _chosen_method, _cnode.args, _cnode.kwargs, defaults=_method_dflt_map)
-    else:
-        # Explicit accumulation loop, NOT `[gen.lower_expr(a) for a in
-        # _cnode.args]` — a list comprehension is the established
-        # self-hosted trap (result erased to the garbage non-list 1).
-        arg_pairs = gen._lower_call_args(_cnode.args)
-        arg_pairs = _repack_method_call_spread_args(
-            gen, mangled, struct_name, method, _cnode.args, arg_pairs)
     full_param_list = gen.func_param_types.get(mangled,
         gen.func_param_types.get(f"{struct_name}_{method}{_method_overload_suffix}", []))
     # The method-parameter registration passes key `func_param_types` by
@@ -11614,6 +11655,29 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
     # `_is_cls_receiver`: `cls` is prepended as arg 0 (like `self`), so one
     # C parameter is supplied by the receiver — same as `not is_class_ref`.
     expected_non_self = len(full_param_list) - (0 if (is_class_ref and not _is_cls_receiver) else 1)
+
+    # A call-site `**dict` spread binds by parameter NAME, never as one
+    # positional argument (the ordinary path below would put the dict in the
+    # first slot after the receiver). The receiver is bound here, so the
+    # binder sees the method's own parameters. An overloaded method, or a
+    # shape `_lsmc_dict_spread_pairs` declines, takes the ordinary path.
+    _dict_spread_pairs = None
+    if _chosen_method is None and ggc._call_has_double_star_spread(node):
+        _dict_spread_pairs = _lsmc_dict_spread_pairs(
+            gen, mangled, struct_name, method, node, full_param_list,
+            (not is_class_ref) or _is_cls_receiver, _method_dflts)
+    if _dict_spread_pairs is not None:
+        arg_pairs = _dict_spread_pairs
+    elif _chosen_method is not None:
+        arg_pairs = ggc._build_call_args_for_candidate(
+            gen, _chosen_method, _cnode.args, _cnode.kwargs, defaults=_method_dflt_map)
+    else:
+        # Explicit accumulation loop, NOT `[gen.lower_expr(a) for a in
+        # _cnode.args]` — a list comprehension is the established
+        # self-hosted trap (result erased to the garbage non-list 1).
+        arg_pairs = gen._lower_call_args(_cnode.args)
+        arg_pairs = _repack_method_call_spread_args(
+            gen, mangled, struct_name, method, _cnode.args, arg_pairs)
     if full_param_list and len(arg_pairs) < expected_non_self:
         # Slot names for the by-name default lookup: the resolved overload's, or
         # the sole candidate's when there was no overload resolution (a
