@@ -96,3 +96,20 @@ Read-only check; no heavy run (self-host build is the integrator's).
   in a struct method, compiled and compared against the reference.
 - Next step is unchanged: run the probe (step 1 above). Only then decide between this
   item-4 fix and closing the doc.
+
+### 2026-12-10 round (part7-4): item 4 landed (print kwarg names)
+
+- `emit_infra.py` `_gen_print`: each keyword name is now normalised with `ggc._ggc_as_str`
+  (`ggc` is already a module-level import of `emit_calls` in `emit_infra.py`, so no new
+  cycle) before the `'file'` / `'end'` / `'sep'` comparisons. Same reasoning as the landed
+  `_gen_stmt_ExprStmt` fix. The reference path's names are `str`, so the change is the identity there.
+- Not covered by a fail-before quick test: the only observable of the erased-word miss is the
+  self-hosted binary, and the Python reference cannot reproduce it. The defining check is still
+  the probe in step 1 above, which should now also cover a statement-level
+  `print("x", file=sys.stderr)` / `print("a", "b", sep="")` in a struct method (add a corpus
+  case for it when the probe is run).
+- Light checks run: `import mojo.backend_gimple.emit_infra` succeeds; `python3 fire.py run
+  test_kwargs_stmt.py` exits 0; `test_gir_selfhost_worklist_part7.py` with `SELFHOST_OUT`
+  unset fails with the intended message.
+- Still open: step 1 (self-host build + probe, expect `identical` for funcs/26 and the print
+  case). The doc stays open until that runs.

@@ -12944,6 +12944,14 @@ def _gen_print(gen, args: list, kwargs: list = None):
     end_node = None
     if kwargs:
         for kw_name, kw_val in kwargs:
+            # The keyword NAME goes through the same same-module `str` view as
+            # `_gen_stmt_ExprStmt`'s kwarg maps (emit_calls `_ggc_as_str`). In
+            # the self-hosted compiled path a raw name keeps the erased word
+            # type of a `(str, Expr)` tuple element, so `kw_name == 'file'` /
+            # `'end'` / `'sep'` would miss and `file=sys.stderr` would print to
+            # stdout with `end=`/`sep=` dropped. The reference path's names are
+            # already `str`, so this is the identity there.
+            kw_name = ggc._ggc_as_str(kw_name)
             if kw_name == 'file' and gen._is_sys_stderr(kw_val):
                 print_fn = 'mojo_print_stderr'
             elif kw_name == 'end' and not isinstance(kw_val, gimple_ctypes.NoneLiteral):
