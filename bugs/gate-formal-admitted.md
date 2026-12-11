@@ -23,6 +23,32 @@ is green. Then delete this doc in that commit and run
 
 ## Status
 
+**2026-12-11 (work/bug-gate-formal-admitted, round 5): failure 3 — fixed at the
+root. Still red: 1 and 2. The file's run is now PASS=27 FAIL=2.**
+
+- **Failure 3 (Lean `Char` literals) — root cause was the pin's key, not the
+  literals.** `CHAR_LITERAL_RESOLUTION` keyed each literal by `file:line`.
+  `lib/Extern.lean` grew by 21 lines above the conversion-byte block, so the
+  same nine literals moved from 273-288 to 294-309 and the pin failed on text
+  nobody changed. The 22 literals were re-checked by hand: the same nine in
+  `Extern.lean` and the same twelve in `ProofLib.lean` (lines unchanged), all
+  consumed as literals by `lean_code_regions`, none read as a prime. The pin
+  is now `(file, trimmed source line, literal)`, produced by the new helper
+  `char_literal_sites`, so an unrelated edit above a literal does not move it,
+  while an edit to the literal's own line still fails the pin.
+- **Regression test:** `test_char_literal_pin_ignores_lines_that_do_not_move_it`
+  (registered in `GROUPS` order just before the trust-counts group) asserts that
+  a literal's key is identical in a text shifted by two lines. It is new, so it
+  did not fail before the change; the failure it pins is the group
+  `the Lean library's trust counts are pinned`, which failed on the line-number
+  key (`now:` lists `Extern.lean:294`, the pin lists `:273`) and passes now.
+- **Still red, not touched this round:** failure 1 (`_SUBPROCESS_VALUE_ABSENT`,
+  the controller's decision between an entry per name and narrowing the walk),
+  and failure 2 (truth rows: `asyncio.create_task`, `asyncio.run`, `heap.*`,
+  `runtime_helpers.*`, `sqlite3.*`, `strings.*`, each still needing its probe;
+  `asyncio.run`/`create_task` also need the text decision recorded below).
+  The job is not green; this doc stays.
+
 **2026-12-10 (work/bug-gate-formal-admitted-4): failure 2 — first slice landed
 (`asyncio.sleep`). Still red: 1, 2 (87 rows missing), 8.**
 

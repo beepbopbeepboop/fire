@@ -1399,20 +1399,63 @@ def _exit_status_claims():
 # resolution in `lean_code_regions` is checked by the library-census test.  The
 # literals at Extern.lean:273 and ProofLib.lean:1054 sit inside doc comments;
 # the raw scan cannot tell them from code, so they are pinned too.
+def char_literal_sites(raw, fname):
+    """Yield `(match, line number, key)` for every `'X'` character literal in `raw`.
+
+    The key is `(file, trimmed source line, literal)`: what a pin compares
+    against.  It names the line by its content, not its number, so an edit
+    elsewhere in the file does not move a literal that nobody changed.
+    """
+    lines = raw.split("\n")
+    for m in re.finditer(r"(?<![A-Za-z0-9_'])'(\\.|[^\\'])'", raw):
+        ln = raw.count("\n", 0, m.start()) + 1
+        yield m, ln, (fname, lines[ln - 1].strip(), m.group(0))
+
+
+def test_char_literal_pin_ignores_lines_that_do_not_move_it(tmpdir=None):
+    """A `Char` literal's pin survives unrelated edits above it.
+
+    The pin used to compare `file:line`, so inserting lines above `'r'` moved
+    its number and failed the pin for a literal nobody had touched.  The key is
+    now the line's content, and this test holds that: the same literal in a
+    shifted copy of the text must key identically.
+    """
+    body = "theorem conversionByte_repr : conversionByte Conversion.repr = 'r'.toUInt8 := rfl\n"
+    before = [k for _m, _ln, k in char_literal_sites(body, "lib/X.lean")]
+    shifted = "-- unrelated\n\n" + body
+    after = [k for _m, _ln, k in char_literal_sites(shifted, "lib/X.lean")]
+    check(before == after and len(before) == 1,
+          f"the literal's key moved when unrelated lines were added above it: "
+          f"{before!r} -> {after!r}")
+    return True, "a `Char` literal keeps its pin when lines above it move"
+
+
 CHAR_LITERAL_RESOLUTION = [
-    "lib/Extern.lean:273 \"'r'\"", "lib/Extern.lean:273 \"'s'\"",
-    "lib/Extern.lean:273 \"'a'\"",
-    "lib/Extern.lean:281 \"'r'\"", "lib/Extern.lean:282 \"'s'\"",
-    "lib/Extern.lean:283 \"'a'\"",
-    "lib/Extern.lean:286 \"'r'\"", "lib/Extern.lean:287 \"'s'\"",
-    "lib/Extern.lean:288 \"'a'\"",
-    "lib/ProofLib.lean:1054 \"'r'\"", "lib/ProofLib.lean:1054 \"'s'\"",
-    "lib/ProofLib.lean:1054 \"'a'\"",
-    "lib/ProofLib.lean:1064 \"'r'\"", "lib/ProofLib.lean:1065 \"'s'\"",
-    "lib/ProofLib.lean:1066 \"'a'\"", "lib/ProofLib.lean:1069 \"'r'\"",
-    "lib/ProofLib.lean:1072 \"'s'\"", "lib/ProofLib.lean:1075 \"'a'\"",
-    "lib/ProofLib.lean:1078 \"'r'\"", "lib/ProofLib.lean:1078 \"'s'\"",
-    "lib/ProofLib.lean:1078 \"'a'\"",
+    # (file, trimmed source line, literal).  Keyed by the line's CONTENT, not its
+    # number: an unrelated edit above a literal moves its line number, and a
+    # number-keyed pin then fails on a literal nobody changed.  A literal whose
+    # line is edited, or a new one, still fails and has to be resolved by hand.
+    ("lib/Extern.lean", "/-- The runtime's conversion byte for a `Conversion` — `'r'`/`'s'`/`'a'`, and", "'r'"),
+    ("lib/Extern.lean", "/-- The runtime's conversion byte for a `Conversion` — `'r'`/`'s'`/`'a'`, and", "'s'"),
+    ("lib/Extern.lean", "/-- The runtime's conversion byte for a `Conversion` — `'r'`/`'s'`/`'a'`, and", "'a'"),
+    ("lib/Extern.lean", "| Conversion.repr => 'r'.toUInt8", "'r'"),
+    ("lib/Extern.lean", "| Conversion.str => 's'.toUInt8", "'s'"),
+    ("lib/Extern.lean", "| Conversion.ascii => 'a'.toUInt8", "'a'"),
+    ("lib/Extern.lean", "theorem conversionByte_repr : conversionByte Conversion.repr = 'r'.toUInt8 := rfl", "'r'"),
+    ("lib/Extern.lean", "theorem conversionByte_str : conversionByte Conversion.str = 's'.toUInt8 := rfl", "'s'"),
+    ("lib/Extern.lean", "theorem conversionByte_ascii : conversionByte Conversion.ascii = 'a'.toUInt8 := rfl", "'a'"),
+    ("lib/ProofLib.lean", "/-- The runtime's conversion CHARACTER (`'r'`/`'s'`/`'a'`, and `0` for", "'r'"),
+    ("lib/ProofLib.lean", "/-- The runtime's conversion CHARACTER (`'r'`/`'s'`/`'a'`, and `0` for", "'s'"),
+    ("lib/ProofLib.lean", "/-- The runtime's conversion CHARACTER (`'r'`/`'s'`/`'a'`, and `0` for", "'a'"),
+    ("lib/ProofLib.lean", "if c = 'r' then Conversion.repr", "'r'"),
+    ("lib/ProofLib.lean", "else if c = 's' then Conversion.str", "'s'"),
+    ("lib/ProofLib.lean", "else if c = 'a' then Conversion.ascii", "'a'"),
+    ("lib/ProofLib.lean", "theorem conversionOfChar_r : conversionOfChar 'r' = Conversion.repr := by", "'r'"),
+    ("lib/ProofLib.lean", "theorem conversionOfChar_s : conversionOfChar 's' = Conversion.str := by", "'s'"),
+    ("lib/ProofLib.lean", "theorem conversionOfChar_a : conversionOfChar 'a' = Conversion.ascii := by", "'a'"),
+    ("lib/ProofLib.lean", "theorem conversionOfChar_other (c : Char) (h : c ≠ 'r' ∧ c ≠ 's' ∧ c ≠ 'a') :", "'r'"),
+    ("lib/ProofLib.lean", "theorem conversionOfChar_other (c : Char) (h : c ≠ 'r' ∧ c ≠ 's' ∧ c ≠ 'a') :", "'s'"),
+    ("lib/ProofLib.lean", "theorem conversionOfChar_other (c : Char) (h : c ≠ 'r' ∧ c ≠ 's' ∧ c ≠ 'a') :", "'a'"),
 ]
 
 LIBRARY_TRUST = {
@@ -2006,14 +2049,14 @@ def test_the_library_trust_counts_are_pinned(tmpdir=None):
     # and each must be consumed as a literal by the scanner, so its contents
     # are blanked and the quote that follows it is not read as a prime.  A new
     # literal, or one that moves, fails here and has to be resolved by hand.
-    seen, unconsumed = [], []
+    seen, seen_keys, unconsumed = [], [], []
     for mod in sorted(census):
         with open(os.path.join(lib, mod + ".lean"), encoding="utf-8") as f:
             raw = f.read()
         stripped = A.lean_code_regions(raw)
-        for m in re.finditer(r"(?<![A-Za-z0-9_'])'(\\.|[^\\'])'", raw):
-            ln = raw.count("\n", 0, m.start()) + 1
+        for m, ln, key in char_literal_sites(raw, f"lib/{mod}.lean"):
             seen.append(f"lib/{mod}.lean:{ln} {m.group(0)!r}")
+            seen_keys.append(key)
             # The scanner must have consumed the whole literal, quotes included:
             # a quote that survives in the stripped text is one it read as a prime.
             if stripped[m.start():m.end()].strip():
@@ -2022,13 +2065,13 @@ def test_the_library_trust_counts_are_pinned(tmpdir=None):
           "a `Char` literal in `lib/` is not consumed as a literal by "
           "`formal/admitted.py::lean_code_regions`, so its apostrophe could be "
           "read as a prime:\n    " + "\n    ".join(unconsumed))
-    check(sorted(seen) == sorted(CHAR_LITERAL_RESOLUTION),
+    check(sorted(seen_keys) == sorted(CHAR_LITERAL_RESOLUTION),
           "the `Char` literals in `lib/` are not the ones the prime-vs-literal "
           "resolution was checked against (`CHAR_LITERAL_RESOLUTION`); check the "
           "new ones by hand before trusting the census again.\n    now:\n      "
           + "\n      ".join(sorted(seen))
           + "\n    pinned:\n      "
-          + "\n      ".join(sorted(CHAR_LITERAL_RESOLUTION)))
+          + "\n      ".join(f"{f}: {t!r} {l}" for f, t, l in sorted(CHAR_LITERAL_RESOLUTION)))
     # VACUITY, which is the third way a Lean declaration can assert nothing and
     # the only one of the three that a text scan decides.  `formal/lean.py::
     # vacuous_declarations` finds the two shapes it knows: a `def` whose declared
@@ -4043,6 +4086,8 @@ PURE = [("the emitted Lean is inert where nothing is admitted",
          test_the_truth_probes_reject_the_pre_audit_text),
         ("every contract points at its own declaration",
          test_every_contract_points_at_its_own_declaration),
+        ("a Char literal's pin survives unrelated lines above it",
+         test_char_literal_pin_ignores_lines_that_do_not_move_it),
         ("the Lean library's trust counts are pinned",
          test_the_library_trust_counts_are_pinned),
         ("every tactic site belongs to a named theorem",
