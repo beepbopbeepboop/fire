@@ -16,7 +16,7 @@ os.environ.setdefault('MOJO_CORO', 'cpp')
 import gimple_codegen
 import fire
 from build_config import find_gcc, find_gxx
-from exec_budget import COMPILE_TIMEOUT_S, RUN_TIMEOUT_S
+from exec_budget import COMPILE_TIMEOUT_S, run_captured
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUNTIME_DIR = os.path.join(HERE, 'runtime')
@@ -108,7 +108,7 @@ def main():
 '''
     try:
         exe = _build_async_program(src)
-        r = subprocess.run([exe], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
+        r = run_captured([exe])
         check('boxed list return from awaited async fn compiles and runs',
               r.returncode == 0, f'rc={r.returncode} stderr={r.stderr} stdout={r.stdout}')
         check('boxed list value observed correctly',

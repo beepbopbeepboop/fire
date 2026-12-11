@@ -63,12 +63,11 @@ import formal.imports as _FI
 # Measured over these eight on this tree, 2026-10-05: 0.2, 6.5, 10.7, 10.5, 5.9,
 # 5.5, 2.0, 1.1 s — so `COMPILE_TIMEOUT_S`'s 600 is ~56x the worst of them and
 # still 6x inside `DEFAULT_JOB_TIMEOUT_S`. The literal this replaced was 900.
-from exec_budget import BUILD_TIMEOUT, child_exit_reason   # noqa: E402
+from exec_budget import BUILD_TIMEOUT, child_exit_reason, run_captured   # noqa: E402
 
 RE_MODULE = os.path.join(_FI._HOSTMODS_ROOT, "re.mojo")
 FIRE = os.path.join(HERE, "fire.py")
 BUILD_TIMEOUT = 600
-RUN_TIMEOUT = 300
 MARK = 0 - 99        # a section separator, so a difference names a section
 MAXPRINT = 20          # bytes of a string answer printed before it is truncated
 MAXSPANS = 4           # matches/pieces reported by findall and split
@@ -660,7 +659,7 @@ def build_and_run(tmpdir, name, source, backend=None):
                        timeout=BUILD_TIMEOUT, cwd=HERE)
     if r.returncode != 0:
         raise AssertionError("build failed: %s" % (r.stderr or r.stdout).strip()[-800:])
-    run = subprocess.run([out], capture_output=True, text=True, timeout=RUN_TIMEOUT)
+    run = run_captured([out])
     # The image's EXIT STATUS is checked, and not just its output: an image that
     # dies said nothing, and "printed 0 lines" is a sentence about the PRINTING
     # rather than about what happened. Observed on a loaded machine before this
