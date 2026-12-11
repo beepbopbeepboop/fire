@@ -709,6 +709,35 @@ class TestLaunchArgTypes(unittest.TestCase):
         self.assertEqual(types[3][1], 'int32_t')
         self.assertEqual(types[3][3], 4)
 
+    def test_writable_mask_is_the_origin_not_the_c_type(self):
+        """`_mg_writable` must come from `LaunchArg.writable`.
+
+        `_mojo_type` maps `ImmutAnyOrigin` and `MutAnyOrigin` to the same
+        `float *`, so the emitted C type never carries `const`; a mask keyed
+        on `'const' in ctype` marked every buffer writable and the runtime
+        copied immutable buffers back. The kernel here has an Immut first
+        buffer, so the correct mask is {0, 1}, not {1, 1}.
+        """
+        src = '''
+@gpu
+def k(a: UnsafePointer[Float32, ImmutAnyOrigin],
+      c: UnsafePointer[Float32, MutAnyOrigin], n: Int):
+    tid = global_idx.x
+    if tid >= n:
+        return
+    c[tid] = a[tid]
+
+
+def run(n: Int):
+    k(n, n, n)
+'''
+        mod = parse(src)
+        types, count = dglue.launch_arg_types(mod[0].params)
+        c = dglue.emit_launch_wrappers({'k': (types, count)})
+        expected = [1 if a.writable else 0 for a in types if a.is_buffer]
+        self.assertEqual(expected, [0, 1])
+        self.assertIn('static const uint8_t _mg_writable[] = {0, 1};', c)
+
     def test_element_count_index_rejects_a_kernel_with_no_length(self):
         """A `float *` carries no length, so without one the host cannot copy
         results back. Silently copying back nothing would produce a program
