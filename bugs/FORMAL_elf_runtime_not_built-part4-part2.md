@@ -57,3 +57,12 @@ part being done; the run must happen on a Linux runner.
     on Linux; (4) only if that run exits 0 and the exit code matches the interpreter, `git rm` this doc
     and run `python3 tools/dangling_doc_refs.py --ratchet`. Any runtime-ABI or return-value fix that step (2)
     exposes belongs in `formal/build.py` or `formal/elf.py` and is covered by that same test.
+- 2026-12-10 (worker bug-formal-elf-runtime-not-built-part4-p-4): BLOCKED again, nothing code-changed.
+  - Re-checked on master `0b5dfae2f`: part1 (`test_formal_elf_runtime_bind.py`) has not landed; its doc is still
+    claimed by `bug:FORMAL_elf_runtime_not_built-part4-part1`. No `test_formal_elf_runtime_*.py` exists.
+  - Host: still no `docker`, `podman`, `colima`, `orb`, `qemu-x86_64`, `ld.lld`, `x86_64-linux-gnu-gcc`.
+  - The refusal in `formal/build.py::_runtime_library_for` (~line 22462) is deliberate, not a stray guard: its
+    comment says a host-container optional unit must not go on the other container's link line
+    (`_audit_link_line_containers` refuses that). So the fix is not to delete the `fmt != default_format(arch)`
+    early return. The ELF runtime must be built in the target (Linux) container, and that build needs a Linux host.
+  - Next step is unchanged: after part1 lands, run steps (2)-(4) above on a Linux runner.
