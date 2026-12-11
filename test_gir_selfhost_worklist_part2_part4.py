@@ -271,6 +271,27 @@ FAMILY_PROGRAMS = {
         '    print("dup")\n'
         'print(add3(**{"a": 1}, **{"b": 2, "c": 3}))\n'
     ),
+    # A generator with BOTH a `*args` pack and a `**kw` dict, started with a
+    # positional that overflows into the pack plus a spread. The binder already
+    # builds the pack and the dict into the start call's argument list; the
+    # generator-start arm used to pack the star slot a SECOND time, so the start
+    # call reached `__mgco_gen_start` with two arguments where it takes three.
+    # Annotated parameters and the loop inside `main()`: an untyped generator
+    # parameter, or a module-level spread call, leaves the yield-type scan unable
+    # to type the call site and the module declines (a separate limitation).
+    'generator_star_and_kw_spread': (
+        'def gen(n: Int, *xs: Int, **kw: Int) -> Int:\n'
+        '    yield n\n'
+        '    for x in xs:\n'
+        '        yield x\n'
+        '    yield len(kw)\n'
+        '\n'
+        'def main():\n'
+        '    for v in gen(2, 3, **{"a": 1}):\n'
+        '        print(v)\n'
+        '\n'
+        'main()\n'
+    ),
     # str values through the spread (the char* pop accessor).
     'spread_str_values': (
         'def label(name, sep, tail):\n'

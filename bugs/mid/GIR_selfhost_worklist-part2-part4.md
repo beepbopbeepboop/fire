@@ -281,3 +281,52 @@ Still open (the doc is NOT deleted): the self-hosted binary verdict and the per-
 (part-6 open items 1), the master-side raises (item 2), duplicate keys across spreads (item 3,
 interpreter side in `bugs/INTERP_double_star_spread_binding_gaps.md`), and the generator with both
 star slots plus a spread (item 5).
+
+### Status (2026-12-11, part-9 round): the generator with both star slots plus a spread landed
+
+Open item 5 of the part-6 round (`def gen(n, *xs, **kw)` + `gen(2, 3, **{"a": 1})`) is fixed on
+the reference compiler. Measured before the change: `fire.py build` failed with
+`error: too few arguments to function '__mgco_gen_start'; expected 3, have 2`. After it the
+program prints `2 3 1`, CPython's output.
+
+Root cause, measured rather than inferred. The generator-start call site passed its parameter
+names to `_try_lower_call_with_dict_spreads` WITH the star spellings (`['n', '*xs', '**kw']`).
+Two things then made the binder decline the call:
+
+- the names must be one per NAMED slot (the star slots carry none), so the slot-alignment guard
+  compared 3 names against 3 slots minus 2 star slots and declined;
+- the binder got its `*args` slot from `_callee_slot_layout`, which answers `(None, -1)` for a
+  generator because `_root_function_def` does not find a generator's def.
+
+A decline falls back to the positional path, which packs `*xs` into the start call's list. The
+binder had already built that pack and the dict into the call's slots, so the generator-start arm
+packed a second time and the call reached `__mgco_gen_start` one argument short.
+
+Landed (`mojo/backend_gimple/emit_calls.py`):
+
+- `_emit_generator_start_call` strips the star spellings from the names it hands the binder, and
+  passes the generator's own star slot (`api['star_slot']`, -1 when none) through a new
+  `star_slot=` argument of `_try_lower_call_with_dict_spreads`. The explicit slot replaces the
+  free-function layout lookup only when the caller supplies one; other callers are unchanged.
+- The spread branch of `_emit_generator_start_call` no longer runs `_pack_generator_star_args`
+  again: the binder already owns the pack.
+
+Regression shape `generator_star_and_kw_spread` in `test_gir_selfhost_worklist_part2_part4.py`
+(compiler half: fails before, passes after). The shape is typed and its loop sits in `main()`
+with an explicit `main()` call: an untyped generator parameter, a module-level spread call, and
+CPython's own no-auto-`main` all change the result for reasons unrelated to this fix. Measured on
+this branch: reference half 6/6 match CPython, compiler half 28/28 match CPython. The self-hosted
+half still FAILS with `SELFHOST_OUT` unset, as specified.
+
+Not checked (the doc is NOT deleted):
+
+- The self-hosted binary verdict and the per-shape bound-by-name vs declined reading (part-6 open
+  item 1) -- still needs the integrator's build.
+- Method generators: `emit_methods.py` has its own generator-start packing (`_gm_star`, around
+  3593-3636) and does not call the binder, so a `**` spread into a generator METHOD with a star
+  slot was not measured this round.
+- The closure path (`emit_calls.py` near 11469) packs `*args` for a `{mut}`/inner generator and its
+  `_has_kw` gate checks `*` in `node.args` but not `**`; a `**` spread into an inner generator with
+  a `**kw` parameter was not measured this round.
+- Item 2 of the part-6 round is unchanged (the master-side raises, which this branch predates).
+  Items 3 and 4 landed earlier (part-8 and part-7).

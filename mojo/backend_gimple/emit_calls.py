@@ -383,7 +383,8 @@ def _pop_spread_param(gen, dvar, name_s, pct, dv_pair, fname_raw):
 def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
                                       expected_params, defaults,
                                       param_names, kwslot=-1,
-                                      for_generator_start=False):
+                                      for_generator_start=False,
+                                      star_slot=None):
     """Bind a call that contains `**dict` argument spreads by parameter NAME.
 
     Returns a full `arg_pairs` list when handled, or None when this helper
@@ -481,8 +482,16 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
     # Python itself enforces for `**`). A pack BEFORE a named parameter
     # (`def f(*xs, a)`) would fill the wrong slots and keeps declining to
     # the paths that own it.
-    _slot_names_b, _star_slot_b = _callee_slot_layout(gen, fname_raw,
-                                                      len(expected_params))
+    # The `*args` slot: the caller's own when it knows it (a generator start,
+    # whose def is not a free-function def `_callee_slot_layout` can find --
+    # `_root_function_def` answers None for it, so the layout came back
+    # (None, -1) and every generator with a star slot declined here), else the
+    # free-function layout.
+    if star_slot is not None:
+        _star_slot_b = star_slot
+    else:
+        _slot_names_b, _star_slot_b = _callee_slot_layout(gen, fname_raw,
+                                                          len(expected_params))
     _n_star_b = 0
     if _star_slot_b >= 0:
         if _star_slot_b < len(param_names):
@@ -1245,14 +1254,26 @@ def _emit_generator_start_call(gen, node: gimple_ctypes.CallExpr, api: dict,
     # A call-site `**dict` spread is not a positional argument: bind by
     # parameter name with runtime lookups. A positional guess is never correct.
     # (call-site **dict spread miscompile)
+    # The binder's name list is one name per NAMED slot: a `*args` / `**kw`
+    # parameter owns a slot of its own and is no name to bind by. The generator
+    # registry keeps the star spellings (`['n', '*xs', '**kw']`), so they are
+    # stripped here -- otherwise the binder's slot-alignment guard declines every
+    # generator with a star slot, and the call falls back to the positional path,
+    # which then packs `*xs` a second time.
+    _gen_bind_names = [_as_str(_pn) for _pn in _gen_pnames
+                       if not _as_str(_pn).startswith('*')]
     _spread_pairs = _try_lower_call_with_dict_spreads(
         gen, node, f"{api['base']}_start", fname_raw,
-        _gen_expected, _gen_dflts, _gen_pnames,
-        kwslot=_gen_kwslot, for_generator_start=True)
+        _gen_expected, _gen_dflts, _gen_bind_names,
+        kwslot=_gen_kwslot, for_generator_start=True,
+        star_slot=(-1 if api.get('star_slot') is None else api['star_slot']))
     if _spread_pairs is not None:
+        # The binder owns the star slot here: it already bound the `*args`
+        # pack as a `MojoList *` (and the `**kw` dict) into the start call's
+        # slots, so the positional packing below must NOT run again -- it
+        # would fold the pack and the dict into one new list and leave the
+        # start call one argument short ("expected 3, have 2").
         arg_pairs = _spread_pairs
-        if _gen_star is not None:
-            arg_pairs = _pack_generator_star_args(gen, arg_pairs, _gen_star)
         arg_pairs = _box_generator_start_args(gen, node, api, fname_raw,
                                               arg_pairs, _gen_pnames,
                                               _gen_expected)
