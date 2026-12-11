@@ -12920,13 +12920,19 @@ def _cpp_literal_slot_ctype(node) -> str | None:
     a name, a call, a nested tuple, bytes — is None: its type is not
     knowable from the literal alone, so the caller refuses the loop
     instead of guessing."""
+    # No rebinding of the parameter: `node = node.operand` made `node` hold two
+    # kinds of value in one function, which the self-host build refuses.
     if isinstance(node, gimple_ctypes.UnaryOp) and node.op == '-':
-        node = node.operand
-    if isinstance(node, (gimple_ctypes.IntLiteral, gimple_ctypes.BoolLiteral)):
+        return _cpp_literal_slot_ctype_bare(node.operand)
+    return _cpp_literal_slot_ctype_bare(node)
+
+
+def _cpp_literal_slot_ctype_bare(lit) -> str | None:
+    if isinstance(lit, (gimple_ctypes.IntLiteral, gimple_ctypes.BoolLiteral)):
         return 'int64_t'
-    if isinstance(node, gimple_ctypes.FloatLiteral):
+    if isinstance(lit, gimple_ctypes.FloatLiteral):
         return 'double'
-    if isinstance(node, gimple_ctypes.StringLiteral) and not node.is_bytes:
+    if isinstance(lit, gimple_ctypes.StringLiteral) and not lit.is_bytes:
         return 'char *'
     return None
 
