@@ -66,12 +66,13 @@ import subprocess
 import sys
 import tempfile
 
+from exec_budget import run_captured
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
 HOSTMODS = os.path.join(HERE, "formal", "hostmods")
 POSIXPATH_MODULE = os.path.join(HOSTMODS, "posixpath.mojo")
 BUILD_TIMEOUT = 900
-RUN_TIMEOUT = 120
 REC = "@@"
 
 TEMP = None
@@ -123,8 +124,7 @@ def build(src, name, backend=None):
 
 
 def run(out):
-    r = subprocess.run([out], capture_output=True, timeout=RUN_TIMEOUT,
-                       cwd=HERE)
+    r = run_captured([out], text=False, cwd=HERE)
     check(r.returncode == 0,
           f"image {os.path.basename(out)} exited {r.returncode}: "
           f"{(r.stderr or b'').decode('utf-8', 'replace').strip()[-300:]}")

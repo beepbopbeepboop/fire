@@ -80,10 +80,11 @@ import subprocess
 import sys
 import tempfile
 
+from exec_budget import BudgetExceeded, run_captured
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
 BUILD_TIMEOUT = 600
-RUN_TIMEOUT = 60
 
 
 def build(src, out, backend):
@@ -1063,8 +1064,7 @@ def run_guarded(name, source, want_stdout, tmpdir, verbose):
             return False, f"--backend={backend} reported success, no binary"
         if backend != "arm64" or want_stdout is None:
             continue
-        run = subprocess.run([out], capture_output=True, text=True,
-                             timeout=RUN_TIMEOUT)
+        run = run_captured([out])
         if run.stdout != want_stdout:
             return False, (f"stdout {run.stdout!r} != {want_stdout!r} — a wrong "
                            f"value is the worse outcome, not a refusal")
@@ -1227,7 +1227,7 @@ def main() -> int:
                 checks.append((name,) + run_refused(name, source, needle,
                                                     absent, tmpdir,
                                                     args.verbose))
-            except subprocess.TimeoutExpired:
+            except (subprocess.TimeoutExpired, BudgetExceeded):
                 checks.append((name, False, "timed out"))
         for entry in CLASSIFIED:
             name, source, needle = entry[0], entry[1], entry[2]
@@ -1238,7 +1238,7 @@ def main() -> int:
                 checks.append((name,) + run_classified(name, source, needle,
                                                       absent, tmpdir,
                                                       args.verbose))
-            except subprocess.TimeoutExpired:
+            except (subprocess.TimeoutExpired, BudgetExceeded):
                 checks.append((name, False, "timed out"))
         for name, source, want_out in GUARDED:
             if args.cases and name not in args.cases:
@@ -1246,7 +1246,7 @@ def main() -> int:
             try:
                 checks.append((name,) + run_guarded(name, source, want_out,
                                                     tmpdir, args.verbose))
-            except subprocess.TimeoutExpired:
+            except (subprocess.TimeoutExpired, BudgetExceeded):
                 checks.append((name, False, "timed out"))
         for name, source, control in EMITTED:
             if args.cases and name not in args.cases:
@@ -1254,7 +1254,7 @@ def main() -> int:
             try:
                 checks.append((name,) + run_emitted(name, source, control,
                                                     tmpdir, args.verbose))
-            except subprocess.TimeoutExpired:
+            except (subprocess.TimeoutExpired, BudgetExceeded):
                 checks.append((name, False, "timed out"))
 
     # The census, which is a property of the TABLES and not of any one build, so

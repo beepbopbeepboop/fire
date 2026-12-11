@@ -534,6 +534,14 @@ _RUN_CPU_BOUNDED_BATCH = (
     'test_regress_list_slot_store_kind.py',
     'test_regression_ctor_temp_field_read_loses_element_type.py',
     'test_arm64_emission.py',
+    # run-budget part17: formal files whose run sites moved to `run_captured`.
+    'test_formal_metamorph.py',
+    'test_formal_mlir_precedence.py',
+    'test_formal_peephole.py',
+    'test_formal_platform.py',
+    'test_formal_posixpath.py',
+    'test_formal_random.py',
+    'test_formal_reproducible.py',
 )
 
 
