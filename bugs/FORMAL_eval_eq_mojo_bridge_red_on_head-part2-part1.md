@@ -277,3 +277,62 @@ unnormalised goal.
 **Why not done this round.** Step 1 changes the statement the landed lemma already
 carries, and step 3 needs the address normalisation found in Lean (several 85 s seq2
 runs). That is the next round's work, not a quick fix.
+
+### 2026-12-10 -- fourth planning round: the open net-zero question is answered (no site changed)
+
+Measured on the branch tree (generation only, `test_formal_eval_eq_mojo_bridge.py`
+`PROGRAMS["bigbody"]`, dumped to `.tmp/bigbody_proof.lean`; `TestBridgeSimpset` 20/20 pass,
+5.4 s, 0.2 GB). Bytes: 1 292 588 (this dump; the earlier 1 299 879 figure is from the
+round-2 tree, so re-measure before comparing).
+
+**Arm chains are net-zero (answers round 3's open question).** Every block the five conts
+cite (`cont_1` = blocks 5-7, `cont_2` = 8-10, `cont_3` = 11-13, `cont_4` = 14-16,
+`cont_5` = 17-19, `cont_6` = 20-38 in even steps) has `{S}_mem_frame`; the only walk
+blocks without one are 0, 2 (entry/prologue-side, not in any arm) and **40, the ret block**.
+The arm blocks' `sp` moves are paired (`sp := -16` in one qT, `+16` in another within the
+block), so each arm chain is net-zero: over any arm, `E.sp = st.sp`.
+
+**The ret block's frame window is exactly ten words.** `bigbody_b40_qT0` is
+`sp := qS0.sp + 131072`; `qT1..qT5` each load a pair at `qS{k}.sp` and `+8`, then
+`sp := qS{k}.sp + 16`, so the pairs sit at base+{0,16,32,48,64} (x25/26, x23/24, x21/22,
+x19/20, x29/30). The ret block therefore reads `st.sp + 131072 + {0, 8, ..., 72}` (ten
+words); x30 is at base+72, i.e. `st.sp + 131144`. (An earlier draft of this paragraph said
+six words ending at +40 / x30 at 131112; that was wrong, checked against the dump.)
+Its `qT0..qT6` make NO memory writes, so `(qS6 E).x30` is a function of `E.sp` and the ten
+words of `E.mem` only.
+
+**Design for the next round (replaces the single-address `_mem_frame` statement).**
+
+1. `_gen_block_walk_lemmas` (`formal/arm64_proof_gen.py`, the `frame_defs` branch): change
+   the `{S}_mem_frame` statement from `{sp, sp+0, sp+8}` to a fixed window `W` passed in
+   by the caller: `W = [131072 + 8*i for i in range(10)]`, i.e. the ret block's own read
+   offsets (`_gen_universal_e2e_cfg` knows the ret block's `run_pcs`/`words`; take the
+   offsets from the same `_reduced_sp_num`-style evaluator, not a literal). Statement:
+   `(exit).sp = st.sp ∧ ∀ w ∈ W, mem_read_u64 (exit).mem (st.sp + w).toNat = mem_read_u64
+   st.mem (st.sp + w).toNat` as ten conjuncts (no `∀`, so the proof stays the same
+   `simp (disch := omega)` set). Applies to the net-zero blocks only (unchanged gate).
+2. Composition: the nested walk already keeps a per-arm chain of `{ s_k with pc := ... }`
+   states (`_emit_chain_steps`, `hsid_{bi}` for each block). For each arm, emit the
+   net-zero cumulative fact by `Eq.trans` down the chain: `hc_{bi} := {S}_b{bi}_mem_frame
+   (prev) hsid...` where `prev` is the predecessor state, keeping `(sp, W-words)` equal to
+   the predecessor's, memoised by base name like `wpf` (per theorem, the `_walk_helpers()`
+   bundle is shared across conts, so reset the memo per cont).
+3. Sites (the two literals): `_ret_and_terminal` `have hfr_{R_bi}` (~L16288) and
+   `_emit_cont_arm` `have hfr` (~L16463). Replace the `simp (disch := omega)` with
+   `simp only [arm64_reg, arm64_set_reg, arm64_set_reg_reg_eq]` over E (to expose the
+   ten reads and the `E.sp`), then `rw` with the cumulative fact, then `rfl`/`omega` for the
+   address normalisation (the x30 address is `E.sp + 131072 + 40` in the sum form the
+   unfold produces; `u64_ofNat_add` is in the terminal's simp set). Fall back to the old
+   inline simp, and COUNT the fallbacks; the done state is zero.
+4. Byte acceptance: the ten-conjunct lemma is per net-zero block (27 blocks), so it costs
+   roughly what the current single-address lemma costs (+24.6 KB measured on the branch), and
+   the sites shrink from 11 unfolded simps. Measure before deciding; if the lemmas still cost
+   more than the sites save, the acceptance fails and the doc must say so, not weaken the pin.
+5. Verify: `TestBridgeSimpset` (generation, 20 pass today) and seq2 Lean
+   (`python3 tools/memslot.py --gb 8 --label seq2 -- python3 test_formal_eval_eq_mojo_bridge.py
+   TestTheNestedMergeWalkTypechecks`, ~85 s, 4.0 GB, `ProofLib` built first). The
+   bigbody Lean verdict stays the integrator's (part 2).
+
+**Why not done this round.** Steps 1-3 are a change to three emitters plus Lean iteration on
+the address normalisation (each seq2 run 85 s). Given this round's effort budget it is recorded
+here as the complete plan, with the measurements above, so the next round starts at step 1.
