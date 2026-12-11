@@ -112,3 +112,12 @@ Item 3 (the `extra` list) is landed too: `tools/suite.py`'s
 `formal-x86-parity` `extra` now includes `formal/model/builtins.py`,
 `formal/model/module.py`, `formal/model/values.py`, so a recorded PASS can no
 longer replay across a wording change in the model.
+
+Item 4 is decided as **not registered, and why**: `test_formal_builtins_
+conformance.py` stays unregistered.  It has pre-existing failures (0 of 14
+groups ok, stash-measured before this fix) unrelated to the wording drift, so
+registering it now would add an undeclared red to the suite — the state
+CLAUDE.md says must not exist.  It becomes registrable once those pre-existing
+failures are fixed (a separate filing; the failures are
+"the two backends refuse DIFFERENTLY" in `hashoracle`, "was refused without
+naming `sum`" in `harvested`, and slice refusals, not the message spelling).
