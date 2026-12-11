@@ -1,5 +1,39 @@
 # CODEGEN: a callable `open` default is called with the wrong C arity (`mode ''`)
 
+**Status 2026-12-10 (round 6): PARTIAL — the blocker `CODEGEN_generator_builtin_
+open_call_refused.md` is half-landed; Done-when 2 is still red, one level deeper.**
+Landed (commit on this branch, quick test `_regression_builtin_open_call_in_
+generator` FAILS with the open arm disabled and PASSES after):
+
+- `cpp_core.py::_cpp_builtin_open_call_ex`: a direct builtin `open(file[, mode]
+  [, newline=])` in a compiled generator body lowers to `mojo_open_file_ex` (NULL
+  mode/newline = the runtime's defaults); any other argument refuses honestly.
+- `cpp_core.py`'s assignment chain: `x = open(...)` registers `x` as a word
+  local (so its `for` takes `mojo_iter_word` -> `mojo_file_lines`, not the list arm).
+- `cpp_core.py::_cpp_receiver_ctype`: `infile.read()` (on a word), `.strip()/
+  .lower()/.upper()/.replace()` on a char*, and `RT_SIGS` char* returns are char*
+  receivers, so `.splitlines()` / `.replace().split()` chained off them lower.
+
+Measured now: `MOJO_CORO=cpp python3 test_gimple_tables_consumer_link.py` BUILDS
+(the generator-open refusal and its sibling stub are gone; was `bad header ''`
+after a silent empty sibling) and fails at RUN time with `bad header ''` again.
+Cause, measured: `c_common/strutil.py::_iter_significant_lines(lines)` is compiled
+with `lines` as `MojoList *`. The iteration-only demotion
+(`module_gen.py::_gmh_demote_unproven_iteration_lists`) keeps the list guess
+because a SAME-MODULE call site (`parse_entries`, `lines = mojo_str_splitlines`)
+proves a container. The real caller is in ANOTHER module (`_check_s.py` /
+`read_table`) and hands it a FILE word, so the walk is zero-length and the header
+is `''`. Single-file repro of the same shape (`.tmp/rt/ca/_single.py`) works, so
+the cross-module signature is the variable. Tried and REVERTED this round: dropping
+the container-proof exemption from the demotion (`_ig_cobs`) did NOT change the
+param type (still `MojoList *`), so the list guess is kept by a path other than
+the one the demotion pass covers: next step is to find which pass sets
+`_inferred_param_types['_iter_significant_lines']['lines']` to `MojoList *` on
+the do_imports build of `strutil.py` (grep `_iter_list_guess` consumers and
+`_gmh_resolve_param_containers`), then make a cross-module-visible iteration-only
+parameter the word regardless of in-module container proof. Done-when 1 still
+passes.
+
 **Status 2026-12-10 (round 3): PARTIAL — the list-guess root cause is fixed;
 the consumer still fails on symptom B.** Landed: the `do_imports` iteration-only
 `MojoList *` guess is now demoted to the kind-neutral word unless a call site

@@ -2,6 +2,23 @@
 
 Found while working CODEGEN_cpp_callable_default_open_arity (round 4, 2026-12-10).
 
+**Status 2026-12-10 (round 6): the refusal is LANDED; the silent stub is OPEN.**
+A direct builtin `open(...)` in a compiled generator body now lowers
+(`cpp_core.py::_cpp_builtin_open_call_ex`, `x = open(...)` registers a word local);
+quick test `_regression_builtin_open_call_in_generator` (test_gimple_generator_runner.py)
+fails with the arm disabled and passes after. Still open, both measured:
+
+1. `module_gen.py::_gmp_refuse_or_stub_generators` still turns ANY other refused
+   generator into a stub that silently empties a compilable sibling. Decide and
+   fix: refuse the module (interpreter fallback) or keep the sibling's real body.
+2. The consumer `c_common/tables.py::read_table` now builds but runs with
+   `bad header ''` because `strutil._iter_significant_lines`'s `lines` parameter is
+   `MojoList *` across modules. See `CODEGEN_cpp_callable_default_open_arity.md`
+   round 6 for the measured chain and next step.
+
+The Expected-fix and Next-step sections below describe the original plan; step 2
+of Next step (the `open(...)` lowering) is done.
+
 ## Repro (measured)
 
 `.tmp/rt/ca` is a copy of `Tools/c-analyzer/c_common`. Its `strutil.py` contains:

@@ -2156,6 +2156,72 @@ main()
             pass
 
 
+def _regression_builtin_open_call_in_generator():
+    # A DIRECT builtin `open(...)` call inside a generator body
+    # (`infile = open(filename)`, Tools/c-analyzer's `parse_entries`). The cpp
+    # coroutine emitter had no lowering for it, so the call fell to the honest
+    # "unresolved callee 'open(...)'" refusal, and the module's generator stub
+    # then silently emptied the SIBLING generator that does compile
+    # (`_iter_significant_lines`: the program printed nothing and exited 0).
+    # Covers the default form, the positional mode and the keyword newline,
+    # each consumed by a `for` in its generator, with a sibling generator over
+    # the same file. Pinned on the cpp coroutine backend.
+    _d = os.path.join('.tmp', '_builtin_open_call_in_generator')
+    os.makedirs(_d, exist_ok=True)
+    _data = os.path.abspath(os.path.join(_d, 'data.tsv'))
+    with open(_data, 'w', newline='') as _f:
+        _f.write('a\tb\n1\t2\n3\t4\n')
+    try:
+        mojo_src = f"""\
+def lines_of(filename):
+    infile = open(filename)
+    for line in infile:
+        yield line
+
+def modes_of(filename):
+    infile = open(filename, 'r')
+    for line in infile:
+        yield 'M ' + line
+
+def newline_of(filename):
+    infile = open(filename, newline='')
+    for line in infile:
+        yield 'N ' + line
+
+def sibling(lines):
+    for line in lines:
+        yield 'S ' + line
+
+def main():
+    p = r'''{_data}'''
+    for x in lines_of(p):
+        print(repr(x))
+    for x in sibling(lines_of(p)):
+        print(repr(x))
+    for x in modes_of(p):
+        print(repr(x))
+    for x in newline_of(p):
+        print(repr(x))
+
+main()
+"""
+        cpy_src = mojo_src
+        with coro.pinned('cpp'):
+            test_generator_matches_cpython(
+                "cpp_builtin_open_call_in_generator",
+                mojo_src,
+                cpy_src)
+    finally:
+        try:
+            os.remove(_data)
+        except Exception:
+            pass
+        try:
+            os.rmdir(_d)
+        except OSError:
+            pass
+
+
 def _regression_raise_mixed_tuple_literal_in_generator():
     # A compiled generator (cpp coroutine path) raising with a mixed-scalar
     # tuple message like `raise NotImplementedError((header, line))` must
@@ -11705,6 +11771,7 @@ def main():
     _regression_read_table_callable_reader_untabled_refusal()
     _regression_with_tabled_open_in_generator()
     _regression_callable_open_default_arity()
+    _regression_builtin_open_call_in_generator()
     _regression_file_param_iteration()
     _regression_csv_row_tuple_through_generator()
     _regression_for_over_file_object()
