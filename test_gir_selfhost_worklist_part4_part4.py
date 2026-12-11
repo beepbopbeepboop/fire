@@ -8,11 +8,13 @@ compiled compiler lowers `_RuntimeKinded([...])` to a sentinel 0, so an
 one form that survives, so:
 
 (a) SOURCE AUDIT: every `gen._struct_slot_kinds[X] = _RuntimeKinded(...)` writer
-    in `emit_calls.py`, `emit_infra.py`, `emit_methods.py` and the
-    `_lower_binary_tail` concat arms of `emit_exprs.py` is paired, on the same
+    in `emit_calls.py`, `emit_infra.py`, `emit_methods.py` is paired, on the same
     name, with `gen._word_mark_runtime_kinded(X)` in the same statement block.
-    The literal-lowering writers of `emit_exprs.py` (parts 1-2) are not
-    audited here.
+    The `_lower_binary_tail` concat arms of `emit_exprs.py` carry no open-coded
+    writer: each routes through `ginf.mark_runtime_kinded_container(gen, X)`,
+    which makes all three writes itself, and the audit requires exactly two
+    such helper calls there. The literal-lowering writers of `emit_exprs.py`
+    (parts 1-2) are not audited here.
 
 (b) READER CONTRACT: with a hand-built gen whose `_struct_slot_kinds` value is
     the compiled sentinel 0 and whose runtime-kinded flag is set, the in-scope
@@ -103,6 +105,27 @@ def _audit(tree, scope=None):
     return sites, unpaired
 
 
+def _helper_calls(tree):
+    """(lineno, name) for each `mark_runtime_kinded_container(gen, NAME)` call.
+
+    Accepts the `ginf.`-qualified spelling used in `emit_exprs.py` and a bare
+    name. Sorted by line so callers can pin the calls in source order.
+    """
+    calls = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        f = node.func
+        attr = f.attr if isinstance(f, ast.Attribute) else getattr(f, 'id', None)
+        if attr != 'mark_runtime_kinded_container':
+            continue
+        if (len(node.args) == 2
+                and isinstance(node.args[0], ast.Name) and node.args[0].id == 'gen'
+                and isinstance(node.args[1], ast.Name)):
+            calls.append((node.lineno, node.args[1].id))
+    return sorted(calls)
+
+
 def _function_tree(tree, name):
     for node in ast.walk(tree):
         if isinstance(node, ast.FunctionDef) and node.name == name:
@@ -127,9 +150,14 @@ def test_every_runtime_kinded_writer_is_paired():
         wrapper = ast.Module(body=[body], type_ignores=[])
         sites, unpaired = _audit(wrapper)
         # `_lower_binary_tail` has the two concat arms (fold-mix on `_t`, and the
-        # list+list fold on `t`); a scan that finds fewer has missed one.
-        assert len(sites) == 2, f"{fname}:{func}: expected 2 concat-arm writers, saw {len(sites)}"
-        seen += len(sites)
+        # list+list fold on `t`). Both route through the helper, which makes
+        # all three writes itself, so no open-coded writer may remain there
+        # and the helper must be called exactly twice, once per arm.
+        assert len(sites) == 0, f"{fname}:{func}: expected 0 open-coded writers, saw {len(sites)}: {sites}"
+        helpers = _helper_calls(body)
+        assert [name for _ln, name in helpers] == ['_t', 't'], \
+            f"{fname}:{func}: expected helper calls on _t then t, saw {helpers}"
+        seen += len(helpers)
         problems += [f"{fname}:{ln} {key} ({func})" for ln, key in unpaired]
     assert seen >= 10, f"audit saw only {seen} writers"
     assert not problems, "unpaired _RuntimeKinded writers:\n  " + "\n  ".join(problems)

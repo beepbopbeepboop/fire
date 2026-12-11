@@ -8687,9 +8687,7 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
         # NAMES: a boxed operand's facts travel with the name, and a cast
         # temp starts empty.
         if ginf.fold_kinds_may_mix(gen, _a, _b):
-            gen._word_mark_slot_kinds(_t)
-            gen._struct_slot_kinds[_t] = ginf._RuntimeKinded(['int', 'str'])
-            gen._word_mark_runtime_kinded(_t)
+            ginf.mark_runtime_kinded_container(gen, _t)
 
     # A list local may be boxed as int64_t (the slice pre-pass hint is the
     # machine word when the sliced object's type isn't yet known); _actual_types
@@ -9490,9 +9488,7 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
         # the result describes its own slots at run time, so say so
         # statically too.
         if ginf.fold_kinds_may_mix(gen, lv, rv):
-            gen._word_mark_slot_kinds(t)
-            gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
-            gen._word_mark_runtime_kinded(t)
+            ginf.mark_runtime_kinded_container(gen, t)
         return 'MojoList *', t
 
     # Path joining: Mojo uses `/` as the path-join operator (Path.__truediv__).
