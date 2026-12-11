@@ -112,7 +112,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/mid/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1.md` | `bug-mid-formal-x86-endtoend-memory-ceili-4` | FORMAL x86 endtoend memory ceiling: measure the split wide_expr text and commit its record |
+| `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1.md` | `bug-mid-formal-x86-endtoend-memory-ceili-4` | FORMAL x86 endtoend memory ceiling: measure the split wide_expr text and commit its record |
 | `bugs/FORMAL_arity_two_universal_proof_is_red.md` | **unclaimed** | an arity-2 universal proof is red (the condition fact binds `n1` to nothing) |
 | `bugs/FORMAL_lambda_capture_refusal_shadowed_by_print_kind.md` | **unclaimed** | Lambda-capture refusals are shadowed: two cases build wrong, two refuse about print() |
 | `bugs/FORMAL_pow_mod_intermediate_product_overflows.md` | **unclaimed** | `operator.pow_mod` stops on an intermediate product whose modular answer fits |
