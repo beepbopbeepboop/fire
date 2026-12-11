@@ -12687,6 +12687,25 @@ def _cpf_word_iterable(gen, s: 'ForStmt', declared: dict, indent: str) -> list[I
     _wi = gen._cpp_fresh_name("_mg_witer")
     declared[_wi] = 'MojoList *'
     gen._cpp_word_iter_locals.add(_wi)
+    # Carry a known element type from the WORD value the loop iterates onto the
+    # materialized-list temp: an iteration-only parameter demoted to the word
+    # keeps the element type a caller proved (`_param_list_elem_types` ->
+    # `_cpp_list_local_elem_types`), and the inner `for` over `_wi` reads each
+    # element with it. Without the copy the temp has no element type, so a
+    # string-list word read every element as the int64_t box and a chained
+    # use on the loop variable (`e.strip().replace(...).split()`) found no
+    # string evidence and lowered to 0.
+    _src_elem = (getattr(gen, '_cpp_list_local_elem_types', {}).get(_as_str(s.iterable.name))
+                 if isinstance(s.iterable, gimple_ctypes.IdentExpr) else None)
+    if _src_elem:
+        gen._cpp_list_local_elem_types[_wi] = _src_elem
+    # ...and a KIND-MIXED source (its call sites disagree on the element type,
+    # `_param_elem_mixed`) keeps that answer: the inner loop must read each
+    # slot by its runtime kind (`mojo_list_get_boxed`), not by the single
+    # accessor the mixed designation's `int64_t` placeholder would pick.
+    if (isinstance(s.iterable, gimple_ctypes.IdentExpr)
+            and _as_str(s.iterable.name) in getattr(gen, '_cpp_mixed_list_params', ())):
+        gen._cpp_mixed_list_params.add(_wi)
     try:
         _call_txt = _cpp_dyn_call_expr(gen, s.iterable)
         if _call_txt is None:

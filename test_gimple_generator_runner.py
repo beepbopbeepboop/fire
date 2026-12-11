@@ -104,13 +104,21 @@ def _build_generator_program(mojo_src: str) -> str:
     return _build_generator_program_from_code(c_code, cpp_code)
 
 
-def _build_generator_program_from_code(c_code: str, cpp_code: str) -> str:
+def _build_generator_program_from_code(c_code: str, cpp_code: str,
+                                       extra_objs: list | None = None) -> str:
     """The half of _build_generator_program that takes ALREADY-generated
     code. Split out so a test whose source needed extra scaffolding on disk
     (a package, for a cross-module fixture) can hand in the compile
     product it produced itself instead of re-generating from a single
     string — the compile and the link have always been separate concerns and
-    only the single-source convenience had fused them."""
+    only the single-source convenience had fused them.
+
+    `extra_objs` are already-compiled objects to put on the link line: the
+    `link_objects_out` entries `compile_to_gimple_with_cpp` returns for
+    TRANSITIVELY-IMPORTED sibling modules' own C++20-coroutine companions.
+    `fire.py build` links them the same way; without them a cross-module test
+    whose generator lives in a sibling module fails at link with undefined
+    `_mojogen_<mod>_<fn>_*` symbols."""
     wd = tempfile.mkdtemp(prefix='mojo_gen_runner_')
     c_path = os.path.join(wd, 'prog.c')
     with open(c_path, 'w') as f:
@@ -174,6 +182,8 @@ def _build_generator_program_from_code(c_code: str, cpp_code: str) -> str:
         if r.returncode != 0:
             raise RuntimeError(f"g++ compile of .cpp failed: {r.stderr}")
         objs.append(os.path.join(wd, 'prog_gen.o'))
+    if extra_objs:
+        objs = objs + [o for o in extra_objs if o not in objs]
     if _has_cpp_bodies:
         import fire
         r = fire.link_executable(objs, exe, cxx=True)
@@ -1811,6 +1821,99 @@ main()
         _FAIL += 1
     finally:
         for _pth in (_data, _entry):
+            try:
+                os.remove(_pth)
+            except OSError:
+                pass
+        try:
+            os.rmdir(_d)
+        except OSError:
+            pass
+
+
+def _regression_cross_module_iteration_only_param():
+    # CODEGEN_cpp_callable_default_open_arity, the CROSS-MODULE half of the
+    # iteration-only parameter. A definer that is only compiled together with
+    # its imports sees just ITS OWN module's call sites, and an
+    # iteration-only parameter routinely has call sites in more than one
+    # module. `_iter_significant_lines(lines)` is the c-analyzer shape:
+    # same-module `parse_entries` hands it a list
+    # (`entry.splitlines()`), another module hands it a FILE word. The list
+    # observation used to keep the `MojoList *` guess for the whole program,
+    # so the file was walked as a list (empty iteration, the consumer's
+    # `bad header ''`). The parameter must be the kind-neutral word unless a
+    # call site proves BOTH a container and a scalar (the mixed-evidence
+    # refusal).
+    #
+    # The two modules are real files, because the defect is exactly that the
+    # definer's own module cannot see the other module's call site; the
+    # sibling's C++20-coroutine companion object comes back through
+    # `link_objects_out`, as `fire.py build` links it.
+    global _PASS, _FAIL
+    _d = os.path.abspath(os.path.join('.tmp', '_xmod_iter_param'))
+    os.makedirs(_d, exist_ok=True)
+    _data = os.path.abspath(os.path.join(_d, 'data.tsv'))
+    with open(_data, 'w', newline='') as _f:
+        _f.write('a\tb\n1\t2\n3\t4\n')
+    with open(os.path.join(_d, 'strutil_like.py'), 'w') as _f:
+        _f.write(
+            "def parse_entries(entries):\n"
+            "    for entry in entries:\n"
+            "        lines = entry.splitlines()\n"
+            "        for line in _iter_significant_lines(lines):\n"
+            "            yield line\n"
+            "\n"
+            "\n"
+            "def _iter_significant_lines(lines):\n"
+            "    for line in lines:\n"
+            "        line = line.partition('#')[0]\n"
+            "        if not line.strip():\n"
+            "            continue\n"
+            "        yield line\n")
+    _entry = os.path.join(_d, 'entry.py')
+    src = f"""\
+import strutil_like
+
+def main():
+    p = r'''{_data}'''
+    with open(p) as f:
+        for line in strutil_like._iter_significant_lines(f):
+            print('L ' + repr(line))
+    for line in strutil_like.parse_entries(['x#y\\n', 'z\\n']):
+        print('P ' + repr(line))
+
+main()
+"""
+    with open(_entry, 'w') as _f:
+        _f.write(src)
+    try:
+        _cp = subprocess.run([sys.executable, _entry], cwd=_d,
+                             capture_output=True, text=True,
+                             timeout=RUN_TIMEOUT_S)
+        if _cp.returncode != 0:
+            raise RuntimeError(
+                f"the CPython reference program itself failed: {_cp.stderr}")
+        want = _cp.stdout
+        _objs: list = []
+        with coro.pinned('cpp'):
+            c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(
+                src, do_imports=True, filename=_entry, link_objects_out=_objs)
+            exe = _build_generator_program_from_code(c_code, cpp_code, _objs)
+        got = subprocess.run([exe], capture_output=True,
+                             timeout=RUN_TIMEOUT_S).stdout.decode()
+        if got == want:
+            print("PASS  cpp_cross_module_iteration_only_param")
+            _PASS += 1
+        else:
+            print(f"FAIL  cpp_cross_module_iteration_only_param: CPython "
+                  f"{want!r}, compiled {got!r}")
+            _FAIL += 1
+    except Exception as e:
+        print(f"FAIL  cpp_cross_module_iteration_only_param: {e}")
+        _FAIL += 1
+    finally:
+        for _pth in (_data, _entry,
+                     os.path.join(_d, 'strutil_like.py')):
             try:
                 os.remove(_pth)
             except OSError:
@@ -11773,6 +11876,7 @@ def main():
     _regression_callable_open_default_arity()
     _regression_builtin_open_call_in_generator()
     _regression_file_param_iteration()
+    _regression_cross_module_iteration_only_param()
     _regression_csv_row_tuple_through_generator()
     _regression_for_over_file_object()
     _regression_raise_mixed_tuple_literal_in_generator()

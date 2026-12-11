@@ -2,22 +2,40 @@
 
 Found while working CODEGEN_cpp_callable_default_open_arity (round 4, 2026-12-10).
 
-**Status 2026-12-10 (round 6): the refusal is LANDED; the silent stub is OPEN.**
-A direct builtin `open(...)` in a compiled generator body now lowers
-(`cpp_core.py::_cpp_builtin_open_call_ex`, `x = open(...)` registers a word local);
-quick test `_regression_builtin_open_call_in_generator` (test_gimple_generator_runner.py)
-fails with the arm disabled and passes after. Still open, both measured:
+**Status 2026-12-10 (round 7): the refusal is LANDED and the consumer is
+GREEN; only the silent-generator-stub question is still open.**
 
-1. `module_gen.py::_gmp_refuse_or_stub_generators` still turns ANY other refused
-   generator into a stub that silently empties a compilable sibling. Decide and
-   fix: refuse the module (interpreter fallback) or keep the sibling's real body.
-2. The consumer `c_common/tables.py::read_table` now builds but runs with
-   `bad header ''` because `strutil._iter_significant_lines`'s `lines` parameter is
-   `MojoList *` across modules. See `CODEGEN_cpp_callable_default_open_arity.md`
-   round 6 for the measured chain and next step.
+- A direct builtin `open(...)` in a compiled generator body lowers
+  (`cpp_core.py::_cpp_builtin_open_call_ex`; `x = open(...)` registers a word
+  local). Quick test `_regression_builtin_open_call_in_generator`
+  (test_gimple_generator_runner.py) fails with the arm disabled and passes
+  after.
+- The consumer and the sibling-generator half are FIXED:
+  `MOJO_CORO=cpp python3 test_gimple_tables_consumer_link.py` prints PASS, and
+  the quick test `_regression_cross_module_iteration_only_param` (same file)
+  builds the exact `c_common/strutil.py` shape across two modules and compares
+  it with CPython. The cause was the iteration-only `lines` parameter staying
+  `MojoList *` because the definer's own module proves a list at its own call
+  site; `module_gen._gmh_demote_unproven_iteration_lists` now demotes it to
+  the kind-neutral word unless a call site proves BOTH a container and a
+  scalar (the mixed-evidence refusal), and retracts the resolved container
+  contract so the contract rounds cannot re-promote it. That fix lives in the
+  callable-open-default bug's final round (the bug itself is fixed; its doc is
+  deleted).
 
-The Expected-fix and Next-step sections below describe the original plan; step 2
-of Next step (the `open(...)` lowering) is done.
+Still OPEN (this is why the doc is kept):
+
+1. `module_gen.py::_gmp_refuse_or_stub_generators` still turns any OTHER
+   refused generator in a relaxed-imports module into a weak stub whose call
+   path yields nothing, silently emptying a compilable sibling. Decide and
+   fix: refuse the module (interpreter fallback) or keep the sibling's real
+   body. The `open(...)` trigger that found it is gone, so this now needs a
+   reproducer with some other refused generator in a module that also defines
+   a compilable sibling; none is on file.
+
+The Expected-fix/Next-step sections below describe the original plan. Step 2
+of Next step (the `open(...)` lowering) is done, and step 4 (the consumer) is
+proven.
 
 ## Repro (measured)
 
@@ -97,8 +115,9 @@ and `_iter_significant_lines` is a second generator in the same module:
 2. Add the `open(...)` direct-call lowering in `cpp_core.py::_cpp_call_expr`
    beside the `_PENDING_RAISERS` / `_BUILTIN_DEFAULT_WORDS` arms.
 3. Re-run the stub check: the program in step 1 must print the three lines.
-4. Then `CODEGEN_cpp_callable_default_open_arity.md` Done-when 2
-   (`MOJO_CORO=cpp python3 test_gimple_tables_consumer_link.py` -> PASS) is the
-   proof; the consumer may also need `with infile:` on a file word,
-   `.read().splitlines()`, `try/except FileNotFoundError` and `logger.debug(f'')`
-   inside a generator, each of which must be checked the same way.
+4. Done, and the consumer test `MOJO_CORO=cpp python3
+   test_gimple_tables_consumer_link.py` -> PASS is its proof; the consumer
+   also needed `with infile:` on a file word, `.read().splitlines()`,
+   `try/except FileNotFoundError` and `logger.debug(f'')` inside a generator,
+   each checked the same way. The remaining work is item 1 of the Status
+   above (the stub's silent sibling), not this repro.
