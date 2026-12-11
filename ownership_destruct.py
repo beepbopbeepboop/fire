@@ -409,6 +409,14 @@ def _summarize_params(callee, funcs, methods, memo: dict, visiting: list, struct
     reachable after the caller frees it. The body analysis has no such gap:
     an alias (`y = param`) disqualifies `param` exactly as it would a local.
 
+    A container parameter that is iterated hands out ELEMENT pointers into its
+    own storage (`for v in param`), and a set or dict owns those elements. So
+    the same `key_views_consumed` rule that guards a local set/dict applies
+    here: a loop variable that is returned or stored (`out.append(v)`) would
+    outlive the caller's free of a fresh argument. Without it a
+    `return`-ed list of a parameter's elements dangled after the caller freed
+    `{'r', 'q'}` (CODEGEN_set_literal_param_loses_element_type).
+
     Conservative by construction: '' (nothing proven) for a callee that is
     async/a generator (its parameters live in a frame that outlives the
     call) or decorated (a wrapper may keep them), for a recursive call, and
@@ -432,7 +440,7 @@ def _summarize_params(callee, funcs, methods, memo: dict, visiting: list, struct
     out = ''
     for pname, _ in callee.params:
         p = pname.lstrip('*')
-        if p not in sub.disqualified:
+        if p not in sub.disqualified and key_views_consumed(callee.body, p):
             out = out + p + '|'
     memo[key] = out
     return out
