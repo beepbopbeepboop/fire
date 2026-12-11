@@ -69,7 +69,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2.md` | **unclaimed** | `bigbody_proof` has no measured peak or ceiling entry; record and register it (part 2 of 3) |
+| `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2.md` | **unclaimed** | `bigbody_proof` has no measured peak or ceiling entry; record and register it (part 2 of 3) |
 | `bugs/mid/FORMAL_x86_endtoend_list_literal_index_free_variables.md` | **unclaimed** | FORMAL x86 endtoend: list_literal_index's generated proof is refused by `decide` (free variables) |
 | `bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part2.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling: re-measure list_literal_index and enter it in PROOF_MEMORY_MB if it fits |
 | `bugs/hard/FORMAL_x86_endtoend_memory_ceiling.md` | **unclaimed** | three generated proofs exceed the per-process `-M 6144` memory ceiling |
