@@ -47,11 +47,10 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 | `bugs/FORMAL_PEP750_tstring_proof_model-part7-part2.md` | **unclaimed** | FORMAL PEP 750 x86_64: lower the Template `.format_spec` read, and route both `.format_spec` rows through the both-arch runner |
 | `bugs/hard/FORMAL_PEP750_tstring_proof_model-part7.md` | **unclaimed** | FORMAL PEP 750: lower the Template `.format_spec` read on both architectures |
 
-### `formal/arm64_proof_gen` — 9 documents, 0 claimed
+### `formal/arm64_proof_gen` — 8 documents, 0 claimed
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2-part1.md` | **unclaimed** | emit a named `{S}_ret_frame` window lemma for the ret block (part 1 of 2 of the ret-block frame carry) |
 | `bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2-part2.md` | **unclaimed** | the `_ret_and_terminal` frame carry cites the named `{S}_ret_frame` lemma (part 2 of 2 of the ret-block frame carry) |
 | `bugs/hard/FORMAL_PEP750_tstring_proof_model.md` | **unclaimed** | PEP 750 t-strings — proof model lacks Template/Interpolation types |
 | `bugs/hard/FORMAL_arm64_instruction_coverage.md` | **unclaimed** | the scalar-FP step-table entries (70-79) had no right-hand side, so every block containing one was refused with a message that did not name it |

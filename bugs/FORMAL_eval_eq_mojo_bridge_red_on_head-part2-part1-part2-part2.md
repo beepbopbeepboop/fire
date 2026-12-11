@@ -1,9 +1,10 @@
 # FORMAL: the `_ret_and_terminal` frame carry cites the named `{S}_ret_frame` lemma (part 2 of 2 of the ret-block frame carry)
 
 Part 2 of the split of `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2.md`
-(replanned 2026-12-11). Depends on part 1
-(`bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2-part1.md`), which declares the
-`{S}_ret_frame` window lemma for the ret block. Without part 1 there is nothing to cite.
+(replanned 2026-12-11). Depends on part 1 of this split, which has landed: the
+`{S}_ret_frame` window lemma is now declared beside the ret block's `_adv`/`_eq`
+(its doc is deleted with that fix, per the bug-doc rule). Without part 1 there
+was nothing to cite.
 
 ## Goal
 
