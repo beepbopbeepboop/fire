@@ -4963,8 +4963,15 @@ class TestX86TemplateTie(unittest.TestCase):
 # an UNMASKED one really can trap (`m + 1` at INT64_MAX, measured: the image
 # exits 1 and never reaches the call), so a `reaches the call for every input`
 # proof of it would be FALSE and the refusal must stay.  Before the range pass,
-# the masked row was refused by the halt-only `none => False` gate just like the
-# unmasked one -- the pole this class pins.
+# the masked rows were refused by the halt-only `none => False` gate just like
+# the unmasked one -- the pole this class pins.
+#
+# `masked_second_parameter` is the second of the fuzzer's two `WIDENING` merge
+# rows, kept here as well because that suite is deliberately UNREGISTERED (it
+# is the instrument's own suite), so a regression to a refusal there would not
+# show up in any gate.  Its arms are masked for the same reason as the first
+# row's: `(m & 0xFFFF) + 1` is bounded only because of the mask, and unmasked
+# it can overflow like the control below.
 GUARDED_MERGES = {
     "masked_arithmetic_arms": (
         "def main(n) -> Int:\n"
@@ -4978,6 +4985,16 @@ GUARDED_MERGES = {
         "    return 0\n",
         "PROOF: both arms are masked, so every overflow guard on the way to "
         "the call is dead for every input"),
+    "masked_second_parameter": (
+        "def main(n, m) -> Int:\n"
+        "    if m > 100:\n"
+        "        c = (m & 0xFFFF) + 1\n"
+        "    else:\n"
+        "        c = (n & 0xFFFF) - 1\n"
+        "    print(c)\n"
+        "    return 0\n",
+        "PROOF: the same masked arms, with the condition on a LATER parameter "
+        "-- the second of the fuzzer's two `WIDENING` merge rows"),
     "unmasked_arms_control": (
         "def main(n, m) -> Int:\n"
         "    if m > 100:\n"
@@ -5009,18 +5026,22 @@ class TestAReachableCallBehindAnOverflowGuard(unittest.TestCase):
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
     def test_a_masked_arm_proves_the_call_is_reached(self):
-        name = "masked_arithmetic_arms"
-        self.assertIsNone(self.errors[name],
-                          f"{name}: falsely refused -- the masks bound both "
-                          f"operands, so neither guard can fire: "
-                          f"{self.errors[name]}")
-        self.assertIsNotNone(self.proofs[name], f"{name}: no proof was written")
-        with open(self.proofs[name], encoding="utf-8") as f:
-            text = f.read()
-        self.assertIn("| none => False", text,
-                      "the proof does not state that EVERY input reaches the "
-                      "call (`none => False`); a live trap edge would have "
-                      "forced the weaker `none => True`")
+        for name in ("masked_arithmetic_arms", "masked_second_parameter"):
+            with self.subTest(program=name):
+                self.assertIsNone(
+                    self.errors[name],
+                    f"{name}: falsely refused -- the masks bound both "
+                    f"operands, so neither guard can fire: "
+                    f"{self.errors[name]}")
+                self.assertIsNotNone(self.proofs[name],
+                                     f"{name}: no proof was written")
+                with open(self.proofs[name], encoding="utf-8") as f:
+                    text = f.read()
+                self.assertIn("| none => False", text,
+                              f"{name}: the proof does not state that EVERY "
+                              f"input reaches the call (`none => False`); a "
+                              f"live trap edge would have forced the weaker "
+                              f"`none => True`")
 
     def test_unmasked_arms_are_refused_by_name(self):
         err = self.errors["unmasked_arms_control"]
