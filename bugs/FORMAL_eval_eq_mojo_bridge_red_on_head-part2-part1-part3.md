@@ -107,3 +107,31 @@ Next step, in order, once parts 1 and 2 are on master:
 5. Then the byte measurement: bigbody must not grow past the post-part-1
    figure; record both numbers here. Per-block lemmas that no site cites must
    be removed, not left (today 22 are uncited).
+
+Re-measured 2026-12-11 on `master` a32182889 (generation only, `python3
+test_formal_eval_eq_mojo_bridge.py TestBridgeSimpset`: 21 tests, 3 failures, the
+same three as above). State of the two prerequisites:
+
+- Part 1: commit `88432d2b1` ("emit a per-block frame lemma ... (part 1,
+  partial)") is on master. It emits `{S}_mem_frame` at
+  `formal/arm64_proof_gen.py` L8383-8391 (inside the per-block emitter; `A(...)`
+  calls, the `simp (disch := omega) [UInt64.toNat_sub, UInt64.toNat_add, ...]`
+  at L8391). The walk still declines `seq2` and `bigbody`, so no `_cont_`
+  declaration is produced. Part 1's named test
+  `test_the_nested_merge_walk_shares_one_continuation_chain` is still red. Part 1
+  is not done, so this part's gate cannot be reached yet.
+- Part 2: not landed. No `{S}_ret_frame` / window lemma exists in the tree.
+  The ret block's carry is still inline: `have hfr_{R_bi}` in
+  `_ret_and_terminal` (L16384), with the inline simp at L16387.
+
+The arm carry this part must replace is still inline at L16562 in
+`_emit_cont_arm` (`simp (disch := omega) [UInt64.toNat_sub, ...`). It runs only
+when a cont is emitted, so it is not exercised by any current fixture.
+
+Measured on this tree: 22 `{S}_mem_frame` lemmas emitted, 0 cited (unchanged
+from the pre-part-1 measurement). `bigbody` byte figure is not re-measured here:
+it must be taken after part 1 lands, per the acceptance above.
+
+Blocked on parts 1 and 2 (other lanes). This round lands no code. Next step is
+unchanged: once part 1's named test is green and part 2's window lemma is on
+master, start at step 3 above with L16562 as the first site, then pin.
