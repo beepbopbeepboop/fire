@@ -42,3 +42,12 @@ the part being done; the run must happen on a Linux runner.
 ## Status
 
 - Split from bugs/hard/FORMAL_elf_runtime_not_built-part4.md on 2026-12-10. Nothing landed yet.
+- 2026-12-10: landed `test_formal_elf_runtime_bind.py` (the Done-when test, as specified:
+  compile with `fmt="elf"`, no `FormalBuildError`, `mojo_strlen` in `runtime_calls`, runtime
+  library on the link line, `DT_NEEDED` read back via `formal/elf.py` helpers). On darwin it
+  prints SKIP and exits 0 with 0 checks, which does NOT count as done. Not yet run on Linux, so
+  this doc stays open. No `formal/build.py` change landed: whether the ELF bind path has a real
+  defect is unknown until the test runs on Linux. Next step: run
+  `python3 tools/memslot.py --gb 8 --label formal-elf-bind -- python3 test_formal_elf_runtime_bind.py`
+  on a Linux runner. If it passes, delete this doc in that commit. If it fails, the failure
+  names the defect: fix it in `formal/build.py` on the `_runtime_library_for` / bind path.
