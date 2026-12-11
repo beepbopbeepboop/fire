@@ -12,13 +12,13 @@ Each program is compiled through the production path
 source run under CPython.
 """
 import os
-import subprocess
 import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from test_gimple_runner import compile_mojo_to_gimple_exe, RUN_TIMEOUT_S
+from exec_budget import run_captured
+from test_gimple_runner import compile_mojo_to_gimple_exe
 
 
 # No return annotation on purpose: an annotation decides the C return type,
@@ -186,9 +186,7 @@ def _cpython_stdout(src: str) -> str:
         path = os.path.join(d, "prog.py")
         with open(path, "w") as f:
             f.write(src + "\nmain()\n")
-        res = subprocess.run([sys.executable, "-I", path],
-                             capture_output=True, text=True,
-                             timeout=RUN_TIMEOUT_S)
+        res = run_captured([sys.executable, "-I", path])
         assert res.returncode == 0, res.stderr
         return res.stdout
 
@@ -196,8 +194,7 @@ def _cpython_stdout(src: str) -> str:
 def _gimple_stdout(src: str) -> str:
     exe = compile_mojo_to_gimple_exe(src + "\nmain()\n", filename="prog.py")
     try:
-        res = subprocess.run([exe], capture_output=True, text=True,
-                             timeout=RUN_TIMEOUT_S)
+        res = run_captured([exe])
         assert res.returncode == 0, (
             f"binary exited {res.returncode} (SIGSEGV is -11); "
             f"stdout so far: {res.stdout!r}")

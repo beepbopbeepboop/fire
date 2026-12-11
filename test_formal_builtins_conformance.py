@@ -101,14 +101,12 @@ import os
 import platform
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
 BUILD_TIMEOUT = 300
-RUN_TIMEOUT = 60
 BACKENDS = ("arm64", "x86_64")
 
 sys.path.insert(0, HERE)
@@ -117,6 +115,7 @@ sys.path.insert(0, HERE)
 # `test_formal_hostmods_conformance.py`'s reason: this file's cases are built and
 # run the same way that file's are, so a second driver is a second thing that can
 # disagree about what an image did.
+from exec_budget import run_captured  # noqa: E402
 from test_formal_dylib import (Failure, TestFailure, check, rosetta,  # noqa: E402
                                run_fire)
 
@@ -1108,7 +1107,7 @@ def run_image(image, backend):
     and the comparison would then be about the decoder.
     """
     argv = [image] if backend == "arm64" else ["arch", "-x86_64", image]
-    result = subprocess.run(argv, capture_output=True, timeout=RUN_TIMEOUT)
+    result = run_captured(argv, text=False)
     return result.returncode, result.stdout
 
 
@@ -1133,8 +1132,7 @@ def cpython_answer(lines, tmpdir, tag):
     path = os.path.join(tmpdir, f"{tag}.py")
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(cpython_source(mojo_source(lines)))
-    result = subprocess.run([sys.executable, path], capture_output=True,
-                            timeout=RUN_TIMEOUT)
+    result = run_captured([sys.executable, path], text=False)
     stderr = result.stderr.decode("utf-8", "replace")
     raised = None
     if stderr.strip():
