@@ -279,6 +279,34 @@ def write_records(recs):
     os.replace(tmp, RECORD)
 
 
+def registration_line(stem, record):
+    """The `PROOF_MEMORY_MB` registration one measured record implies, as a line.
+
+    The record says what Lean COST; the table is what a proof is LAUNCHED with,
+    and it stays explicit because raising a bound is a decision a test checks
+    (`test_formal_lean_proof_memory_ceiling.py`), not something a harness may do
+    behind the operator's back. What the harness can do is name the decision:
+    either the exact entry the measured peak requires, or the fact that the peak
+    is over `CEILING_MAX_MB` and the stem must stay OUT of the table (its
+    residual is a separate bug, not a table entry). Printing it is what stops a
+    measured stem from silently being checked at `LEAN_MEMORY_MB`.
+    """
+    peak = record["peak_rss_mb"]
+    ceiling = L.proof_ceiling_mb(peak)
+    if ceiling is None:
+        return ("%s: registration: stays out of PROOF_MEMORY_MB (peak %d MB "
+                "needs more than CEILING_MAX_MB %d MB)"
+                % (stem, peak, L.CEILING_MAX_MB))
+    line = ('%s: registration: PROOF_MEMORY_MB["%s"] = %d (peak %d MB * %.2f, '
+            "ceil_to_512, floor %d)"
+            % (stem, stem, ceiling, peak, L.CEILING_MARGIN, L.LEAN_MEMORY_MB))
+    current = L.PROOF_MEMORY_MB.get(stem)
+    if current != ceiling:
+        line += ("; formal/lean.py currently has %r -- register the record "
+                 "before it is used" % (current,))
+    return line
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--dry-run", action="store_true",
@@ -309,6 +337,8 @@ def main(argv=None):
     if recs:
         write_records(recs)
         print("wrote %s" % os.path.relpath(RECORD, ROOT))
+        for stem in sorted(recs):
+            print(registration_line(stem, recs[stem]))
     return 1 if failed else 0
 
 
