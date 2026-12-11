@@ -57,3 +57,50 @@ answered the CWD (measured 2026-12-11).
 - Byte-identical `--dump-full` output before/after on one succeeding program is the behaviour check for
   the integrator, since nothing here should change a compile that already works from the repo root.
 - Follow `CLAUDE.md`: no `git checkout`/`restore` on paths; no `git stash`.
+
+## Status
+
+### 2026-12-11 — planning round (no code landed; the baking mechanism does not exist yet)
+
+**Measured current state.** `python3 tools/memslot.py --gb 8 --label x -- python3 test_gir_selfhost_worklist_part10_part2.py`
+prints `FAIL: compiler_source_dir(<bootstrap>) answered the CWD .../.tmp/part10_part2_*` and exits 1. The
+function is still `module_loader.py:30-45` as the Notes describe.
+
+**Why nothing was landed.** The Decisions section makes baking and the raise one commit, and says to land
+nothing if baking cannot be done. Baking cannot be done yet, because no build-time mechanism writes a source
+directory into a compiled module:
+- `_lower_IdentExpr` (`mojo/backend_gimple/emit_exprs.py:1796-1797`, mirrored by
+  `mojo/middle/resolve_shared.py:388-395`) lowers every `__file__` to the interned literal `"<bootstrap>"`,
+  regardless of the file being compiled.
+- `version.py`'s `RELEASE` is a hand-edited constant, not a build-stamped one; it is not a precedent.
+- The only build-time directory value is `gen._selfhost_src_dir`, set at `gimple_codegen.py:7744` from the
+  real `filename` (`_sh_dir`). Nothing writes it into the emitted module.
+
+**Decision needed (recommendation given).** Where the baked value is injected:
+- (A, recommended) **Source-text substitution in the compile driver**, the way `monomorphize.py:876`
+  `monomorphize_source` already rewrites source text before parsing. When `compile_to_gimple`
+  (`gimple_codegen.py:8447`) is handed `filename` = `<compiler source dir>/module_loader.py`, replace the
+  single line `BUILD_SOURCE_DIR = ''` with `BUILD_SOURCE_DIR = '<abs dir>'`. Assert exactly one match and fail
+  loudly otherwise, so a reformatted line cannot silently bake nothing.
+- (B) Codegen-side: make `_lower_IdentExpr`/global-init lowering emit the directory for that one global. This
+  touches every module's lowering and a shared AST-to-GIMPLE path; not recommended.
+- Cache: the substituted text is what gets hashed for the CAS key, so the baked dir enters the key. Verify
+  this by reading `cas.py`'s key construction before relying on it (not yet checked).
+
+**Implementation plan (once A is chosen).**
+1. `module_loader.py`: add `BUILD_SOURCE_DIR = ''` beside `HERE` (line ~33), with a comment that the
+   self-host build rewrites it. Change `compiler_source_dir` to: under CPython (`module_file != '<bootstrap>'`)
+   keep `dirname(abspath(module_file))`; for `<bootstrap>`, `MOJO_HOME` if set, else `BUILD_SOURCE_DIR` if
+   non-empty, else `raise RuntimeError`. Drop the CWD fall-through entirely.
+2. Substitution helper (one function, next to `compile_to_gimple`'s filename handling in
+   `gimple_codegen.py`), applied only when the filename is the compiler's own `module_loader.py`. No second
+   mechanism.
+3. Land 1 and 2 in the same commit. Then the existing `test_gir_selfhost_worklist_part10_part2.py` passes
+   (CWD case) and the raise is safe.
+4. Add a pure-Python test next to the existing one: the substitution helper replaces the placeholder exactly
+   once, and raises when the placeholder is absent. Also assert that a `MOJO_HOME` value still wins.
+5. Integrator checks (not agent work): the part10 ten-run harness, and `--dump-full` byte-identity on one
+   succeeding program from the repo root.
+
+**Open questions for the next round.** Confirm the self-host build compiles `module_loader.py` with its real
+path as `filename` (the substitution depends on it); confirm the CAS key covers the substituted text.
