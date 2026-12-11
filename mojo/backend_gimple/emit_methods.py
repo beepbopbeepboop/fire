@@ -7380,8 +7380,19 @@ def _ldm_pop(gen, ov: str, args: list) -> tuple:
     # Both are one implementation now: the runtime carries the same three
     # value domains in both key domains, and this picks the domain and
     # hands the default to it.
+    # A `None` key is its own key domain (keykind 3): `None` lowers to the bare
+    # word 0, which the str-key probe would take for the int-0 key. It is
+    # decided from the AST (`is_none_needle`), the same predicate `.get(None)`
+    # and `in` use, and its probe is skipped rather than run on the word.
+    _none_key = is_none_needle(gen, args[0])
     _ky_t, _ky_v = gen.lower_expr(args[0])
-    key_type, key_val, key_is_bytes = _dict_key_probe(gen, _ky_t, _ky_v, args[0])
+    if _none_key:
+        key_type, key_val, key_is_bytes = None, None, False
+    else:
+        key_type, key_val, key_is_bytes = _dict_key_probe(gen, _ky_t, _ky_v, args[0])
+    # The key argument of every runtime call below: none in the None domain
+    # (the helper names the one key), the probed key otherwise.
+    _key_args = [] if _none_key else [(key_type, key_val)]
     val_type = gen._dict_val_of(ov)
     val_known = gen._dict_val_is_known(ov)
     # A dict whose stores DISAGREE on value type (see `_dict_val_mixed`): its
@@ -7464,8 +7475,8 @@ def _ldm_pop(gen, ov: str, args: list) -> tuple:
     if (not _pop_spread_done and not key_is_bytes and _tagged_ok
             and val_mixed and not _dflt_given):
         _pb = gen._call_expr(
-            'int64_t', 'mojo_dict_pop_boxed',
-            [('MojoDict *', ov), (key_type, key_val)])
+            'int64_t', 'mojo_dict_pop_none_key_boxed' if _none_key else 'mojo_dict_pop_boxed',
+            [('MojoDict *', ov)] + _key_args)
         gen._word_mark_boxed(_pb)
         gen._word_mark_tagged(_pb)
         gen._word_mark_dyn(_pb)
@@ -7476,8 +7487,8 @@ def _ldm_pop(gen, ov: str, args: list) -> tuple:
                  or _dict_val_domain(val_type) != _dict_val_domain(dflt_ty))):
         _pbv, _pbt = ginf.box_word_value(gen, args[1], dflt_ty, dflt_val)
         _pt = gen._call_expr(
-            'int64_t', 'mojo_dict_pop_tagged',
-            [('MojoDict *', ov), (key_type, key_val), ('int64_t', _pbv)])
+            'int64_t', 'mojo_dict_pop_none_key_tagged' if _none_key else 'mojo_dict_pop_tagged',
+            [('MojoDict *', ov)] + _key_args + [('int64_t', _pbv)])
         gen._word_mark_boxed(_pt)
         gen._word_mark_tagged(_pt)
         gen._word_mark_dyn(_pt)
@@ -7514,6 +7525,9 @@ def _ldm_pop(gen, ov: str, args: list) -> tuple:
             f"default for an absent key (only a scalar, str, bytes or list "
             f"default can be returned by kind)")
     _sfx = '_bytes' if key_is_bytes else ''
+    # The helper family: `mojo_dict_pop_<kind>` (str keys), `_bytes_<kind>`
+    # (bytes keys) or `_none_key_<kind>` (the None key, which takes no key).
+    _pop_base = 'mojo_dict_pop_none_key' if _none_key else f'mojo_dict_pop{_sfx}'
     # The no-default spelling raises KeyError in CPython; this model has no
     # such error and every mojo_dict_get_* already answers a miss with the
     # absent box, so it passes the same domain-specific zero.
@@ -7566,8 +7580,8 @@ def _ldm_pop(gen, ov: str, args: list) -> tuple:
         # for a non-scalar-valued dict, and the only one that can carry a
         # container or a struct pointer.
         raw = gen._call_expr(
-            'int64_t', f'mojo_dict_pop{_sfx}_int',
-            [('MojoDict *', ov), (key_type, key_val), ('int64_t', dflt_expr)])
+            'int64_t', f'{_pop_base}_int',
+            [('MojoDict *', ov)] + _key_args + [('int64_t', dflt_expr)])
         t = gen._cast(val_type, raw)
         _nd = gen._dict_nested_val_types.get(ov)
         if _nd:
@@ -7577,8 +7591,8 @@ def _ldm_pop(gen, ov: str, args: list) -> tuple:
                 _elem_put(gen, t, _nd)
         return val_type, t
     return val_type, gen._call_expr(
-        _rt[1], f'mojo_dict_pop{_sfx}_{_rt[0]}',
-        [('MojoDict *', ov), (key_type, key_val), (dflt_ct, dflt_expr)])
+        _rt[1], f'{_pop_base}_{_rt[0]}',
+        [('MojoDict *', ov)] + _key_args + [(dflt_ct, dflt_expr)])
 
 
 def _ldm_get(gen, ov: str, args: list) -> tuple:

@@ -19753,26 +19753,66 @@ double mojo_dict_pop_double(MojoDict *d, char *key, double dflt) {
  * Both spellings read the slot BEFORE removing it: `_dict_remove_slot` rebuilds
  * the probe chain (see `_dict_pop_k`), so a tag read afterwards would be reading
  * a moved slot. */
-int64_t mojo_dict_pop_tagged(MojoDict *d, char *key, int64_t dflt) {
+static int64_t _dict_pop_tagged_k(MojoDict *d, char *key, int64_t keykind, int64_t dflt) {
     if (!d) return dflt;
     if (d->frozen)
         mojo_raise_type_error((char *)"'frozendict' object does not support item deletion");
-    _DictSlot *sl = _dict_lookup_k(d, key, 0 /* str key */);
+    _DictSlot *sl = _dict_lookup_k(d, key, keykind);
     if (!sl) return dflt;
     int64_t word = _dict_slot_tagged(sl);
     _dict_remove_slot(d, sl);
     return word;
 }
 
-int64_t mojo_dict_pop_boxed(MojoDict *d, char *key) {
+static int64_t _dict_pop_boxed_k(MojoDict *d, char *key, int64_t keykind) {
     if (!d) return 0;
     if (d->frozen)
         mojo_raise_type_error((char *)"'frozendict' object does not support item deletion");
-    _DictSlot *sl = _dict_lookup_k(d, key, 0 /* str key */);
+    _DictSlot *sl = _dict_lookup_k(d, key, keykind);
     if (!sl) return 0;
     int64_t word = _dict_slot_boxed(sl);
     _dict_remove_slot(d, sl);
     return word;
+}
+
+int64_t mojo_dict_pop_tagged(MojoDict *d, char *key, int64_t dflt) {
+    return _dict_pop_tagged_k(d, key, 0 /* str key */, dflt);
+}
+
+int64_t mojo_dict_pop_boxed(MojoDict *d, char *key) {
+    return _dict_pop_boxed_k(d, key, 0 /* str key */);
+}
+
+/* `d.pop(None[, default])`: the None-key domain (keykind 3, see
+ * `_dict_set_none_key_raw`). `None` lowers to the bare word 0, so the str-key
+ * pops above probe the int-0 entry: `{None: 1, 0: 5}.pop(None)` removed the 0
+ * key and answered 5 (the None-key pop bug: `d.pop(None)` must not touch the 0 key).
+ * These are the same five spellings as the key-domain pops, with the None
+ * domain's probe and no key argument, because the domain has exactly one key. */
+int64_t mojo_dict_pop_none_key_int(MojoDict *d, int64_t dflt) {
+    return _dict_pop_k(d, "", 3 /* None key */, dflt);
+}
+
+char *mojo_dict_pop_none_key_str(MojoDict *d, char *dflt) {
+    return (char *)(uintptr_t)_dict_pop_k(d, "", 3 /* None key */,
+                                          (int64_t)(uintptr_t)dflt);
+}
+
+double mojo_dict_pop_none_key_double(MojoDict *d, double dflt) {
+    int64_t dbits;
+    memcpy(&dbits, &dflt, sizeof(dbits));
+    int64_t bits = _dict_pop_k(d, "", 3 /* None key */, dbits);
+    double v;
+    memcpy(&v, &bits, sizeof(v));
+    return v;
+}
+
+int64_t mojo_dict_pop_none_key_tagged(MojoDict *d, int64_t dflt) {
+    return _dict_pop_tagged_k(d, "", 3 /* None key */, dflt);
+}
+
+int64_t mojo_dict_pop_none_key_boxed(MojoDict *d) {
+    return _dict_pop_boxed_k(d, "", 3 /* None key */);
 }
 
 /* `del d[k]` in the str-key domain. The deletion is CPython's item deletion,

@@ -27,6 +27,31 @@ def main():
     print(d.get(None), d.get(None, 99), d.get("zz", 99))
 main()
 ''',
+    "none_key_pop_is_not_int_zero": '''
+def main():
+    d = {None: 1, "a": 2}
+    for k in d:
+        print(k)
+    print(d.pop(None), len(d))
+main()
+''',
+    "none_key_pop_leaves_int_zero_key": '''
+def main():
+    d = {0: 5, None: 1}
+    print(d.pop(None), len(d), d[0])
+    print(d.pop(None, 9), 0 in d)
+    s = {None: "x", 0: "z"}
+    print(s.pop(None), len(s), s[0])
+main()
+''',
+    "none_key_pop_mixed_and_default_domains": '''
+def main():
+    m = {None: 1, "x": ""}
+    print(m.pop(None), len(m))
+    t = {None: 2, 0: "zero"}
+    print(t.pop(None, "dflt"), t.pop(None, "dflt"), t[0])
+main()
+''',
     "none_key_with_str_float_bool_values": '''
 def main():
     s = {}
