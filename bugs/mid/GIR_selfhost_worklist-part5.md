@@ -221,3 +221,20 @@ enforced at every byte-to-str boundary (see step 5).
   adding a red test to the tree is not a landing. It belongs in the implementation round, with
   the change that makes it pass.
 - The self-hosted binary was not built. Acceptance #1 is the integrator's to confirm.
+
+### Index and slice audit (2026-12-11, worker round part5-2)
+
+- Measured codepoint indexing and slicing past a NUL pair on the reference codegen
+  (`fire.py build` then run) against CPython: `t[2]`, `t[-1]`, `t[1:]`, `t[2:]`,
+  `ord(t[1])`, `len("é\x00x")`, `u[1]`, `u[2]`, `u[1:3]` all match byte for byte.
+  No runtime change was needed: `mojo_str_slice` converts codepoint offsets through
+  `mojo_utf8_codepoint_to_byte_offset`, which counts `C0 80` as one character.
+- Pinned as the `INDEX_PROGRAM` case in `test_gimple_string_nul_literal.py` (PASS, exit 0,
+  peak 0.9 GB). This closes the step-4 "index/slice" item from the planning round.
+- Still open: `mojo_str_char_at` (`runtime/fire_runtime.c`, the `MojoStr *` byte accessor,
+  `s->data[i]`) is byte-indexed by design and was not reached by any program above. Its
+  callers are the wrapped-`MojoStr` codegen forms (`emit_resolve.py`, `emit_loops.py`); a
+  NUL-bearing value through that path is not yet measured.
+- Done-when is unchanged: `test_gir_selfhost_worklist_part5.py` with `SELFHOST_OUT` unset
+  still FAILS as required (checked this round). The doc stays open until the integrator's
+  `tools/selfhost_probe.py build` run makes that test pass.

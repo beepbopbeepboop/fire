@@ -70,6 +70,23 @@ print(len(t[1:]))
 print(repr(t[1]))
 '''
 
+# Codepoint indexing and slicing past a NUL pair, and around a multi-byte
+# character: each NUL is one character, so the indices count it once. Measured
+# 2026-12-11 against CPython on the reference codegen: already correct; pinned.
+INDEX_PROGRAM = r'''
+t = "a\x00b"
+print(repr(t[2]))
+print(repr(t[-1]))
+print(len(t[1:]))
+print(repr(t[2:]))
+print(ord(t[1]))
+u = "é\x00x"
+print(len(u))
+print(repr(u[1]))
+print(repr(u[2]))
+print(repr(u[1:3]))
+'''
+
 # Byte sinks: the write paths that take a str. Each must emit one NUL byte
 # per C0 80 pair, not stop at it or write the pair as two bytes.
 SINK_PROGRAM = r'''
@@ -125,7 +142,7 @@ def main() -> int:
     tmp = tempfile.mkdtemp(dir=SCRATCH)
     try:
         for name, text in (('literal', PROGRAM), ('format', FORMAT_PROGRAM),
-                           ('sinks', SINK_PROGRAM)):
+                           ('index', INDEX_PROGRAM), ('sinks', SINK_PROGRAM)):
             if run_program(tmp, name, text):
                 return 1
         print('PASS  a str holding a NUL keeps its length, repr, bytes and write-sink bytes on the compiled path')
