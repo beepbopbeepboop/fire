@@ -4895,6 +4895,16 @@ def _gen_stmt_ReturnStmt(gen, node):
             gen._return_runtime_kinded.add(gen.current_func_name)
         if v in gen._elem_types and not _is_empty_container_literal(node.value):
             gen._return_elem_types[gen.current_func_name] = gen._elem_types[v]
+            # A list of CONTAINERS (a list of tuples, `[(k, v) for ...]`, or a
+            # generator expression materialised as one) also has its inner
+            # element type recorded on the returned value. Carry it with the
+            # outer one, or a call site knows the rows are lists but not what
+            # their slots are, and `for e in f(): e[0]` reads each slot through
+            # the unknown-element default. The same shape as a local list of
+            # tuples (`_nested_elem_types`), keyed by function like
+            # `_return_elem_types`.
+            if v in gen._nested_elem_types:
+                gen._return_nested_elem_types[gen.current_func_name] = gen._nested_elem_types[v]
         # A `return` whose value is a container of a DIFFERENT kind than an
         # earlier `return` in this same function: the function has no single
         # container type, so its return slot is the box and a call site cannot

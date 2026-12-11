@@ -452,7 +452,7 @@ class GeneratorExpressionReturn(unittest.TestCase):
     NO answer (undecidable), not `dyn`: `dyn` is what S3 erasure reads as "the tagged word".
     `glob._StringGlobber.scandir` returns `((entry, name, path) for ...)`; answered `dyn`, it
     returned `int64_t` into a `MojoList *` local and the glob unit failed to compile
-    (bugs/gate-globcompiled.md)."""
+    (the globcompiled gate job, glob.py compiled and run)."""
 
     def test_a_function_returning_a_generator_expression_is_undecidable(self):
         src = ('def scandir(path):\n'

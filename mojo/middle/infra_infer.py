@@ -4759,6 +4759,14 @@ def _prepass_list_elem(gen, elements) -> str | None:
         return None
     types = []
     for e in elements:
+        if isinstance(e, (gimple_ctypes.ListExpr, gimple_ctypes.TupleExpr)):
+            # A ROW: this literal's element is itself a container, so its
+            # element type is `MojoList *`. The row's OWN slots are the row's
+            # elements, not this list's (`[(it, it + "!") for it in items]`
+            # answered the slots' `char *`, so a caller iterating the list read
+            # each row as a string).
+            types.append('MojoList *')
+            continue
         le = gen._quick_container_elem(e)
         types.append(le if le is not None else gen._quick_type(e))
     return gimple_ctypes.TypeLattice.join_all(types) if types else 'int64_t'

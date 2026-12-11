@@ -16460,12 +16460,18 @@ def _gmp_infer_return_types_fixpoint(self, stmts: list, _p2c_base_var_types: dic
             # lower_expr(...)`) answers `int64_t` once self-hosted, and an
             # inferred answer used to WIN over the annotation, so every caller
             # of `lower_expr` unpacked its two `str` slots as words.
+            _row_out: list = []
             _ret_elem = _homogeneous_tuple_ann_elem(self, s.return_type)
             if _ret_elem is None:
                 _ret_elem = self._infer_return_elem_type(
-                    s.body, func_def=s, _base_var_types=_p2c_base_var_types)
+                    s.body, func_def=s, _base_var_types=_p2c_base_var_types,
+                    rows_out=_row_out)
             if _ret_elem is not None and self._return_elem_types.get(s.name) != _ret_elem:
                 self._return_elem_types[s.name] = _ret_elem
+                _c_changed = True
+            _row_elem = gimple_ctypes.TypeLattice.join_all(_row_out) if _row_out else None
+            if _row_elem is not None and self._return_nested_elem_types.get(s.name) != _row_elem:
+                self._return_nested_elem_types[s.name] = _row_elem
                 _c_changed = True
         for s in all_structs_for_methods:
             if isinstance(s, StructDef):
@@ -16483,12 +16489,18 @@ def _gmp_infer_return_types_fixpoint(self, stmts: list, _p2c_base_var_types: dic
                     # was unpacked via mojo_list_get_int → the boxed char* read
                     # back as 0 → empty string-pool entries for every user
                     # StringLiteral once self-hosted).
+                    _row_out: list = []
                     _ret_elem = _homogeneous_tuple_ann_elem(self, m.return_type)
                     if _ret_elem is None:
                         _ret_elem = self._infer_return_elem_type(
-                            m.body, _base_var_types=_p2c_base_var_types)
+                            m.body, _base_var_types=_p2c_base_var_types,
+                            rows_out=_row_out)
                     if _ret_elem is not None and self._return_elem_types.get(_key) != _ret_elem:
                         self._return_elem_types[_key] = _ret_elem
+                        _c_changed = True
+                    _row_elem = gimple_ctypes.TypeLattice.join_all(_row_out) if _row_out else None
+                    if _row_elem is not None and self._return_nested_elem_types.get(_key) != _row_elem:
+                        self._return_nested_elem_types[_key] = _row_elem
                         _c_changed = True
         self._prepass_struct = None
         if not _c_changed:
