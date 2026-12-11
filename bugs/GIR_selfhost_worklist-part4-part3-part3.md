@@ -204,3 +204,70 @@ part 2's pin). The Done-when test needs `SELFHOST_OUT`, so it cannot be this wor
 the controller should either accept it as the integrator's self-host check, or re-split the detection
 change into a reference-path test (boxed-name `IdentExpr('None')` and `BoolLiteral` through
 `_list_literal_slot_kind` and `is_python_bool_expr`) that runs without a build.
+
+## Status (2026-12-11, worker bug-gir-selfhost-worklist-part4-part3-pa-2) — planning round, bool arm narrowed
+
+No commit changes behaviour this round. One candidate edit was made, tested, and reverted
+because a reference-path test cannot tell it apart from the unchanged code. The next step is
+the self-host probe, not another reference-path check.
+
+### What this round established
+
+- **The None arm is fixed on master, not on this branch.** Part 1 is master `d6c9a9042`
+  (`is_none_literal_expr` in `exprtypes.py:1013`, tests `_as_str(e.name)`). This branch is 112
+  commits behind master, so its `emit_exprs._is_none_literal` still has the raw `e.name` test.
+  Do not re-land that predicate; measure on master.
+- **`_as_str` is an identity on the reference path.** `fire_compiler._as_str` returns its
+  argument unchanged. It is a static typing view for the compiled backend, not a coercion.
+  Consequence: a Python-level test that hands a boxed (non-`str`) name object to
+  `is_python_bool_expr` or `_record_bool_valued` cannot show a fix, because the reference path
+  keeps the box either way. Any reference-path test that demands a before/after flip here fails
+  after the change too. Do not write one; the compiled binary is the only observer.
+- **The bool arm has three raw-name spots, all on master too (`exprtypes.py` ~1067, ~1115;
+  `emit_stmts.py` `_record_bool_valued`).** The lookups test `node.name in _bool_valued` and
+  `node.args[0].name in _bool_valued`, and the record side stores and discards the raw `name`.
+  Every other lookup in the same predicate uses `_as_str(...)`. This is the one boxed-name
+  defect on the bool path that the `[b]` list-literal slot (`_list_literal_slot_kind` →
+  `is_python_bool_expr`) can reach through a NAME, which `[True]` (a `BoolLiteral`) cannot.
+
+### The candidate edit (uncommitted, reverted; saved here so it is not lost)
+
+Apply on master, then run the self-host probe. The edit keys `_bool_valued` by the name's text on
+both sides:
+
+```
+mojo/middle/exprtypes.py, is_python_bool_expr:
+  - if isinstance(node, IdentExpr) and node.name in getattr(gen, '_bool_valued', ()):
+  + if isinstance(node, IdentExpr) and _as_str(node.name) in getattr(gen, '_bool_valued', ()):
+  - and node.args[0].name in getattr(gen, '_bool_valued', ())):
+  + and _as_str(node.args[0].name) in getattr(gen, '_bool_valued', ())):
+
+mojo/backend_gimple/emit_stmts.py, _record_bool_valued (after the __mojo_box_new_i64 unwrap):
+  + key = _as_str(name)
+  - gen._bool_valued.add(name)      (both add sites)   + gen._bool_valued.add(key)
+  - gen._bool_valued.discard(name)                     + gen._bool_valued.discard(key)
+```
+
+The full patch is in the worker's worktree as `.tmp/bool_valued_key.patch` (45 lines) for anyone
+with the same tree; it is not committed.
+
+### Decision for the self-host probe (replaces the table in pa-4 / pa-5)
+
+Build master once (`tools/selfhost_probe.py build <dir>`), then read `mojo_list_set_kinds` for
+`[None]`, `[True]`, `x = True; [x]`, and `[1, "two", None, True]`:
+
+1. `[None]` = `n`, `[True]` = `b`, the NAME-bound `[x]` = `b`, composite = `ipnb`: the boxed-name
+   bool arm is not failing. Drop this edit. The `ipnb` failure is elsewhere (slot order in
+   `_literal_slot_kinds`).
+2. `[x]` (name bound to True) = `i`, `[True]` = `b`: the record/lookup key mismatch is the
+   defect. Apply the candidate edit above, rebuild, and re-probe. Keep only if `[x]` becomes `b`
+   and the `.ci` for `19_repr_containers.py` still matches `ipnb` / `n`.
+3. `[None]` = `i`: the `_is_none_literal` arm fails on master. This is not expected (part 1), so
+   re-measure with `SELFHOST_PROBE_DEBUG=1` and read the `el` node class in lldb before editing.
+
+### Done-when status
+
+Unchanged. `test_gir_selfhost_worklist_part4_part3.py` needs `SELFHOST_OUT` and a built binary,
+so it is the integrator's check. A reference-path substitute was considered and rejected for the
+reason above. `test_rowless_list_repr.py` was run against the unchanged branch and passes
+(`PASS rowless_list_repr`), as a baseline only.
