@@ -483,6 +483,51 @@ def test_gate_doc_refs_9f6376bc_gains_are_retargeted():
         'it leaves with the fix'
 
 
+def test_gate_doc_refs_2026_12_10_gains_are_retargeted():
+    """Master (tip 90e733a77, 2026-12-10) went red on doc-refs:
+    `tools/dangling_doc_refs.py --ratchet` named two files citing docs that
+    had moved or been deleted, both at a baseline of 0:
+      * bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3.md cited
+        two eval-eq part-1 docs that no longer exist. The bridge-lane peak
+        harness landed as c7cb3e0c5 (its doc was deleted with it), and the
+        frame-carry shrink has no doc at a bugs/ path any more, so the doc
+        now names the commits instead of the deleted paths;
+      * test_gir_selfhost_worklist_part9.py cited the GIR part-9 doc at the
+        bugs/ root; it lives in bugs/mid/ now. Retargeted.
+    The stems are assembled from pieces so this file does not itself become
+    one of the citations it pins."""
+    result = subprocess.run(
+        [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
+        capture_output=True, text=True, cwd=HERE)
+    assert result.returncode == 0, \
+        f'ratchet red after the 2026-12-10 gains were retargeted:\n' \
+        f'{result.stdout}{result.stderr}'
+    eval_eq = 'FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3'
+    with open(os.path.join(HERE, 'bugs', eval_eq + '.md'), encoding='utf-8') as f:
+        eval_eq_text = f.read()
+    for gone in ('FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part1',
+                 'FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1'):
+        assert not os.path.exists(os.path.join(HERE, 'bugs', gone + '.md')), \
+            f'{gone} is back at the bugs/ root; its fix deleted or moved it'
+        assert not os.path.exists(os.path.join(HERE, 'bugs', 'mid', gone + '.md')), \
+            f'{gone} is back in bugs/mid/; its fix deleted or moved it'
+        assert 'bugs/' + gone + '.md' not in eval_eq_text and \
+               'bugs/mid/' + gone + '.md' not in eval_eq_text, \
+            f'{eval_eq}.md cites {gone} by path again'
+    assert 'c7cb3e0c5' in eval_eq_text, \
+        f'{eval_eq}.md no longer names the commit that landed its step 1'
+    gir = 'GIR_selfhost_worklist-part9'
+    assert os.path.exists(os.path.join(HERE, 'bugs', 'mid', gir + '.md')), \
+        f'{gir} left bugs/mid/; retarget the citer, do not delete it'
+    with open(os.path.join(HERE, 'test_gir_selfhost_worklist_part9.py'),
+              encoding='utf-8') as f:
+        gir_text = f.read()
+    assert 'bugs/' + gir + '.md' not in gir_text, \
+        f'test_gir_selfhost_worklist_part9.py cites {gir} at the bugs/ root again'
+    assert 'bugs/mid/' + gir + '.md' in gir_text, \
+        f'test_gir_selfhost_worklist_part9.py lost its pointer to {gir}'
+
+
 def test_land_pep750_tstring_proof_mod_decision_is_recorded():
     """The mod LAND doc asked whether the finished branch of that name
     should land. That branch's only change was deleting the mod-4 LAND
@@ -693,5 +738,6 @@ if __name__ == '__main__':
     test_gate_doc_refs_9f6376bc_gains_are_retargeted()
     test_gate_doc_refs_688759c0_gains_are_retargeted()
     test_gate_doc_refs_bb5c5b23_and_2361498_gains_are_retargeted()
+    test_gate_doc_refs_2026_12_10_gains_are_retargeted()
     test_land_pep750_tstring_proof_mod_decision_is_recorded()
     print('regression: PASS')
