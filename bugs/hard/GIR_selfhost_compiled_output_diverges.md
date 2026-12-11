@@ -1075,6 +1075,6 @@ operand/render the spec consumed (via `free_fresh_read_operand` / the new `free_
 bare `%r` frees the operand the repr read, and a bare `%s` of a fresh container frees the list. Pin:
 `test_percent_format_frees_fresh_operand.py` (RED 8 failed / GREEN 18 passed); sibling free pins 76
 passed; `test_gimple.py` 483 passed, 2 failed (the pre-existing two). Not measured by the job. Also
-filed: `bugs/CODEGEN_percent_c_static_width_dropped.md` (a `%c` static-width correctness gap found
-while measuring — not a leak, not fixed this round). Detail in `bugs/mid/gate-native-dumpfull.md` Status
+found while measuring: a `%c` static-width correctness gap (`"%5c" % 72` printed `H`, not `    H`) —
+not a leak, not fixed this round; since fixed (`test_percent_c_static_width.py`). Detail in `bugs/mid/gate-native-dumpfull.md` Status
 2026-12-10f.
