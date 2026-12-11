@@ -928,7 +928,19 @@ shared cas the other groups use. All three leaks are per cold build; the
     one reader of the shape — `build_stdlib_dylib._staging_dir` — so the stdlib
     workdir has its own case below as well, at 4c.
     """
+    # Whether `build()` can build FOR an arch here is measured, not assumed:
+    # its module objects need the configured GIMPLE driver to target the
+    # arch (`gimple_driver_for`), which gcc-mp-15 cannot do for the other
+    # Darwin arch — it ignores `-arch` and emits a host object the foreign
+    # link discards, so `build()` now refuses instead. The leak assertions
+    # below are the point of this case and hold on the refusal path too.
+    import build_stdlib_dylib as _dylib
     for arch in ('arm64', 'x86_64'):
+        try:
+            _dylib.gimple_driver_for(arch)
+            gimple_can = True
+        except _dylib.ArchError:
+            gimple_can = False
         home = tempfile.mkdtemp(prefix='rtstage_home_')
         tmp = tempfile.mkdtemp(prefix='rtstage_tmp_')
         out = os.path.join(home, 'onemod.dylib')
@@ -946,13 +958,21 @@ shared cas the other groups use. All three leaks are per cold build; the
                 f'            jobs=1, track_local_deps=False, arch={arch!r}))\n')
         proc = subprocess.run([sys.executable, '-c', code], cwd=HERE, env=env,
                               capture_output=True, text=True)
-        check(proc.returncode == 0,
-              f'{arch}: a cold runtime + one-module stdlib build succeeds',
-              (proc.stderr or proc.stdout)[-400:])
-        check('.dylib' in proc.stdout,
-              f'{arch}: …and it produced a dylib', proc.stdout[-200:])
-        check(os.path.exists(out),
-              f'{arch}: …and the one-module stdlib dylib is on disk', out)
+        if gimple_can:
+            check(proc.returncode == 0,
+                  f'{arch}: a cold runtime + one-module stdlib build succeeds',
+                  (proc.stderr or proc.stdout)[-400:])
+            check('.dylib' in proc.stdout,
+                  f'{arch}: …and it produced a dylib', proc.stdout[-200:])
+            check(os.path.exists(out),
+                  f'{arch}: …and the one-module stdlib dylib is on disk', out)
+        else:
+            check(proc.returncode != 0 and arch in proc.stderr,
+                  f'{arch}: a cold one-module stdlib build REFUSES, naming '
+                  f'the arch no gimple driver here can target',
+                  (proc.stderr or proc.stdout)[-400:])
+            check(not os.path.exists(out),
+                  f'{arch}: …and the refusal wrote no dylib', out)
         left = sorted(os.path.basename(p) for p in
                       glob.glob(os.path.join(tmp, 'mojo_rt_*')) +
                       glob.glob(os.path.join(tmp, 'mojo_archprobe_*')) +
@@ -980,7 +1000,16 @@ def test_a_cold_stdlib_build_leaves_no_work_directory():
     reflection table; this pins the cleanup for one module, which is the same
     `_staging_dir` block.
     """
+    # As in 4b: for an arch the configured gimple driver cannot target,
+    # `build()` refuses before staging anything instead of linking a dylib
+    # without its module — the leak assertion below must hold either way.
+    import build_stdlib_dylib as _dylib
     for arch in ('arm64', 'x86_64'):
+        try:
+            _dylib.gimple_driver_for(arch)
+            gimple_can = True
+        except _dylib.ArchError:
+            gimple_can = False
         home = tempfile.mkdtemp(prefix='stdlibstage_home_')
         tmp = tempfile.mkdtemp(prefix='stdlibstage_tmp_')
         env = dict(os.environ, GMOJO_HOME=home, TMPDIR=tmp)
@@ -993,11 +1022,18 @@ def test_a_cold_stdlib_build_leaves_no_work_directory():
                 "print('built')\n")
         proc = subprocess.run([sys.executable, '-c', code], cwd=HERE, env=env,
                               capture_output=True, text=True)
-        check(proc.returncode == 0,
-              f'{arch}: a cold one-module stdlib build succeeds',
-              (proc.stderr or proc.stdout)[-400:])
-        check('built' in proc.stdout,
-              f'{arch}: …and it produced the dylib', proc.stdout[-200:])
+        if gimple_can:
+            check(proc.returncode == 0,
+                  f'{arch}: a cold one-module stdlib build succeeds',
+                  (proc.stderr or proc.stdout)[-400:])
+            check('built' in proc.stdout,
+                  f'{arch}: …and it produced the dylib', proc.stdout[-200:])
+        else:
+            check(proc.returncode != 0 and arch in proc.stderr
+                  and 'built' not in proc.stdout,
+                  f'{arch}: a cold one-module stdlib build REFUSES, naming '
+                  f'the arch, and produces no dylib',
+                  (proc.stderr or proc.stdout)[-400:])
         left = sorted(os.path.basename(p)
                       for p in glob.glob(os.path.join(tmp, 'mojostdlib_*')))
         check(not left,
