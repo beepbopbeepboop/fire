@@ -28110,7 +28110,11 @@ def gen_module_impl(self, stmts: list):
                     continue
                 if _mname_s == '__new__' and _sdcname in getattr(self, '_bytes_subclass_structs', ()):
                     continue   # handled inline at the construction site; no C function exists
-                if _mname_s.startswith('__') and _mname_s.endswith('__') and _mname_s not in ('__init__', '__new__', '__call__'):
+                if _mname_s.startswith('__') and _mname_s.endswith('__') and _mname_s not in ('__init__', '__new__', '__call__', '__aenter__', '__aexit__'):
+                    # `__aenter__`/`__aexit__` are published: the async-with protocol
+                    # reads them off a class WORD at run time (`cls = type(cm)`;
+                    # `cls.__aenter__` in contextlib's AsyncExitStack), so a
+                    # class-table miss there is an AttributeError.
                     continue
                 if _mname_s in _rc_seen:
                     continue

@@ -4018,7 +4018,8 @@ def _cpx_member_expr(gen, e) -> Ex:
     # See CODEGEN_enum_runtime_class_creation's 2026-08-21
     # update for the motivating `cls._flag_mask_`/`cls.
     # _value2member_map_` shapes (Flag._iter_member_by_value_).
-    if struct_name and isinstance(e.obj, gimple_ctypes.IdentExpr) and e.obj.name == 'cls':
+    if (struct_name and isinstance(e.obj, gimple_ctypes.IdentExpr) and e.obj.name == 'cls'
+            and gen._cpp_gen_cls_receiver):
         _cls_gname = gen._class_attrs.get(struct_name, {}).get(e.member)
         if _cls_gname is not None:
             gen._cpp_class_attr_refs.add(_cls_gname)
@@ -4036,6 +4037,19 @@ def _cpx_member_expr(gen, e) -> Ex:
             "`cls.<attr>` reads in a compiled generator/coroutine "
             "body (no class-level attribute/method access exists "
             "for any other shape)")
+    # `cls.<attr>` on a body-local `cls` that is NOT the classmethod receiver
+    # (`cls = type(cm)`; `_enter = cls.__aenter__` in CPython's
+    # contextlib.AsyncExitStack.enter_async_context). The name `cls` alone does
+    # not make it a receiver: `_cpp_gen_cls_receiver` is the signal. Such a
+    # local holds a CLASS WORD (`type(x)` yields one), so the read is the
+    # run-time class-table lookup through that word's own tag, never a C++
+    # member access on the int64_t (invalid C++) and never the struct's tag.
+    if (isinstance(e.obj, gimple_ctypes.IdentExpr) and e.obj.name == 'cls'
+            and gen._cpp_declared is not None
+            and gen._cpp_declared.get('cls') == 'int64_t'):
+        return _cpp_call_ex('mojo_class_getattr', [
+            _cpp_call_ex('mojo_classobj_tag', ['cls']),
+            f'"{gimple_ctypes._safe_field(e.member)}"'])
     # Two-level `self.<field1>.<field2>` chain (imaplib.py's
     # `Idler.burst`: `self._imap.sock`, where `_imap` is itself a
     # struct-pointer-typed field). This narrow model's own struct-
