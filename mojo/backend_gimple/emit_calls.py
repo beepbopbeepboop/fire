@@ -9466,17 +9466,13 @@ def _lower_builtin_sorted_keyed(gen, node, arg0, key_expr, reverse: bool):
         string bits in an `int64_t` param and mismeasures it
         (`key=bylen` where `def bylen(s): return len(s)`).
     A lambda key and a builtin key both handle string elements correctly."""
-    at, av = gen.lower_expr(arg0)
-    _refuse_namedtuple_tuple_use(gen, at, 'sorting')
-    at, av = _resolve_container_kind(gen, at, av)
-    if not gimple_ctypes.TypeLattice.is_list(at):
-        av = gen._materialize_as_list(at, av)
-        at = 'MojoList *'
-    elem = gen._elem_of(av)
-
-    keys_val = _build_sort_keys(gen, av, elem, key_expr)
-    if keys_val == 'NULL':
-        # No key: keep the type-aware sort the keyless path already picks
+    if key_expr is None:
+        # No key (`sorted(x, reverse=True)`): the keyless path owns the whole
+        # lowering, and it lowers the operand ONCE. This used to lower `arg0`
+        # here first, before knowing there was no key, and then again inside
+        # the keyless path: a fresh operand was built twice (the first copy
+        # never freed) and a call operand was evaluated twice.
+        # Keep the type-aware sort the keyless path already picks
         # (mojo_list_sorted_str for strings, mojo_sorted for ints, ...) and
         # reverse its RESULT. Sorting by the raw int64_t slots here instead
         # would order strings by address, not lexicographically.
@@ -9496,6 +9492,18 @@ def _lower_builtin_sorted_keyed(gen, node, arg0, key_expr, reverse: bool):
             _elem_put(gen, out, gen._elem_types[res_v])
         return 'MojoList *', out
 
+    at, av = gen.lower_expr(arg0)
+    _refuse_namedtuple_tuple_use(gen, at, 'sorting')
+    at, av = _resolve_container_kind(gen, at, av)
+    # The operand as the caller handed it over, before `_materialize_as_list`
+    # may rebuild it: only this value can be the fresh display temp.
+    _src_at, _src_av = at, av
+    if not gimple_ctypes.TypeLattice.is_list(at):
+        av = gen._materialize_as_list(at, av)
+        at = 'MojoList *'
+    elem = gen._elem_of(av)
+
+    keys_val = _build_sort_keys(gen, av, elem, key_expr)
     res = gen._call_expr('MojoList *', 'mojo_sorted_by_keys',
                          [('MojoList *', av), ('MojoList *', keys_val),
                           ('int', '1' if reverse else '0')])
@@ -9522,6 +9530,13 @@ def _lower_builtin_sorted_keyed(gen, node, arg0, key_expr, reverse: bool):
     ginf.carry_dict_items_pair_shape(gen, res, av)
     if av in gen._nested_elem_types:
         gen._nested_elem_types[res] = gen._nested_elem_types[av]
+    # The same release the keyless sort makes (see `_lower_builtin_sorted`):
+    # mojo_sorted_by_keys COPIES the operand, so a fresh display operand is
+    # dead once it returns. An owned-strings operand is left alone (the copy
+    # shares its strings), and so is one `_materialize_as_list` rebuilt.
+    if (gimple_ctypes.TypeLattice.is_list(at) and av == _src_av
+            and av not in gen._owned_str_elem_vals):
+        ginf.free_fresh_read_operand(gen, arg0, _src_at, av)
     return 'MojoList *', res
 
 
