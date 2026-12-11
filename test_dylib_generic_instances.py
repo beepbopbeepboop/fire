@@ -32,6 +32,7 @@ reads the published instance-object sidecar.
 """
 import os
 import platform
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -238,6 +239,26 @@ if platform.system() == 'Darwin' and B.normalize_arch(None) in ('arm64', 'x86_64
                       for s in _nm(['nm', '-g', '-U', fout])))
 else:
     print('SKIP case 5: foreign-arch dylib build is a Darwin question')
+
+# 8. The gimple driver must accept `-fgimple`, not just an `-arch`. Module
+#    objects are compiled with `-fgimple` (`_OBJ_FLAGS`), and clang targets
+#    every arch this host has but rejects that flag outright ("unknown
+#    argument: '-fgimple'"). `gimple_driver_for` used to measure only the
+#    arch, so a machine whose `find_gcc()` falls back to Apple clang would
+#    pass the refusal and fail later, deep in module compilation. The probe
+#    must refuse a driver that cannot compile GIMPLE, whatever its arch.
+_clang = shutil.which('clang')
+if _clang:
+    try:
+        B.gimple_driver_for(B.normalize_arch(None), gcc=_clang)
+    except B.ArchError as e:
+        check('a driver that rejects -fgimple is refused by gimple_driver_for',
+              '-fgimple' in str(e))
+    else:
+        check('a driver that rejects -fgimple is refused by gimple_driver_for',
+              False)
+else:
+    print('SKIP case 8: no clang on PATH to measure the -fgimple refusal against')
 
 print("%d passed, %d failed" % (len(PASS), len(FAIL)))
 sys.exit(1 if FAIL else 0)
