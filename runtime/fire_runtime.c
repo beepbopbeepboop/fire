@@ -10114,8 +10114,10 @@ void mojo_stream_write(int64_t fd, char *s) {
     if (fd < 0 || fd > 2) return;
     /* fwrite, not write(2): stdio may have buffered output already, and
      * mixing a raw write(2) with buffered stdio reorders the two. */
-    fwrite(s, 1, strlen(s), fd == 0 ? stdin : (fd == 1 ? stdout : stderr));
-    fflush(fd == 0 ? stdin : (fd == 1 ? stdout : stderr));
+    /* A str: C0 80 is one NUL byte on the way out (mojo_str_put_n). */
+    FILE *f = fd == 0 ? stdin : (fd == 1 ? stdout : stderr);
+    mojo_str_put_n(f, s, strlen(s));
+    fflush(f);
 }
 
 char *mojo_stdin_read(void) {
@@ -12906,7 +12908,13 @@ void mojo_set_print(MojoSet *s)
             char *r = mojo_set_struct_slot_repr(s, i);
             if (r) { printf("%s", r); free(r); }
         }
-        else              printf("\"%s\"", sl->val_s);
+        else {
+            /* A str member is shown as its repr (CPython: {'a'}), so a NUL
+             * carried as C0 80 renders as \x00 instead of cutting the member. */
+            char *r = mojo_repr_str(sl->val_s);
+            printf("%s", r);
+            free(r);
+        }
         first = 0;
     }
     printf("}");
@@ -19076,7 +19084,8 @@ char *int_read(int64_t fh) {
 int64_t int_write(int64_t fh, char *data) {
     if (fh > 0 && data) {
         FILE *f = (FILE *)(intptr_t)fh;
-        fputs(data, f);
+        /* data is a str: C0 80 is one NUL byte on the way out (mojo_str_put_n). */
+        mojo_str_put_n(f, data, strlen(data));
     }
     return 0;
 }

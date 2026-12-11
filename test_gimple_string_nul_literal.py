@@ -54,45 +54,64 @@ print(list("a\x00b".encode()))
 print(len(chr(0)))
 '''
 
+# Byte sinks: the write paths that take a str. Each must emit one NUL byte
+# per C0 80 pair, not stop at it or write the pair as two bytes.
+SINK_PROGRAM = r'''
+import sys
+sys.stdout.write("\x00")
+sys.stdout.write("a\x00b\n")
+s = "\x00"
+sys.stdout.write(s)
+sys.stdout.write("end\n")
+print({"a\x00b"})
+print({"a"})
+'''
+
+
+def run_program(tmp: str, name: str, text: str) -> int:
+    src = os.path.join(tmp, name + '.py')
+    with open(src, 'w') as fh:
+        fh.write(text)
+
+    ref = subprocess.run([sys.executable, '-I', src], capture_output=True, timeout=120)
+    if ref.returncode != 0:
+        print(f'FAIL  test_gimple_string_nul_literal[{name}]  CPython exit '
+              f'{ref.returncode}: {ref.stderr[:500]!r}')
+        return 1
+
+    exe = os.path.join(tmp, name + '-bin')
+    build = subprocess.run(
+        [sys.executable, os.path.join(HERE, 'tools', 'memslot.py'), '--gb', '8',
+         '--label', 'string-nul-literal-build', '--',
+         sys.executable, os.path.join(HERE, 'fire.py'), 'build', '-o', exe, src],
+        capture_output=True, text=True, cwd=HERE, timeout=600)
+    # The build's own verdict is its exit code and the binary it writes.
+    # `error:` lines are not checked: the stdlib's skip-and-fall-back
+    # notices print gcc diagnostics for modules this program never imports.
+    if build.returncode != 0 or not os.path.exists(exe):
+        print(f'FAIL  test_gimple_string_nul_literal[{name}]  build exit '
+              f'{build.returncode}: {(build.stdout + build.stderr)[-500:]!r}')
+        return 1
+
+    got = subprocess.run([exe], capture_output=True, timeout=60)
+    if got.returncode != 0:
+        print(f'FAIL  test_gimple_string_nul_literal[{name}]  binary exit '
+              f'{got.returncode}: {(got.stdout + got.stderr)[:500]!r}')
+        return 1
+    if got.stdout != ref.stdout:
+        print(f'FAIL  test_gimple_string_nul_literal[{name}]  binary output differs from CPython:\n'
+              f'  cpython: {ref.stdout!r}\n  binary:  {got.stdout!r}')
+        return 1
+    return 0
+
 
 def main() -> int:
     tmp = tempfile.mkdtemp(dir=SCRATCH)
     try:
-        src = os.path.join(tmp, 'string_nul_literal.py')
-        with open(src, 'w') as fh:
-            fh.write(PROGRAM)
-
-        ref = subprocess.run([sys.executable, '-I', src], capture_output=True, timeout=120)
-        if ref.returncode != 0:
-            print(f'FAIL  test_gimple_string_nul_literal  CPython exit '
-                  f'{ref.returncode}: {ref.stderr[:500]!r}')
-            return 1
-
-        exe = os.path.join(tmp, 'string-nul-literal-bin')
-        build = subprocess.run(
-            [sys.executable, os.path.join(HERE, 'tools', 'memslot.py'), '--gb', '8',
-             '--label', 'string-nul-literal-build', '--',
-             sys.executable, os.path.join(HERE, 'fire.py'), 'build', '-o', exe, src],
-            capture_output=True, text=True, cwd=HERE, timeout=600)
-        # The build's own verdict is its exit code and the binary it writes.
-        # `error:` lines are not checked: the stdlib's skip-and-fall-back
-        # notices print gcc diagnostics for modules this program never imports.
-        if build.returncode != 0 or not os.path.exists(exe):
-            print(f'FAIL  test_gimple_string_nul_literal  build exit '
-                  f'{build.returncode}: {(build.stdout + build.stderr)[-500:]!r}')
-            return 1
-
-        got = subprocess.run([exe], capture_output=True, timeout=60)
-        if got.returncode != 0:
-            print(f'FAIL  test_gimple_string_nul_literal  binary exit '
-                  f'{got.returncode}: {(got.stdout + got.stderr)[:500]!r}')
-            return 1
-        if got.stdout != ref.stdout:
-            print('FAIL  test_gimple_string_nul_literal  binary output differs from CPython:\n'
-                  f'  cpython: {ref.stdout!r}\n  binary:  {got.stdout!r}')
-            return 1
-
-        print('PASS  a str holding a NUL keeps its length, repr and bytes on the compiled path')
+        for name, text in (('literal', PROGRAM), ('sinks', SINK_PROGRAM)):
+            if run_program(tmp, name, text):
+                return 1
+        print('PASS  a str holding a NUL keeps its length, repr, bytes and write-sink bytes on the compiled path')
         return 0
     finally:
         import shutil

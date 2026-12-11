@@ -60,6 +60,37 @@ Measured on the reference codegen, before (parent tree) and after: `s = "\x00"; 
 was `''` and is `'\x00'`; `len(s)` was 0 and is 1; `print(s)` emitted nothing and emits the
 NUL byte; `len("a\x00b")` was 1 and is 3; `len(chr(0))` was 0 and is 1.
 
+### Quick-test verification (2026-12-10, worker round)
+
+- `python3 test_gimple_string_nul_literal.py` (under `tools/memslot.py --gb 8`): PASS, exit 0,
+  peak 1.0 GB.
+- `python3 test_gir_selfhost_worklist_part5.py` with `SELFHOST_OUT` unset: FAIL with the
+  "SELFHOST_OUT is unset" message, exit 1, as the Done-when requires.
+- No remaining references to the deleted `_literal_body_has_nul` / `_python_repr_text`.
+- The Done-when test has NOT passed (no self-host build was run), so this doc is still open.
+
+### Sink round (2026-12-10): `sys.stdout.write` and file `write` now carry `C0 80`
+
+- Found by the extended `test_gimple_string_nul_literal.py` (new `sinks` program): before
+  the fix the binary wrote `b'\xc0\x80a\xc0\x80b\n...'` where CPython writes
+  `b'\x00a\x00b\n...'`. Confirmed it fails on the unfixed runtime, then passes after.
+- `runtime/fire_runtime.c` `mojo_stream_write` and `int_write` now call `mojo_str_put_n`
+  (the same writer `print` uses), so the encoding is decoded in one place.
+- Quick tests: `test_gimple_string_nul_literal.py` PASS (exit 0, peak 1.0 GB);
+  `test_gir_selfhost_worklist_part5.py` with `SELFHOST_OUT` unset FAILS as the Done-when
+  requires. The Done-when test has still not passed, so this doc stays open.
+
+### Set-print sink (2026-12-10, worker round)
+
+- `runtime/fire_runtime.c` `mojo_set_print`: a str member was printed as `printf("\"%s\"")`,
+  which (a) stopped at a NUL and (b) used double quotes where CPython uses repr's single quotes
+  (`{'a'}`). It now prints `mojo_repr_str(member)`, the same renderer `repr` uses, so
+  `{"a\x00b"}` prints `{'a\x00b'}`, matching CPython byte for byte.
+- Quick tests: `test_gimple_string_nul_literal.py` PASS (its `sinks` program now includes
+  `print({"a\x00b"})` and `print({"a"})`, compared to CPython bytes); `test_gimple_set_op_boxed_container_local.py`
+  PASS. The pre-fix output was `{"a"}`-style and differs from CPython, so the new lines fail on the
+  parent tree; I did not re-run the parent tree to measure that.
+
 ### Still open
 
 - **Acceptance #1 (self-hosted binary) is unverified.** `test_gir_selfhost_worklist_part5.py`
@@ -70,10 +101,12 @@ NUL byte; `len("a\x00b")` was 1 and is 3; `len(chr(0))` was 0 and is 1.
 - **Stdlib gate:** `compile_stdlib.py` and `build_stdlib_dylib.py` were not run (the
   integrator's job). The `_c_escape` change reaches every str literal in the stdlib, so
   `skip` and `FAILED` counts must be compared before and after.
-- **Other byte-to-output sinks still use `char *` reads.** File writes, `sys.stdout.write`,
-  the `%`/format paths, and `mojo_str_char_at`/`mojo_str_slice` (byte indexing, which is
-  already wrong for non-ASCII) were not audited. Any of them that writes a `str` raw will
-  print `C0 80` as two bytes, not one NUL.
+- **Other byte-to-output sinks still use `char *` reads.** Audited 2026-12-10 (sink round
+  below): `mojo_stream_write` (`sys.stdout.write`/`stderr.write`) and `int_write` (file
+  write of a `str`) now go through `mojo_str_put_n`. `mojo_set_print` was fixed in the
+  set-print round above. Still NOT audited: the `%`/format paths, and
+  `mojo_str_char_at`/`mojo_str_slice` (byte indexing, which is already wrong for non-ASCII).
+  A `str` that reaches any of these still prints `C0 80` as two bytes or stops at the NUL.
 - **`"\xNN"` for NN >= 0x80 is a raw byte today**, not a UTF-8 encoding of U+00NN (a
   pre-existing gap). So the source literal `"\xc0\x80"` now reads as a NUL. A
   correct fix encodes `\xNN` as UTF-8 in `_c_escape`; that is a separate bug.
