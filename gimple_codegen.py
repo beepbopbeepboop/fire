@@ -1010,7 +1010,7 @@ class GimpleGen:
                  emit_entry_points: bool = True, module_name: str = "", link_imports: bool = False,
                  no_mangle: set[str] = (), relaxed_imports: bool = False,
                  auto_gpu: bool = True, stdlib_mode: bool = False,
-                 gpu_target: str = 'metal', arch: str = None):
+                 gpu_target: str = 'metal'):
         # Function names that must NOT be overload-mangled in this TU — e.g. a
         # generic instantiation's own symbol, which is already uniquely named by
         # its type args and is referenced by that exact name from call sites.
@@ -1021,13 +1021,6 @@ class GimpleGen:
         self._extra_no_mangle: set[str] = set(no_mangle)
         self._stdlib_mode: bool = stdlib_mode
         self._gpu_target: str = gpu_target
-        # The TARGET architecture of this compile (None = the host). Purely
-        # compile-side: it never changes the C this generator emits, but every
-        # `elaborate.Elaborator` constructed from this instance is given it, so
-        # the generic instances this module's C references are built (and
-        # CAS-keyed) for the target rather than the host. A cross-arch dylib
-        # linking them would otherwise put host objects on a foreign link line.
-        self._target_arch: str | None = arch
         # (struct name, method name) pairs that are OVERLOADED in this compile —
         # declared more than once on one struct. The UNSUFFIXED C symbol for
         # such a pair is defined by NEITHER overload (each carries a hash of its
@@ -3424,7 +3417,7 @@ class GimpleGen:
         self._scoped_free_candidates: set = set()
         self._str_accumulators: set = set()  # see emit_infra.str_accumulator_store
         self._exc_free_names: set = set()  # handler binds whose exception may be freed at fall-through
-        self._exc_free_bare: set = set()  # exc_handler_key()s of nameless handlers likewise (analyze_bare_exc_handlers)
+        self._exc_free_bare: set = set()  # id()s of nameless handlers likewise (analyze_bare_exc_handlers)
         self._scope_armed: set = set()
         self._scope_live: list = []
         self._scope_live_depth: list = []
@@ -3936,7 +3929,7 @@ class GimpleGen:
         # `_home_def_return_types`, last-wins (re-emission of the same symbol
         # is the same signature; a later refinement is an improvement).
         self._emitted_sym_sigs: dict = {}
-        # The whole-closure type solver (bugs/mid/GIR_type_solver.md, S1). `_tsolve` is
+        # The whole-closure type solver (bugs/GIR_type_solver.md, S1). `_tsolve` is
         # the solution for this compile (None without imports); `_qualifier_paths`
         # maps a module qualifier to its abspath once the module starts compiling;
         # `_analyzed_paths` holds the modules whose return-type passes have finished;
@@ -7465,7 +7458,7 @@ def _is_c_container(ctype: str) -> bool:
 
 
 def _solve_import_closure(gen, filename: str, stmts: list):
-    """The whole-closure type solution for this compile (bugs/mid/GIR_type_solver.md,
+    """The whole-closure type solution for this compile (bugs/GIR_type_solver.md,
     S1). It runs once, before any code generation, over the same import closure
     the compile walks, and reads each module through the compile's own lookup."""
     from mojo.tsolve import solve_closure

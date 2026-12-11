@@ -95,7 +95,7 @@ from mojo.middle.stmts_shared import _annotation_container_elem_type, _iter_ast
 # `_compr_list_loop`'s own comment and `starred_slot_index`'s docstring.
 from mojo.middle.loops_shared import (
     _emit_starred_slot_list, _single_loop_target_name, starred_slot_index,
-    starred_slot_name, loop_elem_needs_kinded_read,
+    starred_slot_name, loop_elem_needs_kinded_read, enumerate_start_node,
     _tuple_unpack_slot_elems,
 )
 
@@ -2611,7 +2611,7 @@ def note_fresh_result(gen, t: str) -> None:
     `%`-format width specs call it with the `_sprintf_n` buffer they hand to
     the cat: the buffer is a fresh malloc the cat copies out of and keeps
     nothing of, so the cat may release it (Status 2026-12-10f of
-    `bugs/hard/gate-native-dumpfull.md`)."""
+    `bugs/mid/gate-native-dumpfull.md`)."""
     gen._fresh_vals.add(t)
 
 
@@ -6061,21 +6061,6 @@ _PV_SCALAR_BUILTINS = frozenset({
 # The arithmetic operators whose two proven-scalar operands are a scalar; `/`
 # is always a scalar (Python's true division answers a float).
 _PV_SCALAR_BINOPS = SCALAR_ARITH_OPS   # one definition: mojo.middle.infra_infer
-# Builtin callees whose result is always a REFERENCE (a str/bytes/container:
-# never None, never a scalar), by dotted name. `os.path.*` is spelled as a
-# MemberExpr chain at this layer, so the callee is matched by its full name;
-# the members are the same ones `mojo.middle.exprtypes` types as `char *` /
-# `MojoList *` (join/basename/dirname/splitext/normpath/abspath/realpath are
-# strings, split is a list), stated there in its two CallExpr arms. A callee
-# that is a function DEFINED in this unit is not listed here -- its declared
-# or inferred return type answers instead (`_pv_func_result_class`).
-_PV_REF_CALLS = frozenset({
-    'str', 'String', 'repr', 'bytes', 'bytearray', 'chr', 'bin', 'hex', 'oct',
-    'list', 'tuple', 'dict', 'set', 'sorted', 'map', 'filter',
-    'os.path.join', 'os.path.basename', 'os.path.dirname',
-    'os.path.splitext', 'os.path.normpath', 'os.path.abspath',
-    'os.path.realpath', 'os.path.split',
-})
 
 
 def param_value_key(func_name, param_name) -> str:
@@ -6230,77 +6215,6 @@ def _pv_bind_local_structs(node, structs: dict, out: dict,
                         out[_nm2] = _ft
 
 
-def _pv_dotted_callee(func) -> str:
-    """The dotted name of a call's callee (`os.path.join`), or '' when it is not a plain name chain.
-
-    A bare name is an IdentExpr; an attribute chain is nested MemberExprs
-    ending in one. Anything else (a call result, a subscript) has no name."""
-    if isinstance(func, gimple_ctypes.IdentExpr):
-        return _as_str(func.name)
-    if not isinstance(func, gimple_ctypes.MemberExpr):
-        return ''
-    head = _pv_dotted_callee(func.obj)
-    if head == '':
-        return ''
-    return head + '.' + _as_str(func.member)
-
-
-def _pv_func_result_class(gen, callee) -> str:
-    """The value class a callee's RETURN TYPE proves for its call result.
-
-    A function defined in this unit publishes a C return type (its annotation,
-    or the whole-module inference): `char *` / `... *` is a reference, and
-    `double`/`float` is a scalar. That is the general answer for `self.<f> =
-    make(...)` where `make` returns a str; only BUILTINS, which have no
-    FunctionDef here, need the `_PV_REF_CALLS` table. An int64_t answer is
-    silence, not ``scalar``: it is also the spelling of the generic word (the
-    box), exactly the ambiguity `_pv_type_class` documents."""
-    try:
-        _rt = gen._func_return_type_for_call(_as_str(callee), '')
-    except (AttributeError, KeyError, TypeError):
-        return 'unknown'
-    return _pv_type_class(_as_str(_rt or ''))
-
-
-def _pv_annotation_class(gen, caller_key, param_name) -> str:
-    """The value class a parameter's ANNOTATION proves.
-
-    `collect_param_value_obs` deliberately records no call-site kind for an
-    annotated parameter -- the annotation IS the representation decision. But
-    a field store `self.<f> = <param>` still needs that parameter's kind, and
-    `param_value_class` only answers for unannotated slots, so without this
-    arm such a store was `unknown` and the field kept the None BOX instead of
-    the NULL word (`self.name = None` then `set_name("abc")` left
-    `self.name is None` False).
-
-    Deliberately conservative about structs: `param_annotation_ctype` knows
-    only the builtin `_TYPE_MAP`, so a user type resolves to `int64_t` there
-    and the `_pv_structs` membership test is what proves those are references.
-    `object` is excluded first, because "any value" is not a representation
-    decision (its call sites decide)."""
-    _anns = _as_dict(getattr(gen, '_pv_param_ann', None) or {})
-    _ck = _as_str(caller_key)
-    if _ck not in _anns:
-        return 'unknown'
-    _per = _as_dict(_anns[_ck])
-    _pn = _as_str(param_name)
-    if _pn not in _per:
-        return 'unknown'
-    _ann = _as_str(_per[_pn]).strip()
-    if not _ann or _ann == 'object':
-        return 'unknown'
-    if _ann in ('int', 'float', 'bool'):
-        return 'scalar'
-    if gimple_ctypes.is_scalar_annotation(_ann):
-        return 'scalar'
-    if _ann in _as_dict(getattr(gen, '_pv_structs', None) or {}):
-        return 'refs'
-    _ct = _as_str(gimple_ctypes.param_annotation_ctype(_ann))
-    if gimple_ctypes.TypeLattice.ends_in_star(_ct):
-        return 'refs'
-    return 'unknown'
-
-
 def value_class_of(gen, node, caller_key, caller_struct, depth) -> str:
     """The value class of one expression evaluated inside `caller_key` (a
     callee key, `'<toplevel>'` for module code), owned by struct
@@ -6358,21 +6272,12 @@ def value_class_of(gen, node, caller_key, caller_struct, depth) -> str:
         return 'unknown'
     structs = getattr(gen, '_pv_structs', None) or {}
     if isinstance(node, gimple_ctypes.CallExpr):
-        if _pv_dotted_callee(node.func) in _PV_REF_CALLS:
-            return 'refs'
         if isinstance(node.func, gimple_ctypes.IdentExpr):
             _cn = _as_str(node.func.name)
             if _cn in _PV_SCALAR_BUILTINS:
                 return 'scalar'
             if _cn in structs:
                 return 'refs'
-            # A user function's return type: `-> str` is `char *` (a
-            # reference), `-> float` a scalar, a struct/container result a
-            # `... *`. `self.<f> = make(...)` used to be `unknown`, so the
-            # field kept the None box and `self.<f> is None` was False.
-            _rc = _pv_func_result_class(gen, _cn)
-            if _rc != 'unknown':
-                return _rc
         return 'unknown'
     if isinstance(node, gimple_ctypes.IdentExpr):
         n = _as_str(node.name)
@@ -6380,13 +6285,7 @@ def value_class_of(gen, node, caller_key, caller_struct, depth) -> str:
             return 'refs'
         pnames = (getattr(gen, '_pv_param_names', None) or {}).get(_as_str(caller_key))
         if pnames and n in pnames:
-            _pc = param_value_class(gen, caller_key, n)
-            if _pc != 'unknown':
-                return _pc
-            # An ANNOTATED parameter has no call-site observation (the
-            # annotation is the decision); its declared type still proves
-            # the kind of a `self.<f> = <param>` store.
-            return _pv_annotation_class(gen, caller_key, n)
+            return param_value_class(gen, caller_key, n)
         # A plain scalar local (`x = 5` bound once) proves a scalar kind from
         # its body binding, where `_mixed_scalar_locals` deliberately stays
         # silent (it only answers the multi-kind box case). Without this a call
@@ -6985,22 +6884,6 @@ def collect_param_value_obs(gen, all_functions: list, all_structs: list,
         allnames[k] = set(pnames[k])
     gen._pv_structs = structs
     gen._pv_param_names = allnames
-    # `<callee>` -> {parameter: declared annotation}. An annotated parameter
-    # has no call-site kind (below, `_ann_cache` skips it: the annotation IS
-    # the representation decision), but `value_class_of` still needs the kind
-    # of a `self.<f> = <param>` store, so `_pv_annotation_class` reads this.
-    _pann: dict = {}
-    for _k in pnames:
-        _d = defs.get(_k)
-        if _d is None:
-            continue
-        _per: dict = {}
-        for _p in (getattr(_d, 'params', None) or []):
-            if isinstance(_p, (tuple, list)) and len(_p) > 1 \
-                    and not _ann_absent(_p[1]):
-                _per[_as_str(_p[0])] = _p[1]
-        _pann[_k] = _per
-    gen._pv_param_ann = _pann
     # Parameters whose declared default is the literal `None`: a
     # `self.<f> = <param>` store can put None INTO the field even though the
     # method body contains no `None` literal (the DECISION's "padded defaults
@@ -9866,7 +9749,7 @@ def _elaborate_overload_call(gen, node: gimple_ctypes.CallExpr):
     try:
         module_src = gen._generic_source_text(source)
         import elaborate
-        info = elaborate.Elaborator(arch=gen._target_arch).elaborate_overload_call(
+        info = elaborate.Elaborator().elaborate_overload_call(
             module_src, g, [ct for ct, _ in arg_pairs], qualifier=_q)
     except Exception:
         gimple_ctypes._debug_note('overload elaboration failed')
@@ -15105,7 +14988,7 @@ def _reset_scope_state(gen) -> None:
     _fet['_scoped_free_candidates'] = 'char *'
     _fet['_str_accumulators'] = 'char *'
     _fet['_exc_free_names'] = 'char *'
-    _fet['_exc_free_bare'] = 'char *'
+    _fet['_exc_free_bare'] = 'int64_t'
     _fet['_scope_armed'] = 'char *'
     _fet['_scope_live'] = 'char *'
     _fet['_scope_live_fn'] = 'char *'

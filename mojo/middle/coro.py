@@ -703,19 +703,12 @@ def _static_env(fn: N.FunctionDef, struct_def=None) -> dict:
     # printed the keys' pointer words. The parameter stays in
     # `_CALLSITE_PARAM_CONFLICTS` (it is untypable as a VALUE), so a `yield`
     # of the dict itself is still refused by `_ambiguous_yielded_params`.
-    # The call-site SCALAR table above may already have bound this name to the
-    # bare kind `'dict'` (a dict's pointer word, which `_yield_kind` answers for
-    # a dict-typed value). That string carries no key kind, so it must not
-    # shadow the container fact: `for p in sorted(d)` then types `p` by the
-    # container's key kind. The tuple answers `_yield_kind` the same way
-    # (`'dict'`), so the replacement cannot change a yielded dict's slot.
     _pct_env = _CALLSITE_PARAM_CONTAINERS.get(_fname, {})
     for _cpn in _pct_env:
         _cpp = _pct_env[_cpn]
         if isinstance(_cpp, tuple) and len(_cpp) >= 2 \
                 and gimple_ctypes.TypeLattice.is_dict(_cpp[0]):
-            if env.get(_cpn, 'dict') == 'dict':
-                env[_cpn] = ('dict', 'p')
+            env.setdefault(_cpn, ('dict', 'p'))
     # Lambda-bound locals: `f = lambda: <body>` makes `f()` answer the body's
     # kind, so `r = f()` / `yield f()` are typed the way `r = h()` for a named
     # `def h` already is (`_callee_return_kind`). Recorded BEFORE the walk

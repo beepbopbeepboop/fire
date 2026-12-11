@@ -6,7 +6,7 @@ sorted call. Every sorter the keyless lowering can pick (`mojo_sorted_kind`,
 (`mojo_list_copy`) and returns the copy, so the operand's slot array is dead
 once the call has returned. The temp was never released: it leaked on every
 evaluation -- the containers live set of the 2026-12-08c census
-(`bugs/hard/gate-native-dumpfull.md`, design (1), consumer class `sorted(<fresh list>)`).
+(`bugs/mid/gate-native-dumpfull.md`, design (1), consumer class `sorted(<fresh list>)`).
 
 The free goes through `emit_infra.free_fresh_read_operand`, the same predicate
 every other read-and-discard consumer uses, so a named operand
