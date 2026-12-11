@@ -6364,7 +6364,7 @@ class GimpleGen:
         return gcc_._cpp_short_circuit_bool(self, node)
     def _cpp_in_link(self, a: str, a_node, b: str, b_node, negate: bool) -> str:
         return gcc_._cpp_in_link(self, a, a_node, b, b_node, negate)
-    def _cpp_try_kwargs_forward_call(self, e):
+    def _cpp_try_kwargs_forward_call(self, e) -> Ex:
         return gcc_._cpp_try_kwargs_forward_call(self, e)
     def _cpp_try_unpack_call(self, e):
         return gcc_._cpp_try_unpack_call(self, e)
