@@ -19,7 +19,18 @@ a cross-host ask (`fmt != default_format(arch)`), and `runtime_dylib` builds the
 runtime with the host toolchain into the host's own container. On a macOS host
 an ELF image is refused by design, so this file reports the skip and exits 0
 without counting it as the part being done. The proof has to run on a Linux
-runner:
+runner.
+
+The image is asked for in the HOST's architecture (`target_arch.normalize_arch`),
+never a hardcoded one: off Darwin `target_arch.arch_flags` is empty, so the
+host toolchain can build the runtime only for the host architecture, and
+asking `compile_formal` for, say, `arm64` on an x86_64 Linux host would have
+the runtime build refuse with `ArchError` before any bind happened -- a
+failure of the ask, not of the bind this file exists to prove. (The arm64
+ELF writer/reader shapes are pinned host-independently by
+`test_formal_elf_needed_roundtrip.py` and
+`test_formal_runtime_manifest_elf.py`; what only a Linux host can show is
+the real runtime building, binding, and landing in `DT_NEEDED`.)
 
     python3 tools/memslot.py --gb 8 --label formal-elf-bind -- python3 test_formal_elf_runtime_bind.py
 """
@@ -31,6 +42,7 @@ import traceback
 
 import formal.build as B
 from formal import elf
+from target_arch import normalize_arch
 
 PROGRAM = (
     "def main():\n"
@@ -57,15 +69,16 @@ def test_elf_word_call_builds_binds_and_needs_runtime(work):
     src = os.path.join(work, 'elfbind.mojo')
     with open(src, 'w') as f:
         f.write(PROGRAM)
-    out = os.path.join(work, 'elfbind.arm64.elf')
-    host_fmt = B.default_format('arm64')
+    host_arch = normalize_arch()
+    out = os.path.join(work, f'elfbind.{host_arch}.elf')
+    host_fmt = B.default_format(host_arch)
     if host_fmt != 'elf':
         print(f"SKIP  host container is {host_fmt!r}, not ELF: the ELF runtime "
               "is built only on a Linux host, so this is NOT the part being "
               "done -- run it on a Linux runner", flush=True)
         return
     try:
-        r = B.compile_formal(src, output=out, arch='arm64', fmt='elf',
+        r = B.compile_formal(src, output=out, arch=host_arch, fmt='elf',
                              prove=False, check=False)
     except B.FormalBuildError as e:
         check(False, 'compile_formal(fmt="elf") on a Linux host does not raise '
