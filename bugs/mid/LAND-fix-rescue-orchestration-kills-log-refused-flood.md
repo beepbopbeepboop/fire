@@ -1,9 +1,9 @@
-# Land: should finished branch bug-mid-codegen-cross-arch-dylib-generic-2 land?
+# Land: should finished branch fix-rescue-orchestration-kills-log-refused-flood land?
 
-**Branch:** `work/bug-mid-codegen-cross-arch-dylib-generic-2` (task `bug-mid-codegen-cross-arch-dylib-generic-2`; its tip is also saved as `refs/archive/work/bug-mid-codegen-cross-arch-dylib-generic-2`, so dropping it loses nothing).
-**Age:** last commit 2026-12-10, first unlanded commit 2026-12-10; 3 commit(s) ahead of master, 372 behind it; task started 2026-12-10 16:15:01
-**Original work:** An earlier attempt left 3 commit(s) on branch work/bug-mid-codegen-cross-arch-dylib-generic, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. Fix the bug in bugs/C
-**Original claims:** bug:CODEGEN_cross_arch_dylib_generic_instances_unlinked
+**Branch:** `work/fix-rescue-orchestration-kills-log-refused-flood` (task `fix-rescue-orchestration-kills-log-refused-flood`; its tip is also saved as `refs/archive/work/fix-rescue-orchestration-kills-log-refused-flood`, so dropping it loses nothing).
+**Age:** last commit 2026-11-15, first unlanded commit 2026-11-15; 2 commit(s) ahead of master, 5672 behind it; task started 2026-12-10 15:17:32
+**Original work:** You are RESCUING work a dead attempt left behind: branch work/bug-orchestration-kills-log-refused-floo carries 2 commit(s) master does not (its worktree was /Users/mrs/net/chatgpt/claude/work-6615). I
+**Original claims:** bug:ORCHESTRATION_kills_log_refused_flood
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,5 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-10 16:59:12: conflicts with master (last commit 2026-12-10, first unlanded commit 2026-12-10; 3 commit(s) ahead of master, 372 behind it; task started 2026-12-10 16:15:01)
-  Branch: work/bug-mid-codegen-cross-arch-dylib-generic-2
-  Conflicting files: monomorphize.py
+- 2026-12-10 15:18:04: worker says nothing, not DONE, and no bug doc is left to continue it on (last commit 2026-11-15, first unlanded commit 2026-11-15; 2 commit(s) ahead of master, 5672 behind it; task started 2026-12-10 15:17:32)
+  Branch: work/fix-rescue-orchestration-kills-log-refused-flood

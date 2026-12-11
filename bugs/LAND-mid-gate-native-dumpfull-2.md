@@ -1,9 +1,9 @@
-# Land: should finished branch bug-land-formal-conditional-call-after-a land?
+# Land: should finished branch bug-mid-gate-native-dumpfull-2 land?
 
-**Branch:** `work/bug-land-formal-conditional-call-after-a` (task `bug-land-formal-conditional-call-after-a`; its tip is also saved as `refs/archive/work/bug-land-formal-conditional-call-after-a`, so dropping it loses nothing).
-**Age:** last commit 2026-12-10, first unlanded commit 2026-12-10; 1 commit(s) ahead of master, 26 behind it; task started 2026-12-10 16:14:22
-**Original work:** Fix the bug in bugs/LAND-formal-conditional-call-after-a-merg.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, o
-**Original claims:** bug:LAND-formal-conditional-call-after-a-merg
+**Branch:** `work/bug-mid-gate-native-dumpfull-2` (task `bug-mid-gate-native-dumpfull-2`; its tip is also saved as `refs/archive/work/bug-mid-gate-native-dumpfull-2`, so dropping it loses nothing).
+**Age:** last commit 2026-12-10, first unlanded commit 2026-12-09; 21 commit(s) ahead of master, 1149 behind it; task started 2026-12-10 15:49:34
+**Original work:** An earlier attempt left 20 commit(s) on branch work/bug-mid-gate-native-dumpfull, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. Fix the bug in bugs/gate-native-
+**Original claims:** bug:gate-native-dumpfull, gate:native-dumpfull
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-10 16:59:11: conflicts with master (last commit 2026-12-10, first unlanded commit 2026-12-10; 1 commit(s) ahead of master, 26 behind it; task started 2026-12-10 16:14:22)
-  Branch: work/bug-land-formal-conditional-call-after-a
-  Conflicting files: bugs/OPEN_WORK.md
+- 2026-12-10 16:18:20: conflicts with master (last commit 2026-12-10, first unlanded commit 2026-12-09; 21 commit(s) ahead of master, 1149 behind it; task started 2026-12-10 15:49:34)
+  Branch: work/bug-mid-gate-native-dumpfull-2
+  Conflicting files: bugs/hard/GIR_selfhost_compiled_output_diverges.md, gimple_codegen.py, mojo/backend_gimple/emit_calls.py, mojo/backend_gimple/emit_exprs.py

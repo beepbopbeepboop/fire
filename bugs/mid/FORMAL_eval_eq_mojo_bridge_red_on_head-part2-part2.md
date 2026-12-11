@@ -1,5 +1,3 @@
-SPLIT: FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part1, FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part2, FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3
-
 # FORMAL: `bigbody_proof` has no measured peak or ceiling entry; record and register it (part 2 of 3)
 
 Part of the split of `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md`

@@ -87,3 +87,37 @@ holding `mojo_selfhost`.
 
 The self-hosted binary was not built in this round (light-worker rule: a 15-minute, 10 GB build).
 The mechanism above is inferred from source comments, not observed.
+
+## Status (2026-12-10, round 2): Done-when test landed; fix still not landed
+
+### Landed
+
+- `test_gir_selfhost_worklist_part6.py`: the Done-when test, with the corrected assertion
+  (`probe <SELFHOST_OUT> tools/pydiff_corpus/strings/10_fstring_conversions.py`, verdict line must
+  read `identical`). It fails when `SELFHOST_OUT` is unset or holds no `mojo_selfhost`
+  (verified: exit 1 with SELFHOST_OUT unset). It is not registered in `tools/suite.py`.
+
+### Read this round (by source only; no self-host build)
+
+- `gen` is an untyped parameter of `_lower_StringLiteral` (`emit_exprs.py:462`), so
+  `parts = gen._parse_fstring_parts(val)` (`emit_exprs.py:531`) is an unknown-receiver call. The
+  `-> list[tuple[str, str, str, str]]` annotation on the callee (`resolve_shared.py:2845`) does not
+  reach that call site, so the four slots of `for _pk, _pv, _ps, _pc in parts` (`:542`) and
+  `for kind, text, _spec, _conv in parts` (`:563`) are not typed by it. This is the same failure
+  the callee's own docstring records for the old unannotated version.
+- Candidate root-cause fix (b): annotate the call-site local, `parts: list[tuple[str, str, str, str]]
+  = gen._parse_fstring_parts(val)`, in `_lower_StringLiteral`. NOT verified: nothing in the middle
+  tier shows that an annotated local types a `for` tuple target on the self-hosted path. Check
+  with `dump-full` on the self-hosted binary before landing it.
+- Candidate (a), the idiom already used in the plain-literal loop (`_as_str(_pv2)`, `:549`), is
+  the fallback if (b) does not type the loop targets.
+
+### Next step (unchanged in substance)
+
+1. Build once (`python3 tools/memcap.py --limit-gb 30 -- python3 tools/selfhost_probe.py build <dir>`,
+   integrator's job) and run `probe <dir> tools/pydiff_corpus/strings/10_fstring_conversions.py -v`.
+   Expect `DIFFERENT`; the diff must show the `!a` / `!r` interpolations lowered as plain `str()`.
+2. Apply (b) at the single call site in `_lower_StringLiteral`; re-probe. If still `DIFFERENT`, apply
+   (a) to the `kind, text, _spec, _conv` loop only.
+3. Only after the probe reads `identical` (and the `10_fstring_conversions` corpus file is OK), `git rm`
+   this doc in the same commit and run `python3 tools/dangling_doc_refs.py --ratchet`.

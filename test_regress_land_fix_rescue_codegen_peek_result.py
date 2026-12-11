@@ -21,8 +21,8 @@ land nothing, delete the LAND doc.
    instead of consuming memory; the test has since grown on master).
    The branch contains no peek-printing code at all.
 
-2. The original claimed bug (`print(it.peek())` printing a raw address;
-   its doc was deleted by its fix) is fixed on master by 10478ea24
+2. The original claimed bug, CODEGEN_peek_result_prints_raw_address
+   (its doc was deleted by its fix), is fixed on master by 10478ea24
    "Fix peek() Optional[Pointer] printing raw address in compiled
    codegen": `print(it.peek())` now describes the Optional[Pointer]
    niche value as Optional(Some)/Optional(None) instead of printing
@@ -75,7 +75,7 @@ def test_land_doc_is_deleted():
 
 
 def test_original_peek_bug_doc_is_not_resurrected():
-    for sub in (('bugs', 'CODEGEN_peek_result_prints_raw_address.md'),  # deliberate: these docs were deleted by the peek fix
+    for sub in (('bugs', 'CODEGEN_peek_result_prints_raw_address.md'),
                 ('bugs', 'mid', 'CODEGEN_peek_result_prints_raw_address.md')):  # deliberate: these docs were deleted by the peek fix
         doc = os.path.join(HERE, *sub)
         assert not os.path.exists(doc), (
@@ -106,7 +106,7 @@ def test_string_default_regression_test_is_on_master():
 
 def test_peek_fix_is_on_master():
     src = _read('mojo/backend_gimple/emit_infra.py')
-    assert 'CODEGEN_peek_result_prints_raw_address' in src, (  # deliberate: the fix's own source comments carry this stem
+    assert 'CODEGEN_peek_result_prints_raw_address' in src, (
         'emit_infra.py no longer carries the peek Optional[Pointer] print '
         'fix (10478ea24) — print(it.peek()) would print the raw pointer '
         'word as a decimal address again')

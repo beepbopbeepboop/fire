@@ -1,5 +1,3 @@
-SPLIT: FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1, FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part2, FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3
-
 # FORMAL x86 endtoend memory ceiling: re-measure wide_expr and enter it in PROOF_MEMORY_MB if it fits
 
 Part 1 of bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4.md (see its SPLIT line).
@@ -210,52 +208,4 @@ measurement is committed.
     (hoist the shared simp set) is next, and the block size (16) is a tunable
     in `CHAIN_BLOCK`; (3) if the peak fits, enter `PROOF_MEMORY_MB` and update
     the `formal-x86-endtoend` count per the Acceptance section above.
-  - The doc stays open.
-- 2026-12-10 (round 6, the record is now fingerprinted; `wide_expr` still
-  NOT measured on the split text — the named quick test is RED by design
-  until the re-measurement lands).
-  - The timeline this round established, because every earlier round
-    inherited a wrong premise: the `wide_expr` record in
-    `formal/proof_memory_peaks.json` (peak 7987 MB, `ran_at`
-    2026-12-10T11:57:13Z, wall 5641.98 s, commit 110db3d1a) measured the
-    PRE-split text, not the split text. Its run started at 10:23:11Z
-    (`ran_at` minus `wall_s`), before either Decision B commit (253aeeff2
-    10:42:13Z, 554be63ef 11:45:33Z), and the measuring tree (110db3d1a)
-    carries no `CHAIN_BLOCK`/`chain_block`/`_emit_leaf_rw` at all. So the
-    split text has never been measured; the 7987 MB figure says nothing
-    about it, and the parent doc's "Status — part 1, re-measured 2026-12-10"
-    entry is corrected in place with the same finding.
-  - Why `test_wide_expr_record_is_fresh` did not catch it: `ran_at` is
-    stamped when the record is WRITTEN, and the proof text is generated when
-    the run STARTS. A run that began before a text change and finished after
-    it records a stale peak that passes any `ran_at` check — exactly this
-    run (started 10:23:11Z, written 11:57:13Z, threshold c8dc72f59
-    2026-12-09). The test was green on it.
-  - Landed (b3b57e5f4 + this commit): `tools/measure_proof_peaks.py` records
-    `text_sha256` — the sha256 of the exact proof text written to the file
-    Lean read (written `encoding="utf-8"`; the text carries `⟨⟩`, `·`, `∃`) —
-    required and format-checked by `validate_record`;
-    `test_measure_proof_peaks.py` pins the field (fixture, bad-record cases,
-    the sha256 contract). `test_wide_expr_record_is_fresh` now compares the
-    record's fingerprint against the sha256 of the text the CURRENT emitter
-    produces for `wide_expr`, regenerated through the harness's own
-    `_generate` (clang, no Lean), and
-    `test_freshness_accepts_a_record_of_the_current_text` proves the check
-    accepts a record that carries the current text's fingerprint.
-  - The named quick test is RED on the current record BY DESIGN: the record
-    carries no fingerprint (it predates the field), so the doc's "Done when"
-    ("the test then passes only after this measurement is committed") is not
-    met — and the test now says so, with the re-measure command in its
-    failure message, instead of passing on a stale record. It goes green when
-    the measurement below is committed. Verified: the file runs 9 tests, 8
-    pass; the one failure is the stale-record detection, and the synthetic
-    fresh-record test passes in the same run.
-  - Still missing, in order: (1) the integrator runs
-    `python3 tools/measure_proof_peaks.py wide_expr` alone under memslot
-    (the pre-split text measured 5642 s wall at 8 GB; the split text is
-    larger, budget ~2 h) — the new record carries the split text's
-    fingerprint and the named test goes green with it; (2) if the peak still
-    exceeds the fit line (6554 MB), option A (hoist the shared simp set) or
-    a smaller `CHAIN_BLOCK` is next, per the Acceptance section; (3) if it
-    fits, enter `PROOF_MEMORY_MB` and update the `formal-x86-endtoend` count.
   - The doc stays open.
