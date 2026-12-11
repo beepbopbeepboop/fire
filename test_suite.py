@@ -2384,7 +2384,12 @@ STALE_PER_CHILD_BUDGETS = {
     'test_regress_yield_from_module_generator.py': 2,
     'test_regress_yield_from_word_iterator.py': 3,
     'test_regression_profiling_package.py': 1,
-    'test_runtime_dylib.py': 1,
+    'test_runtime_dylib.py': 3,  # 1 (the concurrent-build communicate bound)
+                                 # +2 on 2026-12-11: the abandonment unit
+                                 # test's deliberate small bounds (30s fast
+                                 # child, 2s hung child) — the bound IS the
+                                 # subject there; the production bound is the
+                                 # named _DYLD_TIMEOUT, not a literal.
     'test_selfhost_memory.py': 1,
     'test_typeddict_extra_items_regression.py': 1,
     # Arrived with literals while this census's gate was OFF (the recover-land

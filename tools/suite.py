@@ -3028,8 +3028,7 @@ test('stdlib-dylib', [PY, 'tools/stdlib_dylib_ratchet.py'],
      disabled='bugs/gate-stdlib-dylib.md')
 test('runtimedylib', [PY, 'test_runtime_dylib.py'],
      deps=['preflight'], mem='tiny',
-     desc='the runtime dylib: export table, per-arch link, cross-arch checks',
-     disabled='bugs/gate-runtimedylib.md')
+     desc='the runtime dylib: export table, per-arch link, cross-arch checks')
 
 # test_sqlite3_runtime.py was deliberately left unregistered because an
 # earlier version of it hung the gate: `fire.py build` on
