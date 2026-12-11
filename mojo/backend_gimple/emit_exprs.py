@@ -5909,10 +5909,20 @@ def _eq_elem_code(gen, kind: str, val: str) -> int:
     _v = _as_str(val)
     if kind != 'dict' and gen._word_has_slot_kinds(_v):
         return 0
+    # Membership first, then the read. `.get(_v)` on an ABSENT key is the
+    # erased word 0 in the self-hosted binary (not None), and `_elem_name(0)`
+    # is a truthy spelling, so an element-less list read as int (code 1)
+    # instead of UNKNOWN (code 0). Seen in the corpus as `mojo_list_eq(a, b, 0, 0)`
+    # (reference) vs `(a, b, 1, 1)` (self-hosted) for `==` between two tuples
+    # returned from a call (params/07_kwargs_order, /tmp/gcdev/work_s3/t1.py).
     if kind == 'dict':
-        et = _as_str(gen._dict_val_types.get(_v))
+        if _v not in gen._dict_val_types:
+            return 0
+        et = _as_str(gen._dict_val_types[_v])
     else:
-        et = _elem_name(gen._elem_types.get(_v))
+        if _v not in gen._elem_types:
+            return 0
+        et = _elem_name(gen._elem_types[_v])
     if not et:
         return 0
     if et in gimple_ctypes._TYPE_FLOAT:
