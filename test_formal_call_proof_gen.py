@@ -75,7 +75,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-from exec_budget import COMPILE_TIMEOUT_S, run_captured
+from exec_budget import COMPILE_TIMEOUT_S, RUN_TIMEOUT_S
 
 PROOF_GEN =os.path.join(HERE, "formal", "arm64_proof_gen.py")
 
@@ -5997,18 +5997,16 @@ class TestLean(unittest.TestCase):
 
 
 class TestFrameClaimsOnlyWordsTheRunLeavesAlone(unittest.TestCase):
-    """A frame fact may state a frame word unchanged only if the block does
-    not write it (`_frame_words_clear`, the footprint half a named frame lemma
-    such as `{S}_arm<k>_frame` needs).
+    """`{S}_mem_frame` may state a frame word unchanged only if the block does
+    not write it.
 
     The measured case is `two_prints`: block b3 has net-zero `sp` (so the lemma
     used to be emitted) and its last step is `str x1, [sp]`, so
     `mem_read_u64 exit.mem sp = mem_read_u64 st.mem sp` is FALSE and Lean
     refused it (`TestLean`, the `two_prints` subtest).  The gate was net `sp`
     alone.  This pins the Lean-free half: the footprint says which frame words
-    a run writes, and a frame lemma states the memory conjunct for the others
-    only.  Words are the real encodings (`sub sp,#64`, `add sp,#64`,
-    `str x1,[sp]`, ...).
+    a run writes, and the lemma states the memory conjunct for the others only.
+    Words are the real encodings (`sub sp,#64`, `add sp,#64`, `str x1,[sp]`, ...).
     """
 
     SUB_SP_64 = 0xD10103FF
@@ -6036,20 +6034,25 @@ class TestFrameClaimsOnlyWordsTheRunLeavesAlone(unittest.TestCase):
         words = self._words(self.STR_X1_X2)
         self.assertIsNone(G._frame_words_clear(words, sorted(words)))
 
-    def test_the_walk_lemmas_declare_no_uncited_frame_lemma(self):
-        """The block's walk lemmas declare no `{S}_mem_frame` for either a block
-        that writes a frame word or one whose footprint is undecidable: no
-        carry cites it, so it is not emitted (see `TestBridgeSimpset` in
-        `test_formal_eval_eq_mojo_bridge.py`)."""
+    def test_the_lemma_states_only_the_clear_words(self):
         import formal.arm64_proof_gen as G
-        for words in (self._words(self.SUB_SP_64, self.ADD_SP_64, self.STR_X1_SP),
-                      self._words(self.STR_X1_X2)):
-            pcs = sorted(words)
-            with self.subTest(words=[hex(w) for w in words.values()]):
-                text = G._gen_block_walk_lemmas(
-                    "t_b0", "c", "m", "(st)", pcs, 0x2000, "code", False, None)
-                self.assertNotIn("_mem_frame", text)
-                self.assertIn("theorem t_b0_adv", text)
+        words = self._words(self.SUB_SP_64, self.ADD_SP_64, self.STR_X1_SP)
+        pcs = sorted(words)
+        text = G._gen_block_walk_lemmas(
+            "t_b0", "c", "m", "(st)", pcs, 0x2000, "code", False, None,
+            ["d0"], G._frame_words_clear(words, pcs))
+        self.assertIn("(st.sp + 8).toNat", text)
+        self.assertNotIn("mem_read_u64 st.mem st.sp.toNat", text)
+        self.assertIn(".sp = st.sp", text)
+
+    def test_no_lemma_when_the_footprint_is_undecidable(self):
+        import formal.arm64_proof_gen as G
+        words = self._words(self.STR_X1_X2)
+        pcs = sorted(words)
+        text = G._gen_block_walk_lemmas(
+            "t_b0", "c", "m", "(st)", pcs, 0x2000, "code", False, None,
+            ["d0"], G._frame_words_clear(words, pcs))
+        self.assertNotIn("_mem_frame", text)
 
 
 class TestTheComposedStateIsUnfoldedNotReduced(unittest.TestCase):
@@ -9971,6 +9974,7 @@ class TestTheZeroDivisorGuardIsAFalseGoal(unittest.TestCase):
         be right or wrong about, which is what makes `fdiv64`'s div0 arm a
         claim about a path the source never returns from.
         """
+        import subprocess
         src = os.path.join(self.tmp, "zero.mojo")
         with open(src, "w") as f:
             f.write("def q(a, b):\n"
@@ -9990,7 +9994,8 @@ class TestTheZeroDivisorGuardIsAFalseGoal(unittest.TestCase):
                             f"{backend}: the image was not written")
             argv = ([out] if backend == "arm64" or sys.platform != "darwin"
                     else ["arch", "-x86_64", out])
-            p = run_captured(argv)
+            p = subprocess.run(argv, capture_output=True, text=True,
+                               timeout=RUN_TIMEOUT_S)
             self.assertNotEqual(p.returncode, 0,
                                 f"{backend}: a zero divisor did not leave the "
                                 f"image — the div0 arm is reachable code, so "
@@ -11490,6 +11495,7 @@ class TestTheDivisionExamplesHaveNoProofToCheck(unittest.TestCase):
         # architectures and both spellings run and answer. If this stopped being
         # true the two would be a codegen defect rather than a proof-layer one,
         # and `test_formal.py`'s marker would be naming the wrong subject.
+        import subprocess
         import formal.build as fb
         for stem in self.STEMS:
             for backend, runner in (("arm64", None),
@@ -11500,7 +11506,9 @@ class TestTheDivisionExamplesHaveNoProofToCheck(unittest.TestCase):
                     fb.compile_formal(
                         os.path.join(HERE, "formal", "examples", f"{stem}.mojo"),
                         arch=backend, output=out, prove=False, check=False)
-                    proc = run_captured((runner or []) + [out], text=False)
+                    proc = subprocess.run((runner or []) + [out],
+                                          capture_output=True,
+                                          timeout=RUN_TIMEOUT_S)
                     # The entry IS the function, so the exit status is its
                     # answer. `//` is CPython's own floor and both stems'
                     # remainder is CPython's, so ONE expectation covers both

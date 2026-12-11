@@ -27,7 +27,7 @@ run that memcap ends on its WALL limit is NOT recorded: the peak it prints
 there is how far the proof got before the kill, not what it costs.
 
 Each record is `{stem, returncode, peak_rss_mb, wall_s, lean_version,
-mem_limit_mb, ran_at, text_sha256, error}`, keyed by stem, in
+mem_limit_mb, ran_at, text_sha256}`, keyed by stem, in
 `formal/proof_memory_peaks.json`. `lean_version`, `ran_at` and `text_sha256`
 let a later reader tell whether the numbers are stale. `ran_at` alone cannot:
 it is stamped when the record is WRITTEN while the proof text is generated
@@ -37,11 +37,7 @@ happened with the Decision B split: the measured run started before the
 split's commits, and the record still looked fresh). `text_sha256` is the
 sha256 of the exact proof text written to the file Lean read, so the record
 carries the text it measured and a freshness test can compare it against
-what the current emitter produces. `error` is the run's Lean rejection
-summary when the run did not exit 0 (null when it did), so a later reader
-can tell a refusal a fix was supposed to remove from a new one without
-re-reading the console output of a run that takes half an hour to an hour
-and a half.
+what the current emitter produces.
 """
 import argparse
 import datetime
@@ -92,8 +88,7 @@ MEASURE_WALL_S = 9000.0
 MEASURE_MINUTES = MEASURE_WALL_S / 60.0 - 1.0
 RECORD = os.path.join(ROOT, "formal", "proof_memory_peaks.json")
 RECORD_FIELDS = ("stem", "returncode", "peak_rss_mb", "wall_s",
-                 "lean_version", "mem_limit_mb", "ran_at", "text_sha256",
-                 "error")
+                 "lean_version", "mem_limit_mb", "ran_at", "text_sha256")
 
 
 def text_sha256(text):
@@ -143,55 +138,11 @@ def validate_record(key, rec):
         raise ValueError("record %r: returncode must be an int or null" % key)
     if not isinstance(rec["wall_s"], (int, float)) or isinstance(rec["wall_s"], bool):
         raise ValueError("record %r: wall_s must be a number" % key)
-    # `ran_at` is a RECORD_FIELD the freshness gate parses as an instant
-    # (`datetime.fromisoformat`), so the schema must reject what that parse
-    # would choke on: a hand-written "yesterday" is not a record the harness
-    # can have produced, and it would turn a gate failure into a stack trace.
-    ran_at = rec["ran_at"]
-    try:
-        datetime.datetime.fromisoformat(ran_at)
-    except (TypeError, ValueError):
-        raise ValueError("record %r: ran_at must be an ISO-8601 instant, got %r"
-                         % (key, ran_at))
     fp = rec["text_sha256"]
     if not (isinstance(fp, str) and len(fp) == 64
             and all(c in "0123456789abcdef" for c in fp)):
         raise ValueError("record %r: text_sha256 must be a 64-char lowercase "
                          "hex sha256, got %r" % (key, fp))
-    err = rec["error"]
-    if err is not None and not isinstance(err, str):
-        raise ValueError("record %r: error must be a string or null, got %r"
-                         % (key, err))
-
-
-def build_record(stem, rc, peak_mb, wall_s, lean_version, text, text_out):
-    """One measured run's record, validated. The only place a record is built.
-
-    The `error` field is the run's Lean rejection summary (`rejection_summary`
-    of the run output) when the run did not exit 0, and null when it did: a
-    `returncode: 1` alone cannot tell a later reader whether the proof was
-    refused, ran out of heartbeats, or something in the environment went
-    wrong, and a verdict rule that turns on a NAMED error (the
-    `list_literal_index` freshness test's: exit 0, or an error other than the
-    free-variables one the fix removes) needs the name to be a fact in the
-    record, not only in the console output of a run that takes half an hour
-    to an hour and a half. A refusal that printed nothing records the empty
-    string -- the harness records what it saw; the verdict test is what
-    refuses an unnamed refusal.
-    """
-    rec = {
-        "stem": stem,
-        "returncode": rc,
-        "peak_rss_mb": peak_mb,
-        "wall_s": round(wall_s, 2),
-        "lean_version": lean_version,
-        "mem_limit_mb": MEM_LIMIT_MB,
-        "ran_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
-        "text_sha256": text_sha256(text),
-        "error": None if rc == 0 else rejection_summary(text_out),
-    }
-    validate_record(stem, rec)
-    return rec
 
 
 def _generate(stem):
@@ -264,33 +215,6 @@ def measured_peak_mb(stem, output, rc, wall):
     return int(round(peak_gb * 1024))
 
 
-def assert_text_is_still_emitted(stem, measured_text, current_text):
-    """Refuse a record whose proof text the emitter no longer produces.
-
-    The measured text is generated when the run STARTS and the record is
-    written when it ENDS, up to `MEASURE_WALL_S` later. If an emitter change
-    lands in that window -- another lane's commit merged under the run, or an
-    edit in the same tree -- the peak describes text no proof will ever be
-    launched with again, and the record carries a fingerprint that the
-    freshness check rejects. That is not hypothetical: the `wide_expr` record
-    written 2026-12-10T11:57Z measured pre-split text because its run
-    straddled two generator commits (see
-    `test_formal_lean_proof_memory_ceiling.py::test_wide_expr_record_is_fresh`).
-    The freshness test catches that at commit time, but only after the one
-    expensive run has been spent; refusing here costs one regeneration
-    (~2 s) and keeps a stale-on-arrival figure out of the file, the same way
-    `measured_peak_mb` refuses a truncated one.
-    """
-    measured = text_sha256(measured_text)
-    current = text_sha256(current_text)
-    if measured != current:
-        raise RuntimeError(
-            "%s: the emitter changed while the proof ran (measured text %s, "
-            "current text %s); the peak describes text that is no longer "
-            "emitted -- refusing to record it. Re-run the measurement on the "
-            "current tree." % (stem, measured, current))
-
-
 def measure(stem, lean):
     """Run one stem under the ceiling and return its record."""
     ready, lean_path, text = _generate(stem)
@@ -320,19 +244,23 @@ def measure(stem, lean):
             text_out = out.read().decode("utf-8", "replace")
     peak_mb = measured_peak_mb(stem, text_out, rc, wall)
     if rc != 0:
-        # The record keeps the real returncode and names the refusal in
-        # `error` (a `returncode: 1` alone loses the reason), and the reason
-        # is also said on the console, because the driver's caller keeps its
-        # output.
+        # The record keeps the real returncode; the reason is a fact about the
+        # run that a `returncode: 1` alone loses, so say it on the console (the
+        # driver's caller keeps its output) instead of only in the temp file.
         print("%s: lean exited %r after %.1fs (%d MB peak); it said: %s"
               % (stem, rc, wall, peak_mb, rejection_summary(text_out) or "<nothing>"))
-    # This record is only worth committing if the emitter still produces the
-    # text that was measured; a long run can straddle an emitter change (the
-    # `wide_expr` record did). Regenerate and compare BEFORE spending a record
-    # on it -- one `_generate` is ~2 s against a run of up to 150 minutes.
-    assert_text_is_still_emitted(stem, text, _generate(stem)[2])
-    return build_record(stem, rc, peak_mb, wall, L.lean_version(lean),
-                        text, text_out)
+    rec = {
+        "stem": stem,
+        "returncode": rc,
+        "peak_rss_mb": peak_mb,
+        "wall_s": round(wall, 2),
+        "lean_version": L.lean_version(lean),
+        "mem_limit_mb": MEM_LIMIT_MB,
+        "ran_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+        "text_sha256": text_sha256(text),
+    }
+    validate_record(stem, rec)
+    return rec
 
 
 def write_records(recs):

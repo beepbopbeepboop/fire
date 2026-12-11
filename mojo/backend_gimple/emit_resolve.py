@@ -135,7 +135,7 @@ def _module_candidate_paths_from(gen, module_name: str, _importer) -> list:
     priority order; does not check existence — callers do that.
     """
     # Get the directory where gimple_codegen.py is located
-    script_dir = os.path.dirname(os.path.abspath(__file__))
+    script_dir = gimple_ctypes.os.path.dirname(gimple_ctypes.os.path.abspath(__file__))
 
     # Look for module relative to the IMPORTING FILE's own directory and
     # the CWD first; only fall back to script_dir (this repo's own
@@ -172,7 +172,7 @@ def _module_candidate_paths_from(gen, module_name: str, _importer) -> list:
     extensions = ['.py', '.mojo']
     importer_dir = None
     if _importer:
-        importer_dir = os.path.dirname(os.path.abspath(_importer))
+        importer_dir = gimple_ctypes.os.path.dirname(gimple_ctypes.os.path.abspath(_importer))
     # RELATIVE imports (`from . import sibling` / `from ..pkg import mod`):
     # the parser keeps the leading dots in `module_name` (find_imports'
     # synthesized per-name candidates too: `from . import strutil` yields
@@ -209,21 +209,21 @@ def _module_candidate_paths_from(gen, module_name: str, _importer) -> list:
             return []
         _base_dir = importer_dir
         for _ in range(max(0, _rel_level - 1)):
-            _base_dir = os.path.dirname(_base_dir)
+            _base_dir = gimple_ctypes.os.path.dirname(_base_dir)
         rel_mojo_paths = []
         for _suffix, _is_pkg_self in _rel_candidates:
             _parts = _suffix.split('.')
             _flat = '/'.join(_parts)
             for ext in extensions:
-                rel_mojo_paths.append(os.path.join(_base_dir, f"{_flat}{ext}"))
-            rel_mojo_paths.append(os.path.join(
+                rel_mojo_paths.append(gimple_ctypes.os.path.join(_base_dir, f"{_flat}{ext}"))
+            rel_mojo_paths.append(gimple_ctypes.os.path.join(
                 _base_dir, _flat, f"__init__.py"))
-            rel_mojo_paths.append(os.path.join(
+            rel_mojo_paths.append(gimple_ctypes.os.path.join(
                 _base_dir, _flat, f"__init__.mojo"))
             # A precompiled signature artifact stands in for a package whose
             # sources are gone (`fire.py precompile <pkg> -o <pkg>.mojoc`),
             # so it is tried only after every real source spelling.
-            rel_mojo_paths.append(os.path.join(
+            rel_mojo_paths.append(gimple_ctypes.os.path.join(
                 _base_dir, f"{_flat}.mojoc"))
         return rel_mojo_paths
     # Explicit `sys.path.insert(...)` directories win outright — the user
@@ -260,22 +260,22 @@ def _module_candidate_paths_from(gen, module_name: str, _importer) -> list:
     _entry_dir = getattr(gen, '_entry_dir', '') or ''
     _importer_packaged = False
     if importer_dir:
-        _importer_packaged = os.path.exists(
-            os.path.join(importer_dir, '__init__.py'))
+        _importer_packaged = gimple_ctypes.os.path.exists(
+            gimple_ctypes.os.path.join(importer_dir, '__init__.py'))
     _skip_importer_scope = bool(
         importer_dir) and _importer_packaged and (
             not _entry_dir
-            or os.path.abspath(importer_dir)
-            != os.path.abspath(_entry_dir))
+            or gimple_ctypes.os.path.abspath(importer_dir)
+            != gimple_ctypes.os.path.abspath(_entry_dir))
     if importer_dir:
         if not _skip_importer_scope:
             search_dirs.append(importer_dir)
-        _anc = os.path.dirname(importer_dir)
+        _anc = gimple_ctypes.os.path.dirname(importer_dir)
         for _ in range(6):
             if not _anc or _anc == '/':   # os.path.sep — opaque on the compiled path
                 break
             search_dirs.append(_anc)
-            _parent = os.path.dirname(_anc)
+            _parent = gimple_ctypes.os.path.dirname(_anc)
             if _parent == _anc:
                 break
             _anc = _parent
@@ -308,7 +308,7 @@ def _module_candidate_paths_from(gen, module_name: str, _importer) -> list:
             continue
         _seen_dirs.append(d)
         for ext in extensions:
-            mojo_paths.append(os.path.join(d, f"{module_name}{ext}"))
+            mojo_paths.append(gimple_ctypes.os.path.join(d, f"{module_name}{ext}"))
             if '.' not in module_name:
                 # BARE-package form: `from ctypes import cdll` names the PACKAGE
                 # directory's own __init__ source when no sibling `ctypes.py`
@@ -318,13 +318,13 @@ def _module_candidate_paths_from(gen, module_name: str, _importer) -> list:
                 # bare import of a real package (ctypes/, json/, ...) resolved
                 # to nothing on the compiled path even though the identical
                 # import worked interpreted.
-                mojo_paths.append(os.path.join(
+                mojo_paths.append(gimple_ctypes.os.path.join(
                     d, module_name, f"__init__{ext}"))
         # Precompiled signature artifact for a package whose sources are
         # gone. LAST in this directory, after every real source spelling
         # (flat `.py`/`.mojo` and the package `__init__`): a stale `.mojoc`
         # beside live sources must never shadow them.
-        mojo_paths.append(os.path.join(d, f"{module_name}.mojoc"))
+        mojo_paths.append(gimple_ctypes.os.path.join(d, f"{module_name}.mojoc"))
         # A dotted module `pkg.sub` may be served by the package-level
         # precompiled artifact `pkg.mojoc` (the package was precompiled as a
         # whole and its sources deleted), with no per-submodule artifact or
@@ -332,7 +332,7 @@ def _module_candidate_paths_from(gen, module_name: str, _importer) -> list:
         # submodule candidates so a real `pkg/sub` source still wins.
         if '.' in module_name:
             _top_pkg = module_name.split('.', 1)[0]
-            mojo_paths.append(os.path.join(d, f"{_top_pkg}.mojoc"))
+            mojo_paths.append(gimple_ctypes.os.path.join(d, f"{_top_pkg}.mojoc"))
     # A DOTTED module_name (e.g. `import pkg.helper as m`, module_name ==
     # "pkg.helper") names a package-relative path, not a literal
     # filename with dots in it — the loop above only ever tried the
@@ -359,12 +359,12 @@ def _module_candidate_paths_from(gen, module_name: str, _importer) -> list:
         # marker in the compiled backend, so `.sep` raised
         # `AttributeError: sep`. Every supported target uses `/`.
         _rel_flat = '/'.join(_dotted_parts)
-        _rel_pkg = os.path.join(_rel_flat, '__init__')
+        _rel_pkg = gimple_ctypes.os.path.join(_rel_flat, '__init__')
         for d in _seen_dirs:
-            mojo_paths.append(os.path.join(d, f"{_rel_flat}.py"))
-            mojo_paths.append(os.path.join(d, f"{_rel_flat}.mojo"))
-            mojo_paths.append(os.path.join(d, f"{_rel_pkg}.py"))
-            mojo_paths.append(os.path.join(d, f"{_rel_pkg}.mojo"))
+            mojo_paths.append(gimple_ctypes.os.path.join(d, f"{_rel_flat}.py"))
+            mojo_paths.append(gimple_ctypes.os.path.join(d, f"{_rel_flat}.mojo"))
+            mojo_paths.append(gimple_ctypes.os.path.join(d, f"{_rel_pkg}.py"))
+            mojo_paths.append(gimple_ctypes.os.path.join(d, f"{_rel_pkg}.mojo"))
         # `from tkinter import commondialog` inside tkinter/filedialog.py
         # itself: module_name is "tkinter.commondialog", but the
         # IMPORTING file's own directory (in search_dirs) already IS
@@ -379,12 +379,12 @@ def _module_candidate_paths_from(gen, module_name: str, _importer) -> list:
         if len(_dotted_parts) > 1:
             _suffix_parts = _dotted_parts[1:]
             _rel_suffix_flat = '/'.join(_suffix_parts)
-            _rel_suffix_pkg = os.path.join(_rel_suffix_flat, '__init__')
+            _rel_suffix_pkg = gimple_ctypes.os.path.join(_rel_suffix_flat, '__init__')
             for d in _seen_dirs:
-                if os.path.basename(os.path.normpath(d)) == _dotted_parts[0]:
+                if gimple_ctypes.os.path.basename(gimple_ctypes.os.path.normpath(d)) == _dotted_parts[0]:
                     for ext in extensions:
-                        mojo_paths.append(os.path.join(d, f"{_rel_suffix_flat}{ext}"))
-                        mojo_paths.append(os.path.join(d, f"{_rel_suffix_pkg}{ext}"))
+                        mojo_paths.append(gimple_ctypes.os.path.join(d, f"{_rel_suffix_flat}{ext}"))
+                        mojo_paths.append(gimple_ctypes.os.path.join(d, f"{_rel_suffix_pkg}{ext}"))
 
     # Cross the import/module boundary into the real stdlib: resolve std.* modules
     # to their .mojo source under STDLIB_PATH so we walk into (and compile) the
@@ -393,7 +393,7 @@ def _module_candidate_paths_from(gen, module_name: str, _importer) -> list:
         try:
             from module_loader import ModuleLoader
             stdlib_file = ModuleLoader().resolve_module_path(module_name)
-            if stdlib_file and os.path.exists(stdlib_file):
+            if stdlib_file and gimple_ctypes.os.path.exists(stdlib_file):
                 mojo_paths.append(stdlib_file)
         except Exception as e:
             gimple_ctypes._debug_note(f'stdlib path resolution failed for {module_name!r}', e)
@@ -415,7 +415,7 @@ def _module_candidate_paths_from(gen, module_name: str, _importer) -> list:
     try:
         from module_loader import host_shim_source as _host_shim_source_cand
         _shim_path = _host_shim_source_cand(module_name)
-        if _shim_path and os.path.exists(_shim_path):
+        if _shim_path and gimple_ctypes.os.path.exists(_shim_path):
             mojo_paths.append(_shim_path)
     except Exception as e:
         gimple_ctypes._debug_note(f'host shim resolution failed for {module_name!r}', e)
@@ -432,7 +432,7 @@ def _submodule_source_path(gen, module_name: str) -> str | None:
     (`PKG/NAME.py` or `PKG/NAME/__init__.py`) as opposed to an ordinary
     symbol defined inside PKG's own source."""
     for p in gen._module_candidate_paths(module_name):
-        if os.path.exists(p):
+        if gimple_ctypes.os.path.exists(p):
             return p
     return None
 
@@ -823,7 +823,7 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
         return (None, [])
     mojo_paths = gen._module_candidate_paths(module_name)
     for path in mojo_paths:
-        if os.path.exists(path):
+        if gimple_ctypes.os.path.exists(path):
             if isinstance(path, str) and path.endswith('.mojoc'):
                 # A precompiled signature artifact: read the signatures, no
                 # statements to inline (there is no code in the artifact).
@@ -844,7 +844,7 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                         continue
                 _load_mojoc_signatures(gen, path, module_name=module_name)
                 return (None, [])
-            _abspath = os.path.abspath(path)
+            _abspath = gimple_ctypes.os.path.abspath(path)
             # `_ap_key`: a fresh `_as_str`-typed local for the two
             # `_compiling_file_paths` set ops. `_abspath` derives from the
             # `for path in mojo_paths` loop var (int64_t on the self-hosted
@@ -1107,7 +1107,7 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 source = gimple_codegen.bake_build_source_dir(source, path)
                 # Any sys.path.insert(...) in THIS module's own source
                 # extends the search path for modules IT imports too.
-                gen._record_sys_path_inserts(source, os.path.dirname(os.path.abspath(path)))
+                gen._record_sys_path_inserts(source, gimple_ctypes.os.path.dirname(gimple_ctypes.os.path.abspath(path)))
 
                 # Compile the module to get both code and type info
                 stmts = parse_module_source(source, path)
@@ -1268,7 +1268,6 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 temp_gen._emitted_sym_sigs = gen._emitted_sym_sigs
                 # The type solver's state, shared by reference (see GimpleGen.__init__).
                 temp_gen._tsolve = gen._tsolve
-                temp_gen._tsolve_on = gen._tsolve_on
                 temp_gen._qualifier_paths = gen._qualifier_paths
                 temp_gen._analyzed_paths = gen._analyzed_paths
                 temp_gen._tsolve_frozen = gen._tsolve_frozen
@@ -1359,7 +1358,6 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 # `stmts_none=1 nsigs=0` in 34 of 35.
                 if hasattr(gen, '_selfhost_gimplegen_stmts'):
                     temp_gen._selfhost_gimplegen_stmts = gen._selfhost_gimplegen_stmts
-                temp_gen._selfhost_gimplegen_loaded = gen._selfhost_gimplegen_loaded
                 if hasattr(gen, '_selfhost_gimplegen_extra_fields'):
                     temp_gen._selfhost_gimplegen_extra_fields = gen._selfhost_gimplegen_extra_fields
                 if hasattr(gen, '_selfhost_gimplegen_registered'):
@@ -2464,13 +2462,13 @@ def _register_link_imports(gen, stmts: list) -> list:
                             # __init__.mojo re-exports from sibling files
                             # like os.mojo, dict.mojo, etc.).
                             if not _found and source.endswith('__init__.mojo'):
-                                _pkg_dir = os.path.dirname(source)
-                                if os.path.isdir(_pkg_dir):
-                                    for _sf in sorted(os.listdir(_pkg_dir)):
+                                _pkg_dir = gimple_ctypes.os.path.dirname(source)
+                                if gimple_ctypes.os.path.isdir(_pkg_dir):
+                                    for _sf in sorted(gimple_ctypes.os.listdir(_pkg_dir)):
                                         if (not _sf.endswith('.mojo')
                                                 or _sf == '__init__.mojo'):
                                             continue
-                                        _sibling = os.path.join(_pkg_dir, _sf)
+                                        _sibling = gimple_ctypes.os.path.join(_pkg_dir, _sf)
                                         try:
                                             _smsrc = open(_sibling).read()
                                         except Exception:
@@ -3071,7 +3069,7 @@ def _widen_operand(gen, want: str, v: str) -> str:
         return v
     if rt_call.arg_needs_repr_cast(want, dts):
         return gen._cast(want, v)
-    if rt_call.bool_into_int_needs_cast(want, dts):
+    if gimple_ctypes.TypeLattice.is_c_int(rt_call._SCALAR_CLASS.get(want)) and gimple_ctypes.TypeLattice.is_cpp_bool(rt_call._SCALAR_CLASS.get(dts)):
         return gen._cast(want, v)
     return v
 
@@ -3095,11 +3093,20 @@ def _binop_operands(gen, ctype: str, a: str, op: str, b: str) -> list:
         if at is not None and bt is not None:
             ats: str = _as_str(at)
             bts: str = _as_str(bt)
-            _side: int = rt_call.compare_widen_side(ats, bts)
-            if _side == 1:
-                a = gen._cast(bts, a)
-            elif _side == 2:
-                b = gen._cast(ats, b)
+            if ats != bts:
+                ac = rt_call._SCALAR_CLASS.get(ats)
+                bc = rt_call._SCALAR_CLASS.get(bts)
+                if ac is not None and bc is not None:
+                    a_up = (gimple_ctypes.TypeLattice.is_c_float(bc) and not gimple_ctypes.TypeLattice.is_c_float(ac)) or (
+                        ac == bc and rt_call._SCALAR_BITS[ats] < rt_call._SCALAR_BITS[bts]) or (
+                        gimple_ctypes.TypeLattice.is_cpp_bool(ac) and gimple_ctypes.TypeLattice.is_c_int(bc))
+                    b_up = (gimple_ctypes.TypeLattice.is_c_float(ac) and not gimple_ctypes.TypeLattice.is_c_float(bc)) or (
+                        ac == bc and rt_call._SCALAR_BITS[bts] < rt_call._SCALAR_BITS[ats]) or (
+                        gimple_ctypes.TypeLattice.is_cpp_bool(bc) and gimple_ctypes.TypeLattice.is_c_int(ac))
+                    if a_up:
+                        a = gen._cast(bts, a)
+                    elif b_up:
+                        b = gen._cast(ats, b)
     elif ctype != '':
         a = _widen_operand(gen, ctype, a)
         b = _widen_operand(gen, ctype, b)
@@ -3805,7 +3812,11 @@ def _repr_value(gen, rat: str, rav: str, enode=None) -> str:
     # and its absence here is why `repr(x)` and `'%r' % x` printed the box's
     # decimal address while `str(x)`, `print(x)` and `'%s' % x` were right.
     # The container arms below are the same ones `_stringify_value` uses.
-    rat, rav = ginf.retype_boxed_container(gen, rat, rav)
+    if gimple_ctypes.TypeLattice.is_int_word_or_voidp(rat):
+        _real = gen._get_actual_type(rat, rav)
+        if (gimple_ctypes.TypeLattice.is_set(_real) or gimple_ctypes.TypeLattice.is_dict(_real) or gimple_ctypes.TypeLattice.is_list(_real)):
+            rat = _real
+            rav = gen._cast(_real, rav)
     # A `d[k]` read whose value type was unknown at compile time: the slot's
     # runtime kind (None/True/1.5/...) is recoverable from (dict,key).
     _dsr = getattr(gen, '_dict_slot_reads', {})
@@ -4038,21 +4049,6 @@ def _format_percent_spec(gen, full_spec: str, conv: str, et: str, ev: str,
         return gen._call_expr('char *', 'mojo_char_to_str', [('char', cv)])
     if conv in 'diouxX':
         nv = gen._to_int64(et, ev)
-        # A may-be-box operand (`"%d" % (run_batch(...) & MASK)` -- the
-        # rustbench harness checksum): sprintf-ing the word through %lld
-        # prints the 'I' BOX POINTER when the value exceeds int64 (the
-        # word helpers answer a box there), so a possibly-boxed operand
-        # renders through `mojo_percent_int_word`, which reads the limb
-        # vector itself. Proven-plain operands keep the sprintf fast path.
-        if gen._word_may_be_box(ev) or gen._word_is_dyn(ev):
-            _spec_t = gen._new_val('char *', gen._intern_string(full_spec))
-            _dyn1 = width_ints[0] if len(width_ints) > 0 else '0LL'
-            _dyn2 = width_ints[1] if len(width_ints) > 1 else '0LL'
-            buf = gen._call_expr('char *', 'mojo_percent_int_word',
-                                 [('char *', _spec_t), ('int64_t', _dyn1),
-                                  ('int64_t', _dyn2), ('int64_t', nv)])
-            ginf.note_fresh_result(gen, buf)
-            return buf
         # Insert a 64-bit length modifier: Python %-specs never carry one
         # (Python ints have no fixed width), but this codebase's Int is a
         # 64-bit int64_t -- sprintf-ing that through a bare "%d" is
@@ -4879,7 +4875,7 @@ def _param_struct_paths(gen, source, module_src, fn_name, arg_count) -> dict:
     out: dict = {}
     for _m in re.finditer(r'\b([A-Z]\w*)\s*\[', tmpl):
         base = _m.group(1)
-        if base in out or base in gimple_ctypes.NEVER_MATERIALIZED_STRUCTS:
+        if base in out or base in gimple_ctypes.ERASED_WORD_STRUCTS:
             continue
         src = None
         # The callee module's own file first (a struct declared beside the
@@ -5081,17 +5077,6 @@ def _elaborate_generic_call(gen, node: gimple_ctypes.CallExpr):
             idx = node.func.index
             elems = idx.elements if isinstance(idx, gimple_ctypes.TupleExpr) else [idx]
             type_args = [gen._type_expr_to_ann(e) for e in elems]
-            # The bracket arguments supplied BY NAME (`address_space=.SHARED`):
-            # the parser keeps them parallel to the elements (`kw_names` on
-            # the subscript), and flattening the elements to annotation text
-            # alone loses which slot each named value belongs to — the
-            # elaborator then bound `.SHARED` positionally to `alignment`
-            # (2026-12-11, the `unsafe_stack_allocation` recursion). Thread
-            # the names through so binding is by name.
-            _kw_names = list(getattr(node.func, 'kw_names', None) or [])
-            _kw_names = (_kw_names + [None] * len(elems))[:len(elems)]
-            if not any(_kw_names):
-                _kw_names = None
             # Only instantiate for CONCRETE type args. Inside a still-generic
             # body the args are unbound type parameters (U, Self.T, *Ts,
             # Self.Types[i]); "instantiating" those just substitutes symbol for
@@ -5179,16 +5164,12 @@ def _elaborate_generic_call(gen, node: gimple_ctypes.CallExpr):
             if _tmpl_dd and elaborate.deduced_param_count(_tmpl_dd):
                 type_args = elaborate.complete_explicit_type_args(
                     _tmpl_dd, type_args, [ct for ct, _ in arg_pairs],
-                    [_proven_arg_mojo_type(gen, a, ct)
-                     for a, (ct, _) in zip(node.args, arg_pairs)])
+                    arg_mojo_types=[_proven_arg_mojo_type(gen, a, ct)
+                                    for a, (ct, _) in zip(node.args, arg_pairs)])
                 if type_args is None:
                     return None
-                # The completion REWROTE the list (deduced prefix filled):
-                # the supplied names no longer align with it positionally.
-                _kw_names = None
             info = el.elaborate_generic_call(
                 module_src, g, type_args, arg_count=len(arg_pairs),
-                kw_names=_kw_names,
                 origin_module=elaborate.declaring_module_name(gen, module_src),
                 generic_paths=_generic_paths_with_module(gen, source, module_src),
                 generic_struct_paths=_param_struct_paths(
@@ -5448,15 +5429,13 @@ def _materialize_generic_struct_mentions(gen, ann: str) -> str:
             _base = _m.group(1)
             if _base not in gen._imported_generic_structs:
                 continue
-            # A base this codegen models as an ERASED value everywhere
-            # (`Pointer`, `Optional`, and the scalar-erased `SIMD`/`Scalar`
-            # builtins) is never materialized as a real struct here: every
-            # other site reads the erased form, so a struct would disagree
-            # with them. `gimple_ctypes.NEVER_MATERIALIZED_STRUCTS` is the one
+            # A base this codegen models as an ERASED WOULD-BE word everywhere
+            # (`Pointer`, `Optional`, ...) is never materialized as a real
+            # struct here: every other site reads the word, so a struct would
+            # disagree with them. `gimple_ctypes.ERASED_WORD_STRUCTS` is the one
             # table, shared with `elab_intu`'s in-TU route (which has always
-            # declined these) and with `_ensure_generic_struct`, because the
-            # routes must decline the same bases.
-            if _base in gimple_ctypes.NEVER_MATERIALIZED_STRUCTS:
+            # declined these) — the two routes must decline the same bases.
+            if _base in gimple_ctypes.ERASED_WORD_STRUCTS:
                 continue
             _close = gimple_exprtypes._matching_bracket(_out, _m.end() - 1)
             if _close is None:
@@ -5540,25 +5519,6 @@ def _ensure_generic_struct(gen, base_name: str, type_args: list) -> str | None:
     _known = _intu.get((base_name, tuple(type_args)))
     if _known:
         return _known
-    # The scalar-erased builtin type constructors are never structs: every
-    # route that reads `SIMD[dtype, N]` / `Scalar[dtype]` reads ONE C scalar
-    # of the element dtype (`gimple_ctypes._DTYPE_CTYPE`), so an instance built
-    # here would disagree with the annotation resolver, the constructor arm
-    # and the method arms alike. It cannot even compile: EVERY dtype's
-    # instance resolves its `-> Self` returns to `int64_t`, so `__floor__`'s
-    # `__builtin_floor` result lands in an integer and gcc reports "invalid
-    # conversion in gimple call" (`gimple_ctypes.ERASED_SCALAR_STRUCTS`).
-    # Decline BEFORE the elaborator: attempting it is exactly the gcc failure
-    # whose stderr made a stdlib dylib skip std/simd.mojo and failed the
-    # casesgen build drivers. `_elaborate_generic_struct_call` then returns
-    # None and `_lower_call` takes the scalar constructor arm.
-    #
-    # Deliberately the SCALAR half of `NEVER_MATERIALIZED_STRUCTS`: the
-    # pointer/optional family already declines in the annotation and in-TU
-    # routes, and its remaining ctor-path behaviour is left exactly as it was
-    # (a separate question, not this refusal's).
-    if base_name in gimple_ctypes.ERASED_SCALAR_STRUCTS:
-        return None
     # A struct whose signature came from a precompiled `.mojoc` artifact has
     # no source template to elaborate, but its stored bracket-parameter bound
     # is still a constraint the instantiation must satisfy. Check it here,
@@ -5738,21 +5698,6 @@ def _register_generic_struct(gen, base_name, info, type_args=None):
     if not info:
         return None
     name = info['name']
-    # Whether THIS call is the one that registers the instance. A name already
-    # in `struct_field_types` at entry was registered either by an earlier
-    # object-route call in this TU (which already appended the object below)
-    # or by the in-TU route (`_register_generic_structs_named` / a spliced
-    # elaborated struct), whose bodies THIS TU emits itself. In the latter
-    # case appending `info['object']` links a second, strong definition of
-    # every method the TU already defines -- measured: `Node[String]` nested
-    # in an in-TU-elaborated `LinkedList[String]` elaborated once through
-    # `monomorphize.instantiate` as well, and `fire.py build` died with five
-    # `duplicate symbol '_Node_1_T_6_String_*'` errors (inst `.o` vs client
-    # `.o`). (`Node[Int]` linked only because the two routes spell the type
-    # argument differently -- `T_3_Int` in-TU vs `T_5_Int64` in the object --
-    # so the duplicate definitions never shared a name.) The appends below
-    # therefore happen only on the registering call.
-    _already_registered = name in gen.struct_field_types
     # Which family this base belongs to, needed BOTH inside the registration
     # block below (the narrowed refusal) and after it (the erased-instance
     # record), so it is computed once here rather than only on the first
@@ -5911,23 +5856,22 @@ def _register_generic_struct(gen, base_name, info, type_args=None):
             _ei = {}
             gen._erased_struct_instances = _ei
         _ei.setdefault((_as_str(base_name), tuple(str(a) for a in type_args)), name)
-    if not _already_registered:
-        if info['object'] not in gen._link_objects:
-            gen._link_objects.append(info['object'])
-        # The objects this instance's own methods call (a struct method that
-        # materialized another generic struct): its `.o` only declares them.
-        # Without this the Span instance materialized for a `Span *` parameter
-        # never reached the top-level link line — measured as 0 Span symbols
-        # defined with three undefined.
-        for _nobj in info.get('nested_objects') or ():
-            if _nobj and _nobj not in gen._link_objects:
-                gen._link_objects.append(_nobj)
-                if str(_nobj).endswith('.cpp.o'):
-                    gen._link_needs_cxx = True
-        cpp_obj = info.get('cpp_object')
-        if cpp_obj is not None and cpp_obj not in gen._link_objects:
-            gen._link_objects.append(cpp_obj)
-            gen._link_needs_cxx = True
+    if info['object'] not in gen._link_objects:
+        gen._link_objects.append(info['object'])
+    # The objects this instance's own methods call (a struct method that
+    # materialized another generic struct): its `.o` only declares them. Without
+    # this the Span instance materialized for a `Span *` parameter never reached
+    # the top-level link line — measured as 0 Span symbols defined with three
+    # undefined.
+    for _nobj in info.get('nested_objects') or ():
+        if _nobj and _nobj not in gen._link_objects:
+            gen._link_objects.append(_nobj)
+            if str(_nobj).endswith('.cpp.o'):
+                gen._link_needs_cxx = True
+    cpp_obj = info.get('cpp_object')
+    if cpp_obj is not None and cpp_obj not in gen._link_objects:
+        gen._link_objects.append(cpp_obj)
+        gen._link_needs_cxx = True
     return name
 
 
@@ -6268,9 +6212,8 @@ def _compr_cstr_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
     for the real-world impact this had (fire_compiler.py's own
     `any(c in (...) for c in prefix)` silently evaluating empty/False
     for every self-hosted-compiled program). Mirrors _compr_str_loop's
-    identical index-loop shape, codepoint-indexed throughout: the bound
-    and the element must count the same unit, or a multi-byte character
-    yields a phantom element and splits into its bytes."""
+    identical index-loop shape, just over mojo_strlen/_mojo_at_char
+    instead of mojo_str_len/mojo_str_char_at."""
     _iv = _as_str(it_val)   # see _compr_list_loop
     # A comprehension over a str yields 1-char STRINGS, same rule as
     # _gen_for_cstr (see its comment for why `char` was wrong and what it
@@ -6280,15 +6223,12 @@ def _compr_cstr_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
     # CODES, and `sorted(set("hello world"))` came back as
     # [32, 100, 101, ...] instead of [' ', 'd', 'e', ...].
     saved_target = ginf._compr_bind_target(gen, _as_str(gen0.target), 'char *')
-    # Bound and index are both CODEPOINTS (see _gen_for_cstr): a byte bound
-    # with a byte index is what made `[c for c in "a\x00é"]` split the NUL
-    # pair and the `é` into their bytes.
-    len64 = gen._rt_call('int64_t', 'mojo_str_codepoint_len', [_iv])
+    len64 = gen._rt_call('int64_t', 'mojo_strlen', [_iv])
     idx64 = gen._new_val('int64_t', '(int64_t)0')
     bb_cond = gen._new_bb(); bb_body = gen._new_bb()
     bb_post = gen._new_bb(); bb_after = gen._new_bb()
     gen._loop_head(idx64, len64, bb_cond, bb_body, bb_post, bb_after, False)
-    # `mojo_char_at_str_cp`, for _gen_for_cstr's reason in full: gimple rejects a
+    # `mojo_char_at_str`, for _gen_for_cstr's reason in full: gimple rejects a
     # `char` argument ("invalid argument to gimple call"), so the slice stood
     # in for `mojo_char_to_str` and allocated a two-byte buffer per character
     # of every character comprehension. It reaches the same shared immortal table
@@ -6299,7 +6239,7 @@ def _compr_cstr_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
     # runtime and never through `_mojo_at_char`, so requesting that one emits a
     # `static` definition with no call site (master's note beside
     # `_gen_for_cstr` says the same).
-    gen._rt_into(gen._cname(gen0.target), 'mojo_char_at_str_cp', [_iv, idx64])
+    gen._rt_into(gen._cname(gen0.target), 'mojo_char_at_str', [_iv, idx64])
     gen._gen_compr_append(node, gen0, res, res_type, bb_post)
     gen._loop_tail(idx64, bb_cond, bb_post, bb_after, False)
     ginf._restore_binding(gen, _as_str(gen0.target), saved_target)

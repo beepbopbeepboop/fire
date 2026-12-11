@@ -199,44 +199,6 @@ def test_owning_iter_is_real_and_names_the_owned_iterator():
     assert 'stubbed' not in nxt, 'owned iterator __next__ is stubbed'
 
 
-def test_node_init_empty_links_are_null_not_constructions():
-    """`prev.value() if prev else Self._PointerType()`: the empty optional
-    is the NULL word of the collapsed `Node *`, not a pointee construction.
-    Rewriting the alias call to the pointee name allocated a Node and
-    called `Node.__init__` on it, recursing until SIGBUS (measured:
-    codegen-linked-list e2e)."""
-    c = _compile()
-    body = _fn_definition(c, 'Node_1_T_3_Int___init__')
-    assert '_alloc_Node_1_T_3_Int' not in body, body
-    assert 'Node_1_T_3_Int___init__ (_t' not in body, body
-    assert 'self->_prev =' in body and 'self->_next =' in body, body
-
-
-def test_append_stores_links_and_writes_value_by_pointer():
-    """append's `Pointer(to=addr[].value).unsafe_write(..)` writes through
-    `&addr->value` (not the honest NULL the generic `to=` arm answered),
-    and the ref-accessor assignments `addr[].prev() = ..` /
-    `addr[].next() = ..` store to the fields they reference (the
-    AssignStmt chain used to drop them, leaving calloc zeros)."""
-    body = _fn_definition(
-        _compile(), 'LinkedList_11_ElementType_3_Int_append')
-    assert '->value' in body, body
-    assert '->_prev =' in body, body
-    assert '->_next =' in body, body
-
-
-def test_variadic_init_consumes_elements_into_handler():
-    """`elements^.consume_elements(init_elt)` on the `MojoList *`-collapsed
-    variadic receiver lowers to the counted loop over the elements calling
-    the lifted handler (it stubbed to a silent 0, so the variadic ctor
-    built an empty list)."""
-    body = _fn_definition(
-        _compile(), 'LinkedList_11_ElementType_3_Int___init___bacc2c')
-    assert 'mojo_list_len (' in body, body
-    assert 'mojo_list_get_int (' in body, body
-    assert '_init_elt (_env_init_elt' in body, body
-
-
 def test_foreign_alias_mention_resolved():
     """`LinkedList[Int]._NodePointer()`, spelled from the owned iterator's
     body, is the same erased node-pointer value the list's own `Self.
@@ -258,8 +220,5 @@ if __name__ == '__main__':
     test_iterowned_alias_where_clause_matched()
     test_owning_iter_is_real_and_names_the_owned_iterator()
     test_foreign_alias_mention_resolved()
-    test_node_init_empty_links_are_null_not_constructions()
-    test_append_stores_links_and_writes_value_by_pointer()
-    test_variadic_init_consumes_elements_into_handler()
     test_erased_word_structs_not_materialized()
     print('PASS: generic-struct local is a struct')

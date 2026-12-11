@@ -316,7 +316,7 @@ RunResult = collections.namedtuple('RunResult', 'rc stdout stderr')
 def run_program(argv, *, cpu_s: float = RUN_CPU_BUDGET_S,
                 wall_s: float = RUN_WALL_BACKSTOP_S, cwd=None, env=None,
                 pass_fds=(), on_start=None, subject: str = 'the program',
-                input=None, new_session: bool = True):
+                input=None):
     """Run one child program under a CPU wedge bound and a wall backstop.
 
     Raises `BudgetExceeded` naming the bound it hit; returns a `RunResult`
@@ -324,15 +324,6 @@ def run_program(argv, *, cpu_s: float = RUN_CPU_BUDGET_S,
     killed on a breach, so a program that spawns a helper cannot leave it
     running (the kill is `tools.procrun.kill_group`, the tree kill the suite
     uses everywhere).
-
-    `new_session=False` is for the ONE shape that has to OBSERVE the
-    inheritance the default deliberately breaks: `test_formal_os.py`'s
-    `getpgid` case asserts that an image started as a child of the test reports
-    the TEST's process group, which a child in its own session can never do.
-    Such a child stays in the caller's group, so a breach kills its tree by
-    pid (`procrun.kill_tree`, the walk `kill_group` is itself built on) instead
-    of with `killpg`: a group kill aimed at a child that shares our group would
-    signal this process and everything next to it.
 
     `pass_fds` is forwarded to `Popen`: a child that reads a socket the parent
     created must be handed that fd, and the fd number is what the program's
@@ -369,22 +360,12 @@ def run_program(argv, *, cpu_s: float = RUN_CPU_BUDGET_S,
             [str(a) for a in argv], cwd=cwd, env=env,
             stdin=stdin_fd, stdout=out, stderr=err,
             pass_fds=tuple(pass_fds),
-            start_new_session=new_session, preexec_fn=_cpu_budget(cpu_s))
-
-        def stop():
-            """Kill the child's whole tree, the way the process group it lives
-            in allows: `killpg` when it leads one, a pid walk when it does not
-            (`new_session=False` puts it in OURS, where `killpg` is suicide)."""
-            if new_session:
-                procrun.kill_group(proc)
-            else:
-                procrun.kill_tree(proc.pid)
-
+            start_new_session=True, preexec_fn=_cpu_budget(cpu_s))
         if on_start:
             try:
                 on_start(proc.pid)
             except BaseException:
-                stop()
+                procrun.kill_group(proc)
                 proc.wait()
                 raise
         try:
@@ -392,7 +373,7 @@ def run_program(argv, *, cpu_s: float = RUN_CPU_BUDGET_S,
             # The rlimit fires INSIDE the child, so a wedge can arrive here as
             # a clean exit carrying a signal status and no exception at all.
             if rc is not None and rc < 0 and -rc == signal.SIGXCPU:
-                stop()   # anything the wedge started
+                procrun.kill_group(proc)   # anything the wedge started
                 out.seek(0)
                 err.seek(0)
                 stderr = err.read()
@@ -405,7 +386,7 @@ def run_program(argv, *, cpu_s: float = RUN_CPU_BUDGET_S,
                        else ''),
                     rc=rc, stdout=out.read(), stderr=stderr)
         except subprocess.TimeoutExpired:
-            stop()
+            procrun.kill_group(proc)
             out.seek(0)
             err.seek(0)
             raise BudgetExceeded(
@@ -428,8 +409,7 @@ def _stderr_tail(stderr, limit: int = 300) -> str:
 
 def run_captured(argv, *, env=None, cwd=None, cpu_s: float = RUN_CPU_BUDGET_S,
                  wall_s: float = RUN_WALL_BACKSTOP_S, subject=None,
-                 text: bool = True, input=None, on_start=None,
-                 new_session: bool = True):
+                 text: bool = True, input=None):
     """`subprocess.run(..., capture_output=True, text=True)` under the CPU bound.
 
     The shape a test file's run sites read is a `subprocess.CompletedProcess`,
@@ -440,18 +420,14 @@ def run_captured(argv, *, env=None, cwd=None, cpu_s: float = RUN_CPU_BUDGET_S,
     (to prove a refusal's bytes are valid UTF-8, say) cannot be handed text
     that was decoded with replacement characters, because the replacement is
     exactly what it is checking for. `input` is the child's stdin, as
-    `run_program` takes it. `on_start` and `new_session` are `run_program`'s
-    too: the first is how a caller that has to name the child (`getpid`, say)
-    gets its pid without a second spawn, the second is for the one case that
-    has to observe process-group inheritance. A `BudgetExceeded` (a wedge, or
-    a wall backstop) propagates to the caller rather than being reported as an
-    exit status.
+    `run_program` takes it. A `BudgetExceeded` (a wedge, or a wall
+    backstop) propagates to the caller rather than being reported as an exit
+    status.
     """
     if subject is None:
         subject = os.path.basename(str(argv[0]))
     res = run_program(argv, env=env, cwd=cwd, cpu_s=cpu_s, wall_s=wall_s,
-                      subject=subject, input=input, on_start=on_start,
-                      new_session=new_session)
+                      subject=subject, input=input)
     out, err = res.stdout, res.stderr
     if text:
         out = out.decode('utf-8', 'replace')
@@ -539,116 +515,15 @@ def _parse_file(path):
         return ast.parse(source, filename=path)
 
 
-def wall_run_lines(path, exempt=NON_RUN_BUDGET_NAMES):
-    """Sorted line numbers of every wall `timeout=` call in the file at `path`.
-
-    The one shared walk behind every per-file pin (`test_*.py`'s
-    `test_every_run_is_cpu_bounded`): a pin calls `wall_run_lines(__file__)` and
-    asserts the result is empty. It is the only place a pin opens and parses a
-    file, so the walk cannot drift between pins. Compile and link budgets are
-    exempt, as in `wall_timeout_lines`; a pin whose file declares its own wall
-    budgets (test_formal_sweep.py's two SIGTERM waits) widens `exempt` for them
-    instead of keeping its own open/parse walk. Raises `OSError` or
-    `SyntaxError`.
-    """
-    return wall_timeout_lines(_parse_file(path), exempt=exempt)
-
-
-def _parameter_names(args):
-    """Every parameter name of a function definition's `arguments` node."""
-    names = {a.arg for a in (list(getattr(args, 'posonlyargs', []))
-                             + list(args.args) + list(args.kwonlyargs))}
-    if args.vararg is not None:
-        names.add(args.vararg.arg)
-    if args.kwarg is not None:
-        names.add(args.kwarg.arg)
-    return frozenset(names)
-
-
-def _argv_first_element(expr):
-    """The first element of an argv spelled as a literal list/tuple (or a
-    `+` concatenation whose leftmost piece is one), else None."""
-    import ast
-    if isinstance(expr, (ast.List, ast.Tuple)):
-        return expr.elts[0] if expr.elts else None
-    if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
-        return _argv_first_element(expr.left)
-    return None
-
-
-def _call_argv_is_sys_executable(call):
-    """Whether `call`'s argv literally starts with `sys.executable`."""
-    import ast
-    argv = call.args[0] if call.args else None
-    if argv is None:
-        for kw in call.keywords:
-            if kw.arg == 'args':
-                argv = kw.value
-                break
-    first = _argv_first_element(argv) if argv is not None else None
-    return (isinstance(first, ast.Attribute) and first.attr == 'executable'
-            and isinstance(first.value, ast.Name)
-            and first.value.id == 'sys')
-
-
 def run_budget_sites(tree):
-    """The wall-`timeout=` sites that bound a RUN, for `--census
-    --run-budget` and `--check` (the tree-wide pin's definition, shared by
-    both so they cannot disagree about what counts).
+    """`wall_timeout_sites` narrowed to RUN budgets (`RUN_BUDGET_NAMES`).
 
-    Two shapes count:
-
-    * the budget is NAME-classified as a run (`RUN_BUDGET_NAMES`), as
-      before; and
-    * the budget is a bare PARAMETER of an enclosing function and the
-      call's argv literally starts with `sys.executable` -- a CPython
-      reference run of a test program threaded through a helper, the shape
-      `test_gimple_runner.py`'s `_compile_n_files_and_run` had. A parameter
-      name carries no category, so `--check`/`--census --run-budget`, which
-      classified only by that name, answered "0 sites" for a file still
-      running children under a wall clock. The argv is what says the child
-      is a Python run; the parameter's DEFAULT is deliberately not
-      consulted, because the site that was found is exactly a compile
-      default (`COMPILE_TIMEOUT_S`) spent on a CPython run -- resolving
-      defaults would classify it as the compile it is not.
-
-    The shapes that stay compiles/waits are the ones this rule is careful
-    not to sweep in: a `timeout=<parameter>` on a gcc argv (the child is
-    the compiler, whatever the budget's name), a compiler invoked through
-    Python under a named compile budget (`[sys.executable, FIRE]` with
-    `timeout=BUILD_TIMEOUT` -- exempt by name, as in `wall_timeout_sites`),
-    a non-parameter constant on a `sys.executable` child (a module-level
-    budget spelled at the site, `tools/pydiff.py`'s `ONE_TIMEOUT_S`), and a
-    wait with no argv (`lock.acquire(timeout=...)`). A helper that threads
-    a budget as a parameter to a Python-invoked COMPILER with a literal
-    `[sys.executable, ...]` argv will surface here for a human to look at;
-    spelling the compile budget by name at that call site is what
-    classifies it as a compile. An argv built in a variable is not seen at
-    all -- the walk classifies literal argvs only, which is the shape every
-    site this census has ever pinned is written in.
+    This is the tree-wide pin's definition of a run site, shared by
+    `--census --run-budget` and `--check`, so the two cannot disagree about
+    what counts.
     """
-    import ast
-    found = set()
-
-    def visit(node, params):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
-                             ast.Lambda)):
-            params = params | _parameter_names(node.args)
-        if isinstance(node, ast.Call):
-            for kw in node.keywords:
-                if kw.arg != 'timeout':
-                    continue
-                budget = ast.unparse(kw.value)
-                if _budget_name(kw.value) in RUN_BUDGET_NAMES or (
-                        isinstance(kw.value, ast.Name)
-                        and kw.value.id in params
-                        and _call_argv_is_sys_executable(node)):
-                    found.add((node.lineno, ast.unparse(node.func), budget))
-        for child in ast.iter_child_nodes(node):
-            visit(child, params)
-
-    visit(tree, frozenset())
-    return sorted(found)
+    return [s for s in wall_timeout_sites(tree)
+            if s[2].split(".")[-1] in RUN_BUDGET_NAMES]
 
 
 def check_files(paths):
@@ -691,11 +566,10 @@ def main(argv=None):
     and every previous round re-derived it by hand -- with three different
     answers, because the definition kept being restated instead of reused.
 
-    `--run-budget` narrows it to the run sites `run_budget_sites` defines
-    (a budget named in `RUN_BUDGET_NAMES`, or a `timeout=<parameter>` on a
-    `sys.executable` argv), which is the tree-wide pin's definition: the rest
-    of the list is compile budgets (exempt by name), job timeouts and waits,
-    and those are wall clocks on purpose.
+    `--run-budget` narrows it to the sites whose budget is named in
+    `RUN_BUDGET_NAMES`, which is the tree-wide pin's definition: the rest of the
+    list is compile budgets (exempt by name), job timeouts and waits, and those
+    are wall clocks on purpose.
     """
     import argparse
     import glob

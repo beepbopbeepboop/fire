@@ -514,8 +514,6 @@ MEASURED_PEAK_GB = {
     'interp-tokenizer-oracle':     (0.1,  'measured'),   # 67 texts, ~1 s
     'modcache':                    (0.3,  'measured'),
     'stdlib-dylib':                (1, 'measured'),
-    'bootstrap-dylib-build':       (11.9, 'measured'),   # 2026-12-11, 26 min, -j6
-    'bootstrap-dylib-use':         (9.7, 'measured'),    # 2026-12-11, 12 min, -j6
     'bootstrap-stage1-dumps':      (0.1, 'measured'),    # per item, 3 ok items of 2-4 s
     'bootstrap-stage2-transitive': (30, 'measured'),    # the binary's whole-closure dump
     'bootstrap-stage3-dumps':      (0.7, 'measured'),    # from stage2-dumps
@@ -672,13 +670,7 @@ MEASURED_PEAK_GB = {
     # Lean. It was in `test_suite.py`'s UNREGISTERED under the reason for the
     # per-construct suites that build and run for MINUTES, which is not a
     # measurement of this file.
-    # Peak re-measured 2026-12-11 to 0.2 GB under memslot (27/27 PASS;
-    # memcap tree total, the same instrument/reading the wall-budget round
-    # recorded for this file) — this row does NOT take its run from
-    # MEASURED_RUN above, whose "rows outside that run keep their earlier
-    # provenance" covers it. 0.05 was the registration-day `/usr/bin/time -l`
-    # reading at the top of this comment.
-    'formal-bracketed-method-field-set': (0.2, 'measured'),  # 27 cases
+    'formal-bracketed-method-field-set': (0.05, 'measured'),  # 3.7 s, 26 rows
     # …and `formal-reproducible`, measured on the day it was registered under
     # `python3 tools/memslot.py --gb 8 -- python3 test_formal_reproducible.py`:
     # 3.9 s, `PASS=7 FAIL=0`, memcap `peak 0.1 GB`. Twelve formal builds across
@@ -872,7 +864,6 @@ MEASURED_PEAK_GB = {
     'gir-builder':                            (0.06, 'measured'),  # 2026-12-10 first registration run: one small compile in a single python process (maxRSS 57.8 MB, memcap peak 0.0 GB)
     'pydiff-ratchet':                         (1.00, 'estimated'),  # ~3 min; 8 compiles at a time, each well under 1 GB (not yet measured)
     'doc-refs':                               (0.15, 'measured'),  # 1.4 s
-    'doc-refs-ratchet-regress':               (0.11, 'measured'),  # 2026-12-11 first registration measurement: procrun.tree_rss polled at 20 ms under memslot --gb 8, peak 0.108 GB over 2 procs; sequential ratchet walks plus one suite import
     'returned-frame-layout':                  (0.09, 'measured'),  # 0.8 s
     'formal-typed-flag':                      (0.08, 'measured'),  # 0.8 s
     'examples-parse':                         (0.09, 'measured'),  # 0.8 s
@@ -946,23 +937,6 @@ MEASURED_PEAK_GB = {
     # early red into a build of the analyzer closure plus a run of the
     # compiled analyzer.
     'reg-analyzer-build':                     (8, 'measured'),
-    # `runtime-fp16-param-x86-64`, 2026-12-12 first registration measurement:
-    # one run alone under `tools/memslot.py --gb 8`, 2.1 s over 2 cases,
-    # memcap peak 0.1 GB across the tree — `tiny` by 27x over the ratchet's
-    # 1.5x need. Darwin-only (skips elsewhere), so the reading is this host's.
-    'runtime-fp16-param-x86-64':              (0.1, 'measured'),
-    # Added by --apply-peaks from a 1-job run of this job alone, 2026-12-12
-    # (not MEASURED_RUN's run; the row's own provenance is this comment).
-    'linked-list-hash-values':                (0.3, 'measured'),
-    # Added by --apply-peaks from a 1-job run of this job alone, 2026-12-12
-    # (not MEASURED_RUN's run; the row's own provenance is this comment).
-    'linked-list-link-mode-builds':           (0.4, 'measured'),
-    # Added by --apply-peaks from a 1-job run of this job alone, 2026-12-12
-    # (not MEASURED_RUN's run; the row's own provenance is this comment).
-    'linked-list-iteration':                  (0.5, 'measured'),
-    # Added by --apply-peaks from a 1-job run of this job alone, 2026-12-12
-    # (not MEASURED_RUN's run; the row's own provenance is this comment).
-    'linked-list-pop-values':                 (0.8, 'measured'),
 }
 
 # How much room above a measured peak a class must leave. 1.5x, and the reason
@@ -1493,53 +1467,6 @@ def reclass_advice(changes):
     return out
 
 
-def _derive_run_label(log_path):
-    """Derive a run label from the log file.
-
-    Reads the first `suite: <argv>` line and counts `plan:` lines to produce
-    a label like `"tools/suite.py --no-cache type-string-ratchet", 1 test,
-    2026-12-12, master 9104daad3`.
-    """
-    head, when = '?', '?'
-    cmd = None
-    test_count = 0
-
-    try:
-        with open(log_path, encoding='utf-8', errors='replace') as f:
-            for line in f:
-                # First non-empty line starting with "suite: " is the command
-                if cmd is None and line.startswith('suite: '):
-                    # Strip "suite: " prefix
-                    cmd = line[7:].strip()
-                    # Remove the python3 prefix if present
-                    if cmd.startswith('python3 '):
-                        cmd = cmd[8:]
-                    elif cmd.startswith('python '):
-                        cmd = cmd[7:]
-                # Count plan: lines that are not DISABLED
-                elif line.startswith('plan: ') and 'DISABLED' not in line:
-                    test_count += 1
-                # Extract git HEAD and date from the header
-                elif line.startswith('  git HEAD'):
-                    head = line.split()[-1]
-                elif line.startswith('  date'):
-                    when = ' '.join(line.split()[1:2])
-                # Stop after the plan section
-                elif line.startswith('['):
-                    break
-    except OSError:
-        pass
-
-    if cmd is None:
-        # Fallback to the old behavior if we can't parse the log
-        return (f'a full `gate`, {when}, master {head}, per-job peaks '
-                f'from the run log (--apply-peaks)')
-
-    # Format: "command, N test(s), date, master sha"
-    test_str = f'{test_count} test{"s" if test_count != 1 else ""}'
-    return f'{cmd}, {test_str}, {when}, master {head}'
-
-
 def apply_peaks(log_path, dry_run=False, run_label=None, out=print):
     """`--apply-peaks LOG`: write a run's trustworthy peaks into this file."""
     meas = log_measurements(log_path)
@@ -1560,7 +1487,20 @@ def apply_peaks(log_path, dry_run=False, run_label=None, out=print):
         out(f'  RE-CLASS {name}: mem={cur!r} -> {want!r} (edit its registration '
             f'and keep its memwhy truthful)')
     if run_label is None:
-        run_label = _derive_run_label(log_path)
+        head, when = '?', '?'
+        try:
+            with open(log_path, encoding='utf-8', errors='replace') as f:
+                for line in f:
+                    if line.startswith('  git HEAD'):
+                        head = line.split()[-1]
+                    elif line.startswith('  date'):
+                        when = ' '.join(line.split()[1:2])
+                    elif line.startswith('[') or line.startswith('plan:'):
+                        break
+        except OSError:
+            pass
+        run_label = (f'a full `gate`, {when}, master {head}, per-job peaks '
+                     f'from the run log (--apply-peaks)')
     if dry_run or not changes:
         return 0
     path = os.path.abspath(__file__)
@@ -2206,7 +2146,8 @@ test('pydiff-ratchet', [PY, 'test_pydiff_ratchet.py'], cache=True, mem='tiny',
                              'runtime/fire_runtime.c', 'test_gimple_runner.py'] + sorted(
          os.path.relpath(p, REPO)
          for p in glob.glob(os.path.join(REPO, 'tools', 'pydiff_corpus', '*', '*.py'))),
-     desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)')
+     desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)',
+     disabled='bugs/gate-pydiff-ratchet.md')
 test('tsolve', [PY, 'test_tsolve.py'], cache=True, mem='tiny',
      extra=['test_tsolve.py', 'tools/tsolve_report.py'] + sorted(
          os.path.relpath(p, REPO)
@@ -2379,96 +2320,6 @@ test('cli-usage-text', [PY, 'test_cli_usage_text.py'], cache=True, mem='tiny',
 # doc, the gate-doc-refs doc leaves with the fix, and the round is
 # pinned in test_gate_doc_refs_90778e01_gains_are_retargeted.
 #
-# Turned back on again after the ef23434fac gate went red on it (first bad
-# 166f77a7cc, last good 522eb2eed7, and it reproduces alone on master -- the
-# ratchet exits 1 naming four files, so it is not load). Three gains are the
-# stale-sibling-path shape: a bug doc filed citing a sibling that had already
-# been deleted or MOVED into `bugs/mid/`, written against a base cut before
-# that move and landed after it --
-#   * the bigbody-peak part-1 doc named the frame-carry shrink's doc, deleted
-#     with its fix (c7cb3e0c5), and named the ceiling-registration part at the
-#     `bugs/hard/` path after 28743f54d moved it to `bugs/mid/`;
-#   * the ret-block part-2 doc abbreviated part 1 and part 3 with a literal
-#     `...` in place of the common stem, which read as a citation of a file
-#     called `...-part2-part1-part3.md`; and
-#   * the wide_expr gap-branch doc's decision tree named the part-4 doc it
-#     says to FILE (never a path this tree resolves) by a full `bugs/` path.
-# The first two now name the live class directory (their docs are open work,
-# so a retarget rather than a delete is the fix), the deleted sibling names
-# its fix commit instead, and the planned part-4 filename became a stem in
-# prose. The fourth gain was the finding doc filed at 4facb3302 to report the
-# first three: it quoted every dangling path verbatim, so it was red from
-# birth and leaves with this fix, as a fixed bug's doc does. The gate doc
-# leaves with the fix and the round is pinned in
-# test_gate_doc_refs_2026_12_11_gains_are_retargeted.
-#
-# Turned back on again after the 1b2ffde2fe full gate went red on it (last
-# good 3b16dc0320, first bad 01623422e6, and it reproduces alone on master --
-# the ratchet exits 1 naming one file, so it is not load). The one gain was
-# the formal/elf part-4 doc citing the no-externs DT_NEEDED case by the path
-# of a bug doc that its fix e2263d592 deleted; that citation now names the
-# fix commit. The gate doc leaves with the fix, and the round is pinned in
-# test_gate_doc_refs_e2263d592_gain_is_retargeted.
-#
-# Turned back on again after the 2d2d86707d full gate went red on it (the
-# ledger's last good 3b16dc0320, first bad 01623422e6, and it reproduces
-# alone on master -- the ratchet exits 1 naming three files, so it is not
-# load). The e2263d592 gain above was fixed at 48d1dae97, but three later
-# gains re-broke it:
-#   * the eval_eq bridge split (358533c00) filed its part-2 doc citing the
-#     x86 endtoend memory-ceiling part-1 doc at the bugs/ root; that doc
-#     lives in bugs/hard/ now, so the citation names bugs/hard/;
-#   * the shared is_none_literal_expr fix (d6c9a9042) deleted its GIR
-#     part4-part3-part1 doc, which its regression test still cited by path;
-#     the test now names the fix commit; and
-#   * the DOCREFS pins finding doc quoted the eval_eq bridge docs at the
-#     paths 5aa601a29 and e65f45163 moved them from; its pins are retargeted
-#     to bugs/hard/ and bugs/mid/ respectively and the finding doc leaves
-#     with this fix, as a fixed bug's doc does.
-# The gate doc leaves with the fix, and the round is pinned in
-# test_gate_doc_refs_2d2d8670_gains_are_retargeted.
-#
-# The fb6edb74 full gate went red on it again (the ledger's last good
-# 3b16dc0320, first bad 01623422e6, and it reproduces alone on master --
-# the ratchet exits 1 naming one file, so it is not load). The one gain
-# was the eval_eq frame-carry part-3 doc (now in bugs/hard/), citing
-# ret-block part 1 by the path of the doc that its fix 77621612a deleted,
-# ret-block part 2 at the bugs/ root after 4e87cbb1c moved that doc to
-# bugs/mid/, and part 2 abbreviated with a literal `...`. Part 1 now
-# names its fix commit and part 2 names bugs/mid/; the round is pinned
-# in test_gate_doc_refs_fb6edb74_gain_is_retargeted.
-#
-# The 02ba526ceb full gate went red on it again -- and on the regress pins'
-# job too, whose filing docs both left with this fix: four files had gained
-# citations of docs deleted with their fixes or moved to class directories --
-#   * the cross-arch dylib part3-part1/part2 docs named the fp16-param
-#     runtime doc by its bugs/ path after dbf65dd72 deleted it with its fix,
-#     and part 2 also named the dylib gate doc by path after b08331bf9
-#     deleted it when it re-enabled that job;
-#   * the eval_eq bigbody-peak part doc named its sibling part 2 at the
-#     bugs/ root and its prerequisite sub-part 2 in bugs/mid/ after moves
-#     had taken the siblings to bugs/mid/ and bugs/hard/;
-#   * the bracketed-method-field-set registration pin quoted its gate doc
-#     path twice after cd0d35ba3 deleted it with the job's re-enable.
-# All four now name the bug and its fix commit, or the doc's current class
-# directory; the round is pinned in
-# test_gate_doc_refs_02ba526c_gains_are_retargeted. Both filing docs
-# (gate-doc-refs and gate-doc-refs-ratchet-regress) leave with the fix and
-# both jobs come back enabled, their markers removed in the same commit.
-#
-# Turned back on again after the 847f30dc58 full gate went red on it
-# (ledger: last good c9bcb9cb40, first bad 847f30dc58 -- the integrate
-# of the type-string-ratchet fix 90d612826 -- and red alone at that
-# commit, exiting 1 naming one file, so it is not load). The one gain
-# was the --apply-peaks labelling finding doc filed by that same fix
-# commit, citing the type-string-ratchet gate doc by its `bugs/` path
-# in the very commit that deleted that doc with the fix (the
-# SUITE_apply_peaks_labels_any_run_a_full_gate finding). The citation
-# now names the fix commit 90d612826 instead of the deleted path
-# (retargeted by 928002120), the gate-doc-refs doc leaves with this
-# fix, and the round is pinned in
-# test_gate_doc_refs_847f30dc_gain_is_retargeted.
-#
 # The key covers `**/*.md` and `**/*.py` because the walk's subject is every
 # `.md` and `.py` in the tree — `fire_compiler.py` alone is 24 of the citations,
 # and a key that cannot see a change there serves the last green run. Same
@@ -2479,42 +2330,6 @@ test('doc-refs', [PY, 'tools/dangling_doc_refs.py', '--ratchet'], cache=True,
             'checked_run.py'],
      extraglob=['**/*.md', '**/*.py'],
      desc='no file cites a deleted bug doc more than it used to')
-# The ratchet's own regress pins. This file was named by no spec and sat in
-# no bucket (the estate check excused it only through the `*regress*` family
-# rule), so its pins ran only when someone ran the file by hand -- and two
-# of them went stale unnoticed that way. Registered next to `doc-refs` with
-# the same cache key as that job (its subject is the same tree walk, plus
-# `tools/suite.py`, which two of its pins import), and its own file named
-# in `extra` as every cached spec's must be. Re-enabled 2026-12-12 with its
-# filing doc, the 02ba526ceb gate run's regress-side half; the round is
-# pinned in test_gate_doc_refs_02ba526c_gains_are_retargeted.
-# The 1742f2d0db full gate went red on both jobs again (ledger: last good
-# d688f4bd33, first bad 8d83cab2cd; the ratchet reproduced alone on master,
-# exiting 1 naming two files, so it was not load), and the ledger re-filed
-# this job's side with the gate-doc-refs-ratchet-regress doc. The two gains
-# -- each a citation in a file landed by the commit that deleted the cited
-# doc, the colon-fanout finding doc's regex example quoting a fictional LAND
-# doc by path, and the formal-receiver-spelling registration pin quoting
-# its gate doc's path after 4e47eab3f deleted it -- were retargeted by
-# 6b27e6d77, which re-enabled doc-refs and deleted the gate-doc-refs doc
-# with the fix. This commit retires the regress-side filing doc and re-
-# enables the job, the ratchet being green on master; the round is pinned in
-# test_gate_doc_refs_1742f2d0_gains_are_retargeted.
-# The 20a05f2bf9 full gate re-filed this job's side (53801aae2 re-added the
-# disabled= marker and the doc) on a red that was a move artefact, not a
-# regression: 07630bd1f moved the eval_eq bigbody-peak part-1 doc from
-# bugs/mid/ to bugs/hard/ and updated only the derived index and the README,
-# so the 02ba526c pin's read of it raised FileNotFoundError (the gate
-# transcript names exactly that line). The pin now follows the doc to
-# bugs/hard/; this commit takes the marker off and the filing doc leaves
-# with the job green -- the two-state contract the doc itself states.
-test('doc-refs-ratchet-regress', [PY, 'test_doc_refs_ratchet_regress.py'],
-     cache=True, mem='tiny',
-     extra=['test_doc_refs_ratchet_regress.py', 'tools/dangling_doc_refs.py',
-            'tools/dangling_refs_baseline.py', 'tools/suite.py',
-            'checked_run.py'],
-     extraglob=['**/*.md', '**/*.py'],
-     desc='the doc-refs ratchet regress pins pass in the gate, not by hand')
 # Reads the CHECKABLE half of FORMAL.md, doc/ABI.md and OPUS.md (counts,
 # function names, limits, refusal messages, ABI signatures, tool flags) out of
 # the documents and compares them with the tree, both directions. Registered
@@ -2569,7 +2384,7 @@ test('nonlocal', [PY, 'test_nonlocal.py'], cache=True, mem='tiny',
 # not `'mem'`: they invoke gcc directly on a snippet-sized translation unit,
 # the same `small`-workload shape `test_gimple.py` is, and a cap on a job
 # that never loads the whole closure buys nothing (see the MEMCLASS note).
-# `gimplerunner` was red on the tree (2026-11-11): 20 cases fail, a mix of wrong output,
+# `gimplerunner` is red on the tree (2026-11-11): 20 cases fail, a mix of wrong output,
 # RSS over the 40 MB limit, compile-time refusals, and one CPython-side mismatch. The 20 are listed
 # in the (now retired) gimplerunner-21 inventory; the 21st,
 # `gimple_nested_class_var_attr_from_str_param`,
@@ -2582,17 +2397,6 @@ test('nonlocal', [PY, 'test_nonlocal.py'], cache=True, mem='tiny',
 # 2026-11-16: re-measured at 628 passed / 0 failed -- that last case passes, so
 # the `expect=` marker is REMOVED (an expect= that passes is reported as a
 # failure) and the gimplerunner-21 inventory doc is retired with it.
-# 2026-12-12: the 2026-12-08 gate-ledger red is closed. The two failing cases
-# were `gimple_boxed_mut_nested_def_passed_as_value` (the parser minted a
-# phantom parameter from the `raises` clause inside a `def(...)` type
-# annotation; see `_skip_raised_exception_types` in fire_compiler.py) and
-# `gimple_solver_callee_summaries_iteration_sibling_loops` (a callee that only
-# sums an iterated list was summarised as RETAINING it, so the caller never
-# freed a fresh list argument, and each destroyed list's zero-slot box was
-# allocated instead of shared; see `_name_uses_consumed` in
-# ownership_destruct.py and `_box_zero_word` in runtime/fire_runtime.c).
-# 790 passed / 0 failed, so this registration's `disabled=` marker is removed
-# and the gate-ledger doc that filed the red is retired together.
 test('gimplerunner', [PY, 'test_gimple_runner.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_gimple_runner.py', 'build_config.py',
                              'exec_budget.py',      # imported: must be in the key
@@ -2616,7 +2420,8 @@ test('runtimere', [PY, 'test_runtime_re.py'], cache=True, mem='tiny',
 test('globcompiled', [PY, 'test_glob_compiled.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_glob_compiled.py', 'build_config.py', 'exec_budget.py',
                              RUNTIME_SRC, RUNTIME_HDR, 'runtime/fire_re_engine.inc'],
-     desc="CPython's glob.py + fnmatch.py compiled as siblings and run on a tree, vs CPython")
+     desc="CPython's glob.py + fnmatch.py compiled as siblings and run on a tree, vs CPython",
+     disabled='bugs/mid/gate-globcompiled.md')
 
 # [1]'s round was "the silent no-op class", and this is the test that pins it.
 # It is in `check` and not in a heavyweight bucket because it needs no Lean and
@@ -2845,39 +2650,6 @@ test('x86-containers', [PY, 'test_x86_64_containers.py'], mem='tiny',
             "rule GENERAL and deleted that doc, so this names the commit rather "
             "than the path",
      desc='`with ... as` is refused by the read-before-store rule')
-# The `__fp16`-in-parameter-position pin, registered 2026-12-12: the file was
-# in NO bucket and no spec until this entry, so the estate check named it as
-# run by nothing — the same hole `coro-paramflow-cycle` above describes. It is
-# the only regression pin for dbf65dd72's `mojo_fp16_param_t` alias in
-# `runtime/fire_runtime.h`: when `mojo_half_to_bits(__fp16 v)` was declared,
-# every cold x86_64 `fire_runtime.c` build died in clang ("parameters cannot
-# have __fp16 type"), taking the x86 gate jobs with it, and the pin that
-# proves the alias spelling still compiles ran only when someone typed the
-# file's name.
-#
-# Measured one run alone under `tools/memslot.py --gb 8` (2026-12-12, arm64,
-# python 3.14): 2.1 s, memcap peak 0.1 GB across the tree — `tiny` from the
-# measurement, recorded in MEASURED_PEAK_GB. Darwin-only: it skips where
-# there is no `-arch x86_64` clang, rather than guessing a triple.
-#
-# `extra` is the test's real input set — the `.c` it cross-compiles, the
-# header its caller snippet includes, the local `.h`/`.inc` files those pull
-# in, and `exec_budget.py` for the `COMPILE_TIMEOUT_S` its clang calls run
-# under. Without them a recorded PASS would replay across the very `runtime/`
-# edit this pin exists to catch.
-#
-# Buckets below: `x86`, because it is an x86_64 clang cross-compile of the
-# runtime every x86_64 link builds; and `check`, because at 2.1 s with no
-# Lean and no compiler build it is the everyday-loop shape, and the failure
-# it catches arrives disguised as an innocent `runtime/` edit — the loop
-# that edit runs in is where it should be named.
-test('runtime-fp16-param-x86-64', [PY, 'test_runtime_fp16_param_x86_64.py'],
-     cache=True, mem='tiny', deps=['preflight'],
-     extra=['test_runtime_fp16_param_x86_64.py', 'exec_budget.py',
-            RUNTIME_SRC, RUNTIME_HDR, 'runtime/fire_alloc_census.h',
-            'runtime/fire_gc.inc', 'runtime/fire_re_engine.inc'],
-     desc='`fire_runtime.c` still compiles for x86_64 clang, and a plain '
-          '`__fp16` local still passes to `mojo_half_to_bits`')
 test('mutable-async-capture', [PY, 'test_mutable_async_capture.py'], mem='tiny',
      deps=['preflight'],
      desc='async capture of a mutable binding')
@@ -3036,22 +2808,14 @@ test('coro-nested-capture', [PY, 'test_coro_nested_async_capture.py'], cache=Tru
           '(was 0/9, unregistered, naming the pre-rename mojo_*.c runtime files)')
 # Two pure-Python pins the estate check reported as run by nothing (bug:
 # SUITE_estate_two_test_files_unregistered). Neither compiles anything.
-# This is the fanout's REGISTERED pin, so it carries what the gate must notice:
-# the fanout is disabled under its parent doc (not by a disabled producer any
-# more — 54a69ed1c lifted that marker), and the per-item docs filed by the
-# c0182fd365 cascade stay deleted. It also runs `fire.py --dump fire_main.py`
-# (the job measured 1.7 s at 0.2 GB end to end, 0.7 s on a cache replay) so a
-# per-file dump regression is a red in `check` rather than another per-item
-# gate doc; `**/*.py` is that dump's input closure (the reference path imports
-# the compiler modules by name, and naming them by hand is the drift
-# `checked_run.py` documents) and the doc glob makes re-filing a per-item doc
-# a cache MISS instead of a replayed PASS over it.
+# The stage2-dumps pin reads the registry and asserts the `bootstrap-stage2-cc`
+# producer is still disabled by its doc, so its cache key names both.
 test('bootstrap-stage2-dumps-t-print', [PY, 'test_bootstrap_stage2_dumps_t_print.py'],
-     cache=True, mem='tiny',
-     extra=['test_bootstrap_stage2_dumps_t_print.py', 'tools/suite.py'],
-     extraglob=['**/*.py', 'bugs/gate-bootstrap-stage2-dumps*.md'],
-     desc='bootstrap-stage2-dumps: fanout disabled under its parent doc, per-item '
-          'docs gone, fire_main.py dumps through the reference path')
+     mem='tiny',
+     extra=['test_bootstrap_stage2_dumps_t_print.py', 'tools/suite.py',
+            'bugs/mid/gate-bootstrap-stage2-cc.md'],
+     desc='bootstrap-stage2-dumps fanout skips behind disabled bootstrap-stage2-cc '
+          '(pinned against the registry and its doc)')
 # The GIR stage-4 type-lattice predicates over mojo/middle/types.py; the GIR W1
 # tail (landed 2026-11-22) checks its rewrites against this file.
 test('type-lattice-predicates', [PY, 'test_type_lattice_predicates.py'], cache=True,
@@ -3323,7 +3087,8 @@ test('sqliteruntime', [PY, 'test_sqlite3_runtime.py'],
 # on a 96 GB budget), so the ratchet assigns 2.25 GB and the floor covers it.
 test('stdlib-syntax', [PY, 'compile_stdlib.py'], j=True, mem='tiny',
      timeout=7200,
-     desc='gcc -fsyntax-only on the generated GIMPLE, whole stdlib tree')
+     desc='gcc -fsyntax-only on the generated GIMPLE, whole stdlib tree',
+     disabled='bugs/gate-stdlib-syntax.md')
 
 # ── bootstrap: an ordered graph, not one recipe ─────────────────────────────
 # Every step below runs a compiler, or the compiler over a whole closure, so
@@ -3623,14 +3388,6 @@ test('formal-run', [PY, 'test_formal_run.py'], deps=['preflight'], mem='tiny',
 # `extra`-listed on the two jobs whose subject it reads, because a recorded PASS
 # replayed over an edited emitter is exactly the wrong answer for a test whose
 # whole claim is that the emitter's bytes changed.
-#
-# It was switched off once, from the 6ecdfabe92 gate: 5472e2f40 had declared
-# `mojo_half_to_bits(__fp16 v)`, and non-ARM clang rejects `__fp16` in parameter
-# position, so every COLD x86_64 fire_runtime compile failed and all five of the
-# job's x86_64 cases went red while every arm64 case passed. Fixed in dbf65dd72
-# (`mojo_fp16_param_t` in runtime/fire_runtime.h, pinned by
-# test_runtime_fp16_param_x86_64.py); the job is back on, and its x86_64 cases
-# are what keep a cold-runtime regression like that from going green again.
 test('formal-reproducible', [PY, 'test_formal_reproducible.py'],
      deps=['preflight'],
      mem='tiny',
@@ -3888,16 +3645,12 @@ test('formal-x86-endtoend', [PY, 'formal/x86_64_endtoend_test.py'],
             '`mem_read_bytes`\'s `ite` chain, which is the subject of '
             '`FORMAL_x86_64_endtoend_chain_times_out_past_a_hundred_steps (deleted)` '
             'and not something a class change would fix.',
-     expect='3 of 68, each a filed bug and none a regression: wide_expr and '
-            'wide_recv are the per-process `-M 6144` ceiling cases in '
-            '`FORMAL_x86_endtoend_memory_ceiling` (the case this marker named '
-            'since 2026-10-05), and list_literal_index is killed at the '
-            '1500 s `PROOF_WALL_S` bound: its 2026-12-11 whole-file '
-            'measurement (post-`hcnt{k}` fix) elaborates past hval40/60/86 '
-            'and then exhausts the cumulative maxHeartbeats budget at step '
-            '89 of 98 (refused, ~4065 s, 4813 MB peak), so the stem fails '
-            'the corpus under the wall bound regardless of its -M ceiling -- '
-            'see `bugs/mid/FORMAL_x86_endtoend_list_literal_index_heartbeat_timeout.md`. '
+     expect='3 of 68, each a filed bug and none a regression: three are the '
+            'per-process `-M 6144` ceiling in `FORMAL_x86_endtoend_memory_ceiling` '
+            '(wide_expr and wide_recv, the case this marker named since '
+            '2026-10-05, and list_literal_index, whose 2026-12-10 re-measure '
+            'ended in a Lean elaboration error at 4915 MB, not a memory ceiling: '
+            'see `FORMAL_x86_endtoend_list_literal_index_free_variables`). '
             'Measured 2026-11-19 with the imul ModRM, group3 walk, '
             'fork-state hval cite, prev_defs and maxRecDepth corrections landed: the '
             'other 65 prove or are reported by the harness itself and are not cases.',
@@ -4455,8 +4208,7 @@ test('formal-x86-dylib', [PY, 'test_formal_x86_64_dylib.py'], mem='tiny',
 test('formal-read-before-store', [PY, 'test_formal_read_before_store.py'],
      mem='tiny', deps=['preflight'],
      extra=['test_formal_read_before_store.py', 'formal/model'],
-     desc='read-before-store dominance, against CPython in both directions',
-     disabled='bugs/gate-formal-read-before-store.md')
+     desc='read-before-store dominance, against CPython in both directions')
 # `iter_statement_nodes` against the full `iter_nodes`, over the three node
 # shapes that hid a store from a walk without `_STATEMENT_CONSTRUCTS`: a class
 # nested in a method, an `except` arm, a `match` arm. `struct_receiver_stores`
@@ -4495,42 +4247,21 @@ test('formal-read-before-store', [PY, 'test_formal_read_before_store.py'],
 # with and without eight padding functions, asserting every per-struct ask COUNT
 # is unchanged, so a derivation that started being asked per function again
 # fails rather than merely getting slower.
-# `RUNTIME_SRC`/`RUNTIME_HDR` are in the key because the last two rows build a
-# FORMAL image, and a formal image links a per-arch `fire_runtime.o` compiled
-# from them (`formal/link.py`'s `get_runtime_object_path`): the x86_64 rows
-# were red at the 6ecdfabe gate because the runtime could not compile for
-# x86_64 at all (`mojo_half_to_bits(__fp16)`), fixed on master by dbf65dd72's
-# `mojo_fp16_param_t` alias — an edit under `runtime/` that broke it again
-# must re-run this job rather than replay a recorded PASS. Re-enabled
-# 2026-12-11 (ADAPT of work/fix-proof-fix-gate-formal-bracketed-method-field-set:
-# the branch's own runtime guard is superseded by dbf65dd72; this job's
-# re-enable and cache key are the parts still wanted).
 test('formal-bracketed-method-field-set',
      [PY, 'test_formal_bracketed_method_field_set.py'], mem='tiny',
      deps=['preflight'],
      extra=['test_formal_bracketed_method_field_set.py', 'formal/model',
-            'formal/build.py', RUNTIME_SRC, RUNTIME_HDR] + FORMAL_BUILD_INPUTS,
+            'formal/build.py'] + FORMAL_BUILD_INPUTS,
      desc='a struct\'s field set, and the one store census it is derived from')
 # Every case is DIFFERENTIAL and each `this` case has a `self` twin that has
 # to compute the same thing, which is what stops the file from passing for the
 # wrong reason (a build that stopped taking ANY receiver would satisfy "the
 # `this` case prints 31" if the two spellings were not compared). It builds
 # and runs on both backends, so `FORMAL_BUILD_INPUTS` is in its key.
-# `RUNTIME_SRC`/`RUNTIME_HDR` are in the key for the same reason as the job
-# above: every case builds a FORMAL image, and a formal image links a
-# per-arch `fire_runtime.o` compiled from them (`formal/link.py`'s
-# `get_runtime_object_path`) — the x86_64 rows were red at the 6ecdfabe gate
-# because the runtime could not compile for x86_64 at all
-# (`mojo_half_to_bits(__fp16)`), fixed on master by dbf65dd72's
-# `mojo_fp16_param_t` alias, so an edit under `runtime/` that broke it again
-# must re-run this job rather than replay a recorded PASS. Re-enabled
-# 2026-12-12: the root cause is fixed on master (pinned by
-# `test_runtime_fp16_param_x86_64.py`), the job's cases pass on both
-# backends, and the registration here was the only thing still red.
 test('formal-receiver-spelling', [PY, 'test_formal_receiver_spelling.py'],
      mem='tiny', deps=['preflight'],
      extra=['test_formal_receiver_spelling.py', 'formal/model',
-            'formal/build.py', RUNTIME_SRC, RUNTIME_HDR] + FORMAL_BUILD_INPUTS,
+            'formal/build.py'] + FORMAL_BUILD_INPUTS,
      desc='a receiver spelled `this`, diffed against a `self` twin and CPython')
 # `formal/imports.py`'s `HOST_OWNED_BLOBS` is the one place this tree says what
 # the words of another module's pointer MEAN, and it is a declaration rather
@@ -5005,28 +4736,6 @@ test('backtick-import-literals', [PY, 'test_backtick_import_literals.py'], mem='
      desc='registered by the estate audit (every test file runs)')
 test('bootstrap-hotspots', [PY, 'test_bootstrap_hotspots.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
-test('bootstrap-dylib-toy', [PY, 'test_bootstrap_dylib.py'], mem='tiny',
-     desc='tools/bootstrap_dylib.py on a toy closure: walk, verdicts, report, exit status')
-# The SECOND bootstrap (`make bootstrap-dylib`, bucket `bootstrap-dylib`; in neither
-# `check` nor `gate`): every module of fire.py's closure built as its own dylib, the
-# entry linked against them (stage A), then stage A used to build/dump the closure
-# again and every module compared with the python-driven reference. Two phases, the
-# second depending on the first because it reads build/bootstrap_dylib/stageA/mojo.
-test('bootstrap-dylib-build', [PY, 'tools/bootstrap_dylib.py', 'build'],
-     driver='mem', mem='module', timeout=7200,
-     memwhy='measured 11.9 GB peak (2026-12-11, memcap over the process tree, 6 parallel '
-            'module builds + the stage-A link of the whole closure, 26 min); `small` (8) '
-            'would RESOURCE. See ' + MEM_DEBT_DOC,
-     desc='bootstrap-dylib phase 1: 93 per-module dylibs + stage-A link (python-driven)')
-test('bootstrap-dylib-use', [PY, 'tools/bootstrap_dylib.py', 'use'],
-     driver='mem', mem='module', timeout=7200, deps=['bootstrap-dylib-build'],
-     memwhy='measured 9.7 GB peak (2026-12-11, 6 parallel dumps by the python reference '
-            'plus 6 by the stage-A binary); `small` (8) would RESOURCE. See ' + MEM_DEBT_DOC,
-     expect='93 of 93: the stage-A binary (python-driven dylib build) cannot yet dump or build: '
-            'every module reports ERROR against the reference (dyld-level crash after the .tok/.ast '
-            'dumps; stage-A `build` dies with AttributeError: modules). The per-module report '
-            'is the product; see build/bootstrap_dylib/report.json',
-     desc='bootstrap-dylib phase 2: stage A builds stage B; per-module ref/A/B comparison')
 test('compile-linked-result', [PY, 'test_compile_linked_result.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
 test('comptime-assert-diagnostic', [PY, 'test_comptime_assert_diagnostic.py'], mem='tiny',
@@ -5059,14 +4768,6 @@ test('module-loader-stdlib', [PY, 'test_module_loader_stdlib.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
 test('mro', [PY, 'test_mro.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
-# `ParityBuildFailureIsClassifiedByLayer`'s control case builds one source with
-# the OTHER backend and requires that build to SUCCEED, which is what makes it
-# an oracle for the classification. The job reddened at the 6ecdfabe gate
-# because the x86_64 `fire_runtime.c` did not compile on that tree at all
-# (`__fp16` in parameter position, fixed by dbf65dd72's `mojo_fp16_param_t`),
-# so the control reported "both backends refused" instead — a runtime red, not
-# this test's subject. Re-enabled 2026-12-12 with that cause fixed and pinned
-# by `test_runtime_fp16_param_x86_64.py`.
 test('out-param-return-type-diagnostic', [PY, 'test_out_param_return_type_diagnostic.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
 test('parser-param-for', [PY, 'test_parser_param_for.py'], mem='tiny',
@@ -5284,47 +4985,12 @@ test('closure-capture-shadows-function', [PY, 'test_closure_capture_shadows_func
 test('codegen-mixed-kind-local', [PY, 'test_codegen_mixed_kind_local.py'],
      cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_codegen_mixed_kind_local.py',
-                             'test_gimple_runner.py', 'exec_budget.py',
-                             'tools/procrun.py'],
+                             'test_gimple_runner.py'],
      desc='a local bound to a container and to a tagged word (a mixed-kind '
           'generator yield, or a mixed-return call beside None) is '
           'box-holding, not refused')
 test('linked-list-hash-step1', [PY, 'test_linked_list_hash_step1.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
-# CODEGEN_linked_list decision B: the hasher word replicates Mojo's default
-# AHasher[0] bit-for-bit, so compiled LinkedList hashes equal real Mojo's.
-# A single-TU compile + gcc + run of ten element types (measured 0.3 GB --
-# see MEASURED_PEAK_GB -- so `tiny`, the standard rung for a sub-1.5 GB job).
-test('linked-list-hash-values', [PY, 'test_linked_list_hash_values.py'], mem='tiny',
-     extra=['test_linked_list_hash_values.py', 'exec_budget.py',
-            'build_stdlib_dylib.py', 'build_config.py',
-            'runtime/fire_runtime.c', 'runtime/fire_runtime.h'],
-     desc='compiled LinkedList hash values equal real Mojo (AHasher replication)')
-# Link-mode (`fire.py build`) LinkedList[T] builds for non-Int element
-# types: duplicate Node[T] symbols (inst object appended although the
-# instance was already registered in-TU) and the UInt64 var_decl copy
-# conversion. One combined program through driver.compile_program.
-test('linked-list-link-mode-builds', [PY, 'test_linked_list_link_mode_builds.py'], mem='tiny',
-     extra=['test_linked_list_link_mode_builds.py', 'exec_budget.py',
-            'driver.py', 'gimple_codegen.py'],
-     desc='link-mode LinkedList builds link for String/Float/Bool/narrow/UInt64/Int32')
-# Link-mode `for x in l` iteration over LinkedList[T]: the struct-iter
-# dispatch gate (signature table, ref __iter__ overload), the
-# return-position generic ctor in __iter__'s body, and the `-> Self.Element`
-# return erasure that truncated Float64 elements to integers. One combined
-# program through driver.compile_program.
-test('linked-list-iteration', [PY, 'test_linked_list_iteration.py'], mem='tiny',
-     extra=['test_linked_list_iteration.py', 'exec_budget.py',
-            'driver.py', 'gimple_codegen.py'],
-     desc='link-mode for-loop iteration over LinkedList[String/Float64/Bool/UInt64/Int]')
-# pop()/maybe_pop() return values: unsafe_take_pointee on a struct element
-# aliased the pointee, so _into_value read the freed node storage after
-# dealloc(nn) (1024-as-double garbage). One combined program through
-# driver.compile_program.
-test('linked-list-pop-values', [PY, 'test_linked_list_pop_values.py'], mem='tiny',
-     extra=['test_linked_list_pop_values.py', 'exec_budget.py',
-            'driver.py', 'gimple_codegen.py'],
-     desc='link-mode LinkedList pop/maybe_pop return the popped values')
 
 # ── pins the 2026-11-13 estate audit found unregistered ───────────────
 # These test files landed while `suite-self-test` was OFF (the recover-land
@@ -5742,7 +5408,7 @@ test('mojoc-implicit-default-conformance',
 
 BUCKETS = {
     # The everyday green gate — parallel, no exclusive members, minutes.
-    'check': ['ambiguous-import-diagnostic', 'attr-error-messages', 'backtick-import-literals', 'bootstrap-hotspots', 'bootstrap-dylib-toy', 'compile-linked-result', 'comptime-assert-diagnostic', 'comptime-dtype-diagnostic', 'constrained-diagnostic', 'defaulted-trait-method-conformance-diagnostic', 'dict-none-key', 'downcast-witness-diagnostic', 'floatliteral-special', 'foreign-callable-lambda-default', 'implicit-string-concat', 'import-missing-module-diagnostic', 'lexer-double-slash-operator', 'linked-list-link-symbols', 'linked-list-struct-element-step4', 'linked-list-struct-element-step4b', 'linked-list-struct-element-step4c', 'module-loader-stdlib', 'mro', 'out-param-return-type-diagnostic', 'parser-param-for', 'python315-free-threaded-abi', 'python315-frozendict', 'python315-sentinel', 'qualified-member-no-leak', 'reg-conditional-conformance-synthesis-diagnostic', 'reg-formal-ast-bridge-two-arg', 'selfhost-debug-flag', 'selfhost-moduleloader-method-symbols', 'sys-utf8-default-encoding', 'trait-requirement-evidence-diagnostic', 'tuple-enumerate-var-refinement', 'unpacking-in-comprehensions', 'where-clause-call-site-diagnostic', 'modular', 'enum-desugar', 'python3-absolute-imports', 'import-relative-signature', 'logging-shim', 'classattr-module-reader', 'classattr-comprehension', 'unpack-length-error', 'cpp-callable-c-signature', 'closure-return-extern', 'coroutine-decl-agreement', 'relative-compiled-module-global', 'imported-main-call', 'closure-symbol-identity', 'cpp-companion-word-slots', 'imported-generator-alias-binding', 'closure-capture-shadows-function', 'codegen-mixed-kind-local', 'linked-list-hash-step1', 'linked-list-hash-values', 'linked-list-link-mode-builds', 'linked-list-iteration', 'linked-list-pop-values', 'gimple', 'runner', 'modcache', 'selfhost', 'runtimediff',
+    'check': ['ambiguous-import-diagnostic', 'attr-error-messages', 'backtick-import-literals', 'bootstrap-hotspots', 'compile-linked-result', 'comptime-assert-diagnostic', 'comptime-dtype-diagnostic', 'constrained-diagnostic', 'defaulted-trait-method-conformance-diagnostic', 'dict-none-key', 'downcast-witness-diagnostic', 'floatliteral-special', 'foreign-callable-lambda-default', 'implicit-string-concat', 'import-missing-module-diagnostic', 'lexer-double-slash-operator', 'linked-list-link-symbols', 'linked-list-struct-element-step4', 'linked-list-struct-element-step4b', 'linked-list-struct-element-step4c', 'module-loader-stdlib', 'mro', 'out-param-return-type-diagnostic', 'parser-param-for', 'python315-free-threaded-abi', 'python315-frozendict', 'python315-sentinel', 'qualified-member-no-leak', 'reg-conditional-conformance-synthesis-diagnostic', 'reg-formal-ast-bridge-two-arg', 'selfhost-debug-flag', 'selfhost-moduleloader-method-symbols', 'sys-utf8-default-encoding', 'trait-requirement-evidence-diagnostic', 'tuple-enumerate-var-refinement', 'unpacking-in-comprehensions', 'where-clause-call-site-diagnostic', 'modular', 'enum-desugar', 'python3-absolute-imports', 'import-relative-signature', 'logging-shim', 'classattr-module-reader', 'classattr-comprehension', 'unpack-length-error', 'cpp-callable-c-signature', 'closure-return-extern', 'coroutine-decl-agreement', 'relative-compiled-module-global', 'imported-main-call', 'closure-symbol-identity', 'cpp-companion-word-slots', 'imported-generator-alias-binding', 'closure-capture-shadows-function', 'codegen-mixed-kind-local', 'linked-list-hash-step1', 'gimple', 'runner', 'modcache', 'selfhost', 'runtimediff',
 
               'reg-conditional-conformance-candidate-diagnostic',
               'interp-tokenizer-oracle',
@@ -5793,9 +5459,8 @@ BUCKETS = {
               # so it already runs in almost every gate — as a dependency
               # rather than as a counted test, which is why an estate failure
               # is a FAIL on a test the tally does not mention.
-'preflight', 'suite-self-test', 'doc-refs', 'doc-refs-ratchet-regress',
-               'formal-doc-truth', 'doc-refs-stale-verdicts',
-               'comprehension-parse-shape',
+'preflight', 'suite-self-test', 'doc-refs', 'formal-doc-truth',
+              'doc-refs-stale-verdicts', 'comprehension-parse-shape',
               # The four cheapest of the eight formal host-module suites, and
               # the only formal BUILD-AND-RUN coverage in the gate. 4-7 s and
               # 0.04-0.06 GB each, against the same two backends the proofs
@@ -5970,11 +5635,6 @@ BUCKETS = {
     # though it will touch it — and, since the classes were assigned from
     # measured peaks, what it touches is bounded by those measurements rather
     # than by the shape the workloads resemble.
-    # The second bootstrap: per-module dylibs built, then used. NOT in `check`
-    # or `gate` (the toy test is in `check`; the two heavy phases are ~25 min
-    # and ~hours). `make bootstrap-dylib`.
-    'bootstrap-dylib': ['bootstrap-dylib-toy', 'bootstrap-dylib-build', 'bootstrap-dylib-use'],
-
     'gate': ['check', 'coroutine', 'stdlib', 'native', 'bootstrap'],
 
     # The 3-stage self-hosting chain and its verification, as a dependency
@@ -6200,13 +5860,7 @@ BUCKETS = {
             # no exemption until 2026-10-06 — the same hole `x86-decode` and the
             # two examples jobs above had. It is the only two-architecture
             # differential over this construct corpus.
-            'formal-x86-parity',
-            # `runtime-fp16-param-x86-64`: the cold x86_64 `fire_runtime.c`
-            # compile that died on `mojo_half_to_bits(__fp16 v)` (dbf65dd72's
-            # `mojo_fp16_param_t` alias is the fix) — the only pin for it, in
-            # no bucket until 2026-12-12. One clang cross-compile on Darwin,
-            # skips elsewhere; in `check` too (see its registration).
-            'runtime-fp16-param-x86-64'],
+            'formal-x86-parity'],
     # The compiled-path async/await and coroutine cluster. It was once ten
     # `expect=`-marked suites registered in NO bucket, so the gate walked past
     # ~69 declared failing cases and reported nothing, and no `expect=` anti-rot
@@ -6303,9 +5957,6 @@ BUCKETS['check'].append('trait-comptime-member-conformance-diagnostic')
 BUCKETS['check'].append('compiler-source-names-bound')
 BUCKETS['check'].append('toplevel-var-global-shadow')
 BUCKETS['check'].append('int64-native-arith')
-# The fp16-parameter pin; its registration above says why `check` (2.1 s, no
-# Lean, no build) as well as `x86`.
-BUCKETS['check'].append('runtime-fp16-param-x86-64')
 
 # A name that is both a bucket and a test would make `suite.py <name>` mean
 # whichever one won the lookup, silently. There is no good reason to want one,
@@ -8171,14 +7822,11 @@ def main(argv=None):
                          'jobs that PASSED and ran >= %gs, then name the jobs '
                          'whose class the ratchet now assigns differently. '
                          'Run nothing else.' % MIN_MEASURED_SECS)
-    ap.add_argument('--run-label', metavar='STR',
-                    help='explicit provenance label for --apply-peaks; if omitted, '
-                         'derived from the log (argv + test count + git HEAD/date)')
     opts = ap.parse_args(argv)
     if opts.jobs < 1:
         ap.error('-j must be >= 1')
     if opts.apply_peaks:
-        return apply_peaks(opts.apply_peaks, dry_run=opts.dry_run, run_label=opts.run_label)
+        return apply_peaks(opts.apply_peaks, dry_run=opts.dry_run)
     if opts.prefix:
         return print_wrapper_prefix(*opts.prefix)
     if opts.list:

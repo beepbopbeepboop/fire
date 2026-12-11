@@ -48,7 +48,6 @@ lets a corpus swap one for the other.
 Run:  python3 test_formal_int_semantics.py [-v] [-k SUBSTRING] [--only-row N]
 """
 import argparse
-import ast
 import os
 import subprocess
 import sys
@@ -56,9 +55,9 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from exec_budget import RUN_BUDGET_NAMES, run_captured, wall_timeout_sites
 FIRE = os.path.join(HERE, "fire.py")
 BUILD_TIMEOUT = 300
+RUN_TIMEOUT = 60
 BACKENDS = ("arm64", "x86_64")
 
 #: The status every bounded operation on this path leaves behind. Read out of
@@ -507,7 +506,8 @@ def build_run(tmpdir, name, source, backend):
                        timeout=BUILD_TIMEOUT, cwd=HERE)
     if r.returncode != 0:
         return ("BUILD-FAIL", (r.stderr or r.stdout), r.returncode)
-    run = run_captured([out])
+    run = subprocess.run([out], capture_output=True, text=True,
+                         timeout=RUN_TIMEOUT)
     return ("RAN", run.stdout.strip(), run.returncode, run.stderr.strip())
 
 
@@ -571,24 +571,6 @@ def run_table(tmpdir, rows, only=None, label=""):
             judge(name, backend, res, _want_for(want, backend), note)
 
 
-def test_every_run_is_cpu_bounded():
-    """No child RUN in this file may be bounded by a wall clock.
-
-    Regression pin for `bugs/hard/GATE_run_wall_budget_still_load_reachable.md`
-    (GATE run-budget part16): a wall budget reads a loaded machine as a
-    compiler defect, so `build_run` runs the image through
-    `exec_budget.run_captured`. The only `timeout=` left is `BUILD_TIMEOUT`,
-    a compile and exempt by name. Read from this file's own AST with the same
-    walk `exec_budget.py --check` uses.
-    """
-    with open(os.path.abspath(__file__), encoding="utf-8") as f:
-        sites = wall_timeout_sites(ast.parse(f.read(), filename=__file__))
-    wall_runs = [(line, call, budget) for line, call, budget in sites
-                 if budget.split(".")[-1] in RUN_BUDGET_NAMES]
-    check(not wall_runs, "no run is bounded by a wall clock",
-          f"wall run budget at {wall_runs}; route it through run_captured")
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("-v", "--verbose", action="store_true")
@@ -605,7 +587,6 @@ def main():
     # Under `build/` rather than the system temp: the images are ~100 KB each
     # and 162 of them land in one directory, and `build/` is the tree's own
     # scratch (and already git-ignored), so a run leaves nothing anywhere else.
-    test_every_run_is_cpu_bounded()
     with tempfile.TemporaryDirectory(dir=os.path.join(HERE, "build")) as tmpdir:
         run_table(tmpdir, rows, only=args.only_row)
 

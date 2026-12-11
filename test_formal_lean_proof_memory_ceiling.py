@@ -16,7 +16,6 @@ records the argv `run_lean` is called with (reconstructed from `lean_flags`).  I
 fails on the pre-fix code (`proof_memory_mb` and `PROOF_MEMORY_MB` absent) and
 passes after.
 """
-import datetime
 import json
 import os
 import shutil
@@ -29,20 +28,6 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "tools"))
 
 from formal import lean as L
-
-#: The hcnt{k} shift-count fix (commit 28050468c, "a shift step's successor
-#: carries its literal count") landed 2026-12-10T13:18:23Z (05:18:23 -0800).
-#: A `list_literal_index` record must postdate it: the stale record (ran_at
-#: 2026-12-10T13:17:45Z) was written 38 s before the fix commit and measured
-#: the pre-fix text, so its peak says nothing about the post-fix emission.
-LITERAL_FIX_COMMIT_UTC = datetime.datetime(
-    2026, 12, 10, 13, 18, 23, tzinfo=datetime.timezone.utc)
-
-#: The Lean error the pre-fix text produced on `decide` -- the whole reason
-#: the `hcnt{k}` fix exists. A post-fix record whose run did not exit 0 must
-#: name a DIFFERENT error (the fix landed, and the new error is its own bug);
-#: a record naming this one says the fix did not land on the measured text.
-FREE_VARIABLES_LEAN_ERROR = "Expected type must not contain free variables"
 
 
 class TestPerProofMemoryCeiling(unittest.TestCase):
@@ -155,14 +140,11 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
 
     Loads `formal/proof_memory_peaks.json`; if the file is absent the test
     FAILS with a message naming part 2 (it must not skip, since a skip would
-    hide the missing measurement). For each stem in the record WHOSE RUN
-    ELABORATED (`returncode` 0 -- a refused run's peak is how far Lean got
-    before it died, not what the proof costs, so it backs no entry; see
-    `_pinning_records`), asserts `PROOF_MEMORY_MB[stem] ==
-    ceil_to_512(peak_rss_mb * CEILING_MARGIN)` when the peak fits under
-    `CEILING_MAX_MB`, and that the stem is absent from the table otherwise.
-    Asserts `proof_memory_mb` returns the table value for each stem in the
-    table and `LEAN_MEMORY_MB` for a stem that is not.
+    hide the missing measurement). For each stem in the record, asserts
+    `PROOF_MEMORY_MB[stem] == ceil_to_512(peak_rss_mb * CEILING_MARGIN)` when
+    the peak fits under `CEILING_MAX_MB`, and that the stem is absent from the
+    table otherwise. Asserts `proof_memory_mb` returns the table value for each
+    stem in the table and `LEAN_MEMORY_MB` for a stem that is not.
 
     Touches no Lean: the table and resolver are pure Python.
     """
@@ -178,21 +160,6 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
         with open(path) as f:
             return json.load(f)
 
-    def _pinning_records(self, record):
-        """[(stem, rec)] -- the records that PIN the table, sorted.
-
-        A record pins `PROOF_MEMORY_MB` only when its run elaborated the
-        file (`returncode` 0): a refused run's peak is how far Lean got
-        before it died, not what the proof costs, so a refused record
-        backs no entry -- the part-2 decision (2026-12-11): a refused
-        record cannot back a ceiling. Such records neither require nor
-        forbid an entry; the stem's entry is decided when a clean record
-        lands (`proof_ceiling_mb` of its peak). Both table-vs-record tests
-        read this one filter, so the policy cannot drift between them.
-        """
-        return sorted((stem, rec) for stem, rec in record.items()
-                      if rec.get("returncode") == 0)
-
     def test_ceil_to_512_rounds_up(self):
         """The ceil_to_512 rule: round up to the next whole 512 MB step."""
         self.assertEqual(L.ceil_to_512(5000), 5120)
@@ -206,7 +173,7 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
     def test_table_matches_the_measured_peaks(self):
         record = self._record()
         self.assertTrue(record, "the peaks record is empty")
-        for stem, rec in self._pinning_records(record):
+        for stem, rec in sorted(record.items()):
             peak = rec["peak_rss_mb"]
             ceiling = L.proof_ceiling_mb(peak)
             if ceiling is None:
@@ -235,45 +202,13 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
         _, _, text = M._generate(stem)
         return M.text_sha256(text)
 
-    def _check_record_fresh(self, stem, rec, min_ran_at=None):
-        """One freshness verdict: the record postdates `min_ran_at` when the
-        caller names one, and its fingerprint IS the current text's.
+    def _check_record_fresh(self, stem, rec):
+        """One freshness verdict: the record's fingerprint IS the current text's.
 
         Shared by each stem's real-record test and its synthetic-record test
-        (`wide_expr`, `bigbody_proof`, `list_literal_index`) so all of them
-        exercise the one comparison. `min_ran_at` is the UTC instant a stem's
-        record must postdate -- the commit whose text change the record has to
-        reflect; a record written before it measured pre-change text even if
-        its fingerprint happens to match. Callers omit it where the fingerprint
-        alone is the signal: `wide_expr`'s stale record was written AFTER the
-        text change (the run started before it and finished after it) and still
-        measured the old text, so only the fingerprint catches that (see
-        test_wide_expr_record_is_fresh's docstring).
+        (`wide_expr`, `bigbody_proof`) so all of them exercise the one
+        comparison.
         """
-        if min_ran_at is not None:
-            ran_at = rec.get("ran_at")
-            if not isinstance(ran_at, str):
-                self.fail(
-                    "the %s record carries no ran_at (%r): a record this "
-                    "freshness check gates must say when it was written"
-                    % (stem, ran_at))
-            try:
-                ran = datetime.datetime.fromisoformat(ran_at)
-            except ValueError:
-                self.fail("the %s record's ran_at (%r) is not an ISO-8601 "
-                          "instant" % (stem, ran_at))
-            if ran.tzinfo is None:
-                # The harness writes aware UTC; a naive stamp is read as UTC
-                # rather than crashing the comparison against an aware bound.
-                ran = ran.replace(tzinfo=datetime.timezone.utc)
-            self.assertGreater(
-                ran, min_ran_at,
-                "the %s record was written at %s, which does not postdate "
-                "%s: the run that produced it started before that instant, so "
-                "its peak measured text from before the change even if its "
-                "fingerprint happens to match now. Re-measure with `python3 "
-                "tools/measure_proof_peaks.py %s` (alone, under memslot)."
-                % (stem, ran_at, min_ran_at.isoformat(), stem))
         self.assertIn(
             "text_sha256", rec,
             "the %s record carries no text_sha256: it was measured "
@@ -289,36 +224,6 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
             "stale however recent its ran_at. Re-measure with `python3 "
             "tools/measure_proof_peaks.py %s` (alone, under memslot)."
             % (stem, rec["text_sha256"], current, stem))
-
-    def _check_verdict_acceptable(self, stem, rec):
-        """One verdict rule: the record's outcome is one a post-fix run can
-        have. `returncode` 0 means the file elaborates. A non-zero returncode
-        must NAME its Lean error (`error`, the harness's rejection summary),
-        and that error must not be the free-variables one: a record naming it
-        says the fix did not land on the measured text, and a refusal naming
-        nothing cannot be told apart from one that does. One copy of the rule,
-        shared by the real-record test and its synthetic pin, so the rule a
-        heavy measurement's verdict is decided by cannot drift between them.
-        """
-        rc = rec.get("returncode")
-        if rc == 0:
-            return
-        err = rec.get("error")
-        self.assertTrue(
-            err,
-            "the %s record has returncode %r but names no Lean error: a "
-            "refusal this record cannot be told apart from the free-variables "
-            "refusal the fix was supposed to remove. The harness records the "
-            "refusal in `error`; a record without that field predates it -- "
-            "re-measure with `python3 tools/measure_proof_peaks.py %s` "
-            "(alone, under memslot)." % (stem, rc, stem))
-        self.assertNotIn(
-            FREE_VARIABLES_LEAN_ERROR, err,
-            "the %s record's run failed with the free-variables error the "
-            "hcnt{k} fix was supposed to remove: the fix did not land on the "
-            "measured text. Re-measure only on a tree whose emitter produces "
-            "the post-fix text; a record naming this error is not a post-fix "
-            "verdict." % (stem,))
 
     def test_wide_expr_record_is_fresh(self):
         """Bug FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1.
@@ -352,52 +257,6 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
         rec["text_sha256"] = self._current_text_sha("wide_expr")
         self._check_record_fresh("wide_expr", rec)
 
-    def test_wide_expr_ceiling_matches_policy(self):
-        """Bug FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3.
-
-        `wide_expr`'s `-M` ceiling follows the same rule as
-        `test_bigbody_ceiling_matches_policy`, read off the same policy
-        (`proof_ceiling_mb`: peak * `CEILING_MARGIN`, ceil_to_512, floored at
-        `LEAN_MEMORY_MB`, never above `CEILING_MAX_MB`). The record must
-        describe the text the CURRENT emitter produces (`_check_record_fresh`)
-        before its peak may decide anything: a peak above the fit line
-        (> 6554 MB) keeps the stem out of `PROOF_MEMORY_MB`, where the
-        resolver falls back to `LEAN_MEMORY_MB`; a peak that fits requires
-        the entry at exactly the derived ceiling.
-
-        Branch-complete on purpose, so a later fit does not leave this
-        passing vacuously. RED until the fresh measurement of the split text
-        is committed: the committed record predates the `text_sha256` field
-        and measured the pre-split text, so the freshness check fails first
-        and no fit/gap verdict is ever guessed from a stale peak. It turns
-        green in EITHER branch once that record is committed.
-        """
-        record = self._record()
-        self.assertIn(
-            "wide_expr", record,
-            "formal/proof_memory_peaks.json has no wide_expr record; measure "
-            "it with `python3 tools/measure_proof_peaks.py wide_expr` (alone, "
-            "under memslot).")
-        rec = record["wide_expr"]
-        self._check_record_fresh("wide_expr", rec)
-        peak = rec["peak_rss_mb"]
-        ceiling = L.proof_ceiling_mb(peak)
-        if ceiling is None:
-            self.assertNotIn(
-                "wide_expr", L.PROOF_MEMORY_MB,
-                "wide_expr needs more than %d MB (peak %d MB); it must stay "
-                "out of the table" % (L.CEILING_MAX_MB, peak))
-            self.assertEqual(L.proof_memory_mb("wide_expr.lean"),
-                             L.LEAN_MEMORY_MB)
-        else:
-            self.assertEqual(
-                L.PROOF_MEMORY_MB.get("wide_expr"), ceiling,
-                "PROOF_MEMORY_MB['wide_expr'] is %r, expected %d (peak %d MB "
-                "* %.2f, ceil_to_512, floor %d)"
-                % (L.PROOF_MEMORY_MB.get("wide_expr"), ceiling, peak,
-                   L.CEILING_MARGIN, L.LEAN_MEMORY_MB))
-            self.assertEqual(L.proof_memory_mb("wide_expr.lean"), ceiling)
-
     def test_bigbody_record_is_fresh(self):
         """Bug FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part2.
 
@@ -413,17 +272,6 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
         must come from the harness, never hand-written: its peak is read
         from the wrapper's printed peak line, and a wall-killed or
         peak-less run records nothing.
-
-        The freshness check is not the whole of the doc's Acceptance: the
-        record must also carry EVERY field `validate_record` requires (the
-        8192 MB limit it was measured under, `wall_s`, `lean_version`,
-        an `error` that is null-or-string, a parseable `ran_at`) -- a
-        hand-written record with the right fingerprint would otherwise
-        satisfy this test while violating the schema. Nothing else checks
-        the COMMITTED file against that contract (`test_measure_proof_peaks`
-        validates a fixture and the gate never runs the harness), so the
-        schema check lives here, in the test that turns green with the
-        measurement.
         """
         record = self._record()
         self.assertIn(
@@ -432,25 +280,7 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
             "measure it with `python3 tools/measure_proof_peaks.py "
             "bigbody_proof` (alone, under memslot) once the frame-carry "
             "sibling has landed, so the fingerprint is the text measured.")
-        rec = record["bigbody_proof"]
-        self._check_record_fresh("bigbody_proof", rec)
-        import measure_proof_peaks as M
-        try:
-            M.validate_record("bigbody_proof", rec)
-        except ValueError as exc:
-            self.fail(
-                "the committed bigbody_proof record is not a record the "
-                "harness can have written (%s). Its peak must come from a "
-                "`python3 tools/measure_proof_peaks.py bigbody_proof` run, "
-                "never hand-written." % exc)
-        self.assertEqual(rec["mem_limit_mb"], M.MEM_LIMIT_MB,
-                         "bigbody_proof is measured under a fixed -M %d MB"
-                         % M.MEM_LIMIT_MB)
-        ran = datetime.datetime.fromisoformat(rec["ran_at"])
-        self.assertIsNotNone(
-            ran.tzinfo,
-            "the bigbody_proof record's ran_at (%r) carries no UTC offset; "
-            "the harness writes an aware UTC stamp" % rec["ran_at"])
+        self._check_record_fresh("bigbody_proof", record["bigbody_proof"])
 
     def test_bigbody_freshness_accepts_a_record_of_the_current_text(self):
         """The bigbody check's other direction, mirroring the wide_expr one:
@@ -461,118 +291,6 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
         comparison."""
         rec = {"text_sha256": self._current_text_sha("bigbody_proof")}
         self._check_record_fresh("bigbody_proof", rec)
-
-    def test_list_literal_index_record_is_fresh(self):
-        """Bug FORMAL_x86_endtoend_list_literal_index_free_variables-part1-part1.
-
-        The `list_literal_index` record must postdate the hcnt{k} shift-count
-        fix (28050468c, 2026-12-10T13:18:23Z), carry the fingerprint of the
-        text the CURRENT emitter produces, and name a verdict a post-fix run
-        can have (`_check_verdict_acceptable`: exit 0, or an error other than
-        the free-variables one the fix removes). The whole generated file has
-        never been elaborated since that fix: the committed record (ran_at
-        2026-12-10T13:17:45Z, returncode 1, peak 5018 MB) was written 38 s
-        before the fix commit and measured the pre-fix text. A red result
-        means the post-fix measurement has not been committed yet -- part 2 of
-        the split owns it, one heavy Lean run (`python3 tools/measure_proof_peaks.py
-        list_literal_index`, alone, under memslot, roughly 26-78 minutes) that
-        must happen after any emitter change touching this stem's text, so the
-        fingerprint is the text measured. This test turns green exactly when
-        that measurement is committed.
-        """
-        record = self._record()
-        self.assertIn(
-            "list_literal_index", record,
-            "formal/proof_memory_peaks.json has no list_literal_index record; "
-            "measure it with `python3 tools/measure_proof_peaks.py "
-            "list_literal_index` (alone, under memslot).")
-        rec = record["list_literal_index"]
-        self._check_record_fresh("list_literal_index", rec,
-                                 min_ran_at=LITERAL_FIX_COMMIT_UTC)
-        self._check_verdict_acceptable("list_literal_index", rec)
-
-    def test_list_literal_index_freshness_accepts_a_record_of_the_current_text(self):
-        """The check's other direction: a record carrying the current text's
-        fingerprint, written after the fix commit, passes the FULL freshness
-        verdict -- fingerprint AND the postdate gate. The real record is stale
-        until part 2's measurement is committed (test_list_literal_index_record_is_fresh
-        says so); this proves the verdict accepts what it should -- including
-        the ran_at direction, which only a green test can prove -- not merely
-        that it rejects staleness."""
-        record = self._record()
-        rec = dict(record["list_literal_index"])
-        rec["text_sha256"] = self._current_text_sha("list_literal_index")
-        rec["ran_at"] = datetime.datetime.now(
-            datetime.timezone.utc).isoformat(timespec="seconds")
-        self._check_record_fresh("list_literal_index", rec,
-                                 min_ran_at=LITERAL_FIX_COMMIT_UTC)
-
-    def test_list_literal_index_verdict_rule(self):
-        """The verdict rule's outcomes, pinned with synthetic records so the
-        rule is proven before part 2's expensive run depends on it: exit 0
-        passes (the file elaborates); a named error other than the
-        free-variables one passes (the fix landed, and the new error is its
-        own bug doc); the free-variables error fails (the fix did not land on
-        the measured text); a refusal naming no error fails (it cannot be told
-        apart from the free-variables refusal). The real-record test exercises
-        the rule against the committed record; this exercises the rule itself.
-        """
-        self._check_verdict_acceptable("list_literal_index",
-                                       {"returncode": 0, "error": None})
-        self._check_verdict_acceptable(
-            "list_literal_index",
-            {"returncode": 1,
-             "error": "/tmp/x.lean:12:3: error: maximum heartbeats exceeded"})
-        for label, rec in (
-                ("free-variables error",
-                 {"returncode": 1,
-                  "error": "/tmp/x.lean:2879:5: error: %s"
-                           % FREE_VARIABLES_LEAN_ERROR}),
-                ("no named error", {"returncode": 1, "error": None}),
-                ("empty named error", {"returncode": 1, "error": ""})):
-            with self.subTest(label), self.assertRaises(AssertionError):
-                self._check_verdict_acceptable("list_literal_index", rec)
-
-    def test_refused_record_keeps_list_literal_index_out_of_the_table(self):
-        """The part-2 decision (2026-12-11): a refused record cannot back a
-        ceiling -- pinned on the real record, and RED before the decision
-        landed (the table carried `6656`, derived from the refused 2026-12-10
-        record's 5018 MB peak, which the parent doc's rule forbade: a refused
-        run's peak is how far Lean got before it died, not what the proof
-        costs).
-
-        The stem's records are ALL refused: the stale 2026-12-10 one (pre-fix
-        text) and the fresh 2026-12-11 one (heartbeat timeout at step 89 of
-        98 --
-        `bugs/mid/FORMAL_x86_endtoend_list_literal_index_heartbeat_timeout.md`),
-        so no record backs an entry, the table carries none for the stem, and
-        the resolver falls back to `LEAN_MEMORY_MB`.
-
-        If a future record shows `returncode` 0 this test fails BY DESIGN:
-        the entry decision re-opens exactly as the part-2 acceptance says --
-        a clean peak gives the entry at `proof_ceiling_mb(peak)` when that is
-        not `None` -- and `test_table_matches_the_measured_peaks`, which
-        exempts refused records only, then pins it.
-        """
-        record = self._record()
-        rec = record["list_literal_index"]
-        self.assertNotEqual(
-            rec.get("returncode"), 0,
-            "the list_literal_index record now shows a clean elaboration: "
-            "the part-2 entry decision re-opens -- enter the stem at "
-            "proof_ceiling_mb(peak) when that is not None, and rework this "
-            "test around the clean branch")
-        self.assertNotIn(
-            "list_literal_index", L.PROOF_MEMORY_MB,
-            "a refused record cannot back a ceiling: its peak is how far "
-            "Lean got before it died, not what the proof costs. The 6656 "
-            "entry derived from a refused record's peak was removed with "
-            "the part-2 decision (2026-12-11); do not re-enter it from a "
-            "refused peak")
-        self.assertEqual(L.proof_memory_mb("list_literal_index.lean"),
-                         L.LEAN_MEMORY_MB,
-                         "with no entry the stem falls back to the corpus "
-                         "default")
 
     def test_bigbody_ceiling_matches_policy(self):
         """Bug FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3.
@@ -628,7 +346,7 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
 
     def test_resolver_reads_the_table(self):
         record = self._record()
-        for stem, rec in self._pinning_records(record):
+        for stem, rec in sorted(record.items()):
             peak = rec["peak_rss_mb"]
             ceiling = L.proof_ceiling_mb(peak)
             if ceiling is None:

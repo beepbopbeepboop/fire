@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Regression: a str holding a NUL character keeps its length and its bytes on the compiled path.
 
-bugs/hard/GIR_selfhost_worklist-part5.md (2026-12-10): a `str` is a NUL-terminated
+bugs/mid/GIR_selfhost_worklist-part5.md (2026-12-10): a `str` is a NUL-terminated
 `char *`, so the literal `"\\x00"` was emitted as an empty C string and every
 reader (`len`, `repr`, `print`) stopped at the NUL. `repr("\\x00")` had been
 special-cased at compile time with a fold that only covered the literal

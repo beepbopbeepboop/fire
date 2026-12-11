@@ -47,7 +47,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from exec_budget import BUILD_TIMEOUT, BudgetExceeded, run_captured
+from exec_budget import BUILD_TIMEOUT, RUN_TIMEOUT
 
 ROOT = Path(__file__).resolve().parent
 
@@ -136,8 +136,9 @@ def _device_missing() -> list[str]:
     if shutil.which("nvidia-smi") is None:
         return ["nvidia-smi is not on PATH"]
     try:
-        r = run_captured(["nvidia-smi", "-L"])
-    except (OSError, BudgetExceeded) as e:
+        r = subprocess.run(["nvidia-smi", "-L"], capture_output=True, text=True,
+                              timeout=RUN_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired) as e:
         return [f"nvidia-smi failed to run ({e})"]
     if r.returncode != 0 or "GPU" not in r.stdout:
         return [f"nvidia-smi reports no device (exit {r.returncode})"]
@@ -202,7 +203,8 @@ class NvidiaRunOnCudaMachineTest(unittest.TestCase):
                          BUILD_TIMEOUT)
             self.assertEqual(r.returncode, 0, msg=(r.stdout + r.stderr)[-4000:])
 
-            run = run_captured([str(binary)])
+            run = subprocess.run([str(binary)], capture_output=True, text=True,
+                                 timeout=RUN_TIMEOUT)
             self.assertEqual(run.returncode, 0, msg=run.stderr[-4000:])
 
             lines = run.stdout.strip().splitlines()

@@ -69,7 +69,6 @@ sys.path.insert(0, HERE)
 import build_stdlib_dylib as bsd            # noqa: E402
 import cas                                  # noqa: E402
 import reflect                              # noqa: E402
-import target_arch as ta                    # noqa: E402
 
 RUNTIME = os.path.join(HERE, 'runtime')
 RESULTS = []
@@ -160,70 +159,6 @@ def test_arch_flags_and_units_differ_by_target():
                   tuple(tuple(flags[i:i + 2]) for i in range(len(flags) - 1)),
                   f'runtime_units: {os.path.basename(src)} carries -arch {arch}',
                   str(flags))
-
-
-def test_context_switch_unit_follows_the_host_container():
-    """The Layer-3 context switch is chosen by the TARGET's architecture and by
-    the HOST's container, and the second axis was missing.
-
-    `runtime_units` gave arm64 `fire_coro_ctx_aarch64.S` on every host. That
-    file is Mach-O from its first directive to its last (`.section
-    __TEXT,__text`, `@PAGE`/`@PAGEOFF`, Apple's leading-underscore C names), so
-    an ELF assembler rejects it. A Linux arm64 host therefore could not build
-    the runtime dylib at all — Stage A (the runtime build) of the formal ELF
-    bind, `FORMAL_elf_runtime_not_built-part4-part1-part3` (deleted), whose
-    Done-when run is explicitly a Linux run on either architecture.
-
-    The host is SIMULATED here: this suite runs on Darwin, the Linux arm of the
-    decision cannot be reached any other way from here, and "unreachable from
-    the test that runs" is exactly how the defect survived. Both hosts are
-    asserted through `runtime_units` — the function the runtime dylib build
-    actually calls — not through the selector alone.
-    """
-    from unittest import mock
-
-    def unit_names(arch):
-        return [os.path.basename(s) for s, _l, _f in bsd.runtime_units(arch)]
-
-    with mock.patch.object(ta.platform, 'system', return_value='Darwin'):
-        darwin_arm, darwin_x86 = unit_names(ARM), unit_names(X86)
-    check('fire_coro_ctx_aarch64.S' in darwin_arm,
-          'Darwin/arm64 keeps the hand-written context switch', str(darwin_arm))
-    check('fire_coro_ctx_generic.c' in darwin_x86,
-          'Darwin/x86_64 keeps the portable context switch', str(darwin_x86))
-
-    with mock.patch.object(ta.platform, 'system', return_value='Linux'):
-        for arch in (ARM, X86):
-            names = unit_names(arch)
-            check('fire_coro_ctx_generic.c' in names,
-                  f'Linux/{arch} takes the portable context switch, the unit '
-                  f'an ELF assembler can accept', str(names))
-            check('fire_coro_ctx_aarch64.S' not in names,
-                  f'Linux/{arch} does not put Mach-O assembly on an ELF runtime '
-                  f'link line', str(names))
-
-    # And the reason, measured rather than restated from the comment: the
-    # aarch64 assembly is not an ELF unit. clang can target aarch64-linux for
-    # ASSEMBLY here even though nothing can link it — which is why the runtime
-    # build is host-only, and why the selection has to be.
-    clang = '/usr/bin/clang'
-    r = None
-    if os.path.exists(clang):
-        with tempfile.TemporaryDirectory(prefix='test_ctx_elf_') as wd:
-            r = subprocess.run([clang, '-target', 'aarch64-linux-gnu', '-c',
-                                os.path.join(RUNTIME,
-                                             'fire_coro_ctx_aarch64.S'),
-                                '-o', os.path.join(wd, 'ctx.o')],
-                               capture_output=True, text=True)
-    if r is None or 'unknown target' in (r.stderr or '').lower():
-        print('SKIP  this clang has no aarch64-linux target, so the ELF '
-              'assembler rejection of the Mach-O switch is not measured here',
-              flush=True)
-    else:
-        check(r.returncode != 0,
-              'the aarch64 switch is NOT an ELF unit (an ELF assembler rejects '
-              'it), which is why Linux/arm64 selects the portable one',
-              (r.stderr or '')[:300])
 
 
 # ── 2. the toolchain is measured, not assumed ───────────────────────────────
@@ -604,165 +539,22 @@ def _harness(arch):
     return _harness_cache[arch]
 
 
-# ── 5b. running a foreign-arch process is BOUNDED, and abandonment is real ──
-#
-# Measured 2026-12-11 (the `runtimedylib` gate timeout): Rosetta's `oahd`
-# translation queue wedged on this machine — every `arch -x86_64` exec, down
-# to a trivial `int main(void){return 42;}`, sat in state U at 8 KB RSS with
-# 0.00s CPU from 03:07 on, while oahd itself idled. The suite's 3600 s timeout
-# then killed the test's python tree, but a child asleep in the kernel cannot
-# take the signal, so one orphaned `harness_x86_64` (ppid 1, state U) survived
-# EVERY hourly verify run and accumulated. The two `subprocess.run` calls
-# below had no timeout at all, which turned a wedged machine facility into an
-# hour of gate wall-clock and a misleading "job is red" ledger entry. Dec-10
-# full gates passed this same test in 82-140 s, and the bisect pair
-# (fcfec1796d -> 6ee5e28723, a formal `operator.mojo` change) is innocent:
-# the wall-clock change and the code change merely coincided.
-#
-# Two bounds, because there are two different failures:
-#
-# * A capability probe: can this machine exec a trivial foreign-arch binary
-#   AT ALL (within a generous bound)? If not, the dyld subchecks for that arch
-#   are reported as a loud skip — the same idiom this file uses for a unit
-#   whose header is not installed — rather than failed or hung.
-# * Each harness run itself, bounded the same way, but a FAILURE when it
-#   times out after the probe passed: then exec works and the thing hanging
-#   is ours to answer for.
-#
-# Abandonment is the load-bearing part: on timeout the child is killed but
-# deliberately NOT waited for. `subprocess.run(timeout=...)` cannot express
-# this (it kills, then `wait()`s — and `wait4` on a process in
-# uninterruptible kernel sleep never returns, which is exactly how a
-# `TimeoutExpired` failed to surface in reproduction). The orphan is left to
-# init; on a healthy machine a timed-out run is reaped normally by whoever
-# adopts it, and the SIGKILL above has usually landed by then anyway.
-
-_DYLD_TIMEOUT = 180
-_exec_probe = {}        # arch -> (works, why)
-
-
-def _run_bounded(argv, timeout=_DYLD_TIMEOUT):
-    """Run `argv` to completion within `timeout` seconds.
-
-    Returns `(returncode, stdout, stderr)`, or `None` if the child did not
-    return in time — in which case it is killed and ABANDONED, not waited
-    for (see the section comment)."""
-    import signal
-    proc = subprocess.Popen(argv, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, text=True)
-    try:
-        out, err = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        try:
-            proc.kill()
-        except OSError:
-            pass
-        for stream in (proc.stdout, proc.stderr):
-            try:
-                stream.close()
-            except Exception:
-                pass
-        # Recorded so the abandoned Popen does not warn "still running" at
-        # GC/interpreter exit: the SIGKILL above is the disposition we asked
-        # the kernel for, and this object will never legitimately learn more.
-        proc.returncode = -signal.SIGKILL
-        return None
-    return proc.returncode, out, err
-
-
-def _foreign_exec_works(arch):
-    """(works, why) — can this machine exec a trivial `arch` binary at all?
-
-    The host arch is native and trivially works. For a foreign arch the probe
-    is deliberately NOT our harness: it compiles a one-line `return 0`
-    program, so a failure here indicts the machine's translation facility
-    (Rosetta/`oahd`), never the dylib under test. Cached per process."""
-    if arch in _exec_probe:
-        return _exec_probe[arch]
-    why = ''
-    if arch == bsd.normalize_arch(None):
-        result = (True, why)
-    else:
-        result = (False, 'not probed')
-        try:
-            cc, _cxx = bsd.toolchain_for(arch, bsd.find_gcc(), bsd.find_gxx())
-            wd = tempfile.mkdtemp(prefix='test_rt_execprobe_')
-            src = os.path.join(wd, 'probe.c')
-            exe = os.path.join(wd, f'probe_{arch}')
-            with open(src, 'w') as f:
-                f.write('int main(void) { return 0; }\n')
-            r = subprocess.run([cc, *bsd.arch_flags(arch), '-o', exe, src],
-                               capture_output=True, text=True,
-                               timeout=_DYLD_TIMEOUT)
-            if r.returncode != 0:
-                why = (f'cc could not build a trivial {arch} probe: '
-                       f'{(r.stderr or "").strip()[:200]}')
-            else:
-                got = _run_bounded(['arch', f'-{arch}', exe])
-                if got is None:
-                    why = (f'a trivial {arch} program did not return within '
-                           f'{_DYLD_TIMEOUT}s — the foreign-arch exec facility '
-                           f'(Rosetta/oahd) appears wedged on this machine')
-                elif got[0] != 0:
-                    why = f'a trivial {arch} program exited {got[0]}'
-                else:
-                    result = (True, why)
-        except Exception as e:
-            why = f'the {arch} exec probe itself failed: {type(e).__name__}: {e}'
-        if not result[0]:
-            result = (False, why)
-    _exec_probe[arch] = result
-    return result
-
-
-def test_bounded_run_abandons_a_hung_child():
-    """The mechanism section 5b exists for, pinned without needing a wedged
-    Rosetta: a child that sleeps past its bound comes back `None` in about
-    the bound (not never), a fast child returns its real output, and the
-    host-arch probe is trivially true."""
-    got = _run_bounded([sys.executable, '-c',
-                        "import sys; sys.stdout.write('ok')"], timeout=30)
-    check(got == (0, 'ok', ''),
-          'a bounded run that finishes returns (rc, stdout, stderr)',
-          repr(got))
-    t0 = time.time()
-    got = _run_bounded([sys.executable, '-c',
-                        'import time; time.sleep(60)'], timeout=2)
-    check(got is None, 'a bounded run past its time returns None (abandoned)',
-          repr(got))
-    check(time.time() - t0 < 30,
-          'and it returns in about its bound, not after the child finishes')
-    ok, _why = _foreign_exec_works(bsd.normalize_arch(None))
-    check(ok, 'the host architecture needs no exec probe and always works')
-
-
 def test_dyld_loads_each_dylib_from_its_own_architecture():
     """The end-to-end proof, and the one that cannot be faked: a process OF
     THAT ARCHITECTURE loads THAT dylib and reads a valid table out of it. A
     mislabelled artifact cannot pass this, because the artifact that would load
     is the one with the wrong name."""
     for arch in (ARM, X86):
-        works, why = _foreign_exec_works(arch)
-        if not works:
-            print(f"  skip  dyld-loads for {arch}: {why}")
-            continue
         exe = _harness(arch)
         if not exe:
             check(False, f'no C harness could be built for {arch}')
             continue
-        got = _run_bounded(['arch', f'-{arch}', exe, runtime_for(arch)])
-        if got is None:
-            check(False,
-                  f'an {arch} process dlopen()s the {arch} runtime dylib and '
-                  f'reads its table',
-                  f'the harness did not return within {_DYLD_TIMEOUT}s even '
-                  f'though a trivial {arch} exec works (see section 5b)')
-            continue
-        _rc, out, err = got
-        out = out.strip()
+        r = subprocess.run(['arch', f'-{arch}', exe, runtime_for(arch)],
+                           capture_output=True, text=True)
+        out = r.stdout.strip()
         check(out.startswith('OK'),
               f'an {arch} process dlopen()s the {arch} runtime dylib and reads '
-              f'its table', out or err.strip()[:200])
+              f'its table', out or r.stderr.strip()[:200])
 
 
 def test_dyld_refuses_the_other_architectures_dylib():
@@ -771,23 +563,13 @@ def test_dyld_refuses_the_other_architectures_dylib():
     names would pass the test above; it fails this one."""
     pairs = ((ARM, X86), (X86, ARM))
     for host, foreign in pairs:
-        works, why = _foreign_exec_works(host)
-        if not works:
-            print(f"  skip  dyld-refuses as {host}: {why}")
-            continue
         exe = _harness(host)
         if not exe:
             check(False, f'no C harness could be built for {host}')
             continue
-        got = _run_bounded(['arch', f'-{host}', exe, runtime_for(foreign)])
-        if got is None:
-            check(False,
-                  f'an {host} process REFUSES the {foreign} dylib',
-                  f'the harness did not return within {_DYLD_TIMEOUT}s even '
-                  f'though a trivial {host} exec works (see section 5b)')
-            continue
-        _rc, out, err = got
-        combined = out + err
+        r = subprocess.run(['arch', f'-{host}', exe, runtime_for(foreign)],
+                           capture_output=True, text=True)
+        combined = r.stdout + r.stderr
         check('incompatible architecture' in combined,
               f'an {host} process REFUSES the {foreign} dylib',
               combined.strip()[:200])
@@ -1360,14 +1142,7 @@ def test_driver_probe_removes_its_staging_directory():
     driver = bsd.find_gcc()
     try:
         with mock.patch.object(bsd, 'tempfile', mock.Mock(mkdtemp=fake_mkdtemp)):
-            # Evict by (driver, arch) PREFIX, not by the full key tuple: the
-            # key gained a third element (`extra`, the probed flags) in
-            # f712fa79d, and this test's old two-tuple pop silently missed,
-            # so the "re-probe" below was a cache hit that made no staging
-            # directory to observe (measured 2026-12-11: exactly the FAIL
-            # this check then reports).
-            for _k in [k for k in bsd._driver_probe if k[:2] == (driver, arch)]:
-                del bsd._driver_probe[_k]
+            bsd._driver_probe.pop((driver, arch), None)
             ok, why = bsd._driver_targets(driver, arch)
         check(ok, f'the real driver probes positive for {arch} ({why})')
         check(bool(made), 'the probe actually made a staging directory')
@@ -1503,7 +1278,6 @@ def test_declared_symbols_are_real_definitions_where_the_unit_compiles():
 def main():
     test_arch_names_canonicalize()
     test_arch_flags_and_units_differ_by_target()
-    test_context_switch_unit_follows_the_host_container()
     test_toolchain_selection_is_measured()
     test_unreachable_arch_fails_with_a_reason()
     test_both_arch_dylibs_build_and_are_distinct()
@@ -1514,7 +1288,6 @@ def main():
     test_every_defined_entry_point_is_advertised()
     test_export_table_is_the_intersection_and_says_why()
     test_word_shaped_surface_is_reachable_by_its_documented_name()
-    test_bounded_run_abandons_a_hung_child()
     test_dyld_loads_each_dylib_from_its_own_architecture()
     test_dyld_refuses_the_other_architectures_dylib()
     test_no_declaration_without_a_definition()

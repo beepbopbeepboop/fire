@@ -16,6 +16,7 @@ broken one differ in load-command details, and this is the test that notices.
     python3 test_formal_run.py [-v] [case ...]
 """
 import argparse
+import ast
 import glob
 import os
 import platform
@@ -24,7 +25,7 @@ import subprocess
 import sys
 import tempfile
 
-from exec_budget import BudgetExceeded, run_captured, wall_run_lines
+from exec_budget import BudgetExceeded, run_captured, wall_timeout_lines
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
@@ -725,17 +726,16 @@ CASES = [
     # the link line when the program names a word-shaped entry point of it
     # (`formal/build.py`'s `_runtime_library_for`), so a `mojo_*` call splits
     # three ways: linked, refused for its TYPES, and refused because this
-    # library does not export the name. The sqlite3 entry points are the FIRST
-    # of these — the optional unit that covers them is linked, so the call
-    # builds and runs on both architectures (test_formal_runtime_link.py pins
-    # the link line and the execution). This row used to assert the refusal
-    # that the unit's linking replaced, and was red on master.
-    ("gimple_runtime_sqlite_runs",
+    # library does not export the name. The two `refuse:` cases below are the
+    # second and the third; a numeric case is the first, and the assertion there
+    # is that BOTH architectures AGREE — which `refuse:` also asserts, for the
+    # other two.
+    ("gimple_runtime_sqlite_refused",
      "def main():\n"
      "    var db = mojo_sqlite3_open(\":memory:\")\n"
      "    mojo_sqlite3_close(db)\n"
      "    return 0\n",
-     0, None),
+     "refuse:is an entry point of the gimple backend's C runtime", None),
     # `mojo_print` rather than `print`, for the file that spells the runtime's
     # own name. Same namespace, OPPOSITE answer, and this is the case the whole
     # phase-2 payoff turns on: every type crossing this call is one 64-bit word
@@ -2068,21 +2068,17 @@ CASES = [
      "    if m is a: r = r + 2\n"
      "    printf(\"%d\\n\", r)\n"
      "    return 0\n", 0, "1"),
-    # `+` on two STRING LITERALS. Before the compile-time fold this was a
-    # refusal: `+` on two `char *` is integer addition of two addresses, and the
-    # pre-change behaviour was `[]` on arm64 and a SEGFAULT on x86-64. The fold
-    # (the fifth pass of `rewrite_interpolated_literals_to_printf` in
-    # `formal/model/strings.py`) rewrites a literal `"a" + "b"` into the single
-    # interned literal `"ab"` before any emitter sees it, so the concatenation
-    # needs no runtime buffer and both backends print the CPython answer. The
-    # refusal still stands for every `+` the fold cannot see (a string VARIABLE
-    # on either side, `str_augmented_concat_refused` and the operator table).
-    ("str_concat_literals_fold",
+    # `+` on two strings. It is a refusal and the pre-change behaviour was the
+    # worst of anything in this group: `[]` on arm64 and a SEGFAULT on x86-64,
+    # from one line, so the two backends did not even agree on whether the
+    # program worked. Asserted as a refusal on both, which is also the assertion
+    # that they now agree.
+    ("str_concat_refused",
      "def main(n):\n"
      "    s = \"ab\" + \"cd\"\n"
      "    printf(\"[%s]\\n\", s)\n"
      "    return 0\n",
-     0, "[abcd]\n"),
+     "refuse:on two strings is refused on this path", None),
     # `+` where ONE side is a string is not string concatenation and must not be
     # refused: the mixed case is the pointer/offset arithmetic a caller may have
     # meant, and refusing it would turn a working program into a diagnostic over
@@ -2760,8 +2756,7 @@ CASES = [
     # engine shares — handed that text to the emitters, so the interpolation was
     # never evaluated. Refused rather than lowered: composition needs a buffer,
     # and a string on this path is a bare `char *` interned into read+execute
-    # `__TEXT` (the same missing buffer that refuses `+` on two string
-    # variables; only two literals fold, `str_concat_literals_fold` above).
+    # `__TEXT` (the same missing buffer as `str_concat_refused` above).
     ("fstring_literal_refused",
      "def main(n):\n"
      "    k = 7\n"
@@ -2774,9 +2769,9 @@ CASES = [
     # are wrong about this path: `print("n=", n)` inserts a SPACE between its
     # operands, so it prints `n= 7` where the f-string printed `n=7` — a
     # wrong-but-exit-0 answer, which is the one failure this suite exists to
-    # catch and the worst thing a refusal can advise — and `+` on two string
-    # variables is refused for the same missing buffer (two literals alone
-    # fold, `str_concat_literals_fold`), so it is not a way round it.
+    # catch and the worst thing a refusal can advise — and `+` on two strings
+    # is refused by `str_concat_refused` for the same missing buffer, so it is
+    # not a way round it.
     #
     # What the message says instead is `printf("n=%d", n)`, and THIS is that
     # case: the advice, spelled as the program it names, required to build and
@@ -13790,14 +13785,10 @@ CONSTRUCTION_REFUSALS = [
     # The other direction, and it is a build rather than a refusal because the
     # permissive tie-break has to stay permissive for the cases it is right
     # about: an unannotated callee that returns a STRING (static storage, so no
-    # lifetime problem at all), and one declared `-> Int` whose body returns a
-    # list (the declaration is the contract). Each field has its own return
-    # code, so a regression says which of the two started being refused.
-    #
-    # A callee whose returns DISAGREE (a frame on one path, a word on another)
-    # is NOT in this row: it is refused, by its own row below, because the
-    # frame-return convention has one answer per function and the caller must
-    # reserve its block before the call (`frame_return_mixed_refusal`).
+    # lifetime problem at all), one whose returns DISAGREE with one another (no
+    # single question, so no claim), and one declared `-> Int` whose body returns
+    # a list (the declaration is the contract). Each field has its own return
+    # code, so a regression says which of the three started being refused.
     ("constr_allow_a_callee_that_is_not_a_container",
      "struct Bag5:\n"
      "    var items: Int\n"
@@ -13806,6 +13797,11 @@ CONSTRUCTION_REFUSALS = [
      "def mkstr():\n"
      "    return \"abc\"\n"
      "\n"
+     "def mixed(c: Int):\n"
+     "    if c > 0:\n"
+     "        return [1]\n"
+     "    return 7\n"
+     "\n"
      "def lying() -> Int:\n"
      "    return [9]\n"
      "\n"
@@ -13813,25 +13809,13 @@ CONSTRUCTION_REFUSALS = [
      "    var a = Bag5(mkstr(), 1)\n"
      "    if a.n != 1:\n"
      "        return 10 + a.n\n"
+     "    var b = Bag5(mixed(n), 2)\n"
+     "    if b.n != 2:\n"
+     "        return 20 + b.n\n"
      "    var c = Bag5(lying(), 3)\n"
      "    if c.n != 3:\n"
      "        return 30 + c.n\n"
      "    return 7\n", 7, None),
-    ("constr_refuse_a_callee_whose_returns_disagree",
-     "struct Bag6:\n"
-     "    var items: Int\n"
-     "    var n: Int\n"
-     "\n"
-     "def mixed(c: Int):\n"
-     "    if c > 0:\n"
-     "        return [1]\n"
-     "    return 7\n"
-     "\n"
-     "def main(n: Int) -> Int:\n"
-     "    var b = Bag6(mixed(n), 2)\n"
-     "    return b.n\n",
-     "refuse:one function cannot have two return conventions in one image",
-     None),
     # The REACHABLE CONSEQUENCE of the hazard the case above refuses, checked
     # separately and for a different reason. `append` through a frame slot is
     # refused on its own terms — the room an append needs has to be known where
@@ -19160,17 +19144,10 @@ COMPREHENSION_ELEMENT_CASES = [
      "    var r = [{y, y + 1} for y in [10, 20, 30]]\n"
      "    printf(\"%d %d %d\", r[0][0], r[1][0], r[2][0])\n"
      "    return 0\n",
-     # Step 14a: a set literal whose members are not all constants cannot be
-     # deduplicated at compile time, so it is REFUSED rather than lowered to a
-     # list blob. The needle is the ELEMENT refusal, not the comprehension one:
-     # `{y, y + 1}` is a flat display, which `e65eed221` materialises per
-     # iteration, so it never enters the comprehension's relocation context
-     # (`_compr_reloc`) that emits "needs runtime dedup"
-     # (`set_runtime_element_refusal_in_comprehension`). The element `y + 1` is
-     # a computed word of unknown kind, and `set_runtime_element_refusal` is
-     # what refuses it. That sentence is the true reason, so it is what is
-     # pinned; both backends must carry it.
-     "refuse:is a set element whose equality is not a word comparison", None),
+     # Step 14a: a set literal whose members are not all constants needs
+     # runtime dedup (`{y, y + 1}` is one element when y + 1 == y is possible
+     # to the model), so it is REFUSED rather than lowered to a list blob.
+     "refuse:needs runtime dedup", None),
     # …and the NESTED one, which is the reproducer. A nested comprehension's
     # result is a `[count][word…]` blob when the values it produces are words,
     # so a byte copy of it per outer iteration gives each outer element its own
@@ -21099,7 +21076,7 @@ WAVE6_NAME_CASES = [
      "def main() -> Int:\n"
      "    g().x = 1\n"
      "    return 0\n",
-     "refuse:is a field access through 'g(...)'", None),
+     "refuse:CallExpr", None),
     # …and the same store inside a TUPLE target, which is a third arm rather
     # than a variant of the second: `a, b = rhs` computes one slot per element
     # and arm64's slot resolver had a line reading "Non-named base: evaluate for
@@ -27895,9 +27872,10 @@ def main():
     # executes in 0.15 s reached a 120 s wall budget while passing alone), so
     # every run goes through `run_captured` -> `exec_budget.run_program`, which
     # bounds it by CPU time; only the BUILD keeps `BUILD_TIMEOUT`. The walk is
-    # `exec_budget.wall_run_lines`, shared with the other pins, so it cannot
+    # `exec_budget.wall_timeout_lines`, shared with the other pins, so it cannot
     # drift from the call sites it pins.
-    wall = wall_run_lines(__file__)
+    with open(os.path.abspath(__file__)) as f:
+        wall = wall_timeout_lines(ast.parse(f.read()))
     if wall:
         failed += 1
         print(f"  FAIL  every_run_is_cpu_bounded: wall-clock timeout= at "

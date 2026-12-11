@@ -81,6 +81,7 @@ import json
 import os
 import platform
 import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -91,10 +92,6 @@ sys.path.insert(0, HERE)
 # imported rather than copied so a fix to the reader cannot leave a second,
 # quietly different one behind.
 from test_formal_dylib import TestFailure, check, run_fire
-
-# Each child RUN goes through `run_captured`, bounded by its own CPU time (see
-# `exec_budget`'s docstring); the build keeps its wall budget (`BUILD_TIMEOUT`).
-from exec_budget import run_captured
 
 FIRE = os.path.join(HERE, "fire.py")
 
@@ -119,6 +116,7 @@ ARM = ("arm64", "aarch64")
 X86 = ("x86_64", "amd64")
 ARCHES = ("arm64", "x86_64")
 BUILD_TIMEOUT = 600
+RUN_TIMEOUT = 120
 
 # An arm64 host runs an x86-64 IMAGE through Rosetta, and this file's most
 # valuable comparison is the one between the two backends' answers — so the
@@ -244,7 +242,8 @@ def build_expecting_refusal(root, name, arch):
 
 
 def run(out):
-    p = run_captured([out])
+    p = subprocess.run([out], capture_output=True, text=True,
+                       timeout=RUN_TIMEOUT)
     return p.returncode, p.stdout, p.stderr
 
 
@@ -295,7 +294,8 @@ def cpython(source, root, name, files):
     with open(path, "w") as f:
         f.write(_CPYTHON_SHIM + "\n" + source + "\n\nimport sys\n"
                 "sys.exit(main())\n")
-    p = run_captured([sys.executable, path], cwd=mirror)
+    p = subprocess.run([sys.executable, path], capture_output=True, text=True,
+                       timeout=RUN_TIMEOUT, cwd=mirror)
     if p.returncode not in (0, *range(1, 256)):
         return None
     return p.returncode, p.stdout

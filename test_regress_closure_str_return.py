@@ -3,7 +3,7 @@ import sys, os, subprocess, tempfile
 sys.path.insert(0, '.')
 import gimple_codegen
 from build_config import find_gcc
-from exec_budget import COMPILE_TIMEOUT_S, run_captured
+from exec_budget import COMPILE_TIMEOUT_S, RUN_TIMEOUT_S
 GCC = find_gcc()
 _PROJECT_DIR = '.'
 _RUNTIME_INC = os.path.join(_PROJECT_DIR, 'runtime')
@@ -38,7 +38,8 @@ def compiled_stdout(src, mode='single-TU'):
             capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
         if cc.returncode != 0:
             return f"GCC_ERROR: {cc.stderr}"
-        run = run_captured([exe])
+        run = subprocess.run([exe], capture_output=True, text=True,
+                              timeout=RUN_TIMEOUT_S)
         return run.stdout
 
 if __name__ == '__main__':
