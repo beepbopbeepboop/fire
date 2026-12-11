@@ -129,3 +129,45 @@ slice, `upper()` and concat keys). The doc stays open for that free.
 
 **Still open:** the Acceptance bullet "fresh key temp freed after the lookup". The routing
 fix above is landed, and its test passes. The doc stays open for the free.
+
+### 2026-12-11 (round 3): option (b) as written does not free the key; corrected plan
+
+Re-reading round 2 against its own step 4: "Until then the leak remains for slice, `upper()`
+and concat keys." Option (b) gives the RECORD a dict-owned copy, but the fresh `char *` temp
+`_tN` from `mojo_cstr_slice_cp` / `string_upper` / concat is still never freed. So (b) moves the
+ownership of the copy into the dict and leaves the leak where it was. It does not satisfy the
+Acceptance bullet "the fresh key temp is freed after the lookup". Do not build it as written.
+
+**Corrected plan (option (c): adopt-and-free at the lookup, dict-owned copy interned by content):**
+
+1. Runtime (`runtime/fire_runtime.c`, header `runtime/fire_runtime.h` near `mojo_dict_subscript_boxed`
+   at line ~1983): add `char *mojo_dict_adopt_key(MojoDict *d, char *key)`. It returns a copy of
+   `key` owned by the dict. Copies are interned by content in a per-dict set, so repeated reads of
+   the same key string reuse one copy, and memory is bounded by distinct keys (the same bound the
+   dict's own slots have). The set is freed in `mojo_dict_destroy` (add a field to `MojoDict`,
+   header line ~1793, initialised in `mojo_dict_init`). Do NOT reuse the slot's stored key pointer:
+   `del d[k]` frees it, and a later re-read would then dangle.
+2. Lowering: in `emit_calls._ls_dict` (line ~18113) and `_ls_dict_subclass` (~18421), take the
+   index NODE (currently not passed in; `_lower_subscript` has it). When
+   `gen._is_fresh_container_operand(node, iv)` is true, emit
+   `_tA = mojo_dict_adopt_key(ov, iv)` AFTER the `mojo_dict_subscript_boxed` read, free `iv`
+   via `ginf.free_fresh_read_operand(gen, node, 'char *', iv)` right then, and record
+   `_tA` (not `iv`) with `_record_dict_read_src` so every later re-read by name uses the
+   dict-owned copy. A named key (`d[k]`) takes the unchanged path, so its output is identical.
+3. Why this is safe on the lifetimes the round-2 measurement found: the re-read `mojo_dict_slot_boxed(d, _tA)`
+   and the `x = d[...]` alias read `_tA`, which lives until the dict dies, not the statement. The
+   fresh `_t8` is freed behind the lookup in the same basic block, and nothing names it afterwards.
+   A key inside a loop body is adopted and freed per iteration, against that iteration's temp.
+4. Tests in `test_dict_subscript_slice_key_regress.py`: (i) shape: a fresh slice key emits
+   `mojo_dict_adopt_key` and a `free` of the key temp after the lookup; (ii) named key `d[k]` emits
+   neither; (iii) linked run `x = d[s[1:4]]; print(x)` prints `42`, and the 1000-iteration loop sum
+   still matches. Pins: `test_dict_slot_read_regression.py`, `test_dict_none_key.py`.
+5. Doc: delete this file only in the commit where (i)-(iii) pass. The leak is closed for slice,
+   `upper()` and concat keys by step 2.
+
+**Open decision for the controller (non-blocking):** interning by content costs one string
+compare per distinct key per read (a hash would make it O(1)). Recommended: a simple FNV hash
+set, which is a few dozen lines and avoids a per-read linear scan.
+
+**Still open:** the Acceptance bullet "fresh key temp freed after the lookup". The routing fix from
+round 1 is landed and its named test passes (verified 2026-12-11: 5/5 PASS under memslot 8 GB).
