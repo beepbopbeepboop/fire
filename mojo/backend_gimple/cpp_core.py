@@ -11937,6 +11937,20 @@ def _cpp_lower_scandir_withs(gen, node):
         for f in _cpp_field_names(node)})
 
 
+def _cpp_async_protocol_table(async_api, method: str):
+    """`owner struct -> _async_api entry` for an untyped manager's protocol
+    method `method` (`__aenter__` / `__aexit__`), when the bare name is
+    ambiguous: two or more DISTINCT units carry it. An inherited method is
+    registered under every subclass's key but is one unit (same entry
+    object), so it does not count twice. Returns None when there is at most
+    one unit: the caller uses exprtypes.resolve_async_method_api for that."""
+    suffix = '.' + method
+    table = {k[:-len(suffix)]: v for k, v in async_api.items() if k.endswith(suffix)}
+    if len({id(_v) for _v in table.values()}) < 2:
+        return None
+    return table
+
+
 def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
     """`async with` in `_cpp_with_stmt`.
 
@@ -11970,8 +11984,6 @@ def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
 
     # Resolve async method bases for __aenter__/__aexit__.
     # Prefer struct-qualified async methods when manager type is known.
-    aenter_base = None
-    aexit_base = None
     aenter_vct = 'int64_t'
     struct_name = None
     if isinstance(mgr_ctype, str) and gimple_ctypes.TypeLattice.ends_in_star(mgr_ctype):
@@ -11994,24 +12006,51 @@ def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
     else:
         aenter_api = _find_async(["__aenter__"])
         aexit_api = _find_async(["__aexit__"])
-    # An untyped manager (no struct_name) resolves only when exactly one
-    # registered method unit carries the name -- the same rule
-    # exprtypes.resolve_async_method_api applies to an untyped receiver.
-    # Several owners is a refusal, never a pick: the previous first-in-dict-
-    # order scan dispatched contextlib's AsyncContextDecorator `async with`
-    # to AbstractAsyncContextManager.__aexit__ while the runtime manager is
-    # _AsyncGeneratorContextManager (silent wrong dispatch; see
-    # bugs/CODEGEN_async_with_manager_exit_dispatch_by_dict_order.md).
+    # An untyped manager (no struct_name) whose bare protocol name resolves
+    # to exactly one unit uses that unit (the rule
+    # exprtypes.resolve_async_method_api applies to an untyped receiver).
+    # When several DISTINCT units carry the name, the manager's runtime class
+    # decides: the protocol call is dispatched on its type tag over one arm
+    # per owning class (`_cpp_async_protocol_table`). Never a pick by dict
+    # order -- the previous first-in-dict-order scan awaited
+    # AbstractAsyncContextManager.__aexit__ while the runtime manager was
+    # _AsyncGeneratorContextManager (contextlib's AsyncContextDecorator
+    # `inner`, whose `async with self._recreate_cm()` exit ran the base's).
+    aenter_table = None
+    aexit_table = None
     if aenter_api is None:
         aenter_api = gimple_exprtypes.resolve_async_method_api(async_api, '__aenter__', None)
+        if aenter_api is None and struct_name is None:
+            aenter_table = _cpp_async_protocol_table(async_api, '__aenter__')
     if aexit_api is None:
         aexit_api = gimple_exprtypes.resolve_async_method_api(async_api, '__aexit__', None)
-    if aenter_api is None or aexit_api is None:
+        if aexit_api is None and struct_name is None:
+            aexit_table = _cpp_async_protocol_table(async_api, '__aexit__')
+    if (aenter_api is None and aenter_table is None) or (aexit_api is None and aexit_table is None):
         raise gimple_exprtypes._UnsupportedAsyncShape(
             "`async with` requires compiled async __aenter__/__aexit__ methods")
-    aenter_base = aenter_api['base']
-    aexit_base = aexit_api['base']
-    aenter_vct = aenter_api.get('value_ctype', 'int64_t') or 'int64_t'
+    # Only an `as` alias binds __aenter__'s result, so only then must every
+    # candidate produce the same value type (a disagreement is a refusal, not
+    # a cast of one choice). Without an alias the result is discarded and the
+    # overrides' differing awaiter types are harmless.
+    _enter_units = [aenter_api] if aenter_table is None else list(aenter_table.values())
+    _enter_vcts = {(_u.get('value_ctype', 'int64_t') or 'int64_t') for _u in _enter_units}
+    if len(_enter_vcts) == 1:
+        aenter_vct = _enter_vcts.pop()
+    elif alias_name:
+        raise gimple_exprtypes._UnsupportedAsyncShape(
+            "`async with ... as`: the manager's __aenter__ overrides return different value types")
+    else:
+        aenter_vct = 'int64_t'
+    if aenter_table is not None or aexit_table is not None:
+        _mg_tag = gen._cpp_fresh_name('_mg_atag')
+        declared[_mg_tag] = 'int64_t'
+        if gen._cpp_func_scope_decls is not None:
+            gen._cpp_func_scope_decls.append(f"int64_t {_mg_tag};")
+        lines.append(_cpp_assign_line(
+            _mg_tag, f"mojo_read_type_tag_safe((int64_t)(intptr_t)({mgr_tmp}))", indent))
+    else:
+        _mg_tag = None
 
     def _protocol_impl_args(api, exc_words):
         """The `<base>_impl(...)` argument list for a protocol call.
@@ -12072,35 +12111,79 @@ def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
                 "parameters the protocol call cannot bind")
         return ', '.join(_args)
 
-    # await __aenter__(mgr)
-    _aenter_args = _protocol_impl_args(aenter_api, [])
-    if _aenter_args is None:
-        _aenter_args = f"(int64_t)(intptr_t)({mgr_tmp})"
-    aenter_call = f"co_await {aenter_base}_Awaiter{{{aenter_base}_impl({_aenter_args}).h}}"
-    if _cpp_async_api_is_foreign(gen, aenter_api):
+    def _protocol_await(api, exc_words):
+        """The `co_await` expression for one protocol call on the manager,
+        against the single unit `api`. `exc_words` are the protocol's
+        trailing arguments (none for `__aenter__`, the typ/value/tb words for
+        `__aexit__`)."""
+        _args = _protocol_impl_args(api, exc_words)
+        if _args is None:
+            _args = ', '.join([f"(int64_t)(intptr_t)({mgr_tmp})"] + list(exc_words))
+        _base = api['base']
+        if not _cpp_async_api_is_foreign(gen, api):
+            return f"co_await {_base}_Awaiter{{{_base}_impl({_args}).h}}"
         # The manager protocol methods live in ANOTHER module's linked
         # .cpp object (e.g. the contextlib shim's `__aenter__`): its typed
         # awaiter/`static` impl do not exist in this TU. Drive the extern
         # "C" `{base}_start` through the generic DynAwaiter instead; the
-        # `({vct})(...)` cast at the alias assignment below is the word ->
-        # value-type reinterpretation. (Same rule as the direct-await
-        # sites in `_cpp_await_expr`.)
-        if not _cpp_xmod_async_value_ctype_ok(aenter_api):
+        # value-type cast at the alias assignment is the word -> value
+        # reinterpretation. (Same rule as the direct-await sites in
+        # `_cpp_await_expr`.)
+        if not _cpp_xmod_async_value_ctype_ok(api):
             raise gimple_exprtypes._UnsupportedAsyncShape(
-                f"`async with` protocol: the foreign `{aenter_base}` "
+                f"`async with` protocol: the foreign `{_base}` "
                 f"callee's floating-point result cannot cross modules "
                 f"through the dynamic awaiter")
-        _cpp_record_xmod_async_ref(gen, aenter_api)
-        aenter_call = (f"co_await _mojoasync_DynAwaiter"
-                       f"{{(void *)(intptr_t){aenter_base}_start({_aenter_args})}}")
-    if alias_name:
-        if alias_name not in declared:
-            declared[alias_name] = aenter_vct
-            if gen._cpp_func_scope_decls is not None:
-                gen._cpp_func_scope_decls.append(f"{gimple_exprtypes._c_to_cpp_scalar_type(aenter_vct)} {alias_name};")
-        lines.append(_cpp_assign_line(alias_name, f"({gimple_exprtypes._c_to_cpp_scalar_type(aenter_vct)})({aenter_call})", indent))
-    else:
-        lines.append(_cpp_ir_line(indent, 'expr', f"(void)({aenter_call})"))
+        _cpp_record_xmod_async_ref(gen, api)
+        return (f"co_await _mojoasync_DynAwaiter"
+                f"{{(void *)(intptr_t){_base}_start({_args})}}")
+
+    def _enter_arm(api, ind):
+        _call = _protocol_await(api, [])
+        if alias_name:
+            return [_cpp_assign_line(alias_name, f"({gimple_exprtypes._c_to_cpp_scalar_type(aenter_vct)})({_call})", ind)]
+        return [_cpp_ir_line(ind, 'expr', f"(void)({_call})")]
+
+    def _exit_arm(api, ind):
+        return [_cpp_ir_line(ind, 'expr',
+                             f"(void)({_protocol_await(api, ['0', '0', '0'])})")]
+
+    def _tag_dispatch(table, arm, ind, proto):
+        """`if`/`else if` over the manager's runtime class tag: the arm of the
+        class that OWNS each candidate unit (table keys are the struct names of
+        the `<Struct>.<method>` registrations, whose tags are
+        `_struct_type_id`). A class with no arm is a TypeError at run time,
+        never a silent pick of some other class's unit."""
+        out = []
+        for _i, _owner in enumerate(sorted(table)):
+            out.append(_cpp_ir_line(ind, 'if' if _i == 0 else 'elseif',
+                                    f"{_mg_tag} == {gimple_exprtypes._struct_type_id(_owner)}"))
+            out.extend(arm(table[_owner], ind + '    '))
+            out.append(_cpp_ir_line(ind, 'end'))
+        out.append(_cpp_ir_line(ind, 'else'))
+        out.append(_cpp_ir_line(
+            ind + '    ', 'expr',
+            f'mojo_raise_type_error((char *)"async with: the manager\'s runtime class '
+            f'has no compiled {proto} unit")'))
+        out.append(_cpp_ir_line(ind, 'end'))
+        return out
+
+    def _enter_lines(ind):
+        if aenter_table is None:
+            return _enter_arm(aenter_api, ind)
+        return _tag_dispatch(aenter_table, _enter_arm, ind, '__aenter__')
+
+    def _exit_lines(ind):
+        if aexit_table is None:
+            return _exit_arm(aexit_api, ind)
+        return _tag_dispatch(aexit_table, _exit_arm, ind, '__aexit__')
+
+    # await __aenter__(mgr)
+    if alias_name and alias_name not in declared:
+        declared[alias_name] = aenter_vct
+        if gen._cpp_func_scope_decls is not None:
+            gen._cpp_func_scope_decls.append(f"{gimple_exprtypes._c_to_cpp_scalar_type(aenter_vct)} {alias_name};")
+    lines.extend(_enter_lines(indent))
 
     # Body + __aexit__ on normal path. (Exceptions in body not fully
     # propagated to __aexit__ args in this narrow lowering.)
@@ -12215,22 +12298,6 @@ def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
     lines.extend(_body_lines)
     if _has_ret:
         lines.append(_cpp_ir_line(indent, 'end'))
-    _aexit_args = _protocol_impl_args(aexit_api, ['0', '0', '0'])
-    if _aexit_args is None:
-        _aexit_args = f"(int64_t)(intptr_t)({mgr_tmp}), 0, 0, 0"
-    aexit_call = f"co_await {aexit_base}_Awaiter{{{aexit_base}_impl({_aexit_args}).h}}"
-    if _cpp_async_api_is_foreign(gen, aexit_api):
-        # Foreign `__aexit__` (another module's linked .cpp object): same
-        # DynAwaiter route as the `__aenter__` arm above. The result is
-        # discarded here, so no value-type cast is involved.
-        if not _cpp_xmod_async_value_ctype_ok(aexit_api):
-            raise gimple_exprtypes._UnsupportedAsyncShape(
-                f"`async with` protocol: the foreign `{aexit_base}` "
-                f"callee's floating-point result cannot cross modules "
-                f"through the dynamic awaiter")
-        _cpp_record_xmod_async_ref(gen, aexit_api)
-        aexit_call = (f"co_await _mojoasync_DynAwaiter"
-                      f"{{(void *)(intptr_t){aexit_base}_start({_aexit_args})}}")
     if _done_label is not None:
         # Shared return tail: a body `return` stashed its value and goto'd
         # here; run __aexit__ and only then deliver that value. The
@@ -12239,14 +12306,14 @@ def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
         _lbl.label = _done_label
         lines.append(_lbl)
         lines.append(_cpp_ir_line(indent, 'if', _pend))
-        lines.append(_cpp_ir_line(indent + '    ', 'expr', f"(void)({aexit_call})"))
+        lines.extend(_exit_lines(indent + '    '))
         _co = Instr('coreturn')
         if _stash is not None:
             _co.rhs = ex_text(_stash)
         _co.indent = len(indent) + 4
         lines.append(_co)
         lines.append(_cpp_ir_line(indent, 'end'))
-    lines.append(_cpp_ir_line(indent, 'expr', f"(void)({aexit_call})"))
+    lines.extend(_exit_lines(indent))
     return lines
 
 
