@@ -4638,6 +4638,15 @@ BYREF_REFUSALS = [
     # about rather than be deleted: the builtin clause it pins is load-bearing
     # for two taxonomies, and dropping the row would drop the pin with it.
     #
+    # **The chokepoint moved.** This needle used to be `UNIMPLEMENTED_BUILTINS`'s
+    # "`getattr` is a Python BUILTIN" clause, reached through the frame-escape
+    # walk. `getattr` is now in `NOT_LOWERED_BUILTINS`, so the pre-pass refuses
+    # the dynamic shape by name before any emitter or frame walk runs \u2014 the
+    # same verdict, at the chokepoint the namespace conformance cases pin for
+    # every sibling (`getattr(3, "real")` included). The UNIMPLEMENTED arm
+    # itself is still pinned where it is decidable without a build, in
+    # `test_refusal_taxonomy.py`'s frame-undefined-callee arms.
+    #
     # The name is the `n` PARAMETER, so it is a plain word holding whatever the
     # harness passed — the most ordinary way a name becomes dynamic, and a
     # different shape from the row below (a value read out of a container), so
@@ -4651,7 +4660,7 @@ BYREF_REFUSALS = [
      "    p.a = 3\n"
      "    p.b = 4\n"
      "    return getattr(p, n)\n",
-     "refuse:getattr` is a Python BUILTIN", None),
+     "refuse:`getattr(...)` is not lowered on this path", None),
     # ── wave 3 (C5) ──
     #
     # A frame address PARKED IN A FIELD. `o.inner = i` looks like an ordinary
@@ -26589,10 +26598,18 @@ def check_emitter_builtin_agreement():
                 f"the chain this reads was renamed or removed")
         # `M.emitter_lowers(name)` gates the two `_emit_*` calls the table names,
         # and each named method must be one the file defines, or the table would
-        # be routing a name to a method that is not there.
+        # be routing a name to a method that is not there. The suffixes of the
+        # names an emitter REFUSES by name (`EMITTER_REFUSED_BY_NAME`, checked
+        # against their `if name == …` arms below) are exempt: those names are
+        # dispatched to a refusal, not to a method — and `list`'s suffix
+        # otherwise passes spuriously on the unrelated `_emit_list(ListExpr)`.
+        refused_suffixes = {m.EMITTER_BUILTINS[n]
+                            for n in m.EMITTER_REFUSED_BY_NAME}
         for suffix in set(m.EMITTER_BUILTINS.values()):
             if suffix == "range_list":
                 continue        # `range` is spelled, not dispatched
+            if suffix in refused_suffixes:
+                continue        # refused by name; the arm check below is its half
             if f"def _emit_{suffix}(" not in src:
                 failures.append(
                     f"emitter-builtins: {backend} does not define "
@@ -26608,6 +26625,60 @@ def check_emitter_builtin_agreement():
         failures.append(
             "emitter-builtins: `print` left FRAME_VARIADIC_BUILTIN_CALLS, which "
             "is the refusal `byref_refuse_print_of_a_frame` measures")
+    # The names an emitter REFUSES by name are not lowered, so the build pre-pass
+    # must still answer them: `emitter_answers` must be False for each, and each
+    # must be a refusal arm in BOTH emitters (`if name == "<x>":` followed by a
+    # raise) and a NOT_LOWERED_BUILTINS row, or the table and the arms disagree.
+    refused = set(m.EMITTER_REFUSED_BY_NAME)
+    if not refused <= set(m.EMITTER_BUILTINS) or not refused <= set(
+            m.NOT_LOWERED_BUILTINS):
+        failures.append(
+            f"emitter-builtins: EMITTER_REFUSED_BY_NAME {sorted(refused)} must "
+            f"be in both EMITTER_BUILTINS and NOT_LOWERED_BUILTINS")
+    for name in sorted(refused):
+        if m.emitter_answers(name):
+            failures.append(
+                f"emitter-builtins: {name!r} is refused by name, yet "
+                f"emitter_answers says the emitter lowers it, so the build "
+                f"pre-pass defers it to the emitter's older sentence")
+        for backend in ("arm64_codegen.py", "x86_64_codegen.py"):
+            with open(os.path.join(here, "formal", backend)) as f:
+                if f'if name == "{name}":' not in f.read():
+                    failures.append(
+                        f"emitter-builtins: {backend} has no `if name == "
+                        f"{name!r}:` refusal arm, so EMITTER_REFUSED_BY_NAME "
+                        f"names a refusal no emitter makes")
+    return failures
+
+
+def check_no_debug_prints():
+    """Failures for unconditional DEBUG tracing left in the formal backend.
+
+    A build writes its refusal sentence (and nothing else) to stderr, so a
+    stray `print("DEBUG …", file=sys.stderr)` in a backend becomes the
+    compared text in a two-backend refusal check: the arm64 message was the
+    debug dump while x86-64's was the refusal, and the two were reported as
+    refusing DIFFERENTLY. The scan is over the backend sources for a print
+    whose text starts a DEBUG/DBG marker — the abandoned tracing this check
+    exists to keep out — not over every print, because a deliberate
+    diagnostic is a different question and is asked where it is raised.
+    """
+    failures = []
+    here = os.path.dirname(os.path.abspath(__file__))
+    formal_dir = os.path.join(here, "formal")
+    for root, _dirs, files in os.walk(formal_dir):
+        for fname in sorted(files):
+            if not fname.endswith(".py"):
+                continue
+            path = os.path.join(root, fname)
+            with open(path) as f:
+                for lineno, line in enumerate(f, 1):
+                    if "print(" in line and ("DEBUG " in line
+                                             or "DBG " in line):
+                        failures.append(
+                            f"debug-prints: "
+                            f"{os.path.relpath(path, here)}:{lineno}: "
+                            f"unconditional debug print — {line.strip()}")
     return failures
 
 
@@ -27804,6 +27875,13 @@ def main():
           f"FAIL={len(census_failures)}")
     passed += census_passed
     failed += len(census_failures)
+    debug_failures = check_no_debug_prints()
+    for detail in debug_failures:
+        print(f"  FAIL  debug-prints: {detail}")
+    print(f"formal run: debug-prints PASS={0 if debug_failures else 1} "
+          f"FAIL={len(debug_failures)}")
+    passed += 0 if debug_failures else 1
+    failed += len(debug_failures)
     il_passed, il_failures = check_interpolated_literal_census(args.verbose)
     for detail in il_failures:
         print(f"  FAIL  interpolated-census: {detail}")

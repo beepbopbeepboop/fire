@@ -4879,6 +4879,19 @@ UNREGISTERED = {
     # and this file does that for its last two rows out of twenty-six. It was also
     # the file whose four ask-COUNT rows had been red in no bucket, which is the
     # cost argument and the coverage argument agreeing.
+    # The builtin-conformance differential: every builtin group built and run
+    # on both backends against CPython. Registered NOWHERE by decision,
+    # measured 2026-12-10 under `tools/memslot.py --gb 8`: 184 s wall, 0.2 GB
+    # peak, 14 of 14 groups ok. That is the minutes-per-job shape
+    # `_FORMAL_SUITE_REASON` names and well over CLAUDE.md's cheap line, so it
+    # stays a run-by-hand suite; this entry supersedes the family rule for
+    # this file so the decision is stated here rather than implied by a regex.
+    'test_formal_builtins_conformance.py': (
+        'The builtin refusal/answer differential over 14 groups, both '
+        'backends against CPython: 184 s wall and 0.2 GB peak measured '
+        '2026-12-10, so minutes-long and run by hand rather than gated; '
+        'the refusal wording it pins is also covered in the gate by '
+        'formal-x86-parity and formal-run.'),
     'test_formal_cross_module.py': _FORMAL_SUITE_REASON,
     'test_formal_debug_assert.py': _FORMAL_SUITE_REASON,
     'test_formal_eval_eq_mojo_bridge.py': _FORMAL_SUITE_REASON,
