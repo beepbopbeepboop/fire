@@ -15311,11 +15311,14 @@ def _cpp_try_core(gen, node, declared: dict, body_indent: str) -> list[Instr]:
     else:
         first = True
         for h in typed:
-            names = set()
+            # Deduplicated list, same shape as _exc_descendants' values.
+            names = []
             for dn in gen._handler_exc_all_names(h):
-                names |= gen._exc_descendants.get(dn, {dn})
+                for n in gen._exc_descendants.get(dn, [dn]):
+                    if n not in names:
+                        names.append(n)
             if not names:
-                names = {gen._handler_exc_name(h)}
+                names = [gen._handler_exc_name(h)]
             cond = ' || '.join(
                 f"{caught_var}.type_id == (int64_t){gen._exc_type_id(n)}"
                 for n in sorted(names))

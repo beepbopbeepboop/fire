@@ -3627,54 +3627,69 @@ def _used_idents_generic(node) -> set[str]:
     return out
 
 def _compute_exc_descendants(all_struct_defs: list) -> dict:
-    """For each struct name, the set of all struct names that transitively
-    inherit from it (including itself) — used so a compiled `except
-    BaseError:` handler matches any raised subclass of BaseError, not just
-    an exact type-tag match (see _gen_stmt_TryStmt's typed-dispatch loop).
+    """For each struct name, the sorted list of all struct names that
+    transitively inherit from it (including itself) — used so a compiled
+    `except BaseError:` handler matches any raised subclass of BaseError, not
+    just an exact type-tag match (see _gen_stmt_TryStmt's typed-dispatch loop).
     The interpreter gets the equivalent behavior by walking a MojoClass's
     `.bases` chain at catch time (myinterpreter.py's _matches_exc_type);
     the compiled path has no such runtime walk available (dispatch is
     static int comparisons against a fixed tag), so this precomputes the
-    same answer once, at compile time, instead."""
+    same answer once, at compile time, instead.
+
+    Values are LISTS, deduplicated on insert and sorted at the end, never
+    sets: every reader iterates them, and the self-hosted binary has lowered
+    an empty set to NULL and `sorted()` on it to a crash in `mojo_set_sorted`
+    on the typed-except path. Plain loops, not comprehensions: this function
+    is self-compiled."""
     by_name = {s.name: s for s in all_struct_defs if isinstance(s, StructDef)}
-    descendants = {name: {name} for name in by_name}
+    descendants = {}
+    for name in by_name:
+        descendants[name] = [name]
     for name, s in by_name.items():
         stack = list(getattr(s, 'bases', None) or [])
-        seen = set()
+        seen = []
         while stack:
             base_name = stack.pop()
             if base_name in seen:
                 continue
-            seen.add(base_name)
+            seen.append(base_name)
             if base_name in by_name:
-                descendants.setdefault(base_name, {base_name}).add(name)
+                row = descendants.setdefault(base_name, [base_name])
+                if name not in row:
+                    row.append(name)
                 stack.extend(getattr(by_name[base_name], 'bases', None) or [])
     # The BUILTIN exception hierarchy: `except OSError:` must catch a raised
     # `FileNotFoundError` (the runtime raises one for a missing path), and
     # `except LookupError:` a `KeyError`. Static tags are compared by
-    # equality, so each builtin ancestor's descendant set has to be listed
-    # here -- and a user class deriving from a builtin joins its base's set
-    # and every ancestor's. Plain loops, not comprehensions: this function is
-    # self-compiled.
+    # equality, so each builtin ancestor's descendant list has to be listed
+    # here -- and a user class deriving from a builtin joins its base's list
+    # and every ancestor's.
     for child in _BUILTIN_EXC_PARENT:
         anc = _BUILTIN_EXC_PARENT[child]
         while anc:
             if anc not in by_name:
-                descendants.setdefault(anc, {anc}).add(child)
+                row = descendants.setdefault(anc, [anc])
+                if child not in row:
+                    row.append(child)
             anc = _BUILTIN_EXC_PARENT.get(anc, '')
     for name, s in by_name.items():
         stack = list(getattr(s, 'bases', None) or [])
-        seen = set()
+        seen = []
         while stack:
             base_name = stack.pop()
             if base_name in seen:
                 continue
-            seen.add(base_name)
+            seen.append(base_name)
             anc = base_name
             while anc and anc in _BUILTIN_EXC_PARENT_OR_ROOT:
                 if anc not in by_name:
-                    descendants.setdefault(anc, {anc}).add(name)
+                    row = descendants.setdefault(anc, [anc])
+                    if name not in row:
+                        row.append(name)
                 anc = _BUILTIN_EXC_PARENT.get(anc, '')
+    for key in descendants:
+        descendants[key] = sorted(descendants[key])
     return descendants
 
 # child -> parent for the builtin exceptions whose parent a compiled `except`
