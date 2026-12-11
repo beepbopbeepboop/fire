@@ -3406,8 +3406,6 @@ def subscript_base_lowering(fn, obj, decls: dict, functions: dict = None,
     if isinstance(obj, F.IdentExpr):
         _ann, _pointee = _receiver_declared_annotation(fn, obj, decls)
         _base = annotation_base_name(_ann) if _ann else None
-        import sys as _sys
-        print(f"DBG LOWSUB name={getattr(obj, 'name', None)!r} ann={_ann!r} base={_base!r}", file=_sys.stderr)
         if _base in frozenset({"List", "Tuple", "Dict"}):
             return ("blob", 8, False, None)
     how, why = dereference_lowering(fn, obj, decls, functions, structs_by_name,
@@ -4411,8 +4409,13 @@ EMITTER_BUILTINS = {
     "range": "range_list",
     "len": "len",
     "print": "print",
-    "str": "str",
-    "repr": "repr",
+    # Both names fold an integer LITERAL through the one method both emitters
+    # define for the shape (`_emit_text_conversion_literal`); a run-time
+    # value is refused downstream. There is no `_emit_str`/`_emit_repr`:
+    # the suffixes here used to claim there were, which is what
+    # `check_emitter_builtin_agreement` measured.
+    "str": "text_conversion_literal",
+    "repr": "text_conversion_literal",
     # `bool` was here for one day (2026-11-29, `f85a05449`) with an arm64-only
     # `_emit_bool`, and it is GONE. The arm compared the lowered expression's
     # ONE word against zero, which is `bool(5)` correct and `bool(a)` for an
@@ -4442,6 +4445,18 @@ EMITTER_BUILTINS = {
 }
 
 
+# The `EMITTER_BUILTINS` names that an emitter REFUSES by name instead of
+# lowering. Both emitters dispatch these in the same `if name == …` chain as the
+# lowered names, because the chain is what owns every builtin the backend has an
+# opinion about, and each arm raises a refusal rather than emitting code. They
+# are in `EMITTER_BUILTINS` for that dispatch and for `FRAME_VARIADIC_BUILTIN_CALLS`,
+# but they are NOT lowered, so the pre-pass in `not_lowered_builtin_refusal` must
+# not defer them to the emitter: deferring is what let the emitter's own
+# `is refused on this path: …` sentence stand in for the table's
+# `is not lowered on this path …` one, and the proof census marks only the latter.
+EMITTER_REFUSED_BY_NAME = frozenset({"sorted", "list", "sum", "enumerate"})
+
+
 def emitter_lowers(name: str) -> bool:
     """True when a backend's call emitter lowers a call to `name` ITSELF.
 
@@ -4449,6 +4464,12 @@ def emitter_lowers(name: str) -> bool:
     name == …` chains all have to answer the same way, asked here once.
     """
     return name in EMITTER_BUILTINS
+
+
+def emitter_answers(name: str) -> bool:
+    """True when an emitter LOWERS `name` to code, as opposed to dispatching it
+    only to refuse it. `emitter_lowers` minus `EMITTER_REFUSED_BY_NAME`."""
+    return emitter_lowers(name) and name not in EMITTER_REFUSED_BY_NAME
 
 
 def builtin_function(name: str):
