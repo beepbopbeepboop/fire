@@ -49,3 +49,4 @@ deleted in the same commit, as for any bug.
 | `FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3.md` | see doc | workers |
 | `GIR_selfhost_worklist-part7.md` | see doc | workers |
 | `GIR_selfhost_worklist-part6.md` | see doc | workers |
+| `FORMAL_elf_runtime_not_built-part4-part1.md` | see doc | workers |

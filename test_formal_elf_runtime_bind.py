@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """test_formal_elf_runtime_bind.py -- build-and-bind half of the ELF runtime.
 
-FORMAL ELF part 1 (bugs/mid/FORMAL_elf_runtime_not_built-part4-part1.md): a formal
+FORMAL ELF part 1 (bugs/hard/FORMAL_elf_runtime_not_built-part4-part1.md): a formal
 image that calls a word-shaped `mojo_*` helper, asked for as an ELF, must build
 and bind on a Linux host. Before this part the ELF ask on Linux either raised
 `FormalBuildError` or produced an image whose link line did not carry the

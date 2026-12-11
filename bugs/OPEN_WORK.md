@@ -70,7 +70,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/mid/FORMAL_elf_runtime_not_built-part4-part1.md` | `bug-mid-formal-elf-runtime-not-built-par-2` | FORMAL ELF: a word-shaped runtime call builds and binds as an ELF image (Linux host) |
+| `bugs/hard/FORMAL_elf_runtime_not_built-part4-part1.md` | `bug-mid-formal-elf-runtime-not-built-par-2` | FORMAL ELF: a word-shaped runtime call builds and binds as an ELF image (Linux host) |
 | `bugs/mid/FORMAL_elf_runtime_not_built-part4-part2.md` | **unclaimed** | FORMAL ELF: an ELF image with a runtime call executes and exits with the interpreter's value |
 | `bugs/FORMAL_formal_run_nine_reds_on_master.md` | **unclaimed** | formal-run: 9 reds on master, in five unrelated clusters |
 | `bugs/hard/FORMAL_elf_runtime_not_built.md` | **unclaimed** | no ELF build of `runtime/`, so every `mojo_*` word-shaped call is unprovided on ELF |
