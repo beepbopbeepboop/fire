@@ -4,7 +4,7 @@ Part of the split of `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-par
 Depends on the harness being able to generate `bigbody_proof` through the bridge
 lane (landed: `tools/measure_proof_peaks.py` routes it through
 `formal/bridge_proof.py::generate_proof`) AND on the sibling
-`bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1.md` (the frame-carry
+`bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1.md` (the frame-carry
 shrink changes the generated text; a peak measured before it is stale).
 Part 3 depends on this part.
 

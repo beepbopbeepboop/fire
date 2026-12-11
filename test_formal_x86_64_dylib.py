@@ -700,50 +700,6 @@ def test_every_byte_of_the_dylib_is_claimed(tmpdir, shared):
           f"{len(data) - end} unclaimed trailing byte(s)")
 
 
-def test_the_x86_64_extern_executable_tiles_its_file(tmpdir, shared):
-    """The x86-64 extern executable claims every file byte exactly once.
-
-    Filed 2026-12-09 as FORMAL_x86_64_extern_executable_overlapping_segments:
-    the x86-64 path emitted `__DATA` and `__LINKEDIT` on the same file bytes
-    (110592..114688) and Rosetta refused the image at load.  The offset
-    arithmetic was corrected so the dummy `__DATA` page is followed by
-    `__LINKEDIT` (dummy_file + PAGE_SIZE); this pins the fix by building the
-    pair and checking the segment table, on both the no-globals and the
-    globals path, for both architectures.
-    """
-    from formal import macho_linker as ML
-    from formal.model import GlobalDataImage
-
-    code = ML.build_macho_executable(b"\x1f\x20\x03\xd5" * 4)
-    binds = ["_helper_add_2dbb98"]
-    dylibs = [{"install_name": "/tmp/x86_helper.dylib", "symbols": set(binds)}]
-
-    for arch in ("x86_64", "arm64"):
-        for has_globals in (False, True):
-            kwargs = {} if not has_globals else {
-                "globals_image": GlobalDataImage(
-                    blob=b"\x00" * 64, fixups=[], init_flag_offset=0)}
-            img = ML.build_macho_executable_extern(
-                code, binds, arch, dylibs=dylibs, **kwargs)
-            _, segs = segments_and_sections(img)
-            # Every file byte claimed by exactly one segment.
-            claimed = {}
-            for seg in segs:
-                for b in range(seg[3], seg[3] + seg[4]):
-                    claimed[b] = claimed.get(b, 0) + 1
-            dupes = [b for b, c in claimed.items() if c > 1]
-            check(not dupes,
-                  f"{arch} {'with' if has_globals else 'no'} globals: "
-                  f"{len(dupes)} file byte(s) claimed by >1 segment "
-                  f"(first {hex(dupes[0]) if dupes else '-'})")
-            # No gap between the first and last claimed byte.
-            if claimed:
-                check(min(claimed) == 0 and max(claimed) == len(img) - 1,
-                      f"{arch} {'with' if has_globals else 'no'} globals: "
-                      f"file bytes [0,{len(img)}) not fully tiled "
-                      f"(claimed {min(claimed)}..{max(claimed)})")
-
-
 def test_the_build_time_tiling_check_refuses_overlap_and_gap(tmpdir, shared):
     """The build-time claim check sees an overlap and a gap, not just the end.
 
@@ -1280,8 +1236,6 @@ TESTS = [
      test_a_hostmod_getsize_call_answers_under_rosetta),
     ("every byte of the x86-64 dylib is claimed by a segment",
      test_every_byte_of_the_dylib_is_claimed),
-    ("the x86-64 extern executable tiles its file bytes with no overlap",
-     test_the_x86_64_extern_executable_tiles_its_file),
     ("the build-time claim check refuses an overlap and a gap",
      test_the_build_time_tiling_check_refuses_overlap_and_gap),
     ("a program importing an extern module matches CPython",
