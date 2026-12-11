@@ -48,3 +48,10 @@ Implementation plan once parts 1 and 2 are on master:
 4. Quick test: `python3 test_dylib_generic_instances.py` under `python3 tools/memslot.py --gb 8 --label x --`. This is the only heavy job; it compiles two small modules, so it is well under the 8 GB ceiling.
 
 Ordering: part1 and part2 land first, then this part, which is then a three-line deletion plus case 2c.
+
+## Status update (2026-12-10, worker re-check on `master` 0b5dfae2f)
+
+- Part1 HAS landed on master: `aaf302e3e` (`monomorphize.instantiate` takes `arch`, `_target_extra_flags`), with `test_monomorph_arch_key.py`.
+- Part2 has NOT landed on master. Its plumbing exists only as commit `25f574c6f` ("thread the dylib target arch into every generic instantiation"), which is on the part2 lane's branch (`work/bug-codegen-cross-arch-dylib-generic-ins-2`), not an ancestor of master. Master's `elaborate.py` still has no `arch`, and `test_elaborate_arch_plumb.py` is absent.
+- This part's worktree branch (`-3`) is 34 commits behind master, so the part1 code is not visible in it.
+- Part3 therefore stays blocked on part2 landing. Its three-line gate deletion and case 2c must not be done before part2 is on master, for the reason above. The controller should land part2 (`25f574c6f`) first, then rerun this part.
