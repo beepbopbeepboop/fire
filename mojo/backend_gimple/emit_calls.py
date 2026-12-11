@@ -18506,7 +18506,15 @@ def _lower_subscript(gen, node: gimple_ctypes.SubscriptExpr) -> tuple[str, str]:
     # runtime function (mojo_list_slice, mojo_str_slice, etc.) instead of
     # falling through to the generic pointer-arithmetic path below which
     # would return the raw address of the first element as int64_t.
-    if isinstance(node.index, gimple_ctypes.SliceExpr):
+    #
+    # Only a slice that still NEEDS its object (obj is None) is this
+    # subscript's own slice. A SliceExpr whose obj is already set is a
+    # complete nested expression used as the KEY: `d[s[1:4]]` parses as
+    # SubscriptExpr(obj=d, index=SliceExpr(obj=s, ...)), and overwriting
+    # its obj with `d` made the key pointer arithmetic on the dict
+    # (bug:gate-native-dumpfull-part12). The key then lowers below as an
+    # ordinary expression, like `d[k]` or `d[s.upper()]`.
+    if isinstance(node.index, gimple_ctypes.SliceExpr) and node.index.obj is None:
         node.index.obj = node.obj
         _walk_ast_invalidate(node.index)
         return gen._lower_slice(node.index)
