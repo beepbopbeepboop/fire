@@ -40,6 +40,7 @@ describe must not build on either machine, and must say why in the same words.
     python3 test_formal_returned_frame.py [-v] [case ...]
 """
 import argparse
+import ast
 import os
 import platform
 import subprocess
@@ -47,10 +48,16 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+from exec_budget import BudgetExceeded, run_captured, wall_timeout_lines  # noqa: E402
+
 FIRE = os.path.join(HERE, "fire.py")
 BACKENDS = ("arm64", "x86_64")
+# A compile is a wall budget on purpose (gcc cannot be CPU-starved into a
+# wedge). Every child RUN goes through exec_budget.run_captured, bounded by
+# CPU time, so a loaded machine cannot read as a compile or image bug.
 BUILD_TIMEOUT = 180
-RUN_TIMEOUT = 60
 
 # The argument the entry function is called with. `formal/build.py`'s
 # `test_input` default is 10 and the startup stub is what passes it, so the
@@ -1649,8 +1656,7 @@ def run_cpython(source):
         path = os.path.join(own, "oracle.py")
         with open(path, "w") as f:
             f.write(source)
-        return subprocess.run([sys.executable, path], capture_output=True,
-                              text=True, timeout=RUN_TIMEOUT)
+        return run_captured([sys.executable, path])
 
 
 def cpython_answer(source):
@@ -1701,8 +1707,7 @@ def run_diff_case(case, tmpdir, verbose):
             return False, f"--backend={backend} did not build: {text.strip()[-300:]}"
         if not os.path.isfile(out):
             return False, f"--backend={backend} built but wrote no binary"
-        run = subprocess.run([out], capture_output=True, text=True,
-                             timeout=RUN_TIMEOUT)
+        run = run_captured([out])
         if run.returncode != want.returncode:
             return False, (f"--backend={backend} exit status {run.returncode}, "
                            f"CPython {want.returncode}")
@@ -1744,8 +1749,7 @@ def run_case(name, source, mode, expectation, tmpdir, verbose):
         rc, text = build(src, out, backend)
         if rc != 0:
             return False, f"--backend={backend}: {text.strip()[-300:]}"
-        run = subprocess.run([out], capture_output=True, text=True,
-                             timeout=RUN_TIMEOUT)
+        run = run_captured([out])
         if run.returncode != want:
             return False, (f"--backend={backend} exit {run.returncode} where "
                            f"{'CPython' if mode == 'ok' else 'the source'} "
@@ -1758,6 +1762,26 @@ def run_case(name, source, mode, expectation, tmpdir, verbose):
     if verbose and mode == "ok":
         print(f"      CPython: exit={want}")
     return True, ""
+
+
+def check_every_run_is_cpu_bounded():
+    """Every child run in this file is bounded by CPU time, not wall clock.
+
+    Regression pin for bugs/mid/GATE_run_wall_budget_still_load_reachable.md: a wall
+    `timeout=` on a run reads a loaded machine as a compile or image bug. Reads
+    this file's own AST, so it cannot drift from the call sites it pins. The
+    compile budget (`BUILD_TIMEOUT`) is exempt: a compile is a wall budget on
+    purpose.
+    """
+    with open(os.path.abspath(__file__)) as f:
+        wall_runs = wall_timeout_lines(ast.parse(f.read()))
+    if wall_runs:
+        print(f"FAIL  every_run_is_cpu_bounded: wall-clock timeout= on a call "
+              f"at line(s) {wall_runs}; route the run through "
+              f"exec_budget.run_captured")
+        return False
+    print("  PASS  every_run_is_cpu_bounded")
+    return True
 
 
 def main():
@@ -1807,6 +1831,13 @@ def main():
         else:
             failed += 1
 
+    # ...and the run-bound pin: no child run may be wall-clock bounded.
+    if not args.cases:
+        if check_every_run_is_cpu_bounded():
+            passed += 1
+        else:
+            failed += 1
+
     with tempfile.TemporaryDirectory() as tmpdir:
         for case in selected:
             name = case[0]
@@ -1816,8 +1847,12 @@ def main():
                 else:
                     ok, detail = run_case(case[0], case[1], case[2], case[3],
                                           tmpdir, args.verbose)
+            except BudgetExceeded as e:
+                # A wedge (CPU bound) or a machine that starved the child past
+                # the wall backstop; the message names which bound fired.
+                ok, detail = False, str(e)
             except subprocess.TimeoutExpired:
-                ok, detail = False, "timed out"
+                ok, detail = False, "compile timed out"
             except Exception as e:                      # report, do not mask
                 ok, detail = False, f"{type(e).__name__}: {e}"
                 if args.verbose:
