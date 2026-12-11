@@ -79,45 +79,53 @@ not this lane's `formal/x86_64_endtoend_test.py`.
    is run by hand. Register it or say why it is out; that is a coverage
    decision, not part of the wording fix.
 
-3. Separate, and the reason this was found late: `formal-x86-parity`'s
-   `extra` list in `tools/suite.py` is
-   `['test_formal_x86_64_parity.py', 'formal/x86_64.py', 'formal/arm64.py',
-   'formal/x86_64_codegen.py', 'formal/arm64_codegen.py']` — it does NOT
-   include `formal/model/*`, which is where the messages the test asserts on
-   live, so a recorded PASS would be replayed across a change to the wording.
-   Add the model files (or the directory) to that `extra` in the same commit.
+## Status (2026-12-10, worker bug-formal-builtin-refusal-wording-drift-2)
 
-## Verified 2026-12-10 (landed)
+**Root cause corrected.** The "one-sided rename" framing above was wrong. Both
+sentences are old: `is refused on this path: {reason}` (the emitter-side
+`builtin_binding_refusal` branch) dates to `c9726356b`, not `162f29ec8`. The real
+cause is that `formal/model/methods.py`'s `EMITTER_BUILTINS` lists `sorted`,
+`list`, `sum` and `enumerate`, and the build pre-pass
+(`formal/model/builtins.py::not_lowered_builtin_refusal`, called from
+`formal/build.py`) skipped any name for which `emitter_lowers` is true. Those four
+are NOT lowered: both emitters dispatch them in the same `if name == …` chain only
+to raise a refusal. So the pre-pass deferred them to the emitter, whose older
+sentence then reached the user, and the proof census's `UNLOWERED_CALLEE_MARKS`
+(which carries only `not lowered on this path`) misfiled them as `codegen-refused`.
 
-The wording fix is landed: `formal/model/builtins.py:257` now says
-`is not lowered on this path` (was `is refused on this path`).  Measured after
-the fix:
+**Landed:**
+- `formal/model/methods.py`: `EMITTER_REFUSED_BY_NAME = {sorted, list, sum,
+  enumerate}` and `emitter_answers(name)` (= `emitter_lowers` minus those).
+- `formal/model/builtins.py`: the pre-pass skips on `emitter_answers`, so the four
+  names get the pre-pass sentence (`` `sum(...)` is not lowered on this path … ``).
+  The old `if name in EMITTER_BUILTINS: continue` block was dead for lowered names
+  and would have swallowed the refused ones, so it is removed.
+- `test_formal_run.py::check_emitter_builtin_agreement`: asserts each refused name is
+  in both tables, is not `emitter_answers`, and has a refusal arm in both emitters.
+  (Fails before the change: `EMITTER_REFUSED_BY_NAME` does not exist.)
+- `tools/suite.py` `formal-x86-parity` `extra` gains `formal/model` (step 3).
 
-- `test_formal_x86_64_parity.py`: **PASS=90 FAIL=0** (was PASS=89 FAIL=1).
-  The one red was the `an_unlowered_callee_names_the_call` needle, which
-  builds `sum(xs)` and gets `build: sum(...) is not lowered on this path: ...`
-  — the same refusal the three other model refusals already word.
-- `test_formal_builtins_conformance.py`: **still 0 of 14 groups ok — but this
-  is PRE-EXISTING, not caused by the wording drift.**  Measured by stashing
-  the fix: it was already 0 of 14 groups ok before.  Its failures are separate
-  behaviour differences ("the two backends refuse DIFFERENTLY" in `hashoracle`,
-  "was refused without naming `sum`" in `harvested`, slice refusals), not the
-  message spelling.  So the doc's line "the same drift takes the conformance
-  test down with it" is inaccurate: the conformance test was red before the
-  drift and stays red for other reasons.  The conformance file is unregistered
-  in `tools/suite.py` and run by hand; those pre-existing failures are a
-  separate filing, not part of this wording fix.
+**Measured after the change:** `test_formal_x86_64_parity.py` 90/90 (was 89/1);
+`test_formal_builtins_conformance.py` 2/14 (was 0/14: `folds` and `harvested` now
+pass).
 
-Item 3 (the `extra` list) is landed too: `tools/suite.py`'s
-`formal-x86-parity` `extra` now includes `formal/model/builtins.py`,
-`formal/model/module.py`, `formal/model/values.py`, so a recorded PASS can no
-longer replay across a wording change in the model.
+**Not done, and why this doc stays:** the Done-when (conformance 14/14) is not met.
+The remaining conformance reds are not this bug:
+- `sorted`, `zipenumerate`: arm64 stderr is prefixed with unconditional `DEBUG …`
+  prints from the formal backend, so the compared message is the debug dump. Filed
+  as `bugs/FORMAL_debug_prints_leak_into_build_stderr.md`.
+- `setattr`: refused at a different chokepoint, with a named-refusal sentence rather
+  than the `is not lowered` needle.
+- `range`, `len`, `minmax`, `foreignabi`, `cursors`, `runtimetype`, `namespace`,
+  `textbuiltins` (`chr`, `repr` built and ran), `subscript`, `hashoracle`: not
+  examined in this round. Next step is to read each group's first failure line with
+  the DEBUG prints removed.
+- The `emitter-builtins` suffix loop in the same agreement check is red on HEAD
+  for `sorted`, `sum`, `enumerate`, `str`, `repr` (no `_emit_<suffix>` method).
+  Filed as `bugs/FORMAL_emitter_builtin_suffix_check_red.md`.
 
-Item 4 is decided as **not registered, and why**: `test_formal_builtins_
-conformance.py` stays unregistered.  It has pre-existing failures (0 of 14
-groups ok, stash-measured before this fix) unrelated to the wording drift, so
-registering it now would add an undeclared red to the suite — the state
-CLAUDE.md says must not exist.  It becomes registrable once those pre-existing
-failures are fixed (a separate filing; the failures are
-"the two backends refuse DIFFERENTLY" in `hashoracle`, "was refused without
-naming `sum`" in `harvested`, and slice refusals, not the message spelling).
+**Decision still open (for the owner):** the emitter's own refusal arms in
+`arm64_codegen.py` / `x86_64_codegen.py` still raise the older `is refused on this
+path: …` sentence. They are now reached only by direct emitter use, not by the
+build. Consolidating them onto the pre-pass sentence would remove the last second
+spelling; not done here to keep the change in `formal/model/` and the tests.

@@ -9640,14 +9640,7 @@ def _lower_str_method(gen, ov: str, method: str, args: list, kwargs=None) -> tup
             # common Python idiom: `sep.join(some_dict)` joins its keys —
             # a real repro in std/builtin/simd.mojo).
             iter_val = gen._materialize_as_list(iter_type, iter_val)
-            _jres = gen._call_expr('char *', 'mojo_str_join', [('char *', cstr_ov), ('MojoList *', iter_val)])
-            # `mojo_str_join` copies every element into a new buffer and keeps
-            # neither the list nor its strings, so a fresh iterable
-            # (`",".join(s.split(","))`) is released behind the join. A name,
-            # or an iterable that `_materialize_as_list` rebuilt, is not in
-            # `_fresh_vals` under this value and is left alone.
-            ginf.free_fresh_read_operand(gen, args[0], iter_type, iter_val)
-            return 'char *', _jres
+            return 'char *', gen._call_expr('char *', 'mojo_str_join', [('char *', cstr_ov), ('MojoList *', iter_val)])
         t = gen._new_temp('char *')
         build.assign(gen, f'{t}', f'{cstr_ov}', f'  /* join: no iterable */')
         return 'char *', t
@@ -11028,28 +11021,6 @@ def _virt_dispatch_plan(gen, struct_name, method, overload_id):
     return {'helper': helper, 'ret': base_ret}
 
 
-def _free_fresh_args_of_static_method_call(gen, struct_name, method: str, node, arg_pairs) -> None:
-    """After `obj.method(args)` has emitted a DIRECT call to the static binding
-    of `method` on `struct_name`, free the fresh arguments that method does not
-    let escape (see `ginf.free_fresh_nonescaping_call_args`, `methods=` form).
-
-    The caller guarantees the emitted call is the static one (no virtual
-    dispatch helper, not a generator, an instance receiver, not `cls.`), so the
-    body that ran is `_analysis_structs[struct][method]`. The table already
-    excludes structs with bases, decorated methods, overloads and async or
-    generator methods, so a name it does not hold frees nothing."""
-    sn = _gmm_as_str(struct_name)
-    if not sn:
-        return
-    row = (getattr(gen, '_analysis_structs', None) or {}).get(sn)
-    if not row:
-        return
-    callee = row.get(_gmm_as_str(method))
-    if callee is None:
-        return
-    ginf.free_fresh_nonescaping_call_args(gen, callee, node, arg_pairs, row)
-
-
 def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
                               virtual: bool = True) -> tuple:
     """Lower struct/class method calls: obj.method(args) → StructName_method(self, args).
@@ -11564,17 +11535,8 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
         all_arg_pairs.append(_recv_pair)
     for _ap0 in arg_pairs:
         all_arg_pairs.append(_ap0)
-    # A fresh argument the static callee does not keep is freed AFTER the call
-    # (the callee has finished reading it). Only the plain static instance call
-    # qualifies: a virtual-dispatch helper may run an override with a different
-    # body, a `Cls.m(...)` / `cls.m(...)` call has no receiver argument to
-    # offset from, and a generator method's frame outlives the call.
-    _free_static_args = (_vdp is None and not is_class_ref and not _is_cls_receiver)
     if gimple_ctypes.TypeLattice.is_void(ret_type):
-        _void_res = gen._void_call(mangled, all_arg_pairs)
-        if _free_static_args and (getattr(gen, '_method_returns_generator', None) or {}).get((struct_name, method)) is None:
-            _free_fresh_args_of_static_method_call(gen, struct_name, method, node, arg_pairs)
-        return _void_res
+        return gen._void_call(mangled, all_arg_pairs)
     _mret_api = None
     _mrt = getattr(gen, '_method_returns_generator', None)
     if _mrt:
@@ -11594,8 +11556,6 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
         t = gen._cast('MojoGenerator *', _gw)
     else:
         t = gen._call_expr(ret_type, mangled, all_arg_pairs)
-    if _free_static_args and not _mret_call_word:
-        _free_fresh_args_of_static_method_call(gen, struct_name, method, node, arg_pairs)
     # Stage 5c: a METHOD whose return slot is a scalar beside `None`
     # (`_gmp_collect_boxed_return_names`) returns the tagged word, exactly as a
     # free function in `_ret_may_hold_mixed` does. Mark the result so a caller

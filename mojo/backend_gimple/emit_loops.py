@@ -60,7 +60,7 @@ from mojo.middle.loops_shared import (
     _try_const_fold_int, _tuple_elem_value, _tuple_unpack_slot_elems,
     _emit_starred_slot_from_cstr, _emit_starred_slot_from_value,
     _emit_starred_slot_list, starred_slot_index, starred_slot_name,
-    loop_elem_needs_kinded_read, enumerate_start_nodes,
+    loop_elem_needs_kinded_read, enumerate_start_node,
     ZipLongestFillRefusal,
 )
 
@@ -2350,9 +2350,9 @@ def _gen_for_enumerate(gen, node):
     # every `mojo_list_get_*` call); only the user-visible `cidx_var`
     # gets the start offset added.
     start_val = None
-    _start_nodes = enumerate_start_nodes(node.iterable)
-    if _start_nodes:
-        _, start_raw = gen.lower_expr(_start_nodes[0])
+    _start_node = enumerate_start_node(node.iterable)
+    if _start_node is not None:
+        _, start_raw = gen.lower_expr(_start_node)
         start_val = gen._cast('int64_t', start_raw)
 
     # PART 6 (2026-10-23, family S): `for i, byte in enumerate(s.bytes())` —

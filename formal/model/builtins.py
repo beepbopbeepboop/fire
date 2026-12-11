@@ -254,7 +254,7 @@ def builtin_binding_refusal(name: str, extra: str = ""):
         else:
             reason = NOT_LOWERED_BUILTINS[name]
         return (
-            f"{name}(...) is not lowered on this path: {reason}."
+            f"{name}(...) is refused on this path: {reason}."
         )
 
     # For any other name, it might be a user-defined function or a builtin
@@ -344,33 +344,22 @@ def not_lowered_builtin_refusal(functions, module_names=()) -> str | None:
             if name not in NOT_LOWERED_BUILTINS or name in compiled \
                     or name in at_module or callee_is_a_bound_value(fn, name):
                 continue
-            if name in LOWERED_CALL_SHAPED_BUILTINS or emitter_lowers(name):
+            if name in LOWERED_CALL_SHAPED_BUILTINS or emitter_answers(name):
                 # A name one of the emitters LOWERS is answered downstream —
                 # `ord("A")` folds to 65 and `chr(233)` is refused by the
                 # sentence that is about a NEW one-character object — and this
                 # pass would pre-empt both with a weaker, generic one. Asked
-                # through `emitter_lowers` rather than by listing the names, so
+                # through `emitter_answers` rather than by listing the names, so
                 # the question is the emitters' own and the two cannot drift.
                 # `float` is in the list because it is lowered through the
                 # conversion path rather than a named builtin intercept, so
-                # `emitter_lowers` does not see it.
-                continue
-            if name in EMITTER_BUILTINS:
-                # THE EMITTER'S OWN TABLE, and the one exclusion that is not
-                # about a better sentence: a name here is LOWERED by the backend
-                # itself, so this pre-pass claiming it refuses a program the
-                # backend can build. `ord` and `chr` are the two names in both
-                # tables, and both were refused with a sentence about a
-                # DIFFERENT name or a construct that is not the problem — see
-                # this function's docstring for the two orders they arrived in
-                # and the measurement.
+                # `emitter_answers` does not see it.
                 #
-                # Read from the table rather than from a name list of its own,
-                # because this is the THIRD place that would otherwise have to
-                # know which builtins an emitter compiles: `EMITTER_BUILTINS`'s
-                # own header says the set of names a backend compiles itself is a
-                # fact three places have to agree on, and `800472c1`'s arm plus
-                # this pre-pass is two of them plus a disagreement.
+                # `emitter_answers`, not `emitter_lowers`: `sorted`, `list`,
+                # `sum` and `enumerate` are in `EMITTER_BUILTINS` only so the
+                # emitters' dispatch reaches their refusal arms. Excluding them
+                # here as if lowered sent them to the emitter's own, older
+                # sentence (`is refused on this path: …`) rather than this one.
                 continue
             if name in FOREIGN_ABI_BUILTINS:
                 # `abs`, `pow` and `round` are in the table AND refused at the

@@ -1181,28 +1181,6 @@ void mojo_print_init(void) {
 }
 #endif
 
-/* A `str` carries its NUL character as the two bytes C0 80 (modified UTF-8:
- * an overlong encoding no valid UTF-8 text produces, so it cannot collide
- * with real text). The compiled literal emitter writes it that way
- * (`mojo/middle/types.py` `_c_escape`), and every byte-to-output path must
- * turn it back into one 0x00 byte: the `char *` ABI keeps its terminator
- * because the pair has no 0 byte in it. Writes the first n bytes of s. */
-static void mojo_str_put_n(FILE *f, const char *s, size_t n)
-{
-    size_t run = 0;
-    for (size_t i = 0; i < n; i++) {
-        if ((unsigned char)s[i] == 0xC0 && i + 1 < n && (unsigned char)s[i + 1] == 0x80) {
-            if (run) fwrite(s + i - run, 1, run, f);
-            run = 0;
-            fputc(0, f);
-            i++;
-        } else {
-            run++;
-        }
-    }
-    if (run) fwrite(s + n - run, 1, run, f);
-}
-
 void mojo_print(char *str) {
     /* Use printf directly (no Python dependency).
      *
@@ -1233,10 +1211,7 @@ void mojo_print(char *str) {
         fflush(stdout);
         return;
     }
-    {
-        const char *_out = str ? str : "None";
-        mojo_str_put_n(stdout, _out, strlen(_out));
-    }
+    printf("%s", str ? str : "None");
     fflush(stdout);
 }
 
@@ -1249,10 +1224,7 @@ void mojo_print(char *str) {
 void mojo_print_stderr(char *str) {
     /* The same NULL-means-None rule as `mojo_print` above, for the same
      * reason: the two are the same statement with a different FILE*. */
-    {
-        const char *_out = str ? str : "None";
-        mojo_str_put_n(stderr, _out, strlen(_out));
-    }
+    fprintf(stderr, "%s", str ? str : "None");
     fflush(stderr);
 }
 
@@ -7271,7 +7243,7 @@ int mojo_str_contains(char *haystack, char *needle)
 }
 
 char mojo_str_char_at(MojoStr *s, int64_t i) { return s->data[i < 0 ? i + s->len : i]; }
-void mojo_str_print(MojoStr *s) { mojo_str_put_n(stdout, s->data, (size_t)s->len); }
+void mojo_str_print(MojoStr *s) { fwrite(s->data, 1, (size_t)s->len, stdout); }
 
 /* ── bytes ──────────────────────────────────────────────────────────────*/
 /* The single MojoBytes allocator, so `readonly` has exactly one default:
@@ -7407,18 +7379,7 @@ MojoBytes *mojo_bytes_from_str(char *s, char *encoding, char *errors)
     MojoCodec codec = mojo_codec_lookup(encoding);
     const unsigned char *p = (const unsigned char *)s;
     int64_t n = (int64_t)strlen(s);
-    if (codec == MOJO_CODEC_UTF8) {
-        /* The UTF-8 bytes of the str, with each NUL character (C0 80, see
-         * mojo_str_put_n) written as the one 0x00 byte it is. */
-        MojoBytes *ub = mojo_bytes_alloc(n);
-        int64_t k = 0;
-        for (int64_t i = 0; i < n; i++) {
-            if (p[i] == 0xC0 && i + 1 < n && p[i + 1] == 0x80) { ub->data[k++] = 0; i++; }
-            else ub->data[k++] = p[i];
-        }
-        ub->len = k;
-        return ub;
-    }
+    if (codec == MOJO_CODEC_UTF8) return mojo_bytes_new_lit(s, n);
     /* ascii and latin-1 both encode one code point to one byte, so the
      * result length is the code-point count. Pass 1 counts it and refuses the
      * first character the codec cannot hold, before anything is allocated. */
@@ -7793,7 +7754,6 @@ static char *_mojo_decode_lenient(const unsigned char *d, int64_t n, int ascii_o
     int64_t i = 0;
     while (i < n) {
         unsigned c = d[i];
-        if (c == 0) { s[k++] = (char)0xC0; s[k++] = (char)0x80; i++; continue; }
         if (c < 0x80) { s[k++] = (char)c; i++; continue; }
         if (ascii_only) goto bad_one;
         {
@@ -7862,8 +7822,7 @@ char *mojo_bytes_decode(MojoBytes *b, char *encoding, char *errors)
         size_t k = 0;
         for (int64_t i = 0; i < n; i++) {
             unsigned c = b->data[i];
-            if (c == 0) { s[k++] = (char)0xC0; s[k++] = (char)0x80; }
-            else if (c < 0x80) s[k++] = (char)c;
+            if (c < 0x80) s[k++] = (char)c;
             else { s[k++] = (char)(0xC0 | (c >> 6)); s[k++] = (char)(0x80 | (c & 0x3F)); }
         }
         s[k] = 0;
@@ -7915,15 +7874,9 @@ char *mojo_bytes_decode(MojoBytes *b, char *encoding, char *errors)
             }
         }
     }
-    /* Every 0x00 byte is the NUL character of the str: C0 80 (see
-     * mojo_str_put_n). A raw 0 here would end the string at that byte. */
-    char *s = malloc((size_t)n * 2 + 1);
-    size_t k = 0;
-    for (int64_t i = 0; i < n; i++) {
-        if (b->data[i] == 0) { s[k++] = (char)0xC0; s[k++] = (char)0x80; }
-        else s[k++] = (char)b->data[i];
-    }
-    s[k] = 0;
+    char *s = malloc((size_t)n + 1);
+    if (n) memcpy(s, b->data, (size_t)n);
+    s[n] = 0;
     return s;
 }
 
@@ -9411,14 +9364,9 @@ char *mojo_char_to_str(char c) {
     return s;
 }
 
-/* chr(0): the NUL character, held as its str encoding C0 80 (see mojo_str_put_n).
- * A one-byte table entry would be an empty string to every `char *` reader. */
-static char _mojo_nul_char[3] = { (char)0xC0, (char)0x80, 0 };
-
 #ifndef NO_CONSTRUCTORS
 static void __attribute__((constructor)) _mojo_register_char_table(void) {
     for (int i = 0; i < 256; i++) mojo_str_register(_mojo_char_tbl[i]);
-    mojo_str_register(_mojo_nul_char);
 }
 #endif
 
@@ -9536,7 +9484,6 @@ char *mojo_chr(int64_t code) {
         mojo_raise_value_error((char *)"chr() arg not in range(0x110000)");
         return mojo_char_to_str(0);  /* unreached */
     }
-    if (code == 0) return _mojo_nul_char;
     return mojo_char_to_str((char)code);
 }
 
@@ -15185,13 +15132,7 @@ char *mojo_repr_str(char *s) {
     *p++ = quote;
     for (const char *c = s; *c; c++) {
         unsigned char uc = (unsigned char)*c;
-        /* The NUL character of a str is C0 80 (see mojo_str_put_n): CPython
-         * shows it as `\x00`, and the pair is consumed whole. */
-        if (uc == 0xC0 && (unsigned char)c[1] == 0x80) {
-            *p++ = '\\'; *p++ = 'x'; *p++ = '0'; *p++ = '0';
-            c++;
-        }
-        else if (*c == quote || *c == '\\') { *p++ = '\\'; *p++ = *c; }
+        if (*c == quote || *c == '\\') { *p++ = '\\'; *p++ = *c; }
         else if (*c == '\n') { *p++ = '\\'; *p++ = 'n'; }
         else if (*c == '\r') { *p++ = '\\'; *p++ = 'r'; }
         else if (*c == '\t') { *p++ = '\\'; *p++ = 't'; }

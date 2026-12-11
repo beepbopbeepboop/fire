@@ -1,5 +1,3 @@
-SPLIT: FORMAL_PEP750_tstring_proof_model-part7-part1, FORMAL_PEP750_tstring_proof_model-part7-part2
-
 # FORMAL PEP 750: lower the Template `.format_spec` read on both architectures
 
 Part 7 of bugs/hard/FORMAL_PEP750_tstring_proof_model.md (see its SPLIT line).

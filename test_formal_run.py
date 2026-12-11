@@ -26600,6 +26600,29 @@ def check_emitter_builtin_agreement():
         failures.append(
             "emitter-builtins: `print` left FRAME_VARIADIC_BUILTIN_CALLS, which "
             "is the refusal `byref_refuse_print_of_a_frame` measures")
+    # The names an emitter REFUSES by name are not lowered, so the build pre-pass
+    # must still answer them: `emitter_answers` must be False for each, and each
+    # must be a refusal arm in BOTH emitters (`if name == "<x>":` followed by a
+    # raise) and a NOT_LOWERED_BUILTINS row, or the table and the arms disagree.
+    refused = set(m.EMITTER_REFUSED_BY_NAME)
+    if not refused <= set(m.EMITTER_BUILTINS) or not refused <= set(
+            m.NOT_LOWERED_BUILTINS):
+        failures.append(
+            f"emitter-builtins: EMITTER_REFUSED_BY_NAME {sorted(refused)} must "
+            f"be in both EMITTER_BUILTINS and NOT_LOWERED_BUILTINS")
+    for name in sorted(refused):
+        if m.emitter_answers(name):
+            failures.append(
+                f"emitter-builtins: {name!r} is refused by name, yet "
+                f"emitter_answers says the emitter lowers it, so the build "
+                f"pre-pass defers it to the emitter's older sentence")
+        for backend in ("arm64_codegen.py", "x86_64_codegen.py"):
+            with open(os.path.join(here, "formal", backend)) as f:
+                if f'if name == "{name}":' not in f.read():
+                    failures.append(
+                        f"emitter-builtins: {backend} has no `if name == "
+                        f"{name!r}:` refusal arm, so EMITTER_REFUSED_BY_NAME "
+                        f"names a refusal no emitter makes")
     return failures
 
 

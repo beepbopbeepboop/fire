@@ -3122,12 +3122,6 @@ def _join_import_member(mod: str, name: str) -> str:
         return mod + name
     return f'{mod}.{name}'
 
-# Every spelling of a NUL character in a literal's text, as one token. `\\\\`
-# is matched first so a doubled backslash followed by `0` is not an escape.
-_NUL_SPELLING = re.compile(
-    r'\\\\|\x00|\\x00|\\u0{4}|\\U0{8}|\\N\{NULL\}|\\0{1,3}(?![0-7])')
-
-
 def _c_escape(s: str) -> str:
     """Escape a Mojo string-literal's content for the body of a C string literal.
 
@@ -3144,12 +3138,6 @@ def _c_escape(s: str) -> str:
     `\\N{NAME}` has NO C spelling, so it is decoded here through
     `fire_compiler.decode_c_escapes` (the tree's one decoder) and its bytes are
     emitted directly; an unknown name raises, as CPython's own lookup does."""
-    # A str holds its NUL as C0 80 (modified UTF-8, see the runtime's
-    # `mojo_str_put_n`): a C string cannot hold a 0 byte, and every `char *`
-    # reader stops at one, so `"\\x00"` was an empty string and
-    # `len("a\\x00b")` was 1. Each spelling of U+0000 becomes the two octal
-    # escapes of C0 80, which C never runs on into a following digit.
-    s = _NUL_SPELLING.sub(lambda m: m.group(0) if m.group(0) == '\\\\' else '\\300\\200', s)
     known = set('ntr"\\\'0abfv')
     out = []
     i, n = (0, len(s))

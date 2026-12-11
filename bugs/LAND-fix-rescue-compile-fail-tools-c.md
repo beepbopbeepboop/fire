@@ -1,9 +1,9 @@
-# Land: should finished branch fix-rescue-codegen-nested-bracket-generic-call-stubs-to-zero land?
+# Land: should finished branch bug-land-fix-rescue-compile-fail-tools-c land?
 
-**Branch:** `work/fix-rescue-codegen-nested-bracket-generic-call-stubs-to-zero` (task `fix-rescue-codegen-nested-bracket-generic-call-stubs-to-zero`; its tip is also saved as `refs/archive/work/fix-rescue-codegen-nested-bracket-generic-call-stubs-to-zero`, so dropping it loses nothing).
-**Age:** last commit 2026-11-13, first unlanded commit 2026-11-13; 10 commit(s) ahead of master, 5052 behind it; task started 2026-12-10 18:25:11
-**Original work:** You are RESCUING work a dead attempt left behind: branch work/fix-merge-bug-codegen-nested-bracket-generic-call-3 carries 10 commit(s) master does not (its worktree was /Users/mrs/net/chatgpt/claude/w
-**Original claims:** bug:CODEGEN_nested_bracket_generic_call_stubs_to_zero
+**Branch:** `work/bug-land-fix-rescue-compile-fail-tools-c` (task `bug-land-fix-rescue-compile-fail-tools-c`; its tip is also saved as `refs/archive/work/bug-land-fix-rescue-compile-fail-tools-c`, so dropping it loses nothing).
+**Age:** last commit 2026-12-10, first unlanded commit 2026-12-10; 1 commit(s) ahead of master, 1 behind it; task started 2026-12-10 15:43:34
+**Original work:** Fix the bug in LAND-fix-rescue-compile-fail-tools-cases-generator-analyzer-part3 (deleted) at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the do
+**Original claims:** bug:LAND-fix-rescue-compile-fail-tools-cases-generator-analyzer-part3
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,5 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-10 18:25:41: worker says nothing, not DONE, and no bug doc is left to continue it on (last commit 2026-11-13, first unlanded commit 2026-11-13; 10 commit(s) ahead of master, 5052 behind it; task started 2026-12-10 18:25:11)
-  Branch: work/fix-rescue-codegen-nested-bracket-generic-call-stubs-to-zero
+- 2026-12-10 15:51:44: conflicts with master (last commit 2026-12-10, first unlanded commit 2026-12-10; 1 commit(s) ahead of master, 1 behind it; task started 2026-12-10 15:43:34)
+  Branch: work/bug-land-fix-rescue-compile-fail-tools-c
+  Conflicting files: see `git merge master`
