@@ -8972,6 +8972,9 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
         lv_local = gen._ensure_local(lt, lv)
         rv64 = gen._to_int64(rt, rv)
         gen._rt_into(t, 'mojo_cstr_repeat', [lv_local, f"{rv64}"])
+        # `mojo_cstr_repeat` copies its receiver into a new string and keeps
+        # nothing of it, so a fresh receiver (`s[0:1] * 3`) is dead here.
+        ginf.free_fresh_read_operand(gen, left_node, 'char *', lv)
         return 'char *', t
 
     # int * char * → string repetition (flipped order)
@@ -8980,6 +8983,8 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
         rv_local = gen._ensure_local(rt, rv)
         lv64 = gen._to_int64(lt, lv)
         gen._rt_into(t, 'mojo_cstr_repeat', [rv_local, f"{lv64}"])
+        # Flipped order: the fresh operand is the right-hand string.
+        ginf.free_fresh_read_operand(gen, right_node, 'char *', rv)
         return 'char *', t
 
     # bare `char` * int → string repetition, e.g. `c * 3` where c is a
