@@ -190,8 +190,8 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
                                     L.PROOF_MEMORY_MB.get(stem), ceiling,
                                     peak, L.CEILING_MARGIN, L.LEAN_MEMORY_MB))
 
-    def _current_wide_expr_sha(self):
-        """The fingerprint of the text the CURRENT emitter produces for wide_expr.
+    def _current_text_sha(self, stem):
+        """The fingerprint of the text the CURRENT emitter produces for `stem`.
 
         Regenerated through the harness's own `_generate`, so this test
         compares against the same code path that produced the record's
@@ -199,30 +199,31 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
         Lean.
         """
         import measure_proof_peaks as M
-        _, _, text = M._generate("wide_expr")
+        _, _, text = M._generate(stem)
         return M.text_sha256(text)
 
-    def _check_wide_expr_fresh(self, rec):
+    def _check_record_fresh(self, stem, rec):
         """One freshness verdict: the record's fingerprint IS the current text's.
 
-        Shared by the real-record test and the synthetic-record test so both
-        exercise the one comparison.
+        Shared by each stem's real-record test and its synthetic-record test
+        (`wide_expr`, `bigbody_proof`) so all of them exercise the one
+        comparison.
         """
         self.assertIn(
             "text_sha256", rec,
-            "the wide_expr record carries no text_sha256: it was measured "
+            "the %s record carries no text_sha256: it was measured "
             "before the harness fingerprinted the text it measured, so its "
             "peak says nothing about the current emission. Re-measure with "
-            "`python3 tools/measure_proof_peaks.py wide_expr` (alone, under "
-            "memslot).")
-        current = self._current_wide_expr_sha()
+            "`python3 tools/measure_proof_peaks.py %s` (alone, under "
+            "memslot)." % (stem, stem))
+        current = self._current_text_sha(stem)
         self.assertEqual(
             rec["text_sha256"], current,
-            "the wide_expr record measured DIFFERENT proof text than the "
+            "the %s record measured DIFFERENT proof text than the "
             "current emitter produces (record %s, current %s): its peak is "
             "stale however recent its ran_at. Re-measure with `python3 "
-            "tools/measure_proof_peaks.py wide_expr` (alone, under memslot)."
-            % (rec["text_sha256"], current))
+            "tools/measure_proof_peaks.py %s` (alone, under memslot)."
+            % (stem, rec["text_sha256"], current, stem))
 
     def test_wide_expr_record_is_fresh(self):
         """Bug FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1.
@@ -244,7 +245,7 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
         record = self._record()
         self.assertIn("wide_expr", record,
                       "formal/proof_memory_peaks.json has no wide_expr record")
-        self._check_wide_expr_fresh(record["wide_expr"])
+        self._check_record_fresh("wide_expr", record["wide_expr"])
 
     def test_freshness_accepts_a_record_of_the_current_text(self):
         """The check's other direction: a record carrying the current text's
@@ -253,8 +254,43 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
         check accepts what it should, not merely that it rejects staleness."""
         record = self._record()
         rec = dict(record["wide_expr"])
-        rec["text_sha256"] = self._current_wide_expr_sha()
-        self._check_wide_expr_fresh(rec)
+        rec["text_sha256"] = self._current_text_sha("wide_expr")
+        self._check_record_fresh("wide_expr", rec)
+
+    def test_bigbody_record_is_fresh(self):
+        """Bug FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part2.
+
+        The `bigbody_proof` record must exist and its peak must describe the
+        text the CURRENT emitter produces, mirroring
+        `test_wide_expr_record_is_fresh`. RED until the record is measured
+        and committed: the measurement is one heavy Lean run
+        (`python3 tools/measure_proof_peaks.py bigbody_proof`, alone, under
+        memslot) for the integrator, and it must happen AFTER the
+        frame-carry sibling part lands, because that change alters the
+        generated text -- a peak measured before it would carry a stale
+        fingerprint and this test would (correctly) reject it. The record
+        must come from the harness, never hand-written: its peak is read
+        from the wrapper's printed peak line, and a wall-killed or
+        peak-less run records nothing.
+        """
+        record = self._record()
+        self.assertIn(
+            "bigbody_proof", record,
+            "formal/proof_memory_peaks.json has no bigbody_proof record; "
+            "measure it with `python3 tools/measure_proof_peaks.py "
+            "bigbody_proof` (alone, under memslot) once the frame-carry "
+            "sibling has landed, so the fingerprint is the text measured.")
+        self._check_record_fresh("bigbody_proof", record["bigbody_proof"])
+
+    def test_bigbody_freshness_accepts_a_record_of_the_current_text(self):
+        """The bigbody check's other direction, mirroring the wide_expr one:
+        a synthetic record carrying the current text's fingerprint passes
+        `_check_record_fresh`. The real record is absent until the heavy
+        measurement is committed (test_bigbody_record_is_fresh says so);
+        this proves the red above is the missing record, not a broken
+        comparison."""
+        rec = {"text_sha256": self._current_text_sha("bigbody_proof")}
+        self._check_record_fresh("bigbody_proof", rec)
 
     def test_resolver_reads_the_table(self):
         record = self._record()
