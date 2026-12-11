@@ -110,7 +110,6 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 | doc | claim | what it is (its own title) |
 |---|---|---|
 | `bugs/FORMAL_arity_two_universal_proof_is_red.md` | **unclaimed** | an arity-2 universal proof is red (the condition fact binds `n1` to nothing) |
-| `bugs/FORMAL_condition_on_a_local_computed_earlier_proves_false.md` | **unclaimed** | a condition on a local COMPUTED IN AN EARLIER BLOCK generates a false `hcond` |
 | `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB.md` | **unclaimed** | two proofs still exceed the 8192 MB ceiling |
 | `bugs/mid/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling: measure the split wide_expr text and commit its record |
 
