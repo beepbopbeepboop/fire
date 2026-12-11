@@ -174,6 +174,32 @@ class TestBridgeSimpset(unittest.TestCase):
                                   f"{name}: proof generation raised "
                                   f"{self.errors[name]}")
 
+    def test_every_sp_preserving_block_declares_a_frame_lemma(self):
+        """Each block that keeps `sp` gets ONE `{S}_mem_frame`, beside its
+        `_adv`/`_eq`, stated generic in the entry state.
+
+        This is the named frame fact the nested walk's carries are to cite in
+        place of their inline `simp (disch := omega)`.  The lemma exists only
+        for the sp-preserving blocks: a prologue/epilogue or pre/post-index
+        block moves `sp`, so `exit.sp = st.sp` is false for it and it gets
+        none.  Generation only; the Lean verdict for these lemmas is
+        `TestTheNestedMergeWalkTypechecks`.
+        """
+        text = _read(self.proofs["bigbody"])
+        adv = set(re.findall(r"^theorem (\w+)_adv \(", text, re.M))
+        frames = re.findall(r"^theorem (\w+)_mem_frame \(st : Arm64State\)",
+                            text, re.M)
+        self.assertTrue(frames, "no `_mem_frame` lemma was emitted")
+        self.assertEqual(len(frames), len(set(frames)),
+                         "a block declared its `_mem_frame` twice")
+        for base in frames:
+            with self.subTest(block=base):
+                self.assertIn(base, adv,
+                              f"{base}_mem_frame has no matching `_adv`")
+                body = _theorem_block(text, f"{base}_mem_frame")
+                self.assertIn(".sp = st.sp", body)
+                self.assertIn(f"mem_read_u64 ((", body)
+
     def test_skey_is_in_the_bridge_simpset(self):
         for name, p in sorted(self.proofs.items()):
             if not p:

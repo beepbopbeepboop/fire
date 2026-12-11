@@ -8297,7 +8297,8 @@ def _arm_run_const(words: dict, run_pcs: list, reg: int):
 
 def _gen_block_walk_lemmas(S: str, cert_name: str, mid_name: str, exit_expr: str,
                            run_pcs: list, exit_pc: int, code_name: str,
-                           is_ret: bool, svc_hyp: tuple | None) -> str:
+                           is_ret: bool, svc_hyp: tuple | None,
+                           frame_defs: list | None) -> str:
     """Emit one block's GENERIC advance and identity lemmas.
 
     `_gen_run_cert` proves the block's run certificate at an arbitrary entry
@@ -8327,6 +8328,12 @@ def _gen_block_walk_lemmas(S: str, cert_name: str, mid_name: str, exit_expr: str
     The two proofs are the certificate's own applications and nothing else: no
     block defs are unfolded, so the cost is the one `rec1_glue_gen`/`_mid`
     instantiation the visit used to pay, now paid once.
+
+    `frame_defs` is the block's def list when the run's net `sp` change is
+    zero (see `_reduced_sp_num`), and None otherwise.  It enables
+    `{S}_mem_frame`, the block's frame fact `exit.sp = st.sp`; a block with a
+    net `sp` shift (a prologue or epilogue) gets no such lemma, because the
+    fact is false for it.
     """
     m = len(run_pcs)
     pcs = ", ".join(str(pc) for pc in run_pcs)
@@ -8360,6 +8367,30 @@ def _gen_block_walk_lemmas(S: str, cert_name: str, mid_name: str, exit_expr: str
     A(f"    s' = ({exit_expr}) := by")
     A(f"  have hcert := {cert_name} st hpc{hjump_arg}{svc_arg}")
     A("  exact (Option.some.inj (hcert.symm.trans h)).symm")
+    # The block's frame: what the run leaves of the entry state's stack
+    # pointer and of the two words an epilogue restores from it (`sp`: x29,
+    # `sp + 8`: x30).  Stated once per block, generic in `st`, so a chain
+    # of blocks composes these facts instead of each arm re-deriving them
+    # with an inline `simp (disch := omega)` over the unfolded chain.  The
+    # proof is the block's own defs unfolded and the same memory-frame
+    # simp set the walk used at each arm.  Restricted to the two frame
+    # offsets because they are the only reads the walk's carries make.
+    if frame_defs is not None:
+        unfold = ", ".join(list(frame_defs) + ['arm64_reg', 'arm64_set_reg',
+                                               'arm64_set_reg_reg_eq'])
+        A("/-- The block's frame: the run leaves `sp` and the two frame words "
+          "an epilogue restores (`sp`, `sp + 8`) unchanged. -/")
+        A(f"theorem {S}_mem_frame (st : Arm64State){svc_binder} :")
+        A(f"    ({exit_expr}).sp = st.sp ∧")
+        A(f"    mem_read_u64 ({exit_expr}).mem st.sp.toNat = "
+          f"mem_read_u64 st.mem st.sp.toNat ∧")
+        A(f"    mem_read_u64 ({exit_expr}).mem (st.sp + 8).toNat = "
+          f"mem_read_u64 st.mem (st.sp + 8).toNat := by")
+        A(f"  simp only [{unfold}]")
+        A("  refine ⟨?_, ?_, ?_⟩ <;>")
+        A("    simp (disch := omega) [UInt64.toNat_sub, UInt64.toNat_add, "
+          "mem_read_after_write_u64, mem_read_after_write_u64_ne, "
+          "mem_read_two_writes_same]")
     return "\n".join(out)
 
 
@@ -12746,7 +12777,8 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         # binder (they are proved BY that certificate, so they need it too).
         A(_gen_block_walk_lemmas(
             f"{name}_b{bi}", cert_name, mid_name, exit_expr, run_pcs, exit_pc,
-            code_name, is_ret, _svc_hyp if _svc_assumed_for(run_pcs) else None))
+            code_name, is_ret, _svc_hyp if _svc_assumed_for(run_pcs) else None,
+            def_names if _reduced_sp_num(run_pcs, words) == 0 else None))
         # The block's register summaries, beside the advance/identity they
         # prepare: one `_sum_x{r}` per written register the walk reads (x0
         # today), generic in the entry state, proved from the block's own defs.
