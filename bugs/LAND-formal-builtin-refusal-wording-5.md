@@ -34,3 +34,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 - 2026-12-10 21:44:06: conflicts with master (last commit 2026-12-10, first unlanded commit 2026-12-10; 11 commit(s) ahead of master, 154 behind it; task started 2026-12-10 21:25:56)
   Branch: work/bug-land-formal-builtin-refusal-wording-5
   Conflicting files: bugs/OPEN_WORK.md
+- 2026-12-11 00:18:45: conflicts with master (last commit 2026-12-10, first unlanded commit 2026-12-10; 3 commit(s) ahead of master, 139 behind it; task started 2026-12-10 23:47:11)
+  Branch: work/bug-land-formal-builtin-refusal-wording-5
+  Conflicting files: bugs/OPEN_WORK.md
