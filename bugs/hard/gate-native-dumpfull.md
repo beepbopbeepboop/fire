@@ -1,4 +1,4 @@
-SPLIT: gate-native-dumpfull-part8, gate-native-dumpfull-part9, gate-native-dumpfull-part10, gate-native-dumpfull-part11, gate-native-dumpfull-part12, gate-native-dumpfull-part13, gate-native-dumpfull-part14, gate-native-dumpfull-part15
+SPLIT: gate-native-dumpfull-part8, gate-native-dumpfull-part9, gate-native-dumpfull-part11, gate-native-dumpfull-part12, gate-native-dumpfull-part13, gate-native-dumpfull-part14, gate-native-dumpfull-part15
 
 # Gate: `native-dumpfull` is red because the native compiler's output differs from the reference's
 
