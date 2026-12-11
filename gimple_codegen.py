@@ -1956,6 +1956,11 @@ class GimpleGen:
         # states; see funcs_shared.record_annotated_tuple_slots. Module scope
         # for the same reason as `_return_slot_types`.
         self._return_ann_slot_types: dict[str, list] = {}
+        # Callee key -> per-slot C types of the ROW of a `-> list[tuple[...]]`
+        # ANNOTATION (the list's elements, read by `for a, b in f()`); see
+        # funcs_shared.record_annotated_tuple_slots. Kept apart from
+        # `_return_ann_slot_types` on purpose. Module scope, same reason.
+        self._return_ann_row_slot_types: dict[str, list] = {}
         # Fw-returning callee keys (free name or `Struct_method`): every return
         # in the callee's own body is fixed-width by construction, so a call
         # to it is fw evidence. See emit_exprs.record_fw_return_fns. Module
@@ -5391,6 +5396,15 @@ class GimpleGen:
         return ggc._ident_call_name(self, func_node)
     def _lower_call(self, node: CallExpr) -> tuple[str, str]:
         _ct, _cv = ggc._lower_call(self, node)
+        # A call to a `-> list[tuple[...]]` callee (free function or a method on
+        # a typed receiver): its result is a list of rows, and the row's
+        # annotated slot types are what `for a, b in f()` reads
+        # (`_tuple_unpack_slot_elems`). The same representation a heterogeneous
+        # tuple-literal list carries; see funcs_shared.record_annotated_tuple_slots.
+        from mojo.backend_gimple import emit_exprs as _gex_row
+        _row_key = _gex_row.callee_ret_key(self, node)
+        if _row_key is not None and _row_key in self._return_ann_row_slot_types:
+            self._tuple_slot_types[_cv] = self._return_ann_row_slot_types[_row_key]
         # A call to a module function proven to return a brand-new container
         # (analysis_funcs / analyze_returns_fresh): its result is fresh for
         # whoever binds or consumes it. Not when the name is a local of this

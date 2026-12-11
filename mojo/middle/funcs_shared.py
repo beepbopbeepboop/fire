@@ -1139,21 +1139,40 @@ def record_annotated_tuple_slots(gen, key: str, ann) -> None:
     `_return_slot_types` so the body-derived record, which every tuple
     unpack already reads, keeps meaning exactly what it meant."""
     a = _as_str(ann).strip() if ann is not None else ''
+    slots = _annotated_tuple_slot_types(gen, a)
+    if slots is not None:
+        gen._return_ann_slot_types[key] = slots
+        return
+    # `-> list[tuple[A, B, ...]]`: the RETURNED value is a list whose every
+    # element is a row with those slots. The row's per-slot types go in their
+    # own table, not `_return_ann_slot_types` above, because a tuple's own
+    # slots (read by `a, b = f()`) and a list's row slots (read by
+    # `for a, b in f()`) are different facts about the same callee.
+    lb = a.find('[')
+    if lb <= 0 or not a.endswith(']') or _as_str(a[:lb]).strip() not in ('list', 'List'):
+        return
+    row = _annotated_tuple_slot_types(gen, a[lb + 1:-1].strip())
+    if row is not None:
+        gen._return_ann_row_slot_types[key] = row
+
+
+def _annotated_tuple_slot_types(gen, a: str):
+    """The per-slot C types of a `tuple[A, B, ...]` annotation text `a`, or
+    None when `a` is not such a tuple, is bare, or is variadic."""
     lb = a.find('[')
     if lb <= 0 or not a.endswith(']'):
-        return
+        return None
     head = a[:lb].strip()
     if head not in ('tuple', 'Tuple'):
-        return
+        return None
     parts = split_top_level_commas(a[lb + 1:-1])
     slots: list = []
     for p in parts:
         ps = _as_str(p).strip()
         if ps == '' or ps == '...':
-            return
+            return None
         slots.append(gen._resolve_type(ps))
-    if len(slots) > 0:
-        gen._return_ann_slot_types[key] = slots
+    return slots if len(slots) > 0 else None
 
 
 def register_imported_symbol(gen, name: str, info: dict,
