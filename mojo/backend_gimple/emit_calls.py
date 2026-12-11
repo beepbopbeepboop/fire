@@ -17080,6 +17080,8 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
             _elem_put(gen, t, _pt_arg)
         else:
             _elem_put(gen, t, gen._return_elem_types[fname_raw])
+            if fname_raw in gen._return_nested_elem_types:
+                gen._nested_elem_types[t] = gen._return_nested_elem_types[fname_raw]
         if gimple_ctypes.TypeLattice.is_list(ret_type):
             gen._actual_types[t] = ret_type
         elif gimple_ctypes.TypeLattice.is_int_word(ret_type) \

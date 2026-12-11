@@ -447,6 +447,31 @@ class Origins(unittest.TestCase):
         self.assertEqual(_solve({'main': 'x = 1\n'}).why_none('/t/main.py', 'nope'), 'not-defined')
 
 
+class GeneratorExpressionReturn(unittest.TestCase):
+    """A generator expression is an iterator the solver does not model. Its function must claim
+    NO answer (undecidable), not `dyn`: `dyn` is what S3 erasure reads as "the tagged word".
+    `glob._StringGlobber.scandir` returns `((entry, name, path) for ...)`; answered `dyn`, it
+    returned `int64_t` into a `MojoList *` local and the glob unit failed to compile
+    (the globcompiled gate job, glob.py compiled and run)."""
+
+    def test_a_function_returning_a_generator_expression_is_undecidable(self):
+        src = ('def scandir(path):\n'
+               '    items = [path, path + "x"]\n'
+               '    return ((it, it + "!") for it in items)\n')
+        self.assertIsNone(_solve({'main': src}).ret_sty('/t/main.py', 'scandir'))
+
+    def test_a_generator_expression_in_a_method_is_undecidable(self):
+        src = ('class S:\n'
+               '    @staticmethod\n'
+               '    def scandir(path):\n'
+               '        return ((it, it) for it in [path])\n')
+        self.assertIsNone(_solve({'main': src}).ret_sty('/t/main.py', 'S.scandir'))
+
+    def test_a_list_comprehension_return_is_still_a_list(self):
+        src = 'def f():\n    return [it for it in [1, 2]]\n'
+        self.assertEqual(_ret({'main': src}, 'f'), 'list[int]')
+
+
 class KindPins(unittest.TestCase):
     """the GIR type solver precision fix, 4.2g: a bare container annotation fixes the kind."""
 
