@@ -1299,7 +1299,7 @@ dylib_exports: list = None, globals_base: int = None,
                 ([self.asm.labels[self._floor_init_label]]
                  if self._floor_init_label else [])
                 + [self.asm.labels[f.name]
-                   for f in M.module_body_functions(functions)
+                   for f in M.load_time_module_bodies(functions, emit_startup)
                    if f.name in self.asm.labels]),
             # The SYMBOL NAMES of `mod_init_addrs`, same order: a dylib's
             # `-exported_symbols_list` may only name symbols the object DEFINES,
@@ -1308,7 +1308,7 @@ dylib_exports: list = None, globals_base: int = None,
             "mod_init_syms": (
                 ([self._floor_init_label]
                  if self._floor_init_label else [])
-                + [f.name for f in M.module_body_functions(functions)
+                + [f.name for f in M.load_time_module_bodies(functions, emit_startup)
                    if f.name in self.asm.labels]),
             # The EXCEPTION KIND TABLE, published rather than recomputed and put
             # in `info` for both proof generators to read, because the word an

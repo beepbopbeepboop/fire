@@ -1385,7 +1385,7 @@ class X86_64Codegen:
                 ([self.asm.labels[self._floor_init_label]]
                  if self._floor_init_label else [])
                 + [self.asm.labels[f.name]
-                   for f in M.module_body_functions(functions)
+                   for f in M.load_time_module_bodies(functions, emit_startup)
                    if f.name in self.asm.labels]),
             # The SYMBOL NAMES of `mod_init_addrs`, same order: a dylib's
             # `-exported_symbols_list` may only name symbols the object DEFINES,
@@ -1394,7 +1394,7 @@ class X86_64Codegen:
             "mod_init_syms": (
                 ([self._floor_init_label]
                  if self._floor_init_label else [])
-                + [f.name for f in M.module_body_functions(functions)
+                + [f.name for f in M.load_time_module_bodies(functions, emit_startup)
                    if f.name in self.asm.labels]),
             # The EXCEPTION KIND TABLE — the same publisher, the same key and
             # the same reason as arm64's copy: the word an unwinder writes on one

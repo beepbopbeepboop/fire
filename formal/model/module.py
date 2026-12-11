@@ -137,6 +137,26 @@ def module_body_functions(functions: list) -> list:
             if getattr(f, MODULE_BODY_TAG, False) is True]
 
 
+def load_time_module_bodies(functions: list, emit_startup: bool) -> list:
+    """The module bodies the LOADER runs before `main`, for one emitted image.
+
+    A LIBRARY (`emit_startup=False`) has no startup stub, so its bodies are
+    registered as load-time initializers (`__TEXT,__init_offsets` on Mach-O,
+    `.init_array` on ELF) and dyld runs them. A PROGRAM (`emit_startup=True`)
+    enters its body through the startup stub and nothing else: if its body were
+    ALSO registered as an initializer, dyld would run it once before the stub
+    and the stub would run it again, so every module-level statement executed
+    twice (a module-level `printf` printed twice, measured 2026-12-10).
+
+    Both codegens (`arm64_codegen.compile`, `x86_64_codegen.compile`) publish
+    their `mod_init_addrs`/`mod_init_syms` through this one question, so the
+    two architectures cannot disagree about which bodies are initializers.
+    """
+    if emit_startup:
+        return []
+    return module_body_functions(functions)
+
+
 def entry_arity(fn) -> int:
     """How many parameters a function DECLARES.
 
