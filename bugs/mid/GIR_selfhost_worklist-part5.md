@@ -113,6 +113,19 @@ NUL byte; `len("a\x00b")` was 1 and is 3; `len(chr(0))` was 0 and is 1.
 - Step 4 (index/slice of a NUL-bearing string by codepoint) is only checked for `len` and
   `ord`; `mojo_str_slice` and `mojo_str_char_at` were not changed.
 
+### Format and slice audit (2026-12-11, worker round)
+
+- Measured the `%`-format, f-string and slice paths on the reference codegen
+  (`fire.py build` then run) against CPython: `"[%s]" % s`, `"[%s]" % t`, `f"[{s}]"`,
+  `f"[{t}]"`, `len(f"{t}")`, `repr(t[0:2])`, `len(t[1:])`, `repr(t[1])` all match
+  byte for byte. No runtime change was needed for these sinks.
+- Pinned as the `FORMAT_PROGRAM` case in `test_gimple_string_nul_literal.py`, which
+  PASSES (exit 0, peak 0.9 GB).
+- Still open from the audit: `mojo_str_char_at` / `mojo_str_slice` index bytes, so
+  codepoint indexing past a NUL pair is not checked beyond the `t[1]` / `t[0:2]` cases above.
+- The Done-when test and self-host acceptance #1 are unchanged: the doc stays open until
+  the integrator's `tools/selfhost_probe.py build` run passes `test_gir_selfhost_worklist_part5.py`.
+
 ### Planning-round notes (kept for the record)
 
 
