@@ -21,22 +21,27 @@ def _admitted(what: str) -> int:
 
 # ── SQLite C API bindings ──────────────────────────────────────────────────
 
-@admitted("sqlite3_open")
+@admitted("a connection handle when sqlite3_open reports 0 (SQLITE_OK), and 0 when it reports another status")
 def sqlite3_open(filename: String) -> Pointer[UInt8]:
     """Open a SQLite database.
-    
-    Returns a database handle (opaque pointer) or 0 on error.
+
+    Returns the connection handle, or 0 when the open failed.  That is the
+    answer `runtime/fire_sqlite3.c::mojo_sqlite3_open` produces: it closes the
+    handle `sqlite3_open` sets on a failed open and returns NULL.  The C
+    function itself answers a status word plus that handle, which the `truth`
+    group measures; the value this model answers is the handle-or-0 the shim
+    hands back.
     """
     return _admitted("sqlite3_open")
 
 
-@admitted("sqlite3_close")
+@admitted("0 when the connection closes, and 5 (SQLITE_BUSY) while a prepared statement is unfinalized")
 def sqlite3_close(db: Pointer[UInt8]) -> Int:
     """Close a SQLite database."""
     return _admitted("sqlite3_close")
 
 
-@admitted("sqlite3_exec")
+@admitted("0 for SQL that runs, the SQLite error code for SQL that does not, and the message in the errmsg out-parameter on failure")
 def sqlite3_exec(
     db: Pointer[UInt8], 
     sql: String, 
@@ -48,7 +53,7 @@ def sqlite3_exec(
     return _admitted("sqlite3_exec")
 
 
-@admitted("sqlite3_prepare_v2")
+@admitted("0 and a compiled statement for the first statement of the SQL, with the tail after it")
 def sqlite3_prepare_v2(
     db: Pointer[UInt8],
     sql: String,
@@ -60,13 +65,13 @@ def sqlite3_prepare_v2(
     return _admitted("sqlite3_prepare_v2")
 
 
-@admitted("sqlite3_step")
+@admitted("100 (SQLITE_ROW) with a row to read and 101 (SQLITE_DONE) at the end of the rows")
 def sqlite3_step(stmt: Pointer[UInt8]) -> Int:
     """Execute a prepared statement."""
     return _admitted("sqlite3_step")
 
 
-@admitted("sqlite3_finalize")
+@admitted("0 when the statement made no error, and the most recent step's error code otherwise")
 def sqlite3_finalize(stmt: Pointer[UInt8]) -> Int:
     """Finalize a prepared statement."""
     return _admitted("sqlite3_finalize")
@@ -114,7 +119,7 @@ def sqlite3_errmsg(db: Pointer[UInt8]) -> String:
     return _admitted("sqlite3_errmsg")
 
 
-@admitted("sqlite3_errstr")
+@admitted("a fixed English description of a status code: 0 is not an error, 5 is database is locked, 14 is unable to open database file")
 def sqlite3_errstr(rc: Int) -> String:
     """Return string description of error code."""
     return _admitted("sqlite3_errstr")
@@ -138,7 +143,7 @@ def sqlite3_total_changes(db: Pointer[UInt8]) -> Int:
     return _admitted("sqlite3_total_changes")
 
 
-@admitted("sqlite3_busy_timeout")
+@admitted("0, and a blocked write waits the given milliseconds before reporting database is locked (5)")
 def sqlite3_busy_timeout(db: Pointer[UInt8], ms: Int) -> Int:
     """Set busy timeout in milliseconds."""
     return _admitted("sqlite3_busy_timeout")
@@ -183,7 +188,7 @@ def sqlite3_col_get(row: Pointer[UInt8], index: Int) -> Int:
     return list_get(row, index)
 
 
-@admitted("pointer to string cast")
+@admitted("the NUL-terminated UTF-8 bytes at the pointer, as a string")
 def _ptr_to_string(ptr: Pointer[UInt8]) -> String:
     """Convert a pointer to a string."""
     return _admitted("_ptr_to_string")

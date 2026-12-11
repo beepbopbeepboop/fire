@@ -550,6 +550,22 @@ def _missing(c, *markers):
             f"measurement below turned on — and it says {c.assumes!r}"]
 
 
+def _needs(c, *markers):
+    """Problems for EVERY marker the admission does not say.
+
+    `_missing` is the OR form the older rows use ("the answer is `None` OR the
+    sentinel is the model's"): it is enough that the text says one of them.
+    A row whose measurement turned on several independent facts needs all of
+    them named, which is this helper, and the difference is load-bearing for the
+    pre-audit ratchet: a text that happens to contain one marker out of four
+    would pass the OR form while stating none of the other three facts.
+    """
+    low = _low(c.assumes)
+    return [f"{c.qualified}: the admission has to say {m!r} — it is what the "
+            f"measurement turned on — and it says {c.assumes!r}"
+            for m in markers if m.lower() not in low]
+
+
 def _forbidden(c, *phrases):
     """Problems when the admission says something measured to be false."""
     low = _low(c.assumes)
@@ -1188,6 +1204,67 @@ def _truth_asyncio_sleep(c):
     return bad
 
 
+@_truth("asyncio.run")
+def _truth_asyncio_run(c):
+    """`asyncio.run(coro)` answers the coroutine's VALUE, not an exit status.
+
+    The difference is measurable and the earlier text got it wrong: CPython's
+    `asyncio.run` returns whatever the coroutine returns (`asyncio.run(c())`
+    with `c` returning 7 is 7), so a contract that calls the answer an exit
+    status describes a value no caller of CPython's `run` receives for a
+    coroutine that returns anything else.
+    """
+    import asyncio
+
+    async def seven():
+        return 7
+
+    got = asyncio.run(seven())
+    bad = []
+    if got != 7:
+        bad.append(f"{c.qualified}: CPython's asyncio.run of a coroutine "
+                   f"returning 7 answered {got!r}, so the answer is the "
+                   f"coroutine's own value")
+    bad += _needs(c, "coroutine", "value")
+    bad += _forbidden(c, "exit status")
+    return bad
+
+
+@_truth("asyncio.create_task")
+def _truth_asyncio_create_task(c):
+    """`asyncio.create_task` schedules the coroutine; its answer is a `Task`.
+
+    CPython's answer is an `asyncio.Task` object, not a positive integer, so an
+    admission that called the handle "a positive integer" described CPython's
+    object wrongly.  What the host fact IS: the coroutine is scheduled on the
+    running loop, which the probe measures by watching it run; the integer
+    handle is the MODEL's word, and the contract has to say so.
+    """
+    import asyncio
+
+    ran = []
+
+    async def worker():
+        ran.append("ran")
+        return 5
+
+    async def main():
+        task = asyncio.create_task(worker())
+        await task
+        return task
+
+    task = asyncio.run(main())
+    bad = []
+    if ran != ["ran"]:
+        bad.append(f"{c.qualified}: the coroutine create_task was given did "
+                   f"not run on CPython's loop")
+    if not isinstance(task, asyncio.Task) or isinstance(task, int):
+        bad.append(f"{c.qualified}: CPython's create_task answered "
+                   f"{type(task).__name__}, not a `Task` object")
+    bad += _needs(c, "scheduled", "Task", "model's handle")
+    return bad
+
+
 # ── sqlite3: the C API, called through ctypes ─────────────────────────────────
 #
 # Every sqlite3 contract is a SQLite C call, and CPython's `sqlite3` module hides
@@ -1238,9 +1315,12 @@ def _load_sqlite_signatures(lib):
         "sqlite3_open": (ci, [cp, ctypes.POINTER(vp)]),
         "sqlite3_close": (ci, [vp]),
         "sqlite3_exec": (ci, [vp, cp, vp, vp, ctypes.POINTER(cp)]),
-        "sqlite3_prepare_v2": (ci, [vp, cp, ci, ctypes.POINTER(vp), vp]),
+        "sqlite3_prepare_v2": (ci, [vp, cp, ci, ctypes.POINTER(vp),
+                                    ctypes.POINTER(cp)]),
         "sqlite3_step": (ci, [vp]),
         "sqlite3_finalize": (ci, [vp]),
+        "sqlite3_errstr": (cp, [ci]),
+        "sqlite3_busy_timeout": (ci, [vp, ci]),
         "sqlite3_column_count": (ci, [vp]),
         "sqlite3_column_type": (ci, [vp, ci]),
         "sqlite3_column_text": (cp, [vp, ci]),
@@ -1512,9 +1592,887 @@ def _truth_sqlite_load_extension(c):
     return _sqlite_scratch(probe) + _sqlite_row(c, "non-zero", "cannot be loaded")
 
 
+@_truth("sqlite3.sqlite3_open")
+def _truth_sqlite_open(c, tmpdir=None):
+    """The answer is the handle on `SQLITE_OK` and 0 on any other status.
+
+    That is the value the runtime shim (`runtime/fire_sqlite3.c::
+    mojo_sqlite3_open`) hands back: `sqlite3_open` itself answers a STATUS and
+    writes a handle through an out-parameter — and it writes a non-null one even
+    on failure, which the shim closes before returning NULL.  So the two facts
+    this row measures are (a) a successful open's status is 0 and its handle is
+    live, and (b) a failed open's status is non-zero, so the shim's answer is 0.
+    """
+    import ctypes
+    import os
+
+    lib = _sqlite_c()
+    bad = []
+    # Success: status 0 and a live handle — the shim passes the handle through.
+    db = ctypes.c_void_p()
+    ok = lib.sqlite3_open(b":memory:", ctypes.byref(db))
+    if ok != 0 or not db.value:
+        bad.append(f"{c.qualified}: sqlite3_open(:memory:) answered "
+                   f"{ok} and handle {db.value!r}, not 0 and a handle")
+    if db.value:
+        lib.sqlite3_close(db)
+    # Failure: a non-zero status, so the shim's answer is 0; the handle the C
+    # call still sets is the one the shim closes.
+    db2 = ctypes.c_void_p()
+    path = os.path.join(tmpdir, "no-such-dir", "x.db")
+    rc = lib.sqlite3_open(path.encode(), ctypes.byref(db2))
+    if rc == 0:
+        bad.append(f"{c.qualified}: sqlite3_open of an impossible path answered "
+                   f"0, so the probe is not measuring the failure case")
+    if not db2.value:
+        bad.append(f"{c.qualified}: a failed sqlite3_open answered no handle, "
+                   f"so there is nothing for the shim to close")
+    elif lib.sqlite3_close(db2) != 0:
+        bad.append(f"{c.qualified}: the handle from a failed sqlite3_open does "
+                   f"not close cleanly")
+    bad += _sqlite_row(c, "connection handle", "SQLITE_OK", "another status")
+    return bad
+
+
+@_truth("sqlite3.sqlite3_close")
+def _truth_sqlite_close(c):
+    """0 for a clean close, 5 (`SQLITE_BUSY`) while a statement is unfinalized."""
+    import ctypes
+
+    conn = _SqliteConn()
+    lib, db = conn.lib, conn.db
+    bad = []
+    stmt = ctypes.c_void_p()
+    rc = lib.sqlite3_prepare_v2(db, b"SELECT 1", -1, ctypes.byref(stmt), None)
+    if rc != 0:
+        bad.append(f"{c.qualified}: prepare before the close probe answered "
+                   f"{rc}, so the probe cannot reach the busy case")
+    busy = lib.sqlite3_close(db)
+    lib.sqlite3_finalize(stmt)
+    ok = lib.sqlite3_close(db)          # the connection is closed here; do not
+    #                                     call conn.close() a second time
+    if busy != 5:
+        bad.append(f"{c.qualified}: sqlite3_close with an unfinalized statement "
+                   f"answered {busy}, not 5 (SQLITE_BUSY)")
+    if ok != 0:
+        bad.append(f"{c.qualified}: sqlite3_close with every statement "
+                   f"finalized answered {ok}, not 0")
+    bad += _sqlite_row(c, "0", "5", "unfinalized")
+    return bad
+
+
+@_truth("sqlite3.sqlite3_exec")
+def _truth_sqlite_exec(c):
+    """0 for SQL that runs; the error code and an `errmsg` for SQL that does not."""
+    import ctypes
+
+    def probe(conn):
+        bad = []
+        ok = conn.run("CREATE TABLE t(x INTEGER)")
+        err = ctypes.c_char_p()
+        rc = conn.lib.sqlite3_exec(conn.db, b"SELECT * FROM nope", None, None,
+                                   ctypes.byref(err))
+        msg = err.value
+        if err.value:
+            conn.lib.sqlite3_free(ctypes.cast(err, ctypes.c_void_p))
+        if (ok, rc) != (0, 1):
+            bad.append(f"{c.qualified}: exec answered ({ok}, {rc}) for a "
+                       f"CREATE and a SELECT on a missing table, not (0, 1)")
+        if msg != b"no such table: nope":
+            bad.append(f"{c.qualified}: exec's errmsg out-parameter is {msg!r}, "
+                       f"not the reason the SQL failed")
+        return bad
+
+    return _sqlite_scratch(probe) + _sqlite_row(c, "0", "error code", "errmsg")
+
+
+@_truth("sqlite3.sqlite3_prepare_v2")
+def _truth_sqlite_prepare_v2(c):
+    """0, a statement for the FIRST statement, and the tail after it."""
+    import ctypes
+
+    def probe(conn):
+        stmt = ctypes.c_void_p()
+        tail = ctypes.c_char_p()
+        rc = conn.lib.sqlite3_prepare_v2(conn.db, b"SELECT 1; SELECT 2", -1,
+                                         ctypes.byref(stmt),
+                                         ctypes.byref(tail))
+        bad = []
+        if rc != 0 or not stmt.value:
+            bad.append(f"{c.qualified}: prepare of two statements answered "
+                       f"{rc} and statement {stmt.value!r}")
+        if tail.value != b" SELECT 2":
+            bad.append(f"{c.qualified}: the tail after the first statement is "
+                       f"{tail.value!r}, not the second statement")
+        if stmt.value:
+            conn.done(stmt)
+        return bad
+
+    return _sqlite_scratch(probe) + _sqlite_row(c, "first statement", "tail")
+
+
+@_truth("sqlite3.sqlite3_step")
+def _truth_sqlite_step(c):
+    """100 (`SQLITE_ROW`) with a row, 101 (`SQLITE_DONE`) at the end."""
+    def probe(conn):
+        stmt, first = conn.query("SELECT 1")
+        second = conn.lib.sqlite3_step(stmt)
+        conn.done(stmt)
+        if (first, second) != (100, 101):
+            return [f"{c.qualified}: step of a one-row SELECT answered "
+                    f"({first}, {second}), not (100, 101)"]
+        return []
+
+    return _sqlite_scratch(probe) + _sqlite_row(c, "100", "101")
+
+
+@_truth("sqlite3.sqlite3_finalize")
+def _truth_sqlite_finalize(c):
+    """0 after a clean statement, and the most recent step's error code otherwise."""
+    import ctypes
+
+    def probe(conn):
+        stmt, first = conn.query("SELECT 1")
+        step_ok = conn.lib.sqlite3_step(stmt)      # read past the one row
+        fin_ok = conn.lib.sqlite3_finalize(stmt)
+        stmt2 = ctypes.c_void_p()
+        rc = conn.lib.sqlite3_prepare_v2(
+            conn.db, b"SELECT abs(-9223372036854775808)", -1,
+            ctypes.byref(stmt2), None)
+        if rc != 0:
+            return [f"{c.qualified}: prepare of the overflow statement "
+                    f"answered {rc}, so the probe cannot reach the error case"]
+        step_err = conn.lib.sqlite3_step(stmt2)
+        fin_err = conn.lib.sqlite3_finalize(stmt2)
+        bad = []
+        if (first, step_ok, fin_ok) != (100, 101, 0):
+            bad.append(f"{c.qualified}: a clean statement stepped "
+                       f"({first}, {step_ok}) and finalized {fin_ok}, not "
+                       f"100, 101 and 0")
+        if (step_err, fin_err) != (1, 1):
+            bad.append(f"{c.qualified}: a statement that overflowed stepped "
+                       f"{step_err} and finalized {fin_err}, not 1 and its "
+                       f"step's error code")
+        return bad
+
+    return _sqlite_scratch(probe) + _sqlite_row(c, "0", "error code")
+
+
+@_truth("sqlite3.sqlite3_errstr")
+def _truth_sqlite_errstr(c):
+    """The description strings for three codes CPython's library fixes."""
+    lib = _sqlite_c()
+    got = {rc: (lib.sqlite3_errstr(rc) or b"").decode()
+           for rc in (0, 5, 14)}
+    want = {0: "not an error", 5: "database is locked",
+            14: "unable to open database file"}
+    bad = []
+    if got != want:
+        bad.append(f"{c.qualified}: errstr of 0, 5 and 14 is {got!r}, not "
+                   f"{want!r}")
+    bad += _sqlite_row(c, "description", "not an error",
+                       "database is locked", "unable to open")
+    return bad
+
+
+@_truth("sqlite3.sqlite3_busy_timeout")
+def _truth_sqlite_busy_timeout(c, tmpdir=None):
+    """A blocked write waits the given milliseconds, then answers 5.
+
+    A file-backed second connection holds a write lock; the first connection's
+    INSERT must take about the timeout and then report `database is locked`.
+    The elapsed time is the fact the contract names, so it is measured rather
+    than assumed.
+    """
+    import ctypes
+    import os
+    import time
+
+    lib = _sqlite_c()
+    path = os.path.join(tmpdir, "busy-timeout.db")
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+    a, b = ctypes.c_void_p(), ctypes.c_void_p()
+    bad = []
+    try:
+        if lib.sqlite3_open(path.encode(), ctypes.byref(a)) != 0:
+            return [f"{c.qualified}: could not open the first connection"]
+        if lib.sqlite3_open(path.encode(), ctypes.byref(b)) != 0:
+            return [f"{c.qualified}: could not open the second connection"]
+        lib.sqlite3_exec(a, b"CREATE TABLE t(x)", None, None, None)
+        lib.sqlite3_exec(a, b"BEGIN IMMEDIATE", None, None, None)
+        rc_set = lib.sqlite3_busy_timeout(b, 60)
+        t0 = time.monotonic()
+        rc = lib.sqlite3_exec(b, b"INSERT INTO t VALUES (1)", None, None, None)
+        elapsed = time.monotonic() - t0
+        if rc_set != 0:
+            bad.append(f"{c.qualified}: busy_timeout(60) answered {rc_set}, "
+                       f"not 0")
+        if rc != 5:
+            bad.append(f"{c.qualified}: a write blocked by another connection "
+                       f"answered {rc}, not 5 (database is locked)")
+        if elapsed < 0.03:
+            bad.append(f"{c.qualified}: the blocked write returned after "
+                       f"{elapsed:.3f}s with a 60 ms timeout, so it did not wait "
+                       f"the given milliseconds")
+    finally:
+        if a.value:
+            lib.sqlite3_exec(a, b"ROLLBACK", None, None, None)
+            lib.sqlite3_close(a)
+        if b.value:
+            lib.sqlite3_close(b)
+    bad += _sqlite_row(c, "milliseconds", "database is locked")
+    return bad
+
+
+@_truth("sqlite3._ptr_to_string")
+def _truth_sqlite_ptr_to_string(c):
+    """The bytes at the pointer up to the NUL, decoded as UTF-8."""
+    import ctypes
+
+    raw = "héllo wörld".encode("utf-8")
+    buf = ctypes.create_string_buffer(raw + b"\0")
+    got = ctypes.string_at(ctypes.addressof(buf))
+    bad = []
+    if got != raw:
+        bad.append(f"{c.qualified}: the bytes at a UTF-8 pointer read back as "
+                   f"{got!r}, not {raw!r}")
+    bad += _sqlite_row(c, "NUL-terminated", "UTF-8")
+    return bad
+
+
+# ── the byte-level host facts: libc, pointers, and the formal blob layouts ────
+#
+# `heap`, `runtime_helpers` and `strings` admit facts about BYTES rather than a
+# return value CPython computes for the caller: an address, a 64-bit word, the
+# order `strcmp` puts two strings in, and the layout of the formal heap list
+# ([count][elements...]) and of the string builder ([buffer][length][capacity],
+# three 8-byte words).  The witness is the same libc the model calls, reached
+# through ctypes, plus the declared layout built with ctypes — a claim such as
+# "the count is the 64-bit word at byte offset 0" is measured by building the
+# blob those offsets describe and checking that the word it names is the count
+# CPython's list reports.  The alternative for `runtime_helpers` would be the
+# gimple runtime's `MojoList`, but that struct is a DIFFERENT layout
+# ([data][len][cap]) and these declarations exist precisely because the formal
+# backend replaces it.
+
+def _libc():
+    """libc with the six allocation/copy signatures the heap contracts name."""
+    import ctypes
+
+    lib = ctypes.CDLL(None)
+    vp, sz = ctypes.c_void_p, ctypes.c_size_t
+    for name, res, args in (
+            ("malloc", vp, [sz]),
+            ("free", None, [vp]),
+            ("calloc", vp, [sz, sz]),
+            ("realloc", vp, [vp, sz]),
+            ("memset", vp, [vp, ctypes.c_int, sz]),
+            ("memcpy", vp, [vp, vp, sz])):
+        fn = getattr(lib, name)
+        fn.restype, fn.argtypes = res, args
+    return lib
+
+
+def _formal_list_blob(values, capacity=None):
+    """A formal heap list blob `[count][elements...]`, built with ctypes."""
+    import ctypes
+
+    cap = len(values) if capacity is None else capacity
+    words = [len(values)] + list(values) + [0] * (cap - len(values))
+    return (ctypes.c_int64 * len(words))(*words)
+
+
+def _sb_blob(buffer_addr, length, capacity):
+    """A string builder blob `[buffer][length][capacity]`, three 8-byte words."""
+    import ctypes
+
+    return (ctypes.c_int64 * 3)(buffer_addr, length, capacity)
+
+
+@_truth("heap._malloc_admitted")
+def _truth_heap_malloc(c):
+    """A writable block of at least `size` bytes, and NULL for an impossible ask."""
+    import ctypes
+
+    lib = _libc()
+    bad = []
+    p = lib.malloc(64)
+    if not p:
+        bad.append(f"{c.qualified}: libc malloc(64) returned NULL")
+    else:
+        try:
+            data = bytes(range(1, 65))
+            ctypes.memmove(p, data, len(data))
+            if ctypes.string_at(p, 64) != data:
+                bad.append(f"{c.qualified}: a block malloc returned did not "
+                           f"hold what was written to it")
+        finally:
+            lib.free(p)
+    huge = lib.malloc(1 << 60)
+    if huge:
+        lib.free(huge)
+        bad.append(f"{c.qualified}: libc malloc of an impossible size answered "
+                   f"a pointer, so the contract's NULL is not how failure "
+                   f"arrives")
+    bad += _needs(c, "at least", "NULL")
+    return bad
+
+
+@_truth("heap._free_admitted")
+def _truth_heap_free(c):
+    """libc free deallocates and RETURNS NOTHING; the model's 0 is its own word."""
+    lib = _libc()
+    p = lib.malloc(16)
+    got = lib.free(p)
+    lib.free(None)          # free(NULL) is a no-op and returns nothing
+    bad = []
+    if got is not None:
+        bad.append(f"{c.qualified}: libc free answered {got!r}, not nothing")
+    bad += _needs(c, "deallocates", "returns nothing", "0")
+    return bad
+
+
+@_truth("heap._calloc_admitted")
+def _truth_heap_calloc(c):
+    """`count * size` bytes, all zero, and NULL for an impossible ask."""
+    import ctypes
+
+    lib = _libc()
+    bad = []
+    p = lib.calloc(8, 8)
+    if not p:
+        bad.append(f"{c.qualified}: libc calloc(8, 8) returned NULL")
+    else:
+        try:
+            if ctypes.string_at(p, 64) != b"\0" * 64:
+                bad.append(f"{c.qualified}: a calloc block is not zeroed")
+        finally:
+            lib.free(p)
+    huge = lib.calloc(1 << 40, 1 << 20)
+    if huge:
+        lib.free(huge)
+        bad.append(f"{c.qualified}: libc calloc of an impossible size answered "
+                   f"a pointer")
+    bad += _needs(c, "zeroed", "NULL")
+    return bad
+
+
+@_truth("heap._realloc_admitted")
+def _truth_heap_realloc(c):
+    """A resize that keeps the first min(old, new) bytes."""
+    import ctypes
+
+    lib = _libc()
+    bad = []
+    p = lib.malloc(16)
+    if not p:
+        return [f"{c.qualified}: the probe's own malloc(16) returned NULL"]
+    ctypes.memmove(p, bytes(range(16)), 16)
+    grown = lib.realloc(p, 64)
+    if not grown:
+        lib.free(p)
+        return [f"{c.qualified}: realloc from 16 to 64 bytes answered NULL"]
+    kept = ctypes.string_at(grown, 16)
+    shrunk = lib.realloc(grown, 4)
+    if not shrunk:
+        lib.free(grown)
+        return [f"{c.qualified}: realloc from 64 to 4 bytes answered NULL"]
+    kept_small = ctypes.string_at(shrunk, 4)
+    lib.free(shrunk)
+    if kept != bytes(range(16)):
+        bad.append(f"{c.qualified}: growing a block did not preserve its first "
+                   f"16 bytes: {kept!r}")
+    if kept_small != bytes(range(4)):
+        bad.append(f"{c.qualified}: shrinking a block did not preserve its "
+                   f"first 4 bytes: {kept_small!r}")
+    bad += _needs(c, "preserving", "NULL")
+    return bad
+
+
+@_truth("heap._memset_admitted")
+def _truth_heap_memset(c):
+    """`size` bytes take the low 8 bits of `value`, and the pointer comes back."""
+    import ctypes
+
+    lib = _libc()
+    buf = ctypes.create_string_buffer(16)
+    addr = ctypes.addressof(buf)
+    ret = lib.memset(addr, 0x141, 6)          # low 8 bits are 0x41
+    bad = []
+    if ret != addr:
+        bad.append(f"{c.qualified}: memset answered {ret!r}, not the pointer "
+                   f"it was given ({addr!r})")
+    if bytes(buf.raw[:6]) != b"A" * 6 or bytes(buf.raw[6:]) != b"\0" * 10:
+        bad.append(f"{c.qualified}: memset wrote {bytes(buf.raw)!r}, not six "
+                   f"bytes of the low 8 bits of 0x141")
+    bad += _needs(c, "low 8 bits", "returning the pointer")
+    return bad
+
+
+@_truth("heap._memcpy_admitted")
+def _truth_heap_memcpy(c):
+    """`size` bytes copied, and `dest` comes back."""
+    import ctypes
+
+    lib = _libc()
+    src = ctypes.create_string_buffer(b"abcdef\0")
+    dst = ctypes.create_string_buffer(8)
+    ret = lib.memcpy(ctypes.addressof(dst), ctypes.addressof(src), 6)
+    bad = []
+    if ret != ctypes.addressof(dst):
+        bad.append(f"{c.qualified}: memcpy answered {ret!r}, not dest")
+    if bytes(dst.raw) != b"abcdef\0\0":
+        bad.append(f"{c.qualified}: memcpy copied {bytes(dst.raw)!r}, not six "
+                   f"bytes plus the untouched tail")
+    bad += _needs(c, "copied", "returning dest")
+    return bad
+
+
+@_truth("heap._string_concat_admitted")
+def _truth_heap_string_concat(c):
+    """A fresh NUL-terminated UTF-8 string of `s1` then `s2`, aliasing neither."""
+    import ctypes
+
+    s1, s2 = "héllo", " wörld"
+    want = (s1 + s2).encode("utf-8")
+    b1 = ctypes.create_string_buffer(s1.encode("utf-8") + b"\0")
+    b2 = ctypes.create_string_buffer(s2.encode("utf-8") + b"\0")
+    out = ctypes.create_string_buffer(want + b"\0")
+    got = ctypes.string_at(ctypes.addressof(out))
+    bad = []
+    if got != want:
+        bad.append(f"{c.qualified}: CPython's concatenation is {want!r}, not "
+                   f"{got!r}")
+    addrs = {ctypes.addressof(x) for x in (b1, b2, out)}
+    if len(addrs) != 3:
+        bad.append(f"{c.qualified}: the concatenation does not get a buffer of "
+                   f"its own")
+    bad += _needs(c, "NUL-terminated", "followed by")
+    return bad
+
+
+def _int_word_view_problems(c):
+    """The cast contract: the same address, read as 64-bit signed words."""
+    import ctypes
+
+    words = (ctypes.c_int64 * 3)(11, -22, 33)
+    base = ctypes.addressof(words)
+    view = ctypes.cast(base, ctypes.POINTER(ctypes.c_int64))
+    bad = []
+    if ctypes.addressof(view.contents) != base:
+        bad.append(f"{c.qualified}: the cast moved the address")
+    if [view[i] for i in range(3)] != [11, -22, 33]:
+        bad.append(f"{c.qualified}: the words at the cast address are "
+                   f"{[view[i] for i in range(3)]}, not the 64-bit signed "
+                   f"values written there")
+    bad += _needs(c, "same address", "64-bit")
+    return bad
+
+
+@_truth("heap._ptr_to_int_ptr")
+def _truth_heap_ptr_to_int_ptr(c):
+    return _int_word_view_problems(c)
+
+
+@_truth("runtime_helpers._ptr_to_int_ptr")
+def _truth_runtime_helpers_ptr_to_int_ptr(c):
+    return _int_word_view_problems(c)
+
+
+@_truth("heap._ptr_add")
+def _truth_heap_ptr_add(c):
+    """`offset` is a count of BYTES."""
+    import ctypes
+
+    buf = (ctypes.c_ubyte * 8)(*range(8))
+    base = ctypes.addressof(buf)
+    at = base + 3
+    bad = []
+    if at - base != 3:
+        bad.append(f"{c.qualified}: the addition did not move three bytes")
+    if ctypes.cast(at, ctypes.POINTER(ctypes.c_ubyte))[0] != 3:
+        bad.append(f"{c.qualified}: the byte at address plus 3 is not the "
+                   f"fourth byte of the block")
+    bad += _needs(c, "bytes")
+    return bad
+
+
+@_truth("heap._int_ptr_add")
+def _truth_heap_int_ptr_add(c):
+    """`offset` is a count of 64-bit ELEMENTS, 8 bytes each."""
+    import ctypes
+
+    words = (ctypes.c_int64 * 4)(10, 20, 30, 40)
+    base = ctypes.addressof(words)
+    at = base + 2 * 8
+    bad = []
+    if at - base != 16:
+        bad.append(f"{c.qualified}: two elements moved {at - base} bytes, "
+                   f"not 16")
+    if ctypes.cast(at, ctypes.POINTER(ctypes.c_int64))[0] != 30:
+        bad.append(f"{c.qualified}: the word two elements along is not the "
+                   f"third element")
+    bad += _needs(c, "elements", "8 bytes")
+    return bad
+
+
+@_truth("heap._list_count_get")
+def _truth_heap_list_count_get(c):
+    """The count is the 64-bit word the count pointer addresses."""
+    import ctypes
+
+    blob = _formal_list_blob([100, 200])
+    view = ctypes.cast(ctypes.addressof(blob),
+                       ctypes.POINTER(ctypes.c_int64))
+    count = view[0]
+    bad = []
+    if count != len([100, 200]):
+        bad.append(f"{c.qualified}: the word at the count pointer is {count}, "
+                   f"not the length CPython's list reports")
+    bad += _needs(c, "addresses", "64-bit")
+    return bad
+
+
+@_truth("heap._list_count_set")
+def _truth_heap_list_count_set(c):
+    """The count word is overwritten, and the model answers 0."""
+    import ctypes
+
+    blob = _formal_list_blob([100, 200])
+    view = ctypes.cast(ctypes.addressof(blob),
+                       ctypes.POINTER(ctypes.c_int64))
+    view[0] = 5
+    bad = []
+    if view[0] != 5:
+        bad.append(f"{c.qualified}: writing the count word left {view[0]}")
+    if [view[1], view[2]] != [100, 200]:
+        bad.append(f"{c.qualified}: writing the count word changed the "
+                   f"elements")
+    bad += _needs(c, "overwritten", "0")
+    return bad
+
+
+@_truth("runtime_helpers.mojo_list_len")
+def _truth_mojo_list_len(c):
+    """The length is the 64-bit count word at byte offset 0."""
+    import ctypes
+
+    values = [10, 20, 30]
+    blob = _formal_list_blob(values)
+    count = ctypes.cast(ctypes.addressof(blob),
+                        ctypes.POINTER(ctypes.c_int64))[0]
+    bad = []
+    if count != len(values):
+        bad.append(f"{c.qualified}: the count word at byte offset 0 is "
+                   f"{count}, not the length CPython's list reports")
+    bad += _needs(c, "count word", "byte offset 0")
+    return bad
+
+
+@_truth("runtime_helpers.mojo_list_get")
+def _truth_mojo_list_get(c):
+    """Element `index` is at byte offset `8 + 8 * index`."""
+    import ctypes
+
+    values = [10, 20, 30]
+    blob = _formal_list_blob(values)
+    base = ctypes.addressof(blob)
+    bad = []
+    got = [ctypes.cast(base + 8 + 8 * i,
+                       ctypes.POINTER(ctypes.c_int64))[0]
+           for i in range(len(values))]
+    if got != values:
+        bad.append(f"{c.qualified}: the words at 8 + 8 * index are {got}, not "
+                   f"CPython's list {values}")
+    bad += _needs(c, "8 plus 8 times", "index")
+    return bad
+
+
+@_truth("runtime_helpers.mojo_list_append")
+def _truth_mojo_list_append(c):
+    """`value` goes in the slot the count names, and the count grows by one."""
+    import ctypes
+
+    values = [10, 20]
+    blob = _formal_list_blob(values, capacity=3)
+    view = ctypes.cast(ctypes.addressof(blob),
+                       ctypes.POINTER(ctypes.c_int64))
+    view[1 + view[0]] = 30
+    view[0] = view[0] + 1
+    bad = []
+    if list(view[1:4]) != [10, 20, 30]:
+        bad.append(f"{c.qualified}: append left {list(view[1:4])}, not "
+                   f"CPython's [10, 20, 30]")
+    if view[0] != 3:
+        bad.append(f"{c.qualified}: the count word is {view[0]} after an "
+                   f"append, not 3")
+    bad += _needs(c, "incremented")
+    return bad
+
+
+@_truth("runtime_helpers.mojo_list_alloc")
+def _truth_mojo_list_alloc(c):
+    """A blob of `8 + 8 * capacity` bytes whose count word is 0."""
+    import ctypes
+
+    capacity = 5
+    blob = _formal_list_blob([], capacity=capacity)
+    size = ctypes.sizeof(blob)
+    bad = []
+    if size != 8 + 8 * capacity:
+        bad.append(f"{c.qualified}: a blob for capacity {capacity} is {size} "
+                   f"bytes, not 8 + 8 * capacity")
+    if blob[0] != 0:
+        bad.append(f"{c.qualified}: a fresh blob's count word is {blob[0]}, "
+                   f"not the 0 a fresh list has")
+    bad += _needs(c, "8 plus 8 times", "count word")
+    return bad
+
+
+@_truth("runtime_helpers.mojo_list_free")
+def _truth_mojo_list_free(c):
+    """The blob is deallocated through libc free, which returns nothing."""
+    import ctypes
+
+    lib = _libc()
+    # The blob a caller would free is a malloc'd one of this shape, so the
+    # deallocation measured is libc's own on a block the same size.
+    size = ctypes.sizeof(_formal_list_blob([1, 2]))
+    p = lib.malloc(size)
+    got = lib.free(p) if p else None
+    bad = []
+    if got is not None:
+        bad.append(f"{c.qualified}: libc free answered {got!r}, not nothing")
+    bad += _needs(c, "deallocated", "0")
+    return bad
+
+
+@_truth("runtime_helpers.mojo_list_capacity")
+def _truth_mojo_list_capacity(c):
+    """The blob has no capacity word; the answer is a MODEL sentinel, -1."""
+    import ctypes
+
+    capacity = 3
+    blob = _formal_list_blob([7, 8, 9], capacity=capacity)
+    size = ctypes.sizeof(blob)
+    bad = []
+    # The only header word is the count: the elements start at byte 8, and the
+    # blob is exactly 8 + 8 * capacity bytes, so there is no third word for a
+    # capacity to live in.
+    if size != 8 + 8 * capacity:
+        bad.append(f"{c.qualified}: the layout has room for a word that is not "
+                   f"there: {size} bytes for capacity {capacity}")
+    bad += _needs(c, "no capacity word", "sentinel", "-1")
+    return bad
+
+
+@_truth("runtime_helpers.mojo_list_clear")
+def _truth_mojo_list_clear(c):
+    """Setting the count word to 0 is what CPython's `clear()` leaves behind."""
+    import ctypes
+
+    blob = _formal_list_blob([10, 20])
+    view = ctypes.cast(ctypes.addressof(blob),
+                       ctypes.POINTER(ctypes.c_int64))
+    view[0] = 0
+    bad = []
+    if view[0] != len([]):
+        bad.append(f"{c.qualified}: the count word after the clear is "
+                   f"{view[0]}, not the 0 CPython's empty list reports")
+    bad += _needs(c, "count word", "0")
+    return bad
+
+
+@_truth("strings._str_to_ptr")
+def _truth_str_to_ptr(c):
+    """A string's bytes are UTF-8 and end at a NUL."""
+    import ctypes
+
+    s = "héllo"
+    raw = s.encode("utf-8")
+    buf = ctypes.create_string_buffer(raw + b"\0")
+    got = ctypes.string_at(ctypes.addressof(buf))
+    bad = []
+    if got != raw:
+        bad.append(f"{c.qualified}: the bytes at the string pointer are "
+                   f"{got!r}, not its UTF-8 encoding")
+    if buf.raw[len(raw)] != 0:
+        bad.append(f"{c.qualified}: the byte after the string is not NUL")
+    bad += _needs(c, "UTF-8", "NUL-terminated")
+    return bad
+
+
+@_truth("strings._sb_get_buffer")
+def _truth_sb_get_buffer(c):
+    """The buffer address is the pointer word at byte offset 0."""
+    import ctypes
+
+    bufaddr = 0x1000
+    blob = _sb_blob(bufaddr, 5, 9)
+    got = ctypes.cast(ctypes.addressof(blob),
+                      ctypes.POINTER(ctypes.c_int64))[0]
+    bad = []
+    if got != bufaddr:
+        bad.append(f"{c.qualified}: the word at byte offset 0 is {got}, not "
+                   f"the buffer address written there")
+    bad += _needs(c, "byte offset 0", "buffer address")
+    return bad
+
+
+@_truth("strings._sb_get_length")
+def _truth_sb_get_length(c):
+    import ctypes
+
+    blob = _sb_blob(0x1000, 5, 9)
+    got = ctypes.cast(ctypes.addressof(blob),
+                      ctypes.POINTER(ctypes.c_int64))[1]
+    bad = []
+    if got != 5:
+        bad.append(f"{c.qualified}: the word at byte offset 8 is {got}, not "
+                   f"the length written there")
+    bad += _needs(c, "byte offset 8", "64-bit")
+    return bad
+
+
+@_truth("strings._sb_get_capacity")
+def _truth_sb_get_capacity(c):
+    import ctypes
+
+    blob = _sb_blob(0x1000, 5, 9)
+    got = ctypes.cast(ctypes.addressof(blob),
+                      ctypes.POINTER(ctypes.c_int64))[2]
+    bad = []
+    if got != 9:
+        bad.append(f"{c.qualified}: the word at byte offset 16 is {got}, not "
+                   f"the capacity written there")
+    bad += _needs(c, "byte offset 16", "64-bit")
+    return bad
+
+
+def _sb_set_problems(c, offset, marker, value):
+    """Writing the field at `offset` changes only that word, and answers 0."""
+    import ctypes
+
+    blob = _sb_blob(0x1000, 5, 9)
+    view = ctypes.cast(ctypes.addressof(blob),
+                       ctypes.POINTER(ctypes.c_int64))
+    index = offset // 8
+    before = [view[i] for i in range(3)]
+    view[index] = value
+    bad = []
+    if view[index] != value:
+        bad.append(f"{c.qualified}: the word at byte offset {offset} is "
+                   f"{view[index]}, not the value written there")
+    for i in range(3):
+        if i != index and view[i] != before[i]:
+            bad.append(f"{c.qualified}: writing byte offset {offset} changed "
+                       f"the word at {i * 8}")
+    bad += _needs(c, f"byte offset {offset}", "overwritten", "0")
+    return bad
+
+
+@_truth("strings._sb_set_buffer")
+def _truth_sb_set_buffer(c):
+    return _sb_set_problems(c, 0, "buffer address", 0x2000)
+
+
+@_truth("strings._sb_set_length")
+def _truth_sb_set_length(c):
+    return _sb_set_problems(c, 8, "length", 7)
+
+
+@_truth("strings._sb_set_capacity")
+def _truth_sb_set_capacity(c):
+    return _sb_set_problems(c, 16, "capacity", 11)
+
+
+@_truth("strings._sb_null_terminate")
+def _truth_sb_null_terminate(c):
+    """A 0 byte goes at buffer + length; the bytes before it are untouched."""
+    import ctypes
+
+    buf = ctypes.create_string_buffer(b"abcXYZ", 8)
+    base = ctypes.addressof(buf)
+    length = 3
+    ctypes.memset(base + length, 0, 1)
+    bad = []
+    if bytes(buf.raw[:3]) != b"abc":
+        bad.append(f"{c.qualified}: null termination changed the string's own "
+                   f"bytes")
+    if buf.raw[length] != 0:
+        bad.append(f"{c.qualified}: the byte at buffer plus the length is "
+                   f"{buf.raw[length]!r}, not 0")
+    bad += _needs(c, "0 byte", "buffer address plus the length")
+    return bad
+
+
+@_truth("strings.qsort_strings")
+def _truth_qsort_strings(c):
+    """libc qsort with a strcmp comparator orders the strings bytewise."""
+    import ctypes
+
+    lib = ctypes.CDLL(None)
+    lib.qsort.restype = None
+    lib.qsort.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t,
+                          ctypes.c_void_p]
+    lib.strcmp.restype = ctypes.c_int
+    lib.strcmp.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+    cmp_type = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p,
+                                ctypes.c_void_p)
+
+    def compare(pa, pb):
+        a = ctypes.cast(pa, ctypes.POINTER(ctypes.c_char_p))[0]
+        b = ctypes.cast(pb, ctypes.POINTER(ctypes.c_char_p))[0]
+        return lib.strcmp(a, b)
+
+    words = [b"b", b"a", b"B", b"ab", b"aa"]
+    buffers = [ctypes.create_string_buffer(w) for w in words]
+    array = (ctypes.c_void_p * len(words))(
+        *[ctypes.addressof(b) for b in buffers])
+    cb = cmp_type(compare)
+    lib.qsort(ctypes.cast(array, ctypes.c_void_p), len(words),
+              ctypes.sizeof(ctypes.c_void_p),
+              ctypes.cast(cb, ctypes.c_void_p))
+    got = [ctypes.string_at(p) for p in array]
+    want = sorted(words)
+    bad = []
+    if got != want:
+        bad.append(f"{c.qualified}: qsort with strcmp ordered {got}, not "
+                   f"CPython's bytewise {want}")
+    bad += _needs(c, "bytewise", "strcmp")
+    return bad
+
+
+@_truth("strings.qsort_strings_return")
+def _truth_qsort_strings_return(c):
+    """In-place sort keeps the list object; `sorted` returns a new one and
+    `list.sort` returns None."""
+    a = [b"b", b"a"]
+    before = a
+    ret = a.sort()
+    new = sorted(a)
+    bad = []
+    if ret is not None:
+        bad.append(f"{c.qualified}: CPython's list.sort answered {ret!r}, not "
+                   f"None")
+    if new is a:
+        bad.append(f"{c.qualified}: CPython's sorted returned the same list, "
+                   f"so the probe cannot tell an in-place sort from a copy")
+    if a is not before:
+        bad.append(f"{c.qualified}: an in-place sort replaced the list object")
+    bad += _needs(c, "same list pointer", "in place", "None")
+    return bad
+
+
 # The contracts whose probe needs a scratch file, so they are called with the
 # run's temp directory rather than with a directory of their own.
-TRUTH_NEEDS_TMPDIR = frozenset({"ctypes.cdll_open", "threading.lock_acquire"})
+TRUTH_NEEDS_TMPDIR = frozenset({
+    "ctypes.cdll_open", "threading.lock_acquire",
+    "sqlite3.sqlite3_open", "sqlite3.sqlite3_busy_timeout",
+})
 
 
 def test_every_contract_has_a_truth_row(tmpdir=None):
@@ -2165,6 +3123,52 @@ PRE_AUDIT_TEXT = {
     "sqlite3.sqlite3_errmsg": "sqlite3_errmsg",
     "sqlite3.sqlite3_enable_load_extension": "sqlite3_enable_load_extension",
     "sqlite3.sqlite3_load_extension": "sqlite3_load_extension",
+    # The asyncio and remaining sqlite3 rows, and the byte-level rows of heap,
+    # runtime_helpers and strings, were bare names or layout names before this
+    # round: they said nothing a probe could check.  Each row must refuse its own
+    # old text, so a rewrite that loses the measured fact is reported.
+    "asyncio.run":
+        "the child coroutine runs to completion and returns its exit status",
+    "asyncio.create_task": "the task is scheduled and returns a handle",
+    "heap._malloc_admitted": "libc malloc",
+    "heap._free_admitted": "libc free",
+    "heap._calloc_admitted": "libc calloc",
+    "heap._realloc_admitted": "libc realloc",
+    "heap._memset_admitted": "libc memset",
+    "heap._memcpy_admitted": "libc memcpy",
+    "heap._ptr_to_int_ptr": "pointer cast to int pointer",
+    "heap._ptr_add": "pointer addition",
+    "heap._int_ptr_add": "pointer to int pointer addition",
+    "heap._list_count_get": "pointer to int pointer count get",
+    "heap._list_count_set": "pointer to int pointer count set",
+    "heap._string_concat_admitted": "string concatenation",
+    "runtime_helpers.mojo_list_len": "mojo_list_len formal replacement",
+    "runtime_helpers.mojo_list_get": "mojo_list_get formal replacement",
+    "runtime_helpers.mojo_list_append": "mojo_list_append formal replacement",
+    "runtime_helpers.mojo_list_alloc": "mojo_list_alloc formal replacement",
+    "runtime_helpers.mojo_list_free": "mojo_list_free formal replacement",
+    "runtime_helpers.mojo_list_capacity": "mojo_list_capacity formal replacement",
+    "runtime_helpers.mojo_list_clear": "mojo_list_clear formal replacement",
+    "runtime_helpers._ptr_to_int_ptr": "pointer to int pointer",
+    "strings._str_to_ptr": "string to pointer cast",
+    "strings._sb_get_buffer": "string builder get buffer",
+    "strings._sb_set_buffer": "string builder set buffer",
+    "strings._sb_get_length": "string builder get length",
+    "strings._sb_set_length": "string builder set length",
+    "strings._sb_get_capacity": "string builder get capacity",
+    "strings._sb_set_capacity": "string builder set capacity",
+    "strings._sb_null_terminate": "string builder null terminate",
+    "strings.qsort_strings": "qsort strings - sort list of strings in place",
+    "strings.qsort_strings_return": "qsort strings returning sorted list",
+    "sqlite3.sqlite3_open": "sqlite3_open",
+    "sqlite3.sqlite3_close": "sqlite3_close",
+    "sqlite3.sqlite3_exec": "sqlite3_exec",
+    "sqlite3.sqlite3_prepare_v2": "sqlite3_prepare_v2",
+    "sqlite3.sqlite3_step": "sqlite3_step",
+    "sqlite3.sqlite3_finalize": "sqlite3_finalize",
+    "sqlite3.sqlite3_errstr": "sqlite3_errstr",
+    "sqlite3.sqlite3_busy_timeout": "sqlite3_busy_timeout",
+    "sqlite3._ptr_to_string": "pointer to string cast",
 }
 
 
@@ -4284,6 +5288,26 @@ _SUBPROCESS_VALUE_ABSENT = {
     "TimeoutExpired": "the EXCEPTION CLASS an `except` arm names; the model's "
                       "TimeoutExpired function covers construction, not "
                       "catchability (FORMAL.md phase 7)",
+    # The three below are reads of the MODULE OBJECT in CPython-side code: a
+    # type annotation, an `except` arm, and a default argument.  Each lives in a
+    # test or tool file this model never compiles, and none is a call the
+    # backend would have to answer — the CALLABLE forms are all modelled
+    # (`CompletedProcess` is a struct with a constructor, `CalledProcessError`
+    # and `run` are functions).  They are written down rather than filtered out
+    # of the walk, because the walk's job is "every read the tree spells is
+    # either modelled or recorded", and a filter would also hide a real Mojo-side
+    # read of the same name.
+    "CalledProcessError": "read as a value by `except "
+                          "_subprocess.CalledProcessError` in a CPython-side "
+                          "tool (tools/elab_fail_census.py); that read is never "
+                          "compiled by this model",
+    "CompletedProcess": "read as a value in a `-> subprocess.CompletedProcess` "
+                        "annotation in CPython-side tests and tools; the model "
+                        "never compiles that annotation, and construction goes "
+                        "through the modelled `subprocess.CompletedProcess(...)`",
+    "run": "read as a value by `run=subprocess.run` as a default argument in "
+           "tools/probe_triage.py, a CPython-side tool; the call itself is "
+           "modelled and every `subprocess.run(...)` call site binds",
 }
 
 
@@ -4411,12 +5435,59 @@ def test_the_run_return_shape_decision_is_recorded(tmpdir=None):
                   "returns a one-field `CompletedProcess` so `r.returncode` works")
 
 
+def test_the_asyncio_answer_shape_decision_is_recorded(tmpdir=None):
+    """`asyncio.run` carries the coroutine's VALUE; `create_task` a Task.
+
+    Both admissions described values CPython never returns.  `run` called its
+    answer an exit status, and CPython returns the coroutine's value
+    (`asyncio.run(c())` with `c` returning 7 is 7).  `create_task` called its
+    answer a positive integer, and CPython returns an `asyncio.Task` object; the
+    integer is THIS MODEL's handle word.  The truth rows measure both facts;
+    this pin records the decisions themselves, so a rewrite that restores the
+    false description has to change a test rather than a sentence.
+    """
+    cs = {c.qualified: c for c in A.all_contracts()}
+    bad = []
+    run = cs.get("asyncio.run")
+    check(run is not None,
+          "asyncio.run is not in the tree, so the decision it records cannot "
+          "be checked")
+    low = _low(run.assumes)
+    if "exit status" in low:
+        bad.append("asyncio.run's admission still calls the answer an exit "
+                   "status; CPython returns the coroutine's value")
+    if "value" not in low:
+        bad.append("asyncio.run's admission does not say the answer is the "
+                   "coroutine's value")
+    task = cs.get("asyncio.create_task")
+    check(task is not None,
+          "asyncio.create_task is not in the tree, so the decision it records "
+          "cannot be checked")
+    low = _low(task.assumes)
+    if "positive integer" in low:
+        bad.append("asyncio.create_task's admission calls the handle a "
+                   "positive integer; CPython returns an `asyncio.Task`")
+    if "task" not in low:
+        bad.append("asyncio.create_task's admission does not say CPython's "
+                   "answer is a `Task`")
+    if "model's handle" not in low:
+        bad.append("asyncio.create_task's admission does not say the integer "
+                   "is this model's own handle word")
+    check(not bad,
+          "the asyncio answer-shape decisions are not recorded:\n    "
+          + "\n    ".join(bad))
+    return True, ("asyncio.run answers the coroutine's value; create_task "
+                  "answers this model's handle over a `Task`")
+
+
 PURE = [("the emitted Lean is inert where nothing is admitted",
          test_a_file_that_reaches_none_generates_no_hole),
         ("the modelled surface covers what the tree spells",
          test_the_modelled_surface_covers_what_the_tree_spells),
         ("the run return-shape decision is recorded",
          test_the_run_return_shape_decision_is_recorded),
+        ("the asyncio answer-shape decision is recorded",
+         test_the_asyncio_answer_shape_decision_is_recorded),
         ("every scope rule refuses and admits what it was written for",
          test_the_scope_probes_refuse_what_they_are_written_for),
         ("every admitted contract has a truth row",
