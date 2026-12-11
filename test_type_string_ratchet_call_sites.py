@@ -394,6 +394,36 @@ def main() -> int:
     check("_cpp_receiver_ctype(fake Type(char *) return) is char *",
           _charp_typed_ret, 'char *')
 
+    # cpp_core._cpx_member_expr, the body-local `cls` arm (contextlib's
+    # `cls = type(cm)`; `cls.__aenter__`): a `cls` whose declared type is
+    # the class WORD reads the run-time class table through its tag. The
+    # arm asked `== 'int64_t'`, which answers False for a `Type` value, so
+    # a Type-form word fell through to the raw-pointer `mojo_getattr_any`.
+    # It asks `TypeLattice.is_word`, which answers the same for both forms.
+    class _ClsGen:
+        def __init__(self, declared):
+            self._cpp_declared = declared
+            self._cpp_gen_cls_receiver = False
+            self._cpp_gen_self_struct = None
+            self._cpp_struct_narrow = {}
+            self._class_attrs = {}
+            self._struct_method_names = {}
+            self.struct_field_types = {}
+
+        def _cpp_struct_ptr_local(self, _name):
+            return None
+
+    def _cls_attr(declared):
+        return cpp_core._cpx_member_expr(
+            _ClsGen(declared),
+            fc.MemberExpr(obj=fc.IdentExpr(name='cls'), member='x')).show()
+
+    class_word = 'mojo_class_getattr(mojo_classobj_tag(cls), "x")'
+    check("_cpx_member_expr(cls.x, declared 'int64_t') is the class-word read",
+          lambda: _cls_attr({'cls': 'int64_t'}), class_word)
+    check("_cpx_member_expr(cls.x, declared I64) is the class-word read",
+          lambda: _cls_attr({'cls': gir_types.I64}), class_word)
+
     for b in bad:
         print('  FAIL  ' + b)
     print('passed: %d failure(s)' % len(bad))

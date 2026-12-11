@@ -4052,7 +4052,7 @@ def _cpx_member_expr(gen, e) -> Ex:
     # member access on the int64_t (invalid C++) and never the struct's tag.
     if (isinstance(e.obj, gimple_ctypes.IdentExpr) and e.obj.name == 'cls'
             and gen._cpp_declared is not None
-            and gen._cpp_declared.get('cls') == 'int64_t'):
+            and gimple_ctypes.TypeLattice.is_word(gen._cpp_declared.get('cls'))):
         return _cpp_call_ex('mojo_class_getattr', [
             _cpp_call_ex('mojo_classobj_tag', ['cls']),
             f'"{gimple_ctypes._safe_field(e.member)}"'])
