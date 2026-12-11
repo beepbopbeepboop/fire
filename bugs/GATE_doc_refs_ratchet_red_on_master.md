@@ -1,6 +1,6 @@
 # GATE: `dangling_doc_refs.py --ratchet` fails on master (4 files over baseline)
 
-Found 2026-12-11 while deleting bugs/FORMAL_elf_runtime_not_built-part4-part2-part1.md.
+Found 2026-12-11 while closing the ELF exit-status bug (fixed in 7170607f5; its doc was removed in that commit).
 
 ## What was run
 
