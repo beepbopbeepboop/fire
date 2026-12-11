@@ -38,9 +38,14 @@ any of them is absent, so a rename of the arm cannot silently make the test vacu
 
 ## Status
 
-Static half (2026-12-11, worker `bug-gir-selfhost-worklist-part2-part1-pa-2`): the test is in
-`test_gir_selfhost_worklist_part2_part1_part2.py`. It is RED because the whole-file compile is refused
-(see below), so the Done-when is NOT yet met and this doc stays.
+Static half (2026-12-11, worker `bug-gir-selfhost-worklist-part2-part1-pa-2`, then
+`-pa-4`): the test is in `test_gir_selfhost_worklist_part2_part1_part2.py`. Under `-pa-4` the whole-file
+compile of `emit_calls.py` was unblocked by a fix to the mixed-name classifier (see the blocker below),
+and BOTH tests now pass (`python3 test_gir_selfhost_worklist_part2_part1_part2.py`, 2 tests OK, 26 s,
+0.6 GB). The static Acceptance facts hold in the emitted C.
+
+This doc stays open because the Goal's RUNTIME half is not measured. The Done-when test is the static
+half only; the binary reading is still needed to pick part 3's fix.
 
 Measured on the reference compiler, at 0960086de:
 
@@ -55,11 +60,16 @@ Measured on the reference compiler, at 0960086de:
 - **Consumer C** (`_expand_sole_spread_into_fixed_slots` compiled alone): `_t356 =
   mojo_list_get_untyped(arg_pairs, _t355); _t359 = mojo_word_subscript(_t356, _t358);`. So the read and
   the word subscript are as the acceptance says.
-- **Blocker.** `gimple_codegen.compile_to_gimple` on the WHOLE `emit_calls.py` raises the mixed-name
-  refusal (`'arg_pairs': ... cannot also hold a value of another C type`) from `_lower_named_call`
-  (emit_calls.py:16211). Bisected: that function alone reproduces it, nothing else in the file does. It
-  is a separate bug, filed as `bugs/CODEGEN_arg_pairs_tagged_word_refusal_misfires.md`. Until it is
-  fixed, the Done-when test errors, which is the honest state, not a skip.
+- **Blocker (fixed 2026-12-11, `-pa-4`).** `gimple_codegen.compile_to_gimple` on the WHOLE `emit_calls.py`
+  raised the mixed-name refusal (`'arg_pairs': ... cannot also hold a value of another C type`) from
+  `_lower_named_call` (emit_calls.py:16211). Root cause: `mixed_value_locals` in
+  `mojo/backend_gimple/emit_infra.py` never recorded a tuple destructure of a call (`p, k = f(y)`) as a
+  binding, so `_pre_args` (`= None`, then `_pre_args, _pre_kinds = lower_call_arg_pairs(...)`) looked
+  None-only and was boxed; its copy into `arg_pairs` (a container) was then refused. The classifier now
+  records each such target as an unproven binding. Regression case:
+  `none_then_tuple_destructure_copied_to_container` in `test_codegen_mixed_kind_local.py`. The blocker
+  doc is deleted. A separate, still-refused shape (a None-only copy into a container name with no
+  destructure) is filed as `bugs/CODEGEN_none_only_copy_into_container_refused.md`.
 
 Runtime half (integrator, not yet measured): the binary's rejected word, its kind, and its element
 index. This is still the part that picks part 3's fix.

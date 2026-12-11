@@ -6031,6 +6031,18 @@ def mixed_value_locals(gen) -> set:
                     _t = s.target.elements[_i]
                     if isinstance(_t, gimple_ctypes.IdentExpr):
                         note(_t.name, s.value.elements[_i])
+            elif isinstance(s.target, gimple_ctypes.TupleExpr):
+                # A tuple destructure of a call (`a, b = f(x)`) binds each
+                # target to an element whose kind this pass cannot prove.
+                # It must still be recorded: otherwise a name bound only to
+                # None here and to that element looks None-only, is boxed,
+                # and a copy of the box into a container-declared name is
+                # refused (`p = None; p, _ = f(); arg = p`).
+                for _t in s.target.elements:
+                    if isinstance(_t, gimple_ctypes.IdentExpr):
+                        _nm = _as_str(_t.name)
+                        kinds.setdefault(_nm, set())
+                        unproven.add(_nm)
         elif isinstance(s, gimple_ctypes.VarDecl):
             if (isinstance(s.name, str) and ',' not in s.name
                     and s.value is not None
