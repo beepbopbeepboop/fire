@@ -73,3 +73,28 @@ Measured on the reference compiler, at 0960086de:
 
 Runtime half (integrator, not yet measured): the binary's rejected word, its kind, and its element
 index. This is still the part that picks part 3's fix.
+
+## Status update (2026-12-11, worker `bug-gir-selfhost-worklist-part2-part1-pa-2`, `-pa-2` round)
+
+Re-ran the Done-when test on this branch: `test_gir_selfhost_worklist_part2_part1_part2.py` 2 tests OK
+(45 s, 0.6 GB peak, under `memslot --gb 8`), and `test_codegen_mixed_kind_local.py` 5/5 OK. The static
+half stands. The doc stays open because the runtime half is still unmeasured; the bug is not fixed.
+
+Runtime half is still unmeasured. The probe needs a self-hosted binary, which this round does not build.
+
+What the runtime code predicts, for the integrator to check (not verified here):
+
+- `mojo_list_get_untyped` (`runtime/fire_runtime.c:2816`) unwraps a None box and a bool box to the raw
+  word 0 / 0-1. If `arg_pairs[_ai]` holds a None (or False) element at the spread's index, the consumer
+  receives the word `0`.
+- `mojo_word_subscript` (`runtime/fire_runtime.c:14005`) on a word that is not a box, not a lazy range,
+  not a registered list / bytes / dict, and not a str pointer, falls through to
+  `mojo_raise_type_error("object is not subscriptable")`. The word `0` takes that path.
+- So the prediction: the raised word is `0` (kind None/int, not a pair box), and the element index is the
+  spread's slot. If the probe instead shows a boxed `'l'` kind holding a list, the pair is present and the
+  fault is elsewhere; if it shows a bare non-zero word, the pair was stored unboxed.
+
+Next step for the integrator: build the binary with `tools/selfhost_probe.py build`, run
+`probe` on `def add3(a, b, c)` / `args = [1, 2, 3]` / `print(add3(*args))` with a breakpoint on
+`mojo_word_subscript`, and print `w`, `i`, and the box kind of `w` (if boxed). Record the three values
+in this Status section, then pick part 3's fix from them.
