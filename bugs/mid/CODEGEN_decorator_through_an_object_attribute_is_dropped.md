@@ -96,3 +96,29 @@ value path, not the decorator pass: teaching the decorator to rebind through
    `decorator_from_an_imported_module_is_applied_at_runtime`, with CPython as
    the oracle (`16`), plus the plain `step = h.deco(step)` shape as its own
    case so the two cannot diverge again.
+
+## Status (2026-12-10)
+
+Landed on this branch (uncommitted at time of writing, committed with this note):
+
+- `module_gen.py`: `_gmi_split_self_rebound_defs` lowers a def rebound by hand
+  in the same statement list (`step = h.deco(step)`) to the decorator shape
+  (`def step__undecorated`, `step = step__undecorated`, then the rebinding).
+- `module_gen.py`: `_gmi_is_rebindable` accepts a dotted decorator whose root
+  is bound by a plain assignment in the current or an enclosing scope
+  (`@h.deco` with `h = Holder()`), tracked by `_gmi_decorator_pass`.
+- `test_gimple.py`: `decorator_through_an_object_attribute_is_applied_at_runtime`
+  covers module-scope attribute, hand-applied, hand-applied called twice, and
+  function-local attribute and hand-applied shapes, CPython as the oracle.
+
+Verified: each of the five cases was compiled through `_run_pipeline` +
+`gcc -fgimple` standalone and matched CPython (`16`) with this code. Before
+the change, the module-scope attribute and hand-applied shapes printed `8`.
+
+Not verified: the full `test_gimple.py` run. A background run was stopped by
+its time limit before printing a result, so the new test has not yet run
+inside the file. This doc is kept until that run passes; then delete it.
+
+Not covered: a decorator reached through an object that is NOT bound by a
+plain assignment at module or enclosing function level (e.g. a parameter or
+attribute of another object), and a decorated def that is also hand-rebound.
