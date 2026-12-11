@@ -68,7 +68,7 @@ from mojo.middle.calls_shared import (
     _as_str, _build_call_args_for_candidate, _callable_default_generator,
     _callable_param_generator_apis, _callable_param_ret_types, _callable_value_symbol, _default_expr_to_pair,
     _ident_call_name, _isinstance_type_name, _pack_kwargs_dict,
-    _resolve_overload, _sms_key
+    _resolve_overload, _sms_key, is_sys_audit_call
 )
 from mojo.middle.stmts_shared import _annotation_container_elem_type
 from mojo.middle.methods_shared import _is_selfhost_source_file
@@ -5809,13 +5809,12 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
                  or (isinstance(_lc.func, gimple_ctypes.IdentExpr)
                      and _as_str(_lc.func.name) in ('lru_cache', 'cache')))):
         return gen.lower_expr(node.args[0])
-    # `sys.audit(event, *args)`: this runtime installs no audit hooks, so raising
-    # an audit event has no observable effect. Its arguments are still
-    # evaluated (side effects, errors) and the call yields None.
-    if (isinstance(node.func, gimple_ctypes.MemberExpr)
-            and _as_str(node.func.member) == 'audit'
-            and isinstance(node.func.obj, gimple_ctypes.IdentExpr)
-            and (_as_str(gen.imported_symbols.get(node.func.obj.name, {}).get('module') or node.func.obj.name) == 'sys')):
+    # `sys.audit(event, *args)`: the no-op rule (and the callee test) is shared
+    # with the C++ generator-body path via calls_shared.is_sys_audit_call. Its
+    # arguments are still evaluated (side effects, errors) and the call yields 0.
+    if (is_sys_audit_call(node.func, sys_bound=isinstance(node.func, gimple_ctypes.MemberExpr)
+                          and isinstance(node.func.obj, gimple_ctypes.IdentExpr)
+                          and _as_str(gen.imported_symbols.get(node.func.obj.name, {}).get('module') or node.func.obj.name) == 'sys')):
         for _a in node.args:
             gen.lower_expr(_a)
         return 'int64_t', gen._new_val('int64_t', '0')
