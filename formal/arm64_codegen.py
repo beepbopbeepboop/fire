@@ -6112,7 +6112,6 @@ ctor_field_value=self._ctor_field_value_for(name),
 
     def _emit_subscript(self, e: F.SubscriptExpr) -> None:
         """`obj[index]` → element/byte value in X0.
-        import sys as _s; print('DBG ARMSUBS', type(e.obj).__name__, getattr(e.obj, 'name', None), file=_s.stderr)
 
         List/tuple blobs: `[count:i64][e0…]`, unsigned bounds-checked
         (negative indices wrap like Python, then bounds-check); OOB →
@@ -9702,10 +9701,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         rather than through a CallExpr. `total` is how many arguments are in the
         registers right now, which is what decides whether a variadic tail has
         to be laid out; a name that is not variadic ignores it."""
-        import sys
-        print(f"DEBUG _emit_extern_call: symbol={symbol}, total={total}", file=sys.stderr)
         area = self._emit_variadic_area(symbol, total)
-        print(f"DEBUG _emit_extern_call: area={area}", file=sys.stderr)
         self.asm.emit_extern_bl(self._dylib_syms.get(symbol, symbol))
         if area:
             self.asm.emit(encode_add_xd_xn_imm(31, 31, area))
@@ -15455,9 +15451,6 @@ ctor_field_value=self._ctor_field_value_for(name),
             self.asm.emit(encode_mov_zr_xn(_reg_num(reg), 0))
 
     def _emit_mov_imm(self, reg: str, imm: int) -> None:
-        import sys
-        pass_num = getattr(self, '_pass_num', 'unknown')
-        print(f"DEBUG _emit_mov_imm [pass={pass_num}]: reg={reg}, imm={imm}", file=sys.stderr)
         rd = _reg_num(reg)
         if imm < 0:
             imm = imm & 0xffffffffffffffff
@@ -17368,15 +17361,10 @@ ctor_field_value=self._ctor_field_value_for(name),
         """Allocate memory using heap_malloc (exported from heap host module), return pointer in X16.
         Returns 0 on failure.
         """
-        import sys
-        pass_num = getattr(self, '_pass_num', 'unknown')
-        print(f"DEBUG _emit_malloc [pass={pass_num}]: size={size}, cur_fn={getattr(self._cur_fn, 'name', 'None')}", file=sys.stderr)
         # Align size to 16 bytes for proper alignment of closure structs
         size = (size + 15) & ~15
-        print(f"DEBUG _emit_malloc [pass={pass_num}]: aligned size={size}", file=sys.stderr)
         
         # Move size to X0 (first argument for heap_malloc)
-        print(f"DEBUG _emit_malloc [pass={pass_num}]: calling _emit_mov_imm(X0, {size})", file=sys.stderr)
         self._emit_mov_imm("X0", size)
         
         # Call heap_malloc via extern call

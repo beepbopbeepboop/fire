@@ -26626,6 +26626,37 @@ def check_emitter_builtin_agreement():
     return failures
 
 
+def check_no_debug_prints():
+    """Failures for unconditional DEBUG tracing left in the formal backend.
+
+    A build writes its refusal sentence (and nothing else) to stderr, so a
+    stray `print("DEBUG …", file=sys.stderr)` in a backend becomes the
+    compared text in a two-backend refusal check: the arm64 message was the
+    debug dump while x86-64's was the refusal, and the two were reported as
+    refusing DIFFERENTLY. The scan is over the backend sources for a print
+    whose text starts a DEBUG/DBG marker — the abandoned tracing this check
+    exists to keep out — not over every print, because a deliberate
+    diagnostic is a different question and is asked where it is raised.
+    """
+    failures = []
+    here = os.path.dirname(os.path.abspath(__file__))
+    formal_dir = os.path.join(here, "formal")
+    for root, _dirs, files in os.walk(formal_dir):
+        for fname in sorted(files):
+            if not fname.endswith(".py"):
+                continue
+            path = os.path.join(root, fname)
+            with open(path) as f:
+                for lineno, line in enumerate(f, 1):
+                    if "print(" in line and ("DEBUG " in line
+                                             or "DBG " in line):
+                        failures.append(
+                            f"debug-prints: "
+                            f"{os.path.relpath(path, here)}:{lineno}: "
+                            f"unconditional debug print — {line.strip()}")
+    return failures
+
+
 # WHICH PROLOGUES CARRY THE STACK-FLOOR GUARD, asked of
 # `model.stack_floor_guarded_names` and nothing else — the decision the three
 # `stack_floor_*` rows above can only observe indirectly, and the half of it they
@@ -27802,6 +27833,13 @@ def main():
           f"FAIL={len(census_failures)}")
     passed += census_passed
     failed += len(census_failures)
+    debug_failures = check_no_debug_prints()
+    for detail in debug_failures:
+        print(f"  FAIL  debug-prints: {detail}")
+    print(f"formal run: debug-prints PASS={0 if debug_failures else 1} "
+          f"FAIL={len(debug_failures)}")
+    passed += 0 if debug_failures else 1
+    failed += len(debug_failures)
     il_passed, il_failures = check_interpolated_literal_census(args.verbose)
     for detail in il_failures:
         print(f"  FAIL  interpolated-census: {detail}")

@@ -3406,8 +3406,6 @@ def subscript_base_lowering(fn, obj, decls: dict, functions: dict = None,
     if isinstance(obj, F.IdentExpr):
         _ann, _pointee = _receiver_declared_annotation(fn, obj, decls)
         _base = annotation_base_name(_ann) if _ann else None
-        import sys as _sys
-        print(f"DBG LOWSUB name={getattr(obj, 'name', None)!r} ann={_ann!r} base={_base!r}", file=_sys.stderr)
         if _base in frozenset({"List", "Tuple", "Dict"}):
             return ("blob", 8, False, None)
     how, why = dereference_lowering(fn, obj, decls, functions, structs_by_name,
