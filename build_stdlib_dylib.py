@@ -76,39 +76,9 @@ DEFAULT_OUT = os.path.join(HERE, 'build', f'libmojostdlib{_dylib_ext()}')
 # MEASURES what each candidate driver can target and `object_arch` reads the
 # arch back out of the emitted Mach-O.
 
-_ARCH_ALIASES = {
-    'aarch64': 'arm64', 'arm64e': 'arm64', 'armv8': 'arm64', 'arm': 'arm64',
-    'amd64': 'x86_64', 'x86-64': 'x86_64', 'x64': 'x86_64', 'x86': 'i386',
-    'i686': 'i386',
-}
-_HOST_ARCH = platform.machine().lower()
-
-
-def normalize_arch(arch: str = None) -> str:
-    """`arch` in one canonical spelling; the host's when `arch` is None or ''.
-
-    Every arch that reaches an artifact's identity passes through here, so
-    'aarch64' and 'arm64' — which `uname -m` and Apple's `-arch` respectively
-    report, and which therefore both occur in this tree — name ONE cache
-    entry rather than two identical builds, and cannot be mistaken for two
-    architectures by a caller that only ever used one spelling.
-    """
-    if not arch:
-        arch = _HOST_ARCH
-    return _ARCH_ALIASES.get(arch.lower(), arch.lower())
-
-
-def arch_flags(arch: str) -> tuple:
-    """The per-target flags for a driver that HONOURS them (see above).
-
-    Empty off Darwin on purpose: the artifact here is a Mach-O dylib (install
-    name, `-dynamiclib`, `@rpath`), so a cross-architecture build of it is a
-    Darwin question, and mapping a foreign arch onto `-m32`/`-m64` would be a
-    different artifact pretending to be the same one.
-    """
-    if platform.system() != 'Darwin':
-        return ()
-    return ('-arch', normalize_arch(arch))
+# The arch spelling and the flags that select it live in `target_arch`, shared
+# with `monomorphize` (which must not import this module: see target_arch).
+from target_arch import normalize_arch, arch_flags
 
 
 # ELF `e_machine` values (the header's machine field, bytes 18-19) for the

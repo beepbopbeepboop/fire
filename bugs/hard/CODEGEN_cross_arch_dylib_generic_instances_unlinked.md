@@ -1,4 +1,5 @@
-SPLIT: CODEGEN_cross_arch_dylib_generic_instances_unlinked-part1, CODEGEN_cross_arch_dylib_generic_instances_unlinked-part2, CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3
+SPLIT: CODEGEN_cross_arch_dylib_generic_instances_unlinked-part2, CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3
+(part1 landed: `monomorphize.instantiate` takes `arch=`, folds the target flags into its key and every object compile it makes; the arch-spelling helpers moved to `target_arch.py`; pinned by `test_monomorph_arch_key.py`. Part2 is the caller that passes `arch`.)
 
 # Cross-architecture stdlib dylib still leaves monomorphized generic instances undefined
 
