@@ -9341,8 +9341,9 @@ def _struct_union_str(gen, word: str) -> str:
       `None`, a float's spelling) -- the same helper every other boxed word is
       printed through;
     - anything else through this compile's own type-tag dispatch
-      (`_mojo_dispatch_repr_owned`, whose NULL arm is "None" and whose struct
-      arms are the reflected field dumps). That call is also what keeps the
+      (`_mojo_dispatch_str`, the str() twin of `_mojo_dispatch_repr_owned`:
+      NULL is "None", and a struct arm answers through THAT struct's `__str__`
+      when it defines one, else its reflected field dump). That call is also what keeps the
       repr cluster in the module (module_gen's `_repr_cluster_reachable`): a
       word no other site renders statically would otherwise withdraw the
       helpers this very call needs.
@@ -9363,7 +9364,7 @@ def _struct_union_str(gen, word: str) -> str:
     _sv = gen._select_val(
         'char *', 'int', _boxed,
         lambda: gen._call_expr('char *', 'mojo_repr_boxed', [('int64_t', word)]),
-        lambda: gen._call_expr('char *', '_mojo_dispatch_repr_owned',
+        lambda: gen._call_expr('char *', '_mojo_dispatch_str',
                                [('void *', _vp)]))
     gen._note_fresh_result(_sv)
     return _sv
@@ -13136,7 +13137,7 @@ _OWNED_REPR_FNS = frozenset({
     # the generated per-module walkers
     '_mojo_repr_list', '_mojo_repr_dict', '_mojo_repr_set', '_mojo_repr_none',
     '_mojo_repr_pair', '_mojo_repr_intlists', '_mojo_repr_pairlist',
-    '_mojo_generic_elem_repr',
+    '_mojo_generic_elem_repr', '_mojo_dispatch_str',
     # the scalar formatters that malloc unconditionally
     'mojo_str_from_int', 'mojo_repr_int', 'mojo_repr_str', 'mojo_repr_str_or_none', 'mojo_repr_boxed',
     'mojo_bytes_repr', 'mojo_memoryview_repr', 'mojo_sprintf_ptr', 'mojo_repr_float',

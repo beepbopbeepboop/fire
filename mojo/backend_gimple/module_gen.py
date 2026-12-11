@@ -1851,6 +1851,7 @@ def _render_struct_typedef_body(struct_name: str, fields: dict, optional_tags=No
 REPR_CLUSTER_NAMES = (
     '_mojo_dispatch_repr',
     '_mojo_dispatch_repr_owned',
+    '_mojo_dispatch_str',
     '_mojo_generic_elem_repr',
     '_mojo_repr_list',
     '_mojo_repr_dict',
@@ -1872,6 +1873,7 @@ REPR_CLUSTER_NAMES = (
 REPR_CLUSTER_DECLS = (
     'static char * _mojo_dispatch_repr (void *);',
     'static char * _mojo_dispatch_repr_owned (void *);',
+    'static char * _mojo_dispatch_str (void *);',
     'static char * _mojo_repr_list (MojoList *);',
     'static char * _mojo_repr_dict (MojoDict *);',
     'static char * _mojo_generic_elem_repr (int64_t);',
@@ -3642,6 +3644,57 @@ def _emit_reflection_dispatch(self, parts):
         _repr_tag_set_literal = ", ".join(
             str(_struct_type_id(sn)) for sn in reflect_emitted) or "0"
         _sr_sym = _ctor_sym(self, '__mojo_register_struct_repr')
+        _ss_sym = _ctor_sym(self, '__mojo_register_struct_str')
+        # The STR twin of the repr dispatch (`str()`/`print()` of a struct-union
+        # word, `emit_infra._struct_union_str`). `str()` consults the receiver's
+        # own `__str__` where `repr()` consults `__repr__`, so each struct gets a
+        # `_mojo_str_<S>` shim: its `__str__` when it defines one (the owned-copy
+        # discipline of the repr shim, keyed on the `__str__` freshness proof),
+        # else its repr dump, which is also CPython's answer for a struct with
+        # no `__str__`. The shims live INSIDE the cluster block, so the
+        # reachability gate withdraws them with `_mojo_dispatch_str`.
+        _str_shims = []
+        for sn in reflect_emitted:
+            _stsym = self._struct_method_csym(sn, '__str__', '')
+            if gimple_ctypes.TypeLattice.is_cstr(self.func_return_types.get(_stsym)):
+                _st_owned = bool(self._repr_returns_fresh.get(f"{sn}___str__", False))
+                _st_tail = ("  if (!o) return strdup(\"None\");\n"
+                            + _repr_shim_tail(f"{_stsym} (o)", _st_owned))
+            else:
+                _st_tail = f"  return _mojo_repr_{sn} (o);\n"
+            _str_shims.append(
+                f"static char * _mojo_str_{sn} (void *obj) {{\n"
+                f"  {sn} *o = ({sn} *)obj;\n"
+                + _st_tail +
+                "}\n")
+        tag_cases_str = "\n".join(
+            f'  if (_tag == {_struct_type_id(sn)}) return _mojo_str_{sn}((void *)obj);'
+            for sn in reflect_emitted)
+        _str_cluster = (
+            "\n".join(_str_shims) + "\n"
+            "static char * _mojo_dispatch_str (void *obj) {\n"
+            "  if (!obj) return strdup(\"None\");\n"
+            "  if (mojo_is_boxed((int64_t)(intptr_t)obj)) return mojo_repr_boxed((int64_t)(intptr_t)obj);\n"
+            "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n"
+            + f"{tag_cases_str}\n"
+            # A struct of ANOTHER translation unit: the runtime asks every
+            # module's `_mojo_try_str_struct` (the module that OWNS the type
+            # answers), exactly as `mojo_repr_struct_word` does for repr.
+            "  { char *_sh = mojo_str_struct_word((int64_t)(intptr_t)obj); if (_sh) return _sh; }\n"
+            "  return strdup(mojo_repr_obj((int64_t)(intptr_t)obj));\n"
+            "}\n"
+            "static char * _mojo_try_str_struct (int64_t v) {\n"
+            f"  static const int64_t _str_known[] = {{{_repr_tag_set_literal}}};\n"
+            "  int64_t _tag = mojo_read_type_tag_safe(v);\n"
+            "  if (_tag == 0) return 0;\n"
+            "  for (size_t _i = 0; _i < sizeof(_str_known)/sizeof(_str_known[0]); _i++)\n"
+            "    if (_str_known[_i] == _tag) return _mojo_dispatch_str((void *)(intptr_t)v);\n"
+            "  return 0;\n"
+            "}\n"
+            f"void {_ss_sym} (void) __attribute__((constructor, used));\n"
+            f"void {_ss_sym} (void) {{\n"
+            "  mojo_register_struct_str(_mojo_try_str_struct);\n"
+            "}\n")
         parts.append(
             (REPR_CLUSTER_DEFS_HEAD + "\n"
              "  if (!obj) return \"None\";\n"
@@ -3736,6 +3789,7 @@ def _emit_reflection_dispatch(self, parts):
                f"void {_sr_sym} (void) {{\n"
                "  mojo_register_struct_repr(_mojo_try_repr_struct);\n"
                "}\n"
+               + _str_cluster +
                # The two returns above and below the dispatch switch are the
                # only ones that were NOT owned: `mojo_repr_obj` hands back a
                # shared static, and "None" is a literal. Every walker in the
