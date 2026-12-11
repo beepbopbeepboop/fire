@@ -46,7 +46,7 @@ import textwrap
 #
 # A RUN is bounded by CPU time, not by a wall clock: see `exec_budget.py`'s
 # section "the RUN bound that load cannot reach" and
-# `bugs/mid/GATE_run_wall_budget_still_load_reachable.md`. `run_captured` is the
+# `bugs/hard/GATE_run_wall_budget_still_load_reachable.md`. `run_captured` is the
 # CPU-bounded `subprocess.run`.
 from exec_budget import COMPILE_TIMEOUT_S, run_captured, wall_timeout_lines
 
@@ -96,7 +96,7 @@ def _run(src, tmp, i, exe):
 def _wall_run_lines():
     """Line numbers of every call in this file bounded by a wall `timeout=`.
 
-    Regression pin for `bugs/mid/GATE_run_wall_budget_still_load_reachable.md`: the
+    Regression pin for `bugs/hard/GATE_run_wall_budget_still_load_reachable.md`: the
     two `fire.py run` sites and the built image above were `timeout=`
     RUN_TIMEOUT_S, and a wall budget reads a loaded machine as a compiler bug
     (2026-12-09: a `runner` case that executes in 0.15 s reached a 120 s wall

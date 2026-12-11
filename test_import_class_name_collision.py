@@ -21,7 +21,7 @@ the built binary must print what CPython prints.
 
 Case 2 (`module_attr_global`): the module-attribute spelling, `q = a.Queue()`,
 must keep the constructor's STRUCT POINTER type when the result is bound to a
-module global (bugs/mid/GIR_type_solver.md, the 2026-12-10 S3-methods Status).
+module global (bugs/hard/GIR_type_solver.md, the 2026-12-10 S3-methods Status).
 `_quick_type` had no answer for a `mod.Class(...)` callee (`_module_attr_call_
 return_type` only resolved module FUNCTIONS), so the global's declared C field
 was `int64_t` even though the constructor itself lowered correctly. `q.add("a")`

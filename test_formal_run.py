@@ -27866,7 +27866,7 @@ def main():
 
 
     passed = failed = 0
-    # Regression pin for bugs/mid/GATE_run_wall_budget_still_load_reachable.md: no
+    # Regression pin for bugs/hard/GATE_run_wall_budget_still_load_reachable.md: no
     # child run in this file may be bounded by a wall `timeout=`. A wall budget
     # reads a loaded machine as a compiler bug (2026-12-09: a program that
     # executes in 0.15 s reached a 120 s wall budget while passing alone), so

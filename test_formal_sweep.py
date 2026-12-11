@@ -3450,7 +3450,7 @@ class TestRoundOverRound(unittest.TestCase):
 class TestRunsAreCpuBounded(unittest.TestCase):
     """Every child RUN in this file is bounded by CPU time, not a wall clock.
 
-    Regression pin for bugs/mid/GATE_run_wall_budget_still_load_reachable.md: a wall
+    Regression pin for bugs/hard/GATE_run_wall_budget_still_load_reachable.md: a wall
     `timeout=` on a run reads a loaded machine as a verdict on the image. Reads
     this file's own AST, so it cannot drift from the call sites it pins. The
     compile budget (`COMPILE_TIMEOUT_S`) is exempt: a compile is a wall budget

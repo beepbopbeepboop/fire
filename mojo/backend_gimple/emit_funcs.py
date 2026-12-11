@@ -2714,7 +2714,7 @@ def _record_home_def_return_type(gen, stmt, bare_name: str, ctype: str) -> str:
     function: the early answer the type solver froze for this name when an
     importer needed it before this unit ran (`_early_return_decision`). A
     frozen answer wins over the measured one, and a disagreement is a ledger
-    `conflict` line (bugs/mid/GIR_type_solver.md, S1; the acceptance count is 0).
+    `conflict` line (bugs/hard/GIR_type_solver.md, S1; the acceptance count is 0).
     Without a freeze, or when nothing is recorded, the measured ctype comes back.
     """
     store = getattr(gen, '_home_def_return_types', None)
@@ -2750,7 +2750,7 @@ def _record_home_def_return_type(gen, stmt, bare_name: str, ctype: str) -> str:
                         kind + ' ' + qualifier + '.' + bare_name
                         + ' early=' + frozen + ' measured=' + ctype)
         return frozen
-    # S3 (bugs/mid/GIR_type_solver.md): where the backend measured the boxed word and
+    # S3 (bugs/hard/GIR_type_solver.md): where the backend measured the boxed word and
     # the solver knows a pointer or `_Bool` (a `refined` row), the definition and
     # every importer take the solver's type. Everything else keeps the measured one.
     ctype = _adopt_solver_refinement(gen, bare_name, qualifier + '.' + bare_name, ctype,
@@ -2760,7 +2760,7 @@ def _record_home_def_return_type(gen, stmt, bare_name: str, ctype: str) -> str:
 
 
 def _solver_erased_word(gen, solver_name: str, measured: str, path=None) -> bool:
-    """S3 `erased` (bugs/mid/GIR_type_solver.md): the solver's answer for this unannotated
+    """S3 `erased` (bugs/hard/GIR_type_solver.md): the solver's answer for this unannotated
     free function in the module being compiled is `dyn` (the honest join of unlike
     kinds, which lowers to the boxed word), and the backend measured a pointer or a
     `_Bool` for it. Such a definition RETURNS THE TAGGED WORD: every return arm is
@@ -2817,7 +2817,7 @@ _ERASABLE_DUNDERS = frozenset({'__getitem__'})
 
 
 def method_erasable(name) -> bool:
-    """Can a method of this name return the erased tagged word (S3, bugs/mid/GIR_type_solver.md)?
+    """Can a method of this name return the erased tagged word (S3, bugs/hard/GIR_type_solver.md)?
 
     A named method is erasable: `_lower_method_call` tags its result at the call site. A
     protocol dunder is erasable only when its operator lowering tags the result as well
@@ -6993,7 +6993,7 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
         # rule is `gimple_ctypes._seedable_local_ctype`, shared by all three
         # call sites (not three private whitelists).
         ret_type = method_measured_ret(gen, node)
-        # S3 (bugs/mid/GIR_type_solver.md): the same adoption a free function gets,
+        # S3 (bugs/hard/GIR_type_solver.md): the same adoption a free function gets,
         # for a method the solver keys `Cls.m`. An overload set keeps its measured
         # answer (only the canonical overload is the bare name's own). `body=` lets
         # the `erased` arm apply (`method_erased_word`, decided once in the pre-pass).

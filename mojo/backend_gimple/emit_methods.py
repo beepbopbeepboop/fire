@@ -1163,7 +1163,7 @@ def _lower_struct_subscript_dunder(gen, ot: str, ov: str, method: str,
     mangled = _gmm_as_str(_ggf._struct_method_csym(gen, sn, method, overload_id))
     ret_type = (chosen or {}).get('ret_type') or gen.func_return_types.get(
         _gmm_as_str(mangled), gen.func_return_types.get(f"{sn}_{method}", 'int64_t'))
-    # S3 `erased` (bugs/mid/GIR_type_solver.md): a `__getitem__` the solver answers `dyn` returns
+    # S3 `erased` (bugs/hard/GIR_type_solver.md): a `__getitem__` the solver answers `dyn` returns
     # the tagged word (`emit_funcs.method_erasable`). The read takes the word as its ctype
     # and is tagged, as a named method's call site is (`emit_methods`' method path), so the
     # consumer renders it by the box's kind instead of casting the word to the measured

@@ -91,7 +91,7 @@ sys.path.insert(0, HERE)
 import fire_compiler as F  # noqa: E402
 # A RUN is bounded by CPU time, not a wall clock, so a loaded gate cannot fail
 # it as a compiler bug: see `exec_budget.py`'s section "the RUN bound that load
-# cannot reach" and `bugs/mid/GATE_run_wall_budget_still_load_reachable.md`.
+# cannot reach" and `bugs/hard/GATE_run_wall_budget_still_load_reachable.md`.
 from exec_budget import run_captured, wall_timeout_lines  # noqa: E402
 
 FIRE = os.path.join(HERE, "fire.py")
@@ -925,7 +925,7 @@ def check_refusal_message(verbose):
 def check_every_run_is_cpu_bounded(verbose):
     """No run in this file is bounded by a wall clock.
 
-    Regression pin for `bugs/mid/GATE_run_wall_budget_still_load_reachable.md`: the
+    Regression pin for `bugs/hard/GATE_run_wall_budget_still_load_reachable.md`: the
     arm64 image and the CPython cross-check were `timeout=RUN_TIMEOUT`, a wall
     clock a loaded gate reads as a compile bug. The shared AST walk over this
     file must find no wall `timeout=` on a call (the build budget is exempt).

@@ -4517,7 +4517,7 @@ def test_a_constants_only_module_is_importable(tmpdir, _shared):
         # name is the one that proves a STRING crossed rather than a word.
         # A RUN of a child, so it is bounded by CPU time through `run_captured`
         # like every other run here, not by a wall clock (see
-        # bugs/mid/GATE_run_wall_budget_still_load_reachable.md).
+        # bugs/hard/GATE_run_wall_budget_still_load_reachable.md).
         oracle = run_captured(
             [sys.executable, "-c",
              "ALPHA = 3 + 4\nBETA = 'beta'\nprint(ALPHA)\nprint(BETA)\n"]
@@ -5540,7 +5540,7 @@ def test_a_memo_replaces_the_decorator_the_corpus_cannot_climb(tmpdir, _shared):
 
 
 def test_every_run_is_cpu_bounded(tmpdir, _shared):
-    """Regression pin for bugs/mid/GATE_run_wall_budget_still_load_reachable.md.
+    """Regression pin for bugs/hard/GATE_run_wall_budget_still_load_reachable.md.
 
     No run of a child in this file may be bounded by a wall `timeout=`
     keyword set to a run budget: a wall budget reads a loaded machine as a

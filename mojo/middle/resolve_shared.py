@@ -249,7 +249,7 @@ def _module_attr_call_return_type(gen, node):
     (`q = a.Queue()`) was DECLARED `int64_t`: every later `q.add(...)` read a
     word receiver and the int-word method dispatch coerced it to `MojoSet *`
     by the method NAME, freeing a word that was never a set (exit 134; see
-    the S3-methods Status entry in bugs/mid/GIR_type_solver.md). The class test is
+    the S3-methods Status entry in bugs/hard/GIR_type_solver.md). The class test is
     the same one the lowering's constructor arm uses, so the two agree by
     construction; the C name is the lowering's own spelling, so a class that
     collided with a same-named one in another module still matches.

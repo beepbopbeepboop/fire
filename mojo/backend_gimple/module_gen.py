@@ -18870,7 +18870,7 @@ def _gmp_collect_boxed_return_names(self, all_functions: list,
                 _one(getattr(_m, 'body', None),
                      _sname + '_' + _as_str(_m.name), _sname, _va_names(_m),
                      _unann_names(_m))
-                # S3 (bugs/mid/GIR_type_solver.md): the definer's return decision, made HERE
+                # S3 (bugs/hard/GIR_type_solver.md): the definer's return decision, made HERE
                 # before any call site or body is emitted, and published for the call sites
                 # to read. `erased` (a `dyn` answer) also names the bare key so the call sites
                 # that read `_ret_may_hold_mixed` unbox the tagged word; `refined` publishes the
@@ -18883,7 +18883,7 @@ def _gmp_collect_boxed_return_names(self, all_functions: list,
                         _names.add(_sname + '_' + _as_str(_m.name))
                     if _dr_why is not None:
                         _ggf_dup._publish_method_return(self, _sname, _as_str(_m.name), _dr_ctype)
-    # S3 `erased` for an IMPORTED class's methods (bugs/mid/GIR_type_solver.md, step 4). The
+    # S3 `erased` for an IMPORTED class's methods (bugs/hard/GIR_type_solver.md, step 4). The
     # definer decides its own methods in ITS pre-pass; a caller in another module reads
     # the same answer here, from the solver (which is keyed by the definer's file) and the
     # definer's own body measured in this instance. The call site names the method by its
@@ -24606,7 +24606,7 @@ def gen_module_impl(self, stmts: list):
         if funcs_shared.body_returns_mixed_word(self, _mf_body):
             _ret_mixed.add(_as_str(_mf_name))
             return
-        # S3 `erased` (bugs/mid/GIR_type_solver.md): a free function the solver answers
+        # S3 `erased` (bugs/hard/GIR_type_solver.md): a free function the solver answers
         # `dyn` returns the tagged word too. The definer decides the same thing in
         # `emit_funcs._record_home_def_return_type`, so the call sites marked here agree.
         if (_erasable and _mf_body is not None

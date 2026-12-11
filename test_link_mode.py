@@ -3408,7 +3408,7 @@ def test_imported_struct_method_fw_native_outer_add() -> bool:
 
 
 def test_every_run_is_cpu_bounded() -> bool:
-    """Regression pin for bugs/mid/GATE_run_wall_budget_still_load_reachable.md.
+    """Regression pin for bugs/hard/GATE_run_wall_budget_still_load_reachable.md.
 
     No child run in this file may carry a wall `timeout=`: a wall budget reads
     a loaded machine as a compile bug (2026-12-09). Every run goes through

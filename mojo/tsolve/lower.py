@@ -1,4 +1,4 @@
-"""STy to C (bugs/mid/GIR_type_solver.md, 2.4): the one place a solved source type becomes a C type.
+"""STy to C (bugs/hard/GIR_type_solver.md, 2.4): the one place a solved source type becomes a C type.
 
 This is the only mapping from the solver's lattice to a spelling. It takes the
 backend's `gen` only for `_resolve_type`, which knows a struct's emitted C name.
