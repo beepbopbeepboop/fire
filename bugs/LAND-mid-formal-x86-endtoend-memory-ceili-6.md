@@ -34,3 +34,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 - 2026-11-23 14:08:07: conflicts with master (last commit 2026-11-23, first unlanded commit 2026-11-19; 9 commit(s) ahead of master, 929 behind it; task started 2026-11-23 13:21:05)
   Branch: work/bug-mid-formal-x86-endtoend-memory-ceili-6
   Conflicting files: formal/x86_64_endtoend_test.py, test_formal_x86_64_endtoend_memory_ceiling.py
+- 2026-12-10 23:15:57: conflicts with master (last commit 2026-12-10, first unlanded commit 2026-12-10; 4 commit(s) ahead of master, 340 behind it; task started 2026-12-10 22:46:37)
+  Branch: work/bug-mid-formal-x86-endtoend-memory-ceili-6
+  Conflicting files: see `git merge master`
