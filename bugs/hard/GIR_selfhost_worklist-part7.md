@@ -1,3 +1,5 @@
+SPLIT: GIR_selfhost_worklist-part7-part1, GIR_selfhost_worklist-part7-part2, GIR_selfhost_worklist-part7-part3
+
 # GIR self-host worklist part 7: keyword-argument packing for bare-statement calls
 
 Split from `GIR_selfhost_worklist` (hard). A call used as a bare statement (value discarded) with
