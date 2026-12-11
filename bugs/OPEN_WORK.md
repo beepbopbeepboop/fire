@@ -74,7 +74,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 | `bugs/hard/FORMAL_elf_runtime_not_built.md` | **unclaimed** | no ELF build of `runtime/`, so every `mojo_*` word-shaped call is unprovided on ELF |
 | `bugs/hard/FORMAL_elf_runtime_not_built-part4.md` | **unclaimed** | FORMAL ELF: a word-shaped runtime call builds, binds and runs as an ELF image |
 | `bugs/hard/FORMAL_elf_runtime_not_built-part4-part1.md` | **unclaimed** | FORMAL ELF: a word-shaped runtime call builds and binds as an ELF image (Linux host) |
-| `bugs/mid/FORMAL_elf_runtime_not_built-part4-part2.md` | **unclaimed** | FORMAL ELF: an ELF image with a runtime call executes and exits with the interpreter's value |
+| `bugs/hard/FORMAL_elf_runtime_not_built-part4-part2.md` | **unclaimed** | FORMAL ELF: an ELF image with a runtime call executes and exits with the interpreter's value |
 
 ### `formal/lean` — 9 documents, 2 claimed
 
