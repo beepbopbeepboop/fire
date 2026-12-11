@@ -1035,7 +1035,7 @@ def _cpp_receiver_ctype(gen, e):
         elif (isinstance(e.func, gimple_ctypes.IdentExpr)
                 and (declared is None or e.func.name not in declared)):
             _rs = _RT_SIGS.get(e.func.name)
-            if _rs is not None and _rs[0] == 'char *':
+            if _rs is not None and gimple_ctypes.TypeLattice.is_cstr(_rs[0]):
                 return 'char *'
     # `next(<tracked generator local>)` as a receiver (`next(lines).strip()`,
     # c_common/tables.py's read_table): the call's value IS that generator's
