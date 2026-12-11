@@ -34,3 +34,27 @@ The parent grew after the last ratchet bump (commit `8eba91535` set 8679 and the
 3. Re-bump `PARENT_LINES` only to the measured post-extraction span, never up to hide growth.
 4. Quick test: `python3 test_gimple_module_passes.py` passes. A `tools/c_oracle.py check` run is the byte-identity proof for
    any extraction (behaviour-preserving move).
+
+## Status (2026-12-10, partial)
+
+Landed (partial fix, quick test still red):
+
+- The two-call helper is gone. The owning unit's and the per-module class-attribute readers are now one
+  emitter, `_gmp_emit_classattr_reader`, called once; the method-slot loop is `_gmp_collect_method_reader_entries`,
+  called once. `_gmp_class_attr_reader_arms` is called only inside the emitter.
+- Six more movable statements extracted whole with `tools/extract_arm.py --phase` (`_gmp_emit_class_registration`,
+  `_gmp_emit_ss_coro_units`, `_gmp_emit_agen_word_prelude`, `_gmp_emit_type_name_table_decl`,
+  `_gmp_register_all_functions_sigs`, `_gmp_collect_imported_names`). `--list-phases` now reports 0 movable
+  statements. All eight new passes are pinned in `ROUND_2026_12_10` in `test_gimple_module_passes.py`.
+- `PARENT_LINES` was NOT changed.
+
+Still red: `gen_module_impl` is 9207 lines against the 8679 ratchet, 528 lines over. The growth is not in movable
+statements: it is inline code other lanes merged since `8eba91535` that `extract_arm.py` refuses (statements that bind
+names read later, or call nested functions). Decision needed, one of:
+
+1. Hand-restructure the remaining inline blocks into passes that return their bindings (needs a byte-identity check
+   with `tools/c_oracle.py check`, not run here), until the parent is at or under 8679.
+2. Accept the growth as a reasoned, dated re-baseline of `PARENT_LINES` (the test comment forbids silently raising it).
+
+Not verified here: the byte-identity of the C output for this change (`tools/c_oracle.py check`), and the self-hosted
+build of `module_gen.py` (the integrator's gate).

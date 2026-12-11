@@ -105,7 +105,22 @@ ROUND_2026_11_23 = [
     ('_gmp_publish_definer_pts', 'self'),
 ]
 
-ROUNDS = [ROUND_2026_11_21, ROUND_2026_11_21B, ROUND_2026_11_23]
+# 2026-12-10: the owning-unit / per-module class-attribute readers, which the
+# parent called from two sites (`_gmp_class_attr_reader_arms` twice), are one
+# reader emitter called once; the method-slot collection is its own pass. Then
+# the largest movable statements `extract_arm.py --phase` offered, moved whole.
+ROUND_2026_12_10 = [
+    ('_gmp_collect_method_reader_entries', 'self, all_struct_defs: list, method_entries: list'),
+    ('_gmp_emit_classattr_reader', 'self, parts: list[str], method_entries: list'),
+    ('_gmp_emit_class_registration', 'self, all_struct_defs: list, parts: list[str]'),
+    ('_gmp_emit_ss_coro_units', 'self, _ss_units: list, parts: list[str]'),
+    ('_gmp_emit_agen_word_prelude', 'self, _has_agen_word: bool, parts: list[str]'),
+    ('_gmp_emit_type_name_table_decl', 'self, parts: list[str]'),
+    ('_gmp_register_all_functions_sigs', 'self, all_functions: list'),
+    ('_gmp_collect_imported_names', 'self, stmts: list, _imported_names: set'),
+]
+
+ROUNDS = [ROUND_2026_11_21, ROUND_2026_11_21B, ROUND_2026_11_23, ROUND_2026_12_10]
 
 # The parent's own line span; it may only shrink as passes move out.  A pass
 # written inline here instead of extracted makes this fail.  Measured

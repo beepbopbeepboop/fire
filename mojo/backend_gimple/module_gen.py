@@ -8398,7 +8398,7 @@ def _gmp_class_attr_reader_arms(self) -> list[str]:
     class's own `_classattr_<Cls>__<attr>` global.
 
     Shared by the owning unit's full reader and the per-module reader an
-    imported temp gen emits (`_gmp_class_attr_reader_arms`'s second caller):
+    imported temp gen emits (both built by `_gmp_emit_classattr_reader`):
     two spellings of this arm loop drifted before, and the value a reader hands
     back must be the SAME word the class-body store wrote."""
     out = []
@@ -18860,21 +18860,392 @@ def _gmp_emit_str_pool_forward_decl(self, parts: list[str]) -> None:
         parts.append("void " + _ctor_sym(self, "__mojo_register_str_pool") + " (void) __attribute__((constructor, used));")
 
 
-def gen_module_impl(self, stmts: list):
-    from mojo.middle.out_result import lower_pointer_out_results
-    lower_pointer_out_results(stmts)
-    self._stmts = stmts
-    self._current_module_stmts = stmts
+def _gmp_collect_method_reader_entries(self, all_struct_defs: list, method_entries: list) -> None:
+    """Method slots for the owning unit's class-table reader: one `if (tag ==
+    <struct>LL && !strcmp(name, "<method>")) { *out = <sym>; return 1; }` line
+    per method a struct owns. Appends the lines to `method_entries`."""
+    _all_sds2 = all_struct_defs
+    # Formatted lines, not `(tag, name, sym)` tuples: a tuple mixing an int
+    # with two strings was unpacked with three string readers in the compiled
+    # compiler, and `{_sdtag}` was read as a string pointer (SIGSEGV in
+    # `mojo_str_cat`).
+    for _sd in _all_sds2:
+        _sdn = _as_str(getattr(_sd, 'name', ''))
+        if not _sdn:
+            continue
+        try:
+            _sdcname = self._struct_cname_by_id.get(id(_sd), _sdn)
+            if self._struct_name_owner.get(_sdcname) is not _sd:
+                continue
+            _sdtag = gimple_exprtypes._struct_type_id(_sdcname)
+        except Exception:
+            continue
+        _gen_meths = self._struct_generator_method_names.get(_sdcname, set())
+        # Overload id per method, as for `mojo_class_setattr` above.
+        _me_moids = self._struct_method_overload_ids(_sd)
+        _me_seen: set = set()
+        _me_meths = getattr(_sd, 'methods', None) or []
+        for _mek in range(len(_me_meths)):
+            _m = _me_meths[_mek]
+            _mname = getattr(_m, 'name', None)
+            if _mname is None:
+                continue
+            _mname_s = _as_str(_mname)
+            if getattr(_m, 'is_generator', False) or _mname_s in _gen_meths:
+                continue
+            if (_sdn, _mname_s) in self._supported_generator_methods \
+                    or (_sdn, _mname_s) in self._generator_method_api:
+                # Trampoline method: no per-class C function exists (see the
+                # matching guard in the `mojo_class_setattr` loop above);
+                # the reader arm would name a dangling symbol.
+                continue
+            if _mname_s == '__new__' and _sdcname in getattr(self, '_bytes_subclass_structs', ()):
+                continue   # handled inline at the construction site; no C function exists
+            if _mname_s.startswith('__') and _mname_s.endswith('__') and _mname_s not in ('__init__', '__new__', '__call__'):
+                continue
+            if _mname_s in _me_seen:
+                continue
+            _me_seen.add(_mname_s)
+            _me_oid = _as_str(_me_moids[_mek]) if _mek < len(_me_moids) else ''
+            try:
+                _msym = self._struct_method_csym(_sdcname, _mname_s, _me_oid)
+            except Exception:
+                try:
+                    _msym = f"{_sdcname}_{_mname_s}"
+                except Exception:
+                    continue
+            if _msym in self._prototype_only_syms:
+                continue   # refused body, prototype only in this TU (see the fallback above)
+            method_entries.append(
+                f'    if (tag == {_sdtag}LL && !strcmp(name, "{_c_escape(_mname_s)}")) '
+                f'{{ *out = (int64_t)(intptr_t){_msym}; return 1; }}')
 
-    # A class written INSIDE a function body is a type declaration like any
-    # other, and the struct pipeline reads the module-level statement list, so
-    # it is hoisted there before anything consumes the list. See
-    # `_gmi_hoist_nested_structs` for why it appends rather than moves.
-    _gmi_rename_property_setters(stmts)
-    stmts = _gmi_hoist_nested_structs(self, stmts)
-    _declare_posthoc_class_attrs(stmts)
-    _gmi_capture_nested_class_enclosing_reads(self, stmts)
-    _imported_names = set()
+
+def _gmp_emit_classattr_reader(self, parts: list[str], method_entries: list) -> None:
+    """The class-body attribute reader the run-time class table asks.
+
+    The owning unit emits one static `_mojo_classattr_read` (attributes, then the
+    `method_entries` the collector built); an imported temp gen emits a per-module
+    reader with a unique name, attributes only, so no symbol this unit does not
+    define is referenced there."""
+    if self.emit_struct_defs:
+        _has_classattr_words = bool(getattr(self, '_class_attr_words', None))
+        if _has_classattr_words or method_entries:
+            # The reader the run-time class table asks for an attribute a class BODY declares:
+            # the live global, as one word (a float boxed, a string/container by address).
+            parts.append('static int _mojo_classattr_read(int64_t tag, char *name, int64_t *out) {')
+            if _has_classattr_words:
+                parts.extend(_gmp_class_attr_reader_arms(self))
+            for _me_line in method_entries:
+                parts.append(_me_line)
+            parts.append('    return 0;')
+            parts.append('}')
+            parts.append('void ' + _ctor_sym(self, '__mojo_register_classattr_reader') + '(void) __attribute__((constructor, used));\n'
+            'void ' + _ctor_sym(self, '__mojo_register_classattr_reader') + '(void) {')
+            parts.append('    mojo_register_classattr_reader(_mojo_classattr_read);')
+            parts.append('}')
+            parts.append('')
+    elif getattr(self, '_class_attr_words', None):
+        # A per-module reader for an IMPORTED module's class-body
+        # attributes. The reader above is emitted only where
+        # `emit_struct_defs` is true — ONE `static` name per translation
+        # unit — and the root's `all_struct_defs` is captured before the
+        # link-mode import loop fills `imported_stmts`, so a class defined
+        # in an imported temp gen had its `_classattr_<Cls>__<attr>`
+        # STORED but could not be READ back through the run-time class
+        # table: `[cls.kind for cls in [Base, Child]]` over a two-level
+        # package raised `AttributeError: kind` at
+        # `mojo_obj_getattr(<class tag>, "kind")` (the c-analyzer's
+        # `KIND_CLASSES`, c_parser/info.py). The runtime keeps a LIST of
+        # readers, so one per module is the natural form: a unique static
+        # name (the shared shadow counter makes it unique across gens in
+        # one TU) and a per-module constructor name. Attributes only —
+        # the method slots stay with the owning unit's full reader, so no
+        # symbol this unit does not define is referenced here.
+        self._shadow_seq_box[0] += 1
+        _cr_seq = self._shadow_seq_box[0]
+        _cr_sym = _ctor_sym(self, '_mojo_classattr_read') + '_' + str(_cr_seq)
+        _cr_ctor = (_ctor_sym(self, '__mojo_register_classattr_reader')
+                    + '_' + str(_cr_seq))
+        parts.append(f'static int {_cr_sym}(int64_t tag, char *name, int64_t *out) {{')
+        parts.extend(_gmp_class_attr_reader_arms(self))
+        parts.append('    return 0;')
+        parts.append('}')
+        parts.append('void ' + _cr_ctor + '(void) __attribute__((constructor, used));\n'
+                     'void ' + _cr_ctor + '(void) {')
+        parts.append(f'    mojo_register_classattr_reader({_cr_sym});')
+        parts.append('}')
+        parts.append('')
+
+
+
+def _gmp_emit_class_registration(self, all_struct_defs: list, parts: list[str]) -> None:
+    """Every class announces itself (type tag, bases) to the run-time class table, so setattr(cls, ...) and cls.attr reads of attributes the class body never declared find them through the bases (mojo_class_getattr). One of gen_module_impl's passes: moved whole, byte-identical statement.
+
+    One pass of `gen_module_impl`, which calls this once."""
+    if self.emit_struct_defs and self._struct_bases:
+        # Every class announces itself (type tag, bases) to the run-time class table, so
+        # `setattr(cls, ...)` / `cls.attr` reads of attributes the class body never
+        # declared find them through the bases (`mojo_class_getattr`).
+        parts.append('void ' + _ctor_sym(self, '__mojo_register_classes') + '(void) __attribute__((constructor, used));\n'
+            'void ' + _ctor_sym(self, '__mojo_register_classes') + '(void) {')
+        for _cn in sorted(self._struct_bases):
+            _ctag = gimple_exprtypes._struct_type_id(_as_str(_cn))
+            parts.append(f'    mojo_class_register({_ctag}LL, 0, "{_as_str(_cn)}");')
+            for _bn in self._struct_bases[_cn]:
+                parts.append(f'    mojo_class_register({_ctag}LL, '
+                             f'{gimple_exprtypes._struct_type_id(_as_str(_bn))}LL, 0);')
+        # Methods of static classes must be findable through the runtime class
+        # table so that instances of dynamic classes inheriting from static
+        # bases can call them.
+        # `all_struct_defs` is bound earlier in this same function, always. The
+        # `'all_struct_defs' in locals()` guard this replaces called `locals()`,
+        # which the compiled compiler stubs to 0, so the answer was always
+        # "absent": no static class's methods ever reached the runtime class
+        # table in the self-hosted binary.
+        _all_sds = all_struct_defs
+        for _sd in _all_sds:
+            _sdn = _as_str(getattr(_sd, 'name', ''))
+            if not _sdn or _sdn not in self._struct_bases:
+                continue
+            _sdcname = self._struct_cname_by_id.get(id(_sd), _sdn)
+            if self._struct_name_owner.get(_sdcname) is not _sd:
+                continue
+            _sdtag = gimple_exprtypes._struct_type_id(_sdcname)
+            _gen_meths = self._struct_generator_method_names.get(_sdcname, set())
+            # The symbol of an OVERLOADED method carries its overload id, so an
+            # empty id names a function that does not exist (`LinkedList_..._pop`
+            # against the defined `..._pop_fc238a`: an undefined symbol at link).
+            # One class-table slot per name: the first overload.
+            _rc_moids = self._struct_method_overload_ids(_sd)
+            _rc_seen: set = set()
+            _rc_meths = getattr(_sd, 'methods', None) or []
+            for _rck in range(len(_rc_meths)):
+                _m = _rc_meths[_rck]
+                _mname = getattr(_m, 'name', None)
+                if _mname is None:
+                    continue
+                _mname_s = _as_str(_mname)
+                if getattr(_m, 'is_generator', False) or _mname_s in _gen_meths:
+                    continue
+                if (_sdn, _mname_s) in self._supported_generator_methods \
+                        or (_sdn, _mname_s) in self._generator_method_api:
+                    # Trampoline method: no per-class C function exists (only the
+                    # `__mgco_*` body plus the vtable dispatch entry), so the
+                    # class-table slot would name a dangling symbol and the
+                    # generated C fails gcc with `undeclared`. Same guard as the
+                    # method-prototype pass above (Phase 2a).
+                    continue
+                if _mname_s == '__new__' and _sdcname in getattr(self, '_bytes_subclass_structs', ()):
+                    continue   # handled inline at the construction site; no C function exists
+                if _mname_s.startswith('__') and _mname_s.endswith('__') and _mname_s not in ('__init__', '__new__', '__call__', '__aenter__', '__aexit__'):
+                    # `__aenter__`/`__aexit__` are published: the async-with protocol
+                    # reads them off a class WORD at run time (`cls = type(cm)`;
+                    # `cls.__aenter__` in contextlib's AsyncExitStack), so a
+                    # class-table miss there is an AttributeError.
+                    continue
+                if _mname_s in _rc_seen:
+                    continue
+                _rc_seen.add(_mname_s)
+                _rc_oid = _as_str(_rc_moids[_rck]) if _rck < len(_rc_moids) else ''
+                try:
+                    _msym = self._struct_method_csym(_sdcname, _mname_s, _rc_oid)
+                except Exception:
+                    try:
+                        _msym = f"{_sdcname}_{_mname_s}"
+                    except Exception:
+                        continue
+                if _msym in self._prototype_only_syms:
+                    continue   # refused body, prototype only in this TU (see the fallback above)
+                parts.append(f'    mojo_class_setattr({_sdtag}LL, "{_c_escape(_mname_s)}", (int64_t)(intptr_t){_msym});')
+        parts.append('}')
+        parts.append('')
+
+
+def _gmp_emit_ss_coro_units(self, _ss_units: list, parts: list[str]) -> None:
+    """Stack-switch coroutine trampoline units: rewrite each extern declaration to the emitted-signature record's spelling, then append the units to the parent's parts.
+
+    One pass of `gen_module_impl`, which calls this once."""
+    if _ss_units:
+        # The trampoline template spells the coroutine BODY's declaration from
+        # the generator's own view of the value/self type (`Analysis *`), while
+        # the body itself is an injected FunctionDef whose prototype this unit
+        # emitted from the QUALIFIED struct name (`c_analyzer_info_Analysis *`).
+        # Both are declarations of ONE symbol in one TU, so gcc refuses the
+        # unit. Rewrite every `extern ...;` line in the block whose symbol has
+        # an EXACT entry in the emitted-signature record — the definition's
+        # spelling — and touch nothing else (the runtime shims and the
+        # `<base>_*` definitions are not record keys).
+        _rec_sigs = getattr(self, '_emitted_sym_sigs', None)
+        if _rec_sigs:
+            _unit_i = 0
+            while _unit_i < len(_ss_units):
+                _txt = _as_str(_ss_units[_unit_i])
+                _lines = _txt.split('\n')
+                _new_lines = []
+                _li = 0
+                while _li < len(_lines):
+                    _line = _as_str(_lines[_li])
+                    _m_decl = re.match(
+                        r'^extern\s+(.+?)\s+(\w+)\s*\(([^)]*)\)\s*;\s*$', _line)
+                    if _m_decl is not None:
+                        _dsym = _as_str(_m_decl.group(2))
+                        _drec = _rec_sigs.get(_dsym)
+                        if _drec is not None:
+                            # Index + `_as_str`, never `', '.join(_drec[1])`:
+                            # the dict's value type erases on the self-hosted
+                            # path, so the list must be rebuilt element by
+                            # element (the same rule the emission loops follow).
+                            _dparts = []
+                            _pl = _drec[1] or []
+                            _pi = 0
+                            while _pi < len(_pl):
+                                _dparts.append(_as_str(_pl[_pi]))
+                                _pi = _pi + 1
+                            _dparams = ', '.join(_dparts)
+                            _line = ('extern ' + _as_str(_drec[0]) + ' ' + _dsym
+                                     + ' (' + _dparams + ');')
+                    _new_lines.append(_line)
+                    _li = _li + 1
+                _ss_units[_unit_i] = '\n'.join(_new_lines)
+                _unit_i = _unit_i + 1
+        parts.append('')
+        parts.extend(_ss_units)
+
+
+def _gmp_emit_agen_word_prelude(self, _has_agen_word: bool, parts: list[str]) -> None:
+    """Async-runtime prelude for a unit that uses async words: the MojoAsync typedef and the runtime header, then the async API declarations.
+
+    One pass of `gen_module_impl`, which calls this once."""
+    if self._supported_async or self._supported_async_closures or self._nested_async_api or _has_agen_word:
+        parts.append('typedef struct MojoAsync MojoAsync;')
+        parts.append('#include <fire_async_runtime.h>')
+        for _api in list(self._async_api.values()) + list(self._nested_async_api.values()):
+            _base, _vct = _api['base'], _api['value_ctype']
+            _aptypes = ', '.join(_api.get('params') or []) or 'void'
+            parts.append(f"extern MojoAsync *{_base}_start ({_aptypes});")
+            parts.append(f"extern _Bool {_base}_is_done (MojoAsync *);")
+            parts.append(f"extern {_vct} {_base}_value (MojoAsync *);")
+            parts.append(f"extern void {_base}_destroy (MojoAsync *);")
+            parts.append(f"extern void {_base}_translate_pending_exc (MojoAsync *);")
+            _mc_caps = _api.get('captures') or []
+            _mc_names = _api.get('param_names') or []
+            _mc_own = _mc_names[:len(_mc_names) - len(_mc_caps)] if _mc_names else []
+            _mc_n_fixed, _mc_kind = _variadic_param_shape(_mc_own)
+            if _mc_caps and not _api.get('mut_capture_names') and (_mc_kind < 0 or _mc_n_fixed <= 4):
+                _mc_types = ', '.join(_mc[1] for _mc in _mc_caps)
+                parts.append(f"extern void *{_base}_make_closure ({_mc_types});")
+        # Async generator VALUE constructors (see _gen_cpp_async_generator_unit):
+        # `int64_t <base>_start(...)` returns the word `await anext` advances.
+        for _api in self._async_gen_api.values():
+            if not _api.get('agen_word'):
+                continue
+            _agp_parts = []
+            for _agpt in (_api.get('params') or []):
+                _agp_parts.append(_as_str(_agpt[1]))
+            _agp = ', '.join(_agp_parts) or 'void'
+            parts.append(f"extern int64_t {_as_str(_api['base'])}_start ({_agp});")
+        for _api in self._async_closure_api.values():
+            _base, _vct = _api['base'], _api['value_ctype']
+            _aptypes = ', '.join(_api.get('params') or []) or 'void'
+            parts.append(f"extern MojoAsync *{_base}_start ({_aptypes});")
+            parts.append(f"extern _Bool {_base}_is_done (MojoAsync *);")
+            parts.append(f"extern {_vct} {_base}_value (MojoAsync *);")
+            parts.append(f"extern void {_base}_destroy (MojoAsync *);")
+            parts.append(f"extern void {_base}_translate_pending_exc (MojoAsync *);")
+            _mc_caps = _api.get('captures') or []
+            _mc_names = _api.get('param_names') or []
+            _mc_own = _mc_names[:len(_mc_names) - len(_mc_caps)] if _mc_names else []
+            _mc_n_fixed, _mc_kind = _variadic_param_shape(_mc_own)
+            if _mc_caps and not _api.get('mut_capture_names') and (_mc_kind < 0 or _mc_n_fixed <= 4):
+                _mc_types = ', '.join(_mc[1] for _mc in _mc_caps)
+                parts.append(f"extern void *{_base}_make_closure ({_mc_types});")
+        parts.append('')
+
+
+def _gmp_emit_type_name_table_decl(self, parts: list[str]) -> None:
+    """Emits the _mojo_type_name prototype and marks the type_name_table singleton emitted when the unit needs it.
+
+    One pass of `gen_module_impl`, which calls this once."""
+    if self._needs_type_name_table and 'type_name_table' not in self._emitted_singletons:
+        self._emitted_singletons.add('type_name_table')
+        parts.append("static char * _mojo_type_name (int64_t tag)")
+        parts.append("{")
+        # dict not set: `sorted(<set>)` self-hosted is address order, so the
+        # `_mojo_type_name` if-arm sequence reshuffled every --dump-full run.
+        _type_name_set = {}
+        for _tnk in self.struct_field_types:
+            _type_name_set[_as_str(_tnk)] = True
+        for _dspk in sorted(_STMT_DISPATCH.keys()):
+            _type_name_set['' + _dspk] = True
+        for _dspk in sorted(_EXPR_DISPATCH.keys()):
+            _type_name_set['' + _dspk] = True
+        for _tn in sorted(_type_name_set):
+            _tn_s = '' + _tn
+            parts.append(f"  if (tag == {_struct_type_id(_tn_s)}) return \"{_tn_s}\";")
+        # A tag that names no struct of this program is the word's own default:
+        # `type(<a plain int>).__name__` reads tag 0, and CPython says "int".
+        # (The old `"<type>"` placeholder was never right for any value.)
+        parts.append("  return \"int\";")
+        parts.append("}")
+        # The WORD form: `type(x).__name__` where `x` is a word of unknown kind
+        # records the word too, so a string-returning call's result is named
+        # "str" instead of inheriting the integer fallback above.
+        parts.append("static char * _mojo_type_name_word (int64_t word)")
+        parts.append("{")
+        parts.append("  char *n = _mojo_type_name (mojo_read_type_tag_safe (word));")
+        parts.append("  if (strcmp (n, \"int\") != 0) return n;")
+        # The word's own kind: a bool box is "bool", the None box
+        # "NoneType", a double box "float", a container/str word its own
+        # name. Reading the tag first is what keeps an INSTANCE's class name
+        # (`_mojo_type_name` above); the helper covers every non-struct word
+        # (`funcs/34` collects the type names of 0 / "" / False).
+        parts.append("  return mojo_box_kind_name (word);")
+        parts.append("}")
+        parts.append('')
+
+
+def _gmp_register_all_functions_sigs(self, all_functions: list) -> None:
+    """Registers each function's signature for the unit over all_functions.
+
+    One pass of `gen_module_impl`, which calls this once."""
+    for s in all_functions:
+        if isinstance(s, FunctionDef):
+            _sfn = _as_str(s.name)
+            self._func_param_names[_sfn] = [
+                _as_str(pn) for pn, _pt in (s.params or []) if not _as_str(pn).startswith('*')]
+            self._full_param_names[_sfn] = [
+                _as_str(pn) for pn, _pt in (s.params or [])]
+            # The KEYWORD-ONLY subset: `def f(w, *, h=1)` AND every parameter
+            # after a `*args` (`def g(*parts, sep=" ")`) — Python makes both
+            # keyword-only, while the parser's own `kwonly` list only records
+            # the bare-star spelling. A positional argument may not reach one
+            # of these (CPython's TypeError), and this backend otherwise binds
+            # it there silently. See `_direct_call_binding_message`.
+            _kw_set = set(
+                _as_str(_kw) for _kw in (getattr(s, 'kwonly', None) or []))
+            _after_star = False
+            for _kpn, _kpt in (s.params or []):
+                _kpn_s = _as_str(_kpn)
+                if _kpn_s.startswith('*'):
+                    _after_star = True
+                    continue
+                if _after_star:
+                    _kw_set.add(_kpn_s)
+            self._func_kwonly[_sfn] = _kw_set
+            _ann_for = self._annotated_params.get(_sfn)
+            for _spn, _spt in (s.params or []):
+                if not _ann_absent(_spt):
+                    if _ann_for is None:
+                        _ann_for = {}
+                        self._annotated_params[_sfn] = _ann_for
+                    _ann_for[_as_str(_spn)] = True
+
+
+def _gmp_collect_imported_names(self, stmts: list, _imported_names: set) -> None:
+    """Collects the names each import brings in, for the unit's import registry.
+
+    One pass of `gen_module_impl`, which calls this once."""
     for _s in stmts or []:
         if isinstance(_s, FromImportStmt):
             for _na in (_s.names or []):
@@ -18907,6 +19278,24 @@ def gen_module_impl(self, stmts: list):
                     _im_bound += _im_name[_ci]
                 if _im_bound:
                     _imported_names.add(_im_bound)
+
+
+def gen_module_impl(self, stmts: list):
+    from mojo.middle.out_result import lower_pointer_out_results
+    lower_pointer_out_results(stmts)
+    self._stmts = stmts
+    self._current_module_stmts = stmts
+
+    # A class written INSIDE a function body is a type declaration like any
+    # other, and the struct pipeline reads the module-level statement list, so
+    # it is hoisted there before anything consumes the list. See
+    # `_gmi_hoist_nested_structs` for why it appends rather than moves.
+    _gmi_rename_property_setters(stmts)
+    stmts = _gmi_hoist_nested_structs(self, stmts)
+    _declare_posthoc_class_attrs(stmts)
+    _gmi_capture_nested_class_enclosing_reads(self, stmts)
+    _imported_names = set()
+    _gmp_collect_imported_names(self, stmts, _imported_names)
     self._gmi_imported_names = _imported_names
     # Two `from M import X` of one name from different modules is an error at
     # module scope too (modular's import_ambiguous). Raised before anything is
@@ -21400,37 +21789,7 @@ def gen_module_impl(self, stmts: list):
     # read in this file. Two dict lookups on an `_as_str`'d name each are the
     # pattern that does not depend on hashing (see `_inferred_param_types`).
     self._annotated_params: dict = {}
-    for s in all_functions:
-        if isinstance(s, FunctionDef):
-            _sfn = _as_str(s.name)
-            self._func_param_names[_sfn] = [
-                _as_str(pn) for pn, _pt in (s.params or []) if not _as_str(pn).startswith('*')]
-            self._full_param_names[_sfn] = [
-                _as_str(pn) for pn, _pt in (s.params or [])]
-            # The KEYWORD-ONLY subset: `def f(w, *, h=1)` AND every parameter
-            # after a `*args` (`def g(*parts, sep=" ")`) — Python makes both
-            # keyword-only, while the parser's own `kwonly` list only records
-            # the bare-star spelling. A positional argument may not reach one
-            # of these (CPython's TypeError), and this backend otherwise binds
-            # it there silently. See `_direct_call_binding_message`.
-            _kw_set = set(
-                _as_str(_kw) for _kw in (getattr(s, 'kwonly', None) or []))
-            _after_star = False
-            for _kpn, _kpt in (s.params or []):
-                _kpn_s = _as_str(_kpn)
-                if _kpn_s.startswith('*'):
-                    _after_star = True
-                    continue
-                if _after_star:
-                    _kw_set.add(_kpn_s)
-            self._func_kwonly[_sfn] = _kw_set
-            _ann_for = self._annotated_params.get(_sfn)
-            for _spn, _spt in (s.params or []):
-                if not _ann_absent(_spt):
-                    if _ann_for is None:
-                        _ann_for = {}
-                        self._annotated_params[_sfn] = _ann_for
-                    _ann_for[_as_str(_spn)] = True
+    _gmp_register_all_functions_sigs(self, all_functions)
     for s in all_functions:
         if isinstance(s, FunctionDef):
             self._inferred_param_types[s.name] = self._infer_param_types(s)
@@ -26638,42 +26997,7 @@ def gen_module_impl(self, stmts: list):
             for _ln in _siter_c[_sn]:
                 parts.append(_ln)
 
-    if self._needs_type_name_table and 'type_name_table' not in self._emitted_singletons:
-        self._emitted_singletons.add('type_name_table')
-        parts.append("static char * _mojo_type_name (int64_t tag)")
-        parts.append("{")
-        # dict not set: `sorted(<set>)` self-hosted is address order, so the
-        # `_mojo_type_name` if-arm sequence reshuffled every --dump-full run.
-        _type_name_set = {}
-        for _tnk in self.struct_field_types:
-            _type_name_set[_as_str(_tnk)] = True
-        for _dspk in sorted(_STMT_DISPATCH.keys()):
-            _type_name_set['' + _dspk] = True
-        for _dspk in sorted(_EXPR_DISPATCH.keys()):
-            _type_name_set['' + _dspk] = True
-        for _tn in sorted(_type_name_set):
-            _tn_s = '' + _tn
-            parts.append(f"  if (tag == {_struct_type_id(_tn_s)}) return \"{_tn_s}\";")
-        # A tag that names no struct of this program is the word's own default:
-        # `type(<a plain int>).__name__` reads tag 0, and CPython says "int".
-        # (The old `"<type>"` placeholder was never right for any value.)
-        parts.append("  return \"int\";")
-        parts.append("}")
-        # The WORD form: `type(x).__name__` where `x` is a word of unknown kind
-        # records the word too, so a string-returning call's result is named
-        # "str" instead of inheriting the integer fallback above.
-        parts.append("static char * _mojo_type_name_word (int64_t word)")
-        parts.append("{")
-        parts.append("  char *n = _mojo_type_name (mojo_read_type_tag_safe (word));")
-        parts.append("  if (strcmp (n, \"int\") != 0) return n;")
-        # The word's own kind: a bool box is "bool", the None box
-        # "NoneType", a double box "float", a container/str word its own
-        # name. Reading the tag first is what keeps an INSTANCE's class name
-        # (`_mojo_type_name` above); the helper covers every non-struct word
-        # (`funcs/34` collects the type names of 0 / "" / False).
-        parts.append("  return mojo_box_kind_name (word);")
-        parts.append("}")
-        parts.append('')
+    _gmp_emit_type_name_table_decl(self, parts)
     _gmp_emit_imported_toplevel_decls(self, all_modules_to_declare, our_mod, parts)
 
     for _decl in self._elaborated_externs:
@@ -27924,50 +28248,7 @@ def gen_module_impl(self, stmts: list):
         parts.append('typedef struct MojoAsync MojoAsync;')
         parts.append('#include <fire_async_runtime.h>')
         parts.append('')
-    if self._supported_async or self._supported_async_closures or self._nested_async_api or _has_agen_word:
-        parts.append('typedef struct MojoAsync MojoAsync;')
-        parts.append('#include <fire_async_runtime.h>')
-        for _api in list(self._async_api.values()) + list(self._nested_async_api.values()):
-            _base, _vct = _api['base'], _api['value_ctype']
-            _aptypes = ', '.join(_api.get('params') or []) or 'void'
-            parts.append(f"extern MojoAsync *{_base}_start ({_aptypes});")
-            parts.append(f"extern _Bool {_base}_is_done (MojoAsync *);")
-            parts.append(f"extern {_vct} {_base}_value (MojoAsync *);")
-            parts.append(f"extern void {_base}_destroy (MojoAsync *);")
-            parts.append(f"extern void {_base}_translate_pending_exc (MojoAsync *);")
-            _mc_caps = _api.get('captures') or []
-            _mc_names = _api.get('param_names') or []
-            _mc_own = _mc_names[:len(_mc_names) - len(_mc_caps)] if _mc_names else []
-            _mc_n_fixed, _mc_kind = _variadic_param_shape(_mc_own)
-            if _mc_caps and not _api.get('mut_capture_names') and (_mc_kind < 0 or _mc_n_fixed <= 4):
-                _mc_types = ', '.join(_mc[1] for _mc in _mc_caps)
-                parts.append(f"extern void *{_base}_make_closure ({_mc_types});")
-        # Async generator VALUE constructors (see _gen_cpp_async_generator_unit):
-        # `int64_t <base>_start(...)` returns the word `await anext` advances.
-        for _api in self._async_gen_api.values():
-            if not _api.get('agen_word'):
-                continue
-            _agp_parts = []
-            for _agpt in (_api.get('params') or []):
-                _agp_parts.append(_as_str(_agpt[1]))
-            _agp = ', '.join(_agp_parts) or 'void'
-            parts.append(f"extern int64_t {_as_str(_api['base'])}_start ({_agp});")
-        for _api in self._async_closure_api.values():
-            _base, _vct = _api['base'], _api['value_ctype']
-            _aptypes = ', '.join(_api.get('params') or []) or 'void'
-            parts.append(f"extern MojoAsync *{_base}_start ({_aptypes});")
-            parts.append(f"extern _Bool {_base}_is_done (MojoAsync *);")
-            parts.append(f"extern {_vct} {_base}_value (MojoAsync *);")
-            parts.append(f"extern void {_base}_destroy (MojoAsync *);")
-            parts.append(f"extern void {_base}_translate_pending_exc (MojoAsync *);")
-            _mc_caps = _api.get('captures') or []
-            _mc_names = _api.get('param_names') or []
-            _mc_own = _mc_names[:len(_mc_names) - len(_mc_caps)] if _mc_names else []
-            _mc_n_fixed, _mc_kind = _variadic_param_shape(_mc_own)
-            if _mc_caps and not _api.get('mut_capture_names') and (_mc_kind < 0 or _mc_n_fixed <= 4):
-                _mc_types = ', '.join(_mc[1] for _mc in _mc_caps)
-                parts.append(f"extern void *{_base}_make_closure ({_mc_types});")
-        parts.append('')
+    _gmp_emit_agen_word_prelude(self, _has_agen_word, parts)
     _gmp_emit_func_prototypes(self, func_defs, parts, _multi_def_names)
 
     # `struct_defs` (and the method prototypes + `_getattr_method_arms` table
@@ -28086,192 +28367,13 @@ def gen_module_impl(self, stmts: list):
                              f'{gimple_exprtypes._struct_type_id(_as_str(_bn))}LL, 0);')
         parts.append('}')
 
-    if self.emit_struct_defs and self._struct_bases:
-        # Every class announces itself (type tag, bases) to the run-time class table, so
-        # `setattr(cls, ...)` / `cls.attr` reads of attributes the class body never
-        # declared find them through the bases (`mojo_class_getattr`).
-        parts.append('void ' + _ctor_sym(self, '__mojo_register_classes') + '(void) __attribute__((constructor, used));\n'
-            'void ' + _ctor_sym(self, '__mojo_register_classes') + '(void) {')
-        for _cn in sorted(self._struct_bases):
-            _ctag = gimple_exprtypes._struct_type_id(_as_str(_cn))
-            parts.append(f'    mojo_class_register({_ctag}LL, 0, "{_as_str(_cn)}");')
-            for _bn in self._struct_bases[_cn]:
-                parts.append(f'    mojo_class_register({_ctag}LL, '
-                             f'{gimple_exprtypes._struct_type_id(_as_str(_bn))}LL, 0);')
-        # Methods of static classes must be findable through the runtime class
-        # table so that instances of dynamic classes inheriting from static
-        # bases can call them.
-        # `all_struct_defs` is bound earlier in this same function, always. The
-        # `'all_struct_defs' in locals()` guard this replaces called `locals()`,
-        # which the compiled compiler stubs to 0, so the answer was always
-        # "absent": no static class's methods ever reached the runtime class
-        # table in the self-hosted binary.
-        _all_sds = all_struct_defs
-        for _sd in _all_sds:
-            _sdn = _as_str(getattr(_sd, 'name', ''))
-            if not _sdn or _sdn not in self._struct_bases:
-                continue
-            _sdcname = self._struct_cname_by_id.get(id(_sd), _sdn)
-            if self._struct_name_owner.get(_sdcname) is not _sd:
-                continue
-            _sdtag = gimple_exprtypes._struct_type_id(_sdcname)
-            _gen_meths = self._struct_generator_method_names.get(_sdcname, set())
-            # The symbol of an OVERLOADED method carries its overload id, so an
-            # empty id names a function that does not exist (`LinkedList_..._pop`
-            # against the defined `..._pop_fc238a`: an undefined symbol at link).
-            # One class-table slot per name: the first overload.
-            _rc_moids = self._struct_method_overload_ids(_sd)
-            _rc_seen: set = set()
-            _rc_meths = getattr(_sd, 'methods', None) or []
-            for _rck in range(len(_rc_meths)):
-                _m = _rc_meths[_rck]
-                _mname = getattr(_m, 'name', None)
-                if _mname is None:
-                    continue
-                _mname_s = _as_str(_mname)
-                if getattr(_m, 'is_generator', False) or _mname_s in _gen_meths:
-                    continue
-                if (_sdn, _mname_s) in self._supported_generator_methods \
-                        or (_sdn, _mname_s) in self._generator_method_api:
-                    # Trampoline method: no per-class C function exists (only the
-                    # `__mgco_*` body plus the vtable dispatch entry), so the
-                    # class-table slot would name a dangling symbol and the
-                    # generated C fails gcc with `undeclared`. Same guard as the
-                    # method-prototype pass above (Phase 2a).
-                    continue
-                if _mname_s == '__new__' and _sdcname in getattr(self, '_bytes_subclass_structs', ()):
-                    continue   # handled inline at the construction site; no C function exists
-                if _mname_s.startswith('__') and _mname_s.endswith('__') and _mname_s not in ('__init__', '__new__', '__call__', '__aenter__', '__aexit__'):
-                    # `__aenter__`/`__aexit__` are published: the async-with protocol
-                    # reads them off a class WORD at run time (`cls = type(cm)`;
-                    # `cls.__aenter__` in contextlib's AsyncExitStack), so a
-                    # class-table miss there is an AttributeError.
-                    continue
-                if _mname_s in _rc_seen:
-                    continue
-                _rc_seen.add(_mname_s)
-                _rc_oid = _as_str(_rc_moids[_rck]) if _rck < len(_rc_moids) else ''
-                try:
-                    _msym = self._struct_method_csym(_sdcname, _mname_s, _rc_oid)
-                except Exception:
-                    try:
-                        _msym = f"{_sdcname}_{_mname_s}"
-                    except Exception:
-                        continue
-                if _msym in self._prototype_only_syms:
-                    continue   # refused body, prototype only in this TU (see the fallback above)
-                parts.append(f'    mojo_class_setattr({_sdtag}LL, "{_c_escape(_mname_s)}", (int64_t)(intptr_t){_msym});')
-        parts.append('}')
-        parts.append('')
+    _gmp_emit_class_registration(self, all_struct_defs, parts)
 
+    _method_entries: list = []
     if self.emit_struct_defs:
-        _has_classattr_words = bool(getattr(self, '_class_attr_words', None))
-        # Collect methods of static base classes
-        _all_sds2 = all_struct_defs
-        # Formatted lines, not `(tag, name, sym)` tuples: a tuple mixing an int
-        # with two strings was unpacked with three string readers in the compiled
-        # compiler, and `{_sdtag}` was read as a string pointer (SIGSEGV in
-        # `mojo_str_cat`).
-        _method_entries: list = []
-        for _sd in _all_sds2:
-            _sdn = _as_str(getattr(_sd, 'name', ''))
-            if not _sdn:
-                continue
-            try:
-                _sdcname = self._struct_cname_by_id.get(id(_sd), _sdn)
-                if self._struct_name_owner.get(_sdcname) is not _sd:
-                    continue
-                _sdtag = gimple_exprtypes._struct_type_id(_sdcname)
-            except Exception:
-                continue
-            _gen_meths = self._struct_generator_method_names.get(_sdcname, set())
-            # Overload id per method, as for `mojo_class_setattr` above.
-            _me_moids = self._struct_method_overload_ids(_sd)
-            _me_seen: set = set()
-            _me_meths = getattr(_sd, 'methods', None) or []
-            for _mek in range(len(_me_meths)):
-                _m = _me_meths[_mek]
-                _mname = getattr(_m, 'name', None)
-                if _mname is None:
-                    continue
-                _mname_s = _as_str(_mname)
-                if getattr(_m, 'is_generator', False) or _mname_s in _gen_meths:
-                    continue
-                if (_sdn, _mname_s) in self._supported_generator_methods \
-                        or (_sdn, _mname_s) in self._generator_method_api:
-                    # Trampoline method: no per-class C function exists (see the
-                    # matching guard in the `mojo_class_setattr` loop above);
-                    # the reader arm would name a dangling symbol.
-                    continue
-                if _mname_s == '__new__' and _sdcname in getattr(self, '_bytes_subclass_structs', ()):
-                    continue   # handled inline at the construction site; no C function exists
-                if _mname_s.startswith('__') and _mname_s.endswith('__') and _mname_s not in ('__init__', '__new__', '__call__'):
-                    continue
-                if _mname_s in _me_seen:
-                    continue
-                _me_seen.add(_mname_s)
-                _me_oid = _as_str(_me_moids[_mek]) if _mek < len(_me_moids) else ''
-                try:
-                    _msym = self._struct_method_csym(_sdcname, _mname_s, _me_oid)
-                except Exception:
-                    try:
-                        _msym = f"{_sdcname}_{_mname_s}"
-                    except Exception:
-                        continue
-                if _msym in self._prototype_only_syms:
-                    continue   # refused body, prototype only in this TU (see the fallback above)
-                _method_entries.append(
-                    f'    if (tag == {_sdtag}LL && !strcmp(name, "{_c_escape(_mname_s)}")) '
-                    f'{{ *out = (int64_t)(intptr_t){_msym}; return 1; }}')
-        if _has_classattr_words or _method_entries:
-            # The reader the run-time class table asks for an attribute a class BODY declares:
-            # the live global, as one word (a float boxed, a string/container by address).
-            parts.append('static int _mojo_classattr_read(int64_t tag, char *name, int64_t *out) {')
-            if _has_classattr_words:
-                parts.extend(_gmp_class_attr_reader_arms(self))
-            for _me_line in _method_entries:
-                parts.append(_me_line)
-            parts.append('    return 0;')
-            parts.append('}')
-            parts.append('void ' + _ctor_sym(self, '__mojo_register_classattr_reader') + '(void) __attribute__((constructor, used));\n'
-            'void ' + _ctor_sym(self, '__mojo_register_classattr_reader') + '(void) {')
-            parts.append('    mojo_register_classattr_reader(_mojo_classattr_read);')
-            parts.append('}')
-            parts.append('')
+        _gmp_collect_method_reader_entries(self, all_struct_defs, _method_entries)
+    _gmp_emit_classattr_reader(self, parts, _method_entries)
 
-
-
-    if (not self.emit_struct_defs) and getattr(self, '_class_attr_words', None):
-        # A per-module reader for an IMPORTED module's class-body
-        # attributes. The reader above is emitted only where
-        # `emit_struct_defs` is true — ONE `static` name per translation
-        # unit — and the root's `all_struct_defs` is captured before the
-        # link-mode import loop fills `imported_stmts`, so a class defined
-        # in an imported temp gen had its `_classattr_<Cls>__<attr>`
-        # STORED but could not be READ back through the run-time class
-        # table: `[cls.kind for cls in [Base, Child]]` over a two-level
-        # package raised `AttributeError: kind` at
-        # `mojo_obj_getattr(<class tag>, "kind")` (the c-analyzer's
-        # `KIND_CLASSES`, c_parser/info.py). The runtime keeps a LIST of
-        # readers, so one per module is the natural form: a unique static
-        # name (the shared shadow counter makes it unique across gens in
-        # one TU) and a per-module constructor name. Attributes only —
-        # the method slots stay with the owning unit's full reader, so no
-        # symbol this unit does not define is referenced here.
-        self._shadow_seq_box[0] += 1
-        _cr_seq = self._shadow_seq_box[0]
-        _cr_sym = _ctor_sym(self, '_mojo_classattr_read') + '_' + str(_cr_seq)
-        _cr_ctor = (_ctor_sym(self, '__mojo_register_classattr_reader')
-                    + '_' + str(_cr_seq))
-        parts.append(f'static int {_cr_sym}(int64_t tag, char *name, int64_t *out) {{')
-        parts.extend(_gmp_class_attr_reader_arms(self))
-        parts.append('    return 0;')
-        parts.append('}')
-        parts.append('void ' + _cr_ctor + '(void) __attribute__((constructor, used));\n'
-                     'void ' + _cr_ctor + '(void) {')
-        parts.append(f'    mojo_register_classattr_reader({_cr_sym});')
-        parts.append('}')
-        parts.append('')
 
     if self.emit_struct_defs:
         class_attr_inits = getattr(self, '_class_attr_inits', [])
@@ -28290,51 +28392,7 @@ def gen_module_impl(self, stmts: list):
     # lowered among the function defs above; these 4 tiny <base>_* symbols
     # bridge it to the runtime shim (runtime/mojo_coro_gen.c).
     _ss_units = getattr(self, '_stackswitch_coro_c_units', None)
-    if _ss_units:
-        # The trampoline template spells the coroutine BODY's declaration from
-        # the generator's own view of the value/self type (`Analysis *`), while
-        # the body itself is an injected FunctionDef whose prototype this unit
-        # emitted from the QUALIFIED struct name (`c_analyzer_info_Analysis *`).
-        # Both are declarations of ONE symbol in one TU, so gcc refuses the
-        # unit. Rewrite every `extern ...;` line in the block whose symbol has
-        # an EXACT entry in the emitted-signature record — the definition's
-        # spelling — and touch nothing else (the runtime shims and the
-        # `<base>_*` definitions are not record keys).
-        _rec_sigs = getattr(self, '_emitted_sym_sigs', None)
-        if _rec_sigs:
-            _unit_i = 0
-            while _unit_i < len(_ss_units):
-                _txt = _as_str(_ss_units[_unit_i])
-                _lines = _txt.split('\n')
-                _new_lines = []
-                _li = 0
-                while _li < len(_lines):
-                    _line = _as_str(_lines[_li])
-                    _m_decl = re.match(
-                        r'^extern\s+(.+?)\s+(\w+)\s*\(([^)]*)\)\s*;\s*$', _line)
-                    if _m_decl is not None:
-                        _dsym = _as_str(_m_decl.group(2))
-                        _drec = _rec_sigs.get(_dsym)
-                        if _drec is not None:
-                            # Index + `_as_str`, never `', '.join(_drec[1])`:
-                            # the dict's value type erases on the self-hosted
-                            # path, so the list must be rebuilt element by
-                            # element (the same rule the emission loops follow).
-                            _dparts = []
-                            _pl = _drec[1] or []
-                            _pi = 0
-                            while _pi < len(_pl):
-                                _dparts.append(_as_str(_pl[_pi]))
-                                _pi = _pi + 1
-                            _dparams = ', '.join(_dparts)
-                            _line = ('extern ' + _as_str(_drec[0]) + ' ' + _dsym
-                                     + ' (' + _dparams + ');')
-                    _new_lines.append(_line)
-                    _li = _li + 1
-                _ss_units[_unit_i] = '\n'.join(_new_lines)
-                _unit_i = _unit_i + 1
-        parts.append('')
-        parts.extend(_ss_units)
+    _gmp_emit_ss_coro_units(self, _ss_units, parts)
 
     # ── GPU offload, Seam 3: the device sidecar ───────────────────────────
     # Emitted LAST, because the MSL text is only final once every device
