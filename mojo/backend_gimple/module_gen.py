@@ -20574,7 +20574,7 @@ def gen_module_impl(self, stmts: list):
     # Typed `dict[int, bool]`, not a bare `dict`: an untyped dict's bool read comes back
     # as a boxed word in the self-hosted build, the box is truthy, and EVERY function
     # was marked as kinds-carrying (lldb: `_maybe` read as a heap pointer, not 0).
-    _mk_first_maybe: dict[int, bool] = {}
+    _mk_first_maybe: dict[int, int] = {}
     _mk_first_slots: dict = {}
     _mk_first_calls: dict = {}
 
@@ -20592,7 +20592,7 @@ def gen_module_impl(self, stmts: list):
         # `if _maybe:` asked the length of the word 1, and no function was
         # ever marked -- every kinds-carrying return read its slots with the
         # str accessor there.
-        _mk_maybe: dict[int, bool] = {}
+        _mk_maybe: dict[int, int] = {}
         _mk_slots: dict = {}
         # `callee_kinds` is `self._return_maybe_kinds` itself, and `_mk` grows it as the round goes, so
         # a later body must see what an earlier one added. The `,name,` spelling the reuse test looks
@@ -20618,19 +20618,25 @@ def gen_module_impl(self, stmts: list):
                         if _as_str(_ck_t) in _first_keys:
                             _reuse = False
                             break
+                # `1 if x else 0`, never `bool(x)`: in the self-hosted
+                # compile `bool()` of an untyped word yields a BOXED bool
+                # (a non-zero heap pointer), so a False answer was stored
+                # as a truthy word and every body was added to
+                # `_return_maybe_kinds` (funcs/04, /07: `run_all`, `main`
+                # and `make_accumulator` read through mojo_repr_list_kinds).
                 if _reuse:
-                    _mk_maybe[_k] = bool(_mk_first_maybe[_k])
+                    _mk_maybe[_k] = 1 if _mk_first_maybe[_k] else 0
                     _mk_slots[_k] = _mk_first_slots[_k]
                 else:
                     _r_maybe, _r_slots = _infer_return_maybe_kinds(
                         self, body, params, callee_kinds)
-                    _mk_maybe[_k] = bool(_r_maybe)
+                    _mk_maybe[_k] = 1 if _r_maybe else 0
                     _mk_slots[_k] = _r_slots
                     if callee_kinds is None:
-                        _mk_first_maybe[_k] = bool(_r_maybe)
+                        _mk_first_maybe[_k] = 1 if _r_maybe else 0
                         _mk_first_slots[_k] = _r_slots
                         _mk_first_calls[_k] = _gmi_mk_call_keys(body)
-            _maybe: bool = _mk_maybe[_k]
+            _maybe: int = _mk_maybe[_k]
             _slotkinds: list = _mk_slots[_k]
             if _maybe:
                 self._return_maybe_kinds.add(name)
