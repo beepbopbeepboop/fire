@@ -3883,6 +3883,12 @@ class GimpleGen:
         # `test_gimple.py`'s
         # `two_modules_one_same_named_function_keep_their_own_return_types`.
         self._home_def_return_types: dict[str, str] = {}
+        # `id()` of each top-level FunctionDef THIS unit defines (set by gen_module_impl). Declared
+        # here, typed: read as `getattr(gen, '_local_top_level_func_stmt_ids', ())` an attribute that
+        # `__init__` never declares came back as the empty default in the compiled compiler, so
+        # `_record_home_def_return_type` returned early for every definition and no solver-refined
+        # return type (`_Bool`, `char *`) was ever adopted.
+        self._local_top_level_func_stmt_ids: set = set()
         # qualified METHOD C symbol (`<qualifier>_<Struct>_<method><oid>`) ->
         # `(return ctype, [parameter ctype, ...])` as the DEFINING unit actually
         # emitted it. The struct-method twin of `_home_def_return_types`: a
