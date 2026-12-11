@@ -1,3 +1,5 @@
+SPLIT: GIR_selfhost_worklist-part4-part1-part1, GIR_selfhost_worklist-part4-part1-part2, GIR_selfhost_worklist-part4-part1-part3
+
 # GIR self-host worklist part 4, part 1: list-literal `_RuntimeKinded` tag must survive compilation (strings/17)
 
 Split from `GIR_selfhost_worklist-part4` (hard). That doc's claim: containers holding
