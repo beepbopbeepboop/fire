@@ -34,3 +34,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 - 2026-12-11 04:10:20: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 16 behind it; task started 2026-12-11 03:57:06)
   Branch: work/bug-gate-native-dumpfull-part8
   Conflicting files: bugs/hard/gate-native-dumpfull.md
+- 2026-12-11 04:50:50: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 49 behind it; task started 2026-12-11 04:18:03)
+  Branch: work/bug-land-gate-native-dumpfull-part8
+  Conflicting files: bugs/hard/gate-native-dumpfull.md
