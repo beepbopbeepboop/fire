@@ -2270,6 +2270,25 @@ test('cli-usage-text', [PY, 'test_cli_usage_text.py'], cache=True, mem='tiny',
 # ceil-4 line now names the bug and its deleting commits instead of the path,
 # and the finding doc leaves with the fix, as a fixed bug's doc does.
 #
+# Turned back on again after the 688759c0fc gate went red on it (first bad
+# 8a7219b851, last good 6239255672): that red reproduces alone on master and is
+# not load, and its three gains are all the same merge artefact -- a class
+# directory move rewrote the citations in the tree it saw, and a branch cut
+# BEFORE the move landed afterwards still spelling the old path --
+#   * bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4.md cited the
+#     part-1 doc at the bugs/ root; the split moved that doc to bugs/mid/ and
+#     0373d4dfe moved it on to bugs/hard/, and the part-4 correction paragraph
+#     was written on a branch cut before those moves; and
+#   * test_gimple_string_nul_literal.py and test_gir_selfhost_worklist_part5.py
+#     cited the NUL-string worklist doc at the bugs/ root; that branch
+#     (7ef2d92f4) was cut before c286cb39d moved the doc into bugs/mid/ and
+#     landed after it, so the mover rewrote the part8 test it could see and
+#     never saw these two, which were not on master yet.
+# The three citations now name the class directory the docs live in (both docs
+# are open work, so they stay), the gate-doc-refs doc leaves with the fix, and
+# the round is pinned in
+# test_gate_doc_refs_688759c0_gains_are_retargeted.
+#
 # The key covers `**/*.md` and `**/*.py` because the walk's subject is every
 # `.md` and `.py` in the tree — `fire_compiler.py` alone is 24 of the citations,
 # and a key that cannot see a change there serves the last green run. Same
@@ -2279,8 +2298,7 @@ test('doc-refs', [PY, 'tools/dangling_doc_refs.py', '--ratchet'], cache=True,
      extra=['tools/dangling_doc_refs.py', 'tools/dangling_refs_baseline.py',
             'checked_run.py'],
      extraglob=['**/*.md', '**/*.py'],
-     desc='no file cites a deleted bug doc more than it used to',
-     disabled='bugs/gate-doc-refs.md')
+     desc='no file cites a deleted bug doc more than it used to')
 # Reads the CHECKABLE half of FORMAL.md, doc/ABI.md and OPUS.md (counts,
 # function names, limits, refusal messages, ABI signatures, tool flags) out of
 # the documents and compares them with the tree, both directions. Registered
