@@ -5074,6 +5074,91 @@ def main():
 main()
 """, "True\nt False True\n", filename='nonefield2.py')
 
+    # The GENERAL form of the arm above: a field's references-only class can
+    # come from a call RESULT, not only from a literal. `make` returns `str`,
+    # so its C return type (`char *`) proves the store is a reference. This
+    # went `unknown` before `value_class_of` read the callee's return type, so
+    # the field kept the None box and `self.p is None` was False -- the same
+    # wrong answer that made `os.path.join(self.attr, ...)` emit a control
+    # byte.
+    test_gimple_stdout("gimple_none_attribute_later_bound_from_str_call", """\
+def make(a: str, b: str) -> str:
+    return a + "/" + b
+
+class J:
+    def __init__(self):
+        self.p = None
+    def go(self) -> bool:
+        if self.p is None:
+            self.p = make("/t", "d")
+        print(self.p)
+        print(self.p is None)
+        return True
+
+def main():
+    j = J()
+    print(j.go())
+main()
+""", "/t/d\nFalse\nTrue\n", filename='callfield.py')
+
+    # `os.path.normpath` / `abspath` / `realpath` are the other `os.path`
+    # members `mojo.middle.exprtypes` types as `char *`; the references-only
+    # arm must know them too, or a field bound from one keeps the None box.
+    test_gimple_stdout("gimple_none_attribute_later_bound_from_normpath", """\
+import os
+
+class J:
+    def __init__(self):
+        self.p = None
+    def go(self) -> bool:
+        if self.p is None:
+            self.p = os.path.normpath("/t/./d")
+        print(self.p)
+        print(self.p is None)
+        return True
+
+def main():
+    j = J()
+    print(j.go())
+main()
+""", "/t/d\nFalse\nTrue\n", filename='normpathfield.py')
+
+    # An ANNOTATED parameter has no call-site observation (the annotation is
+    # the representation decision), so a `self.<f> = <param>` store used to be
+    # `unknown`: with `v: str` the field then stored the None BOX and
+    # `self.name is None` was False after `__init__`.
+    test_gimple_stdout("gimple_none_field_identity_after_param_store", """\
+class K:
+    def __init__(self):
+        self.name = None
+    def set_name(self, v: str):
+        self.name = v
+
+def main():
+    k = K()
+    print(k.name is None, k.name is not None)
+    k.set_name("abc")
+    print(k.name is None, k.name is not None)
+main()
+""", "True False\nFalse True\n", filename='paramstore.py')
+
+    # The scalar half of the same annotation arm: `v: int` proves a scalar
+    # store, so None beside it must be the BOX (rule 2), not the NULL word.
+    test_gimple_stdout("gimple_none_field_identity_after_annotated_int_param", """\
+class C:
+    def __init__(self):
+        self.n = None
+    def set(self, v: int):
+        self.n = v
+
+def main():
+    c = C()
+    print(c.n is None)
+    c.set(5)
+    print(c.n, c.n is None)
+main()
+""", "True\n5 False\n", filename='intparam.py')
+
     # Unpacking `(list, list, dict)` returned by a call read each slot with
     # `mojo_list_get_boxed`, which boxed the list slots: `out` then pointed at a
     # box header and the first `for s in out` crashed (the self-hosted compiler
