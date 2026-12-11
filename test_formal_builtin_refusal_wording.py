@@ -95,13 +95,22 @@ _FOREIGN_OPENING = ("is refused on this path rather than bound to the "
 class BuiltinRefusalWording(unittest.TestCase):
 
     def _not_lowered_names(self):
-        """NOT_LOWERED_BUILTINS minus the three the FOREIGN_ABI check takes
-        first — `abs`/`pow`/`round` are rows of both tables by design, and
-        `builtin_binding_refusal` asks FOREIGN_ABI first (its sentence is the
-        strictly better one: it names the C function whose namesake would be
-        bound), so those three belong to the next test, not this one."""
+        """The names `builtin_binding_refusal` REFUSES in the NOT_LOWERED
+        family: NOT_LOWERED_BUILTINS minus two partitions of it.
+
+        * `FOREIGN_ABI_BUILTINS` (`abs`/`pow`/`round`) are rows of both tables
+          by design, and `builtin_binding_refusal` asks FOREIGN_ABI first (its
+          sentence is the strictly better one: it names the C function whose
+          namesake would be bound), so those belong to the next test.
+        * `LOWERED_CALL_SHAPED_BUILTINS` (`float`) are rows of the table for
+          the VALUE model's sake, but their CALL is lowered by the conversion
+          path, so `builtin_binding_refusal` returns None for them on purpose
+          (see `test_a_call_shaped_lowered_name_is_not_refused_here`). A pin
+          that demanded a refusal for them would demand the false refusal the
+          table's own header forbids."""
         return [name for name in M.NOT_LOWERED_BUILTINS
-                if name not in M.FOREIGN_ABI_BUILTINS]
+                if name not in M.FOREIGN_ABI_BUILTINS
+                and name not in M.LOWERED_CALL_SHAPED_BUILTINS]
 
     def test_every_not_lowered_name_is_worded_the_canonical_way(self):
         """The canonical opening over EVERY row, and the table's own reason
@@ -164,6 +173,21 @@ class BuiltinRefusalWording(unittest.TestCase):
                 # The partition: this family must not wear the other's
                 # opening, the way the drift made the other wear this one's.
                 self.assertNotIn(_NOT_LOWERED_OPENING, msg, name)
+
+    def test_a_call_shaped_lowered_name_is_not_refused_here(self):
+        """`LOWERED_CALL_SHAPED_BUILTINS` names sit in NOT_LOWERED_BUILTINS
+        for the value model's sake, but their CALL is lowered by the
+        conversion path (`float(x)` is an integer-to-double conversion that
+        both emitters build). This function returning a refusal for them
+        would refuse `float(x)` before the conversion could lower it, so the
+        contract is None — and the exemption must be a real row, not a stale
+        name, or the exemption silently does nothing."""
+        self.assertTrue(M.LOWERED_CALL_SHAPED_BUILTINS,
+                        "the call-shaped set emptied; the exemption moved")
+        for name in sorted(M.LOWERED_CALL_SHAPED_BUILTINS):
+            with self.subTest(name=name):
+                self.assertIn(name, M.NOT_LOWERED_BUILTINS)
+                self.assertIsNone(M.builtin_binding_refusal(name), name)
 
     def test_a_name_in_no_table_is_not_refused_by_this_function(self):
         """The boundary of the producer: a name in neither table returns
