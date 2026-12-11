@@ -1201,6 +1201,8 @@ def _lower_struct_subscript_dunder(gen, ot: str, ov: str, method: str,
         gen._word_mark_tagged(t)
     if mangled in gen._return_elem_types:
         _elem_put(gen, t, gen._return_elem_types[mangled])
+        if mangled in gen._return_nested_elem_types:
+            gen._nested_elem_types[t] = gen._return_nested_elem_types[mangled]
     # The per-slot twin of the block above. A struct method that RETURNS a
     # heterogeneous tuple (`_ListIter.bounds` -> `(iter_len, {iter_len})` —
     # int slot + MojoSet* slot) records its per-slot ctypes at the return
@@ -11950,6 +11952,8 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
 
     if mangled in gen._return_elem_types:
         _elem_put(gen, t, gen._return_elem_types[mangled])
+        if mangled in gen._return_nested_elem_types:
+            gen._nested_elem_types[t] = gen._return_nested_elem_types[mangled]
         if gimple_ctypes.TypeLattice.is_int_word(ret_type):
             gen._actual_types[t] = 'MojoList *'
     # The per-slot twin of the block above. A struct method that RETURNS a

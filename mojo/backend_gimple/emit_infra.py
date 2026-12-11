@@ -8839,6 +8839,11 @@ def _quick_container_elem(gen, node) -> str | None:
     if isinstance(node, (gimple_ctypes.ListExpr, gimple_ctypes.TupleExpr, gimple_ctypes.SetExpr)):
         return gen._prepass_list_elem(node.elements)
     if isinstance(node, gimple_ctypes.Comprehension):
+        # `[(it, it + "!") for it in items]`: a row that is itself a container
+        # makes this a list of containers, `MojoList *`, exactly as
+        # `_prepass_list_elem` answers for the same rows written as a literal.
+        if isinstance(node.element, (gimple_ctypes.ListExpr, gimple_ctypes.TupleExpr)):
+            return 'MojoList *'
         # `[f(x) for _, x in it]` — element type is the mapped expression's
         # container-elem (or scalar-leaf) type.
         return gen._quick_container_elem(node.element)

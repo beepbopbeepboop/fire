@@ -4617,6 +4617,15 @@ def _cpx_binary_op(gen, e) -> Ex:
                 return True
             if isinstance(node, gimple_ctypes.IdentExpr) and gen._cpp_declared is not None:
                 return gimple_ctypes.TypeLattice.is_cstr(gen._cpp_declared.get(node.name))
+            # `row[0]` of a LIST local whose element is recorded as str (a
+            # tuple row's str slot, `e[0] + pat` over a call's rows): the
+            # subscript read goes through `mojo_list_get_str`, so it is a char*.
+            if (isinstance(node, gimple_ctypes.SubscriptExpr)
+                    and isinstance(node.obj, gimple_ctypes.IdentExpr)
+                    and gen._cpp_declared is not None
+                    and gimple_ctypes.TypeLattice.is_list(gen._cpp_declared.get(node.obj.name))):
+                return gimple_ctypes.TypeLattice.is_cstr(
+                    (getattr(gen, '_cpp_list_local_elem_types', None) or {}).get(node.obj.name))
             # A slice/subscript of a string (`path[:-len('.dylib')]`,
             # dyld.py's `_inject`) or a call whose trusted module
             # return type is char* (`int64_t_basename(p)`) also
@@ -10938,13 +10947,31 @@ def _cps_assign_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
             _shp = _cpp_fn_container_shape(gen, s.value.func.name)
             if _shp:
                 gen._cpp_local_container_shapes[name] = _shp
-        if (gimple_ctypes.TypeLattice.is_list(ctype) and isinstance(s.value, gimple_ctypes.CallExpr)
-                and isinstance(s.value.func, gimple_ctypes.IdentExpr)):
-            _ret_elem = gen._return_elem_types.get(s.value.func.name)
+        # The callee's `_return_elem_types` key: a module-level function by its
+        # name, or a method on `self`'s own struct by its C symbol (the key
+        # `module_gen` records a method's return under).
+        _rkey = None
+        if isinstance(s.value, gimple_ctypes.CallExpr):
+            if isinstance(s.value.func, gimple_ctypes.IdentExpr):
+                _rkey = s.value.func.name
+            elif (isinstance(s.value.func, gimple_ctypes.MemberExpr)
+                    and isinstance(s.value.func.obj, gimple_ctypes.IdentExpr)
+                    and s.value.func.obj.name == 'self'
+                    and getattr(gen, '_cpp_gen_self_struct', None)
+                    and s.value.func.member in gen._struct_method_names.get(gen._cpp_gen_self_struct, ())):
+                _rkey = gen._struct_method_csym(gen._cpp_gen_self_struct, s.value.func.member, '')
+        if gimple_ctypes.TypeLattice.is_list(ctype) and _rkey is not None:
+            _ret_elem = gen._return_elem_types.get(_rkey)
             if _ret_elem:
                 reg = getattr(gen, '_cpp_list_local_elem_types', None)
                 if reg is not None:
                     reg[name] = _ret_elem
+                # A list of containers (rows): the row's own element type, so a
+                # loop over `name` reads each row's slots by their real type.
+                _ret_nested = gen._return_nested_elem_types.get(_rkey)
+                _nreg = getattr(gen, '_cpp_list_local_nested_elem_types', None)
+                if _ret_nested and _nreg is not None:
+                    _nreg[name] = _ret_nested
         # `top = stack.pop()` / `top = other_boxed` -- remember that
         # this scalar local carries a raw box that may be a nested
         # `MojoList *` (a tuple pushed onto a heterogeneous stack), so
@@ -13932,6 +13959,16 @@ def _cpf_named_target_iter_expr(gen, s: 'ForStmt', declared: dict, indent: str, 
             _local_elem_ctype = getattr(gen, '_cpp_list_local_elem_types', {}).get(_itname)
         _ctr = gen._cpp_fresh_name("_mg_i")
         lines = list(_pre_lines)
+        # A list of ROWS (`MojoList *` elements) whose row slot type is recorded
+        # (`_cpp_list_local_nested_elem_types`, from the producer's return).
+        # `row_slot` is that slot type, for a tuple target's per-slot default;
+        # a single-name target binds the row pointer itself (below).
+        _row_slot = None
+        if _self_field_itname is None:
+            _lel = getattr(gen, '_cpp_list_local_elem_types', None) or {}
+            if gimple_ctypes.TypeLattice.is_list(_lel.get(_itname)):
+                _row_slot = (getattr(gen, '_cpp_list_local_nested_elem_types', None)
+                             or {}).get(_itname)
         # TUPLE target over a boxed-list iterable (`for path_str,
         # dirnames, filenames in results:` — pathlib's
         # `Path.walk`). The old behavior declared the WHOLE
@@ -13962,9 +13999,13 @@ def _cpf_named_target_iter_expr(gen, s: 'ForStmt', declared: dict, indent: str, 
                     # types the target char * up front — the
                     # body's own uses must agree with the one
                     # C++ declaration this loop emits for it.
-                    _tct = ('char *'
-                            if _cpp_body_str_evidence(_nm, s.body)
-                            else 'int64_t')
+                    if _row_slot is not None and (gimple_ctypes.TypeLattice.is_cstr(_row_slot)
+                                                  or gimple_ctypes.TypeLattice.is_double(_row_slot)):
+                        _tct = _row_slot
+                    else:
+                        _tct = ('char *'
+                                if _cpp_body_str_evidence(_nm, s.body)
+                                else 'int64_t')
                     declared[_nm] = _tct
                     lines.append(_cpp_ir_line(indent, 'decl', f"{'char *' if gimple_ctypes.TypeLattice.is_cstr(_tct) else 'int64_t'} {_nm}"))
             if s.else_body:
@@ -14020,6 +14061,24 @@ def _cpf_named_target_iter_expr(gen, s: 'ForStmt', declared: dict, indent: str, 
         _elem_struct_ctype = None
         _eff_elem = (_self_field_elem_ctype if _self_field_elem_ctype is not None
                      else _local_elem_ctype)
+        if (_row_slot is not None and isinstance(target, str)
+                and not for_target_is_tuple(target)
+                and (not target_was_declared
+                     or gimple_ctypes.TypeLattice.is_list(declared.get(target)))):
+            # One row per iteration: the target IS the row pointer, and its own
+            # slots are read by the row's recorded type.
+            if not target_was_declared and gen._cpp_func_scope_decls is not None:
+                gen._cpp_func_scope_decls.append(f"MojoList *{target};")
+            lines.append(_cpp_ir_line(indent, 'for',
+                         _cpp_counted_loop_ex(_ctr, _cpp_as('MojoList *', _itname))))
+            lines.append(_cpp_assign_line(target, _cpp_as('MojoList *', _cpp_call_ex(
+                'mojo_list_get_int', [_cpp_as('MojoList *', _itname), _ctr])), indent + '    '))
+            declared[target] = 'MojoList *'
+            gen._cpp_list_local_elem_types[target] = _row_slot
+            for inner in s.body:
+                lines.extend(gen._cpp_stmt(inner, declared, indent + '    '))
+            lines.append(_cpp_ir_line(indent, 'end'))
+            return lines
         if (_eff_elem is None
                 and not target_was_declared
                 and isinstance(target, str)

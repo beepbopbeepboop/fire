@@ -1843,6 +1843,9 @@ class GimpleGen:
         self._global_container_callable_ret: dict[str, str] = {}
         self._struct_field_owners: dict[str, list[tuple[str, str]]] = {}
         self._return_elem_types: dict[str, str] = {}
+        # The inner element type of a returned list of containers, keyed like
+        # `_return_elem_types` (see emit_stmts `_gen_stmt_ReturnStmt`).
+        self._return_nested_elem_types: dict[str, str] = {}
         # Which PARAMETER each function's result IS, for the functions whose
         # whole body is `return <param>` (`ident`, `passthrough`). Their
         # return ELEMENT type is then a property of the CALL, not of the
@@ -6976,12 +6979,13 @@ class GimpleGen:
         return grsl._prepass_callee_key(self, node)
     def _collect_local_container_elems(self, stmts) -> None:
         return grsl._collect_local_container_elems(self, stmts)
-    def _collect_return_elems(self, stmts, acc) -> None:
-        return grsl._collect_return_elems(self, stmts, acc)
+    def _collect_return_elems(self, stmts, acc, rows=None) -> None:
+        return grsl._collect_return_elems(self, stmts, acc, rows)
     def _infer_return_elem_type(self, body, func_def=None,
-                                _base_var_types=None) -> str | None:
+                                _base_var_types=None, rows_out=None) -> str | None:
         return grsl._infer_return_elem_type(self, body, func_def=func_def,
-                                            _base_var_types=_base_var_types)
+                                            _base_var_types=_base_var_types,
+                                            rows_out=rows_out)
     def _scratch_dict_copy(self, src: dict) -> dict:
         return grsl._scratch_dict_copy(self, src)
 

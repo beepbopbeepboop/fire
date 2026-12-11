@@ -8240,7 +8240,61 @@ main()
         test_generator_matches_cpython("cpp_member_subscript_str_field", src, src)
 
 
+def run_list_of_rows_from_a_call_tests():
+    # A call's returned list of ROWS (`[(it, it + "!") for it in items]`, or the
+    # genexp of the same rows, as `glob._StringGlobber.scandir` returns) was
+    # typed by the row's SLOTS: the pre-pass answered the list's element as the
+    # tuple's own `char *`, so a generator that looped over the call's result
+    # read each row through `mojo_list_get_str` and `e[0]` indexed a string.
+    # Pinned three ways, each on the shape that used to break: a function
+    # returning the genexp, iterated by one name (`e[0]`) and by a tuple target
+    # (`a, b`); and a METHOD returning the list, consumed by a method generator
+    # through `self.scandir`. The expected text is CPython's, for the same source.
+    test_generator_stdout("list_of_rows_from_a_call_iterates_with_row_slot_types", """\
+def scandir(path: str):
+    items = [path, path + "x"]
+    return ((it, it + "!") for it in items)
+
+
+class G:
+    def scandir(self, path: str):
+        items = [path, path + "x"]
+        return [(it, it + "!") for it in items]
+
+    def walk(self, path: str, pat: str):
+        entries = self.scandir(path)
+        for a, b in entries:
+            yield a + pat + b
+
+
+def gen(path: str, pat: str):
+    entries = scandir(path)
+    for e in entries:
+        yield e[0] + pat
+
+
+def gen2(path: str, pat: str):
+    entries = scandir(path)
+    for a, b in entries:
+        yield a + pat + b
+
+
+def main():
+    for v in gen("ab", "-"):
+        print(v)
+    for v in gen2("ab", "-"):
+        print(v)
+    g = G()
+    for v in g.walk("ab", "-"):
+        print(v)
+
+
+main()
+""", 'ab-\nabx-\nab-ab!\nabx-abx!\nab-ab!\nabx-abx!\n')
+
+
 def run_tests():
+    run_list_of_rows_from_a_call_tests()
     run_cpp_member_subscript_tests()
     run_generator_tuple_repr_tests()
     run_nested_recursive_generator_getattr_tests()
