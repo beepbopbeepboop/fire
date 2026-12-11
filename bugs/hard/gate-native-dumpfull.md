@@ -1,3 +1,5 @@
+SPLIT: gate-native-dumpfull-part1, gate-native-dumpfull-part2, gate-native-dumpfull-part3, gate-native-dumpfull-part4, gate-native-dumpfull-part5, gate-native-dumpfull-part6, gate-native-dumpfull-part7
+
 # Gate: `native-dumpfull` is red because the native compiler's output differs from the reference's
 
 **Job:** `native-dumpfull`. Filed 2026-11-25 by the full gate at `ec1c68c09` (165 passed, 5 failed; the other three were fixed the same day).
