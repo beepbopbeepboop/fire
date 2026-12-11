@@ -5169,6 +5169,17 @@ def _cpx_call_member(gen, e) -> Ex:
     # lvalue expression) rather than a bare local name.
     if isinstance(e.func.obj, gimple_ctypes.MemberExpr):
         _mcont_ct = _cpp_receiver_ctype(gen, e.func.obj)
+        if _mcont_ct is None:
+            # `_cpp_receiver_ctype` is the older, narrower receiver typer: it
+            # resolves `self.<field>`/`cls.<attr>`/`ClassName.<attr>` and a
+            # struct-pointer LOCAL, but not every field read the wider
+            # `_cpp_expr_static_ctype` can type. Ask it before calling the
+            # receiver unknown — otherwise the container-method lowering
+            # below misses a receiver whose type this emitter does know, and
+            # the call falls through to invalid C++ member-call syntax
+            # (`((S *)(intptr_t)(s))->cbs.pop()`, g++: "request for member
+            # 'pop' in ..., which is of pointer type 'MojoList*'").
+            _mcont_ct = _cpp_expr_static_ctype(gen, e.func.obj)
         if (gimple_ctypes.TypeLattice.is_set(_mcont_ct) or gimple_ctypes.TypeLattice.is_dict(_mcont_ct) or gimple_ctypes.TypeLattice.is_list(_mcont_ct)):
             _mobj = gen._cpp_expr(e.func.obj)
             if gimple_ctypes.TypeLattice.is_list(_mcont_ct) and e.func.member == 'append' and len(e.args) == 1:
@@ -5191,6 +5202,36 @@ def _cpx_call_member(gen, e) -> Ex:
                 if gimple_ctypes.TypeLattice.is_cstr(_avct):
                     return _paren_ex(_cpp_comma_ex(_cpp_call_ex('mojo_set_add_str', [_cpp_as('MojoSet *', _mobj), f"(char *)({_a})"]), ex_text('0')))
                 return _paren_ex(_cpp_comma_ex(_cpp_call_ex('mojo_set_add_int', [_cpp_as('MojoSet *', _mobj), f"(int64_t)({_a})"]), ex_text('0')))
+            if gimple_ctypes.TypeLattice.is_list(_mcont_ct) and e.func.member == 'pop' and len(e.args) <= 1:
+                # `self.<field>.pop()` / `.pop(i)` — the MemberExpr-receiver
+                # sibling of the list-local `pop` arm above. Without it the
+                # call fell through to the generic member-call emission
+                # (`((S *)(intptr_t)(self))->cbs.pop()`), which is not C++
+                # at all on a `MojoList *` — the runtime pointer type has no
+                # member functions. Real: CPython's contextlib
+                # AsyncExitStack.__aexit__ does `is_sync, cb =
+                # self._exit_callbacks.pop()`.
+                if e.args:
+                    return _cpp_call_ex("mojo_list_pop_at", [_cpp_as('MojoList *', _mobj), f"(int64_t)({gen._cpp_expr(e.args[0])})"])
+                return _cpp_call_ex("mojo_list_pop", [_cpp_as('MojoList *', _mobj)])
+            if (gimple_ctypes.TypeLattice.is_list(_mcont_ct) and e.func.member == 'extend'
+                    and len(e.args) == 1 and not e.kwargs):
+                # The MemberExpr-receiver twin of the list-local `extend`
+                # arm above: a literal argument becomes the sequence of its
+                # own `.append`s, any other iterable falls through unchanged.
+                _mext = e.args[0]
+                if isinstance(_mext, (gimple_ctypes.ListExpr, gimple_ctypes.TupleExpr)):
+                    _mext_elts = list(getattr(_mext, 'elements', None) or [])
+                    if not any(isinstance(_x, gimple_ctypes.UnaryOp) and _x.op == '*'
+                               for _x in _mext_elts):
+                        _mext_calls = [
+                            gen._cpp_expr(gimple_ctypes.CallExpr(
+                                func=gimple_ctypes.MemberExpr(
+                                    obj=e.func.obj, member='append',
+                                    line=e.line, col=e.col),
+                                args=[_x], line=e.line, col=e.col))
+                            for _x in _mext_elts]
+                        return ex_text('(' + ', '.join(_mext_calls + ['0']) + ')')
             if e.func.member == 'clear' and not e.args:
                 if gimple_ctypes.TypeLattice.is_list(_mcont_ct):
                     return _paren_ex(_cpp_comma_ex(_cpp_call_ex('mojo_list_clear', [_cpp_as('MojoList *', _mobj)]), ex_text('0')))
@@ -6063,6 +6104,31 @@ def _cpx_call_ident(gen, e) -> Ex:
         raise gimple_exprtypes._UnsupportedGeneratorShape(
             f"getattr() with {len(e.args)} arguments is not a "
             "supported compiled generator/coroutine shape")
+    if fname == 'type' and len(e.args) == 1 \
+            and not gen._locally_binds_name('type'):
+        # `type(x)` — the CLASS WORD of `x`, the same answer the ordinary
+        # (non-coroutine) path's one-argument `type` arm gives (see
+        # emit_calls.py's `fname_raw == 'type' and len(node.args) == 1`
+        # case): the runtime's word is either a run-time class, an instance
+        # of one, or a plain word/struct pointer, and `mojo_type_of` is the
+        # accessor written for exactly that question (a class answers its
+        # metaclass, an instance its class handle, anything else its leading
+        # struct type tag). `mojo_read_type_tag_safe` is the older
+        # struct-tag-only answer, kept for the case where no run-time class
+        # exists at all — the same gate the plain path uses, so the two
+        # paths cannot disagree about which word `type(x)` produces.
+        #
+        # No new representation: the result is an int64_t class word, which
+        # is what a `cls` local already holds elsewhere in this emitter
+        # (part1 of this bug: a body-local `cls.<attr>` reads it through
+        # `mojo_class_getattr(mojo_classobj_tag(cls), "<attr>")`).
+        # Real shape: CPython's Lib/contextlib.py
+        # `AsyncExitStack.enter_async_context` does `cls = type(cm)` and
+        # then reads `cls.__aenter__`/`cls.__aexit__`.
+        _type_arg_w = _cpp_cast_ex('int64_t', _paren_ex(args[0]))
+        if getattr(gen, '_rt_classes_made', False):
+            return _cpp_call_ex('mojo_type_of', [_type_arg_w])
+        return _cpp_call_ex('mojo_read_type_tag_safe', [_type_arg_w])
     if fname == 'range' and not gen._locally_binds_name('range'):
         # range(stop) / range(start, stop) / range(start, stop,
         # step) → the runtime's range object (iterated by the
@@ -9971,12 +10037,23 @@ def _cps_assign_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
         # it is cached into a fresh local first, unlike the
         # `_tup_is_list_val` cases above which re-format `_tup_val`.
         _boxed_names = getattr(gen, '_cpp_boxed_tuple_names', None)
+        # The receiver of the `pop` is either a declared list LOCAL
+        # (`stack.pop()`) or a list-typed MEMBER read (`self._exit_callbacks
+        # .pop()`, CPython contextlib AsyncExitStack.__aexit__). Both lower to
+        # `mojo_list_pop`, and both return one boxed row whose slots are read
+        # back below. Without the member spelling this shape was classed
+        # `_tup_is_unresolved_call`, which emits the call for side effects and
+        # then binds EVERY target to a literal 0 — a silently wrong body
+        # (contextlib's `cb` would be address 0).
         _tup_is_pop = (isinstance(s.value, gimple_ctypes.CallExpr)
             and isinstance(s.value.func, gimple_ctypes.MemberExpr)
             and s.value.func.member == 'pop'
-            and isinstance(s.value.func.obj, gimple_ctypes.IdentExpr)
-            and gen._cpp_declared is not None
-            and gimple_ctypes.TypeLattice.is_list(gen._cpp_declared.get(s.value.func.obj.name)))
+            and ((isinstance(s.value.func.obj, gimple_ctypes.IdentExpr)
+                  and gen._cpp_declared is not None
+                  and gimple_ctypes.TypeLattice.is_list(gen._cpp_declared.get(s.value.func.obj.name)))
+                 or (isinstance(s.value.func.obj, gimple_ctypes.MemberExpr)
+                     and gimple_ctypes.TypeLattice.is_list(
+                         _cpp_expr_static_ctype(gen, s.value.func.obj)))))
         _tup_is_boxed_ident = (isinstance(s.value, gimple_ctypes.IdentExpr)
             and _boxed_names is not None and s.value.name in _boxed_names)
         # A call to a name this codegen has no real signature for
@@ -10018,6 +10095,19 @@ def _cps_assign_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
                     lines.append(_cpp_ir_line(indent, 'decl', f"int64_t {el.name}"))
                 if _boxed_names is not None:
                     _boxed_names.add(el.name)
+                # A word read out of a popped/boxed row has no static kind:
+                # it may be a CALLABLE (`is_sync, cb =
+                # self._exit_callbacks.pop()`, then `cb(*exc_details)` /
+                # `await cb(*exc_details)` in CPython's contextlib
+                # AsyncExitStack.__aexit__), so a call through it is a
+                # dynamic call. This is the same provenance record the
+                # `_tup_is_list_call` arm below makes for a module function's
+                # returned tuple; without it here, `cb` is a declared
+                # int64_t that no dynamic-call gate has a record for, and a
+                # `*`-splat call through it is refused ("a `*`/`**`-unpack
+                # call argument is not supported") instead of lowered through
+                # `_cpp_dyn_call_expr`'s run-time packing.
+                gen._cpp_unpacked_call_words.add(el.name)
                 lines.append(_cpp_assign_line(
                     ex_text(el.name),
                     _cpp_call_ex('mojo_list_get_int', [_cpp_as('MojoList *', _ubox), i]),
@@ -10327,6 +10417,40 @@ def _cps_assign_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
             # MojoList*, ...) has no safe representation to
             # extend from in this narrow model -- refuse honestly
             # rather than emit ill-typed/silently-wrong C++.
+        # `obj.attr = val` on a receiver that is a plain NAME which the
+        # arms above did not claim (not `self`, not a class/`cls`, not a
+        # subscript/slice, not `sys.<stream>`): a real instance-attribute
+        # write. The static type of the receiver is not enough to name a C
+        # field here, so route it through the runtime's cross-module
+        # struct-reflection SETTER (`mojo_setattr_any`), the write twin of
+        # the `mojo_getattr_any` read this emitter already emits for a
+        # member read off a word (`_cpx_member_expr`'s
+        # `is_number_scalar`-rooted chain arm). One runtime entry point, not
+        # a second attribute store: it asks every module's registered
+        # `_mojo_try_setattr` tag table, then falls back to `mojo_setattr`'s
+        # per-object table — the exact dispatch the ordinary path's
+        # `_mojo_dispatch_setattr` performs, made callable across the
+        # companion .cpp translation unit, which cannot see the module's own
+        # `static` helper.
+        #
+        # Real shapes: CPython's Lib/contextlib.py — `exc.__traceback__ =
+        # traceback` (`_AsyncGeneratorContextManager.__aexit__`),
+        # `new_exc.__context__ = old_exc` and `exc.__context__ = fixed_ctx`
+        # (`AsyncExitStack.__aexit__` / its nested `_fix_exception_context`).
+        # Before this arm every one of them refused the whole coroutine with
+        # "only a plain identifier assignment target is supported".
+        #
+        # Anything else keeps that refusal: an attribute target whose
+        # RECEIVER is itself an expression (`f().a = v`, `a.b.c = v`) has no
+        # verified lowering here, and naming it honestly is better than
+        # emitting a call that writes somewhere else.
+        if (isinstance(s.target, gimple_ctypes.MemberExpr)
+                and isinstance(s.target.obj, gimple_ctypes.IdentExpr)):
+            return [_cpp_call_line(indent, 'mojo_setattr_any', [
+                _cpp_cast_ex('void *', _cpp_cast_ex(
+                    'intptr_t', _paren_ex(_as_ex(gen._cpp_expr(s.target.obj))))),
+                f'(char *)"{gimple_ctypes._safe_field(s.target.member)}"',
+                _cpp_cast_ex('int64_t', _paren_ex(_as_ex(gen._cpp_expr(s.value))))])]
         raise gimple_exprtypes._UnsupportedGeneratorShape(
             "only a plain identifier assignment target is supported")
     name = s.target.name

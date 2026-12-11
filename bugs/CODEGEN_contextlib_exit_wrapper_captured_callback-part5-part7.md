@@ -64,10 +64,83 @@ reads the source from `$CONTEXTLIB_SRC`, defaulting to
 test rather than skipping it.
 
 Parent: `bugs/hard/CODEGEN_contextlib_exit_wrapper_captured_callback-part5.md`.
-Depends on: `-part5-part1` .. `-part5-part6`, and the sibling `-part2`
-(`type(x)` builtin) and `-part3` (attribute assignment target).
+Depends on: `-part5-part1` .. `-part5-part6`, plus the two siblings — the
+builtin `type(x)` shape and the attribute assignment target — which the
+second round below fixed (their docs are deleted with their named tests).
 
-## Status (2026-12-10): BLOCKED on unlanded dependencies — planning guide
+## Status (2026-12-10, second round): three walls landed; one named wall left
+
+This round landed, on top of the earlier planning commit:
+
+- **`-part2`** (builtin `type(x)` in a compiled coroutine body): the
+  coroutine call arm now lowers the one-argument `type(x)` exactly as the
+  ordinary GIMPLE path does (`mojo_type_of` when run-time classes exist, else
+  `mojo_read_type_tag_safe`), yielding the class word `cls.__aenter__` reads.
+  `test_regress_codegen_contextlib_part2_type_builtin.py` passes; the doc is
+  deleted.
+- **`-part3`** (attribute assignment target): the coroutine AssignStmt
+  lowering gained the `obj.attr = val` arm the ordinary path already had, via
+  a NEW runtime entry `mojo_setattr_any` — the write twin of the existing
+  `mojo_getattr_any` read. Every module registers its own
+  `_mojo_try_setattr` tag table (the existing `_mojo_dispatch_setattr` switch
+  split into that `try` half and the in-unit void wrapper, so the ordinary
+  path's emission is unchanged); the runtime asks them in turn, then falls
+  back to `mojo_setattr`'s per-object table. Bare `mojo_setattr` is NOT
+  enough: it compiles cleanly and prints the STALE field value (measured `1`
+  where CPython prints `42`) — the strengthened named test
+  `test_regress_codegen_contextlib_part3_attr_assign.py` now catches that
+  with a build-and-RUN check. Doc deleted.
+- **Field-receiver list methods and their tuple-unpack** (no doc existed; a
+  separate bug found behind this gate): `self.<list>.pop()`/`.extend(...)`
+  emitted invalid C++ (`->cbs.pop()`), and `is_sync, cb =
+  self._exit_callbacks.pop()` was classed an unresolved call, binding every
+  target to a literal 0. Now `pop`/`extend` on a list-typed member receiver
+  lower through the runtime list helpers, the tuple-unpack reads the popped
+  row's real slots, and the unpacked words are recorded as unknown-kind
+  objects so `cb(*exc_details)` is a dynamic call. New test
+  `test_regress_coroutine_field_list_pop.py` (compile + build/RUN vs CPython).
+
+Re-measured after those three, in a scratch tree of **current master**
+(`git archive 90778e011` + `git apply` of this branch's patch — the branch's
+own base `13829e507` predates the landed siblings part1/part3(tuple)/part4/
+part6/part5-part2, so this module test cannot run inside the branch itself):
+
+    enter_async_context:  compiles
+    _AsyncGeneratorContextManager.__aexit__:  compiles
+    AsyncExitStack.__aexit__:  a call to unresolved callee
+                              '_fix_exception_context(...)' ...
+    aclose:  only `await ...` (got CallExpr)   [consequence of the above]
+
+### The one named wall left
+
+`AsyncExitStack.__aexit__` does `frame_exc = sys.exception()` and a nested
+sync helper `_fix_exception_context(new_exc, old_exc)` captures `frame_exc`.
+`sys.exception()` has no lowering in any compiled path; the coroutine body's
+generic member-call fallback emits `(int64_t)0.exception()` (invalid C++), and
+the untyped result is what makes the capturing helper unregisterable. Both
+halves are measured, with the capture-typing proof, in
+`bugs/CODEGEN_sys_exception_in_coroutine_invalid_cpp.md` — which also carries
+the exact next step (model `sys.exception()` as the current handler's word,
+`None`/0 outside a handler, and type the target `int64_t`).
+
+### Verification for the next round
+
+Land the `sys.exception()` doc, then run
+`test_regress_codegen_contextlib_part5_module_compiles.py`; when it prints
+`PASS`, `git rm` this doc and run
+`python3 tools/dangling_doc_refs.py --ratchet` in the same commit. Everything
+below the wall is already on master. Checks run in this round:
+`test_gimple_async_runner.py` 40/40, `test_codegen_contextlib_aexit_asyncgen.py`
+6/6, `test_regress_codegen_contextlib_async_decorator_shape.py`,
+`..._part4_aenter_field_return.py`, `..._part2_type_builtin.py`,
+`..._part3_attr_assign.py` (2/2 incl. the run check), and
+`test_regress_coroutine_field_list_pop.py` (2/2).
+
+## Status (2026-12-10, first round): BLOCKED on unlanded dependencies — planning guide
+
+*(Historical, superseded by the second-round section above: the siblings were
+landed/fixed and the two remaining walls are now the `sys.exception()` one
+named above and nothing else.)*
 
 This round changed no code: the one thing this part can do is finish after
 its dependencies land, and none has. Measured on branch
@@ -102,8 +175,8 @@ piping it through `tail` hides that. Run it unpiped or check `PIPESTATUS`.
 | 6. `await self.gen.athrow(value)` field-receiver await | `-part5-part5` | claimed (worker -7) |
 | 7. `_fix_exception_context(...)` nested helper | `-part5-part6` | claimed (worker -8) |
 | 8. `aclose` `await self.__aexit__(...)` | clears once 3 and 4-7 land | none |
-| sibling: builtin `type(x)` in coroutine body | `CODEGEN_..._part2.md` | **unclaimed, unlanded** |
-| sibling: attribute assignment target | `CODEGEN_..._part3.md` | **unclaimed, unlanded** |
+| sibling: builtin `type(x)` in coroutine body | the part2 doc (deleted) | **fixed in the second round above** |
+| sibling: attribute assignment target | the part3 doc (deleted) | **fixed in the second round above** |
 | `classmethod` `cls` local (part5-part1 shape) | `-part5-part1` | claimed |
 
 The refusal is reported per function, so the test cannot say which wall inside
