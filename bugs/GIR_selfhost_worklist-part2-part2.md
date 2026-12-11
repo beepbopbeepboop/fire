@@ -47,15 +47,37 @@ CPython's stdout and exit code: `add3(*[1], *[2, 3])` (two literal spreads in on
 
 ## Done when
 
-New test `test_gir_selfhost_worklist_part2_part2.py` (added by this part). It writes the three
-shape programs into a scratch directory, asserts `python3 fire.py run` on each equals `python3` on
-the same file, then runs `tools/selfhost_probe.py probe <SELFHOST_OUT> <prog1> <prog2> <prog3>`
-and asserts every verdict is OK. It FAILS (does not skip) when `SELFHOST_OUT` is unset.
+Test `test_gir_selfhost_worklist_part2_part2.py` (in the tree since 2026-12-11). It writes the three
+shape programs into a scratch directory and asserts `python3 fire.py run` on each equals CPython on
+the same file (with a trailing `main()` call). It then runs
+`tools/selfhost_probe.py probe <SELFHOST_OUT> <prog1> <prog2> <prog3>` and asserts exit 0 (every
+verdict `identical`). It FAILS (does not skip) when `SELFHOST_OUT` is unset.
 
     SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part2_part2.py
 
-The self-hosted half costs seconds per program; the one ~15-minute build behind `SELFHOST_OUT` is
-the integrator's, exactly as for `test_selfhost.py`.
+The reference half passes now. The self-hosted half needs the binary, whose ~15-minute build is the
+integrator's, exactly as for `test_selfhost.py`. Note the probe compares `--dump-full` output, not the
+program's run output (see Status 2026-12-11).
+
+## Status (2026-12-11): test corrected to the real probe interface; binary still unmeasured
+
+Landed: the Done-when test above. It replaces the `OK`-verdict interface from the previous round,
+which `selfhost_probe.py` does not have. The reference half is verified: `fire.py run` equals CPython
+on all three shapes, exit 0. The binary half was NOT run: no `mojo_selfhost` exists in this worktree,
+and the light-worker rules exclude the build.
+
+Still open:
+
+- Which place fails on the binary (per-element expansion `emit_calls.py:13193-13200`, the
+  `len(arg_pairs) == _nargs` guard at `:13292`, the ordinary positional binding, or the `print`
+  builtin) is unmeasured. The integrator must build the binary and run
+  `python3 tools/selfhost_probe.py probe <dir> <the three shape files>` to get the verdicts.
+- The probe checks the binary's `.ci` dump only. Whether the self-hosted binary runs programs
+  correctly (stdout and exit code equal to CPython) is still unestablished; no in-tree mode does that.
+- Acceptance is not met yet: no fix, and no verdict on the binary.
+
+Next step for the next round: once a binary exists, run the probe on the three shapes; the verdict
+per shape decides the place above, and that is the round's first fix target.
 
 ## Notes
 
