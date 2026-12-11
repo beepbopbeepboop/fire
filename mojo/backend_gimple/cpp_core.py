@@ -7608,9 +7608,11 @@ def _cpx_call_expr(gen, e) -> Ex:
             and isinstance(e.args[-1], gimple_ctypes.UnaryOp) and e.args[-1].op == '**'
             and not any(isinstance(a, gimple_ctypes.UnaryOp) and a.op in ('*', '**')
                         for a in e.args[:-1])):
-        _kwfwd = gen._cpp_try_kwargs_forward_call(e)
-        if _kwfwd is not None:
-            return _as_ex(_kwfwd)
+        # Held in a one-element list: the callee returns C++ text or an `Ex`
+        # (transitional, see `_as_ex`), and no single C type holds both.
+        _kwfwd_h = [gen._cpp_try_kwargs_forward_call(e)]
+        if _kwfwd_h[0] is not None:
+            return _as_ex(_kwfwd_h[0])
     if any(isinstance(a, gimple_ctypes.UnaryOp) and a.op in ('*', '**') for a in e.args):
         # A PURE `*`/`**`-unpack call through a DECLARED variadic-
         # family callable-value local lowers as a container copy —
