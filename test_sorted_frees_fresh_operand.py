@@ -206,3 +206,22 @@ def test_keyed_sorted_runtime_reads_are_unchanged_by_the_free():
     expected = sum(sorted([i, 1, 2], key=lambda v: -v)[0]
                    + sorted([5, 4], key=lambda v: -v)[1] for i in range(1000))
     assert stdout.strip() == str(expected), stdout
+
+
+def test_keyed_sorted_frees_the_keys_list_after_the_sort():
+    # `_lower_builtin_sorted_keyed` builds a keys list that only
+    # mojo_sorted_by_keys reads. It is released once, shell-only, after the sort.
+    lines = _function_of(_lines(_compile(
+        'def f() -> int:\n'
+        '    return len(sorted([3, 1, 2], key=lambda v: -v))\n')), "mojo_list_new")
+    m = next(re.search(r"mojo_sorted_by_keys \(\w+, (\w+), ", l)
+             for l in lines if "mojo_sorted_by_keys (" in l)
+    keys = m.group(1)
+    _assert_freed_once_after_read(lines, keys, fn="mojo_list_free")
+
+
+if __name__ == "__main__":
+    for _name, _fn in list(globals().items()):
+        if _name.startswith("test_") and callable(_fn):
+            _fn()
+    print("PASS")

@@ -9523,6 +9523,21 @@ def _build_sort_keys(gen, av: str, elem: str, key_expr) -> str:
     return keys
 
 
+def _free_keys_list(gen, keys_val: str) -> None:
+    """Release the keys list a keyed sort built, once the sort has returned.
+
+    `mojo_sorted_by_keys` reads the keys and retains neither them nor the
+    operand. The keys list only ever holds ints, doubles, pointers it was
+    handed (`mojo_list_append_str` stores a string POINTER without copying
+    it), or container pointers (`mojo_list_append_list_key`): it never owns
+    the storage its elements point at, so a SHELL free is the whole release.
+    An owned-strings free would dangle an identity key (`key=lambda s: s`),
+    whose key string is the item's own string."""
+    if keys_val == 'NULL':
+        return
+    gen._void_call('mojo_list_free', [('MojoList *', keys_val)])
+
+
 def _lower_builtin_sorted_keyed(gen, node, arg0, key_expr, reverse: bool):
     """`sorted(x, key=f)` / `sorted(x, reverse=True)` / both.
 
@@ -9583,6 +9598,7 @@ def _lower_builtin_sorted_keyed(gen, node, arg0, key_expr, reverse: bool):
     res = gen._call_expr('MojoList *', 'mojo_sorted_by_keys',
                          [('MojoList *', av), ('MojoList *', keys_val),
                           ('int', '1' if reverse else '0')])
+    _free_keys_list(gen, keys_val)
     # sorted() only reorders: the result keeps the input's element type, so a
     # later `print(res)` / `for x in res:` reads the slots with the right
     # accessor. Carry it for EVERY recorded element type, a word (int64_t)
@@ -9656,6 +9672,9 @@ def _lower_minmax_keyed(gen, fname_raw: str, node, arg_pairs: list) -> tuple:
         _elem = 'int64_t'
     else:
         at, av = _resolve_container_kind(gen, at, av)
+        # The operand as the caller handed it over, before `_materialize_as_list`
+        # may rebuild it: only this value can be the fresh display temp.
+        _src_at, _src_av = at, av
         if at not in _LIST_CTYPES:
             av = gen._materialize_as_list(at, av)
         _elem = gen._elem_of(av)
@@ -9666,6 +9685,15 @@ def _lower_minmax_keyed(gen, fname_raw: str, node, arg_pairs: list) -> tuple:
     srt = gen._call_expr('MojoList *', 'mojo_sorted_by_keys',
                          [('MojoList *', av), ('MojoList *', keys_val),
                           ('int', '1' if fname_raw == 'max' else '0')])
+    # The sort COPIED the operand and retains neither argument, so the keys
+    # list is dead now, and so is a fresh operand. The operand guard is the
+    # plain arms' (`_free_fresh_minmax_operand`): an int or double element list
+    # the scan read as itself. A pointer or owned-strings operand keeps its
+    # storage, and a kinded word list is not freed (its winner is a boxed word).
+    _free_keys_list(gen, keys_val)
+    if (not _packed_args and _src_av == av
+            and not gen._word_has_slot_kinds(_as_str(av))):
+        _free_fresh_minmax_operand(gen, node, _src_at, av, av, elem)
     zero = gen._new_val('int64_t', '(int64_t)0')
     if default_expr is not None:
         # `min(xs, key=f, default=d)` / `max(...)`: the default answers an
