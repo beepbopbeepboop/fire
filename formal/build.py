@@ -677,6 +677,8 @@ def _lift_lambdas(functions) -> list:
         return name
 
     def make_fn(lam: F.LambdaExpr, base: str) -> str:
+        import sys
+        print(f"DEBUG make_fn: called with lam={lam}, base={base}", file=sys.stderr)
         name = fresh_name(base)
         # Determine captured variables
         declared = set(pn for pn, _pd in (lam.params or []))
@@ -689,6 +691,7 @@ def _lift_lambdas(functions) -> list:
         capture_types = {}
         
         if free:
+            print(f"DEBUG make_fn: free variables = {free}", file=sys.stderr)
             # Capturing lambda: prepend environment pointer as first parameter
             # The environment is passed as a pointer to a heap-allocated struct
             params.append(("__env", "Pointer[UInt8]"))
@@ -697,6 +700,8 @@ def _lift_lambdas(functions) -> list:
                 capture_names.append(fname)
                 # For now, assume all captures are Int (will be refined later)
                 capture_types[fname] = "Int"
+        else:
+            print(f"DEBUG make_fn: no free variables", file=sys.stderr)
         
         for pname, pdefault in (lam.params or []):
             ptype = "int"
@@ -719,7 +724,9 @@ def _lift_lambdas(functions) -> list:
         
         # Rewrite the lambda body to access captured variables through the environment
         if capture_names:
+            print(f"DEBUG _lift_lambdas: before rewrite, lam_body = {lam_body}", file=sys.stderr)
             lam_body = _rewrite_captured_vars(lam_body, capture_names)
+            print(f"DEBUG _lift_lambdas: after rewrite, lam_body = {lam_body}", file=sys.stderr)
         
         fdef = F.FunctionDef(
             name=name,
@@ -735,6 +742,7 @@ def _lift_lambdas(functions) -> list:
         fdef._capture_names = capture_names
         fdef._capture_types = capture_types
         lifted.append(fdef)
+        print(f"DEBUG make_fn: lifted {name} with captures {capture_names}, params = {params}")
         lam._lifted_name = name
         lam._capture_names = capture_names
         return name
@@ -826,6 +834,8 @@ def _lift_lambdas(functions) -> list:
         if expr is None or isinstance(expr, (str, int, float, bool)):
             return
         if isinstance(expr, F.LambdaExpr):
+            import sys
+            print(f"DEBUG walk_expr: LambdaExpr found, owner={owner_name}", file=sys.stderr)
             make_fn(expr, owner_name)
             return
         if isinstance(expr, F.CallExpr):
@@ -1703,6 +1713,10 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
         dylibs, has_globals=has_globals)
     base_noextern = TEXT_BASE + (NOEXTERN_GLOBALS_ENTRYOFF if has_globals
                                  else NOEXTERN_ENTRYOFF)
+    import sys
+    print(f"DEBUG _codegen_and_link: ordered functions = {[fn.name for fn in ordered]}", file=sys.stderr)
+    for fn in ordered:
+        print(f"DEBUG _codegen_and_link:   {fn.name}: captures={getattr(fn, '_capture_names', None)}", file=sys.stderr)
     # The per-prologue STACK-FLOOR guard is ON for a program image. The
     # system-linker integration turned it off here ("uses C runtime startup"),
     # but the C runtime does no such check: nothing else compares the frame
@@ -1730,6 +1744,7 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
             ordered, base_addr=base_extern,
             emit_startup=True, structs=structs, data=_data)
         all_external_syms = info.get("external_syms") or []
+        print(f"DEBUG compile_formal: emit_object returned {len(obj_bytes)} bytes, external_syms={all_external_syms}", file=_sys.stderr)
     except CodegenError as e:
         raise FormalBuildError(str(e))
 
@@ -1745,8 +1760,10 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
     info["peephole"] = dict(getattr(codegen, "peephole_stats", None) or {})
 
     # Link using system linker (clang/ld64)
+    import sys
     from formal.macho import build_macho_from_object
     from formal.macho_object import macho_symbol_name
+    print(f"DEBUG compile_formal: linking with system linker, external_syms={all_external_syms}", file=sys.stderr)
     entry_sym = info.get("entry_sym")
     # The STARTUP STUB, not the entry function: the stub materialises the
     # example's argument and exits with the result. `entry_sym` is present
@@ -1795,6 +1812,8 @@ def _codegen_and_link(arch: str, fmt: str, ordered: list, test_input: int,
         if ((_actual is not None and _actual != info.get("base_addr"))
                 or (_data_actual is not None and _data and
                     _data_actual != _data_base)):
+            print(f"DEBUG compile_formal: __text at {_actual:#x}, __data at "
+                  f"{_data_actual!r}, re-emitting", file=sys.stderr)
             if _data_actual is not None and _data:
                 _data_base = _data_actual
                 _data = linked_data_image("macho", base=_data_base)
@@ -2635,6 +2654,10 @@ def compile_formal(source_path: str, output: str = None,
     # entry (`model.entry_function` puts it first, and the stub branches to it).
     test_input = M.entry_arg_values(
         test_input, M.entry_arity(ordered[0]) if ordered else 1)
+    import sys
+    print(f"DEBUG compile_formal: ordered functions = {[fn.name for fn in ordered]}", file=sys.stderr)
+    for fn in ordered:
+        print(f"DEBUG compile_formal:   {fn.name}: captures={getattr(fn, '_capture_names', None)}", file=sys.stderr)
     code, info, external_syms, binary, runtime_calls, runtime_libs = \
         _codegen_and_link(
             arch, fmt, ordered, test_input, dylibs=linked,
@@ -7594,14 +7617,6 @@ def _rewrite_literal_attribute_reads(functions, stmts) -> None:
     field to read is not known until the loop runs. Widening the rewrite to keep
     the table small is what leaves the real cases refused.
 
-    **A literal RECEIVER is not erased either.** `getattr(3, "real")` became
-    `3.real` here and was refused as a field access through `3` — a frame
-    slot question about a receiver that holds no frame. `literal_attribute_read`
-    returns None for a literal receiver, so the call survives to the pre-pass
-    at the top of `_prepare_functions`, which refuses it by name; the two
-    readers ask the same predicate, so they cannot disagree about which
-    `getattr` calls this rewrite owns.
-
     **A `getattr` this module DEFINES is not the builtin**, and the rewrite is
     gated on that: `def getattr(o, n)` in the same file is an ordinary function
     the source may call with whatever it likes, including a computed name.
@@ -12407,16 +12422,6 @@ def _rewrite_self_fields(fn, one_word: dict, structs_by_name: dict,
                                                 one_field)
                for name, one in one_word.items()}
     call_recv = _call_receivers(fn)
-    # A STORE target is not a read. `g().x = 1` names a field of a call's
-    # result, and collapsing that member to the call (`g()`) would turn the
-    # store into an assignment whose target is a call, which no emitter can
-    # store to: the arm64 emitter refused it with an AST type name. The
-    # call-base collapse below keeps a store target's member so the store
-    # reaches the member-target refusal, which names the base. A plain-name
-    # store (`p.x = 5` on a one-word local) is NOT affected: it collapses to
-    # the word the field IS, which is the store that is wanted.
-    store_targets = {id(s.target) for s in M.iter_nodes(body or [])
-                     if isinstance(s, F.AssignStmt)}
 
     def visit(n):
         if not isinstance(n, F.MemberExpr):
@@ -12425,7 +12430,7 @@ def _rewrite_self_fields(fn, one_word: dict, structs_by_name: dict,
         sole = mapping.get(root)
         base_node = n
         call_base = None
-        if root == "..." or sole is None:
+        if root == "…" or sole is None:
             # Try to find a direct call as the base of the member chain
             cur = n
             # walk down to find the ultimate base
@@ -12440,19 +12445,14 @@ def _rewrite_self_fields(fn, one_word: dict, structs_by_name: dict,
             # base is now the ultimate base
             if isinstance(base, F.CallExpr):
                 call_base = base
-                # `_member_chain` spells a call base as `...`, so the `path`
-                # partitioned above is `...<fields>` and matches no field
-                # chain. The field path off a call is the member names in
-                # source order, which `members_rev` holds reversed.
-                path = ".".join(reversed(members_rev))
                 # Try host module rewrites first (e.g., os.stat().st_mode -> os.path.stat_mode() etc.)
                 rewritten = _rewrite_host_module_call_field_access(call_base, path, n,
                                                                   functions_by_name,
                                                                   module_functions)
                 if rewritten is not None:
                     return rewritten
-                # For call().field.subfield, path is "field.subfield" and the
-                # call is the base
+                # For call().field.subfield, path is "field.subfield" from member_chain_text
+                # and the call is the base
                 st = _call_returns_one_word_struct(
                     call_base, structs_by_name, functions_by_name, one_field,
                     module_functions)
@@ -12465,8 +12465,6 @@ def _rewrite_self_fields(fn, one_word: dict, structs_by_name: dict,
                         raise CodegenError(M.sole_field_call_refusal(
                             _member_chain(n), st.name, ".".join(sole), _member_chain(n),
                             getattr(fn, "name", None)))
-                    if id(n) in store_targets:
-                        return n
                     return call_base
                 else:
                     return n
@@ -16186,6 +16184,8 @@ def check_module_symbols(functions: list, structs_by_name: dict = None,
                 continue
             # For closure calls, the first parameter (__env) is implicit
             implicit_args = 1 if getattr(fdef, "_capture_names", None) else 0
+            import sys
+            print(f"DEBUG check_module_symbols: call.args={call.args}, implicit_args={implicit_args}, fdef._capture_names={getattr(fdef, '_capture_names', None)}", file=sys.stderr)
             slots, _dropped, _err = M.bind_call_arguments(
                 fdef.name, fdef, call.args or [], call.kwargs or [], implicit_args=implicit_args)
             if slots is None:

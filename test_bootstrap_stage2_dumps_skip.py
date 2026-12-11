@@ -92,17 +92,6 @@ DROPPED_LAND_DOCS = [
     # deleted by 8d5b63bb1 and its ledger findings already lived in better
     # docs on master, so there was nothing left to land.
     'bugs/LAND-bootstrap-stage2-dumps-bootstrap-validate-mojo.md',  # deleted
-    # Same shape, 2026-12-11: the rescue branch
-    # work/fix-rescue-bootstrap-stage2-dumps-bootstrap-test-expressions
-    # (archive tip 4f58b24a6) carries three commits. The first two add then
-    # delete the gate-ledger doc SUITE_ledger_fanout_item_reported_as_disabled
-    # (net zero; 95eac62f3 already DROPped that two-commit version, the fix
-    # being on master). The third files
-    # gate-bootstrap-stage2-dumps-skip-pin-stale.md, claiming this test fails
-    # 2 of 5 pinning a disabled producer — but 74dbd130f already rewrote this
-    # pin to the enabled producer / disabled fanout, and the test passes 5/5.
-    # The per-item expressions doc is already in DELETED_DOCS above.
-    'bugs/LAND-fix-rescue-bootstrap-stage2-dumps-bootstrap-test-expressions.md',  # deleted
 ]
 
 

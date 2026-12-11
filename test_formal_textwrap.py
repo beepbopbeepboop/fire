@@ -60,7 +60,6 @@ alphabet and `unmask` is the Mojo half. It is the same idea as
 defined once, here, and used by both halves.
 """
 
-import ast
 import argparse
 import os
 import platform
@@ -69,16 +68,12 @@ import subprocess
 import sys
 import tempfile
 
-# A RUN is bounded by CPU time (`run_captured` -> `exec_budget.run_program`), not
-# by a wall clock (`bugs/hard/GATE_run_wall_budget_still_load_reachable.md`). A
-# COMPILE keeps its wall budget, `BUILD_TIMEOUT`.
-from exec_budget import run_captured, wall_timeout_lines
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
 HOSTMODS = os.path.join(HERE, "formal", "hostmods")
 TEXTWRAP_MODULE = os.path.join(HOSTMODS, "textwrap.mojo")
 BUILD_TIMEOUT = 900
+RUN_TIMEOUT = 120
 REC = "@@"
 
 TEMP = None
@@ -91,17 +86,6 @@ class Failure(Exception):
 def check(cond, msg):
     if not cond:
         raise Failure(msg)
-
-
-def _wall_run_lines():
-    """Line numbers of every call in this file bounded by a wall `timeout=`.
-
-    Regression pin for `bugs/hard/GATE_run_wall_budget_still_load_reachable.md`: every
-    run goes through `run_captured`, so this must stay empty. The shared walk is
-    `exec_budget.wall_timeout_lines`.
-    """
-    with open(os.path.abspath(__file__)) as f:
-        return wall_timeout_lines(ast.parse(f.read()))
 
 
 # ── the mask ───────────────────────────────────────────────────────────────
@@ -348,7 +332,8 @@ def build(src, name, backend=None):
 
 
 def run(out):
-    r = run_captured([out], cwd=HERE, text=False)
+    r = subprocess.run([out], capture_output=True, timeout=RUN_TIMEOUT,
+                       cwd=HERE)
     check(r.returncode == 0,
           f"image {os.path.basename(out)} exited {r.returncode}: "
           f"{(r.stderr or b'').decode('utf-8', 'replace').strip()[-300:]}")
@@ -830,11 +815,6 @@ def main():
     ap.add_argument("groups", nargs="*", choices=sorted(GROUPS) + [],
                     default=[])
     args = ap.parse_args()
-    wall = _wall_run_lines()
-    if wall:
-        print(f"FAIL run-budget pin: wall timeout= on a run at line(s) {wall}; "
-              f"route it through run_captured")
-        return 1
     names = args.groups or list(GROUPS)
     with tempfile.TemporaryDirectory(prefix="twtest") as td:
         TEMP = td

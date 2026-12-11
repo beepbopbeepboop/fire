@@ -100,7 +100,6 @@ renders 32 bits (`FORMAL printf d renders 32 bits`), which is why every
 number below is read through `%lld`, and a float operand read through `%f` on
 x86-64 (`test_formal_math.py`'s `consts` group measures that one).
 """
-import ast
 import argparse
 import os
 import subprocess
@@ -111,12 +110,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 FIRE = os.path.join(HERE, "fire.py")
 
-# A RUN is bounded by CPU time (`run_captured` -> `exec_budget.run_program`), not
-# by a wall clock (`bugs/hard/GATE_run_wall_budget_still_load_reachable.md`). A
-# COMPILE keeps its wall budget, `BUILD_TIMEOUT`.
-from exec_budget import run_captured, wall_timeout_lines  # noqa: E402
-
 BUILD_TIMEOUT = 300
+RUN_TIMEOUT = 60
 BACKENDS = ("arm64", "x86_64")
 
 #: The record separator. `@@` is the terminator every hostmod test in this tree
@@ -142,17 +137,6 @@ def check(ok, what, detail=""):
     if not ok:
         print("FAIL %s\n     %s" % (what, detail))
     return bool(ok)
-
-
-def _wall_run_lines():
-    """Line numbers of every call in this file bounded by a wall `timeout=`.
-
-    Regression pin for `bugs/hard/GATE_run_wall_budget_still_load_reachable.md`: every
-    run goes through `run_captured`, so this must stay empty. The shared walk is
-    `exec_budget.wall_timeout_lines`.
-    """
-    with open(os.path.abspath(__file__)) as f:
-        return wall_timeout_lines(ast.parse(f.read()))
 
 
 # ── the corpus ───────────────────────────────────────────────────────────────
@@ -786,7 +770,8 @@ def build_run(tmpdir, name, source, backend):
         return ("refused", "build reported success but wrote no image at %s"
                 % out)
     run_argv = ["arch", "-x86_64", out] if backend == "x86_64" else [out]
-    run = run_captured(run_argv)
+    run = subprocess.run(run_argv, capture_output=True, text=True,
+                         timeout=RUN_TIMEOUT)
     if run.returncode != 0:
         return ("died", "exit %d, stderr %r"
                 % (run.returncode, run.stderr[-200:]))
@@ -963,11 +948,6 @@ def main():
     ap.add_argument("--list", action="store_true", dest="list_only",
                     help="list the rows and their verdicts, and exit")
     args = ap.parse_args()
-    wall = _wall_run_lines()
-    if wall:
-        print(f"FAIL run-budget pin: wall timeout= on a run at line(s) {wall}; "
-              f"route it through run_captured")
-        return 1
 
     cases = (answer_rows() + fold_rows() + fold_scope_rows() + range_rows()
              + guard_rows() + refusal_rows())

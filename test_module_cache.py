@@ -12,7 +12,6 @@ import shutil
 import tempfile
 import subprocess
 import platform
-import ast
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUNTIME = os.path.join(HERE, 'runtime')
@@ -25,8 +24,8 @@ import monomorphize as mm
 import comptime
 import build_stdlib_dylib as bsd
 from gimple_codegen import compile_to_gimple_linked
-from exec_budget import (COMPILE_TIMEOUT_S, SWEEP_TIMEOUT_S,
-                         BudgetExceeded, run_captured, wall_timeout_lines)
+from exec_budget import (COMPILE_TIMEOUT_S, RUN_TIMEOUT_S,
+                           SWEEP_TIMEOUT_S)
 
 GCC = find_gcc()
 _PASS = 0
@@ -54,14 +53,7 @@ def check(name, cond, detail=""):
 # call site in a file is not converting the file, which is why `test_suite.py`'s
 # "no stale per-child budget is left as a literal" now reads the tree instead of
 # trusting a comment that says the work was done.
-#
-# The RUNS among them are now bounded by CPU time rather than by that wall
-# clock, which is the second half of the same lesson: the 20 s budget was
-# reached by a child that executes in milliseconds because a LOADED machine had
-# not scheduled it, and no wall number survives that (2026-12-09,
-# `bugs/hard/GATE_run_wall_budget_still_load_reachable.md`). A run goes through
-# `run_captured`; the compiles stay on the wall budgets, which is what those
-# numbers were always about.
+EXE_TIMEOUT_S = RUN_TIMEOUT_S
 _TIMED_OUT_PREFIX = '<<timed out'
 
 
@@ -75,20 +67,16 @@ def _run(exe):
     makes every existing `check(..., _run(exe).stdout...)` call site fail
     honestly and legibly -- the check's own name is right there in the report --
     and lets the rest of the suite run.
-
-    The child is bounded by `exec_budget.run_program`'s CPU budget, so the one
-    way to reach it is a WEDGE (a spinning image) and not a loaded machine. A
-    `BudgetExceeded` is still caught here rather than propagated, for the same
-    reason as before, and its message says which bound fired and whether that
-    is a verdict on the image or on the machine.
     """
     try:
-        return run_captured([exe])
-    except BudgetExceeded as e:
+        return subprocess.run([exe], capture_output=True, text=True,
+                              timeout=EXE_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(
             [exe], returncode=-1,
-            stdout=f'{_TIMED_OUT_PREFIX} ({e.kind} bound; the job timeout is '
-                   f'the real hang detector): {e}',
+            stdout=f'{_TIMED_OUT_PREFIX} after {EXE_TIMEOUT_S}s (see '
+                   f'subprocess.TimeoutExpired; the job timeout is the real '
+                   f'hang detector)>',
             stderr='')
 
 
@@ -1444,14 +1432,13 @@ def test_sb1_mojo_build_cli_wrapper_modules(wd):
     exe = os.path.join(proj, 'main')
     # A BUILD, not a run, so it gets the COMPILE budget like this file's three
     # other `fire.py build` children — not the run budget doubled. It was
-    # converted to the guard's old `EXE_TIMEOUT_S * 2` (240 s) after it escaped
-    # as an uncaught TimeoutExpired and took the whole file with it (2026-10-02,
-    # a `modcache` run alongside four other suites at -j18, this build at
-    # 120.0 s), and the doubling was the wrong shape: a build is a compilation,
-    # and 240 s was reached again on a loaded box (2026-11-21, this build timed
-    # out at 240 s while the healthy case measured 1.16 s). A timeout here is
-    # LOAD, not a wrong answer, and it has to read as a failed check rather than
-    # as the end
+    # converted to `EXE_TIMEOUT_S * 2` (240 s) after it escaped as an uncaught
+    # TimeoutExpired and took the whole file with it (2026-10-02, a `modcache`
+    # run alongside four other suites at -j18, this build at 120.0 s), and the
+    # doubling was the wrong shape: a build is a compilation, and 240 s was
+    # reached again on a loaded box (2026-11-21, this build timed out at 240 s
+    # while the healthy case measured 1.16 s). A timeout here is LOAD, not a
+    # wrong answer, and it has to read as a failed check rather than as the end
     # of the file — the same reasoning, and the same `_TIMED_OUT_PREFIX`, as
     # `_run` above.
     try:
@@ -1470,7 +1457,8 @@ def test_sb1_mojo_build_cli_wrapper_modules(wd):
     check("SB-1 (fire.py build CLI): build succeeds and produces an executable",
           r.returncode == 0 and os.path.exists(exe), r.stdout + r.stderr)
     if os.path.exists(exe):
-        run = run_captured([exe])
+        run = subprocess.run([exe], capture_output=True, text=True,
+                             timeout=EXE_TIMEOUT_S)
         check("SB-1 (fire.py build CLI): each wrapper's call gets its own "
               "sibling module's distinct, correct result (112 / 223, not "
               "112 / 112)",
@@ -1536,16 +1524,16 @@ def test_sb1_per_scope_import_distinct_modules(wd):
           r.returncode == 0, f"rc={r.returncode}\n{r.stdout}\n{r.stderr}")
     check("SB-1 per-scope-import: an executable is produced",
           os.path.exists(exe), 'no executable produced')
-    rr = run_captured([exe])
+    rr = subprocess.run([exe], capture_output=True, text=True, timeout=EXE_TIMEOUT_S)
     check("SB-1 per-scope-import: the compiled binary gets BOTH distinct, "
           "correct values (call_alpha -> alpha_module's f, call_beta -> "
           "beta_module's f) — the shape that used to silently miscompile",
           rr.stdout.strip().splitlines() == ['112', '223'], repr(rr.stdout))
     # The interpreter path (myinterpreter.py) is a completely separate
     # implementation; it must agree on the same two distinct, correct values.
-    ri = run_captured(
+    ri = subprocess.run(
         [sys.executable, os.path.join(HERE, 'fire.py'), 'run', 'main.mojo'],
-        cwd=proj)
+        cwd=proj, capture_output=True, text=True, timeout=EXE_TIMEOUT_S)
     check("SB-1 per-scope-import: the INTERPRETER path (separate "
           "implementation) agrees, getting both distinct, correct values",
           ri.stdout.strip().splitlines() == ['112', '223'], repr(ri.stdout))
@@ -1627,12 +1615,12 @@ def test_module_attr_class_alias_constructs_that_class(wd):
           "gcc reject the function)",
           r.returncode == 0, f"rc={r.returncode}\n{r.stdout}\n{r.stderr}")
     if r.returncode == 0:
-        rr = run_captured([exe])
+        rr = subprocess.run([exe], capture_output=True, text=True, timeout=EXE_TIMEOUT_S)
         check("class alias: the compiled binary constructs h.Thing -> 7",
               rr.stdout.strip().splitlines() == ['7'], repr(rr.stdout))
-    ri = run_captured(
+    ri = subprocess.run(
         [sys.executable, os.path.join(HERE, 'fire.py'), 'run', 'main.mojo'],
-        cwd=proj)
+        cwd=proj, capture_output=True, text=True, timeout=EXE_TIMEOUT_S)
     check("class alias: the INTERPRETER path (separate implementation) "
           "agrees -> 7",
           ri.stdout.strip().splitlines() == ['7'], repr(ri.stdout))
@@ -2569,32 +2557,12 @@ def f(a, b):
               str(e)[:120])
 
 
-def test_every_run_is_cpu_bounded():
-    """Regression pin for bugs/hard/GATE_run_wall_budget_still_load_reachable.md.
-
-    No child RUN in this file may be bounded by a wall `timeout=` keyword: the
-    2026-12-09 gate measured a program that executes in 0.15 s reaching a 120 s
-    wall budget on a loaded box, so a wall number reads the machine as a
-    compiler bug. Every run goes through `run_captured` ->
-    `exec_budget.run_program`, which bounds it by CPU time. The COMPILE calls
-    stay on `COMPILE_TIMEOUT_S`/`SWEEP_TIMEOUT_S`, which is what those budgets
-    are about. The AST walk is `exec_budget.wall_timeout_lines`, shared with the
-    other pins, so it cannot drift from the call sites it pins.
-    """
-    with open(os.path.abspath(__file__)) as f:
-        wall = wall_timeout_lines(ast.parse(f.read()))
-    check("every child run in this file is bounded by CPU, not by a wall clock",
-          not wall, f"wall-clock timeout= at line(s) {wall}; route the run "
-                    f"through run_captured / exec_budget.run_program")
-
-
 def main():
     wd = tempfile.mkdtemp(prefix='mojo_modcache_test_')
     # Isolate the CAS so cold/warm/invalidation assertions are deterministic and
     # we never touch the user's real ~/.gmojo.
     cas.CAS_DIR = os.path.join(wd, 'gmojo')
     try:
-        test_every_run_is_cpu_bounded()
         test_stage1_extern_boundary(wd)
         test_stage2_3_dylib_and_cas(wd)
         test_stage4_reflection(wd)

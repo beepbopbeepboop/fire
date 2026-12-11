@@ -178,11 +178,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
 HOSTMODS = os.path.join(HERE, "formal", "hostmods")
 BUILD_TIMEOUT = 900
+RUN_TIMEOUT = 300
 REC = "@@"
 
 sys.path.insert(0, HERE)
-
-from exec_budget import run_captured  # noqa: E402
 
 # The driver and the pass/fail helper live in the dylib suite, and the string
 # mask with its Mojo half lives in the json suite. Both are imported rather than
@@ -1316,7 +1315,8 @@ def run(out, backend):
     argv = [out]
     if backend == "x86_64" and sys.platform == "darwin":
         argv = ["arch", "-x86_64", out]        # Rosetta 2
-    result = run_captured(argv, cwd=HERE, text=False)
+    result = subprocess.run(argv, capture_output=True, timeout=RUN_TIMEOUT,
+                            cwd=HERE)
     return result.returncode, result.stdout
 
 

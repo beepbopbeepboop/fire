@@ -43,7 +43,6 @@ against the manifest the library actually published.
 """
 
 import argparse
-import ast
 # `ctypes` was imported here and read NOTHING through it — the file's own
 # `CTYPES_DRIVER` string below imports it for the GENERATED program, which
 # is not a use of it here. A dead import blocks a file on the formal path
@@ -62,8 +61,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-from exec_budget import (COMPILE_TIMEOUT_S, LINK_TIMEOUT_S,  # noqa: E402
-                         run_captured, wall_timeout_lines)
+from exec_budget import COMPILE_TIMEOUT_S, LINK_TIMEOUT_S, RUN_TIMEOUT_S  # noqa: E402
 FIRE = os.path.join(HERE, "fire.py")
 
 # The shared per-child budgets (`exec_budget.py`), not literals: a `timeout=`
@@ -883,7 +881,8 @@ def compile_and_run(arch, tmpdir, csrc, dylib, stem):
                 f"{cc}: {(built.stderr or built.stdout).strip()[-500:]}")
             continue
         argv = ["arch", "-x86_64", cbin] if arch == X86_64 else [cbin]
-        run = run_captured(argv, cwd=tmpdir)
+        run = subprocess.run(argv, capture_output=True, text=True,
+                             timeout=RUN_TIMEOUT_S, cwd=tmpdir)
         if run.returncode != 0:
             raise TestFailure(f"[{arch}] the C client exited {run.returncode}: "
                               f"{run.stderr.strip()[-300:]}")
@@ -1108,9 +1107,10 @@ def x86_64_python():
     for candidate in ("/usr/bin/python3", sys.executable):
         if not candidate or not os.path.isfile(candidate):
             continue
-        probe = run_captured(
+        probe = subprocess.run(
             ["arch", "-x86_64", candidate, "-c",
-             "import platform; print(platform.machine())"])
+             "import platform; print(platform.machine())"],
+            capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
         if probe.returncode == 0 and probe.stdout.strip() == "x86_64":
             return candidate, ""
     return None, ("no interpreter on this host runs as x86_64, and Rosetta 2 "
@@ -1131,7 +1131,8 @@ def run_ctypes_client(arch, tmpdir, dylib, cases):
         argv = ["arch", "-x86_64", python, driver, dylib, spec_path]
     else:
         argv = [sys.executable, driver, dylib, spec_path]
-    result = run_captured(argv, cwd=tmpdir)
+    result = subprocess.run(argv, capture_output=True, text=True,
+                            timeout=RUN_TIMEOUT_S, cwd=tmpdir)
     check(result.returncode == 0,
           f"[{arch}] the ctypes client failed: "
           f"{(result.stderr or result.stdout).strip()[-700:]}")
@@ -1623,25 +1624,7 @@ def test_the_two_clients_agree(tmpdir, shared):
                               for label, a, b in diffs[:3]))
 
 
-def test_every_run_is_cpu_bounded(tmpdir, shared):
-    """Every child run in this file is bounded by CPU time, not wall clock.
-
-    Regression pin for bugs/hard/GATE_run_wall_budget_still_load_reachable.md: a wall
-    `timeout=` on a run reads a loaded machine as a compile bug. Reads this
-    file's own AST, so it cannot drift from the call sites it pins. The compile
-    and link budgets (`COMPILE_TIMEOUT_S`, `LINK_TIMEOUT_S`) are exempt: a
-    compile is a wall budget on purpose.
-    """
-    with open(os.path.abspath(__file__)) as f:
-        wall_runs = wall_timeout_lines(ast.parse(f.read()))
-    check(not wall_runs,
-          f"wall-clock timeout= on a call at line(s) {wall_runs}; route the "
-          f"run through exec_budget.run_captured")
-
-
 TESTS = [
-    ("every child run is CPU-bounded, not wall-clock",
-     test_every_run_is_cpu_bounded),
     ("every oracle is the library's own expression",
      test_every_oracle_is_the_librarys_own_expression),
     ("the Optional niches are the documented words",

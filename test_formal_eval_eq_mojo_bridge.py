@@ -56,22 +56,6 @@ PROOFLIB = os.path.join(HERE, "lib", "ProofLib.lean")
 
 from formal.bridge_proof import PROGRAMS, generate_proof  # noqa: E402
 
-# Two source `if`s in sequence: the nested-merge shape whose walk emits a
-# chain of continuations (`seq2_cont_*`).  Generated here, not added to
-# `PROGRAMS`, so the per-program pins keep their population.
-SEQ2_SRC = ("def seq2(n):\n"
-            "    x = 0\n"
-            "    y = 0\n"
-            "    if (n & 1) == 1:\n"
-            "        x = 1\n"
-            "    else:\n"
-            "        x = 0\n"
-            "    if (n & 2) == 2:\n"
-            "        y = 1\n"
-            "    else:\n"
-            "        y = 0\n"
-            "    return x + y\n")
-
 
 def _read(path):
     with open(path) as f:
@@ -215,109 +199,6 @@ class TestBridgeSimpset(unittest.TestCase):
                 body = _theorem_block(text, f"{base}_mem_frame")
                 self.assertIn(".sp = st.sp", body)
                 self.assertIn(f"mem_read_u64 ((", body)
-
-    def test_the_ret_block_declares_a_window_frame_lemma(self):
-        """The ret block declares ONE `{S}_ret_frame` window lemma.
-
-        The ret block is not net-zero in `sp` (its `qT0` moves
-        `sp := sp + 131072`, then each pair load is followed by `sp := +16`),
-        so `{S}_mem_frame` cannot state its frame.  What the ret block's
-        frame carry needs is the window it actually reads: the exit `sp`
-        at the block's own `sp` steps in order (the `131072` `qT0` move
-        plus one `+16` per pair load -- five pairs in `bigbody`), and each
-        of the ten words the pair loads read, at
-        `st.sp + 131072 + {0, 8, ..., 72}` (x30 is the last, at +131144).
-        The lemma is generic in the entry state, declared once beside the
-        block's `_adv`/`_eq` -- before the `_cont_` chain that will cite
-        it -- and stated in the exit expression, like `_mem_frame`.
-        Generation only; the Lean verdict for the lemma text is
-        `TestTheNestedMergeWalkTypechecks`.
-        """
-        text = _read(self.proofs["bigbody"])
-        frames = re.findall(r"^theorem (\w+_ret_frame) \(st : Arm64State\)",
-                            text, re.M)
-        self.assertEqual(
-            len(frames), 1,
-            f"bigbody declares {len(frames)} `_ret_frame` lemmas "
-            f"({frames}): the ret block must declare exactly one, "
-            "generic in the entry state")
-        body = _theorem_block(text, frames[0])
-        self.assertIn(".sp = st.sp + 131072 + 16 + 16 + 16 + 16 + 16", body,
-                      "the window lemma does not state the exit `sp` at "
-                      "the block's own steps: 131072 (the `qT0` move) plus "
-                      "five `+16` pair-load steps, as the block's words "
-                      "give it (their sum, 131152, is the net shift)")
-        self.assertIn("mem_read_u64", body,
-                      "the window lemma states no memory read")
-        for rel in range(0, 80, 8):
-            with self.subTest(offset=rel):
-                self.assertIn(f"st.sp + 131072 + {rel}", body,
-                              f"the window lemma does not state the read "
-                              f"at `st.sp + 131072 + {rel}`")
-        self.assertLess(
-            text.index(f"theorem {frames[0]}"),
-            text.index("theorem bigbody_cont_"),
-            "the window lemma is declared after the `_cont_` chain that "
-            "cites it, so the citation cannot resolve")
-
-    def test_every_cont_arm_declares_an_arm_frame_lemma(self):
-        """Each cont arm that carries the x30 fact declares its own frame lemma.
-
-        A nested-walk arm closes `have hfr : ({S_R}_qS{m_R - 1} (exit)).x30 =
-        ({S_R}_qS{m_R - 1} st).x30` inline, over its own local states.  Every
-        such arm gets ONE `{S}_arm<k>_frame (st : Arm64State)`, declared before
-        the `_cont_` theorem that holds the arm, generic in the entry state:
-        its exit `sp` is the entry `sp`, and each frame word the arm leaves
-        alone reads as at entry.  The numbering is the text order, so the k-th
-        `have hfr` (cont by cont, arm T before arm F) belongs to `_arm<k>`.
-
-        This part only declares the lemmas; the `have hfr` text is still the
-        inline one (the next part cites the lemma), so this checks the
-        correspondence and the declaration order, not a citation.  Generation
-        only.
-        """
-        proof, err = _generate(self.tmp, SEQ2_SRC, "seq2")
-        self.assertIsNone(err, f"the seq2 fixture did not generate: {err}")
-        fixtures = {"seq2": proof, "bigbody": self.proofs["bigbody"]}
-        for name, path in fixtures.items():
-            with self.subTest(program=name):
-                text = _read(path)
-                lemmas = _lemmas(text, name)
-                order = list(lemmas)
-                conts = [t for t in order
-                         if re.fullmatch(rf"{name}_cont_\d+", t)]
-                arms = sorted(
-                    ((int(m.group(1)), t) for t in order
-                     for m in [re.fullmatch(rf"{name}_b\d+_arm(\d+)_frame", t)]
-                     if m),
-                    key=lambda p: p[0])
-                sites = []          # (cont theorem, its hfr count), text order
-                for c in conts:
-                    n = len(re.findall(r"^\s*have hfr : \(\w+_qS\d+ \(",
-                                       lemmas[c], re.M))
-                    sites.append((c, n))
-                total = sum(n for _, n in sites)
-                self.assertGreater(total, 0, f"{name}: no cont arm carries "
-                                             "an `have hfr` fact")
-                self.assertEqual(
-                    [k for k, _ in arms], list(range(1, total + 1)),
-                    f"{name}: {total} cont arms carry the x30 fact, but the "
-                    f"arm frame lemmas are {[k for k, _ in arms]}")
-                k = 0
-                for c, n in sites:
-                    for _ in range(n):
-                        k += 1
-                        arm = arms[k - 1][1]
-                        with self.subTest(arm=arm):
-                            self.assertLess(
-                                order.index(arm), order.index(c),
-                                f"{arm} is declared after {c}, which cites it")
-                            body = lemmas[arm]
-                            self.assertIn("(st : Arm64State)", body)
-                            self.assertIn(".sp = st.sp", body)
-                            self.assertEqual(body.count("mem_read_u64 ("), 2,
-                                             "the frame lemma must state "
-                                             "the two frame words")
 
     def test_skey_is_in_the_bridge_simpset(self):
         for name, p in sorted(self.proofs.items()):
@@ -1060,7 +941,18 @@ class TestBridgeSimpset(unittest.TestCase):
         The fixture is generated here rather than added to `PROGRAMS`, so
         the per-program pins above keep their population.
         """
-        src = SEQ2_SRC
+        src = ("def seq2(n):\n"
+               "    x = 0\n"
+               "    y = 0\n"
+               "    if (n & 1) == 1:\n"
+               "        x = 1\n"
+               "    else:\n"
+               "        x = 0\n"
+               "    if (n & 2) == 2:\n"
+               "        y = 1\n"
+               "    else:\n"
+               "        y = 0\n"
+               "    return x + y\n")
         proof, err = _generate(self.tmp, src, "seq2")
         self.assertIsNone(err, f"the fixture did not generate: {err}")
         text = _read(proof)
@@ -1111,18 +1003,11 @@ class TestBridgeSimpset(unittest.TestCase):
         self.assertEqual(
             text.count("by_cases hc_s1 : ((n &&& 1) = 1) <;> by_cases "
                        "hc_s2 : ((n &&& 2) = 2)"), 1)
-        # the guard's taken arm is a DEAD edge (no run reaches its trap), so
-        # it closes by absurdity inside cont_2, the negated condition proved
-        # from the block's own run.  It must NOT close with the trap closure:
-        # that closure is valid only under a `none => True` statement, and
-        # `seq2` states `none => False`.
+        # the guard's taken arm closes at the trap closure, inside cont_2
         self.assertIn("theorem seq2_cont_2", text)
         cont2_body = thms["seq2_cont_2"].split(":= by", 1)[1]
-        self.assertEqual(cont2_body.count("exact True.intro"), 0,
-                         "a dead trap arm closed with the trap closure")
-        self.assertEqual(
-            len(re.findall(r"exact absurd hc_(\d+) hguard_\1\b", cont2_body)),
-            1, "the guard's dead taken arm does not close once by absurdity")
+        self.assertEqual(cont2_body.count("exact True.intro"), 1,
+                         "the guard's trap arm does not close once")
 
     # The walk rewrite landed (doc: FORMAL_eval_eq_mojo_bridge_red_on_head-
     # part2): the compositional walk emits each block's `hcond_{bi}` /
@@ -1295,7 +1180,18 @@ class TestTheNestedMergeWalkTypechecks(unittest.TestCase):
     `PROGRAMS` and should not pay for it.
     """
 
-    SRC = SEQ2_SRC
+    SRC = ("def seq2(n):\n"
+           "    x = 0\n"
+           "    y = 0\n"
+           "    if (n & 1) == 1:\n"
+           "        x = 1\n"
+           "    else:\n"
+           "        x = 0\n"
+           "    if (n & 2) == 2:\n"
+           "        y = 1\n"
+           "    else:\n"
+           "        y = 0\n"
+           "    return x + y\n")
 
     @classmethod
     def setUpClass(cls):

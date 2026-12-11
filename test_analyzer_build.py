@@ -14,12 +14,6 @@ must build and behave like CPython's):
 SKIP (exit 0) when the CPython source tree is absent. Locate it with
 $PYTHON_SRC, default /Users/mrs/net/Python-3.14.6.
 
-CPU budget: the two program runs are bounded by CPU time (exec_budget.run_captured),
-not the default 10 s: CPython's `analyzer.py` on bytecodes.c measured 0.30 s CPU
-(2026-12-11, `/usr/bin/time -l`, 34 MB peak RSS), so the runs get `RUN_CPU_S` = 30 s,
-about 100x that healthy case. The compiled analyzer's own CPU was not measured
-healthy at this date: its run is red, so it has never reached a healthy finish here.
-
 Run: `python3 test_analyzer_build.py`   (~20 s warm; the compiled analyzer
 peaks at tens of MB on bytecodes.c)
 """
@@ -35,19 +29,12 @@ SCRATCH = os.path.join(HERE, '.tmp')
 os.makedirs(SCRATCH, exist_ok=True)
 sys.path.insert(0, os.path.join(HERE, 'tools'))
 import memslot  # noqa: E402
-from exec_budget import run_captured  # noqa: E402
 
 PY_SRC = os.environ.get('PYTHON_SRC', '/Users/mrs/net/Python-3.14.6')
 CG_DIR = os.path.join(PY_SRC, 'Tools', 'cases_generator')
 BYTECODES = os.path.join(PY_SRC, 'Python', 'bytecodes.c')
 MEMCAP = os.path.join(HERE, 'tools', 'memcap.py')
-# The `fire.py build` is a compile: a wall budget on purpose, and it is also
-# where the memslot admission queue is excluded from the clock (run_admitted).
-# The two program runs below are bounded by CPU time via run_captured.
-BUILD_TIMEOUT = 300
-# The program runs' CPU bound: ~100x the measured healthy CPython run (0.30 s).
-# Not a raise of the global default; see the module docstring.
-RUN_CPU_S = 30
+RUN_TIMEOUT = 300
 MAX_RSS_BYTES = 1024 * 1024 * 1024  # 1 GB: was ~8.6 GB before the fix
 
 
@@ -96,9 +83,9 @@ def main() -> int:
             build = run_admitted(
                 [sys.executable, os.path.join(HERE, 'fire.py'), 'build',
                  '-o', exe, os.path.join(work, 'analyzer.py')],
-                8, 'analyzer-build', BUILD_TIMEOUT)
+                8, 'analyzer-build', RUN_TIMEOUT)
         except subprocess.TimeoutExpired:
-            print(f'FAIL  test_analyzer_build  build did not finish within {BUILD_TIMEOUT}s '
+            print(f'FAIL  test_analyzer_build  build did not finish within {RUN_TIMEOUT}s '
                   f'of starting (time queued for memory is not counted)')
             return 1
         out = build.stdout + build.stderr
@@ -111,16 +98,16 @@ def main() -> int:
         # Bytes, not text: a wrong-output build can print non-UTF-8 bytes
         # (CODEGEN_cache_entry_name_garbled_in_analyzer), and that must surface
         # as the FAIL below, not as a UnicodeDecodeError in this harness.
-        compiled = run_captured(['/usr/bin/time', '-l', exe, BYTECODES], text=False,
-                                cpu_s=RUN_CPU_S)
+        compiled = subprocess.run(['/usr/bin/time', '-l', exe, BYTECODES],
+                                  capture_output=True, timeout=RUN_TIMEOUT)
         compiled_err = compiled.stderr.decode('utf-8', errors='replace')
         if compiled.returncode != 0:
             print(f'FAIL  test_analyzer_build  compiled analyzer exit '
                   f'{compiled.returncode}: {compiled_err[:500]}')
             return 1
 
-        ref = run_captured([sys.executable, 'analyzer.py', BYTECODES], cwd=work, text=False,
-                           cpu_s=RUN_CPU_S)
+        ref = subprocess.run([sys.executable, 'analyzer.py', BYTECODES],
+                             capture_output=True, cwd=work, timeout=RUN_TIMEOUT)
         if ref.returncode != 0:
             print(f'FAIL  test_analyzer_build  CPython analyzer exit {ref.returncode}: '
                   f'{ref.stderr[:500].decode("utf-8", errors="replace")}')

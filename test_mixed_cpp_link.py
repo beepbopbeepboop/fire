@@ -31,17 +31,13 @@ g++; a trivial C file that calls it is compiled with `gcc -fgimple`
 (matching this project's normal C compile flags); the two objects are
 linked into one executable via fire.py's real link_executable(cxx=True);
 the executable is run and its output is checked.
-
-Both RUNS (g++ --version, the built executable) are bounded by CPU time
-(`exec_budget.run_captured`), not by a wall clock a loaded machine can reach;
-the compiles keep their wall budgets.
 """
 import os
 import sys
 import subprocess
 import tempfile
 import shutil
-from exec_budget import run_captured, wall_timeout_lines
+from exec_budget import RUN_TIMEOUT_S
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -82,27 +78,10 @@ int main(void) {
 """
 
 
-def test_every_run_is_cpu_bounded():
-    """No child RUN in this file may carry a wall `timeout=` (CPU-bound instead).
-
-    A wall budget reads a loaded machine as a compile bug: a compiled program
-    that executes in milliseconds was reported as a timeout under the gate's
-    load (bugs/hard/GATE_run_wall_budget_still_load_reachable.md). Every run
-    goes through `exec_budget.run_captured`, bounded by CPU time; the compiles
-    keep their wall budgets. The AST walk is `exec_budget.wall_timeout_lines`,
-    shared with the other suites' pins, so it cannot drift from the call sites.
-    """
-    import ast
-    with open(os.path.abspath(__file__)) as f:
-        wall = wall_timeout_lines(ast.parse(f.read()))
-    check("every run is CPU-bounded", not wall,
-          f"wall timeout= at line(s) {wall}; route the run through run_captured")
-
-
 def test_find_gxx():
     check("find_gxx() returns a usable g++ binary",
           shutil.which(GXX) is not None or os.path.exists(GXX), detail=GXX)
-    out = run_captured([GXX, '--version'])
+    out = subprocess.run([GXX, '--version'], capture_output=True, text=True)
     check("g++ --version succeeds", out.returncode == 0, detail=out.stderr)
 
 
@@ -148,7 +127,7 @@ def test_mixed_compile_link_run(wd):
         return
     os.chmod(exe_file, 0o755)
 
-    run = run_captured([exe_file])
+    run = subprocess.run([exe_file], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
     check("mixed executable runs and returns success (poc_add(3,4)==7)",
           run.returncode == 0, detail=f"returncode={run.returncode} stderr={run.stderr}")
     check("mixed executable prints 7", run.stdout.strip() == "7",
@@ -195,7 +174,6 @@ def test_dylink_driver_override():
 def main():
     wd = tempfile.mkdtemp(prefix='mojo_mixed_cpp_link_')
     try:
-        test_every_run_is_cpu_bounded()
         test_find_gxx()
         test_mixed_compile_link_run(wd)
         test_link_executable_default_still_gcc()

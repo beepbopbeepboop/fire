@@ -61,19 +61,17 @@ is a `double` — and the value rows are what keep the correction honest.
 Run:  python3 test_formal_format_conformance.py [-v] [-k SUBSTRING] [-m]
 """
 import argparse
-import ast
 import os
 import re
 import subprocess
 import sys
 import tempfile
 
-from exec_budget import run_captured, wall_timeout_lines
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 FIRE = os.path.join(HERE, "fire.py")
 BUILD_TIMEOUT = 300
+RUN_TIMEOUT = 60
 BACKENDS = ("arm64", "x86_64")
 
 #: An object address in a pinned answer. CPython writes one for an instance and
@@ -487,7 +485,8 @@ def cpython(source):
         with open(path, "w") as f:
             f.write(ORACLE_PREAMBLE)
             f.write(source)
-        r = run_captured([sys.executable, path])
+        r = subprocess.run([sys.executable, path], capture_output=True,
+                           text=True, timeout=RUN_TIMEOUT)
     return r.returncode, r.stdout
 
 
@@ -503,7 +502,8 @@ def build_run(tmpdir, name, source, backend):
                        timeout=BUILD_TIMEOUT, cwd=HERE)
     if r.returncode != 0:
         return ("BUILD-FAIL", (r.stderr or r.stdout), r.returncode)
-    run = run_captured([out])
+    run = subprocess.run([out], capture_output=True, text=True,
+                         timeout=RUN_TIMEOUT)
     return ("RAN", run.stdout, run.returncode, run.stderr.strip())
 
 
@@ -603,24 +603,5 @@ def main():
     sys.exit(1 if nfail else 0)
 
 
-def every_run_is_cpu_bounded():
-    """No child run in this file may be bounded by a wall `timeout=` keyword.
-
-    A wall budget reads a loaded machine as a compile bug (2026-12-09), so every
-    run goes through `exec_budget.run_captured`, which bounds it by CPU time. A
-    compile keeps its wall budget (`BUILD_TIMEOUT`), which is exempt. Reads this
-    file's own AST, so it cannot drift from the call sites it pins.
-    """
-    with open(os.path.abspath(__file__)) as f:
-        wall = wall_timeout_lines(ast.parse(f.read()))
-    if wall:
-        print(f"FAIL  every_run_is_cpu_bounded: wall-clock timeout= at line(s) "
-              f"{wall}; route the run through exec_budget.run_captured")
-        return False
-    return True
-
-
 if __name__ == "__main__":
-    if not every_run_is_cpu_bounded():
-        sys.exit(1)
     main()

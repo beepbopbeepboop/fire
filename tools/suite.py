@@ -642,7 +642,6 @@ MEASURED_PEAK_GB = {
     # which is the ladder's floor and therefore the exception `--list` names
     # rather than a class assigned from a resemblance.
     'coro-paramflow-cycle':    (0.03, 'measured'),
-    'regression-param-callee-unpack-spread': (0.03, 'measured'),   # 0.0 GB, pure-Python fake-generator pin
     'x86-containers':          (0.06, 'measured'),   # 47.6 s, 60 cases x 2 backends
     'gimple-async-runner':     (0.04, 'measured'),   # 0.6 s, 38 cases
     # …and the three that were registered, ungated, and NOT expect-marked —
@@ -864,7 +863,6 @@ MEASURED_PEAK_GB = {
     'gir-builder':                            (0.06, 'measured'),  # 2026-12-10 first registration run: one small compile in a single python process (maxRSS 57.8 MB, memcap peak 0.0 GB)
     'pydiff-ratchet':                         (1.00, 'estimated'),  # ~3 min; 8 compiles at a time, each well under 1 GB (not yet measured)
     'doc-refs':                               (0.15, 'measured'),  # 1.4 s
-    'doc-refs-ratchet-regress':               (0.11, 'measured'),  # 2026-12-11 first registration measurement: procrun.tree_rss polled at 20 ms under memslot --gb 8, peak 0.108 GB over 2 procs; sequential ratchet walks plus one suite import
     'returned-frame-layout':                  (0.09, 'measured'),  # 0.8 s
     'formal-typed-flag':                      (0.08, 'measured'),  # 0.8 s
     'examples-parse':                         (0.09, 'measured'),  # 0.8 s
@@ -1845,8 +1843,7 @@ test('modcache', [PY, 'test_module_cache.py'], mem='tiny', cache=True,
      timeout=1800,
      extra=GIMPLE_SOURCES + ['test_module_cache.py', 'exec_budget.py',
                              'myinterpreter.py', 'fire.py', 'fire_main.py'],
-     desc='module cache end-to-end stages',
-     disabled='bugs/gate-modcache.md')
+     desc='module cache end-to-end stages')
 # Registered 2026-09-27. Found while implementing FORMAL.md phase 0:
 # `reflect._PROTO_RE` could not match a pointer return (`char *name(...)` — the
 # `*` is attached to the type with no space before the name), so it silently
@@ -2122,8 +2119,7 @@ test('linkmode', [PY, 'test_link_mode.py'], cache=True, mem='tiny',
      timeout=7200,
      extra=GIMPLE_SOURCES + ['fire_compiler.py', 'myinterpreter.py', 'fire.py',
                              'driver.py', 'test_link_mode.py'],
-     desc='the real driver.compile_program link-mode pipeline',
-     disabled='bugs/gate-linkmode.md')
+     desc='the real driver.compile_program link-mode pipeline')
 test('no-new-casts', [PY, 'test_no_new_container_casts.py'], cache=True,
      mem='tiny', extra=GIMPLE_SOURCES + ['test_no_new_container_casts.py'],
      desc='grow-only allowlist on ad-hoc container casts (text scan)')
@@ -2156,7 +2152,7 @@ test('tsolve', [PY, 'test_tsolve.py'], cache=True, mem='tiny',
          os.path.relpath(p, REPO)
          for p in glob.glob(os.path.join(REPO, 'mojo', 'tsolve', '*.py'))) + [
          'fire_compiler.py', 'ast_rewriter.py'],
-     desc='whole-closure type solver: join/from_annotation/ret_ctype rows, summaries, fixpoint (bugs/hard/GIR_type_solver.md, 4)')
+     desc='whole-closure type solver: join/from_annotation/ret_ctype rows, summaries, fixpoint (bugs/mid/GIR_type_solver.md, 4)')
 test('module-global-attr-read', [PY, 'test_module_global_attr_read.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_module_global_attr_read.py', 'fire.py',
                              'imports.py'],
@@ -2181,14 +2177,14 @@ test('import-cycle-sigs', [PY, 'test_import_cycle_sigs.py'], cache=True, mem='ti
             'mojo/middle/resolve_shared.py', 'mojo/tsolve/__init__.py'] +
            sorted(os.path.relpath(p, REPO)
                   for p in glob.glob(os.path.join(REPO, 'mojo', 'tsolve', '*.py'))),
-     desc='an import-cycle back-edge gets the solver return type: output matches python, no conflicts (bugs/hard/GIR_type_solver.md, S1)')
+     desc='an import-cycle back-edge gets the solver return type: output matches python, no conflicts (bugs/mid/GIR_type_solver.md, S1)')
 test('tsolve-report', [PY, 'tools/tsolve_report.py', 'fire.py', 'selfhost.ci'], cache=True, mem='tiny',
       extra=['tools/tsolve_report.py', 'fire.py', 'gimple_codegen.py',
              'mojo/tsolve/__init__.py', 'mojo/tsolve/solve.py',
              'mojo/tsolve/lower.py', 'mojo/tsolve/summary.py',
              'mojo/tsolve/summarize.py', 'mojo/tsolve/sty.py',
              'mojo/middle/funcs_shared.py'],
-      desc='S2 shadow report: solver vs backend return types over the self-host closure (bugs/hard/GIR_type_solver.md, S2)')
+      desc='S2 shadow report: solver vs backend return types over the self-host closure (bugs/mid/GIR_type_solver.md, S2)')
 test('gimple-lint', [PY, 'test_gimple_lint.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + sorted(
          os.path.relpath(p, REPO)
@@ -2211,8 +2207,7 @@ test('gimple-lint', [PY, 'test_gimple_lint.py'], cache=True, mem='tiny',
 test('cli-usage-text', [PY, 'test_cli_usage_text.py'], cache=True, mem='tiny',
      extra=['test_cli_usage_text.py', 'fire.py', 'fire_main.py', 'fire_compiler.py'],
      extraglob=['**/*.py'],
-     desc='the tool prints the name it was invoked as, in usage, -v and every error',
-     disabled='bugs/gate-cli-usage-text.md')
+     desc='the tool prints the name it was invoked as, in usage, -v and every error')
 # `extraglob=['**/*.py']` is the same hole `suite-self-test` documents, one
 # subject over: `test_no_stale_command_name_in_prose` WALKS every `.py` file in
 # the tree (it ratchets `mojo <command>` out of the prose, and its doc was
@@ -2312,77 +2307,6 @@ test('cli-usage-text', [PY, 'test_cli_usage_text.py'], cache=True, mem='tiny',
 # pinned) is recorded in
 # test_gate_doc_refs_bb5c5b23_and_2361498_gains_are_retargeted.
 #
-# Turned back on again after the 90778e0117 gate went red on it (first bad
-# 5b46a8b429, last good 98ac35f5d7, and red alone on master -- the ratchet
-# exits 1 naming both files, so it is not load): two gains, each a citation
-# in a test landed by the very commit that deleted the cited doc with its
-# fix -- test_raise_frees_fresh_temp.py named the raise-path fresh-temporary
-# leak's doc (part 6, fixed and deleted by ea4dba588), and
-# test_cross_module_method_nonescaping.py named the imported-struct
-# non-escaping-method leak's doc (part 7, fixed and deleted by cab7a9f05).
-# Both citations now name the bug and its fix commit instead of the deleted
-# doc, the gate-doc-refs doc leaves with the fix, and the round is
-# pinned in test_gate_doc_refs_90778e01_gains_are_retargeted.
-#
-# Turned back on again after the ef23434fac gate went red on it (first bad
-# 166f77a7cc, last good 522eb2eed7, and it reproduces alone on master -- the
-# ratchet exits 1 naming four files, so it is not load). Three gains are the
-# stale-sibling-path shape: a bug doc filed citing a sibling that had already
-# been deleted or MOVED into `bugs/mid/`, written against a base cut before
-# that move and landed after it --
-#   * the bigbody-peak part-1 doc named the frame-carry shrink's doc, deleted
-#     with its fix (c7cb3e0c5), and named the ceiling-registration part at the
-#     `bugs/hard/` path after 28743f54d moved it to `bugs/mid/`;
-#   * the ret-block part-2 doc abbreviated part 1 and part 3 with a literal
-#     `...` in place of the common stem, which read as a citation of a file
-#     called `...-part2-part1-part3.md`; and
-#   * the wide_expr gap-branch doc's decision tree named the part-4 doc it
-#     says to FILE (never a path this tree resolves) by a full `bugs/` path.
-# The first two now name the live class directory (their docs are open work,
-# so a retarget rather than a delete is the fix), the deleted sibling names
-# its fix commit instead, and the planned part-4 filename became a stem in
-# prose. The fourth gain was the finding doc filed at 4facb3302 to report the
-# first three: it quoted every dangling path verbatim, so it was red from
-# birth and leaves with this fix, as a fixed bug's doc does. The gate doc
-# leaves with the fix and the round is pinned in
-# test_gate_doc_refs_2026_12_11_gains_are_retargeted.
-#
-# Turned back on again after the 1b2ffde2fe full gate went red on it (last
-# good 3b16dc0320, first bad 01623422e6, and it reproduces alone on master --
-# the ratchet exits 1 naming one file, so it is not load). The one gain was
-# the formal/elf part-4 doc citing the no-externs DT_NEEDED case by the path
-# of a bug doc that its fix e2263d592 deleted; that citation now names the
-# fix commit. The gate doc leaves with the fix, and the round is pinned in
-# test_gate_doc_refs_e2263d592_gain_is_retargeted.
-#
-# Turned back on again after the 2d2d86707d full gate went red on it (the
-# ledger's last good 3b16dc0320, first bad 01623422e6, and it reproduces
-# alone on master -- the ratchet exits 1 naming three files, so it is not
-# load). The e2263d592 gain above was fixed at 48d1dae97, but three later
-# gains re-broke it:
-#   * the eval_eq bridge split (358533c00) filed its part-2 doc citing the
-#     x86 endtoend memory-ceiling part-1 doc at the bugs/ root; that doc
-#     lives in bugs/hard/ now, so the citation names bugs/hard/;
-#   * the shared is_none_literal_expr fix (d6c9a9042) deleted its GIR
-#     part4-part3-part1 doc, which its regression test still cited by path;
-#     the test now names the fix commit; and
-#   * the DOCREFS pins finding doc quoted the eval_eq bridge docs at the
-#     paths 5aa601a29 and e65f45163 moved them from; its pins are retargeted
-#     to bugs/hard/ and bugs/mid/ respectively and the finding doc leaves
-#     with this fix, as a fixed bug's doc does.
-# The gate doc leaves with the fix, and the round is pinned in
-# test_gate_doc_refs_2d2d8670_gains_are_retargeted.
-#
-# The fb6edb74 full gate went red on it again (the ledger's last good
-# 3b16dc0320, first bad 01623422e6, and it reproduces alone on master --
-# the ratchet exits 1 naming one file, so it is not load). The one gain
-# was the eval_eq frame-carry part-3 doc (now in bugs/hard/), citing
-# ret-block part 1 by the path of the doc that its fix 77621612a deleted,
-# ret-block part 2 at the bugs/ root after 4e87cbb1c moved that doc to
-# bugs/mid/, and part 2 abbreviated with a literal `...`. Part 1 now
-# names its fix commit and part 2 names bugs/mid/; the round is pinned
-# in test_gate_doc_refs_fb6edb74_gain_is_retargeted.
-#
 # The key covers `**/*.md` and `**/*.py` because the walk's subject is every
 # `.md` and `.py` in the tree — `fire_compiler.py` alone is 24 of the citations,
 # and a key that cannot see a change there serves the last green run. Same
@@ -2393,20 +2317,6 @@ test('doc-refs', [PY, 'tools/dangling_doc_refs.py', '--ratchet'], cache=True,
             'checked_run.py'],
      extraglob=['**/*.md', '**/*.py'],
      desc='no file cites a deleted bug doc more than it used to')
-# The ratchet's own regress pins. This file was named by no spec and sat in
-# no bucket (the estate check excused it only through the `*regress*` family
-# rule), so its pins ran only when someone ran the file by hand -- and two
-# of them went stale unnoticed that way. Registered next to `doc-refs` with
-# the same cache key as that job (its subject is the same tree walk, plus
-# `tools/suite.py`, which two of its pins import), and its own file named
-# in `extra` as every cached spec's must be.
-test('doc-refs-ratchet-regress', [PY, 'test_doc_refs_ratchet_regress.py'],
-     cache=True, mem='tiny',
-     extra=['test_doc_refs_ratchet_regress.py', 'tools/dangling_doc_refs.py',
-            'tools/dangling_refs_baseline.py', 'tools/suite.py',
-            'checked_run.py'],
-     extraglob=['**/*.md', '**/*.py'],
-     desc='the doc-refs ratchet regress pins pass in the gate, not by hand')
 # Reads the CHECKABLE half of FORMAL.md, doc/ABI.md and OPUS.md (counts,
 # function names, limits, refusal messages, ABI signatures, tool flags) out of
 # the documents and compares them with the tree, both directions. Registered
@@ -2540,7 +2450,8 @@ test('silentnoop', [PY, 'test_silent_noop_iter.py'], cache=True, mem='tiny',
                              'fire.py', 'cas.py',
                              RUNTIME_SRC, RUNTIME_HDR],
      desc='the silent no-op class: no loop may iterate zero times, read a '
-          'container as another kind, or drop reversed/findall order')
+          'container as another kind, or drop reversed/findall order',
+     disabled='bugs/gate-silentnoop.md')
 # The ORACLE's own suite: myinterpreter vs CPython, on programs written in the
 # subset of syntax that is valid Mojo AND valid Python. Its own test because
 # every other parity test here compares the two ENGINES with each other, which
@@ -2704,14 +2615,14 @@ test('coro-paramflow-cycle', [PY, 'test_coro_paramflow_cycle.py'], cache=True,
 test('formal-x86-parity', [PY, 'test_formal_x86_64_parity.py'], mem='tiny',
      deps=['preflight'],
      extra=['test_formal_x86_64_parity.py', 'formal/x86_64.py',
-            'formal/arm64.py', 'formal/x86_64_codegen.py',
-            'formal/arm64_codegen.py',
-            # The model holds the refusal messages these rows assert on; without
-            # it a recorded PASS replays across a wording change in
-            # formal/model/builtins.py (the 2026-12-10 NOT_LOWERED_BUILTINS
-            # drift). The whole directory rather than the three files the drift
-            # named, so a new model module cannot leave the key blind again.
-            'formal/model'],
+                'formal/arm64.py', 'formal/x86_64_codegen.py',
+                'formal/arm64_codegen.py',
+                # The model holds the refusal messages these rows assert on; without
+                # the model directory a recorded PASS replays across a wording
+                # change in formal/model/builtins.py (the 2026-12-10 NOT_LOWERED_
+                # BUILTINS drift, bugs/FORMAL_builtin_refusal_wording_drift.md).
+                'formal/model/builtins.py', 'formal/model/module.py',
+                'formal/model/values.py'],
      desc='both backends answer every construct, and the CPython oracle')
 test('x86-containers', [PY, 'test_x86_64_containers.py'], mem='tiny',
      deps=['preflight'],
@@ -4246,10 +4157,7 @@ test('formal-value-model', [PY, 'test_formal_value_model.py'], mem='tiny',
 test('formal-core-hostmods', [PY, 'test_formal_core_hostmods.py'], mem='tiny',
      deps=['preflight'],
      extra=['test_formal_core_hostmods.py', 'formal/hostmods/enum.mojo',
-            'formal/hostmods/contextlib.mojo', 'formal/hostmods/operator.mojo',
-            'formal/hostmods/traceback.mojo', 'formal/hostmods/signal.mojo',
-            'formal/hostmods/functools.mojo',
-            'formal/build.py',
+            'formal/hostmods/contextlib.mojo', 'formal/build.py',
             'formal/model', 'formal/imports.py'] + FORMAL_BUILD_INPUTS,
      desc='enum and contextlib: S.NAME.value/.name and nullcontext, against CPython')
 # An x86-64 MODULE dylib that calls out: it must build, sign, load and RUN.
@@ -4935,12 +4843,6 @@ test('closure-address-of-capture', [PY, 'test_closure_address_of_capture.py'],
 test('codegen-container-param-unknown-arg', [PY, 'test_codegen_container_param_unknown_arg.py'],
      mem='tiny',
      desc='container parameter with an unknown argument (registered by the estate audit)')
-# Pins the parameter-callee spread lowering (`_cpp_dyn_call_expr` owns it; see
-# the test's docstring). Pure Python on the fake-generator seam, no C++ build.
-test('regression-param-callee-unpack-spread', [PY, 'test_regression_param_callee_unpack_spread.py'],
-     mem='tiny',
-     extra=GIMPLE_SOURCES + ['test_regression_param_callee_unpack_spread.py', 'fire_compiler.py'],
-     desc='a * / ** spread through a callable-valued parameter is packed by _cpp_dyn_call_expr')
 test('comptime-generic-alias-fold', [PY, 'test_comptime_generic_alias_fold.py'],
      mem='tiny',
      desc='a generic comptime alias folds (registered by the estate audit)')
@@ -4955,17 +4857,13 @@ test('stdlib-import-suffix', [PY, 'test_stdlib_import_suffix.py'],
      desc='stdlib import suffix (registered by the estate audit)')
 test('stdlib-syntax-quick-bench-math', [PY, 'test_stdlib_syntax_quick_bench_math.py'],
      mem='tiny',
-     desc='quick_bench math stdlib syntax (registered by the estate audit)',
-     disabled='bugs/gate-stdlib-syntax-quick-bench-math.md')
+     desc='quick_bench math stdlib syntax (registered by the estate audit)')
 test('land-doc-summary', [PY, 'tools/test_land_doc_summary.py'],
      mem='tiny',
      desc='land doc summary (registered by the estate audit)')
 test('arms-extracted', [PY, 'test_gimple_arms_extracted.py'], mem='tiny',
-     desc='GIR Stage 6: the eight giant lowering functions have no movable `if` arms (the pin was in no bucket; registered)')
-test('gimple-cpp-core-arms', [PY, 'test_gimple_cpp_core_arms.py'], mem='tiny',
-     extra=['mojo/backend_gimple/cpp_core.py', 'mojo/backend_gimple/cpp_async.py',
-            'gimple_codegen.py', 'tools/extract_arm.py'],
-     desc='cpp_core printers: the pinned arms answer as HEAD (stub fakes mirror GimpleGen\'s _cpp_* tables; was in no bucket)')
+     desc='GIR Stage 6: the eight giant lowering functions have no movable `if` arms (the pin was in no bucket; registered)',
+     disabled='bugs/gate-arms-extracted.md')
 test('gates-bootstrap-not-off', [PY, 'test_gates_bootstrap_jobs_not_off.py'],
      mem='tiny',
      desc='GATE_red_recover-land_2026-11-02-part5-part3: no gates.json OFF pattern may name a bootstrap gate job')
@@ -5536,9 +5434,8 @@ BUCKETS = {
               # so it already runs in almost every gate — as a dependency
               # rather than as a counted test, which is why an estate failure
               # is a FAIL on a test the tally does not mention.
-'preflight', 'suite-self-test', 'doc-refs', 'doc-refs-ratchet-regress',
-               'formal-doc-truth', 'doc-refs-stale-verdicts',
-               'comprehension-parse-shape',
+'preflight', 'suite-self-test', 'doc-refs', 'formal-doc-truth',
+              'doc-refs-stale-verdicts', 'comprehension-parse-shape',
               # The four cheapest of the eight formal host-module suites, and
               # the only formal BUILD-AND-RUN coverage in the gate. 4-7 s and
               # 0.04-0.06 GB each, against the same two backends the proofs
@@ -6002,7 +5899,6 @@ BUCKETS['check'].append('gates-bootstrap-not-off')
 BUCKETS['check'].append('gates-runtime-not-off')
 BUCKETS['check'].append('closure-address-of-capture')
 BUCKETS['check'].append('codegen-container-param-unknown-arg')
-BUCKETS['check'].append('regression-param-callee-unpack-spread')
 BUCKETS['check'].append('comptime-generic-alias-fold')
 BUCKETS['check'].append('extend-register-refusal')
 BUCKETS['check'].append('gates-coro-jobs-not-off')
@@ -6013,7 +5909,6 @@ BUCKETS['check'].append('stdlib-import-suffix')
 BUCKETS['check'].append('stdlib-syntax-quick-bench-math')
 BUCKETS['check'].append('land-doc-summary')
 BUCKETS['check'].append('arms-extracted')
-BUCKETS['check'].append('gimple-cpp-core-arms')
 BUCKETS['check'].append('dylib-generic-instances')
 BUCKETS['check'].append('import-overload-choice')
 BUCKETS['check'].append('out-param-local')

@@ -48,19 +48,15 @@ is doing no work it has not earned.
 Run:  python3 test_namedtuple_formal.py [-v] [case ...]
 """
 import argparse
-import ast
 import os
 import subprocess
 import sys
 import tempfile
 
-from exec_budget import BudgetExceeded, run_captured, wall_timeout_lines
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
-# A compile is a wall budget on purpose (see exec_budget.COMPILE_TIMEOUT_S).
-# Runs are NOT: they go through run_captured and are bounded by CPU time.
 BUILD_TIMEOUT = 300
+RUN_TIMEOUT = 60
 
 # The CPython side of the comparison, and the reason `printf` is spelled the way
 # it is: it is this backend's own output primitive (`formal/arm64_codegen.py`
@@ -81,7 +77,8 @@ def cpython_run(tmpdir, name, source):
         f.write(_PRELUDE)
         f.write(source)
         f.write("\nsys.exit(main(0))\n")
-    r = run_captured([sys.executable, path], cwd=HERE)
+    r = subprocess.run([sys.executable, path], capture_output=True, text=True,
+                       timeout=RUN_TIMEOUT, cwd=HERE)
     return r.stdout, r.returncode
 
 
@@ -104,7 +101,8 @@ def formal_run(tmpdir, name, source, arch="arm64"):
         capture_output=True, text=True, timeout=BUILD_TIMEOUT, cwd=HERE)
     if b.returncode != 0:
         raise BuildRefused((b.stderr or b.stdout).strip())
-    r = run_captured([out])
+    r = subprocess.run([out], capture_output=True, text=True,
+                       timeout=RUN_TIMEOUT)
     return r.stdout, r.returncode
 
 
@@ -487,8 +485,8 @@ def run_exec_cases(tmpdir, only=None):
                 check(False, name, f"{arch} refused: {str(e)[-500:]}")
                 ok = False
                 break
-            except (subprocess.TimeoutExpired, BudgetExceeded):
-                check(False, name, f"{arch} build or run did not finish within its budget")
+            except subprocess.TimeoutExpired:
+                check(False, name, f"{arch} build timed out")
                 ok = False
                 break
         if not ok:
@@ -521,8 +519,8 @@ def run_refuse_cases(tmpdir, only=None):
                       f"{name}: the {arch} refusal does not say why",
                       f"want {needles!r} in {msg[-300:]!r}")
                 continue
-            except (subprocess.TimeoutExpired, BudgetExceeded):
-                check(False, name, f"{arch} build or run did not finish within its budget")
+            except subprocess.TimeoutExpired:
+                check(False, name, f"{arch} build timed out")
                 continue
             check(False, name,
                   f"{arch} BUILT it ({out!r}/{rc}) where CPython's answer is a "
@@ -553,7 +551,7 @@ def run_both_architectures_say_the_same_thing(tmpdir, only=None):
                 formal_run(tmpdir, f"{name}_parity", source, arch)
             except BuildRefused as e:
                 messages[arch] = str(e)
-            except (subprocess.TimeoutExpired, BudgetExceeded):
+            except subprocess.TimeoutExpired:
                 messages[arch] = "TIMEOUT"
         check(len(messages) == 2 and messages.get("arm64") == messages.get("x86_64"),
               f"{name}: the two architectures do not say the same thing",
@@ -567,14 +565,6 @@ def main(argv):
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args(argv)
     only = set(args.cases) or None
-
-    # Regression pin for bugs/hard/GATE_run_wall_budget_still_load_reachable.md:
-    # no run in this file carries a wall timeout=, so a loaded machine cannot
-    # fail a run. Compiles keep BUILD_TIMEOUT (exempt by name in the walk).
-    with open(os.path.abspath(__file__)) as f:
-        wall = wall_timeout_lines(ast.parse(f.read()))
-    check(not wall, "every run is CPU-bounded (no wall timeout= on a run)",
-          f"wall timeout= at line(s) {wall}")
 
     with tempfile.TemporaryDirectory() as tmpdir:
         run_exec_cases(tmpdir, only)

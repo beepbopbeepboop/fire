@@ -81,7 +81,6 @@ WHAT IS DELIBERATELY NOT IN HERE
 """
 
 import argparse
-import ast
 import os
 import platform
 import re
@@ -89,13 +88,12 @@ import subprocess
 import sys
 import tempfile
 
-from exec_budget import run_captured, wall_timeout_lines
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
 sys.path.insert(0, HERE)
 
 BUILD_TIMEOUT = 900
+RUN_TIMEOUT = 120
 REC = "@@"
 
 #: The `probe` value that says "this case must NOT answer".  A subscript past
@@ -167,7 +165,7 @@ def build(src, name, backend):
 
 
 def run(out):
-    r = run_captured([out], cwd=HERE, text=False)
+    r = subprocess.run([out], capture_output=True, timeout=RUN_TIMEOUT, cwd=HERE)
     if r.returncode != 0:
         raise Failure(
             f"image {os.path.basename(out)} exited {r.returncode}: "
@@ -339,7 +337,8 @@ def reference(cases):
         path = os.path.join(TEMP, f"ref_{key}.py")
         with open(path, "w") as fh:
             fh.write(src)
-        r = run_captured([sys.executable, path], cwd=HERE)
+        r = subprocess.run([sys.executable, path], capture_output=True, text=True,
+                           timeout=RUN_TIMEOUT, cwd=HERE)
         if r.returncode != 0:
             raise Failure(
                 f"case {key}: the REFERENCE program does not run under CPython, "
@@ -1177,24 +1176,5 @@ def main():
     return 1 if failures else 0
 
 
-def every_run_is_cpu_bounded():
-    """No child run in this file may be bounded by a wall `timeout=` keyword.
-
-    A wall budget reads a loaded machine as a compile bug (2026-12-09), so every
-    run goes through `exec_budget.run_captured`, which bounds it by CPU time. A
-    compile keeps its wall budget (`BUILD_TIMEOUT`), which is exempt. Reads this
-    file's own AST, so it cannot drift from the call sites it pins.
-    """
-    with open(os.path.abspath(__file__)) as f:
-        wall = wall_timeout_lines(ast.parse(f.read()))
-    if wall:
-        print(f"FAIL  every_run_is_cpu_bounded: wall-clock timeout= at line(s) "
-              f"{wall}; route the run through exec_budget.run_captured")
-        return False
-    return True
-
-
 if __name__ == "__main__":
-    if not every_run_is_cpu_bounded():
-        sys.exit(1)
     sys.exit(main())

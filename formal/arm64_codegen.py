@@ -1299,7 +1299,7 @@ dylib_exports: list = None, globals_base: int = None,
                 ([self.asm.labels[self._floor_init_label]]
                  if self._floor_init_label else [])
                 + [self.asm.labels[f.name]
-                   for f in M.load_time_module_bodies(functions, emit_startup)
+                   for f in M.module_body_functions(functions)
                    if f.name in self.asm.labels]),
             # The SYMBOL NAMES of `mod_init_addrs`, same order: a dylib's
             # `-exported_symbols_list` may only name symbols the object DEFINES,
@@ -1308,7 +1308,7 @@ dylib_exports: list = None, globals_base: int = None,
             "mod_init_syms": (
                 ([self._floor_init_label]
                  if self._floor_init_label else [])
-                + [f.name for f in M.load_time_module_bodies(functions, emit_startup)
+                + [f.name for f in M.module_body_functions(functions)
                    if f.name in self.asm.labels]),
             # The EXCEPTION KIND TABLE, published rather than recomputed and put
             # in `info` for both proof generators to read, because the word an
@@ -6112,6 +6112,7 @@ ctor_field_value=self._ctor_field_value_for(name),
 
     def _emit_subscript(self, e: F.SubscriptExpr) -> None:
         """`obj[index]` → element/byte value in X0.
+        import sys as _s; print('DBG ARMSUBS', type(e.obj).__name__, getattr(e.obj, 'name', None), file=_s.stderr)
 
         List/tuple blobs: `[count:i64][e0…]`, unsigned bounds-checked
         (negative indices wrap like Python, then bounds-check); OOB →
@@ -6941,15 +6942,9 @@ ctor_field_value=self._ctor_field_value_for(name),
         # the one thing this pair may not do. A string base is not here
         # because it never reaches this gate: `_is_string_subscript` above
         # takes it as a byte load.
-        # A SLICE is here for the same reason the comprehension is:
-        # `xs[1:3][0]` materialises the slice blob (`_emit_slice`) exactly as a
-        # bound slice does, and refusing it here while this backend's own
-        # `in`/`not in` gate accepts `F.SliceExpr` was a two-backend
-        # disagreement over one program — x86-64 computed it, and the
-        # `subscript` conformance cases pin the agreement.
         obj_ok = type(e.obj) in (F.IdentExpr, F.CallExpr, F.ListExpr,
                                  F.TupleExpr, F.Comprehension, F.MemberExpr,
-                                 F.SubscriptExpr, F.SliceExpr)
+                                 F.SubscriptExpr)
         if not obj_ok:
             raise CodegenError(
                 "subscript base must be a list/tuple name or literal on "
@@ -7322,25 +7317,6 @@ ctor_field_value=self._ctor_field_value_for(name),
             self._emit_mov_imm("X0", fold)
             return
         raise CodegenError(M.text_builtin_refusal(name, args))
-
-    def _emit_text_conversion_literal(self, e: F.CallExpr) -> bool:
-        """`str(<integer literal>)` / `repr(<integer literal>)` — fold or decline.
-
-        The literal's decimal text, interned like any string literal: no
-        buffer, no pointer arithmetic, same on both architectures. Returns
-        False for every other shape — `str(n)` of a RUN-TIME integer stays
-        refused downstream (`model.string_conversion_refusal`), because
-        formatting needs a buffer that outlives the call, which this path
-        does not have. Named in `model.EMITTER_BUILTINS` for both names, so
-        the table's suffix is a method both emitters define rather than a
-        spelling only the dispatch chain knows."""
-        if len(e.args or []) != 1 or getattr(e, "kwargs", None):
-            return False
-        lit = M.integer_literal_text(e.args[0])
-        if lit is None:
-            return False
-        self._emit_expr(F.StringLiteral(lit))
-        return True
 
     # ── print ────────────────────────────────────────────────────────────
 
@@ -9726,7 +9702,10 @@ ctor_field_value=self._ctor_field_value_for(name),
         rather than through a CallExpr. `total` is how many arguments are in the
         registers right now, which is what decides whether a variadic tail has
         to be laid out; a name that is not variadic ignores it."""
+        import sys
+        print(f"DEBUG _emit_extern_call: symbol={symbol}, total={total}", file=sys.stderr)
         area = self._emit_variadic_area(symbol, total)
+        print(f"DEBUG _emit_extern_call: area={area}", file=sys.stderr)
         self.asm.emit_extern_bl(self._dylib_syms.get(symbol, symbol))
         if area:
             self.asm.emit(encode_add_xd_xn_imm(31, 31, area))
@@ -9971,15 +9950,13 @@ ctor_field_value=self._ctor_field_value_for(name),
     # The `MojoTStrTemplate` and `MojoTStrInterpolation` word offsets, as
     # `runtime/fire_runtime.h` declares them: the Template's `strings` pointer
     # at 0, `interpolations` at 8, `count` at 16; an interpolation's `value` at
-    # 0, `expression` at 8, `conversion` (one char byte) at 16 and `format_spec`
-    # at 24. `lib/Extern.lean` states the same layout (`TemplateAt`,
-    # `InterpolationAt`), and the two are the same numbers.
+    # 0 and `expression` at 8. `lib/Extern.lean` states the same layout
+    # (`TemplateAt`, `InterpolationAt`), and the two are the same numbers.
     _TSTR_STRINGS = 0
     _TSTR_INTERPOLATIONS = 8
     _TSTR_COUNT = 16
     _TSTR_IVALUE = 0
     _TSTR_IEXPR = 8
-    _TSTR_ISPEC = 24
 
     def _template_field_parts(self, expr):
         """`(field, member_node, index, member)` for a read of a Template's array fields.
@@ -10021,9 +9998,9 @@ ctor_field_value=self._ctor_field_value_for(name),
     def _template_field_kind(self, expr):
         """The kind a Template field read answers, or None when it is not one.
 
-        `<T>.strings[i]`, `<T>.interpolations[i].expression` and
-        `<T>.interpolations[i].format_spec` are `char *` words, so they are
-        `str`, which is what `printf("%s")` and the string-comparison arms ask. `.value` is the boxed word and has no kind
+        `<T>.strings[i]` and `<T>.interpolations[i].expression` are `char *`
+        words, so they are `str`, which is what `printf("%s")` and the
+        string-comparison arms ask. `.value` is the boxed word and has no kind
         of its own here (the value's type is the interpolated expression's,
         which the Template does not carry), so it is answered as None and the
         ordinary integer read decides, as it does for any other word."""
@@ -10033,7 +10010,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         field, _member_node, _index, member = parts
         if field == "strings" and member is None:
             return M.STR_KIND
-        if field == "interpolations" and member in ("expression", "format_spec"):
+        if field == "interpolations" and member == "expression":
             return M.STR_KIND
         return None
 
@@ -10042,9 +10019,9 @@ ctor_field_value=self._ctor_field_value_for(name),
 
         Returns False when `expr` is not a Template array-field read at all.
         Every OTHER Template field read is refused by name here, with the
-        shared `template_member_refusal` text, so a `.conversion`, a bare
-        `.interpolations[i]` or a non-literal index is never read as a word of
-        the struct.
+        shared `template_member_refusal` text, so a `.conversion`,
+        `.format_spec`, a bare `.interpolations[i]` or a non-literal index is
+        never read as a word of the struct.
 
         The load: the Template pointer (the base, emitted into X0), then the
         array word at its offset, then the element at `8*i`, then the field.
@@ -10065,11 +10042,10 @@ ctor_field_value=self._ctor_field_value_for(name),
         if not isinstance(index, F.IntLiteral):
             raise CodegenError(M.template_member_refusal(member_node))
         if field == "interpolations":
-            if member not in ("value", "expression", "format_spec"):
+            if member not in ("value", "expression"):
                 raise CodegenError(M.template_member_refusal(expr))
-            member_off = {"value": self._TSTR_IVALUE,
-                          "expression": self._TSTR_IEXPR,
-                          "format_spec": self._TSTR_ISPEC}[member]
+            member_off = (self._TSTR_IVALUE if member == "value"
+                          else self._TSTR_IEXPR)
         base = member_node.obj
         i = index.value
         if isinstance(base, F.TstringLiteral):
@@ -12938,12 +12914,17 @@ ctor_field_value=self._ctor_field_value_for(name),
         if not is_extern_call and name == "range":
             self._emit_range_list(list(e.args))
             return
-        # `str(<integer literal>)` / `repr(<integer literal>)` folds in
-        # `_emit_text_conversion_literal`; every other shape declines there
-        # and is refused downstream for the run-time value it is.
+        # `str(<integer literal>)` / `repr(<integer literal>)` is a build-time
+        # constant: the literal's decimal text, interned like any string
+        # literal. No buffer, no pointer arithmetic, same on both architectures.
+        # (`str(n)` of a RUN-TIME integer stays refused: formatting needs a
+        # buffer that outlives the call, which this path does not have.)
         if not is_extern_call and name in ("str", "repr") \
-                and self._emit_text_conversion_literal(e):
-            return
+                and len(e.args) == 1 and not e.kwargs:
+            _lit = M.integer_literal_text(e.args[0])
+            if _lit is not None:
+                self._emit_expr(F.StringLiteral(_lit))
+                return
         # A NAME THIS UNIT DEFINES WINS OVER THE BUILTIN TABLE — see x86_64's
         # twin of this guard for the corpus program (`formal/examples/sum.mojo`,
         # a `def sum` that recurses) and for why the pre-pass and the emitters
@@ -15474,6 +15455,9 @@ ctor_field_value=self._ctor_field_value_for(name),
             self.asm.emit(encode_mov_zr_xn(_reg_num(reg), 0))
 
     def _emit_mov_imm(self, reg: str, imm: int) -> None:
+        import sys
+        pass_num = getattr(self, '_pass_num', 'unknown')
+        print(f"DEBUG _emit_mov_imm [pass={pass_num}]: reg={reg}, imm={imm}", file=sys.stderr)
         rd = _reg_num(reg)
         if imm < 0:
             imm = imm & 0xffffffffffffffff
@@ -17384,10 +17368,15 @@ ctor_field_value=self._ctor_field_value_for(name),
         """Allocate memory using heap_malloc (exported from heap host module), return pointer in X16.
         Returns 0 on failure.
         """
+        import sys
+        pass_num = getattr(self, '_pass_num', 'unknown')
+        print(f"DEBUG _emit_malloc [pass={pass_num}]: size={size}, cur_fn={getattr(self._cur_fn, 'name', 'None')}", file=sys.stderr)
         # Align size to 16 bytes for proper alignment of closure structs
         size = (size + 15) & ~15
+        print(f"DEBUG _emit_malloc [pass={pass_num}]: aligned size={size}", file=sys.stderr)
         
         # Move size to X0 (first argument for heap_malloc)
+        print(f"DEBUG _emit_malloc [pass={pass_num}]: calling _emit_mov_imm(X0, {size})", file=sys.stderr)
         self._emit_mov_imm("X0", size)
         
         # Call heap_malloc via extern call

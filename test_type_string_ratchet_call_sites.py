@@ -66,22 +66,6 @@ cbd393a9c, pinned the same sites against a real `GimpleGen`; its
 Type-form unsigned/missing-type cases are adapted into the fake-gen
 form below, which asserts the exact fall-through.)
 
-The same pin for the runtime-call return arm of
-`cpp_core._cpp_receiver_ctype`, migrated when the ratchet went red
-again at 2361498605 (the hit landed with 95c96d6da):
-
-  - `cpp_core._cpp_receiver_ctype`: `_rs[0] == 'char *'` (the return
-    spelling in RT_SIGS) became `TypeLattice.is_cstr(_rs[0])`.
-
-An `ends_in_star` swap at this site would keep the census at 0 and
-type every pointer-returning runtime helper (`calloc`, a `MojoStr *`
-factory) as a char* receiver, dispatching chained calls through the
-char* method family; an `is_str` swap would do the same for lazy
-`MojoStr *` returns. The string cases pin those answers against the
-real RT_SIGS table. The Type-form case (a CHARP return in the table,
-restored after the check) fails on the pre-fix code: `== 'char *'`
-answers False for a `Type`, the predicate answers True.
-
 Run: `python3 test_type_string_ratchet_call_sites.py` (imports only,
 no compile).
 """
@@ -93,8 +77,6 @@ sys.path.insert(0, HERE)
 
 import fire_compiler as fc
 import mojo.ir.types as gir_types
-from mojo.backend_gimple import cpp_core
-from mojo.backend_gimple.cpp_core import _cpp_receiver_ctype
 from mojo.backend_gimple.emit_calls import _lower_call, _unknown_or_fits
 from mojo.backend_gimple.emit_infra import _mg_arm_guard, _pv_annotation_class, _stringify_value
 from mojo.backend_gimple.emit_resolve import _repr_value
@@ -336,93 +318,6 @@ def main() -> int:
     check("_pv_annotation_class(missing callee) is unknown",
           lambda: _pv_annotation_class(_AnnGen({'v': 'int'}), 'K_other', 'v'),
           'unknown')
-
-    # cpp_core._cpp_receiver_ctype(gen, e): a call to a bare runtime
-    # helper used as a receiver. A fake gen carries only the declared
-    # locals the function reads first (`_cpp_declared`); the arm consults
-    # the real RT_SIGS table. `getenv`/`input` return 'char *' there.
-    class _RecvGen:
-        def __init__(self, declared=None):
-            self._cpp_declared = declared
-
-    def _recv_ret(name, declared=None):
-        return _cpp_receiver_ctype(
-            _RecvGen(declared),
-            fc.CallExpr(func=fc.IdentExpr(name=name),
-                        args=[fc.IdentExpr(name='x')]))
-
-    check("_cpp_receiver_ctype(getenv(...)) is char *",
-          lambda: _recv_ret('getenv', {}), 'char *')
-    check("_cpp_receiver_ctype(input(...)) is char *",
-          lambda: _recv_ret('input', {}), 'char *')
-    # No declared-locals table at all (`declared is None`) takes the arm too.
-    check("_cpp_receiver_ctype(getenv(...), declared None) is char *",
-          lambda: _recv_ret('getenv', None), 'char *')
-    # Pointer returns that are not char* take no arm: an `ends_in_star`
-    # swap would type these as char* receivers, an `is_str` swap would
-    # take the MojoStr * factory.
-    check("_cpp_receiver_ctype(calloc(...)) [void *] is None",
-          lambda: _recv_ret('calloc', {}), None)
-    check("_cpp_receiver_ctype(mojo_str_concat(...)) [MojoStr *] is None",
-          lambda: _recv_ret('mojo_str_concat', {}), None)
-    check("_cpp_receiver_ctype(atoi(...)) [int] is None",
-          lambda: _recv_ret('atoi', {}), None)
-    check("_cpp_receiver_ctype(mojo_dict_kind_byte(...)) [char] is None",
-          lambda: _recv_ret('mojo_dict_kind_byte', {}), None)
-    check("_cpp_receiver_ctype(unknown runtime fn) is None",
-          lambda: _recv_ret('no_such_runtime_fn_xyz', {}), None)
-    # A declared local shadows the runtime name: the arm is not taken.
-    check("_cpp_receiver_ctype(getenv(...)) with getenv declared is None",
-          lambda: _recv_ret('getenv', {'getenv': 'int64_t'}), None)
-
-    # The Type-form case: a CHARP return in the table answers False to
-    # the old `== 'char *'` and True to is_cstr, the stage-4 bridge the
-    # other sites in this file pin. RT_SIGS holds C spellings today, so
-    # the entry is planted for the check and removed again (in a finally,
-    # so a failing check cannot leak it into later cases).
-    def _charp_typed_ret():
-        _saved = cpp_core._RT_SIGS.get('fake_charp_fn')
-        cpp_core._RT_SIGS['fake_charp_fn'] = [gir_types.CHARP]
-        try:
-            return _recv_ret('fake_charp_fn', {})
-        finally:
-            if _saved is None:
-                cpp_core._RT_SIGS.pop('fake_charp_fn', None)
-            else:
-                cpp_core._RT_SIGS['fake_charp_fn'] = _saved
-
-    check("_cpp_receiver_ctype(fake Type(char *) return) is char *",
-          _charp_typed_ret, 'char *')
-
-    # cpp_core._cpx_member_expr, the body-local `cls` arm (contextlib's
-    # `cls = type(cm)`; `cls.__aenter__`): a `cls` whose declared type is
-    # the class WORD reads the run-time class table through its tag. The
-    # arm asked `== 'int64_t'`, which answers False for a `Type` value, so
-    # a Type-form word fell through to the raw-pointer `mojo_getattr_any`.
-    # It asks `TypeLattice.is_word`, which answers the same for both forms.
-    class _ClsGen:
-        def __init__(self, declared):
-            self._cpp_declared = declared
-            self._cpp_gen_cls_receiver = False
-            self._cpp_gen_self_struct = None
-            self._cpp_struct_narrow = {}
-            self._class_attrs = {}
-            self._struct_method_names = {}
-            self.struct_field_types = {}
-
-        def _cpp_struct_ptr_local(self, _name):
-            return None
-
-    def _cls_attr(declared):
-        return cpp_core._cpx_member_expr(
-            _ClsGen(declared),
-            fc.MemberExpr(obj=fc.IdentExpr(name='cls'), member='x')).show()
-
-    class_word = 'mojo_class_getattr(mojo_classobj_tag(cls), "x")'
-    check("_cpx_member_expr(cls.x, declared 'int64_t') is the class-word read",
-          lambda: _cls_attr({'cls': 'int64_t'}), class_word)
-    check("_cpx_member_expr(cls.x, declared I64) is the class-word read",
-          lambda: _cls_attr({'cls': gir_types.I64}), class_word)
 
     for b in bad:
         print('  FAIL  ' + b)

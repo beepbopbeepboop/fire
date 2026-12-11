@@ -12,7 +12,8 @@ bug doc's 2026-10-29 Status); the interpreter column passes today. Not
 registered in tools/suite.py for that reason.
 """
 import os
-from exec_budget import run_captured
+from exec_budget import RUN_TIMEOUT_S
+import subprocess
 import sys
 import tempfile
 
@@ -41,17 +42,9 @@ def main():
 '''
 
 
-# Child CPU budget for each run here. Measured 2026-12-11 on the healthy HEAD
-# tree: the `--jit` run (fire.py plus the gcc it spawns, summed over the tree)
-# burns 10.6 s of CPU and produces the full expected output, while the
-# interpreter run burns 0.14 s and `python3` 0.02 s. The default
-# RUN_CPU_BUDGET_S (10 s) would wedge that healthy run, so this is ~100x the
-# worst measured healthy case (1000 s). The global constant is unchanged.
-RUN_CPU_S = 1000
-
-
 def _run(cmd, path):
-    r = run_captured(cmd + [path], cpu_s=RUN_CPU_S)
+    r = subprocess.run(cmd + [path], capture_output=True, text=True,
+                       encoding='utf-8', errors='replace', timeout=RUN_TIMEOUT_S)
     return r.stdout.strip()
 
 

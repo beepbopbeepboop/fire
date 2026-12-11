@@ -54,7 +54,6 @@ import mojo.backend_gimple.emit_exprs as gex
 from mojo.middle.module_shared import (
     module_qualifier, builtin_module_constant, builtin_module_constant_names)
 from mojo.middle.funcs_shared import generator_home_spellings
-from mojo.middle.calls_shared import is_sys_audit_call
 
 # Sentinel for "this dict has no such key", so a caller can tell a key
 # that is ABSENT from one whose value happens to be falsy. Used by
@@ -194,18 +193,12 @@ def _cpp_as(ctype: str, expr) -> Ex:
     return _cpp_cast_ex(ctype, _paren_ex(_as_ex(expr)))
 
 
-def _cpp_short_circuit_bool(gen, node) -> int:
-    """Like `_eval_const_bool_state`, but implements REAL Python short-circuit
+def _cpp_short_circuit_bool(gen, node) -> bool | None:
+    """Like `_eval_const_bool`, but implements REAL Python short-circuit
     semantics for `and`/`or` at the top level, instead of requiring both
     operands to be independently foldable.
 
-    Returns the int tri-state (`comptime.CONST_TRUE` 1 / `CONST_FALSE` 0 /
-    `CONST_UNKNOWN` -1), never a `bool | None`: compiled, that spelling
-    collapses UNKNOWN into False and would take the else arm of a condition
-    nobody could decide. The `and`/`or` recursion stays in the tri-state too,
-    so no level of this function ever holds the collapsing spelling.
-
-    Used only by `_cps_if_stmt`'s dead-branch elimination (the
+    Used only by `_cpp_stmt`'s `IfStmt` dead-branch elimination (the
     generator/coroutine `.cpp` body path) to resolve guard idioms like
     `if sys.platform == 'win32' and self.file_type ==
     SomeEnum.WINDOWS_ONLY_MEMBER:` — `sys.platform` is a genuine
@@ -218,27 +211,26 @@ def _cpp_short_circuit_bool(gen, node) -> int:
     codegen doesn't thread into a generator's coroutine scope — see
     CODEGEN_generator_function_Lib_test_libregrtest_runtests)
     is irrelevant to the branch's real, correct-for-this-host truth
-    value. Returns CONST_TRUE/CONST_FALSE only when the ENTIRE condition
-    is decided this way; CONST_UNKNOWN otherwise (ordinary
-    runtime-dependent condition, or an `and`/`or` whose outcome genuinely
-    depends on an unresolvable operand) — callers must fall back to normal
-    codegen unchanged.
+    value. Returns True/False only when the ENTIRE condition is decided
+    this way; None otherwise (ordinary runtime-dependent condition, or
+    an `and`/`or` whose outcome genuinely depends on an unresolvable
+    operand) — callers must fall back to normal codegen unchanged.
     """
     if isinstance(node, gimple_ctypes.BinaryOp) and node.op == 'and':
         l = gen._cpp_short_circuit_bool(node.left)
-        if l == 0:
-            return 0  # CONST_FALSE: short-circuit, right operand never evaluated
-        if l == 1:
+        if l is False:
+            return False  # short-circuit: right operand never evaluated
+        if l is True:
             return gen._cpp_short_circuit_bool(node.right)
-        return -1
+        return None
     if isinstance(node, gimple_ctypes.BinaryOp) and node.op == 'or':
         l = gen._cpp_short_circuit_bool(node.left)
-        if l == 1:
-            return 1  # CONST_TRUE: short-circuit, right operand never evaluated
-        if l == 0:
+        if l is True:
+            return True  # short-circuit: right operand never evaluated
+        if l is False:
             return gen._cpp_short_circuit_bool(node.right)
-        return -1
-    return gen._eval_const_bool_state(node)
+        return None
+    return gen._eval_const_bool(node)
 
 
 def _cpp_in_link(gen, a: Ex, a_node, b: Ex, b_node, negate: bool) -> Ex:
@@ -1043,7 +1035,7 @@ def _cpp_receiver_ctype(gen, e):
         elif (isinstance(e.func, gimple_ctypes.IdentExpr)
                 and (declared is None or e.func.name not in declared)):
             _rs = _RT_SIGS.get(e.func.name)
-            if _rs is not None and gimple_ctypes.TypeLattice.is_cstr(_rs[0]):
+            if _rs is not None and _rs[0] == 'char *':
                 return 'char *'
     # `next(<tracked generator local>)` as a receiver (`next(lines).strip()`,
     # c_common/tables.py's read_table): the call's value IS that generator's
@@ -2489,148 +2481,10 @@ def _cpp_dyn_word_lambda(gen, fn_arg: str, parts: list) -> Ex:
     return lam
 
 
-# The `x.<member>(...)` spellings that read ONE SLOT out of a container whose
-# element kind the emitter may not know (see `_cpp_reads_unknown_kind_object`).
-_CPP_DYNAMIC_SLOT_READ_METHODS = ('pop', 'popleft', 'get', 'setdefault')
-
-
-def _cpp_holds_dynamic_slots(ct) -> bool:
-    """`ct` is a type whose slots this emitter reads at run time as BOXED words:
-    one of the boxed containers. A local of such a type has elements whose kind
-    — int, string, container, callable — is only known at run time.
-
-    The bare untyped word is deliberately NOT here: the only method read this
-    emitter lowers on a bare word is the list-only `pop()` (see
-    `_cpp_reads_unknown_kind_object`, which admits exactly that spelling via
-    `_cpp_list_word_names`); every other method read on one is stubbed to a
-    literal 0, and treating a stub as a value would make a later call through it
-    a call through address 0."""
-    return bool(ct) and (
-        gimple_ctypes.TypeLattice.is_list(ct)
-        or gimple_ctypes.TypeLattice.is_dict(ct)
-        or gimple_ctypes.TypeLattice.is_set(ct))
-
-
-def _cpp_reads_unknown_kind_object(gen, value) -> bool:
-    """`value` reads an object out of a container or instance whose slot kind this
-    emitter cannot name, so the local bound to it holds an object WORD of unknown
-    kind (`f = cbs.pop()`, `f = d.get(key)`, `f = arr[i]`, `f = cls.__aenter__`).
-
-    Every such read lowers to a runtime getter that yields a BOXED word
-    (`mojo_list_get_int`, `mojo_list_pop`, `mojo_dict_get_int`, the dynamic
-    attribute read), exactly the kind of value a callable-valued PARAMETER is.
-    `_cpp_object_word_locals` records the locals bound this way so a call
-    through one lowers as a dynamic call (`_cpp_callee_is_dynamic_word`).
-
-    A value the emitter CAN type is deliberately not this shape: `n = 1`,
-    `n = len(x)` and `n = a + b` are numbers, so a call through them keeps the
-    honest refusal instead of becoming a call through an integer word. Likewise
-    a slot the emitter knows to hold a string or a float (a `str` list's
-    element) is not admitted, and neither is a read whose own lowering is a
-    stub rather than a getter (see `_cpp_holds_dynamic_slots`)."""
-    if gen._cpp_declared is None:
-        return False
-
-    def _word_read():
-        # A slot whose kind the emitter CAN name (a `str`/`float` element of a
-        # list whose element type is tracked) is not an unknown-kind object.
-        ct = _cpp_expr_static_ctype(gen, value)
-        return ct is None or gimple_ctypes.TypeLattice.is_word(ct)
-
-    if isinstance(value, gimple_ctypes.SubscriptExpr):
-        return _cpp_holds_dynamic_slots(
-            _cpp_expr_static_ctype(gen, value.obj)) and _word_read()
-    if (isinstance(value, gimple_ctypes.CallExpr)
-            and isinstance(value.func, gimple_ctypes.MemberExpr)
-            and value.func.member in _CPP_DYNAMIC_SLOT_READ_METHODS):
-        _recv = _cpp_expr_static_ctype(gen, value.func.obj)
-        if _cpp_holds_dynamic_slots(_recv):
-            return _word_read()
-        # A WORD used through a list-only method (`f = cbs.pop()`): the body's
-        # own use of that method is what `_cpp_list_word_names` records, and the
-        # call lowers to the real `mojo_list_pop` on the pointer behind the word
-        # (see `_cpx_call_member`'s list-method arm), so the result is a boxed
-        # slot of unknown kind. Every other method on a bare word is stubbed,
-        # and its stub is not a value (see `_cpp_holds_dynamic_slots`).
-        return (value.func.member == 'pop'
-                and gimple_ctypes.TypeLattice.is_word(_recv)
-                and isinstance(value.func.obj, gimple_ctypes.IdentExpr)
-                and value.func.obj.name
-                    in (getattr(gen, '_cpp_list_word_names', None) or ())
-                and _word_read())
-    if isinstance(value, gimple_ctypes.MemberExpr):
-        # An attribute read off an object this emitter only knows as a word
-        # (`f = cls.__aenter__`, `f = wrapper.callback`): the read dispatches on
-        # the run-time object, so its kind is unknown. Off a known struct
-        # pointer the field's own declared type answers instead (`self.count`
-        # stays a number), so that receiver is excluded.
-        if not gimple_ctypes.TypeLattice.is_word(
-                _cpp_expr_static_ctype(gen, value.obj)):
-            return False
-        if isinstance(value.obj, gimple_ctypes.IdentExpr):
-            _struct = (getattr(gen, '_cpp_gen_self_struct', None)
-                       if value.obj.name in ('self', 'cls')
-                       else gen._cpp_struct_ptr_local(value.obj.name))
-            if _struct and value.member in (gen.struct_field_types.get(_struct) or {}):
-                return False
-        return _word_read()
-    return False
-
-
-def _cpp_callee_is_dynamic_word(gen, func) -> bool:
-    """`func` names a VALUE this unit holds as a bare word, so a call through it
-    is a dynamic call: the one admission test for `_cpp_dyn_call_expr`.
-
-    Two independent proofs:
-
-      - the callable-value sets this emitter records as it lowers parameters and
-        assignments (`_cpp_param_names`, `_cpp_word_locals`,
-        `_cpp_unpacked_call_words`), for a word OR `char *` slot. Kept for the
-        `char *` spelling: a callable word is always `int64_t` here, but a
-        `char *` parameter/local was already admitted and this is not the place
-        to narrow it.
-      - `_cpp_object_word_locals`: a DECLARED word local bound from a read whose
-        kind is only known at run time (`f = cbs.pop()`, `f = arr[i]`,
-        `f = cls.__aenter__` — see `_cpp_reads_unknown_kind_object`). Such a
-        call site is a call through a VALUE by construction: Python's own name
-        lookup found the local binding, so no module-level or imported function,
-        builtin or same-module struct constructor of that name can be the callee
-        here, and this emitter has no signature to type the call with. Its word
-        is an object of unknown kind, exactly like a callable-valued parameter's.
-
-    The second proof is deliberately a PROVENANCE record and not "any declared
-    word local": a word this emitter knows to be a NUMBER (`n = 1`, `n = len(x)`)
-    is not an object of unknown kind, and `mojo_dyn_call` would take the
-    plain-function-pointer route and call its bits — a wild call, not the
-    `TypeError` CPython raises. `test_await_callable_param.py`'s
-    `non_gate_callee_still_refused` pins that distinction.
-
-    An IdentExpr that is NOT one of these is left to the ordinary callee
-    resolution (module/imported functions, generators, async units, builtins,
-    struct constructors, `std::function`-typed callable locals)."""
-    if not isinstance(func, gimple_ctypes.IdentExpr):
-        return False
-    if gen._cpp_declared is None:
-        return False
-    name = func.name
-    decl = gen._cpp_declared.get(name)
-    if gimple_ctypes.TypeLattice.is_word(decl):
-        return (name in getattr(gen, '_cpp_object_word_locals', ())
-                or name in getattr(gen, '_cpp_param_names', ())
-                or name in getattr(gen, '_cpp_word_locals', ())
-                or name in getattr(gen, '_cpp_unpacked_call_words', ()))
-    return bool(gimple_ctypes.TypeLattice.is_cstr(decl)) and (
-        name in getattr(gen, '_cpp_param_names', ())
-        or name in getattr(gen, '_cpp_word_locals', ())
-        or name in getattr(gen, '_cpp_unpacked_call_words', ()))
-
-
 def _cpp_dyn_call_expr(gen, e):
-    """A call through a VALUE this unit holds as a bare word — a callable-valued
-    parameter (`onempty(items)`, `_walk(root)`, `get_files(root, suffix=suffix)`,
-    `_walk(*a, walk=_files, **k)`) or a declared word local bound at run time
-    (`f = cbs.pop(); f(x)`, `f(*args)`, `await f(x)`) — or None when `e` is not
-    that shape (see `_cpp_callee_is_dynamic_word`).
+    """A call through a PARAMETER that holds a callable as a bare word
+    (`onempty(items)`, `_walk(root)`, `get_files(root, suffix=suffix)`,
+    `_walk(*a, walk=_files, **k)`), or None when `e` is not that shape.
 
     The callee is whatever the caller passed, so nothing here knows its
     signature or its return type. The call is packed into a positional
@@ -2651,7 +2505,12 @@ def _cpp_dyn_call_expr(gen, e):
     pointer) can refuse it (`mojo_dyn_call`) instead of reading garbage, while
     a registered generator signature (`mojo_gen_sig_register`) routes it to a
     float register. A `*x` / `**x` spread cannot be a double."""
-    if not _cpp_callee_is_dynamic_word(gen, e.func):
+    if not (isinstance(e.func, gimple_ctypes.IdentExpr)
+            and gen._cpp_declared is not None
+            and gimple_ctypes.TypeLattice.is_word_or_cstr(gen._cpp_declared.get(e.func.name))
+            and (e.func.name in getattr(gen, '_cpp_param_names', ())
+                 or e.func.name in getattr(gen, '_cpp_word_locals', ())
+                 or e.func.name in getattr(gen, '_cpp_unpacked_call_words', ()))):
         return None
     _fname = e.func.name
     # A string argument is packed STRING-kinded below (`mojo_list_append_str`
@@ -3235,21 +3094,15 @@ def _cpp_is_struct_pointer_elem(gen, el) -> bool:
 
 def _cpp_typed_list_elem(gen, el):
     """One NON-literal element of a flat list literal -> `(kind, expr)`. The
-    element's scalar ctype picks its accessor (`char *` -> str, `double` ->
-    flt, `int64_t`/`_Bool` -> the int64_t box). The ctype is answered in the
-    same order the rest of the coroutine body uses: the inferred ctype, then
-    `_cpp_receiver_ctype` and `_cpp_expr_static_ctype` (the pair
-    `_cpp_dyn_call_expr` uses for "no scalar kind known"). An element that
-    still has no kind — an attribute read off an untyped parameter
-    (`exc.__traceback__`), say — takes the boxed int64_t word, the same
-    default `_cpp_container_literal_init` gives an unresolvable element. The
-    word is lossless here: the runtime stores the value's bits unchanged and
-    records the slot's kind, so a consumer that reads the slot with its own
-    accessor sees the bits its declared type expects. A string or double is
-    NEVER guessed from nothing; only a ctype the body actually answers picks
-    one of those accessors. A dict/set element has no flat representation
-    here and refuses. Nested list/tuple and struct-pointer elements never
-    reach this point (`_cpp_list_literal_arg_expr` boxes those)."""
+    element's inferred scalar ctype picks its accessor (`char *` -> str,
+    `double` -> flt, `int64_t`/`_Bool` -> the int64_t box). An element whose
+    kind cannot be inferred REFUSES: at a call-argument position nothing
+    later re-types the box, so defaulting it to int64_t would hand a string
+    to an integer accessor. (The statement-level `_cpp_container_literal_init`
+    keeps its int64_t default; a container-typed local is re-typed by its
+    own uses.) A dict/set element has no flat representation here and
+    refuses. Nested list/tuple and struct-pointer elements never reach this
+    point (`_cpp_list_literal_arg_expr` boxes those)."""
     if isinstance(el, (gimple_ctypes.DictExpr, gimple_ctypes.SetExpr)):
         raise gimple_exprtypes._UnsupportedGeneratorShape(
             "a nested dict/set literal has no representation as a list "
@@ -3258,10 +3111,10 @@ def _cpp_typed_list_elem(gen, el):
         el, gen._cpp_declared, getattr(gen, '_cpp_gen_self_fields', None),
         gen._async_api)
     if ct is None:
-        ct = _cpp_receiver_ctype(gen, el) or _cpp_expr_static_ctype(gen, el)
+        raise gimple_exprtypes._UnsupportedGeneratorShape(
+            "an element of a list-literal argument of a compiled-generator "
+            "call has a value kind that cannot be resolved in a coroutine body")
     ev = gen._cpp_expr(el)
-    if ct is None:
-        return ('int', f"(int64_t)({ev})")
     if gimple_ctypes.TypeLattice.is_cstr(ct):
         return ('str', f"(char *)({ev})")
     if gimple_ctypes.TypeLattice.is_double(ct):
@@ -4193,7 +4046,7 @@ def _cpx_member_expr(gen, e) -> Ex:
     # member access on the int64_t (invalid C++) and never the struct's tag.
     if (isinstance(e.obj, gimple_ctypes.IdentExpr) and e.obj.name == 'cls'
             and gen._cpp_declared is not None
-            and gimple_ctypes.TypeLattice.is_word(gen._cpp_declared.get('cls'))):
+            and gen._cpp_declared.get('cls') == 'int64_t'):
         return _cpp_call_ex('mojo_class_getattr', [
             _cpp_call_ex('mojo_classobj_tag', ['cls']),
             f'"{gimple_ctypes._safe_field(e.member)}"'])
@@ -4618,15 +4471,6 @@ def _cpx_binary_op(gen, e) -> Ex:
                 return True
             if isinstance(node, gimple_ctypes.IdentExpr) and gen._cpp_declared is not None:
                 return gimple_ctypes.TypeLattice.is_cstr(gen._cpp_declared.get(node.name))
-            # `row[0]` of a LIST local whose element is recorded as str (a
-            # tuple row's str slot, `e[0] + pat` over a call's rows): the
-            # subscript read goes through `mojo_list_get_str`, so it is a char*.
-            if (isinstance(node, gimple_ctypes.SubscriptExpr)
-                    and isinstance(node.obj, gimple_ctypes.IdentExpr)
-                    and gen._cpp_declared is not None
-                    and gimple_ctypes.TypeLattice.is_list(gen._cpp_declared.get(node.obj.name))):
-                return gimple_ctypes.TypeLattice.is_cstr(
-                    (getattr(gen, '_cpp_list_local_elem_types', None) or {}).get(node.obj.name))
             # A slice/subscript of a string (`path[:-len('.dylib')]`,
             # dyld.py's `_inject`) or a call whose trusted module
             # return type is char* (`int64_t_basename(p)`) also
@@ -5059,28 +4903,6 @@ def _cpx_walrus(gen, e) -> Ex:
     return _assign_ex(gen._cpp_expr(e.left), val)
 
 
-def _cpp_sys_exception_word(gen) -> Ex:
-    """`sys.exception()` in a compiled coroutine body: the handled exception's
-    WORD, as an int64_t.
-
-    The word is the one the innermost enclosing `except ... as e:` handler
-    binds `e` to (`char *e = <caught>.msg`, see cpp_async's
-    _cpp_except_handler_body), so `sys.exception() is e` holds inside that
-    handler, exactly as CPython's does. `_cpp_reraise_stack` names that
-    handler's caught copy: it is pushed for the duration of each handler body
-    and nothing else, so its top IS the handled exception. With no handler
-    active, CPython's answer is None, which this model represents as 0.
-
-    Known limit (the exception model, not this call): a handled exception's
-    word is its message pointer, so two live exceptions sharing one message
-    literal compare equal. That is the same identity the handler's own `e`
-    has in this model, so `sys.exception()` agrees with it."""
-    stack = gen._cpp_reraise_stack
-    if not stack:
-        return ex_text('(int64_t)0')
-    return ex_text(f"(int64_t)(intptr_t)({stack[-1]}.msg)")
-
-
 def _cpx_call_member(gen, e) -> Ex:
     """The MemberExpr-callee arm of _cpx_call_expr (extracted, unchanged body).
 
@@ -5205,37 +5027,6 @@ def _cpx_call_member(gen, e) -> Ex:
             return _cpp_call_ex(f"std::{e.func.member}", [f"(double)({a[0]})"])
         if e.func.member == 'isclose' and len(a) >= 2:
             return (ex_bin(_cpp_call_ex('std::abs', [f"(double)({a[0]}) - (double)({a[1]})"]), '<', ex_text('1e-9')))
-    # `sys.<member>(...)`: `sys` is the module global, which this body model
-    # stubs as the int64_t `0` (see the `sys.stderr` elision in the
-    # assignment lowering). Left to the generic `{obj}.{member}(...)`
-    # fallback below, it emitted `(int64_t)0.exception()`, which is not C++
-    # at all. Only the members lowered here are supported; any other
-    # `sys.<member>()` call refuses the whole generator honestly rather than
-    # emitting a member call on the stub. A local named `sys` is the user's
-    # own value and is left to the generic path.
-    if (isinstance(e.func.obj, gimple_ctypes.IdentExpr) and e.func.obj.name == 'sys'
-            and not (gen._cpp_declared and 'sys' in gen._cpp_declared)):
-        # `sys.audit(event, *args)`: the same no-op the ordinary path lowers
-        # (calls_shared.is_sys_audit_call owns the rule). Arguments are
-        # evaluated for their side effects, then the call yields 0.
-        if is_sys_audit_call(e.func, sys_bound=True) and not e.kwargs:
-            _parts = [f"(void)({gen._cpp_expr(x)})" for x in e.args]
-            return ex_text('(' + ', '.join(_parts + ['(int64_t)0']) + ')')
-        if e.func.member == 'exception' and not e.args and not e.kwargs:
-            return _cpp_sys_exception_word(gen)
-        # `sys.audit(event, *args)`: this runtime installs no audit hooks, so
-        # raising an event has no observable effect and the call yields None
-        # (0). Its arguments are still evaluated, in order, for their side
-        # effects and errors -- the same lowering the GIMPLE path gives it in
-        # emit_calls.py's `sys.audit` branch. A `*seq` argument has no fixed
-        # slot count to evaluate here, so that shape stays a refusal.
-        if (e.func.member == 'audit' and e.args and not e.kwargs
-                and not any(gimple_ctypes.is_star_spread(a) for a in e.args)):
-            _parts = [f"(void)({gen._cpp_expr(a)})" for a in e.args]
-            return ex_text('(' + ', '.join(_parts) + ', (int64_t)0)')
-        raise gimple_exprtypes._UnsupportedGeneratorShape(
-            f"sys.{e.func.member}(...) is not supported in a compiled "
-            "generator/coroutine body (only sys.exception() is lowered)")
     # self.method(...) / <struct-ptr local>.method(...) — this
     # codegen's structs are plain C structs with no real C++
     # member functions (only field layout is re-emitted into
@@ -5392,17 +5183,6 @@ def _cpx_call_member(gen, e) -> Ex:
     # lvalue expression) rather than a bare local name.
     if isinstance(e.func.obj, gimple_ctypes.MemberExpr):
         _mcont_ct = _cpp_receiver_ctype(gen, e.func.obj)
-        if _mcont_ct is None:
-            # `_cpp_receiver_ctype` is the older, narrower receiver typer: it
-            # resolves `self.<field>`/`cls.<attr>`/`ClassName.<attr>` and a
-            # struct-pointer LOCAL, but not every field read the wider
-            # `_cpp_expr_static_ctype` can type. Ask it before calling the
-            # receiver unknown — otherwise the container-method lowering
-            # below misses a receiver whose type this emitter does know, and
-            # the call falls through to invalid C++ member-call syntax
-            # (`((S *)(intptr_t)(s))->cbs.pop()`, g++: "request for member
-            # 'pop' in ..., which is of pointer type 'MojoList*'").
-            _mcont_ct = _cpp_expr_static_ctype(gen, e.func.obj)
         if (gimple_ctypes.TypeLattice.is_set(_mcont_ct) or gimple_ctypes.TypeLattice.is_dict(_mcont_ct) or gimple_ctypes.TypeLattice.is_list(_mcont_ct)):
             _mobj = gen._cpp_expr(e.func.obj)
             if gimple_ctypes.TypeLattice.is_list(_mcont_ct) and e.func.member == 'append' and len(e.args) == 1:
@@ -5425,36 +5205,6 @@ def _cpx_call_member(gen, e) -> Ex:
                 if gimple_ctypes.TypeLattice.is_cstr(_avct):
                     return _paren_ex(_cpp_comma_ex(_cpp_call_ex('mojo_set_add_str', [_cpp_as('MojoSet *', _mobj), f"(char *)({_a})"]), ex_text('0')))
                 return _paren_ex(_cpp_comma_ex(_cpp_call_ex('mojo_set_add_int', [_cpp_as('MojoSet *', _mobj), f"(int64_t)({_a})"]), ex_text('0')))
-            if gimple_ctypes.TypeLattice.is_list(_mcont_ct) and e.func.member == 'pop' and len(e.args) <= 1:
-                # `self.<field>.pop()` / `.pop(i)` — the MemberExpr-receiver
-                # sibling of the list-local `pop` arm above. Without it the
-                # call fell through to the generic member-call emission
-                # (`((S *)(intptr_t)(self))->cbs.pop()`), which is not C++
-                # at all on a `MojoList *` — the runtime pointer type has no
-                # member functions. Real: CPython's contextlib
-                # AsyncExitStack.__aexit__ does `is_sync, cb =
-                # self._exit_callbacks.pop()`.
-                if e.args:
-                    return _cpp_call_ex("mojo_list_pop_at", [_cpp_as('MojoList *', _mobj), f"(int64_t)({gen._cpp_expr(e.args[0])})"])
-                return _cpp_call_ex("mojo_list_pop", [_cpp_as('MojoList *', _mobj)])
-            if (gimple_ctypes.TypeLattice.is_list(_mcont_ct) and e.func.member == 'extend'
-                    and len(e.args) == 1 and not e.kwargs):
-                # The MemberExpr-receiver twin of the list-local `extend`
-                # arm above: a literal argument becomes the sequence of its
-                # own `.append`s, any other iterable falls through unchanged.
-                _mext = e.args[0]
-                if isinstance(_mext, (gimple_ctypes.ListExpr, gimple_ctypes.TupleExpr)):
-                    _mext_elts = list(getattr(_mext, 'elements', None) or [])
-                    if not any(isinstance(_x, gimple_ctypes.UnaryOp) and _x.op == '*'
-                               for _x in _mext_elts):
-                        _mext_calls = [
-                            gen._cpp_expr(gimple_ctypes.CallExpr(
-                                func=gimple_ctypes.MemberExpr(
-                                    obj=e.func.obj, member='append',
-                                    line=e.line, col=e.col),
-                                args=[_x], line=e.line, col=e.col))
-                            for _x in _mext_elts]
-                        return ex_text('(' + ', '.join(_mext_calls + ['0']) + ')')
             if e.func.member == 'clear' and not e.args:
                 if gimple_ctypes.TypeLattice.is_list(_mcont_ct):
                     return _paren_ex(_cpp_comma_ex(_cpp_call_ex('mojo_list_clear', [_cpp_as('MojoList *', _mobj)]), ex_text('0')))
@@ -5936,134 +5686,6 @@ def _cpx_call_member(gen, e) -> Ex:
             gimple_ctypes._debug_note('stubbed operation',
                         'generator-body .close() on opaque handle')
             return ex_text('0')
-    # An UNTYPED PARAMETER receiver (`async def use(h): h.make(True)`).
-    # Its declared ctype is the int64_t word, so the opaque-scalar stub
-    # below would answer `(int64_t)(0)`: a null object, silently, and an
-    # `async with` on it then runs __aenter__/__aexit__ against 0. Resolve
-    # the method by its UNIQUE OWNER -- the one compiled struct that defines
-    # `member` -- exactly as a typed receiver lowers (`Owner_member(...)`).
-    # Two or more owners are refused with the reason named, and so is an
-    # owner whose method is a generator/async method (it needs coroutine
-    # construction, which an untyped receiver cannot supply). NO owner in
-    # this unit dispatches at run time (below). Never a 0.
-    if (isinstance(e.func.obj, gimple_ctypes.IdentExpr)
-            and e.func.obj.name in (getattr(gen, '_cpp_param_names', None) or ())
-            and gen._cpp_declared is not None
-            and gimple_ctypes.TypeLattice.is_number_scalar(gen._cpp_declared.get(e.func.obj.name))):
-        _u_owners = sorted(_s for _s, _names in gen._struct_method_names.items()
-                           if e.func.member in _names)
-        if len(_u_owners) > 1:
-            raise gimple_exprtypes._UnsupportedGeneratorShape(
-                f"`{e.func.obj.name}.{e.func.member}(...)`: the receiver is an "
-                f"untyped parameter and {len(_u_owners)} compiled classes define "
-                f"`{e.func.member}` ({', '.join(_u_owners)}), so its owner is "
-                "ambiguous; refused rather than lowered to a null object")
-        if len(_u_owners) == 1:
-            _u_owner = _u_owners[0]
-            _u_async = gimple_exprtypes.resolve_async_method_api(
-                getattr(gen, '_async_api', {}) or {}, e.func.member, f"{_u_owner} *")
-            if (e.func.member in gen._struct_generator_method_names.get(_u_owner, ())
-                    or _u_async is not None):
-                raise gimple_exprtypes._UnsupportedGeneratorShape(
-                    f"`{e.func.obj.name}.{e.func.member}(...)`: the receiver is an "
-                    f"untyped parameter and its unique owner `{_u_owner}` defines "
-                    f"`{e.func.member}` as a generator/async method, which needs "
-                    "coroutine construction an untyped receiver cannot supply")
-            # The owner's struct layout must reach this .cpp unit, or the
-            # `Owner *` receiver cast and the call have no declared type.
-            # Same set a field-reached struct pointer registers in (see
-            # the `_cpp_param_struct_names` add for a field's pointer type).
-            gen._cpp_param_struct_names.add(_u_owner)
-            _u_args = [gen._cpp_expr(a) for a in e.args]
-            _u_sym = gen._struct_method_csym(_u_owner, e.func.member, '')
-            gen._cpp_struct_method_refs.add((_u_owner, e.func.member))
-            _cpp_note_dynamic_word_args(gen, _u_owner, e.func.member, e.args)
-            _u_bare = f"{_u_owner}_{gimple_ctypes._safe_name(e.func.member)}"
-            _u_packed = _cpp_variadic_method_call_args(
-                gen, e, _u_sym, _u_bare, f"{_u_owner}_{e.func.member}", _u_args)
-            if _u_packed is not None:
-                _u_args = _u_packed
-            else:
-                _u_args = _cpp_pad_struct_method_call_args(
-                    gen, _u_sym, _u_bare, _u_args)
-            if f"{_u_owner}_{e.func.member}" in gen._static_methods:
-                return _cpp_call_ex(_u_sym, list(_u_args))   # a staticmethod takes no receiver
-            _u_recv = f"({_u_owner} *)(intptr_t)({gen._cpp_expr(e.func.obj)})"
-            return _cpp_call_ex(_u_sym, [_u_recv] + list(_u_args))
-        if not _u_owners:
-            # No compiled class in this unit defines `member`: the receiver's
-            # class is another unit's, or a run-time class, so there is no
-            # owner symbol to call and the opaque-scalar stub below would
-            # answer a silent 0. Dispatch at run time exactly as the ordinary
-            # GIMPLE path does for the same shape (`def plain(h): return
-            # h.make(True)` lowers to a getattr + `mojo_maybe_bound_call_N`;
-            # emit_methods._lmc_dyn_object_call): `mojo_getattr_any` is that
-            # lookup's cross-unit spelling -- every unit registers its per-tag
-            # dispatcher with the runtime, and a method arm answers with a
-            # `MojoBoundMethod *` binding this receiver (`mojo_getattr_any`'s
-            # own docstring, and its use for a member read off a word above) --
-            # and `mojo_maybe_bound_call_N` re-supplies the bound receiver. A
-            # word that is no object raises the AttributeError CPython raises,
-            # never a null manager. Shapes that helper cannot carry are
-            # refused with the reason named rather than lowered to a wrong
-            # call: keyword arguments (the `_kw_` twin threads a dict only to
-            # a variadic callee; an ordinary method would silently lose the
-            # binding), `*`/`**` spreads (no static arity for the helper), more
-            # than 8 positional arguments (the helper family's ceiling -- the
-            # ordinary path's own gate), and a statically-double argument
-            # (it would travel truncated to int64_t).
-            _u_what = f"`{e.func.obj.name}.{e.func.member}(...)`"
-            if getattr(e, 'kwargs', None):
-                raise gimple_exprtypes._UnsupportedGeneratorShape(
-                    f"{_u_what}: the receiver is an untyped parameter with no "
-                    f"compiled owner defining `{e.func.member}`, and run-time "
-                    "dynamic dispatch cannot bind keyword arguments to an "
-                    "ordinary method by name; refused rather than lowered "
-                    "to a null object")
-            if len(e.args) > 8:
-                raise gimple_exprtypes._UnsupportedGeneratorShape(
-                    f"{_u_what}: the receiver is an untyped parameter with no "
-                    f"compiled owner defining `{e.func.member}`, and run-time "
-                    f"dynamic dispatch carries at most 8 positional arguments "
-                    f"({len(e.args)} given); refused rather than lowered to "
-                    "a null object")
-            _u_dyn_args = []
-            for _u_a in e.args:
-                if (isinstance(_u_a, gimple_ctypes.UnaryOp)
-                        and _u_a.op in ('*', '**')):
-                    raise gimple_exprtypes._UnsupportedGeneratorShape(
-                        f"{_u_what}: the receiver is an untyped parameter "
-                        f"with no compiled owner defining `{e.func.member}`, "
-                        "and run-time dynamic dispatch cannot carry a "
-                        "`*`/`**` spread (no static arity); refused rather "
-                        "than lowered to a null object")
-                _u_act = _cpp_receiver_ctype(gen, _u_a)
-                if _u_act is None:
-                    _u_act = _cpp_expr_static_ctype(gen, _u_a)
-                if (gimple_ctypes.TypeLattice.is_double(_u_act)
-                        or gimple_ctypes.TypeLattice.is_c_float(_u_act)
-                        or isinstance(_u_a, gimple_ctypes.FloatLiteral)
-                        or (isinstance(_u_a, gimple_ctypes.UnaryOp)
-                            and isinstance(_u_a.operand,
-                                           gimple_ctypes.FloatLiteral))):
-                    raise gimple_exprtypes._UnsupportedGeneratorShape(
-                        f"{_u_what}: the receiver is an untyped parameter "
-                        f"with no compiled owner defining `{e.func.member}`, "
-                        "and run-time dynamic dispatch carries its arguments "
-                        "as int64_t words, so a double argument would arrive "
-                        "truncated; refused rather than lowered to a null "
-                        "object")
-                _u_atxt = ('0' if isinstance(_u_a, gimple_ctypes.NoneLiteral)
-                           else gen._cpp_expr(_u_a))
-                _u_dyn_args.append(f"(int64_t)(intptr_t)({_u_atxt})")
-            _u_fn = _cpp_call_ex('mojo_getattr_any', [
-                f"(void *)(intptr_t)({gen._cpp_expr(e.func.obj)})",
-                f'(char *)"{e.func.member}"'])
-            return _cpp_call_ex(
-                f'mojo_maybe_bound_call_{len(_u_dyn_args)}',
-                [_cpp_cast_ex('void *',
-                              _cpp_cast_ex('intptr_t', _paren_ex(_u_fn)))]
-                + _u_dyn_args)
     # A member call on a DECLARED local whose ctype is a plain
     # scalar (`root_logger = logging.getLogger()` — the module-
     # call elision already typed `root_logger` int64_t and
@@ -6146,13 +5768,6 @@ def _cpp_nested_helper_call_args(gen, fname, e, args) -> list:
                 "enclosing def runs, which a call in a compiled "
                 "generator/coroutine body cannot reproduce")
         out.append(_cpp_call_arg_expr(gen, dflt))
-    # Captured enclosing locals (read-only, see `_cpp_compile_nested_sync_
-    # helpers`) ride as trailing parameters: pass each one's CURRENT value,
-    # read here in the enclosing body's own scope. That is Python's late-
-    # binding read of a closure cell, and exact because the helper only
-    # admits a capture the enclosing body binds once.
-    for cap in (getattr(gen, '_cpp_nested_helper_captures', None) or {}).get(fname, ()):
-        out.append(_cpp_call_arg_expr(gen, gimple_ctypes.IdentExpr(cap)))
     return out
 
 
@@ -6462,31 +6077,6 @@ def _cpx_call_ident(gen, e) -> Ex:
         raise gimple_exprtypes._UnsupportedGeneratorShape(
             f"getattr() with {len(e.args)} arguments is not a "
             "supported compiled generator/coroutine shape")
-    if fname == 'type' and len(e.args) == 1 \
-            and not gen._locally_binds_name('type'):
-        # `type(x)` — the CLASS WORD of `x`, the same answer the ordinary
-        # (non-coroutine) path's one-argument `type` arm gives (see
-        # emit_calls.py's `fname_raw == 'type' and len(node.args) == 1`
-        # case): the runtime's word is either a run-time class, an instance
-        # of one, or a plain word/struct pointer, and `mojo_type_of` is the
-        # accessor written for exactly that question (a class answers its
-        # metaclass, an instance its class handle, anything else its leading
-        # struct type tag). `mojo_read_type_tag_safe` is the older
-        # struct-tag-only answer, kept for the case where no run-time class
-        # exists at all — the same gate the plain path uses, so the two
-        # paths cannot disagree about which word `type(x)` produces.
-        #
-        # No new representation: the result is an int64_t class word, which
-        # is what a `cls` local already holds elsewhere in this emitter
-        # (part1 of this bug: a body-local `cls.<attr>` reads it through
-        # `mojo_class_getattr(mojo_classobj_tag(cls), "<attr>")`).
-        # Real shape: CPython's Lib/contextlib.py
-        # `AsyncExitStack.enter_async_context` does `cls = type(cm)` and
-        # then reads `cls.__aenter__`/`cls.__aexit__`.
-        _type_arg_w = _cpp_cast_ex('int64_t', _paren_ex(args[0]))
-        if getattr(gen, '_rt_classes_made', False):
-            return _cpp_call_ex('mojo_type_of', [_type_arg_w])
-        return _cpp_call_ex('mojo_read_type_tag_safe', [_type_arg_w])
     if fname == 'range' and not gen._locally_binds_name('range'):
         # range(stop) / range(start, stop) / range(start, stop,
         # step) → the runtime's range object (iterated by the
@@ -8924,17 +8514,9 @@ def _cpx_await_expr(gen, e) -> Ex:
     # (exprtypes._async_quick_eligible's MemberExpr arm).
     if (isinstance(target, gimple_ctypes.CallExpr)
             and isinstance(target.func, gimple_ctypes.MemberExpr)):
-        # `self` is declared as the coroutine's int64_t word, so the
-        # receiver's struct comes from the unit's own owning struct
-        # (`_cpp_gen_self_struct`, set by _gen_cpp_async_unit for a method).
-        # Without it a bare `self` types as None and two classes that each
-        # define the method make the unqualified lookup ambiguous (contextlib
-        # AsyncExitStack.aclose -> `await self.__aexit__(...)`).
         _m_recv_ct = gimple_exprtypes._infer_simple_expr_ctype(
             target.func.obj, gen._cpp_declared, getattr(gen, '_cpp_gen_self_fields', None),
-            gen._async_api, known_structs=frozenset(gen.struct_field_types.keys()),
-            self_struct_ctype=(f"{gen._cpp_gen_self_struct} *"
-                               if getattr(gen, '_cpp_gen_self_struct', None) else None))
+            gen._async_api, known_structs=frozenset(gen.struct_field_types.keys()))
         _m_api = gimple_exprtypes.resolve_async_method_api(
             getattr(gen, '_async_api', {}) or {}, target.func.member, _m_recv_ct)
         if _m_api is not None:
@@ -10403,23 +9985,12 @@ def _cps_assign_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
         # it is cached into a fresh local first, unlike the
         # `_tup_is_list_val` cases above which re-format `_tup_val`.
         _boxed_names = getattr(gen, '_cpp_boxed_tuple_names', None)
-        # The receiver of the `pop` is either a declared list LOCAL
-        # (`stack.pop()`) or a list-typed MEMBER read (`self._exit_callbacks
-        # .pop()`, CPython contextlib AsyncExitStack.__aexit__). Both lower to
-        # `mojo_list_pop`, and both return one boxed row whose slots are read
-        # back below. Without the member spelling this shape was classed
-        # `_tup_is_unresolved_call`, which emits the call for side effects and
-        # then binds EVERY target to a literal 0 — a silently wrong body
-        # (contextlib's `cb` would be address 0).
         _tup_is_pop = (isinstance(s.value, gimple_ctypes.CallExpr)
             and isinstance(s.value.func, gimple_ctypes.MemberExpr)
             and s.value.func.member == 'pop'
-            and ((isinstance(s.value.func.obj, gimple_ctypes.IdentExpr)
-                  and gen._cpp_declared is not None
-                  and gimple_ctypes.TypeLattice.is_list(gen._cpp_declared.get(s.value.func.obj.name)))
-                 or (isinstance(s.value.func.obj, gimple_ctypes.MemberExpr)
-                     and gimple_ctypes.TypeLattice.is_list(
-                         _cpp_expr_static_ctype(gen, s.value.func.obj)))))
+            and isinstance(s.value.func.obj, gimple_ctypes.IdentExpr)
+            and gen._cpp_declared is not None
+            and gimple_ctypes.TypeLattice.is_list(gen._cpp_declared.get(s.value.func.obj.name)))
         _tup_is_boxed_ident = (isinstance(s.value, gimple_ctypes.IdentExpr)
             and _boxed_names is not None and s.value.name in _boxed_names)
         # A call to a name this codegen has no real signature for
@@ -10461,19 +10032,6 @@ def _cps_assign_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
                     lines.append(_cpp_ir_line(indent, 'decl', f"int64_t {el.name}"))
                 if _boxed_names is not None:
                     _boxed_names.add(el.name)
-                # A word read out of a popped/boxed row has no static kind:
-                # it may be a CALLABLE (`is_sync, cb =
-                # self._exit_callbacks.pop()`, then `cb(*exc_details)` /
-                # `await cb(*exc_details)` in CPython's contextlib
-                # AsyncExitStack.__aexit__), so a call through it is a
-                # dynamic call. This is the same provenance record the
-                # `_tup_is_list_call` arm below makes for a module function's
-                # returned tuple; without it here, `cb` is a declared
-                # int64_t that no dynamic-call gate has a record for, and a
-                # `*`-splat call through it is refused ("a `*`/`**`-unpack
-                # call argument is not supported") instead of lowered through
-                # `_cpp_dyn_call_expr`'s run-time packing.
-                gen._cpp_unpacked_call_words.add(el.name)
                 lines.append(_cpp_assign_line(
                     ex_text(el.name),
                     _cpp_call_ex('mojo_list_get_int', [_cpp_as('MojoList *', _ubox), i]),
@@ -10783,40 +10341,6 @@ def _cps_assign_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
             # MojoList*, ...) has no safe representation to
             # extend from in this narrow model -- refuse honestly
             # rather than emit ill-typed/silently-wrong C++.
-        # `obj.attr = val` on a receiver that is a plain NAME which the
-        # arms above did not claim (not `self`, not a class/`cls`, not a
-        # subscript/slice, not `sys.<stream>`): a real instance-attribute
-        # write. The static type of the receiver is not enough to name a C
-        # field here, so route it through the runtime's cross-module
-        # struct-reflection SETTER (`mojo_setattr_any`), the write twin of
-        # the `mojo_getattr_any` read this emitter already emits for a
-        # member read off a word (`_cpx_member_expr`'s
-        # `is_number_scalar`-rooted chain arm). One runtime entry point, not
-        # a second attribute store: it asks every module's registered
-        # `_mojo_try_setattr` tag table, then falls back to `mojo_setattr`'s
-        # per-object table — the exact dispatch the ordinary path's
-        # `_mojo_dispatch_setattr` performs, made callable across the
-        # companion .cpp translation unit, which cannot see the module's own
-        # `static` helper.
-        #
-        # Real shapes: CPython's Lib/contextlib.py — `exc.__traceback__ =
-        # traceback` (`_AsyncGeneratorContextManager.__aexit__`),
-        # `new_exc.__context__ = old_exc` and `exc.__context__ = fixed_ctx`
-        # (`AsyncExitStack.__aexit__` / its nested `_fix_exception_context`).
-        # Before this arm every one of them refused the whole coroutine with
-        # "only a plain identifier assignment target is supported".
-        #
-        # Anything else keeps that refusal: an attribute target whose
-        # RECEIVER is itself an expression (`f().a = v`, `a.b.c = v`) has no
-        # verified lowering here, and naming it honestly is better than
-        # emitting a call that writes somewhere else.
-        if (isinstance(s.target, gimple_ctypes.MemberExpr)
-                and isinstance(s.target.obj, gimple_ctypes.IdentExpr)):
-            return [_cpp_call_line(indent, 'mojo_setattr_any', [
-                _cpp_cast_ex('void *', _cpp_cast_ex(
-                    'intptr_t', _paren_ex(_as_ex(gen._cpp_expr(s.target.obj))))),
-                f'(char *)"{gimple_ctypes._safe_field(s.target.member)}"',
-                _cpp_cast_ex('int64_t', _paren_ex(_as_ex(gen._cpp_expr(s.value))))])]
         raise gimple_exprtypes._UnsupportedGeneratorShape(
             "only a plain identifier assignment target is supported")
     name = s.target.name
@@ -11070,15 +10594,6 @@ def _cps_assign_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
         if gimple_ctypes.TypeLattice.is_cstr(ctype) and name in getattr(gen, '_cpp_str_word_locals', ()):
             ctype = 'int64_t'  # str on one path, an object word on another
         declared[name] = ctype
-        # A local bound from a read whose kind is only known at run time
-        # (`f = cbs.pop()`, `f = d.get(k)`, `f = arr[i]`, `f = cls.__aenter__`)
-        # holds an object WORD of unknown kind, like a callable-valued
-        # parameter's word — so a call through it is a dynamic call. Recorded
-        # here, where the value's provenance is known, and read only by
-        # `_cpp_callee_is_dynamic_word`.
-        if (gimple_ctypes.TypeLattice.is_word(ctype)
-                and _cpp_reads_unknown_kind_object(gen, s.value)):
-            gen._cpp_object_word_locals.add(name)
         # A call to a module-level function whose every value-return is
         # provably a dict/list (`_cpp_fn_container_shape`) — record the
         # local's container kind so a later `local['key']` /
@@ -11092,31 +10607,13 @@ def _cps_assign_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
             _shp = _cpp_fn_container_shape(gen, s.value.func.name)
             if _shp:
                 gen._cpp_local_container_shapes[name] = _shp
-        # The callee's `_return_elem_types` key: a module-level function by its
-        # name, or a method on `self`'s own struct by its C symbol (the key
-        # `module_gen` records a method's return under).
-        _rkey = None
-        if isinstance(s.value, gimple_ctypes.CallExpr):
-            if isinstance(s.value.func, gimple_ctypes.IdentExpr):
-                _rkey = s.value.func.name
-            elif (isinstance(s.value.func, gimple_ctypes.MemberExpr)
-                    and isinstance(s.value.func.obj, gimple_ctypes.IdentExpr)
-                    and s.value.func.obj.name == 'self'
-                    and getattr(gen, '_cpp_gen_self_struct', None)
-                    and s.value.func.member in gen._struct_method_names.get(gen._cpp_gen_self_struct, ())):
-                _rkey = gen._struct_method_csym(gen._cpp_gen_self_struct, s.value.func.member, '')
-        if gimple_ctypes.TypeLattice.is_list(ctype) and _rkey is not None:
-            _ret_elem = gen._return_elem_types.get(_rkey)
+        if (gimple_ctypes.TypeLattice.is_list(ctype) and isinstance(s.value, gimple_ctypes.CallExpr)
+                and isinstance(s.value.func, gimple_ctypes.IdentExpr)):
+            _ret_elem = gen._return_elem_types.get(s.value.func.name)
             if _ret_elem:
                 reg = getattr(gen, '_cpp_list_local_elem_types', None)
                 if reg is not None:
                     reg[name] = _ret_elem
-                # A list of containers (rows): the row's own element type, so a
-                # loop over `name` reads each row's slots by their real type.
-                _ret_nested = gen._return_nested_elem_types.get(_rkey)
-                _nreg = getattr(gen, '_cpp_list_local_nested_elem_types', None)
-                if _ret_nested and _nreg is not None:
-                    _nreg[name] = _ret_nested
         # `top = stack.pop()` / `top = other_boxed` -- remember that
         # this scalar local carries a raw box that may be a nested
         # `MojoList *` (a tuple pushed onto a heterogeneous stack), so
@@ -11454,12 +10951,12 @@ def _cps_if_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
     for _cond, _body in _branches:
         _v = gen._cpp_short_circuit_bool(_cond)
         _resolved.append((_v, _body))
-        if _v < 0:  # CONST_UNKNOWN
+        if _v is None:
             _fully_determined = False
             break
     if _fully_determined:
         for _v, _body in _resolved:
-            if _v == 1:  # CONST_TRUE
+            if _v:
                 lines = []
                 for inner in _body:
                     lines.extend(gen._cpp_stmt(inner, declared, indent))
@@ -12063,10 +11560,7 @@ def _cpp_lower_posix_idioms(gen, node, handles=None):
         if handles:
             # a plain `it = scandir(x)` / `for entry in it:` (no `with`): the
             # same DirEntry handle uses as the `with` form
-            # Recurse on the rewritten tree (handles now set, so this block is
-            # skipped) instead of rebinding `node`: a parameter that holds two
-            # kinds of value in one function is refused by the self-host build.
-            return _cpp_lower_posix_idioms(gen, _cpp_dirent_rewrite(node, handles), handles)
+            node = _cpp_dirent_rewrite(node, handles)
     if isinstance(node, list):
         return [_cpp_lower_posix_idioms(gen, x, handles) for x in node]
     if isinstance(node, tuple):
@@ -12288,20 +11782,6 @@ def _cpp_lower_scandir_withs(gen, node):
         for f in _cpp_field_names(node)})
 
 
-def _cpp_async_protocol_table(async_api, method: str):
-    """`owner struct -> _async_api entry` for an untyped manager's protocol
-    method `method` (`__aenter__` / `__aexit__`), when the bare name is
-    ambiguous: two or more DISTINCT units carry it. An inherited method is
-    registered under every subclass's key but is one unit (same entry
-    object), so it does not count twice. Returns None when there is at most
-    one unit: the caller uses exprtypes.resolve_async_method_api for that."""
-    suffix = '.' + method
-    table = {k[:-len(suffix)]: v for k, v in async_api.items() if k.endswith(suffix)}
-    if len({id(_v) for _v in table.values()}) < 2:
-        return None
-    return table
-
-
 def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
     """`async with` in `_cpp_with_stmt`.
 
@@ -12335,6 +11815,8 @@ def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
 
     # Resolve async method bases for __aenter__/__aexit__.
     # Prefer struct-qualified async methods when manager type is known.
+    aenter_base = None
+    aexit_base = None
     aenter_vct = 'int64_t'
     struct_name = None
     if isinstance(mgr_ctype, str) and gimple_ctypes.TypeLattice.ends_in_star(mgr_ctype):
@@ -12357,51 +11839,23 @@ def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
     else:
         aenter_api = _find_async(["__aenter__"])
         aexit_api = _find_async(["__aexit__"])
-    # An untyped manager (no struct_name) whose bare protocol name resolves
-    # to exactly one unit uses that unit (the rule
-    # exprtypes.resolve_async_method_api applies to an untyped receiver).
-    # When several DISTINCT units carry the name, the manager's runtime class
-    # decides: the protocol call is dispatched on its type tag over one arm
-    # per owning class (`_cpp_async_protocol_table`). Never a pick by dict
-    # order -- the previous first-in-dict-order scan awaited
-    # AbstractAsyncContextManager.__aexit__ while the runtime manager was
-    # _AsyncGeneratorContextManager (contextlib's AsyncContextDecorator
-    # `inner`, whose `async with self._recreate_cm()` exit ran the base's).
-    aenter_table = None
-    aexit_table = None
+    # Also try scanning by method name in any registered async api.
     if aenter_api is None:
-        aenter_api = gimple_exprtypes.resolve_async_method_api(async_api, '__aenter__', None)
-        if aenter_api is None and struct_name is None:
-            aenter_table = _cpp_async_protocol_table(async_api, '__aenter__')
+        for nm, api in async_api.items():
+            if nm.endswith('__aenter__') or nm == '__aenter__':
+                aenter_api = api
+                break
     if aexit_api is None:
-        aexit_api = gimple_exprtypes.resolve_async_method_api(async_api, '__aexit__', None)
-        if aexit_api is None and struct_name is None:
-            aexit_table = _cpp_async_protocol_table(async_api, '__aexit__')
-    if (aenter_api is None and aenter_table is None) or (aexit_api is None and aexit_table is None):
+        for nm, api in async_api.items():
+            if nm.endswith('__aexit__') or nm == '__aexit__':
+                aexit_api = api
+                break
+    if aenter_api is None or aexit_api is None:
         raise gimple_exprtypes._UnsupportedAsyncShape(
             "`async with` requires compiled async __aenter__/__aexit__ methods")
-    # Only an `as` alias binds __aenter__'s result, so only then must every
-    # candidate produce the same value type (a disagreement is a refusal, not
-    # a cast of one choice). Without an alias the result is discarded and the
-    # overrides' differing awaiter types are harmless.
-    _enter_units = [aenter_api] if aenter_table is None else list(aenter_table.values())
-    _enter_vcts = {(_u.get('value_ctype', 'int64_t') or 'int64_t') for _u in _enter_units}
-    if len(_enter_vcts) == 1:
-        aenter_vct = _enter_vcts.pop()
-    elif alias_name:
-        raise gimple_exprtypes._UnsupportedAsyncShape(
-            "`async with ... as`: the manager's __aenter__ overrides return different value types")
-    else:
-        aenter_vct = 'int64_t'
-    if aenter_table is not None or aexit_table is not None:
-        _mg_tag = gen._cpp_fresh_name('_mg_atag')
-        declared[_mg_tag] = 'int64_t'
-        if gen._cpp_func_scope_decls is not None:
-            gen._cpp_func_scope_decls.append(f"int64_t {_mg_tag};")
-        lines.append(_cpp_assign_line(
-            _mg_tag, f"mojo_read_type_tag_safe((int64_t)(intptr_t)({mgr_tmp}))", indent))
-    else:
-        _mg_tag = None
+    aenter_base = aenter_api['base']
+    aexit_base = aexit_api['base']
+    aenter_vct = aenter_api.get('value_ctype', 'int64_t') or 'int64_t'
 
     def _protocol_impl_args(api, exc_words):
         """The `<base>_impl(...)` argument list for a protocol call.
@@ -12427,31 +11881,17 @@ def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
         _captures = api.get('captures') or []
         if not _params or _captures:
             return None
-        # Slots as plain ints with -1 for "absent": `_star = _i` from an `enumerate`
-        # target beside `api.get(...)` put a tagged loop word and a dict-get word
-        # in one name, which the self-host build refuses.
-        _star: int = -1
-        _kwslot: int = -1
-        _sv = api.get('star_slot')
-        if _sv is not None:
-            _star = _sv
-        _kv = api.get('kwargs_slot')
-        if _kv is not None:
-            _kwslot = _kv
-        if _star < 0 and _kwslot < 0:
-            _pnames = api.get('param_names') or []
-            for _k in range(len(_pnames)):
-                _pn = _pnames[_k]
+        _star = api.get('star_slot')
+        _kwslot = api.get('kwargs_slot')
+        if _star is None and _kwslot is None:
+            for _i, _pn in enumerate(api.get('param_names') or []):
                 if isinstance(_pn, str) and _pn.startswith('**'):
-                    _kwslot = _k
+                    _kwslot = _i
                 elif isinstance(_pn, str) and _pn.startswith('*'):
-                    _star = _k
+                    _star = _i
         _n_own = len(_params) - len(_captures)
-        _fixed_end = _n_own
-        if _kwslot >= 0:
-            _fixed_end = _kwslot
-        if _star >= 0:
-            _fixed_end = _star
+        _fixed_end = _star if _star is not None else (
+            _kwslot if _kwslot is not None else _n_own)
         if _fixed_end < 1:
             return None
         if _fixed_end - 1 > len(exc_words):
@@ -12462,11 +11902,11 @@ def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
                 f"but the protocol supplies {len(exc_words)}")
         _args = [_recv] + list(exc_words[:_fixed_end - 1])
         _last = _fixed_end - 1
-        if _star >= 0:
+        if _star is not None:
             _tail = exc_words[_fixed_end - 1:]
             _args.append(_cpp_async_star_word_list_expr(gen, _tail))
             _last = _star
-        if _kwslot >= 0:
+        if _kwslot is not None:
             _args.append(_cpp_async_kwargs_dict_expr(gen, [], []))
             _last = _kwslot
         if _n_own - 1 > _last:
@@ -12476,79 +11916,35 @@ def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
                 "parameters the protocol call cannot bind")
         return ', '.join(_args)
 
-    def _protocol_await(api, exc_words):
-        """The `co_await` expression for one protocol call on the manager,
-        against the single unit `api`. `exc_words` are the protocol's
-        trailing arguments (none for `__aenter__`, the typ/value/tb words for
-        `__aexit__`)."""
-        _args = _protocol_impl_args(api, exc_words)
-        if _args is None:
-            _args = ', '.join([f"(int64_t)(intptr_t)({mgr_tmp})"] + list(exc_words))
-        _base = api['base']
-        if not _cpp_async_api_is_foreign(gen, api):
-            return f"co_await {_base}_Awaiter{{{_base}_impl({_args}).h}}"
+    # await __aenter__(mgr)
+    _aenter_args = _protocol_impl_args(aenter_api, [])
+    if _aenter_args is None:
+        _aenter_args = f"(int64_t)(intptr_t)({mgr_tmp})"
+    aenter_call = f"co_await {aenter_base}_Awaiter{{{aenter_base}_impl({_aenter_args}).h}}"
+    if _cpp_async_api_is_foreign(gen, aenter_api):
         # The manager protocol methods live in ANOTHER module's linked
         # .cpp object (e.g. the contextlib shim's `__aenter__`): its typed
         # awaiter/`static` impl do not exist in this TU. Drive the extern
         # "C" `{base}_start` through the generic DynAwaiter instead; the
-        # value-type cast at the alias assignment is the word -> value
-        # reinterpretation. (Same rule as the direct-await sites in
-        # `_cpp_await_expr`.)
-        if not _cpp_xmod_async_value_ctype_ok(api):
+        # `({vct})(...)` cast at the alias assignment below is the word ->
+        # value-type reinterpretation. (Same rule as the direct-await
+        # sites in `_cpp_await_expr`.)
+        if not _cpp_xmod_async_value_ctype_ok(aenter_api):
             raise gimple_exprtypes._UnsupportedAsyncShape(
-                f"`async with` protocol: the foreign `{_base}` "
+                f"`async with` protocol: the foreign `{aenter_base}` "
                 f"callee's floating-point result cannot cross modules "
                 f"through the dynamic awaiter")
-        _cpp_record_xmod_async_ref(gen, api)
-        return (f"co_await _mojoasync_DynAwaiter"
-                f"{{(void *)(intptr_t){_base}_start({_args})}}")
-
-    def _enter_arm(api, ind):
-        _call = _protocol_await(api, [])
-        if alias_name:
-            return [_cpp_assign_line(alias_name, f"({gimple_exprtypes._c_to_cpp_scalar_type(aenter_vct)})({_call})", ind)]
-        return [_cpp_ir_line(ind, 'expr', f"(void)({_call})")]
-
-    def _exit_arm(api, ind):
-        return [_cpp_ir_line(ind, 'expr',
-                             f"(void)({_protocol_await(api, ['0', '0', '0'])})")]
-
-    def _tag_dispatch(table, arm, ind, proto):
-        """`if`/`else if` over the manager's runtime class tag: the arm of the
-        class that OWNS each candidate unit (table keys are the struct names of
-        the `<Struct>.<method>` registrations, whose tags are
-        `_struct_type_id`). A class with no arm is a TypeError at run time,
-        never a silent pick of some other class's unit."""
-        out = []
-        for _i, _owner in enumerate(sorted(table)):
-            out.append(_cpp_ir_line(ind, 'if' if _i == 0 else 'elseif',
-                                    f"{_mg_tag} == {gimple_exprtypes._struct_type_id(_owner)}"))
-            out.extend(arm(table[_owner], ind + '    '))
-            out.append(_cpp_ir_line(ind, 'end'))
-        out.append(_cpp_ir_line(ind, 'else'))
-        out.append(_cpp_ir_line(
-            ind + '    ', 'expr',
-            f'mojo_raise_type_error((char *)"async with: the manager\'s runtime class '
-            f'has no compiled {proto} unit")'))
-        out.append(_cpp_ir_line(ind, 'end'))
-        return out
-
-    def _enter_lines(ind):
-        if aenter_table is None:
-            return _enter_arm(aenter_api, ind)
-        return _tag_dispatch(aenter_table, _enter_arm, ind, '__aenter__')
-
-    def _exit_lines(ind):
-        if aexit_table is None:
-            return _exit_arm(aexit_api, ind)
-        return _tag_dispatch(aexit_table, _exit_arm, ind, '__aexit__')
-
-    # await __aenter__(mgr)
-    if alias_name and alias_name not in declared:
-        declared[alias_name] = aenter_vct
-        if gen._cpp_func_scope_decls is not None:
-            gen._cpp_func_scope_decls.append(f"{gimple_exprtypes._c_to_cpp_scalar_type(aenter_vct)} {alias_name};")
-    lines.extend(_enter_lines(indent))
+        _cpp_record_xmod_async_ref(gen, aenter_api)
+        aenter_call = (f"co_await _mojoasync_DynAwaiter"
+                       f"{{(void *)(intptr_t){aenter_base}_start({_aenter_args})}}")
+    if alias_name:
+        if alias_name not in declared:
+            declared[alias_name] = aenter_vct
+            if gen._cpp_func_scope_decls is not None:
+                gen._cpp_func_scope_decls.append(f"{gimple_exprtypes._c_to_cpp_scalar_type(aenter_vct)} {alias_name};")
+        lines.append(_cpp_assign_line(alias_name, f"({gimple_exprtypes._c_to_cpp_scalar_type(aenter_vct)})({aenter_call})", indent))
+    else:
+        lines.append(_cpp_ir_line(indent, 'expr', f"(void)({aenter_call})"))
 
     # Body + __aexit__ on normal path. (Exceptions in body not fully
     # propagated to __aexit__ args in this narrow lowering.)
@@ -12663,6 +12059,22 @@ def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
     lines.extend(_body_lines)
     if _has_ret:
         lines.append(_cpp_ir_line(indent, 'end'))
+    _aexit_args = _protocol_impl_args(aexit_api, ['0', '0', '0'])
+    if _aexit_args is None:
+        _aexit_args = f"(int64_t)(intptr_t)({mgr_tmp}), 0, 0, 0"
+    aexit_call = f"co_await {aexit_base}_Awaiter{{{aexit_base}_impl({_aexit_args}).h}}"
+    if _cpp_async_api_is_foreign(gen, aexit_api):
+        # Foreign `__aexit__` (another module's linked .cpp object): same
+        # DynAwaiter route as the `__aenter__` arm above. The result is
+        # discarded here, so no value-type cast is involved.
+        if not _cpp_xmod_async_value_ctype_ok(aexit_api):
+            raise gimple_exprtypes._UnsupportedAsyncShape(
+                f"`async with` protocol: the foreign `{aexit_base}` "
+                f"callee's floating-point result cannot cross modules "
+                f"through the dynamic awaiter")
+        _cpp_record_xmod_async_ref(gen, aexit_api)
+        aexit_call = (f"co_await _mojoasync_DynAwaiter"
+                      f"{{(void *)(intptr_t){aexit_base}_start({_aexit_args})}}")
     if _done_label is not None:
         # Shared return tail: a body `return` stashed its value and goto'd
         # here; run __aexit__ and only then deliver that value. The
@@ -12671,14 +12083,14 @@ def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
         _lbl.label = _done_label
         lines.append(_lbl)
         lines.append(_cpp_ir_line(indent, 'if', _pend))
-        lines.extend(_exit_lines(indent + '    '))
+        lines.append(_cpp_ir_line(indent + '    ', 'expr', f"(void)({aexit_call})"))
         _co = Instr('coreturn')
         if _stash is not None:
             _co.rhs = ex_text(_stash)
         _co.indent = len(indent) + 4
         lines.append(_co)
         lines.append(_cpp_ir_line(indent, 'end'))
-    lines.extend(_exit_lines(indent))
+    lines.append(_cpp_ir_line(indent, 'expr', f"(void)({aexit_call})"))
     return lines
 
 
@@ -13353,19 +12765,13 @@ def _cpp_literal_slot_ctype(node) -> str | None:
     a name, a call, a nested tuple, bytes — is None: its type is not
     knowable from the literal alone, so the caller refuses the loop
     instead of guessing."""
-    # No rebinding of the parameter: `node = node.operand` made `node` hold two
-    # kinds of value in one function, which the self-host build refuses.
     if isinstance(node, gimple_ctypes.UnaryOp) and node.op == '-':
-        return _cpp_literal_slot_ctype_bare(node.operand)
-    return _cpp_literal_slot_ctype_bare(node)
-
-
-def _cpp_literal_slot_ctype_bare(lit) -> str | None:
-    if isinstance(lit, (gimple_ctypes.IntLiteral, gimple_ctypes.BoolLiteral)):
+        node = node.operand
+    if isinstance(node, (gimple_ctypes.IntLiteral, gimple_ctypes.BoolLiteral)):
         return 'int64_t'
-    if isinstance(lit, gimple_ctypes.FloatLiteral):
+    if isinstance(node, gimple_ctypes.FloatLiteral):
         return 'double'
-    if isinstance(lit, gimple_ctypes.StringLiteral) and not lit.is_bytes:
+    if isinstance(node, gimple_ctypes.StringLiteral) and not node.is_bytes:
         return 'char *'
     return None
 
@@ -14104,16 +13510,6 @@ def _cpf_named_target_iter_expr(gen, s: 'ForStmt', declared: dict, indent: str, 
             _local_elem_ctype = getattr(gen, '_cpp_list_local_elem_types', {}).get(_itname)
         _ctr = gen._cpp_fresh_name("_mg_i")
         lines = list(_pre_lines)
-        # A list of ROWS (`MojoList *` elements) whose row slot type is recorded
-        # (`_cpp_list_local_nested_elem_types`, from the producer's return).
-        # `row_slot` is that slot type, for a tuple target's per-slot default;
-        # a single-name target binds the row pointer itself (below).
-        _row_slot = None
-        if _self_field_itname is None:
-            _lel = getattr(gen, '_cpp_list_local_elem_types', None) or {}
-            if gimple_ctypes.TypeLattice.is_list(_lel.get(_itname)):
-                _row_slot = (getattr(gen, '_cpp_list_local_nested_elem_types', None)
-                             or {}).get(_itname)
         # TUPLE target over a boxed-list iterable (`for path_str,
         # dirnames, filenames in results:` — pathlib's
         # `Path.walk`). The old behavior declared the WHOLE
@@ -14144,13 +13540,9 @@ def _cpf_named_target_iter_expr(gen, s: 'ForStmt', declared: dict, indent: str, 
                     # types the target char * up front — the
                     # body's own uses must agree with the one
                     # C++ declaration this loop emits for it.
-                    if _row_slot is not None and (gimple_ctypes.TypeLattice.is_cstr(_row_slot)
-                                                  or gimple_ctypes.TypeLattice.is_double(_row_slot)):
-                        _tct = _row_slot
-                    else:
-                        _tct = ('char *'
-                                if _cpp_body_str_evidence(_nm, s.body)
-                                else 'int64_t')
+                    _tct = ('char *'
+                            if _cpp_body_str_evidence(_nm, s.body)
+                            else 'int64_t')
                     declared[_nm] = _tct
                     lines.append(_cpp_ir_line(indent, 'decl', f"{'char *' if gimple_ctypes.TypeLattice.is_cstr(_tct) else 'int64_t'} {_nm}"))
             if s.else_body:
@@ -14206,24 +13598,6 @@ def _cpf_named_target_iter_expr(gen, s: 'ForStmt', declared: dict, indent: str, 
         _elem_struct_ctype = None
         _eff_elem = (_self_field_elem_ctype if _self_field_elem_ctype is not None
                      else _local_elem_ctype)
-        if (_row_slot is not None and isinstance(target, str)
-                and not for_target_is_tuple(target)
-                and (not target_was_declared
-                     or gimple_ctypes.TypeLattice.is_list(declared.get(target)))):
-            # One row per iteration: the target IS the row pointer, and its own
-            # slots are read by the row's recorded type.
-            if not target_was_declared and gen._cpp_func_scope_decls is not None:
-                gen._cpp_func_scope_decls.append(f"MojoList *{target};")
-            lines.append(_cpp_ir_line(indent, 'for',
-                         _cpp_counted_loop_ex(_ctr, _cpp_as('MojoList *', _itname))))
-            lines.append(_cpp_assign_line(target, _cpp_as('MojoList *', _cpp_call_ex(
-                'mojo_list_get_int', [_cpp_as('MojoList *', _itname), _ctr])), indent + '    '))
-            declared[target] = 'MojoList *'
-            gen._cpp_list_local_elem_types[target] = _row_slot
-            for inner in s.body:
-                lines.extend(gen._cpp_stmt(inner, declared, indent + '    '))
-            lines.append(_cpp_ir_line(indent, 'end'))
-            return lines
         if (_eff_elem is None
                 and not target_was_declared
                 and isinstance(target, str)
@@ -15924,14 +15298,11 @@ def _cpp_try_core(gen, node, declared: dict, body_indent: str) -> list[Instr]:
     else:
         first = True
         for h in typed:
-            # Deduplicated list, same shape as _exc_descendants' values.
-            names = []
+            names = set()
             for dn in gen._handler_exc_all_names(h):
-                for n in gen._exc_descendants.get(dn, [dn]):
-                    if n not in names:
-                        names.append(n)
+                names |= gen._exc_descendants.get(dn, {dn})
             if not names:
-                names = [gen._handler_exc_name(h)]
+                names = {gen._handler_exc_name(h)}
             cond = ' || '.join(
                 f"{caught_var}.type_id == (int64_t){gen._exc_type_id(n)}"
                 for n in sorted(names))

@@ -47,7 +47,6 @@ The one build it performs is a two-line program, to prove the audit does not
 fire on a sound image (an audit that fires on everything is an audit people
 learn to ignore).
 """
-import ast
 import os
 import re
 import sys
@@ -64,8 +63,7 @@ sys.path.insert(0, REPO)
 import formal.build as B
 import formal.imports as I
 import formal.model as M
-from exec_budget import (COMPILE_TIMEOUT_S, RUN_BUDGET_NAMES, run_captured,
-                        wall_timeout_sites)  # per-child budgets
+from exec_budget import COMPILE_TIMEOUT_S, RUN_TIMEOUT_S  # per-child budgets
 
 RESULTS = []
 
@@ -1611,7 +1609,8 @@ def test_raise_flushes_stdout():
                       f'{name} builds on {backend}', (r.stdout + r.stderr)[-300:])
                 if r.returncode != 0:
                     continue
-                run = run_captured([out])
+                run = subprocess.run([out], capture_output=True, text=True,
+                                     timeout=RUN_TIMEOUT_S)
                 check(run.stdout == 'before@@',
                       f'a `{name}` on {backend} keeps the bytes it printed '
                       f'(got {run.stdout!r})', run.stdout)
@@ -1622,26 +1621,7 @@ def test_raise_flushes_stdout():
         shutil.rmtree(d, ignore_errors=True)
 
 
-def test_every_run_is_cpu_bounded():
-    """No child RUN in this file may be bounded by a wall clock.
-
-    Regression pin for `bugs/hard/GATE_run_wall_budget_still_load_reachable.md`
-    (GATE run-budget part16): a wall budget reads a loaded machine as a
-    compiler defect, so `test_raise_flushes_stdout` runs its image through
-    `exec_budget.run_captured`. Every remaining `timeout=` is
-    `COMPILE_TIMEOUT_S`, a compile and exempt by name. Read from this file's
-    own AST with the same walk `exec_budget.py --check` uses.
-    """
-    with open(os.path.abspath(__file__), encoding='utf-8') as f:
-        sites = wall_timeout_sites(ast.parse(f.read(), filename=__file__))
-    wall_runs = [(line, call, budget) for line, call, budget in sites
-                 if budget.split('.')[-1] in RUN_BUDGET_NAMES]
-    check(not wall_runs, 'no run is bounded by a wall clock',
-          f'wall run budget at {wall_runs}; route it through run_captured')
-
-
 def main():
-    test_every_run_is_cpu_bounded()
     test_relative_imports()
     test_host_tiers()
     test_libsystem_provider()

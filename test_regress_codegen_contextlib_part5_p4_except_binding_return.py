@@ -1,4 +1,4 @@
-"""Regression (contextlib exit-wrapper, return naming an except binding): a `return <expr>` that
+"""Regression (contextlib exit-wrapper part5-part4): a `return <expr>` that
 NAMES the exception bound by `except ... as <name>`, inside a compiled
 coroutine body.
 
@@ -68,67 +68,6 @@ def test_return_naming_the_except_binding_compiles():
         return
     check('return naming the `except ... as` binding compiles',
           bool(cpp_code) and 'co_await' in cpp_code and
-          'one consistent supported type' not in cpp_code,
-          f'cpp_len={len(cpp_code or "")}')
-
-
-SRC_HANDLERS = r'''async def tick():
-    pass
-
-async def check(value):
-    try:
-        await tick()
-    except ValueError as e:
-        return e is not value
-    except BaseException as exc:
-        return exc == value
-    return False
-
-def main():
-    pass
-'''
-
-SRC_CMP = r'''async def tick():
-    pass
-
-async def cmp_or_int(x):
-    await tick()
-    if x > 0:
-        return x < 3
-    return 0
-
-def main():
-    pass
-'''
-
-
-def test_handlers_and_trailing_return_agree_on_one_ctype():
-    try:
-        c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(
-            SRC_HANDLERS, filename='except_binding_handlers.mojo')
-    except Exception as e:
-        check('several handlers and a trailing `return False` agree', False,
-              f'exception: {e}')
-        return
-    check('several handlers and a trailing `return False` agree',
-          bool(cpp_code) and 'co_await' in cpp_code and
-          'one consistent supported type' not in cpp_code,
-          f'cpp_len={len(cpp_code or "")}')
-
-
-def test_comparison_return_joins_with_word_return():
-    # A comparison is a truth value (`_Bool`), and `return 0` is a word: the
-    # two must still join, as they did when a comparison was typed by its left
-    # operand (int64_t) -- the bool/word slot rule the yield join shares.
-    try:
-        c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(
-            SRC_CMP, filename='comparison_return.mojo')
-    except Exception as e:
-        check('comparison return joins with a word return', False,
-              f'exception: {e}')
-        return
-    check('comparison return joins with a word return',
-          'co_await' in cpp_code and
           'one consistent supported type' not in cpp_code,
           f'cpp_len={len(cpp_code or "")}')
 

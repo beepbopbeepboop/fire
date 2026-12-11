@@ -1,4 +1,4 @@
-SPLIT: gate-native-dumpfull-part8, gate-native-dumpfull-part9 landed (keyed min/max and keyed sorted free their keys list and fresh operand; doc deleted), gate-native-dumpfull-part11, gate-native-dumpfull-part12, gate-native-dumpfull-part13, gate-native-dumpfull-part14, gate-native-dumpfull-part15
+SPLIT: gate-native-dumpfull-part1, gate-native-dumpfull-part2, gate-native-dumpfull-part3, gate-native-dumpfull-part4, gate-native-dumpfull-part5, gate-native-dumpfull-part6, gate-native-dumpfull-part7
 
 # Gate: `native-dumpfull` is red because the native compiler's output differs from the reference's
 
@@ -354,19 +354,3 @@ Still open from the design-(1) list: the keyed `sorted(x, key=f)` operand, `min`
 an element of the list, so they need an element-aliasing check first, not a plain free), the bytes path's
 `mojo_bytes_from_cstr` intermediate, a lone width piece returned as a value, subscript-of-slice, the raise path (b), and
 cross-module methods (a).
-
-## Status 2026-12-10k — design (1) consumer class: a lone width piece returned as a value (part5, already correct; resolved)
-
-Measured first with `compile_to_gimple` on `def f(x: str) -> str: return "%5s" % x` with `print(f("a"))` in `main`: the
-callee sprintf's into a malloc'd buffer and returns it with no free; the caller prints and frees it once. `"%5s|" % x`
-returned: the cat copies the buffer and the buffer is freed in the callee after the cat, the cat result is returned.
-Let-bound `t = "%5s" % x; return t` and `t = f("a"); print(t)` both hand the buffer over with no double free (the local's
-cleanup frees it once, after the print). So the ownership transfer this part asked for was already in place.
-
-Pin: `test_width_piece_returned_ownership.py` (6 cases: the returned piece, the literal-suffix piece, the printed piece, the
-caller of a returned piece, the let-bound caller, and a linked 1000-iteration loop). GREEN on this tree; it pins the
-behaviour rather than fixing a red. Sibling pins (`test_print_frees_fresh_temp.py`, `test_call_arg_nonescaping_frees.py`,
-`test_percent_format_frees_fresh_operand.py`): 48 passed with the new file.
-
-Still open from the design-(1) list (not part5): the keyed `sorted(x, key=f)` operand, `min` / `max` inputs, the bytes
-path's `mojo_bytes_from_cstr` intermediate, subscript-of-slice, the raise path (b), and cross-module methods (a).

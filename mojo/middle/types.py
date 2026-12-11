@@ -1221,27 +1221,6 @@ _SCALAR_INT_TYPES =frozenset({'int', 'char', '_Bool', 'int8_t', 'int16_t', 'int3
 # instance TU and the instance died on `int64_t _Bool * _t3 = _t4;`.
 ERASED_WORD_STRUCTS = frozenset(('Optional', 'OptionalReg', 'Pointer',
                                  'UnsafePointer'))
-# The SCALAR-erased builtin type constructors. `SIMD[dtype, N]` and
-# `Scalar[dtype]` are one C scalar of the element dtype (`_DTYPE_CTYPE`),
-# whatever N — the answer `_mojo_type` gives their annotation, the `SIMD`/
-# `Scalar` arm of `_lcx_generic_ctor` gives their constructor, and the scalar
-# method arms give their receiver. The stdlib's `struct SIMD` is therefore
-# never a real struct here: EVERY dtype's instance fails gcc (`-> Self`
-# resolves to `int64_t`, so `__floor__`'s `__builtin_floor` result is assigned
-# to an integer — "invalid conversion in gimple call"), which is why building
-# the instance is not a capability gap to fall back from but a miscompile to
-# refuse (it was the std/simd.mojo dylib skip).
-ERASED_SCALAR_STRUCTS = frozenset(('SIMD', 'Scalar'))
-# Every base this codegen never represents as a real struct: the members of
-# both erased families above. ONE table for the decision, read by the
-# annotation materializer (`emit_resolve._materialize_generic_struct_mentions`
-# and `_param_struct_paths`) and by the in-TU route (`elab_intu`), because the
-# routes must decline the same bases — a materialized instance disagrees with
-# every annotation and call site that reads the erased value. The `.o` route's
-# elaboration entry (`emit_resolve._ensure_generic_struct`) refuses the scalar
-# half here and leaves the word-struct family's remaining ctor-path behaviour
-# alone (see there).
-NEVER_MATERIALIZED_STRUCTS = ERASED_WORD_STRUCTS | ERASED_SCALAR_STRUCTS
 # The FAT-POINTER structs this codegen erases to one `Span *` C type: std's
 # `Span` and the stdlib's own aliases of it with the origin mutability fixed
 # (`ImmSpan`/`MutSpan`, and `StringSlice`). Their fields are `_data`/`_len`
@@ -1261,7 +1240,7 @@ _SIGNED_INT_TRUE_DIV_TYPES = frozenset({'int', 'char', '_Bool', 'int8_t', 'int16
 # if so which" (abs, min, max) should not each re-spell the two sets.
 # `float` is a real C float here and `double` is this compiler's default
 # for a Python float, so both are in it.
-_SCALAR_FLOAT_TYPES = frozenset({'float', 'double', '__fp16', '__bf16'})
+_SCALAR_FLOAT_TYPES = frozenset({'float', 'double', '__fp16'})
 _CONTAINER_KIND_TYPES = frozenset({'MojoDict *', 'MojoList *', 'MojoSet *', 'MojoBytes *'})
 # The Mojo container types a module-level global is DECLARED with. Every one of
 # them is stored in the `_<mod>_globals` struct as a boxed `int64_t`, which is
@@ -2183,7 +2162,6 @@ _DTYPE_CTYPE = {
     'index': 'int64_t', 'uindex': 'uint64_t',
     'float16': '__fp16',
     'float32': 'float', 'float64': 'double',
-    'bfloat16': '__bf16',
 }
 
 #: Every C type above is a scalar-erased dtype value: a `SIMD[dtype, N]` of
@@ -2265,76 +2243,6 @@ def _simd_dtype_ctype(inner: str) -> str | None:
     return _dtype_token_ctype(parts[0].strip())
 
 
-def _mlir_bracket_pieces(inner: str) -> list | None:
-    """Split the argument list of a `__mlir_type[...]` bracket into
-    `('lit', text)` pieces (a backtick-quoted MLIR fragment) and
-    `('expr', text)` pieces (a Mojo expression interpolated between them).
-    None when the list is malformed."""
-    out = []
-    i, n = 0, len(inner)
-    while i < n:
-        c = inner[i]
-        if c in ' \t\n,':
-            i += 1
-            continue
-        if c == '`':
-            j = inner.find('`', i + 1)
-            if j < 0:
-                return None
-            out.append(('lit', inner[i + 1:j]))
-            i = j + 1
-            continue
-        j, depth = i, 0
-        while j < n:
-            ch = inner[j]
-            if ch in '([{':
-                depth += 1
-            elif ch in ')]}':
-                depth -= 1
-            elif ch == ',' and depth == 0:
-                break
-            j += 1
-        out.append(('expr', inner[i:j].strip()))
-        i = j
-    return out
-
-
-def _mlir_bracket_type_ctype(ann: str) -> str | None:
-    """The C type of a `__mlir_type[`...`]` bracket spelling — the form a
-    stdlib struct alias takes when it names an MLIR type from Mojo values:
-
-        comptime _mlir_type = __mlir_type[`!kgen.simd<`, Self.length._mlir_value,
-                                          `, `, Self.dtype._mlir_value, `>`]
-
-    `resolve_struct_aliases` folds a TYPE alias by substituting the instance's
-    type arguments into its text, so the field's annotation keeps this bracket
-    spelling and not the dotted `__mlir_type.<name>` form `_mojo_type` already
-    maps. Without this, the bracket spelling fell through to the `int64_t`
-    default and every float-returning intrinsic on the value (`__floor__`,
-    `__ceil__`, `__round__`) was typed as an integer (gcc: "invalid conversion
-    in gimple call").
-
-    A `!kgen.simd<N, D>` is scalar-erased exactly as `SIMD[D, N]` is (one C
-    scalar whatever N), so its C type is the scalar C type of the element
-    dtype D. Returns None for any other MLIR spelling, or a dtype with no C
-    type here (the caller keeps its conservative fallback).
-    """
-    body = ann.strip()
-    if not (body.startswith('__mlir_type[') and body.endswith(']')):
-        return None
-    pieces = _mlir_bracket_pieces(body[len('__mlir_type['):-1])
-    if pieces is None:
-        return None
-    spelling = ''.join(v if k == 'lit' else '{}' for k, v in pieces)
-    exprs = [v for k, v in pieces if k == 'expr']
-    if spelling != '!kgen.simd<{}, {}>' or len(exprs) != 2:
-        return None
-    dtype = exprs[1]
-    if dtype.endswith('._mlir_value'):
-        dtype = dtype[:-len('._mlir_value')]
-    return _dtype_token_ctype(dtype)
-
-
 def _mojo_type(ann: str | type | None) -> str:
     if not ann:
         return 'int64_t'
@@ -2342,10 +2250,6 @@ def _mojo_type(ann: str | type | None) -> str:
         ann = ann.__name__
     if isinstance(ann, str) and ann.startswith('__mlir_type.'):
         c = mlir.type_to_c(ann[len('__mlir_type.'):])
-        if c is not None:
-            return c
-    if isinstance(ann, str) and ann.startswith('__mlir_type['):
-        c = _mlir_bracket_type_ctype(ann)
         if c is not None:
             return c
     if ' | ' in ann:
@@ -3277,18 +3181,13 @@ def _c_escape(s: str) -> str:
             # 0x1b, not 0x01 followed by `b`. So the two-digit form is
             # re-spelled as a three-digit octal escape, which C stops after
             # by definition.
-            #
-            # The value is a CODE POINT (U+00HH), not a byte: CPython stores
-            # `"\xe9"` as the two UTF-8 bytes `c3 a9`, and C would store the
-            # single raw byte 0xE9 for it. So the code point is UTF-8 encoded
-            # and each byte goes out as an octal escape, which is what keeps
-            # `"\xc0\x80"` (U+00C0 U+0080, four bytes) distinct from the NUL
-            # spelling `C0 80` above.
             if (i + 3 < n and s[i + 2] in '0123456789abcdefABCDEF'
                     and s[i + 3] in '0123456789abcdefABCDEF'):
                 _xv = int(s[i + 2:i + 4], 16)
-                for _b in chr(_xv).encode('utf-8'):
-                    out.append('\\%03o' % _b)
+                out.append('\\')
+                out.append(str(_xv // 64))
+                out.append(str((_xv // 8) % 8))
+                out.append(str(_xv % 8))
                 i += 4
                 continue
             if i + 2 < n and s[i + 2] in '0123456789abcdefABCDEF':
@@ -3727,32 +3626,8 @@ def _used_idents_generic(node) -> set[str]:
         out |= _used_idents_node(getattr(node, f.name, None))
     return out
 
-def _exc_parent_of(name: str) -> str:
-    """The builtin parent of exception `name`, or '' at a root. An explicit
-    membership test: `.get(name, '')` on a miss is a truthy box in the compiled
-    compiler, so `while anc:` kept walking past the root and put a garbage name
-    in every ancestor's descendant set."""
-    if name in _BUILTIN_EXC_PARENT:
-        return _as_str(_BUILTIN_EXC_PARENT[name])
-    return ''
-
-
-def _exc_desc_add(descendants: dict, key: str, val: str) -> None:
-    """Add `val` to `key`'s descendant LIST, de-duplicated by TEXT. Lists of typed-`str` compares,
-    not sets of names: the names are built at run time, and the compiled compiler's set
-    membership/`add` and untyped `==` compare ADDRESSES, so a set silently kept duplicates
-    and dropped members (flow/13's tag chain lost UnicodeError and its subclasses)."""
-    if key not in descendants:
-        descendants[key] = [key]
-    _cur: list[str] = descendants[key]
-    for _i in range(len(_cur)):
-        if _cur[_i] == val:
-            return
-    _cur.append(val)
-
-
 def _compute_exc_descendants(all_struct_defs: list) -> dict:
-    """For each struct name, the LIST of all struct names that transitively
+    """For each struct name, the set of all struct names that transitively
     inherit from it (including itself) — used so a compiled `except
     BaseError:` handler matches any raised subclass of BaseError, not just
     an exact type-tag match (see _gen_stmt_TryStmt's typed-dispatch loop).
@@ -3760,61 +3635,47 @@ def _compute_exc_descendants(all_struct_defs: list) -> dict:
     `.bases` chain at catch time (myinterpreter.py's _matches_exc_type);
     the compiled path has no such runtime walk available (dispatch is
     static int comparisons against a fixed tag), so this precomputes the
-    same answer once, at compile time, instead. Plain loops and lists, not
-    comprehensions and sets: this function is self-compiled."""
-    by_name = {}
-    for s in all_struct_defs:
-        if isinstance(s, StructDef):
-            by_name[_as_str(s.name)] = s
-    descendants = {}
-    for name in by_name:
-        descendants[name] = [name]
-    for name in by_name:
-        s = by_name[name]
+    same answer once, at compile time, instead."""
+    by_name = {s.name: s for s in all_struct_defs if isinstance(s, StructDef)}
+    descendants = {name: {name} for name in by_name}
+    for name, s in by_name.items():
         stack = list(getattr(s, 'bases', None) or [])
-        seen: list[str] = []
+        seen = set()
         while stack:
-            base_name = _as_str(stack.pop())
-            if _exc_name_listed(seen, base_name):
+            base_name = stack.pop()
+            if base_name in seen:
                 continue
-            seen.append(base_name)
+            seen.add(base_name)
             if base_name in by_name:
-                _exc_desc_add(descendants, base_name, name)
+                descendants.setdefault(base_name, {base_name}).add(name)
                 stack.extend(getattr(by_name[base_name], 'bases', None) or [])
     # The BUILTIN exception hierarchy: `except OSError:` must catch a raised
     # `FileNotFoundError` (the runtime raises one for a missing path), and
     # `except LookupError:` a `KeyError`. Static tags are compared by
-    # equality, so each builtin ancestor's descendant list has to be listed
-    # here -- and a user class deriving from a builtin joins its base's list
-    # and every ancestor's.
+    # equality, so each builtin ancestor's descendant set has to be listed
+    # here -- and a user class deriving from a builtin joins its base's set
+    # and every ancestor's. Plain loops, not comprehensions: this function is
+    # self-compiled.
     for child in _BUILTIN_EXC_PARENT:
-        anc = _exc_parent_of(child)
+        anc = _BUILTIN_EXC_PARENT[child]
         while anc:
             if anc not in by_name:
-                _exc_desc_add(descendants, anc, child)
-            anc = _exc_parent_of(anc)
-    for name in by_name:
-        s = by_name[name]
+                descendants.setdefault(anc, {anc}).add(child)
+            anc = _BUILTIN_EXC_PARENT.get(anc, '')
+    for name, s in by_name.items():
         stack = list(getattr(s, 'bases', None) or [])
-        seen: list[str] = []
+        seen = set()
         while stack:
-            base_name = _as_str(stack.pop())
-            if _exc_name_listed(seen, base_name):
+            base_name = stack.pop()
+            if base_name in seen:
                 continue
-            seen.append(base_name)
+            seen.add(base_name)
             anc = base_name
             while anc and anc in _BUILTIN_EXC_PARENT_OR_ROOT:
                 if anc not in by_name:
-                    _exc_desc_add(descendants, anc, name)
-                anc = _exc_parent_of(anc)
+                    descendants.setdefault(anc, {anc}).add(name)
+                anc = _BUILTIN_EXC_PARENT.get(anc, '')
     return descendants
-
-
-def _exc_name_listed(names: list[str], name: str) -> bool:
-    for _i in range(len(names)):
-        if names[_i] == name:
-            return True
-    return False
 
 # child -> parent for the builtin exceptions whose parent a compiled `except`
 # is likely to name.
@@ -3834,10 +3695,7 @@ _BUILTIN_EXC_PARENT = {
     'ZeroDivisionError': 'ArithmeticError', 'OverflowError': 'ArithmeticError',
     'FloatingPointError': 'ArithmeticError',
 }
-# A dict keyed by name (membership by hash of the text), not a set of strings.
-_BUILTIN_EXC_PARENT_OR_ROOT = {'OSError': 1, 'LookupError': 1, 'ArithmeticError': 1}
-for _k in _BUILTIN_EXC_PARENT:
-    _BUILTIN_EXC_PARENT_OR_ROOT[_k] = 1
+_BUILTIN_EXC_PARENT_OR_ROOT = set(_BUILTIN_EXC_PARENT) | {'OSError', 'LookupError', 'ArithmeticError'}
 
 def _unpack_target_leaf_names(target: str) -> list:
     """Flatten a tuple-unpack target string (`'(a, b)'`,

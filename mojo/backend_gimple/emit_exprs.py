@@ -43,11 +43,9 @@ from fire_compiler import for_target_is_tuple, for_target_single_name, _as_dict,
 import mojo.middle.types as gimple_ctypes
 from mojo.middle.types import _var_put
 from mojo.middle.types import _elem_name, _elem_put
-from mojo.tsolve.sty import _str_eq
 import mojo.ir.build as build
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
-from mojo.middle.exprtypes import is_none_literal_expr as _is_none_literal
 import mojo.middle.float8_dtype as _float8_dtype
 import mojo.middle.itcursor as itc
 import gimple_codegen
@@ -462,7 +460,7 @@ def _lower_DottedLiteral(gen, node) -> tuple[str, str]:
     return 'int64_t', t
 
 
-def _lower_StringLiteral(gen: gimple_codegen.GimpleGen, node):
+def _lower_StringLiteral(gen, node):
     # `_as_str`: on the self-hosted path a `StringLiteral` reached as a boxed
     # list element (e.g. `node.args[1]` inside `_lower_builtin_getattr`, after
     # only an `isinstance` narrowing) has its `.value` read typed as int64_t,
@@ -564,14 +562,6 @@ def _lower_StringLiteral(gen: gimple_codegen.GimpleGen, node):
     # below hashed the pointer, never found it, and no accumulator was freed.
     acc_val: str = ''
     for kind, text, _spec, _conv in parts:
-        # `_as_str` on the conversion and spec slots, the same re-tag the
-        # plain-literal loop above applies to `_pv2`: the 4-tuple unpack can
-        # leave these slots boxed to int64_t on the self-hosted path, so a
-        # `!a` / `!r` conversion compared against `'a'` / `'r'` never matched
-        # and the conversion was silently dropped. `kind` already compares as
-        # a string; `text` is read through `_c_escape` / `_intern_string`.
-        _spec = _as_str(_spec)
-        _conv = _as_str(_conv)
         if kind == 'lit':
             if not text:
                 continue
@@ -1482,13 +1472,6 @@ def _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_fields, _imp_hom
         gen._dict_key_types[t] = gen._dict_key_types[name]
     if name in gen._dict_nested_val_types:
         gen._dict_nested_val_types[t] = gen._dict_nested_val_types[name]
-    # ...and a tuple global's per-slot record, which `_note_global_store_types`
-    # carried onto the global's NAME at the store. Without the copy a read of
-    # the global mints a temp with no slot kinds, and the destructure / index /
-    # spread of it treat a dict slot as a plain word.
-    for _tbl in (gen._tuple_slot_types, gen._tuple_slot_tagged):
-        if name in _tbl:
-            _tbl[t] = _tbl[name]
     # Same for the list element type of a boxed MojoList * global:
     # without it, print()/repr() of a read-back list temp can't pick
     # the double-aware repr (see _list_repr_fn) — found via
@@ -5148,7 +5131,7 @@ def _homogeneous_literal_inner_elem(gen, elements) -> str:
             return ''
         if not _ct:
             _ct = _e
-        elif not _str_eq(_e, _ct):
+        elif _e != _ct:
             return ''
     return _ct
 
@@ -6178,19 +6161,6 @@ def _none_arith_guard(gen, op: str, val: str, other: str, none_is_left: int) -> 
     gen._word_mark_boxed(_t)
     gen._word_mark_tagged(_t)
     return _t
-
-
-def _none_guard_other_name(gen, other_node, numeric: str) -> str:
-    """The type name a None guard reports for its OTHER operand.
-
-    The guard's TypeError names both operands, and the other one is `numeric`
-    ("int" or "float") only when it is a number. A `None` LITERAL on that side
-    is a NoneType, and CPython says so: `None < None` is "'<' not supported
-    between instances of 'NoneType' and 'NoneType'", not "... 'int'". Decided
-    from the node's static None-ness rather than from its slot type, because a
-    None is held as the int64 word 0 and its C type is `int64_t`. A non-literal
-    other operand keeps `numeric`: nothing here can prove it is not a number."""
-    return 'NoneType' if gen._is_none_literal(other_node) else numeric
 
 
 def _kind_arith_operand(gen, ctype: str, val: str, op: str) -> bool:
@@ -7568,11 +7538,9 @@ def _tagged_arith_select(gen, op: str, left_node, lt: str, lv: str,
     # its word (0), so each tagged operand is checked first and a None box
     # raises TypeError here, as CPython does for `None + 1`.
     if _tag_l:
-        lv = _none_arith_guard(gen, op, lv,
-                               _none_guard_other_name(gen, right_node, 'int'), 1)
+        lv = _none_arith_guard(gen, op, lv, 'int', 1)
     if _tag_r:
-        rv = _none_arith_guard(gen, op, rv,
-                               _none_guard_other_name(gen, left_node, 'int'), 0)
+        rv = _none_arith_guard(gen, op, rv, 'int', 0)
     # A str box (kind 'p') is not numeric: `x + x` concatenates and `x * n`
     # repeats, dispatched at run time because the same tagged name can hold an
     # int box on other iterations.
@@ -7635,11 +7603,9 @@ def _tagged_cmp_select(gen, op: str, left_node, lt: str, lv: str,
     if not gimple_ctypes.TypeLattice.is_int_word(lt) or not gimple_ctypes.TypeLattice.is_int_word(rt):
         return '', ''
     if _tag_l:
-        lv = _none_arith_guard(gen, op, lv,
-                               _none_guard_other_name(gen, right_node, 'int'), 1)
+        lv = _none_arith_guard(gen, op, lv, 'int', 1)
     if _tag_r:
-        rv = _none_arith_guard(gen, op, rv,
-                               _none_guard_other_name(gen, left_node, 'int'), 0)
+        rv = _none_arith_guard(gen, op, rv, 'int', 0)
     # Integer comparison answer
     _ilv = gen._rt_call('int64_t', 'mojo_box_int', [f"{lv}"]) if _tag_l else gen._new_val('int64_t', lv)
     _irv = gen._rt_call('int64_t', 'mojo_box_int', [f"{rv}"]) if _tag_r else gen._new_val('int64_t', rv)
@@ -8252,43 +8218,6 @@ def _lbt_int_float_cmp(gen, op: str, lt: str, lv: str, rt: str, rv: str) -> tupl
     return '_Bool', _t
 
 
-def _lower_list_repeat(gen, left_node, lv: str, rv: str) -> tuple[str, str]:
-    """List repetition (`[0] * n`, `xs[0:2] * 3`): the MojoList * * int arm
-    of _lower_binary_tail, moved out of that giant function (GIR stage 6).
-
-    `_lower_binary_tail` tests the condition and calls this."""
-    cnt = gen._cast('int64_t', f"{rv}")
-    # Freshness is decided BEFORE the repeat is emitted, on the operand the
-    # repeat actually reads (`lv`). `mojo_list_repeat` copies the operand's
-    # ELEMENTS into a new list and keeps neither its shell nor its slot
-    # buffer, so a fresh operand (`xs[0:2] * 3`) is dead once it returns and
-    # its shell is freed right after the call. An operand that OWNS its
-    # element strings (`s.split(",") * 3`) is never freed here: the result
-    # shares those strings, and the owned-strings free would release them.
-    _free_op = gen._is_fresh_container_operand(left_node, lv) and lv not in gen._owned_str_elem_vals
-    t = gen._call_expr('MojoList *', 'mojo_list_repeat', [('MojoList *', lv), ('int64_t', cnt)])
-    if _free_op:
-        gen._free_fresh_container(lv, 'MojoList *')
-    # The repeat copies the source's ELEMENTS, so the result's element
-    # type is the source's — but the result is a FRESH temp, and every
-    # consumer keys element type off the value name. Without this copy
-    # `[0.0] * n` produced an untyped list: a field assigned that
-    # recorded no element type (emit_stmts' self.<f> = <list>
-    # propagation keys on `_elem_types[v]`), so a later
-    # `for g in self.field:` bound `g` as int64_t and read the doubles'
-    # raw IEEE-754 bits as integers — silently wrong, exit 0 (real:
-    # g*g in an accumulator over such a field). It is also what makes
-    # `mojo_list_get_double` vs `mojo_list_get_int` pick correctly on
-    # every later subscript/iteration of the repeated list.
-    if lv in gen._elem_types:
-        _elem_put(gen, t, gen._elem_types[lv])
-    if lv in gen._nested_elem_types:
-        gen._nested_elem_types[t] = gen._nested_elem_types[lv]
-    if lv in gen._dict_val_types:
-        gen._dict_val_types[t] = gen._dict_val_types[lv]
-    return 'MojoList *', t
-
-
 def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
                         right_node, rt: str, rv: str) -> tuple[str, str]:
     """The rest of BinaryOp lowering once both operands are already
@@ -8599,11 +8528,9 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     # `x + "!"` keeps its concatenation lowering.
     if op in ginf._FLOAT_PARAM_OPS:
         if gen._word_is_tagged(lv) and (gimple_ctypes.TypeLattice.is_int_word(rt) or gimple_ctypes.TypeLattice.is_double(rt) or gimple_ctypes.TypeLattice.is_c_float(rt)):
-            lv = _none_arith_guard(gen, op, lv,
-                                   _none_guard_other_name(gen, right_node, _numeric_type_name(rt)), 1)
+            lv = _none_arith_guard(gen, op, lv, _numeric_type_name(rt), 1)
         if gen._word_is_tagged(rv) and (gimple_ctypes.TypeLattice.is_int_word(lt) or gimple_ctypes.TypeLattice.is_double(lt) or gimple_ctypes.TypeLattice.is_c_float(lt)):
-            rv = _none_arith_guard(gen, op, rv,
-                                   _none_guard_other_name(gen, left_node, _numeric_type_name(lt)), 0)
+            rv = _none_arith_guard(gen, op, rv, _numeric_type_name(lt), 0)
     # A BOXED operand beside a str under `+` is a string concatenation, for any
     # boxed value and not only a tagged word: Python's `int + str` and
     # `double + str` are TypeErrors, so no valid program adds a boxed number to
@@ -8731,7 +8658,8 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
         # NAMES: a boxed operand's facts travel with the name, and a cast
         # temp starts empty.
         if ginf.fold_kinds_may_mix(gen, _a, _b):
-            ginf.mark_runtime_kinded_container(gen, _t)
+            gen._word_mark_slot_kinds(_t)
+            gen._struct_slot_kinds[_t] = ginf._RuntimeKinded(['int', 'str'])
 
     # A list local may be boxed as int64_t (the slice pre-pass hint is the
     # machine word when the sliced object's type isn't yet known); _actual_types
@@ -9009,9 +8937,6 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
         lv_local = gen._ensure_local(lt, lv)
         rv64 = gen._to_int64(rt, rv)
         gen._rt_into(t, 'mojo_cstr_repeat', [lv_local, f"{rv64}"])
-        # `mojo_cstr_repeat` copies its receiver into a new string and keeps
-        # nothing of it, so a fresh receiver (`s[0:1] * 3`) is dead here.
-        ginf.free_fresh_read_operand(gen, left_node, 'char *', lv)
         return 'char *', t
 
     # int * char * → string repetition (flipped order)
@@ -9020,8 +8945,6 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
         rv_local = gen._ensure_local(rt, rv)
         lv64 = gen._to_int64(lt, lv)
         gen._rt_into(t, 'mojo_cstr_repeat', [rv_local, f"{lv64}"])
-        # Flipped order: the fresh operand is the right-hand string.
-        ginf.free_fresh_read_operand(gen, right_node, 'char *', rv)
         return 'char *', t
 
     # bare `char` * int → string repetition, e.g. `c * 3` where c is a
@@ -9055,7 +8978,26 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
 
     # MojoList * * int → list repetition (e.g., [0] * n)
     if op == '*' and gimple_ctypes.TypeLattice.is_list(lt) and (gimple_ctypes.TypeLattice.is_int_word(rt) or gimple_ctypes.TypeLattice.is_uword(rt)):
-        return _lower_list_repeat(gen, left_node, lv, rv)
+        cnt = gen._cast('int64_t', f"{rv}")
+        t = gen._call_expr('MojoList *', 'mojo_list_repeat', [('MojoList *', lv), ('int64_t', cnt)])
+        # The repeat copies the source's ELEMENTS, so the result's element
+        # type is the source's — but the result is a FRESH temp, and every
+        # consumer keys element type off the value name. Without this copy
+        # `[0.0] * n` produced an untyped list: a field assigned that
+        # recorded no element type (emit_stmts' self.<f> = <list>
+        # propagation keys on `_elem_types[v]`), so a later
+        # `for g in self.field:` bound `g` as int64_t and read the doubles'
+        # raw IEEE-754 bits as integers — silently wrong, exit 0 (real:
+        # g*g in an accumulator over such a field). It is also what makes
+        # `mojo_list_get_double` vs `mojo_list_get_int` pick correctly on
+        # every later subscript/iteration of the repeated list.
+        if lv in gen._elem_types:
+            _elem_put(gen, t, gen._elem_types[lv])
+        if lv in gen._nested_elem_types:
+            gen._nested_elem_types[t] = gen._nested_elem_types[lv]
+        if lv in gen._dict_val_types:
+            gen._dict_val_types[t] = gen._dict_val_types[lv]
+        return 'MojoList *', t
 
     # MojoBytes + MojoBytes → concat ; MojoBytes * int → repeat
     if op == '+' and gimple_ctypes.TypeLattice.is_bytes(lt) and gimple_ctypes.TypeLattice.is_bytes(rt):
@@ -9518,7 +9460,8 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
         # the result describes its own slots at run time, so say so
         # statically too.
         if ginf.fold_kinds_may_mix(gen, lv, rv):
-            ginf.mark_runtime_kinded_container(gen, t)
+            gen._word_mark_slot_kinds(t)
+            gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
         return 'MojoList *', t
 
     # Path joining: Mojo uses `/` as the path-join operator (Path.__truediv__).
@@ -10175,8 +10118,8 @@ def _lower_bytes_percent_format(gen, node, fmt_latin1: str) -> tuple[str, str]:
     # width degrades to its literal text here exactly as it always has, which
     # is wrong-but-obvious rather than wrong-and-plausible. The `str` spelling
     # above has no such problem and lowers these for real.
-    for _part in parts:
-        if _part.kind == 'spec' and _part.dyn != 0:
+    for _pi in range(len(parts)):
+        if parts[_pi][0] == 'spec' and parts[_pi][3]:
             for e in rhs_exprs:
                 gen.lower_expr(e)
             return 'MojoBytes *', _lit_bytes(fmt_bytes)
@@ -10197,17 +10140,16 @@ def _lower_bytes_percent_format(gen, node, fmt_latin1: str) -> tuple[str, str]:
     # check exercising it. All `parts` entries are normalized to 4-tuples
     # (`'lit'` entries carry dummy conv and dyn slots) so one uniform unpack
     # shape covers both kinds.
-    for _part in parts:
-        if _part.kind == 'lit':
-            if not _part.text:
+    for kind, text_or_spec, conv, dyn in parts:
+        if kind == 'lit':
+            if not text_or_spec:
                 continue
-            part_val = _lit_bytes(_part.text)
+            part_val = _lit_bytes(text_or_spec)
         else:
             # `dyn` is 0 for every spec that reaches here (the guard above
             # returned otherwise), so `arg_i` advances by one per spec exactly
             # as it always did and no operand can be skipped.
-            full_spec = _part.text
-            conv = _part.conv
+            full_spec = text_or_spec
             _enode = rhs_exprs[arg_i]
             et, ev = gen.lower_expr(_enode)
             arg_i += 1
@@ -10261,27 +10203,7 @@ def _lower_percent_dict(gen, node: gimple_ctypes.BinaryOp):
     return 'char *', t
 
 
-class _PercentPart:
-    """One piece of a parsed %-template: a literal run (`kind == 'lit'`, text
-    in `text`, `conv`/`dyn` unused) or a conversion spec (`kind == 'spec'`,
-    the verbatim spec in `text`, its conversion char, and `dyn`, the number of
-    `*` operands it consumes before its value).
-
-    A class with typed fields rather than a `(kind, text, conv, dyn)` tuple on
-    purpose: the self-hosted backend boxes the names of an UNTYPED tuple unpack
-    (`for kind, text, conv, dyn in parts:`), so `dyn` arrived as a tagged word,
-    `arg_i += dyn` produced garbage and `rhs_exprs[arg_i]` raised IndexError for
-    every `%`-format in every compiled program. Typed fields read back as
-    `str`/`int` on both paths."""
-
-    def __init__(self, kind: str, text: str, conv: str, dyn: int):
-        self.kind: str = kind
-        self.text: str = text
-        self.conv: str = conv
-        self.dyn: int = dyn
-
-
-def _parse_percent_template(fmt_text: str) -> list:
+def _parse_percent_template(fmt_text: str):
     """Split a %-format template into ('lit', text, '', ()) and
     ('spec', full_spec, conv, dyn) parts, in source order.
 
@@ -10329,7 +10251,7 @@ def _parse_percent_template(fmt_text: str) -> list:
             continue
         _lit = esc_buf + _run
         if _lit:
-            parts.append(_PercentPart('lit', _lit, '', 0))
+            parts.append(('lit', _lit, '', 0))
         esc_buf = ''
         spec_start = i
         i += 1
@@ -10349,11 +10271,11 @@ def _parse_percent_template(fmt_text: str) -> list:
         conv = fmt_text[i] if i < n else 's'
         if i < n:
             i += 1
-        parts.append(_PercentPart('spec', fmt_text[spec_start:i], conv, dyn))
+        parts.append(('spec', fmt_text[spec_start:i], conv, dyn))
         lit_start = i
     _tail = esc_buf + fmt_text[lit_start:n]
     if _tail:
-        parts.append(_PercentPart('lit', _tail, '', 0))
+        parts.append(('lit', _tail, '', 0))
     return parts
 
 
@@ -10362,9 +10284,9 @@ def _percent_operands_needed(parts) -> int:
     `*`-width/`.*`-precision. Indexed, NOT `sum(...)` over a genexpr -- the
     same self-hosted trap as `_lower_bytes_percent_format`'s own spec count."""
     needed = 0
-    for _part in parts:
-        if _part.kind == 'spec':
-            needed += 1 + _part.dyn
+    for _pi in range(len(parts)):
+        if parts[_pi][0] == 'spec':
+            needed += 1 + parts[_pi][3]
     return needed
 
 
@@ -10412,17 +10334,15 @@ def _lower_percent_format(gen, node: gimple_ctypes.BinaryOp, fmt_text: str) -> t
     # exact loop despite the `_as_str` guards already here. All `parts`
     # entries are normalized to 4-tuples (`'lit'` entries carry dummy
     # conv and dyn slots) so one uniform unpack shape covers both kinds.
-    for _part in parts:
+    for kind, text_or_spec, conv, dyn in parts:
         part_fresh = False
-        if _part.kind == 'lit':
-            text = _part.text
+        if kind == 'lit':
+            text = text_or_spec
             if not text:
                 continue
             part_val = gen._new_val('char *', gen._intern_string(gimple_ctypes._c_escape(text)))
         else:
-            full_spec = _part.text
-            conv = _part.conv
-            dyn: int = _part.dyn
+            full_spec = text_or_spec
             width_ints = _lower_percent_width_args(gen, rhs_exprs, arg_i, dyn)
             arg_i += dyn
             _enode = rhs_exprs[arg_i]
@@ -11768,7 +11688,8 @@ def _lower_list_literal(gen, node: gimple_ctypes.ListExpr) -> tuple[str, str]:
         if gimple_ctypes.TypeLattice.is_word(et) and ginf.is_box_word_expr(gen, el, ev):
             gen._emit_call('void', '', 'mojo_list_append_word',
                            [('MojoList *', t), ('int64_t', ev)])
-            ginf.mark_runtime_kinded_container(gen, t)
+            gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
+            gen._word_mark_slot_kinds(t)
             continue
         # A WORD whose kind is not provable (not a box word, not a None): append
         # it under the kind the RUNTIME sees, exactly as the two arms above do.
@@ -11783,7 +11704,8 @@ def _lower_list_literal(gen, node: gimple_ctypes.ListExpr) -> tuple[str, str]:
                 and not _provably_int_word(gen, el, ev)):
             gen._emit_call('void', '', 'mojo_list_append_word',
                            [('MojoList *', t), ('int64_t', ev)])
-            ginf.mark_runtime_kinded_container(gen, t)
+            gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
+            gen._word_mark_slot_kinds(t)
             continue
         use = gimple_ctypes.TypeLattice.list_suffix(et) if per_element else suf
         ev_cast = gen._cast_for_list(et, ev, use)
@@ -11819,7 +11741,7 @@ def _lower_list_literal(gen, node: gimple_ctypes.ListExpr) -> tuple[str, str]:
                 _prev = gen._nested_elem_types.get(t)
                 if _prev is None:
                     gen._nested_elem_types[t] = _ev_nested
-                elif not _str_eq(_as_str(_prev), _as_str(_ev_nested)):
+                elif _prev != _ev_nested:
                     _nested_invalid = True
                     gen._nested_elem_types.pop(t, None)
             if not _nested_invalid and ev in gen._tuple_slot_types:
@@ -11938,6 +11860,11 @@ def _lower_list_literal(gen, node: gimple_ctypes.ListExpr) -> tuple[str, str]:
 # lowered type, which is the same int64_t every other integer has; everything
 # else is the shared element-type mapping (TypeLattice.slot_kind_byte), the
 # same one the sorters and the per-slot readers use.
+
+
+def _is_none_literal(e) -> bool:
+    return isinstance(e, gimple_ctypes.NoneLiteral) or (
+        isinstance(e, gimple_ctypes.IdentExpr) and gimple_ctypes.TypeLattice.is_none_type(e.name))
 
 
 def none_bound_locals(gen) -> set:
@@ -12330,7 +12257,8 @@ def _append_container_word_element(gen, t: str, et: str, ev: str) -> None:
     the same as a word whose kind is not provable."""
     gen._emit_call('void', '', 'mojo_list_append_word',
                    [('MojoList *', t), ('int64_t', gen._to_int64(et, ev))])
-    ginf.mark_runtime_kinded_container(gen, t)
+    gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
+    gen._word_mark_slot_kinds(t)
 
 
 def _provably_int_word(gen, el, ev: str) -> bool:
@@ -13106,7 +13034,6 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
                            [('MojoList *', t), ('int64_t', ev)])
             gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
             gen._word_mark_slot_kinds(t)
-            gen._word_mark_runtime_kinded(t)
             continue
         # A literal `None` element is the shared None box under its own slot
         # kind, so `(None, 1)` prints `(None, 1)` and a destructured slot reads
@@ -13117,7 +13044,6 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
                            [('MojoList *', t), ('int64_t', _nn)])
             gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
             gen._word_mark_slot_kinds(t)
-            gen._word_mark_runtime_kinded(t)
             continue
         # A WORD whose kind is not provable (not a box word, not a None): append
         # it under the kind the RUNTIME sees, exactly as the two arms above do.
@@ -13134,7 +13060,6 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
                            [('MojoList *', t), ('int64_t', ev)])
             gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
             gen._word_mark_slot_kinds(t)
-            gen._word_mark_runtime_kinded(t)
             continue
         use = gimple_ctypes.TypeLattice.list_suffix(et) if per_element else suf
         ev_cast = gen._cast_for_list(et, ev, use)
@@ -13237,7 +13162,7 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
     # A literal that CONTAINS a spread ends up heterogeneous at runtime (the
     # prefix plus the spread's tail), so its read-side access must also ask the
     # runtime rather than trust the single prefix accessor.
-    if _tkinds and (len(set(_tkinds)) > 1 or 'n' in _tkinds or _has_spread):
+    if _tkinds and (len(set(_tkinds)) > 1 or _has_spread):
         gen._word_mark_slot_kinds(t)
     return 'MojoList *', t
 

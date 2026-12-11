@@ -1,4 +1,4 @@
-"""The whole-closure type solver (bugs/hard/GIR_type_solver.md).
+"""The whole-closure type solver (bugs/mid/GIR_type_solver.md).
 
 `solve_closure(root_path, root_stmts, load)` summarizes the import closure of
 a program, solves it once, and answers every function's return type. Nothing

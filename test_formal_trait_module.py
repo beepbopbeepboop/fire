@@ -67,6 +67,7 @@ import argparse
 import os
 import platform
 import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -74,7 +75,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from test_formal_dylib import TestFailure, check, parse_macho, run_fire
-from exec_budget import run_captured  # noqa: E402, per-child CPU budget
 
 # This file gets a CAS of its OWN, for the reason `test_formal_imports.py`
 # states and `test_formal_sweep.py` was bitten by: module dylibs are cached
@@ -85,6 +85,8 @@ from exec_budget import run_captured  # noqa: E402, per-child CPU budget
 _CAS_HOME = tempfile.mkdtemp(prefix="formal_trait_cas_")
 os.environ["GMOJO_HOME"] = _CAS_HOME
 CAS_IMPORTS_ROOT = os.path.join(_CAS_HOME, "cas", "formal-imports")
+
+RUN_TIMEOUT = 60
 
 
 def _drop_cas_home():
@@ -138,7 +140,7 @@ def build(root, name, expect_ok=True, arch=None):
 
 
 def run_image(path):
-    r = run_captured([path], text=False)
+    r = subprocess.run([path], capture_output=True, timeout=RUN_TIMEOUT)
     return r.returncode, r.stderr.decode()
 
 
@@ -149,7 +151,8 @@ def run_cpython(root, name):
     and the startup stub branches on it — so the twin raises `SystemExit` with
     the same value and the two answers are directly comparable.
     """
-    r = run_captured([sys.executable, os.path.join(root, name)], text=False)
+    r = subprocess.run([sys.executable, os.path.join(root, name)],
+                       capture_output=True, timeout=RUN_TIMEOUT)
     return r.returncode, r.stderr.decode()
 
 

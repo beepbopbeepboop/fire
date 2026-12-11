@@ -26,7 +26,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from exec_budget import COMPILE_TIMEOUT_S, BudgetExceeded, run_captured
+from exec_budget import COMPILE_TIMEOUT_S, RUN_TIMEOUT_S
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BUGS = [os.path.join(HERE, 'bugs'), os.path.join(HERE, 'bugs', 'hard')]
@@ -98,10 +98,10 @@ def _classify(report, src):
             b = 'build-fail'
         return report, b, blob[-600:]
     try:
-        rp = run_captured([exe], cwd=wd)
+        rp = subprocess.run([exe], capture_output=True, text=True, timeout=RUN_TIMEOUT_S, cwd=wd)
         return report, ('run-ok' if rp.returncode == 0 else 'run-nonzero'), \
             (rp.stdout + rp.stderr)[-400:]
-    except BudgetExceeded:
+    except subprocess.TimeoutExpired:
         return report, 'run-timeout', ''
 
 

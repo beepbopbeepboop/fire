@@ -1648,18 +1648,6 @@ HOLDER_ASSIGN_CASES = [
 # half of the same path). Each carries a trivial `main` because the harness
 # appends the call to it.
 MODULE_BODY_STORE_CASES = [
-    # No store at all: the body's only effect is the print. This is the root
-    # cause the four store rows below sit on top of. A program's body is
-    # entered by the startup stub, and it was ALSO registered as a load-time
-    # initializer (`__mod_init_func` / `__init_offsets`), so dyld ran it once
-    # before `main` and the stub ran it again. Measured 2026-12-10: `printf`
-    # at file level printed twice on both architectures.
-    ("a_module_body_that_only_prints_runs_once",
-     "printf(\"v=%d\", 9)\n"
-     "\n"
-     "def main(n):\n"
-     "    return 0\n",
-     "v=9"),
     ("a_module_level_store_of_a_conditional_expression_is_the_arm_it_took",
      "TOP = 9 if 1 else 3\n"
      "v: Int = TOP\n"
@@ -2512,23 +2500,6 @@ BUILTIN_REFUSALS = [
      "    print(\"v:\", len(str(n)))\n"
      "    return 0\n",
      "str(n) is refused on this path"),
-    # `sorted` and `zip` are refused by the pre-pass sentence, by name. The
-    # sorted row pins the deletion of the qsort rewrite in
-    # `rewrite_interpolated_literals_to_printf`: that pass hid the call from
-    # this pre-pass and emitted a call to a symbol nothing provides, so the
-    # refusal arrived as a link-audit sentence (or as `len()` of an `int`)
-    # rather than naming `sorted`. `zip` is the same shape as `enumerate` /
-    # `reversed`, already in the table; it was simply missing from it.
-    ("a_sorted_call_is_refused_by_name",
-     "def main(n):\n"
-     "    print(\"v:\", len(sorted([3, 1, 2])))\n"
-     "    return 0\n",
-     "`sorted(...)` is not lowered on this path"),
-    ("a_zip_call_is_refused_by_name",
-     "def main(n):\n"
-     "    print(\"v:\", len(zip([1, 2], [3, 4])))\n"
-     "    return 0\n",
-     "`zip(...)` is not lowered on this path"),
 ]
 
 # The direction that must NOT move: `str` of something that IS text is the

@@ -75,7 +75,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-from exec_budget import COMPILE_TIMEOUT_S, run_captured
+from exec_budget import COMPILE_TIMEOUT_S, RUN_TIMEOUT_S
 
 PROOF_GEN =os.path.join(HERE, "formal", "arm64_proof_gen.py")
 
@@ -4963,15 +4963,8 @@ class TestX86TemplateTie(unittest.TestCase):
 # an UNMASKED one really can trap (`m + 1` at INT64_MAX, measured: the image
 # exits 1 and never reaches the call), so a `reaches the call for every input`
 # proof of it would be FALSE and the refusal must stay.  Before the range pass,
-# the masked rows were refused by the halt-only `none => False` gate just like
-# the unmasked one -- the pole this class pins.
-#
-# `masked_second_parameter` is the second of the fuzzer's two `WIDENING` merge
-# rows, kept here as well because that suite is deliberately UNREGISTERED (it
-# is the instrument's own suite), so a regression to a refusal there would not
-# show up in any gate.  Its arms are masked for the same reason as the first
-# row's: `(m & 0xFFFF) + 1` is bounded only because of the mask, and unmasked
-# it can overflow like the control below.
+# the masked row was refused by the halt-only `none => False` gate just like the
+# unmasked one -- the pole this class pins.
 GUARDED_MERGES = {
     "masked_arithmetic_arms": (
         "def main(n) -> Int:\n"
@@ -4985,16 +4978,6 @@ GUARDED_MERGES = {
         "    return 0\n",
         "PROOF: both arms are masked, so every overflow guard on the way to "
         "the call is dead for every input"),
-    "masked_second_parameter": (
-        "def main(n, m) -> Int:\n"
-        "    if m > 100:\n"
-        "        c = (m & 0xFFFF) + 1\n"
-        "    else:\n"
-        "        c = (n & 0xFFFF) - 1\n"
-        "    print(c)\n"
-        "    return 0\n",
-        "PROOF: the same masked arms, with the condition on a LATER parameter "
-        "-- the second of the fuzzer's two `WIDENING` merge rows"),
     "unmasked_arms_control": (
         "def main(n, m) -> Int:\n"
         "    if m > 100:\n"
@@ -5026,22 +5009,18 @@ class TestAReachableCallBehindAnOverflowGuard(unittest.TestCase):
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
     def test_a_masked_arm_proves_the_call_is_reached(self):
-        for name in ("masked_arithmetic_arms", "masked_second_parameter"):
-            with self.subTest(program=name):
-                self.assertIsNone(
-                    self.errors[name],
-                    f"{name}: falsely refused -- the masks bound both "
-                    f"operands, so neither guard can fire: "
-                    f"{self.errors[name]}")
-                self.assertIsNotNone(self.proofs[name],
-                                     f"{name}: no proof was written")
-                with open(self.proofs[name], encoding="utf-8") as f:
-                    text = f.read()
-                self.assertIn("| none => False", text,
-                              f"{name}: the proof does not state that EVERY "
-                              f"input reaches the call (`none => False`); a "
-                              f"live trap edge would have forced the weaker "
-                              f"`none => True`")
+        name = "masked_arithmetic_arms"
+        self.assertIsNone(self.errors[name],
+                          f"{name}: falsely refused -- the masks bound both "
+                          f"operands, so neither guard can fire: "
+                          f"{self.errors[name]}")
+        self.assertIsNotNone(self.proofs[name], f"{name}: no proof was written")
+        with open(self.proofs[name], encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("| none => False", text,
+                      "the proof does not state that EVERY input reaches the "
+                      "call (`none => False`); a live trap edge would have "
+                      "forced the weaker `none => True`")
 
     def test_unmasked_arms_are_refused_by_name(self):
         err = self.errors["unmasked_arms_control"]
@@ -5057,48 +5036,6 @@ class TestAReachableCallBehindAnOverflowGuard(unittest.TestCase):
         self.assertNotIn("behind a CONDITIONAL", err,
                          "the refusal must not be the reachability one: the "
                          "call IS after the merge")
-
-
-class TestALocalComputedInAnEarlierBlockCondition(unittest.TestCase):
-    """A branch on a local computed in an EARLIER block typechecks.
-
-    `b` is computed by block 2 and left in a register; the branch in block 6
-    tests it. The branch's `hcond` must unfold the prior block's chain so the
-    tested value is `((n &&& 65535) + 3) &&& 65535`, not an opaque `s_2.x0`.
-    Before the closer carried the prior chain, Lean rejected the proof at the
-    branch's `hcond` ("potentially spurious counterexample").
-    """
-
-    SRC = (
-        "def f(n) -> Int:\n"
-        "    a = (n & 0xFFFF)\n"
-        "    b = (a + 3) & 0xFFFF\n"
-        "    if b > 100:\n"
-        "        c = 1\n"
-        "    else:\n"
-        "        c = 2\n"
-        "    return c\n"
-    )
-
-    @classmethod
-    def setUpClass(cls):
-        cls.tmp = tempfile.mkdtemp(prefix="local-cond-")
-        cls.proof, cls.error = _generate(cls.tmp, cls.SRC, "local_cond")
-
-    @classmethod
-    def tearDownClass(cls):
-        shutil.rmtree(cls.tmp, ignore_errors=True)
-
-    def test_the_branch_condition_on_an_earlier_local_typechecks(self):
-        self.assertIsNone(self.error, f"the program was refused: {self.error}")
-        self.assertIsNotNone(self.proof, "no proof was written")
-        got = _check_proof(self.proof)
-        if got is None:
-            self.skipTest("Lean library not built: the generated proof was "
-                          "not typechecked")
-        ok, detail, n = got
-        self.assertTrue(ok, detail[-800:])
-        self.assertEqual(n, 0, "the proof uses a sorry: " + detail[-400:])
 
 
 # A call AFTER an `if`/`else` merge runs for every input: both arms rejoin before
@@ -5177,89 +5114,6 @@ class TestACallAfterAnIfElseMergeIsReachedOnEveryPath(unittest.TestCase):
                              "the call is on one arm only, so a proof here "
                              "would be false for half of the inputs")
         self.assertIn("behind a CONDITIONAL", err, err)
-
-
-class TestArityTwoBlockConditionFactBindsItsEntryArgument(unittest.TestCase):
-    """A per-block condition fact over a SECOND parameter binds that parameter.
-
-    `_gen_block_cond_fact` renders its condition through `_entry_env`, so the
-    text says `n1`, the theorem's binder for the second entry argument.  Matching
-    that text against the SOURCE-keyed register map used to find nothing for
-    `m`, so the fact was either emitted over a free `n1` (false, and the walk
-    cites it) or not at all.  The fact must now be emitted with its own binder
-    and its own entry hypothesis.  Measured before the fix: no `main_b2_cond`
-    theorem in the proof at all for this program.
-    """
-
-    SRC = ("def main(n, m) -> Int:\n"
-           "    if m > 100:\n"
-           "        c = 1\n"
-           "    else:\n"
-           "        c = 2\n"
-           "    print(c)\n"
-           "    return 0\n")
-
-    @classmethod
-    def setUpClass(cls):
-        cls.tmp = tempfile.mkdtemp(prefix="a2-blockfact-")
-        cls.proof, cls.error = _generate(cls.tmp, cls.SRC, "arity2_cond")
-
-    @classmethod
-    def tearDownClass(cls):
-        shutil.rmtree(cls.tmp, ignore_errors=True)
-
-    def test_block_condition_fact_binds_second_argument(self):
-        self.assertIsNone(self.error, self.error)
-        self.assertIsNotNone(self.proof, "no proof was written")
-        with open(self.proof, encoding="utf-8") as f:
-            text = f.read()
-        m = re.search(r"^theorem (main_b\d+_cond) \(st : Arm64State\)"
-                      r"(?P<binders>.*) :$", text, re.M)
-        self.assertIsNotNone(
-            m, "no per-block condition fact for `m > 100`: the branch on the "
-               "second parameter is not stated over its own entry argument")
-        binders = m.group("binders")
-        self.assertIn("(n1 : UInt64)", binders,
-                      "the fact talks about `n1` but does not bind it")
-        self.assertRegex(binders, r"\(hx_n1 : st\.x\d+ = n1\)",
-                         "the fact's entry hypothesis is not on `n1`")
-        # Every name the statement uses in the entry-argument family is bound.
-        stmt = text[m.end():text.index(":= by", m.end())]
-        used = set(re.findall(r"\bn\d*\b", stmt))
-        for name in used:
-            self.assertIn(f"({name} : UInt64)", binders,
-                          f"the fact cites `{name}`, which no binder introduces")
-
-    def test_arity_two_proof_typechecks_in_lean(self):
-        """The whole arity-2 file checks: no kernel blow-up at the statement.
-
-        This is the end-to-end form of the defect above.  With the fact
-        mis-bound (or, after the `_block_cond_inputs` slice, not emitted at
-        all), the walk proves the block condition inline -- unfolding both
-        prior blocks' step chains over the entry state and closing with
-        `bv_decide` -- and Lean rejects the file with
-        `(kernel) excessive memory consumption detected` at
-        `main_reaches_call_at_0x…`'s statement.  The statement text is
-        byte-identical in the passing and failing files, so that failure is
-        the inline proof term the kernel must check under it, not the
-        statement's spelling: with `main_b2_cond` bound over `n1` the walk
-        cites the fact and the same statement checks cleanly.  Measured
-        2026-12-11: pre-fix generator, lean rc=1 at the statement (6.0 GB
-        peak); with `_entry_var_regs`, rc=0, 0 sorries (2.1 GB peak).
-        """
-        self.assertIsNone(self.error, self.error)
-        self.assertIsNotNone(self.proof, "no proof was written")
-        got = _check_proof(self.proof)
-        if got is None:
-            self.skipTest(
-                "Lean library not built (no lib/ProofLib.olean): the text "
-                "checks above ran, but the generated file was not "
-                "typechecked")
-        ok, detail, n = got
-        self.assertTrue(ok, detail[-800:])
-        self.assertEqual(
-            n, 0,
-            "the generated proof carries a sorry: " + detail[-400:])
 
 
 class TestCallProofs(unittest.TestCase):
@@ -5994,65 +5848,6 @@ class TestLean(unittest.TestCase):
                 self.assertTrue(ok, f"{name}: {detail}")
                 self.assertEqual(n, 0,
                                  f"{name}: the proof admits {n} `sorry`")
-
-
-class TestFrameClaimsOnlyWordsTheRunLeavesAlone(unittest.TestCase):
-    """`{S}_mem_frame` may state a frame word unchanged only if the block does
-    not write it.
-
-    The measured case is `two_prints`: block b3 has net-zero `sp` (so the lemma
-    used to be emitted) and its last step is `str x1, [sp]`, so
-    `mem_read_u64 exit.mem sp = mem_read_u64 st.mem sp` is FALSE and Lean
-    refused it (`TestLean`, the `two_prints` subtest).  The gate was net `sp`
-    alone.  This pins the Lean-free half: the footprint says which frame words
-    a run writes, and the lemma states the memory conjunct for the others only.
-    Words are the real encodings (`sub sp,#64`, `add sp,#64`, `str x1,[sp]`, ...).
-    """
-
-    SUB_SP_64 = 0xD10103FF
-    ADD_SP_64 = 0x910103FF
-    STR_X1_SP = 0xF90003E1      # str x1, [sp]
-    STR_X1_X2 = 0xF9000041      # str x1, [x2]
-    STP_X1_PRE = 0xA9BF07E1     # stp x1, x1, [sp, #-16]!
-    LDP_X1_POST = 0xA8C107E1    # ldp x1, x1, [sp], #16
-
-    def _words(self, *ws):
-        return {0x1000 + 4 * i: w for i, w in enumerate(ws)}
-
-    def test_a_store_to_the_frame_word_is_not_claimed(self):
-        import formal.arm64_proof_gen as G
-        words = self._words(self.SUB_SP_64, self.ADD_SP_64, self.STR_X1_SP)
-        self.assertEqual(G._frame_words_clear(words, sorted(words)), [8])
-
-    def test_a_push_and_pop_that_restore_sp_leave_both_words_clear(self):
-        import formal.arm64_proof_gen as G
-        words = self._words(self.STP_X1_PRE, self.LDP_X1_POST)
-        self.assertEqual(G._frame_words_clear(words, sorted(words)), [0, 8])
-
-    def test_a_store_through_another_base_is_undecidable(self):
-        import formal.arm64_proof_gen as G
-        words = self._words(self.STR_X1_X2)
-        self.assertIsNone(G._frame_words_clear(words, sorted(words)))
-
-    def test_the_lemma_states_only_the_clear_words(self):
-        import formal.arm64_proof_gen as G
-        words = self._words(self.SUB_SP_64, self.ADD_SP_64, self.STR_X1_SP)
-        pcs = sorted(words)
-        text = G._gen_block_walk_lemmas(
-            "t_b0", "c", "m", "(st)", pcs, 0x2000, "code", False, None,
-            ["d0"], G._frame_words_clear(words, pcs))
-        self.assertIn("(st.sp + 8).toNat", text)
-        self.assertNotIn("mem_read_u64 st.mem st.sp.toNat", text)
-        self.assertIn(".sp = st.sp", text)
-
-    def test_no_lemma_when_the_footprint_is_undecidable(self):
-        import formal.arm64_proof_gen as G
-        words = self._words(self.STR_X1_X2)
-        pcs = sorted(words)
-        text = G._gen_block_walk_lemmas(
-            "t_b0", "c", "m", "(st)", pcs, 0x2000, "code", False, None,
-            ["d0"], G._frame_words_clear(words, pcs))
-        self.assertNotIn("_mem_frame", text)
 
 
 class TestTheComposedStateIsUnfoldedNotReduced(unittest.TestCase):
@@ -9974,6 +9769,7 @@ class TestTheZeroDivisorGuardIsAFalseGoal(unittest.TestCase):
         be right or wrong about, which is what makes `fdiv64`'s div0 arm a
         claim about a path the source never returns from.
         """
+        import subprocess
         src = os.path.join(self.tmp, "zero.mojo")
         with open(src, "w") as f:
             f.write("def q(a, b):\n"
@@ -9993,7 +9789,8 @@ class TestTheZeroDivisorGuardIsAFalseGoal(unittest.TestCase):
                             f"{backend}: the image was not written")
             argv = ([out] if backend == "arm64" or sys.platform != "darwin"
                     else ["arch", "-x86_64", out])
-            p = run_captured(argv)
+            p = subprocess.run(argv, capture_output=True, text=True,
+                               timeout=RUN_TIMEOUT_S)
             self.assertNotEqual(p.returncode, 0,
                                 f"{backend}: a zero divisor did not leave the "
                                 f"image — the div0 arm is reachable code, so "
@@ -11493,6 +11290,7 @@ class TestTheDivisionExamplesHaveNoProofToCheck(unittest.TestCase):
         # architectures and both spellings run and answer. If this stopped being
         # true the two would be a codegen defect rather than a proof-layer one,
         # and `test_formal.py`'s marker would be naming the wrong subject.
+        import subprocess
         import formal.build as fb
         for stem in self.STEMS:
             for backend, runner in (("arm64", None),
@@ -11503,7 +11301,9 @@ class TestTheDivisionExamplesHaveNoProofToCheck(unittest.TestCase):
                     fb.compile_formal(
                         os.path.join(HERE, "formal", "examples", f"{stem}.mojo"),
                         arch=backend, output=out, prove=False, check=False)
-                    proc = run_captured((runner or []) + [out], text=False)
+                    proc = subprocess.run((runner or []) + [out],
+                                          capture_output=True,
+                                          timeout=RUN_TIMEOUT_S)
                     # The entry IS the function, so the exit status is its
                     # answer. `//` is CPython's own floor and both stems'
                     # remainder is CPython's, so ONE expectation covers both

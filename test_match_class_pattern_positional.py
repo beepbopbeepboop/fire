@@ -10,22 +10,15 @@ Each program runs through `python3 fire.py run` (interpreter) and through the
 real compiled path (`driver.compile_program`, link mode). Expected output is
 what CPython 3.14 prints for the same source. A class with no literal
 `__match_args__` must be refused at compile time with CPython's message.
-
-Run budgets: `fire.py run` (the interpreter) is CPU-bounded by
-`RUN_INTERP_CPU_S`, measured at HEAD on 2026-12-11 at 0.16 s of CPU warm
-(1.1 s on a cold .pyc), so 20 s is about 100x that. Compiled binaries and
-CPython runs keep the default `RUN_CPU_BUDGET_S` (measured 0.004-0.02 s).
-Compile budgets stay wall-clock.
 """
 import os
+import subprocess
 import sys
 import tempfile
 
 import driver
-from exec_budget import run_captured
+from exec_budget import RUN_TIMEOUT_S
 from formal.diagnostics import CodegenError
-
-RUN_INTERP_CPU_S = 20
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -117,8 +110,8 @@ def _interp(src: str, filename: str) -> str:
     src_path = os.path.join(wd, filename)
     with open(src_path, 'w') as f:
         f.write(src)
-    r = run_captured([sys.executable, os.path.join(HERE, 'fire.py'), 'run', src_path],
-                     cpu_s=RUN_INTERP_CPU_S)
+    r = subprocess.run([sys.executable, os.path.join(HERE, 'fire.py'), 'run', src_path],
+                       capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
     if r.returncode != 0:
         raise RuntimeError(f"fire.py run exited {r.returncode}, stderr={r.stderr}")
     return r.stdout
@@ -133,7 +126,7 @@ def _compiled(src: str, filename: str) -> str:
     rc = driver.compile_program(src_path, src, output=exe, run=False)
     if rc is None:
         raise RuntimeError("driver.compile_program failed to build (returned None)")
-    r = run_captured([exe])
+    r = subprocess.run([exe], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
     if r.returncode != 0:
         raise RuntimeError(f"program exited {r.returncode}, stderr={r.stderr}")
     return r.stdout

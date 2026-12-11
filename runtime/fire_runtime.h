@@ -1074,13 +1074,6 @@ int64_t     mojo_unbox_plain(int64_t v);
  * (`mojo_list_get_boxed`), except a None box stays the box so a destructured
  * None still reprs `None` instead of the integer 0. */
 int64_t     mojo_unbox_keep_none(int64_t v);
-/* `mojo_unbox_keep_none` for a word handed to a CALL: a None or bool box read
- * out of a kind-carrying container stays the box, because it is the only
- * spelling that reprs `None`/`True`/`False`; every other kind flattens as
- * `mojo_unbox_plain` says. A direct literal argument (`f(None, False)`) is
- * boxed by `box_word_value` and keeps its kind this way already, so a spread
- * element (`f(*(None, False))`) must reach the callee as the same box. */
-int64_t     mojo_unbox_keep_none_bool(int64_t v);
 /* A possibly-boxed operand of a binary operator (`x + 1` on a None received
  * by `x = yield`, or an ordering comparison on a may-be-none word): a None
  * box raises a catchable TypeError, as CPython does, instead of being
@@ -1404,7 +1397,6 @@ MojoBytes *mojo_bytes_new_lit(const char *data, int64_t len); /* copies `len` by
 int          mojo_list_contains_bytes(MojoList *l, MojoBytes *v);
 int64_t      mojo_list_count_bytes(MojoList *l, MojoBytes *v);
 MojoBytes *mojo_bytes_empty(void);
-void       mojo_bytes_free(MojoBytes *b);   /* a fresh temp nothing else references */
 MojoBytes *mojo_bytes_zeros(int64_t n);
 MojoBytes *mojo_bytes_from_list(MojoList *l);      /* list of ints 0-255 */
 MojoBytes *mojo_bytes_from_str(char *s, char *encoding, char *errors); /* 'utf-8'/'ascii' */
@@ -1508,11 +1500,9 @@ MojoBytes *mojo_bytes_upper(MojoBytes *b);
 MojoBytes *mojo_bytes_lower(MojoBytes *b);
 MojoList  *mojo_bytes_split(MojoBytes *b, MojoBytes *sep);
 MojoList  *mojo_bytes_rsplit(MojoBytes *b, MojoBytes *sep);
-/* A negative maxsplit (including MOJO_SLICE_STOP_OMITTED) means unbounded, and
- * maxsplit == 0 means no split at all; from_right selects rsplit semantics
- * (splitting anchored at the end). */
+/* maxsplit == MOJO_SLICE_STOP_OMITTED means unbounded; from_right selects
+ * rsplit semantics (splitting anchored at the end). */
 MojoList  *mojo_bytes_split_max(MojoBytes *b, MojoBytes *sep, int64_t maxsplit, int from_right);
-MojoBytes *mojo_bytes_sep_or_none(MojoBytes *coerced, int64_t raw);   /* split/rsplit sep from a word: the None box is NULL (whitespace split) */
 MojoList  *mojo_bytes_splitlines(MojoBytes *b);
 MojoList  *mojo_bytes_splitlines_keep(MojoBytes *b, int keepends);
 MojoBytes *mojo_bytes_join(MojoBytes *sep, MojoList *parts);
@@ -1798,14 +1788,6 @@ typedef struct {
      * this flag and raise TypeError/AttributeError as CPython does. Appended
      * so existing field offsets are unchanged. */
     int         frozen;
-    /* Dict-owned copies of FRESH `char *` keys handed to `mojo_dict_adopt_key`
-     * (a slice, `upper()` or concat key a subscript read consumed). An open-
-     * addressed set keyed by content (FNV-1a), `okeys_cap` a power of two and
-     * 0 until the first adopt, and freed with the dict in `mojo_dict_destroy`.
-     * Appended so existing field offsets are unchanged. */
-    char      **okeys;
-    int64_t     okeys_cap;
-    int64_t     okeys_used;
 } MojoDict;
 
 MojoDict   *mojo_dict_new(void);
@@ -1840,18 +1822,8 @@ void        mojo_dict_set_int(MojoDict *d, char *key, int64_t v);
 int64_t mojo_gen_call_with(void *start, MojoList *pre, MojoList *a, MojoDict *kw);
 /* run-time class attributes (see the definitions): a class is its type tag */
 void    mojo_register_getattr_dispatch(int64_t (*fn)(void *, char *));
-/* The WRITE side of the same cross-module struct reflection: `fn(obj, attr,
- * val)` returns 1 when it knew the object's runtime type and stored the field
- * (or its dynamic attribute), 0 when it did not. */
-void    mojo_register_setattr_dispatch(int (*fn)(void *, char *, int64_t));
-/* `obj.attr = val` on a word whose class no single unit names: every module's
- * registered setter in turn, then `mojo_setattr`'s per-object table. */
-void    mojo_setattr_any(void *obj, char *attr, int64_t val);
 /* struct repr across modules: `fn(word)` is the struct's repr text, or NULL for a word whose type tag it does not know */
 void    mojo_register_struct_repr(char *(*fn)(int64_t));
-/* struct str across modules: the `str()` twin of the above, asked by `_mojo_dispatch_str` */
-void    mojo_register_struct_str(char *(*fn)(int64_t));
-char   *mojo_str_struct_word(int64_t v);
 /* repr() of a tagged box word, or NULL when the word is not a box */
 char   *mojo_repr_box(int64_t v);
 int64_t mojo_getattr_any(void *obj, char *attr);   /* obj.attr on a word: struct reflection of any module */
@@ -2004,7 +1976,6 @@ int64_t     mojo_dict_subscript_int(MojoDict *d, char *key);
 double      mojo_dict_subscript_double(MojoDict *d, char *key);
 char *mojo_dict_subscript_str(MojoDict *d, char *key);
 int64_t     mojo_dict_subscript_boxed(MojoDict *d, char *key);
-char       *mojo_dict_adopt_key(MojoDict *d, char *key);
 int64_t     mojo_globals_overflow_get_boxed(MojoDict *ov, char *name);
 void        mojo_globals_overflow_merge(MojoDict *dst, MojoDict *ov);
 int64_t     mojo_dict_get_int_or(MojoDict *d, char *key, int64_t dflt);
@@ -2074,14 +2045,6 @@ double      mojo_dict_pop_double(MojoDict *d, char *key, double dflt);
  * `mojo_dict_get_boxed` answers, and 0 on a miss. */
 int64_t     mojo_dict_pop_tagged(MojoDict *d, char *key, int64_t dflt);
 int64_t     mojo_dict_pop_boxed(MojoDict *d, char *key);
-/* The None-key spellings of the pops above (`d.pop(None, ...)`): the same
- * five shapes probing the None key domain (keykind 3) instead of the str
- * domain, which a `None` key lowered to the int 0 would otherwise hit. */
-int64_t     mojo_dict_pop_none_key_int(MojoDict *d, int64_t dflt);
-char       *mojo_dict_pop_none_key_str(MojoDict *d, char *dflt);
-double      mojo_dict_pop_none_key_double(MojoDict *d, double dflt);
-int64_t     mojo_dict_pop_none_key_tagged(MojoDict *d, int64_t dflt);
-int64_t     mojo_dict_pop_none_key_boxed(MojoDict *d);
 /* `del d[k]` is CPython's item deletion, not `pop`: an ABSENT key raises the
  * same catchable KeyError `mojo_dict_subscript_*` raises, and a frozen dict
  * raises the item-deletion TypeError. Lowering it to `mojo_dict_pop_int(...,
@@ -2191,10 +2154,6 @@ void        mojo_raise_name_error(char *name);
  * (struct.Struct's `format`/`size`), which it previously answered with a
  * silent 0. */
 void        mojo_raise_type_error(char *detail);
-/* The leftover-key arm of a `**dict` spread call with no `**kwargs` slot:
- * raises `TypeError: <fname>() got an unexpected keyword argument '<key>'`
- * for the first key left in `left` (non-empty). See fire_runtime.c. */
-void        mojo_raise_unexpected_keyword(char *fname, MojoDict *left);
 /* Raises a real, catchable ValueError for `detail` — the same mechanism and
  * the same tag derivation (crc32("ValueError") & 0x7fffffff) as
  * mojo_raise_attribute_error / mojo_raise_key_error / mojo_raise_type_error

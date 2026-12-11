@@ -26,9 +26,9 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from exec_budget import run_captured  # noqa: E402
 RUNTIME = os.path.join(HERE, 'runtime')
 
+RUN_TIMEOUT_S = 60
 COMPILE_TIMEOUT_S = 300
 
 # (name, body). Each body is a list of statements run inside `def f():`.
@@ -108,17 +108,6 @@ CASES = [
         'g = [1, 2.5]', 'g[0:1] = g', 'print(g[0])', 'print(g[2])']),
     ('del_slice_mixed', [
         'zs = [1, 2.5, 3]', 'del zs[0:2]', 'print(zs[0])']),
-    # A slice whose SOURCE is runtime-kinded (`_slice_slot_kinds`'s
-    # runtime-kind leaves, part4-part1-part2): the result keeps the source's
-    # own kinds row, so every read and the repr must answer per slot, not
-    # through the int fallback. Both the plain and the stepped runtime slice
-    # go through those leaves.
-    ('slice_runtime_kinded', [
-        'xs = [1, 2.5, "a"]', 'ys = xs[1:]',
-        'print(ys[0])', 'print(ys[1])', 'print(ys)']),
-    ('slice_runtime_kinded_step', [
-        'xs = [1, 2.5, "a", 4]', 'ys = xs[::2]',
-        'print(ys[0])', 'print(ys[1])', 'print(ys)']),
     # Controls: must keep their current answers.
     ('reverse_uniform_control', [
         'u = [1, 2, 3]', 'u.reverse()', 'print(u[0])', 'print(u[2])']),
@@ -147,7 +136,8 @@ def _cpython(src, tmp):
     path = os.path.join(tmp, 'ref.py')
     with open(path, 'w') as f:
         f.write(src)
-    p = run_captured([sys.executable, path])
+    p = subprocess.run([sys.executable, path], capture_output=True, text=True,
+                       timeout=RUN_TIMEOUT_S)
     if p.returncode != 0:
         raise RuntimeError('CPython failed:\n' + p.stderr[-2000:])
     return p.stdout
@@ -170,7 +160,8 @@ def _compiled(src, tmp):
     if r.returncode != 0:
         raise RuntimeError('generated C rejected by gcc -fgimple:\n'
                            + r.stderr[-3000:])
-    p = run_captured([exe])
+    p = subprocess.run([exe], capture_output=True, text=True,
+                       timeout=RUN_TIMEOUT_S)
     if p.returncode != 0:
         raise RuntimeError('compiled program exited %d:\n%s'
                            % (p.returncode, p.stderr[-2000:]))

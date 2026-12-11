@@ -1674,15 +1674,8 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
                             # list / dict keys / set / str / bytes decided at
                             # run time) and the committed signature is the
                             # kind-neutral word every caller hashes identically.
-                            # Direct attribute reads (both are declared in
-                            # GimpleGen.__init__): a `getattr(gen, 'do_imports', True)`
-                            # answers its DEFAULT in the self-hosted binary, which kept
-                            # the list guess for every iteration-only parameter of a
-                            # single-unit compile (`def f(values): for v in values:`
-                            # became `MojoList *` where the reference commits the
-                            # kind-neutral `int64_t` word).
-                            _imports_on: bool = gen.do_imports or gen.link_imports
-                            if _sub_only or not _imports_on:
+                            if _sub_only or not (getattr(gen, 'do_imports', True)
+                                                 or getattr(gen, 'link_imports', False)):
                                 # Keep the kind-neutral word (see the two
                                 # comments above for which evidence is enough).
                                 _fallback = None
@@ -1704,21 +1697,11 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
                             _anchor = _rebound_param_containers(gen, func).get(pname)
                         if not _anchor and _os_path_arg:
                             _anchor = 'char *'
-                        if _iter_list_guess and not _anchor:
+                        if _iter_list_guess and not _anchor and hasattr(gen, '_iter_list_guess'):
                             # The iteration-only list guess is the whole answer:
                             # record it for `_gmh_demote_unproven_iteration_lists`.
-                            # A `dict[str, list[str]]` read by membership then
-                            # index, written by `append`: the earlier
-                            # `hasattr(...)` gate plus `.setdefault(k, set()).add(v)`
-                            # recorded nothing in the self-hosted binary, so no
-                            # iteration-only parameter was ever demoted back to
-                            # the kind-neutral word and every one stayed
-                            # `MojoList *`. (`gen._iter_list_guess` is always
-                            # declared by GimpleGen's module setup.)
-                            _igk: str = _as_str(func.name)
-                            if _igk not in gen._iter_list_guess:
-                                gen._iter_list_guess[_igk] = []
-                            gen._iter_list_guess[_igk].append(_as_str(pname))
+                            gen._iter_list_guess.setdefault(
+                                _as_str(func.name), set()).add(_as_str(pname))
                         if _anchor or _fallback is not None:
                             inferred[pname] = _anchor or _fallback
 
@@ -2965,27 +2948,6 @@ def forwarded_param_names(gen, func, boxed_map: dict = None) -> set:
                 and _as_str(_n.name) in out and id(_n) not in _ok):
             _bad.add(_as_str(_n.name))
     return out - _bad
-
-
-def kwonly_param_names(fd) -> set:
-    """The KEYWORD-ONLY parameter names of a `FunctionDef` (or method node).
-
-    `def f(w, *, h=1)` AND every parameter after a `*args` (`def g(*parts,
-    sep=" ")`) are keyword-only in Python, while the parser's own `kwonly` list
-    records only the bare-star spelling. Free functions and methods both
-    register their set with this, so the two tables cannot disagree."""
-    _kw_set = set()
-    for _kn in (getattr(fd, 'kwonly', None) or []):
-        _kw_set.add(_as_str(_kn))
-    _after_star = False
-    for _kpn, _kpt in (fd.params or []):
-        _kpn_s = _as_str(_kpn)
-        if _kpn_s.startswith('*'):
-            _after_star = True
-            continue
-        if _after_star:
-            _kw_set.add(_kpn_s)
-    return _kw_set
 
 
 def param_boxed_names(gen, func, func_key: str = None,
@@ -4797,14 +4759,6 @@ def _prepass_list_elem(gen, elements) -> str | None:
         return None
     types = []
     for e in elements:
-        if isinstance(e, (gimple_ctypes.ListExpr, gimple_ctypes.TupleExpr)):
-            # A ROW: this literal's element is itself a container, so its
-            # element type is `MojoList *`. The row's OWN slots are the row's
-            # elements, not this list's (`[(it, it + "!") for it in items]`
-            # answered the slots' `char *`, so a caller iterating the list read
-            # each row as a string).
-            types.append('MojoList *')
-            continue
         le = gen._quick_container_elem(e)
         types.append(le if le is not None else gen._quick_type(e))
     return gimple_ctypes.TypeLattice.join_all(types) if types else 'int64_t'
@@ -5377,43 +5331,20 @@ def _build_analysis_structs(stmts: list) -> dict:
                 counts[_ial] = 2
     out = {}
     for s in stmts:
-        if not isinstance(s, StructDef) or counts.get(s.name) != 1:
+        if not isinstance(s, StructDef) or counts.get(s.name) != 1 or s.bases:
             continue
-        table = struct_method_table(s)
-        if table is not None:
-            out[s.name] = table
+        mcounts = {}
+        for m in s.methods:
+            mcounts[m.name] = mcounts.get(m.name, 0) + 1
+        if '__new__' in mcounts:
+            continue
+        table = {}
+        for m in s.methods:
+            if (mcounts.get(m.name) == 1 and m.params and not m.decorators
+                    and not m.is_async and not m.is_generator):
+                table[m.name] = m
+        out[s.name] = table
     return out
-
-def struct_method_table(s: StructDef):
-    """The analysable method table of ONE `StructDef`, `{method name: FunctionDef}`,
-    or None when the struct is not analysable at all: it has a base class (an
-    inherited method is not in its own list) or defines `__new__` (which may
-    return an existing object). The caller has already established that the
-    name is unambiguous. Shared by `_build_analysis_structs` (this module's own
-    structs) and the imported-struct fallback in `emit_infra`, so the two agree
-    on what a method table is."""
-    if s.bases:
-        return None
-    # Typed `dict[str, int]` and `in` + indexed read: `.get()` on an untyped
-    # dict answers a truthy box on a miss in the compiled compiler.
-    mcounts: dict[str, int] = {}
-    for _m0 in s.methods:
-        m = _as_funcdef_node(_m0)
-        _mn: str = _as_str(m.name)
-        if _mn in mcounts:
-            mcounts[_mn] = mcounts[_mn] + 1
-        else:
-            mcounts[_mn] = 1
-    if '__new__' in mcounts:
-        return None
-    table = {}
-    for _m1 in s.methods:
-        m = _as_funcdef_node(_m1)
-        _mn2: str = _as_str(m.name)
-        if (mcounts[_mn2] == 1 and m.params and not m.decorators
-                and not m.is_async and not m.is_generator):
-            table[m.name] = m
-    return table
 
 def _fn_def_returns_closure(fn) -> bool:
     """Does this one `FunctionDef` hand back a closure on every `return`:
@@ -5570,17 +5501,17 @@ def _compute_exc_free_names(fn) -> set:
     except Exception:
         return set()
 
-def _compute_exc_free_bare(fn) -> list:
-    """The `exc_handler_key`s of `fn`'s nameless handlers (bare `except:` / typed with
+def _compute_exc_free_bare(fn) -> set:
+    """The `id()`s of `fn`'s nameless handlers (bare `except:` / typed with
     no `as`) whose exception object may be freed at fall-through
-    (ownership_destruct.analyze_bare_exc_handlers), or an empty list if `fn`
+    (ownership_destruct.analyze_bare_exc_handlers), or an empty set if `fn`
     is not eligible. Same fail-open contract as its siblings."""
     if not _is_free_eligible_function(fn):
-        return []
+        return set()
     try:
         return ownership_destruct.analyze_bare_exc_handlers(fn)
     except Exception:
-        return []
+        return set()
 
 def _compute_scoped_free_candidates(fn, whole: set, funcs: dict = None, structs: dict = None) -> set:
     """The locals of `fn` that are owned by a LOOP BODY rather than the whole

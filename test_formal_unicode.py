@@ -98,14 +98,10 @@ import subprocess
 import sys
 import tempfile
 
-from exec_budget import run_captured
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
-# A compile is a wall budget on purpose; the program runs below are bounded by
-# CPU time through exec_budget.run_captured, not a wall clock the machine's
-# load can reach.
 BUILD_TIMEOUT = 240
+RUN_TIMEOUT = 60
 
 # ── the CPython-oracle rows ─────────────────────────────────────────────────
 #
@@ -1418,7 +1414,7 @@ def run_cross_module_case(name, files, needles, tmpdir, verbose):
             continue
         if p.returncode != 0:
             return False, f"--backend={backend} did not build: {text.strip()[-300:]}"
-        run = run_captured([out], text=False)
+        run = subprocess.run([out], capture_output=True, timeout=RUN_TIMEOUT)
         if run.stdout != want:
             return False, (f"--backend={backend} printed {run.stdout!r}, CPython "
                            f"printed {want!r}")
@@ -1492,7 +1488,8 @@ def run_oracle_case(name, msrc, psrc, tmpdir, verbose):
     py = os.path.join(tmpdir, name + ".py")
     with open(py, "w", encoding="utf-8") as f:
         f.write(psrc + "\nmain()\n")
-    ref = run_captured([sys.executable, py], text=False)
+    ref = subprocess.run([sys.executable, py], capture_output=True,
+                         timeout=RUN_TIMEOUT)
     if ref.returncode != 0:
         return False, (f"the CPython reference itself failed (exit "
                        f"{ref.returncode}): "
@@ -1508,7 +1505,7 @@ def run_oracle_case(name, msrc, psrc, tmpdir, verbose):
             text = (p.stderr or p.stdout)
             return False, (f"--backend={backend} did not build: "
                            f"{text.strip()[-400:]}")
-        run = run_captured([out], text=False)
+        run = subprocess.run([out], capture_output=True, timeout=RUN_TIMEOUT)
         got = run.stdout
         if got != want:
             return False, (f"--backend={backend} printed {got!r}, CPython "

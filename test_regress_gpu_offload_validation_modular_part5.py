@@ -26,13 +26,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from exec_budget import run_captured
-
-# CPU budget for each `fire.py run`: 25 s, not the 10 s default. Measured
-# 2026-12-11 on this file: each run (memslot-wrapped `fire.py run`, child CPU
-# from RUSAGE_CHILDREN) used 0.24-0.25 s over three runs, so 25 s is about
-# 100x the healthy worst case. The global RUN_CPU_BUDGET_S is not raised.
-RUN_CPU_S = 25
+from exec_budget import RUN_TIMEOUT
 
 
 ROOT = Path(__file__).resolve().parent
@@ -73,7 +67,7 @@ def _run(src: str, label: str) -> subprocess.CompletedProcess[str]:
         f.write(src)
         path = Path(f.name)
     try:
-        return run_captured(
+        return subprocess.run(
             [
                 sys.executable,
                 "tools/memslot.py",
@@ -88,7 +82,9 @@ def _run(src: str, label: str) -> subprocess.CompletedProcess[str]:
                 str(path),
             ],
             cwd=ROOT,
-            cpu_s=RUN_CPU_S,
+            capture_output=True,
+            text=True,
+            timeout=RUN_TIMEOUT,
         )
     finally:
         path.unlink(missing_ok=True)

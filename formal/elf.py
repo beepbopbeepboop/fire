@@ -66,7 +66,6 @@ DT_STRSZ = 10
 DT_SONAME = 14
 DT_INIT_ARRAY = 25
 DT_INIT_ARRAYSZ = 27
-DT_GNU_HASH = 0x6FFFFEF5
 STB_GLOBAL = 1
 STB_WEAK = 2
 STT_NOTYPE = 0
@@ -287,17 +286,13 @@ def _layout(code_size: int, external_syms: list[str], needed: list[str],
     this file's audit exists to name.
     """
     dylib = soname is not None
-    # Whether there IS a `.dynamic` at all. An executable needs one when it
-    # binds an extern OR carries a dependency: a `DT_NEEDED` is the loader's
-    # instruction to map that library and run its initializers, and that happens
-    # whether or not any symbol is bound through it (the module body of an
-    # imported module is exactly such an initializer). A shared object always
-    # has one — its `DT_SONAME` and `DT_HASH` exist even when it calls nothing
-    # out. Computed once and used for the array, its SIZE and the `PT_DYNAMIC`
-    # header, because those three disagreeing is an image whose segment
-    # describes bytes that are not there.
-    dynamic = bool(external_syms) or dylib or bool(needed)
-    phnum = _PHNUM_EXTERN if dynamic else _PHNUM_NOEXTERN
+    phnum = _PHNUM_NOEXTERN
+    # A PT_DYNAMIC is needed whenever there IS something dynamic: an executable
+    # with no externs has an empty `.dynamic` and needs no segment, while a
+    # shared object always has one — its `DT_SONAME` and `DT_HASH` exist even
+    # when it calls nothing out.
+    if external_syms or dylib:
+        phnum = _PHNUM_EXTERN
     # A `.globals` section adds a second PT_LOAD: the code segment is PF_X and a
     # slot is WRITTEN, and a program header's flags are per-segment, so the two
     # cannot be one mapping.
@@ -306,6 +301,13 @@ def _layout(code_size: int, external_syms: list[str], needed: list[str],
     text_file_offset = _EHDR_SIZE + _PHDR_SIZE * phnum
 
     exports = list(exports or [])
+    # Whether there IS a `.dynamic` at all: an executable with no externs has
+    # none (and no `DT_NEEDED`, since it binds nothing), while a shared object
+    # always has one — its `DT_SONAME` and `DT_HASH` exist even when it calls
+    # nothing out. Computed once and used for the array, its SIZE and the
+    # `PT_DYNAMIC` header, because those three disagreeing is an image whose
+    # segment describes bytes that are not there.
+    dynamic = bool(external_syms) or dylib
     # `.dynstr` order: the undefined symbols, then the `DT_NEEDED` names, then
     # the SONAME, then the exported names. Every string the image references is
     # in it exactly once and in that order, which is what makes `str_offsets` a
@@ -516,7 +518,9 @@ def build_elf(code: bytes, entry: int = DEFAULT_BASE,
     # `deps` is the module libraries on this image's link line, each one a
     # `DT_NEEDED`. `lib_name` is the C library and stays the fallback so a
     # caller that never heard of modules keeps its one entry.
-    needed = elf_needed(deps, bool(external_syms), lib_name)
+    needed = elf_needed(list(deps or []) + ([lib_name] if external_syms
+                                            else []),
+                        bool(external_syms))
     lay = _layout(len(code), external_syms, needed, None, None, len(gblob))
     dynstr_data, str_offsets = _sym_name_offsets(lay["names"])
     lay["vaddr"] = vaddr
@@ -527,10 +531,8 @@ def build_elf(code: bytes, entry: int = DEFAULT_BASE,
     got_slots = [(sym, vaddr + lay["got_off"] + i * _GOTSLOT)
                  for i, sym in enumerate(external_syms)]
     rela_data = _build_rela_dyn(got_slots, sym_index)
-    # The `.dynamic` exists exactly when `_layout` sized one (an extern or a
-    # dependency), so the bytes written and the segment that maps them agree.
     dynamic_data = (_dynamic_for(lay, str_offsets, vaddr, needed)
-                    if lay["dynamic_size"] else b"")
+                    if external_syms else b"")
     return _assemble(lay, code, dynstr_data, dynsym_data, dynamic_data,
                      rela_data, gblob, ET_EXEC, entry)
 
@@ -772,9 +774,6 @@ def dyn_tag(entries: list, tag: int) -> int:
         raise ValueError(f"the image's .dynamic carries {len(vals)} entries "
                          f"for tag {tag:#x}; the caller asked for one and there "
                          f"is no right answer")
-    if not vals:
-        raise ValueError(f"the image carries no entry for tag {tag:#x}, so "
-                         f"there is no value to read")
     return vals[0]
 
 
@@ -801,18 +800,15 @@ def _at_vaddr(data: bytes, head: dict, vaddr: int, size: int) -> bytes:
 def _dynsym_entries(data: bytes, head: dict) -> list:
     """`[(st_name, st_info, st_shndx, st_value), …]` for every `.dynsym` entry.
 
-    The COUNT comes from the image's own hash table — `DT_HASH`'s `nchain`
-    when it carries one (`_hash_nchain`), or, for a library linked
-    `--hash-style=gnu`, which carries NO SysV table at all, derived from
-    `DT_GNU_HASH` (`_gnu_hash_symbol_count`). Both are the loader's own way
-    of learning how many symbols there are, since neither this emitter nor
-    a shared library needs section headers to say. A library with neither
-    hash table has no findable exports either, and this refuses rather
-    than guessing a count from `.dynstr`'s length.
+    The COUNT comes from `DT_HASH`'s `nchain` — the loader's own way of learning
+    how many symbols there are, since this emitter writes no section headers to
+    say. A library with no hash table has no `nchain` to read, so it has no
+    findable exports either, and this refuses rather than guessing a count from
+    `.dynstr`'s length.
     """
     dyn = _dyn_entries(data, head)
     sym_vaddr = dyn_tag(dyn, DT_SYMTAB)
-    nchain = _symbol_count(data, head, dyn)
+    nchain = _hash_nchain(data, head, dyn)
     sym_bytes = _at_vaddr(data, head, sym_vaddr, nchain * _SYMSZ)
     out = []
     for i in range(nchain):
@@ -832,71 +828,6 @@ def _hash_nchain(data: bytes, head: dict, dyn: dict) -> int:
     return nchain
 
 
-def _symbol_count(data: bytes, head: dict, dyn: list) -> int:
-    """The `.dynsym` COUNT, from whichever hash table the image carries.
-
-    A SysV `DT_HASH` answers directly (`nchain`). A library linked
-    `--hash-style=gnu` -- which is what a host `ld` emits on a distro
-    configured that way, and therefore what `gcc -shared` hands
-    `runtime_manifest` for the runtime on such a host -- carries no
-    `DT_HASH` entry at all, so asking for one is not a refusal a caller
-    can act on but a crash in `dyn_tag`. The count is then DERIVED from
-    `DT_GNU_HASH` the way any reader without section headers derives it.
-    Neither table means no findable exports, and that refuses by name.
-    """
-    tags = {t for t, _v in dyn}
-    if DT_HASH in tags:
-        return _hash_nchain(data, head, dyn)
-    if DT_GNU_HASH in tags:
-        return _gnu_hash_symbol_count(data, head, dyn)
-    raise ValueError("the image carries neither a DT_HASH nor a "
-                     "DT_GNU_HASH table, so there is no symbol count to "
-                     "read and no findable exports")
-
-
-def _gnu_hash_symbol_count(data: bytes, head: dict, dyn: list) -> int:
-    """The `.dynsym` count DERIVED from a `DT_GNU_HASH` table.
-
-    The table is a header (`nbuckets`, `symoffset`, `bloom_size`,
-    `bloom_shift`), a bloom filter of `bloom_size` ELF64 words, `nbuckets`
-    bucket heads, then one chain word per symbol at or after `symoffset`.
-    A bucket head is the SMALLEST symbol index in that bucket, or 0 when
-    the bucket is empty; the chain words for one bucket's symbols carry
-    the low bit clear except the LAST, which sets it. So the largest
-    symbol in the table is the end of the chain the largest non-zero
-    bucket starts, and the count is one past it. No non-zero bucket means
-    every symbol sits below `symoffset` (the unhashed head of `.dynsym`),
-    and the count is `symoffset` itself. This module reads ELF64 images
-    only (see `_program_headers`), so the bloom word is 8 bytes here.
-    """
-    ghash_vaddr = dyn_tag(dyn, DT_GNU_HASH)
-    nbuckets, symoffset, bloom_size, _shift = struct.unpack_from(
-        "<IIII", _at_vaddr(data, head, ghash_vaddr, 16), 0)
-    if nbuckets < 1:
-        raise ValueError(f"a DT_GNU_HASH table with {nbuckets} bucket(s) "
-                         f"is not one a loader can use")
-    buckets_vaddr = ghash_vaddr + 16 + bloom_size * 8
-    buckets = struct.unpack_from(
-        f"<{nbuckets}I",
-        _at_vaddr(data, head, buckets_vaddr, 4 * nbuckets), 0)
-    top = max(buckets)
-    if top == 0:
-        return symoffset
-    if top < symoffset:
-        raise ValueError(f"a DT_GNU_HASH table whose largest bucket names "
-                         f"symbol {top}, below its own symoffset "
-                         f"{symoffset}, is not one a loader can use")
-    chain_vaddr = buckets_vaddr + 4 * nbuckets
-    idx = top
-    while True:
-        (word,) = struct.unpack_from(
-            "<I",
-            _at_vaddr(data, head, chain_vaddr + 4 * (idx - symoffset), 4), 0)
-        idx += 1
-        if word & 1:
-            return idx
-
-
 def _st_name(strings: bytes, offset: int) -> str:
     end = strings.find(b"\0", offset)
     if end < 0:
@@ -904,10 +835,9 @@ def _st_name(strings: bytes, offset: int) -> str:
     return strings[offset:end].decode("utf-8", "replace")
 
 
-def elf_needed(deps: list, has_externs: bool,
-               lib_name: str = DEFAULT_LIBC) -> list:
+def elf_needed(deps: list, has_externs: bool) -> list:
     """The `DT_NEEDED` list for an image: the libraries it was given, plus the
-    C library (`lib_name`) when it has anything to bind through it.
+    C library when it has anything to bind through it.
 
     **One function, because the list is written into the image AND read back to
     compute the addresses the code was patched against.** `build_elf_dylib` and
@@ -917,37 +847,13 @@ def elf_needed(deps: list, has_externs: bool,
     a refusal, and one that only shows up at run time on a machine with the
     dependency installed.
 
-    The C library is added ONCE, and only when `deps` does not already name it:
-    `formal/build.py` passes a list that already carries `libc.so.6`, and a
-    second entry here is a `.dynamic` one entry longer than the `.got` layout
-    `compute_got_addrs` computed from the first list.
-
     Order is the caller's: the C library goes last, which is where `ld` puts it
     and where an executable's single entry already was.
     """
     out = list(deps or [])
-    if has_externs and lib_name not in out:
-        out.append(lib_name)
+    if has_externs and DEFAULT_LIBC not in out:
+        out.append(DEFAULT_LIBC)
     return out
-
-
-def dt_needed_names(data: bytes, path: str = "<image>") -> list:
-    """The `DT_NEEDED` names of the ELF image `data`, read back from the file.
-
-    The reader half of `elf_needed`: it walks the image's own `.dynamic` (found
-    through `PT_DYNAMIC`) and decodes each `DT_NEEDED` value as an offset into
-    the `.dynstr` that `DT_STRTAB` points at, through the PT_LOAD that maps it.
-    Returns the names in file order, which is the order `elf_needed` gives them.
-    An image with no `PT_DYNAMIC` (an executable built with nothing to bind
-    through) has no `DT_NEEDED` and returns `[]`.
-    """
-    head = _read_header(data, path)
-    if not any(p[0] == PT_DYNAMIC for p in _program_headers(data, head)):
-        return []
-    dyn = _dyn_entries(data, head)
-    strs = _at_vaddr(data, head, dyn_tag(dyn, DT_STRTAB),
-                     dyn_tag(dyn, DT_STRSZ))
-    return [_st_name(strs, off) for t, off in dyn if t == DT_NEEDED]
 
 
 def build_elf_dylib(code: bytes, base_addr: int = DYLIB_BASE,

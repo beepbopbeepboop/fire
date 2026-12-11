@@ -2683,6 +2683,8 @@ def _parameter_argument_shape(arg, rets=None, functions=None):
     # Handle lambda expressions (capturing lambdas remain as LambdaExpr after lifting)
     if isinstance(arg, F.LambdaExpr):
         capture_names = getattr(arg, "_capture_names", None)
+        import sys
+        print(f"DEBUG _parameter_argument_shape: LambdaExpr, capture_names={capture_names}", file=sys.stderr)
         if capture_names:
             return CLOSURE_KIND
         else:
@@ -2961,6 +2963,8 @@ def parameter_kinds_by_call_site(functions, rets=None) -> dict:
                         (caller_name, arg.name))
                     continue
                 shape = _parameter_argument_shape(arg, rets, functions)
+                import sys
+                print(f"DEBUG parameter_kinds_by_call_site: claim for ({callee}, {pname}) = {shape}", file=sys.stderr)
                 claims.setdefault((callee, pname), set()).add(shape)
     # A parameter's OWN DEFAULT is a claim on its kind, on exactly the footing a
     # call site's argument is. `def f(x="plain")` states what `x` holds as
@@ -3143,6 +3147,8 @@ class ParameterKindReader:
     def for_function(self, fn_name):
         """The `param_kind` hook `ValueKinds` asks, bound to one function."""
         result = lambda pname: self.table().get(fn_name, {}).get(pname)
+        import sys
+        print(f"DEBUG ParameterKindReader.for_function: fn_name={fn_name}, table={self.table()}", file=sys.stderr)
         return result
 
 

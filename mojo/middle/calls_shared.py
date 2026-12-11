@@ -1016,26 +1016,6 @@ def _param_ctype_at(chosen: dict, index: int):
     return None
 
 
-def _slot_param_names(chosen: dict) -> list:
-    """The parameter NAME of each C slot of `chosen`, in the slot order the
-    emitted signature uses (self excluded), with the `*args` pack slot named
-    `'*'`.
-
-    A candidate's `param_names` omits the star parameter (it is recorded as
-    `pre_star_count`, the star's index among the non-self parameters), and
-    the padding sites index the signature's slots, which include it. This
-    is the one place that splices it back in, so every by-name default
-    lookup on a method call reads the same alignment. An empty list when
-    the candidate is unknown or carries no names."""
-    _names = [_as_str(_n) for _n in (chosen.get('param_names') or [])]
-    if not chosen.get('has_varargs'):
-        return _names
-    _pre = chosen.get('pre_star_count')
-    if _pre is None:
-        return _names
-    return _names[:_pre] + ['*'] + _names[_pre:]
-
-
 _REF_SCALAR_CSET = frozenset({
     'int64_t', 'int', 'long', 'double', 'float', '_Bool',
     'uint8_t', 'uint16_t', 'uint32_t', 'uint64_t'})
@@ -1146,15 +1126,13 @@ def _build_call_args_for_candidate(gen, chosen: dict, args: list, kwargs: list |
             if pname in kw:
                 out.append(gen.lower_expr(kw.pop(pname)))
             else:
-                # A keyword-only parameter left unbound takes its OWN recorded
-                # default, by name — `def m(self, *extra, need=222)` called as
-                # `m(7)` must pass 222, not a blanket 0 (the same rule the
-                # ordinary branch below applies). Padded against its DECLARED
-                # type too: see `_default_expr_to_pair`'s `param_ctype`, where
-                # an integer 0 for a pointer parameter is the string "0".
+                # A keyword-only parameter left unbound is padded against its
+                # own DECLARED type — see `_default_expr_to_pair`'s
+                # `param_ctype`: for a pointer parameter, integer 0 would be
+                # coerced into the string "0" rather than a null pointer.
                 _pct2 = _param_ctype_at(chosen, pre_n + _pi)
-                out.append(gen._default_expr_to_pair(
-                    (defaults or {}).get(pname), param_ctype=_pct2))
+                out.append(('int', '0') if not _is_pointer_ctype(_pct2)
+                           else (_as_cstr(_pct2), '0'))
         if any(pn.startswith('**') for pn in param_names[pre_n:]):
             out.append(('MojoDict *', gen._pack_kwargs_dict(
                 {_kn: gen.lower_expr(_kv) for _kn, _kv in kw.items()})))
@@ -1315,26 +1293,6 @@ def user_dunder_repr_call(gen, struct_name: str, ctype: str, cval: str, prefer,
 # (fire_runtime.c mojo_frame_get_attr / mojo_frame_set_attr / mojo_frame_del_attr). One table
 # for the read, store and `del` lowerings, so the three cannot disagree about an id.
 FRAME_SETTABLE_IDS = {'f_trace': 0, 'f_trace_lines': 1, 'f_trace_opcodes': 2}
-
-
-def is_sys_audit_call(func_node, sys_bound: bool) -> bool:
-    """True when a call's callee is `sys.audit` (the `audit` member of the
-    `sys` module object).
-
-    Shared by both lowerings of the call: the ordinary GIMPLE path
-    (emit_calls.py) and the generator/coroutine C++ body path (cpp_core.py),
-    so the rule for what counts as `sys.audit` lives in one place. The
-    module-binding question is the caller's, because the two paths resolve a
-    bare name differently (imported-symbol table vs. the body model's
-    declared locals), and `sys_bound` carries that answer in.
-
-    The lowering both paths share: this runtime installs no audit hooks, so
-    an audit event has no observable effect. The call evaluates its arguments
-    for their side effects and yields 0."""
-    return (isinstance(func_node, MemberExpr)
-            and _as_str(func_node.member) == 'audit'
-            and isinstance(func_node.obj, IdentExpr)
-            and sys_bound)
 
 
 def _py_box_expr(gen, node):

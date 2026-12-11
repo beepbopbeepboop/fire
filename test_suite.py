@@ -2384,12 +2384,7 @@ STALE_PER_CHILD_BUDGETS = {
     'test_regress_yield_from_module_generator.py': 2,
     'test_regress_yield_from_word_iterator.py': 3,
     'test_regression_profiling_package.py': 1,
-    'test_runtime_dylib.py': 3,  # 1 (the concurrent-build communicate bound)
-                                 # +2 on 2026-12-11: the abandonment unit
-                                 # test's deliberate small bounds (30s fast
-                                 # child, 2s hung child) — the bound IS the
-                                 # subject there; the production bound is the
-                                 # named _DYLD_TIMEOUT, not a literal.
+    'test_runtime_dylib.py': 1,
     'test_selfhost_memory.py': 1,
     'test_typeddict_extra_items_regression.py': 1,
     # Arrived with literals while this census's gate was OFF (the recover-land
@@ -4609,15 +4604,6 @@ _OPEN_STDLIB_DYLIB_PROBE_REASON = (
     '(`python3 test_stdlib_dylib_lazy_undefined_refs_probes.py <prefix>`); '
     'part 1 landed 2026-11-14 and parts 2 and 3 are still open.')
 
-_GIR_TUPLE_SPREAD_PART_REASON = (
-    'The per-part Done-when probe of one open part of '
-    'GIR_selfhost_worklist-part2-part3 (hard; split into easy parts on '
-    '2026-12-11): the shapes it names are RED until that part lands, so it is '
-    'not a registered job. Each is run by its own part doc\'s command '
-    '(`python3 <file>`, ~4 s: tools/pydiff.py compiles and runs one tiny '
-    'program per case, no self-hosted binary). Delete the entry with the part '
-    'doc when the part lands, or register it in a bucket then.')
-
 UNREGISTERED = {
     # The Mathlib coexistence regression (ProofLib + Mathlib + Aesop in one
     # file). Its coexistence half needs `.lake/`, a Lake fetch and the Mathlib
@@ -4683,6 +4669,13 @@ UNREGISTERED = {
     'test_bootstrap_stage2_dumps_skip.py': _STANDALONE_TEST_REASON,
     'test_pointer_arm_scalar_shapes.py': _STANDALONE_TEST_REASON,
     'test_generic_struct_local_linked_list.py': _STANDALONE_TEST_REASON,
+    # Stage 7's shape pin (2026-11-22): the five C++ printers of `cpp_core.py`
+    # have no movable `if` arms left, the same state
+    # `test_gimple_arms_extracted.py` pins for the GIMPLE lowerer and
+    # `test_gimple_module_passes.py` for `gen_module_impl`. It runs directly in
+    # ~0.1 s and was added by a worker round told not to register in
+    # tools/suite.py; a cheap one wants a bucket.
+    'test_gimple_cpp_core_arms.py': _STANDALONE_TEST_REASON,
     # The `gen_module_impl` pass pin (2026-11-21): every `_gmp_*` pass is a
     # top-level function called once, with the annotation it was extracted
     # with, and the parent may only shrink. Runs directly in well under a
@@ -4886,19 +4879,6 @@ UNREGISTERED = {
     # and this file does that for its last two rows out of twenty-six. It was also
     # the file whose four ask-COUNT rows had been red in no bucket, which is the
     # cost argument and the coverage argument agreeing.
-    # The builtin-conformance differential: every builtin group built and run
-    # on both backends against CPython. Registered NOWHERE by decision,
-    # measured 2026-12-10 under `tools/memslot.py --gb 8`: 184 s wall, 0.2 GB
-    # peak, 14 of 14 groups ok. That is the minutes-per-job shape
-    # `_FORMAL_SUITE_REASON` names and well over CLAUDE.md's cheap line, so it
-    # stays a run-by-hand suite; this entry supersedes the family rule for
-    # this file so the decision is stated here rather than implied by a regex.
-    'test_formal_builtins_conformance.py': (
-        'The builtin refusal/answer differential over 14 groups, both '
-        'backends against CPython: 184 s wall and 0.2 GB peak measured '
-        '2026-12-10, so minutes-long and run by hand rather than gated; '
-        'the refusal wording it pins is also covered in the gate by '
-        'formal-x86-parity and formal-run.'),
     'test_formal_cross_module.py': _FORMAL_SUITE_REASON,
     'test_formal_debug_assert.py': _FORMAL_SUITE_REASON,
     'test_formal_eval_eq_mojo_bridge.py': _FORMAL_SUITE_REASON,
@@ -5545,26 +5525,6 @@ UNREGISTERED = {
         'nothing). Run directly with `python3 tools/test_control_status.py`. '
         'Declared 2026-10-28, gate triage: it landed mid-triage (313513c45) '
         'unregistered, which the estate check names.',
-    # The GPU offload validation NVIDIA PTX part 2 pin (2026-12-10): every
-    # index variable's y/z component lowers dimension-correctly on both
-    # spellings that reach the emitter (the attribute form and the
-    # llvm.nvvm.* intrinsics the stdlib compiles to). A per-part pin, run
-    # directly per the bug doc's Done-when (`python3
-    # test_nvidia_ptx_emitter_index_dims.py`); the landing was told not to
-    # register a job, and a cheap one wants a bucket beside
-    # test_nvidia_ptx_emitter.py when one is next touched.
-    'test_nvidia_ptx_emitter_index_dims.py': _STANDALONE_TEST_REASON,
-    # The four per-part Done-when probes of the 2026-12-11 split of
-    # bugs/hard/GIR_selfhost_worklist-part2-part3.md (the tuple-slot spread arm
-    # of lower_call_args): None/bool slot kinds, a dict slot through an untyped
-    # parameter, the bare-statement twin's expansion, and module-scope tuple
-    # facts. Each is red on exactly its part's shapes today, so none can be a
-    # registered job; each runs in ~4 s through tools/pydiff.py (gcc on a tiny
-    # program, no self-hosted binary).
-    'test_gir_tuple_spread_none_bool.py': _GIR_TUPLE_SPREAD_PART_REASON,
-    'test_gir_tuple_spread_dict_slot.py': _GIR_TUPLE_SPREAD_PART_REASON,
-    'test_gir_stmt_spread_expansion.py': _GIR_TUPLE_SPREAD_PART_REASON,
-    'test_gir_module_tuple_kinds.py': _GIR_TUPLE_SPREAD_PART_REASON,
 }
 
 

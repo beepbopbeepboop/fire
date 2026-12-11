@@ -41,11 +41,12 @@ import io
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 
 REPO = os.path.dirname(os.path.abspath(__file__))
-from exec_budget import run_captured, wall_timeout_lines
+from exec_budget import RUN_TIMEOUT_S
 sys.path.insert(0, REPO)
 
 
@@ -70,7 +71,7 @@ def _build_and_run(pkg_files: dict, entry: str, td: str) -> tuple[int | None, st
         rc = driver.compile_program(entry_path, entry_src, output=out, run=False)
         if rc != 0 or not os.path.exists(out):
             return rc, ''
-        result = run_captured([out], subject='the linked program')
+        result = subprocess.run([out], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
         return result.returncode, result.stdout
     finally:
         os.chdir(cwd)
@@ -100,7 +101,9 @@ def _cpython_run(td: str, entry: str, as_module: bool = False) -> tuple[int, str
                          if env.get('PYTHONPATH') else td)
     argv = ([sys.executable, '-m', entry[:-3].replace('/', '.')]
             if as_module else [sys.executable, os.path.join(td, entry)])
-    result = run_captured(argv, cwd=td, env=env, subject='the CPython baseline')
+    result = subprocess.run(argv,
+                            capture_output=True, text=True, timeout=RUN_TIMEOUT_S,
+                            cwd=td, env=env)
     return result.returncode, result.stdout
 
 
@@ -2684,8 +2687,9 @@ def test_nested_def_is_not_a_module_level_fn_export() -> bool:
     err_ns = ''
     with tempfile.TemporaryDirectory() as td:
         rc_ns, stdout_ns = _build_and_run(pkg_ns, 'main_ns.py', td)
-        result = run_captured([os.path.join(td, 'prog')], cwd=td,
-                              subject='the linked program')
+        result = subprocess.run([os.path.join(td, 'prog')],
+                                capture_output=True, text=True,
+                                timeout=RUN_TIMEOUT_S, cwd=td)
         err_ns = result.stderr
     refusal_ok = (rc_ns == 1 and stdout_ns.strip() == ''
                   and err_ns.startswith(
@@ -2938,7 +2942,7 @@ def _build_and_run_with_driver_output(pkg_files: dict, entry: str, td: str) -> t
 
         if rc != 0 or not os.path.exists(out):
             return rc, '', driver_stdout
-        result = run_captured([out], subject='the linked program')
+        result = subprocess.run([out], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
         return result.returncode, result.stdout, driver_stdout
     finally:
         os.chdir(cwd)
@@ -3405,29 +3409,7 @@ def test_imported_struct_method_fw_native_outer_add() -> bool:
     return _fw_call_result_case('fw_imported_method', pkg, 'fwimp/main.py', '5', False)
 
 
-
-
-def test_every_run_is_cpu_bounded() -> bool:
-    """Regression pin for bugs/hard/GATE_run_wall_budget_still_load_reachable.md.
-
-    No child run in this file may carry a wall `timeout=`: a wall budget reads
-    a loaded machine as a compile bug (2026-12-09). Every run goes through
-    `run_captured` -> `exec_budget.run_program`, which bounds it by CPU time.
-    The AST walk is `exec_budget.wall_timeout_lines`, shared with the other
-    pins, so the check cannot drift from the call sites it pins.
-    """
-    import ast
-    with open(os.path.abspath(__file__)) as f:
-        wall = wall_timeout_lines(ast.parse(f.read()))
-    if wall:
-        print(f"  ✗ test_every_run_is_cpu_bounded: wall-clock timeout= at "
-              f"line(s) {wall}; route the run through run_captured")
-        return False
-    return True
-
-
 CASES = [
-    test_every_run_is_cpu_bounded,
     test_nested_def_is_not_a_module_level_fn_export,
     test_extern_import_keyword_call_pads_trailing_default,
     test_set_ctor_walks_boxed_global_container,

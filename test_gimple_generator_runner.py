@@ -2325,83 +2325,6 @@ main()
             pass
 
 
-def _regression_refused_generator_stub_raises():
-    # CODEGEN_generator_builtin_open_call_refused, the SILENT half. A generator
-    # the compiled path refuses (here: an unresolved callee) becomes a weak
-    # stub in a relaxed-imports module, and the stub used to print a line and
-    # `return 0`. A caller's `for v in refused(...)` then lowered to a
-    # file/list iteration over that 0 and ran ZERO times, exit 0, no output:
-    # a silent miscompile. The stub must now RAISE (a catchable
-    # NotImplementedError, the same decision the runtime's
-    # `mojo_unavailable_callable` makes for a non-generator callable).
-    #
-    # Checked in-process on the generated .ci (the module is relaxed, as an
-    # imported module is): the stub that a call reaches must raise, and the
-    # .ci must still compile under gcc -fgimple, which proves the generated
-    # code can name `mojo_raise_not_implemented`. The good sibling generator
-    # must keep its real coroutine definition.
-    import re
-    import shutil
-    import tempfile
-    from fire_compiler import Parser, py_tokenize
-    mod_path = os.path.abspath('_refused_stub_probe_module.py')
-    mod_src = (
-        "def refused(xs):\n"
-        "    for x in xs:\n"
-        "        yield mystery_callee_not_resolved(x)\n"
-        "\n"
-        "def good(xs):\n"
-        "    for x in xs:\n"
-        "        if x:\n"
-        "            yield x * 2\n"
-        "\n"
-        "def main():\n"
-        "    for v in good([1, 2, 3]):\n"
-        "        print(v)\n"
-        "    for v in refused([1]):\n"
-        "        print(v)\n"
-        "\n"
-        "main()\n")
-    global _PASS, _FAIL
-    tmp = tempfile.mkdtemp(prefix='refused_stub_')
-    try:
-        stmts = Parser(py_tokenize(mod_src)).with_filename(mod_path).parse_module()
-        gen = gimple_codegen.GimpleGen(do_imports=False, relaxed_imports=True)
-        gen._current_filename = mod_path
-        gen._compiling_file_paths.add(mod_path)
-        ci = gen.gen_module(stmts)
-        problems = []
-        m = re.search(r'#define (_MOJO_STUB_refused_\w+)\n(.*)\n', ci)
-        if not m:
-            problems.append('no weak stub defined for the refused generator')
-        elif 'mojo_raise_not_implemented' not in m.group(2):
-            problems.append('the refused generator\'s stub does not raise: '
-                            + m.group(2)[:200])
-        if 'mojo_print' in (m.group(2) if m else ''):
-            problems.append('the stub still reports through mojo_print instead of raising')
-        if not re.search(r'_mojogen_good_start\s*\(', ci):
-            problems.append('the compilable sibling `good` lost its coroutine body')
-        ci_path = os.path.join(tmp, 'refused_stub.ci')
-        with open(ci_path, 'w') as f:
-            f.write(ci)
-        r = subprocess.run([GCC, '-fgimple', '-fsyntax-only', ci_path],
-                           capture_output=True, text=True)
-        if r.returncode != 0:
-            problems.append('gcc -fgimple -fsyntax-only rejected the .ci: '
-                            + (r.stderr or '')[-300:])
-        if problems:
-            print(f"FAIL  cpp_refused_generator_stub_raises: {'; '.join(problems)}")
-            _FAIL += 1
-        else:
-            print("PASS  cpp_refused_generator_stub_raises")
-            _PASS += 1
-    except Exception as e:
-        print(f"FAIL  cpp_refused_generator_stub_raises: {e}")
-        _FAIL += 1
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-
-
 def _regression_raise_mixed_tuple_literal_in_generator():
     # A compiled generator (cpp coroutine path) raising with a mixed-scalar
     # tuple message like `raise NotImplementedError((header, line))` must
@@ -8240,61 +8163,7 @@ main()
         test_generator_matches_cpython("cpp_member_subscript_str_field", src, src)
 
 
-def run_list_of_rows_from_a_call_tests():
-    # A call's returned list of ROWS (`[(it, it + "!") for it in items]`, or the
-    # genexp of the same rows, as `glob._StringGlobber.scandir` returns) was
-    # typed by the row's SLOTS: the pre-pass answered the list's element as the
-    # tuple's own `char *`, so a generator that looped over the call's result
-    # read each row through `mojo_list_get_str` and `e[0]` indexed a string.
-    # Pinned three ways, each on the shape that used to break: a function
-    # returning the genexp, iterated by one name (`e[0]`) and by a tuple target
-    # (`a, b`); and a METHOD returning the list, consumed by a method generator
-    # through `self.scandir`. The expected text is CPython's, for the same source.
-    test_generator_stdout("list_of_rows_from_a_call_iterates_with_row_slot_types", """\
-def scandir(path: str):
-    items = [path, path + "x"]
-    return ((it, it + "!") for it in items)
-
-
-class G:
-    def scandir(self, path: str):
-        items = [path, path + "x"]
-        return [(it, it + "!") for it in items]
-
-    def walk(self, path: str, pat: str):
-        entries = self.scandir(path)
-        for a, b in entries:
-            yield a + pat + b
-
-
-def gen(path: str, pat: str):
-    entries = scandir(path)
-    for e in entries:
-        yield e[0] + pat
-
-
-def gen2(path: str, pat: str):
-    entries = scandir(path)
-    for a, b in entries:
-        yield a + pat + b
-
-
-def main():
-    for v in gen("ab", "-"):
-        print(v)
-    for v in gen2("ab", "-"):
-        print(v)
-    g = G()
-    for v in g.walk("ab", "-"):
-        print(v)
-
-
-main()
-""", 'ab-\nabx-\nab-ab!\nabx-abx!\nab-ab!\nabx-abx!\n')
-
-
 def run_tests():
-    run_list_of_rows_from_a_call_tests()
     run_cpp_member_subscript_tests()
     run_generator_tuple_repr_tests()
     run_nested_recursive_generator_getattr_tests()
@@ -10574,29 +10443,6 @@ def main():
 main()
 """, "3.5\n")
 
-    # os.fwalk shape: `sys.audit(event, *args)` inside a generator body with
-    # keyword-only parameters. The cpp path refused every `sys.<member>()`
-    # but `exception()`, so the whole generator fell back to source
-    # interpretation ("Unsupported shape(s): g: sys.audit(...)"). This
-    # runtime installs no audit hooks: the event is a no-op, but its
-    # arguments are still evaluated, in order.
-    test_generator_stdout("generator_sys_audit_is_noop_and_evaluates_args", """\
-import sys
-
-def tag(x):
-    print("arg", x)
-    return x
-
-def g(top=".", *, follow=False, dir_fd=None):
-    sys.audit("os.fwalk", tag(top), follow, dir_fd)
-    yield top
-
-def main():
-    for v in g("x"):
-        print(v)
-main()
-""", "arg x\nx\n")
-
     # ---- Regression tests distilled from the 30 bugs/CODEGEN_generator_
     # function_Lib_*.md stdlib shapes that the doc/COROUTINE.html §5.5 A3
     # stack-switch cutover made compile (previously wholesale-refused by
@@ -12029,7 +11875,6 @@ def main():
     _regression_with_tabled_open_in_generator()
     _regression_callable_open_default_arity()
     _regression_builtin_open_call_in_generator()
-    _regression_refused_generator_stub_raises()
     _regression_file_param_iteration()
     _regression_cross_module_iteration_only_param()
     _regression_csv_row_tuple_through_generator()

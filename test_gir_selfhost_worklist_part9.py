@@ -13,7 +13,7 @@ Mechanism (reference path, measured 2026-12-10): `_param_container_obs['digits']
 {'n'} only, so `_gmh_resolve_param_containers` resolves it and
 `_gmh_reconcile_param_container_kinds` writes `MojoList *` into
 `_inferred_param_types`. The self-hosted binary does not reach that answer; see
-`bugs/hard/GIR_selfhost_worklist-part9.md` for the measured chain and the next step.
+`bugs/GIR_selfhost_worklist-part9.md` for the measured chain and the next step.
 
 This test needs the self-hosted binary built by `tools/selfhost_probe.py build`. It
 fails when `SELFHOST_OUT` (the directory holding `mojo_selfhost`) is unset, so a run

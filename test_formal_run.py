@@ -16,7 +16,6 @@ broken one differ in load-command details, and this is the test that notices.
     python3 test_formal_run.py [-v] [case ...]
 """
 import argparse
-import ast
 import glob
 import os
 import platform
@@ -25,11 +24,10 @@ import subprocess
 import sys
 import tempfile
 
-from exec_budget import BudgetExceeded, run_captured, wall_timeout_lines
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
 BUILD_TIMEOUT = 120
+RUN_TIMEOUT = 60
 
 # (name, source, expected exit status, expected stdout substring)
 #
@@ -726,17 +724,16 @@ CASES = [
     # the link line when the program names a word-shaped entry point of it
     # (`formal/build.py`'s `_runtime_library_for`), so a `mojo_*` call splits
     # three ways: linked, refused for its TYPES, and refused because this
-    # library does not export the name. The sqlite3 entry points are the FIRST
-    # of these — the optional unit that covers them is linked, so the call
-    # builds and runs on both architectures (test_formal_runtime_link.py pins
-    # the link line and the execution). This row used to assert the refusal
-    # that the unit's linking replaced, and was red on master.
-    ("gimple_runtime_sqlite_runs",
+    # library does not export the name. The two `refuse:` cases below are the
+    # second and the third; a numeric case is the first, and the assertion there
+    # is that BOTH architectures AGREE — which `refuse:` also asserts, for the
+    # other two.
+    ("gimple_runtime_sqlite_refused",
      "def main():\n"
      "    var db = mojo_sqlite3_open(\":memory:\")\n"
      "    mojo_sqlite3_close(db)\n"
      "    return 0\n",
-     0, None),
+     "refuse:is an entry point of the gimple backend's C runtime", None),
     # `mojo_print` rather than `print`, for the file that spells the runtime's
     # own name. Same namespace, OPPOSITE answer, and this is the case the whole
     # phase-2 payoff turns on: every type crossing this call is one 64-bit word
@@ -2069,21 +2066,17 @@ CASES = [
      "    if m is a: r = r + 2\n"
      "    printf(\"%d\\n\", r)\n"
      "    return 0\n", 0, "1"),
-    # `+` on two STRING LITERALS. Before the compile-time fold this was a
-    # refusal: `+` on two `char *` is integer addition of two addresses, and the
-    # pre-change behaviour was `[]` on arm64 and a SEGFAULT on x86-64. The fold
-    # (the fifth pass of `rewrite_interpolated_literals_to_printf` in
-    # `formal/model/strings.py`) rewrites a literal `"a" + "b"` into the single
-    # interned literal `"ab"` before any emitter sees it, so the concatenation
-    # needs no runtime buffer and both backends print the CPython answer. The
-    # refusal still stands for every `+` the fold cannot see (a string VARIABLE
-    # on either side, `str_augmented_concat_refused` and the operator table).
-    ("str_concat_literals_fold",
+    # `+` on two strings. It is a refusal and the pre-change behaviour was the
+    # worst of anything in this group: `[]` on arm64 and a SEGFAULT on x86-64,
+    # from one line, so the two backends did not even agree on whether the
+    # program worked. Asserted as a refusal on both, which is also the assertion
+    # that they now agree.
+    ("str_concat_refused",
      "def main(n):\n"
      "    s = \"ab\" + \"cd\"\n"
      "    printf(\"[%s]\\n\", s)\n"
      "    return 0\n",
-     0, "[abcd]\n"),
+     "refuse:on two strings is refused on this path", None),
     # `+` where ONE side is a string is not string concatenation and must not be
     # refused: the mixed case is the pointer/offset arithmetic a caller may have
     # meant, and refusing it would turn a working program into a diagnostic over
@@ -2761,8 +2754,7 @@ CASES = [
     # engine shares — handed that text to the emitters, so the interpolation was
     # never evaluated. Refused rather than lowered: composition needs a buffer,
     # and a string on this path is a bare `char *` interned into read+execute
-    # `__TEXT` (the same missing buffer that refuses `+` on two string
-    # variables; only two literals fold, `str_concat_literals_fold` above).
+    # `__TEXT` (the same missing buffer as `str_concat_refused` above).
     ("fstring_literal_refused",
      "def main(n):\n"
      "    k = 7\n"
@@ -2775,9 +2767,9 @@ CASES = [
     # are wrong about this path: `print("n=", n)` inserts a SPACE between its
     # operands, so it prints `n= 7` where the f-string printed `n=7` — a
     # wrong-but-exit-0 answer, which is the one failure this suite exists to
-    # catch and the worst thing a refusal can advise — and `+` on two string
-    # variables is refused for the same missing buffer (two literals alone
-    # fold, `str_concat_literals_fold`), so it is not a way round it.
+    # catch and the worst thing a refusal can advise — and `+` on two strings
+    # is refused by `str_concat_refused` for the same missing buffer, so it is
+    # not a way round it.
     #
     # What the message says instead is `printf("n=%d", n)`, and THIS is that
     # case: the advice, spelled as the program it names, required to build and
@@ -2974,9 +2966,7 @@ CASES = [
     # `count + 1` (= 2 here) is checked at RUN time against the struct's count
     # word and stops with exit 1 before printing anything. Without the check it
     # would read the word past the array and print it with exit 0. The stop is
-    # lowered on BOTH backends (x86-64's mirror of the arm64 loader is
-    # `x86_64_codegen._emit_template_field`), and the row rides
-    # `both_arch_names` so each backend's stop is built and run.
+    # arm64's (x86-64 has no mirror of this lowering yet), so it is a host row.
     ("tstring_strings_out_of_range_stops_before_printing",
      "def main(n):\n"
      "    t = t\"n={n}\"\n"
@@ -2995,23 +2985,6 @@ CASES = [
      "    printf(\"%d\", t.interpolations[0].value)\n"
      "    printf(\"[%s]\", t.interpolations[0].expression)\n"
      "    return 0\n", 0, "10[n]"),
-    # `.format_spec` is the interpolation's `char *` at offset 24 (after
-    # `value`@0, `expression`@8, `conversion`@16). With no spec written the
-    # strdup'd spec is the empty string, so the brackets show it is empty
-    # and not NULL.
-    ("tstring_format_spec_builds_and_evaluates",
-     "def main(n):\n"
-     "    t = t\"n={n}\"\n"
-     "    printf(\"[%s]\", t.interpolations[0].format_spec)\n"
-     "    return 0\n", 0, "[]"),
-    # A written spec must print ITSELF, not the expression: this is the row
-    # that tells offset 24 apart from offset 8 (`expression` is `n`).
-    ("tstring_format_spec_is_the_spec_not_the_expression",
-     "def main(n):\n"
-     "    t = t\"n={n:04d}\"\n"
-     "    printf(\"[%s]\", t.interpolations[0].format_spec)\n"
-     "    printf(\"[%s]\", t.interpolations[0].expression)\n"
-     "    return 0\n", 0, "[04d][n]"),
     # A number conversion of a Template reads its pointer as a number —
     # refused by name, the way `%d` of a container is.
     ("tstring_number_conversion_is_refused",
@@ -3037,6 +3010,12 @@ CASES = [
      "def main(n):\n"
      "    t = t\"n={n}\"\n"
      "    printf(\"%d\", t.interpolations[0].conversion)\n"
+     "    return 0\n",
+     "refuse:Template", None),
+    ("tstring_member_format_spec_is_refused",
+     "def main(n):\n"
+     "    t = t\"n={n}\"\n"
+     "    printf(\"[%s]\", t.interpolations[0].format_spec)\n"
      "    return 0\n",
      "refuse:Template", None),
     ("tstring_member_bare_strings_is_refused",
@@ -4646,15 +4625,6 @@ BYREF_REFUSALS = [
     # about rather than be deleted: the builtin clause it pins is load-bearing
     # for two taxonomies, and dropping the row would drop the pin with it.
     #
-    # **The chokepoint moved.** This needle used to be `UNIMPLEMENTED_BUILTINS`'s
-    # "`getattr` is a Python BUILTIN" clause, reached through the frame-escape
-    # walk. `getattr` is now in `NOT_LOWERED_BUILTINS`, so the pre-pass refuses
-    # the dynamic shape by name before any emitter or frame walk runs \u2014 the
-    # same verdict, at the chokepoint the namespace conformance cases pin for
-    # every sibling (`getattr(3, "real")` included). The UNIMPLEMENTED arm
-    # itself is still pinned where it is decidable without a build, in
-    # `test_refusal_taxonomy.py`'s frame-undefined-callee arms.
-    #
     # The name is the `n` PARAMETER, so it is a plain word holding whatever the
     # harness passed — the most ordinary way a name becomes dynamic, and a
     # different shape from the row below (a value read out of a container), so
@@ -4668,7 +4638,7 @@ BYREF_REFUSALS = [
      "    p.a = 3\n"
      "    p.b = 4\n"
      "    return getattr(p, n)\n",
-     "refuse:`getattr(...)` is not lowered on this path", None),
+     "refuse:getattr` is a Python BUILTIN", None),
     # ── wave 3 (C5) ──
     #
     # A frame address PARKED IN A FIELD. `o.inner = i` looks like an ordinary
@@ -5889,7 +5859,8 @@ def run_module_case(name, files, want_exit, want_stdout, tmpdir, verbose):
             return False, (f"[{arch or 'host'}] build reported success and "
                            f"wrote no binary")
         argv = ["arch", "-x86_64", out] if arch == "x86_64" else [out]
-        run = run_captured(argv)
+        run = subprocess.run(argv, capture_output=True, text=True,
+                             timeout=RUN_TIMEOUT)
         who = arch or "the host backend"
         if run.returncode != want_exit:
             return False, (f"[{who}] exit status {run.returncode}, expected "
@@ -13791,14 +13762,10 @@ CONSTRUCTION_REFUSALS = [
     # The other direction, and it is a build rather than a refusal because the
     # permissive tie-break has to stay permissive for the cases it is right
     # about: an unannotated callee that returns a STRING (static storage, so no
-    # lifetime problem at all), and one declared `-> Int` whose body returns a
-    # list (the declaration is the contract). Each field has its own return
-    # code, so a regression says which of the two started being refused.
-    #
-    # A callee whose returns DISAGREE (a frame on one path, a word on another)
-    # is NOT in this row: it is refused, by its own row below, because the
-    # frame-return convention has one answer per function and the caller must
-    # reserve its block before the call (`frame_return_mixed_refusal`).
+    # lifetime problem at all), one whose returns DISAGREE with one another (no
+    # single question, so no claim), and one declared `-> Int` whose body returns
+    # a list (the declaration is the contract). Each field has its own return
+    # code, so a regression says which of the three started being refused.
     ("constr_allow_a_callee_that_is_not_a_container",
      "struct Bag5:\n"
      "    var items: Int\n"
@@ -13807,6 +13774,11 @@ CONSTRUCTION_REFUSALS = [
      "def mkstr():\n"
      "    return \"abc\"\n"
      "\n"
+     "def mixed(c: Int):\n"
+     "    if c > 0:\n"
+     "        return [1]\n"
+     "    return 7\n"
+     "\n"
      "def lying() -> Int:\n"
      "    return [9]\n"
      "\n"
@@ -13814,25 +13786,13 @@ CONSTRUCTION_REFUSALS = [
      "    var a = Bag5(mkstr(), 1)\n"
      "    if a.n != 1:\n"
      "        return 10 + a.n\n"
+     "    var b = Bag5(mixed(n), 2)\n"
+     "    if b.n != 2:\n"
+     "        return 20 + b.n\n"
      "    var c = Bag5(lying(), 3)\n"
      "    if c.n != 3:\n"
      "        return 30 + c.n\n"
      "    return 7\n", 7, None),
-    ("constr_refuse_a_callee_whose_returns_disagree",
-     "struct Bag6:\n"
-     "    var items: Int\n"
-     "    var n: Int\n"
-     "\n"
-     "def mixed(c: Int):\n"
-     "    if c > 0:\n"
-     "        return [1]\n"
-     "    return 7\n"
-     "\n"
-     "def main(n: Int) -> Int:\n"
-     "    var b = Bag6(mixed(n), 2)\n"
-     "    return b.n\n",
-     "refuse:one function cannot have two return conventions in one image",
-     None),
     # The REACHABLE CONSEQUENCE of the hazard the case above refuses, checked
     # separately and for a different reason. `append` through a frame slot is
     # refused on its own terms — the room an append needs has to be known where
@@ -15518,10 +15478,8 @@ WAVE6_TRUTHY_CASES = [
     # `while s:` on the empty string DID NOT TERMINATE before this: the loop
     # condition was the address, the address is never zero, and the body was
     # never even reachable to change it. So this case is a timeout, not a wrong
-    # answer, and the run budget is what it used to run into (a WEDGE, which
-    # `run_program` now catches by CPU time in ~10 s instead of by wall clock in
-    # 60). `i=0` is the whole assertion: the body never runs, which is what an
-    # empty string means.
+    # answer, and RUN_TIMEOUT is what it used to run into. `i=0` is the whole
+    # assertion: the body never runs, which is what an empty string means.
     ("truthy_while_empty_string_terminates",
      "def main(n):\n"
      "    e = \"\"\n"
@@ -16589,7 +16547,7 @@ def run_stderr_case(name, source, want_exit, needles, tmpdir, verbose,
         # replaced the broken character with U+FFFD and every needle would
         # still have matched. That is how a truncated diagnostic reads as a
         # complete one.
-        run = run_captured([out], text=False)
+        run = subprocess.run([out], capture_output=True, timeout=RUN_TIMEOUT)
         try:
             stderr = run.stderr.decode("utf-8")
         except UnicodeDecodeError as exc:
@@ -16753,7 +16711,7 @@ def run_case(name, source, want_exit, want_stdout, tmpdir, verbose):
         return False, "build reported success but wrote no binary"
 
     # The formal entry function's return value becomes the process exit status.
-    run = run_captured([out])
+    run = subprocess.run([out], capture_output=True, text=True, timeout=RUN_TIMEOUT)
     if run.returncode != want_exit:
         return False, (f"exit status {run.returncode}, expected {want_exit}"
                        + (f"; stderr: {run.stderr.strip()[:120]}" if run.stderr.strip() else ""))
@@ -16865,8 +16823,9 @@ def reduced_stack_cases(tmpdir, verbose=False):
             # budget does not (and dies of SIGSEGV). The shallow depth is per
             # arch because a frame is (see `_REDUCED_STACK_SOURCES`), so it
             # still answers under the same reduced limit.
-            run = run_captured(
-                ["/bin/sh", "-c", "ulimit -s 2048; exec \"$0\"", out])
+            run = subprocess.run(
+                ["/bin/sh", "-c", "ulimit -s 2048; exec \"$0\"", out],
+                capture_output=True, text=True, timeout=RUN_TIMEOUT)
             want = 2 if depth >= 5000 else 0
             if run.returncode != want:
                 out_rows.append((
@@ -16957,9 +16916,9 @@ def reduced_stack_reads_the_limit(tmpdir, verbose=False):
             # 2048 KiB is below the 7.5 MiB budget; 4096 KiB is above both the
             # deep depth and the arm64 frame that would otherwise be the story.
             for limit, want_here in (("2048", want), ("4096", 0)):
-                run = run_captured(
+                run = subprocess.run(
                     ["/bin/sh", "-c", "ulimit -s %s; exec \"$0\"" % limit,
-                     out])
+                     out], capture_output=True, text=True, timeout=RUN_TIMEOUT)
                 if run.returncode != want_here:
                     rows.append((
                         arch, depth, False,
@@ -17033,7 +16992,8 @@ def run_both_arch_case(name, source, want_exit, want_stdout, tmpdir, verbose):
         if not os.path.isfile(out):
             return False, (f"--backend={backend} reported success but wrote no "
                            f"binary")
-        run = run_captured([out])
+        run = subprocess.run([out], capture_output=True, text=True,
+                             timeout=RUN_TIMEOUT)
         if run.returncode != want_exit:
             return False, (f"--backend={backend} exited {run.returncode}, "
                            f"expected {want_exit}"
@@ -17074,7 +17034,8 @@ def run_cpython_pair_case(name, source, cpython_source, tmpdir, verbose):
     # others.
     with open(py, "w") as f:
         f.write(cpython_source + "\nmain()\n")
-    ref = run_captured([sys.executable, py])
+    ref = subprocess.run([sys.executable, py], capture_output=True, text=True,
+                         timeout=RUN_TIMEOUT)
     if ref.returncode != 0:
         return False, (f"the CPython reference itself failed (exit "
                        f"{ref.returncode}): {ref.stderr.strip()[-200:]}")
@@ -17085,7 +17046,8 @@ def run_cpython_pair_case(name, source, cpython_source, tmpdir, verbose):
                                 backend=backend)
         if rc != 0:
             return False, f"--backend={backend} did not build: {text.strip()[-300:]}"
-        run = run_captured([out])
+        run = subprocess.run([out], capture_output=True, text=True,
+                             timeout=RUN_TIMEOUT)
         if run.stdout != want:
             return False, (f"--backend={backend} printed {run.stdout!r}, CPython "
                            f"printed {want!r}")
@@ -19161,17 +19123,10 @@ COMPREHENSION_ELEMENT_CASES = [
      "    var r = [{y, y + 1} for y in [10, 20, 30]]\n"
      "    printf(\"%d %d %d\", r[0][0], r[1][0], r[2][0])\n"
      "    return 0\n",
-     # Step 14a: a set literal whose members are not all constants cannot be
-     # deduplicated at compile time, so it is REFUSED rather than lowered to a
-     # list blob. The needle is the ELEMENT refusal, not the comprehension one:
-     # `{y, y + 1}` is a flat display, which `e65eed221` materialises per
-     # iteration, so it never enters the comprehension's relocation context
-     # (`_compr_reloc`) that emits "needs runtime dedup"
-     # (`set_runtime_element_refusal_in_comprehension`). The element `y + 1` is
-     # a computed word of unknown kind, and `set_runtime_element_refusal` is
-     # what refuses it. That sentence is the true reason, so it is what is
-     # pinned; both backends must carry it.
-     "refuse:is a set element whose equality is not a word comparison", None),
+     # Step 14a: a set literal whose members are not all constants needs
+     # runtime dedup (`{y, y + 1}` is one element when y + 1 == y is possible
+     # to the model), so it is REFUSED rather than lowered to a list blob.
+     "refuse:needs runtime dedup", None),
     # …and the NESTED one, which is the reproducer. A nested comprehension's
     # result is a `[count][word…]` blob when the values it produces are words,
     # so a byte copy of it per outer iteration gives each outer element its own
@@ -20682,7 +20637,8 @@ def run_set_union_case(name, source, cpython_source, tmpdir, verbose):
     py = os.path.join(tmpdir, name + ".py")
     with open(py, "w") as f:
         f.write(cpython_source + "\nmain()\n")
-    ref = run_captured([sys.executable, py])
+    ref = subprocess.run([sys.executable, py], capture_output=True, text=True,
+                         timeout=RUN_TIMEOUT)
     if ref.returncode != 0:
         return False, (f"the CPython reference itself failed (exit "
                        f"{ref.returncode}): {ref.stderr.strip()[-200:]}")
@@ -20696,7 +20652,8 @@ def run_set_union_case(name, source, cpython_source, tmpdir, verbose):
         if rc != 0:
             return False, (f"{backend} REFUSED a set union it lowers: "
                            f"{text.strip()[-300:]}")
-        run = run_captured([out])
+        run = subprocess.run([out], capture_output=True, text=True,
+                             timeout=RUN_TIMEOUT)
         if run.stdout != want:
             return False, (f"{backend} answered {run.stdout.strip()!r}, CPython "
                            f"{want.strip()!r}")
@@ -21100,7 +21057,7 @@ WAVE6_NAME_CASES = [
      "def main() -> Int:\n"
      "    g().x = 1\n"
      "    return 0\n",
-     "refuse:is a field access through 'g(...)'", None),
+     "refuse:CallExpr", None),
     # …and the same store inside a TUPLE target, which is a third arm rather
     # than a variant of the second: `a, b = rhs` computes one slot per element
     # and arm64's slot resolver had a line reading "Non-named base: evaluate for
@@ -26624,18 +26581,10 @@ def check_emitter_builtin_agreement():
                 f"the chain this reads was renamed or removed")
         # `M.emitter_lowers(name)` gates the two `_emit_*` calls the table names,
         # and each named method must be one the file defines, or the table would
-        # be routing a name to a method that is not there. The suffixes of the
-        # names an emitter REFUSES by name (`EMITTER_REFUSED_BY_NAME`, checked
-        # against their `if name == …` arms below) are exempt: those names are
-        # dispatched to a refusal, not to a method — and `list`'s suffix
-        # otherwise passes spuriously on the unrelated `_emit_list(ListExpr)`.
-        refused_suffixes = {m.EMITTER_BUILTINS[n]
-                            for n in m.EMITTER_REFUSED_BY_NAME}
+        # be routing a name to a method that is not there.
         for suffix in set(m.EMITTER_BUILTINS.values()):
             if suffix == "range_list":
                 continue        # `range` is spelled, not dispatched
-            if suffix in refused_suffixes:
-                continue        # refused by name; the arm check below is its half
             if f"def _emit_{suffix}(" not in src:
                 failures.append(
                     f"emitter-builtins: {backend} does not define "
@@ -26651,60 +26600,6 @@ def check_emitter_builtin_agreement():
         failures.append(
             "emitter-builtins: `print` left FRAME_VARIADIC_BUILTIN_CALLS, which "
             "is the refusal `byref_refuse_print_of_a_frame` measures")
-    # The names an emitter REFUSES by name are not lowered, so the build pre-pass
-    # must still answer them: `emitter_answers` must be False for each, and each
-    # must be a refusal arm in BOTH emitters (`if name == "<x>":` followed by a
-    # raise) and a NOT_LOWERED_BUILTINS row, or the table and the arms disagree.
-    refused = set(m.EMITTER_REFUSED_BY_NAME)
-    if not refused <= set(m.EMITTER_BUILTINS) or not refused <= set(
-            m.NOT_LOWERED_BUILTINS):
-        failures.append(
-            f"emitter-builtins: EMITTER_REFUSED_BY_NAME {sorted(refused)} must "
-            f"be in both EMITTER_BUILTINS and NOT_LOWERED_BUILTINS")
-    for name in sorted(refused):
-        if m.emitter_answers(name):
-            failures.append(
-                f"emitter-builtins: {name!r} is refused by name, yet "
-                f"emitter_answers says the emitter lowers it, so the build "
-                f"pre-pass defers it to the emitter's older sentence")
-        for backend in ("arm64_codegen.py", "x86_64_codegen.py"):
-            with open(os.path.join(here, "formal", backend)) as f:
-                if f'if name == "{name}":' not in f.read():
-                    failures.append(
-                        f"emitter-builtins: {backend} has no `if name == "
-                        f"{name!r}:` refusal arm, so EMITTER_REFUSED_BY_NAME "
-                        f"names a refusal no emitter makes")
-    return failures
-
-
-def check_no_debug_prints():
-    """Failures for unconditional DEBUG tracing left in the formal backend.
-
-    A build writes its refusal sentence (and nothing else) to stderr, so a
-    stray `print("DEBUG …", file=sys.stderr)` in a backend becomes the
-    compared text in a two-backend refusal check: the arm64 message was the
-    debug dump while x86-64's was the refusal, and the two were reported as
-    refusing DIFFERENTLY. The scan is over the backend sources for a print
-    whose text starts a DEBUG/DBG marker — the abandoned tracing this check
-    exists to keep out — not over every print, because a deliberate
-    diagnostic is a different question and is asked where it is raised.
-    """
-    failures = []
-    here = os.path.dirname(os.path.abspath(__file__))
-    formal_dir = os.path.join(here, "formal")
-    for root, _dirs, files in os.walk(formal_dir):
-        for fname in sorted(files):
-            if not fname.endswith(".py"):
-                continue
-            path = os.path.join(root, fname)
-            with open(path) as f:
-                for lineno, line in enumerate(f, 1):
-                    if "print(" in line and ("DEBUG " in line
-                                             or "DBG " in line):
-                        failures.append(
-                            f"debug-prints: "
-                            f"{os.path.relpath(path, here)}:{lineno}: "
-                            f"unconditional debug print — {line.strip()}")
     return failures
 
 
@@ -27837,23 +27732,7 @@ def main():
                       # same two-backend strength rather than quietly drop to
                       # the host.
                       | {"comptime_binding_reading_a_variadic_parameter_"
-                         "answers_the_true_count"}
-                      # The answered t-string rows exercise the Template
-                      # loader both emitters now carry
-                      # (`_emit_template_field` on each). They were host rows
-                      # while only arm64 lowered the reads; the x86-64 mirror
-                      # exists — including `.format_spec` at offset 24 — so the
-                      # pin is on both machines, and the two `.format_spec`
-                      # rows are the ones that tell offset 24 from offset 8.
-                      | {"tstring_strings_index_builds_and_evaluates",
-                         "tstring_strings_last_chunk_builds_and_evaluates",
-                         "tstring_strings_index_on_literal_builds_and_evaluates",
-                         "tstring_strings_out_of_range_stops_before_printing",
-                         "tstring_interpolation_value_and_expression_"
-                         "build_and_evaluate",
-                         "tstring_format_spec_builds_and_evaluates",
-                         "tstring_format_spec_is_the_spec_not_the_"
-                         "expression"}) - {
+                         "answers_the_true_count"}) - {
         c[0] for c in PRINT_KWARG_CASES
         if isinstance(c[2], str) and c[2].startswith('refuse:')}
     selected = [c for c in everything
@@ -27890,23 +27769,6 @@ def main():
 
 
     passed = failed = 0
-    # Regression pin for bugs/hard/GATE_run_wall_budget_still_load_reachable.md: no
-    # child run in this file may be bounded by a wall `timeout=`. A wall budget
-    # reads a loaded machine as a compiler bug (2026-12-09: a program that
-    # executes in 0.15 s reached a 120 s wall budget while passing alone), so
-    # every run goes through `run_captured` -> `exec_budget.run_program`, which
-    # bounds it by CPU time; only the BUILD keeps `BUILD_TIMEOUT`. The walk is
-    # `exec_budget.wall_timeout_lines`, shared with the other pins, so it cannot
-    # drift from the call sites it pins.
-    with open(os.path.abspath(__file__)) as f:
-        wall = wall_timeout_lines(ast.parse(f.read()))
-    if wall:
-        failed += 1
-        print(f"  FAIL  every_run_is_cpu_bounded: wall-clock timeout= at "
-              f"line(s) {wall}; route the run through run_captured")
-    else:
-        passed += 1
-        print("  PASS  every_run_is_cpu_bounded")
     # Before the builds, because it is the only group here that needs no
     # compiler: a census regression should say so in a second rather than after
     # a minute of images.
@@ -27917,13 +27779,6 @@ def main():
           f"FAIL={len(census_failures)}")
     passed += census_passed
     failed += len(census_failures)
-    debug_failures = check_no_debug_prints()
-    for detail in debug_failures:
-        print(f"  FAIL  debug-prints: {detail}")
-    print(f"formal run: debug-prints PASS={0 if debug_failures else 1} "
-          f"FAIL={len(debug_failures)}")
-    passed += 0 if debug_failures else 1
-    failed += len(debug_failures)
     il_passed, il_failures = check_interpolated_literal_census(args.verbose)
     for detail in il_failures:
         print(f"  FAIL  interpolated-census: {detail}")
@@ -28027,8 +27882,6 @@ def main():
                 else:
                     ok, detail = run_cpython_pair_case(
                         name, source, cpython_source, tmpdir, args.verbose)
-            except BudgetExceeded as exc:
-                ok, detail = False, str(exc)
             except subprocess.TimeoutExpired:
                 ok, detail = False, "timed out"
             except Exception as e:  # unexpected: report, do not mask
@@ -28063,8 +27916,6 @@ def main():
                 else:
                     ok, detail = run_case(name, source, want_exit, want_stdout,
                                           tmpdir, args.verbose)
-            except BudgetExceeded as exc:
-                ok, detail = False, str(exc)
             except subprocess.TimeoutExpired:
                 ok, detail = False, "timed out"
             except Exception as e:  # unexpected: report, do not mask

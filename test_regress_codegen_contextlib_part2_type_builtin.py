@@ -4,7 +4,7 @@ compiled coroutine body, as in AsyncExitStack.enter_async_context
 
 Compile-only: the cpp coroutine backend must accept a coroutine that calls
 `type(x)` and awaits (no "cannot compile module" refusal) and emit a co_await.
-Before the fix the refusal named `type(...)` as an unresolved callee.
+Today the refusal names `type(...)` as an unresolved callee.
 
 Run:  python3 test_regress_codegen_contextlib_part2_type_builtin.py
 """

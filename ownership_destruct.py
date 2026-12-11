@@ -409,14 +409,6 @@ def _summarize_params(callee, funcs, methods, memo: dict, visiting: list, struct
     reachable after the caller frees it. The body analysis has no such gap:
     an alias (`y = param`) disqualifies `param` exactly as it would a local.
 
-    A container parameter that is iterated hands out ELEMENT pointers into its
-    own storage (`for v in param`), and a set or dict owns those elements. So
-    the same `key_views_consumed` rule that guards a local set/dict applies
-    here: a loop variable that is returned or stored (`out.append(v)`) would
-    outlive the caller's free of a fresh argument. Without it a
-    `return`-ed list of a parameter's elements dangled after the caller freed
-    `{'r', 'q'}` (CODEGEN_set_literal_param_loses_element_type).
-
     Conservative by construction: '' (nothing proven) for a callee that is
     async/a generator (its parameters live in a frame that outlives the
     call) or decorated (a wrapper may keep them), for a recursive call, and
@@ -440,7 +432,7 @@ def _summarize_params(callee, funcs, methods, memo: dict, visiting: list, struct
     out = ''
     for pname, _ in callee.params:
         p = pname.lstrip('*')
-        if p not in sub.disqualified and key_views_consumed(callee.body, p):
+        if p not in sub.disqualified:
             out = out + p + '|'
     memo[key] = out
     return out
@@ -2518,7 +2510,7 @@ def exc_handler_key(handler) -> str:
     return f'{handler.line}:{handler.col}'
 
 
-def analyze_bare_exc_handlers(fn: N.FunctionDef) -> list:
+def analyze_bare_exc_handlers(fn: N.FunctionDef) -> set:
     """The `exc_handler_key`s of `fn`'s own-scope handlers that bind NO name -- a bare
     `except:` or a typed `except ValueError:` with no `as` -- whose caught
     exception object codegen may free at the handler's fall-through exit.
@@ -2538,16 +2530,13 @@ def analyze_bare_exc_handlers(fn: N.FunctionDef) -> list:
     bare `except:` (`gimple_loop_scoped_containers_freed_on_exception_
     unwind`), so a named-binding rule alone frees nothing there."""
     if _exc_mentions_text(fn.body, 'exc_info'):
-        return []
+        return set()
     handlers = []
     _exc_own_handlers(fn.body, handlers)
-    # A list, not a set: the keys are freshly built f-strings, and a set's
-    # membership test compares them by ADDRESS in the compiled compiler, so
-    # the lookup in emit_stmts never found a key this function had stored.
-    out = []
+    out = set()
     for h in handlers:
         if not _exc_candidate_name(h):
-            out.append(exc_handler_key(h))
+            out.add(exc_handler_key(h))
     return out
 
 

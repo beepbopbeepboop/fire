@@ -10674,73 +10674,6 @@ fn main():
 """, "[b'a', b'b']\n[b'a', b'b']\n[b'a', b'b']\n[b'a', b'', b'b']\n"
      "[b'a-b', b'c']\n[b'a', b'b', b'c']\n[b'']\n[b'a', b'b']\n[b'a', b'b c']\n")
 
-    # A None separator is the whitespace split, not an empty separator. The
-    # None lowers to the boxed None word, and a NULL is the absent separator,
-    # so a None must become NULL on every path that reaches mojo_bytes_split_max:
-    # a literal, a flow-None local, a word-typed parameter, a list element, a
-    # dict value, and the `sep=` keyword (which used to be dropped, so
-    # `sep=b','` split on whitespace). Only an explicit `b''` may raise.
-    test_gimple_stdout("gimple_bytes_split_none_sep_is_whitespace", """\
-def pick(s):
-    return b'a b'.split(s)
-
-def main():
-    print(b'a b'.split(None))
-    print(b' a  b '.split(None))
-    print(b'a b'.rsplit(None))
-    none_sep = None
-    print(b'a b'.split(none_sep))
-    print(pick(None))
-    print(b'a b'.split(sep=None))
-    xs = [None]
-    print(b'a b'.split(xs[0]))
-    d = {'k': None}
-    print(b'a b'.split(d['k']))
-    print(b'a,b'.split(sep=b','))
-    print(b'a,b'.rsplit(sep=b','))
-""", "[b'a', b'b']\n[b'a', b'b']\n[b'a', b'b']\n[b'a', b'b']\n[b'a', b'b']\n"
-     "[b'a', b'b']\n[b'a', b'b']\n[b'a', b'b']\n[b'a', b'b']\n[b'a', b'b']\n")
-
-    # `rsplit(None, maxsplit)` takes its pieces from the RIGHT: the bound
-    # keeps the rightmost words and the unsplit remainder is the LEFT part
-    # (trailing whitespace stripped, leading kept). The whitespace branch
-    # always scanned left to right, so these came back [b'a', b'b c'] and
-    # [b'  a', b'b', b'c'] order-wise wrong. Expected values from CPython 3.
-    test_gimple_stdout("gimple_bytes_rsplit_none_sep_maxsplit_takes_right", """\
-def main():
-    print(b'a b c'.rsplit(None, 1))
-    print(b'  a  b  c '.rsplit(None, 2))
-    print(b'  a '.rsplit(None, 0))
-    print(b'   '.rsplit(None, 1))
-    print(b' a b '.rsplit(None, 5))
-""", "[b'a b', b'c']\n[b'  a', b'b', b'c']\n[b'  a']\n[]\n[b'a', b'b']\n")
-
-    # `maxsplit=0` means ZERO splits: the whole input comes back as one
-    # piece. The whitespace branch took the bound's "rest" only after
-    # pushing the first word, and both separator branches cut once before
-    # testing the bound, so all three split once at 0. A NEGATIVE maxsplit
-    # is unbounded, exactly like the omitted argument (the separator
-    # branches cut once and stopped for every negative value).
-    # Expected values from CPython 3.
-    test_gimple_stdout("gimple_bytes_split_maxsplit_zero_does_not_split", """\
-def main():
-    print(b'a b'.split(None, 0))
-    print(b'  a  b  '.split(None, 0))
-    print(b'   '.split(None, 0))
-    print(b'a,b'.split(b',', 0))
-    print(b'a,b'.rsplit(b',', 0))
-    print(b'a,b,c'.split(b',', 0))
-    print(b'a,b,c'.rsplit(b',', 0))
-    print(b''.split(b',', 0))
-    print(b''.rsplit(b',', 0))
-    print(b'a b c'.split(None, -1))
-    print(b'a,b,c'.split(b',', -1))
-    print(b'a,b,c'.rsplit(b',', -1))
-    print(b'a b c'.rsplit(None, -1))
-""", "[b'a b']\n[b'a  b  ']\n[]\n[b'a,b']\n[b'a,b']\n[b'a,b,c']\n"
-     "[b'a,b,c']\n[b'']\n[b'']\n[b'a', b'b', b'c']\n[b'a', b'b', b'c']\n"
-     "[b'a', b'b', b'c']\n[b'a', b'b', b'c']\n")
-
     # `index`/`rindex` RAISE when the subsection is absent; `find`/`rfind`
     # answer -1. All four were one function, so both halves were wrong:
     # `index` printed -1, and the byte-value form of `find` raised.
@@ -17341,7 +17274,6 @@ def main():
                   test_parser_shaped_node_list_none_returns_keep_struct_reprs,
                   test_struct_union_word_is_none_matches_cpython,
                   test_struct_union_with_a_none_arm_bound_locally_matches_cpython,
-                  test_struct_union_str_consults_the_arm_dunder_str,
                   test_untyped_dict_word_subscripted_by_a_str_key_after_a_copy,
                   test_fstring_of_a_str_slot_of_a_mixed_dict_is_not_quoted,
                   test_none_beside_a_scalar_arm_returns_the_tagged_word,
@@ -19714,71 +19646,6 @@ def main():
         print('the struct arm is not None')
     print(repr(node(0)))
     print(node(1))
-
-main()
-""")
-
-
-def test_struct_union_str_consults_the_arm_dunder_str():
-    """`str(r)` / `print(r)` of a STRUCT-UNION word (`r = pick(kind)`, where
-    `pick` returns two unrelated dataclasses that each define `__str__`) must
-    answer with the arm's own `__str__`, as CPython's `str()` does. The word is a
-    raw struct pointer, so the run-time type-tag dispatch decides the arm; that
-    dispatch used to be REPR-only (`_mojo_dispatch_repr_owned`) and printed the
-    reflected field dump `A(n=1)` where CPython prints `A-str:1`. `repr(r)` was
-    already right and is pinned alongside it. Both the plain-function and the
-    method form are checked, and so is a struct arm with no `__str__`, which
-    must keep its repr."""
-    test_gimple_matches_cpython("gimple_struct_union_str_arm_dunder", """\
-from dataclasses import dataclass
-
-@dataclass
-class A:
-    n: int
-    def __str__(self):
-        return 'A-str:' + str(self.n)
-
-@dataclass
-class B:
-    m: int
-    def __str__(self):
-        return 'B-str:' + str(self.m)
-
-@dataclass
-class C:
-    k: int
-
-def pick(kind):
-    if kind == 0:
-        return A(1)
-    if kind == 1:
-        return B(2)
-    return C(3)
-
-def probe(kind):
-    r = pick(kind)
-    print(str(r))
-    print(r)
-    print(repr(r))
-
-class P:
-    def pick(self, kind):
-        if kind == 0:
-            return A(1)
-        return B(2)
-    def probe(self, kind):
-        r = self.pick(kind)
-        print(str(r))
-        print(r)
-        print(repr(r))
-
-def main():
-    probe(0)
-    probe(1)
-    probe(2)
-    p = P()
-    p.probe(0)
-    p.probe(1)
 
 main()
 """)

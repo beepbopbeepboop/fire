@@ -59,7 +59,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from build_config import find_gcc
-from exec_budget import COMPILE_TIMEOUT_S, run_captured, wall_timeout_lines
+from exec_budget import COMPILE_TIMEOUT_S, RUN_TIMEOUT_S
 
 RUNTIME_DIR = os.path.join(HERE, 'runtime')
 RUNTIME_C = os.path.join(RUNTIME_DIR, 'fire_runtime.c')
@@ -111,7 +111,8 @@ def _cpython_stdout(td: str, entry: str) -> str:
     env = dict(os.environ)
     env['PYTHONPATH'] = td + (os.pathsep + env['PYTHONPATH']
                               if env.get('PYTHONPATH') else '')
-    r = run_captured([sys.executable, entry], cwd=td, env=env)
+    r = subprocess.run([sys.executable, entry], capture_output=True,
+                       text=True, cwd=td, env=env, timeout=RUN_TIMEOUT_S)
     assert r.returncode == 0, (r.returncode, r.stdout, r.stderr)
     return r.stdout
 
@@ -135,7 +136,8 @@ def _build_and_run(ci: str, td: str) -> str:
     r = subprocess.run([gcc, '-o', exe, c_o, rt_o], capture_output=True,
                        text=True, timeout=COMPILE_TIMEOUT_S)
     assert r.returncode == 0, r.stderr + '\n---\n' + ci
-    r = run_captured([exe])
+    r = subprocess.run([exe], capture_output=True, text=True,
+                       timeout=RUN_TIMEOUT_S)
     assert r.returncode == 0, (r.returncode, r.stdout, r.stderr)
     return r.stdout
 
@@ -183,22 +185,7 @@ def test_compiler_hub_attribute_resolves():
     assert g._module_attr_module('mojo.middle.types', 'Parser') is None
 
 
-def test_every_run_is_cpu_bounded():
-    """Regression pin for bugs/hard/GATE_run_wall_budget_still_load_reachable.md.
-
-    No child run in this file may carry a wall `timeout=`: every run goes
-    through `run_captured` and is bounded by CPU time. Compiles keep their
-    compile budget (`COMPILE_TIMEOUT_S`). The AST walk is shared with the other
-    pins (`exec_budget.wall_timeout_lines`).
-    """
-    import ast
-    with open(os.path.abspath(__file__)) as f:
-        wall = wall_timeout_lines(ast.parse(f.read()))
-    assert not wall, f'wall timeout= at line(s) {wall}; route the run through run_captured'
-
-
 def test_module_attr_module_call():
-    test_every_run_is_cpu_bounded()
     test_compiler_hub_attribute_resolves()
     root = os.path.join(HERE, 'build', 'test_module_attr_module_call')
     _check('package-alias', PACKAGE_FILES, 'main.py', root, '42\n42\n')

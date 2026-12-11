@@ -254,12 +254,11 @@ class NvidiaEmitter(Float8DeviceRefusals):
                 return self._ptypes[nm]
             return self._ltypes.get(nm, '.f32')
         if isinstance(node, MemberExpr):
-            # ``global_idx.y`` and friends: an index, so an integer -- in
-            # EVERY dimension (the type does not vary with it). Asking
-            # here is what stops ``tid = global_idx.y`` declaring ``.f32
-            # tid`` and then indexing a buffer with it.
-            if nops.is_index_var(_as_str(node.obj.name)
-                                 if isinstance(node.obj, IdentExpr) else ''):
+            # ``global_idx.x`` and friends: an index, so an integer. Asking
+            # here is what stops ``tid = global_idx.x`` declaring ``.f32 tid``
+            # and then indexing a buffer with it.
+            if nops.index_var(_as_str(node.obj.name)
+                               if isinstance(node.obj, IdentExpr) else '') is not None:
                 return '.b32'
         return '.f32'
 
@@ -501,8 +500,9 @@ class NvidiaEmitter(Float8DeviceRefusals):
         for rname, _init in nops.INDEX_SPECIAL_REGISTERS:
             self._emit(f'.reg .b32 {rname};')
         # Temporaries used by INDEX_SPECIAL_REGISTERS initialisers
-        for temp in nops.INDEX_SPECIAL_TEMPS:
-            self._emit(f'.reg .b32 {temp};')
+        self._emit('.reg .b32 %tmp_ctaid;')
+        self._emit('.reg .b32 %tmp_ntid;')
+        self._emit('.reg .b32 %tmp_tid;')
         for load in self._param_loads:
             self._emit(load)
         for rname, init in nops.INDEX_SPECIAL_REGISTERS:
@@ -1702,16 +1702,14 @@ class NvidiaEmitter(Float8DeviceRefusals):
         member = _as_str(node.member)
         if isinstance(obj, IdentExpr):
             base = _as_str(obj.name)
-            # ``global_idx.y`` and friends: the stdlib's index VARIABLES,
-            # rewritten onto PTX dimension by dimension -- each component
-            # reads ITS OWN generated register (``thread_idx.y`` is
-            # ``__lidy`` from ``%tid.y``, not the base's x register). This
-            # is the speciality-code transform -- see
-            # nvidia_ops.INDEX_PARAM_NAMES. Guarded on the base NOT being a
+            # ``global_idx.x`` and friends: the stdlib's index VARIABLES,
+            # rewritten onto PTX. This is the speciality-code transform --
+            # see nvidia_ops.INDEX_PARAM_NAMES. Guarded on the base NOT being a
             # parameter, so a user variable called ``global_idx`` still
             # means their variable.
             if base not in self._ptypes:
-                if nops.is_index_var(base):
+                idx = nops.index_var(base)
+                if idx is not None:
                     # Only x/y/z are addressable; the stdlib exposes those
                     # three components, and anything else is a mistake worth
                     # naming rather than silently taking the x of.
@@ -1719,12 +1717,9 @@ class NvidiaEmitter(Float8DeviceRefusals):
                         raise NvidiaUnsupported(
                             f'kernel {self.name}: {base}.{member} -- a GPU '
                             'index has three components, x, y and z.')
-                    # The register for THIS dimension. The body reads it
-                    # directly: the index registers are prologue initialisers
-                    # (INDEX_SPECIAL_REGISTERS), not parameters, so unlike a
-                    # kernel argument there is no loaded register behind
-                    # them.
-                    return nops.index_var(base, member)
+                    # `idx` names the generated index PARAMETER; the body
+                    # reads the register that parameter was loaded into.
+                    return self._param_regs.get(idx, idx)
                 ti = nops.thread_index_register(member)
                 if ti is not None:
                     return ti

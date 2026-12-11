@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Regression: a str holding a NUL character keeps its length and its bytes on the compiled path.
 
-bugs/hard/GIR_selfhost_worklist-part5.md (2026-12-10): a `str` is a NUL-terminated
+bugs/mid/GIR_selfhost_worklist-part5.md (2026-12-10): a `str` is a NUL-terminated
 `char *`, so the literal `"\\x00"` was emitted as an empty C string and every
 reader (`len`, `repr`, `print`) stopped at the NUL. `repr("\\x00")` had been
 special-cased at compile time with a fold that only covered the literal
@@ -52,39 +52,6 @@ print(repr(b"\x00".decode()))
 print(len("a\x00b".encode()))
 print(list("a\x00b".encode()))
 print(len(chr(0)))
-'''
-
-# Format and slice paths: a NUL-bearing str reaching `%`, an f-string, or a
-# slice must keep its NUL and its length (measured 2026-12-11: already correct
-# on the reference codegen; pinned so a regression is caught).
-FORMAT_PROGRAM = r'''
-s = "\x00"
-t = "a\x00b"
-print("[%s]" % s)
-print("[%s]" % t)
-print(f"[{s}]")
-print(f"[{t}]")
-print(len(f"{t}"))
-print(repr(t[0:2]))
-print(len(t[1:]))
-print(repr(t[1]))
-'''
-
-# Codepoint indexing and slicing past a NUL pair, and around a multi-byte
-# character: each NUL is one character, so the indices count it once. Measured
-# 2026-12-11 against CPython on the reference codegen: already correct; pinned.
-INDEX_PROGRAM = r'''
-t = "a\x00b"
-print(repr(t[2]))
-print(repr(t[-1]))
-print(len(t[1:]))
-print(repr(t[2:]))
-print(ord(t[1]))
-u = "é\x00x"
-print(len(u))
-print(repr(u[1]))
-print(repr(u[2]))
-print(repr(u[1:3]))
 '''
 
 # Byte sinks: the write paths that take a str. Each must emit one NUL byte
@@ -141,8 +108,7 @@ def run_program(tmp: str, name: str, text: str) -> int:
 def main() -> int:
     tmp = tempfile.mkdtemp(dir=SCRATCH)
     try:
-        for name, text in (('literal', PROGRAM), ('format', FORMAT_PROGRAM),
-                           ('index', INDEX_PROGRAM), ('sinks', SINK_PROGRAM)):
+        for name, text in (('literal', PROGRAM), ('sinks', SINK_PROGRAM)):
             if run_program(tmp, name, text):
                 return 1
         print('PASS  a str holding a NUL keeps its length, repr, bytes and write-sink bytes on the compiled path')

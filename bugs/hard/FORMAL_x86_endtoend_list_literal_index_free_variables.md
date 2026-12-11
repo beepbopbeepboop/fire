@@ -1,5 +1,3 @@
-SPLIT: FORMAL_x86_endtoend_list_literal_index_free_variables-part1, FORMAL_x86_endtoend_list_literal_index_free_variables-part2
-
 # FORMAL x86 endtoend: list_literal_index's generated proof is refused by `decide` (free variables)
 
 ## Symptom, measured 2026-12-10

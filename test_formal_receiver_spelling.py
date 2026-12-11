@@ -48,13 +48,10 @@ import subprocess
 import sys
 import tempfile
 
-# Compile budget stays a wall clock; each child RUN goes through `run_captured`,
-# bounded by its own CPU time (see `exec_budget`'s docstring).
-from exec_budget import BudgetExceeded, run_captured
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
 BUILD_TIMEOUT = 180
+RUN_TIMEOUT = 60
 BACKENDS = ("arm64", "x86_64")
 
 # ── the cases ───────────────────────────────────────────────────────────────
@@ -610,7 +607,8 @@ def run_cpython(source, tmpdir):
     path = os.path.join(tmpdir, "oracle.py")
     with open(path, "w") as f:
         f.write(source)
-    return run_captured([sys.executable, path])
+    return subprocess.run([sys.executable, path], capture_output=True, text=True,
+                          timeout=RUN_TIMEOUT)
 
 
 def run_case(case, tmpdir, verbose):
@@ -641,7 +639,8 @@ def run_case(case, tmpdir, verbose):
                            f"{text.strip()[-300:]}")
         if not os.path.isfile(out):
             return False, f"--backend={backend} built but wrote no binary"
-        run = run_captured([out])
+        run = subprocess.run([out], capture_output=True, text=True,
+                             timeout=RUN_TIMEOUT)
         if run.returncode != want.returncode:
             return False, (f"--backend={backend} exit status {run.returncode}, "
                            f"CPython {want.returncode}")
@@ -679,8 +678,6 @@ def main():
                 ok, detail = run_case(case, tmpdir, args.verbose)
             except subprocess.TimeoutExpired:
                 ok, detail = False, "timed out"
-            except BudgetExceeded as e:  # a wedged or starved run
-                ok, detail = False, str(e)
             except Exception as e:  # unexpected: report, do not mask
                 ok, detail = False, f"{type(e).__name__}: {e}"
                 if args.verbose:

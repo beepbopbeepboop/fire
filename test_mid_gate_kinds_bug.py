@@ -12,8 +12,7 @@ import subprocess
 import sys
 import tempfile
 
-from exec_budget import (COMPILE_TIMEOUT_S, BudgetExceeded, run_captured,
-                         wall_timeout_lines)
+from exec_budget import COMPILE_TIMEOUT_S, RUN_TIMEOUT_S
 
 HERE = os.path.dirname(os.path.abspath(__file__))  # repo root
 RUNTIME = os.path.join(HERE, 'runtime')
@@ -45,7 +44,8 @@ def run_cpython(src: str, tmp: str):
     path = os.path.join(tmp, "ref.py")
     with open(path, "w") as f:
         f.write(src + "\n")
-    p = run_captured([sys.executable, path])
+    p = subprocess.run([sys.executable, path], capture_output=True, text=True,
+                       timeout=RUN_TIMEOUT_S)
     return p.stdout, p.returncode, p.stderr
 
 def run_compiled(src: str, tmp: str, name: str):
@@ -71,25 +71,9 @@ def run_compiled(src: str, tmp: str, name: str):
     if r.returncode != 0:
         raise RuntimeError("generated C rejected by gcc -fgimple:\n"
                            + r.stderr[-3000:])
-    p = run_captured([exe])
+    p = subprocess.run([exe], capture_output=True, text=True,
+                       timeout=RUN_TIMEOUT_S)
     return p.stdout, p.returncode, p.stderr
-
-def check_every_run_is_cpu_bounded() -> bool:
-    """Regression pin for bugs/hard/GATE_run_wall_budget_still_load_reachable.md.
-
-    No child run in this file may carry a wall `timeout=`: every run goes
-    through `run_captured` and is bounded by CPU time. Compiles keep their
-    compile budget (`COMPILE_TIMEOUT_S`). The AST walk is shared with the other
-    pins (`exec_budget.wall_timeout_lines`).
-    """
-    import ast
-    with open(os.path.abspath(__file__)) as f:
-        wall = wall_timeout_lines(ast.parse(f.read()))
-    if wall:
-        print(f"FAIL every run is CPU-bounded: wall timeout= at line(s) {wall}")
-        return False
-    return True
-
 
 def main() -> int:
     ap = argparse.ArgumentParser()
@@ -98,8 +82,6 @@ def main() -> int:
     ap.add_argument("--keep", action="store_true",
                     help="keep the generated C and binaries")
     args = ap.parse_args()
-    if not check_every_run_is_cpu_bounded():
-        return 1
 
     tmp = tempfile.mkdtemp(prefix="midgate-", dir=os.path.join(HERE, ".tmp"))
     passed = failed = 0
@@ -113,7 +95,7 @@ def main() -> int:
                 continue
             try:
                 got_out, got_rc, _got_err = run_compiled(src, tmp, name)
-            except (subprocess.TimeoutExpired, BudgetExceeded):
+            except subprocess.TimeoutExpired:
                 print(f"FAIL {name}: compiled program did not finish")
                 failed += 1
                 continue

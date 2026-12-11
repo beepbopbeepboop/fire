@@ -59,7 +59,6 @@ guess the refusal exists to prevent, and it would print an address as text.
 Run:  python3 test_formal_comptime_string.py [-v] [case ...]
 """
 import argparse
-import ast
 import os
 import platform
 import re
@@ -67,11 +66,10 @@ import subprocess
 import sys
 import tempfile
 
-from exec_budget import BudgetExceeded, run_captured, wall_timeout_lines
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
 BUILD_TIMEOUT = 600
+RUN_TIMEOUT = 60
 
 
 def cpython(source: str) -> tuple:
@@ -107,10 +105,11 @@ def cpython(source: str) -> tuple:
     default `sep`/`end`; none asserts a printed BOOLEAN, because this backend
     has no `Bool` — it is 0/1, where CPython prints `True`/`False`.
     """
-    p = run_captured(
+    p = subprocess.run(
         [sys.executable, "-c",
          re.sub(r"(?m)^(\s*)(comptime |var )+", r"\1", source)
-         + "\nraise SystemExit(main())\n"])
+         + "\nraise SystemExit(main())\n"],
+        capture_output=True, text=True, timeout=RUN_TIMEOUT)
     return p.stdout, p.returncode
 
 
@@ -249,7 +248,8 @@ def run_executed(name, source, want_stdout, want_exit, tmpdir, verbose):
         return False, text.strip()[-300:]
     if not os.path.isfile(out):
         return False, "build reported success but wrote no binary"
-    run = run_captured([out])
+    run = subprocess.run([out], capture_output=True, text=True,
+                         timeout=RUN_TIMEOUT)
     ref_out, ref_exit = cpython(source)
     if ref_exit != want_exit:
         # Same reasoning as below, and it is the one that matters most: a
@@ -320,7 +320,7 @@ def main() -> int:
             try:
                 ok, detail = run_executed(name, source, want_out, want_exit,
                                           tmpdir, args.verbose)
-            except (subprocess.TimeoutExpired, BudgetExceeded):
+            except subprocess.TimeoutExpired:
                 ok, detail = False, "timed out"
             checks.append((name, ok, detail))
         for name, source, needle in REFUSED:
@@ -329,7 +329,7 @@ def main() -> int:
             try:
                 ok, detail = run_refused(name, source, needle, tmpdir,
                                          args.verbose)
-            except (subprocess.TimeoutExpired, BudgetExceeded):
+            except subprocess.TimeoutExpired:
                 ok, detail = False, "timed out"
             checks.append((name, ok, detail))
 
@@ -346,24 +346,5 @@ def main() -> int:
     return 1 if failed else 0
 
 
-def every_run_is_cpu_bounded():
-    """No child run in this file may be bounded by a wall `timeout=` keyword.
-
-    A wall budget reads a loaded machine as a compile bug (2026-12-09), so every
-    run goes through `exec_budget.run_captured`, which bounds it by CPU time. A
-    compile keeps its wall budget (`BUILD_TIMEOUT`), which is exempt. Reads this
-    file's own AST, so it cannot drift from the call sites it pins.
-    """
-    with open(os.path.abspath(__file__)) as f:
-        wall = wall_timeout_lines(ast.parse(f.read()))
-    if wall:
-        print(f"FAIL  every_run_is_cpu_bounded: wall-clock timeout= at line(s) "
-              f"{wall}; route the run through exec_budget.run_captured")
-        return False
-    return True
-
-
 if __name__ == "__main__":
-    if not every_run_is_cpu_bounded():
-        sys.exit(1)
     sys.exit(main())

@@ -14,7 +14,7 @@ import re
 from mojo.middle.types import TypeLattice, _LIBM_FN_RETVALS,_C_RESERVED_FUNCS, _FORCE_RENAME_RESERVED, _split_top_level_commas, _used_idents_node, _elem_name, _CPP_CALLABLE_CTYPE, _CPP_CALLABLE_CTYPE_1ARG, _CPP_CALLABLE_CTYPE_STARARGS, _CPP_CALLABLE_CTYPE_KWARGS, _CPP_CALLABLE_CTYPE_STAR_KW, _FLOAT_TYPES, _SIGNED_INT_TRUE_DIV_TYPES
 from mojo.middle.types import _base_ctype
 import dataclasses
-from fire_compiler import is_fstring_literal, for_target_names, AugAssignStmt, MultiAssignStmt, WalrusExpr, VarDecl, WithStmt, TryStmt, IntLiteral, FloatLiteral, StringLiteral, BoolLiteral, IdentExpr, NoneLiteral, BinaryOp, UnaryOp, CompareChain, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, FunctionDef, ReturnStmt, YieldExpr, YieldFromExpr, AwaitExpr, _as_str, _as_set, _as_list, _signed_int64, ForStmt, IfStmt, MatchStmt, StructDef, AssignStmt
+from fire_compiler import is_fstring_literal, for_target_names, AugAssignStmt, MultiAssignStmt, WalrusExpr, VarDecl, WithStmt, TryStmt, IntLiteral, FloatLiteral, StringLiteral, BoolLiteral, IdentExpr, BinaryOp, UnaryOp, CompareChain, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, FunctionDef, ReturnStmt, YieldExpr, YieldFromExpr, AwaitExpr, _as_str, _as_set, _as_list, _signed_int64, ForStmt, IfStmt, MatchStmt, StructDef, AssignStmt
 _WALK_FIELD_NAMES_CACHE: dict[type, tuple] = {}
 # Whether a node's CLASS is a dataclass, cached beside the field names for
 # the same reason and on the same key. `dataclasses.is_dataclass` is a pure
@@ -628,56 +628,6 @@ def async_method_key(struct_name: str, method_name: str) -> str:
     arm -- the one place the spelling lives."""
     return f"{struct_name}.{method_name}"
 
-def async_callee_first_order(items: list) -> list:
-    """Reorder `(key, FunctionDef)` pairs so every async callee is lowered
-    before the async function that awaits it.
-
-    Module_gen's async pass 2 registers each compiled unit in `_async_api`
-    as it goes, and an `await <call>` / `await <recv>.<method>(...)` site
-    resolves only against units already registered (the callee's typed
-    awaiter/impl must exist earlier in the TU). Pass 2 used to visit the
-    functions in plain name order, so `__aexit__` (which sorts before
-    `athrow`) was lowered before `Gen.athrow` existed and its
-    `await self.gen.athrow(...)` was refused as an unsupported shape.
-
-    The input order is kept wherever no dependency forces a change (a
-    depth-first post-order over the input sequence), so output is
-    deterministic. Dependencies are over-approximated by callee NAME: any
-    call target `f(...)` or `x.f(...)` in a body counts as a dependency on
-    every pending item named `f`. That can only reorder, never drop or
-    duplicate an item, and an extra edge between two same-named units is
-    harmless. A cycle (mutual recursion) is broken at the back edge, which
-    is the same position the unordered walk would have used."""
-    by_name: dict[str, list[int]] = {}
-    for _idx, (_key, _fn) in enumerate(items):
-        by_name.setdefault(str(getattr(_fn, 'name', '')), []).append(_idx)
-    deps: list[list[int]] = []
-    for _idx, (_key, _fn) in enumerate(items):
-        _called: set[str] = set()
-        for _n in _walk_ast(getattr(_fn, 'body', None) or []):
-            if isinstance(_n, CallExpr):
-                if isinstance(_n.func, IdentExpr):
-                    _called.add(str(_n.func.name))
-                elif isinstance(_n.func, MemberExpr):
-                    _called.add(str(_n.func.member))
-        deps.append(sorted({_j for _nm in _called for _j in by_name.get(_nm, ())
-                            if _j != _idx}))
-    _state = [0] * len(items)  # 0 unvisited, 1 on the stack, 2 emitted
-    _order: list = []
-
-    def _visit(_i: int) -> None:
-        if _state[_i]:
-            return
-        _state[_i] = 1
-        for _j in deps[_i]:
-            _visit(_j)
-        _state[_i] = 2
-        _order.append(items[_i])
-
-    for _i in range(len(items)):
-        _visit(_i)
-    return _order
-
 
 def resolve_async_method_api(async_api: dict, method_name: str, recv_ctype: str | None) -> dict | None:
     """The `_async_api` entry an `await <recv>.<method>(...)` dispatches to,
@@ -1010,19 +960,6 @@ def bool_default_param_in_scope(gen, name: str) -> bool:
     return False
 
 
-def is_none_literal_expr(e) -> bool:
-    """Is this AST expression the literal `None`?
-
-    The parser spells `None` as a bare `IdentExpr('None')`; a `NoneLiteral`
-    node is accepted too (fire_compiler defines it, and a producer that builds
-    one must not be missed). This is the one definition: the GIR backend's
-    list-literal slot kinds (`emit_exprs`), its node predicate (`emit_infra`),
-    and the resolver's literal-shape checks (`resolve_shared`) all import it.
-    """
-    return isinstance(e, NoneLiteral) or (
-        isinstance(e, IdentExpr) and TypeLattice.is_none_type(_as_str(e.name)))
-
-
 def is_python_bool_expr(gen, node) -> bool:
     """Does this AST expression hold a Python `bool` VALUE, as distinct from a
     plain int?
@@ -1286,11 +1223,6 @@ def _is_known_struct_ptr_ctype(ctype, known_structs) -> bool:
     it replaced answered only the one `' *'` shape)."""
     return known_structs is not None and isinstance(ctype, str) and TypeLattice.ends_in_star(ctype) and (_base_ctype(ctype) in known_structs)
 
-# Single-link comparison operators a BinaryOp node can carry (the chained form is
-# a CompareChain). Every one of them is a truth value, whatever its operands are.
-_COMPARISON_OPS = ('==', '!=', '<', '<=', '>', '>=', 'in', 'not in', 'is', 'is not')
-
-
 def _infer_simple_expr_ctype(e, known: dict | None=None, self_fields: dict | None=None, async_api: dict | None=None, closure_api: dict | None=None, known_structs: frozenset | None=None, dict_val_types: dict | None=None, method_return_types: dict | None=None, fn_return_types: dict | None=None, self_struct_ctype: str | None=None, module_global_types: dict | None=None) -> str | None:
     """Best-effort scalar C++ type of a narrow-generator-body expression —
     used both to pick each first-assigned local's declared type and to infer
@@ -1389,14 +1321,6 @@ def _infer_simple_expr_ctype(e, known: dict | None=None, self_fields: dict | Non
         if et is not None:
             return et
         return 'int64_t'
-    if isinstance(e, BinaryOp) and e.op in _COMPARISON_OPS:
-        # A comparison answers a truth value whatever its operands are: `exc is
-        # not value` is a `_Bool` even when `exc` is a `char *` handler binding
-        # and `value` an int64_t. Typing it by its left operand (below) made
-        # `return exc is not value` beside `return False` disagree (`char *` vs
-        # `_Bool`), so the coroutine was refused as having no consistent return
-        # type (Lib/contextlib.py's __aexit__ shape).
-        return '_Bool'
     if isinstance(e, BinaryOp):
         lt = _infer_simple_expr_ctype(e.left, known, self_fields, async_api, closure_api, fn_return_types=fn_return_types, module_global_types=module_global_types)
         rt = _infer_simple_expr_ctype(e.right, known, self_fields, async_api, closure_api, fn_return_types=fn_return_types, module_global_types=module_global_types)
@@ -2370,14 +2294,7 @@ def _generator_yield_ctype(fn: FunctionDef, known: dict | None=None, generator_a
             if ctype is None:
                 ctype = t
             elif ctype != t:
-                # A comparison is a `_Bool` (see _COMPARISON_OPS), and a
-                # `return x < 3` beside `return 0` must still join: a bool and a
-                # word share one int64_t slot, the same rule the slot merge
-                # applies (`{int64_t, _Bool}` -> int64_t).
-                if {ctype, t} == {'int64_t', '_Bool'}:
-                    ctype = 'int64_t'
-                else:
-                    return None
+                return None
     return ctype
 
 
@@ -2467,25 +2384,11 @@ def dict_kind_join(a, b):
     """The join of two dict value kinds: an unknown (None) side joins to the other; equal kinds stay; two different
     kinds are 'mixed', because no single accessor reads both. Used by every writer of a dict's value type, so a
     literal and a later store cannot disagree about the same dict."""
-    # Truthiness for "unknown" and a typed text compare for "equal": self-hosted,
-    # an untyped `None` is the erased word 0 (`is None` is unreliable) and `a == b`
-    # between untyped strings compares ADDRESSES, so two equal container kinds
-    # (each a freshly built `'MojoList *'`) joined to 'mixed' -- and
-    # `{"a": (1, "x"), "b": (None, "y")}` was read through the boxed accessor.
-    if not a:
+    if a is None:
         return b
-    if not b:
-        return a
-    if _kind_text_eq(_as_str(a), _as_str(b)):
+    if b is None or a == b:
         return a
     return 'mixed'
-
-
-def _kind_text_eq(x: str, y: str) -> bool:
-    """Text equality of two dict value kinds; typed `str` parameters on purpose (see `dict_kind_join`)."""
-    if x == y:
-        return True
-    return False
 
 
 def _dict_literal_first_sample_ctype(gen, pairs) -> str:
@@ -2563,10 +2466,10 @@ def dict_literal_val_ctype(gen, pairs) -> str:
         if _is_dict_spread_pair(_pair[0]):
             continue
         _vk = dict_value_kind(gen, _pair[1])
-        if _vk and _kind_text_eq(_as_str(_vk), 'none'):
+        if _vk == 'none':
             saw_none = True
         kind = dict_kind_join(kind, _vk)
-    if kind and _kind_text_eq(_as_str(kind), 'mixed'):
+    if kind == 'mixed':
         # A `None` among the values is the BOX (the literal stores it with
         # `mojo_dict_set_none`), so reads must ask the slot's kind; that is
         # 'mixedbox' (see `emit_infra._DICT_VAL_MIXEDBOX_MARKER`). A mix with
@@ -2575,13 +2478,13 @@ def dict_literal_val_ctype(gen, pairs) -> str:
         return 'mixedbox' if saw_none else 'mixed'
     if TypeLattice.is_bool(kind):
         return 'int64_t'
-    if kind and _kind_text_eq(_as_str(kind), 'none'):
+    if kind == 'none':
         # Every value is `None`: the slot is kind 'n', so the read must take
         # the boxed accessor and `d[k] is None` must ask the kind. The
         # first-sample ctype below would claim an int domain.
         return 'mixedbox'
-    if kind:
-        return _as_str(kind)
+    if kind is not None:
+        return kind
     return _dict_literal_first_sample_ctype(gen, pairs)
 
 
@@ -2756,31 +2659,7 @@ def _is_concrete_type_arg(ann: str) -> bool:
         return False
     if re.fullmatch('[A-Z][0-9]?', base):
         return False
-    if _is_value_attribute_ref(base):
-        return False
     return True
-
-
-def _is_value_attribute_ref(base: str) -> bool:
-    """Whether a type-argument base is an ATTRIBUTE of a value in scope —
-    `exp.dtype` in `SIMD[exp.dtype, self.length]`, `self.length`, `x.y.z` —
-    rather than a type name.
-
-    A dotted name is a type when its LAST segment is a type name
-    (`std.x.Int`, `DType.float64`: the head is a module or a type, and the
-    tail is capitalised or a DType member). An attribute of a variable has a
-    lowercase head (`self`, `exp`: the parameter the call sits in) and a
-    lowercase tail (`dtype`, `length`). Before this check `exp.dtype` passed
-    as concrete, so a `__pow__` body mentioning `SIMD[exp.dtype, self.length]`
-    elaborated a bogus instance whose gcc errors were printed by a build that
-    still exited 0.
-    """
-    if '.' not in base:
-        return False
-    if re.fullmatch(r'[A-Za-z_]\w*(\.[A-Za-z_]\w*)+', base) is None:
-        return False
-    head, last = base.split('.', 1)[0], base.rsplit('.', 1)[1]
-    return head[0].islower() and last[0].islower()
 _BRACKET_HEAD_RE = re.compile('\\b(?:fn|def)\\s+(\\w+)\\s*\\[')
 
 def _matching_bracket(src: str, open_idx: int) -> int:

@@ -35,19 +35,14 @@ Root causes fixed:
 This file compiles + links + RUNS each repro (interpreter via `fire.py run`
 AND the compiled path via a real gcc -fgimple build+link) and asserts on
 real output, not just that the pieces compile/parse.
-
-Run budget (exec_budget.run_captured): the compiled repros run in ~0.02 s of
-CPU. The interpreter child (`fire.py run`, a full CPython start plus the
-compiler's imports) measured 0.158 s of CPU worst case over this file's six
-runs (2026-12-11, measured with a run_program wrapper), so its CPU bound is
-16 s, about 100x that worst case, instead of the global 10 s.
 """
 import os
+import subprocess
 import sys
 import tempfile
 
 import driver
-from exec_budget import run_captured  # per-child CPU budget
+from exec_budget import RUN_TIMEOUT_S
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -77,7 +72,7 @@ def _build_and_run_compiled(mojo_src: str, filename: str = 'prog.mojo') -> str:
     rc = driver.compile_program(src_path, mojo_src, output=exe, run=False)
     if rc is None:
         raise RuntimeError("driver.compile_program failed to build (returned None)")
-    r = run_captured([exe])
+    r = subprocess.run([exe], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
     if r.returncode != 0:
         raise RuntimeError(f"program exited {r.returncode}, stderr={r.stderr}")
     return r.stdout
@@ -91,8 +86,8 @@ def _run_interpreted(mojo_src: str, filename: str = 'prog.mojo') -> str:
     src_path = os.path.join(wd, filename)
     with open(src_path, 'w') as f:
         f.write(mojo_src)
-    r = run_captured([sys.executable, os.path.join(HERE, 'fire.py'), 'run', src_path],
-                     cpu_s=16)
+    r = subprocess.run([sys.executable, os.path.join(HERE, 'fire.py'), 'run', src_path],
+                        capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
     if r.returncode != 0:
         raise RuntimeError(f"interpreter run exited {r.returncode}, stderr={r.stderr}")
     return r.stdout

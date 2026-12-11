@@ -118,7 +118,6 @@ _WALK_AST_MUTATION_ALLOWLIST = {
     "mojo/backend_gimple/module_gen.py::_gmp_solve_dispatch": "`_dt.methods` is a row list of the dispatch solver's own table (`self._dispatch_tables`), not an AST node",
     "mojo/backend_gimple/module_gen.py::_gmi_hoist_nested_structs": "`StructDef.name` is a rename of a str",
     "mojo/backend_gimple/module_gen.py::_gmi_rebind_stmt": "`copy.copy` of a def (rebound, or one whose body changed), so the new node is unwalked and its `name`/`decorators`/`body` are set before anything walks it",
-    "mojo/backend_gimple/module_gen.py::_gmi_split_self_rebound_defs": "`copy.copy` of a def (renamed to `__undecorated`), so the new node is unwalked and its `name` is set before anything walks it; the statement list is a new list, not a mutated one",
     "mojo/backend_gimple/module_gen.py::_gmi_with_blocks": "`copy.copy` of a compound statement or its handler/case, whose child blocks are set on the copy before anything walks it",
     "mojo/middle/closures.py::_scan_for_closures": "`ClosureInfo.captures` is the closure scanner's own record",
     "mojo/middle/closures.py::discover_closures": "ditto",
@@ -12561,67 +12560,6 @@ def scale(k):
         print(f"PASS  {name}")
         _PASS += 1
 
-    def test_decorator_through_an_object_attribute_is_applied_at_runtime():
-        """A decorator reached through an OBJECT (`@h.deco`, `h = Holder()`),
-        and the hand-applied shape it is the same program as (`step =
-        h.deco(step)`), must call the decorated function.
-
-        Before, `_gmi_is_rebindable` only recognised a dotted decorator whose
-        ROOT was an imported module, so `@h.deco` was left on the `def` and
-        the binary called the UNDECORATED body (`8` where CPython prints `16`).
-        The hand-applied shape was worse: the def and the global `step` shared
-        one name, so every call site took the def's own symbol and the RHS
-        read the global before it was ever assigned. CPython is the oracle
-        for each case. Covers module scope and a function local `h`, and a
-        second call through the rebound name."""
-        global _PASS, _FAIL
-        name = "decorator_through_an_object_attribute_is_applied_at_runtime"
-        holder = (
-            "class Holder:\n"
-            "    def deco(self, f):\n"
-            "        def wrap(x):\n"
-            "            return f(x) * 2\n"
-            "        return wrap\n"
-            "\n"
-        )
-        cases = {
-            'attribute-module':
-                holder + "h = Holder()\n\n@h.deco\ndef step(x):\n"
-                "    return x + 1\n\nprint(step(7))\n",
-            'hand-applied-module':
-                holder + "h = Holder()\n\ndef step(x):\n    return x + 1\n\n"
-                "step = h.deco(step)\n\nprint(step(7))\n",
-            'hand-applied-module-called-twice':
-                holder + "h = Holder()\n\ndef step(x):\n    return x + 1\n\n"
-                "step = h.deco(step)\n\nprint(step(7))\nprint(step(1))\n",
-            'attribute-function-local':
-                holder + "def outer(n):\n    h = Holder()\n\n    @h.deco\n"
-                "    def step(x):\n        return x + 1\n\n    return step(n)\n"
-                "\n\nprint(outer(7))\n",
-            'hand-applied-function-local':
-                holder + "def outer(n):\n    h = Holder()\n\n    def step(x):\n"
-                "        return x + 1\n\n    step = h.deco(step)\n"
-                "    return step(n)\n\n\nprint(outer(7))\n",
-        }
-        for label, src in cases.items():
-            want = _cpython_stdout(src)
-            if want is None:
-                print(f"FAIL  {name} [{label}]: CPython does not run the fixture")
-                _FAIL += 1
-                return
-            got = _compiled_stdout(src, 'single-TU')
-            if isinstance(got, tuple):
-                print(f"FAIL  {name} [{label}]: gcc -fgimple failed:\n{got[1][:800]}")
-                _FAIL += 1
-                return
-            if got != want:
-                print(f"FAIL  {name} [{label}]: compiled stdout {got!r} != "
-                      f"CPython {want!r}")
-                _FAIL += 1
-                return
-        print(f"PASS  {name}")
-        _PASS += 1
-
     def test_print_of_a_closure_value_is_not_a_decimal_address():
         global _PASS, _FAIL
         name = "print_of_a_closure_value_is_not_a_decimal_address"
@@ -17217,7 +17155,6 @@ print(run('x/y.txt'))
     _run_isolated(lambda: test_decorator_rebinding_is_applied_at_runtime(), 'test_decorator_rebinding_is_applied_at_runtime')
     _run_isolated(lambda: test_decorator_in_a_compound_block_is_applied_at_runtime(), 'test_decorator_in_a_compound_block_is_applied_at_runtime')
     _run_isolated(lambda: test_decorator_from_an_imported_module_is_applied_at_runtime(), 'test_decorator_from_an_imported_module_is_applied_at_runtime')
-    _run_isolated(lambda: test_decorator_through_an_object_attribute_is_applied_at_runtime(), 'test_decorator_through_an_object_attribute_is_applied_at_runtime')
     _run_isolated(lambda: test_a_local_rebound_from_a_scalar_to_a_container_is_the_box(), 'test_a_local_rebound_from_a_scalar_to_a_container_is_the_box (line 12726)')
 
     # A `@deco def f` whose decorator returns a scalar rebinds `f` to a

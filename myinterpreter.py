@@ -2834,8 +2834,7 @@ class MojoFunction:
     """Represents a function defined in Mojo code."""
     def __init__(self, name, params, body, closure_scope, comptime_params=None, param_defaults=None,
                  is_generator=False, is_async=False, interpreter=None,
-                 comptime_param_defaults=None, param_types=None, return_type=None,
-                 kwonly=None):
+                 comptime_param_defaults=None, param_types=None, return_type=None):
         self.name = name
         self.params = params
         self.body = body
@@ -2869,14 +2868,6 @@ class MojoFunction:
         # with no annotation is untouched (`{}` / None).
         self.param_types = param_types or {}
         self.return_type = return_type
-        # Keyword-only parameter NAMES from a bare `*` separator
-        # (`def f(*, a)`): the parser records those in `FunctionDef.kwonly`,
-        # not in `params`, so `_invoke`'s `_seen_star` (which keys off a
-        # `*`-prefixed entry in `params`) never fires for the common
-        # spelling and a keyword-only parameter was bound positionally and
-        # reported as a missing POSITIONAL argument. Carried on the function
-        # record itself, from the one construction site per definition verb.
-        self.kwonly = kwonly or []
         if param_defaults:
             self._pd = param_defaults
         # Milestone 2 of INTERP_generator_yield_entirely_unimplemented:
@@ -3026,7 +3017,6 @@ class MojoFunction:
         _var_pos_name = ''
         _var_kw_name = ''
         _consumed_kw = []
-        _kwonly_names = self.kwonly or []
         for param in self.params:
             if param.startswith('**'):
                 _var_kw_name = param[2:]
@@ -3035,18 +3025,7 @@ class MojoFunction:
                 _var_pos_name = param[1:]  # '' for a bare `*` separator
                 _seen_star = True
                 continue
-            # Keyword-only by declaration (`def f(*, a)` — the bare star is
-            # not itself in `params`, so `_seen_star` alone misses it) or by
-            # position after a `*args` pack. Plain loop, not `in`: this file
-            # is self-hosted and plain loops are what that compiler lowers
-            # reliably (see the leftover-binding note below).
-            _is_kwonly = _seen_star
-            if not _is_kwonly:
-                for _kon in _kwonly_names:
-                    if _kon == param:
-                        _is_kwonly = True
-                        break
-            if (not _is_kwonly) and _pos_i < len(args):
+            if (not _seen_star) and _pos_i < len(args):
                 func_scope.define(param, args[_pos_i])
                 _pos_i += 1
             elif param in kwargs:
@@ -3085,66 +3064,12 @@ class MojoFunction:
                 # is what exposed `fire.py run` invoking `def main(n):` with no
                 # argument at all, which is `_main_entry_args` there.
                 if not _found:
-                    if _is_kwonly and not _var_pos_name and _pos_i < len(args):
-                        # CPython orders the surplus first: `area(3, 4)`
-                        # against `def area(*, width, height=1)` is "takes 0
-                        # positional arguments but 2 were given", not
-                        # "missing ... 'width'" — the positional arguments
-                        # are the mistake the caller actually made. (The
-                        # surplus check after this loop would say the same,
-                        # but the missing raise here fires first.)
+                    if _seen_star:
                         raise TypeError(
-                            f"{self.name}() takes {_pos_i} positional argument"
-                            f"{'' if _pos_i == 1 else 's'} but {len(args)} were given")
-                    if _is_kwonly:
-                        raise TypeError(
-                            f"{self.name}() missing 1 required keyword-only "
+                            f"{self.name}() missing required keyword-only "
                             f"argument: '{param}'")
-                    # CPython names EVERY required positional the call left
-                    # out, not just the first one the binder reached: `f()`
-                    # against `def f(a, b)` is "missing 2 required positional
-                    # arguments: 'a' and 'b'". `param` is the first such
-                    # parameter (earlier ones would have raised already); the
-                    # rest are the later positional parameters before any
-                    # `*`, with no keyword and no default. Plain loops, per
-                    # the self-hosted note above.
-                    _miss_pos = [param]
-                    _past_param = False
-                    for _mp in self.params:
-                        if _mp == param:
-                            _past_param = True
-                            continue
-                        if not _past_param:
-                            continue
-                        if _mp.startswith('*'):
-                            break
-                        _mp_kw = False
-                        for _kon in _kwonly_names:
-                            if _kon == _mp:
-                                _mp_kw = True
-                                break
-                        if _mp_kw or _mp in kwargs:
-                            continue
-                        _mp_dflt = False
-                        if _pdl is not None:
-                            for _k, _v in _pdl:
-                                if _k == _mp:
-                                    _mp_dflt = True
-                                    break
-                        if not _mp_dflt:
-                            _miss_pos.append(_mp)
-                    if len(_miss_pos) == 1:
-                        raise TypeError(
-                            f"{self.name}() missing 1 required positional "
-                            f"argument: '{param}'")
-                    _quoted = [f"'{_n}'" for _n in _miss_pos]
-                    if len(_quoted) == 2:
-                        _listed = _quoted[0] + ' and ' + _quoted[1]
-                    else:
-                        _listed = ', '.join(_quoted[:-1]) + ', and ' + _quoted[-1]
                     raise TypeError(
-                        f"{self.name}() missing {len(_miss_pos)} required "
-                        f"positional arguments: {_listed}")
+                        f"{self.name}() missing required argument: '{param}'")
         # Surplus positionals with no `*rest` to absorb them: CPython raises
         # here, and a keyword-only parameter is exactly what makes them
         # surplus (`def area(*, width, height=1)` called as `area(3, 4)`).
@@ -3156,25 +3081,6 @@ class MojoFunction:
             raise TypeError(
                 f"{self.name}() takes {_pos_i} positional argument"
                 f"{'' if _pos_i == 1 else 's'} but {len(args)} were given")
-        # Every keyword must bind exactly once. A keyword that names a
-        # parameter a positional already filled is CPython's "multiple values"
-        # error (it used to fall through into `**kw` or vanish); a keyword
-        # that names no parameter is "unexpected" unless there is a `**kw`
-        # slot to collect it. Both used to be dropped without a word, so
-        # `f(a=1, zz=2)` ran as `f(a=1)`. Same wording as the compiled path.
-        for _kk in kwargs:
-            if _kk in _consumed_kw:
-                continue
-            _named = False
-            for _pn in self.params:
-                if _pn == _kk and not _pn.startswith('*'):
-                    _named = True
-            if _named:
-                raise TypeError(
-                    f"{self.name}() got multiple values for argument '{_kk}'")
-            if not _var_kw_name:
-                raise TypeError(
-                    f"{self.name}() got an unexpected keyword argument '{_kk}'")
         # Leftover positionals -> `*rest`; leftover keywords -> `**kw`. Built
         # with plain loops rather than a slice/comprehension: this file is
         # itself self-hosted, and plain loops are what that compiler lowers
@@ -8309,8 +8215,7 @@ class Interpreter:
                              is_async=getattr(node, 'is_async', False), interpreter=self,
                              comptime_param_defaults=_cpd,
                              param_types=self._extract_param_types(node),
-                             return_type=getattr(node, 'return_type', None),
-                             kwonly=getattr(node, 'kwonly', None))
+                             return_type=getattr(node, 'return_type', None))
         spec = self._classify_params(node)
         _FUNC_DEF_LOCS[id(func)] = (self.filename, getattr(node, 'line', 0))
         if getattr(node, 'where_clause', None) is not None:
@@ -8502,8 +8407,7 @@ class Interpreter:
                                        is_async=getattr(m, 'is_async', False), interpreter=self,
                                        comptime_param_defaults=_cpd,
                                        param_types=self._extract_param_types(m),
-                                       return_type=getattr(m, 'return_type', None),
-                                       kwonly=getattr(m, 'kwonly', None))
+                                       return_type=getattr(m, 'return_type', None))
             spec = self._classify_params(m)
             if m.name in from_base:
                 from_base.discard(m.name)
@@ -8689,8 +8593,7 @@ class Interpreter:
                                            is_async=getattr(m, 'is_async', False), interpreter=self,
                                            comptime_param_defaults=_cpd,
                                            param_types=self._extract_param_types(m),
-                                           return_type=getattr(m, 'return_type', None),
-                                           kwonly=getattr(m, 'kwonly', None))
+                                           return_type=getattr(m, 'return_type', None))
                 spec = self._classify_params(m)
                 self._register_function(methods, m.name, method_func, spec)
         cls = MojoClass(node.name, [], methods, self)
@@ -8943,11 +8846,8 @@ class Interpreter:
     def _resolve_from_import_name(self, mod, module, name):
         """Fetch one `from module import name` binding from `mod`."""
         _missing = object()
-        # One-element holder, not a rebound `value`: the host module object and the
-        # `_AutoStubValue` stub are different kinds of value, and the self-host
-        # build refuses one name holding both.
-        _vh = [getattr(mod, name, _missing)]
-        if _vh[0] is _missing:
+        value = getattr(mod, name, _missing)
+        if value is _missing:
             # `from package import submodule`: a submodule of a package is
             # not necessarily set as an attribute of the package until it
             # has been imported (e.g. Python 3.15's `profiling` exposes
@@ -8960,19 +8860,19 @@ class Interpreter:
             base = getattr(mod, '__name__', None) or (module if not module.startswith('.') else None)
             if base:
                 try:
-                    _vh[0] = importlib.import_module(f"{base}.{name}")
+                    value = importlib.import_module(f"{base}.{name}")
                 except Exception:
-                    _vh[0] = _AutoStubValue(_AUTO_STUB_VALUE)
+                    value = _AutoStubValue(_AUTO_STUB_VALUE)
             else:
-                _vh[0] = _AutoStubValue(_AUTO_STUB_VALUE)
-        elif _vh[0] is None:
+                value = _AutoStubValue(_AUTO_STUB_VALUE)
+        elif value is None:
             # Keep the historical fallback: `getattr(mod, name, None)`
             # previously collapsed "missing" and "present but None" into a
             # stub. Preserve that for present-but-None to avoid changing
             # unrelated behavior; the missing case above now resolves
             # package submodules before stubbing.
-            _vh[0] = _AutoStubValue(_AUTO_STUB_VALUE)
-        return _vh[0]
+            value = _AutoStubValue(_AUTO_STUB_VALUE)
+        return value
 
     def execute_FromImportStmt(self, node):
         """Execute `from mod import a, b as c` / `from mod import *`."""
@@ -11382,15 +11282,13 @@ class Interpreter:
         (MojoCoroutine only) so plain generators are entirely unaffected."""
         if isinstance(func, (MojoFunction, MojoOverloadSet, _MojoBoundComptimeFunction)):
             return func(self, *args, **kwargs)
-        # A new name, not `args = ...`: rebinding the parameter to the helper's
-        # result put two kinds of value in one name, which the self-host build refuses.
-        _bargs = _mojo_builtin_args(func, args)
+        args = _mojo_builtin_args(func, args)
         tls = self._gen_tls
         if hasattr(tls, 'is_coroutine') and tls.is_coroutine:
             yield_fn = getattr(tls, 'yield_fn') if hasattr(tls, 'yield_fn') else None
             if yield_fn is not None:
-                return yield_fn(_RealThreadCall(func, _bargs, kwargs))
-        return func(*_bargs, **kwargs)
+                return yield_fn(_RealThreadCall(func, args, kwargs))
+        return func(*args, **kwargs)
 
     def eval_MemberExpr(self, expr):
         """Evaluate member access."""

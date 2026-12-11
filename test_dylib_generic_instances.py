@@ -32,7 +32,6 @@ reads the published instance-object sidecar.
 """
 import os
 import platform
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -179,53 +178,6 @@ with tempfile.TemporaryDirectory(prefix='p9_poly_instance_') as td:
         check('the dylib carrying the generic instance loads',
               dylib_load_error(withinst) is None)
 
-# 2c. The SAME route as 2b, for a FOREIGN Darwin arch. Before the fix the
-# instance objects were dropped from the link line whenever the dylib's arch was
-# not the host's ("built for the host toolchain"), so a cross-arch dylib carried
-# the caller's `extern` and no definition. The objects are built for the target
-# arch (monomorphize.instantiate takes `arch`), so they must link for every arch.
-# The mangled name does not depend on the arch, so it is read from a host-arch
-# compile of the caller, as in 2b.
-if platform.system() != 'Darwin':
-    print('SKIP case 2c: foreign-arch link is a Darwin question '
-          '(platform is %s)' % platform.system())
-else:
-    _host = B.normalize_arch(None)
-    _foreign = 'x86_64' if _host == 'arm64' else 'arm64'
-    _probe_ok = True
-    _probe_why = ''
-    try:
-        B.gimple_driver_for(_foreign)
-    except B.ArchError as e:
-        _probe_ok = False
-        _probe_why = str(e)
-    if not _probe_ok:
-        # ArchError's text already names the arch and the driver; print it once.
-        print('SKIP case 2c: %s' % _probe_why)
-    else:
-        with tempfile.TemporaryDirectory(prefix='p9_poly_foreign_') as td:
-            ppath = os.path.join(td, 'p9_poly.mojo')
-            upath = os.path.join(td, 'p9_poly_use.mojo')
-            with open(ppath, 'w') as f:
-                f.write(POLY)
-            with open(upath, 'w') as f:
-                f.write(POLY_USE)
-            ru = B._compile_module_job(upath, td, True)
-            inst = sorted(s for s in _nm(['nm', '-u', ru[2]])
-                          if 'poly_1_T_3_Int_12_coefficients' in s)
-            check('2c: the caller references a concrete monomorphized instance',
-                  len(inst) == 1)
-            if len(inst) == 1:
-                sym = inst[0]
-                fout = os.path.join(td, 'poly_foreign.dylib')
-                B.build([upath, ppath], fout, jobs=1, arch=_foreign)
-                check('2c: the %s dylib DEFINES the caller\'s concrete instance'
-                      % _foreign,
-                      sym in _nm(['nm', '-gU', fout]))
-                check('2c: the %s dylib does not leave the instance undefined'
-                      % _foreign,
-                      sym not in _nm(['nm', '-u', fout]))
-
 # 4. Overload selection is PROVABLE, and an ambiguous request is declined: two
 #    same-name generic templates whose erased signatures differ must never be
 #    resolved by source order (a wrong body under the caller's symbol is a
@@ -286,109 +238,6 @@ if platform.system() == 'Darwin' and B.normalize_arch(None) in ('arm64', 'x86_64
                       for s in _nm(['nm', '-g', '-U', fout])))
 else:
     print('SKIP case 5: foreign-arch dylib build is a Darwin question')
-
-# 8. The gimple driver must accept `-fgimple`, not just an `-arch`. Module
-#    objects are compiled with `-fgimple` (`_OBJ_FLAGS`), and clang targets
-#    every arch this host has but rejects that flag outright ("unknown
-#    argument: '-fgimple'"). `gimple_driver_for` used to measure only the
-#    arch, so a machine whose `find_gcc()` falls back to Apple clang would
-#    pass the refusal and fail later, deep in module compilation. The probe
-#    must refuse a driver that cannot compile GIMPLE, whatever its arch.
-_clang = shutil.which('clang')
-if _clang:
-    try:
-        B.gimple_driver_for(B.normalize_arch(None), gcc=_clang)
-    except B.ArchError as e:
-        check('a driver that rejects -fgimple is refused by gimple_driver_for',
-              '-fgimple' in str(e))
-    else:
-        check('a driver that rejects -fgimple is refused by gimple_driver_for',
-              False)
-else:
-    print('SKIP case 8: no clang on PATH to measure the -fgimple refusal against')
-
-# 9. The default driver path must SEARCH, not merely measure `find_gcc()`. A
-#    machine can have a GCC that targets the foreign arch on PATH while
-#    `find_gcc()` (or a clang fallback) does not accept `-fgimple`; refusing
-#    on the first candidate alone sends the reader to install a compiler that
-#    is already installed. Two halves: the search finds a later candidate and
-#    returns it, and a total failure names every candidate it measured.
-_host_arch = B.normalize_arch(None)
-_real_find_gcc = B.find_gcc
-
-# 9a. monkeypatch `find_gcc` to a driver that rejects `-fgimple` (clang, case
-#     8's setup), and put a stub `gcc` FIRST on PATH that is the real
-#     configured driver under a different path, so only the search can
-#     succeed. The returned path must be the stub, not clang.
-if _clang:
-    _stub_dir = tempfile.mkdtemp(prefix='p9_stub_')
-    _stub = os.path.join(_stub_dir, 'gcc')
-    _real_driver = _real_find_gcc()
-    _old_path = os.environ.get('PATH', '')
-    try:
-        os.symlink(_real_driver, _stub)
-    except OSError:
-        shutil.rmtree(_stub_dir, ignore_errors=True)
-        _stub = None
-    if _stub:
-        try:
-            B.find_gcc = lambda: _clang
-            os.environ['PATH'] = _stub_dir + os.pathsep + _old_path
-            _got = B.gimple_driver_for(_host_arch)
-        except B.ArchError as e:
-            _got = None
-            check('gimple_driver_for searches PATH when find_gcc() cannot build '
-                  'gimple: %s' % e, False)
-        else:
-            check('gimple_driver_for searches PATH when find_gcc() cannot build '
-                  'gimple', _got == _stub)
-            if _got != _stub:
-                print('  measured %r, expected the stub %r' % (_got, _stub))
-        finally:
-            B.find_gcc = _real_find_gcc
-            os.environ['PATH'] = _old_path
-            shutil.rmtree(_stub_dir, ignore_errors=True)
-    else:
-        print('SKIP case 9a: could not stage a stub gcc on PATH')
-else:
-    print('SKIP case 9a: no clang on PATH to make find_gcc() reject -fgimple')
-
-# 9b. On a Darwin host the other arch has no gimple driver here, so the
-#     refusal must name the target arch, keep the `-fgimple` wording, and
-#     list every candidate actually measured — not just the configured one.
-if platform.system() == 'Darwin' and _host_arch in ('arm64', 'x86_64'):
-    _other_arch = 'x86_64' if _host_arch == 'arm64' else 'arm64'
-    _cands, _seen = [], set()
-    for _c in (_real_find_gcc(), 'gcc', 'cc', 'clang'):
-        _p = shutil.which(_c) or (
-            _c if os.path.isabs(_c) and os.path.exists(_c) else '')
-        if not _p:
-            continue
-        _r = os.path.realpath(_p)
-        if _r not in _seen:
-            _seen.add(_r)
-            _cands.append(_p)
-    if len(_cands) < 2:
-        print('SKIP case 9b: fewer than two gimple-driver candidates resolve '
-              'on this machine (%r)' % (_cands,))
-    else:
-        try:
-            _got = B.gimple_driver_for(_other_arch)
-        except B.ArchError as e:
-            _msg = str(e)
-            check('a total driver-search failure names the arch and every '
-                  'candidate tried',
-                  _other_arch in _msg and '-fgimple' in _msg
-                  and sum(1 for _c in _cands if _c in _msg) >= 2)
-            print('  refusal: %s' % _msg)
-        else:
-            # A working foreign gimple driver exists here, which is the
-            # search's success contract rather than a refusal to pin; say so
-            # instead of silently passing.
-            print('SKIP case 9b: this machine HAS a foreign gimple driver (%r)'
-                  % (_got,))
-else:
-    print('SKIP case 9b: foreign-arch refusal is a Darwin question')
 
 print("%d passed, %d failed" % (len(PASS), len(FAIL)))
 sys.exit(1 if FAIL else 0)

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Regression test for float/None/bytes print in polymorphic params."""
-import os, sys, tempfile
+import os, sys, tempfile, subprocess
 sys.path.insert(0, '.')
 import driver
-from exec_budget import run_captured
+from exec_budget import RUN_TIMEOUT_S
 
 def run(src):
     with tempfile.TemporaryDirectory() as td:
@@ -14,7 +14,7 @@ def run(src):
         rc = driver.compile_program(path, src, output=out, run=False)
         if rc != 0 or not os.path.exists(out):
             return None, f"compile failed rc={rc}"
-        result = run_captured([out])
+        result = subprocess.run([out], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
         return result.returncode, result.stdout
 
 # Float pair — currently prints '2' (bits of 2.5 as int), should print '2.5'
