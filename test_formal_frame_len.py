@@ -44,16 +44,18 @@ family (`formal/build.py`'s `_check_frame_escapes` and the three refusals it
 raises).
 """
 import argparse
+import ast
 import os
 import platform
 import subprocess
 import sys
 import tempfile
 
+from exec_budget import BudgetExceeded, run_captured, wall_timeout_lines
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
 BUILD_TIMEOUT = 180
-RUN_TIMEOUT = 60
 BACKENDS = ("arm64", "x86_64")
 
 # ── the differential cases ──────────────────────────────────────────────────
@@ -516,8 +518,7 @@ def run_cpython(source, tmpdir):
     path = os.path.join(tmpdir, "oracle.py")
     with open(path, "w") as f:
         f.write(source)
-    return subprocess.run([sys.executable, path], capture_output=True, text=True,
-                          timeout=RUN_TIMEOUT)
+    return run_captured([sys.executable, path])
 
 
 def main():
@@ -548,7 +549,7 @@ def main():
                     ok, detail = run_diff_case(case, tmpdir, args.verbose)
                 else:
                     ok, detail = run_refusal_case(case, tmpdir, args.verbose)
-            except subprocess.TimeoutExpired:
+            except (subprocess.TimeoutExpired, BudgetExceeded):
                 ok, detail = False, "timed out"
             except Exception as e:  # unexpected: report, do not mask
                 ok, detail = False, f"{type(e).__name__}: {e}"
@@ -591,8 +592,7 @@ def run_diff_case(case, tmpdir, verbose):
             return False, f"--backend={backend} did not build: {text.strip()[-300:]}"
         if not os.path.isfile(out):
             return False, f"--backend={backend} built but wrote no binary"
-        run = subprocess.run([out], capture_output=True, text=True,
-                             timeout=RUN_TIMEOUT)
+        run = run_captured([out])
         if run.returncode != want.returncode:
             return False, (f"--backend={backend} exit status {run.returncode}, "
                            f"CPython {want.returncode}")
@@ -638,5 +638,24 @@ def run_refusal_case(case, tmpdir, verbose):
     return True, ""
 
 
+def every_run_is_cpu_bounded():
+    """No child run in this file may be bounded by a wall `timeout=` keyword.
+
+    A wall budget reads a loaded machine as a compile bug (2026-12-09), so every
+    run goes through `exec_budget.run_captured`, which bounds it by CPU time. A
+    compile keeps its wall budget (`BUILD_TIMEOUT`), which is exempt. Reads this
+    file's own AST, so it cannot drift from the call sites it pins.
+    """
+    with open(os.path.abspath(__file__)) as f:
+        wall = wall_timeout_lines(ast.parse(f.read()))
+    if wall:
+        print(f"FAIL  every_run_is_cpu_bounded: wall-clock timeout= at line(s) "
+              f"{wall}; route the run through exec_budget.run_captured")
+        return False
+    return True
+
+
 if __name__ == "__main__":
+    if not every_run_is_cpu_bounded():
+        sys.exit(1)
     sys.exit(main())
