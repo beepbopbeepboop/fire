@@ -4090,6 +4090,11 @@ class GimpleGen:
         self._cpp_struct_narrow: dict = {}
         self._cpp_unpacked_call_words: set = set()
         self._cpp_word_locals: set = set()
+        # Locals bound from a read whose kind is only known at run time (a
+        # container slot / dynamic attribute read): object words of unknown
+        # kind, which a call through them may call. See
+        # cpp_core._cpp_reads_unknown_kind_object / _cpp_callee_is_dynamic_word.
+        self._cpp_object_word_locals: set = set()
         self._cpp_word_iter_locals: set = set()
         # Class prototypes published for the prototype section, and the
         # Struct_method -> parameter-names table they are registered with.

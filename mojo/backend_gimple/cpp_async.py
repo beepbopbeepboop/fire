@@ -1275,6 +1275,7 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
     gen._cpp_list_local_elem_types = {}
     gen._cpp_word_locals = set()
     gen._cpp_unpacked_call_words = set()
+    gen._cpp_object_word_locals = set()
     gen._cpp_word_iter_locals = set()
     # Locals that must be represented as a plain function-pointer WORD
     # because they are yielded as a tuple element (see
@@ -3252,6 +3253,19 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
     # pointer entries for mut-captures, so the plain name set covers
     # them too.
     gen._cpp_param_names = set(gimple_ctypes._as_str(_p[0]) for _p in (param_ctypes or []))
+    # Identifiers this body uses through a LIST-ONLY method (`append`/`extend`
+    # with one argument, a zero-argument `pop()`) — the async unit's twin of the
+    # generator unit's identical record (see `_gen_cpp_generator_unit`). A word
+    # local or parameter used that way IS a list at run time, so the call
+    # lowers as the real list method on the pointer behind the word. Without
+    # this the same method in an async body fell to `_cpx_call_member`'s
+    # opaque-scalar stub — a literal `0` — which then made a local bound from
+    # it (`f = cbs.pop()`) a call through address 0.
+    gen._cpp_list_word_names = gimple_exprtypes._list_method_names(fn)
+    # Locals of THIS unit bound from a read whose kind is only known at run
+    # time (see cpp_core._cpp_reads_unknown_kind_object). Reset per unit so a
+    # previous unit's names can never decide this body's dynamic calls.
+    gen._cpp_object_word_locals = set()
     declared: dict[str, str] = {}
     for _pn, _pct in param_ctypes:
         if _pn in mut_capture_names and gimple_ctypes.TypeLattice.ends_in_star(_pct):
@@ -4693,6 +4707,18 @@ def _gen_cpp_async_generator_unit(gen, fn: gimple_ctypes.FunctionDef) -> tuple[s
     # declaration, so the assignment named a never-declared variable.
     gen._cpp_declared = declared
     gen._cpp_auto_locals = set()
+    # Identifiers this body uses through a LIST-ONLY method (`append`/`extend`
+    # with one argument, a zero-argument `pop()`) — the async-GENERATOR unit's
+    # twin of the generator unit's identical record (see
+    # `_gen_cpp_generator_unit`). A word local or parameter used that way IS a
+    # list at run time, so the call lowers as the real list method on the
+    # pointer behind the word instead of `_cpx_call_member`'s opaque-scalar
+    # stub (a literal `0`).
+    gen._cpp_list_word_names = gimple_exprtypes._list_method_names(fn)
+    # Locals of THIS unit bound from a read whose kind is only known at run
+    # time (see cpp_core._cpp_reads_unknown_kind_object). Reset per unit so a
+    # previous unit's names can never decide this body's dynamic calls.
+    gen._cpp_object_word_locals = set()
     func_decls: list[str] = []
     gen._cpp_func_scope_decls = []
     try:
