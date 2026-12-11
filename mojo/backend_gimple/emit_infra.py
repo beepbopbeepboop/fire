@@ -2698,9 +2698,11 @@ def free_fresh_read_operand(gen, node, ctype: str, val: str) -> None:
     `if`/`elif`/`while` condition, a `not` operand delegated to
     `_ensure_bool_cond`, a ternary condition, a comprehension filter and the
     `bool(x)` builtin, which ask the runtime for the truth value through
-    `mojo_truthy_cstr`, a container `len`, `mojo_truthy_word`) and the two
+    `mojo_truthy_cstr`, a container `len`, `mojo_truthy_word`), the two
     operands of a plain `in`/`not in` (`_lower_in_impl_values`, which asks
-    the container's membership test and keeps neither operand). A provably-fresh
+    the container's membership test and keeps neither operand), and the
+    `char *` arguments of the builtin str methods whose runtime helper only
+    reads them (`emit_methods._free_fresh_str_arg`). A provably-fresh
     container or string temp there (`s[1:4]`, `s.strip()`, `[1, 2]`, a
     fresh-returning call) leaked on every evaluation -- the containers-and-strings
     live set of the 2026-12-08c census (85M lists, 135M small strings). Callers
