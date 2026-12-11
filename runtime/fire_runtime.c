@@ -8480,7 +8480,7 @@ MojoBytes *mojo_bytes_maketrans(MojoBytes *from, MojoBytes *to)
     return t;
 }
 
-/* `b.translate(table, delete)` — the two-argument form. The `delete` SET was
+/* `b.translate(table, delete)`. The `delete` SET was
  * silently dropped: the call site passed only the table, so
  * `b'hello'.translate(None, b'l')` came back as `b'hello'` where CPython
  * answers `b'heo'`. `delete` is applied FIRST (a byte in the set is removed
@@ -8490,7 +8490,7 @@ MojoBytes *mojo_bytes_maketrans(MojoBytes *from, MojoBytes *to)
  * `table` of any other length is a ValueError in CPython ("translation
  * table must be 256 characters long"), and is one here rather than a
  * partially-applied table, which is what a short table silently produced. */
-MojoBytes *mojo_bytes_translate_del(MojoBytes *b, MojoBytes *table, MojoBytes *delbytes)
+MojoBytes *mojo_bytes_translate(MojoBytes *b, MojoBytes *table, MojoBytes *delbytes)
 {
     if (!b) return mojo_bytes_empty();
     if (table && table->len != 256) {
@@ -8508,24 +8508,6 @@ MojoBytes *mojo_bytes_translate_del(MojoBytes *b, MojoBytes *table, MojoBytes *d
     }
     r->len = p;
     r->data[p] = 0;
-    return r;
-}
-
-MojoBytes *mojo_bytes_translate(MojoBytes *b, MojoBytes *table)
-{
-    if (!b) return mojo_bytes_empty();
-    if (!table) return mojo_bytes_new_lit((const char *)b->data, b->len);
-    if (table->len != 256) {
-        char detail[96];
-        snprintf(detail, sizeof detail,
-                 "translation table must be 256 characters long");
-        mojo_raise_value_error(detail);
-    }
-    MojoBytes *r = mojo_bytes_new_lit((const char *)b->data, b->len);
-    for (int64_t i = 0; i < r->len; i++) {
-        uint8_t c = r->data[i];
-        r->data[i] = table->data[c];
-    }
     return r;
 }
 

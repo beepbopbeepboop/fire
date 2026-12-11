@@ -9974,6 +9974,21 @@ def _coerce_to_bytes(gen, t: str, v: str) -> str:
     return gen._cast('MojoBytes *', v)
 
 
+def _bytes_translate_arg(gen, node, pair) -> str:
+    """One `bytes.translate` argument (the table, or the delete set) as a C
+    `MojoBytes *`. `None` is NULL: the runtime reads a NULL table as "keep
+    every byte" and a NULL delete as "delete nothing". `node` is the AST
+    argument, `pair` its lowered (type, value).
+
+    `None` is decided from the AST via `is_none_needle`, not from the lowered
+    type: a None literal lowers to the boxed word `mojo_box_none()` (typed
+    int64_t), so a check on void/void-pointer types missed it and the box was
+    cast to a `MojoBytes *`, which crashed the binary."""
+    if is_none_needle(gen, node):
+        return 'NULL'
+    return _coerce_to_bytes(gen, *pair)
+
+
 def _bytes_is_kind(method: str) -> int | None:
     """Map a `bytes.isX()` predicate name to its MOJO_IS_* code (see
     mojo_is_kind in fire_runtime.c). Returns None for a non-predicate name.
@@ -10401,21 +10416,20 @@ def _lower_bytes_method(gen, ov: str, method: str, args: list, kwargs=None) -> t
                                              [('MojoBytes *', ov), ('MojoBytes *', pv)])
 
     if method == 'translate' and arg_pairs:
-        # `b.translate(table, delete)` — the SECOND argument (a delete set)
-        # was silently dropped, so `b'hello'.translate(None, b'l')` came
-        # back unchanged where CPython answers `b'heo'`. `None` for either
-        # argument is CPython's own spelling and lowers to a NULL table /
-        # NULL delete, which the runtime distinguishes correctly.
-        tbl = ('NULL' if (gimple_ctypes.TypeLattice.is_voidp(arg_pairs[0][0]) or gimple_ctypes.TypeLattice.is_void(arg_pairs[0][0]))
-               else _coerce_to_bytes(gen, *arg_pairs[0]))
+        # `b.translate(table[, delete])`. The second positional (or the
+        # `delete=` keyword) is a delete SET; both are optional, and `None`
+        # for either is CPython's own spelling of "no table" / "no delete
+        # set", which lowers to a NULL pointer. `None` is recognised from
+        # the AST (`_bytes_none_arg`), not from the lowered type: it lowers
+        # to a boxed word, not a void pointer.
+        tbl = _bytes_translate_arg(gen, args[0], arg_pairs[0])
         dele = 'NULL'
         for k, v in (kwargs or []):
             if k == 'delete':
-                dele = _coerce_to_bytes(gen, *gen.lower_expr(v))
+                dele = _bytes_translate_arg(gen, v, gen.lower_expr(v))
         if len(arg_pairs) > 1:
-            dele = ('NULL' if (gimple_ctypes.TypeLattice.is_voidp(arg_pairs[1][0]) or gimple_ctypes.TypeLattice.is_void(arg_pairs[1][0]))
-                    else _coerce_to_bytes(gen, *arg_pairs[1]))
-        return 'MojoBytes *', gen._call_expr('MojoBytes *', 'mojo_bytes_translate_del',
+            dele = _bytes_translate_arg(gen, args[1], arg_pairs[1])
+        return 'MojoBytes *', gen._call_expr('MojoBytes *', 'mojo_bytes_translate',
                                              [('MojoBytes *', ov), ('MojoBytes *', tbl),
                                               ('MojoBytes *', dele)])
 
