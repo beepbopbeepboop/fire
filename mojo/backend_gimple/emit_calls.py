@@ -552,6 +552,26 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
         _spr_v = gen._cast('MojoDict *', _spr_v)
     _dvar = gen._rt_call('MojoDict *', 'mojo_dict_copy', [f"{_spr_v}"])
 
+    # Keyword-only names, for the missing-required message in the fill loop
+    # below: CPython phrases a required keyword-only parameter differently
+    # from a required positional one. Presence test + indexed read, never
+    # `.get(k)` (see `_direct_call_binding_message` for why on the
+    # self-hosted path); `_analysis_funcs` is the second source for a callee
+    # this module declares.
+    _spread_kwonly = set()
+    _kwonly_map = getattr(gen, '_func_kwonly', None) or {}
+    for _cand in (fname_raw, fname):
+        _cand_s = _as_str(_cand)
+        if _cand_s in _kwonly_map:
+            for _kwn in _kwonly_map[_cand_s]:
+                _spread_kwonly.add(_as_str(_kwn))
+    _analysis_map = getattr(gen, '_analysis_funcs', None) or {}
+    for _cand in (fname_raw, fname):
+        _afn = _analysis_map.get(_as_str(_cand))
+        if _afn is not None:
+            for _kwn in (getattr(_afn, 'kwonly', None) or []):
+                _spread_kwonly.add(_as_str(_kwn))
+
     # Fill remaining slots by name from spread dict or defaults.
     # For kwslot, build a kwargs dict: start with copy? easier to merge remaining
     # explicit extras (none expected now except if kwslot exists) and any unconsumed
@@ -570,13 +590,36 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
         if _dflt_expr is not None:
             _dv_pair = gen._default_expr_to_pair(_dflt_expr, param_ctype=_pct)
         else:
-            # No static default known: for spread binding this is unsafe to guess 0
-            # except maybe not possible; but we can try to produce typed null/0.
+            # No static default: the typed zero is only the pop's fallback
+            # word for the present case below. When the dict does NOT carry
+            # this parameter the contains test raises CPython's
+            # missing-required TypeError instead of ever reaching the pop —
+            # binding the zero here printed `0`, exit 0, for `f(**{})`
+            # against `def f(a)` (test_dict_spread_missing_required.py).
             _dv_pair = _null_default_pair(_pct)
         # Runtime lookup in spread dict by parameter name.
         # Support int64_t and char* directly; other pointer/scalar types best-effort.
         _key = f'"{_name_s}"'
         _has = gen._call_expr('int', 'mojo_dict_contains', [('MojoDict *', _dvar), ('char *', _key)])
+        if (_dflt_expr is None and not _name_s.startswith('*')
+                and (_var_slot is None or _i != _var_slot)):
+            # Required parameter, no default: absent from the dict is a
+            # TypeError, exactly as the `C(**kw)` binder above phrases it.
+            # A `*args` pack is never a required named argument (its slot is
+            # `_var_slot`, and its name carries the star), and a parameter
+            # WITH a default may miss the dict and take that default.
+            _bb_bad = gen._new_bb()
+            _bb_ok = gen._new_bb()
+            gen._cond_goto(_has, _bb_ok, _bb_bad)
+            gen._emit_label(_bb_bad)
+            if _name_s in _spread_kwonly:
+                _miss_msg = ("%s() missing 1 required keyword-only "
+                             "argument: '%s'" % (_as_str(fname_raw), _name_s))
+            else:
+                _miss_msg = ("%s() missing 1 required positional "
+                             "argument: '%s'" % (_as_str(fname_raw), _name_s))
+            _emit_binding_type_error(gen, _miss_msg)
+            gen._emit_label(_bb_ok)
         if gimple_ctypes.TypeLattice.is_cstr(_pct):
             _dct = _dv_pair[0]
             _dcv = _dv_pair[1]
