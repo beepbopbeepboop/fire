@@ -87,3 +87,76 @@ and read `mojo_list_set_kinds` in `<dir>/probe/19_repr_containers.ci`. Record th
 for `[None]`, `[True]` and `[1, "two", None, True]` here. If `[None]` gives `i`, the
 `_is_none_literal` IdentExpr test is the failing arm. If `[True]` gives `i`, look at
 `is_python_bool_expr`. Land part 1 before changing either.
+
+## Status (2026-12-11, worker bug-gir-selfhost-worklist-part4-part3-pa-4) — planning round
+
+No code changed this round. The measurement is still not run: it needs a self-host build
+(`tools/selfhost_probe.py build`, ~10 GB, ~15 min), which a light worker may not run, so
+the controller or integrator must run it. What this round did land is the decision guide below.
+
+### Findings from reading the tree
+
+- **Branch is behind master.** This branch (`...-pa-4`, from `-pa-3`) does not contain part 1.
+  Part 1 is on master as `d6c9a9042` (one `is_none_literal_expr` in
+  `mojo/middle/exprtypes.py`, `_is_none_literal` in `emit_exprs.py` aliased to it). Master is
+  35 commits ahead. Measure on master, not on this branch.
+- **The None arm already carries the boxed-name guard on master.** `is_none_literal_expr`
+  there tests `TypeLattice.is_none_type(_as_str(e.name))`. The pre-part-1 predicate in
+  `emit_exprs.py` tested `is_none_type(e.name)` with no `_as_str`, which is the leading
+  hypothesis. So on master the `[None]` -> `'i'` failure is either already gone or sits
+  somewhere else. The measurement has to say which.
+- **The `'n'` arm is the first check in `_list_literal_slot_kind`** (`emit_exprs.py` ~12227),
+  so a `None` slot that fails it falls through to `'o'` (only for a word-typed local in
+  `none_bound_locals`), then to `is_python_bool_expr`, then to `slot_kind_byte(et)`, which
+  gives `'i'` for an `int64_t`. That is exactly the observed symptom, so a `None` slot that
+  reads `'i'` means the `'n'` arm answered False.
+- **The bool arm** is `is_python_bool_expr` (`exprtypes.py` ~1026). A `BoolLiteral` returns
+  True on the first `isinstance` test after the `and`/`or` branch. It only fails if the
+  boxed literal is not a `BoolLiteral` instance in the compiled compiler, so `[True]` giving
+  `'i'` would point at the node class, not at the predicate's logic.
+- **Tables are not involved for list literals.** `_LITERAL_SLOT_KIND_LONG` (~12549) is used
+  only by `_struct_slot_kinds` (~11817), and `_STRUCT_KIND_BYTE` is a struct-field table.
+  Neither is on the list-literal path, so the Notes' "do not change them" still holds.
+
+### Decision the measurement must settle
+
+Build master once, then read `mojo_list_set_kinds` for three literals:
+
+| literal | expected | `'i'` in a None/bool slot means |
+|---|---|---|
+| `[None]` | `n` | `_is_none_literal` answered False in the compiled compiler (node/name boxing, or the `et` path ahead of it) |
+| `[True]` | `b` | `is_python_bool_expr` answered False (boxed `BoolLiteral` not seen as an instance) |
+| `[1, "two", None, True]` | `ipnb` | the composite of the two above |
+
+Branches after the reading:
+
+1. `[None]` and `[True]` both correct on master, `[1, "two", None, True]` still wrong:
+   the slot-order or `_literal_slot_kinds` loop is at fault, not the predicates. Fix there.
+   Still no table change.
+2. `[None]` gives `'i'`: fix the `'n'` arm's detection in `_list_literal_slot_kind` so it
+   does not depend on the node's runtime class. Prefer checking the `name` via `_as_str` on
+   the node (the pattern `none_bound_locals` already uses via `_as_ident_node`), which keeps
+   one predicate. Do not add a second dispatch path.
+3. `[True]` gives `'i'`: fix `is_python_bool_expr`'s `BoolLiteral` test the same way (name or
+   class read through the boxing-safe helper), in `exprtypes.py`, not in the list code.
+4. Only if the runtime row alone cannot carry a shape (for example a `'none'` row that the
+   repr walker needs): then and only then touch `_LITERAL_SLOT_KIND_LONG`.
+
+### Tests that prove it
+
+- Quick and fast-tier: none of the above needs a self-host build for its code change; the
+  reference-path pin is part 2 (`test_gir_selfhost_worklist_part4_part3_part2.py`). Land
+  part 2 with it so the reference `ipnb`/`n` strings are guarded.
+- Done-when (this part): `SELFHOST_OUT=<built dir> python3 test_gir_selfhost_worklist_part4_part3.py`.
+  It needs a built binary and cannot be the quick test here. If the controller will not accept
+  that, split the detection change into a reference-path test (boxed-name `IdentExpr`
+  and `BoolLiteral` through `_list_literal_slot_kind`) and keep the self-host run as the
+  integrator's check. Do not weaken the assertion.
+- Regression guard: `test_rowless_list_repr.py`, `test_mixed_kind_name_representation.py`,
+  `test_ptr_registry.py --group kinds_table` (named in the hard doc's Notes).
+
+### Next step
+
+Next worker, starting from master (not from this branch): run the build and the three-literal
+probe above under the integrator's budget, record the three strings here before and after,
+and apply the branch that matches. Part 2 is the reference-path test to land with it.
