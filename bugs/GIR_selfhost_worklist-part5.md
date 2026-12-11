@@ -80,6 +80,17 @@ NUL byte; `len("a\x00b")` was 1 and is 3; `len(chr(0))` was 0 and is 1.
   `test_gir_selfhost_worklist_part5.py` with `SELFHOST_OUT` unset FAILS as the Done-when
   requires. The Done-when test has still not passed, so this doc stays open.
 
+### Set-print sink (2026-12-10, worker round)
+
+- `runtime/fire_runtime.c` `mojo_set_print`: a str member was printed as `printf("\"%s\"")`,
+  which (a) stopped at a NUL and (b) used double quotes where CPython uses repr's single quotes
+  (`{'a'}`). It now prints `mojo_repr_str(member)`, the same renderer `repr` uses, so
+  `{"a\x00b"}` prints `{'a\x00b'}`, matching CPython byte for byte.
+- Quick tests: `test_gimple_string_nul_literal.py` PASS (its `sinks` program now includes
+  `print({"a\x00b"})` and `print({"a"})`, compared to CPython bytes); `test_gimple_set_op_boxed_container_local.py`
+  PASS. The pre-fix output was `{"a"}`-style and differs from CPython, so the new lines fail on the
+  parent tree; I did not re-run the parent tree to measure that.
+
 ### Still open
 
 - **Acceptance #1 (self-hosted binary) is unverified.** `test_gir_selfhost_worklist_part5.py`
@@ -92,8 +103,8 @@ NUL byte; `len("a\x00b")` was 1 and is 3; `len(chr(0))` was 0 and is 1.
   `skip` and `FAILED` counts must be compared before and after.
 - **Other byte-to-output sinks still use `char *` reads.** Audited 2026-12-10 (sink round
   below): `mojo_stream_write` (`sys.stdout.write`/`stderr.write`) and `int_write` (file
-  write of a `str`) now go through `mojo_str_put_n`. Still NOT audited: `mojo_set_print`
-  (`printf("\"%s\"")` on set members, and its NUL truncation), the `%`/format paths, and
+  write of a `str`) now go through `mojo_str_put_n`. `mojo_set_print` was fixed in the
+  set-print round above. Still NOT audited: the `%`/format paths, and
   `mojo_str_char_at`/`mojo_str_slice` (byte indexing, which is already wrong for non-ASCII).
   A `str` that reaches any of these still prints `C0 80` as two bytes or stops at the NUL.
 - **`"\xNN"` for NN >= 0x80 is a raw byte today**, not a UTF-8 encoding of U+00NN (a

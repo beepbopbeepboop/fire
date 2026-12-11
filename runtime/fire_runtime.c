@@ -12889,7 +12889,13 @@ void mojo_set_print(MojoSet *s)
             char *r = mojo_set_struct_slot_repr(s, i);
             if (r) { printf("%s", r); free(r); }
         }
-        else              printf("\"%s\"", sl->val_s);
+        else {
+            /* A str member is shown as its repr (CPython: {'a'}), so a NUL
+             * carried as C0 80 renders as \x00 instead of cutting the member. */
+            char *r = mojo_repr_str(sl->val_s);
+            printf("%s", r);
+            free(r);
+        }
         first = 0;
     }
     printf("}");

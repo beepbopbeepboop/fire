@@ -63,6 +63,8 @@ sys.stdout.write("a\x00b\n")
 s = "\x00"
 sys.stdout.write(s)
 sys.stdout.write("end\n")
+print({"a\x00b"})
+print({"a"})
 '''
 
 
