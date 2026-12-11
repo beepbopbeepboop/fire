@@ -227,6 +227,36 @@ FAMILY_PROGRAMS = {
         '\n'
         'print(add3(a=1, **{"b": 2, "c": 3}))\n'
     ),
+    # A `*args` callee with a keyword-only parameter and NO `**kwargs`: the
+    # collapsed signature. The spread dict used to ride into the keyword-only
+    # slot as a positional (a heap pointer printed for `b`, CPython prints 3);
+    # the trailing packer now takes the value from the spread (and the default
+    # when the key is absent), with the pack still holding the positionals.
+    'collapsed_trailing_kwonly_spread': (
+        'def f(a, *xs, b=5):\n'
+        '    return str(a) + "|" + str(len(xs)) + "|" + str(b)\n'
+        '\n'
+        'print(f(1, 2, **{"b": 3}))\n'
+        'print(f(1, **{"b": 3}))\n'
+        'print(f(1, **{}))\n'
+        'print(f(1, 2, 7))\n'
+    ),
+    # The same collapsed shape as a BARE statement call (the statement-level
+    # twin of the expression packer, `_gen_stmt_ExprStmt`).
+    'collapsed_trailing_kwonly_spread_stmt': (
+        'def h(a, *xs, b=5):\n'
+        '    print(a, len(xs), b)\n'
+        '\n'
+        'h(1, 2, **{"b": 3})\n'
+        'h(1, **{})\n'
+    ),
+    'collapsed_trailing_str_kwonly_spread': (
+        'def g(a, *xs, sep="-"):\n'
+        '    return str(a) + sep + str(len(xs))\n'
+        '\n'
+        'print(g(1, 2, **{"sep": "+"}))\n'
+        'print(g(1, **{}))\n'
+    ),
     # str values through the spread (the char* pop accessor).
     'spread_str_values': (
         'def label(name, sep, tail):\n'

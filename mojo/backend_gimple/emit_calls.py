@@ -345,6 +345,41 @@ def _spread_operand_type_name(ctype: str) -> str:
     return 'object'
 
 
+def _pop_spread_param(gen, dvar, name_s, pct, dv_pair, fname_raw):
+    """Bind ONE parameter from a `**` spread's working dict by name: pop the
+    key (so a later slot cannot see it again) or take the default pair when
+    the key is absent. Shared by the by-name binder and the trailing
+    keyword-only packer -- the two places a spread's keys become parameters.
+
+    `dv_pair` is the fallback as a `(ctype, value)` pair. Returns the bound
+    pair, typed as the parameter `pct`."""
+    _key = f'"{name_s}"'
+    if gimple_ctypes.TypeLattice.is_cstr(pct):
+        _dcv = dv_pair[1]
+        if not gimple_ctypes.TypeLattice.is_cstr(dv_pair[0]):
+            _dcv = gen._cast('char *', _dcv)
+        _val = gen._call_expr('char *', 'mojo_dict_pop_str',
+                              [('MojoDict *', dvar), ('char *', _key), ('char *', _dcv)])
+        return ('char *', _val)
+    if gimple_ctypes.TypeLattice.is_double(pct):
+        # no pop_double helper known; refuse unsupported for now.
+        raise RuntimeError(
+            f"cannot compile module: **dict spread for double parameter "
+            f"{name_s!r} in call to {fname_raw!r} is not yet supported")
+    # Treat as int64_t-like scalar/pointer word.
+    _dcv = dv_pair[1]
+    if not gimple_ctypes.TypeLattice.is_word(dv_pair[0]):
+        # The default may be a function VALUE, whose pair carries the bare
+        # `_funcptr_<sym>` global (see `_raw_gimple_operand`).
+        _dcv = gen._cast('int64_t', _raw_gimple_operand(gen, dv_pair[0], _dcv))
+    _val = gen._call_expr('int64_t', 'mojo_dict_pop_int',
+                          [('MojoDict *', dvar), ('char *', _key), ('int64_t', _dcv)])
+    # Cast back to the parameter's own type if needed.
+    if not gimple_ctypes.TypeLattice.is_word(pct):
+        return (pct, gen._cast(pct, _val))
+    return ('int64_t', _val)
+
+
 def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
                                       expected_params, defaults,
                                       param_names, kwslot=-1,
@@ -730,44 +765,16 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
         # Support int64_t and char* directly; other pointer/scalar types best-effort.
         _key = f'"{_name_s}"'
         _has = gen._call_expr('int', 'mojo_dict_contains', [('MojoDict *', _dvar), ('char *', _key)])
-        if gimple_ctypes.TypeLattice.is_cstr(_pct):
-            _dct = _dv_pair[0]
-            _dcv = _dv_pair[1]
-            if not gimple_ctypes.TypeLattice.is_cstr(_dct):
-                _dcv = gen._cast('char *', _dcv) if gimple_ctypes.TypeLattice.ends_in_star(_dct) else gen._cast('char *', _dcv)
-            _val = gen._call_expr('char *', 'mojo_dict_pop_str',
-                                  [('MojoDict *', _dvar), ('char *', _key), ('char *', _dcv)])
-            bound[_i] = ('char *', _val)
-        elif gimple_ctypes.TypeLattice.is_double(_pct):
-            # no pop_double helper known; refuse unsupported for now.
-            raise RuntimeError(
-                f"cannot compile module: **dict spread for double parameter "
-                f"{_name_s!r} in call to {fname_raw!r} is not yet supported")
-        else:
-            # Treat as int64_t-like scalar/pointer word.
-            if _dflt_expr is None:
-                # No static default: the pad is the typed zero that
-                # `_null_default_pair` returns. Its ctype is computed here
-                # from `_pct`, not read back out of the untyped pair, whose
-                # element 0 the self-hosted build reads as the erased 0 (so
-                # `_ensure_local` declared `0 _tN` and emitted `(0)0`).
-                _dct = _as_str(_pct) if _is_pointer_ctype(_pct) else 'int'
-                _dcv = '0'
-            else:
-                _dct = _dv_pair[0]
-                _dcv = _dv_pair[1]
-            if not gimple_ctypes.TypeLattice.is_word(_dct):
-                # The default may be a function VALUE, whose pair carries the
-                # bare `_funcptr_<sym>` global (see `_raw_gimple_operand`).
-                _dcv = gen._cast('int64_t', _raw_gimple_operand(gen, _dct, _dcv))
-            _val = gen._call_expr('int64_t', 'mojo_dict_pop_int',
-                                  [('MojoDict *', _dvar), ('char *', _key), ('int64_t', _dcv)])
-            # Cast back to expected param type if needed.
-            if not gimple_ctypes.TypeLattice.is_word(_pct):
-                _val = gen._cast(_pct, _val)
-                bound[_i] = (_pct, _val)
-            else:
-                bound[_i] = ('int64_t', _val)
+        if (_dflt_expr is None and not gimple_ctypes.TypeLattice.is_cstr(_pct)
+                and not gimple_ctypes.TypeLattice.is_double(_pct)):
+            # No static default: the pad is the typed zero that
+            # `_null_default_pair` returns. Its ctype is computed here
+            # from `_pct`, not read back out of the untyped pair, whose
+            # element 0 the self-hosted build reads as the erased 0 (so
+            # `_ensure_local` declared `0 _tN` and emitted `(0)0`).
+            _dv_pair = (_as_str(_pct) if _is_pointer_ctype(_pct) else 'int', '0')
+        bound[_i] = _pop_spread_param(gen, _dvar, _name_s, _pct, _dv_pair,
+                                      fname_raw)
 
     # Fill **kwargs slot if present: merge remaining spread keys with explicit extra kwargs.
     if kwslot is not None and kwslot >= 0:
@@ -13981,8 +13988,45 @@ def _pack_vararg_kinds(gen, lst: str, kinds: str) -> None:
                     ('const char *', gen._intern_string(kinds))])
 
 
+def _trailing_spread_dict_split(call_node, arg_pairs):
+    """The collapsed-shape `**` spread split for `_pack_vararg_trailing_params`.
+
+    `f(1, 2, **{"b": 3})` on `def f(a, *xs, b=5)` lowers to `arg_pairs` ending
+    in the spread operand's own dict pair (`lower_call_args`' generic branch).
+    The packer used to return early on ANY spread, so that dict rode into the
+    keyword-only slot `b` as a positional argument (measured: a heap pointer
+    printed where CPython prints 3). The by-name binder declines this shape --
+    the collapsed signature has no slot for `b` -- so the packer owns it.
+
+    Returns `(arg_pairs_without_the_dict, dict_pair)`, or None when the call is
+    not a shape this split owns: the `**` operand must be the LAST argument and
+    the only `**`, every other `*` must be a literal (its elements already are
+    pairs), and the trailing pair must actually be a dict. Anything else keeps
+    the packer's previous behaviour.
+    """
+    if call_node is None or not arg_pairs:
+        return None
+    _nargs = list(getattr(call_node, 'args', None) or [])
+    if not _nargs:
+        return None
+    _last = _nargs[-1]
+    if not (isinstance(_last, gimple_ctypes.UnaryOp) and _as_str(_last.op) == '**'):
+        return None
+    for _a in _nargs[:-1]:
+        if isinstance(_a, gimple_ctypes.UnaryOp) and _as_str(_a.op) == '**':
+            return None
+        if isinstance(_a, gimple_ctypes.UnaryOp) and _as_str(_a.op) == '*':
+            if not isinstance(_a.operand, (gimple_ctypes.ListExpr,
+                                           gimple_ctypes.TupleExpr)):
+                return None
+    _dict_pair = arg_pairs[-1]
+    if not gimple_ctypes.TypeLattice.is_dict(_as_str(_dict_pair[0])):
+        return None
+    return list(arg_pairs[:-1]), _dict_pair
+
+
 def _pack_vararg_trailing_params(gen, fname, fname_raw, arg_pairs, kwarg_dict,
-                                  call_has_spread=False):
+                                  call_has_spread=False, call_node=None):
     """Shared by `_lower_named_call` (value-consuming call sites) and
     `_gen_stmt_ExprStmt` (bare, value-discarding statement call sites —
     see that function's own duplicated general-call-building path for
@@ -14030,8 +14074,6 @@ def _pack_vararg_trailing_params(gen, fname, fname_raw, arg_pairs, kwarg_dict,
 
     Returns the (possibly repacked) `(arg_pairs, kwarg_dict)`.
     """
-    if call_has_spread:
-        return arg_pairs, kwarg_dict
     _vararg_ptypes = (gen._vararg_trailing_param_types.get(fname)
                       or gen._vararg_trailing_param_types.get(fname_raw)
                       or gen._mangled_signature_ctypes.get(fname)
@@ -14042,6 +14084,16 @@ def _pack_vararg_trailing_params(gen, fname, fname_raw, arg_pairs, kwarg_dict,
         return arg_pairs, kwarg_dict
     _sentinel_idx = _vararg_ptypes.index('...')
     _n_fixed2 = _sentinel_idx
+    # A `**` spread is the one spread this packer owns (see
+    # `_trailing_spread_dict_split`): its dict is split off the pairs and
+    # becomes the keyword source for the trailing keyword-only slots. Any
+    # other spread keeps the packer out of the call, as before.
+    _spread_dict = None
+    if call_has_spread:
+        _split = _trailing_spread_dict_split(call_node, arg_pairs)
+        if _split is None or len(_split[0]) < _n_fixed2:
+            return arg_pairs, kwarg_dict
+        arg_pairs, _spread_dict = _split
     _trailing_ptypes = _vararg_ptypes[_sentinel_idx + 1:]
     _trailing_dflts = _pdefs_for(gen, fname, fname_raw)
     _trailing_names_defaults = (_trailing_dflts[-len(_trailing_ptypes):]
@@ -14057,14 +14109,29 @@ def _pack_vararg_trailing_params(gen, fname, fname_raw, arg_pairs, kwarg_dict,
     if _kind_bytes2:
         _pack_vararg_kinds(gen, _lst2, ''.join(_kind_bytes2))
     _mark_varargs_pack(gen, _lst2)
+    # The spread dict is COPIED once (`mojo_dict_copy`) before any pop, so the
+    # caller's mapping is never mutated -- the same rule the binder keeps.
+    _spread_dvar = None
+    if _spread_dict is not None and _trailing_ptypes:
+        _spread_dvar = gen._rt_call('MojoDict *', 'mojo_dict_copy',
+                                    [f"{_spread_dict[1]}"])
     _trailing_pairs = []
     for _i2, _tpt in enumerate(_trailing_ptypes):
         _tname = (_trailing_names_defaults[_i2][0]
                  if _i2 < len(_trailing_names_defaults) else None)
+        _has_dflt = (_i2 < len(_trailing_names_defaults)
+                     and _trailing_names_defaults[_i2][1] is not None)
         if _tname is not None and _tname in kwarg_dict:
             _trailing_pairs.append(kwarg_dict.pop(_tname))
-        elif (_i2 < len(_trailing_names_defaults)
-              and _trailing_names_defaults[_i2][1] is not None):
+        elif _spread_dvar is not None and _tname is not None:
+            # A keyword-only slot the spread names takes the spread's value;
+            # an absent key falls back to the declared default (or the typed
+            # zero), exactly as the binder's by-name pop does.
+            _dv = (gen._default_expr_to_pair(_trailing_names_defaults[_i2][1])
+                   if _has_dflt else _null_default_pair(_tpt))
+            _trailing_pairs.append(_pop_spread_param(
+                gen, _spread_dvar, _as_str(_tname), _tpt, _dv, fname_raw))
+        elif _has_dflt:
             _trailing_pairs.append(
                 gen._default_expr_to_pair(_trailing_names_defaults[_i2][1]))
         else:
@@ -16374,7 +16441,8 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     # twin call path below).
     if _spread_bound is None:
         arg_pairs, kwarg_dict = gen._pack_vararg_trailing_params(
-            fname, fname_raw, arg_pairs, kwarg_dict, _call_has_spread)
+            fname, fname_raw, arg_pairs, kwarg_dict, _call_has_spread,
+            call_node=node)
 
     expected_params = _callee_expected_params(gen, fname, fname_raw)
 

@@ -246,3 +246,34 @@ call-binding judgment -- code this doc owns -- and are fixed here.
    start call. Next step: give the generator-start binder path the same star-slot binding the
    free-function binder now has, or decline spreads at that site into a packing the start
    wrapper's arity accounts for.
+
+### Status (2026-12-11, part-7 round): the collapsed trailing keyword-only spread landed
+
+Still-open item 4 of the part-6 round (`f(1, 2, **{"b": 3})` on `def f(a, *xs, b=5)`) is fixed on
+the reference compiler. Measured before the change with `fire.py build` on the same tree:
+`f(1, 2, **{"b": 3})` printed `1|1|522619255296` (the spread dict bound into `b`) and
+`f(1, **{"b": 3})` printed `1|1|5` (the dict bound into the pack). After it, all four shapes print
+CPython's output (`1|1|3`, `1|0|3`, `1|2|5`, `1|0|5`).
+
+Landed:
+
+- `emit_calls.py` `_trailing_spread_dict_split`: `_pack_vararg_trailing_params` no longer returns
+  early on any spread. For a `**` operand that is the last argument (the only `**`, other `*`
+  literal) it splits the dict pair off the positional pairs and uses it as the keyword source for
+  the trailing keyword-only slots. Any other spread shape keeps the old early return.
+- `emit_calls.py` `_pop_spread_param`: the by-name pop (`mojo_dict_pop_str` / `mojo_dict_pop_int`
+  with the typed default) that the binder used inline, now shared by the binder and the trailing
+  packer. Binder behaviour is unchanged.
+- The packer copies the spread dict once (`mojo_dict_copy`) so the caller's mapping is not
+  mutated. Both packer call sites (`_lower_named_call`, `_gen_stmt_ExprStmt`) pass the call node;
+  `gimple_codegen.py`'s delegating method forwards it.
+- Regression shapes in `test_gir_selfhost_worklist_part2_part4.py`'s family table:
+  `collapsed_trailing_kwonly_spread` (int keyword-only), `collapsed_trailing_str_kwonly_spread`
+  (char* keyword-only), `collapsed_trailing_kwonly_spread_stmt` (bare statement call).
+  Reference and compiler halves pass (6 and 26 shapes match CPython); the self-hosted half still
+  fails with `SELFHOST_OUT` unset, as specified.
+
+Still open (the doc is NOT deleted): the self-hosted binary verdict and the per-shape measurement
+(part-6 open items 1), the master-side raises (item 2), duplicate keys across spreads (item 3,
+interpreter side in `bugs/INTERP_double_star_spread_binding_gaps.md`), and the generator with both
+star slots plus a spread (item 5).
