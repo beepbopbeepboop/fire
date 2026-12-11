@@ -563,6 +563,14 @@ def _lower_StringLiteral(gen: gimple_codegen.GimpleGen, node):
     # below hashed the pointer, never found it, and no accumulator was freed.
     acc_val: str = ''
     for kind, text, _spec, _conv in parts:
+        # `_as_str` on the conversion and spec slots, the same re-tag the
+        # plain-literal loop above applies to `_pv2`: the 4-tuple unpack can
+        # leave these slots boxed to int64_t on the self-hosted path, so a
+        # `!a` / `!r` conversion compared against `'a'` / `'r'` never matched
+        # and the conversion was silently dropped. `kind` already compares as
+        # a string; `text` is read through `_c_escape` / `_intern_string`.
+        _spec = _as_str(_spec)
+        _conv = _as_str(_conv)
         if kind == 'lit':
             if not text:
                 continue
