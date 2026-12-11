@@ -70,3 +70,36 @@ the integrator's, exactly as for `test_selfhost.py`.
 - A LIST literal (`*[1, 2]`) is part 2's arm; the slots check runs first only when
   `_tuple_slot_types` has an entry, so check which arm the failing shape actually took before
   editing either.
+
+## Status (2026-12-10, light worker: reference measured, self-hosted half not run)
+
+Landed: `test_gir_selfhost_worklist_part2_part3.py`, the named test. Its reference half
+(`fire.py run` vs CPython, stdout and exit) passes on all three shapes; its self-hosted half
+FAILS with `SELFHOST_OUT` unset, by design, so the doc is NOT deleted and the fix is not claimed.
+
+Measured on the reference (`fire.py --dump-full`, shapes in the test's `SHAPES`):
+
+- All three shapes run identically to CPython (`6`, exit 0).
+- Tuple LITERAL `add3(*(1, 2), 3)` (module scope): builds a `MojoList *` with
+  `mojo_mark_as_tuple`, then `mojo_list_get_int(_t1, 0/1)`. Evidence path: `_tuple_slot_types`.
+- Call-returned tuple `add3(*pair(), 3)`: the reference declares `MojoList * pair(void)`, so the
+  call result is a PLAIN LIST POINTER read with `mojo_list_get_int`, NOT the boxed int64_t handle
+  `_tuple_elem_value`'s docstring describes. Evidence path: the callee's `-> tuple[...]`
+  annotation. This is the reference's answer; the self-hosted binary's answer is unmeasured.
+- Tuple VARIABLE spread at MODULE scope (`t = (1, 2, 3); print(add3(*t))`) does NOT take this arm:
+  it goes through `_expand_sole_spread_into_fixed_slots` (`mojo_args_extend_word`, length-guarded
+  `mojo_list_get_int` defaulting to 0). The test therefore puts the variable shape inside a
+  function, where it takes this arm (`mojo_list_get_int(t, k)` x3).
+
+Not established: which shape fails under the self-hosted binary (`object is not subscriptable`).
+The reference path shows no defect in any of the three, so the failure is self-hosted-only.
+
+Next step (integrator, needs the binary):
+
+    SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part2_part3.py
+
+after `python3 tools/selfhost_probe.py build <dir>`. If a shape is DIFFERENT, read its
+`probe/<name>.ref` against the self-hosted `.ci` for the `mojo_list_get_int` / `_tuple_elem_value`
+line. Note the probe compares `--dump-full` output and does not execute the program, so the
+"exit 0 with CPython's output" half of Acceptance needs a run of the binary's own output, which
+the probe does not do.
