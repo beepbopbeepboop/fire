@@ -1501,8 +1501,9 @@ MojoBytes *mojo_bytes_upper(MojoBytes *b);
 MojoBytes *mojo_bytes_lower(MojoBytes *b);
 MojoList  *mojo_bytes_split(MojoBytes *b, MojoBytes *sep);
 MojoList  *mojo_bytes_rsplit(MojoBytes *b, MojoBytes *sep);
-/* maxsplit == MOJO_SLICE_STOP_OMITTED means unbounded; from_right selects
- * rsplit semantics (splitting anchored at the end). */
+/* A negative maxsplit (including MOJO_SLICE_STOP_OMITTED) means unbounded, and
+ * maxsplit == 0 means no split at all; from_right selects rsplit semantics
+ * (splitting anchored at the end). */
 MojoList  *mojo_bytes_split_max(MojoBytes *b, MojoBytes *sep, int64_t maxsplit, int from_right);
 MojoBytes *mojo_bytes_sep_or_none(MojoBytes *coerced, int64_t raw);   /* split/rsplit sep from a word: the None box is NULL (whitespace split) */
 MojoList  *mojo_bytes_splitlines(MojoBytes *b);

@@ -8692,9 +8692,12 @@ static int mojo_cstr_is(char *s, int kind)
 { return s ? mojo_is_kind((const uint8_t *)s, (int64_t)strlen(s), kind) : 0; }
 
 
-/* split/rsplit with a maxsplit bound (MOJO_SLICE_STOP_OMITTED = unbounded).
- * Python splits from the right for rsplit, and neither form drops a
- * trailing empty piece when the bound is not reached. */
+/* split/rsplit with a maxsplit bound. A NEGATIVE maxsplit — the omitted
+ * argument's MOJO_SLICE_STOP_OMITTED sentinel or an explicit negative — is
+ * unbounded, as in CPython; the bound is checked BEFORE a cut, so maxsplit=0
+ * is zero splits and yields the unsplit input. Python splits from the right
+ * for rsplit, and neither form drops a trailing empty piece when the bound
+ * is not reached. */
 /* The separator argument of split/rsplit when its static type is a machine
  * word (an untyped parameter, a list or dict element): the word may hold the
  * None box, which is the absent separator (whitespace split), not a zero-length
@@ -8735,7 +8738,7 @@ MojoList *mojo_bytes_split_max(MojoBytes *b, MojoBytes *sep, int64_t maxsplit, i
         for (;;) {
             while (e > 0 && mojo_bytes_isspace_byte(b->data[e - 1])) e--;
             if (e == 0) break;
-            if (maxsplit != MOJO_SLICE_STOP_OMITTED && done >= maxsplit) {
+            if (maxsplit >= 0 && done >= maxsplit) {
                 mojo_bytes_list_push(l, b->data, e);
                 break;
             }
@@ -8753,23 +8756,31 @@ MojoList *mojo_bytes_split_max(MojoBytes *b, MojoBytes *sep, int64_t maxsplit, i
         /* whitespace split, no empty pieces, no leading/trailing padding */
         int64_t i = 0;
         while (i < n) {
+            /* The bound is tested BEFORE the piece is cut, so maxsplit=0 is
+             * ZERO splits: the whole input comes back as one piece (with
+             * its leading whitespace run still consumed, since that run is
+             * a separator and not a piece). It used to be tested after the
+             * first word was pushed, so `b'a b'.split(None, 0)` split once.
+             * A negative bound is unbounded, like the omitted one. */
+            if (maxsplit >= 0 && (int64_t)mojo_list_len(l) >= maxsplit) {
+                /* The REST of the input is ONE more piece, verbatim: the
+                 * separator whitespace run before it is consumed, but its
+                 * own trailing whitespace is KEPT — CPython does too, so
+                 * `b'a b  c '.split(None, 1)` is [b'a', b'b  c ']. The
+                 * rest used to be pushed as a single ZERO-length piece, so
+                 * `b'a b c'.split(maxsplit=1)` came back
+                 * [b'a', b'', b'', b''], where CPython answers
+                 * [b'a', b' b c']. */
+                int64_t rest = i;
+                while (rest < n && mojo_bytes_isspace_byte(b->data[rest])) rest++;
+                if (rest < n) mojo_bytes_list_push(l, b->data + rest, n - rest);
+                return l;
+            }
             while (i < n && mojo_bytes_isspace_byte(b->data[i])) i++;
             if (i >= n) break;
             int64_t start = i;
             while (i < n && !mojo_bytes_isspace_byte(b->data[i])) i++;
             mojo_bytes_list_push(l, b->data + start, i - start);
-            if (maxsplit != MOJO_SLICE_STOP_OMITTED && (int64_t)mojo_list_len(l) >= maxsplit) {
-                /* The REST of the input is ONE more piece, verbatim. It
-                 * was pushed as a single ZERO-length piece, so
-                 * `b'a b c'.split(maxsplit=1)` came back
-                 * [b'a', b'', b'', b''] — one real piece followed by
-                 * three empty ones, where CPython answers
-                 * [b'a', b' b c']. */
-                int64_t rest = i;
-                while (rest < n && mojo_bytes_isspace_byte(b->data[rest])) rest++;
-                if (rest < n) mojo_bytes_list_push(l, b->data + rest, n - rest);
-                i = n;
-            }
         }
         return l;
     }
@@ -8785,9 +8796,11 @@ MojoList *mojo_bytes_split_max(MojoBytes *b, MojoBytes *sep, int64_t maxsplit, i
         }
         for (int64_t i = 0; i + sn <= n; ) {
             if (memcmp(b->data + i, sep->data, (size_t)sn) == 0) {
+                /* Bound BEFORE the cut: maxsplit=0 means no cut at all, and
+                 * the trailing push below yields the whole input unsplit. */
+                if (maxsplit >= 0 && done >= maxsplit) break;
                 mojo_bytes_list_push(l, b->data + start, i - start);
-                i += sn; start = i;
-                if (maxsplit != MOJO_SLICE_STOP_OMITTED && ++done >= maxsplit) break;
+                i += sn; start = i; done++;
             } else i++;
         }
         mojo_bytes_list_push(l, b->data + start, n - start);
@@ -8796,9 +8809,9 @@ MojoList *mojo_bytes_split_max(MojoBytes *b, MojoBytes *sep, int64_t maxsplit, i
     int64_t stop = n, done = 0;
     for (int64_t i = n - sn; i >= 0; ) {
         if (memcmp(b->data + i, sep->data, (size_t)sn) == 0) {
+            if (maxsplit >= 0 && done >= maxsplit) break;
             mojo_bytes_list_push(l, b->data + i + sn, stop - i - sn);
-            stop = i; i -= sn;
-            if (maxsplit != MOJO_SLICE_STOP_OMITTED && ++done >= maxsplit) break;
+            stop = i; i -= sn; done++;
         } else i--;
     }
     mojo_bytes_list_push(l, b->data, stop);
