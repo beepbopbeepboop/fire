@@ -179,7 +179,8 @@ SKIP_DIRS = {".git", ".tmp", "__pycache__", "cas", "output", "lib", "build",
 # **It is a set of NAMES and not a claim that the backend lowers them, and the
 # two are different facts**, which is the whole of
 # `bugs/FORMAL_the_proof_census_allow_list_names_builtins_the_path_does_not_
-# lower.md`: of the 33 names below, the formal path lowers 11 and refuses 22,
+# lower.md`: of the names below, the path lowers some and refuses the rest
+# (measured today: 36 allowed, 13 lowered, 23 refused),
 # and a reader of the ledger could not tell which was which — the 6 items this
 # census refused through the LINK AUDIT read as one bucket with a message about
 # symbols, which says nothing about whether the frontier is the proof layer or
@@ -214,9 +215,20 @@ BUILTIN_NAMES = {
 # this partition, so the census reads the model's own exclusion set
 # (`LOWERED_CALL_SHAPED_BUILTINS`) rather than re-deciding which row is which —
 # the same reason the table is read through the module rather than re-spelled.
+# **The table is also intersected with the allow-list, and the intersection is
+# the census's scope rather than a second measurement.** The model's table is
+# the BUILD's table and names every builtin the backends refuse by name,
+# including names this census never lets a candidate read (`sentinel`,
+# `frozendict`, and the cursor/runtime-type/namespace names): a candidate
+# that reads one of those is disqualified by `BUILTIN_NAMES` before any
+# verdict is taken, so it cannot be part of this census's frontier. The
+# partition test asserts lowered | missing == allow-list, which is a statement
+# about the allow-list; without the intersection every out-of-scope model row
+# broke it while meaning nothing here.
 NOT_LOWERED_BUILTINS = {
     name: why for name, why in _model.NOT_LOWERED_BUILTINS.items()
-    if name not in _model.LOWERED_CALL_SHAPED_BUILTINS}
+    if name in BUILTIN_NAMES
+    and name not in _model.LOWERED_CALL_SHAPED_BUILTINS}
 
 # The builtins this census lets through that the path DOES lower, and why — the
 # other half of the partition, and the half that has to be WRITTEN rather than
@@ -250,6 +262,16 @@ LOWERED_BUILTINS = {
     "print": "the emitter builds its own format from the operand's kind",
     "range": "materialized as a list blob",
     "str": "the identity on an operand that is text; refused otherwise",
+    # `repr` is on this side by the same measurement as `str` and `float`:
+    # both emitters lower `repr(<integer literal>)` by folding the literal's
+    # decimal text (`_emit_text_conversion_literal`, the method
+    # `EMITTER_BUILTINS` names for both `str` and `repr`), and every other
+    # shape is refused downstream for want of a rendering buffer. It left
+    # the model's missing table when that method landed and was in neither
+    # half here until this row was added \u2014 the partition test's
+    # neither-half failure, which is what it exists to catch.
+    "repr": "an integer literal folds to its decimal text; every other "
+            "shape is refused downstream",
     # Measured on this tree, all three argument positions, both of which are
     # what `test_formal_run.py`'s three float rows do: `printf("%.17g\n",
     # float(9007199254740995))` answers `9007199254740996`, as CPython does, and

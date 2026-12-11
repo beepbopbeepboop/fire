@@ -4625,6 +4625,15 @@ BYREF_REFUSALS = [
     # about rather than be deleted: the builtin clause it pins is load-bearing
     # for two taxonomies, and dropping the row would drop the pin with it.
     #
+    # **The chokepoint moved.** This needle used to be `UNIMPLEMENTED_BUILTINS`'s
+    # "`getattr` is a Python BUILTIN" clause, reached through the frame-escape
+    # walk. `getattr` is now in `NOT_LOWERED_BUILTINS`, so the pre-pass refuses
+    # the dynamic shape by name before any emitter or frame walk runs \u2014 the
+    # same verdict, at the chokepoint the namespace conformance cases pin for
+    # every sibling (`getattr(3, "real")` included). The UNIMPLEMENTED arm
+    # itself is still pinned where it is decidable without a build, in
+    # `test_refusal_taxonomy.py`'s frame-undefined-callee arms.
+    #
     # The name is the `n` PARAMETER, so it is a plain word holding whatever the
     # harness passed — the most ordinary way a name becomes dynamic, and a
     # different shape from the row below (a value read out of a container), so
@@ -4638,7 +4647,7 @@ BYREF_REFUSALS = [
      "    p.a = 3\n"
      "    p.b = 4\n"
      "    return getattr(p, n)\n",
-     "refuse:getattr` is a Python BUILTIN", None),
+     "refuse:`getattr(...)` is not lowered on this path", None),
     # ── wave 3 (C5) ──
     #
     # A frame address PARKED IN A FIELD. `o.inner = i` looks like an ordinary

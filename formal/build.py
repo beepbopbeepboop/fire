@@ -7594,6 +7594,14 @@ def _rewrite_literal_attribute_reads(functions, stmts) -> None:
     field to read is not known until the loop runs. Widening the rewrite to keep
     the table small is what leaves the real cases refused.
 
+    **A literal RECEIVER is not erased either.** `getattr(3, "real")` became
+    `3.real` here and was refused as a field access through `3` — a frame
+    slot question about a receiver that holds no frame. `literal_attribute_read`
+    returns None for a literal receiver, so the call survives to the pre-pass
+    at the top of `_prepare_functions`, which refuses it by name; the two
+    readers ask the same predicate, so they cannot disagree about which
+    `getattr` calls this rewrite owns.
+
     **A `getattr` this module DEFINES is not the builtin**, and the rewrite is
     gated on that: `def getattr(o, n)` in the same file is an ordinary function
     the source may call with whatever it likes, including a computed name.
