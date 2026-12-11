@@ -2,9 +2,11 @@
 
 Split from `GIR_selfhost_worklist-part2` (hard). `funcs/28` crashes the self-hosted compiler with
 `object is not subscriptable`, and the worklist names the one-pair path of `lower_call_args` as the
-next suspect. That path has three arms (plus the `**` family, which is part 4); this part takes the
-one the worklist names: a single `*x` whose arity is not statically known (a list/tuple variable),
-the arm that appends the pass-through pair `out.append((_st, _sv))` at
+next suspect. That path has three SPREAD arms — tuple-slots, list/tuple-literal, and unknown-arity
+— plus a pointer-deref arm (`f(*p)` for a Mojo pointer, `emit_calls.py:13157-13161`) that
+`funcs/28` does not use, and the `**` family (part 4). This part takes the arm the worklist names:
+a single `*x` whose arity is not statically known (a list/tuple variable), the arm that appends
+the pass-through pair `out.append((_st, _sv))` at
 `mojo/backend_gimple/emit_calls.py:13197`.
 
 The other arms are separate parts and must not be touched here:
@@ -73,6 +75,7 @@ integrator's, exactly as for `test_selfhost.py`.
   its kind at the consumer's read. The fix belongs where the pair is built or read, in
   `lower_call_args`/its consumer — not a `funcs/28` special case.
 - `arg_pairs` is a `MojoList *` of pairs; a pair is `(ctype, value)`. If the word at element `i` is
-  not the pair, find who wrote that slot (the three arms above are the only writers).
+  not the pair, find who wrote that slot: this arm (13197), the slots/literal arms (parts 2/3), the
+  pointer-deref arm (13159-13161, unused by `funcs/28`) or the `**` branch (part 4).
 - Do not add a second pair representation beside the existing one; if a typed carry is needed,
   reuse `_tuple_elem_value`'s accessor choice rather than inventing a parallel reader.

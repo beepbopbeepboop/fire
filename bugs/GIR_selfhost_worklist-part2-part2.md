@@ -2,7 +2,8 @@
 
 Split from `GIR_selfhost_worklist-part2` (hard). `funcs/28` crashes the self-hosted compiler with
 `object is not subscriptable`, and the one-pair path of `lower_call_args` is the named suspect.
-That path has four arms; this part takes the list-LITERAL spread arm,
+Its spread arms are tuple-slots (part 3), list/tuple-literal (this part) and unknown-arity (part 1);
+the `**` family is part 4. This part takes the list-LITERAL spread arm,
 `mojo/backend_gimple/emit_calls.py:13184-13193`, which expands `f(*[1, 2])` into one pair per
 element.
 
@@ -60,7 +61,7 @@ the integrator's, exactly as for `test_selfhost.py`.
 
 - Measure before changing anything: run the three shapes on the binary and record which one fails.
   If none fails, this arm is not the crash site — say so here and close the part; do not invent a
-  `NULL`/`token` fix for it.
+  fix for it.
 - If only `add3(*[1], *[2, 3])` fails while a single literal spread passes, the cause is the
   multi-spread count (more pairs than source arguments), not the per-element lowering.
 - A tuple literal (`*(1, 2)`) is part 3's arm when `_tuple_slot_types` has it (the slots check at

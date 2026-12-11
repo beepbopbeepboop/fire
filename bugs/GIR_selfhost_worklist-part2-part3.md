@@ -2,7 +2,8 @@
 
 Split from `GIR_selfhost_worklist-part2` (hard). `funcs/28` crashes the self-hosted compiler with
 `object is not subscriptable`, and the one-pair path of `lower_call_args` is the named suspect.
-That path has four arms; this part takes the tuple-slot arm,
+Its spread arms are tuple-slots (this part), list/tuple-literal (part 2) and unknown-arity (part 1);
+the `**` family is part 4. This part takes the tuple-slot arm,
 `mojo/backend_gimple/emit_calls.py:13168-13175`, which turns a value with a per-slot type record
 (a tuple literal, a tuple variable, or a call whose `-> tuple[...]` annotation is known) into one
 pair per slot.
