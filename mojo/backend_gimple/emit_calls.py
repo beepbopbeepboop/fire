@@ -18355,6 +18355,20 @@ def _lower_subscript(gen, node: gimple_ctypes.SubscriptExpr) -> tuple[str, str]:
         return 'int64_t', gen._rt_call('int64_t', 'mojo_bytes_get_checked', [bp, idx64])
 
     if gimple_ctypes.TypeLattice.is_list(ot):
+        # `xs[a:b][i]`: the receiver is the slice temp `_lower_slice` just
+        # built (`mojo_list_slice` always mallocs a new list), and nothing
+        # else can name it. The element read is the last use, so the slice
+        # is freed right after `_ls_list` has read it. Only the slice's own
+        # slot buffer is released (`mojo_list_destroy`): an element is a
+        # word copied out of that buffer (an int, a `char *` the list owns,
+        # a heap pointer), so it outlives the free and is never freed here.
+        # The parser hands the slice over as `node.obj` itself (a
+        # `SliceExpr`), not as a `SubscriptExpr` wrapping one.
+        if isinstance(node.obj, gimple_ctypes.SliceExpr):
+            gen._fresh_vals.add(ov)
+            _elem = _ls_list(gen, node, iv, ov)
+            ginf.free_fresh_read_operand(gen, node.obj, ot, ov)
+            return _elem
         return _ls_list(gen, node, iv, ov)
 
     if gimple_ctypes.TypeLattice.is_str(ot):
