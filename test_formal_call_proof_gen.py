@@ -4955,6 +4955,167 @@ class TestX86TemplateTie(unittest.TestCase):
                 f"{n}: {detail[-400:]}")
 
 
+# The same merge, with ARITHMETIC in the arms.  Each arm then carries the
+# compiler's integer-overflow guard, and its trap is a second terminal on the
+# way to the call.  A MASKED operand makes the guard provably dead
+# (`_overflow_guard_dead_taken`: `b` is in `[0, 0xFFFF]`, so `b * 2`/`b - 7`
+# cannot leave the signed 64-bit range) and the reachability theorem is true;
+# an UNMASKED one really can trap (`m + 1` at INT64_MAX, measured: the image
+# exits 1 and never reaches the call), so a `reaches the call for every input`
+# proof of it would be FALSE and the refusal must stay.  Before the range pass,
+# the masked row was refused by the halt-only `none => False` gate just like the
+# unmasked one -- the pole this class pins.
+GUARDED_MERGES = {
+    "masked_arithmetic_arms": (
+        "def main(n) -> Int:\n"
+        "    a = (n & 0xFFFF)\n"
+        "    b = (a + 3) & 0xFFFF\n"
+        "    if b > 100:\n"
+        "        c = b * 2\n"
+        "    else:\n"
+        "        c = b - 7\n"
+        "    print(c)\n"
+        "    return 0\n",
+        "PROOF: both arms are masked, so every overflow guard on the way to "
+        "the call is dead for every input"),
+    "unmasked_arms_control": (
+        "def main(n, m) -> Int:\n"
+        "    if m > 100:\n"
+        "        c = m + 1\n"
+        "    else:\n"
+        "        c = n - 1\n"
+        "    print(c)\n"
+        "    return 0\n",
+        "CONTROL: `m + 1` traps at INT64_MAX (and `n - 1` at INT64_MIN), so "
+        "the run does NOT reach the call for every input"),
+}
+
+
+class TestAReachableCallBehindAnOverflowGuard(unittest.TestCase):
+    """A dead overflow guard does not make the call conditional; a live one does."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="a2-guard-")
+        cls.proofs = {}
+        cls.errors = {}
+        for name, (src, _why) in GUARDED_MERGES.items():
+            p, err = _generate(cls.tmp, src, name)
+            cls.proofs[name] = p
+            cls.errors[name] = err
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_a_masked_arm_proves_the_call_is_reached(self):
+        name = "masked_arithmetic_arms"
+        self.assertIsNone(self.errors[name],
+                          f"{name}: falsely refused -- the masks bound both "
+                          f"operands, so neither guard can fire: "
+                          f"{self.errors[name]}")
+        self.assertIsNotNone(self.proofs[name], f"{name}: no proof was written")
+        with open(self.proofs[name], encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("| none => False", text,
+                      "the proof does not state that EVERY input reaches the "
+                      "call (`none => False`); a live trap edge would have "
+                      "forced the weaker `none => True`")
+
+    def test_unmasked_arms_are_refused_by_name(self):
+        err = self.errors["unmasked_arms_control"]
+        self.assertIsNotNone(
+            err, "the unmasked arms trap for some input, so a proof that the "
+                 "run reaches the call for every input would be false")
+        # The landed generator keeps master's trap handling here (the silent
+        # `_trap_stop = False` reset beside `_two_path_call_terminals`), so the
+        # live guard refuses at the walk's trap gate with the generic CFG
+        # message rather than the branch's own "bounded-stop trap" sentence.
+        # What is load-bearing is that it refuses at all, and NOT for the
+        # reachability reason: the call IS after the merge.
+        self.assertNotIn("behind a CONDITIONAL", err,
+                         "the refusal must not be the reachability one: the "
+                         "call IS after the merge")
+
+
+# A call AFTER an `if`/`else` merge runs for every input: both arms rejoin before
+# it, so every path from the entry reaches it, whichever arm the condition
+# selects. The path walk alone refused these (it asks for a path that crosses NO
+# source condition, and both paths cross one), so they were falsely refused as
+# "behind a CONDITIONAL". `IF_ELSE_MERGES` must prove; the control must still
+# refuse, because there the call really is on one path only.
+#
+# The arms are constants on purpose. An arithmetic arm carries the compiler's
+# overflow guard, whose trap is a live edge of a halt-only export, and that is a
+# separate refusal (`halt_only` with a live trap edge), not this one -- see
+# `TestAReachableCallBehindAnOverflowGuard` below for the arithmetic case.
+#
+# This pins the reachability question on master's current implementation
+# (`_reached_without_a_condition`'s post-dominance MUST answer); the branch that
+# first carried it answered with a separate `_every_path_reaches` helper, which
+# master's rewrite subsumes.
+IF_ELSE_MERGES = {
+    "merge_after_if_else": (
+        "def main(n) -> Int:\n"
+        "    if n > 100:\n"
+        "        c = 1\n"
+        "    else:\n"
+        "        c = 2\n"
+        "    print(c)\n"
+        "    return 0\n",
+        "a call after the merge of an if/else, on every path"),
+    "merge_on_second_parameter": (
+        "def main(n, m) -> Int:\n"
+        "    if m > 100:\n"
+        "        c = 1\n"
+        "    else:\n"
+        "        c = 2\n"
+        "    print(c)\n"
+        "    return 0\n",
+        "the same merge with the condition on a later parameter"),
+    "one_arm_call_control": (
+        "def main(n):\n"
+        "    if n > 100:\n"
+        "        printf(\"hi\\n\")\n"
+        "    return 0\n",
+        "CONTROL: the call is on ONE arm only, and the other arm reaches the "
+        "return without it, so the refusal must stay"),
+}
+
+
+class TestACallAfterAnIfElseMergeIsReachedOnEveryPath(unittest.TestCase):
+    """The merge is reached whichever way the condition goes; one arm is not."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="a2-merge-")
+        cls.proofs = {}
+        cls.errors = {}
+        for name, (src, _why) in IF_ELSE_MERGES.items():
+            p, err = _generate(cls.tmp, src, name)
+            cls.proofs[name] = p
+            cls.errors[name] = err
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_a_call_after_the_merge_generates_a_proof(self):
+        for name in ("merge_after_if_else", "merge_on_second_parameter"):
+            self.assertIsNone(self.errors[name],
+                              f"{name}: falsely refused, the call runs on every "
+                              f"path: {self.errors[name]}")
+            self.assertIsNotNone(self.proofs[name],
+                                 f"{name}: no proof was written")
+
+    def test_one_arm_only_call_is_still_refused_as_conditional(self):
+        err = self.errors["one_arm_call_control"]
+        self.assertIsNotNone(err,
+                             "the call is on one arm only, so a proof here "
+                             "would be false for half of the inputs")
+        self.assertIn("behind a CONDITIONAL", err, err)
+
+
 class TestCallProofs(unittest.TestCase):
     """Compile the programs and read what came out."""
 

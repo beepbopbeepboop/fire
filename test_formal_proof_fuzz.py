@@ -235,9 +235,9 @@ WIDENING = {
     "a second parameter in a condition": (
         "def main(n, m) -> Int:\n"
         "    if m > 100:\n"
-        "        c = m + 1\n"
+        "        c = (m & 0xFFFF) + 1\n"
         "    else:\n"
-        "        c = n - 1\n"
+        "        c = (n & 0xFFFF) - 1\n"
         "    print(c)\n"
         "    return 0\n",
         "proof",
@@ -245,7 +245,15 @@ WIDENING = {
         "`{first_parameter: first_parameter}`, which binds the first parameter "
         "to ITSELF and leaves `m` to nothing — invisible at arity one, which is "
         "every program in `formal/examples`, and fatal for any wider entry "
-        "whose condition reads a later parameter."),
+        "whose condition reads a later parameter.  The arms are MASKED on "
+        "purpose: `m + 1`/`n - 1` on the raw parameter really can trap (the "
+        "compiler's overflow guard fires at `INT64_MAX`/`INT64_MIN`, measured), "
+        "so a `reaches the call for every input` proof of the unmasked row "
+        "would be FALSE; `test_formal_call_proof_gen.py`'s "
+        "`TestAReachableCallBehindAnOverflowGuard` pins that the unmasked shape "
+        "still refuses.  The masks make the guards dead, which is what this row "
+        "proves and what the CONDITION still pins: it reads the second "
+        "parameter."),
     "two calls out of the image": (
         "def main(n) -> Int:\n"
         "    if n > 100:\n"

@@ -1,7 +1,7 @@
 # FORMAL: a `bl` to an in-image helper outside the export's range is refused as "OUTSIDE this export's own range"
 
-Filed 2026-12-10, surfaced by the reachability fix for
-`FORMAL_conditional_call_after_a_merge_is_falsely_refused` (that fix is correct;
+Filed 2026-12-10, surfaced by the reachability fix for the
+call-after-an-if/else-merge refusal (commit `155e48c59`; that fix is correct;
 this is the second, separate refusal it unmasked in the same two WIDENING
 rows).
 
