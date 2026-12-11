@@ -1,8 +1,10 @@
+SPLIT: LAND-gate-native-dumpfull-part8-part1, LAND-gate-native-dumpfull-part8-part2
+
 # Land: should finished branch bug-gate-native-dumpfull-part8 land?
 
 **Branch:** `work/bug-gate-native-dumpfull-part8` (task `bug-gate-native-dumpfull-part8`; its tip is also saved as `refs/archive/work/bug-gate-native-dumpfull-part8`, so dropping it loses nothing).
 **Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 16 behind it; task started 2026-12-11 03:57:06
-**Original work:** Fix the bug in bugs/gate-native-dumpfull-part8.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or report). QUIC
+**Original work:** Fix the bug (fresh `*` repeat operand never freed; its doc was deleted by the replan) at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or report). QUIC
 **Original claims:** bug:gate-native-dumpfull-part8, gate:native-dumpfull-part8
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
