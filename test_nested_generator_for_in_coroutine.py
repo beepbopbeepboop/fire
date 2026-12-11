@@ -27,8 +27,8 @@ fixture would not exercise this defect).
 
 Run: `python3 test_nested_generator_for_in_coroutine.py`
 """
+import ast
 import os
-import subprocess
 import sys
 import tempfile
 
@@ -36,7 +36,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import driver
-from exec_budget import RUN_TIMEOUT_S
+from exec_budget import run_captured, wall_timeout_lines
 
 SCRATCH = os.path.join(HERE, '.tmp')
 os.makedirs(SCRATCH, exist_ok=True)
@@ -73,8 +73,7 @@ def _cpython_run(src: str) -> tuple[int, str]:
     p = os.path.join(tmp, 'ref.py')
     with open(p, 'w') as f:
         f.write(src)
-    r = subprocess.run([sys.executable, '-I', p], capture_output=True, text=True,
-                       timeout=RUN_TIMEOUT_S)
+    r = run_captured([sys.executable, '-I', p])
     return r.returncode, r.stdout
 
 
@@ -91,7 +90,7 @@ def _compiled_run(src: str) -> tuple[str, int | None, str]:
         return 'refused', None, str(e)
     if rc is None:
         return 'refused', None, 'driver.compile_program returned None'
-    r = subprocess.run([exe], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
+    r = run_captured([exe])
     return 'built', r.returncode, r.stdout + r.stderr
 
 
@@ -103,6 +102,18 @@ def _check(name: str, src: str):
     assert rcode == 0 and out == want, (
         f'{name}: compiled binary exit {rcode}, printed {out!r}; '
         f'CPython printed {want!r}')
+
+
+def test_every_run_is_cpu_bounded():
+    """Regression pin for bugs/hard/GATE_run_wall_budget_still_load_reachable.md.
+
+    No child run in this file may carry a wall `timeout=`: every run goes
+    through `run_captured` and is bounded by CPU time. The AST walk is shared
+    with the other pins (`exec_budget.wall_timeout_lines`).
+    """
+    with open(os.path.abspath(__file__)) as f:
+        wall = wall_timeout_lines(ast.parse(f.read()))
+    assert not wall, f'wall timeout= at line(s) {wall}; route the run through run_captured'
 
 
 def test_for_over_captured_nested_generator_flat_target():
