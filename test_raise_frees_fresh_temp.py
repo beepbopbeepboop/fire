@@ -3,7 +3,9 @@
 `raise ValueError(s[1:4])` lowers the slice to a fresh temp, duplicates it
 into the exception's registered message, and raises. The exception keeps only
 that dup, so the slice temp was never freed on the way to the unwind and
-leaked once per raise. Bug doc: `bugs/gate-native-dumpfull-part6.md`.
+leaked once per raise. Fixed by ea4dba588 (the raise-path fresh-temporary
+leak filed as gate-native-dumpfull part 6, whose doc was deleted with
+the fix).
 
 The free is the raise path's counterpart of `free_fresh_nonescaping_call_args`
 and rests on the same predicate (`is_fresh_container_operand`): the argument
