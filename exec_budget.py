@@ -60,6 +60,7 @@ budget from a stale one.
 import collections
 import os
 import subprocess
+import sys
 import tempfile
 
 # A single `gcc -fgimple` over one module, or the link of the result. Measured
@@ -483,6 +484,62 @@ def wall_timeout_lines(tree, exempt=NON_RUN_BUDGET_NAMES):
                    in wall_timeout_sites(tree, exempt)})
 
 
+def _parse_file(path):
+    """The parsed tree of `path`. Raises `OSError` or `SyntaxError`.
+
+    A docstring with a `\\`` escape in it is the file's business, not the
+    census's, so the SyntaxWarning it draws is suppressed here.
+    """
+    import ast
+    import warnings
+    with open(path, encoding="utf-8", errors="replace") as f:
+        source = f.read()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", SyntaxWarning)
+        return ast.parse(source, filename=path)
+
+
+def run_budget_sites(tree):
+    """`wall_timeout_sites` narrowed to RUN budgets (`RUN_BUDGET_NAMES`).
+
+    This is the tree-wide pin's definition of a run site, shared by
+    `--census --run-budget` and `--check`, so the two cannot disagree about
+    what counts.
+    """
+    return [s for s in wall_timeout_sites(tree)
+            if s[2].split(".")[-1] in RUN_BUDGET_NAMES]
+
+
+def check_files(paths):
+    """Print every run-budget wall site in `paths`; return the exit status.
+
+    Output is `path:line: call(timeout=budget)` per site, a format the
+    converting parts pin against, so keep it stable. Exit status: 2 if a path
+    could not be read or parsed (the path is named on stderr), else 1 if any
+    site was found, else 0. An unreadable path is an error and never a silent
+    pass.
+    """
+    errors = 0
+    sites = 0
+    for path in paths:
+        try:
+            tree = _parse_file(path)
+        except OSError as e:
+            print(f"{path}: cannot read: {e.strerror}", file=sys.stderr)
+            errors += 1
+            continue
+        except SyntaxError as e:
+            print(f"{path}:{e.lineno}: does not parse: {e.msg}", file=sys.stderr)
+            errors += 1
+            continue
+        for line, call, budget in run_budget_sites(tree):
+            print(f"{path}:{line}: {call}(timeout={budget})")
+            sites += 1
+    if errors:
+        return 2
+    return 1 if sites else 0
+
+
 def main(argv=None):
     """The census the wall-budget campaign is worked from.
 
@@ -499,9 +556,7 @@ def main(argv=None):
     are wall clocks on purpose.
     """
     import argparse
-    import ast
     import glob
-    import warnings
 
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--census", action="store_true",
@@ -510,24 +565,27 @@ def main(argv=None):
                     help="with --census, only sites whose budget is a RUN budget")
     ap.add_argument("--sites", action="store_true",
                     help="with --census, name each call and its budget")
+    ap.add_argument("--check", nargs="+", metavar="FILE",
+                    help="exit 1 and print `path:line:` for every RUN-budget "
+                         "wall site in FILE(s); exit 0 if there are none, 2 if "
+                         "a FILE is missing or does not parse")
     args = ap.parse_args(argv)
+    if args.check is not None:
+        if args.census:
+            ap.error("--check and --census are separate modes")
+        return check_files(args.check)
     if not args.census:
-        ap.error("nothing to do: pass --census")
+        ap.error("nothing to do: pass --census or --check FILE [FILE ...]")
 
     rows = []
     for path in sorted(glob.glob("test_*.py") + glob.glob("tools/*.py")):
         try:
-            with open(path, encoding="utf-8", errors="replace") as f:
-                with warnings.catch_warnings():
-                    # A docstring with a `\`` escape in it is the file's
-                    # business; the census only wants the call sites.
-                    warnings.simplefilter("ignore", SyntaxWarning)
-                    tree = ast.parse(f.read(), filename=path)
+            tree = _parse_file(path)
         except (OSError, SyntaxError):
             continue
         sites = wall_timeout_sites(tree)
         if args.run_budget:
-            sites = [s for s in sites if s[2].split(".")[-1] in RUN_BUDGET_NAMES]
+            sites = run_budget_sites(tree)
         if sites:
             rows.append((path, sites))
     rows.sort(key=lambda r: (-len(r[1]), r[0]))
