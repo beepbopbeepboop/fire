@@ -93,7 +93,6 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/FORMAL_x86_64_extern_executable_overlapping_segments.md` | **unclaimed** | FORMAL x86-64 extern executable: __DATA and __LINKEDIT claim the same file bytes |
 
 ### `formal/model` — 1 document, 0 claimed
 
