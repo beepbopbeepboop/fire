@@ -7295,9 +7295,9 @@ void mojo_str_print(MojoStr *s) { mojo_str_put_n(stdout, s->data, (size_t)s->len
  * `mojo_boxed_is_str` calls it a STRING; `mojo_strlen` over it then walked
  * the bytes object's own payload for a NUL, and answered a length that
  * happened to be right only because `MojoBytes.len` sits at the same offset
- * as `MojoList.len`. Registered in `mojo_bytes_alloc` and NEVER removed —
- * this runtime has no `mojo_bytes_free`, so a bytes object's address is
- * never recycled and there is no stale entry to reason about. */
+ * as `MojoList.len`. Registered in `mojo_bytes_alloc` and removed in
+ * `mojo_bytes_free`, the one place a bytes object is released: an address the
+ * allocator hands back is therefore never a stale registry entry. */
 static _PtrReg _reg_bytes;
 
 int mojo_is_registered_bytes(int64_t addr) {
@@ -7313,9 +7313,8 @@ static MojoBytes *mojo_bytes_alloc(int64_t len)
     b->data[len < 0 ? 0 : len] = 0;
     b->readonly = 1;
     /* Every bytes object this runtime builds comes from here, so this is the
-     * one place the container-registry family needs to know about them (see
-     * `mojo_is_registered_bytes`'s own comment for why there is no
-     * matching removal). */
+     * one place the container-registry family needs to know about them; the
+     * matching removal is `mojo_bytes_free`. */
     _pr_add(&_reg_bytes, (uint64_t)(uintptr_t)b);
     return b;
 }
@@ -7325,6 +7324,20 @@ MojoBytes *mojo_bytes_new_lit(const char *data, int64_t len)
     MojoBytes *b = mojo_bytes_alloc(len);
     if (len > 0) memcpy(b->data, data, (size_t)len);
     return b;
+}
+
+/* Release a bytes object that nothing else references: the caller is a
+ * consumer that read it and kept no pointer to it (the codegen's fresh-temp
+ * free, `emit_infra.free_fresh_read_operand`). The registry entry goes first,
+ * so the address this frees can be handed out again without looking like a
+ * bytes object. Shared bytes -- a dict key's `keyobj`, a memoryview's buffer --
+ * must not reach this; their owners free them, or nobody does. */
+void mojo_bytes_free(MojoBytes *b)
+{
+    if (b == NULL) return;
+    _pr_del(&_reg_bytes, (uint64_t)(uintptr_t)b);
+    free(b->data);
+    free(b);
 }
 
 MojoBytes *mojo_bytes_empty(void) { return mojo_bytes_alloc(0); }
@@ -10535,8 +10548,8 @@ static void _slot_free_key(_DictSlot *sl)
     /* ...and the key OBJECT, which the slot owns for a tuple and SHARES for a
      * bytes key (see `_DictSlot.keyobj`). The domain says which: `mojo_list_free`
      * on a `MojoBytes *` would read the bytes header as a list and crash, and
-     * there is no `mojo_bytes_free` at all (a bytes object's address is never
-     * recycled), so the bytes case is a no-op. Cleared as well as freed: the
+     * the bytes case is a no-op: the key object is shared with the caller, who
+     * owns it, so it is not `mojo_bytes_free`'s to release. Cleared as well as freed: the
      * callers (`mojo_dict_destroy`, `mojo_dict_clear`, `_dict_remove_slot`)
      * reuse or inspect the slot afterwards, and a stale pointer there would be
      * freed a second time. */
@@ -12992,8 +13005,8 @@ MojoSet *mojo_set_from_iterable(int64_t v)
             if (k == 'p') mojo_set_add_str(out, (char *)(intptr_t)w);
             else if (k == MOJO_KIND_BYTES) {
                 /* The bytes object only needs to key the slot; the runtime has
-                 * no `mojo_bytes_free` (see its note at the bytes block), so
-                 * the copy lives on the heap like every other temporary. */
+                 * the slot keeps it for as long as the set lives, so it is
+                 * not a fresh temp the caller may free. */
                 mojo_set_add_bytes(out, mojo_bytes_from_cstr((char *)(intptr_t)w));
             }
             else if (k == MOJO_KIND_NONE) mojo_set_add_none(out);
