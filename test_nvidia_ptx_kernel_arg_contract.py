@@ -32,6 +32,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import gimple_codegen as gctypes  # noqa: E402
+import mojo.backend_gimple.device_glue as dglue  # noqa: E402
 import mojo.backend_gimple.device_glue_nvidia as dglue_nv  # noqa: E402
 import mojo.backend_gimple.emit_nvidia as emit_nvidia  # noqa: E402
 
@@ -242,6 +243,60 @@ class TestParamDeclarationsCarryNoStateSpace(unittest.TestCase):
         ptx = emit_nvidia.emit_kernel(_fdef(IMMUT_MUT_INT))
         self.assertIn('.param .b32 n', ptx)
         self.assertNotIn('.b64 n', ptx)
+
+
+class TestOneHostMarshallingContract(unittest.TestCase):
+    """Metal and CUDA share one host-side contract, implemented once.
+
+    `device_glue.py` and `device_glue_nvidia.py` used to carry their own copies
+    of the parameter contract, the launch-wrapper table and the list
+    pack/unpack helpers. The writable-mask bug landed twice because of that:
+    the two copies drifted apart. The shared implementation now lives in
+    `device_glue_common`, and each backend module re-exports it. These pin
+    that: the same objects, not look-alikes that could drift again.
+    """
+
+    _SHARED = (
+        'LaunchArg', 'LaunchError', 'launch_arg_types', 'element_count_index',
+        'buffer_is_writable', 'c_string_literal', 'c_suffix',
+        'list_marshalling_prototypes', 'list_marshalling_definitions',
+        '_c_helper_name', '_c_unpack_name', '_SCALAR_WIDTH',
+        '_POINTER_ANNOTATIONS',
+    )
+
+    def test_each_shared_name_is_one_object_in_both_backends(self) -> None:
+        for name in self._SHARED:
+            with self.subTest(name=name):
+                self.assertIs(getattr(dglue, name), getattr(dglue_nv, name))
+
+    def test_the_shared_implementation_lives_in_device_glue_common(self) -> None:
+        self.assertEqual(
+            dglue_nv.launch_arg_types.__module__,
+            'mojo.backend_gimple.device_glue_common')
+        self.assertEqual(
+            dglue_nv.LaunchArg.__module__,
+            'mojo.backend_gimple.device_glue_common')
+
+    def test_wrapper_text_is_the_same_for_both_backends(self) -> None:
+        params = [('a', 'UnsafePointer[Float32, ImmutAnyOrigin]'),
+                  ('c', 'UnsafePointer[Float32, MutAnyOrigin]'),
+                  ('n', 'Int')]
+        types, count = dglue_nv.launch_arg_types(params)
+        kernels = {'k': (types, count)}
+        self.assertEqual(dglue.emit_launch_wrappers(kernels),
+                         dglue_nv.emit_launch_wrappers(kernels))
+
+    def test_each_backend_keeps_its_own_runtime_entry_points(self) -> None:
+        """The shared sidecar is parameterised, not merged: Metal still calls
+        `mojo_metal_*` and CUDA still calls `mojo_cuda_*`, and neither leaks
+        into the other's output."""
+        parts = ['kernel void k() {}']
+        metal = dglue.emit_device_sidecar(parts, ['k'], None, 'm')
+        cuda = dglue_nv.nvidia_emit_device_sidecar(parts, ['k'], None, 'm')
+        self.assertIn('mojo_metal_init(', metal)
+        self.assertNotIn('mojo_cuda', metal)
+        self.assertIn('mojo_cuda_init(', cuda)
+        self.assertNotIn('mojo_metal', cuda)
 
 
 if __name__ == '__main__':
