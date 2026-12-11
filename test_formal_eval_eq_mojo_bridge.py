@@ -54,68 +54,7 @@ sys.path.insert(0, HERE)
 PROOF_GEN = os.path.join(HERE, "formal", "arm64_proof_gen.py")
 PROOFLIB = os.path.join(HERE, "lib", "ProofLib.lean")
 
-# One program per shape the ten failures had in common, kept small and
-# self-contained (they do NOT read formal/examples/, which is a separate
-# parser invariant with its own test).  Each is a function whose whole body is
-# an `if` on a comparison, so the bridge is the only thing that can fail.
-PROGRAMS = {
-    # ifonly: one comparison, one `return` in each arm.
-    "ifonly": "def ifonly(n):\n"
-              "    if n > 0:\n"
-              "        return 1\n"
-              "    return 0\n",
-    # condassign: the `if` assigns a local and the value is returned after it,
-    # so the goal reads the variable back out of the environment.
-    "condassign": "def condassign(n):\n"
-                  "    x = 0\n"
-                  "    if n > 0:\n"
-                  "        x = 1\n"
-                  "    return x\n",
-    # elif3: three comparisons in one body, and the second one is only reached
-    # on the fallthrough of the first.
-    "elif3": "def elif3(n):\n"
-             "    if n > 10:\n"
-             "        return 3\n"
-             "    elif n > 5:\n"
-             "        return 2\n"
-             "    elif n > 0:\n"
-             "        return 1\n"
-             "    else:\n"
-             "        return 0\n",
-    # bigbody: many conditions reading locals - the class the fix targets
-    "bigbody": "def bigbody(n):\n"
-               "    b1 = 0\n"
-               "    b2 = 0\n"
-               "    b3 = 0\n"
-               "    b4 = 0\n"
-               "    b5 = 0\n"
-               "    b6 = 0\n"
-               "    if (n & 1) == 1:\n"
-               "        b1 = 1\n"
-               "    else:\n"
-               "        b1 = 0\n"
-               "    if (n & 2) == 2:\n"
-               "        b2 = 1\n"
-               "    else:\n"
-               "        b2 = 0\n"
-               "    if (n & 4) == 4:\n"
-               "        b3 = 1\n"
-               "    else:\n"
-               "        b3 = 0\n"
-               "    if (n & 8) == 8:\n"
-               "        b4 = 1\n"
-               "    else:\n"
-               "        b4 = 0\n"
-               "    if (n & 16) == 16:\n"
-               "        b5 = 1\n"
-               "    else:\n"
-               "        b5 = 0\n"
-               "    if (n & 32) == 32:\n"
-               "        b6 = 1\n"
-               "    else:\n"
-               "        b6 = 0\n"
-               "    return b1 + b2 + b3 + b4 + b5 + b6\n",
-}
+from formal.bridge_proof import PROGRAMS, generate_proof  # noqa: E402
 
 
 def _read(path):
@@ -156,16 +95,11 @@ def _lean():
 def _generate(tmp, source, name, arch="arm64"):
     """Compile `source`, return `(proof_path, error)`; error is None on success.
 
-    Through `formal.build.compile_formal` rather than `fire.py`, so a generator
-    exception arrives as an exception instead of as text on stderr."""
-    import formal.build as fb
-    src = os.path.join(tmp, name + ".mojo")
-    with open(src, "w") as f:
-        f.write(source)
-    out = os.path.join(tmp, name + ".aout")
+    The generator is `formal.bridge_proof.generate_proof`, shared with the peak
+    harness; this only turns a generator exception into a reported error.
+    """
     try:
-        r = fb.compile_formal(src, arch=arch, output=out, prove=True, check=False)
-        return r["proof_path"], None
+        return generate_proof(tmp, source, name, arch=arch), None
     except Exception as e:            # noqa: BLE001 -- the point is to report it
         return None, f"{type(e).__name__}: {e}"
 
