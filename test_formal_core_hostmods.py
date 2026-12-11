@@ -80,6 +80,7 @@ FIRE = os.path.join(HERE, "fire.py")
 HOSTMODS = os.path.join(HERE, "formal", "hostmods")
 sys.path.insert(0, HERE)
 
+from formal import model as M  # noqa: E402
 from test_formal_json import Failure, check  # noqa: E402
 import test_formal_json as J  # noqa: E402
 from exec_budget import run_captured, wall_timeout_lines  # noqa: E402
@@ -1018,6 +1019,14 @@ OP_UNARY = [
 
 OP_POW = [
     (2, 10), (3, 39), (2, 0), (0, 0), (5, 1), (0 - 2, 3), (2, 62),
+    # The rows that pin the exponent's HIGH BIT at the word's boundary:
+    # `3**39` is the last power of 3 that fits, and the plain repeated-squaring
+    # loop squared one past the highest bit (`3**64`) and stopped the image even
+    # though the answer fits; `2**62` is the same shape on a power of two, and
+    # `(-2)**63` is exactly `INT64_MIN`, the one answer at the negative edge,
+    # where the old loop squares `2**64`. They are the regression rows for
+    # `operator.mojo::pow`'s `if e > 0` square.
+    (0 - 2, 63),
 ]
 OP_POW_MOD = [
     (2, 10, 1000), (3, 39, 1000000007), (2, 0, 7), (0, 0, 7),
@@ -1070,22 +1079,36 @@ OP_TOO_BIG = [("lshift(1, 64)", (1, 64)), ("lshift(1, 200)", (1, 200))]
 
 WORD_LIMIT = 1 << 63
 
-# And the FOURTH shape, which is not a refusal and not a wrong answer: an
-# operation whose CPython result needs more than a SIGNED word, and which
-# therefore WRAPS here. `1 << 63` is 2**63 — inside the 64 bits and outside the
-# signed range, so the machine's answer is its own negative. This is the value
-# model (`formal/model.py`, "What a value is") and the module's docstring says
-# every answer wraps, so it is pinned here against the WRAP rather than against
-# CPython: comparing it with CPython would be comparing a 64-bit word with an
-# arbitrary-precision integer, which is the category error the other three tables
-# exist to keep separate.
+# And the FOURTH shape, which is not a refusal status and not a wrong answer: an
+# operation whose CPython result needs more than a SIGNED word. CPython's `int`
+# is arbitrary-precision and answers it exactly; this target has one signed
+# 64-bit word and the tree's rule for an answer that leaves it is a STOP — the
+# code generator emits `formal/model/layout.py::int_overflow_trap_message` and
+# exits with `INT_OVERFLOW_TRAP_STATUS`, rather than reporting the wrapped low
+# half, because nothing downstream can tell a wrapped answer from a computed one
+# (`doc/ABI.md`, "Integer semantics"). So each row here pins what the IMAGE
+# does per backend, and the CPython side is read live: a row whose answer starts
+# fitting the word fails as a stale row rather than as a refusal that stands in
+# for nothing.
 #
-# The expected value is computed by masking to 64 bits and reinterpreting as
-# signed, which is what the C the image is made of does.
-OP_WRAPS = [
-    ("lshift(1, 63)", (1, 63)),
-    ("mul(4611686018427387904, 4)", (4611686018427387904, 4)),
-    ("mul(4000000000, 5000000000)", (4000000000, 5000000000)),
+# `<<` is per-backend on purpose: the run-time shift trap has landed on x86-64
+# and not on arm64, so `lshift(1, 63)` stops on x86-64 and still answers the
+# hardware's wrapped `INT64_MIN` on arm64. `test_formal_int_semantics.py`'s
+# `var_shl_over` pins the same divergence from the operator side; this table is
+# its host-module side, and when arm64 gains the trap this row goes red until
+# its `arm64` entry becomes `("trapped", "<<")`.
+#
+# This table used to be `OP_WRAPS`, and asserted the wrapped value on both
+# backends. That was true when the module landed (2026-10-04) and went red when
+# the run-time overflow check landed (`+`/`-`/`*` 2026-11-02, `//` 2026-11-03),
+# which is the measurement this group now records rather than the one it used to.
+OP_PAST_THE_WORD = [
+    ("lshift(1, 63)", (1, 63),
+     {"default": ("trapped", "<<"), "arm64": ("wrapped", None)}),
+    ("mul(4611686018427387904, 4)", (4611686018427387904, 4),
+     {"default": ("trapped", "*")}),
+    ("mul(4000000000, 5000000000)", (4000000000, 5000000000),
+     {"default": ("trapped", "*")}),
 ]
 
 
@@ -1095,12 +1118,22 @@ def _wrap64(v: int) -> int:
     return v - (1 << 64) if v >= (1 << 63) else v
 
 
+def _want_for(want, backend):
+    """One backend's expectation from an `OP_PAST_THE_WORD` per-backend map.
+
+    The same shape `test_formal_int_semantics.py::_want_for` uses, and for the
+    same reason: the two backends genuinely disagree about what a past-the-word
+    shift does today, so forcing one expectation on both would hide the one
+    place this group is a census of two machines rather than of CPython.
+    """
+    return want.get(backend, want.get("default"))
+
 
 def group_op(tmpdir, verbose):
     """Every `operator` name against CPython's live `operator`, on BOTH backends.
 
-    Three corpora and three kinds of oracle, which is the whole shape of the
-    module:
+    Four corpora, each with the oracle its shape needs, which is the whole
+    shape of the module:
 
       * `OP_CASES` / `OP_UNARY` / `OP_POW` / `OP_POW_MOD` — compared against
         CPython's own functions applied to the same operands. `operator.pow` is
@@ -1116,6 +1149,11 @@ def group_op(tmpdir, verbose):
         answers -1 and CPython raises the exception named beside the row. A
         status that stopped standing in for the thing it names would still pass a
         comparison against a constant.
+      * `OP_PAST_THE_WORD` — CPython answers exactly and the signed word cannot
+        hold the answer, so the image STOPS with the integer-overflow diagnostic
+        (`INT_OVERFLOW_TRAP_STATUS`) rather than report the wrapped low half;
+        arm64's still-untrapped `<<` is the one row that answers, and it is
+        pinned as a per-backend divergence.
     """
     src = ["import operator", "", "def main() -> int:"]
     for name, a, b in OP_CASES:
@@ -1152,7 +1190,7 @@ def group_op(tmpdir, verbose):
     status_src = ["import operator", "", "def main() -> int:"]
     for call, _attr, _args, _exc in OP_STATUSES:
         status_src.append(f'    printf("{call}=%lld|", operator.{call})')
-    for call, _args in OP_NOT_A_WORD + OP_TOO_BIG + OP_WRAPS:
+    for call, _args in OP_NOT_A_WORD + OP_TOO_BIG:
         status_src.append(f'    printf("{call}=%lld|", operator.{call})')
     status_src.append("    return 0")
     status_src = "\n".join(status_src) + "\n"
@@ -1165,8 +1203,10 @@ def group_op(tmpdir, verbose):
               f"{len(want)} case(s): "
               + ", ".join(f"{k}: image {a!r} CPython {b!r}"
                           for k, (a, b) in sorted(bad.items()))
-              + " — every name here is word arithmetic and wraps at 64 bits "
-                "like the machine's, which is the value model and not a defect")
+              + " — every name here is a word answer compared against CPython's "
+                "own function; an answer that does not fit the word would have "
+                "stopped the image instead, so a disagreement here is a module "
+                "bug and not the value model")
 
         got = _parse_image(run(build(status_src, f"op_status_{backend}",
                                      backend=backend)))
@@ -1228,25 +1268,69 @@ def group_op(tmpdir, verbose):
               f"operator.{call} answered {got.get(call)!r}; CPython answers "
               f"{cpy} and this path has 64 bits, so the answer is the -1 "
               f"status")
-    for call, args in OP_WRAPS:
-        name, _, rest = call.partition("(")
+    # And the rows whose CPython answer is past the signed word. Each row is a
+    # program of its own, because the answer is a STOP: an image that trapped on
+    # the first row would never reach the second. Each row asserts both sides —
+    # CPython gives this exact answer, and what the IMAGE does with it — so a
+    # row whose answer started fitting the word fails as a stale row rather than
+    # passing as a refusal that stands in for nothing.
+    for call, args, per_backend in OP_PAST_THE_WORD:
+        name, _, _rest = call.partition("(")
         cpy = getattr(operator, name)(*args)
         check(abs(cpy) >= WORD_LIMIT,
               f"CPython's operator.{call} answered {cpy!r}, which FITS in a "
-              f"signed 64-bit word, so the wrap OP_WRAPS pins is not a wrap at "
-              f"all and the row is stale")
-        check(got.get(call) == str(_wrap64(cpy)),
-              f"operator.{call} answered {got.get(call)!r}, and the 64-bit wrap "
-              f"of CPython's {cpy} is {_wrap64(cpy)} — a formal value is one "
-              f"signed 64-bit word (formal/model.py), so wrapping is the "
-              f"value model and not a defect")
+              f"signed 64-bit word, so OP_PAST_THE_WORD pins a stop for an "
+              f"answer this target can give and the row is stale")
+        src = ("import operator\n\ndef main() -> int:\n"
+               f'  printf("%lld", operator.{call})\n  return 0\n')
+        for backend in BACKENDS:
+            want_here = _want_for(per_backend, backend)
+            check(want_here is not None,
+                  f"[{backend}] OP_PAST_THE_WORD has no expectation for "
+                  f"{call!r}; every backend this group builds needs one")
+            out = build(src, f"op_past_{name}_{backend}", backend=backend)
+            r = run_captured([out], cwd=HERE, text=False)
+            if want_here[0] == "trapped":
+                op_spelling = want_here[1]
+                err = (r.stderr or b"").decode("utf-8", "replace").strip()
+                check(r.returncode == M.INT_OVERFLOW_TRAP_STATUS,
+                      f"[{backend}] operator.{call} exited {r.returncode}, not "
+                      f"the integer-overflow status "
+                      f"{M.INT_OVERFLOW_TRAP_STATUS} — CPython answers {cpy} and "
+                      f"that is past the signed 64-bit word, so the image must "
+                      f"stop rather than report a wrap (doc/ABI.md, \"Integer "
+                      f"semantics\")")
+                check(r.stdout == b"",
+                      f"[{backend}] operator.{call} printed {r.stdout!r} before "
+                      f"stopping; a stop is not an answer")
+                check(f"`{op_spelling}`" in err,
+                      f"[{backend}] operator.{call} stopped without naming the "
+                      f"operator `{op_spelling}` in its diagnostic: "
+                      f"{err[-300:]}")
+            else:
+                wrapped = _wrap64(cpy)
+                check(r.returncode == 0,
+                      f"[{backend}] operator.{call} exited {r.returncode}, not "
+                      f"0 — this backend's `{name}` still answers the wrap, so "
+                      f"it must answer it: "
+                      f"{(r.stderr or b'').decode('utf-8', 'replace').strip()[-300:]}")
+                got = r.stdout.decode("latin-1")
+                check(got == str(wrapped),
+                      f"[{backend}] operator.{call} answered {got!r}, and the "
+                      f"64-bit wrap of CPython's {cpy} is {wrapped} — this "
+                      f"backend's shift is the one place the wrap is still "
+                      f"visible (test_formal_int_semantics.py's var_shl_over)")
+
     if verbose:
         print(f"    {len(want)} answers, {len(OP_STATUSES)} status rows, "
-              f"{len(OP_NOT_A_WORD)} not-a-word rows and {len(OP_WRAPS)} wrap "
-              f"rows, on {len(BACKENDS)} backends")
+              f"{len(OP_NOT_A_WORD)} not-a-word rows, {len(OP_TOO_BIG)} "
+              f"too-big rows and {len(OP_PAST_THE_WORD)} past-the-word rows "
+              f"on {len(BACKENDS)} backends")
     return True, (f"{len(want)} operator answers agree with CPython on "
-                  f"{len(BACKENDS)} backends, and {len(OP_STATUSES)} refusal "
-                  f"statuses stand in for the exceptions CPython raises")
+                  f"{len(BACKENDS)} backends, {len(OP_STATUSES)} refusal "
+                  f"statuses stand in for the exceptions CPython raises, and "
+                  f"{len(OP_PAST_THE_WORD)} past-the-word rows pin the overflow "
+                  f"stop (with arm64's `<<` wrap)")
 
 
 def group_op_absent(tmpdir, verbose):
