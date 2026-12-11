@@ -101,7 +101,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 | `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling: enter wide_expr in PROOF_MEMORY_MB if the current peak fits, else record the gap |
 | `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3.md` | **unclaimed** | register `bigbody_proof` in `PROOF_MEMORY_MB` per the ceiling policy (part 2-part2 of 3, registration) |
 | `bugs/mid/FORMAL_x86_endtoend_list_literal_index_free_variables-part2.md` | **unclaimed** | FORMAL x86 endtoend list_literal_index: decide its PROOF_MEMORY_MB entry from the part-1 record |
-| `bugs/mid/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1-part1.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling: record the peak of the split wide_expr text (integrator run) |
+| `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1-part1.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling: record the peak of the split wide_expr text (integrator run) |
 
 ### `formal/x86_64_endtoend_test` — 3 documents, 0 claimed
 

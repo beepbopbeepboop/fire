@@ -2,7 +2,7 @@
 
 Part 1 of `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3.md`
 (see its SPLIT line). This is the fit branch of that doc's decision.
-Depends on `bugs/mid/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1-part1.md`
+Depends on `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1-part1.md`
 (the fresh, fingerprinted `wide_expr` measurement; an integrator run, already filed
 in `bugs/` and NOT repeated here). Siblings already on disk and NOT repeated here:
 `bugs/mid/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part2.md` (hoist the
@@ -72,7 +72,7 @@ branch it is closed inapplicable as above; that is not "done".
 - Filed 2026-12-11 by the replan of
   `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3.md`.
   Not started. Gated on the fresh measurement in
-  `bugs/mid/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1-part1.md`.
+  `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1-part1.md`.
 - Current state verified 2026-12-11: `formal/proof_memory_peaks.json`'s
   `wide_expr` record has no `text_sha256` (peak 7987 MB, `ran_at`
   2026-12-10T11:57:13Z, wall 5641.98 s, returncode 1), so it measures the
