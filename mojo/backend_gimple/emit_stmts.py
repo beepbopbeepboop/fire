@@ -8087,6 +8087,14 @@ def _gen_stmt_RaiseStmt(gen, node):
                                    ('MojoList *', args_list)])
         gen._rt_void('mojo_exc_obj_set', [exc_text])
         gen._rt_void('mojo_exc_msg_set', [exc_text])
+        # The exception keeps only the registered dup `mv` above, never the
+        # lowered argument itself. When the text IS that argument and it is
+        # a fresh temp (`raise ValueError(s[1:4])`), nothing else references
+        # it, and the unwind would leak it: free it here, once the dup and
+        # the exception text have been built from it. The non-text arms
+        # (`_stringify_value`) produce their own temp and are not freed here.
+        if _msg_v == _orig_v and ginf.is_fresh_container_operand(gen, msg_arg, _msg_v):
+            ginf.free_fresh_container(gen, _msg_v, 'char *')
 
     gen._rt_void('mojo_raise', [])
 
