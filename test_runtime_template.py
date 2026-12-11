@@ -53,7 +53,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from build_config import find_gcc
-from exec_budget import COMPILE_TIMEOUT_S, RUN_TIMEOUT_S
+from exec_budget import COMPILE_TIMEOUT_S, run_captured
 
 RUNTIME_DIR = os.path.join(HERE, 'runtime')
 RUNTIME_C = os.path.join(RUNTIME_DIR, 'fire_runtime.c')
@@ -265,8 +265,7 @@ def main() -> int:
         print('FAIL  template runtime driver does not build:')
         print(r.stderr[:4000])
         return 1
-    r = subprocess.run([exe], capture_output=True, text=True,
-                       timeout=RUN_TIMEOUT_S)
+    r = run_captured([exe])
     sys.stdout.write(r.stdout)
     if r.returncode != 0:
         if r.returncode < 0:
