@@ -1,3 +1,5 @@
+SPLIT: FORMAL_x86_endtoend_list_literal_index_free_variables-part1-part1, FORMAL_x86_endtoend_list_literal_index_free_variables-part1-part2
+
 # FORMAL x86 endtoend list_literal_index: measure the whole generated file and record the verdict
 
 Part 1 of bugs/hard/FORMAL_x86_endtoend_list_literal_index_free_variables.md (see its SPLIT line).
