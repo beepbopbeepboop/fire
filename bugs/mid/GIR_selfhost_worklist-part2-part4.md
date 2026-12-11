@@ -187,7 +187,7 @@ call-binding judgment -- code this doc owns -- and are fixed here.
   non-literal `*` still bails (runtime count). The kwonly-missing check stands down when a `**`
   spread is present -- the dict can supply that name at run time.
 - The collapsed-sentinel shape (`def f(a, *xs, b)`: trailing params collapse into the pack, no
-  aligned layout) is now DECLINED by the binder (legacy branch + `'...'` test) instead of
+  aligned layout / no identified pack slot) is now DECLINED by the binder instead of
   misbinding through it -- see the open gap below.
 - **Self-host hardening of the newly-live paths**: the guard and the pack bookkeeping use INT
   tests only (`_star_slot_b`/`kwslot`/`_var_slot >= 0`) and a boolean presence flag for the
