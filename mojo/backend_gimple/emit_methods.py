@@ -9616,6 +9616,25 @@ def _lower_str_format_call(gen, tmpl: str, arg_pairs: list, kwargs,
                                      ('MojoDict *', kd)])
 
 
+def _free_fresh_str_arg(gen, node, ctype: str, val: str) -> None:
+    """Free a fresh `char *` ARGUMENT of a str method once its runtime call has
+    read it.
+
+    The str arms whose runtime helper only reads its argument (the replacement
+    and old string of `replace`, the needle of `find`/`index`/`rfind`/`count`/
+    `startswith`/`endswith`, the separator of `split`) keep nothing: the
+    helpers copy what they return. A fresh slice passed as one of them
+    (`s.find(s[1:3])`) was therefore leaked on every evaluation. A named
+    argument is not in `_fresh_vals` and is left alone; `node` must be the
+    expression that produced `val`, which the shared predicate checks. Only
+    `char *` is freed here: a fresh container passed to these arms (a tuple
+    of affixes) is not something these runtime helpers are known to copy.
+    """
+    if node is None or not gimple_ctypes.TypeLattice.is_cstr(ctype):
+        return
+    ginf.free_fresh_read_operand(gen, node, ctype, val)
+
+
 def _lower_str_method(gen, ov: str, method: str, args: list, kwargs=None) -> tuple:
     """Lower char * string method calls."""
     # Lower each argument exactly once. Calling self.lower_expr(a) twice
@@ -9798,6 +9817,7 @@ def _lower_str_method(gen, ov: str, method: str, args: list, kwargs=None) -> tup
             t = gen._call_expr('int', fn, [
                 ('char *', cstr_ov), (ntype, nval),
                 ('int64_t', st), ('int64_t', sp)])
+        _free_fresh_str_arg(gen, args[0], arg0_type, arg0_val)
         return '_Bool', gen._cmp(f"{t}", '!=', '0')
     if method in ('find', 'index', 'rfind', 'rindex', 'count') and arg_vals:
         # index and rindex are find and rfind with ValueError instead of -1
@@ -9814,6 +9834,7 @@ def _lower_str_method(gen, ov: str, method: str, args: list, kwargs=None) -> tup
                   'find': 'mojo_str_find', 'index': 'mojo_str_find'}[method]
             _at = gen._call_expr('int64_t', fn,
                                  [('char *', cstr_ov), (sep_type, arg_vals[0])])
+            _free_fresh_str_arg(gen, args[0], sep_type, arg_vals[0])
             if raising:
                 _at = _index_or_raise(gen, _at, '"substring not found"')
             return 'int64_t', _at
@@ -9827,6 +9848,7 @@ def _lower_str_method(gen, ov: str, method: str, args: list, kwargs=None) -> tup
         _at = gen._call_expr('int64_t', fn, [
             ('char *', cstr_ov), (ntype, nval),
             ('int64_t', st), ('int64_t', sp)])
+        _free_fresh_str_arg(gen, args[0], sep_type, arg_vals[0])
         if raising:
             _at = _index_or_raise(gen, _at, '"substring not found"')
         return 'int64_t', _at
@@ -9838,6 +9860,7 @@ def _lower_str_method(gen, ov: str, method: str, args: list, kwargs=None) -> tup
         # subprocess argv (see mojo_str_split's doc comment).
         sep_type = arg_pairs[0][0] if arg_pairs else 'char *'
         sep_val = arg_vals[0] if arg_vals else '0'
+        sep_node = args[0] if args else None
         # `split(sep, maxsplit)` / `split(maxsplit=n)`: the limit was dropped,
         # so `"a,b,,c".split(",", 1)` split at every comma.
         _ms = arg_vals[1] if len(arg_vals) > 1 else None
@@ -9847,13 +9870,16 @@ def _lower_str_method(gen, ov: str, method: str, args: list, kwargs=None) -> tup
                 _ms_t, _ms = gen.lower_expr(_kv)
             elif _as_str(_kn) == 'sep':
                 sep_type, sep_val = gen.lower_expr(_kv)
+                sep_node = _kv
         if _ms is not None:
             t = gen._call_expr('MojoList *', 'mojo_str_split_n',
                                [('char *', cstr_ov), (sep_type, sep_val),
                                 ('int64_t', gen._to_int64(_ms_t, _ms))])
+            _free_fresh_str_arg(gen, sep_node, sep_type, sep_val)
             _elem_put(gen, t, 'char *')
             return 'MojoList *', t
         t = gen._call_expr('MojoList *', 'mojo_str_split', [('char *', cstr_ov), (sep_type, sep_val)])
+        _free_fresh_str_arg(gen, sep_node, sep_type, sep_val)
         _elem_put(gen, t, 'char *')
         return 'MojoList *', t
     if method == 'rsplit':
@@ -9889,6 +9915,8 @@ def _lower_str_method(gen, ov: str, method: str, args: list, kwargs=None) -> tup
         t = gen._call_expr('char *', 'mojo_str_replace_n',
                            [('char *', cstr_ov), (_o0t, arg_vals[0]), (_o1t, arg_vals[1]),
                             ('int64_t', gen._to_int64(_cnt_t, _cnt))])
+        _free_fresh_str_arg(gen, args[0], _o0t, arg_vals[0])
+        _free_fresh_str_arg(gen, args[1], _o1t, arg_vals[1])
         gen._fresh_vals.add(t)
         return 'char *', t
     if method == 'replace' and len(arg_vals) >= 2:
@@ -9897,6 +9925,8 @@ def _lower_str_method(gen, ov: str, method: str, args: list, kwargs=None) -> tup
         t = gen._new_temp('int64_t')
         gen._emit_call('int64_t', t, '_char_replace_impl',
                          [('char *', cstr_ov), (arg0_type, arg_vals[0]), (arg1_type, arg_vals[1])])
+        _free_fresh_str_arg(gen, args[0], arg0_type, arg_vals[0])
+        _free_fresh_str_arg(gen, args[1], arg1_type, arg_vals[1])
         _rep = gen._cast('char *', t)
         gen._fresh_vals.add(_rep)   # _char_replace_impl always returns a copy
         return 'char *', _rep
