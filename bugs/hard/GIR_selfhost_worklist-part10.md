@@ -102,6 +102,10 @@ Part 1 (the `_selfhost_load_gimplegen_class` CWD candidates, `gimple_codegen.py`
 candidates were removed, pinned by `test_gir_selfhost_worklist_part10_part1.py`) and part 2
 (`compiler_source_dir('<bootstrap>')`
 answering the CWD, `module_loader.py:30`), each with a pure-Python quick test that fails on the current tree.
+Part 2 is FIXED (2026-12-11): `compiler_source_dir('<bootstrap>')` no longer answers the CWD; the compiler's
+source directory is baked into `module_loader.BUILD_SOURCE_DIR` by `gimple_codegen.bake_build_source_dir` at
+the import read in `emit_resolve._compile_imported_module`, and the `selfhost_fingerprint()` covers it. Its
+doc is deleted. Part 1 is NOT fixed: `test_gir_selfhost_worklist_part10_part1.py` still fails on master.
 This doc stays hard and keeps what the parts do not cover:
 
 - The binary-level acceptance: the ten-run harness `test_gir_selfhost_worklist_part10.py` with `SELFHOST_OUT`,
