@@ -211,6 +211,11 @@ def main() -> int:
     class _StubGen:
         def __init__(self, decl):
             self._cpp_declared = decl
+            # The struct-tagged word tables every GimpleGen carries (set in GimpleGen.__init__
+            # and reset per unit by cpp_async). `_cpx_ident_expr` reads the first one before any
+            # arm under test runs, so every fake gets them here rather than arm by arm.
+            self._cpp_struct_tagged_names = {}
+            self._cpp_struct_narrow = {}
         def _cpp_expr(self, n):
             return n.name if isinstance(n, _N.IdentExpr) else str(n.value)
         def _cpp_container_cast_prefix(self, name, boxed):
@@ -305,6 +310,20 @@ def main() -> int:
     # A name declared NOWHERE in the unit reads as the zero word, the GIMPLE path's unknown-identifier
     # answer (the `(int64_t)0` branch at the end of `_cpx_ident_expr`), not as its own bare spelling.
     text_cases.append((_C._cpx_ident_expr(_IGen(), _N.IdentExpr(name='undeclared_q')).show(), '(int64_t)0'))
+    # A name that holds a box of one of several structs is not a C value: the bare-name arm
+    # refuses it (only `match` class patterns and their attribute reads may use it).
+    # Recorded as the refusal's message so the case compares as text.
+    from mojo.middle.exprtypes import _UnsupportedGeneratorShape as _Unsup
+    _tagged = _IGen()
+    _tagged._cpp_struct_tagged_names = {'p': frozenset({'Pt', 'Sz'})}
+    try:
+        _C._cpx_ident_expr(_tagged, _N.IdentExpr(name='p'))
+        _tagged_answer = 'no refusal'
+    except _Unsup as _exc:
+        _tagged_answer = f'refused: {_exc}'
+    text_cases.append((_tagged_answer,
+        'refused: `p` holds an instance of one of several structs (Pt, Sz); it is read only through '
+        '`match` class patterns and their attributes'))
     # The subscript arm, through a stub. Expected strings are HEAD's arm output.
     class _SGen(_StubGen):
         def __init__(self, decl, **kw):
