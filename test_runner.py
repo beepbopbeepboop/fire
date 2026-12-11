@@ -479,7 +479,8 @@ def _run_captured_returns_the_subprocess_shape():
     assert b.stdout == 'h\u00e9llo\n'.encode(), b.stdout
 
 
-# The files bugs/GATE_run_wall_budget_still_load_reachable-part11.md converted.
+# The seven test files whose run sites were converted from wall-clock run
+# budgets to exec_budget.run_captured (GATE run-budget part11).
 # Every child run in them goes through `run_captured`, so none may keep a
 # RUN-budget wall `timeout=` (a compile keeps its wall budget and is exempt by
 # name). Same walk `exec_budget.py --census --run-budget` uses.
