@@ -236,7 +236,48 @@ def test_imported_module_enum_iterates_like_cpython():
     assert p.stdout == want, f"imported enum: got {p.stdout!r}, CPython {want!r}"
 
 
+# The smallest shape of the same cross-module fault. The classmethod's return is
+# `'type' if m is Kind.TYPE else m.value`: the solver answers `str` (a refined row) while the
+# backend's measured type for an untyped `m.value` is the boxed word. The DEFINER
+# adopts the solver's `char *`, but an importer that measured the word first kept
+# `int64_t` for the call site, so `-Wint-conversion` rejected the caller's
+# `char *` assignment. Both sides must read one S3 decision (`method_definer_ret`).
+REFINED_METHOD_MODULE = '''
+from enum import Enum
+class Kind(Enum):
+    TYPE = 'typedef'
+    DECL = 'decl'
+
+    @classmethod
+    def group_name(cls, m):
+        return 'type' if m is Kind.TYPE else m.value
+'''
+
+REFINED_METHOD_ENTRY = '''
+from enum_closure_mod import Kind
+print(Kind.group_name(Kind.DECL))
+print(Kind.group_name(Kind.TYPE))
+'''
+
+
+def test_imported_refined_method_return_matches_definer():
+    files = {"enum_closure_mod.py": REFINED_METHOD_MODULE, "__main__.py": REFINED_METHOD_ENTRY}
+    p = _run_compiled_closure(files)
+    tmp = tempfile.mkdtemp(dir=HERE)
+    try:
+        for name, text in files.items():
+            with open(os.path.join(tmp, name), "w") as f:
+                f.write(text)
+        want = subprocess.run([sys.executable, "__main__.py"], cwd=tmp,
+                              capture_output=True, text=True).stdout
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    assert p.returncode == 0, f"refined method: exit {p.returncode}: {p.stderr[-300:]}"
+    assert p.stdout == want, f"refined method: got {p.stdout!r}, CPython {want!r}"
+
+
 if __name__ == "__main__":
     test_plain_enums_match_cpython()
     test_imported_module_enum_iterates_like_cpython()
+    test_imported_refined_method_return_matches_definer()
     print("PASS")
