@@ -4889,6 +4889,28 @@ def _cpx_walrus(gen, e) -> Ex:
     return _assign_ex(gen._cpp_expr(e.left), val)
 
 
+def _cpp_sys_exception_word(gen) -> Ex:
+    """`sys.exception()` in a compiled coroutine body: the handled exception's
+    WORD, as an int64_t.
+
+    The word is the one the innermost enclosing `except ... as e:` handler
+    binds `e` to (`char *e = <caught>.msg`, see cpp_async's
+    _cpp_except_handler_body), so `sys.exception() is e` holds inside that
+    handler, exactly as CPython's does. `_cpp_reraise_stack` names that
+    handler's caught copy: it is pushed for the duration of each handler body
+    and nothing else, so its top IS the handled exception. With no handler
+    active, CPython's answer is None, which this model represents as 0.
+
+    Known limit (the exception model, not this call): a handled exception's
+    word is its message pointer, so two live exceptions sharing one message
+    literal compare equal. That is the same identity the handler's own `e`
+    has in this model, so `sys.exception()` agrees with it."""
+    stack = gen._cpp_reraise_stack
+    if not stack:
+        return ex_text('(int64_t)0')
+    return ex_text(f"(int64_t)(intptr_t)({stack[-1]}.msg)")
+
+
 def _cpx_call_member(gen, e) -> Ex:
     """The MemberExpr-callee arm of _cpx_call_expr (extracted, unchanged body).
 
@@ -5013,6 +5035,21 @@ def _cpx_call_member(gen, e) -> Ex:
             return _cpp_call_ex(f"std::{e.func.member}", [f"(double)({a[0]})"])
         if e.func.member == 'isclose' and len(a) >= 2:
             return (ex_bin(_cpp_call_ex('std::abs', [f"(double)({a[0]}) - (double)({a[1]})"]), '<', ex_text('1e-9')))
+    # `sys.<member>(...)`: `sys` is the module global, which this body model
+    # stubs as the int64_t `0` (see the `sys.stderr` elision in the
+    # assignment lowering). Left to the generic `{obj}.{member}(...)`
+    # fallback below, it emitted `(int64_t)0.exception()`, which is not C++
+    # at all. Only the members lowered here are supported; any other
+    # `sys.<member>()` call refuses the whole generator honestly rather than
+    # emitting a member call on the stub. A local named `sys` is the user's
+    # own value and is left to the generic path.
+    if (isinstance(e.func.obj, gimple_ctypes.IdentExpr) and e.func.obj.name == 'sys'
+            and not (gen._cpp_declared and 'sys' in gen._cpp_declared)):
+        if e.func.member == 'exception' and not e.args and not e.kwargs:
+            return _cpp_sys_exception_word(gen)
+        raise gimple_exprtypes._UnsupportedGeneratorShape(
+            f"sys.{e.func.member}(...) is not supported in a compiled "
+            "generator/coroutine body (only sys.exception() is lowered)")
     # self.method(...) / <struct-ptr local>.method(...) — this
     # codegen's structs are plain C structs with no real C++
     # member functions (only field layout is re-emitted into

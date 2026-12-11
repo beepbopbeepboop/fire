@@ -122,3 +122,35 @@ Blocks that part's `test_regress_codegen_contextlib_part5_module_compiles.py`.
 Filed from the part7 round that landed the two sibling walls (`type(x)` and
 the attribute-assignment target) plus the field-receiver list-method fix. The
 measurements above are from that round; nothing here has been changed yet.
+
+## Status (2026-12-11): step 1 and step 2 LANDED; doc kept until integrated
+
+Landed on this branch (uncommitted at time of writing, see commit):
+
+- `sys.exception()` lowers in the coroutine body to the innermost handler's word,
+  `(int64_t)(intptr_t)(<caught>.msg)` (`_cpp_sys_exception_word` in `cpp_core.py`),
+  the same pointer the handler binding `e` holds; outside any handler it is
+  `(int64_t)0`. This is the `_cpp_reraise_stack` top, the existing handler-stack.
+- Its ctype is answered in the SHARED estimator `resolve_shared._quick_type_raw`
+  (`sys.exception()` -> `int64_t`), so the enclosing-scope capture typing
+  (`_enclosing_scope_with_locals`) and the body declaration agree.
+- Any other `sys.<member>(...)` call in a compiled async/generator body now
+  refuses the generator (`_UnsupportedGeneratorShape`) instead of emitting
+  `0.<member>(...)`. Integrator: this can move `skip` / `U` counts in
+  `compile_stdlib.py` where a coroutine body calls `sys.<fn>()`; measure, do not
+  assume.
+- Test: `test_regress_codegen_contextlib_sys_exception_capture.py` (cases a, b).
+
+Verified:
+- In the integration tree (master + branch commits 94e3be295 + this patch):
+  4/4 PASS, and `test_regress_codegen_contextlib_part5_module_compiles.py` now
+  refuses only `aclose` (new doc `CODEGEN_contextlib_aclose_self_method_await.md`).
+  `test_gimple_async_runner.py` 41/41, `test_regress_codegen_contextlib_part3_attr_assign.py` 2/2.
+- In THIS branch alone case (b) is red: the branch base (13829e507) lacks master's
+  nested-helper capture support (part6). Nothing else differs. Not verifiable here
+  without merging master, which this lane may not do.
+
+Not done: the build-and-RUN check of the `is`-identity against CPython was
+dropped from the test (it ran through the interpreter, not the compiled path).
+Delete this doc once the test is green on the integrated master.
+

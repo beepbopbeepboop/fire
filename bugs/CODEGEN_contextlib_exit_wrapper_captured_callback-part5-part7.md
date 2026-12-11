@@ -68,6 +68,15 @@ Depends on: `-part5-part1` .. `-part5-part6`, plus the two siblings — the
 builtin `type(x)` shape and the attribute assignment target — which the
 second round below fixed (their docs are deleted with their named tests).
 
+## Status (2026-12-11, third round): sys.exception() landed; one wall left
+
+The `sys.exception()` wall is lowered (see `CODEGEN_sys_exception_in_coroutine_invalid_cpp.md`).
+Measured in the integration tree (master + branch commits + that patch), the module compile
+now refuses only `aclose`: `await self.__aexit__(None, None, None)`, a method-await whose
+receiver resolution misses. Filed as `bugs/CODEGEN_contextlib_aclose_self_method_await.md`.
+This branch's own commit `94e3be295` is NOT on master yet; the module test needs it plus master.
+Done-when is still open until that doc lands.
+
 ## Status (2026-12-10, second round): three walls landed; one named wall left
 
 This round landed, on top of the earlier planning commit:
