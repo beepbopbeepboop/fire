@@ -200,3 +200,31 @@ run, because of its CPU bound.
 guards 24–36 close with no kernel memory error in `TestBridgeTypechecks`.
 The first half landed 2026-12-11; the second is the open part above, so this
 doc stays until it does.
+
+### Status 2026-12-11 (fourth round): re-measured at HEAD, no new code; bigbody probe handed to the integrator
+
+Checked this round (no generator change):
+
+- `python3 tools/suite.py -j1 prooflib` (restores `lib/*.olean`, exit 0), then
+  `python3 tools/memslot.py --gb 8 --label seq2-verify -- python3
+  test_formal_eval_eq_mojo_bridge.py -v TestTheNestedMergeWalkTypechecks`:
+  2 tests OK (`test_the_continuation_chain_typechecks_with_no_sorries`,
+  `test_the_dead_guard_arm_closes_on_the_path_facts`); the Lean verdict is
+  content-cached, so this replays the earlier green check on the same text.
+- Generated `bigbody` (`_generate` into a scratch dir, python only). The
+  guard-36 dead arm reads `try simp only [hv_6]` and then the closer
+  `all_goals first | done | native_decide | ((repeat' split) <;> …)`. That is
+  the own-block shape: `_guard_facts(36)` returns only `hv_6`. So the
+  bigbody failure is the one the third round named, not a new one.
+
+Not measured, and why: the residual goal after `try simp only [hv_6]` on
+guard 36 (the exact flag expression the closer must prove). Reading it needs
+a Lean run of the whole `bigbody` file to that line (the `fail "GOAL"` probe
+right after `try simp only [hv_6]`), and that run is the heavy job the light
+worker rules hand to the integrator; `TestBridgeTypechecks` is the decider.
+
+**Next step (unchanged in substance, now concrete):** run the bigbody probe
+once under the integrator's memory budget, record the goal, then write the
+per-fact bound lemmas and the bitvector unfolding of `arm64_adds_flags` for
+guard 36 as a candidate in `_emit_dead_arm`. Judge it only by
+`TestBridgeTypechecks` (no kernel `excessive memory`, guards 24–36 closed).
