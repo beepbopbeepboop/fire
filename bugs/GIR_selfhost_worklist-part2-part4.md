@@ -1,0 +1,83 @@
+# GIR self-host worklist part 2 part 4: the `**dict` spread family
+
+Split from `GIR_selfhost_worklist-part2` (hard). `funcs/28` crashes the self-hosted compiler with
+`object is not subscriptable`, and the one-pair path of `lower_call_args` is the named suspect.
+The `**` half of `funcs/28` does not flow through `lower_call_args`'s `*` arms at all: a call with
+a `**dict` spread is bound by parameter NAME in `_try_lower_call_with_dict_spreads`
+(`mojo/backend_gimple/emit_calls.py:331`, called from `_lower_named_call` at
+`emit_calls.py:15989-15999`). This part owns that whole family — the by-name binder, and the
+`_kwp` pair read the call falls to when the binder DECLINES.
+
+The `*` arms are separate parts and must not be touched here:
+`GIR_selfhost_worklist-part2-part1.md` (unknown-arity `*x`, `emit_calls.py:13197`),
+`GIR_selfhost_worklist-part2-part2.md` (list-literal spreads, `emit_calls.py:13184-13193`), and
+`GIR_selfhost_worklist-part2-part3.md` (tuple-slot spreads, `emit_calls.py:13168-13175`).
+
+## Goal
+
+Make all six `**` calls of `funcs/28` compile and run under the self-hosted compiler with CPython's
+stdout and exit code:
+
+- `add3(**kwargs)` with `kwargs` a dict variable,
+- `add3(*[], **kwargs)` (empty literal `*` plus a dict variable),
+- `label(**{"name": "x"})` (dict literal only),
+- `label("n", **{"tail": "t"})` (positional plus a dict literal),
+- `label(*["a", "-"], **{"tail": ""})` (literal `*` plus a dict literal),
+- `add3(0, *[0], **{"c": 0})` (positional plus literal `*` plus a dict literal).
+
+## Measured (2026-12-10, this worktree)
+
+- The reference path is correct and is the oracle: all six shapes are `SAME` under
+  `python3 fire.py run` against `python3`, and `funcs/28` itself exits 0 with CPython's output.
+- The dispatch order is measured in the source, not inferred: `_call_has_double_star_spread`
+  (`emit_calls.py:168`) is consulted at 15989; when `_try_lower_call_with_dict_spreads` returns a
+  list, `arg_pairs = _spread_bound` (16001) and `lower_call_args` is never called for that call
+  (`16002-16005`). So `funcs/28`'s `**` calls never reach the `*` arms of parts 1-3.
+- The binder binds by parameter name with runtime dict lookups (`mojo_dict_contains` /
+  `mojo_dict_get_*`), expands a literal `*` into positional argument NODES
+  (`emit_calls.py:378-389`), and DECLINES (`return None`) a non-literal `*` (380-381), several
+  `**` spreads (390), unknown parameter names (392), more positionals than named slots (397) and a
+  `double` parameter (399-400).
+- On a decline the call falls to `lower_call_args`, whose generic branch (13199-13201) appends the
+  `**` argument's pair, and `_expand_sole_spread_into_fixed_slots` then sets it aside and reads it
+  as `_kwp[0]` (`emit_calls.py:13348`, `13353`) — the read the parent doc names. `_has_kwp`
+  (commit fca35dff2) already replaced the unreliable `_kwp is not None` gate.
+- There is no self-hosted binary in this worktree; building one is ~15 min / ~10 GB
+  (`tools/selfhost_probe.py`), an integrator job for a light worker.
+- The worklist measured the crash on mojoc43; this worktree cannot re-measure it, so which family
+  fails is still unconfirmed.
+
+## Acceptance
+
+- All six shapes are OK under the self-hosted binary (probe verdict OK, exit 0, CPython's output),
+  and `funcs/28` is OK once parts 1-3 also cover their arms.
+- The doc records, per shape, whether it was bound by name or declined, and for a decline which
+  value `_kwp` held when its read failed — the pair, the dict, or an int word — measured on the
+  binary, not inferred.
+- Reference behaviour is unchanged: the six shapes still print CPython's output under
+  `fire.py run`.
+
+## Done when
+
+New test `test_gir_selfhost_worklist_part2_part4.py` (added by this part). It writes the six shape
+programs into a scratch directory, asserts `python3 fire.py run` on each equals `python3` on the
+same file, then runs `tools/selfhost_probe.py probe <SELFHOST_OUT>` on the six programs and
+asserts every verdict is OK. It FAILS (does not skip) when `SELFHOST_OUT` is unset.
+
+    SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part2_part4.py
+
+The self-hosted half costs seconds per program; the one ~15-minute build behind `SELFHOST_OUT` is
+the integrator's, exactly as for `test_selfhost.py`.
+
+## Notes
+
+- Measure one shape at a time: the binder's by-name path, its literal-`*` expansion and the
+  decline-to-`lower_call_args` path are three different code paths in one family, and the doc must
+  say which one a failing shape took.
+- If the failure is in the binder's by-name binding, the fix stays in
+  `_try_lower_call_with_dict_spreads`; if it is on a declining shape, the fix is the `_kwp` read in
+  `_expand_sole_spread_into_fixed_slots`. Do not teach both a new argument carrier in one change.
+- The parent doc's note "keep the fix scoped to `lower_call_args`" predates this dispatch
+  measurement; for the `**` family the scope is this binder plus the `_kwp` read it falls to.
+- Do not fix `**d` with an unknown key in the same change: CPython raises `TypeError` there and the
+  binder currently drops the key (measured on the reference), but that is a separate defect.
