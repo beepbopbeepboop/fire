@@ -78,3 +78,24 @@ not this lane's `formal/x86_64_endtoend_test.py`.
    `tools/suite.py`, which is why the same drift is only visible when the file
    is run by hand. Register it or say why it is out; that is a coverage
    decision, not part of the wording fix.
+
+## Verified 2026-12-10 (landed)
+
+The wording fix is landed: `formal/model/builtins.py:257` now says
+`is not lowered on this path` (was `is refused on this path`).  Measured after
+the fix:
+
+- `test_formal_x86_64_parity.py`: **PASS=90 FAIL=0** (was PASS=89 FAIL=1).
+  The one red was the `an_unlowered_callee_names_the_call` needle, which
+  builds `sum(xs)` and gets `build: sum(...) is not lowered on this path: ...`
+  — the same refusal the three other model refusals already word.
+- `test_formal_builtins_conformance.py`: **still 0 of 14 groups ok — but this
+  is PRE-EXISTING, not caused by the wording drift.**  Measured by stashing
+  the fix: it was already 0 of 14 groups ok before.  Its failures are separate
+  behaviour differences ("the two backends refuse DIFFERENTLY" in `hashoracle`,
+  "was refused without naming `sum`" in `harvested`, slice refusals), not the
+  message spelling.  So the doc's line "the same drift takes the conformance
+  test down with it" is inaccurate: the conformance test was red before the
+  drift and stays red for other reasons.  The conformance file is unregistered
+  in `tools/suite.py` and run by hand; those pre-existing failures are a
+  separate filing, not part of this wording fix.

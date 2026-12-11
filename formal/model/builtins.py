@@ -254,7 +254,7 @@ def builtin_binding_refusal(name: str, extra: str = ""):
         else:
             reason = NOT_LOWERED_BUILTINS[name]
         return (
-            f"{name}(...) is refused on this path: {reason}."
+            f"{name}(...) is not lowered on this path: {reason}."
         )
 
     # For any other name, it might be a user-defined function or a builtin
