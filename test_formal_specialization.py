@@ -48,7 +48,6 @@ Invoked directly:
 import argparse
 import os
 import platform
-import subprocess
 import sys
 import tempfile
 
@@ -56,7 +55,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from test_formal_dylib import TestFailure, check, run_fire
-from exec_budget import RUN_TIMEOUT_S  # per-child budgets
+from exec_budget import run_captured  # per-child RUN budget (CPU-bounded)
 
 FIRE = os.path.join(HERE, "fire.py")
 
@@ -708,18 +707,17 @@ def text_of(result):
 
 def run_image(root, arch="arm64"):
     out = os.path.join(root, "prog.aout")
-    r = subprocess.run([out], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
+    r = run_captured([out])
     return r.returncode, (r.stderr or r.stdout).strip()
 
 
 def cpython(root, sources=("prog.mojo",)):
     """The same source through CPython, so 'correct' is measured not asserted."""
     import ast
-    r = subprocess.run(
+    r = run_captured(
         [sys.executable, "-c",
          "import sys,runpy;sys.argv=['prog'];runpy.run_path(sys.argv[0])",
-         os.path.join(root, sources[0])],
-        capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
+         os.path.join(root, sources[0])])
     return r.returncode, (r.stderr or r.stdout).strip()
 
 

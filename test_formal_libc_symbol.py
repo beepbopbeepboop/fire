@@ -76,7 +76,7 @@ FIRE = os.path.join(HERE, "fire.py")
 # machine, and a timeout inside a test file is reported as an ordinary FAIL of
 # the COMPILER. This file used to spell its own (300 and 60), which is the same
 # number in a place no reader can check against the others.
-from exec_budget import COMPILE_TIMEOUT_S, RUN_TIMEOUT_S
+from exec_budget import COMPILE_TIMEOUT_S, BudgetExceeded, run_captured
 
 # The record terminator, for the reason every other formal test file gives
 # (`test_formal_dylib.py` states it): a separator this suite can read back
@@ -128,8 +128,7 @@ def rosetta():
         # answer is whether this host can run an x86-64 image at all. The RUN
         # budget because it is the cheapest child in this file, and a comment
         # because the same number as an image run would otherwise be ambiguous.
-        p = subprocess.run(["arch", "-x86_64", "/usr/bin/true"],
-                           capture_output=True, timeout=RUN_TIMEOUT_S)
+        p = run_captured(["arch", "-x86_64", "/usr/bin/true"])
         return p.returncode == 0
     except Exception:
         return False
@@ -156,10 +155,9 @@ def run(out, arch):
     if arch == "x86_64" and sys.platform == "darwin":
         argv = ["arch", "-x86_64", out]        # Rosetta 2
     try:
-        p = subprocess.run(argv, capture_output=True, text=True,
-                           timeout=RUN_TIMEOUT_S)
-    except subprocess.TimeoutExpired:
-        return 124, "", f"the image did not finish within {RUN_TIMEOUT_S}s"
+        p = run_captured(argv)
+    except BudgetExceeded as e:
+        return 124, "", str(e)
     return p.returncode, p.stdout, p.stderr
 
 
