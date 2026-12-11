@@ -8,7 +8,7 @@ which exists only on the fit branch) and on an integrator-run corpus verdict
 (see Goal). Siblings already on disk and NOT repeated here: part 2 of this
 SPLIT (the gap branch; if it took effect, this part is inapplicable) and the
 measurement doc
-`bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1-part1.md`.
+`bugs/mid/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1-part1.md`.
 
 ## Goal
 

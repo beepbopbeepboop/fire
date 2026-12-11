@@ -82,7 +82,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 |---|---|---|
 | `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3.md` | `fix-replan-formal-x86-endtoend-memory-ceiling-over8` | FORMAL x86 endtoend memory ceiling: enter wide_expr in PROOF_MEMORY_MB if the current peak fits, else record the gap |
 | `bugs/mid/FORMAL_x86_endtoend_list_literal_index_free_variables-part2.md` | `bug-mid-formal-x86-endtoend-list-literal-2` | FORMAL x86 endtoend list_literal_index: decide its PROOF_MEMORY_MB entry from the part-1 record |
-| `bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1-part1.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling: record the peak of the split wide_expr text (integrator run) |
+| `bugs/mid/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1-part1.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling: record the peak of the split wide_expr text (integrator run) |
 | `bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part2.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling: re-measure list_literal_index and enter it in PROOF_MEMORY_MB if it fits |
 | `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2.md` | **unclaimed** | `bigbody_proof` has no measured peak or ceiling entry; record and register it (part 2 of 3) |
 | `bugs/hard/FORMAL_x86_endtoend_list_literal_index_free_variables.md` | **unclaimed** | FORMAL x86 endtoend: list_literal_index's generated proof is refused by `decide` (free variables) |
