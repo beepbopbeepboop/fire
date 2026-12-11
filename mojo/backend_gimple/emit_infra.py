@@ -341,6 +341,7 @@ def _reset_func(gen, body: list = None, params: list = None,
             _vpb = _as_str(_vpn.lstrip('*'))
             gen._struct_slot_kinds[_vpb] = _RuntimeKinded(['int', 'str'])
             gen._word_mark_slot_kinds(_vpb)
+            gen._word_mark_runtime_kinded(_vpb)
     gen._cur_mixed_field_params = set(mixed_field_params or ())
     for _mfp in gen._cur_mixed_field_params:
         _mfps = _as_str(_mfp)
@@ -7488,7 +7489,7 @@ def fold_kinds_may_mix(gen, dst, src) -> bool:
     _dst = _as_str(dst)
     _src = _as_str(src)
     for _nm in [_dst, _src]:
-        if gen._word_has_slot_kinds(_nm):
+        if gen._word_has_slot_kinds(_nm) or gen._word_is_runtime_kinded(_nm):
             return True
         if _nm in gen._struct_slot_kinds:
             _sk = gen._struct_slot_kinds[_nm]
@@ -8489,6 +8490,7 @@ def _generator_to_list(gen, value: str) -> str:
                        [('MojoList *', res), ('int64_t', val)])
         gen._struct_slot_kinds[res] = _RuntimeKinded(['int', 'str'])
         gen._word_mark_slot_kinds(res)
+        gen._word_mark_runtime_kinded(res)
     elif (gimple_ctypes.TypeLattice.is_str(vct) or gimple_ctypes.TypeLattice.is_cstr(vct)):
         # Same rule as the double arm: the slot's kind travels with the value
         # (`_literal_needs_kinds`' argument one level up), so a generic repr
@@ -9073,6 +9075,12 @@ class _RuntimeKinded(list):
 
 
 def _struct_slot_kind_bytes(gen, rav: str) -> str | None:
+    # A runtime-kinded row has no static table: the value's own row carries
+    # the kinds (see the args builder). The flag is asked first because the
+    # compiled row is the sentinel 0, which `not kinds` below would also take,
+    # but only by accident of the falsy value.
+    if gen._word_is_runtime_kinded(rav):
+        return None
     kinds = gen._struct_slot_kinds.get(rav)
     if not kinds or len(set(kinds)) == 1:
         return None

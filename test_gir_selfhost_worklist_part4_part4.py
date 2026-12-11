@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""Every `_RuntimeKinded` row carries the WordFacts runtime-kinded flag.
+
+The `_RuntimeKinded` list-subclass tag does not survive self-hosting: the
+compiled compiler lowers `_RuntimeKinded([...])` to a sentinel 0, so an
+`isinstance(row, _RuntimeKinded)` answers False there. The flag
+(`gen._word_mark_runtime_kinded`, read by `gen._word_is_runtime_kinded`) is the
+one form that survives, so:
+
+(a) SOURCE AUDIT: every `gen._struct_slot_kinds[X] = _RuntimeKinded(...)` writer
+    in `emit_calls.py`, `emit_infra.py`, `emit_methods.py` and the
+    `_lower_binary_tail` concat arms of `emit_exprs.py` is paired, on the same
+    name, with `gen._word_mark_runtime_kinded(X)` in the same statement block.
+    The literal-lowering writers of `emit_exprs.py` (parts 1-2) are not
+    audited here.
+
+(b) READER CONTRACT: with a hand-built gen whose `_struct_slot_kinds` value is
+    the compiled sentinel 0 and whose runtime-kinded flag is set, the in-scope
+    readers give the answer a live `_RuntimeKinded` row gets on the reference
+    path: `_list_repr_fn` answers `mojo_repr_list_kinds`,
+    `fold_kinds_may_mix` answers True (it used to call `len(set(0))` and crash
+    when the flag was the only signal), and `_struct_slot_kind_bytes` answers
+    None.
+
+Run:  python3 test_gir_selfhost_worklist_part4_part4.py
+"""
+import ast
+import os
+import sys
+import types
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, ROOT)
+
+from mojo.backend_gimple import emit_infra
+
+BACKEND = os.path.join(ROOT, 'mojo', 'backend_gimple')
+WHOLE_FILES = ('emit_calls.py', 'emit_infra.py', 'emit_methods.py')
+# (file, function): the concat arms are the only in-scope sites in emit_exprs.py
+FUNC_SCOPE = (('emit_exprs.py', '_lower_binary_tail'),)
+MARK = '_word_mark_runtime_kinded'
+
+
+def _is_runtime_kinded_ctor(node):
+    """`_RuntimeKinded(...)` or `ginf._RuntimeKinded(...)`."""
+    if not isinstance(node, ast.Call):
+        return False
+    f = node.func
+    name = f.id if isinstance(f, ast.Name) else getattr(f, 'attr', None)
+    return name == '_RuntimeKinded'
+
+
+def _writer_key(stmt):
+    """The NAME `X` of `gen._struct_slot_kinds[X] = _RuntimeKinded(...)`, else None."""
+    if not isinstance(stmt, ast.Assign) or len(stmt.targets) != 1:
+        return None
+    tgt = stmt.targets[0]
+    if not (isinstance(tgt, ast.Subscript)
+            and isinstance(tgt.value, ast.Attribute)
+            and tgt.value.attr == '_struct_slot_kinds'
+            and isinstance(tgt.slice, ast.Name)):
+        return None
+    if not _is_runtime_kinded_ctor(stmt.value):
+        return None
+    return tgt.slice.id
+
+
+def _is_mark(stmt, key):
+    """`gen._word_mark_runtime_kinded(key)` as a bare expression statement."""
+    if not (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)):
+        return False
+    f = stmt.value.func
+    if not (isinstance(f, ast.Attribute) and f.attr == MARK):
+        return False
+    args = stmt.value.args
+    return len(args) == 1 and isinstance(args[0], ast.Name) and args[0].id == key
+
+
+def _blocks(tree):
+    """Every statement list in the tree (function bodies, if/else, loops, ...)."""
+    for node in ast.walk(tree):
+        for field in ('body', 'orelse', 'finalbody'):
+            seq = getattr(node, field, None)
+            if isinstance(seq, list) and seq and isinstance(seq[0], ast.stmt):
+                yield seq
+
+
+def _audit(tree, scope=None):
+    """Return (sites, unpaired): writers seen, and those with no paired mark.
+
+    A writer is paired when the same statement block carries
+    `gen._word_mark_runtime_kinded(<same name>)` within the next three statements.
+    """
+    sites, unpaired = [], []
+    for seq in _blocks(tree):
+        for i, stmt in enumerate(seq):
+            key = _writer_key(stmt)
+            if key is None:
+                continue
+            sites.append((stmt.lineno, key))
+            if not any(_is_mark(s, key) for s in seq[i + 1:i + 4]):
+                unpaired.append((stmt.lineno, key))
+    return sites, unpaired
+
+
+def _function_tree(tree, name):
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef) and node.name == name:
+            return node
+    raise AssertionError(f"function {name} not found")
+
+
+def test_every_runtime_kinded_writer_is_paired():
+    """(a) the source audit: no in-scope `_RuntimeKinded` row lacks its flag."""
+    problems, seen = [], 0
+    for fname in WHOLE_FILES:
+        with open(os.path.join(BACKEND, fname)) as fh:
+            tree = ast.parse(fh.read(), filename=fname)
+        sites, unpaired = _audit(tree)
+        assert sites, f"{fname}: the audit found no writers, the scan is broken"
+        seen += len(sites)
+        problems += [f"{fname}:{ln} {key}" for ln, key in unpaired]
+    for fname, func in FUNC_SCOPE:
+        with open(os.path.join(BACKEND, fname)) as fh:
+            tree = ast.parse(fh.read(), filename=fname)
+        body = _function_tree(tree, func)
+        wrapper = ast.Module(body=[body], type_ignores=[])
+        sites, unpaired = _audit(wrapper)
+        # `_lower_binary_tail` has the two concat arms (fold-mix on `_t`, and the
+        # list+list fold on `t`); a scan that finds fewer has missed one.
+        assert len(sites) == 2, f"{fname}:{func}: expected 2 concat-arm writers, saw {len(sites)}"
+        seen += len(sites)
+        problems += [f"{fname}:{ln} {key} ({func})" for ln, key in unpaired]
+    assert seen >= 10, f"audit saw only {seen} writers"
+    assert not problems, "unpaired _RuntimeKinded writers:\n  " + "\n  ".join(problems)
+
+
+def _compiled_gen(name, flagged):
+    """A gen as the compiled compiler presents a `_RuntimeKinded` row: the
+    value is the sentinel 0, and the WordFacts flag is the only truth."""
+    return types.SimpleNamespace(
+        _struct_slot_kinds={name: 0},
+        _elem_types={},
+        _nested_elem_types={},
+        _tuple_slot_types={},
+        _word_has_slot_kinds=lambda n: False,
+        _word_is_runtime_kinded=lambda n: flagged and n == name,
+    )
+
+
+def test_list_repr_answers_kinds_for_compiled_sentinel():
+    """(b) `_list_repr_fn` routes a sentinel-carrying, flagged list to kinds."""
+    gen = _compiled_gen('xs', flagged=True)
+    got = emit_infra._list_repr_fn(gen, 'xs')
+    assert got == 'mojo_repr_list_kinds', f"got {got!r}"
+
+
+def test_fold_kinds_sees_flag_on_sentinel_row():
+    """(b) a flagged sentinel row is mixed, not an `len(set(0))` crash."""
+    gen = _compiled_gen('xs', flagged=True)
+    gen._struct_slot_kinds['ys'] = 0
+    got = emit_infra.fold_kinds_may_mix(gen, 'xs', 'ys')
+    assert got is True, f"got {got!r}"
+
+
+def test_struct_slot_kind_bytes_is_none_for_flagged_sentinel():
+    """(b) a runtime-kinded row has no static table."""
+    gen = _compiled_gen('xs', flagged=True)
+    got = emit_infra._struct_slot_kind_bytes(gen, 'xs')
+    assert got is None, f"got {got!r}"
+
+
+def _run_all():
+    failed = []
+    for name, fn in sorted(globals().items()):
+        if name.startswith('test_') and callable(fn):
+            try:
+                fn()
+                print(f"PASS {name}")
+            except Exception as exc:  # a reader crash is a red test, not an abort
+                failed.append(name)
+                print(f"FAIL {name}: {type(exc).__name__}: {exc}")
+    print(f"{len(failed)} failing" if failed else "all passed")
+    return 1 if failed else 0
+
+
+if __name__ == '__main__':
+    sys.exit(_run_all())
