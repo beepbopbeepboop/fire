@@ -19161,10 +19161,17 @@ COMPREHENSION_ELEMENT_CASES = [
      "    var r = [{y, y + 1} for y in [10, 20, 30]]\n"
      "    printf(\"%d %d %d\", r[0][0], r[1][0], r[2][0])\n"
      "    return 0\n",
-     # Step 14a: a set literal whose members are not all constants needs
-     # runtime dedup (`{y, y + 1}` is one element when y + 1 == y is possible
-     # to the model), so it is REFUSED rather than lowered to a list blob.
-     "refuse:needs runtime dedup", None),
+     # Step 14a: a set literal whose members are not all constants cannot be
+     # deduplicated at compile time, so it is REFUSED rather than lowered to a
+     # list blob. The needle is the ELEMENT refusal, not the comprehension one:
+     # `{y, y + 1}` is a flat display, which `e65eed221` materialises per
+     # iteration, so it never enters the comprehension's relocation context
+     # (`_compr_reloc`) that emits "needs runtime dedup"
+     # (`set_runtime_element_refusal_in_comprehension`). The element `y + 1` is
+     # a computed word of unknown kind, and `set_runtime_element_refusal` is
+     # what refuses it. That sentence is the true reason, so it is what is
+     # pinned; both backends must carry it.
+     "refuse:is a set element whose equality is not a word comparison", None),
     # …and the NESTED one, which is the reproducer. A nested comprehension's
     # result is a `[count][word…]` blob when the values it produces are words,
     # so a byte copy of it per outer iteration gives each outer element its own
