@@ -57,3 +57,39 @@ here so the part is checkable without reading the rest of the campaign.)
 Files owned by a claimed lane are not in any batch here; they are listed in
 `GATE_run_wall_budget_still_load_reachable-part23`. If a file in this batch becomes
 claimed before you start, drop it from the batch and say so in the commit.
+
+## Status (2026-12-11)
+
+PARTIAL. Landed: all seven files' run sites now go through
+`exec_budget.run_captured` (default `RUN_CPU_BUDGET_S`; no per-file `cpu_s`
+needed — see the measurements below), and each gained a
+`test_every_run_is_cpu_bounded` AST pin (`exec_budget.wall_timeout_lines`) that
+fails on HEAD and passes after. Compile/link budgets are untouched
+(`BUILD_TIMEOUT`, `COMPILE_TIMEOUT_S`, `LINK_TIMEOUT_S`); the local
+`RUN_TIMEOUT`/`RUN_TIMEOUT_S` constants were dropped (no importer uses them).
+
+Still open: the `Done when` command, `python3 exec_budget.py --check <7 files>`,
+does not exist in this tree. `exec_budget.py` only has `--census`; the `--check`
+mode is `GATE_run_wall_budget_still_load_reachable-part1`, claimed by another
+worker. Its definition was applied inline in this round instead (the same
+`wall_timeout_sites` walk narrowed to `RUN_BUDGET_NAMES`): 7 run-budget sites
+found on HEAD, 0 after — one per file, at
+part7:64, import_integration:241, imported_callable_default:24,
+mixed_cpp_link:130, module_boundary:191, mutable_async_capture:118,
+nested_async_generic:119. Once part1 lands, run the command and delete this doc
+in the same commit.
+
+Measured healthy worst-case child RUN CPU, one run of each file (each under
+`tools/memslot.py --gb 8`): 0.004 / 0.003 / 0.012 / 0.004 / 0.017 / 0.014 s for
+import_integration, imported_callable_default, mixed_cpp_link,
+module_boundary, mutable_async_capture, nested_async_generic — all below the
+0.1 s threshold, so the default budget stands. part7's probe exceeds the
+threshold only because it BLOCKS: ASan's symbolizer hangs in `atos -i -p` on
+this host (`bugs/GATE_asan_atos_symbolizer_hangs.md`), which is why that file
+keeps its own 120 s wall BACKSTOP rather than the 1500 s default — the row is
+red on HEAD for that host reason and its cost must not grow 12x.
+
+HEAD-unchanged rows: `test_module_boundary_regression.py` was 6/7 on HEAD and
+is 7/8 after (the added pin passes; `imported_generator_mixed_str_int_call_sites_refused`
+is the same pre-existing FAIL on both). `test_gpu_offload_validation_nvidia_part7.py`
+is red on both HEAD and after — same 120 s wall, different exception class.
