@@ -242,10 +242,10 @@ def pow(a, b) -> int:
 
 
 def _mul_mod(a, b, m) -> int:
-    """`(a * b) % m` for operands already in `[0, m)`, without the wide product.
+    """`(a * b) % m` for operands already reduced, without the wide product.
 
     The unreduced product of two residues can be near `m**2`, which leaves the
-    signed 64-bit word for any `m` above about `2**31.5` even when the answer
+    signed 64-bit word for any `|m|` above about `2**31.5` even when the answer
     fits. So this is the schoolbook multiply with the reduction folded into each
     step: `x` is `a` doubled `i` times modulo `m`, and `result` adds `x` for each
     set bit of `b`. Every value stays in `[0, m)` at every step, and every
@@ -253,13 +253,38 @@ def _mul_mod(a, b, m) -> int:
     sum, so neither the sum nor the double can leave the word. 64 iterations,
     and no 128-bit type is needed.
 
-    The operands must already be reduced. For `m < 0` the reduction is CPython's
-    `%` of the product, which is what `pow_mod` has always computed there; the
-    doubling argument does not apply to a negative modulus, so that path is the
-    plain expression and is not the overflow-free one.
+    The operands must already be reduced: in `[0, m)` for a positive modulus,
+    and in `(m, 0]` — CPython's `%` range for a negative one — for `m < 0`. The
+    negative case is the same schoolbook shape mirrored into that range: every
+    residue stays in `(m, 0]`, and a sum or double that would cross `m` is
+    brought back by subtracting `m - x` (which is adding `-m`). The comparisons
+    are written so the sum is only formed when it is known to stay above `m`,
+    hence inside the word. The multiplier cannot be iterated as `b` itself, so
+    it is `b`'s representative in `[0, -m)`: `b - m` for a non-zero `b`, and 0
+    for `b == 0` (where `b - m` would be `-m`, a value outside that range —
+    and, at `m` == INT64_MIN, outside the word altogether, which this branch
+    never forms: `-m` appears nowhere in it). The answer is then already in
+    CPython's `(m, 0]` convention, with no final sign adjustment.
     """
     if m < 0:
-        return (a * b) % m
+        result = 0
+        x = a
+        y = b
+        if y != 0:
+            y = y - m
+        while y > 0:
+            if y % 2 == 1:
+                if result <= m - x:
+                    result = result - (m - x)
+                else:
+                    result = result + x
+            y = y // 2
+            if y > 0:
+                if x <= m - x:
+                    x = x - (m - x)
+                else:
+                    x = x + x
+        return result
     result = 0
     x = a
     y = b
@@ -283,10 +308,13 @@ def pow_mod(a, b, m) -> int:
 
     The modulus is applied at every step rather than to a finished power, and
     every product goes through `_mul_mod`, which reduces as it multiplies. So
-    neither the intermediate products nor the answer ever leave the word for a
-    positive modulus `m`: `pow_mod(4000000000, 2, 5000000000)` is 0, as in
-    CPython, and the `base * base` that used to stop the image (1.6e19) is never
-    formed.
+    neither the intermediate products nor the answer ever leave the word, for
+    a negative modulus `m` any more than for a positive one:
+    `pow_mod(4000000000, 2, 5000000000)` is 0, as in CPython, and the
+    `base * base` that used to stop the image (1.6e19) is never formed; neither
+    is the square `(4000000000 % -9223372036854775783) ** 2` behind
+    `pow_mod(4000000000, 3, -9223372036854775783)`, which is
+    -855667013945526832 in CPython and stopped the image the same way.
 
     `m == 0` is -1: CPython raises `ValueError: pow() 3rd argument cannot be 0`.
     """

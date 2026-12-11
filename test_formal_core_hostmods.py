@@ -1036,6 +1036,19 @@ OP_POW_MOD = [
     # INT64_MAX, and CPython answers 0. The second row's modulus is the largest
     # prime below 2**63, so every product of two residues overflows.
     (4000000000, 2, 5000000000), (4000000000, 3, 9223372036854775783),
+    # The negative-modulus mirror of those rows, and the same trap: the reduced
+    # base is past 2**31.5 in magnitude, so squaring it left the word while
+    # CPython's answer fits (both rows stopped the image on `*` before
+    # `_mul_mod` learned the negative modulus; measured on the first, whose
+    # CPython answer is -855667013945526832). The doc's example
+    # `pow_mod(4000000000, 2, -5000000000)` is NOT one of these rows: its
+    # reduced base is -1000000000, whose square fits, and it already answered
+    # (measured) — a mirror in sign only, not in magnitude. The small rows pin
+    # CPython's sign convention for a negative modulus (the answer is in
+    # `(m, 0]`) and the `m == -1` edge, where the only residue is 0.
+    (0 - 4000000000, 2, 0 - 5000000000),
+    (4000000000, 3, 0 - 9223372036854775783),
+    (2, 10, 0 - 1000), (0 - 2, 3, 0 - 7), (5, 13, 0 - 1),
 ]
 
 # Where CPython RAISES and this path answers -1. Each row is
