@@ -2167,8 +2167,9 @@ test('global-homonym-struct', [PY, 'test_global_homonym_struct.py'], cache=True,
 test('import-class-name-collision', [PY, 'test_import_class_name_collision.py'], cache=True, mem='tiny',
      extra=['test_import_class_name_collision.py', 'fire.py', 'gimple_codegen.py',
             'mojo/backend_gimple/emit_calls.py', 'mojo/backend_gimple/emit_funcs.py',
-            'mojo/middle/funcs_shared.py'],
-     desc='a bare imported class name constructs the class the from-import bound, not a same-named one (CODEGEN_import_name_resolves_to_a_same_named_class_elsewhere)')
+            'mojo/backend_gimple/emit_methods.py',
+            'mojo/middle/funcs_shared.py', 'mojo/middle/resolve_shared.py'],
+     desc='an imported class constructs itself through both spellings: the bare from-import name, and `mod.Class()` bound to a module global (a typed struct pointer, so `q.add` dispatches to the class)')
 test('import-cycle-sigs', [PY, 'test_import_cycle_sigs.py'], cache=True, mem='tiny',
      extra=['test_import_cycle_sigs.py', 'fire.py', 'gimple_codegen.py',
             'mojo/backend_gimple/emit_funcs.py', 'mojo/backend_gimple/module_gen.py',

@@ -1163,6 +1163,17 @@ def _lower_struct_subscript_dunder(gen, ot: str, ov: str, method: str,
     mangled = _gmm_as_str(_ggf._struct_method_csym(gen, sn, method, overload_id))
     ret_type = (chosen or {}).get('ret_type') or gen.func_return_types.get(
         _gmm_as_str(mangled), gen.func_return_types.get(f"{sn}_{method}", 'int64_t'))
+    # S3 `erased` (bugs/mid/GIR_type_solver.md): a `__getitem__` the solver answers `dyn` returns
+    # the tagged word (`emit_funcs.method_erasable`). The read takes the word as its ctype
+    # and is tagged, as a named method's call site is (`emit_methods`' method path), so the
+    # consumer renders it by the box's kind instead of casting the word to the measured
+    # pointer. Both keys are asked: the bare `Cls_m` an in-file method has, and the qualified
+    # C symbol an imported one is named by.
+    _erased_read = method == '__getitem__' and (
+        f"{sn}_{method}" in getattr(gen, '_ret_may_hold_mixed', ())
+        or _gmm_as_str(mangled) in getattr(gen, '_ret_may_hold_mixed', ()))
+    if _erased_read:
+        ret_type = 'int64_t'
     all_pairs = [(ot, ov)] + list(arg_pairs)
     if gimple_ctypes.TypeLattice.is_void(ret_type):
         gen._emit_call('void', '', mangled, all_pairs)
@@ -1185,6 +1196,9 @@ def _lower_struct_subscript_dunder(gen, ot: str, ov: str, method: str,
         zero = gen._new_val('int64_t', '0')
         return 'int64_t', zero
     t = gen._call_expr(ret_type, mangled, all_pairs)
+    if _erased_read:
+        gen._word_mark_boxed(t)
+        gen._word_mark_tagged(t)
     if mangled in gen._return_elem_types:
         _elem_put(gen, t, gen._return_elem_types[mangled])
     # The per-slot twin of the block above. A struct method that RETURNS a

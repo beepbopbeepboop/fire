@@ -95,7 +95,6 @@ ROUND_2026_11_21B = [
      'self, _calls: dict, _copies: dict, _fn_by_name: dict, _gmi_def: list, '
      '_gmi_lift: list, _gmi_pn: list, _gmi_src: list, _nested_lifted: dict, '
      '_params: dict, _rets: dict'),
-    ('_gmp_infer_unannotated_function_returns', 'self, all_functions: list'),
     ('_gmp_propagate_generator_returns', 'self, _ret_changed: bool, _ret_defs: list'),
 ]
 

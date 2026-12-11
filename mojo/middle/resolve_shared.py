@@ -240,6 +240,19 @@ def _module_attr_call_return_type(gen, node):
     must stay the default. Keyed by (module, member) and gated on the
     receiver being a registered module alias, so a method called `which` on
     a struct is never typed by a module function of that name.
+
+    `mod.ClassName(...)` is a CLASS CONSTRUCTOR, not a module function: the
+    lowering (`_lower_method_call`'s qualified-constructor arm) builds the
+    real struct through `_ctor_cname_via_module`, so the value's C type is
+    that struct pointer. Without this row the estimator answered the
+    `int64_t` default, and a module global bound to the constructor
+    (`q = a.Queue()`) was DECLARED `int64_t`: every later `q.add(...)` read a
+    word receiver and the int-word method dispatch coerced it to `MojoSet *`
+    by the method NAME, freeing a word that was never a set (exit 134; see
+    the S3-methods Status entry in bugs/mid/GIR_type_solver.md). The class test is
+    the same one the lowering's constructor arm uses, so the two agree by
+    construction; the C name is the lowering's own spelling, so a class that
+    collided with a same-named one in another module still matches.
     """
     f = node.func
     if not isinstance(f.obj, gimple_ctypes.IdentExpr):
@@ -247,6 +260,15 @@ def _module_attr_call_return_type(gen, node):
     name = _as_str(f.obj.name)
     if name not in getattr(gen, '_module_alias_names', ()):
         return None
+    # Use-site import: `funcs_shared` is the tier that owns class/home
+    # resolution, and importing it at this module's top level would be a
+    # middle-tier cycle (see this module's header comment).
+    from mojo.middle.funcs_shared import (
+        _ctor_cname_via_module, module_member_is_struct)
+    if module_member_is_struct(gen, name, _as_str(f.member)):
+        _cls = _as_str(_ctor_cname_via_module(gen, name, _as_str(f.member)))
+        if _cls in (getattr(gen, 'struct_field_types', None) or {}):
+            return _cls + ' *'
     info = gen.imported_symbols.get(name)
     ref = info.get('module') if isinstance(info, dict) else None
     try:

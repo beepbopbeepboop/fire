@@ -1012,6 +1012,8 @@ class _Summarizer:
                 op = op[:len(op) - 1]
             if op == '/':
                 new = const_term(sty.FLOAT)
+            elif op == '*':
+                new = op_term('mul', '', [cur, val])
             elif op in _ARITH_OPS:
                 new = op_term('join', '', [cur, val])
             else:
@@ -1515,6 +1517,11 @@ class _Summarizer:
             # repetition only an int, so the other operand cannot change the result type. Joining the
             # operands made `'calling ' + n.func.name` a `dyn` whenever the field was unknown.
             return const_term(sty.STR)
+        if op == '*':
+            # Repetition: `mul` keeps the repeated operand's type when the solver proves it
+            # a str/list/tuple (solve.mul_of) -- the non-literal form of the rule above.
+            # Joining made `text * times` a `dyn` for a str variable (params/04, params/20).
+            return op_term('mul', '', [left, right])
         if op in _ARITH_OPS:
             return op_term('join', '', [left, right])
         if op == '/':

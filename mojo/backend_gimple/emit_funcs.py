@@ -2735,6 +2735,15 @@ def _record_home_def_return_type(gen, stmt, bare_name: str, ctype: str) -> str:
     key = _pair_key(qualifier, bare_name)
     frozen = gen._tsolve_frozen.get(key)
     if frozen is not None:
+        # An erased answer frozen at a back-edge is the boxed word the definer must
+        # now return too (`_adopt_solver_refinement`'s erased arm), not a `weak` row.
+        if (gimple_ctypes.TypeLattice.is_word(frozen)
+                and _solver_erased_word(gen, bare_name, ctype)):
+            _mark_erased_body(gen, getattr(stmt, 'body', None))
+            _tsolve_log(gen, 'adopted:' + qualifier + '.' + bare_name,
+                        'adopted ' + qualifier + '.' + bare_name
+                        + ' solver=dyn measured=' + ctype)
+            return frozen
         kind = _return_disagreement(frozen, ctype)
         if kind != 'same':
             _tsolve_log(gen, kind + ':' + qualifier + '.' + bare_name,
@@ -2744,27 +2753,144 @@ def _record_home_def_return_type(gen, stmt, bare_name: str, ctype: str) -> str:
     # S3 (bugs/mid/GIR_type_solver.md): where the backend measured the boxed word and
     # the solver knows a pointer or `_Bool` (a `refined` row), the definition and
     # every importer take the solver's type. Everything else keeps the measured one.
-    ctype = _adopt_solver_refinement(gen, bare_name, qualifier, ctype)
+    ctype = _adopt_solver_refinement(gen, bare_name, qualifier + '.' + bare_name, ctype,
+                                     body=getattr(stmt, 'body', None))
     store[key] = ctype
     return ctype
 
 
-def _adopt_solver_refinement(gen, bare_name: str, qualifier: str, measured: str) -> str:
+def _solver_erased_word(gen, solver_name: str, measured: str, path=None) -> bool:
+    """S3 `erased` (bugs/mid/GIR_type_solver.md): the solver's answer for this unannotated
+    free function in the module being compiled is `dyn` (the honest join of unlike
+    kinds, which lowers to the boxed word), and the backend measured a pointer or a
+    `_Bool` for it. Such a definition RETURNS THE TAGGED WORD: every return arm is
+    boxed by its kind (the mixed-return machinery), and the solver is the side the
+    backend's erasure disagreed with. The decision is a function of the solver's
+    answer and the measured type only, so the definer, an importer's early freeze and
+    the module-level call-site set all reach the same answer."""
+    if not _is_boxable_ctype(measured):
+        return False
+    sol = getattr(gen, '_tsolve', None)
+    if sol is None or not (path or gen._current_filename):
+        return False
+    t = sol.ret_sty(os.path.abspath(path or gen._current_filename), solver_name)
+    return t is not None and t.kind == 'dyn'
+
+
+def _mark_erased_body(gen, body) -> None:
+    """Record that `body` returns the tagged word, so the return emitter boxes each arm
+    (`emit_stmts._is_mixed_return`). The same set the mixed-return widening writes."""
+    if body is not None:
+        gen._mixed_return_bodies.add(gimple_exprtypes._nid(body))
+
+
+def method_measured_ret(gen, node) -> str:
+    """The backend's measured return ctype for an UNANNOTATED method definition.
+
+    The one inference both `_gen_struct_method` (the definer) and the boxed-return
+    pre-pass (`module_gen._gmp_collect_boxed_return_names`, which decides S3 erasure
+    before any body is emitted) read, so the two cannot disagree about the measured
+    type the erasure predicate is given. Locals the body's own statements declare are
+    seeded for the inference, the way the definer always has."""
+    _saved_lv = dict(gen.var_types)
+    try:
+        for _lvn, _lvt in gen._infer_local_var_types(node).items():
+            if gimple_ctypes._seedable_local_ctype(_lvt):
+                _var_setdefault(gen, _lvn, _lvt)
+    except Exception:
+        pass
+    ret_type = gen._infer_return_type(node.body, node)
+    gen.var_types = _saved_lv
+    if gimple_ctypes.TypeLattice.is_void(ret_type):
+        ret_type = 'void'
+    return ret_type
+
+
+#: The protocol dunders whose OPERATOR lowering tags the call's result (S3). A dunder is
+#: reached by its operator, and an operator lowering that reads only the callee's MEASURED
+#: type for the expression it produces hands its consumer a word that prints as an address
+#: (`classes/25_getitem_method.py`'s `Pair.__getitem__`, before this was listed). `__getitem__`
+#: is the one whose lowering is audited: `emit_methods._lower_struct_subscript_dunder` takes
+#: the erased word as its ctype and tags it. Every other dunder (`__len__`, `__str__`, the
+#: operators) keeps its measured pointer until its own consumer is audited the same way.
+_ERASABLE_DUNDERS = frozenset({'__getitem__'})
+
+
+def method_erasable(name) -> bool:
+    """Can a method of this name return the erased tagged word (S3, bugs/mid/GIR_type_solver.md)?
+
+    A named method is erasable: `_lower_method_call` tags its result at the call site. A
+    protocol dunder is erasable only when its operator lowering tags the result as well
+    (`_ERASABLE_DUNDERS`)."""
+    n = _as_str(name)
+    if n.startswith('__') and n.endswith('__'):
+        return n in _ERASABLE_DUNDERS
+    return True
+
+
+def method_erased_word(gen, struct_name: str, node, path=None) -> bool:
+    """S3 `erased` for a METHOD `Cls.m` (bugs/mid/GIR_type_solver.md): the solver's answer
+    is `dyn` and the backend measured a pointer or `_Bool` (`_solver_erased_word`).
+    The pre-pass asks this once per unannotated, non-overloaded method, before any
+    call site is emitted, and the definer repeats the same decision through
+    `_adopt_solver_refinement(body=...)`. `path` is the DEFINER's file when the method
+    belongs to an imported module (an importer asks on the definer's behalf)."""
+    if not method_erasable(node.name):
+        return False
+    key = f"{_as_str(struct_name)}.{_as_str(node.name)}"
+    # The solver's row first: the backend's inference of a body is not free (and is
+    # side-effecting), so it runs only for a method the solver answers `dyn`.
+    sol = getattr(gen, '_tsolve', None)
+    where = path or gen._current_filename
+    if sol is None or not where:
+        return False
+    t = sol.ret_sty(os.path.abspath(where), key)
+    if t is None or t.kind != 'dyn':
+        return False
+    return _solver_erased_word(gen, key, method_measured_ret(gen, node), path=path)
+
+
+def _publish_erased_method_return(gen, struct_name: str, method: str) -> None:
+    """Publish the boxed-word return of an erased method `Cls.m` into the return-type
+    tables a call site reads, under its bare key and its qualified C symbol: the same
+    `int64_t` the definer's `_gen_struct_method` sets. A caller emitted before that
+    definition would otherwise read the measured pointer and mark nothing."""
+    _bare = f"{_as_str(struct_name)}_{_as_str(method)}"
+    gen.func_return_types[_bare] = 'int64_t'
+    _q = gen._struct_method_qualifier(_as_str(struct_name))
+    if _q:
+        gen.func_return_types[_struct_method_csym_static(_q, _as_str(struct_name),
+                                                         _as_str(method), '')] = 'int64_t'
+
+
+def _adopt_solver_refinement(gen, solver_name: str, label: str, measured: str,
+                             body=None) -> str:
     """The solver's return ctype for an unannotated definer when it refines the
     measured boxed word (`_return_disagreement` == 'refined'), else `measured`.
-    The ledger gets one `adopted` line per function."""
+
+    The S3 `erased` arm (`_solver_erased_word`) applies only where `body` is given,
+    i.e. a FREE function: its call sites are keyed by bare name (`_ret_may_hold_mixed`),
+    which is what lets them unbox the word. A method keeps its measured pointer.
+
+    `solver_name` is the solver's key for the definition: `f` for a free function,
+    `Cls.m` for a method (the closure keys methods that way, `summary.func_key`).
+    `label` is the spelling the ledger's `adopted` line uses. One line per function."""
     sol = getattr(gen, '_tsolve', None)
     if sol is None or not gen._current_filename:
         return measured
     path = os.path.abspath(gen._current_filename)
-    if not sol.knows(path, bare_name) or sol.is_annotated(path, bare_name):
+    if not sol.knows(path, solver_name) or sol.is_annotated(path, solver_name):
         return measured
-    solver = sol.ret_ctype(gen, path, bare_name)
+    if body is not None and _solver_erased_word(gen, solver_name, measured):
+        _mark_erased_body(gen, body)
+        _tsolve_log(gen, 'adopted:' + label,
+                    'adopted ' + label + ' solver=dyn measured=' + measured)
+        return 'int64_t'
+    solver = sol.ret_ctype(gen, path, solver_name)
     if not solver or _return_disagreement(solver, measured) != 'refined':
         return measured
-    _tsolve_log(gen, 'adopted:' + qualifier + '.' + bare_name,
-                'adopted ' + qualifier + '.' + bare_name + ' solver=' + solver
-                + ' measured=' + measured)
+    _tsolve_log(gen, 'adopted:' + label,
+                'adopted ' + label + ' solver=' + solver + ' measured=' + measured)
     return solver
 
 
@@ -2781,9 +2907,10 @@ def record_inferred_return_type(gen, stmt, name: str, inferred: str):
     void expression" at its call; `printer.info(...)` (a skipped variadic
     method) has the same shape one level out.
 
-    ONE definition because THREE passes infer and publish this answer
-    (`_gmp_infer_return_types`, `_gmp_infer_return_types_late` and the 2.3e
-    pass); the first was fixed alone and the others kept overwriting the entry.
+    ONE definition because TWO passes infer and publish this answer
+    (`_gmp_infer_return_types` and `_gmp_infer_return_types_late`; the 2.3e
+    pass was the same measurement and is deleted); the first was fixed alone
+    and the other kept overwriting the entry.
 
     Returns the ctype to store under `func_return_types[name]`, or None when
     the name is a generator and nothing should be stored (the generator pass
@@ -6846,17 +6973,16 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
         # the returned pointer as a scalar. COMPILE_FAIL_zipfile. The
         # rule is `gimple_ctypes._seedable_local_ctype`, shared by all three
         # call sites (not three private whitelists).
-        _saved_lv = dict(gen.var_types)
-        try:
-            for _lvn, _lvt in gen._infer_local_var_types(node).items():
-                if gimple_ctypes._seedable_local_ctype(_lvt):
-                    _var_setdefault(gen, _lvn, _lvt)
-        except Exception:
-            pass
-        ret_type = gen._infer_return_type(node.body, node)
-        gen.var_types = _saved_lv
-        if gimple_ctypes.TypeLattice.is_void(ret_type):
-            ret_type = 'void'
+        ret_type = method_measured_ret(gen, node)
+        # S3 (bugs/mid/GIR_type_solver.md): the same adoption a free function gets,
+        # for a method the solver keys `Cls.m`. An overload set keeps its measured
+        # answer (only the canonical overload is the bare name's own). `body=` lets
+        # the `erased` arm apply (`method_erased_word`, decided once in the pre-pass).
+        if not overload_id:
+            _mkey_s = f"{_as_str(struct_name)}.{_as_str(node.name)}"
+            ret_type = _adopt_solver_refinement(
+                gen, _mkey_s, _mkey_s, ret_type,
+                body=node.body if method_erasable(node.name) else None)
 
     gen.func_ret_type = ret_type
     gen.current_func_ret_ann = (
