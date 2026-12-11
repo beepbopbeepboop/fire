@@ -1826,6 +1826,9 @@ int64_t mojo_gen_call_with(void *start, MojoList *pre, MojoList *a, MojoDict *kw
 void    mojo_register_getattr_dispatch(int64_t (*fn)(void *, char *));
 /* struct repr across modules: `fn(word)` is the struct's repr text, or NULL for a word whose type tag it does not know */
 void    mojo_register_struct_repr(char *(*fn)(int64_t));
+/* struct str across modules: the `str()` twin of the above, asked by `_mojo_dispatch_str` */
+void    mojo_register_struct_str(char *(*fn)(int64_t));
+char   *mojo_str_struct_word(int64_t v);
 /* repr() of a tagged box word, or NULL when the word is not a box */
 char   *mojo_repr_box(int64_t v);
 int64_t mojo_getattr_any(void *obj, char *attr);   /* obj.attr on a word: struct reflection of any module */

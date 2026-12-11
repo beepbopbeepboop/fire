@@ -4280,27 +4280,41 @@ int mojo_truthy_word(int64_t w)
  * int/boxed repr asks these before it spells a word as digits. Gated by
  * `_mojo_tagged_addr_ok` (a live, aligned heap block), so an ordinary integer
  * never reaches a hook. */
-static char *(**_struct_repr_hooks)(int64_t) = 0;
-static int _n_struct_repr_hooks = 0, _cap_struct_repr_hooks = 0;
-void mojo_register_struct_repr(char *(*fn)(int64_t))
+/* One table of per-word struct hooks: a translation unit registers a
+ * `_mojo_try_*_struct` for the structs it owns, and the runtime asks every
+ * registered hook until one answers. Two tables share the one implementation:
+ * the repr table (`mojo_register_struct_repr`) and the str table
+ * (`mojo_register_struct_str`, `str()` of a struct word consults the owner's
+ * `__str__`). Each hook returns NULL for a word whose type tag it does not
+ * recognise, and an owned string otherwise. */
+typedef struct { char *(**fns)(int64_t); int n, cap; } _StructHookTable;
+static _StructHookTable _repr_struct_hooks = {0, 0, 0};
+static _StructHookTable _str_struct_hooks = {0, 0, 0};
+static void _struct_hook_add(_StructHookTable *t, char *(*fn)(int64_t))
 {
-    for (int i = 0; i < _n_struct_repr_hooks; i++) if (_struct_repr_hooks[i] == fn) return;
-    if (_n_struct_repr_hooks == _cap_struct_repr_hooks) {
-        _cap_struct_repr_hooks = _cap_struct_repr_hooks ? _cap_struct_repr_hooks * 2 : 16;
-        _struct_repr_hooks = (char *(**)(int64_t))realloc(
-            (void *)_struct_repr_hooks, (size_t)_cap_struct_repr_hooks * sizeof *_struct_repr_hooks);
+    for (int i = 0; i < t->n; i++) if (t->fns[i] == fn) return;
+    if (t->n == t->cap) {
+        t->cap = t->cap ? t->cap * 2 : 16;
+        t->fns = (char *(**)(int64_t))realloc((void *)t->fns, (size_t)t->cap * sizeof *t->fns);
     }
-    _struct_repr_hooks[_n_struct_repr_hooks++] = fn;
+    t->fns[t->n++] = fn;
 }
-static char *_mojo_try_struct_repr(int64_t v)
+static char *_struct_hook_try(_StructHookTable *t, int64_t v)
 {
-    if (_n_struct_repr_hooks == 0 || !_mojo_tagged_addr_ok(v)) return 0;
-    for (int i = 0; i < _n_struct_repr_hooks; i++) {
-        char *r = _struct_repr_hooks[i](v);
+    if (t->n == 0 || !_mojo_tagged_addr_ok(v)) return 0;
+    for (int i = 0; i < t->n; i++) {
+        char *r = t->fns[i](v);
         if (r) return r;
     }
     return 0;
 }
+void mojo_register_struct_repr(char *(*fn)(int64_t)) { _struct_hook_add(&_repr_struct_hooks, fn); }
+void mojo_register_struct_str(char *(*fn)(int64_t)) { _struct_hook_add(&_str_struct_hooks, fn); }
+static char *_mojo_try_struct_repr(int64_t v) { return _struct_hook_try(&_repr_struct_hooks, v); }
+/* str() of a word that is a registered STRUCT pointer whose owner answers
+ * through its `__str__`, or NULL. Owned: the generated `_mojo_dispatch_str`
+ * returns it as its own result. */
+char *mojo_str_struct_word(int64_t v) { return _struct_hook_try(&_str_struct_hooks, v); }
 
 /* repr() of a word that is a registered STRUCT pointer, or NULL: the public face of
  * `_mojo_try_struct_repr` for the generated dict walker, whose kind-0 slot may hold a
