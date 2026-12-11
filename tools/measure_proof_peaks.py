@@ -27,7 +27,7 @@ run that memcap ends on its WALL limit is NOT recorded: the peak it prints
 there is how far the proof got before the kill, not what it costs.
 
 Each record is `{stem, returncode, peak_rss_mb, wall_s, lean_version,
-mem_limit_mb, ran_at, text_sha256}`, keyed by stem, in
+mem_limit_mb, ran_at, text_sha256, error}`, keyed by stem, in
 `formal/proof_memory_peaks.json`. `lean_version`, `ran_at` and `text_sha256`
 let a later reader tell whether the numbers are stale. `ran_at` alone cannot:
 it is stamped when the record is WRITTEN while the proof text is generated
@@ -37,7 +37,11 @@ happened with the Decision B split: the measured run started before the
 split's commits, and the record still looked fresh). `text_sha256` is the
 sha256 of the exact proof text written to the file Lean read, so the record
 carries the text it measured and a freshness test can compare it against
-what the current emitter produces.
+what the current emitter produces. `error` is the run's Lean rejection
+summary when the run did not exit 0 (null when it did), so a later reader
+can tell a refusal a fix was supposed to remove from a new one without
+re-reading the console output of a run that takes half an hour to an hour
+and a half.
 """
 import argparse
 import datetime
@@ -88,7 +92,8 @@ MEASURE_WALL_S = 9000.0
 MEASURE_MINUTES = MEASURE_WALL_S / 60.0 - 1.0
 RECORD = os.path.join(ROOT, "formal", "proof_memory_peaks.json")
 RECORD_FIELDS = ("stem", "returncode", "peak_rss_mb", "wall_s",
-                 "lean_version", "mem_limit_mb", "ran_at", "text_sha256")
+                 "lean_version", "mem_limit_mb", "ran_at", "text_sha256",
+                 "error")
 
 
 def text_sha256(text):
@@ -143,6 +148,40 @@ def validate_record(key, rec):
             and all(c in "0123456789abcdef" for c in fp)):
         raise ValueError("record %r: text_sha256 must be a 64-char lowercase "
                          "hex sha256, got %r" % (key, fp))
+    err = rec["error"]
+    if err is not None and not isinstance(err, str):
+        raise ValueError("record %r: error must be a string or null, got %r"
+                         % (key, err))
+
+
+def build_record(stem, rc, peak_mb, wall_s, lean_version, text, text_out):
+    """One measured run's record, validated. The only place a record is built.
+
+    The `error` field is the run's Lean rejection summary (`rejection_summary`
+    of the run output) when the run did not exit 0, and null when it did: a
+    `returncode: 1` alone cannot tell a later reader whether the proof was
+    refused, ran out of heartbeats, or something in the environment went
+    wrong, and a verdict rule that turns on a NAMED error (the
+    `list_literal_index` freshness test's: exit 0, or an error other than the
+    free-variables one the fix removes) needs the name to be a fact in the
+    record, not only in the console output of a run that takes half an hour
+    to an hour and a half. A refusal that printed nothing records the empty
+    string -- the harness records what it saw; the verdict test is what
+    refuses an unnamed refusal.
+    """
+    rec = {
+        "stem": stem,
+        "returncode": rc,
+        "peak_rss_mb": peak_mb,
+        "wall_s": round(wall_s, 2),
+        "lean_version": lean_version,
+        "mem_limit_mb": MEM_LIMIT_MB,
+        "ran_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+        "text_sha256": text_sha256(text),
+        "error": None if rc == 0 else rejection_summary(text_out),
+    }
+    validate_record(stem, rec)
+    return rec
 
 
 def _generate(stem):
@@ -244,23 +283,14 @@ def measure(stem, lean):
             text_out = out.read().decode("utf-8", "replace")
     peak_mb = measured_peak_mb(stem, text_out, rc, wall)
     if rc != 0:
-        # The record keeps the real returncode; the reason is a fact about the
-        # run that a `returncode: 1` alone loses, so say it on the console (the
-        # driver's caller keeps its output) instead of only in the temp file.
+        # The record keeps the real returncode and names the refusal in
+        # `error` (a `returncode: 1` alone loses the reason), and the reason
+        # is also said on the console, because the driver's caller keeps its
+        # output.
         print("%s: lean exited %r after %.1fs (%d MB peak); it said: %s"
               % (stem, rc, wall, peak_mb, rejection_summary(text_out) or "<nothing>"))
-    rec = {
-        "stem": stem,
-        "returncode": rc,
-        "peak_rss_mb": peak_mb,
-        "wall_s": round(wall, 2),
-        "lean_version": L.lean_version(lean),
-        "mem_limit_mb": MEM_LIMIT_MB,
-        "ran_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
-        "text_sha256": text_sha256(text),
-    }
-    validate_record(stem, rec)
-    return rec
+    return build_record(stem, rc, peak_mb, wall, L.lean_version(lean),
+                        text, text_out)
 
 
 def write_records(recs):

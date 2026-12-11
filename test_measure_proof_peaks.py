@@ -36,6 +36,7 @@ def _fixture_record(stem="wide_expr"):
         "mem_limit_mb": 8192,
         "ran_at": "2026-11-23T00:00:00+00:00",
         "text_sha256": "0" * 64,
+        "error": None,
     }
 
 
@@ -148,6 +149,43 @@ class TestMeasureProofPeaksSchema(unittest.TestCase):
                          "last line")
         self.assertEqual(M.rejection_summary(""), "")
 
+    def test_a_refused_run_record_names_its_lean_error(self):
+        """The `error` field: a refusal's record names what Lean said.
+
+        Bug: FORMAL_x86_endtoend_list_literal_index_free_variables-part1-part1
+        -- the record carried `returncode: 1` and nothing else, so the verdict
+        rule a post-fix measurement decides by (exit 0, or a NAMED error other
+        than the free-variables one the fix removes) could not be read off the
+        record at all; the reason lived only in the console output of a run
+        that takes half an hour to an hour and a half.
+        """
+        output = ("/tmp/x.lean:2879:5: error: Expected type must not contain "
+                  "free variables\n")
+        rec = M.build_record("list_literal_index", 1, 5018, 4718.16,
+                             "Lean (version 4.32.2)", "theorem t : 1 = 1\n",
+                             output)
+        self.assertEqual(
+            rec["error"],
+            "/tmp/x.lean:2879:5: error: Expected type must not contain free "
+            "variables")
+        self.assertEqual(rec["returncode"], 1)
+        self.assertEqual(rec["peak_rss_mb"], 5018)
+
+    def test_a_successful_run_records_a_null_error(self):
+        rec = M.build_record("wide_expr", 0, 4321, 12.5,
+                             "Lean (version 4.32.2)", "theorem t : 1 = 1\n",
+                             "memcap: done, peak 4.2 GB\n")
+        self.assertIsNone(rec["error"])
+
+    def test_a_refusal_that_printed_nothing_records_an_empty_error(self):
+        """Schema accepts what the run produced; the verdict test is what
+        refuses an unnamed refusal: a `returncode: 1` with `error: ""` says
+        the run was cut down before it said anything, and cannot be told
+        apart from a named refusal."""
+        rec = M.build_record("wide_expr", -6, 100, 10.0, "Lean", "text\n", "")
+        self.assertEqual(rec["error"], "")
+        M.validate_record("wide_expr", rec)
+
     def test_fixture_record_validates(self):
         tmp_base = os.environ.get("TMPDIR") or os.path.join(ROOT, ".tmp")
         os.makedirs(tmp_base, exist_ok=True)
@@ -170,11 +208,14 @@ class TestMeasureProofPeaksSchema(unittest.TestCase):
             "missing field": {k: v for k, v in _fixture_record().items() if k != "ran_at"},
             "missing fingerprint": {k: v for k, v in _fixture_record().items()
                                     if k != "text_sha256"},
+            "missing error": {k: v for k, v in _fixture_record().items()
+                              if k != "error"},
             "negative peak": dict(_fixture_record(), peak_rss_mb=-1),
             "float peak": dict(_fixture_record(), peak_rss_mb=1.5),
             "wrong ceiling": dict(_fixture_record(), mem_limit_mb=6144),
             "wrong stem": dict(_fixture_record(), stem="wide_recv"),
             "malformed fingerprint": dict(_fixture_record(), text_sha256="nope"),
+            "error of the wrong type": dict(_fixture_record(), error=42),
         }
         for label, rec in bad.items():
             with self.subTest(label), self.assertRaises(ValueError):
