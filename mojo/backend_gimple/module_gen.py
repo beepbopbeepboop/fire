@@ -13407,6 +13407,65 @@ def _gmh_resolve_param_containers(self):
                 _dst.pop(_pname, None)
 
 
+def _gmh_trace_lookup(table, fn, pn):
+    """`table[fn][pn]` as a str, or None when either key is absent.
+
+    Membership, then indexing, never `.get(...)`: see `_gmh_resolve_param_containers`
+    for why a self-hosted `.get()` miss is the shared box, not None.
+    """
+    if fn not in table:
+        return None
+    _inner = table[fn]
+    if pn not in _inner:
+        return None
+    return _as_str(_inner[pn])
+
+
+def _gmh_trace_param_chain(self):
+    """Print the four steps that give one parameter its container type.
+
+    Env-gated and read-only (GIR self-host worklist part 9 part 3). With
+    `GMH_PARAM_CHAIN=fn:param[,fn:param...]` set, one stderr line per pair:
+
+        PARAM-CHAIN <fn>.<param> container_obs=<sorted> noncontainer_obs=<sorted>
+            container_types=<repr> inferred=<repr>
+
+    The four steps are `_param_container_obs[fn][param]`,
+    `_param_noncontainer_obs[fn]`, `_param_container_types[fn][param]` and
+    `_inferred_param_types[fn][param]`. The same run on the reference path and
+    on the self-hosted binary can then be diffed to find the first step that
+    differs. Unset, this returns before touching anything, so the emitted C is
+    unchanged. It writes no table: it only reads them.
+    """
+    import os as _os
+    _spec = _os.environ.get('GMH_PARAM_CHAIN')
+    if not _spec:
+        return
+    for _pair in _spec.split(','):
+        _pair = _pair.strip()
+        if ':' not in _pair:
+            continue
+        _fn = _pair.split(':', 1)[0].strip()
+        _pn = _pair.split(':', 1)[1].strip()
+        _co: list = []
+        if _fn in self._param_container_obs:
+            _cpm = self._param_container_obs[_fn]
+            if _pn in _cpm:
+                for _t in sorted(_cpm[_pn]):
+                    _co.append(_as_str(_t))
+        _nc: list = []
+        if _fn in self._param_noncontainer_obs:
+            for _n in sorted(self._param_noncontainer_obs[_fn]):
+                _nc.append(_as_str(_n))
+        _ct = _gmh_trace_lookup(self._param_container_types, _fn, _pn)
+        _inf = _gmh_trace_lookup(self._inferred_param_types, _fn, _pn)
+        print('PARAM-CHAIN ' + _fn + '.' + _pn
+              + ' container_obs=' + repr(_co)
+              + ' noncontainer_obs=' + repr(_nc)
+              + ' container_types=' + repr(_ct)
+              + ' inferred=' + repr(_inf), file=sys.stderr)
+
+
 def _gmh_static_arg_dict_val(self, a, dict_val, caller_name=None):
     """The dict-VALUE ctype provable for one call argument, or None.
 
@@ -25676,6 +25735,7 @@ def gen_module_impl(self, stmts: list):
     # `_mixed_return_bodies` / `_ret_may_hold_mixed` sets the return emitter
     # and every call site already consult.
     _gmh_reconcile_param_container_kinds(self)
+    _gmh_trace_param_chain(self)
     _gmh_reconcile_augmented_param_types(
         self, all_functions, all_structs_for_methods)
     # CODEGEN_fw_provenance_call_returns: the fw-returning callee registry. Runs
