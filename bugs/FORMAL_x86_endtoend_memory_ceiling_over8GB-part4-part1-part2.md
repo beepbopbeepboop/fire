@@ -119,3 +119,34 @@ pin change is checked, but the named Done-when test is the split-chain test.
        `test_formal_x86_endtoend_hval_cost_baseline.py`. Then the integrator
        re-measures.
   - The doc stays open.
+- 2026-12-10 (round 8, planning round: the two Lean facts that form (ii) depends
+  on are now measured on a toy file; gate still unresolved; no emitter change).
+  - Gate state re-read: `formal/proof_memory_peaks.json` `wide_expr` is still the
+    pre-split record (peak 7987 MB, returncode 1, `ran_at` 2026-12-10T11:57:13Z,
+    no `text_sha256`). The split-text peak is unmeasured. Option A is not applied
+    for the reason round 7 gives: it would change the text the pending
+    integrator measurement reads.
+  - Measured (`lean` 4.32.2 from `formal.lean.find_lean`, run under
+    `python3 tools/memslot.py --gb 8`, scratch file `.tmp/hyg3.lean`, exit 0):
+    1. A macro may take a simp lemma as a parameter:
+       `macro "shp" h:Lean.Parser.Tactic.simpLemma : tactic =>
+       `(tactic| simp [$h, f])` and call it `shp hc1` with `hc1` a local. Passing
+       the name as an argument works under hygiene. The category must be
+       `Lean.Parser.Tactic.simpLemma`; `h:ident` and `h:term` both FAIL with an
+       "Application type mismatch ... simpStar, simpErase, simpLemma" error.
+    2. A macro that names a local literally (`simp [hc1, f]`) does not see the
+       caller's `hc1` under hygiene (`Unknown identifier hc1✝`). It works only
+       with `set_option hygiene false in macro ...`.
+  - Consequence for form (ii): the per-path macro must take EVERY caller-local
+    `hc*`/`hdec*`/`hs*` name as a `simpLemma` parameter, or be emitted under
+    `set_option hygiene false in`. Global `x86_*` definition names are not
+    locals, so they can stay literal in the macro body without hygiene off.
+    Recommended: parameters for the locals, literal defs, no hygiene flag, which
+    keeps the macro's text hygienic.
+  - Not yet verified: that such a macro elaborates on `ifonly` at `CHAIN_BLOCK`
+    2 (the split-chain test). The toy check does not establish that the
+    `x86_*` defs, the `hc*` case list, and the `hs<k>` argument elaborate
+    together at scale; that remains the first step of the implementation round.
+  - The doc stays open. Gate decision unchanged: integrator measures
+    `wide_expr` alone under memslot; if the peak is > 6554 MB, implement (ii)
+    here with the parameterized macro above.
