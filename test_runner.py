@@ -354,6 +354,8 @@ def main() -> Int:
                   _exit_status_and_streams_are_separate)
     _harness_case("budget_run_captured_returns_the_subprocess_shape",
                   _run_captured_returns_the_subprocess_shape)
+    _harness_case("budget_check_flags_wall_run_sites_and_passes_converted_ones",
+                  _check_flags_wall_run_sites_and_passes_converted_ones)
 
 
 def _harness_case(name, fn):
@@ -453,6 +455,46 @@ def _exit_status_and_streams_are_separate():
     assert r.rc == 7, f'expected exit 7, got {r.rc}'
     assert r.stdout == b'out\n', r.stdout
     assert r.stderr == b'err\n', r.stderr
+
+
+def _check_flags_wall_run_sites_and_passes_converted_ones():
+    """`exec_budget.py --check FILE` is the per-file pin the conversion parts use.
+
+    A fixture with a `subprocess.run(..., timeout=RUN_TIMEOUT_S)` run site must
+    fail with its `path:line:` naming the site, a fixture that runs its child
+    through `run_captured` must pass, and a missing path must fail naming the
+    path rather than passing silently.
+    """
+    exec_budget = os.path.join(HERE, 'exec_budget.py')
+    with tempfile.TemporaryDirectory() as d:
+        unconverted = os.path.join(d, 'unconverted.py')
+        with open(unconverted, 'w') as f:
+            f.write('import subprocess\n'
+                    'from exec_budget import RUN_TIMEOUT_S\n'
+                    'subprocess.run(["true"], timeout=RUN_TIMEOUT_S)\n')
+        converted = os.path.join(d, 'converted.py')
+        with open(converted, 'w') as f:
+            f.write('from exec_budget import run_captured\n'
+                    'run_captured(["true"])\n')
+        missing = os.path.join(d, 'no_such_file.py')
+
+        def check(*paths):
+            return subprocess.run(
+                [sys.executable, exec_budget, '--check', *paths],
+                capture_output=True, text=True, cwd=HERE)
+
+        r = check(unconverted)
+        assert r.returncode != 0, f'a run site passed --check: {r.stdout!r}'
+        assert f'{unconverted}:3: subprocess.run(timeout=RUN_TIMEOUT_S)' in r.stdout, \
+            r.stdout
+
+        r = check(converted)
+        assert r.returncode == 0, f'a converted file failed --check: {r.stdout!r}{r.stderr!r}'
+        assert r.stdout == '', r.stdout
+
+        r = check(missing)
+        assert r.returncode != 0, 'a missing path passed --check'
+        assert missing in r.stderr, r.stderr
 
 
 def _run_captured_returns_the_subprocess_shape():
