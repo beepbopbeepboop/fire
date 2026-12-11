@@ -36,6 +36,9 @@ from mojo.backend_gimple import emit_infra
 CORPUS = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                       'tools', 'pydiff_corpus', 'containers',
                       '07_list_append_extend.py')
+STRINGS20 = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                         'tools', 'pydiff_corpus', 'strings',
+                         '20_tuple_repr.py')
 
 
 def _gen(rav, elem, nested, have_kinds):
@@ -190,6 +193,81 @@ def test_returned_tuple_none_routes_to_kinds():
         f"(g) returned (None,) routes to {got}, not mojo_repr_list_kinds")
 
 
+def _gimple_main_body(c_src):
+    """The C the codegen emitted for the module's mojo `main` (renamed
+    `_gimple_main`), brace-balanced, or None if there is no main."""
+    m = re.search(r'\b_gimple_main\s*\([^)]*\)\s*\{', c_src)
+    if not m:
+        return None
+    depth = 0
+    for i in range(m.end() - 1, len(c_src)):
+        ch = c_src[i]
+        if ch == '{':
+            depth += 1
+        elif ch == '}':
+            depth -= 1
+            if depth == 0:
+                return c_src[m.end() - 1:i + 1]
+    return None
+
+
+def _list_repr_calls_by_source_line(body):
+    """Map corpus source line -> the list/tuple-repr helper(s) that line's
+    print calls, read off the emitted C. The codegen emits a `#line N`
+    directive before every statement, so each repr call site is attributed
+    to the source line of the last directive before it. This is the
+    print -> call-site mapping the emitted C records (the bug doc's first
+    step), read rather than counted; the lines run in print order."""
+    marks = [(m.start(), int(m.group(1)))
+             for m in re.finditer(r'#line\s+(\d+)', body)]
+    by_line = {}
+    for cm in re.finditer(r'\b(\w*mojo_repr_list\w*)\s*\(', body):
+        ln = None
+        for mpos, mln in marks:
+            if mpos < cm.start():
+                ln = mln
+            else:
+                break
+        if ln is not None:
+            by_line.setdefault(ln, []).append(cm.group(1))
+    return by_line
+
+
+def test_strings20_tuple_reprs_route_to_kinds():
+    """(h) Corpus-level routing pin on `strings/20_tuple_repr.py`: the three
+    `repr`/`str` call sites the tuple-kinded fixes address —
+    `repr((None,))`, `str(make_pair(3, "x"))` and `repr((True, 2.5))` —
+    route through `mojo_repr_list_kinds` in `main`'s emitted C, not the
+    generic `_mojo_repr_list` walker.
+
+    (e)-(g) pin the same routing on synthetic programs; this pins it on the
+    corpus file through the real compile. Each call site is found by the
+    source line its print emits under (the codegen's per-statement `#line`
+    directive) — the print -> call-site mapping read off the emitted C, in
+    print order — so the case states which print it is checking. RED if any
+    of the three routes through `_mojo_repr_list` (or anything but the
+    kinds helper)."""
+    src = open(STRINGS20).read()
+    c_src, _gen = G._run_pipeline(src, do_imports=False, filename='',
+                                  auto_gpu=False)
+    body = _gimple_main_body(c_src)
+    assert body is not None, "(h) no _gimple_main in the emitted C"
+    by_line = _list_repr_calls_by_source_line(body)
+    for text in ('print(repr((None,)))',
+                 'print(str(make_pair(3, "x")))',
+                 'print(repr((True, 2.5)))'):
+        lineno = next((n for n, line in enumerate(src.splitlines(), 1)
+                       if line.strip() == text), None)
+        assert lineno is not None, f"(h) corpus line for {text!r} not found"
+        calls = by_line.get(lineno, [])
+        assert len(calls) == 1, (
+            f"(h) {text} (corpus line {lineno}): expected exactly one "
+            f"list-repr call site, got {calls}")
+        assert calls[0] == 'mojo_repr_list_kinds', (
+            f"(h) {text} (corpus line {lineno}) routes to {calls[0]}, not "
+            "mojo_repr_list_kinds")
+
+
 if __name__ == '__main__':
     test_recorded_kinds_beat_nested_elem_guess()
     test_static_nested_branch_survives_without_kinds()
@@ -198,4 +276,5 @@ if __name__ == '__main__':
     test_tuple_none_literal_carries_runtime_kinded_mark()
     test_tuple_none_literal_routes_to_kinds_helper_without_isinstance()
     test_returned_tuple_none_routes_to_kinds()
+    test_strings20_tuple_reprs_route_to_kinds()
     print("PASS: list repr precedence")
