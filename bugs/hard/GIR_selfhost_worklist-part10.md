@@ -98,8 +98,9 @@ check, since the fix must not change any compile that already works from the rep
 
 ### Replan (2026-12-11): split into parts
 
-Parts `GIR_selfhost_worklist-part10-part1` (the `_selfhost_load_gimplegen_class` CWD candidates,
-`gimple_codegen.py:7077-7083`) and `GIR_selfhost_worklist-part10-part2` (`compiler_source_dir('<bootstrap>')`
+Part 1 (the `_selfhost_load_gimplegen_class` CWD candidates, `gimple_codegen.py`; FIXED: the `'.'`/`'..'`
+candidates were removed, pinned by `test_gir_selfhost_worklist_part10_part1.py`) and part 2
+(`compiler_source_dir('<bootstrap>')`
 answering the CWD, `module_loader.py:30`), each with a pure-Python quick test that fails on the current tree.
 This doc stays hard and keeps what the parts do not cover:
 
