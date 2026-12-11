@@ -16682,18 +16682,26 @@ def _gmp_annotated_return_types(self, stmts: list, all_functions: list) -> None:
                     # list at (see `_func_vararg_slot`).
                     _star_i = _ci
                 _ci += 1
+            # The star slot is recorded for EVERY `*args` callee, with or
+            # without `**kwargs`: the by-name re-index in `_box_param_call_args`
+            # needs it to align the ordinary parameter names with the C slots
+            # (`def f(first=111, *extra, need, flag=False)` had `need`'s
+            # boxing decision read `flag`'s name).
+            if _star_i >= 0:
+                self._func_vararg_slot[s.name] = _star_i
+                if _s_owns_tiers:
+                    try:
+                        self._func_vararg_slot[self._func_csym(s.name)] = _star_i
+                    except Exception:
+                        pass
             if _kw_i >= 0:
                 self._func_kwargs_slot[s.name] = _kw_i
                 self._func_kwargs_has_vararg[s.name] = _seen_star
-                if _seen_star and _star_i >= 0:
-                    self._func_vararg_slot[s.name] = _star_i
                 if _s_owns_tiers:
                     try:
                         _mangled_kw_name = self._func_csym(s.name)
                         self._func_kwargs_slot[_mangled_kw_name] = _kw_i
                         self._func_kwargs_has_vararg[_mangled_kw_name] = _seen_star
-                        if _seen_star and _star_i >= 0:
-                            self._func_vararg_slot[_mangled_kw_name] = _star_i
                     except Exception:
                         pass
             # Same walk, recording the packed-parameter shape for a function

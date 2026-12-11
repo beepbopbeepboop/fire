@@ -3,8 +3,8 @@
 Part 3 of `bugs/hard/GIR_selfhost_worklist-part8.md` (see that doc's SPLIT
 line). This part takes the method-call twin of the same defect: a method
 declaring `*extra` between defaulted parameters, called with arguments
-omitted. Free-function calls are `-part8-part1` (ordinary) and `-part8-part2`
-(spread).
+omitted. Free-function calls are fixed separately (ordinary, by name) and
+`-part8-part2` (spread).
 
 ## Goal
 
@@ -84,7 +84,7 @@ Cost: one one-program `gcc -fgimple` build — seconds, well under 8 GB.
 
 ## Notes
 
-- Out of scope: free-function calls (`-part8-part1`, `-part8-part2`) and
+- Out of scope: free-function calls (ordinary: fixed separately; spread: `-part8-part2`) and
   struct-constructor calls (a separate binding path). If fixing the method
   filler turns out to share a helper with either, land the shared helper
   once and pin both callers — do not copy the by-name lookup into a third
@@ -93,5 +93,5 @@ Cost: one one-program `gcc -fgimple` build — seconds, well under 8 GB.
   behaviour for `full_param_list` typing; the by-name resolution must compose
   with it for both instance and class-reference (`is_class_ref`) calls — the
   test's instance calls pin the common case.
-- The self-hosted probe stays with the hard original (see `-part8-part1`
-  Notes); it is not this part's Done-when.
+- The self-hosted probe stays with the hard original (see the hard original's
+  Notes, `bugs/hard/GIR_selfhost_worklist-part8.md`); it is not this part's Done-when.

@@ -13827,10 +13827,16 @@ def _pack_vararg_trailing_params(gen, fname, fname_raw, arg_pairs, kwarg_dict,
     position is unambiguously a vararg-pack candidate; the trailing
     param(s) must come from an explicit keyword argument (already in
     `kwarg_dict`, keyed by the call site's own real argument names) or
-    their own default (`_func_param_defaults`, keyed by declared name
-    — the trailing keyword-only slots are always exactly its LAST
-    `len(_trailing_ptypes)` entries, since a param before `*args` is
-    never keyword-only and so never appears in that tail).
+    their own default (`_func_param_defaults`, keyed by declared name).
+    Every slot is bound by the NAME its C slot carries
+    (`_callee_slot_layout`): an omitted fixed parameter before `*args` is
+    filled by its keyword or its default by name before the fixed prefix is
+    taken, and each trailing slot takes the keyword that names it or its
+    own default by name. The earlier reading — that the trailing
+    keyword-only defaults are the LAST `len(_trailing_ptypes)` entries of
+    `_func_param_defaults` — pulled a pre-`*args` default into the trailing
+    run whenever a trailing parameter had no default (`def f(first=111,
+    *extra, need, flag=False)`, `f(7, need=222)` bound `need` to 111).
 
     `func_param_types[name]`'s sentinel gets overwritten with the
     concrete real signature once the function's forward declaration
@@ -13865,8 +13871,22 @@ def _pack_vararg_trailing_params(gen, fname, fname_raw, arg_pairs, kwarg_dict,
     _n_fixed2 = _sentinel_idx
     _trailing_ptypes = _vararg_ptypes[_sentinel_idx + 1:]
     _trailing_dflts = _pdefs_for(gen, fname, fname_raw)
-    _trailing_names_defaults = (_trailing_dflts[-len(_trailing_ptypes):]
-                                if _trailing_ptypes else [])
+    # Every C slot by its parameter name (`_callee_slot_layout`, the same
+    # alignment `_fill_named_slots_before_kwargs` binds by). Used only when it
+    # agrees with the signature's sentinel; otherwise the positional reading
+    # below stays as it was.
+    _slot_names, _star_slot = _callee_slot_layout(gen, fname_raw, len(_vararg_ptypes))
+    _by_name = _slot_names is not None and _star_slot == _sentinel_idx
+    if _by_name and len(arg_pairs) < _n_fixed2:
+        # Fewer positionals than fixed parameters: each omitted one is bound
+        # by its keyword if the call names it, else by its own default. Done
+        # BEFORE the prefix slice below, which otherwise takes the first
+        # trailing argument as a fixed one.
+        _fill = _fill_named_slots_before_kwargs(
+            gen, fname, fname_raw, arg_pairs, _n_fixed2, kwarg_dict, _slot_names)
+        if _fill is not None:
+            arg_pairs = _fill.slot_pairs
+            kwarg_dict = _fill.left_kwargs
     _fixed2 = arg_pairs[:_n_fixed2]
     _vararg2 = arg_pairs[_n_fixed2:]
     _lst2 = gen._rt_call('MojoList *', 'mojo_list_new', [])
@@ -13879,17 +13899,40 @@ def _pack_vararg_trailing_params(gen, fname, fname_raw, arg_pairs, kwarg_dict,
         _pack_vararg_kinds(gen, _lst2, ''.join(_kind_bytes2))
     _mark_varargs_pack(gen, _lst2)
     _trailing_pairs = []
-    for _i2, _tpt in enumerate(_trailing_ptypes):
-        _tname = (_trailing_names_defaults[_i2][0]
-                 if _i2 < len(_trailing_names_defaults) else None)
-        if _tname is not None and _tname in kwarg_dict:
-            _trailing_pairs.append(kwarg_dict.pop(_tname))
-        elif (_i2 < len(_trailing_names_defaults)
-              and _trailing_names_defaults[_i2][1] is not None):
-            _trailing_pairs.append(
-                gen._default_expr_to_pair(_trailing_names_defaults[_i2][1]))
-        else:
-            _trailing_pairs.append((_tpt, '0'))
+    if _by_name:
+        # Each trailing keyword-only slot is the slot NAMED here: its keyword,
+        # else its own default by name. A default is looked up by name, never
+        # by the entry at the same index of the defaults list: a pre-`*args`
+        # parameter's default is not a trailing one.
+        _tdflt_by_name = {}
+        for _td in _trailing_dflts:
+            if isinstance(_td, tuple) and len(_td) == 2:
+                _tdflt_by_name[_as_str(_td[0])] = _td[1]
+        _tnames = _slot_names[_star_slot + 1:]
+        for _i2, _tpt in enumerate(_trailing_ptypes):
+            _tname = _as_str(_tnames[_i2])
+            if _tname in kwarg_dict:
+                _trailing_pairs.append(kwarg_dict.pop(_tname))
+            elif _tname in _tdflt_by_name and _tdflt_by_name[_tname] is not None:
+                _trailing_pairs.append(gen._default_expr_to_pair(
+                    _tdflt_by_name[_tname], param_ctype=_tpt))
+            else:
+                # Required and not supplied: the arity check's business.
+                _trailing_pairs.append((_tpt, '0'))
+    else:
+        _trailing_names_defaults = (_trailing_dflts[-len(_trailing_ptypes):]
+                                    if _trailing_ptypes else [])
+        for _i2, _tpt in enumerate(_trailing_ptypes):
+            _tname = (_trailing_names_defaults[_i2][0]
+                     if _i2 < len(_trailing_names_defaults) else None)
+            if _tname is not None and _tname in kwarg_dict:
+                _trailing_pairs.append(kwarg_dict.pop(_tname))
+            elif (_i2 < len(_trailing_names_defaults)
+                  and _trailing_names_defaults[_i2][1] is not None):
+                _trailing_pairs.append(
+                    gen._default_expr_to_pair(_trailing_names_defaults[_i2][1]))
+            else:
+                _trailing_pairs.append((_tpt, '0'))
     arg_pairs = _fixed2 + [('MojoList *', _lst2)] + _trailing_pairs
     return arg_pairs, kwarg_dict
 
