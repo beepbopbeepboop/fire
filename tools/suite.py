@@ -4170,7 +4170,10 @@ test('formal-value-model', [PY, 'test_formal_value_model.py'], mem='tiny',
 test('formal-core-hostmods', [PY, 'test_formal_core_hostmods.py'], mem='tiny',
      deps=['preflight'],
      extra=['test_formal_core_hostmods.py', 'formal/hostmods/enum.mojo',
-            'formal/hostmods/contextlib.mojo', 'formal/build.py',
+            'formal/hostmods/contextlib.mojo', 'formal/hostmods/operator.mojo',
+            'formal/hostmods/traceback.mojo', 'formal/hostmods/signal.mojo',
+            'formal/hostmods/functools.mojo',
+            'formal/build.py',
             'formal/model', 'formal/imports.py'] + FORMAL_BUILD_INPUTS,
      desc='enum and contextlib: S.NAME.value/.name and nullcontext, against CPython')
 # An x86-64 MODULE dylib that calls out: it must build, sign, load and RUN.

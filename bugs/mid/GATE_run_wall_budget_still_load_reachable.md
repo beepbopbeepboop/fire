@@ -474,8 +474,11 @@ Measured (quick tests only, `memslot --gb 8`):
   (`enum-shape`, `ctx`, `op`) are byte-identical on HEAD's file
   (run as a copy with the same groups): a `type_system.py` refusal on
   `import enum`, an x86_64 build symbol-binding refusal for `contextlib`, and
-  an integer-width wrap in `op`. They are not run timeouts; filed as
-  `bugs/FORMAL_core_hostmods_three_groups_red.md`.
+  an integer-width wrap in `op`. They are not run timeouts; they were filed as
+  the "three `test_formal_core_hostmods.py` groups are red on HEAD" document,
+  and all three have since been fixed (the last, `op`, was the host module's
+  repeated-squaring loop squaring past an answer that fits and tripping the
+  run-time overflow check).
 
 Still open: the tree-wide pin (343 run-budget sites in 160 files). Next
 largest unclaimed files are the `test_formal_*` 3s (`test_formal_dylib.py`,

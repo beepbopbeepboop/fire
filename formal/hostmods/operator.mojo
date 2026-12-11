@@ -24,13 +24,33 @@ in `formal/hostmods/contextlib.mojo` and in the neighbourhood where decorators
 are dropped by both backends). Every one of those is named under "WHAT IS NOT
 HERE".
 
-**SO EVERY ANSWER HERE IS WORD ARITHMETIC AND WRAPS.** That is not a shortcut and
-it is not an approximation of CPython's arbitrary-precision `int`; it is what the
-target computes, and a mirror that answered 0 or refused an overflowing product
-would be answering a question about a different machine:
+**EVERY ANSWER HERE IS WORD ARITHMETIC, and an answer the word cannot hold is a
+STOP rather than a wrapped number.** That is not a shortcut and it is not an
+approximation of CPython's arbitrary-precision `int`; it is what the target
+computes, and it is `doc/ABI.md`'s "Integer semantics" table — `a + b`,
+`a - b` and `a * b` answer the exact value or refuse when it does not fit. Since
+2026-11-02 that refusal is emitted at run time as well as at build time: an
+answer that leaves the signed 64-bit range writes
+`formal/model/layout.py::int_overflow_trap_message` to descriptor 2 and exits
+with `INT_OVERFLOW_TRAP_STATUS`, because the wrapped low word is a plausible
+wrong answer that nothing downstream can distinguish from a computed one. So
+`operator.mul(4611686018427387904, 4)` STOPS the image (CPython would answer
+`2**64`; the machine's low word is 0; neither is reported), and so does
+`operator.add(9223372036854775807, 1)`.
 
-    printf("%lld", 4611686018427387904 * 4)      # 0    (two's complement, 64-bit)
-    printf("%lld", 9223372036854775807 + 1)      # -9223372036854775808
+Where CPython's answer DOES fit, this module answers it exactly, and the `pow`
+loop below is written for that: it squares `base` only while a later bit of the
+exponent still needs it, so no intermediate exceeds the result. A naive
+repeated-squaring loop squares `3**32` one more time to `3**64` and stops the
+image on an operation whose answer — `3**39 = 4052555153018976267` — fits
+(measured; `test_formal_core_hostmods.py`'s `op` group has that row).
+
+The one operator whose WRAP is still observable is `<<`: the run-time trap has
+landed on x86-64 and not on arm64, which still answers the hardware's wrapped
+word — `operator.lshift(1, 63)` answers `INT64_MIN` on arm64 and stops on
+x86-64. That is a property of the two backends, not of this module;
+`test_formal_int_semantics.py`'s `var_shl_over` pins it from the operator side
+and this module's `op` group pins it from the host-module side.
 
 **THREE WAYS AN ANSWER CAN FAIL TO BE A WORD, and each is a NUMBER rather than a
 wrong answer**, because there are no exceptions on this path (`FORMAL.md`
@@ -65,6 +85,14 @@ two of its rows were FALSE about CPython:
      there. Left to the machine's `>>` it would answer 0 for both (measured:
      `-1 >> 100` is 0 here and -1 in CPython), which is a second silent wrong
      answer the guard prevents.
+
+A FOURTH way is not a number at all and is not one of the three: `add`, `sub`,
+`mul`, `floordiv`, `pow` and `pow_mod` compute their answers with the target's
+own `+`/`-`/`*`/`//`, and the tree now STOPS the image when one of those leaves
+the signed 64-bit range (the paragraph at the top of this docstring; the status
+and the message are `formal/model/layout.py`'s). The group asserts that stop for
+the rows whose CPython answer is past the word, per backend, instead of
+comparing it against the wrapped low half.
 
 WHAT IS NOT HERE, AND WHY
 -------------------------
@@ -116,17 +144,21 @@ THE TWO THINGS THAT ARE NOT QUITE CPYTHON, STATED HERE
 
 
 def add(a, b) -> int:
-    """`operator.add(a, b)`: `a + b`, wrapping at 64 bits like the machine's."""
+    """`operator.add(a, b)`: `a + b`, the exact word or the overflow stop."""
     return a + b
 
 
 def sub(a, b) -> int:
-    """`operator.sub(a, b)`: `a - b`, wrapping at 64 bits."""
+    """`operator.sub(a, b)`: `a - b`, the exact word or the overflow stop."""
     return a - b
 
 
 def mul(a, b) -> int:
-    """`operator.mul(a, b)`: `a * b`, wrapping at 64 bits."""
+    """`operator.mul(a, b)`: `a * b`, the exact word or the overflow stop.
+
+    The stop is the target's, not this function's: see the header paragraph,
+    which is also why this module cannot answer the wrapped low word the way the
+    hardware's own `MUL` would."""
     return a * b
 
 
@@ -137,6 +169,12 @@ def floordiv(a, b) -> int:
     this path has no raise. It is `formal/hostmods/math.mojo`'s choice for a
     factorial above 64 bits, for the same reason and with the same argument —
     a number a caller can test for is honest and a plausible quotient is not.
+
+    A zero divisor is checked BEFORE the divide both because -1 is the status
+    this module promises and because the two architectures would otherwise
+    answer it differently. The one other quotient that does not fit —
+    `INT64_MIN // -1` — is the target's overflow stop, like any other `//`
+    outside the word.
     """
     if b == 0:
         return 0 - 1
@@ -167,8 +205,26 @@ def pow(a, b) -> int:
     `0 ** 0` is 1, which is CPython's answer and the one this loop reaches
     without a special case: the accumulator starts at 1 and the exponent at 0.
 
+    **THE LOOP SQUARES `base` ONLY WHILE A LATER BIT STILL NEEDS IT.** That is
+    not an optimisation; it is what makes the function answer every power whose
+    result fits the word. A plain `while e > 0: if e % 2: result *= base;
+    base *= base; e //= 2` squares one past the highest bit the exponent uses —
+    for `pow(3, 39)` the last iteration squares `3**32` to `3**64` — and since
+    the run-time integer check refuses an overflowing `*` (this file's header),
+    that loop STOPS the image even though `3**39 = 4052555153018976267` fits.
+    Moving the square behind an `if e > 0` leaves no intermediate larger than
+    the answer (the exponent each `base` carries is always <= `b`), so every
+    power CPython answers inside the word is answered here, and
+    `test_formal_core_hostmods.py`'s `op` group compares both the `3**39` and
+    `2**62` shapes against CPython's own answer.
+
     A NEGATIVE exponent is -1 rather than a reciprocal, because CPython's answer
     is a `float` and there is none here.
+
+    A result that does not fit the word is the general overflow stop of the
+    target's `*`, not a status of this function: there is no cheap pre-check for
+    an arbitrary power the way `lshift` has its `n > 63` guard, and -1 is
+    reserved here for the answers that are not arithmetic at all.
     """
     if b < 0:
         return 0 - 1
@@ -178,8 +234,9 @@ def pow(a, b) -> int:
     while e > 0:
         if e % 2 == 1:
             result = result * base
-        base = base * base
         e = e // 2
+        if e > 0:
+            base = base * base
     return result
 
 
@@ -187,9 +244,16 @@ def pow_mod(a, b, m) -> int:
     """`pow(a, b, m)` — CPython spells this `operator.pow` with three arguments.
 
     The modulus is applied at every step rather than to a finished power, so the
-    intermediate products never leave the word: for any `m` the word holds, the
-    answer is inside `[0, m)` and therefore representable, which is why this
-    function needs no range status where the plain `pow` has none either.
+    ANSWER is inside `[0, m)` for any `m` the word holds. The intermediate
+    PRODUCT still has to fit, though: `result * base` and `base * base` are both
+    below `m**2`, so a modulus above about `2**31.5` can leave the word on an
+    operation whose modular answer fits, and the image stops on the target's
+    overflow check. Measured: `pow_mod(4000000000, 2, 5000000000)` is 0 in
+    CPython and stops here on the `base * base` (1.6e19). That is a defect in
+    this function and not a width limit of the target, because the answer fits;
+    it is filed as `bugs/FORMAL_pow_mod_intermediate_product_overflows.md` and
+    the fix is a modular multiply that reduces while it multiplies. Until then,
+    a modulus above `2**31` is only answered when its products happen to fit.
 
     `m == 0` is -1: CPython raises `ValueError: pow() 3rd argument cannot be 0`.
     """
@@ -229,8 +293,15 @@ def lshift(a, n) -> int:
     and `2**64` in CPython, and `0 - 1 >> 100` is `0` here and `-1` in CPython —
     two silent wrong answers wearing the name of a shift, which is the shape of
     bug `FORMAL_known_limits` exists to keep out. The `n <= 63` answers are
-    NOT guesses: every one of them was compared with CPython and agrees
-    (`test_formal_core_hostmods.py`'s `op` group, including `-1 << 63`).
+    NOT guesses: every one whose RESULT fits a signed word was compared with
+    CPython and agrees (`test_formal_core_hostmods.py`'s `op` group, including
+    `-1 << 63`).
+
+    The `n <= 63` answers whose RESULT does not fit — `lshift(1, 63)` is the
+    first — are the cross-backend case the header paragraph names: x86-64 stops
+    with the `<<` overflow diagnostic and arm64 still answers the hardware's
+    wrapped `INT64_MIN`. This function cannot choose the answer, because the
+    stop is checked by the code generator around the `<<` it emits.
     """
     if n < 0:
         return 0 - 1
@@ -284,7 +355,7 @@ def invert(a) -> int:
 
 
 def neg(a) -> int:
-    """`operator.neg(a)`: `-a`, wrapping at 64 bits like the machine's."""
+    """`operator.neg(a)`: `-a`; the one operand that overflows stops, as `0 - a`."""
     return 0 - a
 
 
