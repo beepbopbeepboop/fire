@@ -1,4 +1,4 @@
-SPLIT: GIR_selfhost_worklist-part9-part1, GIR_selfhost_worklist-part9-part2
+SPLIT: GIR_selfhost_worklist-part9-part1 (landed: `_param_ctype` takes the unanimous call-site container kind at the default; quick test `test_gir_selfhost_worklist_part9_part1.py`), GIR_selfhost_worklist-part9-part2
 
 # GIR self-host worklist part 9: an untyped `acc` parameter is given `int64_t`
 
