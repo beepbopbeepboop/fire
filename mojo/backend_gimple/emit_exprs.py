@@ -11620,7 +11620,7 @@ def _lower_list_literal(gen, node: gimple_ctypes.ListExpr) -> tuple[str, str]:
                 _prev = gen._nested_elem_types.get(t)
                 if _prev is None:
                     gen._nested_elem_types[t] = _ev_nested
-                elif not _str_eq(_elem_name(_prev), _elem_name(_ev_nested)):
+                elif not _str_eq(_as_str(_prev), _as_str(_ev_nested)):
                     _nested_invalid = True
                     gen._nested_elem_types.pop(t, None)
             if not _nested_invalid and ev in gen._tuple_slot_types:
