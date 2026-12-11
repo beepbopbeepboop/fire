@@ -8966,6 +8966,27 @@ def _gmp_generator_returning_methods(self, stmts: list) -> None:
                     break
 
 
+def _unsupported_generator_stub(guard: str, declarator: str, fn_name: str) -> str:
+    """The weak definition of a generator/async function this compile cannot emit.
+
+    A CALL to it raises a catchable NotImplementedError. It used to print a
+    line and `return 0`, and a consumer treats that 0 as a valid result: a
+    `for v in f(...)` over it lowered to an iteration over the returned word
+    and ran zero times, silently, with exit 0 (CODEGEN_generator_builtin_open_
+    call_refused). The runtime already makes this decision for the identical
+    case of a non-generator callable (`mojo_unavailable_callable` in
+    fire_runtime.c): a 0 that the program can mistake for a real answer is a
+    silent miscompile, so the call fails loudly instead.
+
+    `declarator` is the C declarator with its parameter list, e.g.
+    `int64_t f (int64_t)`; `guard` is the `_MOJO_STUB_` define guard."""
+    return (f'#ifndef {guard}\n#define {guard}\n'
+            f'__attribute__((weak)) {declarator} '
+            f'{{ mojo_raise_not_implemented ((char *)"{fn_name}: unavailable in compiled mode '
+            f'(unsupported generator/async function skipped)"); '
+            f'return (int64_t)0; }}\n#endif')
+
+
 def _gmp_refuse_or_stub_generators(self, _async_gen: list[str], _async_only: list[str], _gen_only: list[str],
                                    _def_pts_by_name: dict | None = None) -> None:
     """Generator / async functions this backend cannot compile: stub them or refuse the module.
@@ -9035,11 +9056,8 @@ def _gmp_refuse_or_stub_generators(self, _async_gen: list[str], _async_only: lis
                     _stub_sig = ', '.join([_as_str(_sp) for _sp in _stub_pts])
                 else:
                     _stub_sig = '...'
-                _stub = (f'#ifndef {_g}\n#define {_g}\n'
-                         f'__attribute__((weak)) int64_t {_csym} ({_stub_sig}) '
-                         f'{{ mojo_print ((char *)"{_fn_name}: unavailable in compiled mode '
-                         f'(unsupported generator/async function skipped)"); '
-                         f'return (int64_t)0; }}\n#endif')
+                _stub = _unsupported_generator_stub(
+                    _g, f'int64_t {_csym} ({_stub_sig})', _fn_name)
                 if _stub not in self._elaborated_externs:
                     self._elaborated_externs.append(_stub)
                 self._unsupported_generator_names.add(_fn_name)
@@ -14721,12 +14739,8 @@ def _gmp_emit_imported_symbol_stubs(self, _imp_syms: dict, _stub_only_modules: s
                     _sig_body = signature.strip()
                     if _sig_body.endswith(';'):
                         _sig_body = _sig_body[:-1]
-                    _ws = ('#ifndef ' + _ws_g + '\n#define ' + _ws_g + '\n'
-                           + '__attribute__((weak)) ' + _sig_body
-                           + ' { mojo_print ((char *)"' + _orig_for_stub
-                           + ': unavailable in compiled mode (unsupported generator/async function skipped)"); '
-                           + 'return (int64_t)0; }\n#endif')
-                    parts.append(_ws)
+                    parts.append(_unsupported_generator_stub(
+                        _ws_g, _sig_body, _orig_for_stub))
         else:
             _raw_ret = _as_str(sym_info.get('return_type', 'int64_t'))
             ret_type = self._resolve_type(_raw_ret) if _raw_ret != 'unknown' else 'int'
