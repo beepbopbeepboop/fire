@@ -39,7 +39,6 @@ _on_nothing` reads the table rather than trusting the tally.
 import ast
 import os
 import random
-import subprocess
 import sys
 import tempfile
 import types
@@ -53,10 +52,16 @@ sys.path.insert(0, os.path.join(HERE, "tools"))
 import formal_fuzz as F  # noqa: E402
 import formal_metamorph as M  # noqa: E402
 
-# `exec_budget`'s shared per-child budgets rather than a literal: the
-# `--list-transforms` probe below runs a python process, and a reader has no way
-# to tell a deliberate 120 s from a stale one.
-from exec_budget import RUN_TIMEOUT_S  # noqa: E402
+# The `--list-transforms` probe below runs a python process, and it is bounded by
+# its CPU time through `run_captured` rather than a wall clock: a wall budget on
+# a run is a claim about the machine's load as well as the program.
+#
+# Its CPU budget is sized above the default (`RUN_CPU_BUDGET_S`, 10 s) because
+# the healthy run is not a few milliseconds: it imports the whole transform
+# table before it answers. Measured 2026-12-11 on the converted file, every run
+# it makes: one child, 0.159 s of CPU. `cpu_s=16` is ~100x that measurement, as
+# the campaign's sizing rule asks; the global constant is not raised.
+from exec_budget import run_captured  # noqa: E402
 
 EXAMPLES = os.path.join(HERE, "formal", "examples")
 
@@ -1402,10 +1407,10 @@ class Normalising(unittest.TestCase):
             f"is a coverage hole to decide, not a number to leave")
 
     def test_list_transforms_names_every_transformation(self):
-        proc = subprocess.run(
+        proc = run_captured(
             [sys.executable, os.path.join(HERE, "tools", "formal_metamorph.py"),
              "--list-transforms"],
-            capture_output=True, text=True, timeout=RUN_TIMEOUT_S, cwd=HERE)
+            cwd=HERE, cpu_s=16)
         self.assertEqual(proc.returncode, 0, proc.stderr[-300:])
         for name in M.TRANSFORM_NAMES:
             self.assertIn(name, proc.stdout)

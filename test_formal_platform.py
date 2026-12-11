@@ -92,6 +92,7 @@ sys.path.insert(0, HERE)
 from test_formal_json import (build, check, compare, mj, records,  # noqa: E402
                               reader, run)
 import test_formal_json as J  # noqa: E402
+from exec_budget import run_captured  # noqa: E402
 
 TEMP = None
 
@@ -727,8 +728,7 @@ def group_arch(tmpdir, verbose):
         check(r.returncode == 0,
               f"{arch}: build failed: {(r.stderr or r.stdout).strip()[-400:]}")
         try:
-            got = subprocess.run([out], capture_output=True,
-                                 timeout=J.RUN_TIMEOUT, cwd=HERE)
+            got = run_captured([out], text=False, cwd=HERE)
         except OSError as e:
             # An x86-64 image will not launch at all on a machine without
             # Rosetta, and that is a fact about the HOST, not about the
