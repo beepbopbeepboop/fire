@@ -315,7 +315,8 @@ RunResult = collections.namedtuple('RunResult', 'rc stdout stderr')
 
 def run_program(argv, *, cpu_s: float = RUN_CPU_BUDGET_S,
                 wall_s: float = RUN_WALL_BACKSTOP_S, cwd=None, env=None,
-                pass_fds=(), on_start=None, subject: str = 'the program'):
+                pass_fds=(), on_start=None, subject: str = 'the program',
+                input=None):
     """Run one child program under a CPU wedge bound and a wall backstop.
 
     Raises `BudgetExceeded` naming the bound it hit; returns a `RunResult`
@@ -332,18 +333,32 @@ def run_program(argv, *, cpu_s: float = RUN_CPU_BUDGET_S,
     which is what lets a test act on the child mid-run: stall it (a stopped
     process is the starved case made deterministic), or make a delayed write
     to a pipe the child is blocked on. If it raises, the child is killed
-    rather than left running. `stdin` is `/dev/null`: a test image must not
-    wait on a terminal.
+    rather than left running.
+
+    `input` is the child's stdin, as bytes (a str is sent as UTF-8), the same
+    as `subprocess.run(input=...)`. It is spooled to a temporary file rather
+    than written through a pipe, so a child that reads it in full and writes
+    a lot of output cannot deadlock the parent. With no `input`, `stdin` is
+    `/dev/null`: a test image must not wait on a terminal.
     """
     import signal
     import subprocess
     from tools import procrun
 
+    if isinstance(input, str):
+        input = input.encode('utf-8')
     with tempfile.TemporaryFile(mode='w+b') as out, \
-            tempfile.TemporaryFile(mode='w+b') as err:
+            tempfile.TemporaryFile(mode='w+b') as err, \
+            tempfile.TemporaryFile(mode='w+b') as stdin:
+        if input is None:
+            stdin_fd = subprocess.DEVNULL
+        else:
+            stdin.write(input)
+            stdin.seek(0)
+            stdin_fd = stdin
         proc = subprocess.Popen(
             [str(a) for a in argv], cwd=cwd, env=env,
-            stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+            stdin=stdin_fd, stdout=out, stderr=err,
             pass_fds=tuple(pass_fds),
             start_new_session=True, preexec_fn=_cpu_budget(cpu_s))
         if on_start:
@@ -394,7 +409,7 @@ def _stderr_tail(stderr, limit: int = 300) -> str:
 
 def run_captured(argv, *, env=None, cwd=None, cpu_s: float = RUN_CPU_BUDGET_S,
                  wall_s: float = RUN_WALL_BACKSTOP_S, subject=None,
-                 text: bool = True):
+                 text: bool = True, input=None):
     """`subprocess.run(..., capture_output=True, text=True)` under the CPU bound.
 
     The shape a test file's run sites read is a `subprocess.CompletedProcess`,
@@ -404,14 +419,15 @@ def run_captured(argv, *, env=None, cwd=None, cpu_s: float = RUN_CPU_BUDGET_S,
     way `subprocess.run(text=False)` does: a row that decodes a stream itself
     (to prove a refusal's bytes are valid UTF-8, say) cannot be handed text
     that was decoded with replacement characters, because the replacement is
-    exactly what it is checking for. A `BudgetExceeded` (a wedge, or a wall
+    exactly what it is checking for. `input` is the child's stdin, as
+    `run_program` takes it. A `BudgetExceeded` (a wedge, or a wall
     backstop) propagates to the caller rather than being reported as an exit
     status.
     """
     if subject is None:
         subject = os.path.basename(str(argv[0]))
     res = run_program(argv, env=env, cwd=cwd, cpu_s=cpu_s, wall_s=wall_s,
-                      subject=subject)
+                      subject=subject, input=input)
     out, err = res.stdout, res.stderr
     if text:
         out = out.decode('utf-8', 'replace')
