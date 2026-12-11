@@ -14299,7 +14299,7 @@ def _spread_default_value(gen, dflt, ptype: str) -> str:
     integer-word parameter with (`_emit_call` boxes it the same way), so the
     callee prints it as a bool and not as `0`."""
     _dtp, _dval = gen._default_expr_to_pair(dflt, param_ctype=ptype)
-    if _dtp == '_Bool' and gimple_ctypes.TypeLattice.is_word(ptype):
+    if gimple_ctypes.TypeLattice.is_bool(_dtp) and gimple_ctypes.TypeLattice.is_word(ptype):
         return f"{gen._rt_call('int64_t', 'mojo_box_from_bool', [f'(int64_t){_dval}'])}"
     return f"{_dval}"
 
