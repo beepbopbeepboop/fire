@@ -38,6 +38,7 @@ others:
 Run:  python3 test_formal_loop_invariants.py [-v] [--write-baseline]
 """
 import argparse
+import ast
 import hashlib
 import json
 import os
@@ -46,7 +47,7 @@ import sys
 import tempfile
 import time
 
-from exec_budget import run_captured
+from exec_budget import RUN_BUDGET_NAMES, run_captured, wall_timeout_sites
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -781,7 +782,27 @@ def test_a_body_with_floor_division_is_run_and_not_skipped(tmpdir=None):
           str([(c["role"], c["witness"]) for c in v.candidates]))
 
 
+def test_every_run_is_cpu_bounded(tmpdir=None):
+    """No child RUN in this file may be bounded by a wall clock.
+
+    Regression pin for `bugs/hard/GATE_run_wall_budget_still_load_reachable.md`
+    (GATE run-budget part16): a wall budget reads a loaded machine as a
+    compiler defect, so every program here runs through
+    `exec_budget.run_captured`. The only `timeout=` left is `BUILD_TIMEOUT`,
+    a compile and exempt by name. Read from this file's own AST with the same
+    walk `exec_budget.py --check` uses.
+    """
+    del tmpdir
+    with open(os.path.abspath(__file__), encoding="utf-8") as f:
+        sites = wall_timeout_sites(ast.parse(f.read(), filename=__file__))
+    wall_runs = [(line, call, budget) for line, call, budget in sites
+                 if budget.split(".")[-1] in RUN_BUDGET_NAMES]
+    check(not wall_runs, "no run is bounded by a wall clock",
+          f"wall run budget at {wall_runs}; route it through run_captured")
+
+
 ALL = [
+    test_every_run_is_cpu_bounded,
     test_every_loop_answers_even_when_nothing_was_derived,
     test_a_refusal_row_can_never_be_proved,
     test_the_synthesis_derives_what_the_table_says,

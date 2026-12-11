@@ -47,13 +47,15 @@ separately is a program that builds on one machine and dies on the other.
 """
 
 import argparse
+import ast
 import os
 import platform
 import subprocess
 import sys
 import tempfile
 
-from exec_budget import BudgetExceeded, run_captured
+from exec_budget import (BudgetExceeded, RUN_BUDGET_NAMES, run_captured,
+                         wall_timeout_sites)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
@@ -412,6 +414,25 @@ def run_case(case, tmpdir, verbose):
     return True, ""
 
 
+def test_every_run_is_cpu_bounded():
+    """No child RUN in this file may be bounded by a wall clock.
+
+    Regression pin for `bugs/hard/GATE_run_wall_budget_still_load_reachable.md`
+    (GATE run-budget part16): a wall budget reads a loaded machine as a
+    compiler defect, so every image and CPython run here goes through
+    `exec_budget.run_captured`. The only `timeout=` left is `BUILD_TIMEOUT`,
+    a compile and exempt by name. Read from this file's own AST with the same
+    walk `exec_budget.py --check` uses.
+    """
+    with open(os.path.abspath(__file__), encoding="utf-8") as f:
+        sites = wall_timeout_sites(ast.parse(f.read(), filename=__file__))
+    wall_runs = [(line, call, budget) for line, call, budget in sites
+                 if budget.split(".")[-1] in RUN_BUDGET_NAMES]
+    return not wall_runs, (
+        f"wall-clock run budget at {wall_runs}; route the run through "
+        f"run_captured / exec_budget.run_program")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -424,6 +445,12 @@ def main():
         for name, _s, _c in CASES:
             print(f"  case  {name}")
         return 0
+
+    ok, why = test_every_run_is_cpu_bounded()
+    print(("  PASS  " if ok else "  FAIL  ") + "every_run_is_cpu_bounded"
+          + ("" if ok else f": {why}"))
+    if not ok:
+        return 1
 
     known = {c[0] for c in CASES}
     wanted = CASES

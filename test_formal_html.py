@@ -3,8 +3,8 @@
 
     python3 test_formal_html.py [-v] [group ...]
 
-Groups: `resolve`, `escape`, `bytes`, `absent`. With no argument, all. Every
-group that builds an image builds it on BOTH backends.
+Groups: `resolve`, `escape`, `bytes`, `absent`, `budget`. With no argument,
+all. Every group that builds an image builds it on BOTH backends.
 
 WHY THIS FILE IS MOSTLY ABOUT ORDER
 -----------------------------------
@@ -54,13 +54,14 @@ allowed to make.
 """
 
 import argparse
+import ast
 import os
 import platform
 import subprocess
 import sys
 import tempfile
 
-from exec_budget import run_captured
+from exec_budget import RUN_BUDGET_NAMES, run_captured, wall_timeout_sites
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
@@ -529,11 +530,36 @@ def group_absent(tmpdir, verbose):
                   "parameter pinned at 1 and 0")
 
 
+# ── group: budget ──────────────────────────────────────────────────────────
+
+def group_budget(tmpdir, verbose):
+    """No child RUN in this file may be bounded by a wall clock.
+
+    Regression pin for `bugs/hard/GATE_run_wall_budget_still_load_reachable.md`
+    (GATE run-budget part16). A wall budget reads a loaded machine as a
+    compiler defect, so every run here goes through `exec_budget.run_captured`;
+    the only `timeout=` left is the compile budget `BUILD_TIMEOUT`, exempt by
+    name. Read from this file's own AST with the same walk
+    `exec_budget.py --check` uses, so it cannot drift from the call sites it
+    pins.
+    """
+    del tmpdir, verbose
+    with open(os.path.abspath(__file__), encoding="utf-8") as f:
+        sites = wall_timeout_sites(ast.parse(f.read(), filename=__file__))
+    wall_runs = [(line, call, budget) for line, call, budget in sites
+                 if budget.split(".")[-1] in RUN_BUDGET_NAMES]
+    check(not wall_runs,
+          f"wall-clock run budget at {wall_runs}; route the run through "
+          f"run_captured / exec_budget.run_program")
+    return True, "no run site carries a wall run budget"
+
+
 GROUPS = {
     "resolve": group_resolve,
     "escape": group_escape,
     "bytes": group_bytes,
     "absent": group_absent,
+    "budget": group_budget,
 }
 
 
