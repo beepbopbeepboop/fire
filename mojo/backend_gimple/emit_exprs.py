@@ -1482,6 +1482,13 @@ def _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_fields, _imp_hom
         gen._dict_key_types[t] = gen._dict_key_types[name]
     if name in gen._dict_nested_val_types:
         gen._dict_nested_val_types[t] = gen._dict_nested_val_types[name]
+    # ...and a tuple global's per-slot record, which `_note_global_store_types`
+    # carried onto the global's NAME at the store. Without the copy a read of
+    # the global mints a temp with no slot kinds, and the destructure / index /
+    # spread of it treat a dict slot as a plain word.
+    for _tbl in (gen._tuple_slot_types, gen._tuple_slot_tagged):
+        if name in _tbl:
+            _tbl[t] = _tbl[name]
     # Same for the list element type of a boxed MojoList * global:
     # without it, print()/repr() of a read-back list temp can't pick
     # the double-aware repr (see _list_repr_fn) — found via
