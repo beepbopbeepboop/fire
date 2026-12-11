@@ -2481,10 +2481,148 @@ def _cpp_dyn_word_lambda(gen, fn_arg: str, parts: list) -> Ex:
     return lam
 
 
+# The `x.<member>(...)` spellings that read ONE SLOT out of a container whose
+# element kind the emitter may not know (see `_cpp_reads_unknown_kind_object`).
+_CPP_DYNAMIC_SLOT_READ_METHODS = ('pop', 'popleft', 'get', 'setdefault')
+
+
+def _cpp_holds_dynamic_slots(ct) -> bool:
+    """`ct` is a type whose slots this emitter reads at run time as BOXED words:
+    one of the boxed containers. A local of such a type has elements whose kind
+    — int, string, container, callable — is only known at run time.
+
+    The bare untyped word is deliberately NOT here: the only method read this
+    emitter lowers on a bare word is the list-only `pop()` (see
+    `_cpp_reads_unknown_kind_object`, which admits exactly that spelling via
+    `_cpp_list_word_names`); every other method read on one is stubbed to a
+    literal 0, and treating a stub as a value would make a later call through it
+    a call through address 0."""
+    return bool(ct) and (
+        gimple_ctypes.TypeLattice.is_list(ct)
+        or gimple_ctypes.TypeLattice.is_dict(ct)
+        or gimple_ctypes.TypeLattice.is_set(ct))
+
+
+def _cpp_reads_unknown_kind_object(gen, value) -> bool:
+    """`value` reads an object out of a container or instance whose slot kind this
+    emitter cannot name, so the local bound to it holds an object WORD of unknown
+    kind (`f = cbs.pop()`, `f = d.get(key)`, `f = arr[i]`, `f = cls.__aenter__`).
+
+    Every such read lowers to a runtime getter that yields a BOXED word
+    (`mojo_list_get_int`, `mojo_list_pop`, `mojo_dict_get_int`, the dynamic
+    attribute read), exactly the kind of value a callable-valued PARAMETER is.
+    `_cpp_object_word_locals` records the locals bound this way so a call
+    through one lowers as a dynamic call (`_cpp_callee_is_dynamic_word`).
+
+    A value the emitter CAN type is deliberately not this shape: `n = 1`,
+    `n = len(x)` and `n = a + b` are numbers, so a call through them keeps the
+    honest refusal instead of becoming a call through an integer word. Likewise
+    a slot the emitter knows to hold a string or a float (a `str` list's
+    element) is not admitted, and neither is a read whose own lowering is a
+    stub rather than a getter (see `_cpp_holds_dynamic_slots`)."""
+    if gen._cpp_declared is None:
+        return False
+
+    def _word_read():
+        # A slot whose kind the emitter CAN name (a `str`/`float` element of a
+        # list whose element type is tracked) is not an unknown-kind object.
+        ct = _cpp_expr_static_ctype(gen, value)
+        return ct is None or gimple_ctypes.TypeLattice.is_word(ct)
+
+    if isinstance(value, gimple_ctypes.SubscriptExpr):
+        return _cpp_holds_dynamic_slots(
+            _cpp_expr_static_ctype(gen, value.obj)) and _word_read()
+    if (isinstance(value, gimple_ctypes.CallExpr)
+            and isinstance(value.func, gimple_ctypes.MemberExpr)
+            and value.func.member in _CPP_DYNAMIC_SLOT_READ_METHODS):
+        _recv = _cpp_expr_static_ctype(gen, value.func.obj)
+        if _cpp_holds_dynamic_slots(_recv):
+            return _word_read()
+        # A WORD used through a list-only method (`f = cbs.pop()`): the body's
+        # own use of that method is what `_cpp_list_word_names` records, and the
+        # call lowers to the real `mojo_list_pop` on the pointer behind the word
+        # (see `_cpx_call_member`'s list-method arm), so the result is a boxed
+        # slot of unknown kind. Every other method on a bare word is stubbed,
+        # and its stub is not a value (see `_cpp_holds_dynamic_slots`).
+        return (value.func.member == 'pop'
+                and gimple_ctypes.TypeLattice.is_word(_recv)
+                and isinstance(value.func.obj, gimple_ctypes.IdentExpr)
+                and value.func.obj.name
+                    in (getattr(gen, '_cpp_list_word_names', None) or ())
+                and _word_read())
+    if isinstance(value, gimple_ctypes.MemberExpr):
+        # An attribute read off an object this emitter only knows as a word
+        # (`f = cls.__aenter__`, `f = wrapper.callback`): the read dispatches on
+        # the run-time object, so its kind is unknown. Off a known struct
+        # pointer the field's own declared type answers instead (`self.count`
+        # stays a number), so that receiver is excluded.
+        if not gimple_ctypes.TypeLattice.is_word(
+                _cpp_expr_static_ctype(gen, value.obj)):
+            return False
+        if isinstance(value.obj, gimple_ctypes.IdentExpr):
+            _struct = (getattr(gen, '_cpp_gen_self_struct', None)
+                       if value.obj.name in ('self', 'cls')
+                       else gen._cpp_struct_ptr_local(value.obj.name))
+            if _struct and value.member in (gen.struct_field_types.get(_struct) or {}):
+                return False
+        return _word_read()
+    return False
+
+
+def _cpp_callee_is_dynamic_word(gen, func) -> bool:
+    """`func` names a VALUE this unit holds as a bare word, so a call through it
+    is a dynamic call: the one admission test for `_cpp_dyn_call_expr`.
+
+    Two independent proofs:
+
+      - the callable-value sets this emitter records as it lowers parameters and
+        assignments (`_cpp_param_names`, `_cpp_word_locals`,
+        `_cpp_unpacked_call_words`), for a word OR `char *` slot. Kept for the
+        `char *` spelling: a callable word is always `int64_t` here, but a
+        `char *` parameter/local was already admitted and this is not the place
+        to narrow it.
+      - `_cpp_object_word_locals`: a DECLARED word local bound from a read whose
+        kind is only known at run time (`f = cbs.pop()`, `f = arr[i]`,
+        `f = cls.__aenter__` — see `_cpp_reads_unknown_kind_object`). Such a
+        call site is a call through a VALUE by construction: Python's own name
+        lookup found the local binding, so no module-level or imported function,
+        builtin or same-module struct constructor of that name can be the callee
+        here, and this emitter has no signature to type the call with. Its word
+        is an object of unknown kind, exactly like a callable-valued parameter's.
+
+    The second proof is deliberately a PROVENANCE record and not "any declared
+    word local": a word this emitter knows to be a NUMBER (`n = 1`, `n = len(x)`)
+    is not an object of unknown kind, and `mojo_dyn_call` would take the
+    plain-function-pointer route and call its bits — a wild call, not the
+    `TypeError` CPython raises. `test_await_callable_param.py`'s
+    `non_gate_callee_still_refused` pins that distinction.
+
+    An IdentExpr that is NOT one of these is left to the ordinary callee
+    resolution (module/imported functions, generators, async units, builtins,
+    struct constructors, `std::function`-typed callable locals)."""
+    if not isinstance(func, gimple_ctypes.IdentExpr):
+        return False
+    if gen._cpp_declared is None:
+        return False
+    name = func.name
+    decl = gen._cpp_declared.get(name)
+    if gimple_ctypes.TypeLattice.is_word(decl):
+        return (name in getattr(gen, '_cpp_object_word_locals', ())
+                or name in getattr(gen, '_cpp_param_names', ())
+                or name in getattr(gen, '_cpp_word_locals', ())
+                or name in getattr(gen, '_cpp_unpacked_call_words', ()))
+    return bool(gimple_ctypes.TypeLattice.is_cstr(decl)) and (
+        name in getattr(gen, '_cpp_param_names', ())
+        or name in getattr(gen, '_cpp_word_locals', ())
+        or name in getattr(gen, '_cpp_unpacked_call_words', ()))
+
+
 def _cpp_dyn_call_expr(gen, e):
-    """A call through a PARAMETER that holds a callable as a bare word
-    (`onempty(items)`, `_walk(root)`, `get_files(root, suffix=suffix)`,
-    `_walk(*a, walk=_files, **k)`), or None when `e` is not that shape.
+    """A call through a VALUE this unit holds as a bare word — a callable-valued
+    parameter (`onempty(items)`, `_walk(root)`, `get_files(root, suffix=suffix)`,
+    `_walk(*a, walk=_files, **k)`) or a declared word local bound at run time
+    (`f = cbs.pop(); f(x)`, `f(*args)`, `await f(x)`) — or None when `e` is not
+    that shape (see `_cpp_callee_is_dynamic_word`).
 
     The callee is whatever the caller passed, so nothing here knows its
     signature or its return type. The call is packed into a positional
@@ -2505,12 +2643,7 @@ def _cpp_dyn_call_expr(gen, e):
     pointer) can refuse it (`mojo_dyn_call`) instead of reading garbage, while
     a registered generator signature (`mojo_gen_sig_register`) routes it to a
     float register. A `*x` / `**x` spread cannot be a double."""
-    if not (isinstance(e.func, gimple_ctypes.IdentExpr)
-            and gen._cpp_declared is not None
-            and gimple_ctypes.TypeLattice.is_word_or_cstr(gen._cpp_declared.get(e.func.name))
-            and (e.func.name in getattr(gen, '_cpp_param_names', ())
-                 or e.func.name in getattr(gen, '_cpp_word_locals', ())
-                 or e.func.name in getattr(gen, '_cpp_unpacked_call_words', ()))):
+    if not _cpp_callee_is_dynamic_word(gen, e.func):
         return None
     _fname = e.func.name
     # A string argument is packed STRING-kinded below (`mojo_list_append_str`
@@ -10607,6 +10740,15 @@ def _cps_assign_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
         if gimple_ctypes.TypeLattice.is_cstr(ctype) and name in getattr(gen, '_cpp_str_word_locals', ()):
             ctype = 'int64_t'  # str on one path, an object word on another
         declared[name] = ctype
+        # A local bound from a read whose kind is only known at run time
+        # (`f = cbs.pop()`, `f = d.get(k)`, `f = arr[i]`, `f = cls.__aenter__`)
+        # holds an object WORD of unknown kind, like a callable-valued
+        # parameter's word — so a call through it is a dynamic call. Recorded
+        # here, where the value's provenance is known, and read only by
+        # `_cpp_callee_is_dynamic_word`.
+        if (gimple_ctypes.TypeLattice.is_word(ctype)
+                and _cpp_reads_unknown_kind_object(gen, s.value)):
+            gen._cpp_object_word_locals.add(name)
         # A call to a module-level function whose every value-return is
         # provably a dict/list (`_cpp_fn_container_shape`) — record the
         # local's container kind so a later `local['key']` /
