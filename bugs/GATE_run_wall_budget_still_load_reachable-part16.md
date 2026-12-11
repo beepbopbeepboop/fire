@@ -57,3 +57,27 @@ here so the part is checkable without reading the rest of the campaign.)
 Files owned by a claimed lane are not in any batch here; they are listed in
 `GATE_run_wall_budget_still_load_reachable-part23`. If a file in this batch becomes
 claimed before you start, drop it from the batch and say so in the commit.
+
+## Status (2026-12-11)
+
+PARTIAL. The seven run sites are converted to `exec_budget.run_captured`, so
+no run in these files is bounded by a wall clock any more. The doc stays open
+because its Done-when command cannot run yet:
+
+- `python3 exec_budget.py --check ...` does not exist. `--check` is part1's
+  deliverable and part1 is claimed by another worker. Until it lands, the same
+  verdict was checked with `exec_budget.wall_timeout_sites` over the seven
+  files: 0 run-budget wall sites remain (compile budgets are exempt by name).
+- Measured healthy CPU per run: html 0.02 s, int_semantics 0.014 s,
+  link_accounting 0.007 s, list_splat 0.029 s, loop_invariants 0.015 s,
+  match 0.011 s, all on the default 10 s budget. json's `dumps_cp3328` is
+  11.44 s CPU and passes, so json sizes its run budget at `RUN_CPU_S = 1200`.
+
+Verdicts, converted vs HEAD (same PASS/FAIL names in every file):
+html 4/4, int_semantics, link_accounting, list_splat and loop_invariants
+pass, json 9/10 and match 102/110 on both trees. The pre-existing failures
+are not budget-related: json `loads` (integer wrap) and match's 8
+refusal-text rows.
+
+Next step: once part1 lands, run the Done-when command. If it exits 0 and the
+verdicts above still hold, delete this doc in that commit.

@@ -55,9 +55,9 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+from exec_budget import run_captured
 FIRE = os.path.join(HERE, "fire.py")
 BUILD_TIMEOUT = 300
-RUN_TIMEOUT = 60
 BACKENDS = ("arm64", "x86_64")
 
 #: The status every bounded operation on this path leaves behind. Read out of
@@ -506,8 +506,7 @@ def build_run(tmpdir, name, source, backend):
                        timeout=BUILD_TIMEOUT, cwd=HERE)
     if r.returncode != 0:
         return ("BUILD-FAIL", (r.stderr or r.stdout), r.returncode)
-    run = subprocess.run([out], capture_output=True, text=True,
-                         timeout=RUN_TIMEOUT)
+    run = run_captured([out])
     return ("RAN", run.stdout.strip(), run.returncode, run.stderr.strip())
 
 

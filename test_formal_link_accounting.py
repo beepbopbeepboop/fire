@@ -63,7 +63,7 @@ sys.path.insert(0, REPO)
 import formal.build as B
 import formal.imports as I
 import formal.model as M
-from exec_budget import COMPILE_TIMEOUT_S, RUN_TIMEOUT_S  # per-child budgets
+from exec_budget import COMPILE_TIMEOUT_S, run_captured  # per-child budgets
 
 RESULTS = []
 
@@ -1609,8 +1609,7 @@ def test_raise_flushes_stdout():
                       f'{name} builds on {backend}', (r.stdout + r.stderr)[-300:])
                 if r.returncode != 0:
                     continue
-                run = subprocess.run([out], capture_output=True, text=True,
-                                     timeout=RUN_TIMEOUT_S)
+                run = run_captured([out])
                 check(run.stdout == 'before@@',
                       f'a `{name}` on {backend} keeps the bytes it printed '
                       f'(got {run.stdout!r})', run.stdout)

@@ -46,6 +46,8 @@ import sys
 import tempfile
 import time
 
+from exec_budget import run_captured
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
@@ -54,7 +56,6 @@ EXAMPLES = os.path.join(HERE, "formal", "loop_examples")
 BASELINE = os.path.join(HERE, "tools", "formal_loop_invariants_baseline.json")
 BACKENDS = ("arm64", "x86_64")
 BUILD_TIMEOUT = 300
-RUN_TIMEOUT = 60
 
 #: How many arguments each program takes, and the inputs the oracle runs it at.
 #: Read from the source rather than a hand-kept table, because a table of
@@ -135,8 +136,7 @@ def build(stem, out, backend, args):
 
 def run(out, backend):
     cmd = [out] if backend == "arm64" else ["arch", "-x86_64", out]
-    return subprocess.run(cmd, capture_output=True, text=True,
-                          timeout=RUN_TIMEOUT)
+    return run_captured(cmd, subject=os.path.basename(out))
 
 
 # ── 1. the oracle ────────────────────────────────────────────────────────────
