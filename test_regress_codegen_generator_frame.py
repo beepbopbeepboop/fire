@@ -143,10 +143,10 @@ def test_regression_tuple_for_target_over_literal_list_binds_per_slot():
 def test_regression_tuple_for_target_over_literal_list_matches_cpython():
     # Compile, link and run the C++-path program; its stdout must equal the
     # CPython run of the same source (name + den + base for each tuple).
-    import subprocess
     import gimple_codegen as G
     import test_gimple_generator_runner as R
-    want = subprocess.run(['python3', '-I', '-c', (
+    from exec_budget import run_captured
+    want = run_captured(['python3', '-I', '-c', (
         'class Section:\n'
         '    def __init__(self, name, n):\n'
         '        self.name = name\n'
@@ -155,10 +155,10 @@ def test_regression_tuple_for_target_over_literal_list_matches_cpython():
         '    for name, den in [(1, 2), (3, 4)]:\n'
         '        yield Section("sec", name + den + base)\n'
         'for s in iter_tables(1):\n'
-        '    print(s.n)\n')], capture_output=True, text=True, timeout=R.RUN_TIMEOUT_S).stdout
+        '    print(s.n)\n')]).stdout
     c_code, cpp = _with_cpp_coro(lambda: G.compile_to_gimple_with_cpp(TUPLE_LITERAL_SRC, do_imports=False))
     exe = R._build_generator_program_from_code(c_code, cpp)
-    got = subprocess.run([exe], capture_output=True, text=True, timeout=R.RUN_TIMEOUT_S).stdout
+    got = run_captured([exe]).stdout
     assert got == want, f'CPython {want!r}, compiled {got!r}'
 
 def test_regression_coro_cpp_list_literal_ctor_arg_brace_init():
