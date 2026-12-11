@@ -100,3 +100,21 @@ tuple unpack, and a `.get()` miss that returns the shared box.
 4. Then delete this doc in the same commit (`git rm`, then `python3 tools/dangling_doc_refs.py --ratchet`).
 
 Quick-test evidence to keep: the reference output for `digits` is `MojoList *` (the probe above).
+
+### Narrowing from source reading (2026-12-10, worker part9, no build)
+
+- `_static_arg_container` (module_gen.py ~21879) is a nested closure defined BEFORE
+  `_fn_by_name: dict = {}` is assigned (module_gen.py ~21960), and it reads `_fn_by_name` in the
+  `IdentExpr` arm. That is the closure-capture-before-assignment shape the notes warn about. It is
+  a candidate for step 2, but it does NOT explain the literal `[]` call sites: the `SetExpr`,
+  `ListExpr`/`TupleExpr` and `DictExpr` arms return before any `_fn_by_name` use. The `digits`
+  literal observations therefore come from the arms that do not touch the capture.
+- The defect is more likely in the forwarding call `digits(n // 10, acc)`. There `acc` is the
+  CALLER's own parameter, so `_static_arg_container` defers to `_param_container_types['digits']`
+  (still empty on the first pass). `_gmh_arg_scalar_type` may then give `acc` a scalar type, and if
+  `_gmh_is_noncontainer_arg` counts it, `acc` lands in `_param_noncontainer_obs` and the
+  contradiction check blocks the container. The reference avoids that only if its scalar answer
+  for `acc` is None. Check this first on the self-hosted binary: does `_param_noncontainer_obs
+  ['digits']` contain `acc` there?
+- Still unverified: none of the above has been run. Establishing it needs the self-host build
+  (`tools/selfhost_probe.py build`, about 15 min and 10 GB), which the integrator runs.
