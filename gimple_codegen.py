@@ -7069,12 +7069,15 @@ def _selfhost_load_gimplegen_class(_src_dir=None):
     compile — so parse the file directly. Cached on path+mtime.
 
     `_src_dir` (passed from `_run_pipeline`'s resolved entry-file dir) is
-    tried first: in the COMPILED binary `_SELFHOST_DIR` is the process CWD
-    (`stage2/`), not the real source dir, so the old
-    `os.path.join(_SELFHOST_DIR, ...)` did not exist and this returned
-    None."""
+    tried first, then `_SELFHOST_DIR` (the compiler's own directory). The
+    process CWD and its parent are deliberately NOT candidates: a directory
+    that happens to hold a `gimple_codegen.py` (a program's own directory, a
+    scratch copy) would otherwise be parsed as the compiler's GimpleGen
+    source. In the COMPILED binary `_SELFHOST_DIR` is the process CWD
+    (`stage2/`), but that is a property of how `_SELFHOST_DIR` is set (part2's
+    territory), not a reason to search the CWD here."""
     _p = None
-    for _cand_dir in (_src_dir, _SELFHOST_DIR, '.', '..'):
+    for _cand_dir in (_src_dir, _SELFHOST_DIR):
         if _cand_dir is None:
             continue
         _c = os.path.join(_cand_dir, 'gimple_codegen.py')
