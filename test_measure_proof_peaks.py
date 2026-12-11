@@ -205,5 +205,46 @@ class TestMeasureProofPeaksSchema(unittest.TestCase):
                 M.validate_record("wide_expr", dict(_fixture_record(), returncode=rc))
 
 
+class TestRegistrationVerdict(unittest.TestCase):
+    """The `registration:` line a measurement prints for `PROOF_MEMORY_MB`.
+
+    Bug: FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3. The record is
+    measured, but the table stays an explicit, tested decision; the harness is
+    the one place that can say what the decision IS, so a measured stem cannot
+    be committed and then silently checked at the corpus `LEAN_MEMORY_MB`.
+    """
+
+    def _line(self, stem, peak):
+        rec = _fixture_record(stem)
+        rec["peak_rss_mb"] = peak
+        return M.registration_line(stem, rec)
+
+    def test_a_fitting_peak_names_the_exact_table_entry(self):
+        # bigbody's decision line: 6554 MB fits under CEILING_MAX_MB and needs
+        # the 8192 entry; 6555 MB does not fit and must stay out of the table.
+        fits = self._line("bigbody_proof", 6554)
+        self.assertIn('PROOF_MEMORY_MB["bigbody_proof"] = 8192', fits)
+        over = self._line("bigbody_proof", 6555)
+        self.assertIn("stays out of PROOF_MEMORY_MB", over)
+        self.assertIn("needs more than CEILING_MAX_MB", over)
+
+    def test_an_unregistered_stem_is_called_out(self):
+        # A stem the table does not carry must be named as such. Use a
+        # synthetic stem, not `bigbody_proof`: this test must stay green after
+        # the record lands and the entry is registered.
+        self.assertIn("formal/lean.py currently has None",
+                      self._line("some_unmeasured_proof", 6554))
+
+    def test_an_already_registered_stem_is_not_warned_about(self):
+        # wide_recv's 6349 MB peak is the 8192 entry the table already holds.
+        line = self._line("wide_recv", 6349)
+        self.assertIn('PROOF_MEMORY_MB["wide_recv"] = 8192', line)
+        self.assertNotIn("currently has", line)
+
+    def test_a_peak_under_the_corpus_default_is_floored(self):
+        self.assertIn('PROOF_MEMORY_MB["small_proof"] = 6144',
+                      self._line("small_proof", 1))
+
+
 if __name__ == "__main__":
     unittest.main()

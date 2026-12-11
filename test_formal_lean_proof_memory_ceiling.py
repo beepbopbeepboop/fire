@@ -328,6 +328,22 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
                    L.CEILING_MARGIN, L.LEAN_MEMORY_MB))
             self.assertEqual(L.proof_memory_mb("bigbody_proof.lean"), ceiling)
 
+    def test_bigbody_registration_boundary(self):
+        """The exact peak at which `bigbody_proof`'s registration flips.
+
+        This part's whole decision is `proof_ceiling_mb(peak)`: at 6554 MB the
+        policy yields 8192, so the table must carry the entry; at 6555 MB the
+        1.25 margin pushes the needed ceiling past `CEILING_MAX_MB` and the stem
+        must stay out. Pinned here because the eventual measurement's line is
+        read off this threshold, and a change to `CEILING_MARGIN` or the
+        rounding moves it without touching the measurement. Pure Python.
+        """
+        self.assertEqual(L.proof_ceiling_mb(6554), 8192)
+        self.assertIsNone(L.proof_ceiling_mb(6555))
+        # An 8 GB memcap breach (the wrapper's own ceiling) records 8192 MB,
+        # which is already past the fit line: that outcome stays out too.
+        self.assertIsNone(L.proof_ceiling_mb(8192))
+
     def test_resolver_reads_the_table(self):
         record = self._record()
         for stem, rec in sorted(record.items()):
