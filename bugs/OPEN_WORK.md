@@ -113,7 +113,6 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/FORMAL_two_prints_extern_proof_unsolved_goal.md` | `bug-formal-two-prints-extern-proof-unsol` | `two_prints` generated proof leaves an unsolved goal (and fails its Extern check) |
 | `bugs/mid/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1.md` | `bug-mid-formal-x86-endtoend-memory-ceili-2` | FORMAL x86 endtoend memory ceiling: measure the split wide_expr text and commit its record |
 | `bugs/FORMAL_arity_two_universal_proof_is_red.md` | **unclaimed** | an arity-2 universal proof is red (the condition fact binds `n1` to nothing) |
 | `bugs/FORMAL_formal_run_nine_reds_on_master.md` | **unclaimed** | formal-run: 9 reds on master, in five unrelated clusters |
