@@ -9256,6 +9256,49 @@ def _materialize_in_tu_wrapper(gen, csn: str, w: str) -> str:
     return out
 
 
+def _struct_union_str(gen, word: str) -> str:
+    """`char *` for `str()`/`print()` of a STRUCT-UNION word: the ONE spelling
+    of "render this word as str()", shared by `_stringify_value` and
+    `_gen_print` so the two cannot disagree.
+
+    The value is `valueinfo.FLAG_STRUCT_UNION`: a RAW struct pointer of one of
+    several unrelated struct types on the arms that return one, and the SHARED
+    NONE BOX on the arm that returns `None` (`funcs_shared.returns_struct_union`
+    plus `emit_stmts`' boxed `None` arm). Which arm a given word is, is a
+    runtime fact, so the two renderers are chosen at run time:
+
+    - a BOX by its kind (`mojo_repr_boxed`, str() semantics: an unquoted str,
+      `None`, a float's spelling) -- the same helper every other boxed word is
+      printed through;
+    - anything else through this compile's own type-tag dispatch
+      (`_mojo_dispatch_repr_owned`, whose NULL arm is "None" and whose struct
+      arms are the reflected field dumps). That call is also what keeps the
+      repr cluster in the module (module_gen's `_repr_cluster_reachable`): a
+      word no other site renders statically would otherwise withdraw the
+      helpers this very call needs.
+
+    Both arms allocate: `mojo_repr_boxed` and `_mojo_dispatch_repr_owned` are
+    in `_OWNED_REPR_FNS`, so the select's result is marked fresh for the
+    consumer that frees it. `_gen_print`'s Optional-niche arm emits the same
+    three-block select by hand; this is the shared form of it.
+
+    Without the box arm the None value went through the raw pointer cast and
+    printed `<object at 0x...>`: measured on `r = node(kind)` where `node`
+    returns `Pos(1)` / `Tok('t')` / `None`, whose `str(r)` printed the struct
+    pointer's decimal on the struct arms and nothing usable on the None one
+    (`test_struct_union_with_a_none_arm_bound_locally_matches_cpython`).
+    """
+    _boxed = gen._call_expr('int', 'mojo_is_boxed', [('int64_t', word)])
+    _vp = gen._cast('void *', word)
+    _sv = gen._select_val(
+        'char *', 'int', _boxed,
+        lambda: gen._call_expr('char *', 'mojo_repr_boxed', [('int64_t', word)]),
+        lambda: gen._call_expr('char *', '_mojo_dispatch_repr_owned',
+                               [('void *', _vp)]))
+    gen._note_fresh_result(_sv)
+    return _sv
+
+
 def _stringify_value(gen, et: str, ev: str, enode=None) -> str:
     """Convert an already-lowered (type, value) pair into a `char *` per
     Python `str()` semantics. Shared by f-string interpolation, `%`
@@ -9392,6 +9435,13 @@ def _stringify_value(gen, et: str, ev: str, enode=None) -> str:
         return gen._call_expr('char *', 'mojo_bool_to_str', [('int', ev)])
     if (gimple_ctypes.TypeLattice.is_word(et) or gimple_ctypes.TypeLattice.is_c_int(et) or gimple_ctypes.TypeLattice.is_i8(et) or gimple_ctypes.TypeLattice.is_i16(et) or gimple_ctypes.TypeLattice.is_i32(et) or gimple_ctypes.TypeLattice.is_u8(et) or gimple_ctypes.TypeLattice.is_u16(et) or gimple_ctypes.TypeLattice.is_u32(et) or gimple_ctypes.TypeLattice.is_uword(et)):
         nv = gen._to_int64(et, ev)
+        # A STRUCT-UNION word (see `_struct_union_str`): a raw struct pointer or
+        # the shared None box, neither of which `mojo_str_word_fresh` can spell
+        # (it prints a pointer's decimal). Before the generic int-word arm,
+        # which would do exactly that.
+        if (gimple_ctypes.TypeLattice.is_int_word(et)
+                and gen._word_is_struct_union(_as_str(ev))):
+            return _struct_union_str(gen, nv)
         # A word that may be a box, a tagged dict-slot value, a string pointer
         # held in an int64_t, or a plain integer: str() via the runtime's
         # discriminator so kinds survive. For a plain integer it is the same
@@ -13377,6 +13427,17 @@ def _gen_print(gen, args: list, kwargs: list = None):
             continue
         if gimple_ctypes.TypeLattice.is_int_word(atype):
             _arg_node = args[_pi] if _pi < len(args) else None
+            if gen._word_is_struct_union(_as_str(aval)):
+                # A STRUCT-UNION word (see `_struct_union_str`): a raw struct
+                # pointer or the shared None box. The dyn arm below would hand
+                # the pointer to `mojo_cstr_or_int_str`, which spells a pointer
+                # as its decimal address (`print(r)` for `r = node(kind)`).
+                # Both of the helper's arms allocate, so the buffer is released
+                # with the other repr buffers after the last print.
+                _su_sv = _struct_union_str(gen, aval)
+                _owned_reprs.append(_su_sv)
+                resolved_parts.append(('char *', _su_sv))
+                continue
             if (_arg_node is not None and isinstance(_arg_node, gimple_ctypes.IdentExpr)
                     and _as_str(_arg_node.name) in mixed_value_locals(gen)):
                 # A name rebound between a container and a scalar: its word

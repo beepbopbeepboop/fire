@@ -3645,6 +3645,17 @@ def _emit_reflection_dispatch(self, parts):
         parts.append(
             (REPR_CLUSTER_DEFS_HEAD + "\n"
              "  if (!obj) return \"None\";\n"
+             # A BOX word is not a struct instance: `node(kind)` whose arms mix
+             # unrelated struct pointers AND `None` returns the shared None box
+             # on that arm, and the call path renders the result through here
+             # (emit_resolve._repr_value's STRUCT-UNION arm). Reading the box's
+             # MAGIC word as a type tag matched no case and printed
+             # `<object at 0x...>` for the None arm. `mojo_repr_box` is the
+             # repr() spelling by box kind and NULL for a non-box, so a raw
+             # struct pointer -- and every other pointer this dispatcher is
+             # asked about -- falls through to the tag switch exactly as
+             # before. `_mojo_generic_elem_repr` below asks it the same way.
+             "  { char *_bx = mojo_repr_box((int64_t)(intptr_t)obj); if (_bx) return _bx; }\n"
              "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n")
             + f"{tag_cases_repr}\n"
             + ("  return mojo_repr_obj((int64_t)(intptr_t)obj);\n"
@@ -3656,8 +3667,12 @@ def _emit_reflection_dispatch(self, parts):
                # shared arms are copied, the same remedy the dump's own
                # `_mojo_repr_none()` applies. It lives in THIS block so the
                # reachability gate withdraws it with the rest of the cluster.
+               # The box arm is `mojo_repr_box`'s result directly: every arm of
+               # that helper allocates (repr_str / repr_float / strdup / ...),
+               # which is why it is in `emit_infra._OWNED_REPR_FNS`.
                "static char * _mojo_dispatch_repr_owned (void *obj) {\n"
                "  if (!obj) return strdup(\"None\");\n"
+               "  { char *_bx = mojo_repr_box((int64_t)(intptr_t)obj); if (_bx) return _bx; }\n"
                "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n"
                + f"{tag_cases_repr}\n"
                "  return strdup(mojo_repr_obj((int64_t)(intptr_t)obj));\n"

@@ -17261,6 +17261,7 @@ def main():
                   test_repr_of_struct_union_return_results_and_their_list,
                   test_parser_shaped_node_list_none_returns_keep_struct_reprs,
                   test_struct_union_word_is_none_matches_cpython,
+                  test_struct_union_with_a_none_arm_bound_locally_matches_cpython,
                   test_untyped_dict_word_subscripted_by_a_str_key_after_a_copy,
                   test_fstring_of_a_str_slot_of_a_mixed_dict_is_not_quoted,
                   test_none_beside_a_scalar_arm_returns_the_tagged_word,
@@ -19539,6 +19540,100 @@ def main():
         print('skipped the None arm')
     if p.pick(0) is not None:
         print('kept the struct arm')
+
+main()
+""")
+
+
+def test_struct_union_with_a_none_arm_bound_locally_matches_cpython():
+    """`r = node(kind)` where `node` is a PLAIN FUNCTION whose returns mix two
+    unrelated struct types and `None`: the local is the struct-union word (a raw
+    struct pointer on the struct arms, the shared None box on the `None` arm),
+    and every renderer must see that.
+
+    The callee is in BOTH `_ret_struct_union` (two unrelated struct roots plus
+    a `None` arm) and `_ret_boxed_word_funcs` (`emit_stmts`' return handler
+    records it because the `None` arm IS a box). `_emit_call` ran both marks,
+    and the box one won the bind: the assignment took `_word_bind_box`'s
+    UNBOX path (`r = mojo_box_word (<call>)`), which turned the None box into
+    its bare 0 bits and left `r` a word with no facts, so
+
+        repr(r)   -> the struct pointer's ADDRESS (4306440848), `0` for None
+        str(r)    -> the same address
+        r == None -> False (only `is None`, which asks the box, was right)
+        [r]       -> [0] for the None arm
+
+    where CPython prints `Pos(line=1)`, `None`, True, `[None]`. The method form
+    of the same three arms kept the word (a method result never consulted the
+    boxed-word set) but still rendered its `None` arm as `<object at 0x...>`:
+    `_repr_value`'s struct-union arm dispatched the BOX through the type-tag
+    switch, which read the box header as a tag. Both halves are pinned here,
+    because the doc's `## Done when` is "the repro prints exactly what CPython
+    prints, both when the callee is a plain function and when it is a method".
+
+    The list rows are the ones `returns_struct_union` was introduced for
+    (`gimple_repr_struct_union_returns`): a union word appended to a list has
+    to render each arm by its own type."""
+    test_gimple_matches_cpython("gimple_struct_union_plus_none_local", """\
+from dataclasses import dataclass
+
+@dataclass
+class Pos:
+    line: int
+
+@dataclass
+class Tok:
+    text: str
+
+def node(kind):
+    if kind == 0:
+        return Pos(1)
+    if kind == 1:
+        return Tok('t')
+    return None
+
+def probe(kind):
+    r = node(kind)
+    print(repr(r))
+    print(r)
+    print(r is None, r is not None, r == None, r != None)
+    xs = [r]
+    print(repr(xs))
+    ys = []
+    ys.append(r)
+    print(repr(ys))
+
+class P:
+    def __init__(self):
+        self.n = 0
+    def pick(self, kind):
+        if kind == 0:
+            return Pos(1)
+        if kind == 1:
+            return Tok('t')
+        return None
+    def probe(self, kind):
+        r = self.pick(kind)
+        print(repr(r))
+        print(r)
+        print(r is None, r is not None, r == None, r != None)
+        xs = [r]
+        print(repr(xs))
+
+def main():
+    probe(0)
+    probe(1)
+    probe(2)
+    p = P()
+    p.probe(0)
+    p.probe(1)
+    p.probe(2)
+    if node(2) is None:
+        print('the None arm is None')
+    if node(0) is not None:
+        print('the struct arm is not None')
+    print(repr(node(0)))
+    print(node(1))
 
 main()
 """)

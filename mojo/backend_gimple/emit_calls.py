@@ -16580,10 +16580,30 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     # the `_return_elem_types` block just below: the callee's slot types are
     # keyed by ITS internal value, so they have to be re-keyed by this
     # result for `a, b = f()` to read slot 0 with slot 0's type.
-    if fname_raw in getattr(gen, '_ret_boxed_word_funcs', ()):
+    if (fname_raw in getattr(gen, '_ret_boxed_word_funcs', ())
+            and not (isinstance(t, str) and gen._word_is_struct_union(t))):
         # The callee returns a word of unknown kind (see emit_stmts' return
         # handler): the result carries a kind, so `is None`/print/arithmetic
         # must ask it rather than read the word's bits.
+        #
+        # NOT for a callee the block above already marked STRUCT-UNION. Both
+        # sets describe the same word for `def node(kind): ... return Pos(1) /
+        # Tok('t') / None`: the union mark is the representation (a RAW struct
+        # pointer on the struct arms, the shared None BOX on the `None` one),
+        # while `_ret_boxed_word_funcs` is only there because that `None` arm
+        # IS a box (`emit_stmts`' return handler records the function when a
+        # returned value is a box). Letting the box mark win made a bind of
+        # the call result take `_word_bind_box`'s UNBOX path --
+        # `r = mojo_box_word (<call>)` -- which turns the None box into its
+        # bare 0 bits and hands every renderer a raw pointer it spells as
+        # digits: the repro printed `4306440848` / `0` where CPython prints
+        # `Pos(line=1)` / `None`. The union mark already answers everything
+        # the box mark was for: `mark_struct_union` sets the DYN kind (so
+        # print/str/arithmetic ask the runtime), and `_lbt_boxed_none_compare`
+        # takes a struct-union word by its box kind
+        # (`valueinfo.FLAG_STRUCT_UNION`). A bind must keep the WORD, exactly
+        # as the method-call path does -- it never consulted this set, which
+        # is why the same three arms as a METHOD kept the pointer.
         gen._word_mark_boxed(t)
         gen._word_mark_maybe_none(t)
         gen._word_mark_dyn(t)
