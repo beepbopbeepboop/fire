@@ -1,3 +1,5 @@
+SPLIT: FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part2-part1
+
 # FORMAL: record the `bigbody_proof` peak with its text fingerprint (part 2-part2 of 3, measurement)
 
 Part of the split of `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2.md`.
