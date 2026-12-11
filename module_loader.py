@@ -26,6 +26,14 @@ _C_KEYWORDS = frozenset({
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
+# The compiler's own source directory, as recorded at BUILD time. Empty under
+# CPython (where `__file__` is real). The self-hosted build rewrites this one
+# line when it imports this module (`gimple_codegen.bake_build_source_dir`),
+# so the compiled binary knows where its source tree is without depending on
+# the directory it is run from. Do not reformat the line: the rewrite matches
+# it exactly and refuses to proceed if it is not found exactly once.
+BUILD_SOURCE_DIR = ''
+
 
 def compiler_source_dir(module_file: str) -> str:
     """The directory holding this compiler's own source, for the module whose
@@ -35,18 +43,25 @@ def compiler_source_dir(module_file: str) -> str:
     binary has no source location of its own -- `__file__` is the
     `<bootstrap>` placeholder in every compiled module, so `dirname(abspath(
     __file__))` answers the process CWD, and every "is this the compiler's
-    own source?" decision then depended on where the binary was run (the
-    bootstrap stages run it from `stage2/`/`stage3/`). `MOJO_HOME` is the
-    project root every runner of the binary names; it is honoured there and
-    only there, and the CWD answer stands when it is unset. ONE function, so
-    `gimple_codegen._SELFHOST_DIR` and this module's own gate cannot
-    disagree."""
-    _d = os.path.dirname(os.path.abspath(module_file))
-    if module_file == '<bootstrap>':
-        _mh = os.environ.get('MOJO_HOME', '')
-        if _mh:
-            _d = os.path.abspath(_mh)
-    return _d
+    own source?" decision then depended on where the binary was run. For
+    `<bootstrap>` the answer is, in order: `MOJO_HOME` when set (the project
+    root every runner of the binary names), else `BUILD_SOURCE_DIR` (the
+    source directory baked in at build time). The CWD is never an answer: if
+    neither is available the binary was built wrong, and this raises rather
+    than guess. ONE function, so `gimple_codegen._SELFHOST_DIR` and this
+    module's own gate cannot disagree."""
+    if module_file != '<bootstrap>':
+        return os.path.dirname(os.path.abspath(module_file))
+    _mh = os.environ.get('MOJO_HOME', '')
+    if _mh:
+        return os.path.abspath(_mh)
+    if BUILD_SOURCE_DIR:
+        return BUILD_SOURCE_DIR
+    raise RuntimeError(
+        'compiler_source_dir: this self-hosted binary has no compiler source '
+        'directory: MOJO_HOME is unset and the build recorded none '
+        '(BUILD_SOURCE_DIR is empty). Set MOJO_HOME to the project root, or '
+        'rebuild the binary from the project.')
 
 
 def _ml_parse_var_global(text: str) -> list:

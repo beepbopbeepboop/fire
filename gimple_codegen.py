@@ -449,6 +449,42 @@ if __file__ == '<bootstrap>':
     _SELFHOST_DIR = compiler_source_dir(__file__)
 
 
+_BUILD_SOURCE_DIR_LINE = "BUILD_SOURCE_DIR = ''"
+
+
+def bake_build_source_dir(source: str, path: str) -> str:
+    """Return `source` with module_loader's `BUILD_SOURCE_DIR` set to the
+    directory `path` lives in, when `path` is this compiler's own
+    `module_loader.py`; otherwise return `source` unchanged.
+
+    This is the one place the self-host build records where the compiler's
+    source tree is, so `module_loader.compiler_source_dir('<bootstrap>')` can
+    answer without depending on the process CWD. The compiler's own tree is
+    recognised by `fire_compiler.py` and `gimple_codegen.py` beside
+    `module_loader.py`. The placeholder line must occur exactly once in that
+    file: zero or several matches is a broken build, so it raises rather than
+    bake nothing or bake the wrong line. Every compile of module_loader.py
+    (CPython or self-hosted) goes through the same import read in
+    `emit_resolve._compile_imported_module`, so this is the single choke point.
+    """
+    if os.path.basename(path) != 'module_loader.py':
+        return source
+    _d = os.path.dirname(os.path.abspath(path))
+    if not (os.path.isfile(os.path.join(_d, 'fire_compiler.py'))
+            and os.path.isfile(os.path.join(_d, 'gimple_codegen.py'))):
+        return source
+    if "'" in _d or '\n' in _d:
+        raise RuntimeError('bake_build_source_dir: source directory %r cannot be '
+                           'written into a string literal' % _d)
+    _lines = source.split('\n')
+    _hits = [i for i, ln in enumerate(_lines) if ln == _BUILD_SOURCE_DIR_LINE]
+    if len(_hits) != 1:
+        raise RuntimeError('bake_build_source_dir: %s has %d %r lines, expected exactly 1'
+                           % (path, len(_hits), _BUILD_SOURCE_DIR_LINE))
+    _lines[_hits[0]] = "BUILD_SOURCE_DIR = '" + _d + "'"
+    return '\n'.join(_lines)
+
+
 def _selfhost_impl_py_files(sd: str) -> list[str]:
     """Compiler implementation sources under `sd`: root `gimple_*.py` plus
     `mojo/middle/*.py` and `mojo/backend_gimple/*.py`.
