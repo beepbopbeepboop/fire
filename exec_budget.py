@@ -51,13 +51,15 @@ suite still sizing a run with `RUN_TIMEOUT_S`.
 ## Using these
 
     from exec_budget import COMPILE_TIMEOUT_S, RUN_TIMEOUT_S
-    from exec_budget import run_program, BudgetExceeded
+    from exec_budget import run_program, run_captured, BudgetExceeded
 
 Prefer these over a literal. A literal is how this defect spread across 29
 files in the first place, and a reader has no way to tell a deliberate 5-second
 budget from a stale one.
 """
 import collections
+import os
+import subprocess
 import tempfile
 
 # A single `gcc -fgimple` over one module, or the link of the result. Measured
@@ -312,7 +314,7 @@ RunResult = collections.namedtuple('RunResult', 'rc stdout stderr')
 
 def run_program(argv, *, cpu_s: float = RUN_CPU_BUDGET_S,
                 wall_s: float = RUN_WALL_BACKSTOP_S, cwd=None, env=None,
-                on_start=None, subject: str = 'the program'):
+                pass_fds=(), on_start=None, subject: str = 'the program'):
     """Run one child program under a CPU wedge bound and a wall backstop.
 
     Raises `BudgetExceeded` naming the bound it hit; returns a `RunResult`
@@ -321,10 +323,16 @@ def run_program(argv, *, cpu_s: float = RUN_CPU_BUDGET_S,
     running (the kill is `tools.procrun.kill_group`, the tree kill the suite
     uses everywhere).
 
-    `on_start(pid)` is called with the live pid, which is what lets a test put
-    the child into a state the bound must tolerate (a stopped process is the
-    starved case made deterministic). `stdin` is `/dev/null`: a test image must
-    not wait on a terminal.
+    `pass_fds` is forwarded to `Popen`: a child that reads a socket the parent
+    created must be handed that fd, and the fd number is what the program's
+    source embeds.
+
+    `on_start(pid)` runs once the child is live and BEFORE it is waited on,
+    which is what lets a test act on the child mid-run: stall it (a stopped
+    process is the starved case made deterministic), or make a delayed write
+    to a pipe the child is blocked on. If it raises, the child is killed
+    rather than left running. `stdin` is `/dev/null`: a test image must not
+    wait on a terminal.
     """
     import signal
     import subprocess
@@ -335,9 +343,15 @@ def run_program(argv, *, cpu_s: float = RUN_CPU_BUDGET_S,
         proc = subprocess.Popen(
             [str(a) for a in argv], cwd=cwd, env=env,
             stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+            pass_fds=tuple(pass_fds),
             start_new_session=True, preexec_fn=_cpu_budget(cpu_s))
         if on_start:
-            on_start(proc.pid)
+            try:
+                on_start(proc.pid)
+            except BaseException:
+                procrun.kill_group(proc)
+                proc.wait()
+                raise
         try:
             rc = proc.wait(timeout=wall_s)
             # The rlimit fires INSIDE the child, so a wedge can arrive here as
@@ -375,3 +389,157 @@ def run_program(argv, *, cpu_s: float = RUN_CPU_BUDGET_S,
 def _stderr_tail(stderr, limit: int = 300) -> str:
     text = (stderr or b'').decode('utf-8', 'replace').strip()
     return text[-limit:]
+
+
+def run_captured(argv, *, env=None, cwd=None, cpu_s: float = RUN_CPU_BUDGET_S,
+                 wall_s: float = RUN_WALL_BACKSTOP_S, subject=None,
+                 text: bool = True):
+    """`subprocess.run(..., capture_output=True, text=True)` under the CPU bound.
+
+    The shape a test file's run sites read is a `subprocess.CompletedProcess`,
+    so this is the one place that builds it: a suite that wants a run bounded by
+    `run_program` gets the same return value it had from `subprocess.run`, and
+    only the bound changes. `text=False` keeps the streams as BYTES, the same
+    way `subprocess.run(text=False)` does: a row that decodes a stream itself
+    (to prove a refusal's bytes are valid UTF-8, say) cannot be handed text
+    that was decoded with replacement characters, because the replacement is
+    exactly what it is checking for. A `BudgetExceeded` (a wedge, or a wall
+    backstop) propagates to the caller rather than being reported as an exit
+    status.
+    """
+    if subject is None:
+        subject = os.path.basename(str(argv[0]))
+    res = run_program(argv, env=env, cwd=cwd, cpu_s=cpu_s, wall_s=wall_s,
+                      subject=subject)
+    out, err = res.stdout, res.stderr
+    if text:
+        out = out.decode('utf-8', 'replace')
+        err = err.decode('utf-8', 'replace')
+    return subprocess.CompletedProcess([str(a) for a in argv], res.rc, out, err)
+
+
+# The names a compile or link budget is passed under. A `timeout=` keyword that
+# names one of these is a compile, not a run, and is exempt from the run pin.
+# `SWEEP_TIMEOUT_S` is here for the same reason: it bounds a whole-tree compile
+# (the stdlib sweep), so it is a compile budget whatever a particular call site
+# compiled.
+NON_RUN_BUDGET_NAMES = frozenset(("COMPILE_TIMEOUT_S", "BUILD_TIMEOUT",
+                                  "LINK_TIMEOUT_S", "SWEEP_TIMEOUT_S"))
+
+# The names a RUN budget is passed under. These are what the tree-wide pin
+# tracks (`--census --run-budget`): the budget's NAME is the file's statement
+# that the child is a program, so a site that carries one is a run site without
+# needing a subprocess-vs-wait classifier. Sites that spell their budget as a
+# number instead are `test_suite.py`'s `STALE_PER_CHILD_BUDGETS` ratchet's.
+RUN_BUDGET_NAMES = frozenset(("RUN_TIMEOUT_S", "RUN_TIMEOUT", "EXE_TIMEOUT_S"))
+
+
+def _budget_name(value):
+    """The budget's name: `X` for a bare name, `X` for `mod.X`, else None."""
+    import ast
+    if isinstance(value, ast.Name):
+        return value.id
+    if isinstance(value, ast.Attribute):
+        return value.attr
+    return None
+
+
+def wall_timeout_sites(tree, exempt=NON_RUN_BUDGET_NAMES):
+    """`(line, called-name, budget)` for every call passing a wall `timeout=`.
+
+    The shared AST half of the per-file pins (`test_*.py`'s
+    `test_every_run_is_cpu_bounded`): a call whose `timeout=` value is a bare
+    name in `exempt` is a compile or link budget and is not counted; any other
+    `timeout=` is a wall-clock bound on something, and a run that must not be
+    bounded by a wall clock belongs under `run_program`. Walks the parsed tree,
+    so it cannot drift from the call sites it pins.
+
+    `wall_timeout_lines` is the pinned shape; this one carries the called name
+    and the budget spelling for `--census`, which has to tell a run
+    (`subprocess.run`) apart from a wait (`lock.acquire`) without a second walk.
+
+    The budget is matched by its LAST name component, so `BUILD_TIMEOUT` and
+    `J.BUILD_TIMEOUT` (a constant imported as a module attribute) are the same
+    budget: a compile spelled through a module is exempt like one spelled bare.
+    """
+    import ast
+    found = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        for kw in node.keywords:
+            if kw.arg != "timeout":
+                continue
+            if _budget_name(kw.value) in exempt:
+                continue
+            found.append((node.lineno, ast.unparse(node.func),
+                          ast.unparse(kw.value)))
+    return sorted(found)
+
+
+def wall_timeout_lines(tree, exempt=NON_RUN_BUDGET_NAMES):
+    """Line numbers of every call in `tree` that passes a wall `timeout=` keyword."""
+    return sorted({line for line, _call, _budget
+                   in wall_timeout_sites(tree, exempt)})
+
+
+def main(argv=None):
+    """The census the wall-budget campaign is worked from.
+
+    `python3 exec_budget.py --census` lists every `test_*.py` at the tree root
+    and `tools/*.py` whose AST still carries a wall `timeout=`, with the count
+    and the `--sites` spelling of each call, largest first. The campaign's own
+    next step (convert the next suite) starts by reading the top of this list,
+    and every previous round re-derived it by hand -- with three different
+    answers, because the definition kept being restated instead of reused.
+
+    `--run-budget` narrows it to the sites whose budget is named in
+    `RUN_BUDGET_NAMES`, which is the tree-wide pin's definition: the rest of the
+    list is compile budgets (exempt by name), job timeouts and waits, and those
+    are wall clocks on purpose.
+    """
+    import argparse
+    import ast
+    import glob
+    import warnings
+
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--census", action="store_true",
+                    help="wall `timeout=` call sites left in the tree")
+    ap.add_argument("--run-budget", action="store_true",
+                    help="with --census, only sites whose budget is a RUN budget")
+    ap.add_argument("--sites", action="store_true",
+                    help="with --census, name each call and its budget")
+    args = ap.parse_args(argv)
+    if not args.census:
+        ap.error("nothing to do: pass --census")
+
+    rows = []
+    for path in sorted(glob.glob("test_*.py") + glob.glob("tools/*.py")):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                with warnings.catch_warnings():
+                    # A docstring with a `\`` escape in it is the file's
+                    # business; the census only wants the call sites.
+                    warnings.simplefilter("ignore", SyntaxWarning)
+                    tree = ast.parse(f.read(), filename=path)
+        except (OSError, SyntaxError):
+            continue
+        sites = wall_timeout_sites(tree)
+        if args.run_budget:
+            sites = [s for s in sites if s[2].split(".")[-1] in RUN_BUDGET_NAMES]
+        if sites:
+            rows.append((path, sites))
+    rows.sort(key=lambda r: (-len(r[1]), r[0]))
+    for path, sites in rows:
+        print(f"{len(sites):4d}  {path}")
+        if args.sites:
+            for line, call, budget in sites:
+                print(f"        line {line}: {call}(timeout={budget})")
+    print(f"\n{sum(len(s) for _p, s in rows)} wall `timeout=` site(s) in "
+          f"{len(rows)} file(s)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

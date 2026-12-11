@@ -77,6 +77,7 @@ decision rather than an accident.
 
 Run:  python3 test_string_literal_lexing.py [-v]
 """
+import ast
 import os
 import platform
 import subprocess
@@ -88,10 +89,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import fire_compiler as F  # noqa: E402
+# A RUN is bounded by CPU time, not a wall clock, so a loaded gate cannot fail
+# it as a compiler bug: see `exec_budget.py`'s section "the RUN bound that load
+# cannot reach" and `bugs/mid/GATE_run_wall_budget_still_load_reachable.md`.
+from exec_budget import run_captured, wall_timeout_lines  # noqa: E402
 
 FIRE = os.path.join(HERE, "fire.py")
 BUILD_TIMEOUT = 180
-RUN_TIMEOUT = 60
 
 Q3 = '"' * 3          # a triple-quote run
 SQ3 = "'" * 3
@@ -918,6 +922,24 @@ def check_refusal_message(verbose):
     return False, "an unterminated triple-quoted literal was accepted"
 
 
+def check_every_run_is_cpu_bounded(verbose):
+    """No run in this file is bounded by a wall clock.
+
+    Regression pin for `bugs/mid/GATE_run_wall_budget_still_load_reachable.md`: the
+    arm64 image and the CPython cross-check were `timeout=RUN_TIMEOUT`, a wall
+    clock a loaded gate reads as a compile bug. The shared AST walk over this
+    file must find no wall `timeout=` on a call (the build budget is exempt).
+    """
+    with open(os.path.abspath(__file__)) as f:
+        wall = wall_timeout_lines(ast.parse(f.read()))
+    if wall:
+        return False, (f"wall-clock timeout= on a run at line(s) {wall}; a run "
+                       f"must go through exec_budget.run_captured (CPU-bounded)")
+    if verbose:
+        print("  run bound    every run is CPU-bounded")
+    return True, ""
+
+
 def run_end_to_end(verbose):
     """Build an arm64 image, RUN it, and compare with CPython on the same text.
 
@@ -1076,8 +1098,7 @@ def run_end_to_end(verbose):
                     f"{name}: the build refused a program of valid literals: "
                     f"{(p.stderr or p.stdout).strip()[-400:]}")
                 continue
-            r = subprocess.run([out], capture_output=True, text=True,
-                               timeout=RUN_TIMEOUT)
+            r = run_captured([out])
             if r.returncode != want_exit or r.stdout != want_stdout:
                 failures.append(
                     f"{name}: the arm64 image exited {r.returncode} and printed "
@@ -1087,8 +1108,7 @@ def run_end_to_end(verbose):
                 pysrc = os.path.join(tmp, name + ".py")
                 with open(pysrc, "w") as f:
                     f.write(py_text)
-                c = subprocess.run([sys.executable, pysrc], capture_output=True,
-                                   text=True, timeout=RUN_TIMEOUT)
+                c = run_captured([sys.executable, pysrc])
                 if c.returncode != r.returncode or c.stdout != r.stdout:
                     failures.append(
                         f"{name}: the arm64 image printed {r.stdout!r} and exited "
@@ -1232,11 +1252,14 @@ def main(argv):
     ok, why = check_multiline_fstring_line_numbers(verbose)
     if not ok:
         failures.append(why)
+    ok, why = check_every_run_is_cpu_bounded(verbose)
+    if not ok:
+        failures.append(why)
     ok, why = run_end_to_end(verbose)
     if not ok:
         failures.append(why)
 
-    total = len(LITERALS) + len(PROGRAMS) + len(CONTINUATIONS) + 7
+    total = len(LITERALS) + len(PROGRAMS) + len(CONTINUATIONS) + 8
     print()
     if failures:
         for f in failures:

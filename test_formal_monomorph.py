@@ -53,6 +53,7 @@ Invoked directly:
     python3 test_formal_monomorph.py [-v]
 """
 import argparse
+import ast
 import json
 import os
 import platform
@@ -67,11 +68,13 @@ sys.path.insert(0, HERE)
 from test_formal_dylib import TestFailure, check, run_fire   # noqa: E402
 import test_formal_imports as FI                               # noqa: E402
 from test_formal_imports import _Skip, fresh_cas, write_tree  # noqa: E402
+from exec_budget import run_captured, wall_timeout_lines  # noqa: E402
 
 FIRE = os.path.join(HERE, "fire.py")
 ARCHES = ("arm64", "x86_64")
+# A compile is a wall budget on purpose; every child RUN goes through
+# exec_budget.run_captured (CPU-bounded), so no run is cut by machine load.
 BUILD_TIMEOUT = 600
-RUN_TIMEOUT = 120
 
 
 # ── the library, and the program that applies it ───────────────────────────
@@ -204,13 +207,11 @@ def run_pair_case(tmpdir, arch, name, lib, prog, cpython, expect_ok=True,
     py = os.path.join(root, "main.py")
     with open(py, "w") as f:
         f.write(cpython + "\nmain()\n")
-    ref = subprocess.run([sys.executable, py], capture_output=True, text=True,
-                         timeout=RUN_TIMEOUT)
+    ref = run_captured([sys.executable, py])
     check(ref.returncode == 0,
           f"the CPython reference itself failed (exit {ref.returncode}): "
           f"{ref.stderr.strip()[-300:]}")
-    run = subprocess.run([out], capture_output=True, text=True,
-                         timeout=RUN_TIMEOUT)
+    run = run_captured([out])
     check(run.stdout == ref.stdout,
           f"[{arch}] printed {run.stdout!r}, CPython printed {ref.stdout!r}")
     check(run.returncode == 0,
@@ -1293,9 +1294,7 @@ def test_an_instantiation_agrees_with_the_concrete_struct_of_the_same_shape(
              "    var a = PairInt()\n"
              "    a.first = 14\n"
              "    print(a.scaled())\n"))
-        run = subprocess.run([os.path.join(root, f"main.{arch}.aout")],
-                             capture_output=True, text=True,
-                             timeout=RUN_TIMEOUT)
+        run = run_captured([os.path.join(root, f"main.{arch}.aout")])
         check(run.stdout == got,
               f"[{arch}] the instantiation printed {got!r} and the hand-written "
               f"struct printed {run.stdout!r} — `Pair_Int` is not `Pair[T]` "
@@ -4646,7 +4645,24 @@ def test_a_callees_own_parameter_is_not_an_inference(tmpdir):
               f"[{arch}] expected a refusal for callee's own parameter: "
               f"{text.strip()[-600:]}")
 
+def test_every_run_is_cpu_bounded(tmpdir):
+    """Every child run in this file is bounded by CPU time, not wall clock.
+
+    Regression pin for bugs/mid/GATE_run_wall_budget_still_load_reachable.md: a wall
+    `timeout=` on a run reads a loaded machine as a compile bug. Reads this
+    file's own AST, so it cannot drift from the call sites it pins. The compile
+    budget (`BUILD_TIMEOUT`) is exempt: a compile is a wall budget on purpose.
+    """
+    with open(os.path.abspath(__file__)) as f:
+        wall_runs = wall_timeout_lines(ast.parse(f.read()))
+    check(not wall_runs,
+          f"wall-clock timeout= on a call at line(s) {wall_runs}; route the "
+          f"run through exec_budget.run_captured")
+
+
 TESTS = [
+    ("every child run is CPU-bounded, not wall-clock",
+     test_every_run_is_cpu_bounded),
     ("a generic struct template is instantiated at the importer's type",
      test_a_generic_struct_template_is_instantiated_at_the_importers_type),
     ("a generic function template is instantiated too",

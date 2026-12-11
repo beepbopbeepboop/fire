@@ -16,6 +16,7 @@ as the hashed inputs — the sweep's verdict is a function of all of those, so a
 cached result from a different set would be a different answer.
 """
 import argparse
+import ast
 import io
 import os
 import re
@@ -38,12 +39,15 @@ from formal import macho_linker as ML
 import formal_sweep_parity as P
 import formal_sweep_rounds as R
 import procrun
-# The per-child wall clocks below are `exec_budget`'s, not literals: a literal
-# is how a budget sized for "much more than a tiny program needs" spread across
-# 58 files and then fired on a loaded machine, where a timeout inside a test file
-# is reported as an ordinary FAIL — that is, as a sweep bug. Every site is
-# classified at the call, and the two that are NOT a child budget say so.
-from exec_budget import COMPILE_TIMEOUT_S, RUN_TIMEOUT_S
+# A RUN of a compiled image (or of codesign on one) is bounded by CPU time via
+# `exec_budget.run_captured`, not a wall clock: a wall timeout on a run fired on
+# a loaded machine and was reported as an ordinary FAIL, which is a sweep bug
+# only by accident. A COMPILE keeps its wall budget on purpose (gcc cannot be
+# CPU-starved into a wedge). Every remaining wall `timeout=` is classified at
+# the call, and the two that are NOT a child budget say so.
+# Pinned by `TestRunsAreCpuBounded` below.
+from exec_budget import (COMPILE_TIMEOUT_S, NON_RUN_BUDGET_NAMES, run_captured,
+                         wall_timeout_lines)
 
 #: How long this process waits for a memcap wrapper it has just SIGTERMed, and
 #: then for its corpse. NOT a per-child budget: `exec_budget`'s three constants
@@ -617,10 +621,8 @@ class TestDyldProbe(unittest.TestCase):
         # it is the cheapest child in this file, not because it is a run of
         # compiled Mojo; a comment here because the two are the same number and
         # a reader should not have to guess which one this is.
-        self.subprocess.run(["codesign", "-s", "-", out],
-                            capture_output=True, timeout=RUN_TIMEOUT_S)
-        p = self.subprocess.run([out], capture_output=True, text=True,
-                                timeout=RUN_TIMEOUT_S)
+        run_captured(["codesign", "-s", "-", out], text=False)
+        p = run_captured([out])
         err = (p.stderr or "").strip().splitlines()
         return p.returncode, (err[0] if err else "")
 
@@ -3030,8 +3032,7 @@ class TestLibSystemBindSpelling(unittest.TestCase):
         if (arch == "x86_64" and S._host_arch_name() == "arm64"
                 and sys.platform == "darwin"):
             argv = ["arch", "-x86_64", out]
-        p = self.subprocess.run(argv, capture_output=True, text=True,
-                                timeout=RUN_TIMEOUT_S)
+        p = run_captured(argv)
         err = (p.stderr or "").strip().splitlines()
         return p.returncode, (err[0] if err else "")
 
@@ -3444,6 +3445,32 @@ class TestRoundOverRound(unittest.TestCase):
             sum(data["where_they_came_from"]
                 ["string composition: nothing to compose into"].values()),
             69)
+
+
+class TestRunsAreCpuBounded(unittest.TestCase):
+    """Every child RUN in this file is bounded by CPU time, not a wall clock.
+
+    Regression pin for bugs/mid/GATE_run_wall_budget_still_load_reachable.md: a wall
+    `timeout=` on a run reads a loaded machine as a verdict on the image. Reads
+    this file's own AST, so it cannot drift from the call sites it pins. The
+    compile budget (`COMPILE_TIMEOUT_S`) is exempt: a compile is a wall budget
+    on purpose, and `wall_timeout_lines` is the shared walk every per-file pin
+    uses. So are the two SIGTERM waits (`SIGTERM_DRAIN_S`, `SIGTERM_REAP_S`):
+    they bound a `communicate()` on a memcap wrapper this process has already
+    signalled, not a run of a program, and the file says so where they are
+    declared.
+    """
+
+    def test_every_run_is_cpu_bounded(self):
+        with open(os.path.abspath(__file__)) as f:
+            wall_runs = wall_timeout_lines(
+                ast.parse(f.read()),
+                exempt=NON_RUN_BUDGET_NAMES | {"SIGTERM_DRAIN_S",
+                                               "SIGTERM_REAP_S"})
+        self.assertEqual(
+            wall_runs, [],
+            f"wall-clock timeout= on a call at line(s) {wall_runs}; route the "
+            "run through exec_budget.run_captured")
 
 
 if __name__ == "__main__":

@@ -11,7 +11,8 @@ import sys
 import subprocess
 import tempfile
 from build_config import find_gcc
-from exec_budget import (COMPILE_TIMEOUT_S, BudgetExceeded, run_program)
+from exec_budget import (COMPILE_TIMEOUT_S, BudgetExceeded, run_captured,
+                         run_program)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -337,11 +338,12 @@ def main() -> Int:
         must_not_contain="FAILURE",
     )
 
-    # 18-21. The bounds the corpus above runs UNDER (the 8676ef1bd6 gate red).
+    # 18-22. The bounds the corpus above runs UNDER (the 8676ef1bd6 gate red).
     # These are about the harness, not the codegen: a loaded machine must not be
     # able to turn a healthy image into a failure, a spinning image must still
     # be caught, a child that consumes no CPU at all must not hold the job open,
-    # and the capture semantics the cases above rely on must stay separate.
+    # the capture semantics the cases above rely on must stay separate, and the
+    # drop-in a converted suite calls must hand back exactly those semantics.
     _harness_case("budget_starved_child_is_not_a_wedge",
                   _starved_child_is_not_a_wedge)
     _harness_case("budget_spinning_child_is_a_wedge",
@@ -350,6 +352,8 @@ def main() -> Int:
                   _blocked_child_hits_the_wall_backstop)
     _harness_case("budget_exit_status_and_streams_are_separate",
                   _exit_status_and_streams_are_separate)
+    _harness_case("budget_run_captured_returns_the_subprocess_shape",
+                  _run_captured_returns_the_subprocess_shape)
 
 
 def _harness_case(name, fn):
@@ -449,6 +453,28 @@ def _exit_status_and_streams_are_separate():
     assert r.rc == 7, f'expected exit 7, got {r.rc}'
     assert r.stdout == b'out\n', r.stdout
     assert r.stderr == b'err\n', r.stderr
+
+
+def _run_captured_returns_the_subprocess_shape():
+    """`run_captured` is the drop-in a converted suite's run sites call.
+
+    It has to hand back exactly the shape (and the stream policy) a
+    `subprocess.run(..., capture_output=True, timeout=...)` call site read,
+    because the conversion is only a change of BOUND: `text=True` is `str`,
+    `text=False` is BYTES, and the bytes one matters -- a row that decodes a
+    refusal itself is checking the bytes, so a replacement character from an
+    eager decode would satisfy exactly the assertion the row exists to make.
+    """
+    r = run_captured([sys.executable, '-c',
+                      'import sys; print("out"); print("err", file=sys.stderr);'
+                      ' sys.exit(7)'])
+    assert r.returncode == 7, f'expected exit 7, got {r.returncode}'
+    assert r.stdout == 'out\n', repr(r.stdout)
+    assert r.stderr == 'err\n', repr(r.stderr)
+    b = run_captured([sys.executable, '-c', 'print("h\u00e9llo")'], text=False)
+    assert b.returncode == 0, f'expected exit 0, got {b.returncode}'
+    assert isinstance(b.stdout, bytes), f'text=False returned {type(b.stdout)}'
+    assert b.stdout == 'h\u00e9llo\n'.encode(), b.stdout
 
 
 def main():
