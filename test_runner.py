@@ -354,6 +354,45 @@ def main() -> Int:
                   _exit_status_and_streams_are_separate)
     _harness_case("budget_run_captured_returns_the_subprocess_shape",
                   _run_captured_returns_the_subprocess_shape)
+    _harness_case("budget_converted_formal_files_have_no_wall_run_site",
+                  _converted_formal_files_have_no_wall_run_site)
+
+
+# The formal test files whose run sites are converted to `run_captured`
+# (GATE_run_wall_budget_still_load_reachable-part17). A child run in any of them
+# bounded by a wall `timeout=` reads a loaded machine as a compile bug.
+_CONVERTED_FORMAL_FILES = (
+    'test_formal_metamorph.py',
+    'test_formal_mlir_precedence.py',
+    'test_formal_peephole.py',
+    'test_formal_platform.py',
+    'test_formal_posixpath.py',
+    'test_formal_random.py',
+    'test_formal_reproducible.py',
+)
+
+
+def _converted_formal_files_have_no_wall_run_site():
+    """No run in the converted formal files is bounded by a wall clock.
+
+    The same AST definition `exec_budget.py` uses for its census
+    (`RUN_BUDGET_NAMES`, via `wall_timeout_sites`), so this cannot drift from
+    what the campaign counts. Compile and link budgets are exempt by name, and a
+    non-run wait (`p.wait(timeout=SPINNER_REAP_S)`) is not a run budget, so
+    neither is reported.
+    """
+    import ast
+    from exec_budget import RUN_BUDGET_NAMES, wall_timeout_sites
+    found = {}
+    for name in _CONVERTED_FORMAL_FILES:
+        with open(os.path.join(HERE, name), encoding='utf-8') as f:
+            tree = ast.parse(f.read(), filename=name)
+        sites = [s for s in wall_timeout_sites(tree)
+                 if s[2].split('.')[-1] in RUN_BUDGET_NAMES]
+        if sites:
+            found[name] = [f'line {line}: {call}(timeout={budget})'
+                           for line, call, budget in sites]
+    assert not found, f'wall-clock run budget left in: {found}'
 
 
 def _harness_case(name, fn):
