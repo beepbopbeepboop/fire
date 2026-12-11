@@ -3887,7 +3887,16 @@ def _emit_call(gen, ret_type: str, result_var: str, fname: str, arg_pairs: list[
     # If function takes *args, pack variadic args into a MojoList*
     # '...' = free function varargs (pack all args)
     # [type, '...'] = method varargs (keep leading non-varargs args, pack rest)
-    if param_types and param_types[-1] == '...':
+    # A `*args` tuple the spread binder already built (`_mark_prepacked_
+    # varargs`) IS the vararg pack: the binder answers the callee's complete
+    # argument list, so its tail pair passes through as the packed slot
+    # instead of being wrapped into a one-element list.
+    if (param_types and param_types[-1] == '...'
+            and len(arg_pairs) == len(param_types)
+            and ggc._is_prepacked_varargs(gen, arg_pairs[-1][1])):
+        arg_pairs = list(arg_pairs[:-1]) + [('MojoList *', _as_str(arg_pairs[-1][1]))]
+        param_types = list(param_types[:-1]) + ['MojoList *']
+    elif param_types and param_types[-1] == '...':
         # Find how many leading args to keep (everything before the '...')
         n_fixed = len(param_types) - 1
         fixed_pairs = arg_pairs[:n_fixed]
