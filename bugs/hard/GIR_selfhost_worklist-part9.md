@@ -1,4 +1,4 @@
-SPLIT: GIR_selfhost_worklist-part9-part1 (landed: `_param_ctype` takes the unanimous call-site container kind at the default; quick test `test_gir_selfhost_worklist_part9_part1.py`). The other half, the fast reference-path oracle for these two programs, landed as `test_gir_selfhost_worklist_part9_part2.py` (its bug doc was deleted with that commit).
+SPLIT: GIR_selfhost_worklist-part9-part3 (parts 1 and 2 landed earlier: `_param_ctype` call-site container kind, `42900519d`; reference-path oracle, `8d81be0ff`; their bug docs were deleted with those commits)
 
 # GIR self-host worklist part 9: an untyped `acc` parameter is given `int64_t`
 
