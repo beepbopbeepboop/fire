@@ -2498,20 +2498,8 @@ def analyze_exc_bindings(fn: N.FunctionDef) -> set:
     return out
 
 
-def exc_handler_key(handler) -> str:
-    """The identity of one handler in `analyze_bare_exc_handlers`'s result.
-
-    Its source position, not `id(handler)`: an `id()`-keyed set is unreliable
-    in the self-hosted compiler (the compiled binary's object ids do not
-    survive the set's round trip through the frame), so the nameless-handler
-    free silently stopped firing there (funcs/20: `except StopIteration:`
-    lost its `mojo_exc_free`). Two `except` clauses never share a position.
-    The parser records it (`ExceptHandler.line/col`)."""
-    return f'{handler.line}:{handler.col}'
-
-
 def analyze_bare_exc_handlers(fn: N.FunctionDef) -> set:
-    """The `exc_handler_key`s of `fn`'s own-scope handlers that bind NO name -- a bare
+    """The `id()`s of `fn`'s own-scope handlers that bind NO name -- a bare
     `except:` or a typed `except ValueError:` with no `as` -- whose caught
     exception object codegen may free at the handler's fall-through exit.
 
@@ -2536,7 +2524,7 @@ def analyze_bare_exc_handlers(fn: N.FunctionDef) -> set:
     out = set()
     for h in handlers:
         if not _exc_candidate_name(h):
-            out.add(exc_handler_key(h))
+            out.add(id(h))
     return out
 
 

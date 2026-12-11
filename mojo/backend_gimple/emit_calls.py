@@ -3460,25 +3460,9 @@ def _lc_sum(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
 
 
 def _lc_sum_one(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
-    """The total of `sum(x)`'s first argument.
-
-    A fresh LIST operand (`sum([1, 2])`, `sum(s.split(","))`) is released
-    after the total: `mojo_sum` and its word/double variants read the slots and
-    keep neither the list nor its elements, so the temp is dead once the call
-    has returned. An operand that `_materialize_as_list` rebuilt (a set, a
-    dict, a generator) is not released here: the rebuilt list is not the fresh
-    value, and its source is left as it was."""
+    """The total of `sum(x)`'s first argument."""
     at, av = gen.lower_expr(node.args[0])
     _refuse_namedtuple_tuple_use(gen, at, 'calling sum on')
-    if gimple_ctypes.TypeLattice.is_bytes(at) or not gimple_ctypes.TypeLattice.is_list(at):
-        return _lc_sum_total(gen, at, av)
-    total = _lc_sum_total(gen, at, av)
-    ginf.free_fresh_read_operand(gen, node.args[0], at, av)
-    return total
-
-
-def _lc_sum_total(gen, at: str, av: str) -> tuple[str, str]:
-    """The total of an already-lowered `sum` operand `av` of C type `at`."""
     # `sum(a_dict)`/`sum(a_set)` of numbers is real Python, and even a
     # genuinely-untyped boxed handle deserves the same runtime guard —
     # DESIGN.html R1/R5, shares _materialize_as_list. mojo_sum/_double
@@ -5606,12 +5590,7 @@ def _lc_repr_arm(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # The operand NODE as well as its lowered type: a bool's C type here
     # is a plain `int`, so `repr(b)` for a `b = True` printed `1` unless
     # the node is consulted too (see is_python_bool_expr).
-    rtext = gen._repr_value(rat, rav, node.args[0])
-    # The repr reads its operand and keeps nothing of it (the result is a
-    # new string), so a fresh operand (`repr(s[1:4])`, `repr(s.split(","))`)
-    # is released behind that read.
-    ginf.free_fresh_read_operand(gen, node.args[0], rat, rav)
-    return 'char *', rtext
+    return 'char *', gen._repr_value(rat, rav, node.args[0])
 
 
 def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
@@ -9688,7 +9667,6 @@ def _lower_builtin_sorted(gen, node: gimple_ctypes.CallExpr,
     # `_resolve_container_kind`), and every dispatch below asks about the
     # KIND.
     at, av = _resolve_container_kind(gen, at, av)
-    _src_at, _src_av = at, av
     # Dispatch on the container type so `sorted(...)` matches Python's
     # semantics instead of running mojo_sorted's generic int64 payload
     # bubble-sort over the wrong layout (a MojoSet has a completely
@@ -9797,16 +9775,6 @@ def _lower_builtin_sorted(gen, node: gimple_ctypes.CallExpr,
     # propagation the keyed path above does. Carrying the value half alone
     # would re-create the str-keyed misread of a tuple/bool key slot.
     ginf.carry_dict_items_pair_shape(gen, t, av)
-    # The list branches above all COPY the operand (`mojo_list_copy` inside
-    # every sorter) and return the copy, so a fresh operand is dead once the
-    # sort has returned: release its slot array behind the call. A list that
-    # OWNS its strings is left alone -- the copy shares them, and the
-    # owned-strings free would dangle the result's elements. An operand that
-    # `_materialize_as_list` rebuilt is not the fresh value, so it is skipped
-    # too (`av` moved off `_src_av`).
-    if (gimple_ctypes.TypeLattice.is_list(at) and av == _src_av
-            and av not in gen._owned_str_elem_vals):
-        ginf.free_fresh_read_operand(gen, arg0, _src_at, av)
     return 'MojoList *', t
 
 
@@ -15152,21 +15120,6 @@ def _sole_local_def_symbol(gen, fname_raw: str):
     return _as_str(_sym) if _sym else None
 
 
-def _free_fresh_args_of_local_call(gen, fname_raw: str, fname, node, arg_pairs) -> None:
-    """After a call to THIS unit's single local definition, free the fresh
-    arguments whose parameters that definition does not let escape (see
-    `ginf.free_fresh_nonescaping_call_args`). Resolved by the same symbol
-    the call emitted, so a call that names some other function (an import,
-    a homonym, a builtin route) is never judged against this definition."""
-    _sole = _sole_local_def_symbol(gen, fname_raw)
-    if _sole is None or _sole != _as_str(fname):
-        return
-    _nodes = (getattr(gen, '_local_def_overloads', None) or {}).get(fname_raw)
-    if not _nodes:
-        return
-    ginf.free_fresh_nonescaping_call_args(gen, _nodes[0], node, arg_pairs)
-
-
 def _imported_overload_home_module(gen, fname_raw: str):
     """The ABSOLUTE module that DEFINES the overloads a `from <module> import <fname_raw>`
     statement of this module names (a relative import such as `from ._macos import f` is
@@ -16511,26 +16464,13 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
             return '_Bool', gen._new_val('_Bool', '0')
         _arm_r = _lnc_bool(gen, arg_pairs)
         if _arm_r:
-            # `bool(<fresh>)` keeps only the bool: `_lnc_bool` just emitted
-            # the container-len / string-truthiness read (or the dyn-word
-            # test), behind which a fresh operand temp is freed. Judged on
-            # the ORIGINAL argument node, so the `_truthy_operand` rewrite
-            # of an `and`/`or` argument -- whose arg_pairs hold the joined
-            # bool temp, never credited fresh -- cannot free a value the
-            # rewrite selected as its result.
-            _bt0, _bv0 = arg_pairs[0]
-            ginf.free_fresh_read_operand(
-                gen, node.args[0] if node.args else None, _bt0, _bv0)
             return _arm_r
 
     if gimple_ctypes.TypeLattice.is_void(ret_type):
-        _void_res = gen._void_call(fname, arg_pairs)
-        _free_fresh_args_of_local_call(gen, fname_raw, fname, node, arg_pairs)
-        return _void_res
+        return gen._void_call(fname, arg_pairs)
     # `node.args` positionally, so an argument coercion can tell what each
     # argument MEANT (see `_emit_call`'s `arg_nodes`).
     t = gen._call_expr(ret_type, fname, arg_pairs, node.args)
-    _free_fresh_args_of_local_call(gen, fname_raw, fname, node, arg_pairs)
     # A mixed-return callee returns the TAGGED WORD
     # (`module_gen._ret_may_hold_mixed`). Every piece of bookkeeping below is
     # about ONE container shape, and this result has none: it may be a float
@@ -18385,13 +18325,8 @@ def _lower_subscript(gen, node: gimple_ctypes.SubscriptExpr) -> tuple[str, str]:
     # in the generated C is a reader's false lead about what the subscript
     # costs (it is how the leak below survived a reading of the C).
     if gimple_ctypes.TypeLattice.is_char(et):
-        # Codepoint-aware indexing. `mojo_char_at_str_cp` reads its receiver
-        # and never returns it, so a fresh receiver (`s.upper()[1]`,
-        # `s[1:4][0]`) is released behind the read. A named receiver keeps
-        # its owner: free_fresh_read_operand declines it.
-        t = gen._rt_call('char *', 'mojo_char_at_str_cp', [f"{ov}", idx64])
-        ginf.free_fresh_read_operand(gen, node.obj, 'char *', ov)
-        return 'char *', t
+        # Codepoint-aware indexing
+        return 'char *', gen._rt_call('char *', 'mojo_char_at_str_cp', [f"{ov}", idx64])
     gen._ptr_helpers_needed.add(et)
     addr = gen._rt_call(ot, f"_mojo_at_{cn}", [f"{ov}", idx64])
     # Can't dereference void* (no element type); return the pointer itself
@@ -18669,16 +18604,9 @@ def _lower_slice(gen, node: gimple_ctypes.SliceExpr) -> tuple[str, str]:
                    if node.stop else '0')
             t = gen._rt_call('char *', 'mojo_cstr_slice_step',
                              [f"{ov}", f"{_hs}", _sv, f"{_he}", f"{_ev}", f"{_stepv}"])
-            # The slice copied what it needed: a fresh receiver (`s.upper()[::2]`)
-            # is read once and released behind the copy.
-            ginf.free_fresh_read_operand(gen, node.obj, 'char *', ov)
             return 'char *', t
         # Codepoint-aware slicing for char* strings
         t = gen._rt_call('char *', 'mojo_cstr_slice_cp', [f"{ov}", f"{start_v}", f"{stop_v}"])
-        # Same as the stepped arm: `mojo_cstr_slice_cp` returns a new string
-        # on every path and never its receiver, so a fresh receiver
-        # (`s.upper()[1:3]`, `s[1:4][1:2]`) is freed behind the copy.
-        ginf.free_fresh_read_operand(gen, node.obj, 'char *', ov)
         return 'char *', t
 
     if gimple_ctypes.TypeLattice.is_word(ot):

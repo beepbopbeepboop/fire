@@ -58,7 +58,7 @@ measurement is committed.
   holds a fresh `list_literal_index` record: peak 4915 MB, returncode 1, wall 4683.7 s,
   `ran_at` 2026-12-10T07:14:18Z. That number is NOT a cost. Lean refused the proof
   partway through (`Expected type must not contain free variables`, line 2879), so the
-  peak is how far it got. See `bugs/mid/FORMAL_x86_endtoend_list_literal_index_free_variables.md`.
+  peak is how far it got. See `bugs/FORMAL_x86_endtoend_list_literal_index_free_variables.md`.
   Not landed, for three reasons:
   - Its `PROOF_MEMORY_MB["list_literal_index"] = 6144` entry would bless the refused
     peak, which the free-variables doc says must not be entered.
