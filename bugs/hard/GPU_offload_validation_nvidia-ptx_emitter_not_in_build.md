@@ -1,4 +1,4 @@
-SPLIT: GPU_offload_validation_nvidia-ptx_emitter_not_in_build-part1, GPU_offload_validation_nvidia-ptx_emitter_not_in_build-part2, GPU_offload_validation_nvidia-ptx_emitter_not_in_build-part4
+SPLIT: GPU_offload_validation_nvidia-ptx_emitter_not_in_build-part1, GPU_offload_validation_nvidia-ptx_emitter_not_in_build-part4 (the index y/z component part, formerly -part2, is fixed: per-dimension index lowering landed 2026-12-10 via the merge of work/bug-gpu-offload-validation-nvidia-ptx-em-3)
 
 # GPU offload validation NVIDIA: the PTX device kernel's launch ABI did not match the host launcher
 
