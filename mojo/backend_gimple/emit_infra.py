@@ -9649,13 +9649,16 @@ def _apply_fstring_spec(gen, part_val: str, spec: str) -> str:
 
 
 def _subst_in_value(gen, v, mapping: dict):
+    # One-element holder: the result is a list, a tuple, a node, or `v` itself, which no
+    # single C type holds; reading it back from the holder makes the return an untyped word.
+    _h = [v]
     if isinstance(v, list):
-        return [gen._subst_in_value(x, mapping) for x in v]
-    if isinstance(v, tuple):
-        return tuple(gen._subst_in_value(x, mapping) for x in v)
-    if gimple_ctypes.dataclasses.is_dataclass(v) and not isinstance(v, type):
-        return gen._subst_idents(v, mapping)
-    return v
+        _h[0] = [gen._subst_in_value(x, mapping) for x in v]
+    elif isinstance(v, tuple):
+        _h[0] = tuple(gen._subst_in_value(x, mapping) for x in v)
+    elif gimple_ctypes.dataclasses.is_dataclass(v) and not isinstance(v, type):
+        _h[0] = gen._subst_idents(v, mapping)
+    return _h[0]
 
 
 

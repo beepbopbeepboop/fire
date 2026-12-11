@@ -9247,7 +9247,15 @@ def _elem_is_struct_ctype(ctype: str) -> bool:
     return not gimple_ctypes.TypeLattice.is_void(ctype)
 
 
-def _pointer_element_address(gen, node, ot, ov, idx_val=None):
+def _pointer_element_address(gen, node, ot, ov):
+    """`_pointer_element_address_at` for the element designator with no explicit index word.
+    A separate fixed-arity function, not a `idx_val=None` default: the compiled compiler's
+    module-attribute call does not pad defaults, so a short call declared a second, conflicting
+    prototype."""
+    return _pointer_element_address_at(gen, node, ot, ov, 0, 0)
+
+
+def _pointer_element_address_at(gen, node, ot, ov, idx_val, has_idx: int):
     """`(ptr_ctype, addr, elem_ctype)` for the element designator `p[i]` /
     `p[unsafe_offset=i]` / `p[]` on a POINTER, else None.
 
@@ -9302,7 +9310,7 @@ def _pointer_element_address(gen, node, ot, ov, idx_val=None):
     ptr_ct = f'{elem_ct} *'
     word = gen._ensure_local(ot, ov)
     base = gen._new_val(ptr_ct, f'({ptr_ct}){word}')
-    if idx_val is not None:
+    if has_idx == 1:
         iv = idx_val
     else:
         _, iv = gen.lower_expr(idx_expr)

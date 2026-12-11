@@ -3345,7 +3345,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         if (getattr(node.target, 'attrs', None)
                 or (isinstance(node.target.index, gimple_ctypes.IntLiteral)
                     and getattr(node.target.index, 'raw', None) == '')):
-            _ptw = gmp._pointer_element_address(gen, node.target, ot, obj_v, idx_v)
+            _ptw = gmp._pointer_element_address_at(gen, node.target, ot, obj_v, idx_v, 1)
             if _ptw is not None and not gmp._elem_is_struct_ctype(_ptw[2]):
                 _ptw_sv = gen._new_temp(_ptw[2])
                 gen._safe_coerce_emit(vtype, _ptw[2], v, _ptw_sv)
@@ -4216,7 +4216,7 @@ def _gen_stmt_AugAssignStmt(gen, node):
         if (getattr(node.target, 'attrs', None)
                 or (isinstance(node.target.index, gimple_ctypes.IntLiteral)
                     and getattr(node.target.index, 'raw', None) == '')):
-            _ptw = gmp._pointer_element_address(gen, node.target, ot, obj_v, idx_v)
+            _ptw = gmp._pointer_element_address_at(gen, node.target, ot, obj_v, idx_v, 1)
             if _ptw is not None and not gmp._elem_is_struct_ctype(_ptw[2]):
                 _ptw_sv = gen._new_temp(_ptw[2])
                 gen._safe_coerce_emit(vtype, _ptw[2], v, _ptw_sv)
