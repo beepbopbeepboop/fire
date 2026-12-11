@@ -527,8 +527,15 @@ def _publish_cross_module_signatures(gen, stmts, module_name: str) -> None:
 
 def compile_module_to_c(src: str, path: str, module_name: str,
                         linkable: bool = True, no_mangle: tuple = (),
-                        publish_signatures: bool = False) -> str:
+                        publish_signatures: bool = False,
+                        arch: str = None) -> str:
     """Compile one library module to GIMPLE C with no main/entry points.
+
+    `arch` is the TARGET architecture the module is being built for (None =
+    the host). It is compile-side only — it never changes the C — and rides on
+    the generator into every `elaborate.Elaborator` this compile constructs, so
+    a generic instance the C references is compiled (and CAS-keyed) for the
+    target. See `GimpleGen.__init__`'s `arch` and cross-arch dylib part 2.
 
     `no_mangle`: free-function names whose C symbol is emitted EXACTLY as
     written instead of being module-qualified and overload-suffixed. The
@@ -566,7 +573,7 @@ def compile_module_to_c(src: str, path: str, module_name: str,
             # refusing the whole module, as the whole-closure compile does. Opt-in: a library
             # build should still refuse and fall back to source.
             gen = GimpleGen(emit_entry_points=False, module_name=module_name,
-                            no_mangle=no_mangle, stdlib_mode=True,
+                            no_mangle=no_mangle, stdlib_mode=True, arch=arch,
                             relaxed_imports=os.environ.get('MOJO_DYLIB_RELAXED') == '1')
             gen._current_filename = path
             # Stash the text the parser consumes, exactly as gimple_codegen's
@@ -847,7 +854,8 @@ def stdlib_codegen_key(src: str, path: str, module_name: str,
 
 
 def compile_module_to_c_cached(src: str, path: str, module_name: str,
-                              linkable: bool = True) -> str:
+                              linkable: bool = True,
+                              arch: str = None) -> str:
     """Like compile_module_to_c but CAS-cached under stdlib-compile/<hash>.
 
     The key folds in the compiler fingerprint (a codegen change invalidates
@@ -910,7 +918,8 @@ def compile_module_to_c_cached(src: str, path: str, module_name: str,
         degraded = []
     else:
         cas.stats['misses'] += 1
-        text = compile_module_to_c(src, path, module_name, linkable=linkable)
+        text = compile_module_to_c(src, path, module_name, linkable=linkable,
+                                   arch=arch)
         degraded = last_degradations()
         if degraded:
             _record_refusal(path, degraded)
@@ -1543,7 +1552,8 @@ def _generic_instance_requests(modules: list, results: list) -> dict:
 
 
 def _compile_one_object(src: str, path: str, name: str, workdir: str, gcc: str,
-                         objflags: tuple = _OBJ_FLAGS, no_mangle: tuple = ()) -> bytes:
+                         objflags: tuple = _OBJ_FLAGS, no_mangle: tuple = (),
+                         arch: str = None) -> bytes:
     """Cold-path builder: Mojo → C → .o; returns the object's bytes.
 
     `src` may already carry the cross-module generic instances a caller in
@@ -1558,7 +1568,8 @@ def _compile_one_object(src: str, path: str, name: str, workdir: str, gcc: str,
     caller's per-module skip path handles it the same way the sweep does."""
     cfile = os.path.join(workdir, name + '.c')
     ofile = os.path.join(workdir, name + '.o')
-    c_text = compile_module_to_c(src, path, name, no_mangle=no_mangle)
+    c_text = compile_module_to_c(src, path, name, no_mangle=no_mangle,
+                                 arch=arch)
     _OBJECT_CSYMS.clear()
     _OBJECT_CSYMS.update(_LAST_CSYMS)
     _OBJECT_INSTANCE_OBJECTS[:] = _LAST_INSTANCE_OBJECTS
@@ -1576,7 +1587,8 @@ def _compile_one_object(src: str, path: str, name: str, workdir: str, gcc: str,
 
 def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tuple = _OBJ_FLAGS,
                          known_structs: frozenset = frozenset(), dep_fingerprint: str = '',
-                         instances: dict = None, cross_snapshot: dict = None):
+                         instances: dict = None, cross_snapshot: dict = None,
+                         arch: str = None):
     """Per-module independent work (source → object): read, collect exports,
     compile (cache-or-build). Each module is fully independent — no shared
     state — so this parallelizes across processes the same way
@@ -1612,7 +1624,13 @@ def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tupl
     is the list of CAS objects holding the monomorphized generic instances this
     module's own C references (see `_LAST_INSTANCE_OBJECTS`); `build()` must put
     every one of them on the dylib's link line or those references stay
-    undefined. It is `[]` when the job failed and when the module needs none."""
+    undefined. It is `[]` when the job failed and when the module needs none.
+
+    `arch` is the TARGET architecture (None = host) and reaches
+    `compile_module_to_c`, i.e. the elaborator. `objflags` already carries the
+    matching `-arch` flags from `build()`, and those flags are part of the
+    module's CAS key (`cas.module_key`), so the object and the instance-object
+    sidecar beside it are keyed per architecture without an extra key input."""
     if cross_snapshot:
         # H2: this worker process starts with an empty registry; the parent's
         # whole-closure pre-pass handed it the call-site evidence so THIS
@@ -1650,7 +1668,7 @@ def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tupl
                                  dep_fingerprint=dep_fingerprint)
             ofile, hit = cas.get_or_build(
                 key, '.o', lambda: _compile_one_object(src, path, name, workdir, gcc,
-                                                       objflags, no_mangle))
+                                                       objflags, no_mangle, arch))
             # Two records are published beside the object: the codegen symbol
             # map (so the export table can use the names codegen actually
             # emitted) and the list of monomorphization objects this module's C
@@ -1670,7 +1688,7 @@ def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tupl
             if csyms is None or inst_objs is None or _gone:
                 if hit:
                     ofile = cas.publish(key, '.o', _compile_one_object(
-                        src, path, name, workdir, gcc, objflags, no_mangle))
+                        src, path, name, workdir, gcc, objflags, no_mangle, arch))
                 csyms = dict(_OBJECT_CSYMS)
                 inst_objs = list(_OBJECT_INSTANCE_OBJECTS)
                 import json
@@ -1680,7 +1698,7 @@ def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tupl
             ofile = os.path.join(workdir, name + '.o')
             with open(ofile, 'wb') as f:
                 f.write(_compile_one_object(src, path, name, workdir, gcc,
-                                            objflags, no_mangle))
+                                            objflags, no_mangle, arch))
             csyms = dict(_OBJECT_CSYMS)
             inst_objs = list(_OBJECT_INSTANCE_OBJECTS)
         exports = _apply_codegen_csyms(exports, csyms, _defined_symbols(gcc, ofile, include_weak=True))
@@ -1967,7 +1985,8 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
                     [workdir] * len(modules), [use_cache] * len(modules),
                     [objflags] * len(modules), [known_structs] * len(modules),
                     [dep_fps[p] for p in modules],
-                    [None] * len(modules), [cross_snapshot] * len(modules)))
+                    [None] * len(modules), [cross_snapshot] * len(modules),
+                    [arch] * len(modules)))
             # Merge each job's own CAS hit/miss into this process's cas.stats —
             # see _compile_module_job's docstring on why worker-process stats
             # don't propagate on their own. Only needed here: the jobs<=1 path
@@ -1981,7 +2000,8 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
                     cas.stats['misses'] += 1
         else:
             results = [_compile_module_job(path, workdir, use_cache, objflags, known_structs,
-                                           dep_fps[path], cross_snapshot=cross_snapshot)
+                                           dep_fps[path], cross_snapshot=cross_snapshot,
+                                           arch=arch)
                        for path in modules]
 
         # Cross-module generic FREE FUNCTION instances (bug:CODEGEN_stdlib_
@@ -2012,7 +2032,7 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
                 _inst = instance_jobs[_ipath]
                 _ires = _compile_module_job(
                     _ipath, workdir, use_cache, objflags, known_structs,
-                    dep_fps[_ipath], _inst, cross_snapshot)
+                    dep_fps[_ipath], _inst, cross_snapshot, arch=arch)
                 if _ires[4] is not None:
                     print("  instances for %s: not emitted (%s)"
                           % (os.path.basename(_ipath), _ires[4]), file=sys.stderr)
