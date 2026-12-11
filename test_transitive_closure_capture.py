@@ -64,7 +64,7 @@ os.environ.setdefault('MOJO_CORO', 'cpp')
 import gimple_codegen
 import fire
 from build_config import find_gcc, find_gxx
-from exec_budget import COMPILE_TIMEOUT_S, RUN_TIMEOUT_S
+from exec_budget import COMPILE_TIMEOUT_S, run_captured, wall_timeout_lines
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUNTIME_DIR = os.path.join(HERE, 'runtime')
@@ -87,7 +87,7 @@ def check(name, cond, detail=""):
         _FAIL += 1
 
 
-def _build_and_run(mojo_src: str, timeout: int = RUN_TIMEOUT_S) -> str:
+def _build_and_run(mojo_src: str) -> str:
     """Mirrors test_taskgroup.py's/test_mutable_async_capture.py's
     identical harness shape: real gcc -fgimple / g++ -std=c++20 compile,
     real link via fire.py's link_executable(cxx=True), real run, real
@@ -141,7 +141,7 @@ def _build_and_run(mojo_src: str, timeout: int = RUN_TIMEOUT_S) -> str:
         raise RuntimeError(f"link_executable(cxx=True) failed: {r.stderr}")
 
     os.chmod(exe, 0o755)
-    r = subprocess.run([exe], capture_output=True, text=True, timeout=timeout)
+    r = run_captured([exe], subject='the transitive-capture program')
     if r.returncode != 0:
         raise RuntimeError(f"program exited {r.returncode}, stderr={r.stderr}")
     return r.stdout
@@ -218,9 +218,26 @@ def test_transitive_tg() raises:
 def main() raises:
     test_transitive_tg()
 """
-    out = _build_and_run(src, timeout=RUN_TIMEOUT_S)
+    out = _build_and_run(src)
     check("TaskGroup 10,000-task stress test, transitively captured from "
           "a sibling closure -> 10000", out == "10000\n", detail=repr(out))
+
+
+def test_every_run_is_cpu_bounded():
+    """Regression pin for the gate's wall-budget-under-load defect (2026-12-09:
+    a 0.15 s program reached a 120 s wall budget while its job passed alone).
+
+    No child run in this file may carry a wall `timeout=`: a wall budget reads
+    a loaded machine as a compile bug. The run goes through `run_captured`
+    (CPU bound, wall backstop). The AST walk is `exec_budget.wall_timeout_lines`,
+    shared with the other pins.
+    """
+    import ast
+    with open(os.path.abspath(__file__)) as f:
+        wall = wall_timeout_lines(ast.parse(f.read()))
+    check("every run in this file is CPU-bounded", not wall,
+          detail=f"wall-clock timeout= at line(s) {wall}; route the run "
+                 f"through run_captured")
 
 
 def run_all():

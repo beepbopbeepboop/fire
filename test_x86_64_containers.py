@@ -30,10 +30,9 @@ Two things about that comparison, both of which have cost a wrong reading:
 
 import argparse
 import os
-import subprocess
 import sys
 import tempfile
-from exec_budget import RUN_TIMEOUT_S
+from exec_budget import BudgetExceeded, run_captured, wall_timeout_lines
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -492,7 +491,10 @@ def run_case(name: str, source: str, arch: str):
         argv = ["arch", "-x86_64", out] if (arch == "x86_64"
                                             and sys.platform == "darwin") \
             else [out]
-        r = subprocess.run(argv, capture_output=True, text=True)
+        try:
+            r = run_captured(argv, subject="the x86_64 case image")
+        except BudgetExceeded as e:
+            return None, f"run: {e}"
         if r.returncode < 0:
             return None, f"signal {-r.returncode}"
         if "Bad CPU type" in (r.stderr or ""):
@@ -528,8 +530,8 @@ def cpython_answer(source: str, test_input: int = 5):
         path = os.path.join(td, "case.py")
         with open(path, "w") as f:
             f.write(source + driver)
-        r = subprocess.run([sys.executable, path], capture_output=True,
-                           text=True, cwd=td, timeout=RUN_TIMEOUT_S)
+        r = run_captured([sys.executable, path], cwd=td,
+                         subject="the CPython cross-check")
     if r.returncode != 0:
         return None
     out = r.stdout.strip()
@@ -537,6 +539,25 @@ def cpython_answer(source: str, test_input: int = 5):
         return int(out)
     except ValueError:
         return None
+
+
+def test_every_run_is_cpu_bounded() -> bool:
+    """Regression pin for the gate's wall-budget-under-load defect (2026-12-09:
+    a 0.15 s program reached a 120 s wall budget while its job passed alone).
+
+    No child run in this file may carry a wall `timeout=`: a wall budget reads
+    a loaded machine as a compile bug. Every run goes through `run_captured`
+    (CPU bound, wall backstop); `exec_budget.wall_timeout_lines` is the shared
+    AST walk, so the check cannot drift from the call sites it pins.
+    """
+    import ast
+    with open(os.path.abspath(__file__)) as f:
+        wall = wall_timeout_lines(ast.parse(f.read()))
+    if wall:
+        print(f"FAIL  test_every_run_is_cpu_bounded: wall-clock timeout= at "
+              f"line(s) {wall}; route the run through run_captured")
+        return False
+    return True
 
 
 def main() -> int:
@@ -548,7 +569,8 @@ def main() -> int:
                     help="skip the CPython cross-check of the expectations")
     args = ap.parse_args()
 
-    failed = passed = 0
+    failed = 0 if test_every_run_is_cpu_bounded() else 1
+    passed = 0
     for name, source, want in CASES:
         # CPython first, and on its own: a wrong EXPECTATION has to be
         # reported as one even when the backend happens to agree with it,

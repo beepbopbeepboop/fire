@@ -59,8 +59,14 @@ FIRE = os.path.join(HERE, "fire.py")
 # `exec_budget`'s, not this file's own `300`/`60`: the same pair of literals
 # every build-and-run suite grew, and the reason they are one pair is in the
 # module's docstring. `child_exit_reason` is `_how_it_died`'s whole subject.
-from exec_budget import (BUILD_TIMEOUT, RUN_TIMEOUT,   # noqa: E402
-                         child_exit_reason)
+from exec_budget import (BUILD_TIMEOUT, RUN_CPU_BUDGET_S,   # noqa: E402
+                         BudgetExceeded, child_exit_reason, run_captured,
+                         wall_timeout_lines)
+
+#: The CPU bound a built image runs under (`exec_budget.run_program`). A
+#: module name rather than the constant itself so the hang probe below can
+#: lower it for one run, the way it used to lower the wall timeout.
+RUN_CPU_S = RUN_CPU_BUDGET_S
 
 #: Where a run that never finishes leaves the image, so that the one question
 #: about it can be asked.  `build/` is git-ignored and is already where
@@ -257,9 +263,9 @@ def build_and_run(tmpdir, name, source):
             f"build failed: {(result.stderr or result.stdout).strip()[-600:]}")
     cpu_before = _child_cpu_seconds()
     try:
-        run = subprocess.run([out], capture_output=True, text=True,
-                             timeout=RUN_TIMEOUT)
-    except subprocess.TimeoutExpired:
+        run = run_captured([out], cpu_s=RUN_CPU_S,
+                           subject=f"the {name} image")
+    except BudgetExceeded as e:
         used = _child_cpu_seconds() - cpu_before
         kept = _preserve_a_hung_image(name, out, path)
         where = (f"the image and its source are kept in {kept}: `file "
@@ -274,8 +280,8 @@ def build_and_run(tmpdir, name, source):
         # threshold and the sentence live).
         verdict = _hang_reading(used)
         raise AssertionError(
-            f"the image was built and then did not finish within "
-            f"{RUN_TIMEOUT}s — it is hung, not slow, and the cases after this "
+            f"the image was built and then did not finish ({e}) — it is "
+            f"hung, not slow, and the cases after this "
             f"one in the same loop would not be reached if this were allowed "
             f"to propagate.  Two readings, and they are not the same fault: a "
             f"process that never got SCHEDULED is the machine (look at "
@@ -1324,11 +1330,11 @@ def test_the_harness_records_a_case_even_when_it_cannot_pass(tmpdir):
     # message named a path inside a `TemporaryDirectory`, so by the time anybody
     # read it the image was gone and the two readings it offers — starved by
     # the machine, or spinning inside the image — could not be told apart.  The
-    # probe lowers `RUN_TIMEOUT` rather than waiting 60 s for the real one, and
-    # then asks the two questions that matter: is the path in the message a
+    # probe lowers `RUN_CPU_S` rather than burning the real budget on a spin,
+    # and then asks the two questions that matter: is the path in the message a
     # file that EXISTS, and does the preserved copy actually hold the image.
-    real_timeout = RUN_TIMEOUT
-    globals()['RUN_TIMEOUT'] = 3
+    real_cpu = RUN_CPU_S
+    globals()['RUN_CPU_S'] = 3
     try:
         added = probe(lambda: expect_lines(
             tmpdir, "harness_hangs",
@@ -1336,7 +1342,7 @@ def test_the_harness_records_a_case_even_when_it_cannot_pass(tmpdir):
             '    return 0\n', [0],
             "a real image that never finishes"))
     finally:
-        globals()['RUN_TIMEOUT'] = real_timeout
+        globals()['RUN_CPU_S'] = real_cpu
     detail = added[0][2] if added else ''
     kept = None
     if HANG_ARTIFACTS in detail:
@@ -1403,12 +1409,31 @@ def test_the_harness_records_a_case_even_when_it_cannot_pass(tmpdir):
 
 # ── main ─────────────────────────────────────────────────────────────────────
 
+def test_every_run_is_cpu_bounded(_tmpdir=None):
+    """Regression pin for the gate's wall-budget-under-load defect (2026-12-09:
+    a 0.15 s program reached a 120 s wall budget while its job passed alone).
+
+    No child run in this file may carry a wall `timeout=`: a wall budget reads
+    a loaded machine as a compile bug. Image runs go through `run_captured`
+    (CPU bound, wall backstop). Compile budgets (`BUILD_TIMEOUT`) are exempt by
+    name. The AST walk is `exec_budget.wall_timeout_lines`, shared with the
+    other pins.
+    """
+    import ast
+    with open(os.path.abspath(__file__)) as f:
+        wall = wall_timeout_lines(ast.parse(f.read()))
+    check(not wall, "every run in this file is CPU-bounded",
+          detail=f"wall-clock timeout= at line(s) {wall}; route the run "
+                 f"through run_captured")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()
 
     tests = [
+        test_every_run_is_cpu_bounded,
         test_the_corpus_was_discovered_and_is_not_empty,
         test_the_harness_records_a_case_even_when_it_cannot_pass,
         test_every_corpus_format_is_implemented,
