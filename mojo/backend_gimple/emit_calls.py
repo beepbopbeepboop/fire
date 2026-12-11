@@ -350,13 +350,21 @@ def _raw_gimple_operand(gen, ctype: str, val: str) -> str:
 def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
                                       expected_params, defaults,
                                       param_names, kwslot=-1,
-                                      for_generator_start=False):
+                                      for_generator_start=False,
+                                      kwonly=None, star_slot=None):
     """Bind a call that contains `**dict` argument spreads by parameter NAME.
 
     Returns a full `arg_pairs` list when handled, or None when this helper
     cannot safely lower the shape (so callers may fall back). Raises
     RuntimeError to refuse an ambiguous/unsupported spread shape rather than
     miscompiling it (a positional guess is never correct).
+
+    `expected_params`/`param_names` are the callee's C slots and names as the
+    CALLER binds them: for a method, the receiver slot is already removed. The
+    keyword-only set and the `*args` slot are then the caller's facts, passed
+    as `kwonly` (a set of names) and `star_slot` (-1 for no pack). Left as
+    None, both come from the free-function tables under `fname`/`fname_raw`,
+    which a method's bare name can collide with.
     """
     args = list(getattr(node, 'args', None) or [])
     kwargs = list(getattr(node, 'kwargs', None) or [])
@@ -481,7 +489,9 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
     # a lone list pair that IS the star passes through (it already has the
     # right shape, and re-wrapping it would box the pointer as one element).
     _var_slot = None
-    if kwslot is not None and kwslot >= 0:
+    if kwslot is not None and kwslot >= 0 and star_slot is not None:
+        _var_slot = star_slot if star_slot >= 0 else None
+    elif kwslot is not None and kwslot >= 0:
         _var_slot = gen._func_vararg_slot.get(fname_raw)
         if _var_slot is None:
             _var_slot = gen._func_vararg_slot.get(fname)
@@ -559,18 +569,22 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
     # self-hosted path); `_analysis_funcs` is the second source for a callee
     # this module declares.
     _spread_kwonly = set()
-    _kwonly_map = getattr(gen, '_func_kwonly', None) or {}
-    for _cand in (fname_raw, fname):
-        _cand_s = _as_str(_cand)
-        if _cand_s in _kwonly_map:
-            for _kwn in _kwonly_map[_cand_s]:
-                _spread_kwonly.add(_as_str(_kwn))
-    _analysis_map = getattr(gen, '_analysis_funcs', None) or {}
-    for _cand in (fname_raw, fname):
-        _afn = _analysis_map.get(_as_str(_cand))
-        if _afn is not None:
-            for _kwn in (getattr(_afn, 'kwonly', None) or []):
-                _spread_kwonly.add(_as_str(_kwn))
+    if kwonly is not None:
+        for _kwn in kwonly:
+            _spread_kwonly.add(_as_str(_kwn))
+    else:
+        _kwonly_map = getattr(gen, '_func_kwonly', None) or {}
+        for _cand in (fname_raw, fname):
+            _cand_s = _as_str(_cand)
+            if _cand_s in _kwonly_map:
+                for _kwn in _kwonly_map[_cand_s]:
+                    _spread_kwonly.add(_as_str(_kwn))
+        _analysis_map = getattr(gen, '_analysis_funcs', None) or {}
+        for _cand in (fname_raw, fname):
+            _afn = _analysis_map.get(_as_str(_cand))
+            if _afn is not None:
+                for _kwn in (getattr(_afn, 'kwonly', None) or []):
+                    _spread_kwonly.add(_as_str(_kwn))
 
     # Fill remaining slots by name from spread dict or defaults.
     # For kwslot, build a kwargs dict: start with copy? easier to merge remaining

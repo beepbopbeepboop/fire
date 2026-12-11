@@ -12507,6 +12507,10 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
                     self._func_vararg_slot[_pbk] = _mstar_slot
                 self._full_param_names[_pbk] = [
                     _as_str(_mp2[0]) for _mp2 in (_pm_pb.params or [])]
+                # The keyword-only set of a METHOD, keyed like its names, so a
+                # `**dict` spread on `obj.m(...)` knows which parameters are
+                # keyword-only (see `_lower_struct_method_call`).
+                self._func_kwonly[_pbk] = ginf.kwonly_param_names(_pm_pb)
                 self._param_box_defaults[_pbk] = ginf.param_tagged_defaults(
                     _pm_pb, ginf.param_default_none_names(self, _pm_pb, _pbk))
     # The DECLARATION half of the same rule, applied to the table every
@@ -19227,17 +19231,8 @@ def _gmp_register_all_functions_sigs(self, all_functions: list) -> None:
             # the bare-star spelling. A positional argument may not reach one
             # of these (CPython's TypeError), and this backend otherwise binds
             # it there silently. See `_direct_call_binding_message`.
-            _kw_set = set(
-                _as_str(_kw) for _kw in (getattr(s, 'kwonly', None) or []))
-            _after_star = False
-            for _kpn, _kpt in (s.params or []):
-                _kpn_s = _as_str(_kpn)
-                if _kpn_s.startswith('*'):
-                    _after_star = True
-                    continue
-                if _after_star:
-                    _kw_set.add(_kpn_s)
-            self._func_kwonly[_sfn] = _kw_set
+            import mojo.middle.infra_infer as _kwo_infer
+            self._func_kwonly[_sfn] = _kwo_infer.kwonly_param_names(s)
             _ann_for = self._annotated_params.get(_sfn)
             for _spn, _spt in (s.params or []):
                 if not _ann_absent(_spt):
