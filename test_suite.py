@@ -5505,6 +5505,15 @@ UNREGISTERED = {
         'nothing). Run directly with `python3 tools/test_control_status.py`. '
         'Declared 2026-10-28, gate triage: it landed mid-triage (313513c45) '
         'unregistered, which the estate check names.',
+    # The GPU offload validation NVIDIA PTX part 2 pin (2026-12-10): every
+    # index variable's y/z component lowers dimension-correctly on both
+    # spellings that reach the emitter (the attribute form and the
+    # llvm.nvvm.* intrinsics the stdlib compiles to). A per-part pin, run
+    # directly per the bug doc's Done-when (`python3
+    # test_nvidia_ptx_emitter_index_dims.py`); the landing was told not to
+    # register a job, and a cheap one wants a bucket beside
+    # test_nvidia_ptx_emitter.py when one is next touched.
+    'test_nvidia_ptx_emitter_index_dims.py': _STANDALONE_TEST_REASON,
 }
 
 
