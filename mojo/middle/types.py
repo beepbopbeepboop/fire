@@ -2435,11 +2435,26 @@ def _result_type(t1: str, t2: str) -> str:
 _PTR_OUT_PARAM_SCALAR_ELEMS = frozenset({'int8_t', 'uint8_t', 'int16_t', 'uint16_t', 'int32_t', 'uint32_t', 'int64_t', 'uint64_t', 'int', 'unsigned', 'long', 'size_t', 'float', 'double', '_Bool'})
 
 
+# The Python spellings of the scalar annotations. `_TYPE_MAP` carries the
+# Mojo spellings (`Int`, `Float64`, `Bool`) and also `float`/`bool`, but NOT
+# lowercase `int` (only `Int`): `int` reaches `int64_t` through `_mojo_type`'s
+# fallback, which is also the answer for a user type, so the map alone cannot
+# prove it scalar. Naming the Python vocabulary here makes
+# `is_scalar_annotation` the one answer for both spellings, so callers ask it
+# instead of re-spelling a type tuple at each site
+# (`test_type_string_ratchet.py` counts those).
+_PY_SCALAR_ANNOTATIONS = frozenset({'int', 'float', 'bool'})
+
+
 def is_scalar_annotation(ann: str) -> bool:
-    """True when the annotation text `ann` resolves (through `_TYPE_MAP`) to a
-    plain scalar C type (`_PTR_OUT_PARAM_SCALAR_ELEMS` or `char`). A function,
+    """True when the annotation text `ann` is a plain scalar annotation: a
+    Python scalar spelling (`_PY_SCALAR_ANNOTATIONS`), or a spelling that
+    resolves (through `_TYPE_MAP`) to a plain scalar C type
+    (`_PTR_OUT_PARAM_SCALAR_ELEMS` or `char`). A function,
     because other modules read these two module globals across the import
     cycle, where the self-hosted binary sees NULL (see `type_map_has`)."""
+    if ann in _PY_SCALAR_ANNOTATIONS:
+        return True
     if ann not in _TYPE_MAP:
         return False
     _ct = _as_str(_TYPE_MAP[ann])

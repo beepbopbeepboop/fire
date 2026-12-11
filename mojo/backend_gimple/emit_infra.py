@@ -6289,8 +6289,10 @@ def _pv_annotation_class(gen, caller_key, param_name) -> str:
     _ann = _as_str(_per[_pn]).strip()
     if not _ann or _ann == 'object':
         return 'unknown'
-    if _ann in ('int', 'float', 'bool'):
-        return 'scalar'
+    # `is_scalar_annotation` covers the Python spellings (`int`/`float`/`bool`,
+    # via `_PY_SCALAR_ANNOTATIONS` in types.py) and the Mojo ones through
+    # `_TYPE_MAP`; spelling the tuple here is what the type-string ratchet
+    # counts, and a second copy of the vocabulary would drift from it.
     if gimple_ctypes.is_scalar_annotation(_ann):
         return 'scalar'
     if _ann in _as_dict(getattr(gen, '_pv_structs', None) or {}):
