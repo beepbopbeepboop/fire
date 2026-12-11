@@ -4753,6 +4753,10 @@ UNREGISTERED = {
     'test_stdlib_dylib_ratchet.py': _STANDALONE_TEST_REASON,
     'test_stdlib_syntax_dunder_overloads.py': _STANDALONE_TEST_REASON,
     'test_str_slice_tuple_return.py': _STANDALONE_TEST_REASON,
+    # Per-bug pin (run directly): the lane/warp NVVM sreg intrinsics lower
+    # to computed PTX registers and instruction-valued intrinsics refuse
+    # in value position. Pure emitter calls, no compile.
+    'test_nvidia_ptx_lane_warp_intrinsics.py': _STANDALONE_TEST_REASON,
     'test_untyped_closure_str_return.py': _STANDALONE_TEST_REASON,
     'tools/test_control_pool.py': _STANDALONE_TEST_REASON,
     'tools/test_fleet_ledger.py': _STANDALONE_TEST_REASON,

@@ -94,6 +94,13 @@ MEM_FLAGS: dict[str, str] = {
     'mem_threadgroup_imageblock': '.cluster',
 }
 
+#: Threads per warp. The ONE definition of "the lane width": lane_id is
+#: ``thread_in_block AND (WARP_SIZE - 1)`` and warp_id is
+#: ``thread_in_block SHR log2(WARP_SIZE)``, so the mask and the shift the
+#: emitter derives from this constant can never disagree with each other
+#: (three literals -- 31, 5, 5 -- could, silently).
+WARP_SIZE = 32
+
 #: Thread index builtins. PTX provides these as special registers.
 THREAD_INDEX_REGISTERS: dict[str, str] = {
     'thread_idx_x': '%tid.x',
@@ -122,13 +129,19 @@ THREAD_INDEX_REGISTERS: dict[str, str] = {
 #: :data:`INDEX_SPECIAL_REGISTERS` (``__gid`` and friends), not to a PTX special
 #: register at the use site. The signature the host marshals against is the
 #: buffers and scalars only, so editing a body cannot change it.
+# NOTE: there is deliberately no ``lane_id`` entry. A lane id is a DERIVED
+# value (``__lid AND (WARP_SIZE - 1)``), not a register this table can name:
+# the old ``'(__lid % 32)'`` spelling was C text that ptxas rejects as an
+# operand, and as a member expression (`lane_id.x`) it was a second silent
+# route to that same invalid PTX. The derived intrinsics live in
+# :data:`LLVM_NVVM_SREG_FNS` and are computed by the emitter into a fresh
+# register; a bare ``lane_id`` that reaches `_ident` is refused instead.
 INDEX_PARAM_NAMES: dict[str, str] = {
     'thread_idx': '__lid',
     'block_idx': '__bid',
     'grid_dim': '__grid',
     'block_dim': '__block',
     'global_idx': '__gid',
-    'lane_id': '(__lid % 32)',
 }
 
 #: The index variables every generated kernel reads, as (register name,
@@ -250,17 +263,54 @@ LLVM_NVVM_INDEX_FAMILIES: dict[str, str] = {
     # NOTE: warp_id/lane_id have separate intrinsics below
 }
 
-#: The ``llvm.nvvm.*`` intrinsics that are a real PTX instruction or sequence.
-#: Keys are the full NVVM name; values are the PTX expression.
-LLVM_NVVM_FNS: dict[str, str] = {
-    'llvm.nvvm.read.ptx.sreg.laneid': '(__lid % 32)',
-    'llvm.nvvm.read.ptx.sreg.warpid': '(__lid / 32)',
-    'llvm.nvvm.read.ptx.sreg.nwarpid': '(__block / 32)',
+#: Register-valued *derived* sreg intrinsics: a value computed from a
+#: generated index register by a warp-width operation -- NOT an expression
+#: the emitter may splice into an operand. Keys are the full NVVM name;
+#: values are ``(source register, operation)`` where the operation is
+#: ``'and'`` (lane within its warp: mask with ``WARP_SIZE - 1``) or
+#: ``'shr'`` (warp index: shift right by ``log2(WARP_SIZE)``). The emitter
+#: allocates a ``.b32`` register, emits the instruction, and returns the
+#: REGISTER -- the old ``'(__lid % 32)'`` / ``'(__lid / 32)'`` spellings in
+#: this table were parenthesised C text, which ptxas rejects as an operand.
+LLVM_NVVM_SREG_FNS: dict[str, tuple[str, str]] = {
+    'llvm.nvvm.read.ptx.sreg.laneid': ('__lid', 'and'),
+    'llvm.nvvm.read.ptx.sreg.warpid': ('__lid', 'shr'),
+    'llvm.nvvm.read.ptx.sreg.nwarpid': ('__block', 'shr'),
+}
+
+#: Instruction-valued intrinsics: real PTX *instructions*, not expressions.
+#: They have no result register to hand an expression context, so the
+#: emitter refuses them in value position (naming the intrinsic) and
+#: lowers them only as statements -- and there, only the valueless forms
+#: (``barrier*``, ``membar.*``) have a destination-less PTX spelling. The
+#: warp shuffle/vote forms write a result register whose PTX type and
+#: operand shape this emitter does not model, so both positions refuse
+#: them by name rather than emitting a destination-less instruction.
+#: Keys are the full NVVM name; values are the PTX instruction text.
+LLVM_NVVM_INSTRUCTION_FNS: dict[str, str] = {
     'llvm.nvvm.barrier0': 'bar.sync 0',
     'llvm.nvvm.barrier': 'bar.sync',   # with argument
     'llvm.nvvm.membar.cta': 'membar.cta',
     'llvm.nvvm.membar.gl': 'membar.gl',
     'llvm.nvvm.membar.sys': 'membar.sys',
+    # Warp shuffle / vote (PTX instructions that write a result register)
+    'llvm.nvvm.shfl.sync': 'shfl.sync',
+    'llvm.nvvm.shfl.up': 'shfl.up',
+    'llvm.nvvm.shfl.down': 'shfl.down',
+    'llvm.nvvm.shfl.xor': 'shfl.xor',
+    'llvm.nvvm.vote.all': 'vote.all',
+    'llvm.nvvm.vote.any': 'vote.any',
+    'llvm.nvvm.vote.ballot': 'vote.ballot',
+}
+
+#: The ``llvm.nvvm.*`` intrinsics that are a callable PTX expression
+#: (register-valued function forms). Keys are the full NVVM name; values
+#: are the PTX callable the emitter applies the call's arguments to.
+#: The derived-sreg and instruction-valued intrinsics above are
+#: deliberately NOT here: neither is an expression, and keeping them in
+#: one string table with these is what returned instruction text (and
+#: C-style ``%``/``/`` text) as if it were a value.
+LLVM_NVVM_FNS: dict[str, str] = {
     # Math intrinsics that map to PTX fast math
     'llvm.nvvm.sqrt.f': '__sqrtf',
     'llvm.nvvm.rsqrt.f': '__frsqrt_rn',
@@ -273,19 +323,36 @@ LLVM_NVVM_FNS: dict[str, str] = {
     'llvm.nvvm.trunc.f': '__truncf',
     'llvm.nvvm.rint.f': '__rintf',
     'llvm.nvvm.fabs.f': '__fabsf',
-    # Warp shuffle / vote (these are PTX instructions, not function calls)
-    'llvm.nvvm.shfl.sync': 'shfl.sync',
-    'llvm.nvvm.shfl.up': 'shfl.up',
-    'llvm.nvvm.shfl.down': 'shfl.down',
-    'llvm.nvvm.shfl.xor': 'shfl.xor',
-    'llvm.nvvm.vote.all': 'vote.all',
-    'llvm.nvvm.vote.any': 'vote.any',
-    'llvm.nvvm.vote.ballot': 'vote.ballot',
 }
 
 
+def llvm_nvvm_sreg(name: str) -> tuple[str, str] | None:
+    """``(source register, operation)`` for a derived-sreg intrinsic, or None.
+
+    See :data:`LLVM_NVVM_SREG_FNS`. The caller computes the value into a
+    fresh register; this function never returns expression text.
+    """
+    return LLVM_NVVM_SREG_FNS.get(name)
+
+
+def llvm_nvvm_instruction(name: str) -> str | None:
+    """PTX instruction text for an instruction-valued intrinsic, or None.
+
+    See :data:`LLVM_NVVM_INSTRUCTION_FNS`. Instruction text is a
+    *statement*, never a value: the caller must not splice it into an
+    operand position.
+    """
+    return LLVM_NVVM_INSTRUCTION_FNS.get(name)
+
+
 def llvm_nvvm(name: str) -> str | None:
-    """PTX for an NVVM intrinsic name, or None if this table has none.
+    """Callable PTX expression for an NVVM intrinsic name, or None.
+
+    Covers the register-valued callable forms (:data:`LLVM_NVVM_FNS`) and
+    the dimension-suffixed index families (which resolve to a bare index
+    register). The derived-sreg and instruction-valued intrinsics are NOT
+    here -- they are not expressions; see :func:`llvm_nvvm_sreg` and
+    :func:`llvm_nvvm_instruction`.
 
     ``None`` means REFUSE, not "emit the name and hope": the caller turns
     it into an exception naming the intrinsic, because a GPU intrinsic
@@ -310,10 +377,13 @@ def llvm_nvvm_is_intrinsic(name: str) -> bool:
     Distinguishes "not an intrinsic" from "an intrinsic we cannot lower",
     which matters because only the second is worth a message that names the
     intrinsic: the first is some other call that the ordinary path already
-    reports.
+    reports. The derived-sreg and instruction-valued tables count: both
+    are recognised intrinsics whose lowering is context-dependent (a
+    computed register, or a statement), not absent ones.
     """
-    return name in LLVM_NVVM_FNS or any(
-        name.startswith(b) for b in LLVM_NVVM_INDEX_FAMILIES)
+    return (name in LLVM_NVVM_FNS or name in LLVM_NVVM_SREG_FNS
+            or name in LLVM_NVVM_INSTRUCTION_FNS or any(
+                name.startswith(b) for b in LLVM_NVVM_INDEX_FAMILIES))
 
 
 #: The PTX type an NVVM intrinsic's declared return type implies. The stdlib

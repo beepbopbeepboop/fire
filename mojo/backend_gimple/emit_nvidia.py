@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from fire_compiler import (
     AssignStmt, AugAssignStmt, BinaryOp, BoolLiteral, BreakStmt, CallExpr,
-    CompareChain, ContinueStmt, FloatLiteral, ForStmt, FunctionDef,
+    CompareChain, ContinueStmt, ExprStmt, FloatLiteral, ForStmt, FunctionDef,
     IdentExpr, IfStmt, IntLiteral, MemberExpr, NoneLiteral,
     ReturnStmt, StringLiteral, SubscriptExpr, TernaryExpr, UnaryOp,
     WhileStmt, _as_str,
@@ -1445,6 +1445,8 @@ class NvidiaEmitter(Float8DeviceRefusals):
                 raise NvidiaUnsupported(
                     f'kernel {self.name}: `break` outside a loop.')
             self._emit(f'bra {self._loop_stack[-1][1]};')
+        elif isinstance(st, ExprStmt):
+            self._expr_stmt(st.value)
         else:
             raise NvidiaUnsupported(
                 f'kernel {self.name}: statement {type(st).__name__} has no '
@@ -1700,13 +1702,8 @@ class NvidiaEmitter(Float8DeviceRefusals):
             terms.append(r)
         return terms[0]
 
-    def _llvm_intrinsic_call(self, node: CallExpr) -> str | None:
-        """``llvm_intrinsic["llvm.nvvm...", Type, ...](args)`` on a device.
-
-        The stdlib reaches the NVIDIA GPU ONLY through this shape
-        (``std/sys/intrinsics.mojo``, called from the ``is_nvidia_gpu()``
-        branches of ``std/gpu/primitives/id.mojo`` and friends), so without
-        it no real stdlib GPU code can lower at all.
+    def _llvm_intrinsic_name(self, node: CallExpr) -> str | None:
+        """The NVVM name of an ``llvm_intrinsic["llvm.nvvm...", ...]()`` call.
 
         The callee is a ``SubscriptExpr`` whose index is a TUPLE of the
         template arguments: the intrinsic NAME first (a string literal), then
@@ -1714,11 +1711,12 @@ class NvidiaEmitter(Float8DeviceRefusals):
         name matters here; the type arguments are compile-time and have no
         PTX spelling, and the runtime arguments are the call's own ``args``.
 
-        Returns the PTX expression, or None if this is not an
-        ``llvm_intrinsic`` subscript call (so the caller reports it normally).
-        A recognised NVVM name with no PTX form RAISES, naming the
-        intrinsic: an unimplemented GPU intrinsic must not quietly become
-        something that computes a plausible wrong answer.
+        Returns None if this is not an ``llvm_intrinsic`` subscript call at
+        all (so the caller reports it normally). A non-literal name RAISES:
+        a name built at runtime (``"llvm.nvvm..." + dim`` in the stdlib,
+        where ``dim`` is a ``StaticString`` parameter) does not arrive as a
+        literal, and treating a non-literal as some default name would be
+        inventing a kernel.
         """
         sub = node.func
         if not isinstance(sub, SubscriptExpr):
@@ -1732,24 +1730,79 @@ class NvidiaEmitter(Float8DeviceRefusals):
             return None
         first = elements[0]
         if not isinstance(first, gimple_ctypes.StringLiteral):
-            # A name built at runtime (``"llvm.nvvm..." + dim`` in the stdlib,
-            # where ``dim`` is a ``StaticString`` parameter) does not reach here
-            # as a literal. Refuse with that said plainly rather than
-            # treating a non-literal as some default name.
             raise NvidiaUnsupported(
                 f'kernel {self.name}: the llvm_intrinsic name is not a string '
                 'literal, so the NVVM intrinsic it names cannot be resolved. '
                 'A device kernel must name its intrinsic statically.')
-        name = _as_str(first.value)
+        return _as_str(first.value)
+
+    def _sreg_value(self, name: str, source: str, op: str) -> str:
+        """Compute a derived-sreg value (`laneid`/`warpid`/`nwarpid`) into a
+        fresh register and return the REGISTER.
+
+        PTX has no expression form for these: `(__lid % 32)` returned as an
+        operand is rejected by ptxas, which is exactly the invalid PTX the
+        old string table emitted. The mask and the shift are both derived
+        from the one ``nops.WARP_SIZE`` constant, so they cannot disagree.
+        """
+        res = self._new_reg('.b32')
+        if op == 'and':
+            self._emit(f'and.b32 {res}, {source}, {nops.WARP_SIZE - 1};')
+        elif op == 'shr':
+            shift = nops.WARP_SIZE.bit_length() - 1
+            self._emit(f'shr.u32 {res}, {source}, {shift};')
+        else:
+            raise NvidiaUnsupported(
+                f'kernel {self.name}: {name!r} derives by {op!r}, which has '
+                'no PTX form here.')
+        return res
+
+    def _llvm_intrinsic_call(self, node: CallExpr) -> str | None:
+        """``llvm_intrinsic["llvm.nvvm...", Type, ...](args)`` in VALUE position.
+
+        The stdlib reaches the NVIDIA GPU ONLY through this shape
+        (``std/sys/intrinsics.mojo``, called from the ``is_nvidia_gpu()``
+        branches of ``std/gpu/primitives/id.mojo`` and friends), so without
+        it no real stdlib GPU code can lower at all.
+
+        Three kinds of intrinsic, by table (``nvidia_ops``): derived sregs
+        compute into a fresh register; instruction-valued intrinsics are
+        REFUSED here by name, because an instruction is not a value and
+        splicing its text into an operand (`mov.b32 a, bar.sync 0;`) is
+        invalid PTX -- they lower only as statements (see ``_expr_stmt``);
+        callable forms and index families return their PTX expression.
+
+        Returns None if this is not an ``llvm_intrinsic`` subscript call
+        (so the caller reports it normally). A recognised NVVM name with
+        no PTX form RAISES, naming the intrinsic: an unimplemented GPU
+        intrinsic must not quietly become something that computes a
+        plausible wrong answer.
+        """
+        name = self._llvm_intrinsic_name(node)
+        if name is None:
+            return None
+        sreg = nops.llvm_nvvm_sreg(name)
+        if sreg is not None:
+            if node.args:
+                raise NvidiaUnsupported(
+                    f'kernel {self.name}: {name!r} takes no arguments, but '
+                    f'got {len(node.args)}.')
+            return self._sreg_value(name, *sreg)
+        instr = nops.llvm_nvvm_instruction(name)
+        if instr is not None:
+            raise NvidiaUnsupported(
+                f'kernel {self.name}: {name!r} is a PTX instruction '
+                f'({instr}) with no result value, so it cannot be used '
+                'where a value is required. Use it as a statement instead.')
         args = [self._expr(a) for a in (node.args or [])]
         ptx = nops.llvm_nvvm(name)
         if ptx is None:
             if nops.llvm_nvvm_is_intrinsic(name):
                 raise NvidiaUnsupported(
                     f'kernel {self.name}: {name!r} has no PTX lowering on this '
-                    'target. See nvidia_ops.LLVM_NVVM_FNS for what is '
-                    'implemented, and the omission note there for why the '
-                    'warp shuffle and vote forms are not in it.')
+                    'target. See nvidia_ops.LLVM_NVVM_FNS, '
+                    'LLVM_NVVM_SREG_FNS and LLVM_NVVM_INSTRUCTION_FNS for '
+                    'what is implemented.')
             # A non-NVVM intrinsic (llvm.air.*, rocdl.*, llvm.masked.*).
             # Naming it is the useful part: it says the program reached for
             # a vendor intrinsic this target does not have.
@@ -1760,18 +1813,64 @@ class NvidiaEmitter(Float8DeviceRefusals):
         # An index family is a bare parameter, not a call.
         if ptx.startswith('%') and not args:
             return ptx
-        # Handle special PTX instructions that take arguments
-        if ptx.startswith('bar.sync') or ptx.startswith('membar') or ptx.startswith('shfl') or ptx.startswith('vote'):
-            if ptx.startswith('bar.sync') and args:
-                # bar.sync takes an optional barrier ID
-                return f'{ptx} {args[0]};'
-            if ptx.startswith('shfl') and len(args) >= 2:
-                # shfl.sync width, var, src, offset
-                return f'{ptx} {args[0]}, {args[1]}, {args[2]}, {args[3] if len(args) > 3 else "0"};'
-            if ptx.startswith('vote') and args:
-                return f'{ptx}.pred {self._new_reg(".pred")}, {args[0]};'
-            return f'{ptx};'
         return f'{ptx}({", ".join(args)})' if args else ptx
+
+    def _expr_stmt(self, value) -> None:
+        """A bare expression statement: only an instruction-valued NVVM
+        intrinsic has a PTX statement form (``bar.sync 0;``, ``membar.cta;``).
+
+        Anything else keeps the refusal it always had -- a discarded value
+        has no PTX spelling here, and silently dropping an expression
+        statement would hide dead code the author meant to do something.
+        """
+        if isinstance(value, CallExpr):
+            name = self._llvm_intrinsic_name(value)
+            instr = nops.llvm_nvvm_instruction(name) if name else None
+            if instr is not None:
+                self._instruction_stmt(name, instr, value)
+                return
+        raise NvidiaUnsupported(
+            f'kernel {self.name}: statement ExprStmt has no PTX lowering yet.')
+
+    def _instruction_stmt(self, name: str, instr: str, node: CallExpr) -> None:
+        """Emit one instruction-valued intrinsic as a statement.
+
+        Only the valueless forms have a destination-less PTX spelling. The
+        warp shuffle/vote forms write a result register whose PTX type and
+        operand shape are not modelled, so they are refused by name in
+        both positions rather than emitted as a bare ``shfl.sync ...;``
+        with no destination (which ptxas rejects).
+        """
+        if name.startswith(('llvm.nvvm.shfl.', 'llvm.nvvm.vote.')):
+            raise NvidiaUnsupported(
+                f'kernel {self.name}: {name!r} is a PTX instruction '
+                f'({instr}) that writes a result register, and its result '
+                'type/operands are not modelled here, so it has no '
+                'lowering in either position. Refusing rather than '
+                'emitting a destination-less instruction.')
+        args = [self._expr(a) for a in (node.args or [])]
+        if name == 'llvm.nvvm.barrier0':
+            if args:
+                raise NvidiaUnsupported(
+                    f'kernel {self.name}: {name!r} takes no arguments, but '
+                    f'got {len(args)}.')
+            self._emit(f'{instr};')
+        elif name == 'llvm.nvvm.barrier':
+            if len(args) != 1:
+                raise NvidiaUnsupported(
+                    f'kernel {self.name}: {name!r} takes one barrier-id '
+                    f'argument, but got {len(args)}.')
+            self._emit(f'{instr} {args[0]};')
+        elif name.startswith('llvm.nvvm.membar.'):
+            if args:
+                raise NvidiaUnsupported(
+                    f'kernel {self.name}: {name!r} takes no arguments, but '
+                    f'got {len(args)}.')
+            self._emit(f'{instr};')
+        else:  # pragma: no cover - the table and this dispatch must agree
+            raise NvidiaUnsupported(
+                f'kernel {self.name}: {name!r} has no statement PTX form '
+                'here.')
 
     def _call(self, node: CallExpr) -> str:
         nvvm = self._llvm_intrinsic_call(node)
