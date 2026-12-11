@@ -66,3 +66,54 @@ the integrator's, exactly as for `test_selfhost.py`.
   multi-spread count (more pairs than source arguments), not the per-element lowering.
 - A tuple literal (`*(1, 2)`) is part 3's arm when `_tuple_slot_types` has it (the slots check at
   `emit_calls.py:13168` runs first); do not move that shape here.
+
+## Status (2026-12-10): planning round, no fix landed
+
+Measured this round:
+
+- **Reference path, all three shapes: SAME as CPython.** `python3 fire.py run <f>` prints `321`,
+  `654`, `1 2 3` (exit 0), and `python3 <f>` with a trailing `main()` call prints the same.
+  (Without the trailing call CPython prints nothing: the Mojo files do not call `main()`
+  themselves, and `fire.py run` does.) The shapes are `add3(a, b, c) = a + 10*b + 100*c` with
+  `add3(*[1], *[2, 3])`, `add3(*[n, n + 1, n + 2])` with `n = 4`, and `print(*[1, 2, 3])`.
+- **Self-hosted binary: NOT measured.** There is no `mojo_selfhost` in this worktree, and building
+  one (~15 min, ~10 GB via `tools/selfhost_probe.py build`) is an integrator job. Which arm (if
+  any) fails on the binary is therefore still unknown. Nothing in this round changed code.
+- **The list-literal arm already has per-element lowering** (`emit_calls.py:13193-13200`), with a
+  comment that says it fixed a parameter binding case (params/30) and the `add3(*[1], *[2, 3])`
+  packing (funcs/28). So the crash may already be gone, or may sit behind one of the other arms.
+  The doc's Notes say to measure first, and this round could not.
+- **The Done-when test cannot pass as written.** `tools/selfhost_probe.py probe` does not emit
+  `OK` verdicts. It runs `<exe> --dump-full <prog>`, compares the `.ci` dump against
+  `fire.py --dump-full` of the same file, and prints `identical` or `DIFFERENT` (plus a UTF-8
+  check). It never runs the program and never compares stdout. `test_gir_selfhost_worklist_part10.py`
+  is the in-tree pattern that uses the binary directly (`exe --dump-full file`, exit code and
+  output). Note: the only binary mode the tree uses is `--dump-full`; this round did not establish
+  whether the self-hosted binary has a program-run mode, so "CPython's stdout" from the binary is
+  unverified.
+- `_expand_sole_spread_into_fixed_slots` returns early unless `len(arg_pairs) == _nargs`
+  (`emit_calls.py:13292`). The literal arm makes `arg_pairs` longer than `node.args` for
+  `add3(*[1], *[2, 3])` (3 pairs, 2 args) and for `print(*[1, 2, 3])` (3 pairs, 1 arg), so the
+  packing is skipped and these calls use the ordinary positional binding in `_lower_named_call`.
+  Likewise `add3(*[n, n + 1, n + 2])` is 3 pairs for 1 argument.
+
+Plan for the next round (executes without re-investigating):
+
+1. Build the binary once, under the budget: `python3 tools/memcap.py --limit-gb 30 -- python3
+   tools/selfhost_probe.py build <dir>`, then run `probe` under `tools/memslot.py --gb 8` on the
+   three shapes (write them into `<dir>/probe` first, or use a corpus directory).
+2. Read the verdict per shape. Record in this doc which place fails:
+   - `s2` fails only: the per-element expansion (`emit_calls.py:13193-13200`) or the element
+     lowering. Look at `_note_literal_arg_node` and `_append_vararg_element`.
+   - `s1` fails only (multi-spread, more pairs than arguments): the `len(arg_pairs) == _nargs`
+     guard at `:13292` plus positional binding in `_lower_named_call`.
+   - `s3` fails only: the `print` builtin path, which is outside this part; file it.
+   - None fails: close this part as "not the crash site" and delete the doc only if the
+     binary's `funcs/28` run is OK with parts 1, 3 and 4 covered.
+3. Replace the Done-when test with one that matches the real interface: `SELFHOST_OUT` must hold
+   `mojo_selfhost`, the test runs `exe --dump-full <prog>` on each shape and compares the `.ci`
+   with `fire.py --dump-full`, and it FAILS (not skips) when the variable is unset. Add a separate
+   assertion that `fire.py run` equals CPython, which runs without the binary and passes now.
+
+Verified this round: `python3 fire.py run` and `python3 <file>` (with `main()`) agree on all three
+shapes. The tree is unchanged.
