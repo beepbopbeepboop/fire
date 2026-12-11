@@ -4108,6 +4108,23 @@ int64_t mojo_unbox_keep_none(int64_t v)
     return mojo_unbox_plain(v);
 }
 
+/* `mojo_unbox_keep_none` for a CALL argument read out of a kind-carrying
+ * container. `mojo_unbox_plain`'s flattening is right for a plain local, but a
+ * None or bool box is the only spelling that scrutineers of the value's KIND
+ * can tell from the integer 0/1: `mojo_repr_boxed` spells them `None`/`True`/
+ * `False`, and `mojo_word_is_none`/`mojo_word_is_bool` answer only for the
+ * box. A direct literal argument already reaches the callee as that box (the
+ * literal's own lowering boxes it), so keeping the two kinds here makes a
+ * spread element (`f(*(None, False))`) and a local-tuple element (`f(*t)`)
+ * print what the direct call prints. Every other kind flattens exactly as
+ * before: an int slot is a bare word already, and a `char *`/container slot
+ * must reach a plain-word parameter as its payload, not its box. */
+int64_t mojo_unbox_keep_none_bool(int64_t v)
+{
+    if (mojo_is_boxed(v) && ((MojoBox *)(intptr_t)v)->kind == 'b') return v;
+    return mojo_unbox_keep_none(v);
+}
+
 int mojo_word_is_none(int64_t v)
 {
     if (!mojo_is_boxed(v)) return 0;
