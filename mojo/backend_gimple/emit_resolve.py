@@ -6419,9 +6419,7 @@ def _gen_compr_append(gen, node: gimple_ctypes.Comprehension, gen0, res: str,
             # and let the list render itself from its own kinds row.
             gen._emit_call('void', '', 'mojo_list_append_word',
                            [('MojoList *', res), ('int64_t', ev)])
-            gen._struct_slot_kinds[res] = ginf._RuntimeKinded(['int', 'str'])
-            gen._word_mark_slot_kinds(res)
-            gen._word_mark_runtime_kinded(res)
+            ginf.mark_runtime_kinded_container(gen, res)
             return
         if gimple_ctypes.TypeLattice.is_word(et) and (gen._word_is_dyn(ev)
                                 or gen._is_dyn_word(None, ev)):
@@ -6431,9 +6429,7 @@ def _gen_compr_append(gen, node: gimple_ctypes.Comprehension, gen0, res: str,
             # the raw pointer; append under the kind it carries instead.
             gen._emit_call('void', '', 'mojo_list_append_word',
                            [('MojoList *', res), ('int64_t', ev)])
-            gen._struct_slot_kinds[res] = ginf._RuntimeKinded(['int', 'str'])
-            gen._word_mark_slot_kinds(res)
-            gen._word_mark_runtime_kinded(res)
+            ginf.mark_runtime_kinded_container(gen, res)
             return
         suf = gimple_ctypes.TypeLattice.list_suffix(et)
         ev_cast = gen._cast_for_list(et, ev, suf)

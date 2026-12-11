@@ -86,9 +86,18 @@ It fails (not skips) when `SELFHOST_OUT` is unset.
   `mojo_repr_list_kinds (`) has NOT been run. It needs a built self-host dir:
   `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part4_part1.py`. The integrator should
   run it after building. The doc is deleted only once that passes.
-- Left in place on purpose: the two open-coded `_RuntimeKinded` pairs in `emit_resolve.py`
-  (~6422, ~6434), which already pair the row with `_word_mark_runtime_kinded`, and the tuple
-  sites in `_lower_tuple_literal` (~13032, ~13042, ~13058), which belong to part 2. Both should
-  move to `mark_runtime_kinded_container` (part 2 owns the tuple ones).
+- **2026-12-11, landed:** the two open-coded `_RuntimeKinded` pairs in
+  `emit_resolve.py::_gen_compr_append` (list comprehension appending a tagged word) now call
+  `mark_runtime_kinded_container`. Same three writes in the same order, so generated C is
+  unchanged by construction. Pinned by `test_comprehension_append_uses_the_helper` (failed on
+  the prior tree, passes now). `test_gimple_list_repr_precedence.py` and the `--pins` run pass.
+- Still left: the tuple sites in `_lower_tuple_literal` (~13054, ~13065, ~13082), which belong
+  to part 2. The `emit_calls.py` / `emit_exprs.py` (~8682, ~9485) / `emit_infra.py` (~342, ~8536)
+  open-coded pairs are not list-literal producers and are not in this part; they can move to
+  the helper in a later consolidation.
+- **Still open (Done-when):** the probe `strings/17_str_repr_bool_none` `identical` check and the
+  `.ci` `mojo_repr_list_kinds (` assertion need a built self-host dir (`SELFHOST_OUT`). Not run
+  by the worker (heavy); the integrator runs `test_gir_selfhost_worklist_part4_part1.py` after
+  building. The doc is deleted in the commit where that passes.
 - `_lower_binary_tail`'s list+list and the `emit_calls.py` writers are not list-literal
   producers and are out of this part's scope.
