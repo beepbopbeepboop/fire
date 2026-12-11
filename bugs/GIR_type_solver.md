@@ -914,3 +914,49 @@ until then each stage has its own acceptance, in order:
     change: `gen_module_impl` is 9465 lines at HEAD against its 8679 ratchet, `_gmp_class_attr_reader_arms` is called from two
     sites, and 193 lines are movable (filed: `bugs/GIR_gen_module_impl_pass_ratchet_red.md`). Its failure count is unchanged
     by this edit. `test_tsolve.py` is not touched by the change.
+- 2026-12-10 (S3 `_gmp_infer_return_types` deletion: planning round. Measured. The planned seeding step cannot
+  supply the four acceptance rows as written, the straight move of the late pass is not byte-identical, and the
+  remaining choice is a decision. Nothing deleted; no code change lands.)
+  - Baseline: `python3 tools/c_oracle.py base` at `c95d13186`, cached (294 programs + 35 coroutine).
+  - **Measurement A (the deletion alone).** Removing only the call `gen_module_impl` makes to
+    `_gmp_infer_return_types` changes exactly 4 of 294 corpus programs and 0 of 35 coroutine programs:
+    `flow/36_bool_function_combine.py`, `funcs/30_dispatch_dict_by_string.py`, `min/bool_print.py`,
+    `params/40_dispatch_table_of_defs.py`. These are the four acceptance rows the previous entry names. Top-level
+    code (`_gimple_main`'s `r = is_pos(3)` and the like) reads `func_return_types` before the late pass runs.
+  - **Measurement B (the planned seed does nothing on this path).** A seed pass placed where the call was (it calls
+    `_gmi_scan_imported_global_homes`, skips `_gmh_is_foreign_main`, and sets `func_return_types[name]` to
+    `sol.ret_ctype(...)` for each unannotated non-generator free function the solver answers) gives the SAME four
+    rows as A. Reason: `gimple_codegen._run_pipeline` builds `gen._tsolve` only under `if do_imports or link_mode:`,
+    and `tools/c_oracle.py` compiles every corpus program with `do_imports=False`, so `gen._tsolve` is None and the
+    seed returns at its first guard. The S2 `CONFLICT 0` report is `do_imports=True`; it says nothing about this path.
+  - **Measurement C (forcing the solver into the no-import path, reverted).** Making `_run_pipeline` always build
+    `gen._tsolve` changes **16 of 294** corpus programs and **1 of 35** coroutine programs: `classes/11`, `classes/13`,
+    `classes/25`, `classes/28`, `flow/12`, `funcs/01`-`04`, `funcs/30`, `params/05`, `params/12`, `params/28`,
+    `params/29`, `params/37`, `params/40`; cpp `generators/10_captured_closure.py`. Ledger lines for three of them
+    (`FIRE_TSOLVE_LEDGER`): `funcs/03` `adopted .make_adder solver=dyn measured=MojoBoundMethod *` (a
+    closure-returning function erased to the boxed word); `params/12` `adopted .first_word solver=char * measured=int64_t`;
+    `classes/11` `adopted Queue.dequeue solver=dyn measured=char *`. So adoption on the no-import path is a behaviour
+    change in both directions, not a refactor, and has never been checked against python output there. The
+    `make_adder` erasure is the first reading to check: `lower.ret_ctype` maps `func` to the boxed word, so a closure
+    that was a `MojoBoundMethod *` is now boxed.
+  - **Measurement D (probe C: the late pass moved to the first pass's position, the first pass deleted, nothing else
+    changed).** `c_oracle.py check`: **1 of 294** differs (`params/20_passthrough_helper.py`), 0 of 35 coroutine.
+    The diff: `wrap(text, *args, **kwargs)`, which returns `describe(...)` (defined AFTER it), is `char *` in the base
+    and `int64_t` in the probe (its prototype, its definition, and a `_t20` local). The late pass is therefore not
+    order-free: in the base, the first sweep has set `describe`'s return type by the time the late sweep reads
+    `wrap`'s callee; the probe runs the late sweep alone, so `wrap` sees an unset callee. Reverted.
+  - **Decision needed.** Each option is a complete plan:
+    - **(A) Keep the measurement on the no-import path; the solver answers wherever it runs.** The S3 Done-when
+      ("the four passes are deleted, returns come from the solution") is then reworded to match: the solver is the answer
+      on the solver path, and the measurement stays where no solver runs. No output change. Recommended unless the owner
+      wants the solver on every path.
+    - **(B) The solver on every path (Measurement C).** This is a 17-program review plus a re-baseline of the oracle.
+      Each changed program's binary must print what python prints (`python3 main.py` against `fire.py build`, as the
+      `classes/11` and `classes/25` entries did). `funcs/03` first, because a closure erased to the boxed word is the
+      reading most likely to be wrong. Also check that `_tsolve` is sound when the compile passes no filename.
+  - **Next step (for whichever option is chosen):** under (B) the first measurement can only be deleted after its
+    order-dependence is removed (Measurement D). The variant to test is running the late sweep TWICE at the first
+    position, since the sweep is a fixpoint over the function list; accept it only if `c_oracle.py check` is identical
+    on 294 + 35 (`tools/memslot.py --gb 8`, about 10 s). Keep `_gmi_scan_imported_global_homes` (idempotent; the late
+    call's own comment says so) and `_gmh_is_foreign_main` wherever the pass moves to. Under (A), record the rows above
+    in the Done-when and close S3 on the solver path.
