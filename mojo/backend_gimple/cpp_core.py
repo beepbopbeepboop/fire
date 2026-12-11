@@ -5774,6 +5774,13 @@ def _cpp_nested_helper_call_args(gen, fname, e, args) -> list:
                 "enclosing def runs, which a call in a compiled "
                 "generator/coroutine body cannot reproduce")
         out.append(_cpp_call_arg_expr(gen, dflt))
+    # Captured enclosing locals (read-only, see `_cpp_compile_nested_sync_
+    # helpers`) ride as trailing parameters: pass each one's CURRENT value,
+    # read here in the enclosing body's own scope. That is Python's late-
+    # binding read of a closure cell, and exact because the helper only
+    # admits a capture the enclosing body binds once.
+    for cap in (getattr(gen, '_cpp_nested_helper_captures', None) or {}).get(fname, ()):
+        out.append(_cpp_call_arg_expr(gen, gimple_ctypes.IdentExpr(cap)))
     return out
 
 
