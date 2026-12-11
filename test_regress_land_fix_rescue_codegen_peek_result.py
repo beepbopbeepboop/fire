@@ -66,12 +66,17 @@ def _read(relpath):
 
 
 def test_land_doc_is_deleted():
-    doc = os.path.join(HERE, 'bugs', 'LAND-fix-rescue-codegen-peek-result-prints-raw-address.md')  # deliberate: pins that this doc stays deleted
-    assert not os.path.exists(doc), (
-        'the LAND doc exists — the DROP decision for '
-        'work/fix-rescue-codegen-peek-result-prints-raw-address is undone. '
-        'Its only code commit 48ccf4099 is patch-equivalent on master '
-        '(eb4bffb82) and the original peek bug was fixed by 10478ea24')
+    # The queue has moved docs between bugs/ and bugs/mid/ (automation
+    # resurrected this one under mid/), so pin both locations.
+    for sub in (('bugs', 'LAND-fix-rescue-codegen-peek-result-prints-raw-address.md'),  # deliberate: pins that this doc stays deleted
+                ('bugs', 'mid', 'LAND-fix-rescue-codegen-peek-result-prints-raw-address.md')):  # deliberate: pins that this doc stays deleted
+        doc = os.path.join(HERE, *sub)
+        assert not os.path.exists(doc), (
+            'the LAND doc exists at %s — the DROP decision for '
+            'work/fix-rescue-codegen-peek-result-prints-raw-address is undone. '
+            'Its only code commit 48ccf4099 is patch-equivalent on master '
+            '(eb4bffb82) and the original peek bug was fixed by 10478ea24'
+            % os.path.join(*sub))
 
 
 def test_original_peek_bug_doc_is_not_resurrected():
