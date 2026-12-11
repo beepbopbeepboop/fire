@@ -7437,7 +7437,16 @@ def _gen_stmt_ExprStmt(gen, node):
         # all, so without this its prototype was never recorded and the
         # call stayed an implicit declaration.
         ggc._ensure_libc_self_extern(gen, raw_name)
-        arg_pairs = [_lower_stmt_arg(gen, a) for a in node.value.args]
+        # The same argument lowering the value-consuming call path uses
+        # (`_lower_named_call` -> `lower_call_args`): a tuple-recorded or
+        # literal `*spread` expands to per-slot pairs here too. This used to
+        # be its own one-pair-per-argument loop, so a bare `f(*t)` handed the
+        # whole tuple to `_expand_sole_spread_into_fixed_slots`'s packing
+        # path, which read a dict slot back as an int word (`f(*({"k": 1}, 3))`
+        # printed `{'0<byte>': 3, ...} 0`, while `return f(*t)` was right).
+        # One expansion is the rule; the packing path only sees an argument
+        # list `lower_call_args` left unexpanded (its unknown-arity case).
+        arg_pairs, arg_kinds = ggc.lower_call_arg_pairs(gen, node.value.args)
         # An imported name its home module defines more than once: name the overload
         # the call selects, by the argument C types just lowered (the same chooser
         # `_lower_named_call` uses).
@@ -7546,7 +7555,7 @@ def _gen_stmt_ExprStmt(gen, node):
         # `f(*iterable)` unpacking against a fixed-arity callee — shared
         # with _lower_named_call's identical expansion (see there).
         arg_pairs = gen._expand_sole_spread_into_fixed_slots(
-            node.value, fname, raw_name, arg_pairs, expected_params)
+            node.value, fname, raw_name, arg_pairs, expected_params, arg_kinds)
         if expected_params and len(arg_pairs) < len(expected_params):
             # BUG-2026-020: pad with the callee's DECLARED DEFAULTS first —
             # this statement-level twin previously only knew kwargs-then-0,
