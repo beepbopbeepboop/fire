@@ -73,7 +73,7 @@ from mojo.middle.exprtypes import module_qualifier
 # again through `sys.modules[__name__]`, which the compiled compiler has no
 # `modules` attribute for: every compile in the self-hosted binary died with
 # `AttributeError: modules` before emitting anything.
-from mojo.middle.literal_bindings import binding_index, scope_index, unique_literal_value
+from mojo.middle.literal_bindings import binding_index, scope_index, scoped_calls, unique_literal_value
 _ENV = 'MOJO_CORO'
 _MODE = 'stackswitch'
 _OLD_MODE = 'cpp'
@@ -227,6 +227,13 @@ _SCALARISH = {'Int', 'Int64', 'Int32', 'Bool', 'String', 'StringLiteral', '', No
 
 _FLOAT_ANNS  = {'Float64', 'Float32', 'Float16', 'Float', 'float', 'Float64Literal'}
 _STRING_ANNS = {'String', 'StringLiteral', 'StringSlice', 'str'}
+# The spellings that SAY bool, for the moved-generator capture evidence in
+# `_is_bool_capture` alone. This set does not change `_ann_kind`'s policy
+# below (`bool` annotations stay kind 'i' there -- see the comment at
+# `_INT_ANNS`): it answers a different question, which annotation the moved
+# generator's leading capture parameter should carry so the backend's
+# `_param_ctype` declares it `_Bool` and `print` renders True/False.
+_BOOL_ANNS = {'Bool', 'bool'}
 _INT_ANNS    = {'Int', 'Int64', 'Int32', 'Int16', 'Int8', 'UInt', 'UInt64', 'UInt32',
                 'Bool', 'int', 'bool'}
 
@@ -696,12 +703,19 @@ def _static_env(fn: N.FunctionDef, struct_def=None) -> dict:
     # printed the keys' pointer words. The parameter stays in
     # `_CALLSITE_PARAM_CONFLICTS` (it is untypable as a VALUE), so a `yield`
     # of the dict itself is still refused by `_ambiguous_yielded_params`.
+    # The call-site SCALAR table above may already have bound this name to the
+    # bare kind `'dict'` (a dict's pointer word, which `_yield_kind` answers for
+    # a dict-typed value). That string carries no key kind, so it must not
+    # shadow the container fact: `for p in sorted(d)` then types `p` by the
+    # container's key kind. The tuple answers `_yield_kind` the same way
+    # (`'dict'`), so the replacement cannot change a yielded dict's slot.
     _pct_env = _CALLSITE_PARAM_CONTAINERS.get(_fname, {})
     for _cpn in _pct_env:
         _cpp = _pct_env[_cpn]
         if isinstance(_cpp, tuple) and len(_cpp) >= 2 \
                 and gimple_ctypes.TypeLattice.is_dict(_cpp[0]):
-            env.setdefault(_cpn, ('dict', 'p'))
+            if env.get(_cpn, 'dict') == 'dict':
+                env[_cpn] = ('dict', 'p')
     # Lambda-bound locals: `f = lambda: <body>` makes `f()` answer the body's
     # kind, so `r = f()` / `yield f()` are typed the way `r = h()` for a named
     # `def h` already is (`_callee_return_kind`). Recorded BEFORE the walk
@@ -6667,6 +6681,42 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
     # call sites recorded, or `fn` -- and so `walk`'s slot -- is a hole.
     for _nd in _nested_plain_defs_for_scan(stmts):
         _record_plain(_nd, drop_self=False)
+    # Classes THIS module defines, name -> method names. The closure walk
+    # below uses it to recognise a call on an INSTANCE of one of them
+    # (`stack.push_async_callback(...)` where `stack` was bound to
+    # `AsyncExitStack()` in the importing module): the receiver is a local
+    # variable, not the module, so the module-qualified spelling check in
+    # `_closure_callee` cannot see it, and without it the evidence that call
+    # carries -- a callable value and its literal arguments, forwarded by
+    # the method into the callable -- never reaches the callable's own
+    # parameters when the defining module is reached through an import.
+    _own_class_methods: dict = {}
+    for _s in stmts:
+        if isinstance(_s, N.StructDef):
+            _cm_names: set = set()
+            for _m in _s.methods:
+                if isinstance(_m, N.FunctionDef):
+                    _cm_names.add(_cm_as_str(_m.name))
+            _own_class_methods[_cm_as_str(_s.name)] = _cm_names
+    # Callees DEFINED in a closure module (an importer), by bare name:
+    # top-level defs only, and only names this module does not itself
+    # define (its own def wins, as everywhere in this scan). A callable
+    # value handed INTO this module (`push_async_callback(on_exit, ...)`)
+    # and called back through a parameter (`await callback(*args)`)
+    # can then be typed from the closure call site that supplied it,
+    # exactly as the same-module `_param_callables` flow types it. Bare
+    # names are the registry's existing keying (see `_CALLSITE_PARAM_KINDS`),
+    # collisions included; the singleton rule on `_param_callables` is
+    # what keeps two different callees for one parameter unresolved.
+    # Populated further below, once `_module_aliases` exists; the empty
+    # dicts are created here so every reader sees every name.
+    _foreign_gen_params: dict = {}
+    _foreign_plain_params: dict = {}
+    _foreign_fdefs: dict = {}
+    # Closure-module local name -> this module's class it is bound to
+    # (`stack` above), filled by the same population block. A name bound
+    # to two different such classes reads '' here and matches nothing.
+    _closure_instances: dict = {}
     if not gen_params and not plain_params:
         return
 
@@ -6729,6 +6779,8 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
             _nm = a.name
             if _nm in gen_names or _nm in plain_names:
                 return _nm
+            if _nm in _foreign_gen_params or _nm in _foreign_plain_params:
+                return _nm
             _f = cenv.get(_FNFACT_KEY) if isinstance(cenv, dict) else None
             if _f is not None:
                 return _f.get('fnref', {}).get(_nm)
@@ -6748,27 +6800,44 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
             (fn.member if isinstance(fn, N.MemberExpr) else None))
         fd = None
         pinfo = None
+        if callee is None and isinstance(fn, N.IdentExpr):
+            # A call through a callable VALUE (`callback(...)`, `w(...)`):
+            # resolve through the caller scope's facts, when they name
+            # exactly one registered callee for that local/parameter.
+            # The fact is consulted BEFORE the spelling lookup below, not
+            # only when that lookup misses: a parameter or local shadows a
+            # same-spelled module-level def in the language itself, and
+            # this module may well DEFINE a `callback` method (the
+            # contextlib shim does, twice) while a nested closure calls
+            # its captured `callback` PARAMETER. The old order resolved
+            # that call to the method's parameter list, the forwarding
+            # evidence went to the wrong slot, and the real callee's
+            # parameters kept the `int64_t` default -- the string printed
+            # as its decimal address.
+            _f = (caller_env.get(_FNFACT_KEY)
+                  if isinstance(caller_env, dict) else None)
+            _r = _f.get('fnref', {}).get(fn.name) if _f is not None else None
+            if _r is not None:
+                gname = _r
         if gname in gen_names:
             pinfo = gen_params[gname]
             fd = gen_fdefs.get(gname)
         elif gname in plain_names:
             pinfo = plain_params[gname]
             fd = plain_fdefs.get(gname)
-        if pinfo is None and callee is None and isinstance(fn, N.IdentExpr):
-            # A call through a callable VALUE (`callback(...)`, `w(...)`):
-            # resolve through the caller scope's facts, when they name
-            # exactly one registered callee for that local/parameter.
-            _f = (caller_env.get(_FNFACT_KEY)
-                  if isinstance(caller_env, dict) else None)
-            _r = _f.get('fnref', {}).get(fn.name) if _f is not None else None
-            if _r is not None:
-                gname = _r
-                if gname in gen_names:
-                    pinfo = gen_params[gname]
-                    fd = gen_fdefs.get(gname)
-                elif gname in plain_names:
-                    pinfo = plain_params[gname]
-                    fd = plain_fdefs.get(gname)
+        if pinfo is None and gname in _foreign_gen_params:
+            # The callee was resolved through a callable VALUE to a def in
+            # an importing module (`await callback(*args)` where `callback`
+            # was handed this module's `on_exit`): its parameters are the
+            # foreign ones, and the covered-spread evidence below records
+            # into `seen[gname]` under the bare name, where `_classify`
+            # publishes it to `_CALLSITE_PARAM_KINDS` for the defining
+            # module's own `_param_ctype`.
+            pinfo = _foreign_gen_params[gname]
+            fd = _foreign_fdefs.get(gname)
+        elif pinfo is None and gname in _foreign_plain_params:
+            pinfo = _foreign_plain_params[gname]
+            fd = _foreign_fdefs.get(gname)
         if pinfo is None:
             return
         cenv = caller_env
@@ -7000,7 +7069,9 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         state must not leak between runs. Deliberately does NOT clear the
         registries: pass 2 has to READ what pass 1 classified, which is the
         entire reason it exists."""
-        for _n in list(gen_params.keys()) + list(plain_params.keys()):
+        for _n in (list(gen_params.keys()) + list(plain_params.keys())
+                   + list(_foreign_gen_params.keys())
+                   + list(_foreign_plain_params.keys())):
             seen[_n] = {}
             cseen[_n] = {}
         _collect()
@@ -7025,6 +7096,18 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
             if (fn.member in gen_names and module_name is not None
                     and (_obj == module_name or _obj in _alias_here)):
                 _callee = fn.member
+            elif isinstance(fn.obj, N.IdentExpr):
+                # `stack.push_async_callback(...)`: the receiver is a local
+                # bound to an instance of a class THIS module defines (see
+                # `_closure_instances`), and the member is a method of that
+                # class. Counting the call by member name alone would charge
+                # some other object's same-named method to this module; the
+                # instance binding is what makes the attribution sound.
+                _cls = _closure_instances.get(_cm_as_str(fn.obj.name))
+                if (_cls is not None
+                        and _cm_as_str(fn.member)
+                        in _own_class_methods.get(_cls, ())):
+                    _callee = fn.member
         elif isinstance(fn, N.IdentExpr):
             _local = _cm_as_str(fn.name)
             if _local in _bound_here:
@@ -7208,6 +7291,106 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                     aliases.add(_cm_as_str(_al))
         return aliases
 
+    # Populate the foreign-callee and instance tables (declared beside
+    # `_record_plain` above) from every closure module. Runs ONCE per scan,
+    # before the fixpoint driver: `_visit_call`/`_closure_callee` read the
+    # tables through the enclosing scope at call time.
+    _known_inst_cache: dict = {}
+
+    def _ctor_class(_call, _aliases):
+        # The class a constructor call constructs, when it is one of THIS
+        # module's classes spelled bare (`AsyncExitStack()`, bound by a
+        # from-import) or module-qualified (`contextlib.AsyncExitStack()`).
+        if not isinstance(_call, N.CallExpr):
+            return None
+        _f = _call.func
+        if isinstance(_f, N.IdentExpr) and _cm_as_str(_f.name) in _own_class_methods:
+            return _cm_as_str(_f.name)
+        if isinstance(_f, N.MemberExpr) and _cm_as_str(_f.member) in _own_class_methods:
+            _o = _dotted_name(_f.obj)
+            if _o == module_name or _o in _aliases:
+                return _cm_as_str(_f.member)
+        return None
+
+    def _note_instance(_nm, _cls):
+        if _nm is None or _cls is None:
+            return
+        _prev = _closure_instances.get(_nm)
+        if _prev is not None and _prev != _cls:
+            # Bound to two different classes of this module somewhere in
+            # the closure: no call through it is attributed ('' is in no
+            # `_own_class_methods` table, so it simply never matches).
+            _closure_instances[_nm] = ''
+        else:
+            _closure_instances[_nm] = _cls
+
+    if module_name is not None:
+        for _csrc in closure_stmts:
+            for _s in _csrc:
+                if isinstance(_s, N.FunctionDef):
+                    _nm = _cm_as_str(_s.name)
+                    if _nm in gen_names or _nm in plain_names:
+                        continue
+                    if getattr(_s, 'is_generator', False) or getattr(_s, 'is_async', False):
+                        if _nm not in _foreign_gen_params and _nm not in _foreign_plain_params:
+                            _foreign_gen_params[_nm] = list(_s.params or [])
+                            _foreign_fdefs[_nm] = _s
+                    elif _nm not in _foreign_plain_params and _nm not in _foreign_gen_params:
+                        _foreign_plain_params[_nm] = list(_s.params or [])
+                        _foreign_fdefs[_nm] = _s
+            _aliases = _module_aliases(_csrc)
+            for _s in _csrc:
+                for _n in _walk(_s):
+                    if isinstance(_n, N.AssignStmt) and isinstance(_n.target, N.IdentExpr):
+                        _note_instance(_cm_as_str(_n.target.name),
+                                       _ctor_class(_n.value, _aliases))
+                    elif isinstance(_n, N.VarDecl):
+                        _note_instance(_n.name, _ctor_class(_n.value, _aliases))
+                    elif isinstance(_n, N.WithStmt):
+                        for _item in (_n.items or []):
+                            _al = getattr(_item, 'alias', None)
+                            _an = None
+                            if isinstance(_al, N.IdentExpr):
+                                _an = _cm_as_str(_al.name)
+                            elif isinstance(_al, str):
+                                _an = _al
+                            if (isinstance(_an, str) and _an and ',' not in _an
+                                    and '.' not in _an and '[' not in _an):
+                                _note_instance(_an, _ctor_class(_item.expr, _aliases))
+                    elif isinstance(_n, N.FunctionDef):
+                        for _pp in (_n.params or []):
+                            _pn = _pp[0] if isinstance(_pp, (tuple, list)) else _pp
+                            _pa = _pp[1] if isinstance(_pp, (tuple, list)) and len(_pp) > 1 else None
+                            if isinstance(_pa, str) and _pa in _own_class_methods and isinstance(_pn, str):
+                                _note_instance(_pn.lstrip('*'), _pa)
+
+    def _closure_calls_known_instance(src) -> bool:
+        # Whether `src` calls a method on a local bound to an instance of
+        # one of this module's classes -- the `_collect` gate's instance
+        # twin of `_cm_calls_member_in`. Cached by identity: `_collect`
+        # runs once per fixpoint pass and must not re-walk per pass.
+        _key = id(src)
+        _hit = _known_inst_cache.get(_key)
+        if _hit is not None:
+            return _hit
+        _hit = False
+        if _closure_instances:
+            for _s in src:
+                for _n in _walk(_s):
+                    if (isinstance(_n, N.CallExpr)
+                            and isinstance(_n.func, N.MemberExpr)
+                            and isinstance(_n.func.obj, N.IdentExpr)):
+                        _cls = _closure_instances.get(_cm_as_str(_n.func.obj.name))
+                        if (_cls is not None
+                                and _cm_as_str(_n.func.member)
+                                in _own_class_methods.get(_cls, ())):
+                            _hit = True
+                            break
+                if _hit:
+                    break
+        _known_inst_cache[_key] = _hit
+        return _hit
+
     def _collect_from(src, visit, closure):
         # The module-level caller env, built on the first module-level call
         # (see the module-level branch below).
@@ -7273,7 +7456,8 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
             # `_closure_callee` accepts a bare call only through `_bound_here` and a member call only when
             # its member is one of this module's generator names: a module with neither cannot add a
             # single observation, and walking it was the quadratic part (see `_cm_facts`).
-            if len(_bound_here) == 0 and not _cm_calls_member_in(_cs, gen_names):
+            if (len(_bound_here) == 0 and not _cm_calls_member_in(_cs, gen_names)
+                    and not _closure_calls_known_instance(_cs)):
                 continue
             _collect_from(_cs, _visit_closure_call, True)
 
@@ -7354,7 +7538,7 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                     # and silently truncating a float / printing a pointer as
                     # an address.
                     conflicted.add(pname)
-            if gname in plain_names:
+            if gname in plain_names or gname in _foreign_plain_params:
                 # An ordinary function's parameter types are decided later, by
                 # GimpleGen's own inference -- there is no fixed-slot hazard
                 # here, so a conflict is just a non-answer. Record the
@@ -7645,6 +7829,183 @@ def _is_str_capture(name: str, outer, outer_idx: dict) -> bool:
     return isinstance(val, N.StringLiteral) and not val.is_bytes
 
 
+def _ann_is_bool(ann) -> bool:
+    """Does this annotation SPELL bool (`bool` / `Bool`, as a bare string or
+    as a type node carrying that name)? The capture-evidence counterpart of
+    `_pa in _STRING_ANNS` in `_is_str_capture`, widened for the local-binder
+    arm where an annotation may still be a node (see `_ann_kind`)."""
+    if isinstance(ann, str):
+        return ann in _BOOL_ANNS
+    return getattr(ann, 'name', None) in _BOOL_ANNS
+
+
+def _provably_bool_expr(expr, enc, mod_index, enc_idx_cache) -> bool:
+    """Is `expr` syntactically guaranteed to evaluate to a bool (not merely
+    to a 0/1 int)? The evidence `_bool_param_callsites` accepts for one
+    argument passed to an unannotated parameter:
+
+      * a `True`/`False` literal, a comparison (`a == b`, ...), a `not x` --
+        the shapes whose Python result TYPE is bool by syntax, the same
+        ones `_literal_kind`/`_yield_kind` score 'b';
+      * a `bool(x)` / `Bool(x)` constructor call, which normalises any
+        argument to 0/1 (`_NUMERIC_CTORS` scores it 'b' too);
+      * a bare name whose ONE binder in its enclosing scope (`enc`, or the
+        module when `enc` is None) is a bool literal, or which is `enc`'s
+        own `bool`-annotated parameter with no second binder -- the
+        single-binder rule of `literal_bindings`, which is also what keeps
+        a rebind (`x = 5` after `x: bool`) from counting.
+
+    Anything else (a call result, a parameter of unknown annotation, a
+    name with two binders) is not evidence, and the caller keeps the
+    `object` capture it had."""
+    if isinstance(expr, N.BoolLiteral):
+        return True
+    if isinstance(expr, N.UnaryOp) and expr.op == 'not':
+        return True
+    if isinstance(expr, N.BinaryOp) and expr.op in _YIELD_CMP_OPS:
+        return True
+    if (isinstance(expr, N.CallExpr) and isinstance(expr.func, N.IdentExpr)
+            and _NUMERIC_CTORS.get(expr.func.name) == 'b'):
+        return True
+    if not isinstance(expr, N.IdentExpr):
+        return False
+    if enc is not None:
+        _idx = enc_idx_cache.get(id(enc))
+        if _idx is None:
+            _idx = scope_index(enc)
+            enc_idx_cache[id(enc)] = _idx
+        if len(_idx.get(expr.name, [])) == 1 and _idx[expr.name][0] is enc:
+            for _pn, _pa in enc.params:
+                if _pn.lstrip('*') == expr.name:
+                    return _ann_is_bool(_pa)
+            return False
+        _val = unique_literal_value(expr.name, _idx, mod_index)
+        return isinstance(_val, N.BoolLiteral)
+    _val = unique_literal_value(expr.name, {}, mod_index)
+    return isinstance(_val, N.BoolLiteral)
+
+
+def _callsite_arg_expr(node, pname: str, pi: int, outer):
+    """The expression `node` (a call to `outer`) passes for the parameter at
+    position `pi` named `pname`, or None when this call site cannot say:
+    a `*` spread reaches the position, a `**` spread stands where a keyword
+    would, or the argument is omitted and the parameter has no default.
+    An omitted argument WITH a default answers the default expression --
+    that is the value the callee receives. Mirrors the hole rules
+    `_scan_callsite_param_kinds` applies to the same spreads."""
+    _kw_expr = None
+    _kw_spread = False
+    for _kn, _kv in getattr(node, 'kwargs', []) or []:
+        if _kn == pname:
+            _kw_expr = _kv
+        elif _kn in ('*', '**'):
+            _kw_spread = True
+    _pos = []
+    _star_at = None
+    for _a in node.args or []:
+        if isinstance(_a, N.UnaryOp) and _a.op == '*':
+            _star_at = len(_pos)
+            break
+        if isinstance(_a, N.UnaryOp) and _a.op == '**':
+            _kw_spread = True
+            continue
+        _pos.append(_a)
+    if _kw_expr is not None:
+        return _kw_expr
+    if _kw_spread:
+        return None
+    if pi < len(_pos):
+        return _pos[pi]
+    if _star_at is not None:
+        return None
+    _defaults = getattr(outer, 'param_defaults', None) or {}
+    if pname in _defaults:
+        return _defaults[pname]
+    return None
+
+
+def _bool_param_callsites(outer, sources, names) -> set:
+    """The subset of the unannotated parameter `names` of `outer` for which
+    EVERY call to `outer` visible in `sources` (this module's statements
+    plus the import-closure statements `lower` was handed) passes a
+    provably-bool argument (`_provably_bool_expr`), with at least one such
+    call. A call through a spread, a call passing anything unprovable, or
+    no visible call at all disqualifies the name: an unseen caller could
+    still pass an int, and typing the capture `bool` would then render
+    that int as True/False. This is the same whole-module call-site
+    evidence `_scan_callsite_param_kinds` records into
+    `_PLAIN_CALLSITE_PARAM_KINDS` for ordinary defs -- recomputed here,
+    narrowly, because `_lower_escaping_generators` runs BEFORE that scan
+    populates the registry (and the registry at this point holds the
+    PREVIOUS module's tables, never this one's)."""
+    positions = {}
+    for _i in range(len(outer.params)):
+        _pn = outer.params[_i][0]
+        if not _pn.startswith('*') and _pn.lstrip('*') in names:
+            positions[_pn.lstrip('*')] = _i
+    if not positions:
+        return set()
+    seen = set()
+    bad = set()
+    enc_idx_cache = {}
+    for _src in sources:
+        if not _src:
+            continue
+        mod_index = binding_index(_src)
+        for _call, _enc in scoped_calls(_src):
+            _fn = _call.func
+            _matches = (isinstance(_fn, N.IdentExpr) and _fn.name == outer.name) or \
+                (isinstance(_fn, N.MemberExpr) and _fn.member == outer.name)
+            if not _matches:
+                continue
+            for _nm, _pi in positions.items():
+                _e = _callsite_arg_expr(_call, _nm, _pi, outer)
+                if _e is None:
+                    bad.add(_nm)
+                else:
+                    seen.add(_nm)
+                    if not _provably_bool_expr(_e, _enc, mod_index, enc_idx_cache):
+                        bad.add(_nm)
+    return seen - bad
+
+
+def _is_bool_capture(name: str, outer, outer_idx: dict, param_bool_ok: set) -> bool:
+    """Is the enclosing name `name` a bool, so that a moved generator must
+    take it as a `bool` parameter? The bool twin of `_is_str_capture`:
+
+      * `outer`'s own `bool`-annotated parameter -- but only with its
+        parameter binder as the name's ONE binder in `outer` (`_lower_escaping_
+        generators` already refuses to move a generator when the name is
+        rebound after the `def`; a rebind BEFORE it could store a non-bool,
+        so it disqualifies here too);
+      * an unannotated parameter every visible call site of `outer` passes
+        a provably-bool value for (`param_bool_ok`, from
+        `_bool_param_callsites`) -- the `def outer(showtb): ... outer(False)`
+        repro, where the binder is the parameter and the bool-ness lives at
+        the call sites;
+      * a local whose ONE binder in `outer`'s scope is a bool literal
+        (`showtb = False`), or carries a `bool` annotation.
+
+    Typing such a capture `object` made the caller hand the moved body a
+    plain 0/1 int64 word, and `print` rendered it `0`/`1` -- a silently
+    wrong result at exit 0. Any other capture keeps the `object` parameter
+    it always had."""
+    for _pn, _pa in outer.params:
+        if _pn.lstrip('*') == name:
+            if len(outer_idx.get(name, [])) != 1:
+                return False
+            if _ann_is_bool(_pa):
+                return True
+            return name in param_bool_ok
+    val = unique_literal_value(name, outer_idx, {})
+    if isinstance(val, N.BoolLiteral):
+        return True
+    _sites = outer_idx.get(name, [])
+    if len(_sites) == 1:
+        return _ann_is_bool(getattr(_sites[0], 'type_ann', None))
+    return False
+
+
 def _evidently_int_name(name: str, body: list) -> bool:
     """Does `body` use `name` in a way only an integer supports: a `range(...)`
     argument, an operand of arithmetic / comparison with an integer literal, or
@@ -7714,7 +8075,7 @@ def _desugar_attr_tuple_assign(stmts: list) -> None:
                         _walk_ast_invalidate(n)
 
 
-def _lower_escaping_generators(stmts: list) -> None:
+def _lower_escaping_generators(stmts: list, closure_stmts: list = ()) -> None:
     """A SYNC generator defined inside a plain function or method that reads the
     enclosing scope and cannot stay nested -- it ESCAPES as a value
     (`def make(k): def gen(n): yield n * k; return gen`), or the stack-switch
@@ -7825,6 +8186,29 @@ def _lower_escaping_generators(stmts: list) -> None:
             caps = set(((_used | _fs) - _own) & _bound)
             allgens[inner.name] = {'node': inner, 'ix': ix, 'escapes': escapes,
                                    'caps': caps, 'own': _own}
+        # Bool evidence for this owner's captures, computed once (the
+        # call-site scan walks the whole module, so only when a capture is
+        # an unannotated parameter that could need it). `outer_idx` is
+        # computed here rather than at the typing loop below because the
+        # move decision itself needs it: a generator capturing a provably
+        # bool name must move even when the stack-switch hoist would take
+        # it, because the hoist boxes the capture through the i64 cell
+        # (`_BOX_SHIMS['i']`, the one home for int-or-bool) and the moved
+        # body's read of that cell is a plain int64_t -- `print(flag)`
+        # rendered `0`/`1`. The moved form instead hands the generator a
+        # `bool` parameter (see the capture typing below).
+        outer_idx = scope_index(outer)
+        _bool_needed = set()
+        for _nm2, _c2 in allgens.items():
+            for _cn2 in _c2['caps']:
+                for _pn2, _pa2 in outer.params:
+                    if (_pn2.lstrip('*') == _cn2 and not _pn2.startswith('*')
+                            and not _ann_is_bool(_pa2)
+                            and len(outer_idx.get(_cn2, [])) == 1):
+                        _bool_needed.add(_cn2)
+        _bool_param_ok = _bool_param_callsites(
+            outer, [stmts] + list(closure_stmts), _bool_needed) \
+            if _bool_needed else set()
         # Which of them move: every escaping one, and a non-escaping one the
         # stack-switch hoist does not take (`_hoist_nested_sync_generator`'s own
         # conditions) or that a moved generator calls.
@@ -7840,7 +8224,12 @@ def _lower_escaping_generators(stmts: list) -> None:
             a3 = (plan is not None and (plan or uses_self)
                   and not (uses_self and (_generator_result_escapes(outer, nm)
                                           or _calls_in_nested_defs(outer, inner))))
-            if not a3 and not (uses_self and _generator_result_escapes(outer, nm)):
+            _bool_cap = False
+            for _cn3 in c['caps']:
+                if _is_bool_capture(_cn3, outer, outer_idx, _bool_param_ok):
+                    _bool_cap = True
+                    break
+            if (_bool_cap or not a3) and not (uses_self and _generator_result_escapes(outer, nm)):
                 # (a generator handed OUT of the method while holding `self`
                 # would outlive the receiver: that stays refused)
                 cand[nm] = c
@@ -7937,7 +8326,6 @@ def _lower_escaping_generators(stmts: list) -> None:
         for st in outer.body:
             if not (isinstance(st, N.FunctionDef) and st.name in cand):
                 _direct_calls(st, False)
-        outer_idx = scope_index(outer)
         for nm, c in cand.items():
             inner = c['node']
             caps = c['caps']
@@ -7961,11 +8349,26 @@ def _lower_escaping_generators(stmts: list) -> None:
                         _sn.name = '__esc_self'
                 _walk_ast_invalidate(inner)
             gen_def.params = []
+            _bool_caps_for_def = set()
             for cn in caps:
                 # A method's `self` keeps its struct type: the moved generator
                 # reads the object's fields through it.
                 if cn == 'self' and owner_struct:
                     gen_def.params.append(('__esc_self', owner_struct))
+                elif _is_bool_capture(cn, outer, outer_idx, _bool_param_ok):
+                    # Before `_evidently_int_name`: syntactic bool evidence
+                    # is proof, where evidently-int is a guess from use --
+                    # and a `_Bool` parameter still promotes correctly in
+                    # the arithmetic that guess was protecting, exactly as
+                    # a Python bool does. The `bool` annotation types the
+                    # trampoline (and the C++ companion's parameter); the
+                    # evidence set hung on the def below is what tells
+                    # `_lower_one` this parameter's body local and yield
+                    # kind are 'b' even on the escaping shape, where no
+                    # direct call site remains for the call-site scan to
+                    # learn the kind from.
+                    gen_def.params.append((cn, 'bool'))
+                    _bool_caps_for_def.add(cn)
                 elif _evidently_int_name(cn, inner.body):
                     gen_def.params.append((cn, None))
                 elif _is_str_capture(cn, outer, outer_idx):
@@ -7973,6 +8376,17 @@ def _lower_escaping_generators(stmts: list) -> None:
                 else:
                     gen_def.params.append((cn, 'object'))
             gen_def.params.extend(_dyn)
+            if _bool_caps_for_def:
+                gen_def._mojo_bool_capture_params = _bool_caps_for_def
+            # Every parameter typed `object` here is a DYNAMIC word the caller
+            # hands over boxed (an escaping closure's capture, or an unannotated
+            # parameter no call-site kind describes). Stamped on the def so the
+            # caller keeps the box (`infra_infer.param_boxed_names`) and the C++
+            # companion prints it by its tag (`cpp_async`), without widening
+            # that to every user-annotated `object` parameter.
+            _dyn_word_params = {_pn for _pn, _pa in gen_def.params if _pa == 'object'}
+            if _dyn_word_params:
+                gen_def._mojo_dynamic_params = _dyn_word_params
             moved.append(gen_def)
             if not c['escapes']:
                 outer.body[c['ix']] = N.PassStmt(line=ln, col=col)
@@ -8189,7 +8603,7 @@ def lower(stmts: list, closure_stmts: list = (),
     _desugar_attr_tuple_assign(stmts)
     _lower_closing_withs(stmts)
     _lower_callable_choices(stmts)
-    _lower_escaping_generators(stmts)
+    _lower_escaping_generators(stmts, closure_stmts)
     _scan_value_used_functions(stmts)
     if not enabled():
         # The C++ backend (`MOJO_CORO=cpp`, the escape hatch) lowers nested
@@ -9801,6 +10215,20 @@ def _lower_one(fn: N.FunctionDef, meta: list,
                 else f'__mgco_{_cm_as_str(fn.name)}')
     body_name = f'{base}_body'
     env = _static_env(fn, struct_def)
+    # Captures a moved nested generator took as `bool` parameters
+    # (`_lower_escaping_generators`' `_mojo_bool_capture_params`): their
+    # bool-ness is syntactic evidence about the CAPTURE, recorded on the
+    # def because by the time this lowering runs the originating binder
+    # (a bool literal local of the enclosing def, or an unannotated
+    # parameter every call site passes a bool to) is nowhere reachable --
+    # and on the escaping shape no direct call site remains either. Seed
+    # the env with kind 'b' so a yielded capture takes the `_Bool` slot
+    # and the prologue below declares the parameter `_Bool`, instead of
+    # the `_ann_kind` answer for a `bool` annotation ('i': see the policy
+    # comment at `_INT_ANNS`), which renders `print(capture)` as 0/1.
+    _bool_caps = getattr(fn, '_mojo_bool_capture_params', None) or ()
+    for _bcn in _bool_caps:
+        env[_bcn] = 'b'
     kind, _ = _generator_value_kind(fn, env, _delegated_yield_kind)
     kind = kind or 'i'
 
@@ -9817,16 +10245,39 @@ def _lower_one(fn: N.FunctionDef, meta: list,
     # __mojo_gen_arg_d reader here.
     param_kinds = []
     for pname, pann in real_params:
-        k = _ann_kind(pann)
-        if k is None:
-            v = env.get(pname)
-            k = v if isinstance(v, str) else None
+        if _ann_is_bool(pann) or pname in _bool_caps:
+            # A `bool` ANNOTATION spells kind 'b' here, overriding
+            # `_ann_kind`'s 'i' for the same spelling: that mapping feeds
+            # the shared `_static_env` yield kinds and the capture boxes,
+            # where 'i' is the load-bearing answer (see `_INT_ANNS`), but
+            # the parameter's own BODY local is this function's business
+            # alone, and a `_Bool` local is what makes `print(param)`
+            # render True/False. The yield slot still reads `env` above,
+            # so `def g(x: bool): yield x` keeps its established slot.
+            k = 'b'
+        else:
+            k = _ann_kind(pann)
+            if k is None:
+                v = env.get(pname)
+                k = v if isinstance(v, str) else None
         param_kinds.append(k)
     prologue = []
     for i, (pname, _pann) in enumerate(real_params):
         if param_kinds[i] == 'd':
             prologue.append(N.VarDecl(name=_local_param_name(pname), type_ann='Float64',
                                       value=_call('__mojo_gen_arg_d',
+                                                  [_c_ident(_CVAR),
+                                                   N.IntLiteral(value=arg_base + i)])))
+        elif param_kinds[i] == 'b':
+            # The bool twin of the 'd' arm: without it the parameter reads
+            # back from `__mojo_gen_arg` as a plain int64_t local (the
+            # inferred type of that call), and every use that renders the
+            # value -- `print(b)` above all -- prints 0/1 for a bool the
+            # call site provably passed. `_Bool` converts the 0/1 word
+            # losslessly, and promotes back to int in arithmetic exactly
+            # as a Python bool does.
+            prologue.append(N.VarDecl(name=_local_param_name(pname), type_ann='Bool',
+                                      value=_call(ARG_SHIM,
                                                   [_c_ident(_CVAR),
                                                    N.IntLiteral(value=arg_base + i)])))
         else:
@@ -9859,6 +10310,8 @@ def _lower_one(fn: N.FunctionDef, meta: list,
         ct = _mojo_to_c_type(a)
         if gimple_ctypes.TypeLattice.is_word(ct) and pk == 'd':
             ct = 'double'          # unannotated param, kind from call sites
+        if gimple_ctypes.TypeLattice.is_word(ct) and pk == 'b':
+            ct = '_Bool'           # the 'b' twin of the arm above
         _real_ct.append(ct)
     c_params = _lead + _real_ct
     # Source parameter names, one per `c_params` slot in the same order (a

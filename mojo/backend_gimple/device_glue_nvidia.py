@@ -62,8 +62,8 @@ def c_string_literal(text: str, indent: str = '', width: int = 72) -> str:
 
 
 #: Kernel parameter annotation -> the C type the host wrapper takes it as.
-#: Anything spelled as a pointer is a device buffer (it becomes an
-#: ``.param .global`` argument); everything else is a scalar.
+#: Anything spelled as a pointer is a device buffer (it becomes a
+#: ``.param .u64`` argument); everything else is a scalar.
 _POINTER_ANNOTATIONS = ('UnsafePointer[', 'Pointer[', 'DTypePointer[')
 
 #: Element type inside a pointer annotation -> the C type of the array.
@@ -275,14 +275,14 @@ def emit_launch_wrappers(kernels: dict, grids: dict | None = None) -> str:
         # 31 of every 32 would exit immediately. Both values are overridable in
         # the runtime already, so this needs no ABI change -- only for a kernel
         # to ask.
-        # Which buffers the kernel can WRITE. These are the PTX-side params,
-        # so the address space has already been lowered: ``.global const float *``
-        # is read-only and ``.global float *`` is writable. That is the type's own
-        # claim rather than a guess about intent, and it is why this keys on
-        # ``const`` -- the Mojo spelling (ImmutAnyOrigin vs MutAnyOrigin) is not
-        # present here, and matching on it silently produced an all-zero mask
-        # and a result of 0.0 rather than an error.
-        _wr = [0 if 'const' in str(_t) else 1 for _n, _t in _bufs]
+        # Which buffers the kernel can WRITE, straight from the contract
+        # `launch_arg_types` computed: `buffer_is_writable` reads the
+        # annotation's ORIGIN, and the C type cannot carry it -- `_mojo_type`
+        # maps `ImmutAnyOrigin` and `MutAnyOrigin` to the same `float *`. A
+        # `'const' in ctype` test here read a `const` that is never in that
+        # string, so it marked every buffer writable and the runtime copied
+        # back immutable buffers the kernel promised not to write.
+        _wr = [1 if a.writable else 0 for a in params if a.is_buffer]
         lines.append('    static const uint8_t _mg_writable[] = {%s};'
                      % ', '.join(str(x) for x in _wr))
         _grid = _GRID.get(_kn)

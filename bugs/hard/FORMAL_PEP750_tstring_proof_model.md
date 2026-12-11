@@ -1,4 +1,4 @@
-SPLIT: FORMAL_PEP750_tstring_proof_model-part5, FORMAL_PEP750_tstring_proof_model-part6, FORMAL_PEP750_tstring_proof_model-part7
+SPLIT: FORMAL_PEP750_tstring_proof_model-part5 (fixed 2026-12-10, doc deleted), FORMAL_PEP750_tstring_proof_model-part6, FORMAL_PEP750_tstring_proof_model-part7
 
 # FORMAL: PEP 750 t-strings — proof model lacks Template/Interpolation types
 
@@ -542,18 +542,21 @@ runnable Done-when test, and records the unparted remainder with the blockers
 measured this round.
 
 The parts:
-- `-part5`: the x86_64 WITH-FIELD machine-side tie — the previous SPLIT
-  line's remaining item. Measured: every piece it needs exists — the
-  `CtorReturnX86` / `InterpolationNewReturnsX86` / `TemplateNewReturnsX86`
-  contracts (lib/X86.lean L3856-3888, System V `x86CallView`), `x86_exec_go_exit`
-  and its step lemmas (L3560-3605), the `<fn>_code` def the x86 generator
-  emits (formal/x86_64_proof_gen.py L97), and the shared site gating
-  (`arm64_proof_gen._template_chain_sites`, L17890). What is missing is only
-  the renderer: `_gen_template_post_extern_chains_x86` (L789) gives sites with
-  interps a NOTE. The arm64 `_template_chain_text` (L17977) is the shape to
-  mirror; states are binders because x86 emits no `<fn>_pre_<i>` defs (the
-  field-less tie's own docstring, L828-832, says so). Its Done-when Lean-checks
-  the with-field x86 file at the field-less test's two trust-boundary sorries.
+- `-part5` (landed 2026-12-10, doc deleted): the x86_64 WITH-FIELD
+  machine-side tie — the previous SPLIT line's remaining item. Measured at
+  split time: every piece it needed existed — the `CtorReturnX86` /
+  `InterpolationNewReturnsX86` / `TemplateNewReturnsX86` contracts
+  (lib/X86.lean L3856-3888, System V `x86CallView`), `x86_exec_go_exit` and
+  its step lemmas (L3560-3605), the `<fn>_code` def the x86 generator emits
+  (formal/x86_64_proof_gen.py L97), and the shared site gating
+  (`arm64_proof_gen._template_chain_sites`, L17890). What was missing was
+  only the renderer: `_gen_template_post_extern_chains_x86` gave sites with
+  interps a NOTE. The landed chain mirrors the arm64 `_template_chain_text`
+  shape over `X86State` (states are binders because x86 emits no
+  `<fn>_pre_<i>` defs); `TestX86TemplateTie::
+  test_x86_with_field_template_is_tied_and_lean_checked` is its Done-when,
+  Lean-checking the with-field x86 file at the field-less test's two
+  trust-boundary sorries.
 - `-part6`: the x86_64 MIRROR of the arm64 member reads (900a428c2):
   `t.strings[i]`, `t.interpolations[i].value`, `.expression`. x86 refuses
   every Template field read by name today (the two "arm64 twin" refusal arms,

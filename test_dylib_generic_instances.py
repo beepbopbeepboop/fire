@@ -31,6 +31,7 @@ is compiled first so `build` takes the CAS-HIT path, which is the half that
 reads the published instance-object sidecar.
 """
 import os
+import platform
 import subprocess
 import sys
 import tempfile
@@ -202,6 +203,41 @@ check('an unmatched suffix is declined',
       B._select_generic_template(PAIR, 'pick', '_abcdef') is None)
 check('a name nothing declares is declined',
       B._select_generic_template(PAIR, 'absent', SUF_INT) is None)
+
+# 5. A FOREIGN-arch build must not silently drop the module object. The
+#    module's own `.o` is compiled by the host gimple driver: on this tree
+#    that is gcc-mp-15, which for the other Darwin arch warns that `-arch`
+#    is ignored, emits a HOST object and exits 0 — and the foreign link then
+#    discards it (`ld: warning: ignoring file ...: found architecture
+#    'arm64', required architecture 'x86_64'`), so the dylib reports the
+#    foreign arch (its runtime objects are correct) while defining none of
+#    its modules. Measured on master before the fix: `build(...,
+#    arch='x86_64')` returned success and `nm -g -U` listed no foreign_add.
+#    The fix refuses up front when the gimple driver cannot target the
+#    arch (`gimple_driver_for`, measured — clang can target the arch but
+#    cannot compile a module's generated C); on a machine whose GCC can, the
+#    same build must instead really define the module. Either outcome is
+#    pinned here; the silent third one is the bug.
+if platform.system() == 'Darwin' and B.normalize_arch(None) in ('arm64', 'x86_64'):
+    foreign_arch = 'x86_64' if B.normalize_arch(None) == 'arm64' else 'arm64'
+    with tempfile.TemporaryDirectory(prefix='p9_foreign_') as td:
+        fpath = os.path.join(td, 'foreign.mojo')
+        with open(fpath, 'w') as f:
+            f.write('def foreign_add(x: Int) -> Int:\n    return x + 1\n')
+        fout = os.path.join(td, 'foreign.dylib')
+        try:
+            B.build([fpath], fout, jobs=1, arch=foreign_arch)
+        except B.ArchError as e:
+            check('a foreign build either refuses or defines the module',
+                  foreign_arch in str(e))
+            check('a refused foreign build writes no dylib',
+                  not os.path.exists(fout))
+        else:
+            check('a foreign build either refuses or defines the module',
+                  any('foreign_add' in s
+                      for s in _nm(['nm', '-g', '-U', fout])))
+else:
+    print('SKIP case 5: foreign-arch dylib build is a Darwin question')
 
 print("%d passed, %d failed" % (len(PASS), len(FAIL)))
 sys.exit(1 if FAIL else 0)

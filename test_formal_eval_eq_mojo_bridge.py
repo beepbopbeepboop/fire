@@ -54,68 +54,7 @@ sys.path.insert(0, HERE)
 PROOF_GEN = os.path.join(HERE, "formal", "arm64_proof_gen.py")
 PROOFLIB = os.path.join(HERE, "lib", "ProofLib.lean")
 
-# One program per shape the ten failures had in common, kept small and
-# self-contained (they do NOT read formal/examples/, which is a separate
-# parser invariant with its own test).  Each is a function whose whole body is
-# an `if` on a comparison, so the bridge is the only thing that can fail.
-PROGRAMS = {
-    # ifonly: one comparison, one `return` in each arm.
-    "ifonly": "def ifonly(n):\n"
-              "    if n > 0:\n"
-              "        return 1\n"
-              "    return 0\n",
-    # condassign: the `if` assigns a local and the value is returned after it,
-    # so the goal reads the variable back out of the environment.
-    "condassign": "def condassign(n):\n"
-                  "    x = 0\n"
-                  "    if n > 0:\n"
-                  "        x = 1\n"
-                  "    return x\n",
-    # elif3: three comparisons in one body, and the second one is only reached
-    # on the fallthrough of the first.
-    "elif3": "def elif3(n):\n"
-             "    if n > 10:\n"
-             "        return 3\n"
-             "    elif n > 5:\n"
-             "        return 2\n"
-             "    elif n > 0:\n"
-             "        return 1\n"
-             "    else:\n"
-             "        return 0\n",
-    # bigbody: many conditions reading locals - the class the fix targets
-    "bigbody": "def bigbody(n):\n"
-               "    b1 = 0\n"
-               "    b2 = 0\n"
-               "    b3 = 0\n"
-               "    b4 = 0\n"
-               "    b5 = 0\n"
-               "    b6 = 0\n"
-               "    if (n & 1) == 1:\n"
-               "        b1 = 1\n"
-               "    else:\n"
-               "        b1 = 0\n"
-               "    if (n & 2) == 2:\n"
-               "        b2 = 1\n"
-               "    else:\n"
-               "        b2 = 0\n"
-               "    if (n & 4) == 4:\n"
-               "        b3 = 1\n"
-               "    else:\n"
-               "        b3 = 0\n"
-               "    if (n & 8) == 8:\n"
-               "        b4 = 1\n"
-               "    else:\n"
-               "        b4 = 0\n"
-               "    if (n & 16) == 16:\n"
-               "        b5 = 1\n"
-               "    else:\n"
-               "        b5 = 0\n"
-               "    if (n & 32) == 32:\n"
-               "        b6 = 1\n"
-               "    else:\n"
-               "        b6 = 0\n"
-               "    return b1 + b2 + b3 + b4 + b5 + b6\n",
-}
+from formal.bridge_proof import PROGRAMS, generate_proof  # noqa: E402
 
 
 def _read(path):
@@ -156,16 +95,11 @@ def _lean():
 def _generate(tmp, source, name, arch="arm64"):
     """Compile `source`, return `(proof_path, error)`; error is None on success.
 
-    Through `formal.build.compile_formal` rather than `fire.py`, so a generator
-    exception arrives as an exception instead of as text on stderr."""
-    import formal.build as fb
-    src = os.path.join(tmp, name + ".mojo")
-    with open(src, "w") as f:
-        f.write(source)
-    out = os.path.join(tmp, name + ".aout")
+    The generator is `formal.bridge_proof.generate_proof`, shared with the peak
+    harness; this only turns a generator exception into a reported error.
+    """
     try:
-        r = fb.compile_formal(src, arch=arch, output=out, prove=True, check=False)
-        return r["proof_path"], None
+        return generate_proof(tmp, source, name, arch=arch), None
     except Exception as e:            # noqa: BLE001 -- the point is to report it
         return None, f"{type(e).__name__}: {e}"
 
@@ -239,6 +173,32 @@ class TestBridgeSimpset(unittest.TestCase):
                 self.assertIsNone(self.errors[name],
                                   f"{name}: proof generation raised "
                                   f"{self.errors[name]}")
+
+    def test_every_sp_preserving_block_declares_a_frame_lemma(self):
+        """Each block that keeps `sp` gets ONE `{S}_mem_frame`, beside its
+        `_adv`/`_eq`, stated generic in the entry state.
+
+        This is the named frame fact the nested walk's carries are to cite in
+        place of their inline `simp (disch := omega)`.  The lemma exists only
+        for the sp-preserving blocks: a prologue/epilogue or pre/post-index
+        block moves `sp`, so `exit.sp = st.sp` is false for it and it gets
+        none.  Generation only; the Lean verdict for these lemmas is
+        `TestTheNestedMergeWalkTypechecks`.
+        """
+        text = _read(self.proofs["bigbody"])
+        adv = set(re.findall(r"^theorem (\w+)_adv \(", text, re.M))
+        frames = re.findall(r"^theorem (\w+)_mem_frame \(st : Arm64State\)",
+                            text, re.M)
+        self.assertTrue(frames, "no `_mem_frame` lemma was emitted")
+        self.assertEqual(len(frames), len(set(frames)),
+                         "a block declared its `_mem_frame` twice")
+        for base in frames:
+            with self.subTest(block=base):
+                self.assertIn(base, adv,
+                              f"{base}_mem_frame has no matching `_adv`")
+                body = _theorem_block(text, f"{base}_mem_frame")
+                self.assertIn(".sp = st.sp", body)
+                self.assertIn(f"mem_read_u64 ((", body)
 
     def test_skey_is_in_the_bridge_simpset(self):
         for name, p in sorted(self.proofs.items()):
@@ -1092,6 +1052,33 @@ class TestBridgeSimpset(unittest.TestCase):
                             n, 1,
                             f"{name}: `{stem}_{bi}` is emitted {n} times, "
                             f"once per CFG path through block {bi}")
+
+    def test_the_walk_has_one_planner_the_disabled_wp_walk_is_gone(self):
+        """The compositional walk has ONE planner: the live `_plan_*_walk` chain.
+
+        The disabled `_gen_wp_walk` (its threshold `_WP_MIN_PATHS = 10 ** 9`
+        was unreachable, so it never ran) and every helper that existed only
+        for it are retired, together with its `wp-walk-terminal` CFG leaf.
+        Pinned two ways: the retired names are absent from the generator
+        module, and the shape the live chain owns still generates (`bigbody`'s
+        `_cont_` chain), so the removal did not take the walk with it."""
+        import formal.arm64_proof_gen as pg
+        retired = ["_gen_wp_walk", "_WP_MIN_PATHS", "_wp_cond_text",
+                   "_via_prog_default", "_WP_MEM_LEMMAS", "_ARM64_STATE_FIELDS"]
+        still_there = [n for n in retired if hasattr(pg, n)]
+        self.assertEqual(
+            still_there, [],
+            f"the disabled compositional walk's names are still defined in "
+            f"formal/arm64_proof_gen.py: {still_there}")
+        self.assertNotIn(
+            "wp-walk-terminal", _read(PROOF_GEN),
+            "the `wp-walk-terminal` CFG leaf is still emitted or registered "
+            "in the generator, though its planner is gone")
+        text = _read(self.proofs["bigbody"])
+        self.assertIn(
+            "bigbody_cont_", text,
+            "`bigbody` no longer declares its `_cont_` chain: the live walk "
+            "planner did not survive the removal")
 
 
 class TestBridgeTypechecks(unittest.TestCase):

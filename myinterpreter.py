@@ -2483,6 +2483,58 @@ class MojoRaisedException(Exception):
     pass
 
 
+class _BoundExceptionText(str):
+    """The value an `except <builtin> as e:` handler binds in the
+    interpreter: the exception's MESSAGE TEXT, exactly what the compiled
+    path binds (the registered message `char *` with the args list in a
+    header before it — see `mojo_exc_text_new` in runtime/fire_runtime.c
+    and `_emit_except_handler` in mojo/backend_gimple/emit_stmts.py).
+    Subclassing `str` is what makes the two engines agree on every
+    operation a handler body performs on the binding — `len(e)`,
+    `e + "|"`, `e.upper()`, `e[0]`, `e` as a dict key or a `List[String]`
+    element — all of which raised TypeError when this engine bound the
+    raised exception object instead. Equality is textual (the compiled
+    `char *` compares as a string), including against a freshly built
+    exception instance: `e == Error("zero")` answers True here and
+    compiled, where CPython's identity equality answers False. Carries
+    the original exception (`_except_as_bound_text` sets `.args`, the
+    exception's own instance attributes, `.value`/`.code` where the type
+    has them, and `_mojo_exc_orig` for re-raise) so the instance-shaped
+    API a handler legitimately uses keeps working."""
+
+    def __eq__(self, other):
+        if isinstance(other, BaseException):
+            return str.__eq__(self, str(other))
+        return str.__eq__(self, other)
+
+    def __hash__(self):
+        return str.__hash__(self)
+
+
+def _except_as_bound_text(exc):
+    """Build the `_BoundExceptionText` an interpreter handler binds for a
+    real Python exception `exc` (a `MojoRaisedException`-wrapped value
+    binds the raised value itself in `_execute_try_stmt_inner`; this is
+    the other arm). The text is `str(exc)` — the same message the
+    compiled path registers at the raise site — and the exception's own
+    attribute surface rides along in the instance dict: `.args` always,
+    whatever `exc.__dict__` holds (`filename`, `lineno`, `errno`, ...), and
+    the slot attributes CPython exposes as properties rather than
+    instance fields (`StopIteration.value`, `SystemExit.code`), which
+    the compiled path answers from its own slots on an except-as name
+    (`mojo_exc_value_get`, the SystemExit text)."""
+    bound = _BoundExceptionText(str(exc))
+    bound.__dict__['args'] = exc.args
+    bound.__dict__['_mojo_exc_orig'] = exc
+    for _attr, _val in exc.__dict__.items():
+        bound.__dict__[_attr] = _val
+    if isinstance(exc, StopIteration):
+        bound.__dict__['value'] = exc.value
+    if isinstance(exc, SystemExit):
+        bound.__dict__['code'] = exc.code
+    return bound
+
+
 class _LazyImportState:
     """Process-wide state for PEP 810 lazy imports (Python 3.15).
 
@@ -2782,7 +2834,8 @@ class MojoFunction:
     """Represents a function defined in Mojo code."""
     def __init__(self, name, params, body, closure_scope, comptime_params=None, param_defaults=None,
                  is_generator=False, is_async=False, interpreter=None,
-                 comptime_param_defaults=None, param_types=None, return_type=None):
+                 comptime_param_defaults=None, param_types=None, return_type=None,
+                 kwonly=None):
         self.name = name
         self.params = params
         self.body = body
@@ -2816,6 +2869,14 @@ class MojoFunction:
         # with no annotation is untouched (`{}` / None).
         self.param_types = param_types or {}
         self.return_type = return_type
+        # Keyword-only parameter NAMES from a bare `*` separator
+        # (`def f(*, a)`): the parser records those in `FunctionDef.kwonly`,
+        # not in `params`, so `_invoke`'s `_seen_star` (which keys off a
+        # `*`-prefixed entry in `params`) never fires for the common
+        # spelling and a keyword-only parameter was bound positionally and
+        # reported as a missing POSITIONAL argument. Carried on the function
+        # record itself, from the one construction site per definition verb.
+        self.kwonly = kwonly or []
         if param_defaults:
             self._pd = param_defaults
         # Milestone 2 of INTERP_generator_yield_entirely_unimplemented:
@@ -2965,6 +3026,7 @@ class MojoFunction:
         _var_pos_name = ''
         _var_kw_name = ''
         _consumed_kw = []
+        _kwonly_names = self.kwonly or []
         for param in self.params:
             if param.startswith('**'):
                 _var_kw_name = param[2:]
@@ -2973,7 +3035,18 @@ class MojoFunction:
                 _var_pos_name = param[1:]  # '' for a bare `*` separator
                 _seen_star = True
                 continue
-            if (not _seen_star) and _pos_i < len(args):
+            # Keyword-only by declaration (`def f(*, a)` — the bare star is
+            # not itself in `params`, so `_seen_star` alone misses it) or by
+            # position after a `*args` pack. Plain loop, not `in`: this file
+            # is self-hosted and plain loops are what that compiler lowers
+            # reliably (see the leftover-binding note below).
+            _is_kwonly = _seen_star
+            if not _is_kwonly:
+                for _kon in _kwonly_names:
+                    if _kon == param:
+                        _is_kwonly = True
+                        break
+            if (not _is_kwonly) and _pos_i < len(args):
                 func_scope.define(param, args[_pos_i])
                 _pos_i += 1
             elif param in kwargs:
@@ -3012,12 +3085,24 @@ class MojoFunction:
                 # is what exposed `fire.py run` invoking `def main(n):` with no
                 # argument at all, which is `_main_entry_args` there.
                 if not _found:
-                    if _seen_star:
+                    if _is_kwonly and not _var_pos_name and _pos_i < len(args):
+                        # CPython orders the surplus first: `area(3, 4)`
+                        # against `def area(*, width, height=1)` is "takes 0
+                        # positional arguments but 2 were given", not
+                        # "missing ... 'width'" — the positional arguments
+                        # are the mistake the caller actually made. (The
+                        # surplus check after this loop would say the same,
+                        # but the missing raise here fires first.)
                         raise TypeError(
-                            f"{self.name}() missing required keyword-only "
+                            f"{self.name}() takes {_pos_i} positional argument"
+                            f"{'' if _pos_i == 1 else 's'} but {len(args)} were given")
+                    if _is_kwonly:
+                        raise TypeError(
+                            f"{self.name}() missing 1 required keyword-only "
                             f"argument: '{param}'")
                     raise TypeError(
-                        f"{self.name}() missing required argument: '{param}'")
+                        f"{self.name}() missing 1 required positional "
+                        f"argument: '{param}'")
         # Surplus positionals with no `*rest` to absorb them: CPython raises
         # here, and a keyword-only parameter is exactly what makes them
         # surplus (`def area(*, width, height=1)` called as `area(3, 4)`).
@@ -3029,6 +3114,25 @@ class MojoFunction:
             raise TypeError(
                 f"{self.name}() takes {_pos_i} positional argument"
                 f"{'' if _pos_i == 1 else 's'} but {len(args)} were given")
+        # Every keyword must bind exactly once. A keyword that names a
+        # parameter a positional already filled is CPython's "multiple values"
+        # error (it used to fall through into `**kw` or vanish); a keyword
+        # that names no parameter is "unexpected" unless there is a `**kw`
+        # slot to collect it. Both used to be dropped without a word, so
+        # `f(a=1, zz=2)` ran as `f(a=1)`. Same wording as the compiled path.
+        for _kk in kwargs:
+            if _kk in _consumed_kw:
+                continue
+            _named = False
+            for _pn in self.params:
+                if _pn == _kk and not _pn.startswith('*'):
+                    _named = True
+            if _named:
+                raise TypeError(
+                    f"{self.name}() got multiple values for argument '{_kk}'")
+            if not _var_kw_name:
+                raise TypeError(
+                    f"{self.name}() got an unexpected keyword argument '{_kk}'")
         # Leftover positionals -> `*rest`; leftover keywords -> `**kw`. Built
         # with plain loops rather than a slice/comprehension: this file is
         # itself self-hosted, and plain loops are what that compiler lowers
@@ -8163,7 +8267,8 @@ class Interpreter:
                              is_async=getattr(node, 'is_async', False), interpreter=self,
                              comptime_param_defaults=_cpd,
                              param_types=self._extract_param_types(node),
-                             return_type=getattr(node, 'return_type', None))
+                             return_type=getattr(node, 'return_type', None),
+                             kwonly=getattr(node, 'kwonly', None))
         spec = self._classify_params(node)
         _FUNC_DEF_LOCS[id(func)] = (self.filename, getattr(node, 'line', 0))
         if getattr(node, 'where_clause', None) is not None:
@@ -8229,8 +8334,19 @@ class Interpreter:
             if isinstance(d, str):
                 if d in self._COMPILE_TIME_DECORATORS:
                     continue
-                # `@deco` -- the decorator is the name's value.
-                decorator = self.eval_expr(N.IdentExpr(name=d))
+                # `@deco` -- the decorator is the name's value. A DOTTED name
+                # (`@mod.deco`) is stored as ONE string, so it is an attribute
+                # of the root binding and not a variable with a dot in its
+                # name: evaluating `IdentExpr("mod.deco")` raised
+                # `name 'mod.deco' is not defined` for every module-qualified
+                # decorator, on the engine that is the oracle for the compiled
+                # path. Same nested IdentExpr/MemberExpr the parser builds for
+                # a dotted name in `_dotted_name_expr`.
+                _dparts = d.split('.')
+                _dexpr = N.IdentExpr(name=_dparts[0])
+                for _dp in _dparts[1:]:
+                    _dexpr = N.MemberExpr(obj=_dexpr, member=_dp)
+                decorator = self.eval_expr(_dexpr)
             elif isinstance(d, N.CallExpr):
                 # `@deco(x, k=1)` is `@deco(x, k=1)` applied to f, i.e. TWO
                 # evaluations: the CallExpr produces the decorator (calling
@@ -8344,7 +8460,8 @@ class Interpreter:
                                        is_async=getattr(m, 'is_async', False), interpreter=self,
                                        comptime_param_defaults=_cpd,
                                        param_types=self._extract_param_types(m),
-                                       return_type=getattr(m, 'return_type', None))
+                                       return_type=getattr(m, 'return_type', None),
+                                       kwonly=getattr(m, 'kwonly', None))
             spec = self._classify_params(m)
             if m.name in from_base:
                 from_base.discard(m.name)
@@ -8530,7 +8647,8 @@ class Interpreter:
                                            is_async=getattr(m, 'is_async', False), interpreter=self,
                                            comptime_param_defaults=_cpd,
                                            param_types=self._extract_param_types(m),
-                                           return_type=getattr(m, 'return_type', None))
+                                           return_type=getattr(m, 'return_type', None),
+                                           kwonly=getattr(m, 'kwonly', None))
                 spec = self._classify_params(m)
                 self._register_function(methods, m.name, method_func, spec)
         cls = MojoClass(node.name, [], methods, self)
@@ -10047,6 +10165,13 @@ class Interpreter:
         if node.value is None:
             raise
         value = self.eval_expr(node.value)
+        # Re-raising a handler-bound name (`except E as e: ... raise e`)
+        # raises the ORIGINAL exception instance the binding was made
+        # from, not its message-text wrapper, so an outer handler still
+        # matches on the real type — the compiled path's `raise e` keeps
+        # the type tag `mojo_exc_type_get` still holds for the same reason.
+        if isinstance(value, _BoundExceptionText):
+            raise value._mojo_exc_orig
         # A real exception CLASS (`raise StopIteration`) is raised the way
         # Python raises it — instantiated and propagated — not stashed as a
         # Mojo value, which left `raise StopIteration` unable to end a
@@ -10127,7 +10252,12 @@ class Interpreter:
         except Exception as e:
             if node.handlers:
                 handled = False
-                bound_value = self._raised_mojo_value if isinstance(e, MojoRaisedException) else e
+                # A MojoRaisedException-wrapped value binds the raised
+                # value itself (a bare string, a user exception instance —
+                # the compiled path binds the same). A real exception
+                # binds its MESSAGE TEXT via _except_as_bound_text, the
+                # compiled path's binding — see _BoundExceptionText.
+                bound_value = self._raised_mojo_value if isinstance(e, MojoRaisedException) else _except_as_bound_text(e)
                 for handler in node.handlers:
                     exc_type = handler.exc_type
                     handler_body = handler.body

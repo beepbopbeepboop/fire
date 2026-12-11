@@ -628,6 +628,56 @@ def async_method_key(struct_name: str, method_name: str) -> str:
     arm -- the one place the spelling lives."""
     return f"{struct_name}.{method_name}"
 
+def async_callee_first_order(items: list) -> list:
+    """Reorder `(key, FunctionDef)` pairs so every async callee is lowered
+    before the async function that awaits it.
+
+    Module_gen's async pass 2 registers each compiled unit in `_async_api`
+    as it goes, and an `await <call>` / `await <recv>.<method>(...)` site
+    resolves only against units already registered (the callee's typed
+    awaiter/impl must exist earlier in the TU). Pass 2 used to visit the
+    functions in plain name order, so `__aexit__` (which sorts before
+    `athrow`) was lowered before `Gen.athrow` existed and its
+    `await self.gen.athrow(...)` was refused as an unsupported shape.
+
+    The input order is kept wherever no dependency forces a change (a
+    depth-first post-order over the input sequence), so output is
+    deterministic. Dependencies are over-approximated by callee NAME: any
+    call target `f(...)` or `x.f(...)` in a body counts as a dependency on
+    every pending item named `f`. That can only reorder, never drop or
+    duplicate an item, and an extra edge between two same-named units is
+    harmless. A cycle (mutual recursion) is broken at the back edge, which
+    is the same position the unordered walk would have used."""
+    by_name: dict[str, list[int]] = {}
+    for _idx, (_key, _fn) in enumerate(items):
+        by_name.setdefault(str(getattr(_fn, 'name', '')), []).append(_idx)
+    deps: list[list[int]] = []
+    for _idx, (_key, _fn) in enumerate(items):
+        _called: set[str] = set()
+        for _n in _walk_ast(getattr(_fn, 'body', None) or []):
+            if isinstance(_n, CallExpr):
+                if isinstance(_n.func, IdentExpr):
+                    _called.add(str(_n.func.name))
+                elif isinstance(_n.func, MemberExpr):
+                    _called.add(str(_n.func.member))
+        deps.append(sorted({_j for _nm in _called for _j in by_name.get(_nm, ())
+                            if _j != _idx}))
+    _state = [0] * len(items)  # 0 unvisited, 1 on the stack, 2 emitted
+    _order: list = []
+
+    def _visit(_i: int) -> None:
+        if _state[_i]:
+            return
+        _state[_i] = 1
+        for _j in deps[_i]:
+            _visit(_j)
+        _state[_i] = 2
+        _order.append(items[_i])
+
+    for _i in range(len(items)):
+        _visit(_i)
+    return _order
+
 
 def resolve_async_method_api(async_api: dict, method_name: str, recv_ctype: str | None) -> dict | None:
     """The `_async_api` entry an `await <recv>.<method>(...)` dispatches to,
@@ -1223,6 +1273,11 @@ def _is_known_struct_ptr_ctype(ctype, known_structs) -> bool:
     it replaced answered only the one `' *'` shape)."""
     return known_structs is not None and isinstance(ctype, str) and TypeLattice.ends_in_star(ctype) and (_base_ctype(ctype) in known_structs)
 
+# Single-link comparison operators a BinaryOp node can carry (the chained form is
+# a CompareChain). Every one of them is a truth value, whatever its operands are.
+_COMPARISON_OPS = ('==', '!=', '<', '<=', '>', '>=', 'in', 'not in', 'is', 'is not')
+
+
 def _infer_simple_expr_ctype(e, known: dict | None=None, self_fields: dict | None=None, async_api: dict | None=None, closure_api: dict | None=None, known_structs: frozenset | None=None, dict_val_types: dict | None=None, method_return_types: dict | None=None, fn_return_types: dict | None=None, self_struct_ctype: str | None=None, module_global_types: dict | None=None) -> str | None:
     """Best-effort scalar C++ type of a narrow-generator-body expression —
     used both to pick each first-assigned local's declared type and to infer
@@ -1283,9 +1338,13 @@ def _infer_simple_expr_ctype(e, known: dict | None=None, self_fields: dict | Non
         return '_Bool'
     if isinstance(e, StringLiteral):
         return 'char *'
-    if isinstance(e, MemberExpr) and module_global_types is not None \
-            and isinstance(e.obj, IdentExpr):
-        return module_global_types.get(f"{e.obj.name}.{e.member}")
+    # `self.<field>` is resolved from the receiver's own field table, and
+    # must be decided HERE, before the module-global arm below: that arm
+    # matches ANY `<name>.<attr>` read, so with `module_global_types` threaded
+    # (every cpp unit passes it) it answered None for `self.thing` before
+    # self_fields was ever consulted, refusing `async def __aenter__(self):
+    # return self.thing` (Lib/contextlib.py's aclosing/nullcontext) even
+    # though the field's type was known.
     if isinstance(e, MemberExpr) and isinstance(e.obj, IdentExpr) and (e.obj.name == 'self'):
         if self_fields is None:
             return None
@@ -1295,6 +1354,9 @@ def _infer_simple_expr_ctype(e, known: dict | None=None, self_fields: dict | Non
         if _is_known_struct_ptr_ctype(ft, known_structs):
             return ft
         return None
+    if isinstance(e, MemberExpr) and module_global_types is not None \
+            and isinstance(e.obj, IdentExpr):
+        return module_global_types.get(f"{e.obj.name}.{e.member}")
     if isinstance(e, IdentExpr):
         if e.name in ('None', 'True', 'False'):
             return 'int64_t'
@@ -1314,6 +1376,14 @@ def _infer_simple_expr_ctype(e, known: dict | None=None, self_fields: dict | Non
         if et is not None:
             return et
         return 'int64_t'
+    if isinstance(e, BinaryOp) and e.op in _COMPARISON_OPS:
+        # A comparison answers a truth value whatever its operands are: `exc is
+        # not value` is a `_Bool` even when `exc` is a `char *` handler binding
+        # and `value` an int64_t. Typing it by its left operand (below) made
+        # `return exc is not value` beside `return False` disagree (`char *` vs
+        # `_Bool`), so the coroutine was refused as having no consistent return
+        # type (Lib/contextlib.py's __aexit__ shape).
+        return '_Bool'
     if isinstance(e, BinaryOp):
         lt = _infer_simple_expr_ctype(e.left, known, self_fields, async_api, closure_api, fn_return_types=fn_return_types, module_global_types=module_global_types)
         rt = _infer_simple_expr_ctype(e.right, known, self_fields, async_api, closure_api, fn_return_types=fn_return_types, module_global_types=module_global_types)
@@ -1373,7 +1443,24 @@ def _infer_simple_expr_ctype(e, known: dict | None=None, self_fields: dict | Non
                 # function — an undecodable C declaration, refused only as
                 # a g++ syntax error).
                 return 'int64_t'
-            return known[e.func.name]
+            _ct = known[e.func.name]
+            if _is_known_struct_ptr_ctype(_ct, known_structs):
+                # An INSTANCE call (`d(foo)` on a `Dec *` local): the
+                # value is `__call__`'s return, exactly as the
+                # MemberExpr-method branch below types `d.__call__(foo)`
+                # and the SubscriptExpr branch types `obj[k]` by
+                # `__getitem__` — never the receiver's own type, which
+                # typed `decorated = d(foo)` as `Dec *` and refused the
+                # later await of the returned closure. Unresolvable
+                # here (no method-return registry, or no `__call__`
+                # return recorded): None, the conservative answer this
+                # function documents, not a guess.
+                if method_return_types is not None:
+                    _rt = method_return_types.get(f'{_base_ctype(_ct)}___call__')
+                    if TypeLattice.is_py_scalar(_rt) or _is_known_struct_ptr_ctype(_rt, known_structs):
+                        return _rt
+                return None
+            return _ct
         if fn_return_types is not None:
             _frt = fn_return_types.get(e.func.name)
             if isinstance(_frt, str) and (TypeLattice.is_boxable(_frt) or (TypeLattice.ends_in_star(_frt) and known_structs is not None and (_base_ctype(_frt) in known_structs))):
@@ -2270,7 +2357,14 @@ def _generator_yield_ctype(fn: FunctionDef, known: dict | None=None, generator_a
             if ctype is None:
                 ctype = t
             elif ctype != t:
-                return None
+                # A comparison is a `_Bool` (see _COMPARISON_OPS), and a
+                # `return x < 3` beside `return 0` must still join: a bool and a
+                # word share one int64_t slot, the same rule the slot merge
+                # applies (`{int64_t, _Bool}` -> int64_t).
+                if {ctype, t} == {'int64_t', '_Bool'}:
+                    ctype = 'int64_t'
+                else:
+                    return None
     return ctype
 
 

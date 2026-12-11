@@ -398,6 +398,28 @@ def _module_candidate_paths_from(gen, module_name: str, _importer) -> list:
         except Exception as e:
             gimple_ctypes._debug_note(f'stdlib path resolution failed for {module_name!r}', e)
 
+    # A HOST SHIM under a NON-`std.*` canonical name (`contextlib`: CPython's
+    # module, hand-ported at runtime/host_shims/contextlib.mojo) resolves to
+    # no file anywhere above — there is no std/contextlib in the Mojo stdlib
+    # checkout and the loader refuses bare non-`std` names — so without this
+    # arm the name stayed unresolvable to `_compile_imported_module` (and to
+    # `_parsed_import`/`_submodule_source_path`, which reuse these paths),
+    # degraded to the opaque CPython-stdlib answer, and `AsyncExitStack()`
+    # inside a compiled coroutine body refused the module as an unresolved
+    # callee. Appended LAST, after every real search directory: a project
+    # sibling or CPython-Lib source of the same name still wins exactly as
+    # before, and the shim only ever answers a name nothing else provides.
+    # (`std.*` shims already arrive through the branch above —
+    # `resolve_module_path` returns `host_shim_source` for them — so this
+    # duplicate candidate for those names is harmless.)
+    try:
+        from module_loader import host_shim_source as _host_shim_source_cand
+        _shim_path = _host_shim_source_cand(module_name)
+        if _shim_path and gimple_ctypes.os.path.exists(_shim_path):
+            mojo_paths.append(_shim_path)
+    except Exception as e:
+        gimple_ctypes._debug_note(f'host shim resolution failed for {module_name!r}', e)
+
     return mojo_paths
 
 
@@ -648,6 +670,33 @@ def publish_a3_generators(gen, meta) -> None:
                 gen._generator_home_api[_key] = _api
 
 
+def _record_mojoc_def_stmts(gen, art: dict, path: str, key: str) -> None:
+    """Record a `.mojoc` package's top-level statements under `key` in
+    `gen._imported_module_stmts`, the map the root's decorator check reads.
+
+    The artifact stores the package's `.mojo` sources (`_package_sources`), so
+    the defs an imported decorator names are re-parsed from them, exactly as
+    `_compile_imported_module` parses a source module. They are NOT inlined:
+    a `.mojoc` contributes signatures only, and the map has no other reader.
+    Without this a scalar-returning decorator from a precompiled package was
+    rebound unrefused and the call site jumped through the stored integer.
+
+    Parsed once per key: every import of the package reaches this function.
+    """
+    stmts_map = getattr(gen, '_imported_module_stmts', None)
+    if stmts_map is None or not key or key in stmts_map:
+        return
+    stmts = []
+    for _fn, _src in sorted((art.get('sources') or {}).items()):
+        if not isinstance(_src, str):
+            continue
+        try:
+            stmts.extend(parse_module_source(_src, os.path.join(os.path.dirname(path), _fn)))
+        except Exception as e:
+            gimple_ctypes._debug_note('mojoc source unparseable', e)
+    stmts_map[key] = stmts
+
+
 def _load_mojoc_signatures(gen, path: str, module_name: str = None) -> None:
     """Register a precompiled `.mojoc` artifact's struct/trait records on
     `gen`.
@@ -710,6 +759,7 @@ def _load_mojoc_signatures(gen, path: str, module_name: str = None) -> None:
     # registered under some other realpath-equivalent situation, ensure
     # consistency (canonical is already set).
     _canon_name = _canon if _canon_map is not None else _pkg
+    _record_mojoc_def_stmts(gen, art, path, module_name or _art_pkg)
     for _n, _rec in (art.get('structs') or {}).items():
         if isinstance(_rec, dict):
             gen._mojoc_structs.setdefault(_n, _rec)
@@ -1057,6 +1107,7 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
 
                 # Compile the module to get both code and type info
                 stmts = parse_module_source(source, path)
+                gen._imported_module_stmts[module_name] = stmts  # the root's decorator check reads the def an imported decorator names
 
                 # Create a temporary codegen to extract types
                 # Use do_imports=True for transitive closure; share dedup sets and type information
@@ -1065,7 +1116,8 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 # emit_entry_points=False so imported module doesn't emit main/_gimple_main
                 temp_gen = gimple_codegen.GimpleGen(do_imports=True, emit_str_pool=False, emit_struct_defs=False,
                                      emit_entry_points=False, module_name=module_name,
-                                     relaxed_imports=True, gpu_target=gen._gpu_target)
+                                     relaxed_imports=True, gpu_target=gen._gpu_target,
+                                     arch=gen._target_arch)
                 # `_as_str(path)`: `path` is the raw `for path in
                 # mojo_paths:` loop variable — but more fundamentally,
                 # NOT the raw `path` at all, even `_as_str`-guarded:
@@ -1103,6 +1155,7 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 # itself. See GimpleGen._module_source_paths.
                 gen._module_source_paths[module_name] = _abspath
                 temp_gen._module_source_paths = gen._module_source_paths
+                temp_gen._imported_module_stmts = gen._imported_module_stmts  # share: see GimpleGen._imported_module_stmts
                 temp_gen._compiled_modules = gen._compiled_modules
                 temp_gen._inline_module_qualifiers = gen._inline_module_qualifiers
                 temp_gen._compiling_file_paths = gen._compiling_file_paths  # share: path-identity self-import guard (see its own declaration)
@@ -3911,36 +3964,83 @@ def _format_percent_spec(gen, full_spec: str, conv: str, et: str, ev: str,
     if conv == 's':
         sval = gen._stringify_value(et, ev, enode)
         if full_spec == '%s':
+            # The piece IS the render: a char* operand's own value (the cat
+            # frees it when fresh, through `_lower_percent_format`), or a
+            # fresh stringify result for any other operand. The operand was
+            # read by the render and kept nothing, so when the render is not
+            # the operand itself a fresh one is released behind that read
+            # (`"%s" % [1, 2]` leaked the list; the piece is the walker's
+            # string, not the list).
+            if sval != ev:
+                ginf.free_fresh_read_operand(gen, enode, et, ev)
             return sval
+        # Width/precision form: `_sprintf_n` copies the render into a buffer
+        # it mallocs. The render and the operand it read are both dead once
+        # the sprintf returns; the buffer is the piece, registered fresh so
+        # the cat that copies it releases it.
         args = list(width_ints)
         args.append(sval)
-        return gen._sprintf_n(full_spec[:-1] + 's', args)
+        buf = gen._sprintf_n(full_spec[:-1] + 's', args)
+        if sval != ev:
+            ginf.free_fresh_render_temp(gen, sval)
+        ginf.free_fresh_read_operand(gen, enode, et, ev)
+        ginf.note_fresh_result(gen, buf)
+        return buf
     if conv == 'r':
         rval = gen._repr_value(et, ev, enode)
+        # The repr reads its operand and keeps nothing of it (the result is
+        # a new string), so a fresh operand is released behind that read --
+        # the same free the `repr()` builtin's arm and the f-string `!r` arm
+        # make. A repr that handed back the operand itself keeps it (it never
+        # does today; the guard is those arms').
+        if rval != ev:
+            ginf.free_fresh_read_operand(gen, enode, et, ev)
         if full_spec == '%r':
             return rval
+        # Width form: the sprintf copies the repr into a buffer it mallocs.
+        # The repr is dead once it returns; the buffer is the piece.
         args = list(width_ints)
         args.append(rval)
-        return gen._sprintf_n(full_spec[:-1] + 's', args)
+        buf = gen._sprintf_n(full_spec[:-1] + 's', args)
+        ginf.free_fresh_render_temp(gen, rval)
+        ginf.note_fresh_result(gen, buf)
+        return buf
     if conv == 'c':
         # CPython's `%c` accepts an integer CODE or a ONE-CHARACTER STRING;
         # a str operand is the character itself, never its pointer. Reading
         # it as an int printed the pointer's low byte -- `"%c%c" % (72, "i")`
         # gave `Hx` where CPython gives `Hi` (strings/12). A width applies to
         # the character as text, so the spec's conversion becomes `s`.
+        # Any spec that is not the bare `%c` carries a width or precision --
+        # a static one (`%5c`, in the spec text) or a dynamic one (`%*c`, whose
+        # operand is in `width_ints`) -- and goes through sprintf, which
+        # applies it. Only the bare `%c` reaches the char_to_str / operand
+        # paths below, which have no width to apply. (They used to drop a
+        # static width: `"%5c" % 72` printed `H`, not `    H`.)
+        # Not a leak on the bare path: `mojo_char_to_str` answers a pointer
+        # into a static 256-entry table (fire_runtime.c), never a fresh block,
+        # so its result must NOT be freed here or anywhere.
         if gimple_ctypes.TypeLattice.is_cstr(et):
-            if width_ints:
-                return gen._sprintf_n(full_spec[:-1] + 's',
-                                      list(width_ints) + [ev])
+            if full_spec != '%c':
+                # The sprintf copies the character out of the operand into a
+                # buffer it mallocs: the operand is dead once it returns, and
+                # the buffer is the piece.
+                buf = gen._sprintf_n(full_spec[:-1] + 's',
+                                     list(width_ints) + [ev])
+                ginf.free_fresh_read_operand(gen, enode, et, ev)
+                ginf.note_fresh_result(gen, buf)
+                return buf
             return ev
         nv = gen._to_int64(et, ev)
-        if width_ints:
-            # `%*c`: C takes the code as an `int`, so route it through sprintf
-            # rather than the `mojo_char_to_str` path below (which has no width
-            # to apply and takes a `char`).
+        if full_spec != '%c':
+            # A width form (`%5c` or `%*c`): C takes the code as an `int`, so
+            # route it through sprintf rather than the `mojo_char_to_str` path
+            # below, which has no width to apply and takes a `char`.
             args = list(width_ints)
             args.append(nv)
-            return gen._sprintf_n(full_spec[:-1] + 'c', args)
+            buf = gen._sprintf_n(full_spec[:-1] + 'c', args)
+            ginf.note_fresh_result(gen, buf)
+            return buf
         cv = gen._cast('char', nv)
         return gen._call_expr('char *', 'mojo_char_to_str', [('char', cv)])
     if conv in 'diouxX':
@@ -3953,12 +4053,20 @@ def _format_percent_spec(gen, full_spec: str, conv: str, et: str, ev: str,
         c_spec = full_spec[:-1] + 'll' + conv
         args = list(width_ints)
         args.append(nv)
-        return gen._sprintf_n(c_spec, args)
+        # The render is a fresh malloc whatever the operand was (`"%d" % n`
+        # of a NAMED int too), so the piece is registered fresh: a cat that
+        # copies it releases it, and so does any single consumer of a lone
+        # piece (`print("%d" % n)`), exactly as for the width forms below.
+        buf = gen._sprintf_n(c_spec, args)
+        ginf.note_fresh_result(gen, buf)
+        return buf
     if conv in 'fFeEgG':
         dv = ev if gimple_ctypes.TypeLattice.is_double(et) else gen._cast('double', ev)
         args = list(width_ints)
         args.append(dv)
-        return gen._sprintf_n(full_spec, args)
+        buf = gen._sprintf_n(full_spec, args)
+        ginf.note_fresh_result(gen, buf)
+        return buf
     # Unknown/unsupported conversion (e.g. '%a') -- degrade to str().
     return gen._stringify_value(et, ev)
 
@@ -4660,6 +4768,50 @@ def _generic_paths_with_module(gen, source, module_src) -> dict:
     out = _generic_paths_for(gen)
     for _m in re.finditer(r'^def ([A-Za-z_]\w*)\s*\[', module_src or '', re.M):
         out.setdefault(_m.group(1), source)
+    # Plus every generic FUNCTION the callee's own module imports
+    # (`std.math` imports `polynomial_evaluate` from `.polynomial`): a
+    # materialized body calling one (`_exp_taylor` ->
+    # `polynomial_evaluate[...]`) has no other way to name its source in
+    # the isolated unit — the import line is narrowed out there (bracketed
+    # callees stay out of `_instance_import_text`) and the caller's imports
+    # never named it, so the call stubbed to 0 (measured: `_exp_taylor`'s
+    # isolated C `/* indirect call via SubscriptExpr */` -> 0, and
+    # `exp(1.0)` printed 1.0). Resolve through the callee module's own
+    # import lines in `module_src` — absolute modules by parsed import
+    # (direct declaration, then re-export hops, as `_param_struct_paths`
+    # does for structs; deliberately NOT `gen._find_generic_source`, whose
+    # per-generator visited guard makes a second lookup of the same
+    # (module, name) answer None), relative modules (`from .polynomial
+    # import ...`) by the callee FILE's own directory, which is the one
+    # naming authority always at hand here.
+    _fi = _scan_from_imports_flat(module_src or '')
+    _j = 0
+    while _j < len(_fi):
+        _fmod = _fi[_j]
+        _fnames = _fi[_j + 1]
+        _j += 2
+        for _part in _as_str(_fnames).split(','):
+            _part = _part.strip()
+            if not _part:
+                continue
+            if ' as ' in _part:
+                _orig, _local = (_s.strip() for _s in _part.split(' as ', 1))
+            else:
+                _orig = _local = _part
+            if _local in out:
+                continue
+            _src = None
+            if _fmod.startswith('.'):
+                _src = _relative_generic_fn_source(source, _fmod, _orig)
+            else:
+                _src = _module_declares_generic_fn(gen, _fmod, _orig)
+                if not _src:
+                    for _hop in _struct_import_hops(gen, _fmod, _orig):
+                        _src = _module_declares_generic_fn(gen, _hop, _orig)
+                        if _src:
+                            break
+            if _src:
+                out[_local] = _src
     return out
 
 
@@ -4760,6 +4912,46 @@ def _module_declares_generic_struct(gen, module: str, base: str):
     return None
 
 
+def _module_declares_generic_fn(gen, module: str, name: str):
+    """`module`'s own source path when it declares a generic `fn name[...]`
+    free function, else None — the function twin of
+    `_module_declares_generic_struct` above (same cached-parse reading, same
+    refusal to spend `_find_generic_source`'s visited guard)."""
+    try:
+        _p, _src, _mod = gen._parsed_import(module)
+    except Exception:
+        return None
+    if not _p or not _src:
+        return None
+    if gimple_ctypes.source_declares(_src, ['fn', 'def'], name, '['):
+        return _p
+    return None
+
+
+def _relative_generic_fn_source(source_path, mod: str, name: str):
+    """The file a RELATIVE `from .mod import name` in the module at
+    `source_path` names, when that file declares generic `fn name[...]` —
+    resolved against the importing FILE's directory (one leading dot =
+    same package, each extra dot one directory up), which needs no module
+    registry. None when the file is absent or declares no such generic."""
+    if not source_path or not mod.startswith('.'):
+        return None
+    _dots = len(mod) - len(mod.lstrip('.'))
+    _rest = mod.lstrip('.')
+    _base = os.path.dirname(os.path.abspath(str(source_path)))
+    for _ in range(_dots - 1):
+        _base = os.path.dirname(_base)
+    _parts = [p for p in _rest.split('.') if p]
+    _cand = os.path.join(_base, *_parts) + '.mojo' if _parts else os.path.join(_base, '__init__.mojo')
+    try:
+        _text = open(_cand).read()
+    except OSError:
+        return None
+    if gimple_ctypes.source_declares(_text, ['fn', 'def'], name, '['):
+        return _cand
+    return None
+
+
 def _struct_import_hops(gen, module: str, base: str):
     """The modules `module`'s own `from M import Base` lines name for `base`
     (one hop), as module names — the re-export shape std uses to publish a
@@ -4856,7 +5048,7 @@ def _elaborate_generic_call(gen, node: gimple_ctypes.CallExpr):
     try:
         module_src = gen._generic_source_text(source)
         import elaborate
-        el = elaborate.Elaborator()
+        el = elaborate.Elaborator(arch=gen._target_arch)
         # A generic being elaborated here MAY contain a nested async/
         # generator def (test_tracing.mojo's own real shape: `def
         # test_tracing[level, enabled](): async def test_tracing_add
@@ -4886,7 +5078,12 @@ def _elaborate_generic_call(gen, node: gimple_ctypes.CallExpr):
             # Self.Types[i]); "instantiating" those just substitutes symbol for
             # symbol and recurses without converging — the call must stay
             # generic and resolve when the OUTER generic is instantiated.
-            if not all(gimple_exprtypes._is_concrete_type_arg(t) for t in type_args):
+            # A comptime LIST-literal argument (`polynomial_evaluate[[1.0,
+            # ...]]`, a VALUE parameter) is concrete too: `_is_concrete_type_arg`
+            # reads its outer base as '' and declines it, which stubbed
+            # `_exp_taylor`'s polynomial call to 0 in its isolated unit.
+            if not all(gimple_exprtypes._is_concrete_type_arg(t)
+                       or t.lstrip().startswith('[') for t in type_args):
                 return None
             # A type arg can itself be a generic-struct instantiation
             # (e.g. `alloc[MoveOnly[Int]]`). elaborate.py's monomorphizer
@@ -5356,7 +5553,7 @@ def _ensure_generic_struct(gen, base_name: str, type_args: list) -> str | None:
     try:
         module_src = gen._generic_source_text(source)
         import elaborate
-        info = elaborate.Elaborator().elaborate_generic_struct(module_src, base_name, type_args)
+        info = elaborate.Elaborator(arch=gen._target_arch).elaborate_generic_struct(module_src, base_name, type_args)
     except Exception as e:
         # `None` here means "not a generic struct I can elaborate", and the
         # call site reads it as exactly that: it falls through to the plain
@@ -5443,7 +5640,7 @@ def _elaborate_generic_struct_call(gen, node: gimple_ctypes.CallExpr):
         try:
             module_src = gen._generic_source_text(source)
             import elaborate
-            info = elaborate.Elaborator().elaborate_generic_struct_inferred(
+            info = elaborate.Elaborator(arch=gen._target_arch).elaborate_generic_struct_inferred(
                 module_src, g, [ct for ct, _ in
                                 ([gen.lower_expr(a) for a in node.args]
                                  + [gen.lower_expr(k) for _, k in
@@ -6063,7 +6260,12 @@ def _gen_compr_append(gen, node: gimple_ctypes.Comprehension, gen0, res: str,
             # A bare `if x` filter where `x` is a string must test
             # non-EMPTY (Python truthiness), not merely non-NULL — an
             # empty `char *` "" pointer is non-null and would wrongly pass.
+            _cv0 = cv
             cv = gen._ensure_bool_cond(_ct, cv)
+            # The filter's only use of its operand is this test, and the
+            # test re-runs per element inside the loop block, so a fresh
+            # filter temp is freed behind its own read each iteration.
+            ginf.free_fresh_read_operand(gen, cond_expr, _ct, _cv0)
             bb_next = gen._new_bb()
             gen._cond_goto(f"{cv}", bb_next, bb_skip)
             gen._emit_label(bb_next)

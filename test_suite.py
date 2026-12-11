@@ -4118,6 +4118,81 @@ def test_log_has_passes_screen_does_not():
     check('log: the plan is recorded', 'plan:' in text, 'no plan in the log')
 
 
+def test_a_non_clean_run_keeps_its_transcript_after_the_next_run():
+    """A failed run's transcript survives the NEXT run to the same log path.
+
+    Filed 2026-12-10: the gate filed `ptrreg` red, and by the time the doc
+    was worked `build/suite.log` held a later run, so the failure text --
+    the one thing that says which case failed -- was gone. A clean run may
+    keep overwriting the one rolling log; a run with a FAIL, ERROR,
+    TIMEOUT or RESOURCE verdict must leave a copy at a head-named sibling
+    path and announce it in the tail, where the rolling path is printed.
+    """
+    log_path = os.path.join(HERE, 'build', 'test-suite-preserve.log')
+    os.makedirs(os.path.dirname(log_path), exist_ok=True)
+    head = subprocess.run(['git', '-C', HERE, 'rev-parse', 'HEAD'],
+                          capture_output=True, text=True).stdout.strip()
+    preserved = os.path.join(
+        os.path.dirname(log_path),
+        f'test-suite-preserve-{head[:9] or "unknown"}.log')
+    for p in (log_path, preserved):
+        if os.path.exists(p):
+            os.unlink(p)
+    marker = 'PRESERVED-FAILURE-TEXT'
+    with Sandbox(good=dict(cmd=ok_cmd('print("fine")')),
+                 bad=dict(cmd=ok_cmd(f'print("{marker}"); raise SystemExit(1)'))):
+        # A clean run creates no preserved copy: the rolling log is the
+        # only transcript, exactly as before.
+        rc, _ = run(['good'], jobs=1, log=log_path, quiet=False)
+        check('transcript: a clean run passes', rc == 0, f'got {rc}')
+        check('transcript: a clean run creates no preserved copy',
+              not os.path.exists(preserved),
+              f'{preserved} exists after a clean run')
+        # The non-clean run: announced in the tail, present on disk, and
+        # carrying the failing job's output.
+        rc, out = run(['good', 'bad'], jobs=2, log=log_path, quiet=False)
+        check('transcript: the non-clean run still fails', rc == 1, f'got {rc}')
+        check('transcript: the preserved path is announced in the tail',
+              f'failure transcript preserved: {preserved}' in out, out[-400:])
+        text = open(preserved).read() if os.path.exists(preserved) else ''
+        check('transcript: the non-clean run leaves its transcript behind',
+              marker in text,
+              'no preserved copy, or it does not carry the failure output')
+        # The next run to the same path rewrites the rolling log (that is
+        # the behaviour that destroyed the evidence) ...
+        rc, out = run(['good'], jobs=1, log=log_path, quiet=False)
+        check('transcript: the following clean run passes', rc == 0, f'got {rc}')
+        check('transcript: ... and really did rewrite the rolling log',
+              marker not in open(log_path).read(),
+              'the rolling log still holds the old run, so its survival '
+              'below would prove nothing')
+        # ... but the preserved copy is untouched by it.
+        check('transcript: the preserved copy survives that next run',
+              marker in (open(preserved).read()
+                         if os.path.exists(preserved) else ''),
+              'the next run overwrote the only copy of the failure text')
+    # The naming, on the default path the gate actually uses, and the set
+    # of verdicts that trigger preservation (EXPECTED is a known failure
+    # the run already reports as clean, so it must not qualify).
+    naming = getattr(suite, '_preserved_log_path', None)
+    check('transcript: build/suite.log preserves to suite-<head9>.log',
+          naming is not None
+          and naming('build/suite.log', 'abc123def')
+          == 'build/suite-abc123def.log',
+          f'got {naming("build/suite.log", "abc123def") if naming else None!r}')
+    must = getattr(suite, '_transcript_must_survive', None)
+    check('transcript: FAIL/ERROR/TIMEOUT/RESOURCE trigger preservation',
+          must is not None and all(must({'x': s}) for s in
+                                   (suite.FAIL, suite.ERROR, suite.TIMEOUT,
+                                    suite.RESOURCE)),
+          'a verdict that destroys evidence must preserve it')
+    check('transcript: PASS/SKIP/EXPECTED/DISABLED do not',
+          must is not None and not any(must({'x': s}) for s in
+                                       (suite.PASS, suite.SKIP, suite.EXPECTED,
+                                        suite.DISABLED)),
+          'a clean verdict must not leave a preserved copy behind')
+
+
 # ── the result cache in front of the runner (checked_run.py) ───────────────
 #
 # `checked_run.py` decides whether a check re-runs or replays a recorded result,
@@ -4636,6 +4711,15 @@ UNREGISTERED = {
     # routing + the home-registry spelling fix), compared against CPython on
     # the same source. Run directly; ~30 s, 0.9 GB (measured at landing).
     'test_c_analyzer_plan_shapes_pinned.py': _STANDALONE_TEST_REASON,
+    # The NVIDIA kernel-argument contract pin (2026-12-10): the contract is
+    # computed once from the declared parameters and both consumers read it --
+    # the PTX `.param` renderer (a pointer is exactly `.param .u64`, never a
+    # state-space-qualified type) and the host wrapper's `_mg_writable` mask
+    # (which used to be inferred from a C type that can never contain `const`,
+    # so every buffer was marked writable). In-process emitter calls, ~0.0 s,
+    # no build and no GPU; the landing was told not to register in
+    # tools/suite.py.
+    'test_nvidia_ptx_kernel_arg_contract.py': _STANDALONE_TEST_REASON,
     # The PEP 750 Template/Interpolation runtime unit (2026-12-08): builds
     # runtime/fire_runtime.c plus a C driver and RUNS it, pinning the
     # constructors/accessors and the marker-ordering fix in
@@ -4663,7 +4747,14 @@ UNREGISTERED = {
     'test_match_class_pattern.py': _STANDALONE_TEST_REASON,
     'test_match_class_pattern_kind.py': _STANDALONE_TEST_REASON,
     'test_match_class_pattern_positional.py': _STANDALONE_TEST_REASON,
+    'test_nvidia_ptx_emitter_pattern_abi.py': _STANDALONE_TEST_REASON,
     'test_path_word_runtime.py': _STANDALONE_TEST_REASON,
+    # The NVIDIA PTX end-to-end acceptance (GPU offload validation, part 4).
+    # Half 1 (sidecar/launcher agreement) runs anywhere in one in-process C
+    # generation; half 2 (build, run, reference output, dispatch count) skips
+    # with the missing facts named unless a CUDA toolkit and device exist.
+    # Run directly, through `tools/memslot.py --gb 8`.
+    'test_gpu_offload_validation_nvidia_ptx_endtoend.py': _STANDALONE_TEST_REASON,
     'test_perf_dumpfull_parallel.py': _STANDALONE_TEST_REASON,
     'test_perf_self_assign_scan.py': _STANDALONE_TEST_REASON,
     'test_runtime_alloc_census.py': _STANDALONE_TEST_REASON,
@@ -4672,6 +4763,10 @@ UNREGISTERED = {
     'test_stdlib_dylib_ratchet.py': _STANDALONE_TEST_REASON,
     'test_stdlib_syntax_dunder_overloads.py': _STANDALONE_TEST_REASON,
     'test_str_slice_tuple_return.py': _STANDALONE_TEST_REASON,
+    # Per-bug pin (run directly): the lane/warp NVVM sreg intrinsics lower
+    # to computed PTX registers and instruction-valued intrinsics refuse
+    # in value position. Pure emitter calls, no compile.
+    'test_nvidia_ptx_lane_warp_intrinsics.py': _STANDALONE_TEST_REASON,
     'test_untyped_closure_str_return.py': _STANDALONE_TEST_REASON,
     'tools/test_control_pool.py': _STANDALONE_TEST_REASON,
     'tools/test_fleet_ledger.py': _STANDALONE_TEST_REASON,
@@ -4784,6 +4879,19 @@ UNREGISTERED = {
     # and this file does that for its last two rows out of twenty-six. It was also
     # the file whose four ask-COUNT rows had been red in no bucket, which is the
     # cost argument and the coverage argument agreeing.
+    # The builtin-conformance differential: every builtin group built and run
+    # on both backends against CPython. Registered NOWHERE by decision,
+    # measured 2026-12-10 under `tools/memslot.py --gb 8`: 184 s wall, 0.2 GB
+    # peak, 14 of 14 groups ok. That is the minutes-per-job shape
+    # `_FORMAL_SUITE_REASON` names and well over CLAUDE.md's cheap line, so it
+    # stays a run-by-hand suite; this entry supersedes the family rule for
+    # this file so the decision is stated here rather than implied by a regex.
+    'test_formal_builtins_conformance.py': (
+        'The builtin refusal/answer differential over 14 groups, both '
+        'backends against CPython: 184 s wall and 0.2 GB peak measured '
+        '2026-12-10, so minutes-long and run by hand rather than gated; '
+        'the refusal wording it pins is also covered in the gate by '
+        'formal-x86-parity and formal-run.'),
     'test_formal_cross_module.py': _FORMAL_SUITE_REASON,
     'test_formal_debug_assert.py': _FORMAL_SUITE_REASON,
     'test_formal_eval_eq_mojo_bridge.py': _FORMAL_SUITE_REASON,
@@ -5106,6 +5214,20 @@ UNREGISTERED = {
         'that x86-64 is a SUBSET of arm64 — the one divergence a per-backend '
         'test cannot see. Cheap (17.5 s, 0.1 GB measured) and green (4/4), so '
         'it wants registering rather than listing; the row is spelled out above.',
+    'test_formal_hoststatus_citations.py': 'The FAST half of the census\'s '
+        '`status docs cite hoststatus` property, imported from the census rather '
+        'than copied: the rule on synthetic sources (so a broken regex, or an '
+        'exemption reinstated for a module that no longer needs one, is red in '
+        '0.015 s instead of after 32 builds) and on the real `formal/hostmods` '
+        'corpus, including the two modules whose uncited status wording was the '
+        'rule\'s first real red. 12 cases, NO build, NO Lean, 0.015 s measured '
+        '2026-12-10 — cheap by CLAUDE.md\'s cost rule, so it wants REGISTERING '
+        'rather than this excuse; it is listed because this branch\'s task says '
+        'not to touch the registry. Exact next step: test(\'formal-hoststatus-'
+        'citations\', [PY, \'test_formal_hoststatus_citations.py\'], mem=\'tiny\', '
+        'extra=[\'test_formal_hoststatus_citations.py\', '
+        '\'test_formal_hostmods_census.py\', \'formal/hostmods\'], desc=...) in '
+        '`check` beside the census row, whenever that row lands.',
 
     # ── the encoders, differentially, against the platform assembler ──
     'test_arm64_emission.py': 'A hand count that the new arm64 instructions '
@@ -5416,6 +5538,15 @@ UNREGISTERED = {
         'nothing). Run directly with `python3 tools/test_control_status.py`. '
         'Declared 2026-10-28, gate triage: it landed mid-triage (313513c45) '
         'unregistered, which the estate check names.',
+    # The GPU offload validation NVIDIA PTX part 2 pin (2026-12-10): every
+    # index variable's y/z component lowers dimension-correctly on both
+    # spellings that reach the emitter (the attribute form and the
+    # llvm.nvvm.* intrinsics the stdlib compiles to). A per-part pin, run
+    # directly per the bug doc's Done-when (`python3
+    # test_nvidia_ptx_emitter_index_dims.py`); the landing was told not to
+    # register a job, and a cheap one wants a bucket beside
+    # test_nvidia_ptx_emitter.py when one is next touched.
+    'test_nvidia_ptx_emitter_index_dims.py': _STANDALONE_TEST_REASON,
 }
 
 
@@ -7509,6 +7640,7 @@ def main():
                test_a_skipped_dep_skips_its_dependents,
                test_dependent_waits_for_the_whole_fanout,
                test_log_has_passes_screen_does_not,
+               test_a_non_clean_run_keeps_its_transcript_after_the_next_run,
                test_checked_run_key_covers_what_it_names,
                test_checked_run_replays_a_pass_and_reruns_a_failure,
                test_cached_spec_names_its_own_test,

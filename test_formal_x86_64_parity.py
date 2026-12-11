@@ -2191,6 +2191,40 @@ CASES.append(
      "    return 0\n")
 )
 
+# A `range` whose STEP IS HELD IN A NAME, in both signs, plus the empty
+# descending range that shape produces. This is the one program that pins the
+# x86-64 fill/count repair this file's `range` rows did not reach: the count
+# negated the span only when `_static_int(step)` folded a literal negative
+# (`None or 1` is 1, so a step in a name was never negated) and the fill loop
+# multiplied its INDEX in place (`imul R8, R11`) instead of the product
+# (`RAX = j * step`), which only agrees with the count for step 1. The first
+# shape ran off the end of the blob for a step of -1 and wrote only every
+# other element for other steps; the empty descending shape exited 1 where
+# CPython's range is empty. Every case in the file builds on both backends and
+# compares against CPython, so this fails as an ANSWER on x86-64 rather than
+# as a refusal, which is the shape a differential against CPython cannot see
+# (the fuzzer records a nonzero exit as a generator error and never builds it).
+CASES.append(
+    ("a_range_step_held_in_a_name_fills_and_counts_like_cpython",
+     "def main():\n"
+     "    var down = 0 - 3\n"
+     "    var up = 3\n"
+     "    var r = range(9, 0, down)\n"
+     "    var p = range(0, 12, up)\n"
+     "    var e = range(0, 9, down)\n"
+     "    printf(\"%d %d %d %d %d %d\\n\", len(r), r[0], r[2], len(p), p[3], len(e))\n"
+     "    return 0\n",
+     "import sys\n"
+     "def main():\n"
+     "    down = -3\n"
+     "    up = 3\n"
+     "    r = list(range(9, 0, down))\n"
+     "    p = list(range(0, 12, up))\n"
+     "    e = list(range(0, 9, down))\n"
+     "    sys.stdout.write(\"%d %d %d %d %d %d\\n\" % (len(r), r[0], r[2], len(p), p[3], len(e)))\n"
+     "    return 0\n")
+)
+
 # A construct that leaves through a TRAP: every machine stops with a NONZERO
 # status, and CPython raises.  That is a third shape, and it needs its own
 # runner rather than a fourth flag on `run_case`, because `run_case` refuses an

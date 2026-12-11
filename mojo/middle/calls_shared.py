@@ -61,6 +61,37 @@ def _isinstance_type_name(ta):
         return ta.member
     return None
 
+def _variadic_param_shape(raw_names) -> tuple[int, int]:
+    """`(n_fixed, kind)` for a RAW parameter-name list (stars intact):
+    leading non-star parameters before the first `*`/`**`, and the
+    `MojoVarargFn` kind spelling (0 = `*args` only, 1 = both,
+    2 = `**kwargs` only, -1 = not variadic) — see
+    runtime/fire_runtime.h's "Variadic callables" comment and the
+    matching computation in `emit_calls.py`'s lifted-lambda lowering.
+
+    The ONE spelling of this computation, shared by the three sites
+    that must agree on whether a compiled async closure's value word
+    is a `MojoVarargFn` wrap: the word's emission
+    (`cpp_async.py`'s `{base}_make_closure`), its reference site
+    (`_callable_value_symbol` below), and its C-side extern
+    declaration (`module_gen.py`). The input MUST be raw names:
+    `param_ctypes`-style lists strip the stars at construction, and a
+    guard spelled over those could never fire (contextlib inner
+    part8's root cause)."""
+    _n_fixed = 0
+    _kind = -1
+    for _raw in raw_names:
+        _n = _as_str(_raw)
+        if _n.startswith('**'):
+            _kind = 1 if _kind == 0 else 2
+        elif _n.startswith('*'):
+            if _kind < 0:
+                _kind = 0
+        elif _kind < 0:
+            _n_fixed += 1
+    return _n_fixed, _kind
+
+
 def _callable_value_symbol(gen, node, cxx: bool = False):
     """`(ctype, rvalue)` for `node` used as a CALLABLE VALUE — a reference
     to a function this compile knows the address of — or None when `node`
@@ -268,9 +299,12 @@ def _callable_value_symbol(gen, node, cxx: bool = False):
     # emission: no module-member spelling (the captures belong to the
     # defining module's enclosing scope, not this one's), no mutating
     # capture (threaded by pointer; a by-value env cannot alias the
-    # enclosing local), and no variadic own signature (the packed
-    # pair the dispatcher cannot express). Anything else keeps the
-    # bare-address answer below, unchanged.
+    # enclosing local). A VARIADIC own signature also takes the
+    # make_closure word (contextlib inner part8): the emission wraps
+    # it as a `MojoVarargFn`, so generic dispatch packs the tail the
+    # way `_start` wants it — bounded to `_mojo_vararg_invoke`'s
+    # 4-fixed-parameter cap, past which the bare address below stays.
+    # Anything else keeps the bare-address answer below, unchanged.
     _cap_api = None
     if _is_closure_async:
         _cap_api = _async_closure_api.get((_as_str(getattr(gen, 'current_func_name', '')), _fname))
@@ -280,11 +314,9 @@ def _callable_value_symbol(gen, node, cxx: bool = False):
         _caps = _cap_api.get('captures') or []
         _cap_names_all = _cap_api.get('param_names') or []
         _own_names = _cap_names_all[:len(_cap_names_all) - len(_caps)] if _cap_names_all else []
-        _own_variadic = False
-        for _on in _own_names:
-            if _as_str(_on).startswith('*'):
-                _own_variadic = True
-        if _caps and not _cap_api.get('mut_capture_names') and not _own_variadic:
+        _own_n_fixed, _own_kind = _variadic_param_shape(_own_names)
+        _own_wrap_ok = _own_kind < 0 or _own_n_fixed <= 4
+        if _caps and not _cap_api.get('mut_capture_names') and _own_wrap_ok:
             _cap_base = _cap_api['base']
             if cxx:
                 _renames = getattr(gen, '_cpp_kw_param_renames', None) or {}
@@ -984,6 +1016,26 @@ def _param_ctype_at(chosen: dict, index: int):
     return None
 
 
+def _slot_param_names(chosen: dict) -> list:
+    """The parameter NAME of each C slot of `chosen`, in the slot order the
+    emitted signature uses (self excluded), with the `*args` pack slot named
+    `'*'`.
+
+    A candidate's `param_names` omits the star parameter (it is recorded as
+    `pre_star_count`, the star's index among the non-self parameters), and
+    the padding sites index the signature's slots, which include it. This
+    is the one place that splices it back in, so every by-name default
+    lookup on a method call reads the same alignment. An empty list when
+    the candidate is unknown or carries no names."""
+    _names = [_as_str(_n) for _n in (chosen.get('param_names') or [])]
+    if not chosen.get('has_varargs'):
+        return _names
+    _pre = chosen.get('pre_star_count')
+    if _pre is None:
+        return _names
+    return _names[:_pre] + ['*'] + _names[_pre:]
+
+
 _REF_SCALAR_CSET = frozenset({
     'int64_t', 'int', 'long', 'double', 'float', '_Bool',
     'uint8_t', 'uint16_t', 'uint32_t', 'uint64_t'})
@@ -1094,13 +1146,15 @@ def _build_call_args_for_candidate(gen, chosen: dict, args: list, kwargs: list |
             if pname in kw:
                 out.append(gen.lower_expr(kw.pop(pname)))
             else:
-                # A keyword-only parameter left unbound is padded against its
-                # own DECLARED type — see `_default_expr_to_pair`'s
-                # `param_ctype`: for a pointer parameter, integer 0 would be
-                # coerced into the string "0" rather than a null pointer.
+                # A keyword-only parameter left unbound takes its OWN recorded
+                # default, by name — `def m(self, *extra, need=222)` called as
+                # `m(7)` must pass 222, not a blanket 0 (the same rule the
+                # ordinary branch below applies). Padded against its DECLARED
+                # type too: see `_default_expr_to_pair`'s `param_ctype`, where
+                # an integer 0 for a pointer parameter is the string "0".
                 _pct2 = _param_ctype_at(chosen, pre_n + _pi)
-                out.append(('int', '0') if not _is_pointer_ctype(_pct2)
-                           else (_as_cstr(_pct2), '0'))
+                out.append(gen._default_expr_to_pair(
+                    (defaults or {}).get(pname), param_ctype=_pct2))
         if any(pn.startswith('**') for pn in param_names[pre_n:]):
             out.append(('MojoDict *', gen._pack_kwargs_dict(
                 {_kn: gen.lower_expr(_kv) for _kn, _kv in kw.items()})))

@@ -27,6 +27,7 @@ Invoked via `make check-formal-dylib` or directly:
     python3 test_formal_dylib.py [-v]
 """
 import argparse
+import ast
 import ctypes
 import json
 import os
@@ -35,6 +36,9 @@ import struct
 import subprocess
 import sys
 import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from exec_budget import run_captured, wall_timeout_lines  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
@@ -82,7 +86,11 @@ _PROVED = r"Contracts\.agrees_of_body(?:_under)? dylib_image IDENT (?:gcond )?bo
 
 
 REC = "@@"
-RUN_TIMEOUT = 300
+
+# A `fire.py` compile is a wall budget on purpose (gcc and lean cannot be
+# CPU-starved into a wedge). Run budgets are NOT here: every image run goes
+# through `run_captured`, which bounds it by CPU time.
+BUILD_TIMEOUT = 600
 
 
 class Failure(Exception):
@@ -239,7 +247,8 @@ def run_fire(args, cwd=None, env=None):
     if env:
         child.update(env)
     return subprocess.run([sys.executable, FIRE] + args, capture_output=True,
-                          text=True, timeout=600, cwd=cwd or HERE, env=child)
+                          text=True, timeout=BUILD_TIMEOUT, cwd=cwd or HERE,
+                          env=child)
 
 
 def build_dylib(tmpdir, sources, out_name, extra_args=()):
@@ -371,8 +380,7 @@ def build_and_run(src, name, tmpdir, compare, backends=None, cross=None,
             raise Failure(f"[{arch}] build failed: "
                           f"{(r.stderr or r.stdout or '').strip()[-400:]}")
         argv = ["arch", "-x86_64", out] if arch == "x86_64" else [out]
-        p = subprocess.run(argv, capture_output=True, timeout=RUN_TIMEOUT,
-                           cwd=cwd or tmpdir)
+        p = run_captured(argv, cwd=cwd or tmpdir, text=False)
         if p.returncode != 0:
             raise Failure(
                 f"[{arch}] image exited {p.returncode}: "
@@ -1563,8 +1571,8 @@ def test_a_proved_dylib_is_an_arm64_artifact_and_says_so(tmpdir, shared):
     # The CLI, which is where the silent arm64 answer was.
     def cli(*args):
         return subprocess.run([sys.executable, FIRE, *args],
-                              capture_output=True, text=True, timeout=600,
-                              cwd=HERE)
+                              capture_output=True, text=True,
+                              timeout=BUILD_TIMEOUT, cwd=HERE)
     p = cli("dylib", "--formal", "--no-prove", "--backend=x86_64",
             "-o", os.path.join(tmpdir, "cli_x86"), src)
     check(p.returncode != 0,
@@ -2697,14 +2705,12 @@ def test_a_dylib_export_traps_at_its_stack_floor(tmpdir, shared):
                 symbol = e["symbol"]
         check(symbol is not None, f"[{arch}] no `deep` export in the dylib")
         argv_base = (prefix or []) + [py, "-I", "-c", child, out, symbol]
-        shallow = subprocess.run(argv_base + ["3"], capture_output=True,
-                                 text=True, timeout=RUN_TIMEOUT)
+        shallow = run_captured(argv_base + ["3"], text=True)
         check(shallow.returncode == 0 and shallow.stdout.strip() == "3",
               f"[{arch}] deep(3) should return 3, got exit "
               f"{shallow.returncode}: {shallow.stderr.strip()[-200:]}")
         depth = 4 * model.stack_floor_depth(arch)
-        deep = subprocess.run(argv_base + [str(depth)], capture_output=True,
-                              text=True, timeout=RUN_TIMEOUT)
+        deep = run_captured(argv_base + [str(depth)], text=True)
         check(deep.returncode == model.STACK_TRAP_STATUS,
               f"[{arch}] deep({depth}) past the stack budget should exit "
               f"{model.STACK_TRAP_STATUS} (the floor trap), got "
@@ -3027,7 +3033,24 @@ def test_the_dylib_got_binds_are_the_chained_fixups_dyld_reads(tmpdir, shared):
               f"{proc.stdout}{proc.stderr}")
 
 
+def test_every_run_is_cpu_bounded(tmpdir, shared):
+    """Every child run in this file is bounded by CPU time, not wall clock.
+
+    Regression pin for bugs/mid/GATE_run_wall_budget_still_load_reachable.md: a wall
+    `timeout=` on a run reads a loaded machine as a compile bug. Reads this
+    file's own AST, so it cannot drift from the call sites it pins. The compile
+    budget (`BUILD_TIMEOUT`) is exempt: a compile is a wall budget on purpose.
+    """
+    with open(os.path.abspath(__file__)) as f:
+        wall_runs = wall_timeout_lines(ast.parse(f.read()))
+    check(not wall_runs,
+          f"wall-clock timeout= on a call at line(s) {wall_runs}; route the "
+          f"run through exec_budget.run_captured")
+
+
 TESTS = [
+    ("every child run is CPU-bounded, not wall-clock",
+     test_every_run_is_cpu_bounded),
     ("every unordered pair of segments is visited exactly once",
      test_segment_pairs_are_covered_exactly_once),
     ("dylib structure and export trie", test_dylib_structure_and_exports),

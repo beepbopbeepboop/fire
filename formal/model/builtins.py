@@ -53,32 +53,118 @@ NOT_LOWERED_BUILTINS = {
     "abs": "a compare against zero and a select of the operand or its "
            "negation — and the C library's `abs` is NOT it, see "
            "FOREIGN_ABI_BUILTINS",
+    "aiter": "an async iterator — a sequence, a position and a pending edge, "
+           "which is two words plus a suspension point this one-word model "
+           "cannot carry; `for … in` is the synchronous walk it exists for",
     "all": "a fold over a sequence with a short circuit, which is a run-time "
            "sequence this one-word value model cannot carry",
+    "anext": "the advance of an async cursor: a sequence and a position plus "
+           "a pending completion, and a value here is one 64-bit word with "
+           "no suspension state in it",
     "any": "a fold over a sequence with a short circuit, the same shape as "
            "`all`",
+    "ascii": "a repr-style rendering with non-ASCII escaped: a run-time "
+           "string built by scanning the operand's type and text, which is "
+           "the render-into-a-buffer gap `bin` is against",
     "bin": "a base-2 rendering into a buffer: a digit table and a loop, and "
            "the ANSWER is a run-time string, which is "
            "`bugs/FORMAL_string_value_model.md`",
     "bool": "a compare against zero and a normalize — but the name is also in "
             "`FRAME_VALUE_ONLY_CALLS`, so the frame-address half of the answer "
             "is settled and the value half is not",
+    "breakpoint": "dropping into a debugger REPL from inside the image: an "
+           "interactive session on a terminal this build neither creates "
+           "nor owns, with the frame's locals to hand it",
+    "callable": "asking whether a VALUE is a code address. This build "
+           "classifies the source at build time, but a callable(value) "
+           "answer about a run-time word has no representation to read",
     "chr": "a code point to a one-character string: an integer-to-text "
            "conversion this path does not have",
+    "compile": "a second compiler inside the image: parsing and compiling "
+           "source text at run time into something callable, when this "
+           "path's output already is the compiled image",
+    "complex": "a complex number: a pair of doubles, and every value here is "
+           "one 64-bit integer word with no second word and no floating "
+           "value to hold either half in",
+    "copyright": "a string baked into CPython's own binary for its site REPL; "
+           "this build has not got that text and no image of its own that "
+           "it could be read from",
+    "credits": "the site module's credits text, baked into CPython's binary "
+           "for its REPL; this build has not got that text and prints "
+           "nothing it did not compile",
+    "delattr": "removing a field from an object that is a frame block with a "
+           "fixed layout and no storage to give up — the field list the "
+           "build compiled against is not something a call can change",
+    "dir": "listing an object's attribute names as a run-time list: names "
+           "are a property of a type's declaration, and a value here "
+           "carries no type word to enumerate them from",
     "divmod": "a division and a remainder returning a PAIR, and a pair is more "
              "than one word (`FORMAL_the_value_model_is_one_word`)",
     "enumerate": "a generator of pairs; both halves are out of reach "
                  "(`FORMAL_listdir_no_run_time_sequence`)",
 "float": "a double, and every value on this path is one 64-bit INTEGER "
            "word",
+    "eval": "interpreting source text at run time in the current scope: a "
+           "second interpreter inside an image that is already compiled "
+           "output, with no AST and no scope table to run it against",
+    "exec": "executing source text at run time for its effects: the same "
+           "second interpreter as `eval`, with the current scope's names "
+           "to write into and no table here that holds them as a mapping",
     "filter": "a call THROUGH A VALUE per element, and a value is one 64-bit "
               "word with no code address in it — the same wall as `sorted`'s "
               "comparison call, and the same one `map` is against",
+    "format": "rendering a value to text under a format spec: a run-time "
+           "string whose spelling depends on the operand's type and the "
+           "spec, and a string here is an interned literal with nowhere to "
+           "put a rendered one",
+    "frozenset": "an immutable set value: a counted blob this path can lay out "
+           "but cannot fill from a run-time sequence, hash and deduplicate "
+           "elements into, or copy at run time — the same gap as `list`",
+    "getattr": "A LITERAL name is not this case and is not refused when the "
+           "receiver is not a literal: `getattr(p, \"a\")` is `p.a`, erased "
+           "to the field read whose slot index the build computes. What "
+           "refuses here is a run-time string name, whose slot is not "
+           "known until the program runs, and a literal receiver, which "
+           "has no frame to read a slot from",
+    "globals": "the module's namespace as a run-time dict: names and their "
+           "homes are build-time tables here, and a dict built from them "
+           "per call is a run-time-sized mapping this model cannot "
+           "materialise",
+    "hasattr": "whether an attribute is there, and a frame's slots are its "
+           "whole layout, so there is no absent case for the answer to "
+           "report and no representation for the question",
     "hex": "a base-16 rendering, the same shape as `bin`",
+    "help": "the REPL's interactive help pager over an object's "
+           "documentation: a terminal session and documentation text this "
+           "build neither owns nor has",
+    "id": "a fresh address-like identity integer for a value: values here "
+           "are bare words, and CPython's id is the address of a boxed "
+           "object this path does not allocate",
+    "input": "reading a line from the terminal at run time: this path builds "
+           "images that compute and print, with no stdin reader, no prompt "
+           "handling and no buffer for an unbounded line",
+    "isinstance": "a run-time type question. The build classifies values from the "
+           "source — annotations, literals, constructions — but a value's "
+           "answer at run time, against a type object, is a question no "
+           "register here can be asked",
+    "issubclass": "a question about two TYPE objects at run time; a type name "
+           "read as a value has no home on this path, so there is nothing "
+           "to compare and no hierarchy table to ask",
+    "iter": "a cursor: a sequence AND a position, two words where a value "
+           "here is one 64-bit word. `for x in xs` is the lowering a "
+           "cursor exists for, with the loop's induction variable as the "
+           "position",
+    "license": "the site module's license text, baked into CPython's binary "
+           "for its REPL; this build has not got that text and prints "
+           "nothing it did not compile",
     "list": "a counted blob this path CAN lay out (`BLOB_TYPE_CTORS`) but "
             "cannot COPY from another blob at run time — a copy is the tagged-"
             "value work `FORMAL_a_type_cannot_be_constructed_or_cloned_at_run_"
             "time.md` is about",
+    "locals": "the function's local namespace as a run-time dict: locals live "
+           "in the registers and frame slots the allocator cut before any "
+           "code ran, and materialising them per call is a mapping this "
+           "path cannot build",
     "map": "a call THROUGH A VALUE per element, and calling through a value "
            "is not a thing this path can express — `sorted` needs a "
            "comparison call per element for the same reason",
@@ -89,13 +175,26 @@ NOT_LOWERED_BUILTINS = {
            "fold, `FORMAL_listdir_no_run_time_sequence`), a `key=` (a call "
            "through a value per element) and a `default=` (a value the empty "
            "sequence takes) — none of which is a select",
+    "memoryview": "a view over a buffer's bytes with a shape and strides: a "
+           "second word of metadata over storage this path represents as a "
+           "bare interned string or blob address",
     "min": "the same three shapes as `max`, and the two-argument form lowers "
            "the same way with `<`",
+    "next": "the advance of a cursor: a sequence and a position in one "
+           "value, and a value here is one word. Write the walk as a `for` "
+           "loop, whose induction variable is the position",
+    "object": "a fresh, unique object per call: a unique runtime identity "
+           "with no state, and a one-word model whose words are values has "
+           "no identity to hand back that is not the value itself — the "
+           "same wall as `sentinel`",
     "oct": "a base-8 rendering, the same shape as `bin`",
     "ord": "a one-character string to a code point — the inverse of `chr`, and "
            "the string half is the same gap",
     "pow": "integer exponentiation — a loop, or a libm call whose result is a "
            "double (see FOREIGN_ABI_BUILTINS)",
+    "quit": "the REPL's exit helper: it raises SystemExit in an interactive "
+           "session this build does not run; `exit` is the spelling this "
+           "path lowers to a status",
     "reversed": "a reversed copy of a sequence, so the same two gaps as "
                 "`list`",
     "round": "a compare-and-select for an integer operand and a rounding rule "
@@ -106,11 +205,34 @@ NOT_LOWERED_BUILTINS = {
                 "same wall as `object()`",
     "frozendict": "an immutable dict variant; a fresh unique mapping value per "
                   "call is not a thing this one-word model can produce",
+    "setattr": "a field store whose NAME is a run-time string, so the target "
+           "is not a slot the build established and there is nowhere "
+           "proved to write to; a literal name would be a field store, and "
+           "this path does not rewrite that spelling",
+    "slice": "a slice OBJECT: three fields (start, stop, step) in one value, "
+           "and a value here is one 64-bit word. `xs[1:3]` lowers because "
+           "the bounds are written in the source where the walk is "
+           "emitted; a slice held as a value has nowhere to put them",
     "sorted": "a sort — a comparison call per element, and a call through a "
               "value is not a thing this path can express",
     "sum": "a fold over a sequence, the same shape as `all`",
+    "super": "a proxy over the MRO of the class the call sits in: method "
+           "resolution here is decided at build time from the receiver's "
+           "struct, and there is no class hierarchy, no __class__ cell and "
+           "no second word to carry the proxy in",
     "tuple": "a counted blob, the same gap as `list`, and a two-element tuple "
              "is a list blob this path cannot copy at run time either",
+    "type": "the type of a value as a first-class object with a name, a "
+           "module and methods; the build's classifications are build-time "
+           "facts about registers, and a TYPE_KIND word is a tag — not the "
+           "object `type(x)` hands back",
+    "vars": "an object's __dict__ as a run-time dict: attribute names are "
+           "fixed by the struct declaration at build time, and there is no "
+           "per-object namespace mapping to hand back",
+    "zip": "a container of pairs whose SIZE is the shortest input's length, "
+           "known only at run time — and a blob is reserved before any code "
+           "runs, with a pair per element to lay out in it; the same wall as "
+           "`enumerate`, whose row is above",
 }
 
 # The three names whose absence was SILENT, and the only reason this table has
@@ -254,7 +376,7 @@ def builtin_binding_refusal(name: str, extra: str = ""):
         else:
             reason = NOT_LOWERED_BUILTINS[name]
         return (
-            f"{name}(...) is refused on this path: {reason}."
+            f"{name}(...) is not lowered on this path: {reason}."
         )
 
     # For any other name, it might be a user-defined function or a builtin
@@ -332,6 +454,18 @@ def not_lowered_builtin_refusal(functions, module_names=()) -> str | None:
     and would also move the proof census's own partition, which reads this table.
     What was wrong was never the table; it was a pre-pass claiming a name the
     emitter already owns.
+
+    **`getattr` is the shape-shaped member of the same family.** A literal
+    name on a non-literal receiver — `getattr(p, "a")` — is erased to the
+    field read `p.a` by `formal/build.py`'s rewrite, which runs after this
+    pass, so the pass steps aside for exactly the calls
+    `literal_attribute_read` accepts (the loop below, not a name list). A
+    literal RECEIVER is not accepted by that predicate and refuses here, by
+    name: `getattr(3, "real")` used to be erased to `3.real` and refused as
+    a field access through `3`, which is not the construct the source wrote.
+    Every other `getattr` shape — a run-time name, a literal receiver —
+    refuses here with the table's sentence, ahead of the frame-escape
+    sentence `UNIMPLEMENTED_BUILTINS` carries for the same names.
     """
     compiled = {f.name for f in (functions or [])}
     at_module = set(module_names or ())
@@ -344,33 +478,22 @@ def not_lowered_builtin_refusal(functions, module_names=()) -> str | None:
             if name not in NOT_LOWERED_BUILTINS or name in compiled \
                     or name in at_module or callee_is_a_bound_value(fn, name):
                 continue
-            if name in LOWERED_CALL_SHAPED_BUILTINS or emitter_lowers(name):
+            if name in LOWERED_CALL_SHAPED_BUILTINS or emitter_answers(name):
                 # A name one of the emitters LOWERS is answered downstream —
                 # `ord("A")` folds to 65 and `chr(233)` is refused by the
                 # sentence that is about a NEW one-character object — and this
                 # pass would pre-empt both with a weaker, generic one. Asked
-                # through `emitter_lowers` rather than by listing the names, so
+                # through `emitter_answers` rather than by listing the names, so
                 # the question is the emitters' own and the two cannot drift.
                 # `float` is in the list because it is lowered through the
                 # conversion path rather than a named builtin intercept, so
-                # `emitter_lowers` does not see it.
-                continue
-            if name in EMITTER_BUILTINS:
-                # THE EMITTER'S OWN TABLE, and the one exclusion that is not
-                # about a better sentence: a name here is LOWERED by the backend
-                # itself, so this pre-pass claiming it refuses a program the
-                # backend can build. `ord` and `chr` are the two names in both
-                # tables, and both were refused with a sentence about a
-                # DIFFERENT name or a construct that is not the problem — see
-                # this function's docstring for the two orders they arrived in
-                # and the measurement.
+                # `emitter_answers` does not see it.
                 #
-                # Read from the table rather than from a name list of its own,
-                # because this is the THIRD place that would otherwise have to
-                # know which builtins an emitter compiles: `EMITTER_BUILTINS`'s
-                # own header says the set of names a backend compiles itself is a
-                # fact three places have to agree on, and `800472c1`'s arm plus
-                # this pre-pass is two of them plus a disagreement.
+                # `emitter_answers`, not `emitter_lowers`: `sorted`, `list`,
+                # `sum` and `enumerate` are in `EMITTER_BUILTINS` only so the
+                # emitters' dispatch reaches their refusal arms. Excluding them
+                # here as if lowered sent them to the emitter's own, older
+                # sentence (`is refused on this path: …`) rather than this one.
                 continue
             if name in FOREIGN_ABI_BUILTINS:
                 # `abs`, `pow` and `round` are in the table AND refused at the
@@ -383,6 +506,21 @@ def not_lowered_builtin_refusal(functions, module_names=()) -> str | None:
                 # weaker one — the same mistake as a broad taxonomy marker
                 # placed above a narrow one, and the reason the exclusion is
                 # here rather than folded into the loop above.
+                continue
+            if name == "getattr" and literal_attribute_read(node) is not None:
+                # The ONE shape in this table that lowers, and it lowers by
+                # REWRITE rather than by emitter: `getattr(p, "a")` with a
+                # literal name on a non-literal receiver is erased to `p.a`
+                # in `formal/build.py` AFTER this pass runs, so the pass has
+                # to step aside for exactly the calls that predicate accepts
+                # — the same predicate the rewrite consumes, asked here so
+                # the two cannot disagree about which program that is.
+                # `literal_attribute_read` returns None for a literal
+                # receiver, so `getattr(3, "real")` refuses HERE, by name,
+                # instead of being erased to `3.real` and refused as a field
+                # access through `3` — a sentence about a construct CPython
+                # never wrote. A module-defined `getattr` never reaches this
+                # line at all: it is in `compiled`/`at_module`/bound above.
                 continue
             return (
                 f"`{name}(...)` is not lowered on this path, and the reason "
@@ -1046,6 +1184,30 @@ UNIMPLEMENTED_BUILTINS = {
 #: target is not a slot the build established, and `delattr` removes one.
 LITERAL_ATTRIBUTE_READ_CALLS = frozenset({"getattr"})
 
+#: Receiver shapes that are VALUES WRITTEN IN THE SOURCE rather than a frame
+#: the build can compute a slot index for: scalar literals and container
+#: literals. Erasing `getattr(3, "real")` to `3.real` produced a field-access
+#: refusal about `3` — a construct the source never wrote — where the
+#: honest refusal is about `getattr`, which is what the pre-pass now gives it.
+_LITERAL_RECEIVER_NODES = (
+    F.IntLiteral, F.FloatLiteral, F.ImagLiteral, F.StringLiteral,
+    F.TstringLiteral, F.BoolLiteral, F.NoneLiteral,
+    F.ListExpr, F.TupleExpr, F.DictExpr, F.SetExpr,
+)
+
+
+def _is_literal_receiver(node) -> bool:
+    """Whether `node` is a literal receiver for `literal_attribute_read`.
+
+    A unary spelling of a literal (`-3`) is one: the parser keeps the sign as
+    a `UnaryOp` over the literal, and `getattr(-3, "real")` is the same
+    program as the bare-literal one with the sign written out.
+    """
+    if isinstance(node, _LITERAL_RECEIVER_NODES):
+        return True
+    return isinstance(node, F.UnaryOp) and _is_literal_receiver(
+        getattr(node, "operand", None))
+
 
 def literal_attribute_read(call):
     """`(receiver, member)` for `getattr(o, "name")` with a LITERAL name, or
@@ -1064,6 +1226,16 @@ def literal_attribute_read(call):
     refusal — which is the right answer, so the rewrite must not widen the set
     of programs that build past the analysis to keep the table small.
 
+    **And only a non-literal receiver.** `getattr(3, "real")` is CPython's
+    `int.real`, an attribute of a scalar value; this path has no attribute
+    values for scalars or container literals, and erasing the call to
+    `3.real` had it refused as a field access through `3`, naming a slot
+    index question about a frame that was never there. Returning None here
+    leaves the call a `getattr` call, which the pre-pass refuses by name
+    (`not_lowered_builtin_refusal` asks this predicate for exactly that
+    exemption). A name, a construction or a member expression may denote
+    the frame whose slot the erased read computes, and those still erase.
+
     `hasattr`/`setattr`/`delattr` are not asked here at all; see
     `LITERAL_ATTRIBUTE_READ_CALLS`.
     """
@@ -1079,6 +1251,8 @@ def literal_attribute_read(call):
         return None
     name = args[1]
     if not isinstance(name, F.StringLiteral) or not name.value:
+        return None
+    if _is_literal_receiver(args[0]):
         return None
     return args[0], name.value
 
@@ -2041,23 +2215,30 @@ GIMPLE_RUNTIME_PREFIX = "mojo_"
 # it.
 #
 # A POINTER is one word as an ADDRESS, and that is the whole of what makes a
-# `void *` a legitimate argument: this path can carry the handle as a word and
-# hand it straight back to the library that made it, never interpreting it. It
-# is not one word as a RETURN value, because there the CALLER is handed the
-# address and may read what is behind it — and the header does not say what is
-# behind it. `void *mojo_sqlite3_open` and `void *mojo_sqlite3_query` have the
-# SAME declaration type; one is a database handle the program passes on to
-# `mojo_sqlite3_close`, the other is a `MojoList *` of rows it iterates. Nothing
-# in the declaration distinguishes them, so the conservative reading is the only
-# one available and it is also the safe one: a caller of `mojo_sqlite3_query`
-# that treated the result as a word would read offset 0 of a box as a count.
-# `char *` is the one pointer that IS a value on this path, because a string is
+# `void *` a legitimate value on this path: the handle travels as a word and is
+# handed straight back to the library that made it, never interpreted here. That
+# is true of BOTH positions, and the rule admitted only the argument position
+# until 2026-11-30, on the argument that in RETURN position the caller is handed
+# the address and may read what is behind it — and the header does not say what
+# is behind it: `void *mojo_sqlite3_open` and `void *mojo_sqlite3_query` have the
+# SAME declaration type, one a database handle and the other a `MojoList *` of
+# rows. **The argument was sound and the conclusion was too strong**, because the
+# thing it was really about is not whether the word is legal but what the caller
+# may DO with it — and that is a question about the value model, which answers it
+# with a kind rather than with a refusal at the call site. A declared `void *`
+# return is `OPAQUE_HANDLE_KIND` (`formal/model/cfg.py`): NULL-test, truthiness,
+# store, hand back to C, and no string or container operation, so the
+# `mojo_sqlite3_query` row above cannot be READ as a list by a program that says
+# what it is holding (`external_call["sym", <void *>]`). What is still refused is
+# a call site whose SHAPE cannot carry the value at all — a box in an argument, a
+# `void **` anywhere, a `double` anywhere.
+# `char *` is the other pointer that IS a value on this path, because a string is
 # an interned `char *` with no header (the aggregate layout note again), so a
 # `char *` return is a word like any other and `mojo_c_getenv` is callable.
 #
 # This is the generalisation of the `GIMPLE_LIST_PREFIX` special case that
 # stood here before, and that constant is gone: a hand-kept list of prefixes is
-# a list that rots, and the shape answers the same question for all 1161 entry
+# a list that rots, and the shape answers the same question for all 1174 entry
 # points the headers declare rather than for the 40-odd names one prefix
 # happened to cover.
 
@@ -2239,7 +2420,7 @@ def _parse_ctype(decl: str, is_param: bool = False) -> tuple:
     because it does in a parameter list and does not in a return type:
     `void *db` is a `void *` with a name, `void *` is not. Getting that backwards
     makes every parameter a type called `void db`, which nothing recognises as a
-    scalar — and a rule that refuses all 1161 entry points for that reason looks
+    scalar — and a rule that refuses all 1174 entry points for that reason looks
     exactly like a rule that has measured them all and found none reachable.
 
     The result is the RESOLVED type, which is what every reader of it wants:
@@ -2370,8 +2551,8 @@ def _ctype_is_word(base: str, depth: int, in_return: bool) -> bool:
 
     For RETURN types: `char *` (string) and `void *` (opaque handle) are both
     valid 64-bit words — the caller receives an address it can pass around,
-    compare for NULL, and pass to other C functions. The value model will
-    classify `char *` as POINTER_KIND and `void *` as OPAQUE_HANDLE_KIND.
+    compare for NULL, and pass to other C functions. The value model
+    classifies `char *` as POINTER_KIND and `void *` as OPAQUE_HANDLE_KIND.
     """
     if depth == 0:
         return base in _WORD_SCALARS
@@ -2459,18 +2640,12 @@ def gimple_runtime_callable(name: str, provided: bool = False) -> bool:
     library and the compiler's own shims rather than the runtime's ABI, and
     refusing those would be this rule refusing code it never claimed to cover.
     """
-    import sys
-    print(f"DEBUG gimple_runtime_callable: name={name}, provided={provided}", file=sys.stderr)
     if not isinstance(name, str) or not name.startswith(GIMPLE_RUNTIME_PREFIX):
-        print(f"DEBUG gimple_runtime_callable: not mojo_ prefix, returning True", file=sys.stderr)
         return True
     entry = runtime_abi_entry(name)
     if entry is None:
-        print(f"DEBUG gimple_runtime_callable: no entry, returning False", file=sys.stderr)
         return False        # no declaration anywhere: no shape, so not callable
-    result = entry['word'] and provided
-    print(f"DEBUG gimple_runtime_callable: entry={entry}, result={result}", file=sys.stderr)
-    return result
+    return entry['word'] and provided
 
 
 def gimple_runtime_void_result_refusal(name: str, signature: str = "") -> str:
@@ -4990,6 +5165,18 @@ def _kind_of_call(callee: str, kind_int_call) -> str | None:
         return INT_KIND      # a blob's count field; len of a string is refused
     if callee == "ord":
         return INT_KIND
+    if callee == "range":
+        # `range(...)` materialises as a [count][ints] blob (`_emit_range_list`),
+        # so a name bound to one holds a list of ints. This row was missing,
+        # which classified `r` in `var r = range(...)` as an integer and made
+        # `len(r)` and `r[0]` refuse a blob the line above built — while the
+        # inline `len(range(...))` answered through `lowers_to_counted_blob`'s
+        # shape check in `len_operand_lowering`. `kind_int_call` is the declared
+        # answer for a function of this unit named `range`, and it stands when
+        # there is one: a `range` the unit defines is not the builtin. An
+        # UNANNOTATED user `range` is the same accepted limit as the `len` row
+        # above — the hook cannot tell it from the builtin.
+        return list_kind(INT_KIND) if kind_int_call is None else kind_int_call
     if callee == "repr":
         # `repr(<integer literal>)` folds to its decimal text (see
         # `model.integer_literal_text`); any other `repr` is refused before a

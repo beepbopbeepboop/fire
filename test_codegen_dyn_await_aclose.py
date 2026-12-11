@@ -1,7 +1,7 @@
 """Regression: `await g.aclose()` on a compiled async generator VALUE.
 
-Part 3 of the split of bugs/hard/CODEGEN_contextlib_aexit_dynamic_await_on_
-async_generator.md. `aclose()` must inject GeneratorExit at the generator's
+Part 3 of the contextlib `__aexit__` dynamic-await work (`await g.aclose()`).
+`aclose()` must inject GeneratorExit at the generator's
 current suspension point (so its `except GeneratorExit` body runs), let the
 generator finish, and be a no-op on a closed or exhausted generator. A plain
 frame destroy would skip the `except` body, so the acceptance program's

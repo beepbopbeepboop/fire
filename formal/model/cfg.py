@@ -4491,12 +4491,18 @@ def len_operand_lowering(kind, expr=None) -> str | None:
     shape that decides the answer, is the honest form: the answer does not
     depend on the kind being right, it depends on what the range lowers to.
 
-    That inconsistency is left in place rather than papered over on both sides:
-    a `range(...)` is a list blob and calling it an `int` is wrong, but
-    `print(range(3))` currently formats it as a number and is therefore already
-    printing a blob address as if it were a count. Correcting the kind fixes
-    `len` and has to be considered together with that, which is a change to the
-    kind table rather than to the string representation.
+    That inconsistency stood until the kind table gained its row
+    (`_kind_of_call`'s `range` arm): a name bound to a `range(...)` now
+    classifies as the list of ints the materialised blob holds, so `len(r)`
+    and `r[0]` answer through the kind like any other blob. The shape check
+    stays because this function is also asked with `kind=None` by callers
+    that never classified the operand, and recognising the range by its
+    lowering is cheaper than classifying it twice. `print(range(3))`
+    changed with the kind, as this paragraph warned it would have to be
+    considered together with: it no longer formats the blob's address as a
+    number — it takes the container path and prints the elements. CPython
+    prints `range(0, 3)`; neither spelling is that, and nothing pins the old
+    number.
 
     **`== STR_KIND` here and `string_operand_is_string` everywhere else is not an
     oversight, and it is the one decision this row has to get right.**
@@ -4518,11 +4524,13 @@ def len_operand_lowering(kind, expr=None) -> str | None:
     return None
 
 
-# The call-shaped things this path materialises as a `[count][elements]` blob
-# and that the kind table does not (yet) classify as one. `range` is the only
-# member; the container LITERALS are already `list_kind(...)` by
-# `ValueKinds.kind_of`, and a comprehension too, so they need no row here.
-# Named rather than inlined so that the reason above has one place to live.
+# The call-shaped things this path materialises as a `[count][elements]` blob.
+# `range` is the only member, and since `_kind_of_call` gained its row the
+# kind table classifies it as one too; this predicate stays for the
+# `kind=None` callers `len_operand_lowering`'s docstring names. The container
+# LITERALS are `list_kind(...)` by `ValueKinds.kind_of`, and a comprehension
+# too, so neither needs a row here. Named rather than inlined so that the
+# reason above has one place to live.
 _COUNTED_BLOB_CALLEES = ("range",)
 
 

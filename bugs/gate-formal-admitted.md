@@ -72,8 +72,9 @@ Failures still red: 1, 2, 8. Failure 8 has been split out (below).**
   defaulted) is refused by design in `formal/model/calls.py` (~L4090-4161):
   a cross-module call that omits defaulted arguments is refused on x86_64 because
   the callee's default expressions are not materialized. arm64 builds the same
-  program. The fix is in the x86 call lowering, not the admitted model; filed as
-  `bugs/FORMAL_x86_cross_module_default_args_refused.md`.
+  program. The fix is in the x86 call lowering, not the admitted model; filed
+  separately as the x86_64 cross-module defaulted-arguments refusal (the
+  `subprocess.run([...], capture_output=True, ...)` build failure above).
 - Failure 1 and failure 2 are unchanged this round.
 
 **2026-12-10 (work/bug-gate-formal-admitted-3): failures 3 and 4 — fixed.

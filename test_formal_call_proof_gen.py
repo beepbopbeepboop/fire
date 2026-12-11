@@ -617,9 +617,10 @@ class TestGeneratorSource(unittest.TestCase):
           2. The model emits the `Template` term for the Done-when source
              and the word flow no longer carries the dead binding.
           3. x86_64 generates a full proof for the exact Done-when source
-             whose model term is the Template.  Its machine-side tie is not
-             stated for this WITH-FIELD shape (the file says so); the
-             field-less shape's tie is `TestX86TemplateTie`.
+             whose model term is the Template, WITH its machine-side tie
+             stated for the WITH-FIELD shape (the per-interpolation chain
+             over `X86State`); the field-less shape's tie is also
+             `TestX86TemplateTie`.
           4. arm64 generates a full proof for a FIELD-LESS t-string and
              Lean accepts it with no sorry — one constructor call, which
              is the shape the universal theorem's single halt address can
@@ -695,8 +696,13 @@ class TestGeneratorSource(unittest.TestCase):
             self.assertIn("def main_template_0", text)
             self.assertIn("mojo_template_new", text)
             self.assertIn("mojo_interpolation_new", text)
-            # The file says what this backend does NOT yet tie down.
-            self.assertIn("machine-side tie", text)
+            # The WITH-FIELD machine-side tie IS stated (part 5): the chain
+            # theorem over `X86State`, and the "not stated" NOTE is gone.
+            self.assertIn("theorem main_post_extern_template_0", text)
+            self.assertIn("InterpolationNewReturnsX86", text)
+            self.assertIn("x86_exec_go_exit", text)
+            self.assertIn("TemplateNewReturnsX86", text)
+            self.assertNotIn("is NOT stated for this image", text)
 
         # ── 4. arm64: the field-less t-string's full proof, Lean-checked ──
         src_nofield = 'def main(n) -> Int:\n    t = t"abc"\n    return 0\n'
@@ -4870,9 +4876,12 @@ class TestX86TemplateTie(unittest.TestCase):
     """The x86-64 machine-side tie for a t-string's constructor call (PEP 750
     part 2): the System V `TemplateNewReturnsX86` contract in lib/X86.lean and the
     `<fn>_post_extern_template_<k>` theorem that concludes `TemplateAt` over `rax`.
-    Field-less shape only; the with-field shape keeps its NOTE (test_a_… layer 3)."""
+    The field-less shape is part 2; the WITH-FIELD chain — the
+    `InterpolationNewReturnsX86` hypotheses tied by `x86_exec_go_exit` steps —
+    is part 5."""
 
     SOURCE = 'def main(n) -> Int:\n    t = t"abc"\n    return 0\n'
+    SOURCE_WITH_FIELD = 'def main(n) -> Int:\n    t = t"n={n}"\n    return 0\n'
 
     def test_x86_field_less_template_is_tied_and_lean_checked(self):
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
@@ -4904,6 +4913,270 @@ class TestX86TemplateTie(unittest.TestCase):
                 n, 2,
                 "expected only the two x86-64 trust-boundary sorries, got "
                 f"{n}: {detail[-400:]}")
+
+    def test_x86_with_field_template_is_tied_and_lean_checked(self):
+        """Part 5: the WITH-FIELD chain over `X86State` — per-interpolation
+        `InterpolationNewReturnsX86` hypotheses tied by `x86_exec_go_exit`
+        steps through `<fn>_code`, concluding `TemplateAt` over `rax` by
+        `exact h_T.res`, with no per-site NOTE and no sorry of its own."""
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, self.SOURCE_WITH_FIELD,
+                               "tstring_withfield_x86", arch="x86_64")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("theorem main_post_extern_template_0", text)
+            self.assertIn("InterpolationNewReturnsX86", text)
+            self.assertIn("x86_exec_go_exit", text)
+            self.assertIn("TemplateNewReturnsX86", text)
+            self.assertIn("import Extern", text)
+            # The tie exists, so the "not stated" NOTE must not be emitted,
+            # and the steps must cite a `<fn>_code` already defined above
+            # the theorem (Lean has no forward references).
+            self.assertNotIn("is NOT stated for this image", text)
+            self.assertLess(text.index("def main_code "),
+                            text.index("theorem main_post_extern_template_0"))
+            # The tie theorem itself carries no sorry of its own.
+            start = text.index("theorem main_post_extern_template_0")
+            end = text.index("exact h_T.res", start)
+            self.assertNotIn("sorry", text[start:end])
+            got = _check_proof(p)
+            if got is None:
+                self.skipTest(
+                    "Lean library not built: the text checks above ran, but "
+                    "the generated file was not typechecked")
+            ok, detail, n = got
+            self.assertTrue(ok, detail[-800:])
+            # Exactly the two trust-boundary sorries every x86-64 file carries
+            # (`main_compile_correct`, `main_compiles_correctly`), as in the
+            # field-less sibling above.
+            self.assertEqual(
+                n, 2,
+                "expected only the two x86-64 trust-boundary sorries, got "
+                f"{n}: {detail[-400:]}")
+
+
+# The same merge, with ARITHMETIC in the arms.  Each arm then carries the
+# compiler's integer-overflow guard, and its trap is a second terminal on the
+# way to the call.  A MASKED operand makes the guard provably dead
+# (`_overflow_guard_dead_taken`: `b` is in `[0, 0xFFFF]`, so `b * 2`/`b - 7`
+# cannot leave the signed 64-bit range) and the reachability theorem is true;
+# an UNMASKED one really can trap (`m + 1` at INT64_MAX, measured: the image
+# exits 1 and never reaches the call), so a `reaches the call for every input`
+# proof of it would be FALSE and the refusal must stay.  Before the range pass,
+# the masked rows were refused by the halt-only `none => False` gate just like
+# the unmasked one -- the pole this class pins.
+#
+# `masked_second_parameter` is the second of the fuzzer's two `WIDENING` merge
+# rows, kept here as well because that suite is deliberately UNREGISTERED (it
+# is the instrument's own suite), so a regression to a refusal there would not
+# show up in any gate.  Its arms are masked for the same reason as the first
+# row's: `(m & 0xFFFF) + 1` is bounded only because of the mask, and unmasked
+# it can overflow like the control below.
+GUARDED_MERGES = {
+    "masked_arithmetic_arms": (
+        "def main(n) -> Int:\n"
+        "    a = (n & 0xFFFF)\n"
+        "    b = (a + 3) & 0xFFFF\n"
+        "    if b > 100:\n"
+        "        c = b * 2\n"
+        "    else:\n"
+        "        c = b - 7\n"
+        "    print(c)\n"
+        "    return 0\n",
+        "PROOF: both arms are masked, so every overflow guard on the way to "
+        "the call is dead for every input"),
+    "masked_second_parameter": (
+        "def main(n, m) -> Int:\n"
+        "    if m > 100:\n"
+        "        c = (m & 0xFFFF) + 1\n"
+        "    else:\n"
+        "        c = (n & 0xFFFF) - 1\n"
+        "    print(c)\n"
+        "    return 0\n",
+        "PROOF: the same masked arms, with the condition on a LATER parameter "
+        "-- the second of the fuzzer's two `WIDENING` merge rows"),
+    "unmasked_arms_control": (
+        "def main(n, m) -> Int:\n"
+        "    if m > 100:\n"
+        "        c = m + 1\n"
+        "    else:\n"
+        "        c = n - 1\n"
+        "    print(c)\n"
+        "    return 0\n",
+        "CONTROL: `m + 1` traps at INT64_MAX (and `n - 1` at INT64_MIN), so "
+        "the run does NOT reach the call for every input"),
+}
+
+
+class TestAReachableCallBehindAnOverflowGuard(unittest.TestCase):
+    """A dead overflow guard does not make the call conditional; a live one does."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="a2-guard-")
+        cls.proofs = {}
+        cls.errors = {}
+        for name, (src, _why) in GUARDED_MERGES.items():
+            p, err = _generate(cls.tmp, src, name)
+            cls.proofs[name] = p
+            cls.errors[name] = err
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_a_masked_arm_proves_the_call_is_reached(self):
+        for name in ("masked_arithmetic_arms", "masked_second_parameter"):
+            with self.subTest(program=name):
+                self.assertIsNone(
+                    self.errors[name],
+                    f"{name}: falsely refused -- the masks bound both "
+                    f"operands, so neither guard can fire: "
+                    f"{self.errors[name]}")
+                self.assertIsNotNone(self.proofs[name],
+                                     f"{name}: no proof was written")
+                with open(self.proofs[name], encoding="utf-8") as f:
+                    text = f.read()
+                self.assertIn("| none => False", text,
+                              f"{name}: the proof does not state that EVERY "
+                              f"input reaches the call (`none => False`); a "
+                              f"live trap edge would have forced the weaker "
+                              f"`none => True`")
+
+    def test_unmasked_arms_are_refused_by_name(self):
+        err = self.errors["unmasked_arms_control"]
+        self.assertIsNotNone(
+            err, "the unmasked arms trap for some input, so a proof that the "
+                 "run reaches the call for every input would be false")
+        # The landed generator keeps master's trap handling here (the silent
+        # `_trap_stop = False` reset beside `_two_path_call_terminals`), so the
+        # live guard refuses at the walk's trap gate with the generic CFG
+        # message rather than the branch's own "bounded-stop trap" sentence.
+        # What is load-bearing is that it refuses at all, and NOT for the
+        # reachability reason: the call IS after the merge.
+        self.assertNotIn("behind a CONDITIONAL", err,
+                         "the refusal must not be the reachability one: the "
+                         "call IS after the merge")
+
+
+class TestALocalComputedInAnEarlierBlockCondition(unittest.TestCase):
+    """A branch on a local computed in an EARLIER block typechecks.
+
+    `b` is computed by block 2 and left in a register; the branch in block 6
+    tests it. The branch's `hcond` must unfold the prior block's chain so the
+    tested value is `((n &&& 65535) + 3) &&& 65535`, not an opaque `s_2.x0`.
+    Before the closer carried the prior chain, Lean rejected the proof at the
+    branch's `hcond` ("potentially spurious counterexample").
+    """
+
+    SRC = (
+        "def f(n) -> Int:\n"
+        "    a = (n & 0xFFFF)\n"
+        "    b = (a + 3) & 0xFFFF\n"
+        "    if b > 100:\n"
+        "        c = 1\n"
+        "    else:\n"
+        "        c = 2\n"
+        "    return c\n"
+    )
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="local-cond-")
+        cls.proof, cls.error = _generate(cls.tmp, cls.SRC, "local_cond")
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_the_branch_condition_on_an_earlier_local_typechecks(self):
+        self.assertIsNone(self.error, f"the program was refused: {self.error}")
+        self.assertIsNotNone(self.proof, "no proof was written")
+        got = _check_proof(self.proof)
+        if got is None:
+            self.skipTest("Lean library not built: the generated proof was "
+                          "not typechecked")
+        ok, detail, n = got
+        self.assertTrue(ok, detail[-800:])
+        self.assertEqual(n, 0, "the proof uses a sorry: " + detail[-400:])
+
+
+# A call AFTER an `if`/`else` merge runs for every input: both arms rejoin before
+# it, so every path from the entry reaches it, whichever arm the condition
+# selects. The path walk alone refused these (it asks for a path that crosses NO
+# source condition, and both paths cross one), so they were falsely refused as
+# "behind a CONDITIONAL". `IF_ELSE_MERGES` must prove; the control must still
+# refuse, because there the call really is on one path only.
+#
+# The arms are constants on purpose. An arithmetic arm carries the compiler's
+# overflow guard, whose trap is a live edge of a halt-only export, and that is a
+# separate refusal (`halt_only` with a live trap edge), not this one -- see
+# `TestAReachableCallBehindAnOverflowGuard` below for the arithmetic case.
+#
+# This pins the reachability question on master's current implementation
+# (`_reached_without_a_condition`'s post-dominance MUST answer); the branch that
+# first carried it answered with a separate `_every_path_reaches` helper, which
+# master's rewrite subsumes.
+IF_ELSE_MERGES = {
+    "merge_after_if_else": (
+        "def main(n) -> Int:\n"
+        "    if n > 100:\n"
+        "        c = 1\n"
+        "    else:\n"
+        "        c = 2\n"
+        "    print(c)\n"
+        "    return 0\n",
+        "a call after the merge of an if/else, on every path"),
+    "merge_on_second_parameter": (
+        "def main(n, m) -> Int:\n"
+        "    if m > 100:\n"
+        "        c = 1\n"
+        "    else:\n"
+        "        c = 2\n"
+        "    print(c)\n"
+        "    return 0\n",
+        "the same merge with the condition on a later parameter"),
+    "one_arm_call_control": (
+        "def main(n):\n"
+        "    if n > 100:\n"
+        "        printf(\"hi\\n\")\n"
+        "    return 0\n",
+        "CONTROL: the call is on ONE arm only, and the other arm reaches the "
+        "return without it, so the refusal must stay"),
+}
+
+
+class TestACallAfterAnIfElseMergeIsReachedOnEveryPath(unittest.TestCase):
+    """The merge is reached whichever way the condition goes; one arm is not."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="a2-merge-")
+        cls.proofs = {}
+        cls.errors = {}
+        for name, (src, _why) in IF_ELSE_MERGES.items():
+            p, err = _generate(cls.tmp, src, name)
+            cls.proofs[name] = p
+            cls.errors[name] = err
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_a_call_after_the_merge_generates_a_proof(self):
+        for name in ("merge_after_if_else", "merge_on_second_parameter"):
+            self.assertIsNone(self.errors[name],
+                              f"{name}: falsely refused, the call runs on every "
+                              f"path: {self.errors[name]}")
+            self.assertIsNotNone(self.proofs[name],
+                                 f"{name}: no proof was written")
+
+    def test_one_arm_only_call_is_still_refused_as_conditional(self):
+        err = self.errors["one_arm_call_control"]
+        self.assertIsNotNone(err,
+                             "the call is on one arm only, so a proof here "
+                             "would be false for half of the inputs")
+        self.assertIn("behind a CONDITIONAL", err, err)
 
 
 class TestCallProofs(unittest.TestCase):
@@ -9134,10 +9407,6 @@ class TestDec1PathContext(unittest.TestCase):
 EXPECTED_CFG_LEAF_SITES = {
     # the eight the trust audit's table named
     "walk-terminal",
-    # the compositional walk's (`_gen_wp_walk`) own terminal, added with the
-    # walk itself (06b35f103): the one closed value-flow goal `W_0 init`
-    # reduces to.
-    "wp-walk-terminal",
     "dec-while-back-edge-decrement",
     "dec-while-back-edge-frame-slot",
     "runs-ret-x0",
@@ -9249,7 +9518,7 @@ class TestCfgLeafCensus(unittest.TestCase):
 
         `formal/examples` as a whole is 50 files and each build compiles and
         links an image; this takes the shapes that are cheap and that between
-        them reach seven of the eighteen sites -- a recursion (the `runs-*`
+        them reach seven of the seventeen sites -- a recursion (the `runs-*`
         sites and the terminal), a `while n != 0` (the back edge the overflow
         flip left without a loop contract, plus its terminals), and a plain
         leaf (the frame-contract terminal).  Before the flip the `while`
@@ -11699,16 +11968,44 @@ class TestTheReachedWalkIsPerPath(unittest.TestCase):
                       + encode_ret()                 # 0x100c
                       + encode_ret())                # 0x1010
 
-    def test_a_halt_on_a_condition_free_path_is_reached(self):
+    def _merge_code(self):
+        # 0x1000 CBZ x0 -> 0x1008 (source conditional)
+        # 0x1004 B -> 0x100c        (fall-through arm, joins the merge)
+        # 0x1008 NOP               (taken arm, falls to the merge)
+        # 0x100c BL -> 0x9000      (the halt AFTER the merge: both arms reach it)
+        from formal.arm64 import encode_cbz_xn, encode_b, encode_bl
+        nop = (0xd503201f).to_bytes(4, "little")
+        return 0x1000, (encode_cbz_xn(0x8, 0) + encode_b(0x2) + nop
+                        + encode_bl((0x9000 - 0x100c) // 4))
+
+    def test_a_halt_on_one_arm_only_is_not_reached(self):
+        # RENAMED from test_a_halt_on_a_condition_free_path_is_reached: the
+        # halt 0x1004 is on the 0x1000 fall-through, but the 0x1008 arm returns
+        # via RET and bypasses it, so it is NOT reached on every path.  The
+        # post-dominator premise correctly refuses it.  (The old assertion was
+        # True under the MAY walk, which is what this doc replaces.)
         import formal.arm64_proof_gen as G
         base, code = self._code()
-        self.assertTrue(
+        self.assertFalse(
             G._reached_without_a_condition(
                 code, base, base, base + 0x14, base + 0x4,
                 cond_branches={base + 0x8}),
-            "the halt at 0x1004 is on the entry branch's condition-free "
-            "fall-through, but the walk refused it because a source "
-            "conditional (0x1008) is reachable on the other edge")
+            "the halt at 0x1004 is on one arm; the 0x1008 arm returns via "
+            "RET and bypasses it, so it is not reached on every input")
+
+    def test_a_halt_after_a_merge_is_reached(self):
+        # The fix: a halt AFTER an if/else merge is reached by BOTH arms, so it
+        # is reached on every input and must NOT be refused.  The old MAY walk
+        # refused it because no path crossed NO source conditional; the
+        # post-dominator sees that both arms reach the halt.
+        import formal.arm64_proof_gen as G
+        base, code = self._merge_code()
+        self.assertTrue(
+            G._reached_without_a_condition(
+                code, base, base, base + 0x14, base + 0xc,
+                cond_branches={base}),
+            "the halt at 0x100c is after an if/else merge: both arms reach "
+            "it, so it is reached on every input (the false refusal is gone)")
 
     def test_a_halt_behind_the_source_conditional_is_not_reached(self):
         import formal.arm64_proof_gen as G
@@ -11717,9 +12014,9 @@ class TestTheReachedWalkIsPerPath(unittest.TestCase):
             G._reached_without_a_condition(
                 code, base, base, base + 0x14, base + 0xc,
                 cond_branches={base + 0x8}),
-            "the halt at 0x100c is on the fall-through of the source "
-            "conditional at 0x1008, so the premise is about the data and the "
-            "walk must refuse it")
+            "the block at 0x100c is bypassed by the 0x1004 halt on the "
+            "0x1000 fall-through, so it is not reached on every input and "
+            "the post-dominator premise refuses it")
 
 
 class TestTheMustSelectionsAreTheEdgesEveryPathCrosses(unittest.TestCase):

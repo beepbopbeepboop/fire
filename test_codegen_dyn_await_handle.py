@@ -1,7 +1,7 @@
 """Regression: dynamic `await` of a stored compiled-async coroutine handle.
 
-bug CODEGEN_contextlib_aexit_dynamic_await_on_async_generator-part1:
-`await c` where `c = inner()` earlier (a local holding the opaque handle
+Part 1 of the contextlib `__aexit__` dynamic-await work (the type-erased
+dynamic await): `await c` where `c = inner()` earlier (a local holding the opaque handle
 word), and `await self.c` where the handle was stored in a field by
 `__init__`, must compile and run through the C++20-coroutine backend --
 not be refused whole-module. The callee awaits `asyncio.sleep(0)`

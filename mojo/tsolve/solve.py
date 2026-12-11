@@ -1,4 +1,4 @@
-"""The fixpoint of the whole-closure type solver (bugs/GIR_type_solver.md, 2.3).
+"""The fixpoint of the whole-closure type solver (bugs/mid/GIR_type_solver.md, 2.3).
 
 `solve(prog)` fills `prog.vars`. It is a worklist over the flows: each flow
 evaluates its source term and joins the result into its destination variable.
@@ -139,12 +139,14 @@ class _Solver:
                     # (no call-site evidence) then answered `none`, lowered to `void`,
                     # and an import-cycle back-edge froze that `void`: the definition
                     # was emitted returning nothing and the caller read a zero word
-                    # where python prints the number (bugs/GIR_type_solver.md,
+                    # where python prints the number (bugs/mid/GIR_type_solver.md,
                     # Status 2026-12-09). The `has_bot_return` guard (4.3) exists to
                     # refuse such an answer; absorption hid it from the guard.
                     return sty.BOT
                 out = sty.join(out, v)
             return out
+        if op == 'mul':
+            return mul_of(self.ev(t.args[0]), self.ev(t.args[1]))
         if op == 'cont':
             return self.cont(t)
         if op == 'elem':
@@ -312,6 +314,45 @@ def _grown(x: sty.STy) -> sty.STy:
     return x
 
 
+def _repeated(t):
+    """The type `t * <int>` has when `t` is a repetition operand (str / list / tuple), else None.
+
+    A tuple repeated by an unknown factor changes arity, so -- like a join of tuples of
+    different arity -- it answers the list of its joined slots, not the tuple itself."""
+    if t.kind == 'str':
+        return sty.STR
+    if t.kind == 'list':
+        return t
+    if t.kind == 'tuple':
+        return sty.cap(sty.list_of(join_all(t.args)))
+    return None
+
+
+def mul_of(l, r):
+    """`l * r` (the `mul` term): repetition keeps the repeated operand's type.
+
+    Joining the operands -- what every arithmetic operator shared -- made `text * times` a
+    `dyn` (`join(str, int)`) whenever `text` was a str VARIABLE, though any value the
+    expression produces is a str (the multiplier must be an int or it raises): the ERASED
+    corpus rows `params/04:repeat_text` and `params/20:describe`/`wrap`. This is the
+    solve-time form of the literal rule in `summarize` (`'ab' * n` is a str), moved here
+    because only the solver knows a variable's kind. A determinate side decides alone (the
+    other operand may still be `bot`); with no determinate side a `bot` operand waits
+    (unknown joins wait), and anything else is the operands' join, numeric promotion
+    included."""
+    if r.kind == 'int' or r.kind == 'bool' or r.kind == 'bot':
+        rep = _repeated(l)
+        if rep is not None:
+            return rep
+    if l.kind == 'int' or l.kind == 'bool' or l.kind == 'bot':
+        rep = _repeated(r)
+        if rep is not None:
+            return rep
+    if l.kind == 'bot' or r.kind == 'bot':
+        return sty.BOT
+    return sty.join(l, r)
+
+
 def join_all(types: list) -> sty.STy:
     """The join of every type in `types`. A `bot` member is an unknown VALUE (not an
     empty accumulator), so the join waits for it instead of answering with the
@@ -365,7 +406,7 @@ _DICT_TO_NONE = ('update', 'clear')
 
 
 def builtin_method(recv: sty.STy, name: str, t: Term, solver: _Solver) -> sty.STy:
-    """The result of a method of a builtin container or string (bugs/GIR_type_solver.md, 2.3)."""
+    """The result of a method of a builtin container or string (bugs/mid/GIR_type_solver.md, 2.3)."""
     if recv.kind == 'str':
         if name in _STR_TO_STR:
             return sty.STR
@@ -449,7 +490,7 @@ def eval_term(prog: Program, t: Term) -> sty.STy:
 
 
 def solve(prog: Program) -> None:
-    """Fill `prog.vars` with the least solution of the flows (bugs/GIR_type_solver.md, 2.3)."""
+    """Fill `prog.vars` with the least solution of the flows (bugs/mid/GIR_type_solver.md, 2.3)."""
     if not prog.vars:
         return
     s = _Solver(prog)

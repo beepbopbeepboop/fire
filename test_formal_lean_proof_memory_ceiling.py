@@ -16,7 +16,6 @@ records the argv `run_lean` is called with (reconstructed from `lean_flags`).  I
 fails on the pre-fix code (`proof_memory_mb` and `PROOF_MEMORY_MB` absent) and
 passes after.
 """
-import datetime
 import json
 import os
 import shutil
@@ -191,37 +190,107 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
                                     L.PROOF_MEMORY_MB.get(stem), ceiling,
                                     peak, L.CEILING_MARGIN, L.LEAN_MEMORY_MB))
 
+    def _current_wide_expr_sha(self):
+        """The fingerprint of the text the CURRENT emitter produces for wide_expr.
+
+        Regenerated through the harness's own `_generate`, so this test
+        compares against the same code path that produced the record's
+        fingerprint. It runs clang (the image build `_plan` needs) but NO
+        Lean.
+        """
+        import measure_proof_peaks as M
+        _, _, text = M._generate("wide_expr")
+        return M.text_sha256(text)
+
+    def _check_wide_expr_fresh(self, rec):
+        """One freshness verdict: the record's fingerprint IS the current text's.
+
+        Shared by the real-record test and the synthetic-record test so both
+        exercise the one comparison.
+        """
+        self.assertIn(
+            "text_sha256", rec,
+            "the wide_expr record carries no text_sha256: it was measured "
+            "before the harness fingerprinted the text it measured, so its "
+            "peak says nothing about the current emission. Re-measure with "
+            "`python3 tools/measure_proof_peaks.py wide_expr` (alone, under "
+            "memslot).")
+        current = self._current_wide_expr_sha()
+        self.assertEqual(
+            rec["text_sha256"], current,
+            "the wide_expr record measured DIFFERENT proof text than the "
+            "current emitter produces (record %s, current %s): its peak is "
+            "stale however recent its ran_at. Re-measure with `python3 "
+            "tools/measure_proof_peaks.py wide_expr` (alone, under memslot)."
+            % (rec["text_sha256"], current))
+
     def test_wide_expr_record_is_fresh(self):
         """Bug FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1.
 
-        The `wide_expr` record predates the part 2/part 3 cost reductions
-        (one named memory-invariance fact per register-only form, and named
-        peel facts) that change the generated proof text, so its peak says
-        nothing about the current emission. The threshold is the author
-        date of the top commit of
-        `git log --oneline -- formal/x86_64_endtoend_test.py` at the time
-        this test was written: c8dc72f59 ("LAND part 2: name each distinct
-        peel fact once"), 2026-12-08T19:09:56-08:00, which carries part 3
-        (0208a889b, 2026-12-08T16:45:43-08:00) on its master parent. The
-        record passes only once `wide_expr` has been re-measured after
-        that commit (`python3 tools/measure_proof_peaks.py wide_expr`).
+        The record's peak must describe the text the CURRENT emitter produces,
+        or it says nothing about the current emission. It used to be checked
+        by `ran_at` alone -- and `ran_at` is stamped when the record is
+        WRITTEN, while the proof text is generated when the run STARTS: a run
+        that began before a text change and finished after it records a stale
+        peak that passes any `ran_at` check. That is not hypothetical: the
+        record this test first passed on (ran_at 2026-12-10T11:57:13Z, wall
+        5641.98 s, so started 10:23:11Z) was measured before either Decision
+        B split commit (253aeeff2 10:42:13Z, 554be63ef 11:45:33Z), on a tree
+        with no `CHAIN_BLOCK` at all. Freshness is now the record's
+        `text_sha256` equaling the sha256 of the text regenerated here. A red
+        result means the record is stale and the re-measurement has not been
+        committed yet -- the doc's "Done when" names exactly that moment.
         """
         record = self._record()
         self.assertIn("wide_expr", record,
                       "formal/proof_memory_peaks.json has no wide_expr record")
-        ran_at_raw = record["wide_expr"]["ran_at"]
-        ran_at = datetime.datetime.fromisoformat(
-            ran_at_raw.replace("Z", "+00:00"))
-        if ran_at.tzinfo is None:
-            ran_at = ran_at.replace(tzinfo=datetime.timezone.utc)
-        stale_before = datetime.datetime(
-            2026, 12, 9, 3, 9, 56, tzinfo=datetime.timezone.utc)
-        self.assertGreater(
-            ran_at, stale_before,
-            "wide_expr record ran_at %s predates the part 2/3 cost "
-            "reduction (c8dc72f59, 2026-12-09T03:09:56+00:00); re-measure "
-            "with `python3 tools/measure_proof_peaks.py wide_expr`"
-            % ran_at_raw)
+        self._check_wide_expr_fresh(record["wide_expr"])
+
+    def test_freshness_accepts_a_record_of_the_current_text(self):
+        """The check's other direction: a record carrying the current text's
+        fingerprint passes. The real record is stale until the re-measurement
+        is committed (test_wide_expr_record_is_fresh says so); this proves the
+        check accepts what it should, not merely that it rejects staleness."""
+        record = self._record()
+        rec = dict(record["wide_expr"])
+        rec["text_sha256"] = self._current_wide_expr_sha()
+        self._check_wide_expr_fresh(rec)
+
+    def test_bigbody_ceiling_matches_policy(self):
+        """Bug FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3.
+
+        `bigbody_proof` is the generated `bigbody` proof whose measured peak
+        decides its `-M`. Until its record is committed (part 2-part2) this is
+        RED on purpose: `proof_memory_mb("bigbody_proof.lean")` silently
+        resolves to the corpus default 6144, and a ceiling that fires there is
+        misread as "the checker ran out". When the record exists, the table
+        entry must equal `proof_ceiling_mb(peak)`, or the stem must be absent
+        when that ceiling exceeds `CEILING_MAX_MB`, and the resolver must agree
+        with the table either way.
+        """
+        record = self._record()
+        self.assertIn(
+            "bigbody_proof", record,
+            "formal/proof_memory_peaks.json has no bigbody_proof record; part "
+            "2-part2 must measure it (tools/measure_proof_peaks.py "
+            "bigbody_proof, alone, under memslot) before this can pass.")
+        peak = record["bigbody_proof"]["peak_rss_mb"]
+        ceiling = L.proof_ceiling_mb(peak)
+        if ceiling is None:
+            self.assertNotIn(
+                "bigbody_proof", L.PROOF_MEMORY_MB,
+                "bigbody_proof needs more than %d MB (peak %d MB); it must "
+                "stay out of the table" % (L.CEILING_MAX_MB, peak))
+            self.assertEqual(L.proof_memory_mb("bigbody_proof.lean"),
+                             L.LEAN_MEMORY_MB)
+        else:
+            self.assertEqual(
+                L.PROOF_MEMORY_MB.get("bigbody_proof"), ceiling,
+                "PROOF_MEMORY_MB['bigbody_proof'] is %r, expected %d (peak "
+                "%d MB * %.2f, ceil_to_512, floor %d)"
+                % (L.PROOF_MEMORY_MB.get("bigbody_proof"), ceiling, peak,
+                   L.CEILING_MARGIN, L.LEAN_MEMORY_MB))
+            self.assertEqual(L.proof_memory_mb("bigbody_proof.lean"), ceiling)
 
     def test_resolver_reads_the_table(self):
         record = self._record()
@@ -241,6 +310,51 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
         # Stem not in the record: resolves to default 6144
         self.assertEqual(L.proof_memory_mb("some_other_proof.lean"),
                          L.LEAN_MEMORY_MB)
+
+
+class TestMeasureHarnessStems(unittest.TestCase):
+    """`tools/measure_proof_peaks.py` measures the bridge-lane `bigbody_proof`.
+
+    Bug: the peak harness cannot measure the bridge-lane `bigbody_proof`.
+
+    The harness knew only the three x86-64 endtoend stems, so the arm64 bridge
+    proof `bigbody_proof` (generated by the bridge lane's
+    `formal.bridge_proof.generate_proof`) could not be measured at all. The
+    fix adds it as a stem that routes through that ONE shared generator, and
+    this test pins the routing without starting Lean.
+    """
+
+    def test_bigbody_stem_is_measurable_through_bridge_lane(self):
+        import contextlib
+        import io
+        from unittest import mock
+
+        import measure_proof_peaks as M
+        import formal.bridge_proof as BP
+
+        self.assertIn("bigbody_proof", M.STEMS)
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(M.main(["--dry-run", "bigbody_proof"]), 0)
+        lines = [l for l in buf.getvalue().splitlines()
+                 if l.startswith("bigbody_proof:")]
+        self.assertEqual(len(lines), 1, buf.getvalue())
+        self.assertIn("--gb 8", lines[0])
+        self.assertIn("-M 8192", lines[0])
+
+        real = BP.generate_proof
+        with mock.patch.object(BP, "generate_proof", wraps=real) as spy:
+            _ready, _lean_path, text = M._generate("bigbody_proof")
+        self.assertTrue(spy.called,
+                        "the harness must generate bigbody_proof through "
+                        "formal.bridge_proof.generate_proof, not a copy of it")
+        self.assertTrue(text.strip(), "the bridge-lane text is empty")
+        # The file is `bigbody_proof.lean`; the proof inside it carries the
+        # bridge's own theorem and the bigbody model, not a theorem named after
+        # the file, so those are what identify the program.
+        self.assertIn("theorem eval_eq_mojo", text)
+        self.assertIn("def bigbody_go", text)
 
 
 if __name__ == "__main__":

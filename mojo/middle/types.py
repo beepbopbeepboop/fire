@@ -1119,7 +1119,7 @@ class TypeLattice:
                 or cls.is_u16(ctype) or cls.is_u8(ctype)):
             return '%u'
         return '%d'
-_TYPE_MAP: dict[str | None, str] = {'Int': 'int64_t', 'Int8': 'int8_t', 'Int16': 'int16_t', 'Int32': 'int32_t', 'Int64': 'int64_t', 'UInt': 'uint64_t', 'UInt8': 'uint8_t', 'UInt16': 'uint16_t', 'UInt32': 'uint32_t', 'UInt64': 'uint64_t', 'Float16': '__fp16', 'Float32': 'float', 'Float64': 'double', 'float': 'double', 'Bool': '_Bool', 'bool': '_Bool', 'String': 'char *', 'str': 'char *', 'List': 'MojoList *', 'list': 'MojoList *', 'Dict': 'MojoDict *', 'dict': 'MojoDict *', 'Set': 'MojoSet *', 'set': 'MojoSet *', 'Str': 'MojoStr *', 'bytes': 'MojoBytes *', 'bytearray': 'MojoBytes *', 'memoryview': 'MojoMemoryView *', 'None': 'void', 'object': 'int64_t'}
+_TYPE_MAP: dict[str | None, str] = {'Int': 'int64_t', 'Int8': 'int8_t', 'Int16': 'int16_t', 'Int32': 'int32_t', 'Int64': 'int64_t', 'UInt': 'uint64_t', 'UInt8': 'uint8_t', 'UInt16': 'uint16_t', 'UInt32': 'uint32_t', 'UInt64': 'uint64_t', 'Float16': '__fp16', 'Float32': 'float', 'Float64': 'double', 'Float': 'double', 'Double': 'double', 'float': 'double', 'Bool': '_Bool', 'bool': '_Bool', 'String': 'char *', 'str': 'char *', 'List': 'MojoList *', 'list': 'MojoList *', 'Dict': 'MojoDict *', 'dict': 'MojoDict *', 'Set': 'MojoSet *', 'set': 'MojoSet *', 'Str': 'MojoStr *', 'bytes': 'MojoBytes *', 'bytearray': 'MojoBytes *', 'memoryview': 'MojoMemoryView *', 'None': 'void', 'object': 'int64_t'}
 
 
 def type_map_has(name: str) -> bool:
@@ -2435,11 +2435,26 @@ def _result_type(t1: str, t2: str) -> str:
 _PTR_OUT_PARAM_SCALAR_ELEMS = frozenset({'int8_t', 'uint8_t', 'int16_t', 'uint16_t', 'int32_t', 'uint32_t', 'int64_t', 'uint64_t', 'int', 'unsigned', 'long', 'size_t', 'float', 'double', '_Bool'})
 
 
+# The Python spellings of the scalar annotations. `_TYPE_MAP` carries the
+# Mojo spellings (`Int`, `Float64`, `Bool`) and also `float`/`bool`, but NOT
+# lowercase `int` (only `Int`): `int` reaches `int64_t` through `_mojo_type`'s
+# fallback, which is also the answer for a user type, so the map alone cannot
+# prove it scalar. Naming the Python vocabulary here makes
+# `is_scalar_annotation` the one answer for both spellings, so callers ask it
+# instead of re-spelling a type tuple at each site
+# (`test_type_string_ratchet.py` counts those).
+_PY_SCALAR_ANNOTATIONS = frozenset({'int', 'float', 'bool'})
+
+
 def is_scalar_annotation(ann: str) -> bool:
-    """True when the annotation text `ann` resolves (through `_TYPE_MAP`) to a
-    plain scalar C type (`_PTR_OUT_PARAM_SCALAR_ELEMS` or `char`). A function,
+    """True when the annotation text `ann` is a plain scalar annotation: a
+    Python scalar spelling (`_PY_SCALAR_ANNOTATIONS`), or a spelling that
+    resolves (through `_TYPE_MAP`) to a plain scalar C type
+    (`_PTR_OUT_PARAM_SCALAR_ELEMS` or `char`). A function,
     because other modules read these two module globals across the import
     cycle, where the self-hosted binary sees NULL (see `type_map_has`)."""
+    if ann in _PY_SCALAR_ANNOTATIONS:
+        return True
     if ann not in _TYPE_MAP:
         return False
     _ct = _as_str(_TYPE_MAP[ann])
@@ -3122,6 +3137,12 @@ def _join_import_member(mod: str, name: str) -> str:
         return mod + name
     return f'{mod}.{name}'
 
+# Every spelling of a NUL character in a literal's text, as one token. `\\\\`
+# is matched first so a doubled backslash followed by `0` is not an escape.
+_NUL_SPELLING = re.compile(
+    r'\\\\|\x00|\\x00|\\u0{4}|\\U0{8}|\\N\{NULL\}|\\0{1,3}(?![0-7])')
+
+
 def _c_escape(s: str) -> str:
     """Escape a Mojo string-literal's content for the body of a C string literal.
 
@@ -3138,6 +3159,12 @@ def _c_escape(s: str) -> str:
     `\\N{NAME}` has NO C spelling, so it is decoded here through
     `fire_compiler.decode_c_escapes` (the tree's one decoder) and its bytes are
     emitted directly; an unknown name raises, as CPython's own lookup does."""
+    # A str holds its NUL as C0 80 (modified UTF-8, see the runtime's
+    # `mojo_str_put_n`): a C string cannot hold a 0 byte, and every `char *`
+    # reader stops at one, so `"\\x00"` was an empty string and
+    # `len("a\\x00b")` was 1. Each spelling of U+0000 becomes the two octal
+    # escapes of C0 80, which C never runs on into a following digit.
+    s = _NUL_SPELLING.sub(lambda m: m.group(0) if m.group(0) == '\\\\' else '\\300\\200', s)
     known = set('ntr"\\\'0abfv')
     out = []
     i, n = (0, len(s))

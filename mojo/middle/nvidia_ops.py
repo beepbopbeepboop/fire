@@ -94,6 +94,13 @@ MEM_FLAGS: dict[str, str] = {
     'mem_threadgroup_imageblock': '.cluster',
 }
 
+#: Threads per warp. The ONE definition of "the lane width": lane_id is
+#: ``thread_in_block AND (WARP_SIZE - 1)`` and warp_id is
+#: ``thread_in_block SHR log2(WARP_SIZE)``, so the mask and the shift the
+#: emitter derives from this constant can never disagree with each other
+#: (three literals -- 31, 5, 5 -- could, silently).
+WARP_SIZE = 32
+
 #: Thread index builtins. PTX provides these as special registers.
 THREAD_INDEX_REGISTERS: dict[str, str] = {
     'thread_idx_x': '%tid.x',
@@ -115,20 +122,33 @@ THREAD_INDEX_REGISTERS: dict[str, str] = {
 
 #: The stdlib's index VARIABLES (``std/gpu/primitives/id.mojo``) rewritten
 #: onto PTX. This is the concrete form of "transform the hand-written
-#: speciality code": upstream writes ``global_idx.x`` and this table says
+#: speciality code": upstream writes ``global_idx.y`` and this table says
 #: what that means on an NVIDIA device.
+#:
+#: Per (base, DIMENSION): ``thread_idx.y`` is ``%tid.y``, not ``%tid.x``.
+#: While this table mapped a base to ONE register with no dimension, every
+#: component of an index variable lowered to the base's ``.x`` register --
+#: right for a 1-D kernel, wrong for every axis after it. The ``.x``
+#: entries keep the historical register names (``__lid`` and friends), so a
+#: 1-D kernel's body is unchanged.
 #:
 #: They lower to the GENERATED INDEX REGISTERS in
 #: :data:`INDEX_SPECIAL_REGISTERS` (``__gid`` and friends), not to a PTX special
 #: register at the use site. The signature the host marshals against is the
 #: buffers and scalars only, so editing a body cannot change it.
-INDEX_PARAM_NAMES: dict[str, str] = {
-    'thread_idx': '__lid',
-    'block_idx': '__bid',
-    'grid_dim': '__grid',
-    'block_dim': '__block',
-    'global_idx': '__gid',
-    'lane_id': '(__lid % 32)',
+# NOTE: there is deliberately no ``lane_id`` entry. A lane id is a DERIVED
+# value (``__lid AND (WARP_SIZE - 1)``), not a register this table can name:
+# the old ``'(__lid % 32)'`` spelling was C text that ptxas rejects as an
+# operand, and as a member expression (`lane_id.x`) it was a second silent
+# route to that same invalid PTX. The derived intrinsics live in
+# :data:`LLVM_NVVM_SREG_FNS` and are computed by the emitter into a fresh
+# register; a bare ``lane_id`` that reaches `_ident` is refused instead.
+INDEX_PARAM_NAMES: dict[str, dict[str, str]] = {
+    'thread_idx': {'x': '__lid', 'y': '__lidy', 'z': '__lidz'},
+    'block_idx': {'x': '__bid', 'y': '__bidy', 'z': '__bidz'},
+    'grid_dim': {'x': '__grid', 'y': '__gridy', 'z': '__gridz'},
+    'block_dim': {'x': '__block', 'y': '__blocky', 'z': '__blockz'},
+    'global_idx': {'x': '__gid', 'y': '__gidy', 'z': '__gidz'},
 }
 
 #: The index variables every generated kernel reads, as (register name,
@@ -138,21 +158,50 @@ INDEX_PARAM_NAMES: dict[str, str] = {
 #: supplies. The emitter declares each register and initialises it from the
 #: hardware special registers in the kernel prologue, and emits them all
 #: unconditionally so the prologue is a function of the KERNEL, not of the
-#: body's current text. lane_id/warp_id are derived from __lid, not separate
+#: body's current text -- which includes the y/z registers, whether or not a
+#: given body reads them. lane_id/warp_id are derived from __lid, not separate
 #: registers.
 INDEX_SPECIAL_REGISTERS: list[tuple[str, str]] = [
     ('__lid', 'mov.u32 __lid, %tid.x;'),
+    ('__lidy', 'mov.u32 __lidy, %tid.y;'),
+    ('__lidz', 'mov.u32 __lidz, %tid.z;'),
     ('__bid', 'mov.u32 __bid, %ctaid.x;'),
+    ('__bidy', 'mov.u32 __bidy, %ctaid.y;'),
+    ('__bidz', 'mov.u32 __bidz, %ctaid.z;'),
     ('__grid', 'mov.u32 __grid, %nctaid.x;'),
+    ('__gridy', 'mov.u32 __gridy, %nctaid.y;'),
+    ('__gridz', 'mov.u32 __gridz, %nctaid.z;'),
     ('__block', 'mov.u32 __block, %ntid.x;'),
-    # __gid = blockIdx.x * blockDim.x + threadIdx.x
+    ('__blocky', 'mov.u32 __blocky, %ntid.y;'),
+    ('__blockz', 'mov.u32 __blockz, %ntid.z;'),
+    # __gid = blockIdx.x * blockDim.x + threadIdx.x, per dimension:
+    # __gidy/__gidz are the y/z versions of the same product.
     # Must move special registers to regular registers first (PTX doesn't allow
     # special registers as arithmetic operands)
     ('__gid', 'mov.u32 %tmp_ctaid, %ctaid.x;\n'
      'mov.u32 %tmp_ntid, %ntid.x;\n'
      'mov.u32 %tmp_tid, %tid.x;\n'
      'mad.lo.u32 __gid, %tmp_ctaid, %tmp_ntid, %tmp_tid;'),
+    ('__gidy', 'mov.u32 %tmp_ctaidy, %ctaid.y;\n'
+     'mov.u32 %tmp_ntidy, %ntid.y;\n'
+     'mov.u32 %tmp_tidy, %tid.y;\n'
+     'mad.lo.u32 __gidy, %tmp_ctaidy, %tmp_ntidy, %tmp_tidy;'),
+    ('__gidz', 'mov.u32 %tmp_ctaidz, %ctaid.z;\n'
+     'mov.u32 %tmp_ntidz, %ntid.z;\n'
+     'mov.u32 %tmp_tidz, %tid.z;\n'
+     'mad.lo.u32 __gidz, %tmp_ctaidz, %tmp_ntidz, %tmp_tidz;'),
 ]
+
+#: The temporaries the :data:`INDEX_SPECIAL_REGISTERS` initialisers need: a
+#: ``__gid`` product moves its three special-register operands through
+#: regular registers first (PTX forbids special registers as arithmetic
+#: operands), one set per dimension. The prologue declares exactly these
+#: (see ``emit_nvidia.emit_function``).
+INDEX_SPECIAL_TEMPS: tuple[str, ...] = (
+    '%tmp_ctaid', '%tmp_ntid', '%tmp_tid',
+    '%tmp_ctaidy', '%tmp_ntidy', '%tmp_tidy',
+    '%tmp_ctaidz', '%tmp_ntidz', '%tmp_tidz',
+)
 
 
 def kernel_arg_type(c_ctype: str) -> str | None:
@@ -240,27 +289,69 @@ _BUILTIN_FNS: dict[str, str] = {
 #: equivalent, and mapping them would be invention rather than lowering.
 #: Every omission here REFUSES at emit time, which is the honest outcome.
 #:
-#: The dimension-suffixed families (``...thread_id.x``) resolve to the
-#: generated index PARAMETERS, not to a function call.
+#: The dimension-suffixed families (``...sreg.tid.x``) resolve to the
+#: generated index registers PER DIMENSION. The value is the stdlib index
+#: base name whose :data:`INDEX_PARAM_NAMES` row gives the register for each
+#: of x/y/z, so the intrinsic spelling and the attribute spelling
+#: (``thread_idx.y``) are the same function of (base, dimension) and cannot
+#: disagree -- which matters because the stdlib's own accessors compile to
+#: exactly these intrinsics.
 LLVM_NVVM_INDEX_FAMILIES: dict[str, str] = {
-    'llvm.nvvm.read.ptx.sreg.tid.': '__lid',       # + x/y/z
-    'llvm.nvvm.read.ptx.sreg.ctaid.': '__bid',     # + x/y/z
-    'llvm.nvvm.read.ptx.sreg.nctaid.': '__grid',   # + x/y/z
-    'llvm.nvvm.read.ptx.sreg.ntid.': '__block',    # + x/y/z
+    'llvm.nvvm.read.ptx.sreg.tid.': 'thread_idx',      # + x/y/z
+    'llvm.nvvm.read.ptx.sreg.ctaid.': 'block_idx',     # + x/y/z
+    'llvm.nvvm.read.ptx.sreg.nctaid.': 'grid_dim',     # + x/y/z
+    'llvm.nvvm.read.ptx.sreg.ntid.': 'block_dim',      # + x/y/z
     # NOTE: warp_id/lane_id have separate intrinsics below
 }
 
-#: The ``llvm.nvvm.*`` intrinsics that are a real PTX instruction or sequence.
-#: Keys are the full NVVM name; values are the PTX expression.
-LLVM_NVVM_FNS: dict[str, str] = {
-    'llvm.nvvm.read.ptx.sreg.laneid': '(__lid % 32)',
-    'llvm.nvvm.read.ptx.sreg.warpid': '(__lid / 32)',
-    'llvm.nvvm.read.ptx.sreg.nwarpid': '(__block / 32)',
+#: Register-valued *derived* sreg intrinsics: a value computed from a
+#: generated index register by a warp-width operation -- NOT an expression
+#: the emitter may splice into an operand. Keys are the full NVVM name;
+#: values are ``(source register, operation)`` where the operation is
+#: ``'and'`` (lane within its warp: mask with ``WARP_SIZE - 1``) or
+#: ``'shr'`` (warp index: shift right by ``log2(WARP_SIZE)``). The emitter
+#: allocates a ``.b32`` register, emits the instruction, and returns the
+#: REGISTER -- the old ``'(__lid % 32)'`` / ``'(__lid / 32)'`` spellings in
+#: this table were parenthesised C text, which ptxas rejects as an operand.
+LLVM_NVVM_SREG_FNS: dict[str, tuple[str, str]] = {
+    'llvm.nvvm.read.ptx.sreg.laneid': ('__lid', 'and'),
+    'llvm.nvvm.read.ptx.sreg.warpid': ('__lid', 'shr'),
+    'llvm.nvvm.read.ptx.sreg.nwarpid': ('__block', 'shr'),
+}
+
+#: Instruction-valued intrinsics: real PTX *instructions*, not expressions.
+#: They have no result register to hand an expression context, so the
+#: emitter refuses them in value position (naming the intrinsic) and
+#: lowers them only as statements -- and there, only the valueless forms
+#: (``barrier*``, ``membar.*``) have a destination-less PTX spelling. The
+#: warp shuffle/vote forms write a result register whose PTX type and
+#: operand shape this emitter does not model, so both positions refuse
+#: them by name rather than emitting a destination-less instruction.
+#: Keys are the full NVVM name; values are the PTX instruction text.
+LLVM_NVVM_INSTRUCTION_FNS: dict[str, str] = {
     'llvm.nvvm.barrier0': 'bar.sync 0',
     'llvm.nvvm.barrier': 'bar.sync',   # with argument
     'llvm.nvvm.membar.cta': 'membar.cta',
     'llvm.nvvm.membar.gl': 'membar.gl',
     'llvm.nvvm.membar.sys': 'membar.sys',
+    # Warp shuffle / vote (PTX instructions that write a result register)
+    'llvm.nvvm.shfl.sync': 'shfl.sync',
+    'llvm.nvvm.shfl.up': 'shfl.up',
+    'llvm.nvvm.shfl.down': 'shfl.down',
+    'llvm.nvvm.shfl.xor': 'shfl.xor',
+    'llvm.nvvm.vote.all': 'vote.all',
+    'llvm.nvvm.vote.any': 'vote.any',
+    'llvm.nvvm.vote.ballot': 'vote.ballot',
+}
+
+#: The ``llvm.nvvm.*`` intrinsics that are a callable PTX expression
+#: (register-valued function forms). Keys are the full NVVM name; values
+#: are the PTX callable the emitter applies the call's arguments to.
+#: The derived-sreg and instruction-valued intrinsics above are
+#: deliberately NOT here: neither is an expression, and keeping them in
+#: one string table with these is what returned instruction text (and
+#: C-style ``%``/``/`` text) as if it were a value.
+LLVM_NVVM_FNS: dict[str, str] = {
     # Math intrinsics that map to PTX fast math
     'llvm.nvvm.sqrt.f': '__sqrtf',
     'llvm.nvvm.rsqrt.f': '__frsqrt_rn',
@@ -273,19 +364,36 @@ LLVM_NVVM_FNS: dict[str, str] = {
     'llvm.nvvm.trunc.f': '__truncf',
     'llvm.nvvm.rint.f': '__rintf',
     'llvm.nvvm.fabs.f': '__fabsf',
-    # Warp shuffle / vote (these are PTX instructions, not function calls)
-    'llvm.nvvm.shfl.sync': 'shfl.sync',
-    'llvm.nvvm.shfl.up': 'shfl.up',
-    'llvm.nvvm.shfl.down': 'shfl.down',
-    'llvm.nvvm.shfl.xor': 'shfl.xor',
-    'llvm.nvvm.vote.all': 'vote.all',
-    'llvm.nvvm.vote.any': 'vote.any',
-    'llvm.nvvm.vote.ballot': 'vote.ballot',
 }
 
 
+def llvm_nvvm_sreg(name: str) -> tuple[str, str] | None:
+    """``(source register, operation)`` for a derived-sreg intrinsic, or None.
+
+    See :data:`LLVM_NVVM_SREG_FNS`. The caller computes the value into a
+    fresh register; this function never returns expression text.
+    """
+    return LLVM_NVVM_SREG_FNS.get(name)
+
+
+def llvm_nvvm_instruction(name: str) -> str | None:
+    """PTX instruction text for an instruction-valued intrinsic, or None.
+
+    See :data:`LLVM_NVVM_INSTRUCTION_FNS`. Instruction text is a
+    *statement*, never a value: the caller must not splice it into an
+    operand position.
+    """
+    return LLVM_NVVM_INSTRUCTION_FNS.get(name)
+
+
 def llvm_nvvm(name: str) -> str | None:
-    """PTX for an NVVM intrinsic name, or None if this table has none.
+    """Callable PTX expression for an NVVM intrinsic name, or None.
+
+    Covers the register-valued callable forms (:data:`LLVM_NVVM_FNS`) and
+    the dimension-suffixed index families (which resolve to a bare index
+    register). The derived-sreg and instruction-valued intrinsics are NOT
+    here -- they are not expressions; see :func:`llvm_nvvm_sreg` and
+    :func:`llvm_nvvm_instruction`.
 
     ``None`` means REFUSE, not "emit the name and hope": the caller turns
     it into an exception naming the intrinsic, because a GPU intrinsic
@@ -296,11 +404,16 @@ def llvm_nvvm(name: str) -> str | None:
     fn = LLVM_NVVM_FNS.get(name)
     if fn is not None:
         return fn
-    for base, param in LLVM_NVVM_INDEX_FAMILIES.items():
+    for base, idx_base in LLVM_NVVM_INDEX_FAMILIES.items():
         if name.startswith(base) and len(name) == len(base) + 1:
             dim = name[len(base)]
             if dim in 'xyz':
-                return param
+                # The SAME per-dimension register the attribute spelling
+                # (``thread_idx.y``) gets -- one table, INDEX_PARAM_NAMES.
+                # A family whose base the table does not know returns None
+                # here, which the caller turns into a refusal naming the
+                # intrinsic.
+                return index_var(idx_base, dim)
     return None
 
 
@@ -310,10 +423,13 @@ def llvm_nvvm_is_intrinsic(name: str) -> bool:
     Distinguishes "not an intrinsic" from "an intrinsic we cannot lower",
     which matters because only the second is worth a message that names the
     intrinsic: the first is some other call that the ordinary path already
-    reports.
+    reports. The derived-sreg and instruction-valued tables count: both
+    are recognised intrinsics whose lowering is context-dependent (a
+    computed register, or a statement), not absent ones.
     """
-    return name in LLVM_NVVM_FNS or any(
-        name.startswith(b) for b in LLVM_NVVM_INDEX_FAMILIES)
+    return (name in LLVM_NVVM_FNS or name in LLVM_NVVM_SREG_FNS
+            or name in LLVM_NVVM_INSTRUCTION_FNS or any(
+                name.startswith(b) for b in LLVM_NVVM_INDEX_FAMILIES))
 
 
 #: The PTX type an NVVM intrinsic's declared return type implies. The stdlib
@@ -375,14 +491,33 @@ def thread_index_register(name: str) -> str | None:
     return THREAD_INDEX_REGISTERS.get(name)
 
 
-def index_var(name: str) -> str | None:
-    """PTX expression for one of the stdlib's index VARIABLES, or None.
+def is_index_var(name: str) -> bool:
+    """True if `name` is one of the stdlib's index variable names.
+
+    The base-level question -- "is ``thread_idx`` an index variable at all?"
+    -- without a dimension: :func:`index_var` needs one to answer what the
+    register IS.
+    """
+    return name in INDEX_PARAM_NAMES
+
+
+def index_var(name: str, dim: str) -> str | None:
+    """PTX expression for one DIMENSION of an index VARIABLE, or None.
+
+    ``('thread_idx', 'y')`` is the y component -- ``__lidy``, read from
+    ``%tid.y`` -- and not the base's x register: while this took no
+    dimension, every component of an index variable lowered to the x
+    register, which is right for a 1-D kernel and wrong for every axis
+    after it. See :data:`INDEX_PARAM_NAMES`.
 
     Separate from :func:`thread_index_register` on purpose: those are the PTX
     special registers under their own names, while these are the stdlib's
-    names rewritten onto the generated index parameters.
+    names rewritten onto the generated index registers.
     """
-    return INDEX_PARAM_NAMES.get(name)
+    dims = INDEX_PARAM_NAMES.get(name)
+    if dims is None:
+        return None
+    return dims.get(dim)
 
 
 def mem_flag(name: str) -> str | None:

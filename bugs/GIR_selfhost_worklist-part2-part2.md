@@ -1,0 +1,141 @@
+# GIR self-host worklist part 2 part 2: the list-literal spread arm of `lower_call_args`
+
+Split from `GIR_selfhost_worklist-part2` (hard). `funcs/28` crashes the self-hosted compiler with
+`object is not subscriptable`, and the one-pair path of `lower_call_args` is the named suspect.
+Its spread arms are tuple-slots (part 3), list/tuple-literal (this part) and unknown-arity (part 1);
+the `**` family is part 4. This part takes the list-LITERAL spread arm,
+`mojo/backend_gimple/emit_calls.py:13184-13193`, which expands `f(*[1, 2])` into one pair per
+element.
+
+The other arms are separate parts and must not be touched here:
+`GIR_selfhost_worklist-part2-part1.md` (unknown-arity `*x`, `emit_calls.py:13197`),
+`GIR_selfhost_worklist-part2-part3.md` (tuple-slot spreads, `emit_calls.py:13168-13175`), and
+`GIR_selfhost_worklist-part2-part4.md` (the `**dict` binder, `emit_calls.py:331`).
+
+## Goal
+
+Make `funcs/28`'s list-literal spread calls compile and run under the self-hosted compiler with
+CPython's stdout and exit code: `add3(*[1], *[2, 3])` (two literal spreads in one call),
+`add3(*[n, n + 1, n + 2])` (elements from variables), and `print(*[1, 2, 3])`.
+
+## Measured (2026-12-10, this worktree)
+
+- The reference path is correct and is the oracle: all three shapes are `SAME` under
+  `python3 fire.py run` against `python3`, and `funcs/28` itself exits 0 with CPython's output.
+- The arm lowers each literal element into its own pair (`emit_calls.py:13188-13192`), so
+  `arg_pairs` has one entry per ELEMENT, not one per source argument
+  (`add3(*[1], *[2, 3])` is 3 pairs for 2 source arguments).
+- The value-consuming consumer `_expand_sole_spread_into_fixed_slots` only packs and expands when
+  `len(arg_pairs) == len(node.args)` (`emit_calls.py:13283`). That is FALSE for these shapes, so
+  the packing is skipped and the expanded pairs go to `_lower_named_call`'s ordinary
+  positional binding. The one-pair packing is therefore not what these calls exercise — if one of
+  them fails on the binary, the cause is what the ordinary path does with an element pair.
+- There is no self-hosted binary in this worktree; building one is ~15 min / ~10 GB
+  (`tools/selfhost_probe.py`), an integrator job for a light worker.
+- The worklist measured the crash on mojoc43; this worktree cannot re-measure it, so which arm
+  fails is still unconfirmed.
+
+## Acceptance
+
+- The three shapes above are OK under the self-hosted binary (probe verdict OK, exit 0, CPython's
+  output), and `funcs/28` is OK once parts 1, 3 and 4 also cover their arms.
+- The doc records which of the three places the failure is in — the per-element expansion, the
+  `len(arg_pairs) == _nargs` guard that skips the packing, or the ordinary positional binding —
+  measured on the binary, not inferred.
+- Reference behaviour is unchanged: the three shapes still print CPython's output under
+  `fire.py run`.
+
+## Done when
+
+Test `test_gir_selfhost_worklist_part2_part2.py` (in the tree since 2026-12-11). It writes the three
+shape programs into a scratch directory and asserts `python3 fire.py run` on each equals CPython on
+the same file (with a trailing `main()` call). It then runs
+`tools/selfhost_probe.py probe <SELFHOST_OUT> <prog1> <prog2> <prog3>` and asserts exit 0 (every
+verdict `identical`). It FAILS (does not skip) when `SELFHOST_OUT` is unset.
+
+    SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part2_part2.py
+
+The reference half passes now. The self-hosted half needs the binary, whose ~15-minute build is the
+integrator's, exactly as for `test_selfhost.py`. Note the probe compares `--dump-full` output, not the
+program's run output (see Status 2026-12-11).
+
+## Status (2026-12-11): test corrected to the real probe interface; binary still unmeasured
+
+Landed: the Done-when test above. It replaces the `OK`-verdict interface from the previous round,
+which `selfhost_probe.py` does not have. The reference half is verified: `fire.py run` equals CPython
+on all three shapes, exit 0. The binary half was NOT run: no `mojo_selfhost` exists in this worktree,
+and the light-worker rules exclude the build.
+
+Still open:
+
+- Which place fails on the binary (per-element expansion `emit_calls.py:13193-13200`, the
+  `len(arg_pairs) == _nargs` guard at `:13292`, the ordinary positional binding, or the `print`
+  builtin) is unmeasured. The integrator must build the binary and run
+  `python3 tools/selfhost_probe.py probe <dir> <the three shape files>` to get the verdicts.
+- The probe checks the binary's `.ci` dump only. Whether the self-hosted binary runs programs
+  correctly (stdout and exit code equal to CPython) is still unestablished; no in-tree mode does that.
+- Acceptance is not met yet: no fix, and no verdict on the binary.
+
+Next step for the next round: once a binary exists, run the probe on the three shapes; the verdict
+per shape decides the place above, and that is the round's first fix target.
+
+## Notes
+
+- Measure before changing anything: run the three shapes on the binary and record which one fails.
+  If none fails, this arm is not the crash site — say so here and close the part; do not invent a
+  fix for it.
+- If only `add3(*[1], *[2, 3])` fails while a single literal spread passes, the cause is the
+  multi-spread count (more pairs than source arguments), not the per-element lowering.
+- A tuple literal (`*(1, 2)`) is part 3's arm when `_tuple_slot_types` has it (the slots check at
+  `emit_calls.py:13168` runs first); do not move that shape here.
+
+## Status (2026-12-10): planning round, no fix landed
+
+Measured this round:
+
+- **Reference path, all three shapes: SAME as CPython.** `python3 fire.py run <f>` prints `321`,
+  `654`, `1 2 3` (exit 0), and `python3 <f>` with a trailing `main()` call prints the same.
+  (Without the trailing call CPython prints nothing: the Mojo files do not call `main()`
+  themselves, and `fire.py run` does.) The shapes are `add3(a, b, c) = a + 10*b + 100*c` with
+  `add3(*[1], *[2, 3])`, `add3(*[n, n + 1, n + 2])` with `n = 4`, and `print(*[1, 2, 3])`.
+- **Self-hosted binary: NOT measured.** There is no `mojo_selfhost` in this worktree, and building
+  one (~15 min, ~10 GB via `tools/selfhost_probe.py build`) is an integrator job. Which arm (if
+  any) fails on the binary is therefore still unknown. Nothing in this round changed code.
+- **The list-literal arm already has per-element lowering** (`emit_calls.py:13193-13200`), with a
+  comment that says it fixed a parameter binding case (params/30) and the `add3(*[1], *[2, 3])`
+  packing (funcs/28). So the crash may already be gone, or may sit behind one of the other arms.
+  The doc's Notes say to measure first, and this round could not.
+- **The Done-when test cannot pass as written.** `tools/selfhost_probe.py probe` does not emit
+  `OK` verdicts. It runs `<exe> --dump-full <prog>`, compares the `.ci` dump against
+  `fire.py --dump-full` of the same file, and prints `identical` or `DIFFERENT` (plus a UTF-8
+  check). It never runs the program and never compares stdout. `test_gir_selfhost_worklist_part10.py`
+  is the in-tree pattern that uses the binary directly (`exe --dump-full file`, exit code and
+  output). Note: the only binary mode the tree uses is `--dump-full`; this round did not establish
+  whether the self-hosted binary has a program-run mode, so "CPython's stdout" from the binary is
+  unverified.
+- `_expand_sole_spread_into_fixed_slots` returns early unless `len(arg_pairs) == _nargs`
+  (`emit_calls.py:13292`). The literal arm makes `arg_pairs` longer than `node.args` for
+  `add3(*[1], *[2, 3])` (3 pairs, 2 args) and for `print(*[1, 2, 3])` (3 pairs, 1 arg), so the
+  packing is skipped and these calls use the ordinary positional binding in `_lower_named_call`.
+  Likewise `add3(*[n, n + 1, n + 2])` is 3 pairs for 1 argument.
+
+Plan for the next round (executes without re-investigating):
+
+1. Build the binary once, under the budget: `python3 tools/memcap.py --limit-gb 30 -- python3
+   tools/selfhost_probe.py build <dir>`, then run `probe` under `tools/memslot.py --gb 8` on the
+   three shapes (write them into `<dir>/probe` first, or use a corpus directory).
+2. Read the verdict per shape. Record in this doc which place fails:
+   - `s2` fails only: the per-element expansion (`emit_calls.py:13193-13200`) or the element
+     lowering. Look at `_note_literal_arg_node` and `_append_vararg_element`.
+   - `s1` fails only (multi-spread, more pairs than arguments): the `len(arg_pairs) == _nargs`
+     guard at `:13292` plus positional binding in `_lower_named_call`.
+   - `s3` fails only: the `print` builtin path, which is outside this part; file it.
+   - None fails: close this part as "not the crash site" and delete the doc only if the
+     binary's `funcs/28` run is OK with parts 1, 3 and 4 covered.
+3. Replace the Done-when test with one that matches the real interface: `SELFHOST_OUT` must hold
+   `mojo_selfhost`, the test runs `exe --dump-full <prog>` on each shape and compares the `.ci`
+   with `fire.py --dump-full`, and it FAILS (not skips) when the variable is unset. Add a separate
+   assertion that `fire.py run` equals CPython, which runs without the binary and passes now.
+
+Verified this round: `python3 fire.py run` and `python3 <file>` (with `main()`) agree on all three
+shapes. The tree is unchanged.

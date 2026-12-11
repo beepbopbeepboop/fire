@@ -109,7 +109,6 @@ def link_with_clang(
     # cmd.extend(["-framework", "Foundation"])
 
     # Run clang
-    print(f"DEBUG link_with_clang: cmd={' '.join(cmd)}", file=sys.stderr)
     result = subprocess.run(cmd, capture_output=True, text=True)
     if result.returncode != 0:
         raise RuntimeError(f"clang link failed: {result.stderr}")
@@ -362,7 +361,6 @@ def link_dylib_with_clang(
         # Module initializers are handled via __init_offsets section
 
         # Run clang
-        print(f"DEBUG link_dylib_with_clang: cmd={' '.join(cmd)}", file=sys.stderr)
         result = subprocess.run(cmd, capture_output=True, text=True)
         if result.returncode != 0:
             raise RuntimeError(f"clang link failed: {result.stderr}")

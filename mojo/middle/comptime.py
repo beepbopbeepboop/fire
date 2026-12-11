@@ -48,6 +48,7 @@ backends resolve the name in their generic identifier path for that reason.
 """
 
 
+import re
 import sys
 import platform
 
@@ -78,6 +79,7 @@ DottedLiteral = getattr(_fc, 'DottedLiteral', None)
 SubscriptExpr = getattr(_fc, 'SubscriptExpr', None)
 SliceExpr = getattr(_fc, 'SliceExpr', None)
 Comprehension = getattr(_fc, 'Comprehension', None)
+TernaryExpr = getattr(_fc, 'TernaryExpr', None)
 ComptimeVarStmt = _fc.ComptimeVarStmt
 # Static ComptimeVarStmt view of a boxed handle, for the same reason
 # fire_compiler._as_comptimevar_node exists: a field read straight off a
@@ -362,6 +364,12 @@ _DTYPE_TYPE_NAMES = {
 #: than becoming a false one.
 _KNOWN_DTYPE_NAMES = _DTYPE_INTEGRAL | _DTYPE_FLOATING | _DTYPE_BOOL
 
+#: Dtype names whose width is the platform's default integer width: `int` and
+#: `uint` are the platform-width aliases, `index` is the platform index type.
+#: One table, so a caller asks this vocabulary instead of re-spelling the
+#: names (test_type_string_ratchet.py counts literal spellings in type tests).
+_PLATFORM_WIDTH_DTYPES = frozenset({'int', 'uint', 'index'})
+
 
 def _dtype_name_from_value(v):
     """Normalize a bound DType value to a lowercase dtype name, or None."""
@@ -399,6 +407,38 @@ def _dtype_spelling_name(text) -> str | None:
         s = s[1:]
     s = _DTYPE_TYPE_NAMES.get(s, s).lower()
     return s or None
+
+
+def _bit_width_of_index(index, bindings):
+    """The bit width `bit_width_of[T]()` folds to for the type expression
+    `index`, or None when this evaluator does not know it.
+
+    `T` arrives as a scalar type name (`bit_width_of[Float64]()` in a
+    substituted instance), a `DType` member (`bit_width_of[DType.float32]`),
+    a dotted literal (`.float64`), or a `dtype: DType` parameter bound in
+    `bindings`. The width is the dtype name's first number (`float64` ->
+    64, `int8` -> 8, `float8_e4m3fn` -> 8), with the platform-width
+    spellings (`int`/`uint`/`index` -> 64) taken from the host this
+    compiler targets. `bool` DECLINES: its element width is a storage
+    question this table does not answer, and a wrong number here selects
+    a wrong comptime branch — an unanswered fold keeps the runtime branch
+    std's own code was written to tolerate, a fabricated one cannot."""
+    _name = None
+    if isinstance(index, IdentExpr):
+        _name = _dtype_spelling_name(index.name)
+        if _name not in _KNOWN_DTYPE_NAMES and bindings:
+            _name = _dtype_name_from_value(bindings.get(index.name))
+    elif isinstance(index, MemberExpr):
+        _name = _dtype_spelling_name(getattr(index, 'member', ''))
+    elif DottedLiteral is not None and isinstance(index, DottedLiteral):
+        _name = _dtype_spelling_name(getattr(index, 'path', ''))
+    if (_name is None or _name not in _KNOWN_DTYPE_NAMES
+            or _eval_dtype_predicate(_name, 'is_bool')):
+        return None
+    if _name in _PLATFORM_WIDTH_DTYPES:
+        return 64
+    _m = re.search(r'\d+', _name)
+    return int(_m.group(0)) if _m else None
 
 
 def _chained_dot_predicate(func_node):
@@ -1455,6 +1495,18 @@ def eval_const(node, bindings: dict, platform: str = None, conforms_to_pred=None
             and node.func.obj.name == '_get_kgen_string'):
         v = eval_const(node.func.index, bindings, platform)
         return v if isinstance(v, str) else None
+    # `bit_width_of[T]()` — std's dtype-width query (std/sys/info.mojo),
+    # read in comptime conditions like `bit_width_of[dtype]() <= 32`
+    # (std.math's `expm1`, which routes <=32-bit dtypes through its
+    # float32 helper). It did not fold, so the condition reached emission
+    # as a run-time compare against an indirect-call 0 and the WRONG arm
+    # ran (`expm1[Float64]` took the float32 helper and answered 0, so
+    # `tanh(1.0)` never computed).
+    if (isinstance(node, CallExpr) and not node.args and not node.kwargs
+            and isinstance(node.func, SubscriptExpr)
+            and isinstance(node.func.obj, IdentExpr)
+            and node.func.obj.name == 'bit_width_of'):
+        return _bit_width_of_index(node.func.index, bindings)
     # `String(int)` / `String(bool)` stringifies at compile time so comptime
     # diagnostics (e.g. `comptime assert cond, "got " + String(x)`) produce
     # the evaluated message, not a lowered temp name.
@@ -1623,6 +1675,18 @@ def eval_const(node, bindings: dict, platform: str = None, conforms_to_pred=None
         if _state == CONST_UNKNOWN:
             return None
         return _state == CONST_FALSE
+    # `a if cond else b` over foldable parts (std.math's `_call_libm`
+    # builds its libm name this way: `'expm1' + ("f" if Float64 == .float32
+    # else "")`). The condition must FOLD — an unknown condition declines
+    # the whole expression rather than guessing a branch — and only the
+    # taken arm is evaluated, exactly as at run time.
+    if TernaryExpr is not None and isinstance(node, TernaryExpr):
+        _tstate = folded_truth_state(eval_const(node.condition, bindings,
+                                                platform, conforms_to_pred))
+        if _tstate == CONST_UNKNOWN:
+            return None
+        return eval_const(node.then_val if _tstate == CONST_TRUE else node.else_val,
+                          bindings, platform, conforms_to_pred)
     if isinstance(node, BinaryOp):
         op = node.op
         # DType equality is identity of the dtype, not identity of the marker's
@@ -1996,6 +2060,14 @@ def eval_const_int(node, bindings: dict, call_hook=None, conforms_to_pred=None):
     _ctv = _eval_compilation_target_pred(node)
     if _ctv is not None:
         return int(_ctv)
+    # `bit_width_of[T]()` — the same fold as `eval_const`'s arm (see there);
+    # this evaluator is the one a `comptime if bit_width_of[dtype]() <= 32`
+    # condition actually folds through, so both must answer it.
+    if (isinstance(node, CallExpr) and not node.args and not node.kwargs
+            and isinstance(node.func, SubscriptExpr)
+            and isinstance(node.func.obj, IdentExpr)
+            and node.func.obj.name == 'bit_width_of'):
+        return _bit_width_of_index(node.func.index, bindings)
     if call_hook is not None and isinstance(node, CallExpr) and isinstance(
             node.func, IdentExpr):
         argvals = [eval_const_int(a, bindings, call_hook, conforms_to_pred) for a in node.args]
@@ -2110,6 +2182,13 @@ def _const_foldable(node, bindings: dict, call_hook=None, conforms_to_pred=None)
     # CompilationTarget host predicates fold to constants for this host.
     if _eval_compilation_target_pred(node) is not None:
         return True
+    # `bit_width_of[T]()` folds exactly when `_bit_width_of_index` knows
+    # the width (see its docstring for the decline cases).
+    if (isinstance(node, CallExpr) and not node.args and not node.kwargs
+            and isinstance(node.func, SubscriptExpr)
+            and isinstance(node.func.obj, IdentExpr)
+            and node.func.obj.name == 'bit_width_of'):
+        return _bit_width_of_index(node.func.index, bindings) is not None
     # String/ord/len/scalar constructors and other 1-arg ident calls eval_const folds.
     if (isinstance(node, CallExpr) and isinstance(node.func, IdentExpr)
             and len(node.args) == 1 and not node.kwargs
@@ -2160,6 +2239,10 @@ def _const_foldable(node, bindings: dict, call_hook=None, conforms_to_pred=None)
             if _part is not None and not _const_foldable(_part, bindings, call_hook, conforms_to_pred):
                 return False
         return True
+    if TernaryExpr is not None and isinstance(node, TernaryExpr):
+        return (_const_foldable(node.condition, bindings, call_hook, conforms_to_pred)
+                and _const_foldable(node.then_val, bindings, call_hook, conforms_to_pred)
+                and _const_foldable(node.else_val, bindings, call_hook, conforms_to_pred))
     if isinstance(node, UnaryOp) and (node.op in FOLD_UNARY_OPS or node.op == 'not'):
         return _const_foldable(node.operand, bindings, call_hook, conforms_to_pred)
     if isinstance(node, BinaryOp):

@@ -38,6 +38,7 @@ import mlir
 # "unavailable in compiled mode" stub returning 0.
 from fire_compiler import for_target_names
 import mojo.middle.types as gimple_ctypes
+from mojo.middle.calls_shared import _variadic_param_shape, _RUNTIME_CALLABLE_VALUES
 import mojo.ir.build as build
 from mojo.middle.types import _FOREIGN_CALLABLES
 import mojo.middle.solvers as gimple_solvers
@@ -1120,6 +1121,7 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
     # module never sees stale self-method context.
     gen._cpp_gen_self_struct = struct_name
     gen._cpp_gen_self_fields = self_fields
+    gen._cpp_gen_cls_receiver = method_receiver_kind(fn) == 'cls'
     gen._cpp_declared = declared
     # Names this unit declared with C++ `auto` (a self-recursive
     # generator's loop target): they have no ctype in `declared`, but a
@@ -1273,6 +1275,7 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
     gen._cpp_list_local_elem_types = {}
     gen._cpp_word_locals = set()
     gen._cpp_unpacked_call_words = set()
+    gen._cpp_object_word_locals = set()
     gen._cpp_word_iter_locals = set()
     # Locals that must be represented as a plain function-pointer WORD
     # because they are yielded as a tuple element (see
@@ -1281,7 +1284,15 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
     gen._cpp_str_word_locals = gcc_._cpp_str_word_polymorphic_locals(gen, fn, param_ctypes)
     # Locals of this unit that hold a TAGGED word (a generator's boxed slot
     # bound by a for loop or `x = next(g)`); see cpp_core._cpp_is_tagged_word_expr.
-    gen._cpp_tagged_word_names = set()
+    # Parameters the caller passes as DYNAMIC words (`_mojo_dynamic_params`, see
+    # `coro._lower_escaping_generators`): an escaping generator's captured name
+    # or an unannotated parameter no single call-site kind describes. A bool,
+    # float or str argument arrives boxed, and the word is only read back as its value by
+    # `mojo_repr_boxed` -- a `%lld` of the word prints `False` as `0`. So they
+    # are tagged exactly like a for-loop/`next()` local (see
+    # cpp_core._cpp_is_tagged_word_expr). `mojo_repr_boxed` renders a plain int
+    # word as itself, so an int argument prints as before.
+    gen._cpp_tagged_word_names = set(getattr(fn, '_mojo_dynamic_params', ()) or ())
     # Locals of this unit that hold a STRUCT-tagged word (name -> struct names of
     # its boxes), and the narrowing a `case C():` match puts in force for its body
     # (name -> C). See cpp_core._cpp_mark_struct_tagged_word / cpp_async._cpp_match_stmt.
@@ -1317,15 +1328,37 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
     # next()/for consumption. Same registry the AssignStmt/list-literal
     # tracking below already populates for LOCAL lists; params just had no
     # seeding site before.
-    for _mxn in gen._cpp_mixed_list_params:
-        gen._cpp_list_local_elem_types[_mxn] = 'int64_t'
     _pl_elem_hints = getattr(gen, '_param_list_elem_types', None) or {}
     _fn_elem_hints = _pl_elem_hints.get(fn.name) or {}
-    if _fn_elem_hints:
-        for _spn, _sct in param_ctypes:
-            if (gimple_ctypes.TypeLattice.is_list(_sct) and _fn_elem_hints.get(_spn)
-                    and _spn not in gen._cpp_mixed_list_params):
-                gen._cpp_list_local_elem_types[_spn] = _fn_elem_hints[_spn]
+    for _spn, _sct in param_ctypes:
+        if _spn in gen._cpp_mixed_list_params:
+            # A KIND-MIXED parameter (its call sites disagree on the element
+            # type) reads each slot by the runtime kind, which this registry
+            # spells as the int64_t placeholder. ONLY a real list takes it: a
+            # WORD parameter is the iteration-only demotion (see module_gen.
+            # _gmh_demote_unproven_iteration_lists), its value may be a FILE
+            # whose lines are strings, and the cpp body model has no
+            # str-method lowering for a boxed element (a chained
+            # `e.strip().replace(...)` on one lowers to 0). With no
+            # placeholder the word loop falls through to the element hint
+            # below or to the body's own string evidence
+            # (`_cpp_body_str_evidence`), which is right for both a list of
+            # strings and a file.
+            if gimple_ctypes.TypeLattice.is_list(_sct):
+                gen._cpp_list_local_elem_types[_spn] = 'int64_t'
+            continue
+        # A WORD parameter counts too: an iteration-only parameter is demoted
+        # to the kind-neutral word when no call site proves one container kind
+        # (see module_gen's _gmh_demote_unproven_iteration_lists), and the
+        # element type a caller's literal or local proved is still the element
+        # type its list elements are read with. The word loop itself copies
+        # this entry onto its materialized-list temp — see
+        # cpp_core._cpf_word_iterable — so `for e in param:` keeps reading `e`
+        # as `char *` instead of the int64_t box.
+        if ((gimple_ctypes.TypeLattice.is_list(_sct)
+             or gimple_ctypes.TypeLattice.is_word(_sct))
+                and _fn_elem_hints.get(_spn)):
+            gen._cpp_list_local_elem_types[_spn] = _fn_elem_hints[_spn]
     # Nested non-capturing sync helper `def`s referenced as callees inside
     # this generator's body (summarize_stats.py's `calc_*` helpers,
     # importlib/metadata's `quoted_marker`/`url_req_space`/`make_condition`).
@@ -1343,6 +1376,7 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
     # back to the honest refusal exactly as before.
     gen._cpp_nested_helper_syms = {}
     gen._cpp_nested_helper_defaults = {}
+    gen._cpp_nested_helper_captures = {}
     gen._cpp_closure_factory_names = set()
     nested_helper_lines: list[str] = _cpp_compile_nested_sync_helpers(
         gen, fn, base, declared, self_fields, struct_name)
@@ -1621,6 +1655,7 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
         gen._cpp_module_global_ctypes = None
         gen._cpp_nested_helper_syms = {}
         gen._cpp_nested_helper_defaults = {}
+        gen._cpp_nested_helper_captures = {}
         gen._cpp_closure_factory_names = set()
         gen._cpp_gen_self_name = None
         gen._cpp_gen_self_base = None
@@ -1916,11 +1951,20 @@ _SIG_WORD_CTYPES = frozenset({'int64_t', '_Bool', 'int', 'char *',
                               'MojoList *', 'MojoDict *', 'MojoSet *'})
 
 
-def _cpp_sig_default_word(gen, dv, is_double: bool = False) -> str | None:
+def _cpp_sig_default_word(gen, dv, is_double: bool = False,
+                          param_ctype=None) -> str | None:
     """C++ text of a parameter DEFAULT as an int64_t word, for a generator's
     runtime signature (`mojo_gen_sig_register`); None when the default is not
     one this can spell, which leaves the generator unregistered (calling it by
     value with keywords then raises a catchable TypeError rather than guessing).
+
+    `param_ctype` is the callee's declared C type for that slot. It matters
+    for exactly one default: `None`. A word parameter must receive the SAME
+    boxed word the direct-call padding passes (`mojo_box_none()`), not the
+    literal 0, because `mojo_word_is_none(0)` is FALSE — a callee testing
+    `x is None` (c_common/tables.py's `_normalize_fix_read`) otherwise takes
+    the `else: raise NotImplementedError(x)` arm. A pointer parameter keeps
+    the real NULL, matching `_null_default_pair` / `_default_expr_to_pair`.
     """
     if is_double:
         # The word is the double's bit pattern (`mojo_double_from_bits`).
@@ -1939,7 +1983,21 @@ def _cpp_sig_default_word(gen, dv, is_double: bool = False) -> str | None:
     if isinstance(dv, gimple_ctypes.BoolLiteral):
         return '1' if dv.value else '0'
     if isinstance(dv, gimple_ctypes.IdentExpr):
-        if dv.name in ('None', 'False'):
+        if dv.name == 'None':
+            # The direct-call padding (`_default_expr_to_pair`, the
+            # `is_none_type` arm) answers `mojo_box_none()` for a non-pointer
+            # slot and a typed NULL for a pointer one. Register the same word
+            # so every path pads the same value: a call that reaches this
+            # table (a local alias `f = g; f()`, a cross-module binding whose
+            # snapshot lost the defaults) and a direct `g()` cannot disagree.
+            # `_as_str`: on the self-hosted path a ctype read out of a list of
+            # pairs re-boxes to int64_t, and the bare `isinstance(str)` test
+            # would then miss a real pointer spelling.
+            _pc = gimple_ctypes._as_str(param_ctype) if param_ctype is not None else ''
+            if gimple_ctypes.TypeLattice.ends_with_star(_pc):
+                return '0'
+            return 'mojo_box_none()'
+        if dv.name == 'False':
             return '0'
         if dv.name == 'True':
             return '1'
@@ -1983,19 +2041,16 @@ def _cpp_sig_default_word(gen, dv, is_double: bool = False) -> str | None:
     return None
 
 
-_RUNTIME_CALLABLE_WORDS = {
-    'os.walk': 'mojo_os_walk_w',
-    'glob.glob': 'mojo_glob_w',
-    'glob.iglob': 'mojo_glob_w',
-    'csv.reader': 'mojo_csv_reader_w',
-}
+#: `module.attr` callables as function VALUES: the same table calls_shared
+#: keeps for every other lowering, not a second copy of it.
+_RUNTIME_CALLABLE_WORDS = _RUNTIME_CALLABLE_VALUES
 
-#: Builtins that can be a parameter DEFAULT and have a runtime entry point
-#: taking the arguments `mojo_dyn_call` passes a plain function (integer
-#: words). `open` is the real one: `_open=open` in Tools/c-analyzer's
-#: `read_table`.
+#: Builtins that can be a parameter DEFAULT and have a runtime callable VALUE.
+#: `open` is the real one: `_open=open` in Tools/c-analyzer's `read_table`,
+#: and `opener=open`. Its word is a variadic callable (`mojo_open_w`), so a
+#: call through the value binds `open`'s arguments by its own signature.
 _BUILTIN_DEFAULT_WORDS = {
-    'open': 'mojo_open_default',
+    'open': 'mojo_open_w',
 }
 
 
@@ -2055,10 +2110,11 @@ def _cpp_generator_sig_lines(gen, fn: FunctionDef, base, param_ctypes, cpp_value
             break
     _words = []
     _has = []
-    for _n in _names:
+    for _i, _n in enumerate(_names):
         _has_def = bool(fn.param_has_default.get(_n)) if getattr(fn, 'param_has_default', None) else (_n in _defs)
         if _has_def:
-            _w = _cpp_sig_default_word(gen, _defs.get(_n), _isd[len(_words)] == '1')
+            _w = _cpp_sig_default_word(gen, _defs.get(_n), _isd[_i] == '1',
+                                       gimple_ctypes._as_str(param_ctypes[_i][1]))
             if _w is None:
                 return []
         else:
@@ -2703,9 +2759,35 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
         bound = _helper_bound_names(d.body)
         used = gimple_exprtypes._used_idents_deep(d.body)
         captures = used - pnames - bound - sibling_names - module_names - _HELPER_FREE_BUILTINS
+        # A capture is admitted only as a READ-ONLY enclosing local (or
+        # parameter) of scalar/string/container ctype: it is threaded in as a
+        # trailing parameter, and every call site in the enclosing body passes
+        # its current value (see `cpp_core._cpp_nested_helper_call_args`). A
+        # helper that writes or rebinds the name is not a capture at all (it
+        # binds it, so it is in `bound`), and `nonlocal`/`global` is refused.
+        cap_params: list = []
         if captures:
-            return False
-        # Every sibling this helper calls must itself be compilable first.
+            if any(isinstance(x, (gimple_ctypes.NonlocalStmt, gimple_ctypes.GlobalStmt))
+                   for x in gimple_exprtypes._walk_ast(d.body)):
+                return False
+            # The enclosing scope's typed locals (the same resolver the
+            # closure path uses, so the type matches what the ordinary
+            # compile declares). A capture must be read-only: a parameter
+            # has no binding site in `fn`'s own body, a local exactly its one
+            # `var` declaration, so any reassignment disqualifies it.
+            _enc_scope = _enclosing_scope_with_locals(gen, fn)
+            _param_names = {pn for pn, _ in (fn.params or [])}
+            for cname in sorted(captures):
+                cct = _enc_scope.get(cname)
+                if cct not in _HELPER_SCALAR_CTYPES:
+                    return False
+                _binds = _binding_site_count(fn.body, cname)
+                if _binds != (0 if cname in _param_names else 1):
+                    return False
+                cap_params.append((cname, cct))
+        # Every sibling this helper calls must itself be compilable first. A
+        # capturing sibling is refused: its captured values exist only in the
+        # enclosing body's frame, which this helper's own body does not have.
         inner_called = {x.func.name for x in gimple_exprtypes._walk_own_body(d.body)
                         if isinstance(x, gimple_ctypes.CallExpr)
                         and isinstance(x.func, gimple_ctypes.IdentExpr)}
@@ -2714,8 +2796,10 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
                 return False  # self-recursive nested def: out of scope
             if sib not in gen._cpp_nested_helper_syms and not _try_compile(def_by_name[sib]):
                 return False
+            if gen._cpp_nested_helper_captures.get(sib):
+                return False
         # Return ctype: unify every valued return; bare-only -> void.
-        hdeclared = {pn: ct for pn, ct in params}
+        hdeclared = {pn: ct for pn, ct in params + cap_params}
         for hn, hrt in reg_rettypes.items():
             hdeclared.setdefault(hn, hrt)
         ret_ct = _helper_return_ctype(d.body, hdeclared)
@@ -2723,7 +2807,7 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
             return False
         # A parameter whose name collides with a C/C++ keyword is renamed in
         # BOTH the signature and every body read.
-        kw_renames = _helper_kw_renames(params)
+        kw_renames = _helper_kw_renames(params + cap_params)
         emitted = _emit_helper_body(d.body, hdeclared, kw_renames)
         if emitted is None:
             return False
@@ -2733,7 +2817,7 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
                    else gimple_exprtypes._c_to_cpp_scalar_type(ret_ct))
         sig = ', '.join(
             f"{gimple_exprtypes._c_to_cpp_scalar_type(ct)} {kw_renames.get(pn, pn)}"
-            for pn, ct in params) or 'void'
+            for pn, ct in params + cap_params) or 'void'
         fwd.append(f"static {cpp_ret} {csym} ({sig});")
         block = [f"static {cpp_ret} {csym} ({sig}) {{"]
         block += [f"    {x}" for x in hoist]
@@ -2745,6 +2829,7 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
         defs.extend(block)
         gen._cpp_nested_helper_syms[d.name] = csym
         gen._cpp_nested_helper_defaults[d.name] = _helper_param_defaults(d, params)
+        gen._cpp_nested_helper_captures[d.name] = [cn for cn, _ in cap_params]
         reg_rettypes[d.name] = ret_ct if not gimple_ctypes.TypeLattice.is_void(ret_ct) else 'int64_t'
         return True
 
@@ -3168,6 +3253,19 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
     # pointer entries for mut-captures, so the plain name set covers
     # them too.
     gen._cpp_param_names = set(gimple_ctypes._as_str(_p[0]) for _p in (param_ctypes or []))
+    # Identifiers this body uses through a LIST-ONLY method (`append`/`extend`
+    # with one argument, a zero-argument `pop()`) — the async unit's twin of the
+    # generator unit's identical record (see `_gen_cpp_generator_unit`). A word
+    # local or parameter used that way IS a list at run time, so the call
+    # lowers as the real list method on the pointer behind the word. Without
+    # this the same method in an async body fell to `_cpx_call_member`'s
+    # opaque-scalar stub — a literal `0` — which then made a local bound from
+    # it (`f = cbs.pop()`) a call through address 0.
+    gen._cpp_list_word_names = gimple_exprtypes._list_method_names(fn)
+    # Locals of THIS unit bound from a read whose kind is only known at run
+    # time (see cpp_core._cpp_reads_unknown_kind_object). Reset per unit so a
+    # previous unit's names can never decide this body's dynamic calls.
+    gen._cpp_object_word_locals = set()
     declared: dict[str, str] = {}
     for _pn, _pct in param_ctypes:
         if _pn in mut_capture_names and gimple_ctypes.TypeLattice.ends_in_star(_pct):
@@ -3189,6 +3287,7 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
     gen._cpp_gen_self_struct = struct_name
     gen._cpp_gen_self_fields = (gen.struct_field_types.get(struct_name)
                                 if struct_name else None)
+    gen._cpp_gen_cls_receiver = method_receiver_kind(fn) == 'cls'
     gen._cpp_emit_kind = 'async'
     # See _cpp_expr's IdentExpr case / _cpp_stmt's AssignStmt/
     # AugAssignStmt cases: every read/write of a name in this set is
@@ -3229,6 +3328,20 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
     # read gets that constant's real type) — see the generator unit's own
     # seeding site and `gcc_._cpp_module_global_ctypes`.
     gen._cpp_module_global_ctypes = gcc_._cpp_module_global_ctypes(gen)
+    # Nested sync helper `def`s this coroutine calls, compiled exactly as the
+    # generator unit compiles them (see `_cpp_compile_nested_sync_helpers`
+    # and the generator unit's comment at its own call site): `static` C++
+    # functions emitted ahead of `{impl}` and registered on
+    # `gen._cpp_nested_helper_syms`. The same pass, the same ordering, so a
+    # helper behaves identically whether its enclosing def is a generator or
+    # a coroutine (contextlib's AsyncExitStack.__aexit__ calls such a helper).
+    gen._cpp_nested_helper_syms = {}
+    gen._cpp_nested_helper_defaults = {}
+    gen._cpp_nested_helper_captures = {}
+    gen._cpp_closure_factory_names = set()
+    nested_helper_lines: list[str] = _cpp_compile_nested_sync_helpers(
+        gen, fn, base, declared, gen._cpp_gen_self_fields, struct_name)
+    gcc_._cpp_reset_unit_state(gen)
     try:
         body_lines: list[str] = []
         for s in fn.body:
@@ -3320,6 +3433,10 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
         gen._cpp_list_local_elem_types = {}
         gen._cpp_module_global_ctypes = None
         gen._cpp_mut_capture_names = frozenset()
+        gen._cpp_nested_helper_syms = {}
+        gen._cpp_nested_helper_defaults = {}
+        gen._cpp_nested_helper_captures = {}
+        gen._cpp_closure_factory_names = set()
     if value_ctype is None:
         # A genuinely void-returning async function (declared `-> None`
         # or unannotated, with no value-carrying `return` anywhere) —
@@ -3571,6 +3688,9 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
         f"    if (cont) mojo_async_schedule_ready(cont.address());",
         f"    return std::noop_coroutine();",
         f"}}",
+        # Nested sync helpers this body calls (see the helper pass above):
+        # emitted `static` ahead of `{impl}`, as the generator unit does.
+        *nested_helper_lines,
         f"static {task} {impl} ({cpp_sig}) {{",
         *(f"    {d}" for d in func_decls),
         *body_lines,
@@ -3783,17 +3903,34 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
     # read in the enclosing scope (see `_callable_value_symbol`); the
     # runtime's bound-method dispatch (`mojo_fnptr_call_N` /
     # `mojo_dyn_call`) already calls `fn(self, args...)`, so no runtime
-    # change is needed. Mutating captures (threaded by pointer) and a
-    # variadic own signature (the arity the dispatcher would use is
-    # the call site's, not the packed pair `_start` takes) keep the
-    # bare `_start` value -- both already refuse/misbehave there today
-    # and neither is widened here.
+    # change is needed. Mutating captures (threaded by pointer) keep
+    # the bare `_start` value -- already refusing/misbehaving there
+    # today and not widened here.
+    #
+    # A VARIADIC own signature (`async def inner(*args, **kwds)`) is
+    # the exception that proves the rule above: generic dispatch feeds
+    # a bound method USER arguments positionally, but `_start` wants
+    # the PACKED pair, so `inner(20, 22)` through the word handed `20`
+    # to the `MojoList *` slot (contextlib inner part8). The word is
+    # therefore a `MojoVarargFn` instead: `_mojo_vararg_invoke` packs
+    # the tail itself and calls the trampoline
+    # `(env, fixed..., packed, k)` -- exactly the signature the
+    # trampoline already builds from `param_ctypes`. Detection reads
+    # the RAW `fn.params` names: `param_ctypes` strips the stars when
+    # it is built (`pn[1:]` / `pn[2:]`), so the previous guard here,
+    # which tested `param_ctypes` names for a leading `*`, could never
+    # fire. `n_fixed`/`kind` spell exactly as the GIMPLE path's lifted
+    # variadic lambda does (`emit_calls.py`): leading non-star
+    # parameters, then kind 0 (`*` only) / 1 (both) / 2 (`**` only).
+    # `_mojo_vararg_invoke` caps fixed parameters at 4, so a unit with
+    # more keeps today's bound-method emission rather than widening
+    # the runtime here.
     _own_n = len(param_ctypes) - len(extra_captures or [])
-    _own_variadic = False
-    for _opn, _oct in param_ctypes[:_own_n]:
-        if gimple_ctypes._as_str(_opn).startswith('*'):
-            _own_variadic = True
-    if extra_captures and not mut_capture_names and not _own_variadic:
+    _vararg_n_fixed, _vararg_kind = _variadic_param_shape(
+        [_pn for _pn, _pt in (fn.params or [])])
+    _own_variadic = _vararg_kind >= 0
+    _wrap_vararg = _own_variadic and _vararg_n_fixed <= 4
+    if extra_captures and not mut_capture_names and (not _own_variadic or _wrap_vararg):
         _env_t = f"{base}_closure_env"
         _cap_sig_parts = []
         _env_field_lines = []
@@ -3829,7 +3966,10 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
         lines.append(f'extern "C" void *{base}_make_closure ({", ".join(_cap_sig_parts)}) {{')
         lines.append(f"    {_env_t} *_e = new {_env_t};")
         lines.extend(_cap_assign_lines)
-        lines.append(f"    return mojo_bound_method_new ((void *){base}_tramp, (void *)_e);")
+        if _wrap_vararg:
+            lines.append(f"    return mojo_vararg_fn_new ((void *){base}_tramp, (void *)_e, {_vararg_n_fixed}, {_vararg_kind}, 1);")
+        else:
+            lines.append(f"    return mojo_bound_method_new ((void *){base}_tramp, (void *)_e);")
         lines.append("}")
     return '\n'.join(render_lines(lines)), value_ctype, base, [ct for _, ct in param_ctypes]
 
@@ -4537,6 +4677,7 @@ def _gen_cpp_async_generator_unit(gen, fn: gimple_ctypes.FunctionDef) -> tuple[s
     gen._cpp_kw_param_renames = {}
     gen._cpp_gen_self_struct = None
     gen._cpp_gen_self_fields = None
+    gen._cpp_gen_cls_receiver = method_receiver_kind(fn) == 'cls'
     gen._cpp_emit_kind = 'async_gen'
     # See _gen_cpp_generator_unit's identical pre-body-emission
     # tuple-slot arity pass for the full rationale — same stash, same
@@ -4566,6 +4707,18 @@ def _gen_cpp_async_generator_unit(gen, fn: gimple_ctypes.FunctionDef) -> tuple[s
     # declaration, so the assignment named a never-declared variable.
     gen._cpp_declared = declared
     gen._cpp_auto_locals = set()
+    # Identifiers this body uses through a LIST-ONLY method (`append`/`extend`
+    # with one argument, a zero-argument `pop()`) — the async-GENERATOR unit's
+    # twin of the generator unit's identical record (see
+    # `_gen_cpp_generator_unit`). A word local or parameter used that way IS a
+    # list at run time, so the call lowers as the real list method on the
+    # pointer behind the word instead of `_cpx_call_member`'s opaque-scalar
+    # stub (a literal `0`).
+    gen._cpp_list_word_names = gimple_exprtypes._list_method_names(fn)
+    # Locals of THIS unit bound from a read whose kind is only known at run
+    # time (see cpp_core._cpp_reads_unknown_kind_object). Reset per unit so a
+    # previous unit's names can never decide this body's dynamic calls.
+    gen._cpp_object_word_locals = set()
     func_decls: list[str] = []
     gen._cpp_func_scope_decls = []
     try:

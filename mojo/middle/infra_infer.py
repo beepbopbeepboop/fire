@@ -1637,6 +1637,7 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
                                 or pname in getattr(func, '_ptr_forwarded', ())):
                             _os_path_arg = True
                         _fallback = 'MojoList *'
+                        _iter_list_guess = False
                         # SUBSCRIPT-ONLY evidence (`return s[-1]`,
                         # `sorted(xs, key=lambda w: w[-1:])`) pins no kind
                         # either: the same source shape is a list element read
@@ -1678,6 +1679,11 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
                                 # Keep the kind-neutral word (see the two
                                 # comments above for which evidence is enough).
                                 _fallback = None
+                            elif is_iterated and not _has_method_use:
+                                # The list guess is KEPT here, on iteration-only
+                                # evidence under `do_imports`/`link_imports`. It
+                                # is not proof of a list (see the record below).
+                                _iter_list_guess = True
                         # Three statements, not one `a.get(k) or b.get(k) or (x if c else
                         # None)` chain: a `.get` with no default on an unnamed value domain is
                         # the boxed read (a miss is the None BOX), while the ternary's `None`
@@ -1691,6 +1697,11 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
                             _anchor = _rebound_param_containers(gen, func).get(pname)
                         if not _anchor and _os_path_arg:
                             _anchor = 'char *'
+                        if _iter_list_guess and not _anchor and hasattr(gen, '_iter_list_guess'):
+                            # The iteration-only list guess is the whole answer:
+                            # record it for `_gmh_demote_unproven_iteration_lists`.
+                            gen._iter_list_guess.setdefault(
+                                _as_str(func.name), set()).add(_as_str(pname))
                         if _anchor or _fallback is not None:
                             inferred[pname] = _anchor or _fallback
 
@@ -2965,6 +2976,13 @@ def param_boxed_names(gen, func, func_key: str = None,
                 _conf = untyped_param_mixed_kinds(gen, _pn, body)
             except Exception:
                 _conf = None
+        elif _pn in (getattr(func, '_mojo_dynamic_params', None) or ()):
+            # A DYNAMIC-word parameter of a moved generator (`coro._lower_
+            # escaping_generators` stamps these): the caller must keep the box a
+            # bool or str capture arrives in, or `mojo_unbox_plain` flattens a
+            # `False` to the integer 0 before the callee can print it.
+            out.add(_pn)
+            continue
         else:
             try:
                 _ann_ct = gen._resolve_type(_ann)
@@ -5313,20 +5331,34 @@ def _build_analysis_structs(stmts: list) -> dict:
                 counts[_ial] = 2
     out = {}
     for s in stmts:
-        if not isinstance(s, StructDef) or counts.get(s.name) != 1 or s.bases:
+        if not isinstance(s, StructDef) or counts.get(s.name) != 1:
             continue
-        mcounts = {}
-        for m in s.methods:
-            mcounts[m.name] = mcounts.get(m.name, 0) + 1
-        if '__new__' in mcounts:
-            continue
-        table = {}
-        for m in s.methods:
-            if (mcounts.get(m.name) == 1 and m.params and not m.decorators
-                    and not m.is_async and not m.is_generator):
-                table[m.name] = m
-        out[s.name] = table
+        table = struct_method_table(s)
+        if table is not None:
+            out[s.name] = table
     return out
+
+def struct_method_table(s):
+    """The analysable method table of ONE `StructDef`, `{method name: FunctionDef}`,
+    or None when the struct is not analysable at all: it has a base class (an
+    inherited method is not in its own list) or defines `__new__` (which may
+    return an existing object). The caller has already established that the
+    name is unambiguous. Shared by `_build_analysis_structs` (this module's own
+    structs) and the imported-struct fallback in `emit_infra`, so the two agree
+    on what a method table is."""
+    if s.bases:
+        return None
+    mcounts = {}
+    for m in s.methods:
+        mcounts[m.name] = mcounts.get(m.name, 0) + 1
+    if '__new__' in mcounts:
+        return None
+    table = {}
+    for m in s.methods:
+        if (mcounts.get(m.name) == 1 and m.params and not m.decorators
+                and not m.is_async and not m.is_generator):
+            table[m.name] = m
+    return table
 
 def _fn_def_returns_closure(fn) -> bool:
     """Does this one `FunctionDef` hand back a closure on every `return`:

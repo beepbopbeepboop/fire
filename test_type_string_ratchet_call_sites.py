@@ -19,6 +19,15 @@ argument would start fitting any overload parameter, or a `MojoStr *`
 global field would take the text-word arm. This test pins the sites
 directly.
 
+The same pin for `emit_infra._pv_annotation_class`, migrated at the
+`794e379893` ledger close: the site spelled the Python scalar annotations
+as a tuple, which the census counts as a type tuple, so it now asks
+`is_scalar_annotation` -- extended in `mojo/middle/types.py` with the
+Python spellings (`_PY_SCALAR_ANNOTATIONS`) that `_TYPE_MAP` lacked for
+`int`. These cases pin which answers that site keeps for each spelling:
+a predicate swap, or dropping the extension, would keep the census at 0
+yet misclassify an annotated `int`/`str`/`object` parameter.
+
 The `Type`-form cases are the ones that fail on the pre-fix code: the
 old `== 'int64_t'` / `== 'char *'` comparisons answer False for a
 `mojo.ir.types.Type` value, while the predicates answer the same for a
@@ -39,6 +48,40 @@ interpolation would keep the census at 0, keep both predicates correct,
 and print a Template through `mojo_interpolation_repr`. These cases pin
 the sites directly, in both spellings.
 
+The same pin for the `type_of(x)(from_bits=v)` word arm migrated when
+the ratchet went red again at the plugin-hook comptime landing
+(97ba91b77; the gate job's own ledger entry was deleted with its fix,
+2026-12-10):
+
+  - `emit_calls._lower_call`'s from_bits arm: `_ot == 'int64_t'` became
+    `TypeLattice.is_word(_ot)`, the one spelling of the word.
+
+An `is_int_word` swap at this site would keep the census at 0 and take
+the word arm for a 4-byte `int` (casting where the lowering must fall
+through to the generic fnptr dispatch); the old `== 'int64_t'` answers
+False for a `Type` value, which the stage-4 bridge must accept. Both
+wrong choices fail one of the cases below. The unsigned word and a
+missing type likewise take no arm. (The rescue branch for this fix,
+cbd393a9c, pinned the same sites against a real `GimpleGen`; its
+Type-form unsigned/missing-type cases are adapted into the fake-gen
+form below, which asserts the exact fall-through.)
+
+The same pin for the runtime-call return arm of
+`cpp_core._cpp_receiver_ctype`, migrated when the ratchet went red
+again at 2361498605 (the hit landed with 95c96d6da):
+
+  - `cpp_core._cpp_receiver_ctype`: `_rs[0] == 'char *'` (the return
+    spelling in RT_SIGS) became `TypeLattice.is_cstr(_rs[0])`.
+
+An `ends_in_star` swap at this site would keep the census at 0 and
+type every pointer-returning runtime helper (`calloc`, a `MojoStr *`
+factory) as a char* receiver, dispatching chained calls through the
+char* method family; an `is_str` swap would do the same for lazy
+`MojoStr *` returns. The string cases pin those answers against the
+real RT_SIGS table. The Type-form case (a CHARP return in the table,
+restored after the check) fails on the pre-fix code: `== 'char *'`
+answers False for a `Type`, the predicate answers True.
+
 Run: `python3 test_type_string_ratchet_call_sites.py` (imports only,
 no compile).
 """
@@ -48,9 +91,12 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
+import fire_compiler as fc
 import mojo.ir.types as gir_types
-from mojo.backend_gimple.emit_calls import _unknown_or_fits
-from mojo.backend_gimple.emit_infra import _mg_arm_guard, _stringify_value
+from mojo.backend_gimple import cpp_core
+from mojo.backend_gimple.cpp_core import _cpp_receiver_ctype
+from mojo.backend_gimple.emit_calls import _lower_call, _unknown_or_fits
+from mojo.backend_gimple.emit_infra import _mg_arm_guard, _pv_annotation_class, _stringify_value
 from mojo.backend_gimple.emit_resolve import _repr_value
 
 
@@ -166,6 +212,217 @@ def main() -> int:
     check("_repr_value(Type('MojoTStrInterpolation *'), 'interp')",
           lambda: _repr_value(_gen, _interp_ty, 'interp'),
           'mojo_interpolation_repr(interp)')
+
+    # The `type_of(x)(from_bits=v)` word arm. A fake gen answers `x_type`
+    # for `x` and a word for the bits value; the fall-through past the arm
+    # (the callee is a call, so `_lower_call` ends in `_lc_non_ident_callee`'s
+    # fnptr dispatch, which this gen catches with a sentinel) makes "no arm
+    # taken" a return value rather than a crash. The arm's predicate choice is
+    # observable in what comes back: the word arm casts, the fall-through does
+    # not.
+    class _BitsGen:
+        def __init__(self, x_type):
+            self._x_type = x_type
+            self.casts = []
+
+        def _locally_binds_name(self, _name):
+            return False
+
+        def _lower_dealloc_thin_allocation(self, _node):
+            # `_lower_call` asks every gen about thin-allocation deallocs
+            # before its arms; this callee is not one.
+            return None
+
+        def _maybe_lower_mlir_op(self, _node):
+            # Same for the MLIR-op route: `type_of(...)` is not one.
+            return None
+
+        def lower_expr(self, node):
+            if isinstance(node, fc.CallExpr):
+                # The inner `type_of(...)` call, lowered only on the
+                # fall-through past the from_bits arm.
+                return 'int', 'inner'
+            if getattr(node, 'name', None) == 'x':
+                return self._x_type, 'x'
+            return 'int64_t', 'b'  # the from_bits value
+
+        def _cast(self, t, v):
+            self.casts.append((t, v))
+            return '(%s)(%s)' % (t, v)
+
+        def _lower_fnptr_call_value(self, _t, _v, _node, _ret):
+            return 'FNPTR', 'FNPTR'
+
+    def _bits_node():
+        return fc.CallExpr(
+            func=fc.CallExpr(func=fc.IdentExpr(name='type_of'),
+                             args=[fc.IdentExpr(name='x')]),
+            kwargs=[('from_bits', fc.IdentExpr(name='b'))])
+
+    _gen_w = _BitsGen('int64_t')
+    check("type_of(x)(from_bits=b), x int64_t -> the word arm casts",
+          lambda: _lower_call(_gen_w, _bits_node()), ('int64_t', '(int64_t)(b)'))
+    check("the word arm cast the bits value once",
+          lambda: _gen_w.casts, [('int64_t', 'b')])
+    # The stage-4 bridge: a `Type` value for x takes the arm too (the old
+    # `== 'int64_t'` answered False for it, dropping the bits value).
+    _gen_t = _BitsGen(gir_types.I64)
+    check("type_of(x)(from_bits=b), x Type(I64) -> the word arm casts",
+          lambda: _lower_call(_gen_t, _bits_node())[0], gir_types.I64)
+    # 'int' is NOT the word: no arm, the call falls through to the generic
+    # fnptr dispatch and casts nothing (an is_int_word swap would cast here).
+    _gen_i = _BitsGen('int')
+    check("type_of(x)(from_bits=b), x int -> no word arm",
+          lambda: _lower_call(_gen_i, _bits_node()), ('FNPTR', 'FNPTR'))
+    check("the fall-through casts nothing", lambda: _gen_i.casts, [])
+    # The Type spelling of the non-word int: an is_int_word swap takes
+    # this arm too (the predicates answer alike for a Type and its
+    # spelling), so the string case above does not pin it alone.
+    _gen_ti = _BitsGen(gir_types.INT)
+    check("type_of(x)(from_bits=b), x Type(INT) -> no word arm",
+          lambda: _lower_call(_gen_ti, _bits_node()), ('FNPTR', 'FNPTR'))
+    check("the Type(INT) fall-through casts nothing", lambda: _gen_ti.casts, [])
+    # The unsigned word is not THE word, in either spelling: `is_uword`
+    # is is_word's unsigned twin, and a site that accepted both would
+    # cast a UInt64 target's bits through the signed word arm.
+    _gen_u = _BitsGen('uint64_t')
+    check("type_of(x)(from_bits=b), x uint64_t -> no word arm",
+          lambda: _lower_call(_gen_u, _bits_node()), ('FNPTR', 'FNPTR'))
+    check("the uint64_t fall-through casts nothing", lambda: _gen_u.casts, [])
+    _gen_tu = _BitsGen(gir_types.U64)
+    check("type_of(x)(from_bits=b), x Type(U64) -> no word arm",
+          lambda: _lower_call(_gen_tu, _bits_node()), ('FNPTR', 'FNPTR'))
+    check("the Type(U64) fall-through casts nothing", lambda: _gen_tu.casts, [])
+    # A missing type is not the word and must not crash the arm test.
+    _gen_n = _BitsGen(None)
+    check("type_of(x)(from_bits=b), x None -> no word arm",
+          lambda: _lower_call(_gen_n, _bits_node()), ('FNPTR', 'FNPTR'))
+    check("the None fall-through casts nothing", lambda: _gen_n.casts, [])
+
+    # _pv_annotation_class(gen, caller_key, param_name): the annotation a
+    # `self.<f> = <param>` store carries. A fake gen carries only the two
+    # tables the function reads. The Python scalar spellings are the
+    # migrated arm: before the `is_scalar_annotation` extension, `int`
+    # answered 'unknown' there (it is not in `_TYPE_MAP`), so these pin
+    # the extension as well as the site's other answers.
+    class _AnnGen:
+        def __init__(self, anns, structs=None):
+            self._pv_param_ann = {'K_set': anns}
+            self._pv_structs = structs or {}
+
+    def _ann_class(ann, structs=None):
+        return _pv_annotation_class(_AnnGen({'v': ann}, structs), 'K_set', 'v')
+
+    for _spelling in ('int', 'float', 'bool', 'Int', 'Float64', 'Bool'):
+        check("_pv_annotation_class(%r) is scalar" % _spelling,
+              lambda s=_spelling: _ann_class(s), 'scalar')
+    check("_pv_annotation_class('str') is refs",
+          lambda: _ann_class('str'), 'refs')
+    check("_pv_annotation_class('bytes') is refs",
+          lambda: _ann_class('bytes'), 'refs')
+    check("_pv_annotation_class(struct name) is refs",
+          lambda: _ann_class('Node', {'Node': object()}), 'refs')
+    # `object` is excluded BEFORE the scalar predicate, even though
+    # `is_scalar_annotation('object')` is True through `_TYPE_MAP`: "any
+    # value" is not a representation decision, so dropping the exclusion
+    # would misclassify it as scalar.
+    check("_pv_annotation_class('object') is unknown",
+          lambda: _ann_class('object'), 'unknown')
+    check("_pv_annotation_class(unknown user type) is unknown",
+          lambda: _ann_class('Whatever'), 'unknown')
+    check("_pv_annotation_class(missing param) is unknown",
+          lambda: _pv_annotation_class(_AnnGen({'w': 'int'}), 'K_set', 'v'),
+          'unknown')
+    check("_pv_annotation_class(missing callee) is unknown",
+          lambda: _pv_annotation_class(_AnnGen({'v': 'int'}), 'K_other', 'v'),
+          'unknown')
+
+    # cpp_core._cpp_receiver_ctype(gen, e): a call to a bare runtime
+    # helper used as a receiver. A fake gen carries only the declared
+    # locals the function reads first (`_cpp_declared`); the arm consults
+    # the real RT_SIGS table. `getenv`/`input` return 'char *' there.
+    class _RecvGen:
+        def __init__(self, declared=None):
+            self._cpp_declared = declared
+
+    def _recv_ret(name, declared=None):
+        return _cpp_receiver_ctype(
+            _RecvGen(declared),
+            fc.CallExpr(func=fc.IdentExpr(name=name),
+                        args=[fc.IdentExpr(name='x')]))
+
+    check("_cpp_receiver_ctype(getenv(...)) is char *",
+          lambda: _recv_ret('getenv', {}), 'char *')
+    check("_cpp_receiver_ctype(input(...)) is char *",
+          lambda: _recv_ret('input', {}), 'char *')
+    # No declared-locals table at all (`declared is None`) takes the arm too.
+    check("_cpp_receiver_ctype(getenv(...), declared None) is char *",
+          lambda: _recv_ret('getenv', None), 'char *')
+    # Pointer returns that are not char* take no arm: an `ends_in_star`
+    # swap would type these as char* receivers, an `is_str` swap would
+    # take the MojoStr * factory.
+    check("_cpp_receiver_ctype(calloc(...)) [void *] is None",
+          lambda: _recv_ret('calloc', {}), None)
+    check("_cpp_receiver_ctype(mojo_str_concat(...)) [MojoStr *] is None",
+          lambda: _recv_ret('mojo_str_concat', {}), None)
+    check("_cpp_receiver_ctype(atoi(...)) [int] is None",
+          lambda: _recv_ret('atoi', {}), None)
+    check("_cpp_receiver_ctype(mojo_dict_kind_byte(...)) [char] is None",
+          lambda: _recv_ret('mojo_dict_kind_byte', {}), None)
+    check("_cpp_receiver_ctype(unknown runtime fn) is None",
+          lambda: _recv_ret('no_such_runtime_fn_xyz', {}), None)
+    # A declared local shadows the runtime name: the arm is not taken.
+    check("_cpp_receiver_ctype(getenv(...)) with getenv declared is None",
+          lambda: _recv_ret('getenv', {'getenv': 'int64_t'}), None)
+
+    # The Type-form case: a CHARP return in the table answers False to
+    # the old `== 'char *'` and True to is_cstr, the stage-4 bridge the
+    # other sites in this file pin. RT_SIGS holds C spellings today, so
+    # the entry is planted for the check and removed again (in a finally,
+    # so a failing check cannot leak it into later cases).
+    def _charp_typed_ret():
+        _saved = cpp_core._RT_SIGS.get('fake_charp_fn')
+        cpp_core._RT_SIGS['fake_charp_fn'] = [gir_types.CHARP]
+        try:
+            return _recv_ret('fake_charp_fn', {})
+        finally:
+            if _saved is None:
+                cpp_core._RT_SIGS.pop('fake_charp_fn', None)
+            else:
+                cpp_core._RT_SIGS['fake_charp_fn'] = _saved
+
+    check("_cpp_receiver_ctype(fake Type(char *) return) is char *",
+          _charp_typed_ret, 'char *')
+
+    # cpp_core._cpx_member_expr, the body-local `cls` arm (contextlib's
+    # `cls = type(cm)`; `cls.__aenter__`): a `cls` whose declared type is
+    # the class WORD reads the run-time class table through its tag. The
+    # arm asked `== 'int64_t'`, which answers False for a `Type` value, so
+    # a Type-form word fell through to the raw-pointer `mojo_getattr_any`.
+    # It asks `TypeLattice.is_word`, which answers the same for both forms.
+    class _ClsGen:
+        def __init__(self, declared):
+            self._cpp_declared = declared
+            self._cpp_gen_cls_receiver = False
+            self._cpp_gen_self_struct = None
+            self._cpp_struct_narrow = {}
+            self._class_attrs = {}
+            self._struct_method_names = {}
+            self.struct_field_types = {}
+
+        def _cpp_struct_ptr_local(self, _name):
+            return None
+
+    def _cls_attr(declared):
+        return cpp_core._cpx_member_expr(
+            _ClsGen(declared),
+            fc.MemberExpr(obj=fc.IdentExpr(name='cls'), member='x')).show()
+
+    class_word = 'mojo_class_getattr(mojo_classobj_tag(cls), "x")'
+    check("_cpx_member_expr(cls.x, declared 'int64_t') is the class-word read",
+          lambda: _cls_attr({'cls': 'int64_t'}), class_word)
+    check("_cpx_member_expr(cls.x, declared I64) is the class-word read",
+          lambda: _cls_attr({'cls': gir_types.I64}), class_word)
 
     for b in bad:
         print('  FAIL  ' + b)

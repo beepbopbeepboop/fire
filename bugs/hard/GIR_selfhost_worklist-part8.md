@@ -1,0 +1,107 @@
+SPLIT: GIR_selfhost_worklist-part8-part3 (part 1, the ordinary-call by-name binding, is fixed; part 2, keyword-only spread shapes, is fixed with `test_gir_selfhost_worklist_part8_part2.py`; its defaulted-fixed-parameter sibling is `GIR_spread_fixed_default_star_extra.md`)
+# GIR self-host worklist part 8: `*extra` slot padded with 0
+
+Split from `GIR_selfhost_worklist` (hard). In the compiled path, a `*extra` varargs parameter that
+receives no arguments (or fewer than the slots reserved for it) is padded with `0`, so the function
+sees a spurious `0` element where CPython sees an empty tuple.
+
+Affected corpus program: `params/30_kwargs_dict_collect.py`.
+
+## Goal
+
+Make a `*extra` parameter's slot hold exactly the extra positional arguments, with no padded zero,
+so `params/30` prints what CPython prints.
+
+## Acceptance
+
+- `params/30_kwargs_dict_collect.py` is OK under the self-hosted binary.
+- A call with no extra positional arguments gives an empty `extra` (length 0), measured in the
+  generated code, not inferred.
+- The doc names the function that reserves the varargs slots and the line where they are zero-filled.
+
+## Done when
+
+New test `test_gir_selfhost_worklist_part8.py` (added, see Status). It runs
+`tools/selfhost_probe.py probe <SELFHOST_OUT> tools/pydiff_corpus/params/30_kwargs_dict_collect.py`
+and asserts the probe's match verdict, which is `identical` (the self-hosted `--dump-full` `.ci`
+equals the reference `.ci`), not `OK` as first written. It fails when `SELFHOST_OUT` is unset.
+
+## Notes
+
+- Compare with `params/31_varargs_sum.py` (also in the corpus); if it passes, the defect is only in
+  the case where `*extra` is combined with keyword collection. Record which.
+  NOT MEASURED yet, and it needs the self-hosted binary for the comparison.
+
+## Status (2026-12-10): planning guide, nothing on the self-hosted path changed yet
+
+Why no fix landed this round: the defect is only observed on the SELF-HOSTED binary, and the
+measurement that decides it (`selfhost_probe.py probe`) needs a ~15 min / ~10 GB `build`, which a
+light worker may not run. The reference path does NOT reproduce it, so there is no reference-side
+failure to fix.
+
+### Measured
+
+- Reference generator, `gimple_codegen.compile_to_gimple(src, do_imports=False)` on params/30: all 7
+  `configure(...)` calls pass a `mojo_list_new()` as `extra` (empty for `configure("a")`, `[2, 3]`
+  for `configure("c", 1, 2, 3, ...)`, `[8]` for `configure("g", *[9, 8], ...)`). No zero-filled list.
+- `python3 fire.py run params/30` (reference) prints the same values as CPython, except the list
+  repr: `extra 0 []` vs CPython `extra 0 ()`. That tuple-vs-list difference is a separate, existing
+  gap (the `*extra` tuple marking), not the padded zero. Note the probe compares `.ci` text, not stdout.
+- Defaults table for `configure`: `_func_param_defaults['configure_5ad6d8']` = `[retries=3,
+  verbose=False]` (2 entries). The C signature has 5 slots: `(name, retries, extra, verbose, options)`.
+- In the reference, the star slot is filled upstream by `_pack_vararg_trailing_params`
+  (`mojo/backend_gimple/emit_calls.py:13820`), so `_lnc_pad_args` is never entered for these calls
+  (its entry guard is `emit_calls.py:16190`, `len(arg_pairs) < len(expected_params)`).
+
+### Where the zero comes from (candidates, by reading)
+
+1. `mojo/backend_gimple/emit_calls.py` `_lnc_pad_args` (~line 14937), the padding loop. Its last two
+   arms pad an unfilled slot with `('int', '0')` (~line 15030) or a typed null `(_pct, '0')`.
+   Its default lookup is WRONG for this shape: `_first_dflt = len(expected_params) - len(_dflts)`
+   (~line 14985) assumes the defaults are the contiguous tail of the C slot list. With the
+   `*extra` slot in the middle, `retries` (slot 1) gets no default, so it pads `0` instead of `3`;
+   `verbose` (slot 3) gets `_dflts[0]`, which is `retries`'s `3`; the list slot (slot 2) gets a
+   typed NULL. That is a real defect, reproducible by reading, and it is a plausible source of the
+   self-hosted `0`.
+2. `_pack_vararg_trailing_params` (`emit_calls.py` ~line 13900): `_trailing_pairs.append((_tpt, '0'))`
+   pads a trailing keyword-only parameter that has no default and no kwarg.
+3. The self-hosted-only part: the packing in (1)'s caller is skipped when the sentinel is not found,
+   per the comments in `_pack_vararg_trailing_params` (its lookup order is
+   `_vararg_trailing_param_types`, then `_mangled_signature_ctypes`, then `func_param_types`). Which
+   of these the self-hosted binary sees is NOT measured.
+4. Slot reservation (the function the acceptance asks for): `mojo/backend_gimple/module_gen.py`
+   ~lines 16461-16492 writes `_func_vararg_slot[name] = _star_i` (the star slot's own C index).
+   Call-site consumers: `emit_calls.py` ~466 and ~13638, `emit_infra.py` ~12518-12530 (argument
+   boxing, which already re-indexes names around the star slot).
+
+### Decision needed
+
+None for the reference path. For the self-hosted path, the next step is the measurement:
+
+### Plan (next round)
+
+1. Measure: `python3 tools/memcap.py --limit-gb 30 -- python3 tools/selfhost_probe.py build <dir>`
+   (one build, ~15 min, ~10 GB; integrator-run if the round is light), then
+   `python3 tools/memcap.py --limit-gb 24 -- python3 tools/selfhost_probe.py probe <dir> -v tools/pydiff_corpus/params/30_kwargs_dict_collect.py`.
+   The `-v` diff shows the `extra` line of the self-hosted `.ci`. Also run `params/31` for the Notes.
+2. Confirm which candidate: in the self-hosted `.ci` for `configure`, is the list argument `(MojoList *)0`,
+   `0`, or `mojo_list_new()`? And which packing arm ran (`_pack_vararg_trailing_params` vs
+   `_emit_call`'s `'...'` arm), by adding a one-line trace of `_vararg_ptypes` in that function and
+   rebuilding only if the trace is needed.
+3. Fix (regardless of which candidate the self-host hits; the reference-side defect (1) is real):
+   - In `_lnc_pad_args`, map each padding slot to its parameter NAME through `_func_param_names`
+     re-indexed around `_func_vararg_slot` (the same re-index as `emit_infra.py` ~12519-12530), and
+     look up the default BY NAME in `_func_param_defaults`. Drop the `len(expected_params) - len(_dflts)`
+     tail assumption.
+   - A slot equal to `_func_vararg_slot[fname]` pads with an EMPTY list (`mojo_list_new()`, marked as
+     a tuple like the packed case), never `0` and never NULL.
+   - Make the `_pack_vararg_trailing_params` fallback `(_tpt, '0')` use the keyword-only default by name.
+4. Test: `test_gir_selfhost_worklist_part8.py` (the Done-when test, added). Add a reference-side
+   regression next to the `test_gimple*.py` cases for this area: the `configure` shape above, with a
+   call that reaches `_lnc_pad_args` (the `_pack_vararg_trailing_params` no-op simulation in
+   `.tmp/sim_nopack2.py` is the way to reach it, though the reference still did not reach the loop
+   for params/30 in that simulation: the entry guard at `emit_calls.py:16190` must be checked first).
+   Its assertion: the generated C for `configure("a")` passes an empty `mojo_list_new()` as `extra`,
+   and `retries` gets `3`, `verbose` gets `False`.
+5. Done when: the Done-when test passes with `SELFHOST_OUT` set, and the doc is deleted with
+   `dangling_doc_refs.py --ratchet` in that same commit.

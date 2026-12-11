@@ -1397,6 +1397,7 @@ MojoBytes *mojo_bytes_new_lit(const char *data, int64_t len); /* copies `len` by
 int          mojo_list_contains_bytes(MojoList *l, MojoBytes *v);
 int64_t      mojo_list_count_bytes(MojoList *l, MojoBytes *v);
 MojoBytes *mojo_bytes_empty(void);
+void       mojo_bytes_free(MojoBytes *b);   /* a fresh temp nothing else references */
 MojoBytes *mojo_bytes_zeros(int64_t n);
 MojoBytes *mojo_bytes_from_list(MojoList *l);      /* list of ints 0-255 */
 MojoBytes *mojo_bytes_from_str(char *s, char *encoding, char *errors); /* 'utf-8'/'ascii' */
@@ -1472,9 +1473,9 @@ MojoBytes *mojo_bytes_fromhex(char *s);
  * path; truncates at an embedded NUL (documented lossiness). */
 char      *mojo_bytes_cstr_key(MojoBytes *b);
 MojoBytes *mojo_bytes_maketrans(MojoBytes *from, MojoBytes *to);
-MojoBytes *mojo_bytes_translate(MojoBytes *b, MojoBytes *table);
-/* `b.translate(table, delete)` — `delete` was silently dropped without it. */
-MojoBytes *mojo_bytes_translate_del(MojoBytes *b, MojoBytes *table, MojoBytes *delbytes);
+/* `b.translate(table, delete)`: NULL table keeps every byte, NULL delete
+ * removes nothing. */
+MojoBytes *mojo_bytes_translate(MojoBytes *b, MojoBytes *table, MojoBytes *delbytes);
 /* `b.expandtabs([tabsize])` — the bytes twin of mojo_str_expandtabs; this
  * had no bytes implementation and answered a raw int 0. */
 MojoBytes *mojo_bytes_expandtabs(MojoBytes *b, int64_t tabsize);
@@ -1503,6 +1504,7 @@ MojoList  *mojo_bytes_rsplit(MojoBytes *b, MojoBytes *sep);
 /* maxsplit == MOJO_SLICE_STOP_OMITTED means unbounded; from_right selects
  * rsplit semantics (splitting anchored at the end). */
 MojoList  *mojo_bytes_split_max(MojoBytes *b, MojoBytes *sep, int64_t maxsplit, int from_right);
+MojoBytes *mojo_bytes_sep_or_none(MojoBytes *coerced, int64_t raw);   /* split/rsplit sep from a word: the None box is NULL (whitespace split) */
 MojoList  *mojo_bytes_splitlines(MojoBytes *b);
 MojoList  *mojo_bytes_splitlines_keep(MojoBytes *b, int keepends);
 MojoBytes *mojo_bytes_join(MojoBytes *sep, MojoList *parts);
@@ -2045,6 +2047,14 @@ double      mojo_dict_pop_double(MojoDict *d, char *key, double dflt);
  * `mojo_dict_get_boxed` answers, and 0 on a miss. */
 int64_t     mojo_dict_pop_tagged(MojoDict *d, char *key, int64_t dflt);
 int64_t     mojo_dict_pop_boxed(MojoDict *d, char *key);
+/* The None-key spellings of the pops above (`d.pop(None, ...)`): the same
+ * five shapes probing the None key domain (keykind 3) instead of the str
+ * domain, which a `None` key lowered to the int 0 would otherwise hit. */
+int64_t     mojo_dict_pop_none_key_int(MojoDict *d, int64_t dflt);
+char       *mojo_dict_pop_none_key_str(MojoDict *d, char *dflt);
+double      mojo_dict_pop_none_key_double(MojoDict *d, double dflt);
+int64_t     mojo_dict_pop_none_key_tagged(MojoDict *d, int64_t dflt);
+int64_t     mojo_dict_pop_none_key_boxed(MojoDict *d);
 /* `del d[k]` is CPython's item deletion, not `pop`: an ABSENT key raises the
  * same catchable KeyError `mojo_dict_subscript_*` raises, and a frozen dict
  * raises the item-deletion TypeError. Lowering it to `mojo_dict_pop_int(...,
@@ -2134,10 +2144,15 @@ void        mojo_raise_file_not_found(char *path);
  * missing key, matching real Python's `"...%(k)s..." % {}` behavior. */
 void        mojo_raise_key_error(char *key);
 /* The same KeyError for a missing STR key, with the message repr-quoted as
- * CPython's `str(KeyError(k))` is (`'x'`, `"it's"`). Use this, not
- * mojo_raise_key_error, whenever the key is a str; the bare form is for a
- * key whose spelling the caller already made (an int, None). */
+ * CPython's `str(KeyError(k))` is (`'x'`, `"it's"`), and `e.args` the key
+ * unquoted. Use this, not mojo_raise_key_error, whenever the key is a str.
+ * An INT key goes through mojo_raise_key_error_int and the None key through
+ * mojo_raise_key_error_none, so their args hold the int / None themselves. The
+ * bare mojo_raise_key_error is for a key whose spelling the caller made and
+ * whose type it cannot name (a struct's type name). */
 void        mojo_raise_key_error_str(char *key);
+void        mojo_raise_key_error_int(int64_t key);
+void        mojo_raise_key_error_none(void);
 void        mojo_raise_name_error(char *name);
 /* Raises a real, catchable TypeError for calling something that is not
  * callable — the same mechanism as mojo_raise_attribute_error /
@@ -2149,6 +2164,10 @@ void        mojo_raise_name_error(char *name);
  * (struct.Struct's `format`/`size`), which it previously answered with a
  * silent 0. */
 void        mojo_raise_type_error(char *detail);
+/* The leftover-key arm of a `**dict` spread call with no `**kwargs` slot:
+ * raises `TypeError: <fname>() got an unexpected keyword argument '<key>'`
+ * for the first key left in `left` (non-empty). See fire_runtime.c. */
+void        mojo_raise_unexpected_keyword(char *fname, MojoDict *left);
 /* Raises a real, catchable ValueError for `detail` — the same mechanism and
  * the same tag derivation (crc32("ValueError") & 0x7fffffff) as
  * mojo_raise_attribute_error / mojo_raise_key_error / mojo_raise_type_error
@@ -2710,6 +2729,20 @@ int64_t mojo_len(int obj);
 int64_t mojo_len_word(int64_t v);   /* len() of a word of unknown kind */
 void *mojo_range(int64_t start, int64_t stop);
 void *mojo_range3(int64_t start, int64_t stop, int64_t step);
+/* Lazy range VALUES: `mojo_range`/`mojo_range3` return one of these
+ * (behind the same `void *`) when a bound is an unbounded int or the
+ * element count does not fit int64_t, instead of a MojoList. The list
+ * entry points (len/get/slice/...) recognize the record through
+ * `mojo_is_lazy_range` and answer from it exactly; `mojo_range_len`
+ * raises CPython's OverflowError when the count does not fit Py_ssize_t,
+ * which is what stops a materialization before it builds anything. */
+void *mojo_range_lazy(int64_t start, int64_t stop, int64_t step);
+int64_t mojo_range_len(void *r);
+int64_t mojo_range_get(void *r, int64_t i);
+int mojo_is_lazy_range(int64_t w);
+char *mojo_range_repr(void *r);   /* fresh heap string; caller frees */
+int mojo_range_contains_words(int64_t start, int64_t stop, int64_t step, int64_t v);
+int mojo_range_contains_double_words(int64_t start, int64_t stop, int64_t step, double v);
 /* Counted range-for with an unbounded-int bound (emit_loops._gen_for_range):
  * decided once per loop entry, then the exact per-step helpers. */
 int mojo_range_is_big(int64_t start, int64_t stop, int64_t step);
@@ -2915,8 +2948,10 @@ MojoList *mojo_py_tokenize(char *source);
 int64_t mojo_open_file(char *path);  /* opens a file, returns handle as int64_t */
 /* open() with optional mode/newline; newline==NULL means "not provided". */
 int64_t mojo_open_file_ex(char *path, char *mode, char *newline);
-/* The builtin `open` as a dynamic-call word (a `_f=open` parameter default). */
-int64_t mojo_open_default(int64_t path, int64_t mode, int64_t newline);
+/* The builtin `open` as a callable VALUE (a `_f=open` parameter default): a
+ * variadic callable bound by open()'s Python signature, word `mojo_open_w`. */
+int64_t   mojo_open_vf(int64_t path, MojoList *packed, MojoDict *kw);
+extern void *mojo_open_w;
 
 /* Wrappers for C library functions that take pointer-to-pointer args.
    Generated GIMPLE code passes int64_t/void* opaque values; these wrappers
@@ -3355,10 +3390,6 @@ char *mojo_regex_sub_fn(const ReNode *prog, const ReRange *ranges, const ReClass
                          char *(*callback)(void *, char *), void *env, char *src);
 char *mojo_regex_sub_str(const ReNode *prog, const ReRange *ranges, const ReClassInfo *classinfo,
                           int root, int ngroups, char *repl, char *src);
-
-/* Heap allocator for the formal backend — wrapper around libc malloc.
- * Exported so the formal backend can allocate closure environments. */
-__attribute__((used)) void *heap_malloc(int64_t size);
 
 /* Heap allocator for the formal backend — wrapper around libc malloc.
  * Exported so the formal backend can allocate closure environments. */

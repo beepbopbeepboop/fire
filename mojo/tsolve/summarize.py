@@ -1,4 +1,4 @@
-"""The AST to `Program` pass of the whole-closure type solver (bugs/GIR_type_solver.md, 2.3).
+"""The AST to `Program` pass of the whole-closure type solver (bugs/mid/GIR_type_solver.md, 2.3).
 
 `summarize_closure(root_path, root_stmts, load)` walks the import closure of the
 root breadth-first, declares every module-level name, and then summarizes every
@@ -1012,6 +1012,8 @@ class _Summarizer:
                 op = op[:len(op) - 1]
             if op == '/':
                 new = const_term(sty.FLOAT)
+            elif op == '*':
+                new = op_term('mul', '', [cur, val])
             elif op in _ARITH_OPS:
                 new = op_term('join', '', [cur, val])
             else:
@@ -1515,6 +1517,11 @@ class _Summarizer:
             # repetition only an int, so the other operand cannot change the result type. Joining the
             # operands made `'calling ' + n.func.name` a `dyn` whenever the field was unknown.
             return const_term(sty.STR)
+        if op == '*':
+            # Repetition: `mul` keeps the repeated operand's type when the solver proves it
+            # a str/list/tuple (solve.mul_of) -- the non-literal form of the rule above.
+            # Joining made `text * times` a `dyn` for a str variable (params/04, params/20).
+            return op_term('mul', '', [left, right])
         if op in _ARITH_OPS:
             return op_term('join', '', [left, right])
         if op == '/':
@@ -1747,7 +1754,7 @@ def _param_slot(fs: FnSummary, name: str) -> int:
 
 
 def summarize_closure(root_path: str, root_stmts: list, loader) -> Program:
-    """The summary of the import closure of `root_stmts` (bugs/GIR_type_solver.md, 2.3).
+    """The summary of the import closure of `root_stmts` (bugs/mid/GIR_type_solver.md, 2.3).
 
     `loader.resolve(ref, importer_path)` returns a ModuleFile, or None for a module that is
     not in the closure (an external one)."""
