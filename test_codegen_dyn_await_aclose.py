@@ -10,12 +10,11 @@ frame destroy would skip the `except` body, so the acceptance program's
 Built with the same harness as test_codegen_dyn_await_anext.py.
 """
 import os
-import subprocess
 import sys
 
 os.environ.setdefault('MOJO_CORO', 'cpp')
 
-from exec_budget import RUN_TIMEOUT_S
+from exec_budget import run_captured, wall_timeout_lines
 from test_regress_codegen_async_with_aenter_boxed import _build_async_program
 
 _PASS = 0
@@ -135,7 +134,7 @@ def _run_program(name, src, want_stdout):
         check(f'{name}: compiles', False, f'{e}')
         return
     check(f'{name}: compiles', True)
-    r = subprocess.run([exe], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
+    r = run_captured([exe])
     check(f'{name}: runs cleanly', r.returncode == 0, f'rc={r.returncode} stderr={r.stderr[:300]}')
     check(f'{name}: stdout', r.stdout == want_stdout, f'got {r.stdout!r}, want {want_stdout!r}')
 
@@ -154,6 +153,22 @@ def test_aclose_on_field_held_generator_from_async_method():
 
 def test_aclose_on_generator_that_yields_during_close_is_runtime_error():
     _run_program('yields during close', YIELDS_DURING_CLOSE, '41\n')
+
+
+def test_every_run_is_cpu_bounded():
+    """No child run in this file may carry a wall `timeout=` (CPU-bound instead).
+
+    A wall budget reads a loaded machine as a compile bug: a compiled program
+    that executes in ~0.02 s CPU was reported as a timeout under the gate's load
+    (bugs/hard/GATE_run_wall_budget_still_load_reachable.md). Every run goes
+    through `exec_budget.run_captured`, bounded by CPU time. The AST walk is
+    `exec_budget.wall_timeout_lines`, shared with the other pins.
+    """
+    import ast
+    with open(os.path.abspath(__file__)) as f:
+        wall = wall_timeout_lines(ast.parse(f.read()))
+    check('every run is CPU-bounded', not wall,
+          f'wall timeout= at line(s) {wall}; route the run through run_captured')
 
 
 def run_all():

@@ -57,3 +57,17 @@ here so the part is checkable without reading the rest of the campaign.)
 Files owned by a claimed lane are not in any batch here; they are listed in
 `GATE_run_wall_budget_still_load_reachable-part23`. If a file in this batch becomes
 claimed before you start, drop it from the batch and say so in the commit.
+
+## Status (2026-12-11)
+
+PARTIAL. Landed: the seven files' run sites now go through
+`exec_budget.run_captured` (default `RUN_CPU_BUDGET_S`), and each gained a
+`test_every_run_is_cpu_bounded` pin that fails on HEAD (wall `timeout=` at
+line 85 / 189 etc.) and passes after. Measured healthy worst-case run CPU is
+about 0.02 s per compiled program across all seven files (below the 0.1 s
+threshold, so no per-file `cpu_s`). Every file's verdict matches HEAD.
+
+Still open: the `Done when` command, `python3 exec_budget.py --check <7 files>`,
+does not exist in this tree. `exec_budget.py` only has `--census`. That `--check`
+mode is `GATE_run_wall_budget_still_load_reachable-part1`, which another worker
+claims. Once it lands, run the command and delete this doc in the same commit.
