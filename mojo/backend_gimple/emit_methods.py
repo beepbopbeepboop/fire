@@ -2846,12 +2846,28 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
     # `exp`'s range reduction kept k = 1.9426... unfloored and `exp(1.0)`
     # printed 1.4142135623738712 (measured). `__round__` is deliberately
     # NOT here: `pop.round` is ties-to-even (`nearbyint`), not C `round`.
+    # A NARROW float scalar (`__bf16` / `__fp16`: a `SIMD[bfloat16, N]` or
+    # `SIMD[float16, N]` erases to it) has no libm entry of its own. The libm
+    # call is made at `float` (both are exact subsets of `float`, so the
+    # rounded value is exact) and the result is narrowed back to `ot`. Calling
+    # `__builtin_floor` directly on a `__bf16` temp assigned a `double` into a
+    # narrow temp, and gcc rejected the call (`invalid conversion in gimple
+    # call`). Left unclaimed, the call instead elaborated the stdlib SIMD
+    # method for the narrow instance, whose body could not type its own
+    # `-> Self` return (bugs/CODEGEN_casesgen_sibling_build_error_line_flaky.md).
+    _ff_narrow = ot in ('__bf16', '__fp16')
     if (method in ('__floor__', '__ceil__', '__trunc__')
             and len(node.args) == 0 and not node.kwargs
             and (gimple_ctypes.TypeLattice.is_double(ot)
-                 or gimple_ctypes.TypeLattice.is_c_float(ot))):
+                 or gimple_ctypes.TypeLattice.is_c_float(ot)
+                 or _ff_narrow)):
         _ff_sym = {'__floor__': 'floor', '__ceil__': 'ceil',
                    '__trunc__': 'trunc'}[method]
+        if _ff_narrow:
+            _ff_wide = gen._coerce_to_type(ot, 'float', ov_local)
+            _ff_res = gen._new_temp('float')
+            gen._emit_call('float', _ff_res, _ff_sym + 'f', [('float', _ff_wide)])
+            return ot, gen._coerce_to_type('float', ot, _ff_res)
         if gimple_ctypes.TypeLattice.is_c_float(ot):
             _ff_sym += 'f'
         _ff_raw = gen._new_temp(ot)
@@ -7117,10 +7133,15 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
 
     # Methods on any scalar numeric type (int32_t, uint8_t, etc.) —
     # lower comparison/arithmetic methods to direct C expressions.
+    # The narrow float scalars (`__fp16`, `__bf16`) are the erased C types of
+    # `SIMD[float16, N]` / `SIMD[bfloat16, N]`: a receiver of either is a scalar,
+    # not a struct. Left out, the call fell through to the struct-method path,
+    # which named a `__bf16` struct that does not exist (a weak "unavailable in
+    # compiled mode" stub at run time).
     _ALL_SCALARS = frozenset({
         'int', 'int64_t', 'int32_t', 'int16_t', 'int8_t',
         'unsigned int', 'uint64_t', 'uint32_t', 'uint16_t', 'uint8_t',
-        '_Bool', 'double', 'float',
+        '_Bool', 'double', 'float', '__fp16', '__bf16',
     })
     if ot in _ALL_SCALARS:
         # A Pointer[...] receiver is erased to one word: give its methods the
