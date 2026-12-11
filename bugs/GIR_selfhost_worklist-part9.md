@@ -118,3 +118,29 @@ Quick-test evidence to keep: the reference output for `digits` is `MojoList *` (
   ['digits']` contain `acc` there?
 - Still unverified: none of the above has been run. Establishing it needs the self-host build
   (`tools/selfhost_probe.py build`, about 15 min and 10 GB), which the integrator runs.
+
+### Second source reading (2026-12-10, worker part9-2, no build): the forwarding hypothesis is narrowed
+
+Checked the call-site recorder for `digits(n // 10, acc)` in `mojo/backend_gimple/module_gen.py`
+(the loop near line 22380-22430; `_static_arg_container` ~21879; `_gmh_is_noncontainer_arg`
+~13028; `_gmh_arg_scalar_type` ~12609):
+
+- `acc` (an `IdentExpr`, the caller's own untyped parameter) reaches `_gmh_is_noncontainer_arg`
+  as a word (`int64_t`) scalar type. That counts as a non-container ONLY when the name is in
+  `self._confident_scalar_locals[caller]`, and a parameter is never a confident scalar local. So on
+  the reference path `acc` is not recorded in `_param_noncontainer_obs['digits']`. The doc's
+  candidate therefore holds only if the self-hosted binary puts `acc` into
+  `_confident_scalar_locals['digits']`. That is the first thing to read in the binary's
+  `_param_noncontainer_obs` / `_confident_scalar_locals`.
+- `n // 10` (a `BinOp`) has no arm in `_gmh_arg_scalar_type`, so its scalar type is None and
+  `_gmh_is_noncontainer_arg` returns False at its `if not st` guard. It does not record `n` as
+  non-container through this path. The arm that would call `a.name` on a non-identifier is
+  therefore not reached for it.
+- The `_static_arg_container` `IdentExpr` arm for `acc` returns None on the first pass (the
+  caller's `_inferred_var_types` entry for `acc` is a word, not a container, and
+  `_param_container_types['digits']` is still empty), so the forwarding call contributes nothing to
+  `_param_container_obs`. This is the intended silence, not the defect.
+
+Still not established: whether any of this differs in the self-hosted binary. The next round must
+run the probe in the Plan above and read `_confident_scalar_locals['digits']` and
+`_param_noncontainer_obs['digits']` first.
