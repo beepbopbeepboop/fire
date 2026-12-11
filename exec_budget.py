@@ -515,18 +515,6 @@ def _parse_file(path):
         return ast.parse(source, filename=path)
 
 
-def wall_run_lines(path):
-    """Sorted line numbers of every wall `timeout=` call in the file at `path`.
-
-    The one shared walk behind every per-file pin (`test_*.py`'s
-    `test_every_run_is_cpu_bounded`): a pin calls `wall_run_lines(__file__)` and
-    asserts the result is empty. It is the only place a pin opens and parses a
-    file, so the walk cannot drift between pins. Compile and link budgets are
-    exempt, as in `wall_timeout_lines`. Raises `OSError` or `SyntaxError`.
-    """
-    return wall_timeout_lines(_parse_file(path))
-
-
 def run_budget_sites(tree):
     """`wall_timeout_sites` narrowed to RUN budgets (`RUN_BUDGET_NAMES`).
 

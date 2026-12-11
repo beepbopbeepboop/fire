@@ -582,20 +582,6 @@ def _check_block(body, state, diags, funcs, methods, types, struct_table):
         _check_stmt(stmt, state, diags, funcs, methods, types, struct_table)
 
 
-def _live_states(branches: list) -> list:
-    """The states of the branches that do not diverge. An explicit loop with
-    a typed `term` rather than `[s for s, term in branches if not term]`:
-    the compiled compiler boxes names bound by tuple unpacking of untyped
-    values, and inferred `term` as the dict `s` was, so `not term` lowered
-    to mojo_dict_len(<bool word>) and segfaulted (addr 0x9)."""
-    live = []
-    for br in branches:
-        term: bool = br[1]
-        if not term:
-            live.append(br[0])
-    return live
-
-
 def _check_stmt(stmt, state, diags, funcs, methods, types, struct_table):
     if isinstance(stmt, N.FunctionDef):
         _check_function(stmt, diags, funcs, methods, struct_table)
@@ -692,7 +678,7 @@ def _check_stmt(stmt, state, diags, funcs, methods, types, struct_table):
         branches = _branch_states(stmt.then_body, stmt.elifs, stmt.else_body,
                                    state, diags, funcs, methods, types,
                                    struct_table)
-        live = _live_states(branches)
+        live = [s for s, term in branches if not term]
         if live:
             merged = _merge_states(live)
             state.clear()
@@ -784,7 +770,7 @@ def _check_stmt(stmt, state, diags, funcs, methods, types, struct_table):
         # always include the pre-match state as a possible (non-diverging)
         # outcome, same reasoning as IfStmt's implicit empty else.
         branches.append((dict(state), False))
-        live = _live_states(branches)
+        live = [s for s, term in branches if not term]
         if live:
             merged = _merge_states(live)
             state.clear()

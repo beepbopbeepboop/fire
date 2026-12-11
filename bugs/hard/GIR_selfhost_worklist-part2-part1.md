@@ -1,4 +1,4 @@
-SPLIT: GIR_selfhost_worklist-part2-part1-part1, GIR_selfhost_worklist-part2-part1-part2, GIR_selfhost_worklist-part2-part1-part3
+SPLIT: part1 (reference oracle for the list-variable spread, pinned by test_gir_selfhost_worklist_part2_part1_part1.py, landed), GIR_selfhost_worklist-part2-part1-part2, GIR_selfhost_worklist-part2-part1-part3
 
 # GIR self-host worklist part 2 part 1: the unknown-arity `*args` pair in `lower_call_args`
 

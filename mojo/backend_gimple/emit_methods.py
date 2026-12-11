@@ -1169,29 +1169,9 @@ def _lower_struct_subscript_dunder(gen, ot: str, ov: str, method: str,
     # consumer renders it by the box's kind instead of casting the word to the measured
     # pointer. Both keys are asked: the bare `Cls_m` an in-file method has, and the qualified
     # C symbol an imported one is named by.
-    #
-    # The name's presence in `_ret_may_hold_mixed` alone does NOT make the
-    # definer emit the tagged word: the evidence pass (`_one`, module_gen)
-    # records a name there for a mixed FIELD read (`return self.first` where
-    # the field's class is mixed) while the definer's measured signature
-    # stays the pointer (`char * Pair___getitem__`, whose `None` arm is the
-    # NULL the return emitter's `mojo_box_word` unwrap produces). Forcing
-    # the word here then handed the caller a tagged-word expectation over a
-    # plain `char *` ABI: the packed NULL word failed `mojo_word_is_none`
-    # and `q[0] is None` printed False (`classes/25_getitem_method`). The
-    # erased read therefore also requires the PUBLISHED return type to be
-    # the word -- the same gate the named-method path applies before it
-    # tags its result (`is_word(ret_type)` above `_word_mark_tagged`).
-    _pub_ret = gen.func_return_types.get(_gmm_as_str(mangled))
-    if _pub_ret is None:
-        _pub_ret = gen.func_return_types.get(f"{sn}_{method}")
-    if _pub_ret is None:
-        _pub_ret = ret_type
     _erased_read = method == '__getitem__' and (
         f"{sn}_{method}" in getattr(gen, '_ret_may_hold_mixed', ())
-        or _gmm_as_str(mangled) in getattr(gen, '_ret_may_hold_mixed', ())) \
-        and gimple_ctypes.TypeLattice.is_word(_pub_ret)
-
+        or _gmm_as_str(mangled) in getattr(gen, '_ret_may_hold_mixed', ()))
     if _erased_read:
         ret_type = 'int64_t'
     all_pairs = [(ot, ov)] + list(arg_pairs)
@@ -2316,20 +2296,9 @@ def _lower_float_bit_accessor(gen, ov_local, ot, method):
     result is an integer and `(x.to_bits() & mask).eq(...)` is an integer
     expression. For a 32-bit float `_to_bits_signed` is the SIGNED reading of
     the 32-bit pattern (sign-extended); `to_bits` is the unsigned one
-    (zero-extended). A double's 64-bit pattern is the same word either way.
-
-    The narrow scalars (`__fp16` = Float16, `__bf16` = BFloat16) are the same
-    shape at 16 bits: `_to_bits_signed` sign-extends from the 16-bit pattern."""
+    (zero-extended). A double's 64-bit pattern is the same word either way."""
     if gimple_ctypes.TypeLattice.is_double(ot):
         bits = f'mojo_double_to_bits ({ov_local})'
-    elif gimple_ctypes.TypeLattice.is_fp16(ot):
-        bits = f'mojo_half_to_bits ({ov_local})'
-        if method == '_to_bits_signed':
-            bits = f'(int64_t)(int16_t)({bits})'
-    elif gimple_ctypes.TypeLattice.is_bf16(ot):
-        bits = f'mojo_bfloat16_to_bits ({ov_local})'
-        if method == '_to_bits_signed':
-            bits = f'(int64_t)(int16_t)({bits})'
     else:
         bits = f'mojo_float_to_bits ({ov_local})'
         if method == '_to_bits_signed':
@@ -2464,8 +2433,7 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
                                 f'not compiled')
     if gimple_ctypes.TypeLattice.is_int_word(ot) and method in _RE_DYN_METHODS:
         return _lower_re_dynamic_call(gen, node, ov_local, method)
-    if ((gimple_ctypes.TypeLattice.is_double(ot) or gimple_ctypes.TypeLattice.is_c_float(ot)
-         or gimple_ctypes.TypeLattice.is_narrow_float(ot)) and not node.args
+    if ((gimple_ctypes.TypeLattice.is_double(ot) or gimple_ctypes.TypeLattice.is_c_float(ot)) and not node.args
             and method in _FLOAT_BIT_ACCESSORS):
         return _lower_float_bit_accessor(gen, ov_local, ot, method)
     if node.args:
@@ -2878,29 +2846,12 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
     # `exp`'s range reduction kept k = 1.9426... unfloored and `exp(1.0)`
     # printed 1.4142135623738712 (measured). `__round__` is deliberately
     # NOT here: `pop.round` is ties-to-even (`nearbyint`), not C `round`.
-    # A NARROW float scalar (`__bf16` / `__fp16`: a `SIMD[bfloat16, N]` or
-    # `SIMD[float16, N]` erases to it) has no libm entry of its own. The libm
-    # call is made at `float` (both are exact subsets of `float`, so the
-    # rounded value is exact) and the result is narrowed back to `ot`. Calling
-    # `__builtin_floor` directly on a `__bf16` temp assigned a `double` into a
-    # narrow temp, and gcc rejected the call (`invalid conversion in gimple
-    # call`). Left unclaimed, the call instead elaborated the stdlib SIMD
-    # method for the narrow instance, whose body could not type its own
-    # `-> Self` return; `_ensure_generic_struct` now refuses that instance
-    # outright (`gimple_ctypes.ERASED_SCALAR_STRUCTS`).
-    _ff_narrow = gimple_ctypes.TypeLattice.is_narrow_float(ot)
     if (method in ('__floor__', '__ceil__', '__trunc__')
             and len(node.args) == 0 and not node.kwargs
             and (gimple_ctypes.TypeLattice.is_double(ot)
-                 or gimple_ctypes.TypeLattice.is_c_float(ot)
-                 or _ff_narrow)):
+                 or gimple_ctypes.TypeLattice.is_c_float(ot))):
         _ff_sym = {'__floor__': 'floor', '__ceil__': 'ceil',
                    '__trunc__': 'trunc'}[method]
-        if _ff_narrow:
-            _ff_wide = gen._coerce_to_type(ot, 'float', ov_local)
-            _ff_res = gen._new_temp('float')
-            gen._emit_call('float', _ff_res, _ff_sym + 'f', [('float', _ff_wide)])
-            return ot, gen._coerce_to_type('float', ot, _ff_res)
         if gimple_ctypes.TypeLattice.is_c_float(ot):
             _ff_sym += 'f'
         _ff_raw = gen._new_temp(ot)
@@ -7166,15 +7117,10 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
 
     # Methods on any scalar numeric type (int32_t, uint8_t, etc.) —
     # lower comparison/arithmetic methods to direct C expressions.
-    # The narrow float scalars (`__fp16`, `__bf16`) are the erased C types of
-    # `SIMD[float16, N]` / `SIMD[bfloat16, N]`: a receiver of either is a scalar,
-    # not a struct. Left out, the call fell through to the struct-method path,
-    # which named a `__bf16` struct that does not exist (a weak "unavailable in
-    # compiled mode" stub at run time).
     _ALL_SCALARS = frozenset({
         'int', 'int64_t', 'int32_t', 'int16_t', 'int8_t',
         'unsigned int', 'uint64_t', 'uint32_t', 'uint16_t', 'uint8_t',
-        '_Bool', 'double', 'float', '__fp16', '__bf16',
+        '_Bool', 'double', 'float',
     })
     if ot in _ALL_SCALARS:
         # A Pointer[...] receiver is erased to one word: give its methods the
@@ -9301,7 +9247,7 @@ def _elem_is_struct_ctype(ctype: str) -> bool:
     return not gimple_ctypes.TypeLattice.is_void(ctype)
 
 
-def _pointer_element_address(gen, node, ot, ov) -> tuple:
+def _pointer_element_address(gen, node, ot, ov):
     """`_pointer_element_address_at` for the element designator with no explicit index word.
     A separate fixed-arity function, not a `idx_val=None` default: the compiled compiler's
     module-attribute call does not pad defaults, so a short call declared a second, conflicting
@@ -9309,7 +9255,7 @@ def _pointer_element_address(gen, node, ot, ov) -> tuple:
     return _pointer_element_address_at(gen, node, ot, ov, 0, 0)
 
 
-def _pointer_element_address_at(gen, node, ot, ov, idx_val, has_idx: int) -> tuple:
+def _pointer_element_address_at(gen, node, ot, ov, idx_val, has_idx: int):
     """`(ptr_ctype, addr, elem_ctype)` for the element designator `p[i]` /
     `p[unsafe_offset=i]` / `p[]` on a POINTER, else None.
 
@@ -9750,33 +9696,6 @@ def _free_fresh_str_arg(gen, node, ctype: str, val: str) -> None:
     ginf.free_fresh_read_operand(gen, node, ctype, val)
 
 
-def _str_sep_arg(gen, sep_type: str, sep_val: str, sep_node) -> tuple:
-    """The `(ctype, value)` to pass as a `str.split`/`rsplit` separator.
-
-    The runtime's whitespace split is keyed on a NULL `char *`, but a `None`
-    separator does not always arrive as one: a None LITERAL (or a flow-None
-    local) lowers to the shared None BOX word, and `_emit_call`'s coercion
-    to the pinned `char *` parameter cast that box pointer straight through
-    -- the runtime then split on the box header's magic bytes as the literal
-    separator and `"a b c d".split(None, 2)` returned the unsplit string
-    (`min/str_split_max`). The bytes twin solved this first with
-    `mojo_bytes_sep_or_none`; this is its str mirror. A statically-None
-    separator is NULL here; a word-typed one goes through the helper, which
-    answers NULL for the None box and unboxes a str box to its string (a
-    plain pointer word passes through unchanged). An absent separator
-    (`sep_node is None`) keeps the caller's `0` default."""
-    if sep_node is None:
-        return sep_type, sep_val
-    if is_none_needle(gen, sep_node):
-        return 'char *', '0'
-    if gimple_ctypes.TypeLattice.is_word(sep_type):
-        _conv = gen._cast('char *', sep_val)
-        _sep = gen._call_expr('char *', 'mojo_str_sep_or_none',
-                              [('char *', _conv), ('int64_t', sep_val)])
-        return 'char *', _sep
-    return sep_type, sep_val
-
-
 def _lower_str_method(gen, ov: str, method: str, args: list, kwargs=None) -> tuple:
     """Lower char * string method calls."""
     # Lower each argument exactly once. Calling self.lower_expr(a) twice
@@ -10013,30 +9932,23 @@ def _lower_str_method(gen, ov: str, method: str, args: list, kwargs=None) -> tup
             elif _as_str(_kn) == 'sep':
                 sep_type, sep_val = gen.lower_expr(_kv)
                 sep_node = _kv
-        _sep_t, _sep_v = _str_sep_arg(gen, sep_type, sep_val, sep_node)
         if _ms is not None:
             t = gen._call_expr('MojoList *', 'mojo_str_split_n',
-                               [('char *', cstr_ov), (_sep_t, _sep_v),
+                               [('char *', cstr_ov), (sep_type, sep_val),
                                 ('int64_t', gen._to_int64(_ms_t, _ms))])
             _free_fresh_str_arg(gen, sep_node, sep_type, sep_val)
             _elem_put(gen, t, 'char *')
             return 'MojoList *', t
-        t = gen._call_expr('MojoList *', 'mojo_str_split', [('char *', cstr_ov), (_sep_t, _sep_v)])
+        t = gen._call_expr('MojoList *', 'mojo_str_split', [('char *', cstr_ov), (sep_type, sep_val)])
         _free_fresh_str_arg(gen, sep_node, sep_type, sep_val)
         _elem_put(gen, t, 'char *')
         return 'MojoList *', t
     if method == 'rsplit':
         sep_type = arg_pairs[0][0] if arg_pairs else 'char *'
         sep_val = arg_vals[0] if arg_vals else '0'
-        sep_node = args[0] if args else None
-        for _kn, _kv in (kwargs or []):
-            if _as_str(_kn) == 'sep':
-                sep_type, sep_val = gen.lower_expr(_kv)
-                sep_node = _kv
-        _sep_t, _sep_v = _str_sep_arg(gen, sep_type, sep_val, sep_node)
         maxsplit_val = arg_vals[1] if len(arg_vals) > 1 else '-1'
         t = gen._call_expr('MojoList *', 'mojo_str_rsplit',
-                             [('char *', cstr_ov), (_sep_t, _sep_v), ('int64_t', maxsplit_val)])
+                             [('char *', cstr_ov), (sep_type, sep_val), ('int64_t', maxsplit_val)])
         _elem_put(gen, t, 'char *')
         return 'MojoList *', t
     if method == 'splitlines':

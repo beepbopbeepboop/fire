@@ -11337,23 +11337,7 @@ class Interpreter:
             if isinstance(arg, N.UnaryOp) and arg.op == '*':
                 args.extend(self.eval_expr(arg.operand))
             elif isinstance(arg, N.UnaryOp) and arg.op == '**':
-                _spread = self.eval_expr(arg.operand)
-                # CPython refuses a `**` operand that is not a mapping before
-                # it looks at the contents. Without this check `update` read
-                # a string's characters (ValueError) or a list's elements
-                # ("object is not iterable") instead of raising the TypeError.
-                if not isinstance(_spread, dict):
-                    # A Mojo String is a `MojoString(str)`; CPython names it `str`.
-                    _kind = 'str' if isinstance(_spread, str) else type(_spread).__name__
-                    raise TypeError(
-                        f"Value after ** must be a mapping, not {_kind}")
-                # CPython merges `f(**a, **b)` left to right and refuses a key
-                # both spreads carry; `update` alone kept the last value.
-                for _sk in _spread:
-                    if _sk in kwargs:
-                        raise TypeError(
-                            f"got multiple values for keyword argument '{_sk}'")
-                kwargs.update(_spread)
+                kwargs.update(self.eval_expr(arg.operand))
             else:
                 args.append(self.eval_expr(arg))
 

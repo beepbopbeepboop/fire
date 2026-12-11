@@ -2873,17 +2873,6 @@ int64_t mojo_float_to_bits(float v) {
     return (int64_t)w;
 }
 
-/* The 16-bit pattern of a narrow float. Both `__fp16` (as `_Float16`, GCC >= 12)
- * and `__bf16` are two bytes, so the low half of the word is the whole value. */
-static int64_t mojo_narrow_float_bits16(const void *p) {
-    uint16_t w;
-    memcpy(&w, p, sizeof(w));
-    return (int64_t)w;
-}
-
-int64_t mojo_half_to_bits(mojo_fp16_param_t v) { return mojo_narrow_float_bits16(&v); }
-int64_t mojo_bfloat16_to_bits(__bf16 v) { return mojo_narrow_float_bits16(&v); }
-
 /* The box read as a double. A value that is NOT a box — or a box of a kind
  * that is not a double's — comes back as its own numeric value, not 0: the
  * codegen marks a whole READ SITE as possibly boxed (the runtime decides per
@@ -8748,21 +8737,6 @@ static int mojo_cstr_is(char *s, int kind)
 MojoBytes *mojo_bytes_sep_or_none(MojoBytes *coerced, int64_t raw)
 {
     return mojo_word_is_none(raw) ? NULL : coerced;
-}
-
-/* The str twin of `mojo_bytes_sep_or_none`: the separator argument of
- * `str.split`/`rsplit` when its static type is a machine word. The word may
- * hold the None box (a `None` literal or an untyped parameter), which is the
- * absent separator -- NULL to `mojo_str_split*` means the whitespace split,
- * while the box pointer cast to `char *` split on the box header's magic
- * bytes (`"a b".split(None, 2)` returned the unsplit string). A str box
- * unboxes to its string; any other word (a plain `char *` already in the
- * slot) passes through as `coerced`. */
-char *mojo_str_sep_or_none(char *coerced, int64_t raw)
-{
-    if (mojo_word_is_none(raw)) return NULL;
-    if (mojo_is_boxed(raw)) return (char *)(intptr_t)mojo_box_word(raw);
-    return coerced;
 }
 
 MojoList *mojo_bytes_split_max(MojoBytes *b, MojoBytes *sep, int64_t maxsplit, int from_right)
@@ -20085,51 +20059,6 @@ MojoDict *mojo_dict_union(MojoDict *a, MojoDict *b) {
     MojoDict *out = mojo_dict_new();
     if (a) mojo_dict_update(out, a);
     if (b) mojo_dict_update(out, b);
-    if (frozen) out->frozen = 1;
-    return out;
-}
-
-/* The merge of ONE further `**` spread into the dict a call is being bound
- * from (the compiled call binder's `f(**a, **b)` fold). CPython binds the
- * spreads left to right and a key present in both is a TypeError ("got
- * multiple values for keyword argument 'k'"), not a last-wins overwrite, so
- * this is `mojo_dict_union` with that rule: a key of `b` already in `a` raises
- * and the merge is abandoned. The message omits the callee's name, as the
- * runtime has no name to give (the binder's "must be a mapping" text has the
- * same limit). Key domains match `mojo_dict_update`: an integer-keyed slot is
- * looked up in the integer domain, every other slot by its own key text. */
-MojoDict *mojo_dict_union_spread(MojoDict *a, MojoDict *b) {
-    int frozen = (a && a->frozen) ? 1 : 0;
-    MojoDict *out = mojo_dict_new();
-    if (a) mojo_dict_update(out, a);
-    if (b) {
-        int64_t *order = mojo_dict_order_indices(b);
-        int64_t n = order ? b->used : 0;
-        for (int64_t oi = 0; oi < n; oi++) {
-            _DictSlot *s = &b->slots[order[oi]];
-            if (!s->key) continue;
-            _DictSlot *hit = (s->keykind == 2 && !s->key_from_str)
-                ? _dict_lookup_ik(out, s->ikey)
-                : _dict_lookup_k(out, _slot_key(s), s->keykind);
-            if (hit) {
-                char msg[320];
-                if (s->keykind == 2 && !s->key_from_str)
-                    snprintf(msg, sizeof msg,
-                             "got multiple values for keyword argument '%lld'",
-                             (long long)s->ikey);
-                else
-                    snprintf(msg, sizeof msg,
-                             "got multiple values for keyword argument '%.200s'",
-                             _slot_key(s));
-                free(order);
-                mojo_dict_free(out);
-                mojo_raise_type_error(msg);
-                return NULL;
-            }
-        }
-        free(order);
-        mojo_dict_update(out, b);
-    }
     if (frozen) out->frozen = 1;
     return out;
 }

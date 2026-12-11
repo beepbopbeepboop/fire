@@ -71,8 +71,6 @@ class FnSummary:
         self.cls: str = cls        # the class of a method, else ''
         self.params: list = []     # TVar per parameter (`self` included)
         self.param_names: list = []
-        self.param_declared: list = []   # bool per parameter: its type is stated (an annotation, `*args`, `cls`), so the solver claims nothing for it (S4)
-        self.local_vars: dict = {}       # name -> TVar of every local the body binds, `self`/params excluded (S6)
         self.ret: int = -1         # TVar of the return
         self.annotated_ret: bool = False  # the return is pinned to its annotation
         self.decidable: bool = True       # False: no answer is claimed for it

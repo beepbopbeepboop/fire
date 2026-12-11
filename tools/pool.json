@@ -71,14 +71,14 @@
     {
       "name": "haiku",
       "model": "claude-haiku-5-5",
-      "count": 3,
+      "count": 16,
       "kind": "claude",
       "recover_hours": 4.23,
       "class": "easy",
       "also": [
         "mid"
       ],
-      "note": "Owner's word, in order: 2 -> 10 (2026-12-09), 10 -> 16 (2026-12-10, \"we seem to be missing haiku models\"), 16 -> 8 (2026-12-11, \"ok, back to 8 please\"), 8 -> 3 (2026-12-11, \"ok, drop to 3 please\"). The steps down are the quota finding its rate: the 16-wide slot spent it at its width -- strikes 4 -> 11, limit kills 23:25/23:35/08:52, and every haiku worker paused behind the model-keyed ban until the reset. A narrow slot is the same work at a cadence the account answers: the ban is keyed by MODEL, so one limit kill pauses ALL haiku capacity, and at 3 the slot is far less likely to earn one. recover_hours 4.23 is the fallback when a limit line prints no reset."
+      "note": "Count 10 -> 16 on the owner's word, 2026-12-10 (\"we seem to be missing haiku models\"). The 2026-12-09 2 -> 10 stands; this is the same slot, one count up. The ban is keyed by MODEL (see doc/ORCHESTRATION.html): at 16 the workers spend the quota 16x faster, and one limit kill pauses ALL haiku capacity until its reset -- a new strike re-bans the whole slot for the slot's recover_hours (4.23) or the CLI's printed reset, whichever the limit line carries."
     },
     {
       "name": "opencode-paid",

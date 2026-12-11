@@ -713,21 +713,16 @@ class _Summarizer:
             var = self.prog.new_var(pname)
             fs.params.append(var)
             fs.param_names.append(pname)
-            declared = True
             if pname.startswith('*'):
                 self.prog.pin(var, sty.DYN)
             elif i == 0 and fs.deco == 'classmethod':
                 self.prog.pin(var, sty.DYN)
             elif pname == 'self' and cls and cls in names:
                 self.prog.pin(var, sty.struct_of(names[cls]))
-                declared = False
             elif pname == 'self' and cls:
                 self.prog.pin(var, sty.DYN)
             elif ptype:
                 self.prog.pin_ann(var, ptype, names)
-            else:
-                declared = False
-            fs.param_declared.append(declared)
         fs.ret = self.prog.new_var(name + '.ret')
         if not cls and _is_cast_helper(node):
             fs.cast_ty = sty.from_annotation(node.return_type, names)
@@ -865,9 +860,6 @@ class _Summarizer:
                 if names[n]:
                     self.prog.pin_ann(var, names[n], self._names_for(scope.mod))
             scope.locals[n] = _Binding('var', '', var, '', '')
-            if scope.fn is not None:
-                owner: FnSummary = scope.fn
-                owner.local_vars[n] = var
 
     # ── statements ──────────────────────────────────────────────────────
 

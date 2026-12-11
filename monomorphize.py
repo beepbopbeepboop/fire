@@ -1816,26 +1816,21 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
         # elaborates a struct into a constructor call) turned it into a
         # silently different program. See that function's own comment.
         #
-        # ...and a gcc killed by a signal is RETRIED, because this one step is
-        # the only impure thing in `elaborate_generic_struct` and it is impure
-        # in a way that has produced a one-off: on an 18-worker sweep every
-        # worker spawns gcc for every instantiation it needs, and a `gcc -c`
-        # killed by the OS is not the same failure as a `gcc -c` that rejected
-        # the source. The build is CONTENT-KEYED and DETERMINISTIC
-        # (`cas.instantiation_key` covers the template source, the type args,
-        # the gcc and the flags), so a rejection repeats exactly and a retry
-        # cannot turn a red into a green; it can only catch a transient. The
-        # loop below therefore stops at once on a positive exit.
+        # …and it is RETRIED, because this one step is the only impure thing
+        # in `elaborate_generic_struct` and it is impure in a way that has
+        # produced a one-off: on an 18-worker sweep every worker spawns gcc for
+        # every instantiation it needs, and a `gcc -c` that loses its output
+        # file to the OS is not the same failure as a `gcc -c` that rejected
+        # the source. A retry is defensible here precisely because the build is
+        # CONTENT-KEYED and DETERMINISTIC (`cas.instantiation_key` covers the
+        # template source, the type args, the gcc and the flags): a second
+        # attempt either succeeds — which is the transient, caught — or fails
+        # with the SAME stderr, which is a real defect and still raised. So the
+        # retry cannot turn a red into a green; it can only catch a signal.
         #
-        # Only a transient is retried: a child killed by a signal (negative
-        # returncode on POSIX). A positive exit is gcc REJECTING the source,
-        # which is deterministic — the retry reproduces the same stderr, so
-        # it only tripled the diagnostics ("attempt 2 of 3 ... error: ...")
-        # without catching anything (three `error:` lines on stderr for one
-        # defect, each followed by a build that still exited 0). Such a
-        # rejection is raised on the first attempt.
         # Every failed attempt's stderr is kept and printed with the final
-        # exception, so a retried transient is still visible.
+        # exception, so "it worked on the third try" is visible to whoever
+        # reads the next occurrence rather than being silently smoothed over.
         _OBJ_ATTEMPTS = 3
         _cc = None
         _seen_err: list = []
@@ -1844,16 +1839,12 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
                                  capture_output=True, text=True)
             if _cc.returncode == 0:
                 break
-            _seen_err.append(f"attempt {_attempt + 1}: "
+            _seen_err.append(f"attempt {_attempt + 1} of {_OBJ_ATTEMPTS}: "
                              + (_cc.stderr or _cc.stdout or '<no output>')[-1200:])
-            if _cc.returncode > 0:
-                break
         if _cc.returncode != 0:
-            _tries = len(_seen_err)
             raise RuntimeError(
                 f"gcc -c failed for the monomorphized {mangled} "
-                f"(exit {_cc.returncode}, {_tries} attempt"
-                f"{'s' if _tries != 1 else ''}); generated C "
+                f"(exit {_cc.returncode}, {_OBJ_ATTEMPTS} attempts); generated C "
                 f"is at {cfile}\n" + '\n---\n'.join(_seen_err))
         # Inside the build closure: a wrong-arch object must never be returned
         # for publication under the foreign key.

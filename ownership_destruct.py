@@ -2506,7 +2506,7 @@ def analyze_exc_bindings(fn: N.FunctionDef) -> set:
     return out
 
 
-def exc_handler_key(handler: N.ExceptHandler) -> str:
+def exc_handler_key(handler) -> str:
     """The identity of one handler in `analyze_bare_exc_handlers`'s result.
 
     Its source position, not `id(handler)`: an `id()`-keyed set is unreliable

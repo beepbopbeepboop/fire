@@ -133,16 +133,15 @@ BARE_REF = re.compile(r'(?<![/\w.-])([A-Z][A-Za-z0-9_]{4,})\.md\b')
 BASELINE_PATH = os.path.join(HERE, 'dangling_refs_baseline.py')
 
 
-def existing_docs(root=None):
-    """Every `bugs/**.md` path under `root` (default: this tree), relative to it."""
-    root = ROOT if root is None else root
+def existing_docs():
+    """Every `bugs/**.md` path, relative to the repo root."""
     out = set()
-    for dirpath, dirnames, filenames in os.walk(os.path.join(root, 'bugs')):
+    for dirpath, dirnames, filenames in os.walk(os.path.join(ROOT, 'bugs')):
         dirnames[:] = sorted(d for d in dirnames
                              if not checked_run.is_derived_dir(d))
         for name in sorted(filenames):
             if name.endswith('.md'):
-                rel = os.path.relpath(os.path.join(dirpath, name), root)
+                rel = os.path.relpath(os.path.join(dirpath, name), ROOT)
                 out.add(rel.replace(os.sep, '/'))
     return out
 
@@ -215,9 +214,8 @@ def candidates():
     return out
 
 
-def all_markdown_basenames(root=None):
-    """Every `.md` basename anywhere in the repository under `root` (default:
-    this tree), for the bare check.
+def all_markdown_basenames():
+    """Every `.md` basename anywhere in the repository, for the bare check.
 
     One walk rather than a per-candidate `os.path.exists`, because a candidate
     that resolves is the common case on a tree with `doc/` full of design notes
@@ -225,9 +223,8 @@ def all_markdown_basenames(root=None):
     census. Derived directories are dropped by the same rule as everything else
     here (`checked_run.is_derived_dir`).
     """
-    root = ROOT if root is None else root
     out = set()
-    for dirpath, dirnames, filenames in os.walk(root):
+    for dirpath, dirnames, filenames in os.walk(ROOT):
         dirnames[:] = sorted(d for d in dirnames
                              if not checked_run.is_derived_dir(d) and d != '.git')
         for name in filenames:
@@ -320,18 +317,9 @@ def find(skip=()):
     return have, by_doc, by_file
 
 
-def sanitize_text(text, root=None):
+def sanitize_text(text):
     """TEXT with every citation of a doc this tree no longer has rewritten to
     the bare stem plus "(deleted)"; a citation that resolves is left untouched.
-
-    "This tree" is `root`, and the caller must pass the tree the text will be
-    COMMITTED to, not the tree it happens to run in. Existence is judged there:
-    `integrate.land_doc` commits its doc onto master, and the integrator runs in
-    its own worktree, which is reset to master only at its own pace and can still
-    hold a doc that master deleted minutes earlier. Judged against that stale
-    view, a citation of a deleted doc resolves, is left alone, and lands on
-    master as a dangling citation (2026-12-11: `LAND-formal-comprehension-set-litera-3`
-    cited the litera-2 doc that its own land commit had deleted on master).
 
     The caller is a tool that files a NEW doc whose prose quotes a task that
     named a bug doc (`integrate.land_doc`'s `**Original work:**` line, from the
@@ -359,10 +347,9 @@ def sanitize_text(text, root=None):
     every other in-tree `.md` basename is in `md_names` — so the rewrite is
     conservative, never the other way round.
     """
-    root = ROOT if root is None else root
-    have = existing_docs(root)
+    have = existing_docs()
     bug_names = {n.rsplit('/', 1)[-1] for n in have}
-    md_names = all_markdown_basenames(root)
+    md_names = all_markdown_basenames()
     spans = []
     for m in REF.finditer(text):
         name = m.group(1)                  # the cited path, e.g. `hard/FOO.md`

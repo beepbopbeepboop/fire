@@ -2014,7 +2014,7 @@ def callee_return_slot_unknown(gen, name: str) -> bool:
     return False
 
 
-def register_module_member_value(gen, module_name: str, member_name: str) -> tuple:
+def register_module_member_value(gen, module_name: str, member_name: str):
     """`(c_symbol, defined_name)` for the module-member function VALUE
     `<alias>.<member>`, registering its extern under the C SYMBOL, or None
     when the member is not a function of the aliased module.
