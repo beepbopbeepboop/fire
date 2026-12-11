@@ -33,6 +33,14 @@ aborted with exit 134
 printing anything. The estimator now types the constructor through the same
 class test the lowering uses, and the program prints what CPython prints.
 
+Case 3 (`dyn_join_method`): a dyn word, a join of two class pointers, is not a
+container just because a method is NAMED like one. `x.add("z")` on the join
+dispatches on the word's runtime kind (`_lmc_dyn_word_container_split`), so the
+instance's own method runs.
+
+Case 4 (`dyn_join_set`): the container side of that split. A dyn word whose
+runtime kind is a set still reaches the set's methods.
+
 Run directly: python3 test_import_class_name_collision.py
 """
 import os
@@ -72,12 +80,69 @@ MODULE_ATTR_GLOBAL_FILES = {
                 'print(q.dequeue())\n'),
 }
 
+DYN_JOIN_METHOD_FILES = {
+    # `pick` may return either class, so `x` is a dyn word (a join of two class
+    # pointers). `x.add` must dispatch on the runtime tag, not coerce the word to
+    # a MojoSet by the method name `add` (which aborted with exit 134).
+    'main.py': ('class Box:\n'
+                '    def __init__(self):\n'
+                '        self.v = 1\n'
+                '    def add(self, x):\n'
+                '        print("Box.add")\n'
+                '        print(x)\n'
+                '\n'
+                'class Bag:\n'
+                '    def __init__(self):\n'
+                '        self.v = 2\n'
+                '\n'
+                'def pick(flag):\n'
+                '    if flag:\n'
+                '        return Box()\n'
+                '    return Bag()\n'
+                '\n'
+                'def main():\n'
+                '    x = pick(True)\n'
+                '    x.add("z")\n'
+                '\n'
+                'main()\n'),
+}
+
+DYN_JOIN_SET_FILES = {
+    # The container side of the same split: `pick` returns a class instance or a
+    # real set, so `y` is a dyn word whose runtime kind is a set. `y.add` must
+    # still reach the set, not the class's method table.
+    'main.py': ('class Box:\n'
+                '    def __init__(self):\n'
+                '        self.v = 1\n'
+                '    def add(self, x):\n'
+                '        print("Box.add")\n'
+                '\n'
+                'def pick(flag):\n'
+                '    if flag:\n'
+                '        return Box()\n'
+                '    return set()\n'
+                '\n'
+                'def main():\n'
+                '    y = pick(False)\n'
+                '    y.add(3)\n'
+                '    y.add(3)\n'
+                '    print(len(y))\n'
+                '\n'
+                'main()\n'),
+}
+
 CASES = (
     ('collision', COLLISION_FILES,
      'a bare imported class name constructs the class the from-import bound'),
     ('module_attr_global', MODULE_ATTR_GLOBAL_FILES,
      'a module global bound to an imported class constructor keeps its struct '
      'pointer, so a method named `add` dispatches to the class'),
+    ('dyn_join_method', DYN_JOIN_METHOD_FILES,
+     'a dyn word (a join of two class pointers) dispatches `add` on its runtime '
+     'tag instead of coercing to a set by name'),
+    ('dyn_join_set', DYN_JOIN_SET_FILES,
+     'a dyn word whose runtime kind is a set still reaches the set, not a class '
+     'method table'),
 )
 PY = sys.executable
 
