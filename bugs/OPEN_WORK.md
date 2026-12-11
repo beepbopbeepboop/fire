@@ -118,7 +118,6 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 | `bugs/FORMAL_core_hostmods_three_groups_red.md` | **unclaimed** | three `test_formal_core_hostmods.py` groups are red on HEAD |
 | `bugs/FORMAL_formal_run_nine_reds_on_master.md` | **unclaimed** | formal-run: 9 reds on master, in five unrelated clusters |
 | `bugs/FORMAL_lambda_capture_refusal_shadowed_by_print_kind.md` | **unclaimed** | Lambda-capture refusals are shadowed: two cases build wrong, two refuse about print() |
-| `bugs/FORMAL_two_prints_extern_proof_unsolved_goal.md` | **unclaimed** | `two_prints` generated proof leaves an unsolved goal (and fails its Extern check) |
 | `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB.md` | **unclaimed** | two proofs still exceed the 8192 MB ceiling |
 | `bugs/mid/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling: measure the split wide_expr text and commit its record |
 
