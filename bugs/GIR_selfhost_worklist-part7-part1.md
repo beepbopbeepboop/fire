@@ -68,3 +68,38 @@ The build the probe needs is the integrator's:
   (it prints `done` whatever the binding), which is why `test_suite.py` lists it as unregistered.
 - If only the corpus + `_ggc_as_str` half can land here (the probe needs the integrator's binary),
   commit that and finish `CONTROL-STATUS: PARTIAL` naming the probe command above.
+
+## Status (2026-12-11): partial fix landed, Done-when still open
+
+Landed:
+
+- `mojo/backend_gimple/emit_stmts.py` `_gen_stmt_ExprStmt`: the by-name padding loop's LOOKUP name
+  `_kwn_here` is now `ggc._ggc_as_str(_kwn_names[_pos])`, the same view as the `kwarg_dict` keys
+  and as the value twin's `emit_calls.py` `_kwn_here` line. It was `_as_str(...)`.
+- `tools/pydiff_corpus/funcs/41_kwargs_statement_fixed_param.py`: `show(a, b=10, c=100)` bound at
+  statement level in declaration order, out of order, omitted, and with one keyword. Registered in
+  `tools/pydiff_ok.txt`. Reference (CPython and `tools/pydiff.py`) output is `1 20 30`, `1 20 30`,
+  `1 10 100`, `1 20 100`, `1 10 7`, and `1 programs: OK 1`.
+- `test_gir_selfhost_worklist_part7_part1.py` (quick, no compile): fails on the pre-fix source
+  (lookup is `_as_str`) and passes now; also checks funcs/41 is registered and matches CPython.
+- `test_gir_selfhost_worklist_part7.py` now probes funcs/26 AND funcs/41 with `SELFHOST_OUT`.
+  Unset still FAILs.
+
+Measured here: funcs/26 reference `1 programs: OK 1`. The fixed binary's `.ci` verdicts were not
+measured (no self-host build in this lane).
+
+Still open (the Done-when is not yet proven):
+
+- Build the self-hosted binary and run the probe. Command:
+  `python3 tools/memcap.py --limit-gb 30 -- python3 tools/selfhost_probe.py build <dir>` (~15 min,
+  ~10 GB), then
+  `SELFHOST_OUT=<dir> python3 tools/memcap.py --limit-gb 8 -- python3 test_gir_selfhost_worklist_part7.py`.
+  It must print `identical` for funcs/26 and funcs/41 and exit 0. Until then the doc stays.
+- Once that passes, delete this doc with `git rm` and run `python3 tools/dangling_doc_refs.py --ratchet`.
+- Not verified: whether the self-hosted `.ci` for funcs/41 is `identical` with the fix. The
+  pre-fix self-hosted behavior (`my_func(5, b=20)` as a statement passing 10) is inferred from the
+  doc's own measurement and the code path, not reproduced in this lane.
+- Not changed, same shape, noted for the next pass: the padding loop's default-name lookup
+  `_dflt_by_pos_s.get(_as_str(_slot_names_s[_pos]))` and its dict build `{_as_str(_dp[0]): ...}`
+  still use `_as_str`. The value twin (`emit_calls.py`) also keeps `_as_str` there, so this
+  change does not match it. Whether these need the same view is for the self-host probe to decide.
