@@ -129,7 +129,7 @@ class PtxStructureMixin:
 
 
 class TestParamDeclarations(unittest.TestCase):
-    def test_pointer_params_are_global_u64(self) -> None:
+    def test_pointer_params_are_param_u64(self) -> None:
         ptx = _emit(VEC_ADD)
         for name in ('in0', 'in1', 'output'):
             # Correct PTX syntax: kernel pointer parameters are .param .u64

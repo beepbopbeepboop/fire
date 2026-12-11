@@ -4711,6 +4711,15 @@ UNREGISTERED = {
     # routing + the home-registry spelling fix), compared against CPython on
     # the same source. Run directly; ~30 s, 0.9 GB (measured at landing).
     'test_c_analyzer_plan_shapes_pinned.py': _STANDALONE_TEST_REASON,
+    # The NVIDIA kernel-argument contract pin (2026-12-10): the contract is
+    # computed once from the declared parameters and both consumers read it --
+    # the PTX `.param` renderer (a pointer is exactly `.param .u64`, never a
+    # state-space-qualified type) and the host wrapper's `_mg_writable` mask
+    # (which used to be inferred from a C type that can never contain `const`,
+    # so every buffer was marked writable). In-process emitter calls, ~0.0 s,
+    # no build and no GPU; the landing was told not to register in
+    # tools/suite.py.
+    'test_nvidia_ptx_kernel_arg_contract.py': _STANDALONE_TEST_REASON,
     # The PEP 750 Template/Interpolation runtime unit (2026-12-08): builds
     # runtime/fire_runtime.c plus a C driver and RUNS it, pinning the
     # constructors/accessors and the marker-ordering fix in

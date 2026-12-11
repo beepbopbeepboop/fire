@@ -22,6 +22,8 @@ kernel is; PTX also has ``.func``, which this does not model.
 
 from __future__ import annotations
 
+from typing import NamedTuple
+
 from fire_compiler import (
     AssignStmt, AugAssignStmt, BinaryOp, BoolLiteral, BreakStmt, CallExpr,
     CompareChain, ContinueStmt, FloatLiteral, ForStmt, FunctionDef,
@@ -42,6 +44,50 @@ class NvidiaUnsupported(Exception):
 
 _UNSUPPORTED_TYPES = frozenset({'MojoList *', 'MojoDict *', 'MojoSet *',
                                 'MojoBytes *', 'MojoStr *'})
+
+#: PTX state-space keywords. A ``.param`` declaration has no state space --
+#: ptxas rejects ``.param .global .u64 x`` with "Multiple state spaces" -- so
+#: none of these may reach one (see :func:`_refuse_state_space_in_param`).
+_STATE_SPACE_KEYWORDS = ('.global', '.const', '.shared', '.local')
+
+
+def _refuse_state_space_in_param(kernel: str, declaration: str) -> None:
+    """Refuse a ``.param`` declaration that would carry a state space.
+
+    The pointer/scalar decision is explicit (:class:`ParamType`) rather than
+    parsed back off a rendered string, so this should be unreachable today.
+    It stays because the failure it prevents is a module ptxas rejects
+    outright, and the alternative to a refusal is emitting one.
+    """
+    for _kw in _STATE_SPACE_KEYWORDS:
+        if _kw in declaration:
+            raise NvidiaUnsupported(
+                f'kernel {kernel}: refusing to emit {declaration!r} -- a PTX '
+                f'`.param` declaration has no state space, and {_kw} reached '
+                'it.')
+
+
+class ParamType(NamedTuple):
+    """A kernel parameter's PTX type, with the pointer decision made explicit.
+
+    ``ptx_type`` is the ELEMENT/scalar type (``.f32``, ``.b32``, ``.f32 *``);
+    ``address_space`` is set exactly when the parameter is a pointer, so
+    ``pt.address_space is not None`` is the pointer decision -- a fact about
+    the parameter rather than a suffix parsed back off a rendered string.
+    Both the ``.param`` declaration (always ``.u64`` for a pointer) and the
+    type a body load/store is emitted with come from the same decision: the
+    declaration from ``address_space is not None`` and the memory operation
+    from :meth:`memory_type`.
+    """
+
+    ptx_type: str
+    address_space: str | None = None
+
+    def memory_type(self) -> str:
+        """The type a load/store through this parameter is typed by."""
+        if self.address_space is None:
+            return self.ptx_type
+        return f'{self.address_space} {self.ptx_type}'
 
 
 class NvidiaEmitter(Float8DeviceRefusals):
@@ -1234,28 +1280,31 @@ class NvidiaEmitter(Float8DeviceRefusals):
             # kernel that silently narrowed an int index to a float would be
             # a nightmare to find. An explicit annotation is honoured, and
             # anything PTX cannot express is REFUSED.
-            ptx_t = self._param_type(pname, _ptype)
-            self._ptypes[pname] = ptx_t
-            if ptx_t.endswith('*'):
+            pt = self._param_type(pname, _ptype)
+            self._ptypes[pname] = pt.memory_type()
+            if pt.address_space is not None:
                 # A buffer argument. PTX has no pointer type in a `.param`
                 # declaration: a kernel pointer argument IS a 64-bit global
-                # address, declared `.param .u64 <name>` -- the
-                # `.global .f32 *` shape this rendered before is not valid
-                # `.param` syntax and ptxas rejects the module with
-                # "Multiple state spaces specified". The element type stays
-                # in `_ptypes` (that is what loads/stores are typed by);
-                # only the declaration is the address.
-                buffers.append(f'.param .u64 {pname}')
+                # address, declared `.param .u64 <name>`. The element type and
+                # its address space stay in `_ptypes` (that is what
+                # loads/stores are typed by); only the declaration is the
+                # address, and the decision comes from `ParamType`, never from
+                # the rendered string.
+                decl = f'.param .u64 {pname}'
+                _refuse_state_space_in_param(self.name, decl)
+                buffers.append(decl)
                 reg = self._new_reg('.u64')
                 self._param_regs[pname] = reg
                 self._param_loads.append(f'ld.param.u64 {reg}, [{pname}];')
             else:
                 # A SCALAR kernel argument is passed by value.
-                scalars.append(f'.param {ptx_t} {pname}')
-                reg = self._new_reg(ptx_t)
+                decl = f'.param {pt.ptx_type} {pname}'
+                _refuse_state_space_in_param(self.name, decl)
+                scalars.append(decl)
+                reg = self._new_reg(pt.ptx_type)
                 self._param_regs[pname] = reg
                 self._param_loads.append(
-                    f'ld.param{ptx_t} {reg}, [{pname}];')
+                    f'ld.param{pt.ptx_type} {reg}, [{pname}];')
         # The index variables are NOT kernel parameters: the driver never
         # supplies them. They are registers initialised in the prologue
         # (see nvidia_ops.INDEX_SPECIAL_REGISTERS).
@@ -1264,8 +1313,8 @@ class NvidiaEmitter(Float8DeviceRefusals):
         kw = '.entry ' if self.kernel else '.func '
         return f'{kw}{self.name}({", ".join(buffers + scalars)})'
 
-    def _param_type(self, pname: str, ptype) -> str:
-        """PTX type for a kernel parameter.
+    def _param_type(self, pname: str, ptype) -> ParamType:
+        """PTX type for a kernel parameter, pointer-ness included.
 
         Resolved through ``_mojo_type`` -- the SAME resolver the C backend
         uses -- rather than through a second, PTX-only annotation grammar.
@@ -1273,6 +1322,10 @@ class NvidiaEmitter(Float8DeviceRefusals):
         they would agree today and drift the first time either added a type,
         and the divergence would show up as a kernel silently reading the
         wrong bytes rather than as a build error.
+
+        Returns a :class:`ParamType`, so whether the parameter is a pointer
+        is a fact the caller reads rather than a suffix it re-parses off the
+        rendered type.
         """
         if ptype is None:
             # An unannotated kernel parameter is a float. There is no way
@@ -1280,14 +1333,14 @@ class NvidiaEmitter(Float8DeviceRefusals):
             # pointer would be far worse: a scalar where a buffer was meant
             # is a wrong answer, and a buffer where a scalar was meant is a
             # crash inside the driver.
-            return '.f32'
+            return ParamType('.f32')
         ann = _as_str(ptype)
         c_type = gimple_ctypes._mojo_type(ann)
         if self._f8_note_param(pname, ann, c_type):
             # A float8 value has no PTX type. Refused where it is used, with
             # the use's own message (see device_float8); emit_function refuses
             # the kernel if no use does. The placeholder is never emitted.
-            return '.f8'
+            return ParamType('.f8')
         # Checked on the RESOLVED type, not the annotation: ``List[Float32]``
         # and ``MojoList *`` are the same thing to this backend, and only one
         # of them is what a user writes. Testing the annotation would let
@@ -1325,9 +1378,17 @@ class NvidiaEmitter(Float8DeviceRefusals):
             # space is part of the type and conflating them is silent. The
             # host collapses every space to ``void *`` (mlir.py:71-77); this
             # is where it is undone, and the default space is ``.global``
-            # because that is what a kernel argument is.
-            return f'{nops.address_space(None)} {ptx_t}'
-        return ptx_t
+            # because that is what a kernel argument is. Checked against the
+            # argument-space table rather than trusted: a `.shared` buffer is
+            # declared inside the kernel and can never be an argument.
+            _space = nops.address_space(None)
+            if _space not in nops.ARG_ALLOWED_ADDRESS_SPACES:
+                raise NvidiaUnsupported(
+                    f'kernel {self.name}: parameter {pname!r} resolves to a '
+                    f'{_space} pointer, and a kernel argument may only be '
+                    f'{", ".join(sorted(nops.ARG_ALLOWED_ADDRESS_SPACES))}.')
+            return ParamType(ptx_t, _space)
+        return ParamType(ptx_t)
 
     # -- statements --------------------------------------------------------
 

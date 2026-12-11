@@ -1,4 +1,4 @@
-SPLIT: GPU_offload_validation_nvidia-ptx_emitter_not_in_build-part1, GPU_offload_validation_nvidia-ptx_emitter_not_in_build-part2, GPU_offload_validation_nvidia-ptx_emitter_not_in_build-part3, GPU_offload_validation_nvidia-ptx_emitter_not_in_build-part4
+SPLIT: GPU_offload_validation_nvidia-ptx_emitter_not_in_build-part1, GPU_offload_validation_nvidia-ptx_emitter_not_in_build-part2, GPU_offload_validation_nvidia-ptx_emitter_not_in_build-part4
 
 # GPU offload validation NVIDIA: the PTX device kernel's launch ABI did not match the host launcher
 
@@ -25,14 +25,24 @@ all pass after; `test_gpu_offload_validation_nvidia_part4.py` still passes).
   `INDEX_PARAMS`).
 
 **Still open:**
-- Pointer declaration spelling. Master declares `.param .global .u64 <name>`,
-  which `test_pointer_params_are_global_u64` pins. The abandoned branch used
-  `.param .u64 <name>`. Which one `ptxas` accepts is unverified: this Mac has no
-  CUDA toolchain. Decide on a CUDA machine, and change the test with the emitter.
 - `global_idx.y` / `global_idx.z` all lower to the one flat `__gid`. That is
   correct only for 1-D kernels.
 - Acceptance has not run. `fire.py build --gpu-target nvidia` on this Mac stops
   at the C compile (no `cuda.h`).
+
+**Part 3 (2026-12-10): pointer declaration and the host writable mask.**
+The `.param` spelling is settled in the emitter, not by the CUDA toolchain:
+`NvidiaEmitter._param_type` now returns a `ParamType` whose `address_space`
+is set exactly for a pointer, and `_signature` renders that as exactly
+`.param .u64 <name>`; a guard refuses any `.param` declaration that would
+carry `.global`/`.const`/`.shared`/`.local`. The old test's name claimed
+master emitted `.param .global .u64` while its body asserted the opposite;
+it is renamed `test_pointer_params_are_param_u64`. The host wrapper's
+`_mg_writable` mask now comes from `LaunchArg.writable` (the annotation's
+origin) instead of a `'const' in ctype` test that could never be true, so an
+`ImmutAnyOrigin` buffer is `{0, ...}` and is no longer copied back. Pinned by
+`test_nvidia_ptx_kernel_arg_contract.py`. ptxas acceptance of the module is
+still unverified here (no CUDA toolchain); the structural pin is what we have.
 
 ## Done when
 
