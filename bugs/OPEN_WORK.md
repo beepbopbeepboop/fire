@@ -95,7 +95,6 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/FORMAL_PEP750_tstring_proof_model-part7-part1.md` | **unclaimed** | FORMAL PEP 750 arm64: lower the Template `.format_spec` read (offset 24) |
 | `bugs/FORMAL_builtin_refusal_wording_drift.md` | **unclaimed** | The builtin refusal wording drifted; two tests still expect the old words |
 
 ### `formal/x86_64_endtoend_test` — 2 documents, 0 claimed

@@ -2985,6 +2985,23 @@ CASES = [
      "    printf(\"%d\", t.interpolations[0].value)\n"
      "    printf(\"[%s]\", t.interpolations[0].expression)\n"
      "    return 0\n", 0, "10[n]"),
+    # `.format_spec` is the interpolation's `char *` at offset 24 (after
+    # `value`@0, `expression`@8, `conversion`@16). With no spec written the
+    # strdup'd spec is the empty string, so the brackets show it is empty
+    # and not NULL.
+    ("tstring_format_spec_builds_and_evaluates",
+     "def main(n):\n"
+     "    t = t\"n={n}\"\n"
+     "    printf(\"[%s]\", t.interpolations[0].format_spec)\n"
+     "    return 0\n", 0, "[]"),
+    # A written spec must print ITSELF, not the expression: this is the row
+    # that tells offset 24 apart from offset 8 (`expression` is `n`).
+    ("tstring_format_spec_is_the_spec_not_the_expression",
+     "def main(n):\n"
+     "    t = t\"n={n:04d}\"\n"
+     "    printf(\"[%s]\", t.interpolations[0].format_spec)\n"
+     "    printf(\"[%s]\", t.interpolations[0].expression)\n"
+     "    return 0\n", 0, "[04d][n]"),
     # A number conversion of a Template reads its pointer as a number —
     # refused by name, the way `%d` of a container is.
     ("tstring_number_conversion_is_refused",
@@ -3010,12 +3027,6 @@ CASES = [
      "def main(n):\n"
      "    t = t\"n={n}\"\n"
      "    printf(\"%d\", t.interpolations[0].conversion)\n"
-     "    return 0\n",
-     "refuse:Template", None),
-    ("tstring_member_format_spec_is_refused",
-     "def main(n):\n"
-     "    t = t\"n={n}\"\n"
-     "    printf(\"[%s]\", t.interpolations[0].format_spec)\n"
      "    return 0\n",
      "refuse:Template", None),
     ("tstring_member_bare_strings_is_refused",
