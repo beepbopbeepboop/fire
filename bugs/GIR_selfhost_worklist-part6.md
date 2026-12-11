@@ -247,3 +247,51 @@ The mechanism above is inferred from source comments, not observed.
 - `test_runtime_diff.py` was started and stopped by hand after it ran past 10 minutes under
   `memslot --gb 8`: it compiles the whole corpus, too heavy for a light worker. NOT a pass. The
   integrator should run it. The revert is type-only and leaves the reference `.ci` unchanged.
+
+## Status (2026-12-10, round 6): row-annotation fix landed (reference-path effect measured); self-host effect NOT verified
+
+### Landed
+
+- `mojo/middle/funcs_shared.py::record_annotated_tuple_slots`: a `-> list[tuple[A, B, ...]]`
+  annotation now records its row's per-slot C types in a SEPARATE table,
+  `gen._return_ann_row_slot_types[key]` (declared in `gimple_codegen.py`). The `tuple[...]` meaning
+  of `_return_ann_slot_types` is unchanged; the parsing is shared in `_annotated_tuple_slot_types`.
+- `gimple_codegen.py::GimpleGen._lower_call`: after `ggc._lower_call`, a call whose callee key
+  (`emit_exprs.callee_ret_key`: free name, or `Struct_method` on a TYPED receiver) has a row record
+  sets `self._tuple_slot_types[result]` to it. That is the representation `_tuple_unpack_slot_elems`
+  reads for `for a, b in f()`, so the loop slots are typed `char *` instead of the int64_t default.
+- Regression: `test_gir_selfhost_worklist_part6.py::row_slot_guard()` (always on, in-process). It
+  compiles a `-> list[tuple[str, str, str, str]]` program and requires `char * conv;` in the C.
+
+### Measured
+
+- Before the fix: `conv` is `int64_t conv;` (both a free function and a struct method). The guard
+  FAILS with "loop slot conv is not declared char *". Verified by reverse-applying the two-file
+  fix patch, running the guard, and re-applying.
+- After the fix: `char * conv;` for the free-function probe, the typed-receiver method probe, and
+  an untyped-parameter call whose receiver the reference infers. `fire.py run` output unchanged
+  (`ascii t` / `other expr`). The row guard and the reference guard pass;
+  `test_gimple_list_repr_precedence.py` passes.
+- Recorded-table note: `_run_pipeline` clears every private per-compile dict on the generator it
+  returns, so the table cannot be read after compile; the test therefore asserts the emitted C.
+
+### Not verified (integrator's job)
+
+- The self-host target is still unobserved. The real call site (`gen._parse_fstring_parts(val)` in
+  `emit_exprs.py::_lower_StringLiteral`) has an UNTYPED `gen`; `callee_ret_key` resolves a method
+  only on a typed receiver, so on the self-hosted path this call may still not reach the hook. If the
+  probe still reads `DIFFERENT`, the next step is to type the receiver of that call (give the
+  `_lower_StringLiteral` parameter its class) so `callee_ret_key` resolves, rather than to re-annotate
+  a local (round 4, reverted in round 5).
+- Blast radius: every `-> list[tuple[...]]` callee now types its loop slots. `module_gen.py`
+  (~16319, ~21589) and `emit_calls.py` (~8874) document slots boxed on purpose for other shapes. The
+  stdlib compile (`skip` count, `U` count) must be compared before this is trusted.
+
+### Next step
+
+1. Integrator: stdlib compile (`skip` and `U` counts before/after).
+2. Integrator: `python3 tools/memcap.py --limit-gb 30 -- python3 tools/selfhost_probe.py build <dir>`,
+   then `probe <dir> tools/pydiff_corpus/strings/10_fstring_conversions.py -v`, then
+   `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part6.py`.
+3. Only once the probe reads `identical`: `git rm` this doc in the same commit, run
+   `python3 tools/dangling_doc_refs.py --ratchet`, and register the test in `tools/suite.py`.

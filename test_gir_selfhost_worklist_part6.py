@@ -51,10 +51,47 @@ def reference_guard() -> str:
         shutil.rmtree(work, ignore_errors=True)
 
 
+ROW_PROGRAM = '''\
+def parts() -> list[tuple[str, str, str, str]]:
+    var out: list[tuple[str, str, str, str]] = []
+    out.append(("lit", "t", "", "a"))
+    out.append(("expr", "x", "", ""))
+    return out
+
+def main():
+    for kind, text, spec, conv in parts():
+        if conv == "a":
+            print("ascii", text)
+        else:
+            print("other", kind)
+'''
+
+
+def row_slot_guard() -> str:
+    """Always-on, in-process: a `-> list[tuple[str, str, str, str]]` annotation must reach the
+    loop that unpacks its rows. Before the fix the annotation recorded nothing for a list, so
+    `for kind, text, spec, conv in parts()` typed every slot as the int64_t pair default and
+    `conv` was declared `int64_t`, which is what the self-hosted `!a` arm compared against.
+    Returns '' on success, else a failure message.
+    """
+    sys.path.insert(0, HERE)
+    import gimple_codegen
+    # The row table is not read here: the pipeline clears every private per-compile
+    # accumulator on the generator it returns, so only the emitted C is observable.
+    c_code, _gen = gimple_codegen._run_pipeline(ROW_PROGRAM)
+    if not re.search(r'\bchar \* conv;', c_code):
+        return 'loop slot conv is not declared char *; the row types did not reach the loop'
+    return ''
+
+
 def main() -> int:
     ref_err = reference_guard()
     if ref_err:
         print('FAIL: reference path: ' + ref_err)
+        return 1
+    row_err = row_slot_guard()
+    if row_err:
+        print('FAIL: list[tuple] row slots: ' + row_err)
         return 1
     out_dir = os.environ.get('SELFHOST_OUT', '')
     if not out_dir:
