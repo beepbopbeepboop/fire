@@ -861,6 +861,37 @@ def test_gate_doc_refs_2026_12_11_gains_are_retargeted():
         'the gate-doc-refs doc is back in the queue after its fix'
 
 
+def test_gate_doc_refs_e2263d592_gain_is_retargeted():
+    """The gate filing at 1b2ffde2fe (first bad 01623422e6, last good
+    3b16dc0320): the doc-refs ratchet was red on master, alone, for one gain.
+    The formal/elf part-4 doc cited the no-externs DT_NEEDED case by the path
+    of a bug doc that its fix e2263d592 deleted. The citation now names the
+    fix commit. The gate doc and the finding doc for this red leave with the
+    fix. The deleted stem is assembled below so this file does not itself
+    become a citation."""
+    result = subprocess.run(
+        [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
+        capture_output=True, text=True, cwd=HERE)
+    assert result.returncode == 0, \
+        f'ratchet red after the e2263d592 gain was retargeted:\n' \
+        f'{result.stdout}{result.stderr}'
+    with open(os.path.join(
+            HERE, 'bugs', 'FORMAL_elf_runtime_not_built-part4-part1-part3.md'),
+            encoding='utf-8') as f:
+        text = f.read()
+    deleted = 'bugs/FORMAL_elf_exe_deps_dropped_without_externs' + '.md'
+    assert deleted not in text, \
+        'the formal/elf part-4 doc cites the deleted no-externs doc by path again'
+    assert 'e2263d592' in text, \
+        'the formal/elf part-4 doc no longer names the no-externs fix commit e2263d592'
+    assert not os.path.exists(os.path.join(
+        HERE, 'bugs', 'DOCREFS_elf_runtime_not_built_deleted_citation' + '.md')), \
+        'the finding doc for this ratchet red is back in the queue'
+    assert not os.path.exists(
+        os.path.join(HERE, 'bugs', 'gate-doc-refs' + '.md')), \
+        'the gate-doc-refs doc is back in the queue after its fix'
+
+
 if __name__ == '__main__':
     test_doc_is_deleted()
     test_ratchet_does_not_gain_after_doc_removal()
@@ -883,4 +914,5 @@ if __name__ == '__main__':
     test_land_pep750_tstring_proof_mod_decision_is_recorded()
     test_gate_doc_refs_90778e01_gains_are_retargeted()
     test_gate_doc_refs_2026_12_11_gains_are_retargeted()
+    test_gate_doc_refs_e2263d592_gain_is_retargeted()
     print('regression: PASS')
