@@ -26,6 +26,7 @@ Source: Extracted from gimple_codegen.py TypeLattice implementation and GNU-EXTE
 
 #### Floating Point
 - `__fp16` — IEEE 754 half-precision, rank 1
+- `__bf16` — bfloat16 (8-bit exponent, 7-bit mantissa, the `BFloat16` dtype), rank 1. It is tied with `__fp16` because the two are incomparable (neither is a widening of the other); a join of the two returns its left operand, the same as any tie. Mixed arithmetic between them needs an explicit cast in Mojo.
 - `float` — IEEE 754 single-precision, rank 2
 - `double` — IEEE 754 double-precision, rank 3
 
@@ -79,6 +80,7 @@ Complete mapping of Mojo types to C types for code generation.
 | Mojo Type | C Type | Rank |
 |-----------|--------|------|
 | Float16 | __fp16 | 1 |
+| BFloat16 | __bf16 | 1 |
 | Float32 | float | 2 |
 | Float | float | 2 |
 | Float64 | double | 3 |
@@ -184,7 +186,7 @@ _Bool (smallest)
 int8_t < int16_t < int32_t < int64_t (signed)
 uint8_t < uint16_t < uint32_t < uint64_t (unsigned)
   ↓
-__fp16 < float < double (largest)
+__fp16 = __bf16 < float < double (largest)
   ↓
 T * (any pointer type)
 ```
@@ -221,6 +223,7 @@ _UNSIGNED = {
 ```python
 _FLOAT = {
   '__fp16': 1,
+  '__bf16': 1,
   'float': 2,
   'double': 3,
 }

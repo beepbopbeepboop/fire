@@ -1240,7 +1240,7 @@ _SIGNED_INT_TRUE_DIV_TYPES = frozenset({'int', 'char', '_Bool', 'int8_t', 'int16
 # if so which" (abs, min, max) should not each re-spell the two sets.
 # `float` is a real C float here and `double` is this compiler's default
 # for a Python float, so both are in it.
-_SCALAR_FLOAT_TYPES = frozenset({'float', 'double', '__fp16'})
+_SCALAR_FLOAT_TYPES = frozenset({'float', 'double', '__fp16', '__bf16'})
 _CONTAINER_KIND_TYPES = frozenset({'MojoDict *', 'MojoList *', 'MojoSet *', 'MojoBytes *'})
 # The Mojo container types a module-level global is DECLARED with. Every one of
 # them is stored in the `_<mod>_globals` struct as a boxed `int64_t`, which is
@@ -2162,6 +2162,7 @@ _DTYPE_CTYPE = {
     'index': 'int64_t', 'uindex': 'uint64_t',
     'float16': '__fp16',
     'float32': 'float', 'float64': 'double',
+    'bfloat16': '__bf16',
 }
 
 #: Every C type above is a scalar-erased dtype value: a `SIMD[dtype, N]` of
@@ -2243,6 +2244,76 @@ def _simd_dtype_ctype(inner: str) -> str | None:
     return _dtype_token_ctype(parts[0].strip())
 
 
+def _mlir_bracket_pieces(inner: str) -> list | None:
+    """Split the argument list of a `__mlir_type[...]` bracket into
+    `('lit', text)` pieces (a backtick-quoted MLIR fragment) and
+    `('expr', text)` pieces (a Mojo expression interpolated between them).
+    None when the list is malformed."""
+    out = []
+    i, n = 0, len(inner)
+    while i < n:
+        c = inner[i]
+        if c in ' \t\n,':
+            i += 1
+            continue
+        if c == '`':
+            j = inner.find('`', i + 1)
+            if j < 0:
+                return None
+            out.append(('lit', inner[i + 1:j]))
+            i = j + 1
+            continue
+        j, depth = i, 0
+        while j < n:
+            ch = inner[j]
+            if ch in '([{':
+                depth += 1
+            elif ch in ')]}':
+                depth -= 1
+            elif ch == ',' and depth == 0:
+                break
+            j += 1
+        out.append(('expr', inner[i:j].strip()))
+        i = j
+    return out
+
+
+def _mlir_bracket_type_ctype(ann: str) -> str | None:
+    """The C type of a `__mlir_type[`...`]` bracket spelling — the form a
+    stdlib struct alias takes when it names an MLIR type from Mojo values:
+
+        comptime _mlir_type = __mlir_type[`!kgen.simd<`, Self.length._mlir_value,
+                                          `, `, Self.dtype._mlir_value, `>`]
+
+    `resolve_struct_aliases` folds a TYPE alias by substituting the instance's
+    type arguments into its text, so the field's annotation keeps this bracket
+    spelling and not the dotted `__mlir_type.<name>` form `_mojo_type` already
+    maps. Without this, the bracket spelling fell through to the `int64_t`
+    default and every float-returning intrinsic on the value (`__floor__`,
+    `__ceil__`, `__round__`) was typed as an integer (gcc: "invalid conversion
+    in gimple call"; bugs/CODEGEN_casesgen_sibling_build_error_line_flaky.md).
+
+    A `!kgen.simd<N, D>` is scalar-erased exactly as `SIMD[D, N]` is (one C
+    scalar whatever N), so its C type is the scalar C type of the element
+    dtype D. Returns None for any other MLIR spelling, or a dtype with no C
+    type here (the caller keeps its conservative fallback).
+    """
+    body = ann.strip()
+    if not (body.startswith('__mlir_type[') and body.endswith(']')):
+        return None
+    pieces = _mlir_bracket_pieces(body[len('__mlir_type['):-1])
+    if pieces is None:
+        return None
+    spelling = ''.join(v if k == 'lit' else '{}' for k, v in pieces)
+    exprs = [v for k, v in pieces if k == 'expr']
+    if spelling != '!kgen.simd<{}, {}>' or len(exprs) != 2:
+        return None
+    dtype = exprs[1]
+    if dtype.endswith('._mlir_value'):
+        dtype = dtype[:-len('._mlir_value')]
+    return _dtype_token_ctype(dtype)
+
+
 def _mojo_type(ann: str | type | None) -> str:
     if not ann:
         return 'int64_t'
@@ -2250,6 +2321,10 @@ def _mojo_type(ann: str | type | None) -> str:
         ann = ann.__name__
     if isinstance(ann, str) and ann.startswith('__mlir_type.'):
         c = mlir.type_to_c(ann[len('__mlir_type.'):])
+        if c is not None:
+            return c
+    if isinstance(ann, str) and ann.startswith('__mlir_type['):
+        c = _mlir_bracket_type_ctype(ann)
         if c is not None:
             return c
     if ' | ' in ann:

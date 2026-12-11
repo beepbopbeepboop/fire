@@ -219,3 +219,56 @@ measured yet.
    must produce no `error:` and no `skip ... simd.mojo`.
 3. Then re-run the cold sibling build 3x on fresh scratch caches to measure the
    flake, and delete this doc only if the `## Done when` clause holds.
+
+## Status (2026-12-11, round 3): bracket-form MLIR alias resolved; the return type is the remaining gap
+
+Landed this round (behaviour changed, quick tests pass):
+
+1. **`__mlir_type[...]` bracket spellings map to C.** `types._mlir_bracket_type_ctype`
+   reads `__mlir_type[`!kgen.simd<`, N, `, `, D, `>`]` and returns the scalar C
+   type of `D`, following the existing SIMD scalar erasure (one C scalar whatever N).
+2. **The alias folds into the field.** `comptime_fn._TYPE_MENTION_HEAD` now accepts
+   `__mlir_type` as a type head, so `resolve_struct_aliases` replaces the field's
+   `Self._mlir_type` with the bracket text. Measured in the kept instance C:
+   `int64_t _mlir_value;` became `__bf16 _mlir_value;` (before the fold it was
+   the bare alias and erased to int64_t).
+3. **bfloat16 has a C type.** `bfloat16` maps to `__bf16` in `_DTYPE_CTYPE`, and
+   `__bf16` joins the ir type lattice (`BF16`, `BASE_TYPES`, `RANKED_SPELLINGS`,
+   `BASE_WORDS`, `ranked`), `_SCALAR_FLOAT_TYPES`, `generated_dispatch._FLOAT` (rank 1,
+   tied with `__fp16`; the spec `doc/gimple-type-system.md` is updated and
+   `generated_dispatch.py`'s `_FLOAT` hunk matches the regenerated output).
+   `test_type_lattice_predicates.py` pins the new member.
+4. **Regression test:** `test_mlir_bracket_type.py` (fold + 8 annotation shapes).
+   Fails on the pre-round-3 snapshot (`HEAD`, `int64_t` for each shape and the fold
+   returns None), passes now.
+
+Still failing (measured, cold scratch `GMOJO_HOME`, `fire.py build` of a
+`SIMD[DType.bfloat16, 2]` `__floor__` repro): rc=0, 3 `error:` lines, 1
+`skip ... simd.mojo`, and the binary segfaults (the module is skipped).
+
+The three errors are now on the **return** type, not the field: the instance's
+`__floor__` is emitted `__GIMPLE int64_t SIMD_..._floor__(...)`, so
+`_t4 = __builtin_floor(_t3)` (where `_t3` is the `__bf16` field) is assigned to
+an `int64_t` temp. The `-> Self` return of a scalar-erased bfloat16 SIMD resolves
+to `int64_t`. Traced so far: `mojo/tsolve/lower.py:ret_ctype` maps a solved kind
+`'int'` (or anything not `float`/`struct`) to `int64_t`, and the solver's `struct`
+answer for `Self` of a SIMD instance goes through `gen._resolve_type` (not yet
+traced to where SIMD's struct kind is decided; `mojo/tsolve` has no SIMD mention).
+`emit_methods.py`'s scalar `__floor__` arm (`is_double`/`is_c_float`) does not
+apply because the receiver is a struct, not a scalar.
+
+### Next step (for the next round)
+
+1. Find where the `Self` return of `SIMD[.bfloat16, 2]` gets solver kind `int`
+   (start: `sol.ret_ctype` callers `emit_funcs.py:2909/3098/3187`; then the
+   `Self`/struct kind producer in `mojo/tsolve`). The right answer is the scalar
+   C type of the element dtype (`_simd_dtype_ctype`), the same answer the
+   `SIMD[...]` annotation path already gives (`types._mojo_type` `SIMD` arm).
+2. Quick test: `test_mlir_bracket_type.py` gains a `ret_ctype` shape, or a cold
+   build of the `SIMD[DType.bfloat16, 2]` `__floor__` repro with `GMOJO_HOME` scratch
+   must produce no `error:` and no `skip ... simd.mojo`.
+3. Then the flake measurement (cold sibling build 3x) and the Done-when clause.
+
+Not verified: the stdlib compile (`compile_stdlib.py`) and `build_stdlib_dylib.py`
+(integrator's job). The `__bf16` change reaches every `Scalar[DType.bfloat16]` and
+`SIMD[.bfloat16, N]` annotation, so the `skip` count must be compared before and after.

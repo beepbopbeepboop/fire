@@ -24,6 +24,7 @@ _UNSIGNED: dict = {
 
 _FLOAT: dict = {
     '__fp16': 1,
+    '__bf16': 1,
     'float': 2,
     'double': 3,
 }
