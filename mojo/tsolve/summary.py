@@ -14,6 +14,8 @@ Term ops (`Term.op`):
     slot    `name` (index as text), args [tuple]   one tuple slot
     narrow  `name` (class), `var`                  `n` inside `isinstance(n, C)`
     join    args                                   join of every argument
+    mul     args [l, r]                            `l * r`: repetition keeps the repeated
+                                                   operand's type, else the operands' join
     cont    `name` (list|set|dict|tuple), args     a container literal
     grow    `name` (append|add|extend|setitem),    a container's write: its new
             args [container var term, ...]         type is the flow's `dst`

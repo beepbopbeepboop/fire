@@ -18337,50 +18337,6 @@ def _gmp_collect_nested_call_shapes(self, _calls: dict, _copies: dict, _fn_by_na
                                        list(_nd.args or [])))
 
 
-def _gmp_infer_unannotated_function_returns(self, all_functions: list) -> None:
-    """Infer return types for every function left unannotated.
-
-    One pass of `gen_module_impl`, which calls this once."""
-    for s in all_functions:
-        if isinstance(s, FunctionDef) and not s.return_type:
-            # `_as_funcdef_node` — see the identical fix + comment at the
-            # other `for s in all_functions:` return-type-inference pass
-            # above: `all_functions` is a heterogeneous statement list, so
-            # `s`'s self-hosted element type is opaque int64_t regardless
-            # of the isinstance filter.
-            # The RAW node is kept for `record_inferred_return_type`'s
-            # identity test, which asks "does THIS unit define the name" by
-            # statement id.
-            _p23e_raw = s
-            s = _as_funcdef_node(s)
-            _saved_vt_23e = self.var_types
-            _scratch_mark_23e: int = self._scan_scratch_top
-            self.var_types = self._scratch_dict_copy(_saved_vt_23e)
-            # Index, don't unpack — see the identical fix + comment at the
-            # earlier return-type-inference pass above.
-            _p23e_params = s.params
-            for _p23ei in range(len(_p23e_params)):
-                pname = _as_str(_p23e_params[_p23ei][0])
-                ptype = _p23e_params[_p23ei][1]
-                bare = pname.lstrip('*')
-                if pname.startswith('*'):
-                    _var_put(self, bare, 'MojoList *')
-                elif _ann_absent(ptype):
-                    _var_put(self, bare, self._inferred_param_types.get(s.name, {}).get(bare)
-                                             or self._resolve_type(ptype))
-                else:
-                    _var_put(self, bare, self._param_ctype(pname, ptype, s))
-            inferred = self._infer_return_type(s.body, s)
-            if s.name == 'main' and gimple_ctypes.TypeLattice.is_void(inferred):
-                inferred = 'int64_t'
-            self.var_types = _saved_vt_23e
-            self._scan_scratch_top = _scratch_mark_23e
-            _pub2 = _ggf_dup.record_inferred_return_type(
-                self, _p23e_raw, s.name, inferred)
-            if _pub2 is not None:
-                self.func_return_types[s.name] = _pub2
-
-
 def _gmp_propagate_generator_returns(self, _ret_changed: bool, _ret_defs: list) -> None:
     """Propagate generator provenance through return values to a fixpoint.
 
@@ -18724,11 +18680,45 @@ def _gmp_collect_boxed_return_names(self, all_functions: list,
         if not isinstance(_st, StructDef):
             continue
         _sname = _as_str(_st.name)
-        for _m in _st.methods:
+        _moids_e = funcs_shared._struct_method_overload_ids(_st)
+        for _mi, _m in enumerate(_st.methods):
             if getattr(_m, 'return_type', None) is None:
                 _one(getattr(_m, 'body', None),
                      _sname + '_' + _as_str(_m.name), _sname, _va_names(_m),
                      _unann_names(_m))
+                # S3 `erased` (bugs/mid/GIR_type_solver.md): a method the solver answers
+                # `dyn` returns the tagged word. Decided HERE, before any call site or
+                # body is emitted, and named by its bare key so the call sites that
+                # read `_ret_may_hold_mixed` unbox it. An overload set keeps its
+                # measured answer (`_adopt_solver_refinement` is not asked for it).
+                if _mi < len(_moids_e) and not _moids_e[_mi] \
+                        and _ggf_dup.method_erased_word(self, _sname, _m):
+                    _ggf_dup._mark_erased_body(self, getattr(_m, 'body', None))
+                    _names.add(_sname + '_' + _as_str(_m.name))
+                    _ggf_dup._publish_erased_method_return(self, _sname, _as_str(_m.name))
+    # S3 `erased` for an IMPORTED class's methods (bugs/mid/GIR_type_solver.md, step 4). The
+    # definer decides its own methods in ITS pre-pass; a caller in another module reads
+    # the same answer here, from the solver (which is keyed by the definer's file) and the
+    # definer's own body measured in this instance. The call site names the method by its
+    # QUALIFIED C symbol (`emit_methods`' `mangled`), so that is the name recorded.
+    for _ist_name, _ihome in list((getattr(self, '_imported_struct_home', None) or {}).items()):
+        _hpath, _hsrc, _hstmts = self._parsed_import(_as_str(_ihome))
+        if not _hpath:
+            continue
+        _iname = _as_str(_ist_name)
+        for _hs in (_hstmts or []):
+            if not (isinstance(_hs, StructDef) and _as_str(_hs.name) == _iname):
+                continue
+            _hoids = funcs_shared._struct_method_overload_ids(_hs)
+            _hq = self._struct_method_qualifier(_iname)
+            for _mi, _m in enumerate(_hs.methods):
+                if (getattr(_m, 'return_type', None) is None and _mi < len(_hoids)
+                        and not _hoids[_mi]
+                        and _ggf_dup.method_erased_word(self, _iname, _m, path=_hpath)):
+                    _ggf_dup._mark_erased_body(self, getattr(_m, 'body', None))
+                    _names.add(_ggf_dup._struct_method_csym_static(
+                        _hq, _iname, _as_str(_m.name), ''))
+                    _ggf_dup._publish_erased_method_return(self, _iname, _as_str(_m.name))
     # Nested `def`s/lambdas this compile lifts into their own functions: the
     # same decision, recorded under the name the closure VALUE is created
     # with (`_ret_boxed_names`). The closure-creation and call-through-value
@@ -23527,19 +23517,32 @@ def gen_module_impl(self, stmts: list):
     # refuses it at compile time.
     _ret_mixed: set = set()
 
-    def _note_mixed_return(_mf_name, _mf_body):
+    def _note_mixed_return(_mf_name, _mf_body, _erasable=False):
         # The SAME entry point the definition emitter uses, overlays and all:
         # it records the mix in `_mixed_return_bodies` when (and only when) it widens the
         # return type, so a call site marked here and the definition emitting
         # there are answering one question.
         if funcs_shared.body_returns_mixed_word(self, _mf_body):
             _ret_mixed.add(_as_str(_mf_name))
+            return
+        # S3 `erased` (bugs/mid/GIR_type_solver.md): a free function the solver answers
+        # `dyn` returns the tagged word too. The definer decides the same thing in
+        # `emit_funcs._record_home_def_return_type`, so the call sites marked here agree.
+        if (_erasable and _mf_body is not None
+                and _ggf_dup._solver_erased_word(
+                    self, _as_str(_mf_name), self._infer_return_type(_mf_body))):
+            _ggf_dup._mark_erased_body(self, _mf_body)
+            _ret_mixed.add(_as_str(_mf_name))
 
     for _rf_name in _fn_by_name:
         _rf_fn = _fn_by_name[_rf_name]
         if getattr(_rf_fn, 'return_type', None) is not None:
             continue
-        _note_mixed_return(_rf_name, getattr(_rf_fn, 'body', None))
+        # An overload set keeps its measured answer (`emit_funcs._def_is_canonical`): only
+        # a single definition's bare name is its own, so only it can be erased.
+        _overloads = getattr(self, '_local_def_overloads', None) or {}
+        _note_mixed_return(_rf_name, getattr(_rf_fn, 'body', None),
+                           _erasable=not _overloads.get(_rf_name))
     for _gni in range(len(_gmi_src)):
         _note_mixed_return(_as_str(_gmi_lift[_gni]),
                            getattr(_gmi_def[_gni], 'body', None))
@@ -24535,8 +24538,6 @@ def gen_module_impl(self, stmts: list):
     except Exception:
         _stub_def_pts = {}
     _gmp_refuse_or_stub_generators(self, _async_gen, _async_only, _gen_only, _stub_def_pts)
-
-    _gmp_infer_unannotated_function_returns(self, all_functions)
 
     for s in all_functions:
         if isinstance(s, FunctionDef):

@@ -752,6 +752,68 @@ class TextArithmetic(unittest.TestCase):
         self.assertEqual(_ret({'main': 'def f(a: int, b: float):\n    return a + b\n'}, 'f'), 'float')
 
 
+class Repetition(unittest.TestCase):
+    """`x * n` where `x` is a str/list/tuple VARIABLE (not a literal): the result keeps the
+    repeated operand's type, whatever the multiplier is (it must be an int or the expression
+    raises) -- the solve-time form of `TextArithmetic`'s literal rule.
+
+    The summarizer joined the operands of every `*`, so `text * times` with `text` a str from
+    the call sites answered `dyn` (`join(str, int)`): the ERASED rows `params/04:repeat_text`
+    and `params/20:describe`/`wrap` in the S2 corpus report (bugs/mid/GIR_type_solver.md)."""
+
+    def test_a_str_variable_times_an_int_is_a_str(self):
+        # params/04_default_bool_flags.py `repeat_text`: the str arrives by call site,
+        # after the flow was first evaluated -- the answer waits, then resolves.
+        src = ('def repeat_text(text, times=1):\n'
+               '    out = text * times\n'
+               '    return out\n'
+               'def main():\n'
+               '    print(repeat_text("ab", 3))\n')
+        self.assertEqual(_ret({'main': src}, 'repeat_text'), 'str')
+
+    def test_str_times_int_annotated_is_a_str_either_way_round(self):
+        self.assertEqual(_ret({'main': 'def f(s: str, n: int):\n    return s * n\n'}, 'f'), 'str')
+        self.assertEqual(_ret({'main': 'def f(s: str, n: int):\n    return n * s\n'}, 'f'), 'str')
+
+    def test_a_parenthesised_str_sum_times_a_count_is_a_str(self):
+        # params/20_passthrough_helper.py `describe`: `(text + sep) * count`.
+        src = 'def describe(text: str, sep: str, count: int):\n    return (text + sep) * count\n'
+        self.assertEqual(_ret({'main': src}, 'describe'), 'str')
+
+    def test_a_str_times_an_unknown_multiplier_is_a_str(self):
+        # The determinate operand decides alone, as the literal rule already does
+        # (`'ab' * n`): any value the expression produces is a str.
+        self.assertEqual(_ret({'main': 'def f(s: str, n):\n    return s * n\n'}, 'f'), 'str')
+        self.assertEqual(_ret({'main': 'def f(s: str, b: bool):\n    return s * b\n'}, 'f'), 'str')
+
+    def test_a_list_times_an_int_is_the_same_list(self):
+        self.assertEqual(_ret({'main': 'def f(xs: list[int], n: int):\n    return xs * n\n'}, 'f'), 'list[int]')
+        self.assertEqual(_ret({'main': 'def f(xs: list[int], n: int):\n    return n * xs\n'}, 'f'), 'list[int]')
+
+    def test_a_tuple_times_an_int_is_a_list_of_its_slots(self):
+        # Repetition changes the arity by an unknown factor, so -- like a join of
+        # tuples of different arity -- the answer is the list of the joined slots.
+        src = 'def f(t: tuple[int, str], n: int):\n    return t * n\n'
+        self.assertEqual(_ret({'main': src}, 'f'), 'list[dyn]')
+
+    def test_augmented_repetition_keeps_the_str(self):
+        src = ('def rep(text, times=1):\n'
+               '    text *= times\n'
+               '    return text\n'
+               'def main():\n'
+               '    print(rep("ab", 2))\n')
+        self.assertEqual(_ret({'main': src}, 'rep'), 'str')
+
+    def test_numeric_multiplication_is_unchanged(self):
+        self.assertEqual(_ret({'main': 'def f(a: int, b: float):\n    return a * b\n'}, 'f'), 'float')
+        self.assertEqual(_ret({'main': 'def f(a: int, b: int):\n    return a * b\n'}, 'f'), 'int')
+
+    def test_an_unknown_repeated_operand_is_not_decided(self):
+        # Nothing proves either operand: the term waits, and the answer is declined
+        # (the unknown-joins-wait rule), not a guess.
+        self.assertIsNone(_ret({'main': 'def f(x, n):\n    return x * n\n'}, 'f'))
+
+
 class IntFloatPromotion(unittest.TestCase):
     """The two S2 shadow-report rows the lattice decision was reserved for
     (bugs/mid/GIR_type_solver.md Status 2026-12-08): the backend emits `double`
@@ -1125,7 +1187,7 @@ class AdoptRefinement(unittest.TestCase):
     def _adopt(self, answer, measured, annotated=False):
         from mojo.backend_gimple import emit_funcs
         gen = self._Gen(self._Sol(answer, annotated))
-        return emit_funcs._adopt_solver_refinement(gen, 'f', 'm', measured), gen._tsolve_ledger
+        return emit_funcs._adopt_solver_refinement(gen, 'f', 'm.f', measured), gen._tsolve_ledger
 
     def test_pointer_refines_boxed_word(self):
         got, ledger = self._adopt('char *', 'int64_t')
@@ -1143,6 +1205,264 @@ class AdoptRefinement(unittest.TestCase):
     def test_annotated_and_unsolved_keep_measured(self):
         self.assertEqual(self._adopt('char *', 'int64_t', annotated=True)[0], 'int64_t')
         self.assertEqual(self._adopt(None, 'int64_t')[0], 'int64_t')
+
+
+class MethodAdoption(unittest.TestCase):
+    """S3 for methods: a `refined` method return is taken from the solver, as a
+    free function's already is (`emit_funcs._gen_struct_method`). Built and run
+    through `fire.py build`, the way test_import_cycle_sigs.py does it.
+
+    `Cache.where` returns `self.path` (a `str` field) or `None`. The solver answers
+    `char *`; the backend's own inference boxes it to `int64_t`. Before the fix no
+    `adopted Cache.where` ledger line exists: the backend kept the boxed word."""
+
+    SOURCE = ('class Cache:\n'
+              '    def __init__(self, path):\n'
+              '        self.path = path\n'
+              '    def where(self, key):\n'
+              '        return self.path if key else None\n'
+              'def main():\n'
+              '    c = Cache("p")\n'
+              '    print(c.where(1))\n'
+              '    print(c.where(0))\n'
+              'main()\n')
+
+    def test_refined_method_return_is_adopted_and_output_matches_python(self):
+        import subprocess
+        import tempfile
+        here = os.path.dirname(os.path.abspath(__file__))
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, 'main.py')
+            with open(src, 'w') as f:
+                f.write(self.SOURCE)
+            expected = subprocess.run([sys.executable, 'main.py'], cwd=d,
+                                      capture_output=True, text=True)
+            ledger = os.path.join(d, 'ledger.txt')
+            env = dict(os.environ, FIRE_TSOLVE_LEDGER=ledger)
+            build = subprocess.run([sys.executable, os.path.join(here, 'fire.py'),
+                                    'build', '-o', 'prog', 'main.py'],
+                                   cwd=d, capture_output=True, text=True, env=env)
+            self.assertEqual(build.returncode, 0, build.stderr[-800:])
+            got = subprocess.run([os.path.join(d, 'prog')], capture_output=True, text=True)
+            self.assertEqual(got.stdout, expected.stdout)
+            with open(ledger) as f:
+                lines = f.read().splitlines()
+        self.assertIn('adopted Cache.where solver=char * measured=int64_t', lines)
+
+
+class ErasedAdoption(unittest.TestCase):
+    """S3 `erased`: a free function the solver answers `dyn` returns the tagged word.
+
+    `make_adder` returns a closure (the backend measures `MojoBoundMethod *`); the
+    solver's answer is the honest join `dyn`. It is reached through an import cycle,
+    where the solver's early decision froze the word for the back-edge. Before the
+    fix the definer kept its pointer and the ledger read `weak a.make_adder
+    early=int64_t measured=MojoBoundMethod *` (the solver lost a pointer the backend
+    knew, which the ledger treats as a miscompile risk). After it, the definer and the
+    early freeze both return the word, the return arm is boxed, and the ledger reads
+    `adopted a.make_adder solver=dyn`, with no `weak` line and the output matching
+    python.
+    """
+
+    FILES = {
+        'main.py': 'import a\nprint(a.run())\n',
+        'a.py': ('import b\n'
+                 'def make_adder(n):\n'
+                 '    def add(x):\n'
+                 '        return x + n\n'
+                 '    return add\n'
+                 'def run():\n'
+                 '    return b.use()\n'),
+        'b.py': ('import a\n'
+                 'def use():\n'
+                 '    add2 = a.make_adder(2)\n'
+                 '    return str(add2(3))\n'),
+    }
+
+    def test_erased_return_is_adopted_in_a_cycle_and_output_matches_python(self):
+        import subprocess
+        import tempfile
+        here = os.path.dirname(os.path.abspath(__file__))
+        with tempfile.TemporaryDirectory() as d:
+            for name, text in self.FILES.items():
+                with open(os.path.join(d, name), 'w') as f:
+                    f.write(text)
+            expected = subprocess.run([sys.executable, 'main.py'], cwd=d,
+                                      capture_output=True, text=True)
+            ledger = os.path.join(d, 'ledger.txt')
+            env = dict(os.environ, FIRE_TSOLVE_LEDGER=ledger)
+            build = subprocess.run([sys.executable, os.path.join(here, 'fire.py'),
+                                    'build', '-o', 'prog', 'main.py'],
+                                   cwd=d, capture_output=True, text=True, env=env)
+            self.assertEqual(build.returncode, 0, build.stderr[-800:])
+            got = subprocess.run([os.path.join(d, 'prog')], capture_output=True, text=True)
+            self.assertEqual(got.stdout, expected.stdout)
+            self.assertEqual(got.returncode, 0)
+            with open(ledger) as f:
+                lines = f.read().splitlines()
+        self.assertIn('adopted a.make_adder solver=dyn measured=MojoBoundMethod *', lines)
+        self.assertEqual([ln for ln in lines if ln.startswith(('weak', 'conflict'))], [])
+
+    def test_only_a_free_function_is_erased(self):
+        # The erased arm applies only where a body is given: a method passes its own body
+        # (`_gen_struct_method`), a caller that does not own one (or a protocol dunder, see
+        # `MethodErasable`) gets the measured answer.
+        from mojo.backend_gimple import emit_funcs
+
+        class _Ty:
+            kind = 'dyn'
+
+        class _Sol:
+            def knows(self, path, name):
+                return True
+            def is_annotated(self, path, name):
+                return False
+            def ret_sty(self, path, name):
+                return _Ty()
+            def ret_ctype(self, gen, path, name):
+                return 'int64_t'
+
+        class _Gen:
+            _tsolve = _Sol()
+            _current_filename = '/tmp/m.py'
+            _tsolve_logged = {}
+            _tsolve_ledger = []
+            _mixed_return_bodies = set()
+
+        gen = _Gen()
+        body = []
+        got = emit_funcs._adopt_solver_refinement(gen, 'f', 'm.f', 'MojoBoundMethod *')
+        self.assertEqual(got, 'MojoBoundMethod *')
+        self.assertEqual(gen._mixed_return_bodies, set())
+        got = emit_funcs._adopt_solver_refinement(gen, 'f', 'm.f', 'MojoBoundMethod *', body=body)
+        self.assertEqual(got, 'int64_t')
+        self.assertIn(emit_funcs.gimple_exprtypes._nid(body), gen._mixed_return_bodies)
+
+
+class MethodErasable(unittest.TestCase):
+    """S3 `erased` for methods: a named method is erasable; a protocol dunder is erasable
+    only where its operator lowering tags the result (`__getitem__`, see
+    `emit_funcs._ERASABLE_DUNDERS`). The rest keep their measured pointer: an operator that
+    reads the callee's measured type prints the word as an address (the corpus
+    `classes/25_getitem_method.py`, before `__getitem__` was audited)."""
+
+    def test_named_methods_and_getitem_are_erasable_other_dunders_are_not(self):
+        from mojo.backend_gimple import emit_funcs
+        self.assertTrue(emit_funcs.method_erasable('dequeue'))
+        self.assertTrue(emit_funcs.method_erasable('push'))
+        self.assertTrue(emit_funcs.method_erasable('__getitem__'))
+        self.assertFalse(emit_funcs.method_erasable('__len__'))
+        self.assertFalse(emit_funcs.method_erasable('__str__'))
+
+
+class ErasedMethodAdoption(unittest.TestCase):
+    """S3 `erased` for METHODS, across a module boundary (bugs/mid/GIR_type_solver.md).
+
+    `Queue.dequeue` returns a str on one arm and a value from a list the solver cannot
+    type on the other: the solver answers `dyn`, the backend measured `char *`. The
+    definer returns the tagged word (its arms boxed by kind) and the importer, which
+    calls the method through `q = a.Queue()`, must unbox and print it by its tag. Before
+    the change the definer kept its pointer, so no `adopted` line exists; after it the
+    ledger reads `adopted Queue.dequeue solver=dyn measured=char *`, with no `weak` or
+    `conflict` line, and the program's output equals python's.
+    """
+
+    FILES = {
+        'main.py': ('import a\n'
+                    'q = a.Queue()\n'
+                    'q.push("a")\n'
+                    'q.push("b")\n'
+                    'print(q.dequeue())\n'
+                    'print(q.dequeue())\n'
+                    'print(q.dequeue())\n'),
+        'a.py': ('class Queue:\n'
+                 '    def __init__(self):\n'
+                 '        self.items = []\n'
+                 '    def push(self, x):\n'
+                 '        self.items.append(x)\n'
+                 '    def dequeue(self):\n'
+                 '        if not self.items:\n'
+                 '            return "<empty>"\n'
+                 '        return self.items.pop(0)\n'),
+    }
+
+    def test_erased_method_is_adopted_across_modules_and_output_matches_python(self):
+        import subprocess
+        import tempfile
+        here = os.path.dirname(os.path.abspath(__file__))
+        with tempfile.TemporaryDirectory() as d:
+            for name, text in self.FILES.items():
+                with open(os.path.join(d, name), 'w') as f:
+                    f.write(text)
+            expected = subprocess.run([sys.executable, 'main.py'], cwd=d,
+                                      capture_output=True, text=True)
+            ledger = os.path.join(d, 'ledger.txt')
+            env = dict(os.environ, FIRE_TSOLVE_LEDGER=ledger)
+            build = subprocess.run([sys.executable, os.path.join(here, 'fire.py'),
+                                    'build', '-o', 'prog', 'main.py'],
+                                   cwd=d, capture_output=True, text=True, env=env)
+            self.assertEqual(build.returncode, 0, build.stderr[-800:])
+            got = subprocess.run([os.path.join(d, 'prog')], capture_output=True, text=True)
+            self.assertEqual(got.stdout, expected.stdout)
+            self.assertEqual(got.returncode, 0)
+            with open(ledger) as f:
+                lines = f.read().splitlines()
+        self.assertIn('adopted Queue.dequeue solver=dyn measured=char *', lines)
+        self.assertEqual([ln for ln in lines if ln.startswith(('weak', 'conflict'))], [])
+
+
+class ErasedGetitemAdoption(unittest.TestCase):
+    """S3 `erased` for `__getitem__` (bugs/mid/GIR_type_solver.md, corpus `classes/25_getitem_method`).
+
+    `Pair.__getitem__` returns a str on one arm and an int on the other: the solver answers
+    `dyn`, the backend measured `char *`. The definer returns the tagged word, and the
+    subscript read `p[0]` takes it as its ctype and is tagged, so `print` renders it by
+    its kind. Before the change the read was cast to the measured pointer and printed as
+    an address; after it the ledger reads `adopted Pair.__getitem__ solver=dyn measured=char *`
+    and the output equals python's.
+    """
+
+    SOURCE = ('class Pair:\n'
+              '    def __init__(self, first, second):\n'
+              '        self.first = first\n'
+              '        self.second = second\n'
+              '    def __getitem__(self, index):\n'
+              '        if index == 0:\n'
+              '            return self.first\n'
+              '        if index == 1:\n'
+              '            return self.second\n'
+              '        raise IndexError("pair index out of range")\n'
+              'p = Pair("left", 2)\n'
+              'print(p[0])\n'
+              'print(p[1])\n'
+              'print(p[0] == "left")\n'
+              'try:\n'
+              '    print(p[2])\n'
+              'except IndexError:\n'
+              '    print("caught")\n')
+
+    def test_erased_getitem_is_adopted_and_output_matches_python(self):
+        import subprocess
+        import tempfile
+        here = os.path.dirname(os.path.abspath(__file__))
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, 'main.py'), 'w') as f:
+                f.write(self.SOURCE)
+            expected = subprocess.run([sys.executable, 'main.py'], cwd=d,
+                                      capture_output=True, text=True)
+            ledger = os.path.join(d, 'ledger.txt')
+            env = dict(os.environ, FIRE_TSOLVE_LEDGER=ledger)
+            build = subprocess.run([sys.executable, os.path.join(here, 'fire.py'),
+                                    'build', '-o', 'prog', 'main.py'],
+                                   cwd=d, capture_output=True, text=True, env=env)
+            self.assertEqual(build.returncode, 0, build.stderr[-800:])
+            got = subprocess.run([os.path.join(d, 'prog')], capture_output=True, text=True)
+            self.assertEqual(got.stdout, expected.stdout)
+            self.assertEqual(got.returncode, 0)
+            with open(ledger) as f:
+                lines = f.read().splitlines()
+        self.assertIn('adopted Pair.__getitem__ solver=dyn measured=char *', lines)
+        self.assertEqual([ln for ln in lines if ln.startswith(('weak', 'conflict'))], [])
 
 
 def main():

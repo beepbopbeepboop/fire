@@ -145,6 +145,8 @@ class _Solver:
                     return sty.BOT
                 out = sty.join(out, v)
             return out
+        if op == 'mul':
+            return mul_of(self.ev(t.args[0]), self.ev(t.args[1]))
         if op == 'cont':
             return self.cont(t)
         if op == 'elem':
@@ -310,6 +312,45 @@ def _grown(x: sty.STy) -> sty.STy:
     if x.kind == 'bot':
         return sty.DYN
     return x
+
+
+def _repeated(t):
+    """The type `t * <int>` has when `t` is a repetition operand (str / list / tuple), else None.
+
+    A tuple repeated by an unknown factor changes arity, so -- like a join of tuples of
+    different arity -- it answers the list of its joined slots, not the tuple itself."""
+    if t.kind == 'str':
+        return sty.STR
+    if t.kind == 'list':
+        return t
+    if t.kind == 'tuple':
+        return sty.cap(sty.list_of(join_all(t.args)))
+    return None
+
+
+def mul_of(l, r):
+    """`l * r` (the `mul` term): repetition keeps the repeated operand's type.
+
+    Joining the operands -- what every arithmetic operator shared -- made `text * times` a
+    `dyn` (`join(str, int)`) whenever `text` was a str VARIABLE, though any value the
+    expression produces is a str (the multiplier must be an int or it raises): the ERASED
+    corpus rows `params/04:repeat_text` and `params/20:describe`/`wrap`. This is the
+    solve-time form of the literal rule in `summarize` (`'ab' * n` is a str), moved here
+    because only the solver knows a variable's kind. A determinate side decides alone (the
+    other operand may still be `bot`); with no determinate side a `bot` operand waits
+    (unknown joins wait), and anything else is the operands' join, numeric promotion
+    included."""
+    if r.kind == 'int' or r.kind == 'bool' or r.kind == 'bot':
+        rep = _repeated(l)
+        if rep is not None:
+            return rep
+    if l.kind == 'int' or l.kind == 'bool' or l.kind == 'bot':
+        rep = _repeated(r)
+        if rep is not None:
+            return rep
+    if l.kind == 'bot' or r.kind == 'bot':
+        return sty.BOT
+    return sty.join(l, r)
 
 
 def join_all(types: list) -> sty.STy:
