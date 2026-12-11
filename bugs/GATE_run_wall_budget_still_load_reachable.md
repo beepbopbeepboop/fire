@@ -390,3 +390,42 @@ Next step, unchanged: `test_formal_interop.py`, `test_formal_monomorph.py`,
 sites, each the same conversion plus its pin). The tree-wide pin still waits on
 the claimed `gimple*` / `formal-os` / `formal-admitted` / `formal-optional`
 files, which other lanes own.
+
+### Eighth round (2026-12-10): `test_formal_monomorph.py` (suite `formal-monomorph`)
+
+Landed:
+
+* `test_formal_monomorph.py`: its 3 child runs (the CPython reference and the
+  compiled image in `run_pair_case`, and the compiled image in the
+  instantiation-agreement row) now go through `exec_budget.run_captured` at the
+  default `RUN_CPU_BUDGET_S`. The local `RUN_TIMEOUT = 120` is gone (no importer
+  used it). Its 2 compiles keep `BUILD_TIMEOUT` (a compile is a wall budget on
+  purpose).
+* Pin `test_every_run_is_cpu_bounded`, first entry in `TESTS`, the same AST
+  walk as the other per-file pins. HEAD's file: `wall_timeout_lines` returns
+  `[207, 212, 1296]` (FAIL). This tree: `[]` (PASS).
+
+Measured (quick tests, `memslot --gb 8`, whole file):
+
+* HEAD's file: PASS=68 FAIL=4, peak 0.3 GB.
+* This tree: PASS=69 FAIL=4 (the extra PASS is the pin), peak 0.3 GB. The
+  four failures are the same four names with the same verdicts on HEAD:
+  `a package re-export attributes the demand to the defining module`,
+  `a bare call with a non-conforming struct is refused`,
+  `a constants-only module builds and its constants read back`, and
+  `a module called through its \`import … as\` alias loweres to that module`
+  (an x86_64 build refusal). They are codegen/refusal reds, not run timeouts,
+  and the conversion changed none of them. Pre-existing; not filed here.
+
+Caveat on sizing: the file's compiled images are small (each prints one line),
+so the default 10 s CPU budget was not measured per-suite on an idle box, as
+the Exact next step asks. Recorded so the next session that tightens it knows
+it was not measured.
+
+Tree-wide count after this round (`exec_budget.py --census --run-budget`):
+**334 run-budget sites in 157 files** (was 340 in 159 at the sixth round; the
+interop and monomorph conversions account for the difference).
+
+Next step, unchanged: `test_formal_returned_frame.py` and `test_formal_sweep.py`
+(each 3 named run sites, the same conversion plus its pin), then the claimed
+rows once their lanes land.
