@@ -52,7 +52,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 |---|---|---|
 | `bugs/FORMAL_bl_outside_range_in_image_callee.md` | `bl-outside-range in-image callee [me]` | a `bl` to an in-image helper outside the export's range is refused as "OUTSIDE this export's own range" |
 | `bugs/FORMAL_conditional_call_after_a_merge_is_falsely_refused.md` | `formal-conditional-call-after-a-merge [me]` | a call after an `if`/`else` MERGE is refused as "behind a CONDITIONAL" |
-| `bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1.md` | **unclaimed** | nested-walk frame carries are inline frame-step simps; name them per block (part 1 of 3) |
+| `bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1.md` | **unclaimed** | nested-walk frame carries are inline frame-step simps; name them per block (part 1 of 3) |
 | `bugs/hard/FORMAL_PEP750_tstring_proof_model.md` | **unclaimed** | PEP 750 t-strings — proof model lacks Template/Interpolation types |
 | `bugs/hard/FORMAL_arm64_instruction_coverage.md` | **unclaimed** | the scalar-FP step-table entries (70-79) had no right-hand side, so every block containing one was refused with a message that did not name it |
 | `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head.md` | **unclaimed** | `test_formal_eval_eq_mojo_bridge.py` is red on head (5 failures) |
