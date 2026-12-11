@@ -1397,6 +1397,7 @@ MojoBytes *mojo_bytes_new_lit(const char *data, int64_t len); /* copies `len` by
 int          mojo_list_contains_bytes(MojoList *l, MojoBytes *v);
 int64_t      mojo_list_count_bytes(MojoList *l, MojoBytes *v);
 MojoBytes *mojo_bytes_empty(void);
+void       mojo_bytes_free(MojoBytes *b);   /* a fresh temp nothing else references */
 MojoBytes *mojo_bytes_zeros(int64_t n);
 MojoBytes *mojo_bytes_from_list(MojoList *l);      /* list of ints 0-255 */
 MojoBytes *mojo_bytes_from_str(char *s, char *encoding, char *errors); /* 'utf-8'/'ascii' */

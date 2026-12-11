@@ -2653,6 +2653,12 @@ def owned_free_fn_for(gen, val: str, ctype: str) -> str:
     here so the choice is made in exactly one spot."""
     if gimple_ctypes.TypeLattice.is_list(ctype) and val in gen._owned_str_elem_vals:
         return 'mojo_list_free_owned_strs'
+    if gimple_ctypes.TypeLattice.is_bytes(ctype):
+        # A fresh MojoBytes is only ever a copy the lowering built for one
+        # consumer (`mojo_bytes_from_cstr` under `s.as_bytes()[i]`). It is
+        # deliberately NOT in `_owned_free_runtime_fn`: that table also feeds
+        # scope cleanup of owned locals, where a bytes value can be shared.
+        return 'mojo_bytes_free'
     if gimple_ctypes.TypeLattice.is_cstr(ctype):
         # Every producer that puts a `char *` in `_fresh_vals` allocates it:
         # `_FRESH_STRING_RETURNS` (each read off the runtime's own source), a

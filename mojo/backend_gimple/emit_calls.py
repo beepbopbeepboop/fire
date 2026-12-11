@@ -18391,9 +18391,15 @@ def _lower_subscript(gen, node: gimple_ctypes.SubscriptExpr) -> tuple[str, str]:
         _recv_t, _recv_v = gen.lower_expr(node.obj.func.obj)
         if gimple_ctypes.TypeLattice.is_cstr(_recv_t):
             _b = gen._rt_call('MojoBytes *', 'mojo_bytes_from_cstr', [_recv_v])
+            ginf.note_fresh_result(gen, _b)
             _it, _iv = gen.lower_expr(node.index)
             _idx64 = gen._new_val('int64_t', f"(int64_t) {_iv}")
             t = gen._rt_call('int64_t', 'mojo_bytes_get_checked', [_b, _idx64])
+            # The copy's only consumer is the read above, which returns a
+            # byte value and keeps neither the copy nor its buffer: free it
+            # behind the read (`free_fresh_read_operand` declines unless the
+            # node still produces the value and `_b` is still fresh).
+            ginf.free_fresh_read_operand(gen, node.obj, 'MojoBytes *', _b)
             return 'int64_t', t
 
     ot, ov = gen.lower_expr(node.obj)
