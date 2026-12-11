@@ -5931,6 +5931,65 @@ def _gmi_decorator_is_attr_identity(gen, dec, scope: dict) -> bool:
     return _gmh_attr_only_identity_param(_nested) != ''
 
 
+def _gmi_split_self_rebound_defs(stmts: list) -> list:
+    """Lower a def that is rebound by hand, in the same statement list, to the
+    shape a decorator already lowers to.
+
+        def step(x): ...
+        step = h.deco(step)          # `deco` applied by hand
+
+    is the same program as `@h.deco def step`, so it becomes
+
+        def step__undecorated(x): ...
+        step = step__undecorated
+        step = h.deco(step)
+
+    The def keeps its body under a suffixed name, and the global `step` holds
+    its value from the def on. Without the split the name `step` was both a
+    def (every call site resolved it to the def's C symbol, which is the
+    undecorated function) and a module global (the RHS read a `0` that was
+    never assigned), so the binary printed `8` where CPython prints `16`.
+
+    Narrow on purpose: only an UNDECORATED def, rebound by a plain assignment
+    at the same level whose value names the def (the decorator shape). Any
+    other rebinding is left alone, and a decorated def is already renamed by
+    the decorator rebinding. Returns `stmts` itself when nothing changes."""
+    _sr_list = stmts or []
+    _sr_out = []
+    _sr_changed = False
+    for _sr_i, _sr_s in enumerate(_sr_list):
+        if (isinstance(_sr_s, FunctionDef) and not _sr_s.decorators
+                and _gmi_def_rebound_by_its_value(_sr_s, _sr_list[_sr_i + 1:])):
+            _sr_changed = True
+            _sr_name = _as_str(_sr_s.name)
+            _sr_undec = _sr_name + '__undecorated'
+            _sr_head = copy.copy(_sr_s)
+            _sr_head.name = _sr_undec
+            _sr_out.append(_sr_head)
+            _sr_out.append(AssignStmt(
+                target=IdentExpr(_sr_name, line=_sr_s.line, col=_sr_s.col),
+                value=IdentExpr(_sr_undec, line=_sr_s.line, col=_sr_s.col),
+                line=_sr_s.line, col=_sr_s.col))
+        else:
+            _sr_out.append(_sr_s)
+    return _sr_out if _sr_changed else stmts
+
+
+def _gmi_def_rebound_by_its_value(fn, later: list) -> bool:
+    """True when a plain assignment in `later` rebinds `fn`'s name and its
+    value names that name (`step = h.deco(step)`): the hand-applied decorator
+    shape `_gmi_split_self_rebound_defs` lowers."""
+    _name = _as_str(fn.name)
+    for _t in later:
+        if not (isinstance(_t, AssignStmt) and isinstance(_t.target, IdentExpr)
+                and _as_str(_t.target.name) == _name):
+            continue
+        for _n in _walk_ast(_t.value):
+            if isinstance(_n, IdentExpr) and _as_str(_n.name) == _name:
+                return True
+    return False
+
+
 def _gmi_decorator_pass(self, stmts: list, outer_defs: dict, at_module: bool) -> list:
     """Return `stmts` with each `def` decorated by a same-module decorator
     REBOUND to the decoration's value, in source order, at every depth.
@@ -5961,6 +6020,17 @@ def _gmi_decorator_pass(self, stmts: list, outer_defs: dict, at_module: bool) ->
     before, because the stdlib uses them that way and they are not callables
     this module can see. Decorated methods of a class are not rewritten.
     """
+    stmts = _gmi_split_self_rebound_defs(stmts)
+    # Names this scope (and every enclosing one) binds by a plain assignment:
+    # a dotted decorator rooted at one of them (`@h.deco`, `h = Holder()`) is
+    # a method call on that object. Accumulated down the nesting and restored
+    # on the way out, so a sibling function never sees another's locals.
+    _gi_saved = self._gmi_instance_names
+    _gi_names = set(_gi_saved)
+    for _gi_s in stmts or []:
+        if isinstance(_gi_s, AssignStmt) and isinstance(_gi_s.target, IdentExpr):
+            _gi_names.add(_as_str(_gi_s.target.name))
+    self._gmi_instance_names = _gi_names
     _rb_scope = dict(outer_defs)
     _rb_defs = _gmi_scope_defs(stmts)
     _rb_scope.update({_rs.name: _rs for _rs in _rb_defs})
@@ -6006,7 +6076,9 @@ def _gmi_decorator_pass(self, stmts: list, outer_defs: dict, at_module: bool) ->
                                 f"module-level block, which the compiled path cannot rebind yet; it would "
                                 f"silently call the undecorated function (see "
                                 f"COMPILE_FAIL_decorator_application_dropped)")
-    return _gmi_rebind_block(self, stmts, _rb_scope, at_module)
+    _gi_out = _gmi_rebind_block(self, stmts, _rb_scope, at_module)
+    self._gmi_instance_names = _gi_saved
+    return _gi_out
 
 
 def _gmi_is_rebindable(gen, dec, scope: dict, def_name: str) -> bool:
@@ -6034,6 +6106,13 @@ def _gmi_is_rebindable(gen, dec, scope: dict, def_name: str) -> bool:
     # spelling was not rebindable and the decorator was silently left on the
     # def, so the binary called the UNDECORATED function.
     if len(_parts) > 1 and _parts[0] in _imported:
+        return True
+    # `@h.deco` — a method reached through a module-level object (`h =
+    # Holder()`). The decoration is the call `h.deco(f)`, which the method
+    # call machinery resolves like any other `h.deco(...)`. Before this the
+    # dotted spelling was left on the def, and the binary called the
+    # UNDECORATED function (`8` where CPython prints `16`).
+    if len(_parts) > 1 and _parts[0] in getattr(gen, '_gmi_instance_names', ()):
         return True
     return False
 
@@ -20076,6 +20155,7 @@ def gen_module_impl(self, stmts: list):
     _imported_names = set()
     _gmp_collect_imported_names(self, stmts, _imported_names)
     self._gmi_imported_names = _imported_names
+    self._gmi_instance_names = set()
     # Two `from M import X` of one name from different modules is an error at
     # module scope too (modular's import_ambiguous). Raised before anything is
     # lowered, with every conflict in the file gathered into the one message.
