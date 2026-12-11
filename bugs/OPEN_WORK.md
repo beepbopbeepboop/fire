@@ -65,7 +65,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part2.md` | `bug-formal-eval-eq-mojo-bridge-red-on-he-3` | record the `bigbody_proof` peak with its text fingerprint (part 2-part2 of 3, measurement) |
+| `bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part2.md` | `bug-formal-eval-eq-mojo-bridge-red-on-he-3` | record the `bigbody_proof` peak with its text fingerprint (part 2-part2 of 3, measurement) |
 | `bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3.md` | `bug-formal-eval-eq-mojo-bridge-red-on-he-9` | register `bigbody_proof` in `PROOF_MEMORY_MB` per the ceiling policy (part 2-part2 of 3, registration) |
 
 ### `formal/build` — 4 documents, 2 claimed
