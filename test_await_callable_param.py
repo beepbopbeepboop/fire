@@ -22,7 +22,6 @@ TypeError. The star-args case below therefore calls a callee whose arity
 matches its arguments, which is exactly the limitation's own boundary.
 """
 import os
-import subprocess
 import sys
 
 from build_config import find_gcc, find_gxx  # noqa: F401  (harness imports them)
@@ -34,7 +33,7 @@ from build_config import find_gcc, find_gxx  # noqa: F401  (harness imports them
 os.environ.setdefault('MOJO_CORO', 'cpp')
 
 from test_gimple_async_runner import _build_async_program
-from exec_budget import RUN_TIMEOUT_S
+from exec_budget import run_captured
 
 _PASS = 0
 _FAIL = 0
@@ -48,9 +47,7 @@ def _cpython_stdout(src: str) -> str:
     The compiled path treats a top-level `def main()` as the program
     ENTRYPOINT (it generates the C `main` that calls it), so the source has
     no `main()` call of its own; CPython needs one, appended here only."""
-    r = subprocess.run([sys.executable, '-c', src + "\nmain()\n"],
-                       capture_output=True, text=True,
-                       timeout=RUN_TIMEOUT_S)
+    r = run_captured([sys.executable, '-c', src + "\nmain()\n"])
     if r.returncode != 0:
         raise RuntimeError(f"CPython rejected the case: {r.stderr}")
     return r.stdout
@@ -63,7 +60,7 @@ def test_await_callable_stdout(name: str, src: str):
     try:
         want = _cpython_stdout(src)
         exe = _build_async_program(src)
-        p = subprocess.run([exe], capture_output=True, timeout=RUN_TIMEOUT_S)
+        p = run_captured([exe], text=False)
         got = p.stdout.decode()
         if got != want:
             print(f"FAIL  {name}: expected {want!r}, got {got!r} "

@@ -40,7 +40,7 @@ sys.path.insert(0, HERE)
 from build_config import find_gcc  # noqa: E402
 from build_stdlib_dylib import compile_module_to_c  # noqa: E402
 import mojo.middle.cross_module as cross_module  # noqa: E402
-from exec_budget import COMPILE_TIMEOUT_S, RUN_TIMEOUT_S  # noqa: E402
+from exec_budget import COMPILE_TIMEOUT_S, run_captured  # noqa: E402
 
 RUNTIME_DIR = os.path.join(HERE, 'runtime')
 RUNTIME_C = os.path.join(RUNTIME_DIR, 'fire_runtime.c')
@@ -129,8 +129,7 @@ def _cpython_stdout(td: str, entry: str) -> str:
     env = dict(os.environ)
     env['PYTHONPATH'] = td + (os.pathsep + env['PYTHONPATH']
                               if env.get('PYTHONPATH') else '')
-    r = subprocess.run([sys.executable, entry], capture_output=True, text=True,
-                       cwd=td, env=env, timeout=RUN_TIMEOUT_S)
+    r = run_captured([sys.executable, entry], cwd=td, env=env)
     assert r.returncode == 0, (r.returncode, r.stdout, r.stderr)
     return r.stdout
 
@@ -208,8 +207,7 @@ def _run_case(name: str, helper_src: str, main_src: str, want: str) -> None:
                            timeout=COMPILE_TIMEOUT_S)
         assert r.returncode == 0, (
             f'[{name}] link failed:\n{r.stderr[:2000]}')
-        r = subprocess.run([exe], capture_output=True, text=True,
-                           timeout=RUN_TIMEOUT_S)
+        r = run_captured([exe])
         assert r.returncode == 0, (name, r.returncode, r.stdout, r.stderr)
         assert r.stdout == want, (
             f'[{name}] the built program printed {r.stdout!r}; CPython '
