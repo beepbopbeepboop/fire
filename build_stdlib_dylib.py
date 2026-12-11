@@ -227,9 +227,14 @@ class _StagingDir:
         return False
 
 
-def _driver_targets(driver: str, arch: str) -> tuple:
-    """(works, why) — can `driver` emit an object FOR `arch`? Measured, not assumed."""
-    key = (driver, arch)
+def _driver_targets(driver: str, arch: str, extra: tuple = ()) -> tuple:
+    """(works, why) — can `driver` emit an object FOR `arch`? Measured, not assumed.
+
+    `extra` is any further flag the probed object must be compiled with (the
+    gimple driver's `-fgimple`): a driver that targets the arch but rejects that
+    flag does not work for the caller, and the probe says so."""
+    extra = tuple(extra)
+    key = (driver, arch, extra)
     if key in _driver_probe:
         return _driver_probe[key]
     result = (False, 'not probed')
@@ -243,7 +248,7 @@ def _driver_targets(driver: str, arch: str) -> tuple:
             out = os.path.join(wd, 'probe.o')
             with open(src, 'w') as f:
                 f.write(_PROBE_SRC)
-            proc = subprocess.run([driver, *arch_flags(arch), '-c', '-o', out, src],
+            proc = subprocess.run([driver, *extra, *arch_flags(arch), '-c', '-o', out, src],
                                   capture_output=True, text=True)
             if proc.returncode == 0 and os.path.exists(out):
                 made = arches_of(out)
@@ -341,16 +346,20 @@ def gimple_driver_for(arch: str, gcc: str = None) -> str:
     modules — the module object silently dropped. Refusing here, before any
     module compiles, is that bug's fix: the alternative producer is a GCC
     that can target `arch`, which `find_gcc()` would have to return.
+
+    The probe compiles with `-fgimple` as well as `-arch`: a driver that
+    targets the arch but rejects that flag (clang: "unknown argument:
+    '-fgimple'") cannot build a module object, whatever its arch.
     """
     arch = normalize_arch(arch)
     driver = gcc or find_gcc()
-    ok, why = _driver_targets(driver, arch)
+    ok, why = _driver_targets(driver, arch, extra=('-fgimple',))
     if not ok:
         raise ArchError(
             f"no gimple driver here can target {arch}: {driver} {why}; "
-            f"module objects need a GCC-family driver that targets {arch} "
-            f"(clang cannot compile their generated C), so a {arch} dylib "
-            f"built here would link without its module objects")
+            f"module objects need a GCC-family driver that accepts -fgimple "
+            f"and targets {arch} (clang cannot compile their generated C), so "
+            f"a {arch} dylib built here would link without its module objects")
     return driver
 
 
