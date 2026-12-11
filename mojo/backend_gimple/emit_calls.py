@@ -573,8 +573,17 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
                 f"{_name_s!r} in call to {fname_raw!r} is not yet supported")
         else:
             # Treat as int64_t-like scalar/pointer word.
-            _dct = _dv_pair[0]
-            _dcv = _dv_pair[1]
+            if _dflt_expr is None:
+                # No static default: the pad is the typed zero that
+                # `_null_default_pair` returns. Its ctype is computed here
+                # from `_pct`, not read back out of the untyped pair, whose
+                # element 0 the self-hosted build reads as the erased 0 (so
+                # `_ensure_local` declared `0 _tN` and emitted `(0)0`).
+                _dct = _as_str(_pct) if _is_pointer_ctype(_pct) else 'int'
+                _dcv = '0'
+            else:
+                _dct = _dv_pair[0]
+                _dcv = _dv_pair[1]
             if not gimple_ctypes.TypeLattice.is_word(_dct):
                 # The default may be a function VALUE, whose pair carries the
                 # bare `_funcptr_<sym>` global (see `_raw_gimple_operand`).
