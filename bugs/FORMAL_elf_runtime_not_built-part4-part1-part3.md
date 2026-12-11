@@ -97,7 +97,7 @@ A darwin run that prints SKIP does not close this part.
     - Stage D -- `DT_NEEDED` in the file: `formal/elf.py:497 build_elf`, `:908 elf_needed`
       (libc once, per part1's fix `0407006ea`), read back by `:935 dt_needed_names`.
       This program has the `mojo_strlen` extern, so `.dynamic` is written; the separate
-      no-externs deps-dropped case is bugs/FORMAL_elf_exe_deps_dropped_without_externs.md,
-      not this test.
+      no-externs deps-dropped case is fixed by e2263d592 (DT_NEEDED for an executable's
+      deps with no externs), not this test.
   - No decision is needed from anyone: any Linux runner (arm64 or x86_64 -- the ask
     follows the host) running the command above closes or localizes this part.
