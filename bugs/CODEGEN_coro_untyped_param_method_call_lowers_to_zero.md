@@ -62,3 +62,38 @@ for the protocol names.
 Found while landing the `async with` untyped-manager dispatch
 (`test_regress_codegen_async_with_untyped_manager_dispatch.py`), which had to use a
 typed receiver in its RUN source to avoid this.
+
+## Status (2026-12-11): partially fixed
+
+**Landed:** `_cpx_call_member` (`mojo/backend_gimple/cpp_core.py`) now resolves a
+method call on an UNTYPED PARAMETER receiver by its unique owner. The call
+lowers to `Owner_member((Owner *)(intptr_t)(h), ...)`, the same call a typed
+receiver lowers to, and the owner's struct layout is registered in
+`_cpp_param_struct_names`. Two cases that used to return `(int64_t)(0)` are now
+honest:
+
+- two or more compiled classes define the method: refused with a named reason;
+- the unique owner's method is a generator/async method: refused with a named
+  reason (it needs coroutine construction an untyped receiver cannot supply).
+
+Regression test: `test_regress_codegen_coro_untyped_param_method_call.py`
+(compile checks for the unique owner and the ambiguous refusal, plus a build-and-RUN
+against CPython with a body that prints from `Driver.make`, so skipping the call is
+visible). It fails before the fix (`_mg_acm_2 = (int64_t)(0);`, RUN output missing
+`make`) and passes after. `test_regress_codegen_async_with_untyped_manager_dispatch.py`
+and `test_gimple_cpp_core_arms.py` still pass.
+
+**Still open:** a receiver whose method has NO compiled owner in the module
+(`async def use(h): async with h.frobnicate(True): ...`) still lowers to
+`(int64_t)(0)` through the opaque-scalar stub below the new arm. Measured
+2026-12-11. The stub is shared with elided module-level locals such as
+`root_logger.addHandler(...)` (BACKLOG-CODEGEN), so the no-owner case cannot be
+changed without a decision.
+
+**Next step:** decide the no-owner rule for an untyped PARAMETER receiver:
+(a) refuse with a named reason, or (b) emit the runtime dynamic dispatch the
+ordinary GIMPLE path uses (`_mojo_dispatch_getattr` + `mojo_maybe_bound_call_N`,
+as `def plain(h): return h.make(True)` already lowers). Then run the stdlib
+compile before and after and compare the `skip`/`U` counts, because a refusal
+can turn a currently compiled generator into an unexpected failure. Restrict the
+change to `_cpp_param_names` receivers so elided module locals keep the stub.

@@ -5910,6 +5910,59 @@ def _cpx_call_member(gen, e) -> Ex:
             gimple_ctypes._debug_note('stubbed operation',
                         'generator-body .close() on opaque handle')
             return ex_text('0')
+    # An UNTYPED PARAMETER receiver (`async def use(h): h.make(True)`).
+    # Its declared ctype is the int64_t word, so the opaque-scalar stub
+    # below would answer `(int64_t)(0)`: a null object, silently, and an
+    # `async with` on it then runs __aenter__/__aexit__ against 0. Resolve
+    # the method by its UNIQUE OWNER -- the one compiled struct that defines
+    # `member` -- exactly as a typed receiver lowers (`Owner_member(...)`).
+    # Two or more owners are refused with the reason named, and so is an
+    # owner whose method is a generator/async method (it needs coroutine
+    # construction, which an untyped receiver cannot supply). Never a 0.
+    if (isinstance(e.func.obj, gimple_ctypes.IdentExpr)
+            and e.func.obj.name in (getattr(gen, '_cpp_param_names', None) or ())
+            and gen._cpp_declared is not None
+            and gimple_ctypes.TypeLattice.is_number_scalar(gen._cpp_declared.get(e.func.obj.name))):
+        _u_owners = sorted(_s for _s, _names in gen._struct_method_names.items()
+                           if e.func.member in _names)
+        if len(_u_owners) > 1:
+            raise gimple_exprtypes._UnsupportedGeneratorShape(
+                f"`{e.func.obj.name}.{e.func.member}(...)`: the receiver is an "
+                f"untyped parameter and {len(_u_owners)} compiled classes define "
+                f"`{e.func.member}` ({', '.join(_u_owners)}), so its owner is "
+                "ambiguous; refused rather than lowered to a null object")
+        if len(_u_owners) == 1:
+            _u_owner = _u_owners[0]
+            _u_async = gimple_exprtypes.resolve_async_method_api(
+                getattr(gen, '_async_api', {}) or {}, e.func.member, f"{_u_owner} *")
+            if (e.func.member in gen._struct_generator_method_names.get(_u_owner, ())
+                    or _u_async is not None):
+                raise gimple_exprtypes._UnsupportedGeneratorShape(
+                    f"`{e.func.obj.name}.{e.func.member}(...)`: the receiver is an "
+                    f"untyped parameter and its unique owner `{_u_owner}` defines "
+                    f"`{e.func.member}` as a generator/async method, which needs "
+                    "coroutine construction an untyped receiver cannot supply")
+            # The owner's struct layout must reach this .cpp unit, or the
+            # `Owner *` receiver cast and the call have no declared type.
+            # Same set a field-reached struct pointer registers in (see
+            # the `_cpp_param_struct_names` add for a field's pointer type).
+            gen._cpp_param_struct_names.add(_u_owner)
+            _u_args = [gen._cpp_expr(a) for a in e.args]
+            _u_sym = gen._struct_method_csym(_u_owner, e.func.member, '')
+            gen._cpp_struct_method_refs.add((_u_owner, e.func.member))
+            _cpp_note_dynamic_word_args(gen, _u_owner, e.func.member, e.args)
+            _u_bare = f"{_u_owner}_{gimple_ctypes._safe_name(e.func.member)}"
+            _u_packed = _cpp_variadic_method_call_args(
+                gen, e, _u_sym, _u_bare, f"{_u_owner}_{e.func.member}", _u_args)
+            if _u_packed is not None:
+                _u_args = _u_packed
+            else:
+                _u_args = _cpp_pad_struct_method_call_args(
+                    gen, _u_sym, _u_bare, _u_args)
+            if f"{_u_owner}_{e.func.member}" in gen._static_methods:
+                return _cpp_call_ex(_u_sym, list(_u_args))   # a staticmethod takes no receiver
+            _u_recv = f"({_u_owner} *)(intptr_t)({gen._cpp_expr(e.func.obj)})"
+            return _cpp_call_ex(_u_sym, [_u_recv] + list(_u_args))
     # A member call on a DECLARED local whose ctype is a plain
     # scalar (`root_logger = logging.getLogger()` — the module-
     # call elision already typed `root_logger` int64_t and
