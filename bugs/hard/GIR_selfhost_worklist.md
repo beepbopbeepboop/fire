@@ -3,7 +3,7 @@
 One line per failing class. Fix one, check it, delete the line. Delete this file when empty.
 Context: `GIR_selfhost_compiled_output_diverges.md`. Harness: `/tmp/gcdev/prog/cmp_one.sh`
 (MOJOC=binary), corpus `tools/pydiff_corpus`, 293 programs.
-Measured with mojoc45: 229 SAME, 63 DIFF, 1 crash (mojoc21 was 67/81/145).
+Measured with mojobisf (HEAD): 230 SAME, 62 DIFF, 1 crash (mojoc21 was 67/81/145).
 
 Open crashes:
 - containers/34 segfault (`mojo_set_sorted(NULL)` in typed except; descendant-list fix landed in source, still crashes: re-trace on mojoc31).
