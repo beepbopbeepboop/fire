@@ -12407,6 +12407,16 @@ def _rewrite_self_fields(fn, one_word: dict, structs_by_name: dict,
                                                 one_field)
                for name, one in one_word.items()}
     call_recv = _call_receivers(fn)
+    # A STORE target is not a read. `g().x = 1` names a field of a call's
+    # result, and collapsing that member to the call (`g()`) would turn the
+    # store into an assignment whose target is a call, which no emitter can
+    # store to: the arm64 emitter refused it with an AST type name. The
+    # call-base collapse below keeps a store target's member so the store
+    # reaches the member-target refusal, which names the base. A plain-name
+    # store (`p.x = 5` on a one-word local) is NOT affected: it collapses to
+    # the word the field IS, which is the store that is wanted.
+    store_targets = {id(s.target) for s in M.iter_nodes(body or [])
+                     if isinstance(s, F.AssignStmt)}
 
     def visit(n):
         if not isinstance(n, F.MemberExpr):
@@ -12455,6 +12465,8 @@ def _rewrite_self_fields(fn, one_word: dict, structs_by_name: dict,
                         raise CodegenError(M.sole_field_call_refusal(
                             _member_chain(n), st.name, ".".join(sole), _member_chain(n),
                             getattr(fn, "name", None)))
+                    if id(n) in store_targets:
+                        return n
                     return call_base
                 else:
                     return n
