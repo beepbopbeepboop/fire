@@ -869,6 +869,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_raise_not_implemented': ['void', 'char *'],
     'mojo_raise_overflow_error': ['void', 'char *'],
     'mojo_raise_type_error': ['void', 'char *'],
+    'mojo_raise_unexpected_keyword': ['void', 'char *', 'MojoDict *'],
     'mojo_raise_unicode_decode_error': ['void', 'char *'],
     'mojo_raise_unicode_encode_error': ['void', 'char *'],
     'mojo_raise_unpack_error': ['void', 'int64_t', 'int64_t', 'int'],
