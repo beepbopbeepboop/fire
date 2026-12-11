@@ -27,7 +27,7 @@ from heap import list_alloc, list_len, list_get, list_append, heap_free
 
 # ── Formal heap list replacements for gimple runtime functions ─────────────
 
-@admitted("the length of the formal heap list is the 64-bit count word at byte offset 0 of the blob")
+@admitted("mojo_list_len formal replacement")
 def mojo_list_len(ptr: Pointer[UInt8]) -> Int:
     """Get length of formal heap list.
     
@@ -38,7 +38,7 @@ def mojo_list_len(ptr: Pointer[UInt8]) -> Int:
     return list_len(ptr)
 
 
-@admitted("element index is the 64-bit word at byte offset 8 plus 8 times index of the blob")
+@admitted("mojo_list_get formal replacement")
 def mojo_list_get(ptr: Pointer[UInt8], index: Int) -> Int:
     """Get element from formal heap list.
     
@@ -47,7 +47,7 @@ def mojo_list_get(ptr: Pointer[UInt8], index: Int) -> Int:
     return list_get(ptr, index)
 
 
-@admitted("value is stored at the element slot named by the count word, and the count word is incremented by one")
+@admitted("mojo_list_append formal replacement")
 def mojo_list_append(ptr: Pointer[UInt8], value: Int) -> Int:
     """Append to formal heap list.
     
@@ -56,7 +56,7 @@ def mojo_list_append(ptr: Pointer[UInt8], value: Int) -> Int:
     return list_append(ptr, value)
 
 
-@admitted("a blob of 8 plus 8 times capacity bytes whose count word at byte offset 0 is 0")
+@admitted("mojo_list_alloc formal replacement")
 def mojo_list_alloc(capacity: Int) -> Pointer[UInt8]:
     """Allocate new formal heap list.
     
@@ -65,7 +65,7 @@ def mojo_list_alloc(capacity: Int) -> Pointer[UInt8]:
     return list_alloc(capacity)
 
 
-@admitted("the blob is deallocated through libc free, and this answers 0")
+@admitted("mojo_list_free formal replacement")
 def mojo_list_free(ptr: Pointer[UInt8]) -> Int:
     """Free formal heap list.
     
@@ -76,7 +76,7 @@ def mojo_list_free(ptr: Pointer[UInt8]) -> Int:
 
 # ── Additional helpers ─────────────────────────────────────────────────────
 
-@admitted("the blob stores no capacity word, so this answers the sentinel -1")
+@admitted("mojo_list_capacity formal replacement")
 def mojo_list_capacity(ptr: Pointer[UInt8]) -> Int:
     """Get capacity of formal heap list."""
     # Formal heap list layout: [count_ptr][elements_ptr]
@@ -86,7 +86,7 @@ def mojo_list_capacity(ptr: Pointer[UInt8]) -> Int:
     return -1
 
 
-@admitted("the 64-bit count word at byte offset 0 is set to 0, and this answers 0")
+@admitted("mojo_list_clear formal replacement")
 def mojo_list_clear(ptr: Pointer[UInt8]) -> Int:
     """Clear formal heap list (set count to 0)."""
     var count_ptr = _ptr_to_int_ptr(ptr)
@@ -94,7 +94,7 @@ def mojo_list_clear(ptr: Pointer[UInt8]) -> Int:
     return 0
 
 
-@admitted("the same address, read as 64-bit signed integer words")
+@admitted("pointer to int pointer")
 def _ptr_to_int_ptr(ptr: Pointer[UInt8]) -> Pointer[Int]:
     """Convert Pointer[UInt8] to Pointer[Int]."""
     return _admitted("_ptr_to_int_ptr")

@@ -5,7 +5,7 @@ SPLIT: GIR_selfhost_worklist-part1, GIR_selfhost_worklist-part2, GIR_selfhost_wo
 One line per failing class. Fix one, check it, delete the line. Delete this file when empty.
 Context: `GIR_selfhost_compiled_output_diverges.md`. Harness: `/tmp/gcdev/prog/cmp_one.sh`
 (MOJOC=binary), corpus `tools/pydiff_corpus`, 293 programs.
-Measured with mojoc69 (HEAD, 2026-12-11, after merging master's large GIR changes): 174 SAME, 112 DIFF, 7 crashes of 293 (mojoc51 before that merge was 232/60/1; mojoc68 right after it 126 SAME, 97 crashes). Recovered since the merge: gcc prototype conflicts (annotate returns of cross-module callees; pass defaults positionally), `ownership_check._check_stmt` typed tuple read, `_reset_func` now clears `_literal_arg_nodes` (stale temp names mis-boxed `"for"` varargs). Open: 112 DIFF (funcs 24, containers 23, params 18, flow 16, min 12, classes 11, strings 8), mostly `_tN` temp drift — e.g. classes/03: the CPython path emits `mojo_box_none()` twice for `self.session = None` (an extra `_t3`), the compiled binary once — and crashes flow/22, min/fs_pct, strings/11, strings/12 (IndexError), flow/33, params/30 (segv), params/41 (needs `_mojo_dflt_` cell, patches/c4.md).
+Measured with mojoc51 (HEAD): 232 SAME, 60 DIFF, 1 crash (mojoc21 was 67/81/145).
 
 Open crashes:
 - containers/34 segfault (`mojo_set_sorted(NULL)` in typed except; descendant-list fix landed in source, still crashes: re-trace on mojoc31).

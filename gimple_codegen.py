@@ -11,7 +11,7 @@ import sys
 import hashlib
 import dataclasses
 
-from mojo.ir.instr import Instr, Ex
+from mojo.ir.instr import Instr
 
 from fire_compiler import (
     IntLiteral, FloatLiteral, StringLiteral, TstringLiteral, BoolLiteral,
@@ -5597,10 +5597,10 @@ class GimpleGen:
     def _default_expr_to_pair(self, _dflt, cxx: bool = False, param_ctype=None) -> tuple:
         return ggc._default_expr_to_pair(self, _dflt, cxx=cxx, param_ctype=param_ctype)
 
-    def _pack_kwargs_slot_call(self, fname, fname_raw, arg_pairs, kwarg_dict: dict, call_has_spread: bool = False, kwarg_exprs=None):
+    def _pack_kwargs_slot_call(self, fname, fname_raw, arg_pairs, kwarg_dict: dict, call_has_spread=False, kwarg_exprs=None):
         return ggc._pack_kwargs_slot_call(self, fname, fname_raw, arg_pairs, kwarg_dict, call_has_spread, kwarg_exprs)
 
-    def _pack_vararg_trailing_params(self, fname, fname_raw, arg_pairs, kwarg_dict: dict, call_has_spread: bool = False):
+    def _pack_vararg_trailing_params(self, fname, fname_raw, arg_pairs, kwarg_dict: dict, call_has_spread=False):
         return ggc._pack_vararg_trailing_params(self, fname, fname_raw, arg_pairs, kwarg_dict, call_has_spread)
 
     def _expand_sole_spread_into_fixed_slots(self, node: CallExpr, fname, fname_raw, arg_pairs, expected_params, arg_kinds):
@@ -6404,13 +6404,13 @@ class GimpleGen:
         return gcc_._cpp_short_circuit_bool(self, node)
     def _cpp_in_link(self, a: str, a_node, b: str, b_node, negate: bool) -> str:
         return gcc_._cpp_in_link(self, a, a_node, b, b_node, negate)
-    def _cpp_try_kwargs_forward_call(self, e) -> Ex:
+    def _cpp_try_kwargs_forward_call(self, e):
         return gcc_._cpp_try_kwargs_forward_call(self, e)
     def _cpp_try_unpack_call(self, e):
         return gcc_._cpp_try_unpack_call(self, e)
     def _cpp_expr(self, e) -> str:
         return gcc_._cpp_expr(self, e)
-    def _cpp_expr_ex(self, e) -> Ex:
+    def _cpp_expr_ex(self, e):
         return gcc_._cpp_expr_ex(self, e)
     def _cpp_yield_tuple(self, tup: 'TupleExpr', declared: dict, indent: str) -> list[Instr]:
         return gcc_._cpp_yield_tuple(self, tup, declared, indent)
@@ -6712,7 +6712,7 @@ class GimpleGen:
         return ginf._stringify_value(self, et, ev, enode)
     def _apply_fstring_spec(self, part_val: str, spec: str) -> str:
         return ginf._apply_fstring_spec(self, part_val, spec)
-    def _subst_in_value(self, v, mapping: dict) -> int:
+    def _subst_in_value(self, v, mapping: dict):
         return ginf._subst_in_value(self, v, mapping)
     def _is_known_field(self, member: str) -> bool:
         return ginf._is_known_field(self, member)
@@ -6868,7 +6868,7 @@ class GimpleGen:
         return grsl._locally_bound_names(self, body, params)
     def _module_candidate_paths(self, module_name: str) -> list:
         return grsl._module_candidate_paths(self, module_name)
-    def _home_def_return_type_of(self, qualifier: str, bare_name: str) -> str:
+    def _home_def_return_type_of(self, qualifier: str, bare_name: str):
         # The defining unit's return ctype, or the solver's early answer (see
         # emit_funcs._home_def_return_type). Readers outside emit_funcs use this.
         return gfn._home_def_return_type(self, qualifier, bare_name)
@@ -7060,7 +7060,7 @@ class GimpleGen:
         return grsl._type_expr_to_ann(self, node)
     def _static_generic_return_ctype(self, func_name: str) -> str | None:
         return grsl._static_generic_return_ctype(self, func_name)
-    def _elaborate_generic_call(self, node: CallExpr) -> tuple:
+    def _elaborate_generic_call(self, node: CallExpr):
         return grsl._elaborate_generic_call(self, node)
     def _refine_generic_return_type(self, info: dict, module_src: str, g: str, mangled_type_args: list, arg_count: int, materialize=None) -> None:
         return grsl._refine_generic_return_type(self, info, module_src, g, mangled_type_args, arg_count, materialize=materialize)
@@ -7068,7 +7068,7 @@ class GimpleGen:
         return grsl._ensure_generic_struct(self, base_name, type_args)
     def _materialize_generic_struct_mentions(self, ann: str) -> str:
         return grsl._materialize_generic_struct_mentions(self, ann)
-    def _elaborate_generic_struct_call(self, node: CallExpr) -> tuple:
+    def _elaborate_generic_struct_call(self, node: CallExpr):
         return grsl._elaborate_generic_struct_call(self, node)
     def _emit_generic_instantiation(self, info, arg_pairs, span_proofs=None):
         return grsl._emit_generic_instantiation(self, info, arg_pairs,

@@ -576,7 +576,7 @@ def _first_unbound_type_param(params, supplied, defaults):
     return None
 
 
-def unbound_type_parameter(template_src: str, type_args) -> str:
+def unbound_type_parameter(template_src: str, type_args):
     """The first bracket parameter a call's EXPLICIT `type_args` leaves
     unbound and cannot fill from a default, or None when the bracket is
     complete enough to instantiate.
@@ -700,7 +700,7 @@ def _deduce_prefix_from_rest(template_src: str, params, supplied, k: int):
     return [deduced[p] for p in params[:k]] + list(supplied)
 
 
-def bind_type_args(template_src: str, type_args, full_prefix: bool = False) -> dict:
+def bind_type_args(template_src: str, type_args, *, full_prefix: bool = False):
     """{param: concrete} for a template's bracket parameters, filling any the
     caller did not supply from their DEFAULT (`type_param_defaults`). None when
     a parameter is missing and has no provable default, or when the template has
@@ -1415,7 +1415,7 @@ def _trait_method_requirements(trait_def, struct_name, methods_by_name,
                 return
 
 
-def check_conformance(module_src: str, type_name: str, trait_name: str) -> tuple:
+def check_conformance(module_src: str, type_name: str, trait_name: str):
     """Does concrete `type_name` satisfy `trait_name`? Returns (ok, missing)."""
     trait_base, trait_args = _split_base_type_args(trait_name)
     trait_def = _extract_trait_def(module_src, trait_base)
@@ -3760,7 +3760,7 @@ def _infer_binding(template_src: str, arg_ctypes, arg_mojo_types=None) -> dict:
     return binding
 
 
-def infer_type_args(template_src: str, arg_ctypes, arg_mojo_types=None) -> list:
+def infer_type_args(template_src: str, arg_ctypes, arg_mojo_types=None):
     """Infer a generic's type args from the C types of its call arguments. For
     each type parameter that appears in a parameter's type ANNOTATION, bind it
     to the Mojo type of the matching argument (`_unify_param_ann` says which
@@ -3776,7 +3776,7 @@ def infer_type_args(template_src: str, arg_ctypes, arg_mojo_types=None) -> list:
 
 
 def complete_explicit_type_args(template_src: str, explicit_args, arg_ctypes,
-                                arg_mojo_types=None) -> list:
+                                arg_mojo_types=None):
     """The full ordered type args for a call that writes an EXPLICIT bracket.
 
     Without a `//` separator the explicit list is the whole list, and it is

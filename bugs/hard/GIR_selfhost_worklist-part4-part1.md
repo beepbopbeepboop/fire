@@ -1,5 +1,4 @@
-SPLIT: GIR_selfhost_worklist-part4-part1-part1 (landed: emit_infra/emit_methods writers routed through `mark_runtime_kinded_container`, doc deleted), GIR_selfhost_worklist-part4-part1-part3 (landed: `_lower_binary_tail` concat arms routed through the helper, doc deleted)
-(part1-part2, the `emit_calls.py` sites, landed 2026-12-11; its doc was deleted with the fix)
+SPLIT: GIR_selfhost_worklist-part4-part1-part1 (landed: emit_infra/emit_methods writers routed through `mark_runtime_kinded_container`, doc deleted), GIR_selfhost_worklist-part4-part1-part2, GIR_selfhost_worklist-part4-part1-part3
 
 # GIR self-host worklist part 4, part 1: list-literal `_RuntimeKinded` tag must survive compilation (strings/17)
 
@@ -94,24 +93,10 @@ It fails (not skips) when `SELFHOST_OUT` is unset.
   `mark_runtime_kinded_container`. Same three writes in the same order, so generated C is
   unchanged by construction. Pinned by `test_comprehension_append_uses_the_helper` (failed on
   the prior tree, passes now). `test_gimple_list_repr_precedence.py` and the `--pins` run pass.
-- **2026-12-11, landed (part1-part2):** all seven open-coded pairs in
-  `mojo/backend_gimple/emit_calls.py` now call `ginf.mark_runtime_kinded_container(gen, X)`; the
-  file has no `_RuntimeKinded` writer left. Each site was checked for the helper's extra
-  `_word_mark_slot_kinds`: four of them (`_ch` in the `itertools.chain` arm, `_res` in
-  `fnmatch.filter`, `res` in the mixed-word element append, `t` on a runtime-kinded return)
-  already called it on the same name, and the three runtime-kind leaves of `_slice_slot_kinds`
-  reach the mark through their ONLY caller, `_lower_slice`, which marks the slice result
-  slot-kinded just before calling it -- so the conversion adds no flag at any site and generated
-  C is unchanged by construction. Pinned by `test_gir_selfhost_worklist_part4_part4.py` (it now
-  requires zero writers AND exactly seven helper calls in `emit_calls.py`; it failed on the
-  prior tree), plus two compiled-vs-CPython slice cases in
-  `test_container_subscript_static_kinds.py` (`slice_runtime_kinded`, `slice_runtime_kinded_step`).
 - Still left: the tuple sites in `_lower_tuple_literal` (~13054, ~13065, ~13082), which belong
   to part 2. The `emit_calls.py` / `emit_exprs.py` (~8682, ~9485) / `emit_infra.py` (~342, ~8536)
-  open-coded pairs are not list-literal producers and are not in this part; the `emit_calls.py`
-  seven moved to the helper in part1-part2 (2026-12-11), the `emit_infra.py` / `emit_methods.py`
-  ones in part1-part1, and the `emit_exprs.py` `_lower_binary_tail` concat arms in
-  part1-part3 -- all three sibling parts have now landed and their docs are deleted.
+  open-coded pairs are not list-literal producers and are not in this part; they can move to
+  the helper in a later consolidation.
 - **Still open (Done-when):** the probe `strings/17_str_repr_bool_none` `identical` check and the
   `.ci` `mojo_repr_list_kinds (` assertion need a built self-host dir (`SELFHOST_OUT`). Not run
   by the worker (heavy); the integrator runs `test_gir_selfhost_worklist_part4_part1.py` after

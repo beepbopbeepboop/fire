@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Done-when test for bugs/hard/GIR_selfhost_worklist-part5.md: the self-hosted binary's repr of a NUL string.
+"""Done-when test for bugs/mid/GIR_selfhost_worklist-part5.md: the self-hosted binary's repr of a NUL string.
 
 The doc's acceptance #1 is that `strings/18_repr_string_quotes.py` is OK under
 the SELF-HOSTED binary. That needs a built self-host (`tools/selfhost_probe.py

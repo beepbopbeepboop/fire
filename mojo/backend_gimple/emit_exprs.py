@@ -8252,43 +8252,6 @@ def _lbt_int_float_cmp(gen, op: str, lt: str, lv: str, rt: str, rv: str) -> tupl
     return '_Bool', _t
 
 
-def _lower_list_repeat(gen, left_node, lv: str, rv: str) -> tuple[str, str]:
-    """List repetition (`[0] * n`, `xs[0:2] * 3`): the MojoList * * int arm
-    of _lower_binary_tail, moved out of that giant function (GIR stage 6).
-
-    `_lower_binary_tail` tests the condition and calls this."""
-    cnt = gen._cast('int64_t', f"{rv}")
-    # Freshness is decided BEFORE the repeat is emitted, on the operand the
-    # repeat actually reads (`lv`). `mojo_list_repeat` copies the operand's
-    # ELEMENTS into a new list and keeps neither its shell nor its slot
-    # buffer, so a fresh operand (`xs[0:2] * 3`) is dead once it returns and
-    # its shell is freed right after the call. An operand that OWNS its
-    # element strings (`s.split(",") * 3`) is never freed here: the result
-    # shares those strings, and the owned-strings free would release them.
-    _free_op = gen._is_fresh_container_operand(left_node, lv) and lv not in gen._owned_str_elem_vals
-    t = gen._call_expr('MojoList *', 'mojo_list_repeat', [('MojoList *', lv), ('int64_t', cnt)])
-    if _free_op:
-        gen._free_fresh_container(lv, 'MojoList *')
-    # The repeat copies the source's ELEMENTS, so the result's element
-    # type is the source's — but the result is a FRESH temp, and every
-    # consumer keys element type off the value name. Without this copy
-    # `[0.0] * n` produced an untyped list: a field assigned that
-    # recorded no element type (emit_stmts' self.<f> = <list>
-    # propagation keys on `_elem_types[v]`), so a later
-    # `for g in self.field:` bound `g` as int64_t and read the doubles'
-    # raw IEEE-754 bits as integers — silently wrong, exit 0 (real:
-    # g*g in an accumulator over such a field). It is also what makes
-    # `mojo_list_get_double` vs `mojo_list_get_int` pick correctly on
-    # every later subscript/iteration of the repeated list.
-    if lv in gen._elem_types:
-        _elem_put(gen, t, gen._elem_types[lv])
-    if lv in gen._nested_elem_types:
-        gen._nested_elem_types[t] = gen._nested_elem_types[lv]
-    if lv in gen._dict_val_types:
-        gen._dict_val_types[t] = gen._dict_val_types[lv]
-    return 'MojoList *', t
-
-
 def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
                         right_node, rt: str, rv: str) -> tuple[str, str]:
     """The rest of BinaryOp lowering once both operands are already
@@ -9055,7 +9018,36 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
 
     # MojoList * * int → list repetition (e.g., [0] * n)
     if op == '*' and gimple_ctypes.TypeLattice.is_list(lt) and (gimple_ctypes.TypeLattice.is_int_word(rt) or gimple_ctypes.TypeLattice.is_uword(rt)):
-        return _lower_list_repeat(gen, left_node, lv, rv)
+        cnt = gen._cast('int64_t', f"{rv}")
+        # Freshness is decided BEFORE the repeat is emitted, on the operand the
+        # repeat actually reads (`lv`). `mojo_list_repeat` copies the operand's
+        # ELEMENTS into a new list and keeps neither its shell nor its slot
+        # buffer, so a fresh operand (`xs[0:2] * 3`) is dead once it returns and
+        # its shell is freed right after the call. An operand that OWNS its
+        # element strings (`s.split(",") * 3`) is never freed here: the result
+        # shares those strings, and the owned-strings free would release them.
+        _free_op = gen._is_fresh_container_operand(left_node, lv) and lv not in gen._owned_str_elem_vals
+        t = gen._call_expr('MojoList *', 'mojo_list_repeat', [('MojoList *', lv), ('int64_t', cnt)])
+        if _free_op:
+            gen._free_fresh_container(lv, 'MojoList *')
+        # The repeat copies the source's ELEMENTS, so the result's element
+        # type is the source's — but the result is a FRESH temp, and every
+        # consumer keys element type off the value name. Without this copy
+        # `[0.0] * n` produced an untyped list: a field assigned that
+        # recorded no element type (emit_stmts' self.<f> = <list>
+        # propagation keys on `_elem_types[v]`), so a later
+        # `for g in self.field:` bound `g` as int64_t and read the doubles'
+        # raw IEEE-754 bits as integers — silently wrong, exit 0 (real:
+        # g*g in an accumulator over such a field). It is also what makes
+        # `mojo_list_get_double` vs `mojo_list_get_int` pick correctly on
+        # every later subscript/iteration of the repeated list.
+        if lv in gen._elem_types:
+            _elem_put(gen, t, gen._elem_types[lv])
+        if lv in gen._nested_elem_types:
+            gen._nested_elem_types[t] = gen._nested_elem_types[lv]
+        if lv in gen._dict_val_types:
+            gen._dict_val_types[t] = gen._dict_val_types[lv]
+        return 'MojoList *', t
 
     # MojoBytes + MojoBytes → concat ; MojoBytes * int → repeat
     if op == '+' and gimple_ctypes.TypeLattice.is_bytes(lt) and gimple_ctypes.TypeLattice.is_bytes(rt):
@@ -10175,8 +10167,8 @@ def _lower_bytes_percent_format(gen, node, fmt_latin1: str) -> tuple[str, str]:
     # width degrades to its literal text here exactly as it always has, which
     # is wrong-but-obvious rather than wrong-and-plausible. The `str` spelling
     # above has no such problem and lowers these for real.
-    for _part in parts:
-        if _part.kind == 'spec' and _part.dyn != 0:
+    for _pi in range(len(parts)):
+        if parts[_pi][0] == 'spec' and parts[_pi][3]:
             for e in rhs_exprs:
                 gen.lower_expr(e)
             return 'MojoBytes *', _lit_bytes(fmt_bytes)
@@ -10197,17 +10189,16 @@ def _lower_bytes_percent_format(gen, node, fmt_latin1: str) -> tuple[str, str]:
     # check exercising it. All `parts` entries are normalized to 4-tuples
     # (`'lit'` entries carry dummy conv and dyn slots) so one uniform unpack
     # shape covers both kinds.
-    for _part in parts:
-        if _part.kind == 'lit':
-            if not _part.text:
+    for kind, text_or_spec, conv, dyn in parts:
+        if kind == 'lit':
+            if not text_or_spec:
                 continue
-            part_val = _lit_bytes(_part.text)
+            part_val = _lit_bytes(text_or_spec)
         else:
             # `dyn` is 0 for every spec that reaches here (the guard above
             # returned otherwise), so `arg_i` advances by one per spec exactly
             # as it always did and no operand can be skipped.
-            full_spec = _part.text
-            conv = _part.conv
+            full_spec = text_or_spec
             _enode = rhs_exprs[arg_i]
             et, ev = gen.lower_expr(_enode)
             arg_i += 1
@@ -10261,27 +10252,7 @@ def _lower_percent_dict(gen, node: gimple_ctypes.BinaryOp):
     return 'char *', t
 
 
-class _PercentPart:
-    """One piece of a parsed %-template: a literal run (`kind == 'lit'`, text
-    in `text`, `conv`/`dyn` unused) or a conversion spec (`kind == 'spec'`,
-    the verbatim spec in `text`, its conversion char, and `dyn`, the number of
-    `*` operands it consumes before its value).
-
-    A class with typed fields rather than a `(kind, text, conv, dyn)` tuple on
-    purpose: the self-hosted backend boxes the names of an UNTYPED tuple unpack
-    (`for kind, text, conv, dyn in parts:`), so `dyn` arrived as a tagged word,
-    `arg_i += dyn` produced garbage and `rhs_exprs[arg_i]` raised IndexError for
-    every `%`-format in every compiled program. Typed fields read back as
-    `str`/`int` on both paths."""
-
-    def __init__(self, kind: str, text: str, conv: str, dyn: int):
-        self.kind: str = kind
-        self.text: str = text
-        self.conv: str = conv
-        self.dyn: int = dyn
-
-
-def _parse_percent_template(fmt_text: str) -> list:
+def _parse_percent_template(fmt_text: str):
     """Split a %-format template into ('lit', text, '', ()) and
     ('spec', full_spec, conv, dyn) parts, in source order.
 
@@ -10329,7 +10300,7 @@ def _parse_percent_template(fmt_text: str) -> list:
             continue
         _lit = esc_buf + _run
         if _lit:
-            parts.append(_PercentPart('lit', _lit, '', 0))
+            parts.append(('lit', _lit, '', 0))
         esc_buf = ''
         spec_start = i
         i += 1
@@ -10349,11 +10320,11 @@ def _parse_percent_template(fmt_text: str) -> list:
         conv = fmt_text[i] if i < n else 's'
         if i < n:
             i += 1
-        parts.append(_PercentPart('spec', fmt_text[spec_start:i], conv, dyn))
+        parts.append(('spec', fmt_text[spec_start:i], conv, dyn))
         lit_start = i
     _tail = esc_buf + fmt_text[lit_start:n]
     if _tail:
-        parts.append(_PercentPart('lit', _tail, '', 0))
+        parts.append(('lit', _tail, '', 0))
     return parts
 
 
@@ -10362,9 +10333,9 @@ def _percent_operands_needed(parts) -> int:
     `*`-width/`.*`-precision. Indexed, NOT `sum(...)` over a genexpr -- the
     same self-hosted trap as `_lower_bytes_percent_format`'s own spec count."""
     needed = 0
-    for _part in parts:
-        if _part.kind == 'spec':
-            needed += 1 + _part.dyn
+    for _pi in range(len(parts)):
+        if parts[_pi][0] == 'spec':
+            needed += 1 + parts[_pi][3]
     return needed
 
 
@@ -10412,17 +10383,15 @@ def _lower_percent_format(gen, node: gimple_ctypes.BinaryOp, fmt_text: str) -> t
     # exact loop despite the `_as_str` guards already here. All `parts`
     # entries are normalized to 4-tuples (`'lit'` entries carry dummy
     # conv and dyn slots) so one uniform unpack shape covers both kinds.
-    for _part in parts:
+    for kind, text_or_spec, conv, dyn in parts:
         part_fresh = False
-        if _part.kind == 'lit':
-            text = _part.text
+        if kind == 'lit':
+            text = text_or_spec
             if not text:
                 continue
             part_val = gen._new_val('char *', gen._intern_string(gimple_ctypes._c_escape(text)))
         else:
-            full_spec = _part.text
-            conv = _part.conv
-            dyn: int = _part.dyn
+            full_spec = text_or_spec
             width_ints = _lower_percent_width_args(gen, rhs_exprs, arg_i, dyn)
             arg_i += dyn
             _enode = rhs_exprs[arg_i]

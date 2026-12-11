@@ -3367,7 +3367,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         if (getattr(node.target, 'attrs', None)
                 or (isinstance(node.target.index, gimple_ctypes.IntLiteral)
                     and getattr(node.target.index, 'raw', None) == '')):
-            _ptw = gmp._pointer_element_address_at(gen, node.target, ot, obj_v, idx_v, 1)
+            _ptw = gmp._pointer_element_address(gen, node.target, ot, obj_v, idx_v)
             if _ptw is not None and not gmp._elem_is_struct_ctype(_ptw[2]):
                 _ptw_sv = gen._new_temp(_ptw[2])
                 gen._safe_coerce_emit(vtype, _ptw[2], v, _ptw_sv)
@@ -4238,7 +4238,7 @@ def _gen_stmt_AugAssignStmt(gen, node):
         if (getattr(node.target, 'attrs', None)
                 or (isinstance(node.target.index, gimple_ctypes.IntLiteral)
                     and getattr(node.target.index, 'raw', None) == '')):
-            _ptw = gmp._pointer_element_address_at(gen, node.target, ot, obj_v, idx_v, 1)
+            _ptw = gmp._pointer_element_address(gen, node.target, ot, obj_v, idx_v)
             if _ptw is not None and not gmp._elem_is_struct_ctype(_ptw[2]):
                 _ptw_sv = gen._new_temp(_ptw[2])
                 gen._safe_coerce_emit(vtype, _ptw[2], v, _ptw_sv)
@@ -7468,9 +7468,7 @@ def _gen_stmt_ExprStmt(gen, node):
         # printed `{'0<byte>': 3, ...} 0`, while `return f(*t)` was right).
         # One expansion is the rule; the packing path only sees an argument
         # list `lower_call_args` left unexpanded (its unknown-arity case).
-        _lcap = ggc.lower_call_arg_pairs(gen, node.value.args)
-        arg_pairs = _lcap[0]
-        arg_kinds = _lcap[1]
+        arg_pairs, arg_kinds = ggc.lower_call_arg_pairs(gen, node.value.args)
         # An imported name its home module defines more than once: name the overload
         # the call selects, by the argument C types just lowered (the same chooser
         # `_lower_named_call` uses).
