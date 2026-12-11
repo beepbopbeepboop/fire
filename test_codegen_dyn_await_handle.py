@@ -9,11 +9,12 @@ internally, so the handle genuinely suspends and is resumed through the
 scheduler; returning a cached/eager value would not pass.
 """
 import os
+import subprocess
 
 os.environ.setdefault('MOJO_CORO', 'cpp')
 
 from test_regress_codegen_async_with_aenter_boxed import _build_async_program
-from exec_budget import run_captured
+from exec_budget import RUN_TIMEOUT_S
 
 _PASS = 0
 _FAIL = 0
@@ -46,7 +47,7 @@ def main():
 '''
     try:
         exe = _build_async_program(src)
-        r = run_captured([exe])
+        r = subprocess.run([exe], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
         check('await of a local-held coroutine handle compiles and runs',
               r.returncode == 0, f'rc={r.returncode} stderr={r.stderr} stdout={r.stdout}')
         check('await of a local-held handle yields the callee result',
@@ -79,7 +80,7 @@ def main():
 '''
     try:
         exe = _build_async_program(src)
-        r = run_captured([exe])
+        r = subprocess.run([exe], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
         check('await of a field-held coroutine handle compiles and runs',
               r.returncode == 0, f'rc={r.returncode} stderr={r.stderr} stdout={r.stdout}')
         check('await of a field-held handle yields the callee result',

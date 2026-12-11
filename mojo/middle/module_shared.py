@@ -188,7 +188,7 @@ def _selfhost_parsed_modules(sd: str) -> list:
     # function-level `from gimple_codegen import name` binds an int64_t on the
     # self-hosted path, and this name is a FUNCTION value.
     import gimple_codegen
-    _files: list[str] = sorted(gimple_codegen._selfhost_impl_py_files(sd)
+    _files = sorted(gimple_codegen._selfhost_impl_py_files(sd)
                     + [os.path.join(sd, n) for n in
                        ('fire_compiler.py', 'module_loader.py', 'monomorphize.py',
                         'ast_rewriter.py', 'imports.py', 'generated_dispatch.py',

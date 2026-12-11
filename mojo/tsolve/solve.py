@@ -15,7 +15,7 @@ lambdas, no `re`, no tuple unpacking, no `getattr`, no generators.
 from __future__ import annotations
 
 from mojo.tsolve import sty
-from mojo.tsolve.summary import FILE_KIND, ClassSummary, Flow, FnSummary, Program, Term
+from mojo.tsolve.summary import FILE_KIND, Flow, Program, Term
 
 # How many flow evaluations a solve may take per flow before it is a bug.
 # The lattice is finite (`sty.cap`), so a correct fixpoint is far below this.
@@ -215,13 +215,11 @@ class _Solver:
         if recv.kind == 'bot' or recv.kind == 'none':
             return sty.BOT
         if recv.kind == 'struct':
-            if recv.name not in self.prog.classes:
+            cs = self.prog.classes.get(recv.name)
+            if cs is None or not cs.unique:
                 return sty.DYN
-            cs: ClassSummary = self.prog.classes[recv.name]
-            if not cs.unique:
-                return sty.DYN
-            v: int = self.prog.find_field_var_in(cs, t.name)
-            if v < 0:
+            v = self.prog.find_field_var_in(cs, t.name)
+            if v is None:
                 # No class declares it, but a store to it may exist (4.2f).
                 if t.name in self.prog.loose:
                     return self.read(self.prog.loose[t.name])
@@ -233,10 +231,7 @@ class _Solver:
             # whose field type is not yet known (`bot`) makes the join wait: the
             # reader may be reading that class, and answering with the resolved
             # classes alone would drop it (the `ev` join rule).
-            fname: str = t.name
-            if fname not in self.prog.field_index:
-                return sty.DYN
-            found: list[int] = self.prog.field_index[fname]
+            found = self.prog.field_index.get(t.name)
             if not found:
                 return sty.DYN
             out = sty.BOT
@@ -255,14 +250,12 @@ class _Solver:
         if recv.kind == 'struct' and recv.name == FILE_KIND:
             return builtin_method(recv, t.name, t, self)
         if recv.kind == 'struct':
-            if recv.name not in self.prog.classes:
+            cs = self.prog.classes.get(recv.name)
+            if cs is None or not cs.unique:
                 return sty.DYN
-            cs: ClassSummary = self.prog.classes[recv.name]
-            if not cs.unique:
+            fs = self.prog.find_method_in(cs, t.name)
+            if fs is None:
                 return sty.DYN
-            if not self.prog.has_method_in(cs, t.name):
-                return sty.DYN
-            fs: FnSummary = self.prog.find_method_in(cs, t.name)
             # The key is the CALL SITE (the term object), not the flow being evaluated: every
             # method term is also the src of a sink flow (`Program.discarded_var`), so the same
             # term can be evaluated more than once, and its arguments must flow to the resolved

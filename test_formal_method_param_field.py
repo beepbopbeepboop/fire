@@ -73,13 +73,10 @@ import subprocess
 import sys
 import tempfile
 
-# Compile budget stays a wall clock; each child RUN goes through `run_captured`,
-# bounded by its own CPU time (see `exec_budget`'s docstring).
-from exec_budget import BudgetExceeded, run_captured
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
 BUILD_TIMEOUT = 180
+RUN_TIMEOUT = 60
 
 # (name, mojo, python, want_exit, want_stdout_or_None, needle_or_None)
 #
@@ -1736,7 +1733,8 @@ def run_cpython(source, tmpdir, name):
     path = os.path.join(tmpdir, name + ".py")
     with open(path, "w") as f:
         f.write(source)
-    p = run_captured([sys.executable, path])
+    p = subprocess.run([sys.executable, path], capture_output=True, text=True,
+                       timeout=RUN_TIMEOUT)
     return p.returncode, p.stdout
 
 
@@ -1745,7 +1743,8 @@ def run_image(path, backend):
     argv = [path]
     if backend == "x86_64" and sys.platform == "darwin":
         argv = ["arch", "-x86_64", path]
-    p = run_captured(argv)
+    p = subprocess.run(argv, capture_output=True, text=True,
+                       timeout=RUN_TIMEOUT)
     return p.returncode, p.stdout
 
 
@@ -1828,8 +1827,6 @@ def main():
                                    want_stdout, needle, tmpdir, args.verbose)
             except subprocess.TimeoutExpired:
                 ok, detail = False, "timed out"
-            except BudgetExceeded as e:                # a wedged or starved run
-                ok, detail = False, str(e)
             except Exception as e:                     # noqa: BLE001
                 ok, detail = False, f"{type(e).__name__}: {e}"
                 if args.verbose:

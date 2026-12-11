@@ -18,9 +18,10 @@ import os
 
 os.environ.setdefault('MOJO_CORO', 'cpp')
 
+import subprocess
 
 from test_regress_codegen_async_with_aenter_boxed import _build_async_program
-from exec_budget import run_captured
+from exec_budget import RUN_TIMEOUT_S
 
 _PASS = 0
 _FAIL = 0
@@ -107,7 +108,7 @@ def _run(name, src, expected_stdout):
         check(f'{name}: compiles', False, f'exception: {e}')
         return
     check(f'{name}: compiles', True)
-    r = run_captured([exe])
+    r = subprocess.run([exe], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
     check(f'{name}: runs with rc 0', r.returncode == 0,
           f'rc={r.returncode} stderr={r.stderr}')
     check(f'{name}: exact stdout', r.stdout == expected_stdout, repr(r.stdout))

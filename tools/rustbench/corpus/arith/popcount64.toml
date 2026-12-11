@@ -1,8 +1,0 @@
-id = "arith/popcount64"
-equiv = "EXACT"
-op = "u64 count_ones vs fire UInt64.bit_count (popcountll)"
-sizes = [1024]
-seed = 12648430
-ops_per_rep = "size"
-[mode]
-note = "int.bit_count lowering landed (plain-word receivers; bignum receivers keep the AttributeError fallback). Typed UInt64 spelling with signed-bit constants, as index_sum."

@@ -53,6 +53,7 @@ companion `.cpp` did not compile at all.
 Run: `python3 test_async_fn_as_value.py`
 """
 import os
+import subprocess
 
 # Pin the C++20-coroutine backend explicitly, before importing anything
 # that compiles: since doc/COROUTINE.html §5.5's cutover the stack-switch
@@ -62,7 +63,7 @@ import os
 # import order ever changes).
 os.environ.setdefault('MOJO_CORO', 'cpp')
 
-from exec_budget import run_captured
+from exec_budget import RUN_TIMEOUT_S
 from test_gimple_async_runner import _build_async_program
 
 _PASS = 0
@@ -92,7 +93,8 @@ def _run_case(name, src, want='True'):
         check(name, False, f"build failed: {e}")
         return
     try:
-        r = run_captured([exe])
+        r = subprocess.run([exe], capture_output=True, text=True,
+                           timeout=RUN_TIMEOUT_S)
     except Exception as e:
         check(name, False, f"run failed: {e}")
         return

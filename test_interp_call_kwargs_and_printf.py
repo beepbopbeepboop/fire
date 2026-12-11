@@ -11,22 +11,15 @@
    It was an auto-stubbed no-op, so the text vanished.
 
 Both run through `fire.py run` (the interpreter).
-
-Run budgets: `fire.py run` (the interpreter) is CPU-bounded by
-`RUN_INTERP_CPU_S`, measured at HEAD on 2026-12-11 at 0.16 s of CPU warm
-(1.1 s on a cold .pyc), so 20 s is about 100x that. Compiled binaries and
-CPython runs keep the default `RUN_CPU_BUDGET_S` (measured 0.004-0.02 s).
-Compile budgets stay wall-clock.
 """
 
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
 
-from exec_budget import run_captured
-
-RUN_INTERP_CPU_S = 20
+from exec_budget import RUN_TIMEOUT_S
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, 'fire.py')
@@ -37,7 +30,8 @@ def _run(src, suffix):
     p = os.path.join(d, 't' + suffix)
     with open(p, 'w') as f:
         f.write(src)
-    r = run_captured([sys.executable, FIRE, 'run', p], cwd=d, cpu_s=RUN_INTERP_CPU_S)
+    r = subprocess.run([sys.executable, FIRE, 'run', p], capture_output=True, text=True,
+                       timeout=RUN_TIMEOUT_S, cwd=d)
     return r.returncode, r.stdout
 
 
@@ -46,7 +40,7 @@ def _cpython(src):
     p = os.path.join(d, 'ref.py')
     with open(p, 'w') as f:
         f.write(src)
-    r = run_captured([sys.executable, '-I', p])
+    r = subprocess.run([sys.executable, '-I', p], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
     return r.returncode, r.stdout
 
 

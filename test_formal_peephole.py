@@ -45,6 +45,7 @@ Run it:  python3 test_formal_peephole.py [-v]
 import collections
 import os
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -60,7 +61,7 @@ from formal.arm64 import (encode_add_xd_xn_imm, encode_b, encode_bl,        # no
                            encode_mul_xd_xn_xm, encode_ret, encode_str_xt_xn_imm)
 from formal.arm64_codegen import ARM64Codegen                  # noqa: E402
 from formal.build import compile_formal                        # noqa: E402
-from exec_budget import BudgetExceeded, run_captured  # per-child budgets
+from exec_budget import RUN_TIMEOUT_S  # per-child budgets
 
 
 EXAMPLES = sorted(
@@ -1206,8 +1207,8 @@ class TestTheCorpus(unittest.TestCase):
 
     def _run(self, path):
         try:
-            proc = run_captured([path], text=False)
-        except BudgetExceeded:
+            proc = subprocess.run([path], capture_output=True, timeout=RUN_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
             return ("timeout", b"")
         return (proc.returncode, proc.stdout)
 

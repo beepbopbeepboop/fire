@@ -84,7 +84,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = HERE
 sys.path.insert(0, HERE)
 
-from exec_budget import COMPILE_TIMEOUT_S, run_captured   # noqa: E402
+from exec_budget import COMPILE_TIMEOUT_S, RUN_TIMEOUT_S   # noqa: E402
 
 FIRE = os.path.join(HERE, "fire.py")
 
@@ -642,8 +642,8 @@ def test_the_image_still_runs(tmp_path):
             continue
         argv = (["arch", "-x86_64", out] if arch == "x86_64"
                 and sys.platform == "darwin" else [out])
-        r = run_captured(argv, text=False,
-                         subject=os.path.basename(out))
+        r = subprocess.run(argv, capture_output=True,
+                           timeout=RUN_TIMEOUT_S)
         ok &= check(f"{arch}: the image still runs and sums 1..{n}",
                     r.returncode == want,
                     f"exit {r.returncode}, wanted {want}; "

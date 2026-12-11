@@ -1,5 +1,3 @@
-SPLIT: CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3-part1
-
 # CODEGEN: build() drops generic-instance objects for a cross-arch dylib (cross-arch dylib part3)
 
 ## Goal

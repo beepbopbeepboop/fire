@@ -26,26 +26,13 @@ compiles to an object whose coroutine symbols nothing defines, which is a
 LINK failure in the self-host executable and nothing else. It runs first
 because it costs milliseconds and the build it guards costs minutes. The
 build half is the historical one.
-
-Budgets. Every child here that COMPILES keeps a wall clock: the self-host
-build (`fire.build_executable(fire.py)`) and each `--dump-full` / `-fgimple`
-invocation of the built compiler carry `COMPILE_TIMEOUT_S`, because a compile
-is bounded by the work it was asked to do. The two child RUNS are bounded by
-CPU time instead: `build_scratch_is_private_and_removed` runs each same-basename
-build's executable, and `run_produced_binary` runs the `print(1)` image it just
-linked. Both are two-line programs, measured at 0.0045-0.0050 s of child CPU
-(and 0.007-0.12 s wall on an idle box), so `exec_budget.run_captured`'s default
-`RUN_CPU_BUDGET_S` (10 s) is over 2000x the healthy case and a wall budget is
-not: under the gate's load a runnable child that fast was reported as a
-timeout, i.e. as a compiler bug
-(`bugs/hard/GATE_run_wall_budget_still_load_reachable.md`).
 """
 import os
 import re
 import subprocess
 import sys
 import tempfile
-from exec_budget import COMPILE_TIMEOUT_S, run_captured
+from exec_budget import COMPILE_TIMEOUT_S, RUN_TIMEOUT_S
 
 REPO = os.path.dirname(os.path.abspath(__file__))
 
@@ -132,7 +119,8 @@ def build_scratch_is_private_and_removed() -> bool:
                 print(f"  ✗ {d} holds {beside} after the build; expected "
                       "just the source and the executable")
                 return False
-            r = run_captured([out])
+            r = subprocess.run([out], capture_output=True, text=True,
+                               timeout=RUN_TIMEOUT_S)
             if r.returncode != 0 or r.stdout.strip() != want:
                 print(f"  ✗ {out} printed {r.stdout.strip()!r} "
                       f"(rc={r.returncode}), want {want!r} — the two "
@@ -476,7 +464,8 @@ def run_produced_binary(exe: str, td: str) -> tuple:
         print("  the compiled compiler's `print(1)` ci does not link: "
               + '; '.join(cc3.stderr.splitlines()[-4:]))
         return (1, 0, 1)
-    run3 = run_captured([exe3])
+    run3 = subprocess.run([exe3], capture_output=True, text=True,
+                          timeout=RUN_TIMEOUT_S)
     if run3.stdout != "1\n":
         print(f"  the compiled compiler's `print(1)` printed "
               f"{run3.stdout!r} (rc={run3.returncode}), want '1\\n'")

@@ -1160,11 +1160,6 @@ def _make_codegen(arch: str, fmt: str, test_input,
                             comptime_hook=comptime_hook,
                             dylib_exports=dylib_exports,
                             globals_base=gbase,
-                            # The container, for the same startup-stub reason
-                            # x86-64 receives it below: only the ELF tail
-                            # ends the process with a syscall instead of
-                            # returning to its loader.
-                            target_fmt=fmt,
                             import_aliases=import_aliases,
                             extern_decls=extern_decls,
                             entry_args=entry_args,
@@ -12427,16 +12422,6 @@ def _rewrite_self_fields(fn, one_word: dict, structs_by_name: dict,
                                                 one_field)
                for name, one in one_word.items()}
     call_recv = _call_receivers(fn)
-    # A STORE target is not a read. `g().x = 1` names a field of a call's
-    # result, and collapsing that member to the call (`g()`) would turn the
-    # store into an assignment whose target is a call, which no emitter can
-    # store to: the arm64 emitter refused it with an AST type name. The
-    # call-base collapse below keeps a store target's member so the store
-    # reaches the member-target refusal, which names the base. A plain-name
-    # store (`p.x = 5` on a one-word local) is NOT affected: it collapses to
-    # the word the field IS, which is the store that is wanted.
-    store_targets = {id(s.target) for s in M.iter_nodes(body or [])
-                     if isinstance(s, F.AssignStmt)}
 
     def visit(n):
         if not isinstance(n, F.MemberExpr):
@@ -12485,8 +12470,6 @@ def _rewrite_self_fields(fn, one_word: dict, structs_by_name: dict,
                         raise CodegenError(M.sole_field_call_refusal(
                             _member_chain(n), st.name, ".".join(sole), _member_chain(n),
                             getattr(fn, "name", None)))
-                    if id(n) in store_targets:
-                        return n
                     return call_base
                 else:
                     return n

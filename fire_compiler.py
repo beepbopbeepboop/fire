@@ -5606,14 +5606,6 @@ class Parser:
     # meaningful immediately after a bracket list, and `_parse_funcdef` reads
     # it only inside the `if LBRACKET` branch that just set it.
     _last_bracket_variadics: list
-    # True when the LAST `_parse_subscript_item` returned a bare slice (a fresh
-    # `SliceExpr(obj=None, ...)` still waiting for its object), False when it
-    # returned a plain index expression. The caller reads this instead of
-    # testing the untyped item with `isinstance(.., SliceExpr)` and
-    # `.obj is None`: in the self-hosted binary both tests answered wrong, so
-    # EVERY `x[a:b]` stayed a SubscriptExpr around a slice and lowered as
-    # "TODO: unknown expr NoneType" + a one-element read.
-    _sub_item_was_slice: bool
 
     def __init__(self, tokens: list[Token]):
         self._tok = tokens
@@ -5628,7 +5620,6 @@ class Parser:
         self._lazy_import_blockers = []
         # Empty until a bracket list is parsed; see the class-level note.
         self._last_bracket_variadics = []
-        self._sub_item_was_slice = False
         # Diagnostics recorded while parsing in recovery mode. Each entry is a
         # SyntaxError (or a string message) describing a recovered parse error.
         # `parse_module(recover=True)` collects errors here and continues; the
@@ -5929,7 +5920,28 @@ class Parser:
         # Skip optional `raises` keyword and exception types (must come before return type)
         if self._is_kw("raises"):
             self._advance()  # skip raises
-            self._skip_raised_exception_types(("COLON", "NEWLINE", "EOF", "ARROW"))
+            # Skip exception type list: Type1, Type2, ... until we see -> or : or where
+            while self._peek().kind not in ("COLON", "NEWLINE", "EOF", "ARROW"):
+                # Stop at 'where' keyword to allow the where-clause handler below
+                if self._peek().kind == "NAME" and self._peek().value == "where": break
+                if self._peek().kind == "LPAREN":
+                    self._advance()
+                    depth = 1
+                    while depth > 0:
+                        t = self._advance()
+                        if t.kind == "LPAREN":
+                            depth += 1
+                        elif t.kind == "RPAREN":
+                            depth -= 1
+                        elif t.kind == "EOF":
+                            break
+                    continue
+                if self._peek().kind in ("NAME", "KW", "DOT", "STRING", "COMMA"):
+                    self._advance()
+                elif self._peek().kind == "LBRACKET":
+                    self._skip_bracketed()  # Skip subscripted exception types like ExcType[Param]
+                else:
+                    break
         # Skip function qualifiers (unified, register_passable, capturing, raises,
         # calling-convention markers thin/abi("C"), etc.)
         # ('raises' lexes as a keyword, the rest as names.)
@@ -7330,8 +7342,7 @@ class Parser:
             value = self._parse_expr(0)
             cond = MatchCaseIf(pattern=pattern, value=value)
             self._expect("COLON"); body=self._parse_block()
-            elifs: list = []
-            else_body = None
+            elifs, else_body = [], None
             while self._is_kw("elif"):
                 self._advance()
                 ec = self._parse_if_cond()
@@ -7346,8 +7357,7 @@ class Parser:
             return ComptimeIfStmt(condition=cond,then_body=body,elifs=elifs,else_body=else_body)
         cond=self._parse_expr(0)
         self._expect("COLON"); body=self._parse_block()
-        elifs: list = []
-        else_body = None
+        elifs, else_body = [], None
         while self._is_kw("elif"):
             self._advance()
             ec = self._parse_if_cond()
@@ -7665,7 +7675,6 @@ class Parser:
         strings and its `isinstance(only, SliceExpr)` folded to False: every
         `x[a:b]` the self-hosted binary parsed stayed a `SubscriptExpr` around
         a bare slice (the stage1-vs-stage2 `.ast` divergence)."""
-        self._sub_item_was_slice = False
         start = None
         if self._peek().kind != "COLON":
             # A FUNCTION TYPE in index position: `unsafe_bitcast[def(*a: *T)
@@ -7689,7 +7698,6 @@ class Parser:
                 if self._peek().kind == "ARROW":
                     self._advance(); self._parse_type_ann()
                 if self._peek().kind != "COLON":
-                    self._sub_item_was_slice = False  # a nested slice inside `start` set it
                     return start  # plain index, not a slice
             else:
                 start = self._parse_expr(0)
@@ -7698,7 +7706,6 @@ class Parser:
                 if self._peek().kind == "ARROW":
                     self._advance(); self._parse_type_ann()
                 if self._peek().kind != "COLON":
-                    self._sub_item_was_slice = False  # a nested slice inside `start` set it
                     return start  # plain index, not a slice
         # At a COLON → this element is a slice.
         self._advance()
@@ -7718,7 +7725,6 @@ class Parser:
             self._advance()
             if self._peek().kind not in ("RBRACKET", "COMMA"):
                 step = self._parse_expr(0)
-        self._sub_item_was_slice = True
         return SliceExpr(obj=None, start=start, stop=stop, step=step)
 
     def _parse_postfix(self):
@@ -7879,7 +7885,6 @@ class Parser:
                         # so this covers 1-D slicing (a[1:2]), generic params
                         # (List[T, n]), and multi-dim slicing (a[0:2, ::]).
                         items = [self._parse_subscript_item()]
-                        _first_item_is_slice: bool = self._sub_item_was_slice
                         # The name of each item (None when positional), kept
                         # because `compile_info[k, target=A100.target]` leads with
                         # a positional and so lands HERE: its keyword name must
@@ -7935,7 +7940,7 @@ class Parser:
                             # with the wrong bounds and object. `obj is None`
                             # distinguishes "still needs attaching" from
                             # "already a complete nested expression".
-                            if _first_item_is_slice:
+                            if isinstance(only, SliceExpr) and _as_slice_node(only).obj is None:
                                 _as_slice_node(only).obj = expr  # attach object to the bare slice
                                 expr = only
                             else:
@@ -8819,8 +8824,24 @@ class Parser:
         # Handle raises before arrow
         if self._is_kw("raises"):
             self._advance()
-            self._skip_raised_exception_types(
-                ("ARROW", "COLON", "NEWLINE", "EOF", "LBRACE", "RPAREN"))
+            while self._peek().kind not in ("ARROW", "COLON", "NEWLINE", "EOF", "LBRACE", "RPAREN"):
+                if self._peek().kind == "NAME" and self._peek().value == "where":
+                    break
+                if self._peek().kind == "LPAREN":
+                    self._advance()
+                    depth = 1
+                    while depth > 0:
+                        t = self._advance()
+                        if t.kind == "LPAREN": depth += 1
+                        elif t.kind == "RPAREN": depth -= 1
+                        elif t.kind == "EOF": break
+                    continue
+                if self._peek().kind in ("NAME", "KW", "DOT", "COMMA"):
+                    self._advance()
+                elif self._peek().kind == "LBRACKET":
+                    self._skip_bracketed()
+                else:
+                    break
         if self._peek().kind == "ARROW":
             self._advance()
             if self._is_kw("ref"):
@@ -8830,8 +8851,24 @@ class Parser:
             # Skip raises before return type in some forms
             if self._is_kw("raises"):
                 self._advance()
-                self._skip_raised_exception_types(
-                    ("COLON", "NEWLINE", "EOF", "LBRACE", "RPAREN"))
+                while self._peek().kind not in ("COLON", "NEWLINE", "EOF", "LBRACE", "RPAREN"):
+                    if self._peek().kind == "NAME" and self._peek().value == "where":
+                        break
+                    if self._peek().kind == "LPAREN":
+                        self._advance()
+                        depth = 1
+                        while depth > 0:
+                            t = self._advance()
+                            if t.kind == "LPAREN": depth += 1
+                            elif t.kind == "RPAREN": depth -= 1
+                            elif t.kind == "EOF": break
+                        continue
+                    if self._peek().kind in ("NAME", "KW", "DOT", "COMMA"):
+                        self._advance()
+                    elif self._peek().kind == "LBRACKET":
+                        self._skip_bracketed()
+                    else:
+                        break
             return_type = self._parse_type_ann()
             while self._peek().kind in ("NAME", "KW") and self._peek().value in (
                     "unified", "register_passable", "capturing", "raises"):
@@ -9303,54 +9340,6 @@ class Parser:
                 depth -= 1
             elif t.kind == "EOF": break
 
-    def _skip_raised_exception_types(self, stops):
-        """Consume the exception types after a `raises` keyword, up to a token
-        kind in `stops`.
-
-        The shapes the grammar allows after `raises` are a single name
-        (`raises StopIteration`), a dotted, possibly subscripted name
-        (`raises mod.Error`, `raises Error[Param]`) and a parenthesized list
-        (`raises (A, B)`). A top-level comma is consumed only when the caller
-        did not name COMMA as a stop: inside a parameter annotation the comma
-        is the parameter separator, not an exception separator, because a
-        multi-type list there must be parenthesized.
-
-        Shared by the three places a `raises` clause can appear: a function
-        signature, a lambda signature, and a `def(...)` type annotation. The
-        annotation case is what makes the shared implementation load-bearing:
-        consuming only the keyword left the exception name in the token stream,
-        and the enclosing parameter list read it as the NEXT parameter's name —
-        `def f(cb: def() raises StopIteration)` minted a phantom
-        `StopIteration` parameter, so the call-arity check refused the
-        one-argument call with `f() missing 1 required positional argument:
-        'StopIteration'`."""
-        while True:
-            t = self._peek()
-            if t.kind in stops:
-                return
-            # A `where` clause starts after the exception list.
-            if t.kind == "NAME" and t.value == "where":
-                return
-            if t.kind == "LPAREN":
-                self._advance()
-                depth = 1
-                while depth > 0:
-                    t = self._advance()
-                    if t.kind == "LPAREN":
-                        depth += 1
-                    elif t.kind == "RPAREN":
-                        depth -= 1
-                    elif t.kind == "EOF":
-                        return
-                continue
-            if t.kind == "LBRACKET":
-                self._skip_bracketed()
-                continue
-            if t.kind in ("NAME", "KW", "DOT", "STRING", "COMMA"):
-                self._advance()
-                continue
-            return
-
     def _parse_generic_params_capture(self):
         """Consume a `def f[dtype: DType, width: SIMDSize, //, ...](...)`
         generic/comptime parameter block like `_skip_bracketed`, but also
@@ -9670,18 +9659,7 @@ class Parser:
                 # calling-convention markers 'thin'/'abi("C")', etc.
                 # ('raises' lexes as a keyword, the rest as names.)
                 while self._peek().kind in ("NAME", "KW") and self._peek().value in ("capturing", "raises", "unified", "register_passable", "thin", "abi"):
-                    qualifier = self._advance().value
-                    if qualifier == "raises":
-                        # `raises` carries an exception TYPE, and inside a
-                        # parameter annotation the enclosing parameter list
-                        # ends at `,`/`)`: consuming only the keyword left the
-                        # type as the next parameter's name (a phantom
-                        # `StopIteration` parameter for
-                        # `def f(cb: def() raises StopIteration)`).
-                        self._skip_raised_exception_types(
-                            ("COMMA", "RPAREN", "RBRACKET", "COLON", "ARROW",
-                             "NEWLINE", "EOF", "LBRACE", "ASSIGN"))
-                        continue
+                    self._advance()
                     # capturing/abi may take a bracketed or parenthesized argument list
                     if self._peek().kind == "LBRACKET":
                         self._skip_bracketed()
@@ -11420,8 +11398,7 @@ class Parser:
         cond = self._parse_if_cond()
         self._expect("COLON")
         body = self._parse_block()
-        elifs: list = []
-        else_body = None
+        elifs, else_body = [], None
         self._skip_newlines()
         while self._is_kw("elif"):
             self._advance()

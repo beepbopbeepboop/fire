@@ -27,11 +27,12 @@ This file compiles + links + RUNS each repro through the real compiled
 path (driver.compile_program, link mode) and asserts on real output.
 """
 import os
+import subprocess
 import sys
 import tempfile
 
 import driver
-from exec_budget import run_captured
+from exec_budget import RUN_TIMEOUT_S
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -58,7 +59,7 @@ def _build_and_run_compiled(src: str, filename: str = 'prog.py') -> str:
     rc = driver.compile_program(src_path, src, output=exe, run=False)
     if rc is None:
         raise RuntimeError("driver.compile_program failed to build (returned None)")
-    r = run_captured([exe])
+    r = subprocess.run([exe], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
     if r.returncode != 0:
         raise RuntimeError(f"program exited {r.returncode}, stderr={r.stderr}")
     return r.stdout

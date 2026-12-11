@@ -579,7 +579,7 @@ class _Summarizer:
             # (`mojo_list_get_int` on a MojoDict: the self-hosted compiler
             # crashed on the first program that defines a class).
             cs: ClassSummary = cs0
-            fields: dict[str, int] = cs.fields
+            fields: dict = cs.fields
             for name in fields:
                 self.prog.field_index.setdefault(name, []).append(fields[name])
 
@@ -665,8 +665,8 @@ class _Summarizer:
             bases.append(b)
         cs = ClassSummary(name, mod.path, bases)
         self.class_list.append(cs)
-        if name in self.prog.classes:
-            prev: ClassSummary = self.prog.classes[name]
+        prev = self.prog.classes.get(name)
+        if prev is not None:
             prev.unique = False
             cs.unique = False
         else:
@@ -713,21 +713,16 @@ class _Summarizer:
             var = self.prog.new_var(pname)
             fs.params.append(var)
             fs.param_names.append(pname)
-            declared = True
             if pname.startswith('*'):
                 self.prog.pin(var, sty.DYN)
             elif i == 0 and fs.deco == 'classmethod':
                 self.prog.pin(var, sty.DYN)
             elif pname == 'self' and cls and cls in names:
                 self.prog.pin(var, sty.struct_of(names[cls]))
-                declared = False
             elif pname == 'self' and cls:
                 self.prog.pin(var, sty.DYN)
             elif ptype:
                 self.prog.pin_ann(var, ptype, names)
-            else:
-                declared = False
-            fs.param_declared.append(declared)
         fs.ret = self.prog.new_var(name + '.ret')
         if not cls and _is_cast_helper(node):
             fs.cast_ty = sty.from_annotation(node.return_type, names)
@@ -741,9 +736,9 @@ class _Summarizer:
 
     def _resolve_wildcards(self, mod: _Mod) -> None:
         for path in mod.wildcards:
-            if path not in self.mods:
+            target = self.mods.get(path)
+            if target is None:
                 continue
-            target: _Mod = self.mods[path]
             for name in target.names:
                 if name.startswith('_') or name in mod.names:
                     continue
@@ -770,9 +765,9 @@ class _Summarizer:
             if not isinstance(st, N.ImportStmt):
                 continue
             target_path = mod.imports.get(st.module, '')
-            if target_path not in self.mods:
+            target = self.mods.get(target_path)
+            if target is None:
                 continue
-            target: _Mod = self.mods[target_path]
             alias = st.alias if st.alias else st.module
             for tst in target.stmts:
                 if isinstance(tst, N.StructDef) and tst.name in self.class_names:
@@ -783,12 +778,12 @@ class _Summarizer:
 
     def resolve_name(self, path: str, name: str, depth: int = 0) -> _Binding:
         """What `name` means at the top level of module `path` (following imports)."""
-        if path not in self.mods or depth > 32:
+        mod = self.mods.get(path)
+        if mod is None or depth > 32:
             return None
-        mod: _Mod = self.mods[path]
-        if name not in mod.names:
+        b = _bind(mod.names.get(name))
+        if b is None:
             return None
-        b: _Binding = _bind(mod.names[name])
         if b.kind == 'alias':
             if not b.src_mod:
                 return None
@@ -865,9 +860,6 @@ class _Summarizer:
                 if names[n]:
                     self.prog.pin_ann(var, names[n], self._names_for(scope.mod))
             scope.locals[n] = _Binding('var', '', var, '', '')
-            if scope.fn is not None:
-                owner: FnSummary = scope.fn
-                owner.local_vars[n] = var
 
     # ── statements ──────────────────────────────────────────────────────
 
@@ -1303,15 +1295,14 @@ class _Summarizer:
             # `scope.cls` is the class of a method and '' elsewhere; the `cs` of a plain
             # function is a None passed through an untyped tuple slot, which the compiled
             # compiler carries as a non-null word that `is not None` cannot see through.
-            v: int = self.prog.find_field_var_in(scope.cs, node.member)
-            if v < 0:
+            v = self.prog.find_field_var_in(scope.cs, node.member)
+            if v is None:
                 return None
             return [v]
-        mname: str = node.member
-        if mname not in self.prog.field_index or not self.prog.field_index[mname]:
+        found = self.prog.field_index.get(node.member)
+        if not found:
             # No class declares this field: the store goes to the loose variable of its name.
-            return [self.prog.loose_var(mname)]
-        found: list[int] = self.prog.field_index[mname]
+            return [self.prog.loose_var(node.member)]
         return list(found)
 
     # ── expressions ─────────────────────────────────────────────────────
@@ -1568,16 +1559,8 @@ class _Summarizer:
             k = self._term(scope, e.element)
             v = self._term(scope, e.value)
             return op_term('cont', 'dict', [k, v])
-        # A generator expression is an iterator: its type is not modelled. It must NOT be
-        # answered `dyn`: `dyn` is the solver's claim of a conflicting join, and the S3
-        # erasure (`emit_funcs._solver_erased_word`) reads that claim to make the
-        # function return the tagged word. A function returning a generator expression
-        # (`glob._StringGlobber.scandir`) then returned `int64_t` into a `MojoList *`
-        # local and the link-mode C unit stopped compiling. Making the enclosing function
-        # undecidable claims no answer, which is the design's rule for an unmodelled
-        # construct (see the module docstring).
+        # A generator expression is an iterator: its type is not modelled.
         self._term(scope, e.element)
-        self._undecidable(scope)
         return const_term(sty.DYN)
 
     def _call_arguments(self, scope: _Scope, e):
@@ -1656,9 +1639,8 @@ class _Summarizer:
                     return const_term(sty.DYN)
             cname = self._class_name(scope, func.obj)
             if cname != '' and self.prog.class_is_unique(cname):
-                if self.prog.has_method_in(self.prog.classes[cname], func.member) and \
-                        self.prog.find_method_in(self.prog.classes[cname], func.member).deco != '':
-                    fs: FnSummary = self.prog.find_method_in(self.prog.classes[cname], func.member)
+                fs = self.prog.find_method_in(self.prog.classes[cname], func.member)
+                if fs is not None and fs.deco != '':
                     # `C.m(...)`: a static or class method, called without an instance.
                     self._feed(fs, self.prog.receiver_offset(fs), args + kwvals,
                                [''] * len(args) + names)
@@ -1682,9 +1664,9 @@ class _Summarizer:
         return const_term(sty.DYN)
 
     def _static_call(self, key: str, args: list, names: list, kwvals: list) -> Term:
-        if key not in self.prog.fns:
+        fs = self.prog.fns.get(key)
+        if fs is None:
             return const_term(sty.DYN)
-        fs: FnSummary = self.prog.fns[key]
         if fs.is_cast and len(args) == 1 and len(kwvals) == 0:
             # A cast helper hands its argument back with the type it names (4.2h).
             return Term('cast', fs.cast_ty, -1, '', [args[0]], [])
@@ -1692,13 +1674,11 @@ class _Summarizer:
         return Term('call', None, fs.ret, key, [], [])
 
     def _construct(self, cname: str, args: list, names: list, kwvals: list) -> Term:
-        if cname not in self.prog.classes:
+        cs = self.prog.classes.get(cname)
+        if cs is None or not cs.unique:
             return const_term(sty.DYN)
-        cs: ClassSummary = self.prog.classes[cname]
-        if not cs.unique:
-            return const_term(sty.DYN)
-        if '__init__' in cs.methods:
-            init: FnSummary = cs.methods['__init__']
+        init = cs.methods.get('__init__')
+        if init is not None:
             self._feed(init, 1, args + kwvals, [''] * len(args) + names)
         return const_term(sty.struct_of(cname))
 
