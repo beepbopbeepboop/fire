@@ -19763,6 +19763,25 @@ main()
 """)
 
 
+def test_generator_over_sorted_dict_keys_is_string_typed():
+    """The minimal dict-key shape, on its own: `list(p for p in sorted(d))`
+    over a dict's keys printed the keys' pointer decimals
+    (`[4322308320, 4322308352]`) instead of `['x', 'y']`.
+
+    The genexp body is synthesized as a module-level generator that captures
+    `d`, so `d`'s dict-ness reaches it only through the container half of the
+    call-site contract (`_CALLSITE_PARAM_CONTAINERS`). That entry must type
+    `p` as the key kind, not be shadowed by the bare `'dict'` scalar kind the
+    call-site table may already hold for `d`."""
+    test_gimple_stdout("gimple_generator_sorted_dict_keys_string", """\
+def main():
+    texts = {"x": "1", "y": "2"}
+    print(list(p for p in sorted(texts)))
+
+main()
+""", "['x', 'y']\n")
+
+
 def test_for_loop_over_plain_function_returning_a_generator():
     """`for x in f(...)` where `f` RETURNS a generator without being one.
 
@@ -21620,6 +21639,10 @@ if __name__ == '__main__':
         print(f"ERR: {e}")
     try:
         test_generator_string_value_slot_over_inline_sorted()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_generator_over_sorted_dict_keys_is_string_typed()
     except Exception as e:
         print(f"ERR: {e}")
     try:
