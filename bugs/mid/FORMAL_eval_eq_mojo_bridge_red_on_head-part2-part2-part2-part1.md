@@ -66,3 +66,11 @@ byte count or sha from earlier notes (they go stale as the emitter moves).
   commit and run `python3 tools/dangling_doc_refs.py --ratchet`, fixing any citation it names.
 - Do not copy generator byte counts from the parent doc's Status into the record;
   they are not a peak.
+
+## Status (2026-12-11, light worker)
+
+- Frame-carry sibling is on master (`039a09d64` "mem_frame claims only the frame words a block leaves alone", landed as `aeadcc85d`), so the measurement precondition holds.
+- Done-when test is still red: `python3 tools/memslot.py --gb 8 --label bigbody-fresh -- python3 test_formal_lean_proof_memory_ceiling.py TestMemoryCeilingTableMatchesRecord.test_bigbody_record_is_fresh` fails with "'bigbody_proof' not found" (no `bigbody_proof` record in `formal/proof_memory_peaks.json`).
+- Dry run of the measurement (starts nothing): `python3 tools/measure_proof_peaks.py --dry-run bigbody_proof` prints the lean argv under `memslot --gb 8 --minutes 149`, `-M 8192`, `-T 200000`.
+- Not done: the measurement itself is one heavy Lean elaboration (sibling stems took 26-37 min each; harness wall budget 9000 s). A light worker must not run it, so no record was written and none was hand-entered.
+- Next step for the integrator, run alone: `python3 tools/measure_proof_peaks.py bigbody_proof`, then commit the record it writes, delete `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part2.md` in the same commit, and run `python3 tools/dangling_doc_refs.py --ratchet`. Delete this doc only in that commit, once the named test passes.
