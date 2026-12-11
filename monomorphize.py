@@ -1343,7 +1343,8 @@ def _instance_module_object(gen, module: str, gcc: str, flags: tuple):
     def build():
         import build_stdlib_dylib as _bsd
         _c = _bsd.compile_module_to_c(src_text, src_path,
-                                      module.replace('.', '_'))
+                                      module.replace('.', '_'),
+                                      arch=getattr(gen, '_target_arch', None))
         _wd = tempfile.mkdtemp(prefix='mojo_modobj_')
         _cf = os.path.join(_wd, 'm.c')
         _of = os.path.join(_wd, 'm.o')
@@ -1660,7 +1661,8 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
         # cannot see it. The top-level function needs no qualifier either and
         # is protected by `no_mangle` below, so `''` changes nothing about it
         # (`empty_Int` measures identical before and after).
-        gen = GimpleGen(emit_entry_points=False, module_name='', no_mangle={mangled})
+        gen = GimpleGen(emit_entry_points=False, module_name='', no_mangle={mangled},
+                        arch=arch)
         gen._current_filename = mfile
         # Compiling a monomorphized instantiation elaborates every method body
         # in the concrete struct, including `@__allow_legacy_custom_self_type`

@@ -4063,8 +4063,15 @@ _SYMBOLS_CACHE: dict = {}
 class Elaborator:
     """Demand-driven, CAS-backed elaboration service."""
 
-    def __init__(self, gcc=None):
+    def __init__(self, gcc=None, arch: str = None):
+        # `arch` is the TARGET architecture of the compilation this elaborator
+        # serves (None means the host). It reaches every `mm.instantiate` call
+        # below, which builds the instance's objects for that target and keys
+        # them by it. The default keeps every existing constructor call — the
+        # tests, and any caller that only knows a host compile — exactly as it
+        # was.
         self.gcc = gcc
+        self.arch = arch
 
     def elaborate_generic_call(self, module_src: str, fn_name: str, type_args, arg_count: int | None = None,
                                arg_ctypes=None, origin_module: str | None = None,
@@ -4148,6 +4155,7 @@ class Elaborator:
         _imports = (_instance_import_text(module_src, concrete)
                     + _instance_comptime_text(module_src, concrete))
         mangled, obj, _hit, cpp_obj = mm.instantiate(tmpl, targs, gcc=self.gcc,
+                                                     arch=self.arch,
                                                      conformance_bases=_where_conformance_bases(module_src),
                                                      origin_module=origin_module,
                                                      generic_paths=generic_paths,
@@ -4226,6 +4234,7 @@ class Elaborator:
         # only declares them, so the caller must link them too.
         _deps: list = []
         mangled, obj, _hit, cpp_obj = mm.instantiate(tmpl, targs, gcc=self.gcc,
+                                                     arch=self.arch,
                                                      nested_defs=nested_defs,
                                                      renames=renames,
                                                      conformance_bases=_where_conformance_bases(module_src),
