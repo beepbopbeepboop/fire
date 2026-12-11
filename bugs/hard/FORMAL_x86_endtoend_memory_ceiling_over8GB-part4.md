@@ -77,7 +77,7 @@ it is stamped when the record is WRITTEN, not when the text is generated.
 The harness now records the text's `text_sha256` and
 `test_wide_expr_record_is_fresh` compares it against the current emission
 (red until the re-measurement is committed); details in
-`bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1.md`'s Status.
+`bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1.md`'s Status.
 The "does NOT fit" conclusion holds for the text measured; the current text
 needs its own measurement before part 1 can close.
 

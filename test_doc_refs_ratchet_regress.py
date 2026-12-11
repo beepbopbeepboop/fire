@@ -347,8 +347,10 @@ def test_gate_doc_refs_c57b6813_gains_are_retargeted():
     assert result.returncode == 0, \
         f'ratchet red after the c57b6813a0 gains were retargeted:\n' \
         f'{result.stdout}{result.stderr}'
+    # The ELF part-4 doc moved into its class directory (`bugs/hard/`) by
+    # c6fc9eeeb; the text asserted below is unchanged by the move.
     elf_part4 = os.path.join(
-        HERE, 'bugs', 'FORMAL_elf_runtime_not_built-part4' + '.md')
+        HERE, 'bugs', 'hard', 'FORMAL_elf_runtime_not_built-part4' + '.md')
     with open(elf_part4, encoding='utf-8') as f:
         elf_text = f.read()
     for part in ('-part2', '-part3'):
@@ -493,10 +495,17 @@ def test_land_pep750_tstring_proof_mod_decision_is_recorded():
     whose ratchet was red, and its copy of this file has since been
     rewritten by the doc-refs fix (7bfc234c3) -- this round adapts the
     pin to today's master, asserting the ratchet green as the other
-    pins here now do. All three decision docs leave the queue together:
-    a resurrection is noticed and needs its own decision commit. The
-    stems are assembled below so this file does not itself become a
-    citation of any deleted doc."""
+    pins here now do. All three decision docs left the queue together:
+    a resurrection is noticed and needs its own decision commit -- which
+    is what mod-4's name has since had: the same path was re-filed on
+    2026-12-10 (6a847dfc8, "land: bug-land-formal-pep750-tstring-proof-
+    mod-4 cannot land") as the LAND doc of a DIFFERENT, newer branch
+    whose original work is the mod-3 doc, so the name is legitimately in
+    the queue again and its own decision commit is the record. The pin
+    therefore watches the two stems whose decision stands and cannot
+    come back, and notes mod-4's re-filing rather than calling it a
+    resurrection. The stems are assembled below so this file does not
+    itself become a citation of any deleted doc."""
     result = subprocess.run(
         [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
         capture_output=True, text=True, cwd=HERE)
@@ -504,14 +513,84 @@ def test_land_pep750_tstring_proof_mod_decision_is_recorded():
         f'ratchet red after the pep750 tstring-proof-mod decision landed:\n' \
         f'{result.stdout}{result.stderr}'
     for stem in ('LAND-formal-pep750-tstring-proof-mod',
-                 'LAND-formal-pep750-tstring-proof-mod-3',
-                 'LAND-formal-pep750-tstring-proof-mod-4'):
+                 'LAND-formal-pep750-tstring-proof-mod-3'):
         assert not os.path.exists(
             os.path.join(HERE, 'bugs', stem + '.md')), \
             f'{stem} LAND doc is back; its decision (land the mod ' \
             f'branch\'s DROP of the already-on-master mod-4 work, then ' \
             f'delete all three decision docs) is recorded -- a re-file ' \
             f'needs its own decision commit'
+
+
+
+def test_gate_doc_refs_688759c0_gains_are_retargeted():
+    """The 688759c0f gate filing (first bad 8a7219b851, last good
+    6239255672): the ratchet was red for three gains, and all three are
+    the move-artefact class the pins above record -- a class directory
+    move rewrites the citations in the tree it sees, and a branch cut
+    BEFORE that move lands afterwards with the old path still in its
+    text --
+      * `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4.md`
+        cites the part-1 doc at the bugs/ root. The part-1 doc has lived
+        in `bugs/mid/` and then `bugs/hard/` since the split
+        (`b3b330087`, moved into `bugs/hard/` by `0373d4dfe`), while the
+        correction paragraph was written on a branch cut before the
+        class move and kept the root spelling when it merged; and
+      * `test_gimple_string_nul_literal.py` and
+        `test_gir_selfhost_worklist_part5.py` cite the NUL-string
+        worklist doc at the bugs/ root. That branch (`7ef2d92f4`) was
+        cut before `c286cb39d` moved the doc into `bugs/mid/` and
+        landed after it, so the two brand-new test files arrived citing
+        a path the move had already retired (the mover's own rewrite saw
+        the moved test file, `test_gir_selfhost_worklist_part8.py`, but
+        not these two, which were not on master yet).
+    All three citations now name the doc in the class directory it
+    actually lives in, so they resolve and the ratchet is green. The
+    gain that stranded them is a merge artefact, not a deletion, so the
+    cited docs stay where they are: they are open work. The gate doc
+    (`gate-doc-refs`) leaves with the fix and the job's `disabled=`
+    marker goes with it, pinned by test_doc_refs_job_is_enabled above.
+    This pin asserts the citing texts themselves, not only a green
+    ratchet, so raising a baseline ceiling cannot mask a reintroduction.
+    The stems are assembled below so this file does not itself become a
+    citation of a doc that a later fix deletes."""
+    result = subprocess.run(
+        [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
+        capture_output=True, text=True, cwd=HERE)
+    assert result.returncode == 0, \
+        f'ratchet red after the 688759c0f gains were retargeted:\n' \
+        f'{result.stdout}{result.stderr}'
+    part1 = 'FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1'
+    part1_doc = os.path.join(HERE, 'bugs', 'hard', part1 + '.md')
+    assert os.path.exists(part1_doc), \
+        f'{part1} left its class directory; its work is still open, so ' \
+        f'the citation should have been retargeted, not the doc deleted'
+    with open(os.path.join(HERE, 'bugs', 'hard',
+                           'FORMAL_x86_endtoend_memory_ceiling_over8GB-part4'
+                           + '.md'), encoding='utf-8') as f:
+        part4_text = f.read()
+    assert 'bugs/' + part1 + '.md' not in part4_text, \
+        'the part-4 doc cites the part-1 doc at the bugs/ root again, ' \
+        'where it no longer lives'
+    assert 'bugs/hard/' + part1 + '.md' in part4_text, \
+        'the part-4 doc lost its pointer to the part-1 doc in bugs/hard/'
+    nul = 'GIR_selfhost_worklist-part5'
+    nul_doc = os.path.join(HERE, 'bugs', 'mid', nul + '.md')
+    assert os.path.exists(nul_doc), \
+        f'{nul} left its class directory; its work is still open, so the ' \
+        f'citation should have been retargeted, not the doc deleted'
+    for rel in ('test_gimple_string_nul_literal.py',
+                'test_gir_selfhost_worklist_part5.py'):
+        with open(os.path.join(HERE, rel), encoding='utf-8') as f:
+            text = f.read()
+        assert 'bugs/' + nul + '.md' not in text, \
+            f'{rel} cites the NUL-string worklist doc at the bugs/ root ' \
+            f'again, where it no longer lives'
+        assert 'bugs/mid/' + nul + '.md' in text, \
+            f'{rel} lost its pointer to the NUL-string worklist doc'
+    assert not os.path.exists(
+        os.path.join(HERE, 'bugs', 'gate-doc-refs' + '.md')), \
+        'the gate-doc-refs doc is back in the queue after its fix'
 
 
 if __name__ == '__main__':
@@ -530,5 +609,6 @@ if __name__ == '__main__':
     test_gate_doc_refs_c57b6813_gains_are_retargeted()
     test_gate_doc_refs_af228_gains_are_retargeted()
     test_gate_doc_refs_9f6376bc_gains_are_retargeted()
+    test_gate_doc_refs_688759c0_gains_are_retargeted()
     test_land_pep750_tstring_proof_mod_decision_is_recorded()
     print('regression: PASS')
