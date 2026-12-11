@@ -256,6 +256,42 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
         rec["text_sha256"] = self._current_wide_expr_sha()
         self._check_wide_expr_fresh(rec)
 
+    def test_bigbody_ceiling_matches_policy(self):
+        """Bug FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3.
+
+        `bigbody_proof` is the generated `bigbody` proof whose measured peak
+        decides its `-M`. Until its record is committed (part 2-part2) this is
+        RED on purpose: `proof_memory_mb("bigbody_proof.lean")` silently
+        resolves to the corpus default 6144, and a ceiling that fires there is
+        misread as "the checker ran out". When the record exists, the table
+        entry must equal `proof_ceiling_mb(peak)`, or the stem must be absent
+        when that ceiling exceeds `CEILING_MAX_MB`, and the resolver must agree
+        with the table either way.
+        """
+        record = self._record()
+        self.assertIn(
+            "bigbody_proof", record,
+            "formal/proof_memory_peaks.json has no bigbody_proof record; part "
+            "2-part2 must measure it (tools/measure_proof_peaks.py "
+            "bigbody_proof, alone, under memslot) before this can pass.")
+        peak = record["bigbody_proof"]["peak_rss_mb"]
+        ceiling = L.proof_ceiling_mb(peak)
+        if ceiling is None:
+            self.assertNotIn(
+                "bigbody_proof", L.PROOF_MEMORY_MB,
+                "bigbody_proof needs more than %d MB (peak %d MB); it must "
+                "stay out of the table" % (L.CEILING_MAX_MB, peak))
+            self.assertEqual(L.proof_memory_mb("bigbody_proof.lean"),
+                             L.LEAN_MEMORY_MB)
+        else:
+            self.assertEqual(
+                L.PROOF_MEMORY_MB.get("bigbody_proof"), ceiling,
+                "PROOF_MEMORY_MB['bigbody_proof'] is %r, expected %d (peak "
+                "%d MB * %.2f, ceil_to_512, floor %d)"
+                % (L.PROOF_MEMORY_MB.get("bigbody_proof"), ceiling, peak,
+                   L.CEILING_MARGIN, L.LEAN_MEMORY_MB))
+            self.assertEqual(L.proof_memory_mb("bigbody_proof.lean"), ceiling)
+
     def test_resolver_reads_the_table(self):
         record = self._record()
         for stem, rec in sorted(record.items()):
