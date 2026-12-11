@@ -272,7 +272,7 @@ a bare `"%r!"` leaked the slice the repr read (the repr result was already freed
   operand the repr read (the `repr()` builtin and f-string `!r` arms already did). The `%c` arm's
   `*`-width buffers register fresh too; its static-width paths return the operand or a static-table
   pointer (`mojo_char_to_str`, fire_runtime.c `_mojo_char_tbl`) and are untouched — not a leak, but
-  they DROP the width (filed: `bugs/CODEGEN_percent_c_static_width_dropped.md`).
+  they DROP the width (`"%5c" % 72` printed `H`; since fixed, `test_percent_c_static_width.py`).
 - `emit_exprs._lower_percent_format`'s `part_fresh` gained the membership term
   `part_val in gen._fresh_vals` (the same question the f-string cat asks of its right part), so a
   registered buffer is freed whatever the operand node's shape (`"%5s!" % t` frees the buffer, keeps

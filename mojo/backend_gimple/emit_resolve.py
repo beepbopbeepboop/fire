@@ -4010,15 +4010,17 @@ def _format_percent_spec(gen, full_spec: str, conv: str, et: str, ev: str,
         # it as an int printed the pointer's low byte -- `"%c%c" % (72, "i")`
         # gave `Hx` where CPython gives `Hi` (strings/12). A width applies to
         # the character as text, so the spec's conversion becomes `s`.
-        # NOTE: a STATIC width (`%5c`, no `*`) reaches neither sprintf arm
-        # below -- `width_ints` only carries `*`/`.*` operands -- and the
-        # char_to_str/operand paths drop it (`"%5c" % 72` prints `H`, not
-        # `    H`); that correctness gap is filed separately, and it is not
-        # a leak: `mojo_char_to_str` answers a pointer into a static 256-entry
-        # table (fire_runtime.c), never a fresh block, so its result must NOT
-        # be freed here or anywhere.
+        # Any spec that is not the bare `%c` carries a width or precision --
+        # a static one (`%5c`, in the spec text) or a dynamic one (`%*c`, whose
+        # operand is in `width_ints`) -- and goes through sprintf, which
+        # applies it. Only the bare `%c` reaches the char_to_str / operand
+        # paths below, which have no width to apply. (They used to drop a
+        # static width: `"%5c" % 72` printed `H`, not `    H`.)
+        # Not a leak on the bare path: `mojo_char_to_str` answers a pointer
+        # into a static 256-entry table (fire_runtime.c), never a fresh block,
+        # so its result must NOT be freed here or anywhere.
         if gimple_ctypes.TypeLattice.is_cstr(et):
-            if width_ints:
+            if full_spec != '%c':
                 # The sprintf copies the character out of the operand into a
                 # buffer it mallocs: the operand is dead once it returns, and
                 # the buffer is the piece.
@@ -4029,10 +4031,10 @@ def _format_percent_spec(gen, full_spec: str, conv: str, et: str, ev: str,
                 return buf
             return ev
         nv = gen._to_int64(et, ev)
-        if width_ints:
-            # `%*c`: C takes the code as an `int`, so route it through sprintf
-            # rather than the `mojo_char_to_str` path below (which has no width
-            # to apply and takes a `char`).
+        if full_spec != '%c':
+            # A width form (`%5c` or `%*c`): C takes the code as an `int`, so
+            # route it through sprintf rather than the `mojo_char_to_str` path
+            # below, which has no width to apply and takes a `char`.
             args = list(width_ints)
             args.append(nv)
             buf = gen._sprintf_n(full_spec[:-1] + 'c', args)
