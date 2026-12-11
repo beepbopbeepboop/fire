@@ -196,7 +196,7 @@ BUILTIN_NAMES = {
     "divmod", "enumerate", "filter", "float", "hex", "int", "len", "list",
     "map", "max", "min", "oct", "ord", "pow", "print", "property", "range",
     "repr", "reversed", "round", "sorted", "staticmethod", "classmethod",
-    "str", "sum", "tuple",
+    "str", "sum", "tuple", "zip",
 }
 
 # The names the census lets through that the formal path does NOT lower, with

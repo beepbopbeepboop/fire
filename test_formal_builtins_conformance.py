@@ -855,12 +855,16 @@ group(
         # `model.not_lowered_builtin_refusal`'s docstring applies to
         # `FOREIGN_ABI_BUILTINS`: a pre-pass claiming a name the emitter owns
         # would refuse a program the backend can answer.
-        ("chr", ["var v = chr(65)", "printf(\"L%lld\\n\", 1)"],
-         "refuse:is a NEW one-character `String`"),
+        # `chr(65)` of a LITERAL folds (pinned as an oracle row by
+        # `test_formal_unicode.py`'s `chr_of_an_ascii_literal_folds`); it is
+        # `chr` of a run-time value that the emitter refuses with the
+        # NEW-one-character-`String` sentence. `repr(12)` is the same shape:
+        # an integer LITERAL's text folds in both emitters, and `repr` of a
+        # run-time value is refused by `string_conversion_refusal`.
+        ("chr", ["var v = chr(65)", "printf(\"L%lld\\n\", 1)"]),
         ("ord_of_a_name", ["var s = \"A\"", "printf(\"L%lld\\n\", 1 if ord(s) else 0)"],
          "refuse:cannot see what character"),
-        ("repr", ["var v = repr(12)", "printf(\"L%lld\\n\", len(v))"],
-         "refuse:`repr(...)` is not lowered on this path"),
+        ("repr", ["var v = repr(12)", "printf(\"L%lld\\n\", len(v))"]),
         ("hash_of_an_int", ["printf(\"L%lld\\n\", hash(3))"],
          "refuse:hash(3) is refused"),
         ("hash_of_a_negative_int", ["printf(\"L%lld\\n\", hash(0 - 1))"],

@@ -111,6 +111,10 @@ NOT_LOWERED_BUILTINS = {
     "sum": "a fold over a sequence, the same shape as `all`",
     "tuple": "a counted blob, the same gap as `list`, and a two-element tuple "
              "is a list blob this path cannot copy at run time either",
+    "zip": "a container of pairs whose SIZE is the shortest input's length, "
+           "known only at run time — and a blob is reserved before any code "
+           "runs, with a pair per element to lay out in it; the same wall as "
+           "`enumerate`, whose row is above",
 }
 
 # The three names whose absence was SILENT, and the only reason this table has
