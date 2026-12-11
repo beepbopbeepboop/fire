@@ -344,23 +344,64 @@ def gimple_driver_for(arch: str, gcc: str = None) -> str:
     A build that trusted the flag linked that object into an x86_64 dylib,
     `ld` discarded it with a warning, and the dylib shipped without its
     modules — the module object silently dropped. Refusing here, before any
-    module compiles, is that bug's fix: the alternative producer is a GCC
-    that can target `arch`, which `find_gcc()` would have to return.
+    module compiles, is that bug's fix.
+
+    Which driver this is, when the caller names none, is `toolchain_for`'s
+    shape rather than one name: `find_gcc()` is tried first and is what the
+    host build has always used, and if it cannot produce a `-fgimple` object
+    for `arch`, the `gcc`/`cc`/`clang` on PATH are tried in that order (by
+    resolved path, deduplicated) so a GCC that CAN target `arch` is found
+    here instead of the refusal sending the reader to install a compiler
+    that is already on their PATH. An explicit `gcc=` is exclusive: the
+    caller asked for that driver, so only that driver is measured.
 
     The probe compiles with `-fgimple` as well as `-arch`: a driver that
     targets the arch but rejects that flag (clang: "unknown argument:
     '-fgimple'") cannot build a module object, whatever its arch.
     """
     arch = normalize_arch(arch)
-    driver = gcc or find_gcc()
-    ok, why = _driver_targets(driver, arch, extra=('-fgimple',))
-    if not ok:
-        raise ArchError(
-            f"no gimple driver here can target {arch}: {driver} {why}; "
-            f"module objects need a GCC-family driver that accepts -fgimple "
-            f"and targets {arch} (clang cannot compile their generated C), so "
-            f"a {arch} dylib built here would link without its module objects")
-    return driver
+    if gcc:
+        # An explicit driver is exclusive: the caller chose it, so a driver
+        # that rejects `-fgimple` is refused rather than silently replaced by
+        # one from PATH.
+        ok, why = _driver_targets(gcc, arch, extra=('-fgimple',))
+        if not ok:
+            raise ArchError(_gimple_refusal(arch, [f"{gcc} {why}"]))
+        return gcc
+    tried = []
+    seen = set()
+    for c in (find_gcc(), 'gcc', 'cc', 'clang'):
+        if not c:
+            continue
+        # Absolute existing paths pass through; a bare name is resolved. The
+        # resolution is also what the refusal reports: "gcc: cannot target
+        # x86_64" when it means /usr/bin/gcc sends the next reader to
+        # install a gcc that is already installed and already works.
+        path = shutil.which(c) or (c if os.path.isabs(c) and os.path.exists(c) else '')
+        if not path:
+            continue
+        # `gcc`, `cc` and `clang` are frequently the same binary; probing it
+        # once and reporting it once is the difference between a `tried` list
+        # that explains the refusal and one that repeats an entry.
+        real = os.path.realpath(path)
+        if real in seen:
+            continue
+        seen.add(real)
+        ok, why = _driver_targets(path, arch, extra=('-fgimple',))
+        if ok:
+            return path
+        tried.append(f"{path}: {why}")
+    raise ArchError(_gimple_refusal(arch, tried))
+
+
+def _gimple_refusal(arch: str, tried: list) -> str:
+    """The one refusal message `gimple_driver_for` raises, for both its paths."""
+    return (
+        f"no gimple driver here can target {arch}: "
+        + ("; ".join(tried) if tried else "none found")
+        + f"; module objects need a GCC-family driver that accepts -fgimple "
+          f"and targets {arch} (clang cannot compile their generated C), so "
+          f"a {arch} dylib built here would link without its module objects")
 
 
 # ── The runtime's translation units: ONE table, two callers ─────────────────

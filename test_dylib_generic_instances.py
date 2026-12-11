@@ -260,5 +260,88 @@ if _clang:
 else:
     print('SKIP case 8: no clang on PATH to measure the -fgimple refusal against')
 
+# 9. The default driver path must SEARCH, not merely measure `find_gcc()`. A
+#    machine can have a GCC that targets the foreign arch on PATH while
+#    `find_gcc()` (or a clang fallback) does not accept `-fgimple`; refusing
+#    on the first candidate alone sends the reader to install a compiler that
+#    is already installed. Two halves: the search finds a later candidate and
+#    returns it, and a total failure names every candidate it measured.
+_host_arch = B.normalize_arch(None)
+_real_find_gcc = B.find_gcc
+
+# 9a. monkeypatch `find_gcc` to a driver that rejects `-fgimple` (clang, case
+#     8's setup), and put a stub `gcc` FIRST on PATH that is the real
+#     configured driver under a different path, so only the search can
+#     succeed. The returned path must be the stub, not clang.
+if _clang:
+    _stub_dir = tempfile.mkdtemp(prefix='p9_stub_')
+    _stub = os.path.join(_stub_dir, 'gcc')
+    _real_driver = _real_find_gcc()
+    _old_path = os.environ.get('PATH', '')
+    try:
+        os.symlink(_real_driver, _stub)
+    except OSError:
+        shutil.rmtree(_stub_dir, ignore_errors=True)
+        _stub = None
+    if _stub:
+        try:
+            B.find_gcc = lambda: _clang
+            os.environ['PATH'] = _stub_dir + os.pathsep + _old_path
+            _got = B.gimple_driver_for(_host_arch)
+        except B.ArchError as e:
+            _got = None
+            check('gimple_driver_for searches PATH when find_gcc() cannot build '
+                  'gimple: %s' % e, False)
+        else:
+            check('gimple_driver_for searches PATH when find_gcc() cannot build '
+                  'gimple', _got == _stub)
+            if _got != _stub:
+                print('  measured %r, expected the stub %r' % (_got, _stub))
+        finally:
+            B.find_gcc = _real_find_gcc
+            os.environ['PATH'] = _old_path
+            shutil.rmtree(_stub_dir, ignore_errors=True)
+    else:
+        print('SKIP case 9a: could not stage a stub gcc on PATH')
+else:
+    print('SKIP case 9a: no clang on PATH to make find_gcc() reject -fgimple')
+
+# 9b. On a Darwin host the other arch has no gimple driver here, so the
+#     refusal must name the target arch, keep the `-fgimple` wording, and
+#     list every candidate actually measured — not just the configured one.
+if platform.system() == 'Darwin' and _host_arch in ('arm64', 'x86_64'):
+    _other_arch = 'x86_64' if _host_arch == 'arm64' else 'arm64'
+    _cands, _seen = [], set()
+    for _c in (_real_find_gcc(), 'gcc', 'cc', 'clang'):
+        _p = shutil.which(_c) or (
+            _c if os.path.isabs(_c) and os.path.exists(_c) else '')
+        if not _p:
+            continue
+        _r = os.path.realpath(_p)
+        if _r not in _seen:
+            _seen.add(_r)
+            _cands.append(_p)
+    if len(_cands) < 2:
+        print('SKIP case 9b: fewer than two gimple-driver candidates resolve '
+              'on this machine (%r)' % (_cands,))
+    else:
+        try:
+            _got = B.gimple_driver_for(_other_arch)
+        except B.ArchError as e:
+            _msg = str(e)
+            check('a total driver-search failure names the arch and every '
+                  'candidate tried',
+                  _other_arch in _msg and '-fgimple' in _msg
+                  and sum(1 for _c in _cands if _c in _msg) >= 2)
+            print('  refusal: %s' % _msg)
+        else:
+            # A working foreign gimple driver exists here, which is the
+            # search's success contract rather than a refusal to pin; say so
+            # instead of silently passing.
+            print('SKIP case 9b: this machine HAS a foreign gimple driver (%r)'
+                  % (_got,))
+else:
+    print('SKIP case 9b: foreign-arch refusal is a Darwin question')
+
 print("%d passed, %d failed" % (len(PASS), len(FAIL)))
 sys.exit(1 if FAIL else 0)
