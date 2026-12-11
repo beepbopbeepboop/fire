@@ -144,3 +144,34 @@ Checked the call-site recorder for `digits(n // 10, acc)` in `mojo/backend_gimpl
 Still not established: whether any of this differs in the self-hosted binary. The next round must
 run the probe in the Plan above and read `_confident_scalar_locals['digits']` and
 `_param_noncontainer_obs['digits']` first.
+
+### Third source reading (2026-12-10, worker part9-3, no build): the lookup idiom is the leading candidate
+
+Still no build, so nothing below is measured. This round looked for the self-hosted-only shape the
+doc's chain depends on, rather than re-reading the forwarding call. Two findings:
+
+1. `_gmh_resolve_param_containers` (module_gen.py ~13098-13105) documents, in its own comment, that
+   "a miss on the self-hosted path is the shared box, which is truthy, so `or` never supplied the
+   empty set", and fixes its own read with membership (`if _callee in ...`). The noncontainer
+   recorder does not follow that rule. `_gmh_is_noncontainer_arg` (module_gen.py ~13078) reads
+   `(getattr(self, '_confident_scalar_locals', None) or {}).get(_as_str(caller_name), ())` and then
+   tests `_as_str(a.name) in _conf`. On the self-hosted path a `.get` miss returns the shared box,
+   not the `()` default, so the `in` test runs against the box. Whether that box answers `in` with
+   True for an identifier name is the one thing the probe must read. If it does, `acc` is counted
+   as a proven scalar, lands in `_param_noncontainer_obs['digits']`, and step 3 refuses the
+   container. That matches the observed symptom, and it would also explain why the reference path
+   (where `.get` misses return `()`) is correct.
+2. The same `.get(name, ())` + `in` idiom appears at three more sites, so one fix at a single site
+   would not cover the class:
+   - module_gen.py ~22819: `_as_str(a.name) in self._param_elem_mixed.get(caller_name, ())`
+   - module_gen.py ~23188: `_as_str(expr.name) in _int_maybe.get(fname, ())` (inside `_expr_may`)
+   - module_gen.py ~23249: `pname in _int_maybe.get(callee, ())` (inside `_fl_forwardable`)
+
+Next step, made concrete for the probe run in the Plan above: on the self-hosted binary, print
+`type(_conf)` and `'acc' in _conf` at the `_gmh_is_noncontainer_arg` site (or set
+`SELFHOST_PROBE_DEBUG=1` and break there in lldb). If the answer is True for `acc`, the fix is to
+replace the `.get(key, ())` reads in these four sites with the membership form the resolver already
+uses (`if key in table: conf = table[key] else: conf = ()`), and the Done-when test is the proof.
+If it is False, the defect is at step 1, 3 or 4 and this idiom is not it; drop this candidate and
+keep the plan's order. No compiler change was made in this round, because a change to these four
+sites without the probe result would be a guess that the gate cannot tell apart from a real fix.
