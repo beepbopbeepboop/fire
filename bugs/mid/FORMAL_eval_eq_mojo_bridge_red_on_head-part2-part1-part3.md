@@ -67,3 +67,137 @@ The `bigbody` Lean verdict is the integrator's heavy run and is not claimed here
 ## Status
 
 Planned 2026-12-10 (replan of the hard doc). No code change yet.
+
+Blocked 2026-12-10 (lane bug-formal-eval-eq-mojo-bridge-red-on-he-8), measured
+on `master` 5fe7445df, generation only:
+
+- `python3 test_formal_eval_eq_mojo_bridge.py TestBridgeSimpset`: 21 tests, 3
+  failures, the same three as part 1's Status (`seq2_cont_2` not emitted;
+  `bigbody` `hcond_5` duplicated; no `_cont_` chain). The walk still declines
+  both fixtures, so `_emit_nested_conts` never runs.
+- `bigbody` (`PROGRAMS["bigbody"]`): 5 077 252 bytes (the figure the acceptance
+  pins as the baseline; the 1 275 244 in the hard doc is stale), 22
+  `{S}_mem_frame` lemmas, **0** `*_cont_*` declarations, 22 inline
+  `simp (disch := omega) [UInt64.toNat_sub` occurrences, all of them inside the
+  `{S}_mem_frame` proofs. No inline frame simp sits in a cont today, because
+  there is no cont.
+- Parts 1 and 2 have no commits on their branches
+  (`work/bug-formal-eval-eq-mojo-bridge-red-on-he-6` and `-7` are at master).
+
+So the two sites this part edits (`_ret_and_terminal`'s `hfr_{R_bi}` and
+`_emit_cont_arm`'s `hfr`, `formal/arm64_proof_gen.py`, around L16387 and
+L16562 on this tree) are not present in any generated text. The pin cannot be
+red for the stated reason (the inline simp) until part 1 lands; a pin written
+now would fail only because no cont exists, which is part 1's failure. Not
+written, so the branch carries no new red.
+
+Next step, in order, once parts 1 and 2 are on master:
+
+1. Re-run `TestBridgeSimpset` and confirm the `seq2_cont_2` / `seq2_cont_1`
+   and `bigbody` `_cont_` declarations are present (part 1's Done when).
+2. Part 2's `{S}_ret_frame` lemma and its `hfr_{R_bi}` citation, so the ret
+   block's carry is named.
+3. This part: in `_emit_cont_arm`, compose the arm chain's frame facts from the
+   per-block `{S}_mem_frame` lemmas. The chain's blocks are the `hsid_<bi>`
+   visits in `_emit_chain_steps`; a block that is not net-zero in `sp` has no
+   `{S}_mem_frame`, so the composition must stop at such a block and fall back
+   to the part-2 window lemma or fail loudly, not emit an inline simp. Compose
+   with `Eq.trans` per visit, memoised per base state, reset per cont.
+4. Pin `TestBridgeSimpset.test_the_frame_carries_are_named_not_inline_simps`
+   after the citations exist, so it is green when written.
+5. Then the byte measurement: bigbody must not grow past the post-part-1
+   figure; record both numbers here. Per-block lemmas that no site cites must
+   be removed, not left (today 22 are uncited).
+
+Re-measured 2026-12-11 on `master` a32182889 (generation only, `python3
+test_formal_eval_eq_mojo_bridge.py TestBridgeSimpset`: 21 tests, 3 failures, the
+same three as above). State of the two prerequisites:
+
+- Part 1: commit `88432d2b1` ("emit a per-block frame lemma ... (part 1,
+  partial)") is on master. It emits `{S}_mem_frame` at
+  `formal/arm64_proof_gen.py` L8383-8391 (inside the per-block emitter; `A(...)`
+  calls, the `simp (disch := omega) [UInt64.toNat_sub, UInt64.toNat_add, ...]`
+  at L8391). The walk still declines `seq2` and `bigbody`, so no `_cont_`
+  declaration is produced. Part 1's named test
+  `test_the_nested_merge_walk_shares_one_continuation_chain` is still red. Part 1
+  is not done, so this part's gate cannot be reached yet.
+- Part 2: not landed. No `{S}_ret_frame` / window lemma exists in the tree.
+  The ret block's carry is still inline: `have hfr_{R_bi}` in
+  `_ret_and_terminal` (L16384), with the inline simp at L16387.
+
+The arm carry this part must replace is still inline at L16562 in
+`_emit_cont_arm` (`simp (disch := omega) [UInt64.toNat_sub, ...`). It runs only
+when a cont is emitted, so it is not exercised by any current fixture.
+
+Measured on this tree: 22 `{S}_mem_frame` lemmas emitted, 0 cited (unchanged
+from the pre-part-1 measurement). `bigbody` byte figure is not re-measured here:
+it must be taken after part 1 lands, per the acceptance above.
+
+Blocked on parts 1 and 2 (other lanes). This round lands no code. Next step is
+unchanged: once part 1's named test is green and part 2's window lemma is on
+master, start at step 3 above with L16562 as the first site, then pin.
+
+Re-measured 2026-12-11 on `master` e18471f3d (the tree moved on from a32182889;
+measured from a `git archive master` snapshot, generation only, 0.2 GB).
+
+- Part 1 is on master (`c42edd88e`, "plans its _cont_K chain again"). The walk
+  now emits conts: `seq2` 2 `_cont_` declarations, `bigbody` 6. `TestBridgeSimpset`
+  21 of 21 green on master.
+- Part 2 is NOT on master: no `{S}_ret_frame` / window lemma exists, and the ret
+  block's carry is still inline at `_ret_and_terminal`'s `have hfr_{R_bi}`
+  (`formal/arm64_proof_gen.py`, L16499, simp L16502).
+- Inline frame simps inside cont declarations, measured on master:
+  - `seq2`: `seq2_cont_2` 1 (`hfr_12`, L5828 of the dump), `seq2_cont_1` 2
+    (`have hfr`, L5914 and L5960). All three cite `seq2_b12_qS4`.
+  - `bigbody`: `_cont_1` through `_cont_6` carry 1 to 2 each.
+  - Each of these is the arm carry `have hfr` in `_emit_cont_arm`
+    (L16678), whose target is `{S_R}_qS{m_R - 1}`, the ret block `R`. Block 12
+    of `seq2` is that ret block (five steps, pops `sp`, so it is not net-zero
+    and has no `{S}_mem_frame`). Those carries are therefore part 2's window
+    lemma, not part 3's `{S}_mem_frame` composition.
+- Uncited `{S}_mem_frame` lemmas on master: `seq2` 6 (`b3`..`b8`), `bigbody` 22
+  (`b3`..`b20`, `b24`, `b28`, `b32`, `b36`). All 28 are uncited.
+- `bigbody` bytes on master: **1 147 779** (`len(text.encode())`). That is the
+  post-part-1 figure for this part's byte pin. The 5 077 252 in the earlier
+  Status was the no-cont tree and is stale.
+
+Why no code lands this round: step 3 (compose along the arm chain by
+`Eq.trans`) can cover only the net-zero prefix blocks (`seq2` `b3`..`b8`,
+`bigbody` `b3`..`b36`). The x30 fact that the cont actually needs is over the
+ret block `R`, and that is exactly the part-2 window lemma. A composition that
+stops before `R` would still emit the inline simp for `R`, so the pin
+`test_the_frame_carries_are_named_not_inline_simps` stays red after it. Writing
+the prefix composition alone would change the generated Lean without a Lean
+check in this round, and the bigbody verdict is the integrator's heavy run.
+Part 2 belongs to another lane and is outside this branch's claims.
+
+Plan for the round that starts once part 2 is on master (exact sites):
+
+1. Confirm part 2's `{S}_ret_frame` (or window lemma name) and `hfr_{R_bi}`
+   citation are present in `_ret_and_terminal` (L16481..L16545 on master).
+2. In `_emit_cont_arm` (L16642..L16700), replace the inline `have hfr` at
+   L16678 with a composition: for each `hsid_<bi>` visit in the arm chain
+   (`_emit_chain_steps`, L16306), if `{S}_b<bi>_mem_frame` exists, emit
+   `have hc_<bi> := {S}_b<bi>_mem_frame (<prev>) s_<bi> hsid_<bi>` and combine
+   with the predecessor's fact by `Eq.trans`; at the ret block `R`, cite the
+   part-2 window lemma. A non-net-zero block with no lemma and not the ret
+   block must raise, not emit an inline simp.
+3. Memoise per base state, reset per cont. Do not change the x30 side condition
+   or the `hjump_` derivation.
+4. Stop emitting a `{S}_mem_frame` that no site cites: every one of the 28 is
+   uncited today. Either the composition cites all of them (the net-zero
+   prefix blocks) or the emitter stops emitting the uncited ones.
+5. Pin `TestBridgeSimpset.test_the_frame_carries_are_named_not_inline_simps`
+   (zero `simp (disch := omega) [UInt64.toNat_sub` in any `*_cont_*` for `seq2`
+   and `bigbody`, and each carry cites a declared lemma). Measure before
+   writing the pin: today it would be red on exactly the 3 `seq2` sites and the
+   `bigbody` cont sites above.
+6. Record the post-change `bigbody` bytes against 1 147 779 in this Status.
+   It must not grow.
+7. Generation check: `python3 test_formal_eval_eq_mojo_bridge.py
+   TestBridgeSimpset`. Secondary Lean check (not the gate):
+   `python3 tools/memslot.py --gb 8 --label seq2 -- python3
+   test_formal_eval_eq_mojo_bridge.py TestTheNestedMergeWalkTypechecks`.
+
+Status of this round: no code change. Blocked on part 2 (another lane; not on
+master).
