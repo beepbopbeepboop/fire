@@ -59,7 +59,7 @@ also stay green.
   table, so the entry and the record must land in the same commit.
 - `test_wide_expr_record_is_fresh` is red on master for a reason unrelated to
   this part (the `wide_expr` record predates `text_sha256`); it belongs to
-  `bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1.md`, not here.
+  `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1.md`, not here.
 
 ## Status
 
