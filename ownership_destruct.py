@@ -2510,7 +2510,7 @@ def exc_handler_key(handler) -> str:
     return f'{handler.line}:{handler.col}'
 
 
-def analyze_bare_exc_handlers(fn: N.FunctionDef) -> set:
+def analyze_bare_exc_handlers(fn: N.FunctionDef) -> list:
     """The `exc_handler_key`s of `fn`'s own-scope handlers that bind NO name -- a bare
     `except:` or a typed `except ValueError:` with no `as` -- whose caught
     exception object codegen may free at the handler's fall-through exit.
@@ -2530,13 +2530,16 @@ def analyze_bare_exc_handlers(fn: N.FunctionDef) -> set:
     bare `except:` (`gimple_loop_scoped_containers_freed_on_exception_
     unwind`), so a named-binding rule alone frees nothing there."""
     if _exc_mentions_text(fn.body, 'exc_info'):
-        return set()
+        return []
     handlers = []
     _exc_own_handlers(fn.body, handlers)
-    out = set()
+    # A list, not a set: the keys are freshly built f-strings, and a set's
+    # membership test compares them by ADDRESS in the compiled compiler, so
+    # the lookup in emit_stmts never found a key this function had stored.
+    out = []
     for h in handlers:
         if not _exc_candidate_name(h):
-            out.add(exc_handler_key(h))
+            out.append(exc_handler_key(h))
     return out
 
 

@@ -5483,17 +5483,17 @@ def _compute_exc_free_names(fn) -> set:
     except Exception:
         return set()
 
-def _compute_exc_free_bare(fn) -> set:
-    """The `id()`s of `fn`'s nameless handlers (bare `except:` / typed with
+def _compute_exc_free_bare(fn) -> list:
+    """The `exc_handler_key`s of `fn`'s nameless handlers (bare `except:` / typed with
     no `as`) whose exception object may be freed at fall-through
-    (ownership_destruct.analyze_bare_exc_handlers), or an empty set if `fn`
+    (ownership_destruct.analyze_bare_exc_handlers), or an empty list if `fn`
     is not eligible. Same fail-open contract as its siblings."""
     if not _is_free_eligible_function(fn):
-        return set()
+        return []
     try:
         return ownership_destruct.analyze_bare_exc_handlers(fn)
     except Exception:
-        return set()
+        return []
 
 def _compute_scoped_free_candidates(fn, whole: set, funcs: dict = None, structs: dict = None) -> set:
     """The locals of `fn` that are owned by a LOOP BODY rather than the whole
