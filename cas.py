@@ -91,7 +91,7 @@ _COMPILER_SOURCES = [
     'module_aliases.py',
     'elaborate.py', 'monomorphize.py', 'comptime.py',
     'imports.py', 'reflect.py', 'build_stdlib_dylib.py',
-    'version.py', 'build_config.py',
+    'version.py', 'build_config.py', 'target_arch.py',
     # Root-level codegen-path deps (imported by gimple_codegen / mojo/* but
     # living outside the gimple_*.py and mojo/ globs below). Omitting them
     # had the same silent-stale-cache failure mode as the mojo/ gap:
