@@ -29,9 +29,10 @@ by any one worker's branch.
    `a_nested_comprehension_over_a_container_element_is_refused`. The needle is
    `the element \`[…]\` opens a container`; the actual sentence is the
    container-frame-budget one ("Build the containers in an explicit loop …").
-   This is the SAME refusal family as
-   `bugs/FORMAL_value_model_comprehension_container_elements_refused.md`
-   (where the budget sentence refuses a program that should build).
+   This is the SAME refusal family as the x86-64 frame-budget refusal of a
+   3-element comprehension of container elements (`[[y] for y in ys]`), which
+   `model.comprehension_element_is_relocatable` fixed by no longer relocating
+   flat displays (the budget sentence refuses a program that should build).
 5. Call-result / callee wording (2 cases):
    `constr_allow_a_callee_that_is_not_a_container` and
    `field_refuse_a_store_through_a_call_result`. The needles are about a

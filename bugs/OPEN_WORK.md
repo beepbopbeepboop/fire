@@ -94,12 +94,6 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 | doc | claim | what it is (its own title) |
 |---|---|---|
 
-### `formal/model` — 1 document, 0 claimed
-
-| doc | claim | what it is (its own title) |
-|---|---|---|
-| `bugs/FORMAL_value_model_comprehension_container_elements_refused.md` | **unclaimed** | formal-value-model: a 3-element comprehension of container elements is refused for the frame budget |
-
 ### `formal/x86_64_endtoend_test` — 2 documents, 0 claimed
 
 | doc | claim | what it is (its own title) |
