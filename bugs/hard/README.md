@@ -34,11 +34,3 @@ deleted in the same commit, as for any bug.
 | `FORMAL_elf_runtime_not_built-part4.md` | see doc | workers |
 | `FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2.md` | see doc | workers |
 | `GPU_offload_validation_nvidia-ptx_emitter_not_in_build.md` | see doc | workers |
-| `FORMAL_PEP750_tstring_proof_model-part7.md` | see doc | workers |
-| `CODEGEN_contextlib_exit_wrapper_captured_callback-part5.md` | see doc | workers |
-| `GIR_selfhost_worklist-part2.md` | see doc | workers |
-| `GIR_selfhost_worklist-part4.md` | see doc | workers |
-| `GIR_selfhost_worklist-part8.md` | see doc | workers |
-| `GIR_selfhost_worklist-part1.md` | see doc | workers |
-| `gate-native-dumpfull.md` | see doc | workers |
-| `FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1.md` | see doc | workers |

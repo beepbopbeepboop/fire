@@ -1065,7 +1065,7 @@ green; the integrator's `native-dumpfull` run is the measurement.
 it releases it (`"%d!" % n` leaked a 256-byte block per evaluation). Pinned by `test_percent_format_frees_fresh_operand.py`
 (RED 2 failed before, GREEN 9 passed after; `test_gimple.py` 483 passed, 2 failed as before). Not measured by the job. Still open:
 `%r`/`%5s` inner results, `%c`, a lone `%d` piece returned unfreed, `sorted`/`min`/`max`, subscript-of-slice, the raise path (b),
-cross-module methods (a). Detail in `bugs/hard/gate-native-dumpfull.md` Status 2026-12-10e.
+cross-module methods (a). Detail in `bugs/mid/gate-native-dumpfull.md` Status 2026-12-10e.
 
 ## Status 2026-12-10f — design (1) consumer class: the `%`-format width forms (code landed, not measured)
 
@@ -1076,5 +1076,5 @@ bare `%r` frees the operand the repr read, and a bare `%s` of a fresh container 
 `test_percent_format_frees_fresh_operand.py` (RED 8 failed / GREEN 18 passed); sibling free pins 76
 passed; `test_gimple.py` 483 passed, 2 failed (the pre-existing two). Not measured by the job. Also
 found while measuring: a `%c` static-width correctness gap (`"%5c" % 72` printed `H`, not `    H`) —
-not a leak, not fixed this round; since fixed (`test_percent_c_static_width.py`). Detail in `bugs/hard/gate-native-dumpfull.md` Status
+not a leak, not fixed this round; since fixed (`test_percent_c_static_width.py`). Detail in `bugs/mid/gate-native-dumpfull.md` Status
 2026-12-10f.

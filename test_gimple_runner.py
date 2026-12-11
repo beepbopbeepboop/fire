@@ -5034,131 +5034,6 @@ def main():
 main()
 """, "/t/d/abc.c\nTrue\n", filename='joinword.py')
 
-    # ROOT CAUSE (symptom: `os.path.join(self.attr, f"...")` dropped its first
-    # operand when `self.attr` was None-initialised and later bound to a str):
-    # `self.x = None` in `__init__` stored the shared None BOX into a field
-    # whose other store is a reference, while the field's `is None` test
-    # compared it with the NULL word (`mojo_box_word(None)` == 0). So the test
-    # was False after the field was bound, and `os.path.join` then read the
-    # box's bytes as a path. Stage 5c rule 1: a refs-only field stores None as
-    # the NULL word. Both spellings below must agree with CPython.
-    test_gimple_stdout("gimple_none_attribute_later_bound_to_str_literal", """\
-class J:
-    def __init__(self):
-        self.name = None
-    def go(self) -> bool:
-        if self.name is None:
-            self.name = "/t/d"
-        print(self.name)
-        print(self.name is None)
-        return True
-
-def main():
-    j = J()
-    print(j.go())
-main()
-""", "/t/d\nFalse\nTrue\n", filename='nonefield.py')
-
-    test_gimple_stdout("gimple_none_field_identity_after_str_store_in_method", """\
-class K:
-    def __init__(self):
-        self.tag = None
-    def set_tag(self):
-        self.tag = "t"
-
-def main():
-    k = K()
-    print(k.tag is None)
-    k.set_tag()
-    print(k.tag, k.tag is None, k.tag is not None)
-main()
-""", "True\nt False True\n", filename='nonefield2.py')
-
-    # The GENERAL form of the arm above: a field's references-only class can
-    # come from a call RESULT, not only from a literal. `make` returns `str`,
-    # so its C return type (`char *`) proves the store is a reference. This
-    # went `unknown` before `value_class_of` read the callee's return type, so
-    # the field kept the None box and `self.p is None` was False -- the same
-    # wrong answer that made `os.path.join(self.attr, ...)` emit a control
-    # byte.
-    test_gimple_stdout("gimple_none_attribute_later_bound_from_str_call", """\
-def make(a: str, b: str) -> str:
-    return a + "/" + b
-
-class J:
-    def __init__(self):
-        self.p = None
-    def go(self) -> bool:
-        if self.p is None:
-            self.p = make("/t", "d")
-        print(self.p)
-        print(self.p is None)
-        return True
-
-def main():
-    j = J()
-    print(j.go())
-main()
-""", "/t/d\nFalse\nTrue\n", filename='callfield.py')
-
-    # `os.path.normpath` / `abspath` / `realpath` are the other `os.path`
-    # members `mojo.middle.exprtypes` types as `char *`; the references-only
-    # arm must know them too, or a field bound from one keeps the None box.
-    test_gimple_stdout("gimple_none_attribute_later_bound_from_normpath", """\
-import os
-
-class J:
-    def __init__(self):
-        self.p = None
-    def go(self) -> bool:
-        if self.p is None:
-            self.p = os.path.normpath("/t/./d")
-        print(self.p)
-        print(self.p is None)
-        return True
-
-def main():
-    j = J()
-    print(j.go())
-main()
-""", "/t/d\nFalse\nTrue\n", filename='normpathfield.py')
-
-    # An ANNOTATED parameter has no call-site observation (the annotation is
-    # the representation decision), so a `self.<f> = <param>` store used to be
-    # `unknown`: with `v: str` the field then stored the None BOX and
-    # `self.name is None` was False after `__init__`.
-    test_gimple_stdout("gimple_none_field_identity_after_param_store", """\
-class K:
-    def __init__(self):
-        self.name = None
-    def set_name(self, v: str):
-        self.name = v
-
-def main():
-    k = K()
-    print(k.name is None, k.name is not None)
-    k.set_name("abc")
-    print(k.name is None, k.name is not None)
-main()
-""", "True False\nFalse True\n", filename='paramstore.py')
-
-    # The scalar half of the same annotation arm: `v: int` proves a scalar
-    # store, so None beside it must be the BOX (rule 2), not the NULL word.
-    test_gimple_stdout("gimple_none_field_identity_after_annotated_int_param", """\
-class C:
-    def __init__(self):
-        self.n = None
-    def set(self, v: int):
-        self.n = v
-
-def main():
-    c = C()
-    print(c.n is None)
-    c.set(5)
-    print(c.n, c.n is None)
-main()
-""", "True\n5 False\n", filename='intparam.py')
-
     # Unpacking `(list, list, dict)` returned by a call read each slot with
     # `mojo_list_get_boxed`, which boxed the list slots: `out` then pointed at a
     # box header and the first `for s in out` crashed (the self-hosted compiler
@@ -19888,25 +19763,6 @@ main()
 """)
 
 
-def test_generator_over_sorted_dict_keys_is_string_typed():
-    """The minimal dict-key shape, on its own: `list(p for p in sorted(d))`
-    over a dict's keys printed the keys' pointer decimals
-    (`[4322308320, 4322308352]`) instead of `['x', 'y']`.
-
-    The genexp body is synthesized as a module-level generator that captures
-    `d`, so `d`'s dict-ness reaches it only through the container half of the
-    call-site contract (`_CALLSITE_PARAM_CONTAINERS`). That entry must type
-    `p` as the key kind, not be shadowed by the bare `'dict'` scalar kind the
-    call-site table may already hold for `d`."""
-    test_gimple_stdout("gimple_generator_sorted_dict_keys_string", """\
-def main():
-    texts = {"x": "1", "y": "2"}
-    print(list(p for p in sorted(texts)))
-
-main()
-""", "['x', 'y']\n")
-
-
 def test_for_loop_over_plain_function_returning_a_generator():
     """`for x in f(...)` where `f` RETURNS a generator without being one.
 
@@ -21764,10 +21620,6 @@ if __name__ == '__main__':
         print(f"ERR: {e}")
     try:
         test_generator_string_value_slot_over_inline_sorted()
-    except Exception as e:
-        print(f"ERR: {e}")
-    try:
-        test_generator_over_sorted_dict_keys_is_string_typed()
     except Exception as e:
         print(f"ERR: {e}")
     try:

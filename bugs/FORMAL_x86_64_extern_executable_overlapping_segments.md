@@ -49,41 +49,11 @@ single extern and no proof at all.
 ## Exact next step
 
 1. Find the arithmetic that sets `__LINKEDIT`'s `fileoff` in
-   `formal/macho_linker.py::build_macho_executable_extern` (the `linkedit_file`
-   sum, around the `_assert_no_unclaimed_bytes` call) and compare it with the
-   `__DATA` file offset that the x86-64 path computes; the x86-64 path is the
-   one that differs from arm64 here.
-2. Add a test next to the existing x86-64 dylib tests (`test_formal_x86_64_dylib.py`)
-   that builds the pair above and asserts the segment table claims every byte
-   exactly once, and that `arch -x86_64` runs it. It must fail before the fix.
+   `formal/macho_linker.py::build_macho_executable_extern` (the `linkedit_file` sum, around
+   the `_assert_no_unclaimed_bytes` call) and compare it with the `__DATA` file offset that
+   the x86-64 path computes; the x86-64 path is the one that differs from arm64 here.
+2. Add a test next to the existing x86-64 dylib tests (`test_formal_x86_64_dylib.py`) that
+   builds the pair above and asserts the segment table claims every byte exactly once,
+   and that `arch -x86_64` runs it. It must fail before the fix.
 3. The fixture is `TestDyldProbe.setUpClass`'s x86-64 pair in `test_formal_sweep.py`. Once
    it runs under Rosetta, the foreign-architecture cases there can be run end to end.
-
-## Verified 2026-12-10
-
-**The offset arithmetic was fixed already** (commit `7ac632af7`, "x86-64 extern
-executable segment layout", LANDed before this session): the dummy `__DATA`
-page is now followed by `__LINKEDIT` (`linkedit_file = dummy_file + dummy_size`
-when there are no globals, `g_file + g_size` when there are).  Measured on the
-current tree, both paths tile cleanly:
-
-- x86_64 no-globals: 5 segments, 0 overlaps, 0 duplicate bytes.
-- x86_64 with-globals: 0 overlaps, 0 duplicate bytes.
-- arm64 no-globals / with-globals: 0 overlaps, 0 duplicate bytes.
-
-Item 2 (the regression test) is landed: `test_the_x86_64_extern_executable_tiles_its_file`
-in `test_formal_x86_64_dylib.py` (commit `7d9e128c4`) builds the executable on
-both arches, with and without globals, and asserts every file byte is claimed
-by exactly one segment (no overlap, no gap).  It passes with the fix (PASS=***
-FAIL=0).
-
-Caveat on "must fail before the fix": with the simplified input (short fake
-install_name, 1 symbol) the test passes even against the pre-fix tree
-(`92497e749`) — the bug's fixture shape (real dylib built by `build_macho_dylib`,
-tempdir install_name, globals) is what triggered the overlap, and I could not
-reproduce that overlap on the pre-fix commit with any input I tried.  So the
-test pins the fix (passes now; would fail if the offset arithmetic regressed
-with a matching input) but does not strictly demonstrate the bug pre-fix.
-Item 3 (running under Rosetta) still needs the exact fixture shape; the
-`TestDyldProbe` x86-64 pair in `test_formal_sweep.py` is the one to run once
-the overlap is confirmed reproduced.

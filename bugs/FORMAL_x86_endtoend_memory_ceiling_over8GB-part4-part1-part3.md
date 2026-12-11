@@ -44,3 +44,24 @@ recorded gap and the filed next part, and the controller keeps this doc open.
 - Filed 2026-12-10 by the replan of
   `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1.md`.
   Not started. Gated on part 1's measured record.
+- 2026-12-10, worker bug-formal-x86-endtoend-memory-ceiling-o-4: BLOCKED, nothing
+  landed in code. Measured state:
+  - `python3 test_formal_lean_proof_memory_ceiling.py` → 9 tests, 1 FAIL:
+    `test_wide_expr_record_is_fresh`. `formal/proof_memory_peaks.json`'s
+    `wide_expr` record (peak 7987 MB, ran_at 2026-12-10T11:57:13Z) has no
+    `text_sha256`, so it predates the fingerprint and measures the pre-split
+    text. Part 1 has not re-measured it.
+  - The fit decision cannot be made from this record: `proof_ceiling_mb(7987)`
+    is `None` (needs > 8192 MB), but that describes the old text, not the split
+    text.
+  - Blocker: the measurement is the part 1 heavy run (about 2 h, alone, under
+    memslot, which a light worker must not start). Not started here.
+  - Exact next step: (1) run part 1 alone (`python3 tools/measure_proof_peaks.py
+    wide_expr` under `tools/memslot.py`), commit the record; (2) rerun
+    `test_formal_lean_proof_memory_ceiling.py`. If the peak is <= 6554 MB, take
+    the fit branch above (enter `wide_expr` at `proof_ceiling_mb(peak)`, add the
+    `wide_expr`-in-table assertion, update the `formal-x86-endtoend` count if the
+    corpus outcome changed). If it is above 6554 MB, take the gap branch: record
+    `peak - 6554` and the % reduction in the parent doc's Status and file
+    `…-part4-part1-part4.md`.
+  - Part 2's hoist is not needed unless part 1 shows the peak above 6554 MB.
