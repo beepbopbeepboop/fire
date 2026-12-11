@@ -295,3 +295,30 @@ The mechanism above is inferred from source comments, not observed.
    `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part6.py`.
 3. Only once the probe reads `identical`: `git rm` this doc in the same commit, run
    `python3 tools/dangling_doc_refs.py --ratchet`, and register the test in `tools/suite.py`.
+
+## Status (2026-12-10, round 7): untyped-receiver hypothesis measured on the reference path; no code change
+
+### Measured
+
+- Reference compile (`gimple_codegen._run_pipeline`, memslot 8 GB, 0.1 GB peak) of a program whose
+  helper takes an UNTYPED `gen` and runs `for kind, text, spec, conv in gen.m(val)` over a method
+  annotated `-> list[tuple[str, str, str, str]]`, called as `h(g, "x")` from `main`: the loop's
+  `conv` IS declared `char * conv;`. So on the reference path an untyped receiver still reaches the
+  row hook (the reference infers the receiver's class from the call site).
+- Consequence: the reference guard cannot discriminate the self-host gap. Whether the round-6 hook
+  fires on the self-host compile of `emit_exprs.py::_lower_StringLiteral` is decided by how the
+  self-hosted compiler types `gen` there, and that is observable only in the integrator's
+  `selfhost_probe.py build` + `dump-full`. Not reproduced in-process.
+- Quick tests this round: `test_gir_selfhost_worklist_part6.py` (reference guard and row guard
+  pass; the self-host check fails with `SELFHOST_OUT is unset`, as designed) and
+  `test_gimple_list_repr_precedence.py` (PASS).
+
+### Next step (unchanged)
+
+1. Integrator: stdlib compile (`skip`, `U` counts), then the self-host probe and
+   `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part6.py` (see round 6).
+2. If the self-hosted `dump-full` shows `conv` still boxed, the untyped `gen` is the reason: type the
+   receiver in `_lower_StringLiteral` so `callee_ret_key` resolves on the self-host path, and add an
+   in-process guard that uses a `gen: <Class>`-typed parameter (the reference inference hides the
+   untyped case, so the guard must not rely on it).
+3. Delete this doc only once the probe reads `identical`.

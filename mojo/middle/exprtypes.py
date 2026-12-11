@@ -1223,6 +1223,11 @@ def _is_known_struct_ptr_ctype(ctype, known_structs) -> bool:
     it replaced answered only the one `' *'` shape)."""
     return known_structs is not None and isinstance(ctype, str) and TypeLattice.ends_in_star(ctype) and (_base_ctype(ctype) in known_structs)
 
+# Single-link comparison operators a BinaryOp node can carry (the chained form is
+# a CompareChain). Every one of them is a truth value, whatever its operands are.
+_COMPARISON_OPS = ('==', '!=', '<', '<=', '>', '>=', 'in', 'not in', 'is', 'is not')
+
+
 def _infer_simple_expr_ctype(e, known: dict | None=None, self_fields: dict | None=None, async_api: dict | None=None, closure_api: dict | None=None, known_structs: frozenset | None=None, dict_val_types: dict | None=None, method_return_types: dict | None=None, fn_return_types: dict | None=None, self_struct_ctype: str | None=None, module_global_types: dict | None=None) -> str | None:
     """Best-effort scalar C++ type of a narrow-generator-body expression —
     used both to pick each first-assigned local's declared type and to infer
@@ -1321,6 +1326,14 @@ def _infer_simple_expr_ctype(e, known: dict | None=None, self_fields: dict | Non
         if et is not None:
             return et
         return 'int64_t'
+    if isinstance(e, BinaryOp) and e.op in _COMPARISON_OPS:
+        # A comparison answers a truth value whatever its operands are: `exc is
+        # not value` is a `_Bool` even when `exc` is a `char *` handler binding
+        # and `value` an int64_t. Typing it by its left operand (below) made
+        # `return exc is not value` beside `return False` disagree (`char *` vs
+        # `_Bool`), so the coroutine was refused as having no consistent return
+        # type (Lib/contextlib.py's __aexit__ shape).
+        return '_Bool'
     if isinstance(e, BinaryOp):
         lt = _infer_simple_expr_ctype(e.left, known, self_fields, async_api, closure_api, fn_return_types=fn_return_types, module_global_types=module_global_types)
         rt = _infer_simple_expr_ctype(e.right, known, self_fields, async_api, closure_api, fn_return_types=fn_return_types, module_global_types=module_global_types)
@@ -2294,7 +2307,14 @@ def _generator_yield_ctype(fn: FunctionDef, known: dict | None=None, generator_a
             if ctype is None:
                 ctype = t
             elif ctype != t:
-                return None
+                # A comparison is a `_Bool` (see _COMPARISON_OPS), and a
+                # `return x < 3` beside `return 0` must still join: a bool and a
+                # word share one int64_t slot, the same rule the slot merge
+                # applies (`{int64_t, _Bool}` -> int64_t).
+                if {ctype, t} == {'int64_t', '_Bool'}:
+                    ctype = 'int64_t'
+                else:
+                    return None
     return ctype
 
 

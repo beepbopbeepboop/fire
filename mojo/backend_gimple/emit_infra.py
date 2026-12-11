@@ -341,6 +341,7 @@ def _reset_func(gen, body: list = None, params: list = None,
             _vpb = _as_str(_vpn.lstrip('*'))
             gen._struct_slot_kinds[_vpb] = _RuntimeKinded(['int', 'str'])
             gen._word_mark_slot_kinds(_vpb)
+            gen._word_mark_runtime_kinded(_vpb)
     gen._cur_mixed_field_params = set(mixed_field_params or ())
     for _mfp in gen._cur_mixed_field_params:
         _mfps = _as_str(_mfp)
@@ -2652,6 +2653,12 @@ def owned_free_fn_for(gen, val: str, ctype: str) -> str:
     here so the choice is made in exactly one spot."""
     if gimple_ctypes.TypeLattice.is_list(ctype) and val in gen._owned_str_elem_vals:
         return 'mojo_list_free_owned_strs'
+    if gimple_ctypes.TypeLattice.is_bytes(ctype):
+        # A fresh MojoBytes is only ever a copy the lowering built for one
+        # consumer (`mojo_bytes_from_cstr` under `s.as_bytes()[i]`). It is
+        # deliberately NOT in `_owned_free_runtime_fn`: that table also feeds
+        # scope cleanup of owned locals, where a bytes value can be shared.
+        return 'mojo_bytes_free'
     if gimple_ctypes.TypeLattice.is_cstr(ctype):
         # Every producer that puts a `char *` in `_fresh_vals` allocates it:
         # `_FRESH_STRING_RETURNS` (each read off the runtime's own source), a
@@ -2741,7 +2748,28 @@ def free_fresh_render_temp(gen, val: str) -> None:
     free_fresh_container(gen, val, 'char *')
 
 
-def free_fresh_nonescaping_call_args(gen, callee, node, arg_pairs, methods=None) -> None:
+def imported_struct_method_table(gen, sn: str):
+    """The method table, `{method: FunctionDef}`, of a struct this unit IMPORTED
+    (so it is not in `gen._analysis_structs`, which is built from this unit's own
+    statements), or None when the table cannot be trusted.
+
+    `_struct_def_nodes` holds every StructDef the unit can read, the imported
+    ones included, but it is keyed by bare name and a later import overwrites an
+    earlier one. So the node is used only when it is the one `_struct_name_owner`
+    (first claim on the bare name) records: a second same-named class is emitted
+    under a qualified symbol this lookup cannot tell from the call, and it is
+    refused rather than guessed at. The table itself is the same
+    `struct_method_table` the unit's own structs get."""
+    sd = (getattr(gen, '_struct_def_nodes', None) or {}).get(sn)
+    if not isinstance(sd, StructDef):
+        return None
+    if (getattr(gen, '_struct_name_owner', None) or {}).get(sn) is not sd:
+        return None
+    return struct_method_table(sd)
+
+
+def free_fresh_nonescaping_call_args(gen, callee, node, arg_pairs, methods=None,
+                                     callee_in_unit: bool = True) -> None:
     """Free the fresh container/string arguments of a call to ONE local
     definition whose matching parameter provably does not escape the callee.
 
@@ -2789,15 +2817,24 @@ def free_fresh_nonescaping_call_args(gen, callee, node, arg_pairs, methods=None)
     for i in range(len(arg_pairs)):
         if _as_str(callee.params[i + offset][0]).startswith('*'):
             return
+    # The callee's body is resolved against THIS unit's function and struct
+    # tables only when the body is this unit's. An imported method's body
+    # belongs to its own module, whose module-level names this unit cannot see:
+    # a call that is not a builtin there is then an unresolved call, i.e. an
+    # escape, which is the conservative answer.
+    if callee_in_unit:
+        funcs, structs = gen._analysis_funcs, gen._analysis_structs
+    else:
+        funcs, structs = {}, None
     if methods is None:
         names = ownership_destruct._summarize_params(
-            callee, gen._analysis_funcs, {}, gen._nonescape_summary_memo, [], None).split('|')
+            callee, funcs, {}, gen._nonescape_summary_memo, [], None).split('|')
     else:
         # The summary memo is keyed by the callee's BARE name, so a method
         # `count` must not read or write the module function `count`'s entry:
         # a fresh memo per method summary.
         names = ownership_destruct._summarize_params(
-            callee, gen._analysis_funcs, methods, {}, [], gen._analysis_structs).split('|')
+            callee, funcs, methods, {}, [], structs).split('|')
     for i in range(len(arg_pairs)):
         if _as_str(callee.params[i + offset][0]) not in names:
             continue
@@ -7488,7 +7525,7 @@ def fold_kinds_may_mix(gen, dst, src) -> bool:
     _dst = _as_str(dst)
     _src = _as_str(src)
     for _nm in [_dst, _src]:
-        if gen._word_has_slot_kinds(_nm):
+        if gen._word_has_slot_kinds(_nm) or gen._word_is_runtime_kinded(_nm):
             return True
         if _nm in gen._struct_slot_kinds:
             _sk = gen._struct_slot_kinds[_nm]
@@ -8489,6 +8526,7 @@ def _generator_to_list(gen, value: str) -> str:
                        [('MojoList *', res), ('int64_t', val)])
         gen._struct_slot_kinds[res] = _RuntimeKinded(['int', 'str'])
         gen._word_mark_slot_kinds(res)
+        gen._word_mark_runtime_kinded(res)
     elif (gimple_ctypes.TypeLattice.is_str(vct) or gimple_ctypes.TypeLattice.is_cstr(vct)):
         # Same rule as the double arm: the slot's kind travels with the value
         # (`_literal_needs_kinds`' argument one level up), so a generic repr
@@ -9073,6 +9111,12 @@ class _RuntimeKinded(list):
 
 
 def _struct_slot_kind_bytes(gen, rav: str) -> str | None:
+    # A runtime-kinded row has no static table: the value's own row carries
+    # the kinds (see the args builder). The flag is asked first because the
+    # compiled row is the sentinel 0, which `not kinds` below would also take,
+    # but only by accident of the falsy value.
+    if gen._word_is_runtime_kinded(rav):
+        return None
     kinds = gen._struct_slot_kinds.get(rav)
     if not kinds or len(set(kinds)) == 1:
         return None
@@ -15155,7 +15199,7 @@ def _reset_scope_state(gen) -> None:
     # accumulators above: names a handler binds only as a sanctioned read,
     # and the ids of handlers that bind no name at all.
     gen._exc_free_names = set()
-    gen._exc_free_bare = set()
+    gen._exc_free_bare = []
     gen._scope_armed = set()
     gen._scope_live = []
     gen._scope_live_depth = []
@@ -15189,7 +15233,7 @@ def _reset_scope_state(gen) -> None:
     # Which of the above are SETS (the rest are lists): see `_set_elem_fields`.
     for _sf in ('_scoped_free_candidates', '_scope_armed', '_owned_str_elem_names',
                 '_owned_str_elem_vals', '_owned_closure_names', '_owned_env_names',
-                '_fresh_vals', '_fresh_str_tmps', '_exc_free_names', '_exc_free_bare'):
+                '_fresh_vals', '_fresh_str_tmps', '_exc_free_names'):
         gen._set_elem_fields.add(_sf)
 
 

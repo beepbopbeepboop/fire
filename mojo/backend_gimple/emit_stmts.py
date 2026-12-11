@@ -4888,7 +4888,10 @@ def _gen_stmt_ReturnStmt(gen, node):
         # A list drained from a tagged-word generator carries its own per-slot
         # kinds at run time: record that THIS FUNCTION returns such a list, so
         # a call site marks its result runtime-kinded too (`ginf._RuntimeKinded`).
-        if isinstance(gen._struct_slot_kinds.get(v), ginf._RuntimeKinded):
+        # The flag is the form that survives self-hosting (the row is the
+        # sentinel 0 there); `isinstance` stays for rows no writer has paired.
+        if (gen._word_is_runtime_kinded(v)
+                or isinstance(gen._struct_slot_kinds.get(v), ginf._RuntimeKinded)):
             gen._return_runtime_kinded.add(gen.current_func_name)
         if v in gen._elem_types and not _is_empty_container_literal(node.value):
             gen._return_elem_types[gen.current_func_name] = gen._elem_types[v]
@@ -7549,6 +7552,11 @@ def _gen_stmt_ExprStmt(gen, node):
             # keyword values in call-site order, to whatever slot was next).
             _kwn_names = gen._kwarg_param_names(raw_name, fname,
                                                 len(expected_params), kwarg_dict)
+            # Defaults by parameter NAME, aligned with the C slots: the tail
+            # index `_pos - _n_req` below is only right when the defaults are
+            # the tail of the C list (see `_lnc_pad_args`'s identical lookup).
+            _slot_names_s, _ = ggc._callee_slot_layout(gen, raw_name, len(expected_params))
+            _dflt_by_pos_s = {_as_str(_dp[0]): _dp[1] for _dp in _dflts}
             _pos = len(arg_pairs)
             while _pos < len(expected_params):
                 # A `'...'` packing sentinel is not a fillable parameter —
@@ -7571,7 +7579,9 @@ def _gen_stmt_ExprStmt(gen, node):
                     _pos += 1
                     continue
                 _dv = None
-                if _dflts and 0 <= _pos - _n_req < len(_dflts):
+                if _slot_names_s is not None:
+                    _dv = _dflt_by_pos_s.get(_as_str(_slot_names_s[_pos]))
+                elif _dflts and 0 <= _pos - _n_req < len(_dflts):
                     _dv = _dflts[_pos - _n_req][1]
                 # The declared parameter type decides the shape of "no
                 # value": a POINTER slot has to be padded with a typed NULL,
@@ -8077,10 +8087,28 @@ def _gen_stmt_RaiseStmt(gen, node):
                                    ('MojoList *', args_list)])
         gen._rt_void('mojo_exc_obj_set', [exc_text])
         gen._rt_void('mojo_exc_msg_set', [exc_text])
+        # The exception keeps only the registered dup `mv` above, never the
+        # lowered argument itself. When the text IS that argument and it is
+        # a fresh temp (`raise ValueError(s[1:4])`), nothing else references
+        # it, and the unwind would leak it: free it here, once the dup and
+        # the exception text have been built from it. The non-text arms
+        # (`_stringify_value`) produce their own temp and are not freed here.
+        if _msg_v == _orig_v and ginf.is_fresh_container_operand(gen, msg_arg, _msg_v):
+            ginf.free_fresh_container(gen, _msg_v, 'char *')
 
     gen._rt_void('mojo_raise', [])
 
 
+
+
+def _exc_key_listed(keys: list, key: str) -> bool:
+    """Whether `key` (a handler's `exc_handler_key` text) is in `keys`. Typed `str`
+    parameters on purpose: a `==` over untyped strings compares ADDRESSES in the
+    compiled compiler, and every key is a freshly built f-string."""
+    for _i in range(len(keys)):
+        if _as_str(keys[_i]) == key:
+            return True
+    return False
 
 
 def _handler_exc_all_names(gen, h):
@@ -8256,7 +8284,7 @@ def _emit_except_handler(gen, handler, node, bb_after: str):
         if not _exc_obj_bound and _box_dest is None \
                 and bind_name in gen._exc_free_names:
             _exc_free_ptr = bound
-    elif ownership_destruct.exc_handler_key(handler) in gen._exc_free_bare:
+    elif _exc_key_listed(gen._exc_free_bare, ownership_destruct.exc_handler_key(handler)):
         # A nameless handler (bare `except:` / typed with no `as`) the
         # analysis cleared (analyze_bare_exc_handlers): capture the live
         # exception object now, at handler entry, so the fall-through free

@@ -1275,6 +1275,7 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
     gen._cpp_list_local_elem_types = {}
     gen._cpp_word_locals = set()
     gen._cpp_unpacked_call_words = set()
+    gen._cpp_object_word_locals = set()
     gen._cpp_word_iter_locals = set()
     # Locals that must be represented as a plain function-pointer WORD
     # because they are yielded as a tuple element (see
@@ -1375,6 +1376,7 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
     # back to the honest refusal exactly as before.
     gen._cpp_nested_helper_syms = {}
     gen._cpp_nested_helper_defaults = {}
+    gen._cpp_nested_helper_captures = {}
     gen._cpp_closure_factory_names = set()
     nested_helper_lines: list[str] = _cpp_compile_nested_sync_helpers(
         gen, fn, base, declared, self_fields, struct_name)
@@ -1653,6 +1655,7 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
         gen._cpp_module_global_ctypes = None
         gen._cpp_nested_helper_syms = {}
         gen._cpp_nested_helper_defaults = {}
+        gen._cpp_nested_helper_captures = {}
         gen._cpp_closure_factory_names = set()
         gen._cpp_gen_self_name = None
         gen._cpp_gen_self_base = None
@@ -2756,9 +2759,35 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
         bound = _helper_bound_names(d.body)
         used = gimple_exprtypes._used_idents_deep(d.body)
         captures = used - pnames - bound - sibling_names - module_names - _HELPER_FREE_BUILTINS
+        # A capture is admitted only as a READ-ONLY enclosing local (or
+        # parameter) of scalar/string/container ctype: it is threaded in as a
+        # trailing parameter, and every call site in the enclosing body passes
+        # its current value (see `cpp_core._cpp_nested_helper_call_args`). A
+        # helper that writes or rebinds the name is not a capture at all (it
+        # binds it, so it is in `bound`), and `nonlocal`/`global` is refused.
+        cap_params: list = []
         if captures:
-            return False
-        # Every sibling this helper calls must itself be compilable first.
+            if any(isinstance(x, (gimple_ctypes.NonlocalStmt, gimple_ctypes.GlobalStmt))
+                   for x in gimple_exprtypes._walk_ast(d.body)):
+                return False
+            # The enclosing scope's typed locals (the same resolver the
+            # closure path uses, so the type matches what the ordinary
+            # compile declares). A capture must be read-only: a parameter
+            # has no binding site in `fn`'s own body, a local exactly its one
+            # `var` declaration, so any reassignment disqualifies it.
+            _enc_scope = _enclosing_scope_with_locals(gen, fn)
+            _param_names = {pn for pn, _ in (fn.params or [])}
+            for cname in sorted(captures):
+                cct = _enc_scope.get(cname)
+                if cct not in _HELPER_SCALAR_CTYPES:
+                    return False
+                _binds = _binding_site_count(fn.body, cname)
+                if _binds != (0 if cname in _param_names else 1):
+                    return False
+                cap_params.append((cname, cct))
+        # Every sibling this helper calls must itself be compilable first. A
+        # capturing sibling is refused: its captured values exist only in the
+        # enclosing body's frame, which this helper's own body does not have.
         inner_called = {x.func.name for x in gimple_exprtypes._walk_own_body(d.body)
                         if isinstance(x, gimple_ctypes.CallExpr)
                         and isinstance(x.func, gimple_ctypes.IdentExpr)}
@@ -2767,8 +2796,10 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
                 return False  # self-recursive nested def: out of scope
             if sib not in gen._cpp_nested_helper_syms and not _try_compile(def_by_name[sib]):
                 return False
+            if gen._cpp_nested_helper_captures.get(sib):
+                return False
         # Return ctype: unify every valued return; bare-only -> void.
-        hdeclared = {pn: ct for pn, ct in params}
+        hdeclared = {pn: ct for pn, ct in params + cap_params}
         for hn, hrt in reg_rettypes.items():
             hdeclared.setdefault(hn, hrt)
         ret_ct = _helper_return_ctype(d.body, hdeclared)
@@ -2776,7 +2807,7 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
             return False
         # A parameter whose name collides with a C/C++ keyword is renamed in
         # BOTH the signature and every body read.
-        kw_renames = _helper_kw_renames(params)
+        kw_renames = _helper_kw_renames(params + cap_params)
         emitted = _emit_helper_body(d.body, hdeclared, kw_renames)
         if emitted is None:
             return False
@@ -2786,7 +2817,7 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
                    else gimple_exprtypes._c_to_cpp_scalar_type(ret_ct))
         sig = ', '.join(
             f"{gimple_exprtypes._c_to_cpp_scalar_type(ct)} {kw_renames.get(pn, pn)}"
-            for pn, ct in params) or 'void'
+            for pn, ct in params + cap_params) or 'void'
         fwd.append(f"static {cpp_ret} {csym} ({sig});")
         block = [f"static {cpp_ret} {csym} ({sig}) {{"]
         block += [f"    {x}" for x in hoist]
@@ -2798,6 +2829,7 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
         defs.extend(block)
         gen._cpp_nested_helper_syms[d.name] = csym
         gen._cpp_nested_helper_defaults[d.name] = _helper_param_defaults(d, params)
+        gen._cpp_nested_helper_captures[d.name] = [cn for cn, _ in cap_params]
         reg_rettypes[d.name] = ret_ct if not gimple_ctypes.TypeLattice.is_void(ret_ct) else 'int64_t'
         return True
 
@@ -3221,6 +3253,19 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
     # pointer entries for mut-captures, so the plain name set covers
     # them too.
     gen._cpp_param_names = set(gimple_ctypes._as_str(_p[0]) for _p in (param_ctypes or []))
+    # Identifiers this body uses through a LIST-ONLY method (`append`/`extend`
+    # with one argument, a zero-argument `pop()`) — the async unit's twin of the
+    # generator unit's identical record (see `_gen_cpp_generator_unit`). A word
+    # local or parameter used that way IS a list at run time, so the call
+    # lowers as the real list method on the pointer behind the word. Without
+    # this the same method in an async body fell to `_cpx_call_member`'s
+    # opaque-scalar stub — a literal `0` — which then made a local bound from
+    # it (`f = cbs.pop()`) a call through address 0.
+    gen._cpp_list_word_names = gimple_exprtypes._list_method_names(fn)
+    # Locals of THIS unit bound from a read whose kind is only known at run
+    # time (see cpp_core._cpp_reads_unknown_kind_object). Reset per unit so a
+    # previous unit's names can never decide this body's dynamic calls.
+    gen._cpp_object_word_locals = set()
     declared: dict[str, str] = {}
     for _pn, _pct in param_ctypes:
         if _pn in mut_capture_names and gimple_ctypes.TypeLattice.ends_in_star(_pct):
@@ -3283,6 +3328,20 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
     # read gets that constant's real type) — see the generator unit's own
     # seeding site and `gcc_._cpp_module_global_ctypes`.
     gen._cpp_module_global_ctypes = gcc_._cpp_module_global_ctypes(gen)
+    # Nested sync helper `def`s this coroutine calls, compiled exactly as the
+    # generator unit compiles them (see `_cpp_compile_nested_sync_helpers`
+    # and the generator unit's comment at its own call site): `static` C++
+    # functions emitted ahead of `{impl}` and registered on
+    # `gen._cpp_nested_helper_syms`. The same pass, the same ordering, so a
+    # helper behaves identically whether its enclosing def is a generator or
+    # a coroutine (contextlib's AsyncExitStack.__aexit__ calls such a helper).
+    gen._cpp_nested_helper_syms = {}
+    gen._cpp_nested_helper_defaults = {}
+    gen._cpp_nested_helper_captures = {}
+    gen._cpp_closure_factory_names = set()
+    nested_helper_lines: list[str] = _cpp_compile_nested_sync_helpers(
+        gen, fn, base, declared, gen._cpp_gen_self_fields, struct_name)
+    gcc_._cpp_reset_unit_state(gen)
     try:
         body_lines: list[str] = []
         for s in fn.body:
@@ -3374,6 +3433,10 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
         gen._cpp_list_local_elem_types = {}
         gen._cpp_module_global_ctypes = None
         gen._cpp_mut_capture_names = frozenset()
+        gen._cpp_nested_helper_syms = {}
+        gen._cpp_nested_helper_defaults = {}
+        gen._cpp_nested_helper_captures = {}
+        gen._cpp_closure_factory_names = set()
     if value_ctype is None:
         # A genuinely void-returning async function (declared `-> None`
         # or unannotated, with no value-carrying `return` anywhere) —
@@ -3625,6 +3688,9 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
         f"    if (cont) mojo_async_schedule_ready(cont.address());",
         f"    return std::noop_coroutine();",
         f"}}",
+        # Nested sync helpers this body calls (see the helper pass above):
+        # emitted `static` ahead of `{impl}`, as the generator unit does.
+        *nested_helper_lines,
         f"static {task} {impl} ({cpp_sig}) {{",
         *(f"    {d}" for d in func_decls),
         *body_lines,
@@ -4641,6 +4707,18 @@ def _gen_cpp_async_generator_unit(gen, fn: gimple_ctypes.FunctionDef) -> tuple[s
     # declaration, so the assignment named a never-declared variable.
     gen._cpp_declared = declared
     gen._cpp_auto_locals = set()
+    # Identifiers this body uses through a LIST-ONLY method (`append`/`extend`
+    # with one argument, a zero-argument `pop()`) — the async-GENERATOR unit's
+    # twin of the generator unit's identical record (see
+    # `_gen_cpp_generator_unit`). A word local or parameter used that way IS a
+    # list at run time, so the call lowers as the real list method on the
+    # pointer behind the word instead of `_cpx_call_member`'s opaque-scalar
+    # stub (a literal `0`).
+    gen._cpp_list_word_names = gimple_exprtypes._list_method_names(fn)
+    # Locals of THIS unit bound from a read whose kind is only known at run
+    # time (see cpp_core._cpp_reads_unknown_kind_object). Reset per unit so a
+    # previous unit's names can never decide this body's dynamic calls.
+    gen._cpp_object_word_locals = set()
     func_decls: list[str] = []
     gen._cpp_func_scope_decls = []
     try:

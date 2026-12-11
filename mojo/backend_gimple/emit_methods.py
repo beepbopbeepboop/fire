@@ -77,7 +77,7 @@ from mojo.middle.types import (
     # one name, one return type.
     _struct_value_codes, _struct_slot_kinds, _struct_elem_ctype,
 )
-from mojo.middle.calls_shared import _is_pointer_ctype
+from mojo.middle.calls_shared import _is_pointer_ctype, _slot_param_names
 from mojo.middle.methods_shared import poly_dispatch_plan
 from mojo.middle.methods_shared import *  # noqa: F401,F403
 from mojo.middle.methods_shared import (
@@ -7380,8 +7380,19 @@ def _ldm_pop(gen, ov: str, args: list) -> tuple:
     # Both are one implementation now: the runtime carries the same three
     # value domains in both key domains, and this picks the domain and
     # hands the default to it.
+    # A `None` key is its own key domain (keykind 3): `None` lowers to the bare
+    # word 0, which the str-key probe would take for the int-0 key. It is
+    # decided from the AST (`is_none_needle`), the same predicate `.get(None)`
+    # and `in` use, and its probe is skipped rather than run on the word.
+    _none_key = is_none_needle(gen, args[0])
     _ky_t, _ky_v = gen.lower_expr(args[0])
-    key_type, key_val, key_is_bytes = _dict_key_probe(gen, _ky_t, _ky_v, args[0])
+    if _none_key:
+        key_type, key_val, key_is_bytes = None, None, False
+    else:
+        key_type, key_val, key_is_bytes = _dict_key_probe(gen, _ky_t, _ky_v, args[0])
+    # The key argument of every runtime call below: none in the None domain
+    # (the helper names the one key), the probed key otherwise.
+    _key_args = [] if _none_key else [(key_type, key_val)]
     val_type = gen._dict_val_of(ov)
     val_known = gen._dict_val_is_known(ov)
     # A dict whose stores DISAGREE on value type (see `_dict_val_mixed`): its
@@ -7464,8 +7475,8 @@ def _ldm_pop(gen, ov: str, args: list) -> tuple:
     if (not _pop_spread_done and not key_is_bytes and _tagged_ok
             and val_mixed and not _dflt_given):
         _pb = gen._call_expr(
-            'int64_t', 'mojo_dict_pop_boxed',
-            [('MojoDict *', ov), (key_type, key_val)])
+            'int64_t', 'mojo_dict_pop_none_key_boxed' if _none_key else 'mojo_dict_pop_boxed',
+            [('MojoDict *', ov)] + _key_args)
         gen._word_mark_boxed(_pb)
         gen._word_mark_tagged(_pb)
         gen._word_mark_dyn(_pb)
@@ -7476,8 +7487,8 @@ def _ldm_pop(gen, ov: str, args: list) -> tuple:
                  or _dict_val_domain(val_type) != _dict_val_domain(dflt_ty))):
         _pbv, _pbt = ginf.box_word_value(gen, args[1], dflt_ty, dflt_val)
         _pt = gen._call_expr(
-            'int64_t', 'mojo_dict_pop_tagged',
-            [('MojoDict *', ov), (key_type, key_val), ('int64_t', _pbv)])
+            'int64_t', 'mojo_dict_pop_none_key_tagged' if _none_key else 'mojo_dict_pop_tagged',
+            [('MojoDict *', ov)] + _key_args + [('int64_t', _pbv)])
         gen._word_mark_boxed(_pt)
         gen._word_mark_tagged(_pt)
         gen._word_mark_dyn(_pt)
@@ -7514,6 +7525,9 @@ def _ldm_pop(gen, ov: str, args: list) -> tuple:
             f"default for an absent key (only a scalar, str, bytes or list "
             f"default can be returned by kind)")
     _sfx = '_bytes' if key_is_bytes else ''
+    # The helper family: `mojo_dict_pop_<kind>` (str keys), `_bytes_<kind>`
+    # (bytes keys) or `_none_key_<kind>` (the None key, which takes no key).
+    _pop_base = 'mojo_dict_pop_none_key' if _none_key else f'mojo_dict_pop{_sfx}'
     # The no-default spelling raises KeyError in CPython; this model has no
     # such error and every mojo_dict_get_* already answers a miss with the
     # absent box, so it passes the same domain-specific zero.
@@ -7566,8 +7580,8 @@ def _ldm_pop(gen, ov: str, args: list) -> tuple:
         # for a non-scalar-valued dict, and the only one that can carry a
         # container or a struct pointer.
         raw = gen._call_expr(
-            'int64_t', f'mojo_dict_pop{_sfx}_int',
-            [('MojoDict *', ov), (key_type, key_val), ('int64_t', dflt_expr)])
+            'int64_t', f'{_pop_base}_int',
+            [('MojoDict *', ov)] + _key_args + [('int64_t', dflt_expr)])
         t = gen._cast(val_type, raw)
         _nd = gen._dict_nested_val_types.get(ov)
         if _nd:
@@ -7577,8 +7591,8 @@ def _ldm_pop(gen, ov: str, args: list) -> tuple:
                 _elem_put(gen, t, _nd)
         return val_type, t
     return val_type, gen._call_expr(
-        _rt[1], f'mojo_dict_pop{_sfx}_{_rt[0]}',
-        [('MojoDict *', ov), (key_type, key_val), (dflt_ct, dflt_expr)])
+        _rt[1], f'{_pop_base}_{_rt[0]}',
+        [('MojoDict *', ov)] + _key_args + [(dflt_ct, dflt_expr)])
 
 
 def _ldm_get(gen, ov: str, args: list) -> tuple:
@@ -8510,6 +8524,7 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
                                     ('char', "'" + _prior + "'")])
                     gen._word_mark_slot_kinds(ov)
                     gen._struct_slot_kinds[ov] = ginf._RuntimeKinded(['int', 'str'])
+                    gen._word_mark_runtime_kinded(ov)
                     ginf.note_field_slot_kinds(gen, ov)
                 else:
                     if (gimple_ctypes.TypeLattice.is_c_int(at) or gimple_ctypes.TypeLattice.is_bool(at)):
@@ -10301,9 +10316,30 @@ def _lower_bytes_method(gen, ov: str, method: str, args: list, kwargs=None) -> t
         return 'int64_t', at
 
     if method in ('split', 'rsplit'):
+        # The separator is the first positional or the `sep=` keyword. An
+        # absent one, or a None one, is the whitespace split: NULL to
+        # mojo_bytes_split_max. Only an explicit zero-length `b''` may raise
+        # "empty separator", so a None must never reach it as bytes. A None
+        # is known statically (literal / flow-None) or only at run time (a
+        # word-typed value that holds the None box).
         sep = 'NULL'
-        if arg_pairs and not gimple_ctypes.TypeLattice.is_void(arg_pairs[0][0]):
-            sep = _coerce_to_bytes(gen, *arg_pairs[0])
+        sep_pair = arg_pairs[0] if arg_pairs else None
+        sep_node = args[0] if args else None
+        if sep_pair is None:
+            for k, v in (kwargs or []):
+                if k == 'sep':
+                    sep_pair = gen.lower_expr(v)
+                    sep_node = v
+        if (sep_pair is not None and not gimple_ctypes.TypeLattice.is_void(sep_pair[0])
+                and not is_none_needle(gen, sep_node)):
+            if gimple_ctypes.TypeLattice.is_word(sep_pair[0]):
+                # The word may be the None box. The conversion is unconditional
+                # (a cast), and the helper picks NULL when the word is None.
+                _conv = _coerce_to_bytes(gen, *sep_pair)
+                sep = gen._call_expr('MojoBytes *', 'mojo_bytes_sep_or_none',
+                                     [('MojoBytes *', _conv), ('int64_t', sep_pair[1])])
+            else:
+                sep = _coerce_to_bytes(gen, *sep_pair)
         maxsplit = 'MOJO_SLICE_STOP_OMITTED'
         for k, v in (kwargs or []):
             if k == 'maxsplit':
@@ -10850,18 +10886,21 @@ def _lsmc_autostub(gen, method: str, mangled: str, struct_name: str) -> tuple | 
     return None
 
 
-def _lsmc_pad_defaults(gen, _is_cls_receiver: bool, _method_dflts: list, arg_pairs: list, expected_non_self, full_param_list, is_class_ref: bool) -> tuple | None:
+def _lsmc_pad_defaults(gen, _is_cls_receiver: bool, _method_dflt_map: dict, _slot_names: list, arg_pairs: list, expected_non_self, full_param_list, is_class_ref: bool) -> tuple | None:
     """call that omits trailing method arguments: appends each missing slot's recorded default, or a typed NULL for a pointer parameter, so the emitted call matches the method's C signature.
 
-    One arm of `_lower_struct_method_call`, which tests the condition and calls this."""
+    One arm of `_lower_struct_method_call`, which tests the condition and calls this.
+
+    `_method_dflt_map` is the callee's recorded defaults keyed by PARAMETER NAME,
+    and `_slot_names` the slot-aligned names (`*args` as `'*'`, see
+    `_slot_param_names`). Each omitted slot is resolved by its own name: an
+    offset into the defaults list counted the star slot, which has no default, so
+    every later default shifted by one, and a `*args` method call padded its
+    pack slot with a bare 0 (test_gir_selfhost_worklist_part8_part3.py)."""
     # Pad missing trailing args with the method's OWN recorded defaults
     # (`def _emit_label(self, label, freq_hint='')` called as
     # `gen._emit_label(label)` must pad with `""`, not `0`), mirroring
-    # `_lower_named_call`'s free-function padding. `_method_dflts` holds
-    # only the params that have a default, starting at the first
-    # defaulted position, so it indexes from
-    # `expected_non_self - len(_method_dflts)` (BUG-2026-020 shape).
-    _first_dflt = expected_non_self - len(_method_dflts)
+    # `_lower_named_call`'s free-function padding.
     # `full_param_list` carries the RECEIVER in slot 0 unless this is a
     # static method reached through an instance, and `arg_pairs` does
     # not — so a padded slot's declared type is read at `_pos + shift`.
@@ -10887,8 +10926,16 @@ def _lsmc_pad_defaults(gen, _is_cls_receiver: bool, _method_dflts: list, arg_pai
         if _as_str(_pct) == '...':
             _pos += 1
             continue
-        _dv = (_method_dflts[_pos - _first_dflt][1]
-               if 0 <= _pos - _first_dflt < len(_method_dflts) else None)
+        _pname = _as_str(_slot_names[_pos]) if 0 <= _pos < len(_slot_names) else None
+        # The `*args` slot with no argument is an EMPTY marked pack, never a
+        # bare 0: a NULL `MojoList *` reads back as a one-element/garbage pack
+        # downstream (`_lower_varargs_pack([])` is the one place that builds
+        # the marked empty list, the same one a call with no pack args uses).
+        if _pname == '*':
+            arg_pairs.append(gen._lower_varargs_pack([]))
+            _pos += 1
+            continue
+        _dv = _method_dflt_map.get(_pname) if _pname is not None else None
         if _dv is not None:
             arg_pairs.append(ggc._default_expr_to_pair(gen, _dv,
                                                        param_ctype=_pct))
@@ -11071,17 +11118,31 @@ def _free_fresh_args_of_static_method_call(gen, struct_name, method: str, node, 
     dispatch helper, not a generator, an instance receiver, not `cls.`), so the
     body that ran is `_analysis_structs[struct][method]`. The table already
     excludes structs with bases, decorated methods, overloads and async or
-    generator methods, so a name it does not hold frees nothing."""
+    generator methods, so a name it does not hold frees nothing. A struct this
+    unit does not define but imports is read from its own definition instead
+    (see `ginf.imported_struct_method_table`)."""
     sn = _gmm_as_str(struct_name)
     if not sn:
         return
     row = (getattr(gen, '_analysis_structs', None) or {}).get(sn)
+    if row:
+        callee = row.get(_gmm_as_str(method))
+        if callee is None:
+            return
+        ginf.free_fresh_nonescaping_call_args(gen, callee, node, arg_pairs, row)
+        return
+    # Not one of this unit's own structs: an IMPORTED struct's method is the
+    # same static binding, and its table is read off the struct's own
+    # definition (`imported_struct_method_table`), with the callee judged in
+    # the imported module's scope rather than this unit's.
+    row = ginf.imported_struct_method_table(gen, sn)
     if not row:
         return
     callee = row.get(_gmm_as_str(method))
     if callee is None:
         return
-    ginf.free_fresh_nonescaping_call_args(gen, callee, node, arg_pairs, row)
+    ginf.free_fresh_nonescaping_call_args(gen, callee, node, arg_pairs, row,
+                                          callee_in_unit=False)
 
 
 def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
@@ -11492,7 +11553,14 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
     # C parameter is supplied by the receiver — same as `not is_class_ref`.
     expected_non_self = len(full_param_list) - (0 if (is_class_ref and not _is_cls_receiver) else 1)
     if full_param_list and len(arg_pairs) < expected_non_self:
-        _arm_r = _lsmc_pad_defaults(gen, _is_cls_receiver, _method_dflts, arg_pairs, expected_non_self, full_param_list, is_class_ref)
+        # Slot names for the by-name default lookup: the resolved overload's, or
+        # the sole candidate's when there was no overload resolution (a
+        # positional-only call against a non-overloaded method).
+        _slot_cand = _chosen_method
+        if _slot_cand is None and _method_candidates is not None and len(_method_candidates) == 1:
+            _slot_cand = _method_candidates[0]
+        _slot_names = _slot_param_names(_slot_cand) if _slot_cand is not None else []
+        _arm_r = _lsmc_pad_defaults(gen, _is_cls_receiver, _method_dflt_map, _slot_names, arg_pairs, expected_non_self, full_param_list, is_class_ref)
         if _arm_r is not None:
             return _arm_r
     # Auto-stub if the mangled method name has no known declaration. Check

@@ -5331,20 +5331,34 @@ def _build_analysis_structs(stmts: list) -> dict:
                 counts[_ial] = 2
     out = {}
     for s in stmts:
-        if not isinstance(s, StructDef) or counts.get(s.name) != 1 or s.bases:
+        if not isinstance(s, StructDef) or counts.get(s.name) != 1:
             continue
-        mcounts = {}
-        for m in s.methods:
-            mcounts[m.name] = mcounts.get(m.name, 0) + 1
-        if '__new__' in mcounts:
-            continue
-        table = {}
-        for m in s.methods:
-            if (mcounts.get(m.name) == 1 and m.params and not m.decorators
-                    and not m.is_async and not m.is_generator):
-                table[m.name] = m
-        out[s.name] = table
+        table = struct_method_table(s)
+        if table is not None:
+            out[s.name] = table
     return out
+
+def struct_method_table(s):
+    """The analysable method table of ONE `StructDef`, `{method name: FunctionDef}`,
+    or None when the struct is not analysable at all: it has a base class (an
+    inherited method is not in its own list) or defines `__new__` (which may
+    return an existing object). The caller has already established that the
+    name is unambiguous. Shared by `_build_analysis_structs` (this module's own
+    structs) and the imported-struct fallback in `emit_infra`, so the two agree
+    on what a method table is."""
+    if s.bases:
+        return None
+    mcounts = {}
+    for m in s.methods:
+        mcounts[m.name] = mcounts.get(m.name, 0) + 1
+    if '__new__' in mcounts:
+        return None
+    table = {}
+    for m in s.methods:
+        if (mcounts.get(m.name) == 1 and m.params and not m.decorators
+                and not m.is_async and not m.is_generator):
+            table[m.name] = m
+    return table
 
 def _fn_def_returns_closure(fn) -> bool:
     """Does this one `FunctionDef` hand back a closure on every `return`:
@@ -5501,17 +5515,17 @@ def _compute_exc_free_names(fn) -> set:
     except Exception:
         return set()
 
-def _compute_exc_free_bare(fn) -> set:
-    """The `id()`s of `fn`'s nameless handlers (bare `except:` / typed with
+def _compute_exc_free_bare(fn) -> list:
+    """The `exc_handler_key`s of `fn`'s nameless handlers (bare `except:` / typed with
     no `as`) whose exception object may be freed at fall-through
-    (ownership_destruct.analyze_bare_exc_handlers), or an empty set if `fn`
+    (ownership_destruct.analyze_bare_exc_handlers), or an empty list if `fn`
     is not eligible. Same fail-open contract as its siblings."""
     if not _is_free_eligible_function(fn):
-        return set()
+        return []
     try:
         return ownership_destruct.analyze_bare_exc_handlers(fn)
     except Exception:
-        return set()
+        return []
 
 def _compute_scoped_free_candidates(fn, whole: set, funcs: dict = None, structs: dict = None) -> set:
     """The locals of `fn` that are owned by a LOOP BODY rather than the whole

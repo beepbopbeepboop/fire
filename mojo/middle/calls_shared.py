@@ -1016,6 +1016,26 @@ def _param_ctype_at(chosen: dict, index: int):
     return None
 
 
+def _slot_param_names(chosen: dict) -> list:
+    """The parameter NAME of each C slot of `chosen`, in the slot order the
+    emitted signature uses (self excluded), with the `*args` pack slot named
+    `'*'`.
+
+    A candidate's `param_names` omits the star parameter (it is recorded as
+    `pre_star_count`, the star's index among the non-self parameters), and
+    the padding sites index the signature's slots, which include it. This
+    is the one place that splices it back in, so every by-name default
+    lookup on a method call reads the same alignment. An empty list when
+    the candidate is unknown or carries no names."""
+    _names = [_as_str(_n) for _n in (chosen.get('param_names') or [])]
+    if not chosen.get('has_varargs'):
+        return _names
+    _pre = chosen.get('pre_star_count')
+    if _pre is None:
+        return _names
+    return _names[:_pre] + ['*'] + _names[_pre:]
+
+
 _REF_SCALAR_CSET = frozenset({
     'int64_t', 'int', 'long', 'double', 'float', '_Bool',
     'uint8_t', 'uint16_t', 'uint32_t', 'uint64_t'})
@@ -1126,13 +1146,15 @@ def _build_call_args_for_candidate(gen, chosen: dict, args: list, kwargs: list |
             if pname in kw:
                 out.append(gen.lower_expr(kw.pop(pname)))
             else:
-                # A keyword-only parameter left unbound is padded against its
-                # own DECLARED type — see `_default_expr_to_pair`'s
-                # `param_ctype`: for a pointer parameter, integer 0 would be
-                # coerced into the string "0" rather than a null pointer.
+                # A keyword-only parameter left unbound takes its OWN recorded
+                # default, by name — `def m(self, *extra, need=222)` called as
+                # `m(7)` must pass 222, not a blanket 0 (the same rule the
+                # ordinary branch below applies). Padded against its DECLARED
+                # type too: see `_default_expr_to_pair`'s `param_ctype`, where
+                # an integer 0 for a pointer parameter is the string "0".
                 _pct2 = _param_ctype_at(chosen, pre_n + _pi)
-                out.append(('int', '0') if not _is_pointer_ctype(_pct2)
-                           else (_as_cstr(_pct2), '0'))
+                out.append(gen._default_expr_to_pair(
+                    (defaults or {}).get(pname), param_ctype=_pct2))
         if any(pn.startswith('**') for pn in param_names[pre_n:]):
             out.append(('MojoDict *', gen._pack_kwargs_dict(
                 {_kn: gen.lower_expr(_kv) for _kn, _kv in kw.items()})))

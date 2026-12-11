@@ -199,3 +199,37 @@ measurement: the self-hosted binary was not built or probed.
   confirm, and only then decides between the four-site membership rewrite and dropping the
   candidate.
 - Still no compiler change. Verified by reading only; the Done-when test remains the only proof.
+
+### Fifth source reading (2026-12-10, worker part9-5, no build): the `()` default and `in` are sound on paper; the four-site rewrite is weakened
+
+Reading only. The fourth round's open question is answered as far as source reading can answer it.
+
+- `()` lowers to an EMPTY MojoList: `_lower_tuple_literal` (`mojo/backend_gimple/emit_exprs.py`
+  ~12911) with no elements calls `mojo_list_new`, so `_conf`'s fallback in
+  `_gmh_is_noncontainer_arg` (module_gen.py ~13211) is a registered empty list, typed `MojoList *`.
+- `_confident_scalar_locals` is READ in exactly one place (module_gen.py ~13211) and is WRITTEN
+  nowhere in `mojo/` (`grep -rn _confident_scalar_locals mojo/` shows only that read and two
+  comments). So `getattr(self, '_confident_scalar_locals', None) or {}` is `{}` on both paths, and
+  `.get(caller, ())` always takes the `()` default. The recorder therefore never counts ANY name as
+  a non-container through this arm. That is a fact about the code, and it would make the
+  `acc`-in-`_param_noncontainer_obs` candidate from the third round impossible, unless the
+  self-hosted `getattr` or `.get` misbehaves on a miss (the third round's claim, which the fourth
+  round narrowed but did not close).
+- `'acc' in <MojoList *>` lowers through `_lower_in_impl_values` (emit_exprs.py ~10886) to the
+  `ends_in_star` arm, which calls `mojo_in_dispatch_str(container, needle)`
+  (`runtime/fire_runtime.c` ~13247). That dispatch checks `mojo_boxed_is_str` first, and that
+  predicate excludes every registered container (`mojo_is_registered_list`, ~4796), then the
+  registered-list branch answers `mojo_list_contains_str` over zero elements: 0. So an empty
+  registered list answers "not in" on the reference reasoning.
+- Consequence: the third round's four-site rewrite (`.get(k, ())` to membership) is NOT
+  supported by this reading. A `()` default that is a registered empty list cannot answer `in`
+  True. Drop that rewrite as the first move. The probe must now be read for steps 1, 3 and 4, and
+  for whether `_confident_scalar_locals` is absent or EMPTY-but-typed in the binary (a dict
+  assigned nowhere should be unreachable through `getattr`; if the binary sees a non-None box there,
+  that IS the defect and the `or {}` guard is the place to look).
+- Next concrete step, unchanged in kind: build with `tools/selfhost_probe.py build` (integrator),
+  then in the binary print `type(getattr(self, '_confident_scalar_locals', None))` and the
+  `digits` entry of `_param_noncontainer_obs` at the `_gmh_is_noncontainer_arg` call site. Those two
+  readings decide between step 1 (`_static_arg_container`), step 3 (`len(_types) == 1`), and step 4
+  (the `for _fn in _pct` loop).
+- Still no compiler change. The Done-when test remains the only proof, and it needs the built binary.

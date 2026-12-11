@@ -43,6 +43,7 @@ from fire_compiler import for_target_is_tuple, for_target_single_name, _as_dict,
 import mojo.middle.types as gimple_ctypes
 from mojo.middle.types import _var_put
 from mojo.middle.types import _elem_name, _elem_put
+from mojo.tsolve.sty import _str_eq
 import mojo.ir.build as build
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
@@ -5131,7 +5132,7 @@ def _homogeneous_literal_inner_elem(gen, elements) -> str:
             return ''
         if not _ct:
             _ct = _e
-        elif _e != _ct:
+        elif not _str_eq(_e, _ct):
             return ''
     return _ct
 
@@ -8660,6 +8661,7 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
         if ginf.fold_kinds_may_mix(gen, _a, _b):
             gen._word_mark_slot_kinds(_t)
             gen._struct_slot_kinds[_t] = ginf._RuntimeKinded(['int', 'str'])
+            gen._word_mark_runtime_kinded(_t)
 
     # A list local may be boxed as int64_t (the slice pre-pass hint is the
     # machine word when the sliced object's type isn't yet known); _actual_types
@@ -9462,6 +9464,7 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
         if ginf.fold_kinds_may_mix(gen, lv, rv):
             gen._word_mark_slot_kinds(t)
             gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
+            gen._word_mark_runtime_kinded(t)
         return 'MojoList *', t
 
     # Path joining: Mojo uses `/` as the path-join operator (Path.__truediv__).
@@ -11741,7 +11744,7 @@ def _lower_list_literal(gen, node: gimple_ctypes.ListExpr) -> tuple[str, str]:
                 _prev = gen._nested_elem_types.get(t)
                 if _prev is None:
                     gen._nested_elem_types[t] = _ev_nested
-                elif _prev != _ev_nested:
+                elif not _str_eq(_as_str(_prev), _as_str(_ev_nested)):
                     _nested_invalid = True
                     gen._nested_elem_types.pop(t, None)
             if not _nested_invalid and ev in gen._tuple_slot_types:

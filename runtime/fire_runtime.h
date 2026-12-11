@@ -1397,6 +1397,7 @@ MojoBytes *mojo_bytes_new_lit(const char *data, int64_t len); /* copies `len` by
 int          mojo_list_contains_bytes(MojoList *l, MojoBytes *v);
 int64_t      mojo_list_count_bytes(MojoList *l, MojoBytes *v);
 MojoBytes *mojo_bytes_empty(void);
+void       mojo_bytes_free(MojoBytes *b);   /* a fresh temp nothing else references */
 MojoBytes *mojo_bytes_zeros(int64_t n);
 MojoBytes *mojo_bytes_from_list(MojoList *l);      /* list of ints 0-255 */
 MojoBytes *mojo_bytes_from_str(char *s, char *encoding, char *errors); /* 'utf-8'/'ascii' */
@@ -1503,6 +1504,7 @@ MojoList  *mojo_bytes_rsplit(MojoBytes *b, MojoBytes *sep);
 /* maxsplit == MOJO_SLICE_STOP_OMITTED means unbounded; from_right selects
  * rsplit semantics (splitting anchored at the end). */
 MojoList  *mojo_bytes_split_max(MojoBytes *b, MojoBytes *sep, int64_t maxsplit, int from_right);
+MojoBytes *mojo_bytes_sep_or_none(MojoBytes *coerced, int64_t raw);   /* split/rsplit sep from a word: the None box is NULL (whitespace split) */
 MojoList  *mojo_bytes_splitlines(MojoBytes *b);
 MojoList  *mojo_bytes_splitlines_keep(MojoBytes *b, int keepends);
 MojoBytes *mojo_bytes_join(MojoBytes *sep, MojoList *parts);
@@ -2045,6 +2047,14 @@ double      mojo_dict_pop_double(MojoDict *d, char *key, double dflt);
  * `mojo_dict_get_boxed` answers, and 0 on a miss. */
 int64_t     mojo_dict_pop_tagged(MojoDict *d, char *key, int64_t dflt);
 int64_t     mojo_dict_pop_boxed(MojoDict *d, char *key);
+/* The None-key spellings of the pops above (`d.pop(None, ...)`): the same
+ * five shapes probing the None key domain (keykind 3) instead of the str
+ * domain, which a `None` key lowered to the int 0 would otherwise hit. */
+int64_t     mojo_dict_pop_none_key_int(MojoDict *d, int64_t dflt);
+char       *mojo_dict_pop_none_key_str(MojoDict *d, char *dflt);
+double      mojo_dict_pop_none_key_double(MojoDict *d, double dflt);
+int64_t     mojo_dict_pop_none_key_tagged(MojoDict *d, int64_t dflt);
+int64_t     mojo_dict_pop_none_key_boxed(MojoDict *d);
 /* `del d[k]` is CPython's item deletion, not `pop`: an ABSENT key raises the
  * same catchable KeyError `mojo_dict_subscript_*` raises, and a frozen dict
  * raises the item-deletion TypeError. Lowering it to `mojo_dict_pop_int(...,
@@ -2154,6 +2164,10 @@ void        mojo_raise_name_error(char *name);
  * (struct.Struct's `format`/`size`), which it previously answered with a
  * silent 0. */
 void        mojo_raise_type_error(char *detail);
+/* The leftover-key arm of a `**dict` spread call with no `**kwargs` slot:
+ * raises `TypeError: <fname>() got an unexpected keyword argument '<key>'`
+ * for the first key left in `left` (non-empty). See fire_runtime.c. */
+void        mojo_raise_unexpected_keyword(char *fname, MojoDict *left);
 /* Raises a real, catchable ValueError for `detail` — the same mechanism and
  * the same tag derivation (crc32("ValueError") & 0x7fffffff) as
  * mojo_raise_attribute_error / mojo_raise_key_error / mojo_raise_type_error

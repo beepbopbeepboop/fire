@@ -14385,17 +14385,29 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                                 blocks[bi]['instrs']
                                 + blocks[_cset_bi]['instrs'], _init))
                     elif _hpriors:
-                        # The prior block is opaque here (`s_{pb}`), so the
-                        # current block's spill addresses are relative to that
-                        # exit local, not to the expanded initial state.
-                        _pb_state = f"s_{_prior_blocks[-1]}"
+                        # The branch reads a value an EARLIER block computed
+                        # and left in a register (`b = (a + 3) & 0xFFFF`, held
+                        # in x0 at `s_<pb>`). The `hprior_*` facts carry only
+                        # the source variables across blocks, so the closer
+                        # must unfold the path's whole chain (`hsid_*` and each
+                        # block's `qS`/`qT` defs, as the cset branch does) for
+                        # that register's value to reduce. Unfolding the chain
+                        # makes `s_<pb>` disappear from the goal, so the spill
+                        # reads are resolved against the expanded initial state
+                        # (`_init`) over every prior block's instructions, not
+                        # against `s_<pb>`. Otherwise the flag predicate keeps an
+                        # opaque `s_<pb>.x<R>` and `bv_decide` reports a
+                        # spurious counterexample at `hcond`.
                         A(f"{IND}  rw [hsid_{bi}]")
                         A(f"{IND}  simp only [arm64_reg_pc]")
                         _hcond_close(
-                            list(def_names) + _hpriors,
+                            list(def_names) + list(reversed(ctx["flow_hsid"]))
+                            + list(ctx["flow_defs"]) + _hpriors,
                             lambda: _rw_spills(
-                                False, blocks[bi]['instrs'],
-                                blocks[bi]['instrs'], _pb_state))
+                                True, _all_instrs,
+                                [i for _pb in _prior_blocks
+                                 for i in blocks[_pb]['instrs']]
+                                + blocks[bi]['instrs'], _init))
                     else:
                         if _hsid:
                             A(f"{IND}  rw [{', '.join(_hsid)}]")

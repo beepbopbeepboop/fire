@@ -53,12 +53,12 @@ only once the record exists and `PROOF_MEMORY_MB` (or the absence) matches
 
 Not done, blocked on upstream parts:
 
-1. `bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part1.md` has not
-   landed: `tools/measure_proof_peaks.py` `STEMS` is still
-   `("wide_expr", "wide_recv", "list_literal_index")`, so `_generate` cannot
-   produce `bigbody_proof`.
-2. `bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1.md` (the
-   frame-carry shrink) has not landed.
+1. The bridge-lane peak harness (`bigbody_proof` through `formal/bridge_proof.py`,
+   `BRIDGE_STEMS` in `tools/measure_proof_peaks.py`) has landed in commit
+   `c7cb3e0c5`; its doc was deleted with that fix. Nothing is left in this step.
+2. The frame-carry shrink (the nested-walk per-block frame carries, planned in
+   commits `75c712b77`..`438e439fa`) has not landed; it has no doc at a `bugs/`
+   path now.
 3. `bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part2.md` has not
    landed: no `bigbody_proof` record. Its measurement is one heavy Lean run
    (`python3 tools/measure_proof_peaks.py bigbody_proof`) for the integrator,

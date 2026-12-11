@@ -8966,6 +8966,27 @@ def _gmp_generator_returning_methods(self, stmts: list) -> None:
                     break
 
 
+def _unsupported_generator_stub(guard: str, declarator: str, fn_name: str) -> str:
+    """The weak definition of a generator/async function this compile cannot emit.
+
+    A CALL to it raises a catchable NotImplementedError. It used to print a
+    line and `return 0`, and a consumer treats that 0 as a valid result: a
+    `for v in f(...)` over it lowered to an iteration over the returned word
+    and ran zero times, silently, with exit 0 (CODEGEN_generator_builtin_open_
+    call_refused). The runtime already makes this decision for the identical
+    case of a non-generator callable (`mojo_unavailable_callable` in
+    fire_runtime.c): a 0 that the program can mistake for a real answer is a
+    silent miscompile, so the call fails loudly instead.
+
+    `declarator` is the C declarator with its parameter list, e.g.
+    `int64_t f (int64_t)`; `guard` is the `_MOJO_STUB_` define guard."""
+    return (f'#ifndef {guard}\n#define {guard}\n'
+            f'__attribute__((weak)) {declarator} '
+            f'{{ mojo_raise_not_implemented ((char *)"{fn_name}: unavailable in compiled mode '
+            f'(unsupported generator/async function skipped)"); '
+            f'return (int64_t)0; }}\n#endif')
+
+
 def _gmp_refuse_or_stub_generators(self, _async_gen: list[str], _async_only: list[str], _gen_only: list[str],
                                    _def_pts_by_name: dict | None = None) -> None:
     """Generator / async functions this backend cannot compile: stub them or refuse the module.
@@ -9035,11 +9056,8 @@ def _gmp_refuse_or_stub_generators(self, _async_gen: list[str], _async_only: lis
                     _stub_sig = ', '.join([_as_str(_sp) for _sp in _stub_pts])
                 else:
                     _stub_sig = '...'
-                _stub = (f'#ifndef {_g}\n#define {_g}\n'
-                         f'__attribute__((weak)) int64_t {_csym} ({_stub_sig}) '
-                         f'{{ mojo_print ((char *)"{_fn_name}: unavailable in compiled mode '
-                         f'(unsupported generator/async function skipped)"); '
-                         f'return (int64_t)0; }}\n#endif')
+                _stub = _unsupported_generator_stub(
+                    _g, f'int64_t {_csym} ({_stub_sig})', _fn_name)
                 if _stub not in self._elaborated_externs:
                     self._elaborated_externs.append(_stub)
                 self._unsupported_generator_names.add(_fn_name)
@@ -12469,9 +12487,15 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
                 # functions'.
                 _mpn: list = []
                 _mfirst = True
+                # The `*args` pack's slot among those names (the names omit it),
+                # recorded like a free function's so `_box_param_call_args`
+                # re-indexes the names by C slot (see `_func_vararg_slot`).
+                _mstar_slot = -1
                 for _mp in (_pm_pb.params or []):
                     _mpname = _as_str(_mp[0])
                     if _mpname.startswith('*'):
+                        if _mstar_slot < 0 and not _mpname.startswith('**'):
+                            _mstar_slot = len(_mpn)
                         continue
                     if _mfirst and (_mpname == 'self' or _mpname == 'cls'):
                         _mfirst = False
@@ -12479,6 +12503,8 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
                     _mfirst = False
                     _mpn.append(_mpname)
                 self._method_param_names[_pbk] = _mpn
+                if _mstar_slot >= 0:
+                    self._func_vararg_slot[_pbk] = _mstar_slot
                 self._full_param_names[_pbk] = [
                     _as_str(_mp2[0]) for _mp2 in (_pm_pb.params or [])]
                 self._param_box_defaults[_pbk] = ginf.param_tagged_defaults(
@@ -14721,12 +14747,8 @@ def _gmp_emit_imported_symbol_stubs(self, _imp_syms: dict, _stub_only_modules: s
                     _sig_body = signature.strip()
                     if _sig_body.endswith(';'):
                         _sig_body = _sig_body[:-1]
-                    _ws = ('#ifndef ' + _ws_g + '\n#define ' + _ws_g + '\n'
-                           + '__attribute__((weak)) ' + _sig_body
-                           + ' { mojo_print ((char *)"' + _orig_for_stub
-                           + ': unavailable in compiled mode (unsupported generator/async function skipped)"); '
-                           + 'return (int64_t)0; }\n#endif')
-                    parts.append(_ws)
+                    parts.append(_unsupported_generator_stub(
+                        _ws_g, _sig_body, _orig_for_stub))
         else:
             _raw_ret = _as_str(sym_info.get('return_type', 'int64_t'))
             ret_type = self._resolve_type(_raw_ret) if _raw_ret != 'unknown' else 'int'
@@ -16668,18 +16690,26 @@ def _gmp_annotated_return_types(self, stmts: list, all_functions: list) -> None:
                     # list at (see `_func_vararg_slot`).
                     _star_i = _ci
                 _ci += 1
+            # The star slot is recorded for EVERY `*args` callee, with or
+            # without `**kwargs`: the by-name re-index in `_box_param_call_args`
+            # needs it to align the ordinary parameter names with the C slots
+            # (`def f(first=111, *extra, need, flag=False)` had `need`'s
+            # boxing decision read `flag`'s name).
+            if _star_i >= 0:
+                self._func_vararg_slot[s.name] = _star_i
+                if _s_owns_tiers:
+                    try:
+                        self._func_vararg_slot[self._func_csym(s.name)] = _star_i
+                    except Exception:
+                        pass
             if _kw_i >= 0:
                 self._func_kwargs_slot[s.name] = _kw_i
                 self._func_kwargs_has_vararg[s.name] = _seen_star
-                if _seen_star and _star_i >= 0:
-                    self._func_vararg_slot[s.name] = _star_i
                 if _s_owns_tiers:
                     try:
                         _mangled_kw_name = self._func_csym(s.name)
                         self._func_kwargs_slot[_mangled_kw_name] = _kw_i
                         self._func_kwargs_has_vararg[_mangled_kw_name] = _seen_star
-                        if _seen_star and _star_i >= 0:
-                            self._func_vararg_slot[_mangled_kw_name] = _star_i
                     except Exception:
                         pass
             # Same walk, recording the packed-parameter shape for a function
@@ -21913,18 +21943,18 @@ def gen_module_impl(self, stmts: list):
                 # arguments than the callee's real signature ("too few
                 # arguments to function '_singlefileMailbox__lookup'").
                 # Mirrors the free-function registration at ~line 1351:
-                # `param_defaults` holds ONLY the params that have one,
-                # starting at the first defaulted position (BUG-2026-020's
-                # finding), so consumers index from
-                # `len(expected) - len(defaults)`. Vararg/`**kwargs`-taking
-                # methods are skipped — their flat positional model doesn't
-                # apply (same exclusion `_signature_ctypes`' branch above
-                # already makes).
-                if not (gimple_ctypes._params_have_vararg(m.params)):
-                    _m_dflts = getattr(m, 'param_defaults', None) or {}
-                    if _m_dflts:
-                        self._func_param_defaults.setdefault(method_full_name,
-                                                             param_default_pairs(_m_dflts))
+                # Consumers resolve each omitted slot's default BY PARAMETER
+                # NAME (`_lsmc_pad_defaults` and `_build_call_args_for_candidate`
+                # both take the name-keyed map), never by tail offset. So a
+                # method with a `*args`/`**kwargs` parameter records its defaults
+                # too: skipping it left `c.m()` against `def m(self, first=111,
+                # *extra, need=222, flag=False)` with no defaults at all, and
+                # every omitted slot padded with 0 (test_gir_selfhost_worklist_
+                # part8_part3.py).
+                _m_dflts = getattr(m, 'param_defaults', None) or {}
+                if _m_dflts:
+                    self._func_param_defaults.setdefault(method_full_name,
+                                                         param_default_pairs(_m_dflts))
 
     for s in all_structs_for_methods:
         if not isinstance(s, StructDef):

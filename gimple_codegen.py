@@ -3435,7 +3435,7 @@ class GimpleGen:
         self._scoped_free_candidates: set = set()
         self._str_accumulators: set = set()  # see emit_infra.str_accumulator_store
         self._exc_free_names: set = set()  # handler binds whose exception may be freed at fall-through
-        self._exc_free_bare: set = set()  # exc_handler_key()s of nameless handlers likewise (analyze_bare_exc_handlers)
+        self._exc_free_bare: list = []  # exc_handler_key()s of nameless handlers likewise (analyze_bare_exc_handlers)
         self._scope_armed: set = set()
         self._scope_live: list = []
         self._scope_live_depth: list = []
@@ -4090,6 +4090,11 @@ class GimpleGen:
         self._cpp_struct_narrow: dict = {}
         self._cpp_unpacked_call_words: set = set()
         self._cpp_word_locals: set = set()
+        # Locals bound from a read whose kind is only known at run time (a
+        # container slot / dynamic attribute read): object words of unknown
+        # kind, which a call through them may call. See
+        # cpp_core._cpp_reads_unknown_kind_object / _cpp_callee_is_dynamic_word.
+        self._cpp_object_word_locals: set = set()
         self._cpp_word_iter_locals: set = set()
         # Class prototypes published for the prototype section, and the
         # Struct_method -> parameter-names table they are registered with.

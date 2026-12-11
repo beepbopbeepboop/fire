@@ -1,4 +1,4 @@
-SPLIT: GIR_selfhost_worklist-part8-part1, GIR_selfhost_worklist-part8-part2, GIR_selfhost_worklist-part8-part3
+SPLIT: GIR_selfhost_worklist-part8-part3 (part 1, the ordinary-call by-name binding, is fixed; part 2, keyword-only spread shapes, is fixed with `test_gir_selfhost_worklist_part8_part2.py`; its defaulted-fixed-parameter sibling is `GIR_spread_fixed_default_star_extra.md`)
 # GIR self-host worklist part 8: `*extra` slot padded with 0
 
 Split from `GIR_selfhost_worklist` (hard). In the compiled path, a `*extra` varargs parameter that

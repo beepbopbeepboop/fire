@@ -7295,9 +7295,9 @@ void mojo_str_print(MojoStr *s) { mojo_str_put_n(stdout, s->data, (size_t)s->len
  * `mojo_boxed_is_str` calls it a STRING; `mojo_strlen` over it then walked
  * the bytes object's own payload for a NUL, and answered a length that
  * happened to be right only because `MojoBytes.len` sits at the same offset
- * as `MojoList.len`. Registered in `mojo_bytes_alloc` and NEVER removed —
- * this runtime has no `mojo_bytes_free`, so a bytes object's address is
- * never recycled and there is no stale entry to reason about. */
+ * as `MojoList.len`. Registered in `mojo_bytes_alloc` and removed in
+ * `mojo_bytes_free`, the one place a bytes object is released: an address the
+ * allocator hands back is therefore never a stale registry entry. */
 static _PtrReg _reg_bytes;
 
 int mojo_is_registered_bytes(int64_t addr) {
@@ -7313,9 +7313,8 @@ static MojoBytes *mojo_bytes_alloc(int64_t len)
     b->data[len < 0 ? 0 : len] = 0;
     b->readonly = 1;
     /* Every bytes object this runtime builds comes from here, so this is the
-     * one place the container-registry family needs to know about them (see
-     * `mojo_is_registered_bytes`'s own comment for why there is no
-     * matching removal). */
+     * one place the container-registry family needs to know about them; the
+     * matching removal is `mojo_bytes_free`. */
     _pr_add(&_reg_bytes, (uint64_t)(uintptr_t)b);
     return b;
 }
@@ -7325,6 +7324,20 @@ MojoBytes *mojo_bytes_new_lit(const char *data, int64_t len)
     MojoBytes *b = mojo_bytes_alloc(len);
     if (len > 0) memcpy(b->data, data, (size_t)len);
     return b;
+}
+
+/* Release a bytes object that nothing else references: the caller is a
+ * consumer that read it and kept no pointer to it (the codegen's fresh-temp
+ * free, `emit_infra.free_fresh_read_operand`). The registry entry goes first,
+ * so the address this frees can be handed out again without looking like a
+ * bytes object. Shared bytes -- a dict key's `keyobj`, a memoryview's buffer --
+ * must not reach this; their owners free them, or nobody does. */
+void mojo_bytes_free(MojoBytes *b)
+{
+    if (b == NULL) return;
+    _pr_del(&_reg_bytes, (uint64_t)(uintptr_t)b);
+    free(b->data);
+    free(b);
 }
 
 MojoBytes *mojo_bytes_empty(void) { return mojo_bytes_alloc(0); }
@@ -8675,6 +8688,16 @@ static int mojo_cstr_is(char *s, int kind)
 /* split/rsplit with a maxsplit bound (MOJO_SLICE_STOP_OMITTED = unbounded).
  * Python splits from the right for rsplit, and neither form drops a
  * trailing empty piece when the bound is not reached. */
+/* The separator argument of split/rsplit when its static type is a machine
+ * word (an untyped parameter, a list or dict element): the word may hold the
+ * None box, which is the absent separator (whitespace split), not a zero-length
+ * bytes (which is the explicit, raising `b''`). `coerced` is the word already
+ * converted to a `MojoBytes *`; `raw` is the same word before conversion. */
+MojoBytes *mojo_bytes_sep_or_none(MojoBytes *coerced, int64_t raw)
+{
+    return mojo_word_is_none(raw) ? NULL : coerced;
+}
+
 MojoList *mojo_bytes_split_max(MojoBytes *b, MojoBytes *sep, int64_t maxsplit, int from_right)
 {
     MojoList *l = mojo_list_new();
@@ -10535,8 +10558,8 @@ static void _slot_free_key(_DictSlot *sl)
     /* ...and the key OBJECT, which the slot owns for a tuple and SHARES for a
      * bytes key (see `_DictSlot.keyobj`). The domain says which: `mojo_list_free`
      * on a `MojoBytes *` would read the bytes header as a list and crash, and
-     * there is no `mojo_bytes_free` at all (a bytes object's address is never
-     * recycled), so the bytes case is a no-op. Cleared as well as freed: the
+     * the bytes case is a no-op: the key object is shared with the caller, who
+     * owns it, so it is not `mojo_bytes_free`'s to release. Cleared as well as freed: the
      * callers (`mojo_dict_destroy`, `mojo_dict_clear`, `_dict_remove_slot`)
      * reuse or inspect the slot afterwards, and a stale pointer there would be
      * freed a second time. */
@@ -12992,8 +13015,8 @@ MojoSet *mojo_set_from_iterable(int64_t v)
             if (k == 'p') mojo_set_add_str(out, (char *)(intptr_t)w);
             else if (k == MOJO_KIND_BYTES) {
                 /* The bytes object only needs to key the slot; the runtime has
-                 * no `mojo_bytes_free` (see its note at the bytes block), so
-                 * the copy lives on the heap like every other temporary. */
+                 * the slot keeps it for as long as the set lives, so it is
+                 * not a fresh temp the caller may free. */
                 mojo_set_add_bytes(out, mojo_bytes_from_cstr((char *)(intptr_t)w));
             }
             else if (k == MOJO_KIND_NONE) mojo_set_add_none(out);
@@ -17610,6 +17633,21 @@ void mojo_raise_type_error(char *detail) {
     mojo_raise();
 }
 
+/* The no-`**kwargs` arm of a `**dict` spread call, once every named parameter
+ * has been popped from the spread copy: a key still in `left` names no
+ * parameter. Raises CPython's `TypeError: f() got an unexpected keyword
+ * argument 'k'` for the first such key in insertion order, the key
+ * `_gen_sig_call` names. Requires `left` to be non-empty; the caller tests
+ * `mojo_dict_len` first. */
+void mojo_raise_unexpected_keyword(char *fname, MojoDict *left) {
+    int64_t *order = mojo_dict_order_indices(left);
+    char msg[512];
+    snprintf(msg, sizeof msg, "%s() got an unexpected keyword argument '%s'",
+             fname, _slot_key(&left->slots[order[0]]));
+    free(order);
+    mojo_raise_type_error(msg);
+}
+
 /* `ZeroDivisionError` with the bare detail `division by zero` — the raiser
  * behind mojo_int_divisor (fire_runtime.h) and the boxed `/ // %` answers
  * below. Same sequence and tag derivation as the siblings here. */
@@ -19738,26 +19776,66 @@ double mojo_dict_pop_double(MojoDict *d, char *key, double dflt) {
  * Both spellings read the slot BEFORE removing it: `_dict_remove_slot` rebuilds
  * the probe chain (see `_dict_pop_k`), so a tag read afterwards would be reading
  * a moved slot. */
-int64_t mojo_dict_pop_tagged(MojoDict *d, char *key, int64_t dflt) {
+static int64_t _dict_pop_tagged_k(MojoDict *d, char *key, int64_t keykind, int64_t dflt) {
     if (!d) return dflt;
     if (d->frozen)
         mojo_raise_type_error((char *)"'frozendict' object does not support item deletion");
-    _DictSlot *sl = _dict_lookup_k(d, key, 0 /* str key */);
+    _DictSlot *sl = _dict_lookup_k(d, key, keykind);
     if (!sl) return dflt;
     int64_t word = _dict_slot_tagged(sl);
     _dict_remove_slot(d, sl);
     return word;
 }
 
-int64_t mojo_dict_pop_boxed(MojoDict *d, char *key) {
+static int64_t _dict_pop_boxed_k(MojoDict *d, char *key, int64_t keykind) {
     if (!d) return 0;
     if (d->frozen)
         mojo_raise_type_error((char *)"'frozendict' object does not support item deletion");
-    _DictSlot *sl = _dict_lookup_k(d, key, 0 /* str key */);
+    _DictSlot *sl = _dict_lookup_k(d, key, keykind);
     if (!sl) return 0;
     int64_t word = _dict_slot_boxed(sl);
     _dict_remove_slot(d, sl);
     return word;
+}
+
+int64_t mojo_dict_pop_tagged(MojoDict *d, char *key, int64_t dflt) {
+    return _dict_pop_tagged_k(d, key, 0 /* str key */, dflt);
+}
+
+int64_t mojo_dict_pop_boxed(MojoDict *d, char *key) {
+    return _dict_pop_boxed_k(d, key, 0 /* str key */);
+}
+
+/* `d.pop(None[, default])`: the None-key domain (keykind 3, see
+ * `_dict_set_none_key_raw`). `None` lowers to the bare word 0, so the str-key
+ * pops above probe the int-0 entry: `{None: 1, 0: 5}.pop(None)` removed the 0
+ * key and answered 5 (the None-key pop bug: `d.pop(None)` must not touch the 0 key).
+ * These are the same five spellings as the key-domain pops, with the None
+ * domain's probe and no key argument, because the domain has exactly one key. */
+int64_t mojo_dict_pop_none_key_int(MojoDict *d, int64_t dflt) {
+    return _dict_pop_k(d, "", 3 /* None key */, dflt);
+}
+
+char *mojo_dict_pop_none_key_str(MojoDict *d, char *dflt) {
+    return (char *)(uintptr_t)_dict_pop_k(d, "", 3 /* None key */,
+                                          (int64_t)(uintptr_t)dflt);
+}
+
+double mojo_dict_pop_none_key_double(MojoDict *d, double dflt) {
+    int64_t dbits;
+    memcpy(&dbits, &dflt, sizeof(dbits));
+    int64_t bits = _dict_pop_k(d, "", 3 /* None key */, dbits);
+    double v;
+    memcpy(&v, &bits, sizeof(v));
+    return v;
+}
+
+int64_t mojo_dict_pop_none_key_tagged(MojoDict *d, int64_t dflt) {
+    return _dict_pop_tagged_k(d, "", 3 /* None key */, dflt);
+}
+
+int64_t mojo_dict_pop_none_key_boxed(MojoDict *d) {
+    return _dict_pop_boxed_k(d, "", 3 /* None key */);
 }
 
 /* `del d[k]` in the str-key domain. The deletion is CPython's item deletion,

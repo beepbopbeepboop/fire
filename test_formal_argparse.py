@@ -59,6 +59,7 @@ Invoked directly:
     python3 test_formal_argparse.py [-v]
 """
 import argparse
+import ast
 import concurrent.futures
 import json
 import os
@@ -67,14 +68,15 @@ import subprocess
 import sys
 import tempfile
 
-# One COMPILE budget and five RUN budgets, by argv: the `fire.py build --formal`
+# One COMPILE budget and the RUN bound, by argv: the `fire.py build --formal`
 # that produces each case's image, and then the image itself or the CPython
-# oracle beside it. The compile was 900 s and is `COMPILE_TIMEOUT_S`'s 600 —
+# oracle beside it. Runs are `run_captured` -> `exec_budget.run_program` (a CPU
+# bound, not a wall clock: bugs/mid/GATE_run_wall_budget_still_load_reachable.md). The compile was 900 s and is `COMPILE_TIMEOUT_S`'s 600 —
 # a narrowing, and the only one in this batch, so it is stated here rather than
 # left to be discovered: the seven builds this file makes per case are one
 # `formal/build.py` over a source with no import closure, and `exec_budget`'s
 # 600 is ~50x the observed worst `gcc -fgimple` it was derived from.
-from exec_budget import COMPILE_TIMEOUT_S, RUN_TIMEOUT_S
+from exec_budget import COMPILE_TIMEOUT_S, run_captured, wall_timeout_lines
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
@@ -754,7 +756,7 @@ def run_mojo(root, parser, case_index, worker=0):
           f"{parser['name']} case {case_index}: build failed: "
           f"{(built.stderr or built.stdout).strip()[-600:]}")
     check(os.path.isfile(out), f"{parser['name']}: no executable at {out}")
-    ran = subprocess.run([out], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
+    ran = run_captured([out])
     return ran
 
 
@@ -803,9 +805,7 @@ def run_cpython(root, parser, case_index):
     src = os.path.join(root, parser["name"] + "_py.py")
     with open(src, "w") as f:
         f.write(py_source(parser))
-    return subprocess.run([sys.executable, src, str(case_index)],
-                          capture_output=True, text=True, timeout=RUN_TIMEOUT_S,
-                          env=cpython_env())
+    return run_captured([sys.executable, src, str(case_index)], env=cpython_env())
 
 
 def compare(case_label, want, got):
@@ -1053,7 +1053,7 @@ def test_a_refused_spec_is_refused_with_a_reason(tmp, _shared):
         check(built.returncode == 0,
               f"{label}: the program did not build: "
               f"{(built.stderr or built.stdout).strip()[-400:]}")
-        ran = subprocess.run([out], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
+        ran = run_captured([out])
         check("rc=3" in ran.stdout,
               f"{label}: parse returned {ran.stdout.splitlines()[:1]}, "
               f"expected the refusal status 3. stdout: {ran.stdout!r}")
@@ -1098,7 +1098,7 @@ def test_an_underscore_in_an_int_is_refused(tmp, _shared):
                      cwd=root)
     check(built.returncode == 0,
           f"build failed: {(built.stderr or built.stdout).strip()[-400:]}")
-    ran = subprocess.run([out], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
+    ran = run_captured([out])
     check("rc=2" in ran.stdout,
           f"`--n 1_0` returned {ran.stdout.splitlines()[:1]}, expected the "
           f"error status 2: {ran.stdout!r}")
@@ -1141,10 +1141,26 @@ def test_prog_is_the_basename_of_argv0(tmp, _shared):
                      cwd=root)
     check(built.returncode == 0,
           f"build failed: {(built.stderr or built.stdout).strip()[-400:]}")
-    ran = subprocess.run([out], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
+    ran = run_captured([out])
     check(ran.stderr.startswith("usage: tool [-h] [-v]"),
           f"the usage line is {ran.stderr.splitlines()[:1]}, which does not "
           "name the program `tool`")
+
+
+def test_every_run_is_cpu_bounded(tmp, _shared):
+    """Regression pin for bugs/mid/GATE_run_wall_budget_still_load_reachable.md.
+
+    No child run in this file may be bounded by a wall `timeout=` keyword: a
+    wall budget reads a loaded machine as a compile bug (2026-12-09). Every run
+    goes through `run_captured` -> `exec_budget.run_program`. Reads this file's
+    own AST, so it cannot drift from the call sites it pins.
+    """
+    with open(os.path.abspath(__file__)) as f:
+        wall_runs = wall_timeout_lines(ast.parse(f.read()))
+    if wall_runs:
+        raise TestFailure(
+            f"wall-clock timeout= on a call at line(s) {wall_runs}; "
+            f"route the run through run_captured / exec_budget.run_program")
 
 
 def test_the_module_is_the_one_the_sweep_resolves(tmp, _shared):
@@ -1310,8 +1326,7 @@ def test_the_oracle_is_asked_in_an_environment_it_cannot_colourise(tmp, _shared)
         # colourise, so the escapes above were removed by `cpython_env()` and not
         # by the absence of colour.
         src = os.path.join(root, "demo_py.py")
-        loose = subprocess.run([sys.executable, src, "4"], capture_output=True,
-                               text=True, timeout=RUN_TIMEOUT_S)
+        loose = run_captured([sys.executable, src, "4"])
         check("\x1b[" in loose.stderr,
               "CPython printed no ANSI escapes with FORCE_COLOR=1 in the "
               "environment, so the pin above is not being measured: this host's "
@@ -1344,6 +1359,8 @@ TESTS = [
      test_prog_is_the_basename_of_argv0),
     ("the sweep classifies an argparse refusal as codegen",
      test_the_module_is_the_one_the_sweep_resolves),
+    ("every child run is CPU-bounded (no wall run budget)",
+     test_every_run_is_cpu_bounded),
 ]
 
 

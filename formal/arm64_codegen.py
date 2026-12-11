@@ -9971,13 +9971,15 @@ ctor_field_value=self._ctor_field_value_for(name),
     # The `MojoTStrTemplate` and `MojoTStrInterpolation` word offsets, as
     # `runtime/fire_runtime.h` declares them: the Template's `strings` pointer
     # at 0, `interpolations` at 8, `count` at 16; an interpolation's `value` at
-    # 0 and `expression` at 8. `lib/Extern.lean` states the same layout
-    # (`TemplateAt`, `InterpolationAt`), and the two are the same numbers.
+    # 0, `expression` at 8, `conversion` (one char byte) at 16 and `format_spec`
+    # at 24. `lib/Extern.lean` states the same layout (`TemplateAt`,
+    # `InterpolationAt`), and the two are the same numbers.
     _TSTR_STRINGS = 0
     _TSTR_INTERPOLATIONS = 8
     _TSTR_COUNT = 16
     _TSTR_IVALUE = 0
     _TSTR_IEXPR = 8
+    _TSTR_ISPEC = 24
 
     def _template_field_parts(self, expr):
         """`(field, member_node, index, member)` for a read of a Template's array fields.
@@ -10019,9 +10021,9 @@ ctor_field_value=self._ctor_field_value_for(name),
     def _template_field_kind(self, expr):
         """The kind a Template field read answers, or None when it is not one.
 
-        `<T>.strings[i]` and `<T>.interpolations[i].expression` are `char *`
-        words, so they are `str`, which is what `printf("%s")` and the
-        string-comparison arms ask. `.value` is the boxed word and has no kind
+        `<T>.strings[i]`, `<T>.interpolations[i].expression` and
+        `<T>.interpolations[i].format_spec` are `char *` words, so they are
+        `str`, which is what `printf("%s")` and the string-comparison arms ask. `.value` is the boxed word and has no kind
         of its own here (the value's type is the interpolated expression's,
         which the Template does not carry), so it is answered as None and the
         ordinary integer read decides, as it does for any other word."""
@@ -10031,7 +10033,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         field, _member_node, _index, member = parts
         if field == "strings" and member is None:
             return M.STR_KIND
-        if field == "interpolations" and member == "expression":
+        if field == "interpolations" and member in ("expression", "format_spec"):
             return M.STR_KIND
         return None
 
@@ -10040,9 +10042,9 @@ ctor_field_value=self._ctor_field_value_for(name),
 
         Returns False when `expr` is not a Template array-field read at all.
         Every OTHER Template field read is refused by name here, with the
-        shared `template_member_refusal` text, so a `.conversion`,
-        `.format_spec`, a bare `.interpolations[i]` or a non-literal index is
-        never read as a word of the struct.
+        shared `template_member_refusal` text, so a `.conversion`, a bare
+        `.interpolations[i]` or a non-literal index is never read as a word of
+        the struct.
 
         The load: the Template pointer (the base, emitted into X0), then the
         array word at its offset, then the element at `8*i`, then the field.
@@ -10063,10 +10065,11 @@ ctor_field_value=self._ctor_field_value_for(name),
         if not isinstance(index, F.IntLiteral):
             raise CodegenError(M.template_member_refusal(member_node))
         if field == "interpolations":
-            if member not in ("value", "expression"):
+            if member not in ("value", "expression", "format_spec"):
                 raise CodegenError(M.template_member_refusal(expr))
-            member_off = (self._TSTR_IVALUE if member == "value"
-                          else self._TSTR_IEXPR)
+            member_off = {"value": self._TSTR_IVALUE,
+                          "expression": self._TSTR_IEXPR,
+                          "format_spec": self._TSTR_ISPEC}[member]
         base = member_node.obj
         i = index.value
         if isinstance(base, F.TstringLiteral):
