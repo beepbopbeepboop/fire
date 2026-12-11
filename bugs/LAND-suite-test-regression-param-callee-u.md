@@ -2,8 +2,8 @@
 
 **Branch:** `work/bug-suite-test-regression-param-callee-u` (task `bug-suite-test-regression-param-callee-u`; its tip is also saved as `refs/archive/work/bug-suite-test-regression-param-callee-u`, so dropping it loses nothing).
 **Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 14 behind it; task started 2026-12-11 02:23:03
-**Original work:** Fix the bug in bugs/SUITE_test_regression_param_callee_unpack_spread_stale_pin.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with 
-**Original claims:** bug:SUITE_test_regression_param_callee_unpack_spread_stale_pin
+**Original work:** Fix the bug (the stale pin `test_regression_param_callee_unpack_spread.py`, red since `307bacb04`) at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with 
+**Original claims:** the stale-pin bug above (claim name not recorded here)
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
