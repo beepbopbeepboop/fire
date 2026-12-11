@@ -276,6 +276,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_cttz': ['int64_t', 'int64_t', 'int64_t'],
     'mojo_default_container': ['void *', 'int64_t *', 'int64_t'],
     'mojo_delattr': ['void', 'void *', 'char *'],
+    'mojo_dict_adopt_key': ['char *', 'MojoDict *', 'char *'],
     'mojo_dict_clear': ['void', 'MojoDict *'],
     'mojo_dict_contains': ['int', 'MojoDict *', 'char *'],
     'mojo_dict_contains_bytes': ['int', 'MojoDict *', 'MojoBytes *'],

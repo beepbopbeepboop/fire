@@ -18110,8 +18110,19 @@ def _ls_scalar_word(gen, idx_type, iv, ot, ov, obj_node=None) -> tuple[str, str]
     return 'int64_t', t
 
 
-def _ls_dict(gen, idx_type, iv, ov) -> tuple[str, str]:
+def _free_fresh_dict_key(gen, key_node, idx_type, kv) -> None:
+    """Free a FRESH `char *` key (a slice, `upper()`, concat) once a dict read has used it, when the read keeps nothing that points at it.
+
+    `free_fresh_read_operand` makes the fresh-ness decision from `key_node`. The guard here is only for the call sites that have no key node, and for a non-string key, which is never a `char *` temp."""
+    if key_node is None or not gimple_ctypes.TypeLattice.is_cstr(idx_type):
+        return
+    ginf.free_fresh_read_operand(gen, key_node, 'char *', kv)
+
+
+def _ls_dict(gen, idx_type, iv, ov, key_node=None) -> tuple[str, str]:
     """`x[k]` where `x` is a `MojoDict *`: the slot is probed and read in the key's own domain (bytes keys by content) and returned converted to the dict's value type.
+
+    `key_node` is the key's expression. A fresh string key is freed behind its lookup (see `_free_fresh_dict_key`); the boxed read below keeps a dict-owned copy of it, because its record is re-read by name later.
 
     One arm of `_lower_subscript`, which tests the condition and calls this."""
     # A bytes KEY reads from its own key domain (see _DictSlot.keykind);
@@ -18144,9 +18155,14 @@ def _ls_dict(gen, idx_type, iv, ov) -> tuple[str, str]:
     _mixed = gen._dict_val_mixed(ov)   # a dict of disagreeing values: only the boxed read keeps each slot's kind
     if gimple_ctypes.TypeLattice.is_double(val_ctype) and not _mixed:
         t = gen._call_expr('double', 'mojo_dict_subscript_double', [('MojoDict *', ov), (idx_type, iv)])
+        # The value comes back by copy: nothing points at the key.
+        _free_fresh_dict_key(gen, key_node, idx_type, iv)
         return 'double', t
     if gimple_ctypes.TypeLattice.is_cstr(val_ctype) and not _mixed:
         t = gen._call_expr('char *', 'mojo_dict_subscript_str', [('MojoDict *', ov), (idx_type, iv)])
+        # The returned `char *` is the slot's VALUE string, owned by the
+        # dict, not the key, so freeing the key here cannot dangle it.
+        _free_fresh_dict_key(gen, key_node, idx_type, iv)
         return 'char *', t
     if (gimple_ctypes.TypeLattice.is_set(val_ctype) or gimple_ctypes.TypeLattice.is_dict(val_ctype)
             or gimple_ctypes.TypeLattice.is_list(val_ctype) or gimple_ctypes.TypeLattice.is_bytes(val_ctype)):
@@ -18156,6 +18172,7 @@ def _ls_dict(gen, idx_type, iv, ov) -> tuple[str, str]:
         # `char *`-only read printed a set repr for it (`print(d["a"])`).
         raw = gen._call_expr('int64_t', 'mojo_dict_subscript_int', [('MojoDict *', ov), (idx_type, iv)])
         t = gen._cast(val_ctype, raw)
+        _free_fresh_dict_key(gen, key_node, idx_type, iv)
         # `d[k]` where `d: dict[K, dict[K2, V2]]` — carry V2 onto the inner
         # dict temp so `d[k][k2]` / `d[k].items()` type right (bug: every
         # `member in gen.struct_field_types[sn]` no-op'd on an int64_t).
@@ -18184,6 +18201,17 @@ def _ls_dict(gen, idx_type, iv, ov) -> tuple[str, str]:
     t = gen._call_expr('int64_t', 'mojo_dict_subscript_boxed', [('MojoDict *', ov), (idx_type, iv)])
     if _word_key is not None:
         _record_dict_read_src(gen, t, ov, _word_key, 'int64_t')
+    elif key_node is not None and gimple_ctypes.TypeLattice.is_cstr(idx_type) \
+            and ginf.is_fresh_container_operand(gen, key_node, iv):
+        # A FRESH key (slice, `upper()`, concat). The record must name the
+        # key by a copy the dict owns: re-reads of this read look the key up
+        # by name later (`mojo_dict_slot_boxed`, the `x = d[k]` alias), and the
+        # temp is freed right here. The copy is interned by content, so a loop
+        # over the same key does not grow the dict.
+        _owned = gen._call_expr('char *', 'mojo_dict_adopt_key', [('MojoDict *', ov), ('char *', iv)])
+        ginf.free_fresh_read_operand(gen, key_node, 'char *', iv)
+        _record_dict_read_src(gen, t, ov, _owned, 'char *')
+        _mark_unknown_dict_value(gen, ov, t, _owned, 'str')
     else:
         _record_dict_read_src(gen, t, ov, iv, idx_type)
         _mark_unknown_dict_value(gen, ov, t, iv, 'str' if gimple_ctypes.TypeLattice.is_cstr(idx_type) else None)
@@ -18418,7 +18446,7 @@ def _ls_list(gen, node: gimple_ctypes.SubscriptExpr, iv, ov) -> tuple[str, str]:
     return 'int64_t', t
 
 
-def _ls_dict_subclass(gen, _dsub_r, idx_type, iv, ot, ov) -> tuple[str, str]:
+def _ls_dict_subclass(gen, _dsub_r, idx_type, iv, ot, ov, key_node=None) -> tuple[str, str]:
     """`x[k]` where `x` is a dict subclass instance: a present key reads the boxed slot, and an absent key calls the subclass's own `__missing__`.
 
     One arm of `_lower_subscript`, which tests the condition and calls this."""
@@ -18452,6 +18480,16 @@ def _ls_dict_subclass(gen, _dsub_r, idx_type, iv, ot, ov) -> tuple[str, str]:
         return 'int64_t', res
     t = gen._call_expr('int64_t', 'mojo_dict_subscript_boxed',
                        [('MojoDict *', dp), (kt, kv)])
+    if key_node is not None and gimple_ctypes.TypeLattice.is_cstr(kt) \
+            and ginf.is_fresh_container_operand(gen, key_node, kv):
+        # Same as `_ls_dict`: a fresh key is freed behind the lookup, and the
+        # record names the dict-owned copy. (A `__missing__` shape above is
+        # NOT freed: its method receives the key and may keep it.)
+        _owned = gen._call_expr('char *', 'mojo_dict_adopt_key', [('MojoDict *', dp), ('char *', kv)])
+        ginf.free_fresh_read_operand(gen, key_node, 'char *', kv)
+        _record_dict_read_src(gen, t, dp, _owned, 'char *')
+        _mark_unknown_dict_value(gen, dp, t, _owned, 'str')
+        return 'int64_t', t
     _record_dict_read_src(gen, t, dp, kv, kt)
     _mark_unknown_dict_value(gen, dp, t, kv, 'str')
     return 'int64_t', t
@@ -18666,7 +18704,7 @@ def _lower_subscript(gen, node: gimple_ctypes.SubscriptExpr) -> tuple[str, str]:
     # this to yield 0). See bug:COMPILE_FAIL_collections___init__.
     _dsub_r = gen._dict_subclass_of(ot)
     if _dsub_r:
-        return _ls_dict_subclass(gen, _dsub_r, idx_type, iv, ot, ov)
+        return _ls_dict_subclass(gen, _dsub_r, idx_type, iv, ot, ov, node.index)
 
     # `x[i]` on a builtin-`bytes` subclass with no `__getitem__` override:
     # a single-byte read (int) against the backing MojoBytes. See
@@ -18728,7 +18766,7 @@ def _lower_subscript(gen, node: gimple_ctypes.SubscriptExpr) -> tuple[str, str]:
         return 'int64_t', t
 
     if gimple_ctypes.TypeLattice.is_dict(ot):
-        return _ls_dict(gen, idx_type, iv, ov)
+        return _ls_dict(gen, idx_type, iv, ov, node.index)
 
     # Opaque Python object (typed as int) — treat as MojoList via cast
     # `_Bool` is included here too: a SIMD comparison result (`simd_val.lt(...)`)

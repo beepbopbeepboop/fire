@@ -10669,6 +10669,9 @@ void mojo_dict_init(MojoDict *d)
     d->next_seq = 0;
     d->val_repr = NULL;
     d->frozen   = 0;
+    d->okeys      = NULL;
+    d->okeys_cap  = 0;
+    d->okeys_used = 0;
     d->slots    = d->inl;       /* the first table lives inside the struct */
     memset(d->inl, 0, sizeof d->inl);
     _pr_add(&_reg_dict, (uint64_t)(uintptr_t)d);
@@ -10679,6 +10682,11 @@ void mojo_dict_destroy(MojoDict *d)
     _pr_del(&_reg_dict, (uint64_t)(uintptr_t)d);
     for (int64_t i = 0; i < d->cap; i++) _slot_free_key(&d->slots[i]);
     if (d->slots != d->inl) free(d->slots);
+    for (int64_t i = 0; i < d->okeys_cap; i++) free(d->okeys[i]);
+    free(d->okeys);
+    d->okeys = NULL;
+    d->okeys_cap = 0;
+    d->okeys_used = 0;
 }
 
 MojoDict *mojo_dict_new(void)
@@ -11404,6 +11412,62 @@ double mojo_dict_subscript_double(MojoDict *d, char *key)
 
 int64_t mojo_dict_subscript_boxed(MojoDict *d, char *key)
 { return _dict_slot_boxed(_dict_subscr_slot(d, key)); }
+
+/* A dict-owned copy of a FRESH key string, for the subscript reads whose key
+ * the lowering frees right after the lookup (`d[s[1:4]]`, `d[s.upper()]`).
+ * The read's record names the key by its C temp, and later re-reads
+ * (`x = d[k]; print(x)`) look the key up again by that name, so the temp
+ * cannot be the thing that is freed. This copy is what the record names
+ * instead.
+ *
+ * Interned by content, so a loop that reads the same key every iteration
+ * reuses one copy instead of growing the set: memory is bounded by the
+ * number of DISTINCT keys read, the same bound the dict's own slots have.
+ * The copy is NOT the slot's stored key: `del d[k]` frees that one, and a
+ * re-read through this copy must stay valid after the deletion. */
+static uint64_t _okey_hash(const char *s)
+{
+    uint64_t h = 1469598103934665603ULL;          /* FNV-1a offset basis */
+    for (; *s; s++) {
+        h ^= (unsigned char)*s;
+        h *= 1099511628211ULL;                    /* FNV-1a prime */
+    }
+    return h;
+}
+
+static void _okeys_grow(MojoDict *d)
+{
+    int64_t ncap = d->okeys_cap ? d->okeys_cap * 2 : 16;
+    uint64_t mask = (uint64_t)ncap - 1;
+    char **nt = calloc((size_t)ncap, sizeof(char *));
+    for (int64_t i = 0; i < d->okeys_cap; i++) {
+        char *k = d->okeys[i];
+        if (!k) continue;
+        uint64_t j = _okey_hash(k) & mask;
+        while (nt[j]) j = (j + 1) & mask;
+        nt[j] = k;
+    }
+    free(d->okeys);
+    d->okeys = nt;
+    d->okeys_cap = ncap;
+}
+
+char *mojo_dict_adopt_key(MojoDict *d, char *key)
+{
+    /* Keep the load factor under one half, so every probe ends at an empty
+     * slot and the set never needs a tombstone. */
+    if (d->okeys_used * 2 >= d->okeys_cap) _okeys_grow(d);
+    uint64_t mask = (uint64_t)d->okeys_cap - 1;
+    uint64_t j = _okey_hash(key) & mask;
+    while (d->okeys[j]) {
+        if (strcmp(d->okeys[j], key) == 0) return d->okeys[j];
+        j = (j + 1) & mask;
+    }
+    char *own = strdup(key);
+    d->okeys[j] = own;
+    d->okeys_used++;
+    return own;
+}
 
 /* `d[key]` for an identity test against None (`d[k] is None`): every kind is a
  * box, including an int and a bool, so the None test is `mojo_word_is_none` and

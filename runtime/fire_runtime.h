@@ -1790,6 +1790,14 @@ typedef struct {
      * this flag and raise TypeError/AttributeError as CPython does. Appended
      * so existing field offsets are unchanged. */
     int         frozen;
+    /* Dict-owned copies of FRESH `char *` keys handed to `mojo_dict_adopt_key`
+     * (a slice, `upper()` or concat key a subscript read consumed). An open-
+     * addressed set keyed by content (FNV-1a), `okeys_cap` a power of two and
+     * 0 until the first adopt, and freed with the dict in `mojo_dict_destroy`.
+     * Appended so existing field offsets are unchanged. */
+    char      **okeys;
+    int64_t     okeys_cap;
+    int64_t     okeys_used;
 } MojoDict;
 
 MojoDict   *mojo_dict_new(void);
@@ -1981,6 +1989,7 @@ int64_t     mojo_dict_subscript_int(MojoDict *d, char *key);
 double      mojo_dict_subscript_double(MojoDict *d, char *key);
 char *mojo_dict_subscript_str(MojoDict *d, char *key);
 int64_t     mojo_dict_subscript_boxed(MojoDict *d, char *key);
+char       *mojo_dict_adopt_key(MojoDict *d, char *key);
 int64_t     mojo_globals_overflow_get_boxed(MojoDict *ov, char *name);
 void        mojo_globals_overflow_merge(MojoDict *dst, MojoDict *ov);
 int64_t     mojo_dict_get_int_or(MojoDict *d, char *key, int64_t dflt);
