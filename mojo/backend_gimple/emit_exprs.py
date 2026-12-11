@@ -43,6 +43,7 @@ from fire_compiler import for_target_is_tuple, for_target_single_name, _as_dict,
 import mojo.middle.types as gimple_ctypes
 from mojo.middle.types import _var_put
 from mojo.middle.types import _elem_name, _elem_put
+from mojo.tsolve.sty import _str_eq
 import mojo.ir.build as build
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
@@ -5095,7 +5096,7 @@ def _homogeneous_literal_inner_elem(gen, elements) -> str:
             return ''
         if not _ct:
             _ct = _e
-        elif _e != _ct:
+        elif not _str_eq(_e, _ct):
             return ''
     return _ct
 
@@ -11619,7 +11620,7 @@ def _lower_list_literal(gen, node: gimple_ctypes.ListExpr) -> tuple[str, str]:
                 _prev = gen._nested_elem_types.get(t)
                 if _prev is None:
                     gen._nested_elem_types[t] = _ev_nested
-                elif _prev != _ev_nested:
+                elif not _str_eq(_elem_name(_prev), _elem_name(_ev_nested)):
                     _nested_invalid = True
                     gen._nested_elem_types.pop(t, None)
             if not _nested_invalid and ev in gen._tuple_slot_types:
