@@ -7832,13 +7832,27 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         fill_label = f"{self.func_name}_rfill{rid}"
         done_label = f"{self.func_name}_rdone{rid}"
         abs_label = f"{self.func_name}_rabs{rid}"
+        spanok_label = f"{self.func_name}_rspanok{rid}"
         self.asm.emit(encode_test_r64_r64(Reg.R11, Reg.R11))
         self._emit_jcc_bool(Reg.R11, COND_E, zero_label)
         self._emit_expr(stop_e)
-        # span = |stop - start|
+        # Directional span: stop-start for a positive step, start-stop for a
+        # negative one. It used to be negated only when the step was a literal
+        # negative, so a descending range whose step came from a name computed
+        # a negative span, and an empty range in either direction did too; the
+        # unsigned divide below then read either as an enormous count and the
+        # cap check exited(1) on a range CPython calls empty. The sign is a
+        # runtime fact about R11, so the negate is conditional on it here.
         self.asm.emit(encode_sub_r64_r64(Reg.RAX, Reg.R10))
-        if (self._static_int(step_e) or 1) < 0:
-            self.asm.emit(encode_neg_r64(Reg.RAX))
+        self.asm.emit(encode_test_r64_r64(Reg.R11, Reg.R11))
+        self._emit_jcc(COND_GE, spanok_label)
+        self.asm.emit(encode_neg_r64(Reg.RAX))
+        self.asm.label(spanok_label)
+        # A non-positive directional span is an empty range, not a huge one:
+        # clamp it to the zero count through the same label the zero-step
+        # check lands on after its own refusal branch is passed.
+        self.asm.emit(encode_test_r64_r64(Reg.RAX, Reg.RAX))
+        self._emit_jcc(COND_LE, zero_label)
         # count = ceil(span / |step|). |step| has to be computed as a
         # CONDITIONAL negate, not an unconditional one: NEG of 1 is
         # 0xFFFF_FFFF_FFFF_FFFF, and `span + |step| - 1` then wraps, so the
@@ -7884,10 +7898,18 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         self.asm.label(fill_label)
         self.asm.emit(encode_cmp_r64_r64(Reg.R8, Reg.R9))
         self._emit_jcc(COND_AE, done_label)
-        # value = start + j*step
-        self.asm.emit(encode_mov_r64_r64(Reg.RAX, Reg.R10))
-        self.asm.emit(encode_imul_r64_r64(Reg.R8, Reg.R11))
-        self.asm.emit(encode_add_r64_r64(Reg.RAX, Reg.R8))
+        # value = start + j*step. The product goes in RAX, NOT in R8: the
+        # two-operand `imul R8, R11` replaced the index j with j*step, and the
+        # `add R8, 1` below then advanced it by the product — right only for
+        # step 1 (where j*1 + 1 == j + 1), an endless overrun past the blob
+        # for step -1 (SIGSEGV), and skipped, unwritten elements — read back
+        # as garbage past the ones it did write — for every other step. It
+        # was unreachable while a range held in a name was refused for its
+        # kind; the conformance `range` group caught it the moment `len(r)`
+        # and `r[i]` could read one.
+        self.asm.emit(encode_mov_r64_r64(Reg.RAX, Reg.R8))
+        self.asm.emit(encode_imul_r64_r64(Reg.RAX, Reg.R11))
+        self.asm.emit(encode_add_r64_r64(Reg.RAX, Reg.R10))
         self.asm.emit(encode_mov_rm64_r64(Reg.RCX, 0, Reg.RAX))
         self.asm.emit(encode_add_r64_imm8(Reg.RCX, 8))
         self.asm.emit(encode_add_r64_imm8(Reg.R8, 1))

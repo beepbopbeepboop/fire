@@ -6941,9 +6941,15 @@ ctor_field_value=self._ctor_field_value_for(name),
         # the one thing this pair may not do. A string base is not here
         # because it never reaches this gate: `_is_string_subscript` above
         # takes it as a byte load.
+        # A SLICE is here for the same reason the comprehension is:
+        # `xs[1:3][0]` materialises the slice blob (`_emit_slice`) exactly as a
+        # bound slice does, and refusing it here while this backend's own
+        # `in`/`not in` gate accepts `F.SliceExpr` was a two-backend
+        # disagreement over one program — x86-64 computed it, and the
+        # `subscript` conformance cases pin the agreement.
         obj_ok = type(e.obj) in (F.IdentExpr, F.CallExpr, F.ListExpr,
                                  F.TupleExpr, F.Comprehension, F.MemberExpr,
-                                 F.SubscriptExpr)
+                                 F.SubscriptExpr, F.SliceExpr)
         if not obj_ok:
             raise CodegenError(
                 "subscript base must be a list/tuple name or literal on "

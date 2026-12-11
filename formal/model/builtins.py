@@ -4984,6 +4984,18 @@ def _kind_of_call(callee: str, kind_int_call) -> str | None:
         return INT_KIND      # a blob's count field; len of a string is refused
     if callee == "ord":
         return INT_KIND
+    if callee == "range":
+        # `range(...)` materialises as a [count][ints] blob (`_emit_range_list`),
+        # so a name bound to one holds a list of ints. This row was missing,
+        # which classified `r` in `var r = range(...)` as an integer and made
+        # `len(r)` and `r[0]` refuse a blob the line above built — while the
+        # inline `len(range(...))` answered through `lowers_to_counted_blob`'s
+        # shape check in `len_operand_lowering`. `kind_int_call` is the declared
+        # answer for a function of this unit named `range`, and it stands when
+        # there is one: a `range` the unit defines is not the builtin. An
+        # UNANNOTATED user `range` is the same accepted limit as the `len` row
+        # above — the hook cannot tell it from the builtin.
+        return list_kind(INT_KIND) if kind_int_call is None else kind_int_call
     if callee == "repr":
         # `repr(<integer literal>)` folds to its decimal text (see
         # `model.integer_literal_text`); any other `repr` is refused before a
