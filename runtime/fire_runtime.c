@@ -10107,8 +10107,10 @@ void mojo_stream_write(int64_t fd, char *s) {
     if (fd < 0 || fd > 2) return;
     /* fwrite, not write(2): stdio may have buffered output already, and
      * mixing a raw write(2) with buffered stdio reorders the two. */
-    fwrite(s, 1, strlen(s), fd == 0 ? stdin : (fd == 1 ? stdout : stderr));
-    fflush(fd == 0 ? stdin : (fd == 1 ? stdout : stderr));
+    /* A str: C0 80 is one NUL byte on the way out (mojo_str_put_n). */
+    FILE *f = fd == 0 ? stdin : (fd == 1 ? stdout : stderr);
+    mojo_str_put_n(f, s, strlen(s));
+    fflush(f);
 }
 
 char *mojo_stdin_read(void) {
@@ -18954,7 +18956,8 @@ char *int_read(int64_t fh) {
 int64_t int_write(int64_t fh, char *data) {
     if (fh > 0 && data) {
         FILE *f = (FILE *)(intptr_t)fh;
-        fputs(data, f);
+        /* data is a str: C0 80 is one NUL byte on the way out (mojo_str_put_n). */
+        mojo_str_put_n(f, data, strlen(data));
     }
     return 0;
 }
