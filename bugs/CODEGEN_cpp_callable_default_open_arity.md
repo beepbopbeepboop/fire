@@ -1,44 +1,178 @@
 # CODEGEN: a callable `open` default is called with the wrong C arity (`mode ''`)
 
-**Status 2026-12-10: PARTIAL — the `mode ''` OSError is fixed (commit
-`e893f2c1f`); the c-analyzer consumer arm is still red with a different cause.**
+**Status 2026-12-10 (round 2): PARTIAL — planning round. The `mode ''` OSError
+stays fixed (`e893f2c1f`). The remaining consumer failure (`ValueError: bad
+header ''`) has a measured ROOT CAUSE, located below; the fix is a typing-policy
+change that needs a decision and the stdlib gate, so it is written up here as a
+guide rather than landed. No code changed in this round.**
 
-Landed in `e893f2c1f`:
-- `open` as a callable VALUE is now a variadic callable, `mojo_open_vf`,
-  registered as the data word `mojo_open_w` (the same shape as csv.reader's
-  `mojo_csv_reader_vf` / `mojo_csv_reader_w`). `mojo_fnptr_call_N` and
-  `mojo_dyn_call` reach it with the arguments the call site wrote, and
-  `mojo_open_vf` binds `mode` / `newline` by open()'s Python signature. The
-  three-argument `mojo_open_default` is gone.
-- `cpp_async.py`'s `_RUNTIME_CALLABLE_WORDS` now aliases
-  `calls_shared._RUNTIME_CALLABLE_VALUES` (it was a verbatim copy).
-- Regression: `test_gimple_generator_runner.py::_regression_callable_open_default_arity`
-  (cpp-pinned; `opener(a)`, `opener(a, 'r')`, `opener(a, newline='')`).
-  FAILS on pristine HEAD (compiled stdout empty, CPython `4 4 4`), PASSES now.
-  `_regression_with_tabled_open_in_generator` and
-  `_regression_read_table_callable_reader` still pass.
+## Done when
 
-Still open (re-measured 2026-12-10 after the fix):
-- `MOJO_CORO=cpp python3 test_gimple_tables_consumer_link.py` →
-  `ValueError: bad header ''` raised from the consumer's `read_table`. The
-  `open` call now SUCCEEDS (no OSError), so the mode defect is no longer what
-  reaches this line. The header read sees an empty stream. Not yet root-caused.
-  Suspects, in the order to check them: (1) `with _open(infile, newline='') as
-  infile:` followed by `yield from read_table(infile, ...)` inside a generator
-  with a `return` in the `with` body, where the file object is the `with`
-  alias and the recursive generator reads from a closed or already-drained
-  handle; (2) `strutil._iter_significant_lines(infile)` iterating a file
-  object that came through the callable-value path (`_open` default) rather
-  than a direct `open()`. Next step: a one-file repro of `read_table`'s exact
-  shape (string path, `_open=open` default, `yield from` recursion, `with`
-  alias) under `coro.pinned('cpp')`, compared against CPython; then the
-  narrowest fix for whichever suspect it shows.
-- `_get_reader=csv.reader` (the adjacent callable default) was NOT separately
-  checked this round; it is already a variadic callable, so it is expected to
-  take the same route.
+The bug is fixed when BOTH of these pass, and then this doc is deleted in the
+same commit:
 
-## Symptom
+1. The quick test `test_gimple_generator_runner.py` gains
+   `_regression_file_param_iteration` (cpp-pinned, `with coro.pinned('cpp')`):
+   a plain function `h(infile)` doing `for line in infile: print(...)` called
+   as `h(open('data.tsv'))`, plus the generator shape in "Repro" below. Stdout
+   must equal CPython's (3 lines each). It FAILS on HEAD (empty stdout) and
+   passes after the fix.
+2. `MOJO_CORO=cpp python3 test_gimple_tables_consumer_link.py` prints PASS (it
+   currently fails with `ValueError: bad header ''`).
 
+The negative control `test_codegen_container_param_unknown_arg.py` must stay
+green (a proven int beside a list still refuses). Its test body is not changed.
+
+## Repro (measured)
+
+    # .tmp/rt/p.py  (any scratch dir inside the worktree)
+    def h(infile):
+        for line in infile:
+            print('P ' + repr(line))
+
+    h(open('data.tsv'))        # data.tsv = "a\tb\n1\t2\n3\t4\n"
+
+CPython: three `P '...'` lines. Compiled (`python3 fire.py build -o p.bin
+p.py`, default backend AND `MOJO_CORO=cpp`): NO output, exit 0. The same
+shape as a generator (`def g(infile): for line in infile: yield line`, driven
+by `for x in g(open(...))`) also prints nothing on both backends. What DOES
+work: `for line in f:` at module level over a top-level `f = open(...)`, and
+`with open(...) as f: f.read()`. So this is not the cpp backend and not the
+callable-value path; it is iteration of a file-typed PARAMETER.
+
+## Root cause (measured)
+
+`mojo/middle/infra_infer.py::_infer_param_types`, the `is_subscripted or
+is_iterated` branch, last-resort guess (`_fallback = 'MojoList *'`, ~L1640-1660).
+An unannotated parameter that is only iterated (`for x in param:`, no subscript,
+no method call, no string evidence) is typed `MojoList *`.
+
+The keep-the-word rule for iteration-only params is gated, at ~L1654:
+
+    if _sub_only or not (getattr(gen, 'do_imports', True)
+                         or getattr(gen, 'link_imports', False)):
+        _fallback = None          # kind-neutral int64_t word
+
+So the word is kept ONLY for separately compiled definers. Under `do_imports`
+(the `fire.py build` path: `compile_to_gimple_cached(..., do_imports=True)`,
+fire.py ~L1385) the list guess is kept. A file object passed to that parameter
+is then walked with `mojo_list_len` on a FILE*; the length is garbage/zero, the
+loop body runs zero times, and `read_table`'s header read sees `''`.
+
+Evidence, from the dump of the build path (no link needed):
+
+    compile_to_gimple_cached(src, do_imports=True)   # what fire.py build uses
+      -> void h_815e8f (MojoList * infile)           # list guess
+         _t1 = mojo_list_len (infile);               # no mojo_file_lines call
+    compile_to_c(src)                                # do_imports=False
+      -> void h_9f63a2 (int64_t infile)              # word
+         _t2 = mojo_file_lines (_t1);                # file arm present
+
+The `p.bin` produced by the build never references `mojo_file_lines`
+(`nm -u p.bin`), and lldb's breakpoint on `mojo_file_lines` never fires.
+
+The word path already has the right arms: `emit_loops.py::_gen_for_iter`'s
+`is_int_word_or_voidp` branch calls `mojo_file_lines` first, then the
+dict/list/set/gen-handle dispatch (`runtime/fire_runtime.c::mojo_file_lines`,
+`mojo_iter_word`). The file arm is what is missing on the list-guess path.
+
+## Why the guard exists (do not just delete it)
+
+Commit `89c41e7de` ("Fix codegen container param mixed unknown-arg refusal")
+added the `do_imports` clause on purpose. Its negative control,
+`test_codegen_container_param_unknown_arg.py`
+(`a_proven_int_beside_a_list_still_refuses`), requires that a parameter called
+with a proven int at one site and a list at another REFUSE at compile time. The
+refusal needs the `MojoList *` guess: a word param can't be refused.
+
+## Readings (measured this round)
+
+Experiment E1: replace the guard with `if True:` (drop the list guess under
+do_imports) in `infra_infer.py`, then:
+
+| check | HEAD | E1 |
+|---|---|---|
+| repro `p.py` (build, run) | no output | prints 3 `P '...'` lines (CPython-equal) |
+| `test_codegen_container_param_unknown_arg.py` | passes | FAILS: `a_proven_int_beside_a_list_still_refuses [single-TU]: compiled, so the binary would read the int as a list` |
+| `MOJO_CORO=cpp test_gimple_tables_consumer_link.py` | `bad header ''` | still `Unhandled exception: ValueError: bad header ''` |
+| single-file `read_table` shape `rt.py` under cpp | `bad header ''` | header read passes; rows print as raw pointers `(525642776592, 525642776608)` |
+
+So E1 is not acceptable as-is (it breaks the negative control), and it is not
+sufficient for the consumer (there is a second defect, below).
+
+## Decision D1 (needs your call, I recommend option (a))
+
+What should an iteration-only parameter be when no call site proves a scalar?
+
+- (a) RECOMMENDED: word (`int64_t`) unless a call site PROVES a scalar. Keep
+  the `MojoList *` guess only when a proven-scalar argument reaches the
+  parameter, so the refusal still fires. File objects, strings and lists then
+  all take the runtime dispatch (`mojo_file_lines` / list / dict / set).
+- (b) Keep the list guess everywhere under do_imports and instead emit a file
+  arm inside the `MojoList *` path. Rejected: the loop variable's element type
+  is unknown there (`int64_t line` in the dump), so a `char *` file arm and
+  the list arm disagree on the variable's type (the `_declare_var`
+  first-decl-wins hazard the emit_loops comments describe).
+- (c) Narrow: special-case a call site whose argument is literally `open(...)`.
+  Rejected: it fixes the repro and not the consumer (its file arrives through a
+  `with _open(...) as infile` alias and a `yield from` recursion), and it is
+  input special-casing, which CLAUDE.md forbids.
+
+## Implementation plan for (a)
+
+1. `mojo/middle/infra_infer.py`, the guard at ~L1654: record that the
+   iteration-only list guess was taken, instead of silently keeping it. E.g.
+   `gen._iter_list_guess` set of `(func_name, pname)`; do not change the
+   `_fallback` value yet. Keep `_sub_only` behaviour exactly as is.
+2. `mojo/backend_gimple/module_gen.py`: a new pass after
+   `_gmi_apply_forwarded_param_evidence` (the fixed point at ~L21190-21210) and
+   before `_gmh_resolve_param_containers` (~L22759). For each `(f, p)` in
+   `_iter_list_guess`: if ANY call site passes a PROVEN scalar
+   (`_gmh_is_noncontainer_arg` with an int ctype, the same rule the refusal
+   uses), leave `MojoList *` so the refusal still fires; otherwise set
+   `self._inferred_param_types[f][p] = 'int64_t'` (word). Use the existing
+   `_gmi_scoped_calls` / `_gmi_arg_literal_ctype` machinery for call sites.
+   Ordering constraint: the pass must run after both `_infer_param_types`
+   passes (L21172, L21177) and before `_gmh_resolve_param_containers`
+   (L22759) and the contract rounds, or the refusal and the emitted
+   signatures disagree (`CODEGEN_separate_compile_definer_signature_hash`).
+3. Symptom B (must be fixed too for the consumer): under the word param, a
+   csv reader row reaching `tuple(row)` in `read_table`'s
+   `for row in _get_reader(lines, ...)` prints as pointer integers. The
+   element type of a word-typed `_get_reader` loop is lost. Start at
+   `cpp_core.py::_cpf_word_iterable` (~L12591, `_elem_ctype` from
+   `_FOREIGN_CALLABLE_ITER_ELEM`) and the gimple twin in
+   `emit_loops.py::_gen_for_iter` word branch, which binds `_elem_put` only for
+   the file arm. Not root-caused; the repro is `.tmp/rt/rt.py` +
+   `MOJO_CORO=cpp`, with E1 applied.
+4. Tests: add `_regression_file_param_iteration` (Done-when 1) next to
+   `_regression_callable_open_default_arity` in `test_gimple_generator_runner.py`.
+   Re-run `test_codegen_container_param_unknown_arg.py` (must pass) and the
+   consumer test (Done-when 2). Stdlib compile (`compile_stdlib.py`) is the
+   integrator's gate: the change flips iteration-only params from `MojoList *`
+   to `int64_t` across the stdlib, so expect `skip` and `U` movement there.
+
+## Re-measure (copy-paste)
+
+    # build-path C without linking (seconds):
+    python3 -c "import sys; sys.path.insert(0,'.'); import gimple_codegen as g; \
+      print(g.compile_to_gimple_cached(open(sys.argv[1]).read(), do_imports=True, \
+      filename=sys.argv[1]))" p.py | grep -n "^void h_"
+    # expect today: `void h_... (MojoList * infile)`; after the fix: `(int64_t infile)`
+
+    MOJO_CORO=cpp python3 fire.py build -o consumer_bin p.py   # then run
+    MOJO_CORO=cpp python3 test_gimple_tables_consumer_link.py  # expect PASS
+
+## Surprises that cost time (for the next round)
+
+- A background `fire.py build` with `&` in the same line as `cd` runs the
+  second command in the wrong directory; use absolute or per-subshell `cd`.
+- A cold build of a 3-line program is ~2-4 min (it recompiles the stdlib
+  closure after any compiler source change); warm CAS builds are seconds.
+- `sed` with `\x27` inside a double-quoted script breaks; use a python edit.
+
+
+## Symptom (original, before e893f2c1f)
 With the C++ coroutine backend, a generator that takes `open` as a callable
 default and calls it fails at run time:
 
@@ -57,7 +191,8 @@ CPython prints `4` (the file's length). The compiled binary raises
     OSError: [Errno 2] cannot open '/tmp/nd5data.txt' (mode '')
       # mojo_open_default -> mojo_open_file_ex
 
-The same defect makes the real c-analyzer consumer fail:
+The real c-analyzer consumer also failed with the same header error. Its
+cause is NOT the open arity (that is fixed); see the root cause above:
 
     MOJO_CORO=cpp python3 test_gimple_tables_consumer_link.py
     -> ValueError: bad header ''
@@ -65,54 +200,3 @@ The same defect makes the real c-analyzer consumer fail:
 `c_common/tables.py::read_table` calls `self._open(infile, newline='')`; with
 `_open=open` as its default, the second argument (`newline`) lands in the
 runtime wrapper's `mode` slot, so the file is opened with mode `''`.
-
-## Why
-
-`open` as a callable default is registered as one word, `mojo_open_default`
-(`cpp_async.py`'s `_BUILTIN_DEFAULT_WORDS`), whose C signature is the full
-three-argument form:
-
-    int64_t mojo_open_default(int64_t path, int64_t mode, int64_t newline);
-    /* runtime/fire_runtime.c */
-
-The direct `open(...)` lowering pads the Python defaults before that call
-(`cpp_core.py`, the `mojo_open_file_ex(path, mode, newline)` assignment at
-~11759). A call through a **function value** (`opener(a)`, `_open(infile,
-newline='')`) does not: it dispatches by the call's own positional count
-through `mojo_fnptr_call_N`, and the wrapper's remaining parameters are
-whatever registers hold. So `mode` is the caller's `newline` value (`''`) or
-garbage, never Python's `'r'`.
-
-This is the callable-default arm of the ABI problem `mojo_fnptr_call_N`
-already has for any builtin whose Python signature is shorter than its C
-helper's (the same shape, one argument over).
-
-## Next step (exact)
-
-1. **Where.** The call that fails is lowered as a call to a function VALUE,
-   so the padding must happen at the call site, not in `mojo_open_default`:
-   find the `open`-default call path beside the direct lowering
-   (`cpp_core.py`'s `_BUILTIN_DEFAULT_WORDS['open']` registration and the
-   `mojo_fnptr_call_N` dispatch) and bind the call's arguments to `open`'s
-   PYTHON signature (`file`, `mode='r'`, `newline=None`) before dispatching,
-   exactly as the direct lowering already does with `mojo_open_file_ex`.
-   A narrower alternative is a one-word thunk with the Python arity that
-   fills the omitted slots itself; either way the direct and callable-value
-   paths must share ONE argument-binding rule, not two.
-2. **Test.** `test_gimple_generator_runner.py`, cpp-pinned
-   (`with coro.pinned('cpp')`): the `opener=open` program above, build+RUN,
-   stdout must be CPython's (the file's length); it fails today with the
-   `mode ''` OSError. Also turn on the cpp arm of
-   `test_gimple_tables_consumer_link.py` (it currently passes only on the
-   default A3 backend; `MOJO_CORO=cpp` fails at `bad header ''`).
-3. **Adjacent, same family, not this doc:** `_get_reader=csv.reader` as a
-   callable default (`_RUNTIME_CALLABLE_WORDS`) has the same arity question;
-   check it with the same test rather than inventing a second mechanism.
-
-## Re-measure
-
-    MOJO_CORO=cpp python3 fire.py build -o /tmp/nd5.bin /tmp/nd5.py
-    /tmp/nd5.bin            # OSError ... (mode '')  ->  should print 4
-
-    MOJO_CORO=cpp python3 test_gimple_tables_consumer_link.py
-    # ValueError: bad header ''  ->  PASS
