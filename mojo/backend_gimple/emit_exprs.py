@@ -53,7 +53,6 @@ import mojo.backend_gimple.emit_methods as gmp
 import mojo.backend_gimple.emit_calls as ggc
 import mojo.backend_gimple.emit_infra as ginf
 import mojo.middle.infra_infer as ginf_mid
-from mojo.middle.loops_shared import enumerate_start_nodes
 from mojo.middle.module_shared import (
     builtin_module_constant, bare_global_read_plan, _gmi_host_const_literal)
 # `_BOXED_CONTAINER_CTYPES` now lives in `mojo.middle.types` next to
@@ -13244,9 +13243,9 @@ def _lower_comprehension(gen, node: gimple_ctypes.Comprehension) -> tuple[str, s
                 gen._nested_elem_types[_inner_it_val] = gen._nested_elem_types[_old_val]
         _inner_it_type = _resolved
         _start_val = None
-        _start_nodes = enumerate_start_nodes(gen0.iterable)
-        if _start_nodes:
-            _, _start_raw = gen.lower_expr(_start_nodes[0])
+        _start_node = ginf.enumerate_start_node(gen0.iterable)
+        if _start_node is not None:
+            _, _start_raw = gen.lower_expr(_start_node)
             _start_val = gen._cast('int64_t', _start_raw)
         if not gimple_ctypes.TypeLattice.is_list(_inner_it_type):
             # A dict, set, string or word of unknown kind: the same

@@ -2,7 +2,7 @@
 
 Tokenize, parse, rewrite, in that order, with the filename attached for
 `file:line:col:` diagnostics. Every site that turns an imported module's file
-into statements calls this (bugs/mid/GIR_type_solver.md, step 2), so the whole-closure
+into statements calls this (bugs/GIR_type_solver.md, step 2), so the whole-closure
 type solver and the compile of an import see the same tree.
 
 A leaf module: it imports only `fire_compiler` and `ast_rewriter`, so the backend
