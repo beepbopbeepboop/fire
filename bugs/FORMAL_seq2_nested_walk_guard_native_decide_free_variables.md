@@ -138,3 +138,65 @@ typecheck, fails before, passes after) plus the pin
 (the WIP patch has it; it asserts the `try simp only [hv_1, hv_2]` line and
 the split closer). Then `TestBridgeTypechecks` must stay green under 8 GB,
 which is the regression check the candidate failed.
+
+### Status 2026-12-11 (third round): PARTIAL fix landed; seq2 closed, bigbody's dead guards still open
+
+**Landed** (`formal/arm64_proof_gen.py`, `_emit_dead_arm` and `_guard_facts`):
+
+- The dead-taken guard closer no longer leads with a bare `native_decide`
+  over the free entry state. It is
+  `try simp only [hv_k…]` (the carried facts the guard's OWN block names,
+  `_guard_facts(G)`), then `all_goals first | done | native_decide |
+  ((repeat' split) <;> first | done | decide | bv_decide)`.
+- The memory accessors are out of the unfold list, and the side-condition
+  discharger is `first | decide | omega`, so the stack store-load reduces
+  (`mem_read_after_write_u64` fires; the `(sp-16)+8` wrap goes to `omega`).
+- `facts=()` callers (the DFS / terminal dead FALL arms) keep the closer
+  `all_goals native_decide`; the unfold/discharger change is shared.
+
+**Passes:** `TestTheNestedMergeWalkTypechecks` (seq2, `ok`, no sorries; the
+Lean verdict is content-cached, so a repeat run replays it). The new pin
+`test_the_dead_guard_arm_closes_on_the_path_facts` passes on this tree and
+FAILS on master's generator (checked in a scratch worktree).
+
+**Other bridge programs:** `TestBridgeTypechecks` (a `subTest` per program)
+passes for every program except `bigbody`, measured on this change.
+
+**Still open: `bigbody`'s guards 24, 28, 32, 36.** Their closers fail. Each
+guard gets only its own block's fact (`hv_3`, `hv_4`, …), but the flag the
+guard tests is computed from the running sum, which is spilled and reloaded
+through earlier walk blocks, so the registers it reads are the ones named by
+EVERY block on the walked path. Measured:
+
+1. Own-block facts (landed): guard 20 closes; guards 24–36 fail with
+   `bv_decide` "potentially spurious counterexample" and an unsolved
+   `case pos` at the guard-36 bullet (`bigbody_proof.lean:14243`).
+2. Path-wide facts (`_guard_facts` over the walked `hsid_{bi}`s): guard 36
+   gets `hv_1..hv_6`, and all four guards close. But `repeat' split` over six
+   `if`s is 2^6 leaves per guard, and the KERNEL then reports
+   `(kernel) excessive memory consumption` on the continuation theorems
+   `bigbody_cont_1..5`. Not landed: unverified on the other programs, and it
+   fails the kernel.
+3. Master's `bigbody` verdict is not available here: the Lean run is killed
+   at the proof wall/CPU bound (`PROOF_CPU_S = 1500`, not env-raisable), so
+   `TestBridgeTypechecks` is red on the unmodified generator too. This is a
+   CPU kill, not a verdict, so the bigbody regression status of this change
+   is not established either way.
+
+**Next step.** Replace the split closer for multi-fact guards with a
+non-splitting one. The dead flag is a bound on the path's carried values
+(each `hv_k` is `if … then 1 else 0`), so prove a per-fact bound
+`hb_k : (st).xR ≤ 1` (2 cases each, independent, no product), unfold the
+flag to a bitvector form, and close with `bv_decide` / `omega` over those
+bounds. That needs the flag unfolded to bitvector terms first; a bare
+`bv_decide` fails because `arm64_adds_flags` is an opaque atom (step E in
+round 2). Seq2 (~100 s) is the fast iteration target; `bigbody` is the
+decider and must be run under the integrator's gate, not an agent quick
+run, because of its CPU bound.
+
+## Done when
+
+`TestTheNestedMergeWalkTypechecks` passes (seq2 closes) AND `bigbody`'s
+guards 24–36 close with no kernel memory error in `TestBridgeTypechecks`.
+The first half landed 2026-12-11; the second is the open part above, so this
+doc stays until it does.

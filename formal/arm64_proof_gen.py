@@ -16418,26 +16418,42 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             A(f"{IND}rw [hg_{bi}]")
             return _over(s_cur, tgt), fuel_1
 
-        def _emit_dead_arm(bi, condtxt, IND, hsids, defs, dead_taken=False):
+        def _emit_dead_arm(bi, condtxt, IND, hsids, defs, dead_taken=False,
+                           facts=()):
             """The dead trap edge's arm: the case hypothesis is contradicted
             by a fact the block's own run establishes.  A dead FALL edge (the
             DFS's and the terminal walk's shape) proves the taken condition
             and refutes the not-taken case; a dead TAKEN edge (`dead_taken`,
             the nested walk's bigbody / seq2 guards) proves the negation and
-            refutes the taken case."""
+            refutes the taken case.
+
+            The memory accessors stay OUT of the unfold list: unfolding them
+            into byte `if`-chains hides the stack spill from
+            `mem_read_after_write_u64`, and the `(sp - 16) + 8` wrap then
+            leaves its disjointness side condition for `omega`, which the
+            `disch` discharger carries.  `facts` are the carried `hv_k` whose
+            register this block's run reads (`_emit_nested_body`'s
+            `_guard_facts`): the dead flag is a fact about the PATH, so the
+            goal is rewritten with them and the remaining `if`s split -- over
+            exactly those facts, so the split count is bounded by the block,
+            not by the number of carried facts in the chain."""
             def_names = run_info[bi][4]
             prop = f"¬ ({condtxt})" if dead_taken else condtxt
             A(f"{IND}have hguard_{bi} : {prop} := by")
             A(f"{IND}  rw [hsid_{bi}]")
             _unfold = list(reversed(hsids)) + list(defs) + list(def_names) + [
                 'arm64_reg', 'arm64_set_reg', 'Arm64State.init',
-                'arm64_subs_flags', 'arm64_matches_condition',
-                'mem_read_u64', 'mem_write_u64', 'mem_write_u32',
-                'mem_write_u16', 'mem_write_u8']
+                'arm64_subs_flags', 'arm64_matches_condition']
             A(f"{IND}  simp only [{', '.join(_unfold)}]")
-            A(f"{IND}  try simp (disch := decide) [mem_read_after_write_u64, "
-              f"mem_read_after_write_u64_ne, mem_read_two_writes_same]")
-            A(f"{IND}  all_goals native_decide")
+            A(f"{IND}  try simp (disch := first | decide | omega) "
+              f"[mem_read_after_write_u64, mem_read_after_write_u64_ne, "
+              f"mem_read_two_writes_same]")
+            if facts:
+                A(f"{IND}  try simp only [{', '.join(f'hv_{k}' for k in facts)}]")
+                A(f"{IND}  all_goals first | done | native_decide | "
+                  f"((repeat' split) <;> first | done | decide | bv_decide)")
+            else:
+                A(f"{IND}  all_goals native_decide")
             if dead_taken:
                 A(f"{IND}exact absurd hc_{bi} hguard_{bi}")
             else:
@@ -16611,6 +16627,22 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         def _hv_binder(k):
             return f"hv_{k} : {_hv_stmt(k, 'st')}"
 
+        def _guard_facts(bi):
+            """The carried `hv_k` (1-indexed) whose register block `bi`'s own
+            instructions name.  Every register field of every word is taken,
+            so this over-approximates the read set: an extra fact costs one
+            more `simp only` rewrite and one more split, a missing one is an
+            unproved goal.  Registers the flag reads only through the stack
+            (spilled by an earlier block) are NOT found here; the path-wide
+            variant closes more guards but its split count is 2^K, which the
+            kernel cannot check at K = 6 (`bigbody`)."""
+            named = set()
+            for pc in blocks[bi]["instrs"]:
+                w = words.get(pc)
+                if w is not None:
+                    named |= {w & 0x1f, (w >> 5) & 0x1f, (w >> 16) & 0x1f}
+            return [k for k in range(1, K + 1) if Rs[k - 1] in named]
+
         def _emit_chain(chain, E, fuel_M, IND, hsids, defs):
             """One arm chain's steps + the continuation hypotheses an arm
             of cont_j's split must prove.  The chain itself is the shared
@@ -16738,7 +16770,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             A(f"{IND}·")
             if g["dead_taken"]:
                 _emit_dead_arm(G, condtxt, BIND, hsids2, defs2,
-                               dead_taken=True)
+                               dead_taken=True, facts=_guard_facts(G))
             else:
                 E_T, f_T = _edge(G, s_G, taken, f_G, cbz_pc, BIND, True)
                 _trap_chain(g["tp"], E_T, f_T, BIND)
