@@ -2663,7 +2663,7 @@ def _record_home_def_return_type(gen, stmt, bare_name: str, ctype: str) -> str:
     store = getattr(gen, '_home_def_return_types', None)
     if store is None or not ctype:
         return ctype
-    if id(stmt) not in getattr(gen, '_local_top_level_func_stmt_ids', ()):
+    if id(stmt) not in gen._local_top_level_func_stmt_ids:
         return ctype
     # Overload sets: see `_commit_home_def_pts`. The bare-name key can hold
     # only the canonical overload's answer; the others publish their own
