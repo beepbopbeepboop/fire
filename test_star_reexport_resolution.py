@@ -14,6 +14,7 @@ sibling/package resolution path is the one the compiled compiler uses.
 
 Run: python3 test_star_reexport_resolution.py
 """
+import ast
 import os
 import subprocess
 import sys
@@ -25,8 +26,8 @@ sys.path.insert(0, HERE)
 from build_config import find_gcc
 # A RUN is bounded by CPU time, not a wall clock, so a loaded gate cannot fail
 # it as a compiler bug: see `exec_budget.py`'s section "the RUN bound that load
-# cannot reach" and `bugs/hard/GATE_run_wall_budget_still_load_reachable.md`.
-from exec_budget import COMPILE_TIMEOUT_S, run_captured, wall_run_lines
+# cannot reach" and `bugs/mid/GATE_run_wall_budget_still_load_reachable.md`.
+from exec_budget import COMPILE_TIMEOUT_S, run_captured, wall_timeout_lines
 
 RUNTIME_DIR = os.path.join(HERE, 'runtime')
 RUNTIME_C = os.path.join(RUNTIME_DIR, 'fire_runtime.c')
@@ -81,12 +82,13 @@ def _build_and_run(ci: str, td: str) -> str:
 def test_every_run_is_cpu_bounded():
     """No run in this file is bounded by a wall clock.
 
-    Regression pin for `bugs/hard/GATE_run_wall_budget_still_load_reachable.md`: the
+    Regression pin for `bugs/mid/GATE_run_wall_budget_still_load_reachable.md`: the
     CPython oracle and the built image were `timeout=RUN_TIMEOUT_S`, which a
     loaded gate reads as a compile bug. The shared AST walk over this file must
     find no wall `timeout=` on a call (the compile budgets are exempt).
     """
-    wall = wall_run_lines(__file__)
+    with open(os.path.abspath(__file__)) as f:
+        wall = wall_timeout_lines(ast.parse(f.read()))
     assert not wall, f'wall-clock timeout= on a run at line(s) {wall}'
 
 

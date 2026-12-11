@@ -43,6 +43,7 @@ against the manifest the library actually published.
 """
 
 import argparse
+import ast
 # `ctypes` was imported here and read NOTHING through it — the file's own
 # `CTYPES_DRIVER` string below imports it for the GENERATED program, which
 # is not a use of it here. A dead import blocks a file on the formal path
@@ -62,7 +63,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from exec_budget import (COMPILE_TIMEOUT_S, LINK_TIMEOUT_S,  # noqa: E402
-                         run_captured, wall_run_lines)
+                         run_captured, wall_timeout_lines)
 FIRE = os.path.join(HERE, "fire.py")
 
 # The shared per-child budgets (`exec_budget.py`), not literals: a `timeout=`
@@ -1625,13 +1626,14 @@ def test_the_two_clients_agree(tmpdir, shared):
 def test_every_run_is_cpu_bounded(tmpdir, shared):
     """Every child run in this file is bounded by CPU time, not wall clock.
 
-    Regression pin for bugs/hard/GATE_run_wall_budget_still_load_reachable.md: a wall
+    Regression pin for bugs/mid/GATE_run_wall_budget_still_load_reachable.md: a wall
     `timeout=` on a run reads a loaded machine as a compile bug. Reads this
     file's own AST, so it cannot drift from the call sites it pins. The compile
     and link budgets (`COMPILE_TIMEOUT_S`, `LINK_TIMEOUT_S`) are exempt: a
     compile is a wall budget on purpose.
     """
-    wall_runs = wall_run_lines(__file__)
+    with open(os.path.abspath(__file__)) as f:
+        wall_runs = wall_timeout_lines(ast.parse(f.read()))
     check(not wall_runs,
           f"wall-clock timeout= on a call at line(s) {wall_runs}; route the "
           f"run through exec_budget.run_captured")

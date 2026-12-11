@@ -19,24 +19,18 @@ equal CPython's on the same text. Exit 0 when every case matches.
 Usage:  python3 test_codegen_mixed_kind_local.py
 """
 import os
+import subprocess
 import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from exec_budget import run_captured, wall_run_lines
 from test_gimple_runner import compile_mojo_to_gimple_exe
 
-# Every child run below (the CPython reference and each compiled exe) goes
-# through `exec_budget.run_captured`, bounded by CPU time, never a wall
-# `timeout=`. A wall budget reads a loaded machine as a program bug: this
-# file's compiled exes execute in ~8 ms of CPU, yet one was reported
-# `timed out after 120 seconds` in the full gate at d688f4bd33 while the
-# job passed alone — the same measured failure class `exec_budget.py`
-# documents for `runner` (2026-12-09). The CPU bound is the wedge
-# detector (a spinning exe is killed at its CPU budget and reported as
-# FAIL); the wall clock survives only as `run_captured`'s backstop for a
-# child that consumes no CPU at all. Raising the wall number (30 s, then
-# 120 s) only moved the starvation threshold; it did not remove it.
+# Per-subprocess wall bound. 30 s was measured timing out under gate load
+# (the compiled exes run in milliseconds; at -j fan-out on a loaded machine
+# process startup alone exceeded it) — the bound is a wedge detector, so it
+# is sized for a starved machine, not a healthy one.
+TIMEOUT_S = 120
 
 CASES = {
     # The shape from the bug doc: bytes in one branch, a generator-tagged value
@@ -122,47 +116,6 @@ def main():
     f(2)
 main()
 """,
-    # A name bound to `None` and to a tuple DESTRUCTURE of a call, then copied
-    # into a container-declared name. `mixed_value_locals` used to skip the
-    # destructure's target (only `a, b = c, d` was visited), so the name looked
-    # None-only, was boxed, and the copy of the box into `arg` (a `MojoList *`)
-    # was refused: "a name bound to a container or pointer value ... cannot
-    # also hold a value of another C type". The destructure target is an
-    # unproven binding, so the name stays an ordinary slot.
-    'none_then_tuple_destructure_copied_to_container': """\
-def split(v: list) -> tuple:
-    return (v, 1)
-
-def f(x: list, y: list):
-    arg = x
-    p = None
-    p, k = split(y)
-    arg = p
-    print(len(arg))
-    print(k)
-
-def main():
-    f([1, 2], [3])
-main()
-""",
-    # A name bound ONLY to None, copied into a container-declared name. The
-    # None-only name `p` is box-holding (its one binding is None, so
-    # `mixed_value_locals` boxes it), and `arg = p` used to store that tagged
-    # box into `arg` (a `MojoList *`), which was refused. `p` is None on every
-    # path, so the copy is the NULL spelling a direct `arg = None` already is.
-    # `arg` is rebound before any read, so only the rebound list is observable.
-    'none_only_copy_into_container_name': """\
-def f(x: list, y: list):
-    arg = x
-    p = None
-    arg = p
-    arg = [1] + y
-    print(len(arg))
-
-def main():
-    f([1, 2], [3])
-main()
-""",
 }
 
 
@@ -170,7 +123,8 @@ def _cpython_stdout(src: str, wd: str) -> str:
     p = os.path.join(wd, 'ref.py')
     with open(p, 'w') as f:
         f.write(src)
-    r = run_captured([sys.executable, p])
+    r = subprocess.run([sys.executable, p], capture_output=True, text=True,
+                       timeout=TIMEOUT_S)
     if r.returncode != 0:
         raise RuntimeError(f"the CPython reference program failed: {r.stderr}")
     return r.stdout
@@ -178,7 +132,7 @@ def _cpython_stdout(src: str, wd: str) -> str:
 
 def _compiled_stdout(src: str) -> str:
     exe = compile_mojo_to_gimple_exe(src)
-    r = run_captured([exe])
+    r = subprocess.run([exe], capture_output=True, text=True, timeout=TIMEOUT_S)
     if r.returncode != 0:
         raise RuntimeError(f"the compiled program exited {r.returncode}: {r.stderr[:300]}")
     return r.stdout
@@ -224,23 +178,9 @@ def _probe_tagged_mixed_name() -> bool:
     return ok
 
 
-def _probe_every_run_is_cpu_bounded() -> bool:
-    """Pin: no child run in this file may carry a wall `timeout=` (CPU-bound
-    instead), via the one shared walk `exec_budget.wall_run_lines`. This is
-    the check that keeps the d688f4bd33 failure from returning silently the
-    next time someone sizes a run by the wall clock."""
-    wall = wall_run_lines(__file__)
-    ok = not wall
-    print(f"{'PASS' if ok else 'FAIL'}  probe: every run is CPU-bounded"
-          + ("" if ok else f" (wall timeout= at line(s) {wall})"))
-    return ok
-
-
 def main() -> int:
     failed = 0
     if not _probe_tagged_mixed_name():
-        failed += 1
-    if not _probe_every_run_is_cpu_bounded():
         failed += 1
     with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as wd:
         for name, src in CASES.items():

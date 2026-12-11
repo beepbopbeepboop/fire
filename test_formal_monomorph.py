@@ -53,6 +53,7 @@ Invoked directly:
     python3 test_formal_monomorph.py [-v]
 """
 import argparse
+import ast
 import json
 import os
 import platform
@@ -67,7 +68,7 @@ sys.path.insert(0, HERE)
 from test_formal_dylib import TestFailure, check, run_fire   # noqa: E402
 import test_formal_imports as FI                               # noqa: E402
 from test_formal_imports import _Skip, fresh_cas, write_tree  # noqa: E402
-from exec_budget import run_captured, wall_run_lines  # noqa: E402
+from exec_budget import run_captured, wall_timeout_lines  # noqa: E402
 
 FIRE = os.path.join(HERE, "fire.py")
 ARCHES = ("arm64", "x86_64")
@@ -4647,12 +4648,13 @@ def test_a_callees_own_parameter_is_not_an_inference(tmpdir):
 def test_every_run_is_cpu_bounded(tmpdir):
     """Every child run in this file is bounded by CPU time, not wall clock.
 
-    Regression pin for bugs/hard/GATE_run_wall_budget_still_load_reachable.md: a wall
+    Regression pin for bugs/mid/GATE_run_wall_budget_still_load_reachable.md: a wall
     `timeout=` on a run reads a loaded machine as a compile bug. Reads this
     file's own AST, so it cannot drift from the call sites it pins. The compile
     budget (`BUILD_TIMEOUT`) is exempt: a compile is a wall budget on purpose.
     """
-    wall_runs = wall_run_lines(__file__)
+    with open(os.path.abspath(__file__)) as f:
+        wall_runs = wall_timeout_lines(ast.parse(f.read()))
     check(not wall_runs,
           f"wall-clock timeout= on a call at line(s) {wall_runs}; route the "
           f"run through exec_budget.run_captured")

@@ -16,13 +16,6 @@ resolve, on both paths:
   (the compiled definition, not a stub).
 
 Quick test: this file only.
-
-Run budgets: the runs are CPU-bounded (`exec_budget.run_captured`), not
-wall-clocked. Measured at HEAD on 2026-12-11: a warm `fire.py run` of a tiny
-program is 0.16 s of CPU (1.1 s on a cold .pyc), so the interpreter run gets
-`RUN_INTERP_CPU_S = 20`, about 100x that warm worst case. The compiled probe
-binary runs in 0.004-0.02 s of CPU and keeps the default `RUN_CPU_BUDGET_S`.
-The compile (`fire.py build`) keeps its wall budget `BUILD_TIMEOUT`.
 """
 
 import subprocess
@@ -31,11 +24,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from exec_budget import run_captured
-
 ROOT = Path(__file__).resolve().parent
 
-RUN_INTERP_CPU_S = 20
+RUN_TIMEOUT = 120
 BUILD_TIMEOUT = 600
 
 PROBE_MAX = """\
@@ -78,10 +69,12 @@ def _fire_run(src, label):
     """`fire.py run` on `src` (the interpreter), returning the process."""
     path = _tmp_source(src)
     try:
-        return run_captured(
+        return subprocess.run(
             [sys.executable, "fire.py", "run", str(path)],
             cwd=ROOT,
-            cpu_s=RUN_INTERP_CPU_S,
+            capture_output=True,
+            text=True,
+            timeout=RUN_TIMEOUT,
         )
     finally:
         path.unlink(missing_ok=True)
@@ -119,7 +112,10 @@ def _build_and_run_compiled(src, stem):
         )
         if built.returncode != 0:
             return built, None
-        ran = run_captured([str(binary)], cwd=ROOT)
+        ran = subprocess.run(
+            [str(binary)], cwd=ROOT, capture_output=True, text=True,
+            timeout=RUN_TIMEOUT,
+        )
         return built, ran
     finally:
         path.unlink(missing_ok=True)

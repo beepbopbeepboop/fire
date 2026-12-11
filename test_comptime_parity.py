@@ -32,6 +32,7 @@ notice.
 
 Run:  python3 test_comptime_parity.py
 """
+import ast
 import os
 import subprocess
 import sys
@@ -45,9 +46,9 @@ import textwrap
 #
 # A RUN is bounded by CPU time, not by a wall clock: see `exec_budget.py`'s
 # section "the RUN bound that load cannot reach" and
-# `bugs/hard/GATE_run_wall_budget_still_load_reachable.md`. `run_captured` is the
+# `bugs/mid/GATE_run_wall_budget_still_load_reachable.md`. `run_captured` is the
 # CPU-bounded `subprocess.run`.
-from exec_budget import COMPILE_TIMEOUT_S, run_captured, wall_run_lines
+from exec_budget import COMPILE_TIMEOUT_S, run_captured, wall_timeout_lines
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PY = sys.executable
@@ -95,15 +96,16 @@ def _run(src, tmp, i, exe):
 def _wall_run_lines():
     """Line numbers of every call in this file bounded by a wall `timeout=`.
 
-    Regression pin for `bugs/hard/GATE_run_wall_budget_still_load_reachable.md`: the
+    Regression pin for `bugs/mid/GATE_run_wall_budget_still_load_reachable.md`: the
     two `fire.py run` sites and the built image above were `timeout=`
     RUN_TIMEOUT_S, and a wall budget reads a loaded machine as a compiler bug
     (2026-12-09: a `runner` case that executes in 0.15 s reached a 120 s wall
     budget while passing alone). Every run now goes through `run_captured`, so
-    this must stay empty; `exec_budget.wall_run_lines` is the shared walk,
+    this must stay empty; `exec_budget.wall_timeout_lines` is the shared walk,
     so the pin cannot drift from the call sites it pins.
     """
-    return wall_run_lines(__file__)
+    with open(os.path.abspath(__file__)) as f:
+        return wall_timeout_lines(ast.parse(f.read()))
 
 
 def _refused_as_comptime(stderr: str) -> bool:

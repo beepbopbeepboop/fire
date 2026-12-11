@@ -64,8 +64,8 @@ from mojo.middle.funcs_shared import *  # noqa: F401,F403
 from mojo.middle.funcs_shared import (
     _SELFHOST_EXTRA_FIELD_CACHE, _as_dict, _as_funcdef_node, _as_str, _as_structdef_node, _find_generic_source,
     _find_imported_struct, _find_symbol_home_module, _from_import_name_is_submodule, _resolved_export_entry, _imported_field_ctype, _local_sibling_module_exports, _module_attr_module, _note_struct_attr_alias, _note_struct_import_alias, _note_vararg_trailing_param_types, _pair_key,
-    _home_signature_ctypes, _param_ctype, _solver_param_adoption, _parsed_import, _published_def_pts, _reexported_defining_qualifier, _resolve_import_module_qualifier, _resolve_reexported_closure_func, _resolve_test_relative_module, _ris_base,
-    _parser_node_class_names, _ris_collect, _scan_from_imports_flat, _selfhost_begin_compile, _selfhost_extracted_fn_index, _selfhost_files_key, _selfhost_gen_self_param_ctype, _selfhost_parsed_source, _sgfs_resolve_ann, _signature_ctypes,
+    _home_signature_ctypes, _param_ctype, _parsed_import, _published_def_pts, _reexported_defining_qualifier, _resolve_import_module_qualifier, _resolve_reexported_closure_func, _resolve_test_relative_module, _ris_base,
+    _ris_collect, _scan_from_imports_flat, _selfhost_begin_compile, _selfhost_extracted_fn_index, _selfhost_files_key, _selfhost_gen_self_param_ctype, _selfhost_parsed_source, _sgfs_resolve_ann, _signature_ctypes,
     _struct_method_overload_ids, _struct_method_qualifier
 )
 from mojo.middle.types import _body_builds_struct_tuple
@@ -1773,12 +1773,12 @@ def _selfhost_scan_gimplegen_extra_fields(_src_dir=None) -> dict[str, str]:
     File discovery goes through `gimple_codegen._selfhost_impl_py_files`
     (os.listdir-based): confirmed by hand that `glob.glob` silently returns
     0 matches self-hosted regardless of directory correctness."""
-    _files: list[str] = []
+    _files: list = []
     for _cand_dir in (_src_dir, gimple_codegen._SELFHOST_DIR, '.', '..'):
         if _cand_dir is None:
             continue
-        _cand_files: list[str] = _selfhost_impl_py_files(_cand_dir)
-        _cand_files = [f for f in _cand_files if os.path.isfile(f)]
+        _cand_files = _selfhost_impl_py_files(_cand_dir)
+        _cand_files = [f for f in _cand_files if gimple_ctypes.os.path.isfile(f)]
         if _cand_files:
             _files = _cand_files
             break
@@ -2117,13 +2117,7 @@ def _sgfs_fn_delegate_target(_m, _idx: dict):
             and isinstance(_body[0].value, CallExpr)
             and isinstance(_body[0].value.func, MemberExpr)
             and isinstance(_body[0].value.func.obj, IdentExpr)):
-        # `in` + index, not `.get()`: on the self-hosted path a `.get()` miss
-        # answers a truthy box rather than None, which then read `.params`
-        # off a non-node (AttributeError: params). `_as_str` makes the key a
-        # real `char *` so the lookup is by content.
-        _mem = _as_str(_body[0].value.func.member)
-        if _mem in _idx:
-            return _idx[_mem]
+        return _idx.get(_body[0].value.func.member)
     return None
 
 
@@ -2146,23 +2140,14 @@ def _sgfs_param_ct(gen, _inf_cache: dict, _ann, _pn, _tgt_fn, _tgt_pn, _pos, _se
     `_sgfs_fn_delegate_target`'s docstring."""
     if not _ann_absent(_ann):
         return _sgfs_resolve_ann(gen, _ann)
-    if _tgt_fn is not None and _pos < len(_as_funcdef_node(_tgt_fn).params):
-        _ta = _as_funcdef_node(_tgt_fn).params[_pos][1]
+    if _tgt_fn is not None and _pos < len(_tgt_fn.params):
+        _ta = _tgt_fn.params[_pos][1]
         if not _ann_absent(_ta):
             return _sgfs_resolve_ann(gen, _ta)
-    # `in` + index rather than `.get()` (a self-hosted `.get()` miss answers
-    # a truthy box, not None); '' stands for "no evidence" (a C type is
-    # never the empty string).
-    _ct: str = ''
-    if _tgt_fn is not None:
-        _it: dict = _sgfs_inferred(gen, _inf_cache, _tgt_fn)
-        if _as_str(_tgt_pn) in _it:
-            _ct = _as_str(_it[_as_str(_tgt_pn)])
-    if not _ct:
-        _is: dict = _sgfs_inferred(gen, _inf_cache, _self_fn)
-        if _as_str(_pn) in _is:
-            _ct = _as_str(_is[_as_str(_pn)])
-    if _ct:
+    _ct = _sgfs_inferred(gen, _inf_cache, _tgt_fn).get(_tgt_pn) if _tgt_fn is not None else None
+    if _ct is None:
+        _ct = _sgfs_inferred(gen, _inf_cache, _self_fn).get(_pn)
+    if _ct is not None:
         return _ct
     # A parameter's own default VALUE is type evidence (mirrors
     # gimple_module_gen.py's method-param pass): `sentinel='...'` is
@@ -2179,84 +2164,27 @@ def _sgfs_param_ct(gen, _inf_cache: dict, _ann, _pn, _tgt_fn, _tgt_pn, _pos, _se
     return 'int64_t'
 
 
-def _sgfs_inferred_ret(gen, _fn):
-    """`gen._infer_return_type(_fn.body, _fn)` with this compiler's own
-    AST-node class names PRESENT (presence only, `{}` fields) in
-    `struct_field_types` for the duration, restored after.
-
-    The frozen pass runs against the near-empty root gen — by design (see
-    `_selfhost_gimplegen_frozen_sigs`) — but return inference's
-    isinstance-pin arm (`if isinstance(s, StructDef): return s`) answers
-    `int64_t` for a struct name nothing has registered yet, where the
-    definition-side inference that emits the prototype, run later with the
-    full registry, answers `StructDef *`; every caller reading the frozen
-    table then declared the result `int64_t` (the `-Wint-conversion`
-    errors at `gen._find_imported_struct(...)` call sites). Presence is
-    the whole condition that arm tests (measured: a bare
-    `'StructDef': {}` entry flips that inference to `StructDef *`), and
-    presence-only seeding cannot engage the field-shape-matching
-    inference this pass avoids — there are no fields to match — so the
-    near-empty-registry design of the pass is otherwise untouched. Every
-    name seeded is a real Python class this compiler always has: the
-    same rule `_sgfs_resolve_ann` applies.
-
-    What presence cannot fix is a bare field-read return (`return
-    fn.body`): the receiver parameter is untyped here and
-    `_known_field_type` abstains on the one dissenting field annotation
-    (`LambdaExpr.body: object`) — measured `int64_t` with parsed field
-    maps and param seeding alike. That shape is closed at the source
-    instead: the method carries a return annotation, which both sides
-    honor (see `GimpleGen._get_fn_body`)."""
-    _seeded = []
-    _sft = gen.struct_field_types
-    for _nm0 in _parser_node_class_names():
-        _nm = _as_str(_nm0)
-        if _nm not in _sft:
-            _sft[_nm] = {}
-            _seeded.append(_nm)
-    _r = None
-    try:
-        _r = gen._infer_return_type(_fn.body, _fn)
-    except Exception:
-        _r = None
-    finally:
-        for _nm in _seeded:
-            del _sft[_nm]
-    return _r or None
-
-
 def _sgfs_ret_ct(gen, _m, _tgt_fn):
     """Hoisted out of `_selfhost_gimplegen_frozen_sigs` — see
-    `_sgfs_fn_delegate_target`'s docstring.
-
-    The METHOD's own annotation is authoritative (the definition side
-    honors it the same way). A delegate TARGET's annotation is only a
-    proxy, and a lossy one: a bare `-> tuple` resolves to `int64_t`, which
-    must not outvote the body inference the definition side measures from —
-    that pairing is exactly what declared `GimpleGen__closure_value`'s
-    result `int64_t` at every caller while the definition emitted
-    `MojoList *` (a hard -Wint-conversion error under `gcc -fgimple`).
-    So: a non-word annotation wins; a word annotation (or none) yields to
-    a non-word body inference; otherwise the annotation/word stands."""
+    `_sgfs_fn_delegate_target`'s docstring."""
     if getattr(_m, 'return_type', None) is not None:
         return _sgfs_resolve_ann(gen, _m.return_type)
-    _ann_c = None
-    if _tgt_fn is not None and getattr(_tgt_fn, 'return_type', None) is not None:
-        _ann_c = _sgfs_resolve_ann(gen, _tgt_fn.return_type)
-        if _ann_c and not gimple_ctypes.TypeLattice.is_word(_ann_c):
-            return _ann_c
-    _body_c = _sgfs_inferred_ret(gen, _tgt_fn) if _tgt_fn is not None else None
-    if _body_c is None or gimple_ctypes.TypeLattice.is_word(_body_c):
-        _m_body = _sgfs_inferred_ret(gen, _m)
-        if _m_body is not None and not gimple_ctypes.TypeLattice.is_word(_m_body):
-            _body_c = _m_body
-        elif _body_c is None:
-            _body_c = _m_body
-    if _body_c and not gimple_ctypes.TypeLattice.is_word(_body_c):
-        return _body_c
-    if _ann_c:
-        return _ann_c
-    return _body_c or 'int64_t'
+    if _tgt_fn is not None:
+        if getattr(_tgt_fn, 'return_type', None) is not None:
+            return _sgfs_resolve_ann(gen, _tgt_fn.return_type)
+        try:
+            _r = gen._infer_return_type(_tgt_fn.body, _tgt_fn)
+            if _r:
+                return _r
+        except Exception:
+            pass
+    try:
+        _r = gen._infer_return_type(_m.body, _m)
+        if _r:
+            return _r
+    except Exception:
+        pass
+    return 'int64_t'
 
 
 def _selfhost_gimplegen_frozen_sigs(gen, gg_cls) -> dict:
@@ -2309,9 +2237,8 @@ def _selfhost_gimplegen_frozen_sigs(gen, gg_cls) -> dict:
                 _pcs.append('GimpleGen *')
             else:
                 # delegate forwards self as its own arg 0, so target pos == _i
-                _tgt_pn = _pn
-                if _tgt is not None and _i < len(_as_funcdef_node(_tgt).params):
-                    _tgt_pn = _as_str(_as_funcdef_node(_tgt).params[_i][0])
+                _tgt_pn = (_tgt.params[_i][0]
+                           if _tgt is not None and _i < len(_tgt.params) else _pn)
                 _pcs.append(_sgfs_param_ct(gen, _inf_cache, _pt, _pn, _tgt, _tgt_pn, _i, _m))
         if _has_star:
             continue   # variadic — leave to the normal passes
@@ -2787,7 +2714,7 @@ def _record_home_def_return_type(gen, stmt, bare_name: str, ctype: str) -> str:
     function: the early answer the type solver froze for this name when an
     importer needed it before this unit ran (`_early_return_decision`). A
     frozen answer wins over the measured one, and a disagreement is a ledger
-    `conflict` line (bugs/hard/GIR_type_solver.md, S1; the acceptance count is 0).
+    `conflict` line (bugs/mid/GIR_type_solver.md, S1; the acceptance count is 0).
     Without a freeze, or when nothing is recorded, the measured ctype comes back.
     """
     store = getattr(gen, '_home_def_return_types', None)
@@ -2823,7 +2750,7 @@ def _record_home_def_return_type(gen, stmt, bare_name: str, ctype: str) -> str:
                         kind + ' ' + qualifier + '.' + bare_name
                         + ' early=' + frozen + ' measured=' + ctype)
         return frozen
-    # S3 (bugs/hard/GIR_type_solver.md): where the backend measured the boxed word and
+    # S3 (bugs/mid/GIR_type_solver.md): where the backend measured the boxed word and
     # the solver knows a pointer or `_Bool` (a `refined` row), the definition and
     # every importer take the solver's type. Everything else keeps the measured one.
     ctype = _adopt_solver_refinement(gen, bare_name, qualifier + '.' + bare_name, ctype,
@@ -2833,7 +2760,7 @@ def _record_home_def_return_type(gen, stmt, bare_name: str, ctype: str) -> str:
 
 
 def _solver_erased_word(gen, solver_name: str, measured: str, path=None) -> bool:
-    """S3 `erased` (bugs/hard/GIR_type_solver.md): the solver's answer for this unannotated
+    """S3 `erased` (bugs/mid/GIR_type_solver.md): the solver's answer for this unannotated
     free function in the module being compiled is `dyn` (the honest join of unlike
     kinds, which lowers to the boxed word), and the backend measured a pointer or a
     `_Bool` for it. Such a definition RETURNS THE TAGGED WORD: every return arm is
@@ -2843,14 +2770,11 @@ def _solver_erased_word(gen, solver_name: str, measured: str, path=None) -> bool
     the module-level call-site set all reach the same answer."""
     if not _is_boxable_ctype(measured):
         return False
-    sol = gen._tsolve
-    sol_on: bool = gen._tsolve_on
-    if not sol_on or not (path or gen._current_filename):
+    sol = getattr(gen, '_tsolve', None)
+    if sol is None or not (path or gen._current_filename):
         return False
-    # `_ret_kind_or_empty` is `ret_sty`'s kind as a typed string ('' = no answer): the compiled
-    # binary cannot test an STy for None.
-    rk: str = sol._ret_kind_or_empty(os.path.abspath(path or gen._current_filename), solver_name)
-    return rk == 'dyn'
+    t = sol.ret_sty(os.path.abspath(path or gen._current_filename), solver_name)
+    return t is not None and t.kind == 'dyn'
 
 
 def _mark_erased_body(gen, body) -> None:
@@ -2893,7 +2817,7 @@ _ERASABLE_DUNDERS = frozenset({'__getitem__'})
 
 
 def method_erasable(name) -> bool:
-    """Can a method of this name return the erased tagged word (S3, bugs/hard/GIR_type_solver.md)?
+    """Can a method of this name return the erased tagged word (S3, bugs/mid/GIR_type_solver.md)?
 
     A named method is erasable: `_lower_method_call` tags its result at the call site. A
     protocol dunder is erasable only when its operator lowering tags the result as well
@@ -2915,11 +2839,10 @@ def method_definer_ret(gen, struct_name: str, node, path=None) -> tuple[str | No
     imported module (an importer asks on the definer's behalf). The solver's row is checked
     first: the backend's inference of a body is not free (and is side-effecting), so it
     runs only for a method the solver knows."""
-    sol = gen._tsolve
-    sol_on: bool = gen._tsolve_on
+    sol = getattr(gen, '_tsolve', None)
     where = path or gen._current_filename
     key = f"{_as_str(struct_name)}.{_as_str(node.name)}"
-    if not sol_on or not where or not sol.knows(os.path.abspath(where), key):
+    if sol is None or not where or not sol.knows(os.path.abspath(where), key):
         return None, None
     body = node.body if method_erasable(node.name) else None
     return _solver_adoption(gen, key, method_measured_ret(gen, node), body=body, path=path)
@@ -2974,10 +2897,9 @@ def _solver_adoption(gen, solver_name: str, measured: str, body=None,
     and the importer's view of it cannot disagree. A refined answer the importer did not
     also adopt is exactly how a call site typed `int64_t` met a definer that returned
     `char *` (`test_enum_desugar.py`'s imported-module case)."""
-    sol = gen._tsolve
-    sol_on: bool = gen._tsolve_on
+    sol = getattr(gen, '_tsolve', None)
     where = path or gen._current_filename
-    if not sol_on or not where:
+    if sol is None or not where:
         return measured, None
     apath = os.path.abspath(where)
     if not sol.knows(apath, solver_name) or sol.is_annotated(apath, solver_name):
@@ -3122,9 +3044,8 @@ def _definer_name(gen, qualifier: str, sym: str):
     A mangled symbol is `<qualifier>_<name>_<6 hex digits>`, and the solver's
     table tells us which `name` is a real definition in the qualifier's module,
     so a symbol that is not a mangled name of a closure definition gives None."""
-    sol = gen._tsolve
-    sol_on: bool = gen._tsolve_on
-    if not sol_on:
+    sol = getattr(gen, '_tsolve', None)
+    if sol is None:
         return None
     path = gen._qualifier_paths.get(qualifier)
     if not path:
@@ -3151,9 +3072,8 @@ def _early_return_decision(gen, qualifier: str, bare_name: str):
     A module reading its OWN functions before its own return passes run is not a
     back-edge (its passes are about to answer), so it is not decided here.
     Deciding it would freeze every program's functions, not just cyclic ones."""
-    sol = gen._tsolve
-    sol_on: bool = gen._tsolve_on
-    if not sol_on:
+    sol = getattr(gen, '_tsolve', None)
+    if sol is None:
         return None
     path = gen._qualifier_paths.get(qualifier)
     if not path or path in gen._analyzed_paths:
@@ -3255,9 +3175,8 @@ def _shadow_check(gen, bare_name: str, measured: str) -> None:
     was not frozen, record when the solver's lowered return differs from the backend's
     measured one. This is the S2 shadow report, measured over the whole closure by the
     same acceptance run (the GIR type solver precision fix, 4.5)."""
-    sol = gen._tsolve
-    sol_on: bool = gen._tsolve_on
-    if not sol_on or not measured or not gen._current_filename:
+    sol = getattr(gen, '_tsolve', None)
+    if sol is None or not measured or not gen._current_filename:
         return
     path = os.path.abspath(gen._current_filename)
     if not sol.knows(path, bare_name):
@@ -3271,27 +3190,6 @@ def _shadow_check(gen, bare_name: str, measured: str) -> None:
     _tsolve_log(gen, 'shadow:' + qualifier + '.' + bare_name,
                 'shadow ' + qualifier + '.' + bare_name + ' solver=' + solver
                 + ' measured=' + measured)
-
-
-def _idp_entry(gen, bare_name: str) -> dict:
-    """`gen.imported_symbols[bare_name]` as a dict, `{}` when absent.
-
-    `in` + an indexed read rather than `.get(bare_name)`: a `.get()` miss is a
-    truthy BOX in the self-hosted compiler, which `_as_dict(...) or {}` then
-    kept and `.get('original_name')` dereferenced as a dict (SIGSEGV in
-    `_imported_def_pts` under `gmp_emit_imported_symbol_stubs`, mojoc84)."""
-    syms: dict = _as_dict(getattr(gen, 'imported_symbols', None) or {})
-    entry: dict = {}
-    if bare_name in syms:
-        entry = _as_dict(syms[bare_name])
-    return entry
-
-
-def _idp_str(entry: dict, key: str) -> str:
-    """`entry[key]` as a `str`, '' when the key is absent (see `_idp_entry`)."""
-    if key in entry:
-        return _as_str(entry[key])
-    return ''
 
 
 def _imported_def_pts(gen, bare_name: str) -> list | None:
@@ -3403,34 +3301,34 @@ def _imported_def_pts(gen, bare_name: str) -> list | None:
         # here keeps name and params on one binding. The store keys below are
         # (sanitized home module, name), so a same-bare-name entry from a
         # different module (a reflected struct or global) cannot hit.
-        _imp_entry = _idp_entry(gen, bare_name)
-        if (_imp_entry and _idp_str(_imp_entry, 'signature')
-                and _idp_str(_imp_entry, 'return_type') != 'unknown'):
-            _entry_mod = _idp_str(_imp_entry, 'module')
+        _imp_entry = _as_dict(
+            _as_dict(getattr(gen, 'imported_symbols', None)).get(bare_name))
+        if (_imp_entry and _as_str(_imp_entry.get('signature'))
+                and _imp_entry.get('return_type') != 'unknown'):
+            _entry_mod = _as_str(_imp_entry.get('module'))
             if _entry_mod and _entry_mod != 'unknown':
                 candidate_quals.append(_entry_mod)
     for q in candidate_quals:
         _sq = _sanitize(q)
-        _be = _idp_entry(gen, bare_name)
-        _bon = _idp_str(_be, 'original_name')
-        _bmod = _idp_str(_be, 'module')
+        _be = _as_dict(
+            _as_dict(getattr(gen, 'imported_symbols', None)).get(bare_name)) or {}
+        _bon = _as_str(_be.get('original_name'))
+        _bmod = _as_str(_be.get('module'))
         if (_bon and _bon != bare_name and _bmod
                 and _sanitize(_bmod) == _sq):
-            _ak = _pair_key(_sq, _bon)
-            if _def_store and _ak in _def_store:
-                _apts = _def_store[_ak]
+            if _def_store:
+                _apts = _def_store.get(_pair_key(_sq, _bon))
                 if _apts is not None:
                     return _apts
-            if store and _ak in store:
-                _apts = store[_ak]
+            if store:
+                _apts = store.get(_pair_key(_sq, _bon))
                 if _apts is not None:
                     return _apts
             _apts = _imported_alias_def_pts(gen, bare_name)
             if _apts is not None:
                 return _apts
-        _pk = _pair_key(_sq, bare_name)
-        if _def_store and _pk in _def_store:
-            pts = _def_store[_pk]
+        if _def_store:
+            pts = _def_store.get(_pair_key(_sq, bare_name))
             if pts is not None:
                 return pts
         # A SEPARATELY compiled definer committed its signature into ITS OWN
@@ -3450,8 +3348,8 @@ def _imported_def_pts(gen, bare_name: str) -> list | None:
         pts = _published_def_pts(gen, q, bare_name)
         if pts is not None:
             return pts
-        if store and _pk in store:
-            pts = store[_pk]
+        if store:
+            pts = store.get(_pair_key(_sq, bare_name))
             if pts is not None:
                 return pts
     return None
@@ -3509,8 +3407,7 @@ def _imported_src_def_pts(gen, bare_name: str) -> list | None:
     and re-parsing a module per call site is the thing this cache exists to
     avoid. Returns None when the module or the declaration cannot be found,
     leaving the previous fallbacks untouched."""
-    _isyms = _as_dict(getattr(gen, 'imported_symbols', None))
-    mod0 = _as_dict(_isyms[bare_name]) if bare_name in _isyms else {}
+    mod0 = _as_dict(_as_dict(getattr(gen, 'imported_symbols', None)).get(bare_name))
     mod = _as_str(_as_dict(mod0).get('module')) if mod0 else ''
     if not mod or mod == 'unknown':
         return None
@@ -3567,8 +3464,7 @@ def _imported_alias_def_pts(gen, bare_name: str) -> list | None:
     read from its defining module's own source. The local-name store key can
     belong to a DIFFERENT function of that module (`get_preprocessor as
     _get_preprocessor` vs the module's own `_get_preprocessor`)."""
-    _isyms = _as_dict(getattr(gen, 'imported_symbols', None))
-    info = _as_dict(_isyms[bare_name]) if bare_name in _isyms else {}
+    info = _as_dict(_as_dict(getattr(gen, 'imported_symbols', None)).get(bare_name))
     orig = _as_str(info.get('original_name')) if info else ''
     if not orig or orig == bare_name:
         return None
@@ -4951,16 +4847,7 @@ def _seed_annotated_param_elem_types(gen, node) -> None:
             # keeps its own handling.)
             if not pname.startswith('**'):
                 _vc = _annotated_elem_ctype(gen, ptype.strip())
-                # A fixed-width integer dtype seeds too, though it resolves
-                # to the word `int64_t`: without the record the subscript
-                # falls to the untyped boxed read (dyn-marked) and every
-                # arithmetic consumer pays the bignum helper even under the
-                # annotation's contract -- `inp[i]` for `inp: List[Int64]`
-                # measured 12x the u64 spelling's cost in rustbench's
-                # index_sum. The annotation is the same trust the float /
-                # string seeds below already take.
-                if _vc and (not gimple_ctypes.TypeLattice.is_word(_vc)
-                        or ptype.strip() in gex._FW_INT_DTYPE_ANN):
+                if _vc and not gimple_ctypes.TypeLattice.is_word(_vc):
                     gen._elem_types.setdefault(bare, _vc)
             continue
         _pa = ptype.strip()
@@ -5036,15 +4923,7 @@ def _seed_annotated_param_elem_types(gen, node) -> None:
                 # while the same value built by a constructor read
                 # `mojo_list_get_double`/`_mojo_at_double`.
                 _ec = 'double'
-            # Fixed-width integer dtypes seed even though they resolve to
-            # the word `int64_t` (see the variadic arm above): the record
-            # is what routes `xs[i]` to the checked int accessor instead
-            # of the untyped boxed read. A plain `Int`/`int` element does
-            # NOT seed -- unbounded elements may be 'I' boxes whose raw
-            # word the checked accessor would hand back as if it were the
-            # integer.
-            if _ec and (not gimple_ctypes.TypeLattice.is_word(_ec)
-                    or _eann in gex._FW_INT_DTYPE_ANN):
+            if _ec and not gimple_ctypes.TypeLattice.is_word(_ec):
                 gen._elem_types.setdefault(bare, _ec)
 
 
@@ -6071,7 +5950,7 @@ def _materialize_imported_struct(gen, module: str, nm: str, local: str) -> bool:
         # any imported module has compiled) fall through to the shared
         # import-qualifier resolver rather than the file's basename — see
         # the comment at that branch for the measured c-analyzer symbols.
-        _imp_abs = os.path.abspath(_imp_path)
+        _imp_abs = gimple_ctypes.os.path.abspath(_imp_path)
         _iq = getattr(gen, '_inline_module_qualifiers', None)
         _home = None
         if _iq:
@@ -7041,8 +6920,6 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
                     f"{struct_name}_{node.name}", {}).get(pname)
                 if (gimple_ctypes.TypeLattice.is_cstr(_refined) or gimple_ctypes.TypeLattice.is_double(_refined)):
                     ctype = _refined
-                # S4 (FIRE_TSOLVE_PARAMS=1): the same solver decision the signature made.
-                ctype = _solver_param_adoption(gen, pname, node, ctype, struct_name)
             else:
                 ctype = gen._param_ctype(pname, ptype, node)
             _var_put(gen, bare, ctype)
@@ -7086,37 +6963,7 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
         if _self_ptr is not None:
             ret_type = _self_ptr
         else:
-            # `-> Self.Element`: resolve through the struct's comptime_aliases
-            # first (see module_gen's Pass-2b-bis and _gmp_register_method_sigs
-            # fixes). `_resolve_type` has no struct context and erases
-            # 'Self.Element' to int64_t.
-            _ret_ann_m = node.return_type
-            if isinstance(_ret_ann_m, str):
-                _ret_trim_m = _ret_ann_m.strip()
-                _self_attr_m = ''
-                if _ret_trim_m.startswith('Self.'):
-                    _self_attr_m = _ret_trim_m[5:]
-                elif _ret_trim_m.startswith(f"{struct_name}."):
-                    _self_attr_m = _ret_trim_m[len(struct_name) + 1:]
-                if _self_attr_m.isidentifier():
-                    _sd_m = getattr(gen, '_struct_name_owner', {}).get(_as_str(struct_name))
-                    if _sd_m is not None:
-                        _aliases_m = getattr(_sd_m, 'comptime_aliases', None) or {}
-                        _seen_m = set()
-                        _res_m = None
-                        while _self_attr_m in _aliases_m and _self_attr_m not in _seen_m:
-                            _seen_m.add(_self_attr_m)
-                            _an_m = _aliases_m[_self_attr_m]
-                            _at_m = _an_m.name if isinstance(_an_m, IdentExpr) else ''
-                            if _at_m.startswith('Self.'):
-                                _self_attr_m = _at_m[5:]
-                                continue
-                            if _at_m:
-                                _res_m = _at_m
-                            break
-                        if _res_m:
-                            _ret_ann_m = _res_m
-            ret_type = gen._resolve_type(_ret_ann_m)
+            ret_type = gen._resolve_type(node.return_type)
             # Part 4: a `Tuple[...]` return needs the SAME body-sensitive
             # decision the signature pass made — the `bounds()` family
             # builds its tuple as a runtime (list-backed) tuple literal
@@ -7146,7 +6993,7 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
         # rule is `gimple_ctypes._seedable_local_ctype`, shared by all three
         # call sites (not three private whitelists).
         ret_type = method_measured_ret(gen, node)
-        # S3 (bugs/hard/GIR_type_solver.md): the same adoption a free function gets,
+        # S3 (bugs/mid/GIR_type_solver.md): the same adoption a free function gets,
         # for a method the solver keys `Cls.m`. An overload set keeps its measured
         # answer (only the canonical overload is the bare name's own). `body=` lets
         # the `erased` arm apply (`method_erased_word`, decided once in the pre-pass).

@@ -9,12 +9,6 @@ land. Assessed on current master: both code commits are already there,
 patch-equivalent, and master has since moved past both — so the decision
 was DROP: land nothing, delete the LAND doc.
 
-The integrator re-filed the same doc on 2026-12-11 (f95bc0ff4, now naming the
-branch tip 933376e27 with 2 commits and 7574 behind). The assessment was
-re-run against that tree and is unchanged: `git cherry master 933376e27`
-still marks both commits `-`, so it was dropped again, and the second
-deletion is commit 2 of this pin's own history.
-
    * aeecf331a, "parser: terminate a bracket-default sub-stream with EOF"
      (a bracket-parameter default ending in a STRING left the implicit-
      concatenation loop in `_parse_primary` spinning forever: 35 GB of

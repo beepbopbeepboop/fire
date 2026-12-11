@@ -53,7 +53,7 @@ sys.path.insert(0, str(ROOT))
 
 from build_config import find_gcc  # noqa: E402
 from build_stdlib_dylib import compile_module_to_c  # noqa: E402
-from exec_budget import COMPILE_TIMEOUT_S, run_captured  # noqa: E402
+from exec_budget import COMPILE_TIMEOUT_S, RUN_TIMEOUT_S  # noqa: E402
 
 HELPER_SRC = (
     'def double_it(x: int) -> int:\n'
@@ -274,8 +274,10 @@ def _run_case(files, entry, want, value_read, gcc):
 
         # Oracle: the fixture must be a valid program, or a compile refusal
         # below would be a harness mistake rather than a compiler bug.
-        py = run_captured([sys.executable, paths[entry_rel]], cwd=td,
-                          env=dict(os.environ, PYTHONPATH=td))
+        py = subprocess.run([sys.executable, paths[entry_rel]],
+                            capture_output=True, text=True, cwd=td,
+                            env=dict(os.environ, PYTHONPATH=td),
+                            timeout=RUN_TIMEOUT_S)
         if py.returncode != 0:
             failures.append(f"CPython on the fixture exited {py.returncode} "
                             f"({py.stderr[:400]}) — the fixture itself is wrong")
@@ -351,7 +353,8 @@ def _run_case(files, entry, want, value_read, gcc):
             else:
                 # The module's own top-level runs from a loader constructor,
                 # which fires before the trivial `main` the entry supplies.
-                run = run_captured([exe])
+                run = subprocess.run([exe], capture_output=True, text=True,
+                                     timeout=RUN_TIMEOUT_S)
                 if run.returncode != 0:
                     failures.append(
                         f"the built program exited {run.returncode}; stderr: "

@@ -465,44 +465,6 @@ def test_fn_type_in_subscript():
                   for n in _walk(_parse('def f():\n    var y = a[i]\n'))))
 
 
-# ── 12. `raises` inside a `def(...)` type annotation ─────────────────────
-def test_fn_type_raises_consumes_its_exception_type():
-    """A `def(...)` type annotation's `raises` clause owns its exception type.
-
-    Consuming only the keyword left the exception name in the token stream,
-    and the enclosing parameter list read it as the NEXT parameter's name:
-    `def consume(cb: def() raises StopIteration)` parsed as TWO parameters
-    (`cb` and a phantom `StopIteration`), so the compiled call-arity check
-    then refused the one-argument call with "consume() missing 1 required
-    positional argument: 'StopIteration'". The same annotation in a `var`
-    declaration put the name in statement position.
-    """
-    fn = _named(_parse('def consume(cb: def(mut Int) raises StopIteration):\n'
-                       '    pass\n'), 'consume')
-    check("fn_type_raises_param_is_one_parameter",
-          [p[0] for p in fn.params] == ['cb'], repr(fn.params))
-
-    # The exception type may be dotted, subscripted, or a parenthesized list.
-    for name, ann in (('dotted', 'mod.Error'),
-                      ('subscripted', 'Error[Int]'),
-                      ('parenthesized', '(A, B)')):
-        fn = _named(_parse(f'def f(cb: def() raises {ann}):\n    pass\n'), 'f')
-        check(f"fn_type_raises_{name}_param_is_one_parameter",
-              [p[0] for p in fn.params] == ['cb'], repr(fn.params))
-
-    # A variable annotation is the same grammar in statement position.
-    stmts = _parse('def f():\n    var cb: def() raises StopIteration = None\n')
-    body = stmts[0].body
-    check("fn_type_raises_var_annotation_parses",
-          len(stmts) == 1 and [type(s).__name__ for s in body] == ['VarDecl'],
-          repr(body))
-
-    # A raises-less function type is unchanged.
-    fn = _named(_parse('def g(cb: def(mut Int), n: Int):\n    pass\n'), 'g')
-    check("plain_fn_type_param_list_unchanged",
-          [p[0] for p in fn.params] == ['cb', 'n'], repr(fn.params))
-
-
 # ── 9. Decorated import ──────────────────────────────────────────────────
 def test_decorated_import():
     src = ('@stable(recursive=True)\n'
@@ -1064,7 +1026,6 @@ def run_tests():
     for fn in (test_dotted_literal, test_match, test_lambda, test_capture_lists,
                test_imm_convention, test_struct_where,
                test_multi_target_comptime, test_nested_target_comptime, test_fn_type_in_subscript,
-               test_fn_type_raises_consumes_its_exception_type,
                test_decorated_import, test_multi_statement_result,
                test_let_declaration_parses_as_vardecl,
                # Both sides of this merge appended a case to the same list

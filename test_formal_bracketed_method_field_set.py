@@ -72,12 +72,13 @@ expected value is a second implementation of the question.
     python3 test_formal_bracketed_method_field_set.py [-v] [case ...]
 """
 import argparse
+import ast
 import os
 import subprocess
 import sys
 import tempfile
 
-from exec_budget import BudgetExceeded, run_captured, wall_run_lines
+from exec_budget import BudgetExceeded, run_captured, wall_timeout_lines
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
@@ -1440,13 +1441,14 @@ def main(argv=None):
                ("known gap", KNOWN_GAPS, run_known_gap_case))
     passed = failed = 0
     failures = []
-    # Regression pin for bugs/hard/GATE_run_wall_budget_still_load_reachable.md: a
+    # Regression pin for bugs/mid/GATE_run_wall_budget_still_load_reachable.md: a
     # run bounded by a wall clock is reachable by gate load, and this file's
     # CPython oracle and the images it compares against were `RUN_TIMEOUT`.
     # Every run goes through `run_captured` -> `exec_budget.run_program`, which
     # bounds it by CPU time; only the BUILD keeps `BUILD_TIMEOUT`. The walk is
-    # `exec_budget.wall_run_lines`, shared with the other pins.
-    wall = wall_run_lines(__file__)
+    # `exec_budget.wall_timeout_lines`, shared with the other pins.
+    with open(os.path.abspath(__file__)) as f:
+        wall = wall_timeout_lines(ast.parse(f.read()))
     if wall:
         failed += 1
         msg = (f"wall-clock timeout= at line(s) {wall}; route the run through "

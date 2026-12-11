@@ -1794,7 +1794,7 @@ def capturing_lambda_refusal(free, base: str) -> str:
     """
     names = ", ".join(f"`{n}`" for n in sorted(free))
     return (
-        f"the lambda in {base!r} reads {names} from the scope it is "
+        f"the lambda assigned to {base!r} reads {names} from the scope it is "
         f"written in, and a lambda has no environment to be given them: this "
         f"path lifts a lambda to a module-level function of its OWN declared "
         f"parameters, so a name that is not one of those has nowhere to live in "
@@ -6223,9 +6223,9 @@ def expr_spelling(node) -> str:
         # case is what `comprehension_element_blob_refusal` fires on, and a
         # diagnostic that quoted `Comprehension` there named the AST rather
         # than the line the reader has open.
-        kind = {"dict": "{…}", "set": "{…}"}.get(getattr(node, "kind", None),
-                                                 "[…]")
-        return f"{kind} for …"
+        kind = {"dict": "{...}", "set": "{...}"}.get(getattr(node, "kind", None),
+                                                 "[...]")
+        return f"{kind} for ..."
     if isinstance(node, F.SliceExpr):
         # `a[0:2]` and not `SliceExpr`, for the same reason the Comprehension
         # arm above exists: a slice IS a comprehension element often enough to

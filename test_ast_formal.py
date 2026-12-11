@@ -46,13 +46,10 @@ import tempfile
 import token
 import tokenize
 
-from exec_budget import run_captured
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
-# A compile is a wall budget on purpose; the image runs below are bounded by
-# CPU time through exec_budget.run_captured.
 BUILD_TIMEOUT = 900
+RUN_TIMEOUT = 900
 
 # The token window the generated program asks for. Three on purpose: it is the
 # code path a caller with a small fixed buffer takes, and `tokenize_from` is
@@ -502,7 +499,8 @@ def run_corpus(win, label):
         if out is None:
             _RUNS[win] = (None, "build failed: " + err)
             return _RUNS[win]
-        r = run_captured([out])
+        r = subprocess.run([out], capture_output=True, text=True,
+                           timeout=RUN_TIMEOUT)
         if r.returncode != 0:
             _RUNS[win] = (None, f"the image exited {r.returncode}: "
                                 f"{r.stderr[-400:]}")
@@ -654,7 +652,8 @@ def group_names(verbose):
                            timeout=BUILD_TIMEOUT)
         if r.returncode != 0 or not os.path.exists(out):
             return False, (r.stderr or r.stdout)[-1500:]
-        got = run_captured([out]).stdout.split("@@")
+        got = subprocess.run([out], capture_output=True, text=True,
+                             timeout=RUN_TIMEOUT).stdout.split("@@")
     bad = []
     for (kind, want), g in zip(NAME_CASES, got):
         g = g.strip()

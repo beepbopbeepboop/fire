@@ -23,7 +23,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from build_config import find_gcc
-from exec_budget import COMPILE_TIMEOUT_S, run_captured
+from exec_budget import COMPILE_TIMEOUT_S, RUN_TIMEOUT_S
 
 RUNTIME_DIR = os.path.join(HERE, 'runtime')
 RUNTIME_C = os.path.join(RUNTIME_DIR, 'fire_runtime.c')
@@ -48,7 +48,8 @@ main()
 
 
 def _cpython_stdout(root: str) -> str:
-    r = run_captured([sys.executable, root])
+    r = subprocess.run([sys.executable, root], capture_output=True, text=True,
+                       timeout=RUN_TIMEOUT_S)
     assert r.returncode == 0, (r.returncode, r.stdout, r.stderr)
     return r.stdout
 
@@ -72,7 +73,8 @@ def _build_and_run(ci: str, td: str) -> str:
     r = subprocess.run([gcc, '-o', exe, c_o, rt_o, '-lm'], capture_output=True,
                        text=True, timeout=COMPILE_TIMEOUT_S)
     assert r.returncode == 0, r.stderr + '\n---\n' + ci
-    r = run_captured([exe])
+    r = subprocess.run([exe], capture_output=True, text=True,
+                       timeout=RUN_TIMEOUT_S)
     assert r.returncode == 0, (r.returncode, r.stdout, r.stderr)
     return r.stdout
 

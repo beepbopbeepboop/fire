@@ -239,22 +239,6 @@ def _cpp_iterable_is_delegatable_generator_call(gen, iterable) -> bool:
     iterable lowering."""
     if not isinstance(iterable, gimple_ctypes.CallExpr):
         return False
-    # `for mo in re.finditer(p, s):` / `for mo in pat.finditer(s):` is a
-    # run-time regex LIST (match words), lowered by `_cpp_re_dynamic_
-    # call_ex`/`_cpp_re_module_call_ex` plus the indexed-loop arm --
-    # never a delegatable generator call. Checked first because the
-    # module-alias fallback below otherwise claims EVERY
-    # `<module>.<method>(...)` whose receiver is a bound module name
-    # (`re` included), and the delegate then refuses it as an
-    # untranslated `<module>.<gen>` -- the whole generator refused for
-    # a shape the loop arm handles directly. A foreign module's own
-    # generator named `finditer` is unaffected: that receiver is
-    # canonical-module-bound to a module other than `re` (or a struct/
-    # typed receiver), so `_cpp_re_list_iterable_ok` is False there.
-    if (isinstance(iterable.func, gimple_ctypes.MemberExpr)
-            and iterable.func.member in ('finditer', 'findall')
-            and gcc_._cpp_re_list_iterable_ok(gen, iterable)):
-        return False
     if isinstance(iterable.func, gimple_ctypes.IdentExpr):
         name = iterable.func.name
         return (name in gen._all_generator_names
@@ -1289,7 +1273,6 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
         gen._cpp_pending_return_store = (_ret_base, _ret_ct)
     gen._cpp_last_has_return_value = _has_return_value
     gen._cpp_list_local_elem_types = {}
-    gen._cpp_list_local_nested_elem_types = {}
     gen._cpp_word_locals = set()
     gen._cpp_unpacked_call_words = set()
     gen._cpp_object_word_locals = set()
@@ -1667,7 +1650,6 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
         gen._cpp_declared = None
         gen._cpp_func_scope_decls = None
         gen._cpp_list_local_elem_types = {}
-        gen._cpp_list_local_nested_elem_types = {}
         gen._cpp_word_lambda_names = set()
         gen._cpp_str_word_locals = set()
         gen._cpp_module_global_ctypes = None
@@ -2605,7 +2587,6 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
         sv_self_struct = gen._cpp_gen_self_struct
         sv_self_fields = gen._cpp_gen_self_fields
         sv_list_elem = gen._cpp_list_local_elem_types
-        sv_list_nested = getattr(gen, '_cpp_list_local_nested_elem_types', None)
         sv_mod_globals = getattr(gen, '_cpp_module_global_ctypes', None)
         sv_kw = dict(gen._cpp_kw_param_renames or {})
         gen._cpp_declared = hdecl
@@ -2615,7 +2596,6 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
         gen._cpp_gen_self_struct = struct_name
         gen._cpp_gen_self_fields = self_fields
         gen._cpp_list_local_elem_types = {}
-        gen._cpp_list_local_nested_elem_types = {}
         # Rebuilt against this body's own `hdecl`, for the same reason the
         # helper swaps `declared`: a parameter can shadow a module marker, and
         # that local must not be resolved through a globals mirror.
@@ -2636,7 +2616,6 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
             gen._cpp_gen_self_struct = sv_self_struct
             gen._cpp_gen_self_fields = sv_self_fields
             gen._cpp_list_local_elem_types = sv_list_elem
-            gen._cpp_list_local_nested_elem_types = sv_list_nested
             gen._cpp_module_global_ctypes = sv_mod_globals
             gen._cpp_kw_param_renames = sv_kw
         return hoist, lines
@@ -3452,7 +3431,6 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
         gen._cpp_declared = None
         gen._cpp_func_scope_decls = None
         gen._cpp_list_local_elem_types = {}
-        gen._cpp_list_local_nested_elem_types = {}
         gen._cpp_module_global_ctypes = None
         gen._cpp_mut_capture_names = frozenset()
         gen._cpp_nested_helper_syms = {}

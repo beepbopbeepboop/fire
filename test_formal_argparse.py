@@ -59,6 +59,7 @@ Invoked directly:
     python3 test_formal_argparse.py [-v]
 """
 import argparse
+import ast
 import concurrent.futures
 import json
 import os
@@ -70,12 +71,12 @@ import tempfile
 # One COMPILE budget and the RUN bound, by argv: the `fire.py build --formal`
 # that produces each case's image, and then the image itself or the CPython
 # oracle beside it. Runs are `run_captured` -> `exec_budget.run_program` (a CPU
-# bound, not a wall clock: bugs/hard/GATE_run_wall_budget_still_load_reachable.md). The compile was 900 s and is `COMPILE_TIMEOUT_S`'s 600 —
+# bound, not a wall clock: bugs/mid/GATE_run_wall_budget_still_load_reachable.md). The compile was 900 s and is `COMPILE_TIMEOUT_S`'s 600 —
 # a narrowing, and the only one in this batch, so it is stated here rather than
 # left to be discovered: the seven builds this file makes per case are one
 # `formal/build.py` over a source with no import closure, and `exec_budget`'s
 # 600 is ~50x the observed worst `gcc -fgimple` it was derived from.
-from exec_budget import COMPILE_TIMEOUT_S, run_captured, wall_run_lines
+from exec_budget import COMPILE_TIMEOUT_S, run_captured, wall_timeout_lines
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
@@ -1147,14 +1148,15 @@ def test_prog_is_the_basename_of_argv0(tmp, _shared):
 
 
 def test_every_run_is_cpu_bounded(tmp, _shared):
-    """Regression pin for bugs/hard/GATE_run_wall_budget_still_load_reachable.md.
+    """Regression pin for bugs/mid/GATE_run_wall_budget_still_load_reachable.md.
 
     No child run in this file may be bounded by a wall `timeout=` keyword: a
     wall budget reads a loaded machine as a compile bug (2026-12-09). Every run
     goes through `run_captured` -> `exec_budget.run_program`. Reads this file's
     own AST, so it cannot drift from the call sites it pins.
     """
-    wall_runs = wall_run_lines(__file__)
+    with open(os.path.abspath(__file__)) as f:
+        wall_runs = wall_timeout_lines(ast.parse(f.read()))
     if wall_runs:
         raise TestFailure(
             f"wall-clock timeout= on a call at line(s) {wall_runs}; "
