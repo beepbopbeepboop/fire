@@ -6908,10 +6908,14 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
 
     # ── Container / pointer / scalar dispatch ────────────────────────────
     if gimple_ctypes.TypeLattice.is_dict(ot):
-        return gen._lower_dict_method(ov, method, node.args, node.kwargs)
+        _res = gen._lower_dict_method(ov, method, node.args, node.kwargs)
+        _free_fresh_read_receiver(gen, node, ov, method, is_dict=True)
+        return _res
     if gimple_ctypes.TypeLattice.is_list(ot):
-        return gen._lower_list_method(ov, method, node.args, node.kwargs,
+        _res = gen._lower_list_method(ov, method, node.args, node.kwargs,
                                       recv_global=_module_global_list_receiver(gen, node.func.obj))
+        _free_fresh_read_receiver(gen, node, ov, method, is_dict=False)
+        return _res
     if gimple_ctypes.TypeLattice.is_set(ot):
         return gen._lower_set_method(ov, method, node.args)
     if gimple_ctypes.TypeLattice.is_bytes(ot):
@@ -7228,10 +7232,14 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
     if gimple_ctypes.TypeLattice.ends_in_star(ot):
         _sn = gimple_exprtypes._struct_name_of(ot)
     if _sn == 'MojoList':
-        return gen._lower_list_method(ov, method, node.args, node.kwargs,
+        _res = gen._lower_list_method(ov, method, node.args, node.kwargs,
                                       recv_global=_module_global_list_receiver(gen, node.func.obj))
+        _free_fresh_read_receiver(gen, node, ov, method, is_dict=False)
+        return _res
     if _sn == 'MojoDict':
-        return gen._lower_dict_method(ov, method, node.args, node.kwargs)
+        _res = gen._lower_dict_method(ov, method, node.args, node.kwargs)
+        _free_fresh_read_receiver(gen, node, ov, method, is_dict=True)
+        return _res
     if _sn == 'MojoSet':
         return gen._lower_set_method(ov, method, node.args)
     if _sn == 'MojoStr':
@@ -7657,11 +7665,56 @@ def _ldm_pop(gen, ov: str, args: list) -> tuple:
         [('MojoDict *', ov)] + _key_args + [(dflt_ct, dflt_expr)])
 
 
+def _free_fresh_read_receiver(gen, node, ov: str, method: str, is_dict: bool) -> None:
+    """Free a fresh display receiver once `dict.get` / `list.pop` has read it.
+
+    `get` answers a value copied out of the dict or a default, and `pop` answers
+    one element it removed; neither keeps the container. The release is
+    SHELL-ONLY: `mojo_dict_free` / `mojo_list_free` free the container and its
+    slot buffer (and a dict's key copies), never the values or elements. So a
+    `str` value or a popped string, which the slots reference, outlives the free.
+    An owned-strings release (`mojo_list_free_owned_strs`) is deliberately not
+    used: it would dangle a popped owned string (`"b,a".split(",").pop()`).
+    A list that owns its strings therefore leaks those strings, as before.
+
+    The predicate is `is_fresh_container_operand`, the one every consumer uses:
+    a name or a field (`t.pop()`, `self.xs.pop()`) keeps its owner and is not
+    freed here. Called AFTER the method has emitted its read, so the free lands
+    behind it."""
+    if is_dict:
+        if method != 'get' or not node.args:
+            return
+        fn = 'mojo_dict_free'
+    else:
+        if method != 'pop':
+            return
+        fn = 'mojo_list_free'
+    if not ginf.is_fresh_container_operand(gen, node.func.obj, ov):
+        return
+    gen._rt_void(fn, [ov])
+    gen._fresh_vals.discard(ov)
+    gen._owned_str_elem_vals.discard(ov)
+
+
 def _ldm_get(gen, ov: str, args: list) -> tuple:
     """dict.get(key[, default]): reads the slot with the dict's key type and returns the value (converted to the dict's value type), or the default when the key is absent.
 
-    One arm of `_lower_dict_method`, which tests the condition and calls this."""
+    One arm of `_lower_dict_method`, which tests the condition and calls this.
+    A fresh `char *` key (`d.get(s[1:4])`) is read once by the lookup and kept
+    by nothing, so it is freed right after it; the lookup itself is
+    `_ldm_get_lookup`. The key is probed through `_char_to_cstr`, which hands a
+    `char *` key back as the value it was given (its final `return typ, val`),
+    so the freed value is the one the lookup read."""
     _ky_t, _ky_v = gen.lower_expr(args[0])
+    _res = _ldm_get_lookup(gen, ov, args, _ky_t, _ky_v)
+    if gimple_ctypes.TypeLattice.is_cstr(_ky_t):
+        ginf.free_fresh_read_operand(gen, args[0], _ky_t, _ky_v)
+    return _res
+
+
+def _ldm_get_lookup(gen, ov: str, args: list, _ky_t: str, _ky_v: str) -> tuple:
+    """The lookup half of `dict.get`: `args[0]` is already lowered to `_ky_t`/`_ky_v`
+    (the caller frees a fresh key behind the read)."""
     key_type, key_val, key_is_bytes = _dict_key_probe(gen, _ky_t, _ky_v, args[0])
     default_ty = None
     default_val = None
