@@ -98,3 +98,29 @@ Next step for the integrator: build the binary with `tools/selfhost_probe.py bui
 `probe` on `def add3(a, b, c)` / `args = [1, 2, 3]` / `print(add3(*args))` with a breakpoint on
 `mojo_word_subscript`, and print `w`, `i`, and the box kind of `w` (if boxed). Record the three values
 in this Status section, then pick part 3's fix from them.
+
+## Status update (2026-12-11, worker `bug-gir-selfhost-worklist-part2-part1-pa-3`)
+
+Re-ran the Done-when test on this branch: `test_gir_selfhost_worklist_part2_part1_part2.py` 2 tests OK
+(20 s, 0.6 GB, `memslot --gb 8`). `test_codegen_mixed_kind_local.py` 5/5 OK. The static half holds.
+The doc stays open: the runtime half is still unmeasured, and the bug is not fixed. This doc is not
+deleted on the strength of the static test alone, because deleting it would drop the one open
+measurement part 3 depends on.
+
+Read-through of the runtime prediction above (no binary built; the build is ~15 min and 10 GB, outside a
+light worker's budget). Two corrections for the integrator:
+
+- The pair is stored under kind `'l'`. `mojo_list_get_boxed` returns a `MOJO_KIND_LIST` slot as the BARE
+  list pointer, not a box (`runtime/fire_runtime.c:2710-2721`). So `mojo_list_get_untyped` on a pair slot
+  returns that pointer, and `mojo_word_subscript` takes it through `mojo_is_registered_list`
+  (`fire_runtime.c:14022`). A healthy pair does not raise.
+- The word `0` is raised only if `arg_pairs[_ai]` is itself a None or False element. The producer appends
+  only pairs, so a None there must come from another append or store into the same list. The prediction
+  is therefore not confirmed. A second route also raises: a non-zero bare word that is not a registered
+  list, bytes, dict, lazy range, or str falls through to `object is not subscriptable`
+  (`fire_runtime.c:14030`). A probe must print the raised word `w` and test which of these it is:
+  `w == 0`, `mojo_is_registered_list(w)` false, or a box with kind other than `'l'`.
+
+Next step (unchanged, integrator): `tools/selfhost_probe.py build`, then `probe` on the `add3` program with
+a breakpoint on `mojo_word_subscript`. Record `w`, `i`, and, for each of the three cases above, which one
+holds.
