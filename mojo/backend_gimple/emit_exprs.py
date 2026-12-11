@@ -11710,8 +11710,7 @@ def _lower_list_literal(gen, node: gimple_ctypes.ListExpr) -> tuple[str, str]:
         if gimple_ctypes.TypeLattice.is_word(et) and ginf.is_box_word_expr(gen, el, ev):
             gen._emit_call('void', '', 'mojo_list_append_word',
                            [('MojoList *', t), ('int64_t', ev)])
-            gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
-            gen._word_mark_slot_kinds(t)
+            ginf.mark_runtime_kinded_container(gen, t)
             continue
         # A WORD whose kind is not provable (not a box word, not a None): append
         # it under the kind the RUNTIME sees, exactly as the two arms above do.
@@ -11726,8 +11725,7 @@ def _lower_list_literal(gen, node: gimple_ctypes.ListExpr) -> tuple[str, str]:
                 and not _provably_int_word(gen, el, ev)):
             gen._emit_call('void', '', 'mojo_list_append_word',
                            [('MojoList *', t), ('int64_t', ev)])
-            gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
-            gen._word_mark_slot_kinds(t)
+            ginf.mark_runtime_kinded_container(gen, t)
             continue
         use = gimple_ctypes.TypeLattice.list_suffix(et) if per_element else suf
         ev_cast = gen._cast_for_list(et, ev, use)
@@ -12279,8 +12277,7 @@ def _append_container_word_element(gen, t: str, et: str, ev: str) -> None:
     the same as a word whose kind is not provable."""
     gen._emit_call('void', '', 'mojo_list_append_word',
                    [('MojoList *', t), ('int64_t', gen._to_int64(et, ev))])
-    gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
-    gen._word_mark_slot_kinds(t)
+    ginf.mark_runtime_kinded_container(gen, t)
 
 
 def _provably_int_word(gen, el, ev: str) -> bool:
