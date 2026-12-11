@@ -2307,6 +2307,18 @@ test('cli-usage-text', [PY, 'test_cli_usage_text.py'], cache=True, mem='tiny',
 # pinned) is recorded in
 # test_gate_doc_refs_bb5c5b23_and_2361498_gains_are_retargeted.
 #
+# Turned back on again after the 90778e0117 gate went red on it (first bad
+# 5b46a8b429, last good 98ac35f5d7, and red alone on master -- the ratchet
+# exits 1 naming both files, so it is not load): two gains, each a citation
+# in a test landed by the very commit that deleted the cited doc with its
+# fix -- test_raise_frees_fresh_temp.py named the raise-path fresh-temporary
+# leak's doc (part 6, fixed and deleted by ea4dba588), and
+# test_cross_module_method_nonescaping.py named the imported-struct
+# non-escaping-method leak's doc (part 7, fixed and deleted by cab7a9f05).
+# Both citations now name the bug and its fix commit instead of the deleted
+# doc, the gate-doc-refs doc leaves with the fix, and the round is
+# pinned in test_gate_doc_refs_90778e01_gains_are_retargeted.
+#
 # The key covers `**/*.md` and `**/*.py` because the walk's subject is every
 # `.md` and `.py` in the tree — `fire_compiler.py` alone is 24 of the citations,
 # and a key that cannot see a change there serves the last green run. Same
@@ -2316,8 +2328,7 @@ test('doc-refs', [PY, 'tools/dangling_doc_refs.py', '--ratchet'], cache=True,
      extra=['tools/dangling_doc_refs.py', 'tools/dangling_refs_baseline.py',
             'checked_run.py'],
      extraglob=['**/*.md', '**/*.py'],
-     desc='no file cites a deleted bug doc more than it used to',
-     disabled='bugs/gate-doc-refs.md')
+     desc='no file cites a deleted bug doc more than it used to')
 # Reads the CHECKABLE half of FORMAL.md, doc/ABI.md and OPUS.md (counts,
 # function names, limits, refusal messages, ABI signatures, tool flags) out of
 # the documents and compares them with the tree, both directions. Registered

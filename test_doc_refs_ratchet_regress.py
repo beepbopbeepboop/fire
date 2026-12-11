@@ -720,6 +720,55 @@ def test_gate_doc_refs_bb5c5b23_and_2361498_gains_are_retargeted():
         'the gate-doc-refs doc is back in the queue after its fix'
 
 
+def test_gate_doc_refs_90778e01_gains_are_retargeted():
+    """The gate filing at 90778e0117 (first bad 5b46a8b429, last good
+    98ac35f5d7): the ratchet was red for two gains, each a citation in a
+    test landed by the very commit that deleted the cited doc with its
+    fix --
+      * test_raise_frees_fresh_temp.py named the raise-path
+        fresh-temporary leak's doc (gate-native-dumpfull part 6) by its
+        path; the fix ea4dba588 deleted that doc in the same commit, so
+        the citation dangled from birth; and
+      * test_cross_module_method_nonescaping.py named the
+        imported-struct non-escaping-method leak's doc (part 7) by its
+        path; the fix cab7a9f05 likewise deleted it in the same commit.
+    Both citations now name the bug and its fix commit instead of the
+    deleted doc. The red reproduces alone on master (`--ratchet` exits 1
+    naming both files), so it is not load. The gate doc leaves with the
+    fix and the job's `disabled=` marker goes with it, pinned by
+    test_doc_refs_job_is_enabled above. This pin asserts the citing texts
+    themselves so raising a baseline ceiling cannot mask a reintroduced
+    citation; the deleted stems are assembled below so this file does not
+    itself become a citation of a deleted doc."""
+    result = subprocess.run(
+        [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
+        capture_output=True, text=True, cwd=HERE)
+    assert result.returncode == 0, \
+        f'ratchet red after the 90778e01 gains were retargeted:\n' \
+        f'{result.stdout}{result.stderr}'
+    cases = (
+        ('gate-native-dumpfull-part6', 'ea4dba588',
+         'test_raise_frees_fresh_temp.py'),
+        ('gate-native-dumpfull-part7', 'cab7a9f05',
+         'test_cross_module_method_nonescaping.py'),
+    )
+    for deleted, fix, rel in cases:
+        assert not os.path.exists(os.path.join(HERE, 'bugs', deleted + '.md')), \
+            f'the deleted {deleted} doc is back at the bugs/ root; its fix ' \
+            f'deleted it, so a citation of it by path cannot be restored'
+        with open(os.path.join(HERE, rel), encoding='utf-8') as f:
+            text = f.read()
+        assert deleted + '.md' not in text, \
+            f'{rel} cites the deleted {deleted} doc again'
+        assert 'bugs/' + deleted + '.md' not in text, \
+            f'{rel} cites the deleted {deleted} doc by path again'
+        assert fix in text, \
+            f'{rel} no longer names the {deleted} fix commit {fix}'
+    assert not os.path.exists(
+        os.path.join(HERE, 'bugs', 'gate-doc-refs' + '.md')), \
+        'the gate-doc-refs doc is back in the queue after its fix'
+
+
 if __name__ == '__main__':
     test_doc_is_deleted()
     test_ratchet_does_not_gain_after_doc_removal()
@@ -740,4 +789,5 @@ if __name__ == '__main__':
     test_gate_doc_refs_bb5c5b23_and_2361498_gains_are_retargeted()
     test_gate_doc_refs_2026_12_10_gains_are_retargeted()
     test_land_pep750_tstring_proof_mod_decision_is_recorded()
+    test_gate_doc_refs_90778e01_gains_are_retargeted()
     print('regression: PASS')

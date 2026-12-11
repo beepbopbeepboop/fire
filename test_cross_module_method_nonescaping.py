@@ -5,8 +5,10 @@ binding of `Counter.m`. When `Counter` is defined in THIS unit the call-arg
 free (`test_call_arg_nonescaping_frees.py`) frees the temp after the call. When
 `Counter` is defined in an imported module, the struct is not in this unit's
 own `_analysis_structs`, so the free was silently skipped and every such call
-leaked one string. `bugs/gate-native-dumpfull-part7.md`: the callee's escape
-summary is now read off the imported struct's own definition
+leaked one string. Fixed by cab7a9f05 (the imported-struct
+non-escaping-method leak filed as gate-native-dumpfull part 7, deleted
+with its fix): the callee's escape summary is now read off the imported
+struct's own definition
 (`emit_infra.imported_struct_method_table`), judged in the imported module's
 scope.
 
