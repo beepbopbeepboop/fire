@@ -1,3 +1,5 @@
+SPLIT: GIR_selfhost_worklist-part4-part1, GIR_selfhost_worklist-part4-part2, GIR_selfhost_worklist-part4-part3, GIR_selfhost_worklist-part4-part4, GIR_selfhost_worklist-part4-part5
+
 # GIR self-host worklist part 4: repr of containers holding None/bool uses the generic path
 
 Split from `GIR_selfhost_worklist` (hard). Containers that hold `None` or `bool` are repr'd with the
