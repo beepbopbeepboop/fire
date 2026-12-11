@@ -11,7 +11,7 @@ noted (`def add3(a, b, c): return a + b + c`):
 |---|---|---|---|
 | `add3(**"ab")`, inside `except TypeError` | prints the caught line, rc=0 | **uncaught**: `_BoundExceptionText` "dictionary update sequence element #0 has length 1; 2 is required" -> rc=1 | `TypeError` caught, rc=0 |
 | `add3(**[1, 2])`, inside `except TypeError` | `TypeError: Value after ** must be a mapping, not list` | `TypeError` caught but the message is **"object is not iterable"** | `TypeError` caught; uncaught text matches CPython exactly |
-| `add3(**{"a": 1, "b": 2}, **{"a": 9, "c": 3})` | `TypeError: ...got multiple values for keyword argument 'a'` | **prints `14`** -- last value wins, silently | prints `14` -- last value wins (deliberate, engine-consistent; recorded as an open gap in the part2-part4 doc) |
+| `add3(**{"a": 1, "b": 2}, **{"a": 9, "c": 3})` | `TypeError: ...got multiple values for keyword argument 'a'` | ~~prints `14`~~ **FIXED 2026-12-11**: `TypeError` (raised by the `**` arm of `eval_CallExpr`) | ~~prints `14`~~ **FIXED 2026-12-11**: `TypeError` (`mojo_dict_union_spread`) |
 
 ## What was run
 
@@ -55,6 +55,6 @@ In that arm (or a small helper beside it), before `update`:
 3. Pin with the three programs above in a new `test_interp_double_star_spread_binding.py`
    (fire.py run vs CPython, stdout + exit code), next to the other interp-binding tests.
 
-Note the compiled side of row 3 is deliberately last-wins for now (engine consistency); if the
-interpreter starts raising, the compiled binder's `mojo_dict_union` merge needs the same check
-to stay engine-consistent -- decide the two together, in one change.
+Row 3 is DONE (2026-12-11, both engines in one change, as this section asked): the interpreter
+checks each key of a further spread against the accumulated kwargs, and the compiled binder folds
+through `mojo_dict_union_spread`. Rows 1 and 2 remain open (operand-type TypeErrors).

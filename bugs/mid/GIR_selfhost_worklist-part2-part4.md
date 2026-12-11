@@ -226,10 +226,14 @@ call-binding judgment -- code this doc owns -- and are fixed here.
    `def f(a, *xs)`, and `add3(**{"a": 1, "b": 2, "c": 3, "zz": 4})`. Measured on THIS branch
    the compiled engine still prints the bound value (no raise) -- expected, the raises are on
    the master side, and the integrator's stdlib compile is the gate that sees the merged tree.
-3. **Duplicate keys across several spreads**: CPython raises "got multiple values for keyword
-   argument 'a'"; both engines take the LAST value (the interpreter via `kwargs.update`, the
-   compiled path via `mojo_dict_union` -- a deliberate engine-consistent choice this round).
-   The interpreter-side operand/duplicate gaps are filed separately:
+3. **Duplicate keys across several spreads** -- LANDED 2026-12-11 (part-8 round), both engines:
+   the compiled fold is `mojo_dict_union_spread` (fire_runtime.c, next to `mojo_dict_union`),
+   which raises "got multiple values for keyword argument 'k'" instead of keeping the last value;
+   the interpreter's `**` arm in myinterpreter.py `eval_CallExpr` raises the same. Regression
+   shape `duplicate_key_across_spreads` in `test_gir_selfhost_worklist_part2_part4.py`. Known
+   difference: the compiled message omits the callee name (`add3() got ...` in CPython), since
+   the runtime has no name to give. Explicit `name=` against a `**` key is still not checked
+   (both engines; not in this shape). The operand-type gaps remain in
    `bugs/INTERP_double_star_spread_binding_gaps.md`.
 4. **The vararg + trailing-kwonly collapsed shape** (`f(1, 2, **{"b": 3})` on `def f(a, *xs,
    b)`): the binder now declines it, but `_pack_vararg_trailing_params` -- the path that owns

@@ -451,9 +451,9 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
     # `def add3(a, b, c)` printed a heap pointer). The merge below unions
     # copies into one working dict, so no caller's dict is mutated. Keys
     # repeated ACROSS the spreads are CPython's "got multiple values for
-    # keyword argument" TypeError; `mojo_dict_union` takes the LAST value,
-    # which is also what the interpreter's `kwargs.update` does -- the
-    # missing raise is recorded in bugs/mid/GIR_selfhost_worklist-part2-part4.md.
+    # keyword argument" TypeError; `mojo_dict_union_spread` raises that
+    # TypeError (the runtime text carries no callee name), matching the
+    # interpreter's merge in myinterpreter.py's eval_CallExpr.
     if not param_names and not expected_params:
         return None
     # `_func_param_names` STRIPS the `*`/`**` spellings (module_gen's
@@ -684,7 +684,7 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
     # Prepare the spread dict. CPython binds `f(**d1, **d2)` by MERGING the
     # mappings left to right, so every operand is lowered and unioned into
     # one working dict: the first is copied, each further union builds a
-    # fresh dict (`mojo_dict_union` copies the entries), so no caller's dict
+    # fresh dict (`mojo_dict_union_spread` copies the entries), so no caller's dict
     # is mutated and the pops below cannot empty one. A non-mapping operand
     # is CPython's TypeError ("Value after ** must be a mapping, not list")
     # -- the old bare cast handed the dict readers a LIST's bits and the
@@ -737,7 +737,7 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
             _dvar = gen._rt_call('MojoDict *', 'mojo_dict_copy', [f"{_spr_v}"])
             _have_dvar = True
         else:
-            _dvar = gen._rt_call('MojoDict *', 'mojo_dict_union',
+            _dvar = gen._rt_call('MojoDict *', 'mojo_dict_union_spread',
                                  [f"{_dvar}", f"{_spr_v}"])
 
     # Fill remaining slots by name from spread dict or defaults.

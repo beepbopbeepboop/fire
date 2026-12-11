@@ -257,6 +257,20 @@ FAMILY_PROGRAMS = {
         'print(g(1, 2, **{"sep": "+"}))\n'
         'print(g(1, **{}))\n'
     ),
+    # A key repeated ACROSS two `**` spreads is CPython's TypeError ("got
+    # multiple values for keyword argument 'b'"). The merge used to keep the
+    # last value silently (`add3` printed 8 where CPython raises); the
+    # non-colliding call beside it pins that the merge itself still binds.
+    'duplicate_key_across_spreads': (
+        'def add3(a, b, c):\n'
+        '    return a + b + c\n'
+        '\n'
+        'try:\n'
+        '    print(add3(**{"a": 1, "b": 2}, **{"b": 3, "c": 4}))\n'
+        'except TypeError:\n'
+        '    print("dup")\n'
+        'print(add3(**{"a": 1}, **{"b": 2, "c": 3}))\n'
+    ),
     # str values through the spread (the char* pop accessor).
     'spread_str_values': (
         'def label(name, sep, tail):\n'
