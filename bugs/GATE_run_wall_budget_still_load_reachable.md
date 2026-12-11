@@ -313,6 +313,36 @@ run-budget sites in 159 files, and this file accounts for three of them. Next
 unclaimed candidates, same conversion plus pin: `test_formal_monomorph.py`,
 `test_formal_returned_frame.py`, `test_formal_sweep.py`.
 
+### Ninth round (2026-12-10): `test_formal_returned_frame.py` (suite `formal-returned-frame`)
+
+Landed:
+
+* `test_formal_returned_frame.py`: its 3 image/oracle runs (`run_cpython`, and
+  the image runs in `run_diff_case` and `run_case`) now go through
+  `exec_budget.run_captured` at the default `RUN_CPU_BUDGET_S`. The local
+  `RUN_TIMEOUT = 60` is gone (no importer used it). Its `fire.py` build keeps
+  `BUILD_TIMEOUT` (a compile is a wall budget on purpose). `main` now catches
+  `BudgetExceeded` explicitly, so a wedge prints the bound's own message.
+* Pin `check_every_run_is_cpu_bounded`, run by `main` beside the two existing
+  structural checks (it is not a `TESTS` table; this file has none). HEAD's
+  file: `wall_timeout_lines` returns `[1652, 1704, 1747]` (FAIL). This tree:
+  `[]` (PASS).
+
+Measured (quick, `memslot --gb 8`): the pin PASS; `returned_frame_three_fields`
+(`ok` mode: CPython oracle plus both backends' images) PASS, peak 0.2 GB;
+`received_frame_handed_back_through_a_specialized_parameter` (differential
+mode) PASS, peak 0.1 GB. The HEAD file's verdicts were not re-run for these two
+cases; the conversion changes only the bound on the child, and both cases
+passed on the converted file.
+
+Tree-wide count after this round (`exec_budget.py --census --run-budget`):
+**331 run-budget sites in 156 files** (was 334 in 157).
+
+Next step, unchanged: `test_formal_sweep.py` (3 named run sites, the same
+conversion plus its pin). The tree-wide pin still waits on the claimed `gimple*`
+/ `formal-os` / `formal-admitted` / `formal-optional` files, which other lanes
+own.
+
 ## Done when
 
 The pin in `test_gimple_async_runner.py` generalises: a tree-wide version of
