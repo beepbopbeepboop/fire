@@ -71,7 +71,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 | doc | claim | what it is (its own title) |
 |---|---|---|
 | `bugs/mid/FORMAL_elf_runtime_not_built-part4-part1.md` | `bug-mid-formal-elf-runtime-not-built-par-2` | FORMAL ELF: a word-shaped runtime call builds and binds as an ELF image (Linux host) |
-| `bugs/FORMAL_elf_runtime_not_built-part4-part2.md` | **unclaimed** | FORMAL ELF: an ELF image with a runtime call executes and exits with the interpreter's value |
+| `bugs/mid/FORMAL_elf_runtime_not_built-part4-part2.md` | **unclaimed** | FORMAL ELF: an ELF image with a runtime call executes and exits with the interpreter's value |
 | `bugs/FORMAL_formal_run_nine_reds_on_master.md` | **unclaimed** | formal-run: 9 reds on master, in five unrelated clusters |
 | `bugs/hard/FORMAL_elf_runtime_not_built.md` | **unclaimed** | no ELF build of `runtime/`, so every `mojo_*` word-shaped call is unprovided on ELF |
 | `bugs/hard/FORMAL_elf_runtime_not_built-part4.md` | **unclaimed** | FORMAL ELF: a word-shaped runtime call builds, binds and runs as an ELF image |
@@ -87,7 +87,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 | `bugs/hard/FORMAL_x86_endtoend_list_literal_index_free_variables.md` | **unclaimed** | FORMAL x86 endtoend: list_literal_index's generated proof is refused by `decide` (free variables) |
 | `bugs/hard/FORMAL_x86_endtoend_memory_ceiling.md` | **unclaimed** | three generated proofs exceed the per-process `-M 6144` memory ceiling |
 | `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling over 8GB: re-measure both stems and enter the fits in PROOF_MEMORY_MB |
-| `bugs/mid/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling: enter wide_expr in PROOF_MEMORY_MB if the current peak fits, else record the gap |
+| `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling: enter wide_expr in PROOF_MEMORY_MB if the current peak fits, else record the gap |
 
 ### `formal/macho_linker` — 1 document, 0 claimed
 

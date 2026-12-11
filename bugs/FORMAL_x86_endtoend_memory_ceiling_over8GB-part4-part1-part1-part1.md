@@ -4,7 +4,7 @@ Part 1 of `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part
 (see its SPLIT line). Siblings already on disk and NOT repeated here:
 `bugs/mid/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part2.md` (hoist the
 shared simp set, runs only if the peak misses the fit line) and
-`bugs/mid/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3.md` (the fit
+`bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3.md` (the fit
 decision: `PROOF_MEMORY_MB` entry or gap record).
 
 ## Goal
