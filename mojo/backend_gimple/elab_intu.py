@@ -729,7 +729,7 @@ def _infer_fn_args(work, base, node):
     if not tmpl:
         return None
     try:
-        return elaborate.infer_type_args(tmpl, c_ctys)
+        return elaborate.infer_type_args(tmpl, c_ctys, [])
     except Exception as e:
         work.refuse(f'{base}(<literals>): {type(e).__name__}: {e}')
         return None
@@ -795,7 +795,7 @@ def _d2_ctor_args(work, base, node):
         if not tparams:
             work.refuse(f'{base}[...]: {base!r} is not generic in its home module')
             return None
-        targs = elaborate.bind_type_args(tmpl, [])
+        targs = elaborate.bind_type_args(tmpl, [], False)
         if targs is None:
             work.refuse(f'{base}[...]: a bracket parameter has no provable default')
             return None
@@ -3725,7 +3725,7 @@ def _eval_parametrized_aliases(work, mm, base, concrete):
                         'with no struct template')
             continue
         bound = _struct_bind_args(atmpl, written, origin_arg)
-        targs = (elaborate.bind_type_args(atmpl, bound, full_prefix=True)
+        targs = (elaborate.bind_type_args(atmpl, bound, True)
                  if bound else None)
         if targs is None or not all(
                 isinstance(v, str) and v for v in targs.values()):
@@ -3873,7 +3873,7 @@ def _eval_foreign_alias_mentions(work, mm, base, concrete):
                    gimple_exprtypes._split_top_level_commas(
                        concrete[m.end():end - 1]) if a.strip()]
         bound = _struct_bind_args(atmpl, written, _ERASED_ORIGIN)
-        targs = elaborate.bind_type_args(atmpl, bound) if bound else None
+        targs = elaborate.bind_type_args(atmpl, bound, False) if bound else None
         if targs is None or not all(
                 isinstance(v, str) and v for v in targs.values()):
             continue
@@ -4278,7 +4278,7 @@ def _materialize(work, key):
         mangled, concrete = base, tmpl
         targs = {}
     else:
-        targs = elaborate.bind_type_args(tmpl, list(args))
+        targs = elaborate.bind_type_args(tmpl, list(args), False)
         if targs is None:
             work.refuse(f'{base}[{", ".join(args)}]: a bracket parameter is unbound')
             return None

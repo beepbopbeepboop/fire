@@ -5160,8 +5160,8 @@ def _elaborate_generic_call(gen, node: gimple_ctypes.CallExpr):
             if _tmpl_dd and elaborate.deduced_param_count(_tmpl_dd):
                 type_args = elaborate.complete_explicit_type_args(
                     _tmpl_dd, type_args, [ct for ct, _ in arg_pairs],
-                    arg_mojo_types=[_proven_arg_mojo_type(gen, a, ct)
-                                    for a, (ct, _) in zip(node.args, arg_pairs)])
+                    [_proven_arg_mojo_type(gen, a, ct)
+                     for a, (ct, _) in zip(node.args, arg_pairs)])
                 if type_args is None:
                     return None
             info = el.elaborate_generic_call(

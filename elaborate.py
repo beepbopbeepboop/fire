@@ -700,7 +700,7 @@ def _deduce_prefix_from_rest(template_src: str, params, supplied, k: int):
     return [deduced[p] for p in params[:k]] + list(supplied)
 
 
-def bind_type_args(template_src: str, type_args, *, full_prefix: bool = False):
+def bind_type_args(template_src: str, type_args, full_prefix: bool = False):
     """{param: concrete} for a template's bracket parameters, filling any the
     caller did not supply from their DEFAULT (`type_param_defaults`). None when
     a parameter is missing and has no provable default, or when the template has
