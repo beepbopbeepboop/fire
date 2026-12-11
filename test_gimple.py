@@ -119,7 +119,7 @@ _WALK_AST_MUTATION_ALLOWLIST = {
     "mojo/backend_gimple/module_gen.py::_gmi_hoist_nested_structs": "`StructDef.name` is a rename of a str",
     "mojo/backend_gimple/module_gen.py::_gmi_rebind_stmt": "`copy.copy` of a def (rebound, or one whose body changed), so the new node is unwalked and its `name`/`decorators`/`body` are set before anything walks it",
     "mojo/backend_gimple/module_gen.py::_gmi_split_self_rebound_defs": "`copy.copy` of a def (renamed to `__undecorated`), so the new node is unwalked and its `name` is set before anything walks it; the statement list is a new list, not a mutated one",
-    "mojo/backend_gimple/module_gen.py::_gmi_with_blocks":"`copy.copy` of a compound statement or its handler/case, whose child blocks are set on the copy before anything walks it",
+    "mojo/backend_gimple/module_gen.py::_gmi_with_blocks": "`copy.copy` of a compound statement or its handler/case, whose child blocks are set on the copy before anything walks it",
     "mojo/middle/closures.py::_scan_for_closures": "`ClosureInfo.captures` is the closure scanner's own record",
     "mojo/middle/closures.py::discover_closures": "ditto",
     "mojo/middle/coro.py::_Capture.__init__": "the capture record's own dataclass",
