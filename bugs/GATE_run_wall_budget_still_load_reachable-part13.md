@@ -71,3 +71,17 @@ Still open: the `Done when` command, `python3 exec_budget.py --check <7 files>`,
 does not exist in this tree. `exec_budget.py` only has `--census`. That `--check`
 mode is `GATE_run_wall_budget_still_load_reachable-part1`, which another worker
 claims. Once it lands, run the command and delete this doc in the same commit.
+
+### Status update (2026-12-11, second pass)
+
+Verified on this branch: the seven quick tests each pass under
+`python3 tools/memslot.py --gb 8 --label <file> -- python3 <file>.py`
+(7/7, 4/4, 10/10, 7/7, 13/13, 13/13, 19/19 passed, 0 failed), matching the
+counts in the 18fe585b1 commit message. Master's `exec_budget.py --check` (543a3ba16,
+not in this branch's base) run against these seven files exits 0. The
+`test_every_run_is_cpu_bounded` pin fails on master's
+`test_codegen_dyn_await_aclose.py` (wall `timeout=` at line 138) and passes here.
+
+Remaining: the doc is deleted (`git rm` plus `dangling_doc_refs.py --ratchet`)
+in the commit that lands on a base containing `exec_budget.py --check`, because
+this branch cannot run the Done-when command itself.
