@@ -3929,7 +3929,7 @@ class GimpleGen:
         # `_home_def_return_types`, last-wins (re-emission of the same symbol
         # is the same signature; a later refinement is an improvement).
         self._emitted_sym_sigs: dict = {}
-        # The whole-closure type solver (bugs/GIR_type_solver.md, S1). `_tsolve` is
+        # The whole-closure type solver (bugs/mid/GIR_type_solver.md, S1). `_tsolve` is
         # the solution for this compile (None without imports); `_qualifier_paths`
         # maps a module qualifier to its abspath once the module starts compiling;
         # `_analyzed_paths` holds the modules whose return-type passes have finished;
@@ -7458,7 +7458,7 @@ def _is_c_container(ctype: str) -> bool:
 
 
 def _solve_import_closure(gen, filename: str, stmts: list):
-    """The whole-closure type solution for this compile (bugs/GIR_type_solver.md,
+    """The whole-closure type solution for this compile (bugs/mid/GIR_type_solver.md,
     S1). It runs once, before any code generation, over the same import closure
     the compile walks, and reads each module through the compile's own lookup."""
     from mojo.tsolve import solve_closure

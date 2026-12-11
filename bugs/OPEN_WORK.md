@@ -44,7 +44,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 | doc | claim | what it is (its own title) |
 |---|---|---|
 | `bugs/FORMAL_PEP750_tstring_proof_model-part6.md` | `bug-formal-pep750-tstring-proof-model-pa-3` | FORMAL PEP 750 x86_64: mirror the arm64 Template field reads — `t.strings[i]`, `t.interpolations[i].value`, `.expression` |
-| `bugs/mid/FORMAL_PEP750_tstring_proof_model-part7.md` | `bug-formal-pep750-tstring-proof-model-pa-4` | FORMAL PEP 750: lower the Template `.format_spec` read on both architectures |
+| `bugs/hard/FORMAL_PEP750_tstring_proof_model-part7.md` | `bug-formal-pep750-tstring-proof-model-pa-4` | FORMAL PEP 750: lower the Template `.format_spec` read on both architectures |
 
 ### `formal/arm64_proof_gen` — 8 documents, 2 claimed
 
