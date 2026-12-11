@@ -46,7 +46,7 @@ import subprocess
 import sys
 import tempfile
 
-from exec_budget import COMPILE_TIMEOUT_S, RUN_TIMEOUT_S
+from exec_budget import COMPILE_TIMEOUT_S, BudgetExceeded, run_captured
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUNTIME = os.path.join(HERE, 'runtime')
@@ -239,8 +239,7 @@ def run_cpython(src: str, tmp: str):
     path = os.path.join(tmp, "ref.py")
     with open(path, "w") as f:
         f.write(src + "\n")
-    p = subprocess.run([sys.executable, path], capture_output=True, text=True,
-                       timeout=RUN_TIMEOUT_S)
+    p = run_captured([sys.executable, path])
     return p.stdout, p.returncode, p.stderr
 
 
@@ -267,8 +266,7 @@ def run_compiled(src: str, tmp: str, name: str):
     if r.returncode != 0:
         raise RuntimeError("generated C rejected by gcc -fgimple:\n"
                            + r.stderr[-3000:])
-    p = subprocess.run([exe], capture_output=True, text=True,
-                       timeout=RUN_TIMEOUT_S)
+    p = run_captured([exe])
     return p.stdout, p.returncode, p.stderr
 
 
@@ -292,7 +290,9 @@ def main() -> int:
                 continue
             try:
                 got_out, got_rc, _got_err = run_compiled(src, tmp, name)
-            except subprocess.TimeoutExpired:
+            except (subprocess.TimeoutExpired, BudgetExceeded):
+                # TimeoutExpired is the compile's wall budget; BudgetExceeded is
+                # the run's CPU bound (exec_budget.run_captured).
                 print(f"FAIL {name}: compiled program did not finish")
                 failed += 1
                 continue
