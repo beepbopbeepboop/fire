@@ -162,6 +162,34 @@ def test_tuple_none_literal_routes_to_kinds_helper_without_isinstance():
         f"(f) (None,) routes to {got} once the isinstance tag is gone")
 
 
+def test_returned_tuple_none_routes_to_kinds():
+    """(g) A tuple RETURNED from a function and printed through `repr()` in
+    the caller routes through `mojo_repr_list_kinds`, not `_mojo_repr_list`.
+
+    The callee's `return (None,)` marks the function runtime-kinded
+    (`gen._return_runtime_kinded`), and the call site marks its result. Two
+    things lost that mark before the fix: a tuple-annotated function returns
+    the erased `int64_t` word, so the `is_list(ret_type)` gate on the caller's
+    per-slot-kinds reads never fired; and `repr()` lowers the word through a
+    `MojoList *` cast temp, which carried none of the marks, so
+    `_list_repr_fn` could not see the kinds and fell back to the generic
+    walker the self-hosted compiler also takes.
+    """
+    _c, gen, t = _tuple_repr_temp(
+        'def f() -> tuple:\n    return (None,)\nprint(repr(f()))\n')
+    blind = types.SimpleNamespace(
+        _struct_slot_kinds={},
+        _elem_types={},
+        _nested_elem_types={},
+        _tuple_slot_types={},
+        _word_has_slot_kinds=gen._word_has_slot_kinds,
+        _word_is_runtime_kinded=gen._word_is_runtime_kinded,
+    )
+    got = emit_infra._list_repr_fn(blind, t)
+    assert got == 'mojo_repr_list_kinds', (
+        f"(g) returned (None,) routes to {got}, not mojo_repr_list_kinds")
+
+
 if __name__ == '__main__':
     test_recorded_kinds_beat_nested_elem_guess()
     test_static_nested_branch_survives_without_kinds()
@@ -169,4 +197,5 @@ if __name__ == '__main__':
     test_reference_routes_last_print_through_kinds()
     test_tuple_none_literal_carries_runtime_kinded_mark()
     test_tuple_none_literal_routes_to_kinds_helper_without_isinstance()
+    test_returned_tuple_none_routes_to_kinds()
     print("PASS: list repr precedence")

@@ -17137,7 +17137,12 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     # the same bare callee name. A callee NOT in the set keeps the plain
     # accessor, which is what every other list-returning function has always
     # emitted.
-    if gimple_ctypes.TypeLattice.is_list(ret_type) and fname_raw in getattr(gen, '_return_maybe_kinds', ()):
+    #
+    # No `is_list(ret_type)` gate: a tuple-annotated `-> tuple` function is
+    # typed as the boxed `int64_t` word (see `_mojo_type`), so a gate on the
+    # ret type dropped every tuple result's marks. The membership test is the
+    # real gate — the scan only records a callee whose return carries kinds.
+    if fname_raw in getattr(gen, '_return_maybe_kinds', ()):
         gen._word_mark_slot_kinds(t)
     # ...and, for a returned heterogeneous list LITERAL, the per-slot kinds
     # themselves. Same whole-program scan (`_infer_return_maybe_kinds`), same
@@ -17154,10 +17159,12 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     # IEEE-754 bits to `strlen` (SIGSEGV), and `a[2]` answered the decimal of
     # its own pointer — bugs/CODEGEN_list_element_read_defaults_to_str_across
     # _a_call.md.
-    if gimple_ctypes.TypeLattice.is_list(ret_type):
-        _rsk = getattr(gen, '_return_value_slot_kinds', {}).get(fname_raw)
-        if _rsk:
-            gen._struct_slot_kinds[t] = _rsk
+    # Not gated on `is_list(ret_type)` either, for the same reason as above:
+    # a returned tuple literal's per-slot kinds are recorded under the same
+    # callee name and must reach a tuple-typed (`int64_t`) result too.
+    _rsk = getattr(gen, '_return_value_slot_kinds', {}).get(fname_raw)
+    if _rsk:
+        gen._struct_slot_kinds[t] = _rsk
     # A passthrough (`def ident(x): return x`) whose parameter was joined
     # with a container at another call site is emitted ONCE with an
     # `int64_t` parameter and returns that box, so a `str` argument arrives
