@@ -104,3 +104,33 @@ Next step (exact):
    presence test that does not depend on the node's boxing class), not a table change.
 3. Confirm the hypothesis with a single-literal probe before changing code, then fix in
    `_is_none_literal` / `_list_literal_slot_kind` only. Do not add a second repr dispatch path.
+
+### 2026-12-11 — re-check of the hypothesis (still no fix; self-host build not run)
+
+Found while re-reading the code for step 2:
+
+- The hypothesis as written is stale. `mojo/backend_gimple/emit_exprs.py:11885`
+  `_is_none_literal` is NOT only `isinstance(e, gimple_ctypes.NoneLiteral)`: it also
+  accepts `IdentExpr` with `TypeLattice.is_none_type(e.name)`, and the parser gives `None`
+  exactly that shape (`fire_compiler.py` has no `None` literal node; `None` is a name). So
+  the None arm of `_list_literal_slot_kind` rests on the `IdentExpr` test. Whether THAT test
+  survives the compiled compiler's boxing is the open question; the `NoneLiteral` half is
+  irrelevant to the probe literal.
+- Duplicate detection: `mojo/middle/resolve_shared.py:3462` defines a second
+  `_is_none_literal` with only the `IdentExpr` arm and a docstring that says `NoneLiteral` is
+  never constructed. Two definitions of one predicate, differing in shape, is the
+  CLAUDE.md "consolidate duplicates" case. Consolidate it in the fix round (one predicate,
+  imported where both files need it), not as a side change here.
+- `is_none_type` (`mojo/middle/types.py:773`) is `_elem_name(t) == 'None'`, a string test on
+  a TYPE name. It is reached from the `IdentExpr` arm with `e.name`, which is a plain string
+  in the reference; the boxed case must be measured, not assumed.
+
+Test status this round: `env -u SELFHOST_OUT python3 -I test_gir_selfhost_worklist_part4_part3.py`
+prints `FAIL: SELFHOST_OUT is unset ...` and exits 1 (fails, does not skip). It is still
+unproven red-before/green-after because no self-hosted binary was built.
+
+Next step (unchanged in substance, sharper): run step 1 on the integrator side, then in the
+probe's `.ci` for `[1, "two", None, True]` check whether the `None` slot is `'n'` or `'i'`.
+If `'i'`, the failing arm is the `IdentExpr` one; add a single-literal probe to isolate
+`is_none_type(e.name)` against a boxed `IdentExpr` before touching any code, and fold the
+two `_is_none_literal` definitions into one in the same commit as the fix.
