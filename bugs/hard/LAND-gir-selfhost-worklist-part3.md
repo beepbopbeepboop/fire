@@ -1,3 +1,5 @@
+SPLIT: LAND-gir-selfhost-worklist-part3-part1, LAND-gir-selfhost-worklist-part3-part2
+
 # Land: should finished branch bug-gir-selfhost-worklist-part3 land?
 
 **Branch:** `work/bug-gir-selfhost-worklist-part3` (task `bug-gir-selfhost-worklist-part3`; its tip is also saved as `refs/archive/work/bug-gir-selfhost-worklist-part3`, so dropping it loses nothing).
