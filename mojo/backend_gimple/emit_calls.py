@@ -18457,6 +18457,28 @@ def _ls_dict_subclass(gen, _dsub_r, idx_type, iv, ot, ov) -> tuple[str, str]:
     return 'int64_t', t
 
 
+def _free_subscripted_fresh_list(gen, recv, ot: str, ov: str) -> None:
+    """Free a fresh list receiver (`xs[a:b][i]`, `make()[i]`) once its one element read has run.
+
+    The element is a word copied out of the list's slot buffer, so it outlives the
+    free (an int, a `char *`, a heap pointer), and it is never freed here. A list whose
+    elements a split owns (`_owned_str_elem_vals`) is the one case where the ordinary
+    free would be WRONG: `mojo_list_free_owned_strs` releases the very strings the read
+    just returned. There only the shell is released, with `mojo_list_free`; the owned
+    strings are left alone (they are the list's, and no later consumer can reach them
+    once the list is gone), exactly as the owned-strings free leaves every other read
+    alone. A value outside `_fresh_vals` is never freed (`free_fresh_read_operand`'s
+    own predicate)."""
+    if ov in gen._owned_str_elem_vals:
+        if ov not in gen._fresh_vals or not ginf.is_fresh_container_operand(gen, recv, ov):
+            return
+        gen._rt_void('mojo_list_free', [ov])
+        gen._fresh_vals.discard(ov)
+        gen._owned_str_elem_vals.discard(ov)
+        return
+    ginf.free_fresh_read_operand(gen, recv, ot, ov)
+
+
 def _lower_subscript(gen, node: gimple_ctypes.SubscriptExpr) -> tuple[str, str]:
     # Keyword-parametrized slice, e.g. `x[byte=:-1]` (slice by byte offset).
     # The parser stashes the real SliceExpr in node.attrs (obj=None, since
@@ -18682,7 +18704,15 @@ def _lower_subscript(gen, node: gimple_ctypes.SubscriptExpr) -> tuple[str, str]:
         if isinstance(node.obj, gimple_ctypes.SliceExpr):
             gen._fresh_vals.add(ov)
             _elem = _ls_list(gen, node, iv, ov)
-            ginf.free_fresh_read_operand(gen, node.obj, ot, ov)
+            _free_subscripted_fresh_list(gen, node.obj, ot, ov)
+            return _elem
+        # `make()[i]` (part 11): a call result the callee provably returns
+        # fresh is in `_fresh_vals` (`note_fresh_result` at the call), and
+        # nothing else names it. Only a call whose callee is fresh-returning
+        # is registered, so the free is gated by that, never by the shape.
+        if isinstance(node.obj, gimple_ctypes.CallExpr):
+            _elem = _ls_list(gen, node, iv, ov)
+            _free_subscripted_fresh_list(gen, node.obj, ot, ov)
             return _elem
         return _ls_list(gen, node, iv, ov)
 
