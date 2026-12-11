@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """GIR self-host worklist part 4, part 2: tuple-literal runtime-kinded tag (strings/20).
 
-Done-when test from bugs/GIR_selfhost_worklist-part4-part2.md. It needs a self-hosted
+Done-when test for the tuple-literal runtime-kinded tag bug (strings/20; fix in 2924d6b45,
+doc removed in 4fcea796a). It needs a self-hosted
 binary (a ~15 minute, ~10 GB build), so it is deliberately NOT registered in
 tools/suite.py and is run by the integrator with the build's directory:
 

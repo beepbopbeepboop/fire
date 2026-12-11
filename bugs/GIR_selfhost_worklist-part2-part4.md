@@ -82,3 +82,58 @@ the integrator's, exactly as for `test_selfhost.py`.
 - Do not fix `**d` with an unknown key in the same change: CPython raises `TypeError` there and the
   binder currently drops the key (both engines, measured), but that is a separate defect: an unexpected
   keyword silently dropped under `**d` (fixed 2026-12-10, `test_dict_spread_unexpected_key.py`).
+
+## Status (2026-12-10)
+
+Landed: `test_gir_selfhost_worklist_part2_part4.py`, the `## Done when` test. Two halves:
+
+- Reference half: writes the six shapes to `.tmp/`, runs `fire.py run` and `python3` on each, and
+  compares stdout and exit code. PASSES on this tree (all six SAME, measured).
+- Self-hosted half: `SELFHOST_OUT` unset makes it FAIL, as specified. With a binary, it runs
+  `tools/selfhost_probe.py probe` on the six programs and requires rc=0 and `identical`. The doc's
+  earlier wording "every verdict is OK" does not match the tool: `probe` prints `identical` or
+  `DIFFERENT` for each program's `--dump-full` output, not a program-run verdict. The test asserts
+  the tool's real verdicts. The probe compares `.ci` dumps, so CPython stdout is covered only by
+  the reference half.
+
+Not landed, and still open: the binary-measured per-shape bound-by-name vs declined reading, and the
+`_kwp` value on a decline. No self-hosted binary exists in this worktree, so the root cause is not
+identified and no compiler code was changed. Next step for an integrator or a worker with a built
+binary: `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part2_part4.py`, then for each failing
+shape record `probe -v` output and whether the call took `_try_lower_call_with_dict_spreads` (binder)
+or fell to `lower_call_args`, and for a decline the value `_kwp[0]` held.
+
+### Planning round (2026-12-11): static dispatch analysis, no binary
+
+Worker measured nothing on a self-hosted binary (none exists in this worktree; building one is an
+integrator job). What this round established by reading `emit_calls.py`:
+
+- Callees in the six shapes: `add3(a=0, b=0, c=0)` and `label(name, sep="", tail="")`. Both have
+  three named slots and `_func_kwargs_slot` is -1 (no `**kwargs` parameter), so `kwslot` never
+  reduces `_named_slots`.
+- Walking `_try_lower_call_with_dict_spreads` (`emit_calls.py:331`) for each shape:
+  - `add3(**kwargs)`: 0 positional, no `*`; binds by name.
+  - `add3(*[], **kwargs)`: literal `*` expands to 0 nodes; binds by name.
+  - `label(**{"name": "x"})`: 0 positional; binds by name.
+  - `label("n", **{"tail": "t"})`: 1 positional <= 3; binds by name.
+  - `label(*["a", "-"], **{"tail": ""})`: literal `*` expands to 2 nodes <= 3; binds by name.
+  - `add3(0, *[0], **{"c": 0})`: 2 positional after expansion <= 3; binds by name.
+- So on this reading NO shape declines, and the `_kwp` read in `_expand_sole_spread_into_fixed_slots`
+  (`emit_calls.py:13347-13362`) is not reached for funcs/28's six `**` calls. The only decline that
+  could fire is the early `if not param_names or not expected_params` guard (`:392`): if the
+  self-hosted compiler does not have `_func_param_names` / `_callee_expected_params` populated for
+  these callees, every shape declines to the `_kwp` path. That is the first thing the binary
+  measurement must check.
+
+Plan for the next round (needs a built `SELFHOST_OUT`):
+
+1. Run `tools/selfhost_probe.py probe -v` on each of the six programs and record, per shape, which
+   path it took. Add a temporary stderr print at the decline sites (`:381`, `:384`, `:390`, `:392`,
+   `:397`, `:399`) to name the decline reason, and at `:13360` to print `_kwp[0]`'s word if reached.
+2. If all six bind by name and still fail, the defect is inside the binder's runtime
+   `mojo_dict_contains` / `mojo_dict_get_*` lookup or the literal-`*` node expansion (`:372-387`);
+   fix there, in `_try_lower_call_with_dict_spreads` only.
+3. If a shape declines, the fix is the `_kwp` read at `:13347-13362` (keep `_has_kwp` as the
+   presence flag). Do not change both carriers in one commit.
+4. Quick test to pass before any deletion: `SELFHOST_OUT=<dir> python3
+   test_gir_selfhost_worklist_part2_part4.py` (the self-hosted half is the integrator's build).
