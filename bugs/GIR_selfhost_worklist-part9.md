@@ -175,3 +175,27 @@ uses (`if key in table: conf = table[key] else: conf = ()`), and the Done-when t
 If it is False, the defect is at step 1, 3 or 4 and this idiom is not it; drop this candidate and
 keep the plan's order. No compiler change was made in this round, because a change to these four
 sites without the probe result would be a guess that the gate cannot tell apart from a real fix.
+
+### Fourth source reading (2026-12-10, worker part9-4, no build): the miss-returns-box claim is narrowed to the `()` default
+
+Checked the runtime-semantics half of the third round's candidate in the GIMPLE lowering. Not a
+measurement: the self-hosted binary was not built or probed.
+
+- The GIMPLE path honours a `dict.get` default on a miss. `_ldm_get`
+  (`mojo/backend_gimple/emit_methods.py` ~7570-7610) lowers `d.get(k, dflt)` with `default_val`
+  as the miss result, and on a MIXED dict it uses one tagged lookup
+  (`mojo_dict_get_or_tagged`) with the default boxed by its own kind. So a `.get(k, ())` miss is
+  not, by itself, a read of a shared box: the miss value is whatever the `()` literal lowers to.
+- The C++ coroutine path (`mojo/backend_gimple/cpp_core.py` ~5579-5599) drops the default
+  entirely: it accepts `len(e.args) in (1, 2)` and emits `mojo_dict_get_int(obj, key)` with no
+  default. That is a different backend, not the self-hosted GIMPLE binary, so it is not this
+  defect, but it is a second, real divergence from the reference semantics and is noted here so it
+  is not rediscovered.
+- The open question is therefore exactly this: what `lower_expr` produces for an EMPTY TUPLE
+  literal `()` used as a default (`_conf`'s fallback in `_gmh_is_noncontainer_arg`), and what
+  `'acc' in <that value>` answers in the compiled binary. Empty-tuple lowering is the `TupleExpr`
+  arm of `mojo/backend_gimple/emit_exprs.py` (~line 280 and the `TupleExpr` uses near 5105 and
+  7059); none of it has been read yet. The next round reads that arm first, then runs the probe to
+  confirm, and only then decides between the four-site membership rewrite and dropping the
+  candidate.
+- Still no compiler change. Verified by reading only; the Done-when test remains the only proof.
