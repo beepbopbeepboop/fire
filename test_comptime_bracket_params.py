@@ -15,11 +15,10 @@ on its ACTUAL stdout — mirrors test_gimple_generator_runner.py's/
 test_gimple_async_runner.py's "real build+link+run, not compile-only" shape.
 """
 import os
-import subprocess
 import tempfile
 
 import driver
-from exec_budget import RUN_TIMEOUT_S
+from exec_budget import run_captured
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -44,7 +43,7 @@ def _build_and_run(mojo_src: str, filename: str = 'prog.mojo') -> str:
     rc = driver.compile_program(src_path, mojo_src, output=exe, run=False)
     if rc is None:
         raise RuntimeError("driver.compile_program failed to build (returned None)")
-    r = subprocess.run([exe], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
+    r = run_captured([exe])
     if r.returncode != 0:
         raise RuntimeError(f"program exited {r.returncode}, stderr={r.stderr}")
     return r.stdout
