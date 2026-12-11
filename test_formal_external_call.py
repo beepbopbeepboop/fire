@@ -39,12 +39,11 @@ import platform
 import subprocess
 import sys
 import tempfile
-from exec_budget import COMPILE_TIMEOUT_S  # per-child budgets
+from exec_budget import COMPILE_TIMEOUT_S, BudgetExceeded, run_captured  # per-child budgets
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
 BUILD_TIMEOUT = 120
-RUN_TIMEOUT = 60
 
 # The variable the env cases read and write, so a run cannot be confused with
 # the developer's own environment or with a parallel worker's.
@@ -569,7 +568,7 @@ def run_case(name, source, want_exit, want_stdout, tmpdir, verbose):
         return False, text.strip()[-400:]
     if not os.path.isfile(out):
         return False, "build reported success but wrote no binary"
-    run = subprocess.run([out], capture_output=True, text=True, timeout=RUN_TIMEOUT)
+    run = run_captured([out])
     if run.returncode != want_exit:
         return False, (f"exit status {run.returncode}, expected {want_exit}"
                        + (f"; stdout: {run.stdout.strip()[:120]}"
@@ -1146,7 +1145,7 @@ def main():
                         (c[1], c[2], c[3]) for c in CASES if c[0] == name)
                     ok, detail = run_case(name, source, want_exit, want_stdout,
                                           tmpdir, args.verbose)
-            except subprocess.TimeoutExpired:
+            except (subprocess.TimeoutExpired, BudgetExceeded):
                 ok, detail = False, "timed out"
             except Exception as e:      # unexpected: report, do not mask
                 ok, detail = False, f"{type(e).__name__}: {e}"
