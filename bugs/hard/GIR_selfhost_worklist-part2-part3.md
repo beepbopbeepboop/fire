@@ -1,3 +1,5 @@
+SPLIT: GIR_selfhost_worklist-part2-part3-part1, GIR_selfhost_worklist-part2-part3-part2, GIR_selfhost_worklist-part2-part3-part3, GIR_selfhost_worklist-part2-part3-part4
+
 # GIR self-host worklist part 2 part 3: the tuple-slot spread arm of `lower_call_args`
 
 Split from `GIR_selfhost_worklist-part2` (hard). `funcs/28` crashes the self-hosted compiler with
