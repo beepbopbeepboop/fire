@@ -2132,21 +2132,18 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
         # body; the object has to be on THIS link line or the dylib carries the
         # declaration and no definition — the `@inline(.always)`
         # `polynomial_evaluate` undefined-reference failure in `std/math`.
-        # These objects are compiled by `monomorphize` for the HOST toolchain,
-        # so a cross-architecture dylib must not link them; that path keeps its
-        # previous (undefined-reference) behaviour and says so once below. The
-        # instances a caller could NOT elaborate are the other route and are
-        # handled by `_generic_instance_requests` above.
+        # These objects are compiled by `monomorphize` for the dylib's TARGET
+        # arch (`elaborate` threads `arch` into `mm.instantiate`), so they link
+        # for every arch. The instances a caller could NOT elaborate are the
+        # other route and are handled by `_generic_instance_requests` above.
         _inst_objs = []
         for _row in results:
             for _o in (_row[6] or []):
                 if _o not in _inst_objs:
                     _inst_objs.append(_o)
-        _inst_ok = (arch == normalize_arch(None))
-        _inst_defs = _defined_symbols_by_object(_inst_objs) if (_inst_ok and _inst_objs) else {}
+        _inst_defs = _defined_symbols_by_object(_inst_objs) if _inst_objs else {}
         _inst_seen = set()
         _inst_dropped = 0
-        _inst_cross = 0 if _inst_ok else len(_inst_objs)
         for path, name, ofile, exports, error, _hit, inst_objs in results:
             if error is not None:
                 print(f"  skip {os.path.relpath(path)}: {error}", file=sys.stderr)
@@ -2181,24 +2178,23 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
             # symbol clashes and cannot be localized is left off the link (its
             # reference stays undefined, the documented source-fallback state)
             # rather than failing the whole dylib.
-            if _inst_ok:
-                for _io in inst_objs:
-                    if _io in _inst_seen:
+            for _io in inst_objs:
+                if _io in _inst_seen:
+                    continue
+                _inst_seen.add(_io)
+                _idefs = _inst_defs.get(_io, set())
+                _iclash = _idefs & seen_syms
+                if _iclash:
+                    _iedit = _localize_symbols(
+                        _io, _iclash, workdir,
+                        'inst_' + os.path.basename(_io))
+                    if not _iedit:
+                        _inst_dropped += 1
                         continue
-                    _inst_seen.add(_io)
-                    _idefs = _inst_defs.get(_io, set())
-                    _iclash = _idefs & seen_syms
-                    if _iclash:
-                        _iedit = _localize_symbols(
-                            _io, _iclash, workdir,
-                            'inst_' + os.path.basename(_io))
-                        if not _iedit:
-                            _inst_dropped += 1
-                            continue
-                        _io = _iedit
-                        _idefs = _idefs - _iclash
-                    seen_syms |= _idefs
-                    objs.append(_io)
+                    _io = _iedit
+                    _idefs = _idefs - _iclash
+                seen_syms |= _idefs
+                objs.append(_io)
         if skipped:
             print(f"  ({skipped} modules skipped)", file=sys.stderr)
         if excluded:
@@ -2206,10 +2202,6 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
         if _inst_dropped:
             print(f"  ({_inst_dropped} generic-instance objects left off the link: "
                   f"a symbol they define could not be localized)", file=sys.stderr)
-        if _inst_cross:
-            print(f"  ({_inst_cross} generic-instance objects not linked: they are "
-                  f"built for the host toolchain and this dylib targets {arch})",
-                  file=sys.stderr)
 
         # Runtime handling:
         # - For production (link_runtime=False): compile each unit of the runtime

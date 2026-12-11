@@ -178,6 +178,53 @@ with tempfile.TemporaryDirectory(prefix='p9_poly_instance_') as td:
         check('the dylib carrying the generic instance loads',
               dylib_load_error(withinst) is None)
 
+# 2c. The SAME route as 2b, for a FOREIGN Darwin arch. Before the fix the
+# instance objects were dropped from the link line whenever the dylib's arch was
+# not the host's ("built for the host toolchain"), so a cross-arch dylib carried
+# the caller's `extern` and no definition. The objects are built for the target
+# arch (monomorphize.instantiate takes `arch`), so they must link for every arch.
+# The mangled name does not depend on the arch, so it is read from a host-arch
+# compile of the caller, as in 2b.
+if platform.system() != 'Darwin':
+    print('SKIP case 2c: foreign-arch link is a Darwin question '
+          '(platform is %s)' % platform.system())
+else:
+    _host = B.normalize_arch(None)
+    _foreign = 'x86_64' if _host == 'arm64' else 'arm64'
+    _probe_ok = True
+    _probe_why = ''
+    try:
+        B.gimple_driver_for(_foreign)
+    except B.ArchError as e:
+        _probe_ok = False
+        _probe_why = str(e)
+    if not _probe_ok:
+        print('SKIP case 2c: no gimple driver here can target %s: %s'
+              % (_foreign, _probe_why))
+    else:
+        with tempfile.TemporaryDirectory(prefix='p9_poly_foreign_') as td:
+            ppath = os.path.join(td, 'p9_poly.mojo')
+            upath = os.path.join(td, 'p9_poly_use.mojo')
+            with open(ppath, 'w') as f:
+                f.write(POLY)
+            with open(upath, 'w') as f:
+                f.write(POLY_USE)
+            ru = B._compile_module_job(upath, td, True)
+            inst = sorted(s for s in _nm(['nm', '-u', ru[2]])
+                          if 'poly_1_T_3_Int_12_coefficients' in s)
+            check('2c: the caller references a concrete monomorphized instance',
+                  len(inst) == 1)
+            if len(inst) == 1:
+                sym = inst[0]
+                fout = os.path.join(td, 'poly_foreign.dylib')
+                B.build([upath, ppath], fout, jobs=1, arch=_foreign)
+                check('2c: the %s dylib DEFINES the caller\'s concrete instance'
+                      % _foreign,
+                      sym in _nm(['nm', '-gU', fout]))
+                check('2c: the %s dylib does not leave the instance undefined'
+                      % _foreign,
+                      sym not in _nm(['nm', '-u', fout]))
+
 # 4. Overload selection is PROVABLE, and an ambiguous request is declined: two
 #    same-name generic templates whose erased signatures differ must never be
 #    resolved by source order (a wrong body under the caller's symbol is a

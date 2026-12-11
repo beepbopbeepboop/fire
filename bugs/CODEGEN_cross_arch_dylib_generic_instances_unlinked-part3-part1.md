@@ -47,3 +47,27 @@ It compiles two small modules, so it stays under the 8 GB ceiling. Cases 1 throu
 
 - Do not run the stdlib compile or the full gate for this change. The integrator runs those.
 - If the case-2c link fails, do not re-add the gate. Find out which objects are host-built, using `nm -g -A -m` on each instance object, and report that as the next step.
+
+## Status (2026-12-11)
+
+Landed (code, not yet proven for a foreign arch on this host):
+
+- `build_stdlib_dylib.build()`: the host-only gate (`_inst_ok`, `_inst_cross`) and
+  the "generic-instance objects not linked" message are deleted. The instance-object
+  loop always runs; `_inst_dropped` is unchanged; the host path is unchanged
+  (test cases 1-5 and 2b pass).
+- `test_dylib_generic_instances.py`: case 2c added (foreign-arch link of the 2b
+  fixture, asserts `nm -gU` defines the instance and `nm -u` does not list it).
+
+Not yet done / why this is not closed:
+
+- Case 2c SKIPS on this host: `gimple_driver_for('x86_64')` refuses, because
+  `/opt/local/bin/gcc-mp-15` emits an arm64 object for `-arch x86_64`. The
+  foreign build refuses before it reaches the link, so the removed gate is not
+  exercised end-to-end here. The skip is the gimple-driver probe (stricter than the
+  clang probe this doc named), because the build would refuse anyway.
+- The doc is NOT deleted: its named quick test does not pass (it skips). Next step:
+  on a machine whose GCC targets the other Darwin arch, run
+  `python3 test_dylib_generic_instances.py` and require 2c to PASS (not SKIP). If the
+  link fails, do not re-add the gate; use `nm -g -A -m` on each instance object to
+  find which are host-built.
