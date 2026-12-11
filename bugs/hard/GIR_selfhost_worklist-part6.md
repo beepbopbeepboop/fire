@@ -1,4 +1,4 @@
-SPLIT: GIR_selfhost_worklist-part6-part1, GIR_selfhost_worklist-part6-part2
+SPLIT: GIR_selfhost_worklist-part6-part2 (part 1, the `gen` annotation on `_lower_StringLiteral`, has landed)
 
 # GIR self-host worklist part 6: `!a` conversion dropped on a literal f-string
 

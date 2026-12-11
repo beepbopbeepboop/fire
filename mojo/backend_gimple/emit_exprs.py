@@ -461,7 +461,7 @@ def _lower_DottedLiteral(gen, node) -> tuple[str, str]:
     return 'int64_t', t
 
 
-def _lower_StringLiteral(gen, node):
+def _lower_StringLiteral(gen: gimple_codegen.GimpleGen, node):
     # `_as_str`: on the self-hosted path a `StringLiteral` reached as a boxed
     # list element (e.g. `node.args[1]` inside `_lower_builtin_getattr`, after
     # only an `isinstance` narrowing) has its `.value` read typed as int64_t,
