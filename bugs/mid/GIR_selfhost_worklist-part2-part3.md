@@ -94,6 +94,13 @@ Measured on the reference (`fire.py --dump-full`, shapes in the test's `SHAPES`)
 Not established: which shape fails under the self-hosted binary (`object is not subscriptable`).
 The reference path shows no defect in any of the three, so the failure is self-hosted-only.
 
+Re-measured 2026-12-11 (light worker, reference half only): `test_gir_selfhost_worklist_part2_part3.py`
+runs; the reference half passes, the self-hosted half FAILS with `SELFHOST_OUT is unset` (by design).
+Line references in this doc have drifted: the arm is `mojo/backend_gimple/emit_calls.py:13273-13290`
+(`_slots = gen._tuple_slot_types.get(_sv)`, fallback `_annotated_call_slots` at line 13281, element read
+`gen._tuple_elem_value(_st, _sv, _i)` at line 13284), and `_annotated_call_slots` is at line 13163,
+not 13052. Read the code as it is, not at the old numbers.
+
 Next step (integrator, needs the binary):
 
     SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part2_part3.py
