@@ -53,7 +53,7 @@ Secondary, not the gate: the seq2 Lean check under the 8 GB memslot, after `proo
 - The ret block's `qT0..qT6` make no memory writes, so `(qS6 E).x30` depends only on `E.sp` and
   the ten words of `E.mem`. That is why one window lemma (part 1) suffices here.
 - Leave `_emit_cont_arm`'s arm frame sites alone (part 3,
-  `bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3.md`).
+  `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3.md`).
 
 ## Status
 

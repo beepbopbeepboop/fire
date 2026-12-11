@@ -58,7 +58,7 @@ above. `~4 s` (one gcc run per program), no self-hosted binary.
 
 ## Notes
 
-- Do not touch the list-literal arm (`bugs/GIR_selfhost_worklist-part2-part2.md`), the unknown-arity
+- Do not touch the list-literal arm (`bugs/mid/GIR_selfhost_worklist-part2-part2.md`), the unknown-arity
   arm (part 1 at `bugs/mid/`) or the `**` family (part 4 at `bugs/mid/`).
 - Statement-position spreads are part 3 of this split; the module-scope variable twin is part 4. If
   either fix already makes one of THIS file's two shapes pass, verify with this test and keep the

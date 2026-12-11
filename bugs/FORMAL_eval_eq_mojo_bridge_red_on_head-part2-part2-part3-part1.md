@@ -29,7 +29,7 @@ before it is stale on arrival. Land these first, in this order:
 1. `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2.md`
    (and its sub-parts, `bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2-part2.md`
    if present on master);
-2. `bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3.md`.
+2. `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3.md`.
 
 Part 1 of the frame-carry split (commit c42edd88e) is already on master.
 If either is not landed when you start, STOP and report it; do not measure.
