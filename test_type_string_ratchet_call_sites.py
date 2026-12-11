@@ -19,6 +19,15 @@ argument would start fitting any overload parameter, or a `MojoStr *`
 global field would take the text-word arm. This test pins the sites
 directly.
 
+The same pin for `emit_infra._pv_annotation_class`, migrated at the
+`794e379893` ledger close: the site spelled the Python scalar annotations
+as a tuple, which the census counts as a type tuple, so it now asks
+`is_scalar_annotation` -- extended in `mojo/middle/types.py` with the
+Python spellings (`_PY_SCALAR_ANNOTATIONS`) that `_TYPE_MAP` lacked for
+`int`. These cases pin which answers that site keeps for each spelling:
+a predicate swap, or dropping the extension, would keep the census at 0
+yet misclassify an annotated `int`/`str`/`object` parameter.
+
 The `Type`-form cases are the ones that fail on the pre-fix code: the
 old `== 'int64_t'` / `== 'char *'` comparisons answer False for a
 `mojo.ir.types.Type` value, while the predicates answer the same for a
@@ -69,7 +78,7 @@ sys.path.insert(0, HERE)
 import fire_compiler as fc
 import mojo.ir.types as gir_types
 from mojo.backend_gimple.emit_calls import _lower_call, _unknown_or_fits
-from mojo.backend_gimple.emit_infra import _mg_arm_guard, _stringify_value
+from mojo.backend_gimple.emit_infra import _mg_arm_guard, _pv_annotation_class, _stringify_value
 from mojo.backend_gimple.emit_resolve import _repr_value
 
 
@@ -271,6 +280,44 @@ def main() -> int:
     check("type_of(x)(from_bits=b), x None -> no word arm",
           lambda: _lower_call(_gen_n, _bits_node()), ('FNPTR', 'FNPTR'))
     check("the None fall-through casts nothing", lambda: _gen_n.casts, [])
+
+    # _pv_annotation_class(gen, caller_key, param_name): the annotation a
+    # `self.<f> = <param>` store carries. A fake gen carries only the two
+    # tables the function reads. The Python scalar spellings are the
+    # migrated arm: before the `is_scalar_annotation` extension, `int`
+    # answered 'unknown' there (it is not in `_TYPE_MAP`), so these pin
+    # the extension as well as the site's other answers.
+    class _AnnGen:
+        def __init__(self, anns, structs=None):
+            self._pv_param_ann = {'K_set': anns}
+            self._pv_structs = structs or {}
+
+    def _ann_class(ann, structs=None):
+        return _pv_annotation_class(_AnnGen({'v': ann}, structs), 'K_set', 'v')
+
+    for _spelling in ('int', 'float', 'bool', 'Int', 'Float64', 'Bool'):
+        check("_pv_annotation_class(%r) is scalar" % _spelling,
+              lambda s=_spelling: _ann_class(s), 'scalar')
+    check("_pv_annotation_class('str') is refs",
+          lambda: _ann_class('str'), 'refs')
+    check("_pv_annotation_class('bytes') is refs",
+          lambda: _ann_class('bytes'), 'refs')
+    check("_pv_annotation_class(struct name) is refs",
+          lambda: _ann_class('Node', {'Node': object()}), 'refs')
+    # `object` is excluded BEFORE the scalar predicate, even though
+    # `is_scalar_annotation('object')` is True through `_TYPE_MAP`: "any
+    # value" is not a representation decision, so dropping the exclusion
+    # would misclassify it as scalar.
+    check("_pv_annotation_class('object') is unknown",
+          lambda: _ann_class('object'), 'unknown')
+    check("_pv_annotation_class(unknown user type) is unknown",
+          lambda: _ann_class('Whatever'), 'unknown')
+    check("_pv_annotation_class(missing param) is unknown",
+          lambda: _pv_annotation_class(_AnnGen({'w': 'int'}), 'K_set', 'v'),
+          'unknown')
+    check("_pv_annotation_class(missing callee) is unknown",
+          lambda: _pv_annotation_class(_AnnGen({'v': 'int'}), 'K_other', 'v'),
+          'unknown')
 
     for b in bad:
         print('  FAIL  ' + b)
