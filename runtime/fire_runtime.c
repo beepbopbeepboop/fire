@@ -8675,6 +8675,16 @@ static int mojo_cstr_is(char *s, int kind)
 /* split/rsplit with a maxsplit bound (MOJO_SLICE_STOP_OMITTED = unbounded).
  * Python splits from the right for rsplit, and neither form drops a
  * trailing empty piece when the bound is not reached. */
+/* The separator argument of split/rsplit when its static type is a machine
+ * word (an untyped parameter, a list or dict element): the word may hold the
+ * None box, which is the absent separator (whitespace split), not a zero-length
+ * bytes (which is the explicit, raising `b''`). `coerced` is the word already
+ * converted to a `MojoBytes *`; `raw` is the same word before conversion. */
+MojoBytes *mojo_bytes_sep_or_none(MojoBytes *coerced, int64_t raw)
+{
+    return mojo_word_is_none(raw) ? NULL : coerced;
+}
+
 MojoList *mojo_bytes_split_max(MojoBytes *b, MojoBytes *sep, int64_t maxsplit, int from_right)
 {
     MojoList *l = mojo_list_new();

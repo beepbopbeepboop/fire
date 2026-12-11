@@ -196,6 +196,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_bytes_rjust': ['MojoBytes *', 'MojoBytes *', 'int64_t', 'int'],
     'mojo_bytes_rpartition': ['MojoList *', 'MojoBytes *', 'MojoBytes *'],
     'mojo_bytes_rsplit': ['MojoList *', 'MojoBytes *', 'MojoBytes *'],
+    'mojo_bytes_sep_or_none': ['MojoBytes *', 'MojoBytes *', 'int64_t'],
     'mojo_bytes_slice': ['MojoBytes *', 'MojoBytes *', 'int64_t', 'int64_t', 'int64_t'],
     'mojo_bytes_sorted_list': ['MojoList *', 'MojoBytes *'],
     'mojo_bytes_split': ['MojoList *', 'MojoBytes *', 'MojoBytes *'],

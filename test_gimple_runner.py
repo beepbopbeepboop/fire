@@ -10674,18 +10674,32 @@ fn main():
 """, "[b'a', b'b']\n[b'a', b'b']\n[b'a', b'b']\n[b'a', b'', b'b']\n"
      "[b'a-b', b'c']\n[b'a', b'b', b'c']\n[b'']\n[b'a', b'b']\n[b'a', b'b c']\n")
 
-    # `split(None)` is the explicit spelling of the whitespace split. The None
-    # was lowered to the boxed None word and passed as the separator, so it
-    # raised "empty separator" (or, before that, crashed on the box). Pin both
-    # the positional and the `sep=` spelling, and the rsplit form.
+    # A None separator is the whitespace split, not an empty separator. The
+    # None lowers to the boxed None word, and a NULL is the absent separator,
+    # so a None must become NULL on every path that reaches mojo_bytes_split_max:
+    # a literal, a flow-None local, a word-typed parameter, a list element, a
+    # dict value, and the `sep=` keyword (which used to be dropped, so
+    # `sep=b','` split on whitespace). Only an explicit `b''` may raise.
     test_gimple_stdout("gimple_bytes_split_none_sep_is_whitespace", """\
-fn main():
+def pick(s):
+    return b'a b'.split(s)
+
+def main():
     print(b'a b'.split(None))
     print(b' a  b '.split(None))
     print(b'a b'.rsplit(None))
     none_sep = None
     print(b'a b'.split(none_sep))
-""", "[b'a', b'b']\n[b'a', b'b']\n[b'a', b'b']\n[b'a', b'b']\n")
+    print(pick(None))
+    print(b'a b'.split(sep=None))
+    xs = [None]
+    print(b'a b'.split(xs[0]))
+    d = {'k': None}
+    print(b'a b'.split(d['k']))
+    print(b'a,b'.split(sep=b','))
+    print(b'a,b'.rsplit(sep=b','))
+""", "[b'a', b'b']\n[b'a', b'b']\n[b'a', b'b']\n[b'a', b'b']\n[b'a', b'b']\n"
+     "[b'a', b'b']\n[b'a', b'b']\n[b'a', b'b']\n[b'a', b'b']\n[b'a', b'b']\n")
 
     # `index`/`rindex` RAISE when the subsection is absent; `find`/`rfind`
     # answer -1. All four were one function, so both halves were wrong:
