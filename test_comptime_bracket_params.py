@@ -245,6 +245,36 @@ def test_unannotated_return_bracket_call_link_mode():
     assert ok, f"expected stdout '8\\n', got {out!r}"
 
 
+def test_dot_relative_dtype_predicate_folds_in_comptime_if():
+    """Regression for a `comptime if` in a monomorphized generic body:
+    a generic body's `comptime if dt.is_unsigned()`, once monomorphized for a
+    dot-relative DType argument (`.float64`, the spelling `_type_expr_to_ann`
+    renders a bracket argument as), must fold the condition. Before the fix
+    `comptime.eval_const` returned None for the DottedLiteral receiver, so the
+    branch was emitted at runtime and the taken-away `~Scalar[.float64](0)`
+    reached gcc. Each case must pick the branch the instantiated type selects."""
+    from mojo.middle import comptime
+    from fire_compiler import Parser, py_tokenize, ComptimeIfStmt
+    import monomorphize as mm
+    template = (
+        "def f[dt: DType]() -> Int:\n"
+        "    comptime if dt.is_unsigned():\n"
+        "        return Int(~Scalar[dt](0))\n"
+        "    elif dt.is_integral():\n"
+        "        return 7\n"
+        "    else:\n"
+        "        return 9\n"
+    )
+    cases = {'.float64': 'else', '.uint8': 'then', '.int32': ('elif', 0)}
+    for dt, want in cases.items():
+        _, concrete = mm.monomorphize_source(template, {'dt': dt})
+        fn = Parser(py_tokenize(concrete)).parse_module()[0]
+        stmt = next(s for s in fn.body if isinstance(s, ComptimeIfStmt))
+        got = comptime.resolve_if(stmt, {})
+        check(f"comptime if folds for {dt}", got == want,
+              detail=f"resolve_if -> {got!r}, expected {want!r}")
+
+
 def run_all():
     for name, fn in list(globals().items()):
         if name.startswith('test_') and callable(fn):

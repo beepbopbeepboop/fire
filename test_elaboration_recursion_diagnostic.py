@@ -241,6 +241,68 @@ def test_nested_bracketed_calls_two_levels_and_shared_callee():
     assert r.stdout.strip() == '37', r.stdout
 
 
+def test_cross_instance_custom_self_guard_is_not_this_instance():
+    # A custom-self constructor's guard belongs to the type it names. Instantiating
+    # `P[.float64, 2]` emits every method of the template, including
+    # `__init__(out self: P[.bool, 2], v: Bool)` whose guard `n == 1` folds to
+    # `2 == 1`. Evaluating it as the float64 instance's diagnostic made
+    # `std/simd.mojo` skip out of the stdlib dylib (`SIMD[.bfloat16, 2]`'s bool
+    # constructor carries exactly this guard) once DottedLiteral bracket
+    # arguments became elaborable. The build must succeed and the instance must
+    # still run.
+    src = (
+        'struct P[dt: DType, n: Int]:\n'
+        '    var x: Int\n'
+        '\n'
+        '    def __init__(out self, v: Int):\n'
+        '        self.x = v\n'
+        '\n'
+        '    def __init__(out self: P[.bool, n], v: Bool, /):\n'
+        '        comptime assert n == 1, "must be a scalar; use fill"\n'
+        '        self.x = 0\n'
+        '\n'
+        'def main():\n'
+        '    var p = P[.float64, 2](7)\n'
+        '    print(3)\n'
+    )
+    rc, out, r = _build_and_run(src)
+    assert rc == 0, 'cross-instance constructor guard failed the build:\n' + out
+    assert r is not None and r.returncode == 0, (out, None if r is None else r.stdout)
+    assert r.stdout.strip() == '3', r.stdout
+
+
+def test_inapplicable_method_constraint_does_not_fail_instantiation():
+    # A generic struct is emitted whole for a concrete instance, including
+    # methods whose `comptime assert` constraint is false for that instance —
+    # Mojo's spelling of a conditionally available method. `S[0]` therefore
+    # carries `only_positive`, whose guard folds to `0 > 0`. Mojo compiles a
+    # method lazily, so an UNCALLED inapplicable method must not fail the
+    # instance's elaboration (measured: this build failed before the fix).
+    # `std/simd.mojo` has exactly this shape — `SIMD[.bfloat16, 2]`'s
+    # `__and__`/`__or__`/`__xor__` assert an integral or bool element type —
+    # and made the module skip out of the stdlib dylib once a DottedLiteral
+    # bracket argument (`SIMD[.bfloat16, 2](...)`) became elaborable.
+    src = (
+        'struct S[t: Int]:\n'
+        '    var x: Int\n'
+        '\n'
+        '    def __init__(out self, v: Int):\n'
+        '        self.x = v\n'
+        '\n'
+        '    def only_positive(self) -> Int:\n'
+        '        comptime assert t > 0, "t must be positive"\n'
+        '        return t\n'
+        '\n'
+        'def main():\n'
+        '    var s = S[0](7)\n'
+        '    print(s.x)\n'
+    )
+    rc, out, r = _build_and_run(src)
+    assert rc == 0, 'an inapplicable method constraint failed the build:\n' + out
+    assert r is not None and r.returncode == 0, (out, None if r is None else r.stdout)
+    assert r.stdout.strip() == '7', r.stdout
+
+
 def test_generic_instance_sees_its_home_modules_imports():
     # An elaborated generic FUNCTION is its own compilation unit. It used to see none of
     # the imports of the module that wrote it, so `rand(p)` in the body below bound to
@@ -278,6 +340,8 @@ if __name__ == '__main__':
         test_concrete_unrenderable_type_arg_is_not_refused,
         test_nested_bracketed_call_in_instantiation_is_materialized,
         test_nested_bracketed_calls_two_levels_and_shared_callee,
+        test_cross_instance_custom_self_guard_is_not_this_instance,
+        test_inapplicable_method_constraint_does_not_fail_instantiation,
         test_generic_instance_sees_its_home_modules_imports,
     ]
     for t in tests:
