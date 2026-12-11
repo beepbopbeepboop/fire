@@ -343,6 +343,41 @@ conversion plus its pin). The tree-wide pin still waits on the claimed `gimple*`
 / `formal-os` / `formal-admitted` / `formal-optional` files, which other lanes
 own.
 
+### Tenth round (2026-12-10): `test_formal_sweep.py` (suite `formal-sweep`)
+
+Landed:
+
+* `test_formal_sweep.py`: its 3 run sites now go through
+  `exec_budget.run_captured` at the default `RUN_CPU_BUDGET_S`: the `codesign`
+  and image run in `TestDyldProbe._runs`, and the image run in
+  `TestLibSystemBindSpelling._runs` (the `arch -x86_64` path included). Its
+  `fire.py build` compiles keep `COMPILE_TIMEOUT_S`. The `RUN_TIMEOUT_S` import
+  is gone (no importer used it).
+* Pin `TestRunsAreCpuBounded.test_every_run_is_cpu_bounded`, a new `TestCase`
+  with no build, so it runs in `formal-sweep` as a plain unit test. The walk is
+  the shared `wall_timeout_lines`, exempting `NON_RUN_BUDGET_NAMES` and the two
+  SIGTERM waits (`SIGTERM_DRAIN_S`, `SIGTERM_REAP_S`), which bound a
+  `communicate()` on a memcap wrapper already signalled, not a run. HEAD's file
+  reports `[619, 621, 2998]` as run sites (FAIL); this tree reports `[]`
+  (PASS).
+
+Measured (quick, `memslot --gb 8`):
+
+* `TestRunsAreCpuBounded`: OK, 1 test.
+* `TestDyldProbe` + `TestLibSystemBindSpelling` (the two classes that run the
+  converted sites): 21 run, 3 FAIL + 1 ERROR. The same four names fail with
+  the same messages on HEAD's file (run as a copy, then deleted), so they are
+  pre-existing, not from the conversion. They are dyld-probe verdicts, not run
+  timeouts: `Symbol not found` absent from an empty stderr, and
+  `__DefaultRuneLocale` not reported as unresolved. Not filed here; the
+  formal-sweep lane owns them.
+* Census: `python3 exec_budget.py --census --run-budget` is now **328 run-budget
+  sites in 155 files** (was 331 in 156).
+
+Next step, unchanged: the tree-wide pin still waits on the claimed `gimple*` /
+`formal-os` / `formal-admitted` / `formal-optional` files. The largest unclaimed
+rows left are the 2s and 1s in the `--census --run-budget` list.
+
 ## Done when
 
 The pin in `test_gimple_async_runner.py` generalises: a tree-wide version of
