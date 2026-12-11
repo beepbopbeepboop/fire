@@ -5918,7 +5918,8 @@ def _cpx_call_member(gen, e) -> Ex:
     # `member` -- exactly as a typed receiver lowers (`Owner_member(...)`).
     # Two or more owners are refused with the reason named, and so is an
     # owner whose method is a generator/async method (it needs coroutine
-    # construction, which an untyped receiver cannot supply). Never a 0.
+    # construction, which an untyped receiver cannot supply). NO owner in
+    # this unit dispatches at run time (below). Never a 0.
     if (isinstance(e.func.obj, gimple_ctypes.IdentExpr)
             and e.func.obj.name in (getattr(gen, '_cpp_param_names', None) or ())
             and gen._cpp_declared is not None
@@ -5963,6 +5964,80 @@ def _cpx_call_member(gen, e) -> Ex:
                 return _cpp_call_ex(_u_sym, list(_u_args))   # a staticmethod takes no receiver
             _u_recv = f"({_u_owner} *)(intptr_t)({gen._cpp_expr(e.func.obj)})"
             return _cpp_call_ex(_u_sym, [_u_recv] + list(_u_args))
+        if not _u_owners:
+            # No compiled class in this unit defines `member`: the receiver's
+            # class is another unit's, or a run-time class, so there is no
+            # owner symbol to call and the opaque-scalar stub below would
+            # answer a silent 0. Dispatch at run time exactly as the ordinary
+            # GIMPLE path does for the same shape (`def plain(h): return
+            # h.make(True)` lowers to a getattr + `mojo_maybe_bound_call_N`;
+            # emit_methods._lmc_dyn_object_call): `mojo_getattr_any` is that
+            # lookup's cross-unit spelling -- every unit registers its per-tag
+            # dispatcher with the runtime, and a method arm answers with a
+            # `MojoBoundMethod *` binding this receiver (`mojo_getattr_any`'s
+            # own docstring, and its use for a member read off a word above) --
+            # and `mojo_maybe_bound_call_N` re-supplies the bound receiver. A
+            # word that is no object raises the AttributeError CPython raises,
+            # never a null manager. Shapes that helper cannot carry are
+            # refused with the reason named rather than lowered to a wrong
+            # call: keyword arguments (the `_kw_` twin threads a dict only to
+            # a variadic callee; an ordinary method would silently lose the
+            # binding), `*`/`**` spreads (no static arity for the helper), more
+            # than 8 positional arguments (the helper family's ceiling -- the
+            # ordinary path's own gate), and a statically-double argument
+            # (it would travel truncated to int64_t).
+            _u_what = f"`{e.func.obj.name}.{e.func.member}(...)`"
+            if getattr(e, 'kwargs', None):
+                raise gimple_exprtypes._UnsupportedGeneratorShape(
+                    f"{_u_what}: the receiver is an untyped parameter with no "
+                    f"compiled owner defining `{e.func.member}`, and run-time "
+                    "dynamic dispatch cannot bind keyword arguments to an "
+                    "ordinary method by name; refused rather than lowered "
+                    "to a null object")
+            if len(e.args) > 8:
+                raise gimple_exprtypes._UnsupportedGeneratorShape(
+                    f"{_u_what}: the receiver is an untyped parameter with no "
+                    f"compiled owner defining `{e.func.member}`, and run-time "
+                    f"dynamic dispatch carries at most 8 positional arguments "
+                    f"({len(e.args)} given); refused rather than lowered to "
+                    "a null object")
+            _u_dyn_args = []
+            for _u_a in e.args:
+                if (isinstance(_u_a, gimple_ctypes.UnaryOp)
+                        and _u_a.op in ('*', '**')):
+                    raise gimple_exprtypes._UnsupportedGeneratorShape(
+                        f"{_u_what}: the receiver is an untyped parameter "
+                        f"with no compiled owner defining `{e.func.member}`, "
+                        "and run-time dynamic dispatch cannot carry a "
+                        "`*`/`**` spread (no static arity); refused rather "
+                        "than lowered to a null object")
+                _u_act = _cpp_receiver_ctype(gen, _u_a)
+                if _u_act is None:
+                    _u_act = _cpp_expr_static_ctype(gen, _u_a)
+                if (gimple_ctypes.TypeLattice.is_double(_u_act)
+                        or gimple_ctypes.TypeLattice.is_c_float(_u_act)
+                        or isinstance(_u_a, gimple_ctypes.FloatLiteral)
+                        or (isinstance(_u_a, gimple_ctypes.UnaryOp)
+                            and isinstance(_u_a.operand,
+                                           gimple_ctypes.FloatLiteral))):
+                    raise gimple_exprtypes._UnsupportedGeneratorShape(
+                        f"{_u_what}: the receiver is an untyped parameter "
+                        f"with no compiled owner defining `{e.func.member}`, "
+                        "and run-time dynamic dispatch carries its arguments "
+                        "as int64_t words, so a double argument would arrive "
+                        "truncated; refused rather than lowered to a null "
+                        "object")
+                _u_atxt = ('0' if isinstance(_u_a, gimple_ctypes.NoneLiteral)
+                           else gen._cpp_expr(_u_a))
+                _u_dyn_args.append(f"(int64_t)(intptr_t)({_u_atxt})")
+            _u_fn = _cpp_call_ex('mojo_getattr_any', [
+                f"(void *)(intptr_t)({gen._cpp_expr(e.func.obj)})",
+                f'(char *)"{e.func.member}"'])
+            return _cpp_call_ex(
+                f'mojo_maybe_bound_call_{len(_u_dyn_args)}',
+                [_cpp_cast_ex('void *',
+                              _cpp_cast_ex('intptr_t', _paren_ex(_u_fn)))]
+                + _u_dyn_args)
     # A member call on a DECLARED local whose ctype is a plain
     # scalar (`root_logger = logging.getLogger()` — the module-
     # call elision already typed `root_logger` int64_t and
