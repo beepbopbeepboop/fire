@@ -65,3 +65,28 @@ It fails (not skips) when `SELFHOST_OUT` is unset.
   it in this doc's Status rather than widening the fix.
 - Re-read `test_gimple_list_repr_precedence.py` first: its precedence cases are the
   contract `_list_repr_fn`'s branch order must keep.
+
+## Status
+
+**2026-12-10, partial (reference-path half landed; self-host acceptance NOT run).**
+
+Landed in `mojo/backend_gimple/emit_exprs.py::_lower_tuple_literal`:
+- The three `_RuntimeKinded` placeholder arms (box-word, `None`-literal, not-provably-int)
+  are each paired with `gen._word_mark_runtime_kinded(t)`, the open-coded pairing
+  `emit_resolve.py` already uses (part 1's helper has not landed, so no helper was added).
+- The read-side marker condition now has the list twin's `'n' in _tkinds` arm, so a
+  homogeneous `None`-bearing tuple is marked for unindexed reads.
+
+Quick test: `test_gimple_list_repr_precedence.py` cases (e) and (f) (reference path).
+They fail on the pre-fix tree (verified by reverse-applying the patch) and pass now.
+`repr((True, 2.5))` is unchanged: it still routes via the first branch.
+
+Not done:
+- The done-when test `test_gir_selfhost_worklist_part4_part2.py` (added here) needs a
+  self-host build and `SELFHOST_OUT`. Not run. Integrator: build with
+  `python3 tools/selfhost_probe.py build <dir>`, then
+  `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part4_part2.py`.
+  Until it passes, this doc stays; do not delete it on the reference-path test alone.
+- Known residue to check at that run: `str(make_pair(3, "x"))` (returned tuple) may still
+  differ; per the Notes that is the return-side publish (`gen._return_value_slot_kinds`),
+  not this part.

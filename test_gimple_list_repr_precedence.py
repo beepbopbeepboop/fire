@@ -29,6 +29,7 @@ import types
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import gimple_codegen as G
 from gimple_codegen import compile_to_gimple
 from mojo.backend_gimple import emit_infra
 
@@ -121,9 +122,51 @@ def test_reference_routes_last_print_through_kinds():
         "(d) the pre-append print(nums) lost its uniform int helper")
 
 
+
+def _tuple_repr_temp(src):
+    """Compile `print(repr(<tuple literal>))` and return (c_text, gen, temp):
+    `temp` is the MojoList temp the reference's repr call names."""
+    c_src, gen = G._run_pipeline(src, do_imports=False, filename='', auto_gpu=False)
+    names = re.findall(r'mojo_repr_list_kinds \((\w+), ', c_src)
+    assert len(names) == 1, f"expected one mojo_repr_list_kinds call, got {names}"
+    return c_src, gen, names[0]
+
+
+def test_tuple_none_literal_carries_runtime_kinded_mark():
+    """(e) A tuple literal spelling out `None` is marked runtime-kinded on the
+    reference path, so the self-hosted compiler (whose `_RuntimeKinded`
+    isinstance answers False) still reaches the kinds branch through
+    `_word_is_runtime_kinded` — the tuple twin of the list fix in
+    emit_resolve.py. Before the fix the tuple temp carried only the
+    slot-kinds row, so this was False."""
+    _c, gen, t = _tuple_repr_temp('print(repr((None,)))\n')
+    assert gen._word_is_runtime_kinded(t), (
+        f"(e) tuple (None,) temp {t} is not runtime-kinded; the compiled "
+        "compiler would fall through to _mojo_repr_list")
+
+
+def test_tuple_none_literal_routes_to_kinds_helper_without_isinstance():
+    """(f) With the `_RuntimeKinded` isinstance answering False (the compiled
+    path), `_list_repr_fn` still picks `mojo_repr_list_kinds` for `(None,)`."""
+    _c, gen, t = _tuple_repr_temp('print(repr((None,)))\n')
+    blind = types.SimpleNamespace(
+        _struct_slot_kinds={},
+        _elem_types={},
+        _nested_elem_types={},
+        _tuple_slot_types={},
+        _word_has_slot_kinds=gen._word_has_slot_kinds,
+        _word_is_runtime_kinded=gen._word_is_runtime_kinded,
+    )
+    got = emit_infra._list_repr_fn(blind, t)
+    assert got == 'mojo_repr_list_kinds', (
+        f"(f) (None,) routes to {got} once the isinstance tag is gone")
+
+
 if __name__ == '__main__':
     test_recorded_kinds_beat_nested_elem_guess()
     test_static_nested_branch_survives_without_kinds()
     test_absent_nested_key_is_not_a_value()
     test_reference_routes_last_print_through_kinds()
+    test_tuple_none_literal_carries_runtime_kinded_mark()
+    test_tuple_none_literal_routes_to_kinds_helper_without_isinstance()
     print("PASS: list repr precedence")
