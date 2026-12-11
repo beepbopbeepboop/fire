@@ -2334,7 +2334,7 @@ def _lower_factory_call(gen, node: gimple_ctypes.CallExpr, rec: dict) -> tuple[s
                     _arg_node = _a_list[0]
             _cont_t, _cont_v = gen.lower_expr(_arg_node)
             _cont_t = gen._get_actual_type(_cont_t, _cont_v)
-            _cont_arg = _arg_node
+            _cont_arg_h = [_arg_node]
             if _ainf['kind'] == 'set':
                 # the same insertion-order materialization the return-
                 # value subpath feeds (`mojo_set_to_list`)
@@ -2342,7 +2342,7 @@ def _lower_factory_call(gen, node: gimple_ctypes.CallExpr, rec: dict) -> tuple[s
                     return None
                 _set_list = gen._call_expr('MojoList *', 'mojo_set_to_list',
                                            [('MojoSet *', _cont_v)])
-                _cont_arg = gimple_ctypes.IdentExpr(name=_set_list)
+                _cont_arg_h[0] = gimple_ctypes.IdentExpr(name=_set_list)
                 _cont_t = 'MojoList *'
             if _ainf['kind'] == 'factory':
                 # a NESTED factory argument: its wrapper pointer IS the
@@ -2363,7 +2363,7 @@ def _lower_factory_call(gen, node: gimple_ctypes.CallExpr, rec: dict) -> tuple[s
                     return None
                 _zero = gimple_ctypes.IntLiteral(value=0)
                 _it, _inner_v = gen._lower_struct_constructor(
-                    _ainf['inner_mangled'], [_cont_arg, _zero])
+                    _ainf['inner_mangled'], [_cont_arg_h[0], _zero])
                 _inner_t = f"{_ainf['inner_mangled']} *"
             else:
                 # borrowed inner: `_ListIter(0, l.unsafe_ptr(), l._len)` —
@@ -2411,13 +2411,13 @@ def _lower_factory_call(gen, node: gimple_ctypes.CallExpr, rec: dict) -> tuple[s
                     _arg_node = _a_list[0]
             _cont_t, _cont_v = gen.lower_expr(_arg_node)
             _cont_t = gen._get_actual_type(_cont_t, _cont_v)
-            _cont_arg = _arg_node
+            _cont_arg_h = [_arg_node]
             if _ainf['kind'] == 'set':
                 if not gimple_ctypes.TypeLattice.is_set(_cont_t):
                     return None
                 _set_list = gen._call_expr('MojoList *', 'mojo_set_to_list',
                                            [('MojoSet *', _cont_v)])
-                _cont_arg = gimple_ctypes.IdentExpr(name=_set_list)
+                _cont_arg_h[0] = gimple_ctypes.IdentExpr(name=_set_list)
             if _ainf['kind'] == 'factory':
                 # a NESTED factory argument: its wrapper pointer IS the inner
                 _inner_v = _cont_v
@@ -2463,7 +2463,7 @@ def _lower_factory_call(gen, node: gimple_ctypes.CallExpr, rec: dict) -> tuple[s
                     return None
                 _zero = gimple_ctypes.IntLiteral(value=0)
                 _it, _inner_v = gen._lower_struct_constructor(
-                    _ainf['inner_mangled'], [_cont_arg, _zero])
+                    _ainf['inner_mangled'], [_cont_arg_h[0], _zero])
             else:
                 if not gimple_ctypes.TypeLattice.is_list(_cont_t):
                     return None
@@ -2499,11 +2499,11 @@ def _lower_factory_call(gen, node: gimple_ctypes.CallExpr, rec: dict) -> tuple[s
             return None
         cont_v = gen._cast('MojoList *', _box_v)
         cont_t = 'MojoList *'
-        _cont_arg = _recv
+        _cont_arg_h = [_recv]
     else:
         cont_t, cont_v = gen.lower_expr(node.args[0])
         cont_t = gen._get_actual_type(cont_t, cont_v)
-        _cont_arg = node.args[0]
+        _cont_arg_h = [node.args[0]]
     if rec['kind'] == 'set':
         # A set container is a list container via the runtime's insertion-
         # order materialization (`mojo_set_to_list` — the same order the
@@ -2515,7 +2515,7 @@ def _lower_factory_call(gen, node: gimple_ctypes.CallExpr, rec: dict) -> tuple[s
             return None
         _set_list = gen._call_expr('MojoList *', 'mojo_set_to_list',
                                    [('MojoSet *', cont_v)])
-        _cont_arg = gimple_ctypes.IdentExpr(name=_set_list)
+        _cont_arg_h[0] = gimple_ctypes.IdentExpr(name=_set_list)
     if rec['kind'] == 'factory':
         inner_v, inner_t = cont_v, cont_t
     elif rec['kind'] == 'struct-fn':
@@ -2580,7 +2580,7 @@ def _lower_factory_call(gen, node: gimple_ctypes.CallExpr, rec: dict) -> tuple[s
                 return None
             _zero = gimple_ctypes.IntLiteral(value=0)
             _it, inner_v = gen._lower_struct_constructor(
-                rec['inner_mangled'], [_cont_arg, _zero])
+                rec['inner_mangled'], [_cont_arg_h[0], _zero])
         else:
             # Borrowed iterator: `List.__iter__(ref self)` returns
             # `_ListIter(0, self.unsafe_ptr(), self._len)`; `unsafe_ptr()` is

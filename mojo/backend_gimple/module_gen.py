@@ -1912,7 +1912,7 @@ def _repr_cluster_reachable(parts: list[str]) -> bool:
     """
     text: list[str] = []
     for part in parts:
-        if part in REPR_CLUSTER_DECLS:
+        if _kind_seen(REPR_CLUSTER_DECLS, part):
             continue
         if part.startswith(REPR_CLUSTER_DEFS_HEAD):
             continue
@@ -2131,7 +2131,7 @@ def _drop_unreachable_repr_cluster(parts: list[str]) -> list[str]:
         return parts
     out: list[str] = []
     for part in parts:
-        if part in REPR_CLUSTER_DECLS:
+        if _kind_seen(REPR_CLUSTER_DECLS, part):
             continue
         if part.startswith(REPR_CLUSTER_DEFS_HEAD):
             continue
@@ -4577,8 +4577,10 @@ def _ctor_param_evidence(gen, struct_name, param, xf_own) -> str:
 
 def _gmi_collect_self_reads(_method_names: set, body, found: dict) -> None:
     """Hoisted out of `gen_module_impl` — see `_gmi_collect_self_assigns`."""
-    _key = (id(body) * 2 + 1, str(_method_names) if isinstance(_method_names, set) else str(_method_names))
-    _hit = self_assign_memo_get((_key, 'reads'))
+    # One string key, same reason as `_gmi_collect_self_assigns`: a tuple key
+    # is lowered self-hosted as an integer lookup on the tuple's address.
+    _key: str = 'reads:' + str(id(body)) + ':' + str(_method_names)
+    _hit = self_assign_memo_get(_key)
     if _hit is not None:
         for fn in _hit:
             if fn not in found and fn not in _method_names and fn not in _PSEUDO_DUNDER_ATTRS:
@@ -4591,7 +4593,7 @@ def _gmi_collect_self_reads(_method_names: set, body, found: dict) -> None:
                 and fn not in _PSEUDO_DUNDER_ATTRS):
             _reads.append(fn)
             found[fn] = _UNKNOWN_FIELD_CTYPE
-    self_assign_memo_set((_key, 'reads'), _reads)
+    self_assign_memo_set(_key, _reads)
 
 
 

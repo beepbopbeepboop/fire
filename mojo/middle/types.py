@@ -3626,38 +3626,59 @@ def _used_idents_generic(node) -> set[str]:
         out |= _used_idents_node(getattr(node, f.name, None))
     return out
 
+def _exc_parent_of(name: str) -> str:
+    """The builtin parent of exception `name`, or '' at a root. An explicit
+    membership test: `.get(name, '')` on a miss is a truthy box in the compiled
+    compiler, so `while anc:` kept walking past the root and put a garbage name
+    in every ancestor's descendant set."""
+    if name in _BUILTIN_EXC_PARENT:
+        return _as_str(_BUILTIN_EXC_PARENT[name])
+    return ''
+
+
+def _exc_desc_add(descendants: dict, key: str, val: str) -> None:
+    """Add `val` to `key`'s descendant LIST, de-duplicated by TEXT. Lists of typed-`str` compares,
+    not sets of names: the names are built at run time, and the compiled compiler's set
+    membership/`add` and untyped `==` compare ADDRESSES, so a set silently kept duplicates
+    and dropped members (flow/13's tag chain lost UnicodeError and its subclasses)."""
+    if key not in descendants:
+        descendants[key] = [key]
+    _cur: list[str] = descendants[key]
+    for _i in range(len(_cur)):
+        if _cur[_i] == val:
+            return
+    _cur.append(val)
+
+
 def _compute_exc_descendants(all_struct_defs: list) -> dict:
-    """For each struct name, the sorted list of all struct names that
-    transitively inherit from it (including itself) — used so a compiled
-    `except BaseError:` handler matches any raised subclass of BaseError, not
-    just an exact type-tag match (see _gen_stmt_TryStmt's typed-dispatch loop).
+    """For each struct name, the LIST of all struct names that transitively
+    inherit from it (including itself) — used so a compiled `except
+    BaseError:` handler matches any raised subclass of BaseError, not just
+    an exact type-tag match (see _gen_stmt_TryStmt's typed-dispatch loop).
     The interpreter gets the equivalent behavior by walking a MojoClass's
     `.bases` chain at catch time (myinterpreter.py's _matches_exc_type);
     the compiled path has no such runtime walk available (dispatch is
     static int comparisons against a fixed tag), so this precomputes the
-    same answer once, at compile time, instead.
-
-    Values are LISTS, deduplicated on insert and sorted at the end, never
-    sets: every reader iterates them, and the self-hosted binary has lowered
-    an empty set to NULL and `sorted()` on it to a crash in `mojo_set_sorted`
-    on the typed-except path. Plain loops, not comprehensions: this function
-    is self-compiled."""
-    by_name = {s.name: s for s in all_struct_defs if isinstance(s, StructDef)}
+    same answer once, at compile time, instead. Plain loops and lists, not
+    comprehensions and sets: this function is self-compiled."""
+    by_name = {}
+    for s in all_struct_defs:
+        if isinstance(s, StructDef):
+            by_name[_as_str(s.name)] = s
     descendants = {}
     for name in by_name:
         descendants[name] = [name]
-    for name, s in by_name.items():
+    for name in by_name:
+        s = by_name[name]
         stack = list(getattr(s, 'bases', None) or [])
-        seen = []
+        seen: list[str] = []
         while stack:
-            base_name = stack.pop()
-            if base_name in seen:
+            base_name = _as_str(stack.pop())
+            if _exc_name_listed(seen, base_name):
                 continue
             seen.append(base_name)
             if base_name in by_name:
-                row = descendants.setdefault(base_name, [base_name])
-                if name not in row:
-                    row.append(name)
+                _exc_desc_add(descendants, base_name, name)
                 stack.extend(getattr(by_name[base_name], 'bases', None) or [])
     # The BUILTIN exception hierarchy: `except OSError:` must catch a raised
     # `FileNotFoundError` (the runtime raises one for a missing path), and
@@ -3666,31 +3687,33 @@ def _compute_exc_descendants(all_struct_defs: list) -> dict:
     # here -- and a user class deriving from a builtin joins its base's list
     # and every ancestor's.
     for child in _BUILTIN_EXC_PARENT:
-        anc = _BUILTIN_EXC_PARENT[child]
+        anc = _exc_parent_of(child)
         while anc:
             if anc not in by_name:
-                row = descendants.setdefault(anc, [anc])
-                if child not in row:
-                    row.append(child)
-            anc = _BUILTIN_EXC_PARENT.get(anc, '')
-    for name, s in by_name.items():
+                _exc_desc_add(descendants, anc, child)
+            anc = _exc_parent_of(anc)
+    for name in by_name:
+        s = by_name[name]
         stack = list(getattr(s, 'bases', None) or [])
-        seen = []
+        seen: list[str] = []
         while stack:
-            base_name = stack.pop()
-            if base_name in seen:
+            base_name = _as_str(stack.pop())
+            if _exc_name_listed(seen, base_name):
                 continue
             seen.append(base_name)
             anc = base_name
             while anc and anc in _BUILTIN_EXC_PARENT_OR_ROOT:
                 if anc not in by_name:
-                    row = descendants.setdefault(anc, [anc])
-                    if name not in row:
-                        row.append(name)
-                anc = _BUILTIN_EXC_PARENT.get(anc, '')
-    for key in descendants:
-        descendants[key] = sorted(descendants[key])
+                    _exc_desc_add(descendants, anc, name)
+                anc = _exc_parent_of(anc)
     return descendants
+
+
+def _exc_name_listed(names: list[str], name: str) -> bool:
+    for _i in range(len(names)):
+        if names[_i] == name:
+            return True
+    return False
 
 # child -> parent for the builtin exceptions whose parent a compiled `except`
 # is likely to name.
@@ -3710,7 +3733,10 @@ _BUILTIN_EXC_PARENT = {
     'ZeroDivisionError': 'ArithmeticError', 'OverflowError': 'ArithmeticError',
     'FloatingPointError': 'ArithmeticError',
 }
-_BUILTIN_EXC_PARENT_OR_ROOT = set(_BUILTIN_EXC_PARENT) | {'OSError', 'LookupError', 'ArithmeticError'}
+# A dict keyed by name (membership by hash of the text), not a set of strings.
+_BUILTIN_EXC_PARENT_OR_ROOT = {'OSError': 1, 'LookupError': 1, 'ArithmeticError': 1}
+for _k in _BUILTIN_EXC_PARENT:
+    _BUILTIN_EXC_PARENT_OR_ROOT[_k] = 1
 
 def _unpack_target_leaf_names(target: str) -> list:
     """Flatten a tuple-unpack target string (`'(a, b)'`,

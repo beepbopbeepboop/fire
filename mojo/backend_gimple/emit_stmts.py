@@ -8833,7 +8833,10 @@ def _gen_stmt_TryStmt(gen, node: gimple_ctypes.TryStmt):
             # for every typed `except` handler.
             descendant_list = []
             for _hn in gen._handler_exc_all_names(h):
-                for _dn in gen._exc_descendants.get(_hn, [_hn]):
+                _dl = [_hn]
+                if _hn in gen._exc_descendants:
+                    _dl = gen._exc_descendants[_hn]
+                for _dn in _dl:
                     _dn = _as_str(_dn)
                     if _dn not in descendant_list:
                         descendant_list.append(_dn)
