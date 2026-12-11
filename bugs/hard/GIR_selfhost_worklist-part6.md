@@ -1,3 +1,5 @@
+SPLIT: GIR_selfhost_worklist-part6-part1, GIR_selfhost_worklist-part6-part2
+
 # GIR self-host worklist part 6: `!a` conversion dropped on a literal f-string
 
 Split from `GIR_selfhost_worklist` (hard). In a literal f-string, the `!a` conversion is dropped
