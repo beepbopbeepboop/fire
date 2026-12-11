@@ -38,3 +38,4 @@ deleted in the same commit, as for any bug.
 | `CODEGEN_contextlib_exit_wrapper_captured_callback-part5.md` | see doc | workers |
 | `GIR_selfhost_worklist-part2.md` | see doc | workers |
 | `GIR_selfhost_worklist-part4.md` | see doc | workers |
+| `GIR_selfhost_worklist-part8.md` | see doc | workers |
