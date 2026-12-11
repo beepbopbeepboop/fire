@@ -2,8 +2,8 @@
 must read conditions through the int tri-state, never `_eval_const_bool`'s
 `bool | None`. Compiled, that spelling collapses UNKNOWN into False, so an
 undecidable `if` would silently take its else arm (the same hazard
-`_flatten_resolved_conditionals` already moved off; see
-bugs/CODEGEN_cpp_short_circuit_bool_collapses_unknown.md).
+`_flatten_resolved_conditionals` already moved off; the `.cpp` IfStmt
+pass was the last caller of the `bool | None` spelling).
 
 Two checks:
   1. Structural: the leaf of `_cpp_short_circuit_bool` routes through
