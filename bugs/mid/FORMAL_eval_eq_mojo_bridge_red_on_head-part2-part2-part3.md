@@ -1,7 +1,7 @@
 # FORMAL: register `bigbody_proof` in `PROOF_MEMORY_MB` per the ceiling policy (part 2-part2 of 3, registration)
 
 Part of the split of `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2.md`.
-Depends on `bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part2.md`
+Depends on `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part2.md`
 (the `bigbody_proof` record must exist).
 
 ## Goal
@@ -59,7 +59,7 @@ Not done, blocked on upstream parts:
 2. The frame-carry shrink (the nested-walk per-block frame carries, planned in
    commits `75c712b77`..`438e439fa`) has not landed; it has no doc at a `bugs/`
    path now.
-3. `bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part2.md` has not
+3. `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part2.md` has not
    landed: no `bigbody_proof` record. Its measurement is one heavy Lean run
    (`python3 tools/measure_proof_peaks.py bigbody_proof`) for the integrator,
    not a light worker.

@@ -33,4 +33,4 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 ## Status
 - 2026-12-11 04:41:24: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-10; 5 commit(s) ahead of master, 348 behind it; task started 2026-12-11 04:28:53)
   Branch: work/bug-formal-eval-eq-mojo-bridge-red-on-he-4
-  Conflicting files: bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3.md
+  Conflicting files: bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3.md

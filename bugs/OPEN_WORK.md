@@ -63,8 +63,8 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3.md` | `bug-formal-eval-eq-mojo-bridge-red-on-he-4` | register `bigbody_proof` in `PROOF_MEMORY_MB` per the ceiling policy (part 2-part2 of 3, registration) |
-| `bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part2.md` | **unclaimed** | record the `bigbody_proof` peak with its text fingerprint (part 2-part2 of 3, measurement) |
+| `bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3.md` | `bug-formal-eval-eq-mojo-bridge-red-on-he-4` | register `bigbody_proof` in `PROOF_MEMORY_MB` per the ceiling policy (part 2-part2 of 3, registration) |
+| `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part2.md` | **unclaimed** | record the `bigbody_proof` peak with its text fingerprint (part 2-part2 of 3, measurement) |
 
 ### `formal/build` — 5 documents, 1 claimed
 
@@ -80,7 +80,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/mid/FORMAL_x86_endtoend_list_literal_index_free_variables-part1.md` | `bug-formal-x86-endtoend-list-literal-ind-3` | FORMAL x86 endtoend list_literal_index: measure the whole generated file and record the verdict |
+| `bugs/hard/FORMAL_x86_endtoend_list_literal_index_free_variables-part1.md` | `bug-formal-x86-endtoend-list-literal-ind-3` | FORMAL x86 endtoend list_literal_index: measure the whole generated file and record the verdict |
 | `bugs/mid/FORMAL_x86_endtoend_list_literal_index_free_variables-part2.md` | `bug-formal-x86-endtoend-list-literal-ind-4` | FORMAL x86 endtoend list_literal_index: decide its PROOF_MEMORY_MB entry from the part-1 record |
 | `bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part2.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling: re-measure list_literal_index and enter it in PROOF_MEMORY_MB if it fits |
 | `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2.md` | **unclaimed** | `bigbody_proof` has no measured peak or ceiling entry; record and register it (part 2 of 3) |
