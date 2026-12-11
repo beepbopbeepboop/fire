@@ -1373,6 +1373,19 @@ def _note_global_store_types(gen, tname: str, vtype: str, v: str,
                 gen._nested_elem_types[tname] = gen._nested_elem_types[v]
     if v in gen._actual_types:
         gen._actual_types[tname] = gen._actual_types[v]
+    # ...and a TUPLE value's per-slot record. A module-level `t = ({...}, 3)`
+    # is lowered as a tuple temp `v`, and the global's field is then a boxed
+    # word; without this carry the name has no slot kinds, so `a, b = t`,
+    # `t[0]` and `f(*t)` read the dict slot as a plain word and print its
+    # ADDRESS (or pack it wrongly). The store REPLACES the global's value, so
+    # a store whose value carries no record must clear the name's old one
+    # rather than leave the previous tuple's slots describing this value.
+    # Same rule the read-back arm in `_lower_IdentExpr` follows.
+    for _tbl in (gen._tuple_slot_types, gen._tuple_slot_tagged):
+        if v in _tbl:
+            _tbl[tname] = _tbl[v]
+        else:
+            _tbl.pop(tname, None)
     # …and the container KIND itself, which the two arms above do not cover
     # because they are about the value's ELEMENT / VALUE type and a `|` result
     # may have neither: `_dict_union_val_type` propagates only an AGREEMENT
@@ -1993,6 +2006,15 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                 # of reading pointers as int64_t decimals.
                 et, ev = gen._tuple_elem_value(vtype, v, i)
                 gen._assign_target(tgt, et, ev)
+                # A module-scope target is a globals-struct field (declared as a
+                # boxed word whatever the slot holds), so the slot's kind has to
+                # be carried onto the NAME exactly as a plain store carries it
+                # (`_note_global_store_types`), or the read of the name prints
+                # the dict's address. Same scope test as `_gen_stmt_AssignStmt`'s
+                # module-scope arm.
+                if (isinstance(tgt, gimple_ctypes.IdentExpr) and gen._in_toplevel_gen
+                        and _as_str(tgt.name) in gen._global_var_types):
+                    _note_global_store_types(gen, _as_str(tgt.name), et, ev)
                 # Stage 5c: a slot that held a closure whose lifted body
                 # returns a scalar beside None (`_return_slot_tagged`) makes
                 # the unpacked NAME a tagged callable, so a later `pop_a()`

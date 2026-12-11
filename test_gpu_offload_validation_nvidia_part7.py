@@ -34,12 +34,9 @@ MEMSLOT = os.path.join(HERE, 'tools', 'memslot.py')
 # A COMPILE, so a wall budget on purpose.
 BUILD_TIMEOUT = 1800
 # The WALL BACKSTOP for a probe run -- not its wedge detector, which is
-# `run_captured`'s CPU bound. Kept at the 120 s this file has always used
-# because this row is red on HEAD for a HOST reason: ASan's symbolizer blocks
-# in `atos -i -p <pid>` on this machine (bugs/GATE_asan_atos_symbolizer_hangs.md)
-# and a 0-CPU blocked child is reaped by the backstop, never by the CPU bound.
-# Leaving it at `exec_budget.RUN_WALL_BACKSTOP_S` (1500 s) would keep the row
-# red and make it 12x more expensive to run for a known answer.
+# `run_captured`'s CPU bound. A probe that finishes does so in seconds, so 120 s
+# is generous; a wedged child that burns no CPU (the failure mode this backstop
+# exists for) is reaped by it, not by the CPU bound.
 RUN_BACKSTOP_S = 120
 
 PROBE = '''def step_b(p: UnsafePointer[Int], i: Int):

@@ -1482,6 +1482,13 @@ def _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_fields, _imp_hom
         gen._dict_key_types[t] = gen._dict_key_types[name]
     if name in gen._dict_nested_val_types:
         gen._dict_nested_val_types[t] = gen._dict_nested_val_types[name]
+    # ...and a tuple global's per-slot record, which `_note_global_store_types`
+    # carried onto the global's NAME at the store. Without the copy a read of
+    # the global mints a temp with no slot kinds, and the destructure / index /
+    # spread of it treat a dict slot as a plain word.
+    for _tbl in (gen._tuple_slot_types, gen._tuple_slot_tagged):
+        if name in _tbl:
+            _tbl[t] = _tbl[name]
     # Same for the list element type of a boxed MojoList * global:
     # without it, print()/repr() of a read-back list temp can't pick
     # the double-aware repr (see _list_repr_fn) — found via
@@ -8687,9 +8694,7 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
         # NAMES: a boxed operand's facts travel with the name, and a cast
         # temp starts empty.
         if ginf.fold_kinds_may_mix(gen, _a, _b):
-            gen._word_mark_slot_kinds(_t)
-            gen._struct_slot_kinds[_t] = ginf._RuntimeKinded(['int', 'str'])
-            gen._word_mark_runtime_kinded(_t)
+            ginf.mark_runtime_kinded_container(gen, _t)
 
     # A list local may be boxed as int64_t (the slice pre-pass hint is the
     # machine word when the sliced object's type isn't yet known); _actual_types
@@ -8967,6 +8972,9 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
         lv_local = gen._ensure_local(lt, lv)
         rv64 = gen._to_int64(rt, rv)
         gen._rt_into(t, 'mojo_cstr_repeat', [lv_local, f"{rv64}"])
+        # `mojo_cstr_repeat` copies its receiver into a new string and keeps
+        # nothing of it, so a fresh receiver (`s[0:1] * 3`) is dead here.
+        ginf.free_fresh_read_operand(gen, left_node, 'char *', lv)
         return 'char *', t
 
     # int * char * → string repetition (flipped order)
@@ -8975,6 +8983,8 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
         rv_local = gen._ensure_local(rt, rv)
         lv64 = gen._to_int64(lt, lv)
         gen._rt_into(t, 'mojo_cstr_repeat', [rv_local, f"{lv64}"])
+        # Flipped order: the fresh operand is the right-hand string.
+        ginf.free_fresh_read_operand(gen, right_node, 'char *', rv)
         return 'char *', t
 
     # bare `char` * int → string repetition, e.g. `c * 3` where c is a
@@ -9009,7 +9019,17 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     # MojoList * * int → list repetition (e.g., [0] * n)
     if op == '*' and gimple_ctypes.TypeLattice.is_list(lt) and (gimple_ctypes.TypeLattice.is_int_word(rt) or gimple_ctypes.TypeLattice.is_uword(rt)):
         cnt = gen._cast('int64_t', f"{rv}")
+        # Freshness is decided BEFORE the repeat is emitted, on the operand the
+        # repeat actually reads (`lv`). `mojo_list_repeat` copies the operand's
+        # ELEMENTS into a new list and keeps neither its shell nor its slot
+        # buffer, so a fresh operand (`xs[0:2] * 3`) is dead once it returns and
+        # its shell is freed right after the call. An operand that OWNS its
+        # element strings (`s.split(",") * 3`) is never freed here: the result
+        # shares those strings, and the owned-strings free would release them.
+        _free_op = gen._is_fresh_container_operand(left_node, lv) and lv not in gen._owned_str_elem_vals
         t = gen._call_expr('MojoList *', 'mojo_list_repeat', [('MojoList *', lv), ('int64_t', cnt)])
+        if _free_op:
+            gen._free_fresh_container(lv, 'MojoList *')
         # The repeat copies the source's ELEMENTS, so the result's element
         # type is the source's — but the result is a FRESH temp, and every
         # consumer keys element type off the value name. Without this copy
@@ -9490,9 +9510,7 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
         # the result describes its own slots at run time, so say so
         # statically too.
         if ginf.fold_kinds_may_mix(gen, lv, rv):
-            gen._word_mark_slot_kinds(t)
-            gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
-            gen._word_mark_runtime_kinded(t)
+            ginf.mark_runtime_kinded_container(gen, t)
         return 'MojoList *', t
 
     # Path joining: Mojo uses `/` as the path-join operator (Path.__truediv__).

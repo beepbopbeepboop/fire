@@ -1,4 +1,6 @@
-SPLIT: GIR_selfhost_worklist-part9-part3 (parts 1 and 2 landed earlier: `_param_ctype` call-site container kind, `42900519d`; reference-path oracle, `8d81be0ff`; their bug docs were deleted with those commits)
+SPLIT: GIR_selfhost_worklist-part9-part1, GIR_selfhost_worklist-part9-part2, GIR_selfhost_worklist-part9-part3
+
+Earlier split history (landed, not open): the parameter-container chain trace (part 3) landed as `GMH_PARAM_CHAIN` in `_gmh_trace_param_chain` (module_gen.py), commit `12cae84a2`; its bug doc was deleted with that commit. Parts 1 and 2 landed earlier: `_param_ctype` call-site container kind, `42900519d`; reference-path oracle, `8d81be0ff`. The open work is now in the three parts above, filed in `bugs/` (commit `bbec4c33c`).
 
 # GIR self-host worklist part 9: an untyped `acc` parameter is given `int64_t`
 

@@ -1,9 +1,9 @@
-# Land: should finished branch fix-proof-bug-formal-x86-endtoend-list-literal-ind-2 land?
+# Land: should finished branch bug-land-formal-comprehension-set-litera-2 land?
 
-**Branch:** `work/fix-proof-bug-formal-x86-endtoend-list-literal-ind-2` (task `fix-proof-bug-formal-x86-endtoend-list-literal-ind-2`; its tip is also saved as `refs/archive/work/fix-proof-bug-formal-x86-endtoend-list-literal-ind-2`, so dropping it loses nothing).
-**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 2 commit(s) ahead of master, 108 behind it; task started 2026-12-11 13:49:16
-**Original work:** Branch work/bug-formal-x86-endtoend-list-literal-ind-2 (a finished worker branch; original task: Fix the bug in bugs/FORMAL_x86_endtoend_list_literal_index_free_variables-part1-part2.md at its ROOT CA
-**Original claims:** bug:FORMAL_x86_endtoend_list_literal_index_free_variables-part1-part2
+**Branch:** `work/bug-land-formal-comprehension-set-litera-2` (task `bug-land-formal-comprehension-set-litera-2`; its tip is also saved as `refs/archive/work/bug-land-formal-comprehension-set-litera-2`, so dropping it loses nothing).
+**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 20 behind it; task started 2026-12-11 14:10:40
+**Original work:** Fix the bug in bugs/LAND-formal-comprehension-set-litera.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or rep
+**Original claims:** bug:LAND-formal-comprehension-set-litera
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-11 13:55:05: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 2 commit(s) ahead of master, 108 behind it; task started 2026-12-11 13:49:16)
-  Branch: work/fix-proof-bug-formal-x86-endtoend-list-literal-ind-2
+- 2026-12-11 14:43:08: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 20 behind it; task started 2026-12-11 14:10:40)
+  Branch: work/bug-land-formal-comprehension-set-litera-2
   Conflicting files: bugs/OPEN_WORK.md

@@ -1,3 +1,5 @@
+SPLIT: GIR_selfhost_worklist-part4-part5-part1
+
 # GIR self-host worklist part 4, part 5: integration — all three corpus programs identical and the tag-loss sites on record
 
 Split from `GIR_selfhost_worklist-part4` (hard). This is the closer part: it lands the
@@ -49,3 +51,7 @@ It fails (not skips) when `SELFHOST_OUT` is unset.
   bug) rather than patching here under a fifth heading.
 - Keep to the one tag-loss class: do not add a second repr dispatch path beside the
   existing one (the hard doc's standing instruction).
+
+## Status (2026-12-11, replan)
+
+Replanned into `GIR_selfhost_worklist-part4-part5-part1`. The rest of this doc is owned elsewhere: the three-program fix is in the part4 fix docs (`GIR_selfhost_worklist-part4-part1`, `-part2`, `-part3`), and the Done-when test `test_gir_selfhost_worklist_part4.py` already exists. Its built-binary run is the integrator's `tools/selfhost_probe.py build` and `probe`, not a fast-tier test, so no part of it is filed here.
