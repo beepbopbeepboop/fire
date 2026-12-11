@@ -220,3 +220,98 @@ fail to generate.
 This round lands no code. Next step is unchanged: once the part-2 sub-docs
 land and `{S}_ret_frame` (or the window lemma) is cited from `_ret_and_terminal`,
 start at step 2 with L16568 (the `_emit_cont_arm` carry) as the first site.
+
+## Status update (2026-12-11, planning round on `work/bug-mid-formal-eval-eq-mojo-bridge-red-o-4`)
+
+This round lands no code. Its output is the guide below (round output 3 of the
+bug-round rules), measured against master `396bfb061`, which is 153 commits
+ahead of this branch (`1fec4054e`). Line numbers are master's
+(`formal/arm64_proof_gen.py`), not this branch's.
+
+### State measured on master
+
+- Part 1 (`c42edd88e`): landed. Conts are emitted. `bigbody` has 6
+  `_cont_` declarations; `seq2` has 2.
+- Part 2, window lemma (`77621612a`): landed. `_gen_block_walk_lemmas`
+  (master ~L8586-8620) emits one `{S}_ret_frame (st) :` per ret block. It states
+  `(exit).sp = st.sp + <net shift>` and `mem_read_u64 (exit).mem (st.sp + base + k)`
+  equal to the entry read at each offset in `_ret_window`. `bigbody` has 1
+  `_ret_frame`.
+- Part 2, citation (`have hfr_{R_bi}` in `_ret_and_terminal`): NOT landed. Master
+  ~L16639 is `have hfr_{R_bi} ... := by`, with `simp only [_unfold]` at L16641 and
+  the inline `simp (disch := omega) [UInt64.toNat_sub, ...]` at L16642. Its uses
+  are at L16647/L16678. Nothing cites `{S}_ret_frame` yet.
+- The arm carry this part replaces: `_emit_cont_arm` (master ~L16782), `have hfr`
+  at ~L16818, with the inline simp at ~L16821. This is the one that lands in
+  `_cont_` declarations.
+- Uncited `{S}_mem_frame`: `bigbody` has 22, all uncited. `seq2` has 6 (planning
+  figure from the earlier measure). Nothing in the generated text cites any of
+  them.
+- `_FRAME_WORDS = (0, 8)` (master L8323). `{S}_mem_frame` states only the two
+  entry-relative words `st.sp` and `st.sp + 8`. The ret window reads
+  `st.sp + 131072 + {0..72}`. **These do not overlap.** A chain of per-block
+  `{S}_mem_frame` lemmas therefore cannot carry the ret block's read window.
+- `bigbody` bytes on master `396bfb061`: **1 149 819** (`len(text.encode())`,
+  generation only, `.tmp/snap` from `git archive`). Measured here, with the
+  window lemma in and 0 `_ret_frame` citations. This replaces the 1 147 779
+  figure, which predates `77621612a`. Ceiling for this part is 1 149 819.
+
+### The decision needed
+
+The arm carry needs `qS{m_R-1}(E).x30 = qS{m_R-1}(st).x30`, where `E` is the arm
+chain's exit state. Both sides depend on `sp` and on the window words. Two
+readings:
+
+- (a) **Cite the ret window directly on `E`.** Instantiate `{S_R}_ret_frame` at
+  `E`, not `st`, and show `E.sp = st.sp` and `E.mem` agrees with `st.mem` on the
+  window offsets. The second part is the chain's memory frame over those
+  offsets, which `{S}_mem_frame` does not state (its frame is `(0, 8)` only).
+  This is what the original plan's "compose per visit" needs, and it is blocked
+  on the frame-width question below.
+- (b) **Widen `_FRAME_WORDS` per chain.** Make each net-zero block's frame lemma
+  state the union of the window offsets it does not write. That changes every
+  `{S}_mem_frame` and grows the bytes. It is the only route that uses the
+  existing lemma shape.
+
+The doc's Acceptance requires only that every carry cites a declared lemma, and
+allows the ret window lemma itself to be the citation. So (a) is sufficient for
+the pin. It is not sufficient for the uncited `{S}_mem_frame` lemmas, which must
+either be cited (by (b)) or stop being emitted. Stopping their emission would
+break `TestBridgeSimpset.test_every_sp_preserving_block_declares_a_frame_lemma`,
+which pins that shape. **Decision for the owner: (a) with the 22 `bigbody`
+mem_frames removed (and the test updated), or (b) with the frames widened.**
+
+### Implementation plan (once the decision is made)
+
+1. Land part 2's citation first (it is a prerequisite, not part 3's). In
+   `_ret_and_terminal` (master ~L16639), replace the inline `have hfr_{R_bi}`
+   simp with `rw [{S_R}_ret_frame ...]`, using `simp only [_unfold]` for
+   normalisation. The `hx30` side condition and `hjump_` stay as they are.
+2. In `_emit_cont_arm` (master ~L16818), replace the inline `have hfr` with the
+   option chosen above. Under (a): `have hwin_c := {S_R}_ret_frame (...)` at `E`,
+   with the sp and memory facts from the chain. Compose per visit as
+   `_emit_chain_steps` already does (`hsid_<bi>`/`hc_<bi>` names exist). Memoise
+   per base state and reset per cont. A non-net-zero block that is not the ret
+   block raises in the generator. It does not emit an inline simp.
+3. Remove the 22 uncited `{S}_mem_frame` emissions (master ~L8578-8591) under
+   (a), or cite them under (b). Update
+   `test_every_sp_preserving_block_declares_a_frame_lemma` in the same commit.
+4. Pin `TestBridgeSimpset.test_the_frame_carries_are_named_not_inline_simps` in
+   `test_formal_eval_eq_mojo_bridge.py`. It must assert zero
+   `simp (disch := omega) [UInt64.toNat_sub` inside any `*_cont_*` for `seq2` and
+   `bigbody`, and that each carry cites a declared `*_ret_frame` or
+   `*_mem_frame`. Measure before writing it. On master it is red on 3 `seq2`
+   sites and 6 `bigbody` cont sites (the inline simps, master L16821).
+5. Generation check: `python3 test_formal_eval_eq_mojo_bridge.py
+   TestBridgeSimpset`, expected 21/21 green. Record the post-change `bigbody`
+   bytes here against **1 149 819**. It must not grow. Removing the 22 mem_frames
+   (option a) should shrink it.
+6. Secondary (not the gate, integrator's heavy run): the seq2 Lean check, 8 GB
+   memslot. The `bigbody` Lean verdict is the integrator's.
+
+### Surprises from this round
+
+- This branch is 153 commits behind master. The integrator needs the diff
+  against master, not against `1fec4054e`, which is what the branch sits on.
+- Doc line numbers drifted from the previous Status (`_ret_and_terminal`
+  L16499 then, L16639 now). Use grep on the names, not the numbers.
