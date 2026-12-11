@@ -193,12 +193,18 @@ def _cpp_as(ctype: str, expr) -> Ex:
     return _cpp_cast_ex(ctype, _paren_ex(_as_ex(expr)))
 
 
-def _cpp_short_circuit_bool(gen, node) -> bool | None:
-    """Like `_eval_const_bool`, but implements REAL Python short-circuit
+def _cpp_short_circuit_bool(gen, node) -> int:
+    """Like `_eval_const_bool_state`, but implements REAL Python short-circuit
     semantics for `and`/`or` at the top level, instead of requiring both
     operands to be independently foldable.
 
-    Used only by `_cpp_stmt`'s `IfStmt` dead-branch elimination (the
+    Returns the int tri-state (`comptime.CONST_TRUE` 1 / `CONST_FALSE` 0 /
+    `CONST_UNKNOWN` -1), never a `bool | None`: compiled, that spelling
+    collapses UNKNOWN into False and would take the else arm of a condition
+    nobody could decide. The `and`/`or` recursion stays in the tri-state too,
+    so no level of this function ever holds the collapsing spelling.
+
+    Used only by `_cps_if_stmt`'s dead-branch elimination (the
     generator/coroutine `.cpp` body path) to resolve guard idioms like
     `if sys.platform == 'win32' and self.file_type ==
     SomeEnum.WINDOWS_ONLY_MEMBER:` — `sys.platform` is a genuine
@@ -211,26 +217,27 @@ def _cpp_short_circuit_bool(gen, node) -> bool | None:
     codegen doesn't thread into a generator's coroutine scope — see
     CODEGEN_generator_function_Lib_test_libregrtest_runtests)
     is irrelevant to the branch's real, correct-for-this-host truth
-    value. Returns True/False only when the ENTIRE condition is decided
-    this way; None otherwise (ordinary runtime-dependent condition, or
-    an `and`/`or` whose outcome genuinely depends on an unresolvable
-    operand) — callers must fall back to normal codegen unchanged.
+    value. Returns CONST_TRUE/CONST_FALSE only when the ENTIRE condition
+    is decided this way; CONST_UNKNOWN otherwise (ordinary
+    runtime-dependent condition, or an `and`/`or` whose outcome genuinely
+    depends on an unresolvable operand) — callers must fall back to normal
+    codegen unchanged.
     """
     if isinstance(node, gimple_ctypes.BinaryOp) and node.op == 'and':
         l = gen._cpp_short_circuit_bool(node.left)
-        if l is False:
-            return False  # short-circuit: right operand never evaluated
-        if l is True:
+        if l == 0:
+            return 0  # CONST_FALSE: short-circuit, right operand never evaluated
+        if l == 1:
             return gen._cpp_short_circuit_bool(node.right)
-        return None
+        return -1
     if isinstance(node, gimple_ctypes.BinaryOp) and node.op == 'or':
         l = gen._cpp_short_circuit_bool(node.left)
-        if l is True:
-            return True  # short-circuit: right operand never evaluated
-        if l is False:
+        if l == 1:
+            return 1  # CONST_TRUE: short-circuit, right operand never evaluated
+        if l == 0:
             return gen._cpp_short_circuit_bool(node.right)
-        return None
-    return gen._eval_const_bool(node)
+        return -1
+    return gen._eval_const_bool_state(node)
 
 
 def _cpp_in_link(gen, a: Ex, a_node, b: Ex, b_node, negate: bool) -> Ex:
@@ -11106,12 +11113,12 @@ def _cps_if_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
     for _cond, _body in _branches:
         _v = gen._cpp_short_circuit_bool(_cond)
         _resolved.append((_v, _body))
-        if _v is None:
+        if _v < 0:  # CONST_UNKNOWN
             _fully_determined = False
             break
     if _fully_determined:
         for _v, _body in _resolved:
-            if _v:
+            if _v == 1:  # CONST_TRUE
                 lines = []
                 for inner in _body:
                     lines.extend(gen._cpp_stmt(inner, declared, indent))

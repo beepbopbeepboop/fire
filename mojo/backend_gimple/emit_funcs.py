@@ -857,7 +857,7 @@ def _gen_stmt_ComptimeIfStmt(gen, node):
             return
         except Exception:
             pass
-    # The int tri-state, not `_eval_const_bool`'s `bool | None`: compiled, the
+    # The int tri-state, not a `bool | None` spelling: compiled, the
     # latter cannot tell "unknown" from "false" (comptime.CONST_UNKNOWN).
     val = gen._eval_const_bool_state(node.condition)
     if val == 1:
