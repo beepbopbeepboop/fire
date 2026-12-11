@@ -77,7 +77,7 @@ from mojo.middle.types import (
     # one name, one return type.
     _struct_value_codes, _struct_slot_kinds, _struct_elem_ctype,
 )
-from mojo.middle.calls_shared import _is_pointer_ctype
+from mojo.middle.calls_shared import _is_pointer_ctype, _slot_param_names
 from mojo.middle.methods_shared import poly_dispatch_plan
 from mojo.middle.methods_shared import *  # noqa: F401,F403
 from mojo.middle.methods_shared import (
@@ -10886,18 +10886,21 @@ def _lsmc_autostub(gen, method: str, mangled: str, struct_name: str) -> tuple | 
     return None
 
 
-def _lsmc_pad_defaults(gen, _is_cls_receiver: bool, _method_dflts: list, arg_pairs: list, expected_non_self, full_param_list, is_class_ref: bool) -> tuple | None:
+def _lsmc_pad_defaults(gen, _is_cls_receiver: bool, _method_dflt_map: dict, _slot_names: list, arg_pairs: list, expected_non_self, full_param_list, is_class_ref: bool) -> tuple | None:
     """call that omits trailing method arguments: appends each missing slot's recorded default, or a typed NULL for a pointer parameter, so the emitted call matches the method's C signature.
 
-    One arm of `_lower_struct_method_call`, which tests the condition and calls this."""
+    One arm of `_lower_struct_method_call`, which tests the condition and calls this.
+
+    `_method_dflt_map` is the callee's recorded defaults keyed by PARAMETER NAME,
+    and `_slot_names` the slot-aligned names (`*args` as `'*'`, see
+    `_slot_param_names`). Each omitted slot is resolved by its own name: an
+    offset into the defaults list counted the star slot, which has no default, so
+    every later default shifted by one, and a `*args` method call padded its
+    pack slot with a bare 0 (test_gir_selfhost_worklist_part8_part3.py)."""
     # Pad missing trailing args with the method's OWN recorded defaults
     # (`def _emit_label(self, label, freq_hint='')` called as
     # `gen._emit_label(label)` must pad with `""`, not `0`), mirroring
-    # `_lower_named_call`'s free-function padding. `_method_dflts` holds
-    # only the params that have a default, starting at the first
-    # defaulted position, so it indexes from
-    # `expected_non_self - len(_method_dflts)` (BUG-2026-020 shape).
-    _first_dflt = expected_non_self - len(_method_dflts)
+    # `_lower_named_call`'s free-function padding.
     # `full_param_list` carries the RECEIVER in slot 0 unless this is a
     # static method reached through an instance, and `arg_pairs` does
     # not — so a padded slot's declared type is read at `_pos + shift`.
@@ -10923,8 +10926,16 @@ def _lsmc_pad_defaults(gen, _is_cls_receiver: bool, _method_dflts: list, arg_pai
         if _as_str(_pct) == '...':
             _pos += 1
             continue
-        _dv = (_method_dflts[_pos - _first_dflt][1]
-               if 0 <= _pos - _first_dflt < len(_method_dflts) else None)
+        _pname = _as_str(_slot_names[_pos]) if 0 <= _pos < len(_slot_names) else None
+        # The `*args` slot with no argument is an EMPTY marked pack, never a
+        # bare 0: a NULL `MojoList *` reads back as a one-element/garbage pack
+        # downstream (`_lower_varargs_pack([])` is the one place that builds
+        # the marked empty list, the same one a call with no pack args uses).
+        if _pname == '*':
+            arg_pairs.append(gen._lower_varargs_pack([]))
+            _pos += 1
+            continue
+        _dv = _method_dflt_map.get(_pname) if _pname is not None else None
         if _dv is not None:
             arg_pairs.append(ggc._default_expr_to_pair(gen, _dv,
                                                        param_ctype=_pct))
@@ -11528,7 +11539,14 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
     # C parameter is supplied by the receiver — same as `not is_class_ref`.
     expected_non_self = len(full_param_list) - (0 if (is_class_ref and not _is_cls_receiver) else 1)
     if full_param_list and len(arg_pairs) < expected_non_self:
-        _arm_r = _lsmc_pad_defaults(gen, _is_cls_receiver, _method_dflts, arg_pairs, expected_non_self, full_param_list, is_class_ref)
+        # Slot names for the by-name default lookup: the resolved overload's, or
+        # the sole candidate's when there was no overload resolution (a
+        # positional-only call against a non-overloaded method).
+        _slot_cand = _chosen_method
+        if _slot_cand is None and _method_candidates is not None and len(_method_candidates) == 1:
+            _slot_cand = _method_candidates[0]
+        _slot_names = _slot_param_names(_slot_cand) if _slot_cand is not None else []
+        _arm_r = _lsmc_pad_defaults(gen, _is_cls_receiver, _method_dflt_map, _slot_names, arg_pairs, expected_non_self, full_param_list, is_class_ref)
         if _arm_r is not None:
             return _arm_r
     # Auto-stub if the mangled method name has no known declaration. Check
