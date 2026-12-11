@@ -487,7 +487,7 @@ def test_gate_doc_refs_2026_12_10_gains_are_retargeted():
     """Master (tip 90e733a77, 2026-12-10) went red on doc-refs:
     `tools/dangling_doc_refs.py --ratchet` named two files citing docs that
     had moved or been deleted, both at a baseline of 0:
-      * bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3.md cited
+      * bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3.md cited
         two eval-eq part-1 docs that no longer exist. The bridge-lane peak
         harness landed as c7cb3e0c5 (its doc was deleted with it), and the
         frame-carry shrink has no doc at a bugs/ path any more, so the doc

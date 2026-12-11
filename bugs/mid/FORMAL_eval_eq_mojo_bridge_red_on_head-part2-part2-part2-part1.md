@@ -11,7 +11,7 @@ Depends on the frame-carry shrink, whose own doc was deleted with the fix that
 landed it (`c7cb3e0c5`): the shrink changes the generated text, so a peak
 measured before that commit is stale. The ceiling registration in
 `formal/lean.py::PROOF_MEMORY_MB` is
-`bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3.md`, not this part.
+`bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3.md`, not this part.
 
 ## Goal
 
