@@ -7,14 +7,22 @@ compiled compiler lowers `_RuntimeKinded([...])` to a sentinel 0, so an
 (`gen._word_mark_runtime_kinded`, read by `gen._word_is_runtime_kinded`) is the
 one form that survives, so:
 
-(a) SOURCE AUDIT: every `gen._struct_slot_kinds[X] = _RuntimeKinded(...)` writer
-    in `emit_calls.py`, `emit_infra.py`, `emit_methods.py` is paired, on the same
-    name, with `gen._word_mark_runtime_kinded(X)` in the same statement block.
-    The `_lower_binary_tail` concat arms of `emit_exprs.py` carry no open-coded
-    writer: each routes through `ginf.mark_runtime_kinded_container(gen, X)`,
-    which makes all three writes itself, and the audit requires exactly two
-    such helper calls there. The literal-lowering writers of `emit_exprs.py`
-    (parts 1-2) are not audited here.
+(a) SOURCE AUDIT: no open-coded `gen._struct_slot_kinds[X] = _RuntimeKinded(...)`
+    writer in `emit_calls.py`, `emit_methods.py` or the `_lower_binary_tail`
+    concat arms of `emit_exprs.py` lacks its flag -- there are none left to
+    lack one: every former pair now routes through
+    `mark_runtime_kinded_container(gen, X)`, which makes all three writes
+    itself. The audit pins the converted sites exactly so none can silently
+    regress to open code: seven helper calls in `emit_calls.py`
+    (`GIR_selfhost_worklist-part4-part1-part2`), the helper's own remaining
+    writer in `emit_infra.py` (whose call sites, with `emit_methods.py`'s,
+    are pinned by `test_open_coded_writers_route_through_helper`), and
+    exactly two helper calls in `_lower_binary_tail`. Any writer that does
+    remain in a whole file must still be paired, on the same name, with
+    `gen._word_mark_runtime_kinded(X)` in the same statement block. The
+    floor below counts writers PLUS helper calls so it stays a proof the
+    scan is alive as each part converts its sites. The literal-lowering
+    writers of `emit_exprs.py` (parts 1-2) are not audited here.
 
 (b) READER CONTRACT: with a hand-built gen whose `_struct_slot_kinds` value is
     the compiled sentinel 0 and whose runtime-kinded flag is set, the in-scope
@@ -41,6 +49,12 @@ WHOLE_FILES = ('emit_calls.py', 'emit_infra.py', 'emit_methods.py')
 # (file, function): the concat arms are the only in-scope sites in emit_exprs.py
 FUNC_SCOPE = (('emit_exprs.py', '_lower_binary_tail'),)
 MARK = '_word_mark_runtime_kinded'
+HELPER = 'mark_runtime_kinded_container'
+# The seven pairs `GIR_selfhost_worklist-part4-part1-part2` converted in
+# emit_calls.py, in source order: `_ch` (itertools.chain), `_res`
+# (fnmatch.filter), `res` (the mixed-word element append), `t` (a
+# runtime-kinded return) and the three `_slice_slot_kinds` leaves (`t`).
+CALLS_HELPER_NAMES = ['_ch', '_res', 'res', 't', 't', 't', 't']
 
 
 def _is_runtime_kinded_ctor(node):
@@ -117,7 +131,7 @@ def _helper_calls(tree):
             continue
         f = node.func
         attr = f.attr if isinstance(f, ast.Attribute) else getattr(f, 'id', None)
-        if attr != 'mark_runtime_kinded_container':
+        if attr != HELPER:
             continue
         if (len(node.args) == 2
                 and isinstance(node.args[0], ast.Name) and node.args[0].id == 'gen'
@@ -134,20 +148,34 @@ def _function_tree(tree, name):
 
 
 def test_every_runtime_kinded_writer_is_paired():
-    """(a) the source audit: no in-scope `_RuntimeKinded` row lacks its flag."""
-    problems, seen = [], 0
+    """(a) the source audit: no in-scope `_RuntimeKinded` row lacks its flag,
+    and `emit_calls.py` writes the tag only through the helper."""
+    problems, writers, helpers = [], 0, 0
     for fname in WHOLE_FILES:
         with open(os.path.join(BACKEND, fname)) as fh:
             tree = ast.parse(fh.read(), filename=fname)
         sites, unpaired = _audit(tree)
-        if fname == 'emit_infra.py':
+        hcalls = _helper_calls(tree)
+        if fname == 'emit_calls.py':
+            # part4-part1-part2 converted every open-coded pair in this file;
+            # a new writer or a missing helper call means the conversion (or a
+            # later edit) regressed.
+            assert not sites, (
+                f"{fname}: open-coded _RuntimeKinded writers remain: {sites}")
+            assert [name for _ln, name in hcalls] == CALLS_HELPER_NAMES, (
+                f"{fname}: expected {HELPER} calls on {CALLS_HELPER_NAMES}, "
+                f"saw {hcalls}")
+        elif fname == 'emit_infra.py':
             # the helper's own body is the one writer left here: seeing it
             # proves the scan is alive on the file the writers moved into.
             helper = _function_tree(tree, HELPER)
             lo, hi = helper.lineno, helper.end_lineno
             assert any(lo <= ln <= hi for ln, _ in sites), \
                 f"{fname}: the audit does not see the helper's writer, the scan is broken"
-        seen += len(sites)
+        else:
+            assert sites or hcalls, f"{fname}: the audit found no writers, the scan is broken"
+        writers += len(sites)
+        helpers += len(hcalls)
         problems += [f"{fname}:{ln} {key}" for ln, key in unpaired]
     for fname, func in FUNC_SCOPE:
         with open(os.path.join(BACKEND, fname)) as fh:
@@ -160,27 +188,17 @@ def test_every_runtime_kinded_writer_is_paired():
         # all three writes itself, so no open-coded writer may remain there
         # and the helper must be called exactly twice, once per arm.
         assert len(sites) == 0, f"{fname}:{func}: expected 0 open-coded writers, saw {len(sites)}: {sites}"
-        helpers = _helper_calls(body)
-        assert [name for _ln, name in helpers] == ['_t', 't'], \
-            f"{fname}:{func}: expected helper calls on _t then t, saw {helpers}"
-        seen += len(helpers)
+        hcalls = _helper_calls(body)
+        assert [name for _ln, name in hcalls] == ['_t', 't'], \
+            f"{fname}:{func}: expected helper calls on _t then t, saw {hcalls}"
+        writers += len(sites)
+        helpers += len(hcalls)
         problems += [f"{fname}:{ln} {key} ({func})" for ln, key in unpaired]
-    assert seen >= 10, f"audit saw only {seen} writers"
+    # The floor counts writers AND helper calls: every part of the parent worklist
+    # moves a writer from the first column to the second, so the sum only drops
+    # if the scan itself has stopped seeing sites.
+    assert writers + helpers >= 10, f"audit saw only {writers} writers + {helpers} helper calls"
     assert not problems, "unpaired _RuntimeKinded writers:\n  " + "\n  ".join(problems)
-
-
-HELPER = 'mark_runtime_kinded_container'
-
-
-def _helper_calls(tree):
-    """Call sites of `mark_runtime_kinded_container(...)` (bare or `ginf.`-qualified)."""
-    n = 0
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call):
-            f = node.func
-            name = f.id if isinstance(f, ast.Name) else getattr(f, 'attr', None)
-            n += name == HELPER
-    return n
 
 
 def test_open_coded_writers_route_through_helper():
@@ -194,7 +212,7 @@ def test_open_coded_writers_route_through_helper():
         with open(os.path.join(BACKEND, fname)) as fh:
             tree = ast.parse(fh.read(), filename=fname)
         ctor_sites += sum(1 for n in ast.walk(tree) if _is_runtime_kinded_ctor(n))
-        helper_calls += _helper_calls(tree)
+        helper_calls += len(_helper_calls(tree))
     assert ctor_sites == 1, f"expected only the helper's constructor, saw {ctor_sites}"
     assert helper_calls == 3, f"expected 3 helper call sites, saw {helper_calls}"
 
