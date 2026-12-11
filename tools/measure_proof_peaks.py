@@ -25,11 +25,21 @@ run that memcap ends on its WALL limit is NOT recorded: the peak it prints
 there is how far the proof got before the kill, not what it costs.
 
 Each record is `{stem, returncode, peak_rss_mb, wall_s, lean_version,
-mem_limit_mb, ran_at}`, keyed by stem, in `formal/proof_memory_peaks.json`.
-`lean_version` and `ran_at` let a later reader tell whether the numbers are stale.
+mem_limit_mb, ran_at, text_sha256}`, keyed by stem, in
+`formal/proof_memory_peaks.json`. `lean_version`, `ran_at` and `text_sha256`
+let a later reader tell whether the numbers are stale. `ran_at` alone cannot:
+it is stamped when the record is WRITTEN while the proof text is generated
+when the run STARTS, so a run that began before a text change and finished
+after it records a stale peak that passes any `ran_at` freshness check (this
+happened with the Decision B split: the measured run started before the
+split's commits, and the record still looked fresh). `text_sha256` is the
+sha256 of the exact proof text written to the file Lean read, so the record
+carries the text it measured and a freshness test can compare it against
+what the current emitter produces.
 """
 import argparse
 import datetime
+import hashlib
 import json
 import os
 import subprocess
@@ -71,7 +81,20 @@ MEASURE_WALL_S = 9000.0
 MEASURE_MINUTES = MEASURE_WALL_S / 60.0 - 1.0
 RECORD = os.path.join(ROOT, "formal", "proof_memory_peaks.json")
 RECORD_FIELDS = ("stem", "returncode", "peak_rss_mb", "wall_s",
-                 "lean_version", "mem_limit_mb", "ran_at")
+                 "lean_version", "mem_limit_mb", "ran_at", "text_sha256")
+
+
+def text_sha256(text):
+    """The fingerprint a record carries: the sha256 of the proof text measured.
+
+    It is the sha256 of the text's UTF-8 encoding, which is exactly the byte
+    sequence written to the proof file (the harness writes it `encoding=
+    "utf-8"`) and therefore exactly what Lean elaborated. Two records with
+    equal fingerprints measured equal text; a record whose fingerprint
+    differs from what the current emitter produces is stale, whatever its
+    `ran_at` says.
+    """
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def job_argv(stem, lean, proof_path):
@@ -108,6 +131,11 @@ def validate_record(key, rec):
         raise ValueError("record %r: returncode must be an int or null" % key)
     if not isinstance(rec["wall_s"], (int, float)) or isinstance(rec["wall_s"], bool):
         raise ValueError("record %r: wall_s must be a number" % key)
+    fp = rec["text_sha256"]
+    if not (isinstance(fp, str) and len(fp) == 64
+            and all(c in "0123456789abcdef" for c in fp)):
+        raise ValueError("record %r: text_sha256 must be a 64-char lowercase "
+                         "hex sha256, got %r" % (key, fp))
 
 
 def _generate(stem):
@@ -164,7 +192,10 @@ def measure(stem, lean):
     env = dict(os.environ, LEAN_PATH=E.LEAN_PATH)
     with L.scratch_dir("measure-" + stem) as d:
         proof = os.path.join(d, stem + ".lean")
-        with open(proof, "w") as f:
+        # `encoding="utf-8"` so the file's bytes -- what Lean elaborates -- are
+        # exactly `text.encode("utf-8")`, the sequence `text_sha256` fingerprints.
+        # The generated text is not pure ASCII (it carries `⟨⟩`, `·`, `∃` and co.).
+        with open(proof, "w", encoding="utf-8") as f:
             f.write(text)
         argv = job_argv(stem, lean, proof)
         with tempfile.TemporaryFile(mode="w+b") as out:
@@ -196,6 +227,7 @@ def measure(stem, lean):
         "lean_version": L.lean_version(lean),
         "mem_limit_mb": MEM_LIMIT_MB,
         "ran_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+        "text_sha256": text_sha256(text),
     }
     validate_record(stem, rec)
     return rec
