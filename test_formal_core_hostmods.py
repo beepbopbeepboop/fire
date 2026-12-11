@@ -1031,6 +1031,11 @@ OP_POW = [
 OP_POW_MOD = [
     (2, 10, 1000), (3, 39, 1000000007), (2, 0, 7), (0, 0, 7),
     (0 - 2, 3, 7), (5, 13, 1),
+    # The moduli past 2**32, where the unreduced product `base * base` leaves
+    # the word while the modular answer fits: `4000000000**2` is 1.6e19, past
+    # INT64_MAX, and CPython answers 0. The second row's modulus is the largest
+    # prime below 2**63, so every product of two residues overflows.
+    (4000000000, 2, 5000000000), (4000000000, 3, 9223372036854775783),
 ]
 
 # Where CPython RAISES and this path answers -1. Each row is
