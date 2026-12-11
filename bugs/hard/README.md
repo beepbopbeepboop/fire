@@ -52,3 +52,5 @@ deleted in the same commit, as for any bug.
 | `FORMAL_elf_runtime_not_built-part4-part1.md` | see doc | workers |
 | `CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3.md` | see doc | workers |
 | `GIR_selfhost_worklist-part9.md` | see doc | workers |
+| `GIR_selfhost_worklist-part4-part2.md` | see doc | workers |
+| `LAND-mid-codegen-cross-arch-dylib-generic-2.md` | see doc | workers |
