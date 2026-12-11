@@ -27,7 +27,8 @@ updated by it.
 
 Nothing runs it: the file name appears nowhere in `tools/suite.py` or the
 `Makefile`, so this red has been unobserved since `307bacb04` — the same
-coverage hole class as `bugs/SUITE_test_gimple_cpp_core_arms_stale_stub.md`.
+coverage hole class as the unregistered `test_gimple_cpp_core_arms.py` (fixed 2026-12-11:
+registered as `gimple-cpp-core-arms` in the `check` bucket, after its stub went red on 2026-12-09).
 
 ## Expected
 
