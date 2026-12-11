@@ -800,11 +800,11 @@ S4-S6 unchanged.
     `ErasedMethodCrossModule` test, are now unblocked and are the next round's work.
   - The round-3 caveat NARROWS rather than disappears: a receiver whose type is GENUINELY dyn (a join
     of two different class pointers, so no constructor types it) still reaches the int-word container
-    arm by method name and aborts. Measured and filed as
-    `bugs/CODEGEN_dyn_word_method_dispatch_guesses_container.md` (`x = pick(True)` over
-    `Box`/`Bag`, then `x.add("z")` → exit 134 where python prints `Box.add`). Until that is fixed the
-    erased-method probes should still avoid `add`/`get`/`pop`/`count`/`copy` on a dyn receiver — but
-    NOT on an imported class constructor, which is now a typed struct pointer.
+    arm by method name and aborts (`x = pick(True)` over `Box`/`Bag`, then `x.add("z")` → exit 134
+    where python prints `Box.add`). FIXED 2026-12-11: a container-named method on a dyn word local now
+    splits on the run-time kind (`emit_methods._lmc_dyn_word_container_split`), pinned by
+    `test_import_class_name_collision.py` cases `dyn_join_method` and `dyn_join_set`. The
+    avoid-`add`/`get`/`pop` advice for dyn receivers no longer applies.
   - Corpus: `python3 tools/tsolve_report.py --corpus tools/pydiff_corpus` (under
     `memslot --gb 8`): **CONFLICT 0** (the gate), MATCH 295, ERASED 2, TOTAL SOLVER 573 —
     unchanged from the free-function entry above, so the constructor typing moved no corpus row.

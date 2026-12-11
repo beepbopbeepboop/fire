@@ -2834,19 +2834,7 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
         # method's mutation never happened (classes/15). Asking the runtime's
         # per-tag class table is the only lowering that can be right, and a
         # word that is not an object raises the AttributeError CPython raises.
-        _dynm_obj = gen._to_int64(ot, ov)
-        _dynm_vp = gen._cast('void *', _dynm_obj)
-        _dynm_fn = gen._call_expr('int64_t', '_mojo_dispatch_getattr',
-                                  [('void *', _dynm_vp), ('char *', f'"{method}"')])
-        _dynm_fp = gen._cast('void *', _dynm_fn)
-        _dynm_args = [('void *', _dynm_fp)]
-        for _dynm_a in node.args:
-            _dynm_at, _dynm_av = gen.lower_expr(_dynm_a)
-            _dynm_args.append(('int64_t', gen._to_int64(_dynm_at, _dynm_av)))
-        _dynm_res = gen._call_expr('int64_t',
-                                   f'mojo_maybe_bound_call_{len(node.args)}', _dynm_args)
-        gen._word_mark_dyn(_dynm_res)
-        return 'int64_t', _dynm_res
+        return 'int64_t', _lmc_dyn_object_call(gen, node, method, gen._to_int64(ot, ov))
     # `recv.__floor__()` / `__ceil__()` / `__trunc__()` on a FLOAT scalar
     # (std's `SIMD.__floor__` is elementwise `pop.floor`, std/simd.mojo, and
     # a `SIMD[float, 1]` erases to `double`/`float`, so `std.math.floor`'s
@@ -3165,6 +3153,87 @@ def _lmc_word_remove_clear(gen, node: gimple_ctypes.CallExpr, method: str, ot: s
     build.assign(gen, f'{result}', f'0')
     gen._emit_label(bb_after)
     return 'int', result
+
+
+# Method NAMES the opaque-word arm of `_lower_method_call` coerces to a container
+# (or to a str) by name. A word receiver that is not dyn-evidenced takes that
+# coercion; a dyn word takes the run-time split in
+# `_lmc_dyn_word_container_split` instead.
+_WORD_CONTAINER_GUESS_METHODS = frozenset((
+    'keys', 'values', 'items', 'get', 'pop', 'copy', 'setdefault',
+    'append', 'extend', 'sort', 'reverse',
+    'add', 'discard',
+    'startswith', 'endswith', 'strip', 'lstrip', 'rstrip',
+    'split', 'join', 'replace', 'find', 'lower', 'upper',
+    'format', 'encode', 'count',
+    # The SEARCH methods, which had `find` and `count` above but not
+    # their backward/raising siblings. A boxed receiver — which is what a
+    # list element read at a non-constant index is, since its element
+    # type is unknowable statically — fell through to the generic
+    # `int64_t.<method>() stubbed` arm below, which returns 0. That is
+    # not a wrong ANSWER so much as a wrong ARITHMETIC once the 0 is
+    # used: `a[a.rfind(';') + 1:]` became `a[a + 1]`, and the slice's
+    # `mojo_cstr_cmp` then walked off the end of the string. Measured as
+    # a SIGBUS in the self-hosted binary on a two-line program, from
+    # emit_infra.py's `_dedup_variadic_externs._boundaries_preserve_parse`
+    # (which this list's own `find`/`split` entries already covered, one
+    # line away). All three have a real lowering in `_lower_str_method`
+    # (`mojo_str_rfind`, and `rindex` deliberately mapped to it), so the
+    # only thing missing here was the name.
+    'index', 'rfind', 'rindex',
+))
+
+
+def _lmc_dyn_object_call(gen, node: gimple_ctypes.CallExpr, method: str, recv64) -> str:
+    """`recv.<method>(args)` on a word whose kind only the run time knows, when it is
+    an object: the runtime's per-tag class table answers the method (through
+    `_mojo_dispatch_getattr`), and `mojo_maybe_bound_call_N` calls it. Returns the
+    result word. A word that is not an object raises what CPython raises."""
+    _dynm_vp = gen._cast('void *', recv64)
+    _dynm_fn = gen._call_expr('int64_t', '_mojo_dispatch_getattr',
+                              [('void *', _dynm_vp), ('char *', f'"{method}"')])
+    _dynm_fp = gen._cast('void *', _dynm_fn)
+    _dynm_args = [('void *', _dynm_fp)]
+    for _dynm_a in node.args:
+        _dynm_at, _dynm_av = gen.lower_expr(_dynm_a)
+        _dynm_args.append(('int64_t', gen._to_int64(_dynm_at, _dynm_av)))
+    _dynm_res = gen._call_expr('int64_t',
+                               f'mojo_maybe_bound_call_{len(node.args)}', _dynm_args)
+    gen._word_mark_dyn(_dynm_res)
+    return _dynm_res
+
+
+def _lmc_dyn_word_container_split(gen, node: gimple_ctypes.CallExpr, method: str, ot: str, ov) -> tuple[str, str]:
+    """`w.<method>(args)` where `w` is a dyn word (a join of two or more class
+    pointers, or a loop/unpack word of unknown kind) and `method` is a container
+    method NAME (`_WORD_CONTAINER_GUESS_METHODS`).
+
+    The name is no evidence of the receiver's kind: `add` is a set's method and a
+    class's method alike, and coercing the word to `MojoSet *` by name aborts when
+    the word is an instance (exit 134 in `mojo_set_add_str` on a class pointer).
+    So the KIND decides at run time, as `_lower_re_dynamic_call` does for `split`:
+    an instance of a compiled class takes the tag dispatch (`_lmc_dyn_object_call`),
+    anything else takes the container lowering the name selects, which is what a
+    real container word has always taken. Both arms join in one word."""
+    recv64 = gen._to_int64(ot, ov)
+    res = gen._new_temp('int64_t')
+    bb_obj = gen._new_bb()
+    bb_cont = gen._new_bb()
+    bb_join = gen._new_bb()
+    isobj = gen._call_expr('int', 'mojo_is_struct_instance', [('int64_t', recv64)])
+    gen._cond_goto(isobj, bb_obj, bb_cont)
+    gen._emit_label(bb_obj)
+    gen._copy(res, _lmc_dyn_object_call(gen, node, method, recv64))
+    gen._goto(bb_join)
+    gen._emit_label(bb_cont)
+    # The container arm is the ordinary lowering of this same call, with the split
+    # switched off for this node so it does not recurse back here.
+    _ct, _cv = _lower_method_call(gen, node, _no_dyn_split=True)
+    gen._copy(res, gen._coerce_to_type(_ct, 'int64_t', _cv))
+    gen._goto(bb_join)
+    gen._emit_label(bb_join)
+    gen._word_mark_dyn(res)
+    return 'int64_t', res
 
 
 def _lmc_tagged_word_receiver(gen, node: gimple_ctypes.CallExpr, method: str, ot: str, ov) -> tuple[str, str] | None:
@@ -5578,9 +5647,24 @@ def _erased_span_local_receiver(gen, node):
     return (_gmm_as_str(cname) + ' *', tp)
 
 
-def _lower_method_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
+def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = False) -> tuple[str, str]:
     """Lower obj.method(args) — handles module calls, raw C pointers (UnsafePointer) and structs."""
     func = node.func  # MemberExpr
+
+    # A container-named method on a DYN word local decides the receiver's kind at
+    # run time (`_lmc_dyn_word_container_split`); see that function for why the name
+    # alone is not evidence. The word is lowered here only to read its type; a
+    # receiver that is not an int word falls through and is lowered again below.
+    if (not _no_dyn_split and isinstance(func, gimple_ctypes.MemberExpr)
+            and func.member in _WORD_CONTAINER_GUESS_METHODS
+            and isinstance(func.obj, gimple_ctypes.IdentExpr)
+            and _as_str(func.obj.name) in gen._dyn_word_locals
+            and not getattr(node, 'kwargs', None) and len(node.args) <= 8):
+        _sp_ot, _sp_ov = gen.lower_expr(func.obj)
+        _sp_float_get = (func.member == 'get' and len(node.args) == 1
+                         and isinstance(node.args[0], gimple_ctypes.FloatLiteral))
+        if gimple_ctypes.TypeLattice.is_int_word(_sp_ot) and not _sp_float_get:
+            return _lmc_dyn_word_container_split(gen, node, func.member, _sp_ot, _sp_ov)
 
     # `Exception.__init__(self, msg)` written inside a user exception class's
     # own `__init__`. There is no Exception struct here (it is a builtin with
@@ -6793,29 +6877,7 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     if gimple_ctypes.TypeLattice.is_int_word(ot) and not _get_float_timeout and method == 'update' and node.args:
         return _lmc_word_update(gen, node, ot, ov)
 
-    if gimple_ctypes.TypeLattice.is_int_word(ot) and not _get_float_timeout and method in (
-        'keys', 'values', 'items', 'get', 'pop', 'copy', 'setdefault',
-        'append', 'extend', 'sort', 'reverse',
-        'add', 'discard',
-        'startswith', 'endswith', 'strip', 'lstrip', 'rstrip',
-        'split', 'join', 'replace', 'find', 'lower', 'upper',
-        'format', 'encode', 'count',
-        # The SEARCH methods, which had `find` and `count` above but not
-        # their backward/raising siblings. A boxed receiver — which is what a
-        # list element read at a non-constant index is, since its element
-        # type is unknowable statically — fell through to the generic
-        # `int64_t.<method>() stubbed` arm below, which returns 0. That is
-        # not a wrong ANSWER so much as a wrong ARITHMETIC once the 0 is
-        # used: `a[a.rfind(';') + 1:]` became `a[a + 1]`, and the slice's
-        # `mojo_cstr_cmp` then walked off the end of the string. Measured as
-        # a SIGBUS in the self-hosted binary on a two-line program, from
-        # emit_infra.py's `_dedup_variadic_externs._boundaries_preserve_parse`
-        # (which this list's own `find`/`split` entries already covered, one
-        # line away). All three have a real lowering in `_lower_str_method`
-        # (`mojo_str_rfind`, and `rindex` deliberately mapped to it), so the
-        # only thing missing here was the name.
-        'index', 'rfind', 'rindex',
-    ):
+    if gimple_ctypes.TypeLattice.is_int_word(ot) and not _get_float_timeout and method in _WORD_CONTAINER_GUESS_METHODS:
         ip = gen._new_temp('int64_t')
         ov_local = gen._ensure_local(ot, ov)
         if gimple_ctypes.TypeLattice.is_word(ot):
