@@ -30,7 +30,58 @@ and asserts verdict OK. It fails when `SELFHOST_OUT` is unset.
 - A NUL inside a literal cannot be represented as a plain C string; the fix is to carry the length
   (the runtime string constructor that takes a length) rather than to strip the NUL.
 
-## Status (2026-12-10): literal fold landed; value-level NUL still lost (planning round)
+## Status (2026-12-10): fix B landed for the reference codegen; self-host acceptance still open
+
+### Landed (2026-12-10, implementation round)
+
+Option B (modified-UTF-8 NUL, `C0 80`) is implemented, with its regression test
+`test_gimple_string_nul_literal.py` (fails on the parent tree, passes here; the
+table below is checked against CPython output, byte for byte):
+
+- `mojo/middle/types.py` `_c_escape`: every spelling of U+0000 in a literal (`\x00`,
+  `\0`, `\000`, `\u0000`, `\U00000000`, `\N{NULL}`, a raw NUL) becomes the octal
+  pair `\300\200`. The C literal then holds two non-zero bytes, so `char *` readers
+  see the whole string. Covers the plain path, the f-string parts and `gimple_codegen`'s
+  `_emit_string_literal`, since they all go through this one function.
+- `runtime/fire_runtime.c` `mojo_str_put_n`: `mojo_print`, `mojo_print_stderr` and
+  `mojo_str_print` write `C0 80` as one 0x00 byte.
+- `mojo_repr_str`: `C0 80` renders as `\x00`.
+- `mojo_bytes_from_str` (UTF-8): `C0 80` becomes one 0x00 byte. `mojo_bytes_decode`
+  (ascii, latin-1, utf-8 strict and lenient) writes `C0 80` for a 0x00 byte. Strict
+  UTF-8 already rejects `C0 80` ("invalid start byte", as CPython does); lenient turns it
+  into U+FFFD, so no input can produce the NUL pair by accident.
+- `mojo_chr(0)` returns the registered `C0 80` string.
+- Deleted: the compile-time `repr` fold (`_literal_body_has_nul`, `_python_repr_text`,
+  the branch in `_lc_repr_arm`). It is subsumed by the runtime rendering above.
+- `len`, `ord` and `==` needed no change: `mojo_str_codepoint_len` counts `C0 80` as one
+  character, `mojo_utf8_next` decodes it to 0, and `strcmp` compares it as bytes.
+
+Measured on the reference codegen, before (parent tree) and after: `s = "\x00"; print(repr(s))`
+was `''` and is `'\x00'`; `len(s)` was 0 and is 1; `print(s)` emitted nothing and emits the
+NUL byte; `len("a\x00b")` was 1 and is 3; `len(chr(0))` was 0 and is 1.
+
+### Still open
+
+- **Acceptance #1 (self-hosted binary) is unverified.** `test_gir_selfhost_worklist_part5.py`
+  (the Done-when test) is written and fails without `SELFHOST_OUT`, as the Done-when
+  requires. It needs `tools/selfhost_probe.py build` (about 15 minutes, 10 GB) and is the
+  integrator's run. Note the probe prints `identical`, not `OK`, for a match; the test
+  checks for `identical`. **This doc is not deleted** until that test passes.
+- **Stdlib gate:** `compile_stdlib.py` and `build_stdlib_dylib.py` were not run (the
+  integrator's job). The `_c_escape` change reaches every str literal in the stdlib, so
+  `skip` and `FAILED` counts must be compared before and after.
+- **Other byte-to-output sinks still use `char *` reads.** File writes, `sys.stdout.write`,
+  the `%`/format paths, and `mojo_str_char_at`/`mojo_str_slice` (byte indexing, which is
+  already wrong for non-ASCII) were not audited. Any of them that writes a `str` raw will
+  print `C0 80` as two bytes, not one NUL.
+- **`"\xNN"` for NN >= 0x80 is a raw byte today**, not a UTF-8 encoding of U+00NN (a
+  pre-existing gap). So the source literal `"\xc0\x80"` now reads as a NUL. A
+  correct fix encodes `\xNN` as UTF-8 in `_c_escape`; that is a separate bug.
+- Step 4 (index/slice of a NUL-bearing string by codepoint) is only checked for `len` and
+  `ord`; `mojo_str_slice` and `mojo_str_char_at` were not changed.
+
+### Planning-round notes (kept for the record)
+
 
 ### Measured state
 
@@ -115,7 +166,7 @@ enforced at every byte-to-str boundary (see step 5).
    the interpreter's output, so it fails before step 1 and passes after. (c) A `bytes`
    round-trip test for step 5.
 
-### What this round did NOT do
+### What the planning round did NOT do (superseded by the landing above)
 
 - No code changed. The literal `repr` case already passes on the reference codegen, so no
   change was made for it. The `_literal_body_has_nul` fold is a known special case that step 3

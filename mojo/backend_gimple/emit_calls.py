@@ -3590,36 +3590,6 @@ def _lc_bytearray_ctor(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         'MojoBytes *', 'mojo_bytearray_mark', [('MojoBytes *', _b)])
 
 
-def _python_repr_text(text: str) -> str:
-    """CPython's `repr()` of a str for the characters a C string cannot
-    carry (only the NUL is handled specially by the caller; the rest of the
-    literal repr stays on the runtime path).
-
-    The quote choice and the escapes are CPython's own rule: single quotes
-    unless the text contains a single quote and no double quote; backslash,
-    the quote, `\n`/`\r`/`\t` and every other non-printable ASCII byte are
-    escaped, the last group as a hex escape."""
-    _q = '"' if ("'" in text and '"' not in text) else "'"
-    _out = [_q]
-    for _ch in text:
-        if _ch == '\\':
-            _out.append('\\\\')
-        elif _ch == _q:
-            _out.append('\\' + _ch)
-        elif _ch == '\n':
-            _out.append('\\n')
-        elif _ch == '\r':
-            _out.append('\\r')
-        elif _ch == '\t':
-            _out.append('\\t')
-        elif _ch < ' ' or _ch == '\x7f':
-            _out.append('\\x%02x' % ord(_ch))
-        else:
-            _out.append(_ch)
-    _out.append(_q)
-    return ''.join(_out)
-
-
 def _lc_bytes_ctor(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     """`bytes(...)` with up to three arguments.
 
@@ -5607,19 +5577,6 @@ def _lower_out_param_call(gen, node):
     return gen.lower_expr(gimple_ctypes.IdentExpr(_first_tmp))
 
 
-def _literal_body_has_nul(body: str) -> bool:
-    """True when the RAW body of a string literal has an escape that decodes to NUL.
-
-    Matched on the source text (`\\x00`, `\\0`, `\\000`, `\\u0000`, `\\U00000000`,
-    `\\N{NULL}`), never on the decoded value: a NUL-bearing str cannot be held as
-    a C string, so the decoded text is no evidence of anything. A doubled
-    backslash is removed first, so `\\\\x00` (a backslash and `x00`) is not a NUL."""
-    _bare = re.sub(r'\\\\', '', body)
-    if re.search(r'\\(?:x0{2}|u0{4}|U0{8}|N\{NULL\}|0{1,3}(?:[^0-7]|$))', _bare):
-        return True
-    return False
-
-
 def _lc_repr_arm(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     """The repr()/str() call arm: lower the argument and answer the runtime repr/str of it.
 
@@ -5629,30 +5586,6 @@ def _lc_repr_arm(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # guard right below).
     if gen._is_none_literal(node.args[0]):
         return 'char *', gen._new_val('char *', gen._intern_string('None'))
-    # A string LITERAL containing a NUL cannot travel as a C string at
-    # all (every reader stops at the NUL): `repr("\x00")` printed `''`.
-    # The text is a compile-time constant, so Python's own repr is
-    # computed here instead of asking the runtime to re-read a truncated
-    # string. Only the NUL case is folded — every other literal relies on
-    # the runtime's quoting, which is already exact.
-    _rlit = node.args[0]
-    if (isinstance(_rlit, gimple_ctypes.StringLiteral)
-            and not getattr(_rlit, 'is_bytes', False)
-            and _literal_body_has_nul(_as_str(getattr(_rlit, 'value', '')))):
-        # Decided on the RAW body, not the decoded text: a NUL-bearing decoded
-        # str is a truncated C string in the self-hosted binary, so testing it
-        # for a NUL character matched every literal (`'\x00' in s` is True for
-        # any s there) and every `repr("...")` was folded into a constant.
-        _rtxt = decode_c_escapes(_as_str(getattr(_rlit, 'value', '')))
-        # `_c_escape` must NOT see the repr's own backslashes: it
-        # turns a raw NUL into a C octal escape, and the string then
-        # ends at that NUL again (`repr("\x00")` printed `'`). The
-        # repr text keeps the two characters `\` `x`, so the
-        # backslash is doubled for the C source first.
-        _rtext = _python_repr_text(_rtxt).replace('\\', '\\\\')
-        return 'char *', gen._new_val(
-            'char *', gen._intern_string(
-                gimple_ctypes._c_escape(_rtext)))
     rat, rav = gen.lower_expr(node.args[0])
     # The operand NODE as well as its lowered type: a bool's C type here
     # is a plain `int`, so `repr(b)` for a `b = True` printed `1` unless
