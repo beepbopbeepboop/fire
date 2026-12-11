@@ -1,4 +1,4 @@
-SPLIT: gate-native-dumpfull-part1, gate-native-dumpfull-part2, gate-native-dumpfull-part3, gate-native-dumpfull-part4, gate-native-dumpfull-part5, gate-native-dumpfull-part6, gate-native-dumpfull-part7
+SPLIT (part1 landed: a keyed `sorted(<fresh list>, key=f)` now frees its display operand, design (1) for that consumer; its doc is deleted): gate-native-dumpfull-part2, gate-native-dumpfull-part3, gate-native-dumpfull-part4, gate-native-dumpfull-part5, gate-native-dumpfull-part6, gate-native-dumpfull-part7
 
 # Gate: `native-dumpfull` is red because the native compiler's output differs from the reference's
 
