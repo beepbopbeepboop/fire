@@ -6849,12 +6849,16 @@ def _gen_stmt_ForStmt(gen, node):
         # shape `_gen_for_zip` can't prove supported raises, we roll back
         # whatever it emitted, and fall through to the generic path.
         body_mark, decls_mark = len(gen.body_lines), len(gen.decls)
+        scope_mark = len(gen._scope_live)
         try:
             gen._gen_for_zip(node)
             return
         except Exception as e:
             del gen.body_lines[body_mark:]
             del gen.decls[decls_mark:]
+            # `_gen_for_zip` claims its fresh operands for the statement's end;
+            # the lines that registered them are gone, so drop the claims too.
+            ginf.truncate_scope_live(gen, scope_mark)
             gimple_ctypes._debug_note('zip lowering failed, falling back', e)
         gen._gen_for_iter(node)
     elif (isinstance(node.iterable, gimple_ctypes.CallExpr) and

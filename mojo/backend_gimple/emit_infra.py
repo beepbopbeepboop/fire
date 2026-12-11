@@ -15298,6 +15298,14 @@ def _emit_scope_end(gen, mark: int) -> None:
         n = _emit_scope_frees(gen, mark)
         if n:
             gen._rt_void('mojo_cleanup_cancel_n', [f"{n}"])
+    truncate_scope_live(gen, mark)
+
+
+def truncate_scope_live(gen, mark: int) -> None:
+    """Forget every scope registration made after `mark` WITHOUT emitting
+    its free. `_emit_scope_end` is the normal close (it emits the frees
+    first); a transactional lowering that rolls back its emitted lines uses
+    this, because the registrations it made went with those lines."""
     gen._scope_live = gen._scope_live[:mark]
     gen._scope_live_depth = gen._scope_live_depth[:mark]
     gen._scope_live_fn = gen._scope_live_fn[:mark]
