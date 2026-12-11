@@ -23725,6 +23725,82 @@ def gen_module_impl(self, stmts: list):
             return _gmi_as_str(_e), None
         return None, None
 
+    # ── the SLOTS of a `*` spread, for the walk below ──
+    #
+    # `f(*({"k": 1}, 3))` hands the callee's parameters its SLOTS, one per
+    # slot -- exactly what `lower_call_arg_pairs` expands at emission time
+    # (`emit_calls.py`'s tuple-slot arm) -- but the per-argument walk below
+    # used to see the whole `*` node as ONE argument. A spread therefore
+    # contributed no evidence for ANY parameter, and an unannotated parameter
+    # kept the int64_t box: `print(f(*({"k": 1}, 3)))` printed the dict's
+    # ADDRESS where CPython, the direct call `f({"k": 1}, 3)` and an annotated
+    # parameter all print the dict (the dict-slot-through-a-spread defect of
+    # the GIR self-host worklist part 2/3 split, fixed here; pinned by
+    # `test_gir_tuple_spread_dict_slot.py`). The slot nodes are the element
+    # list of the spread's operand when its arity is a compile-time fact: a
+    # tuple/list LITERAL, or a name whose one binder in the caller's scope is
+    # one (`t = ({"k": 1}, 3);
+    # f(*t)` -- the single-binder census `literal_bindings.unique_literal_value`
+    # exists for). A call result, a generator, an unknown or non-literal name
+    # answers None: the spread keeps contributing nothing, which is today's
+    # answer and the honest one when the slots are not statically known.
+    #
+    # The slots are then observed by the SAME per-argument body as a written
+    # argument -- `_static_arg_container`, `_note_arg_kind`, the non-container
+    # and scalar observers each see every slot exactly as they see the direct
+    # call's argument -- so the evidence discipline (only decidable shapes
+    # vote, unanimity resolves, a scalar observation vetoes) is the direct
+    # call's discipline by construction, not a second copy of it.
+    _spread_mod_index = _gmi_binding_index(stmts)
+    # caller name -> the FunctionDef whose scope a call in that body sits in:
+    # free functions by name, methods as the `Struct.method` key
+    # `_caller_bodies` gives them. `<toplevel>` and anything unlisted have no
+    # scope of their own (a module-level call's enclosure is the module).
+    _caller_fd_by_name: dict = {}
+    for _sfd_n in _fn_by_name:
+        _caller_fd_by_name[_sfd_n] = _fn_by_name[_sfd_n]
+    for _sfs in all_structs_for_methods:
+        if isinstance(_sfs, StructDef):
+            for _sfm in _sfs.methods:
+                if isinstance(_sfm, FunctionDef):
+                    _caller_fd_by_name[
+                        f"{_as_str(_sfs.name)}.{_as_str(_sfm.name)}"] = _sfm
+    _caller_scope_cache: dict = {}
+
+    def _caller_scope_index(caller_name):
+        """`scope_index` of the FunctionDef `caller_name` names, memoized per
+        caller; {} when the caller has no FunctionDef of its own (the
+        module-scope entry). The empty census makes `unique_literal_value`
+        fall back to the module-wide one, which is the conservative direction
+        (an extra binder answers None, never a wrong node). No default
+        arguments: the self-host rule `_static_arg_container` documents."""
+        if caller_name in _caller_scope_cache:
+            return _caller_scope_cache[caller_name]
+        _cfd = None
+        if caller_name in _caller_fd_by_name:
+            _cfd = _caller_fd_by_name[caller_name]
+        if _cfd is not None:
+            _cix = _gmi_scope_index(_cfd)
+        else:
+            _cix = {}
+        _caller_scope_cache[caller_name] = _cix
+        return _cix
+
+    def _spread_slot_nodes(a, caller_name):
+        """The element nodes a `*` spread hands the callee's parameters, or
+        None when its arity is not a compile-time fact (see the block above).
+        """
+        if not (isinstance(a, UnaryOp) and _as_str(a.op) == '*'):
+            return None
+        _sop = a.operand
+        if isinstance(_sop, IdentExpr):
+            _sop = _gmi_unique_literal_value(
+                _as_str(_sop.name), _caller_scope_index(caller_name),
+                _spread_mod_index)
+        if isinstance(_sop, (TupleExpr, ListExpr)):
+            return list(_sop.elements)
+        return None
+
     for caller_name, body in _caller_bodies:
         elem, nested, dval = self._scan_container_elems(body)
         calls = []
@@ -23751,35 +23827,69 @@ def gen_module_impl(self, stmts: list):
             pnames = _free_params.get(callee)
             if not pnames:
                 continue
-            for i, a in enumerate(call.args):
-                if i >= len(pnames):
+            # A `*` spread of statically-known slots enters the walk as its
+            # SLOTS, one per parameter they land on (see `_spread_slot_nodes`);
+            # a plain argument is its own single slot. An unresolvable spread
+            # is one slot of its own -- the unknown-arity single pair the
+            # emission path passes -- so it keeps consuming one parameter and
+            # contributing nothing, exactly as before. The parameter cursor,
+            # not the argument index, is what a slot lands on: `f(1, *t)`
+            # puts `t`'s slots on the parameters after the first, which the
+            # old `enumerate` index could not express.
+            #
+            # The work list carries the parameter NAME beside each argument
+            # (a string read back through `_as_str`, the `_binding_slots`
+            # pattern) rather than an index: this file is in the self-host
+            # closure, and an int read back out of an append-built list has
+            # no precedent here -- a string does.
+            _eff_pnames: list = []
+            _eff_args: list = []
+            _pi = 0
+            for _ai in range(len(call.args)):
+                _aa = call.args[_ai]
+                if _pi >= len(pnames):
                     break
+                _aa_slots = _spread_slot_nodes(_aa, caller_name)
+                if _aa_slots is None:
+                    _aa_slots = [_aa]
+                for _asi in range(len(_aa_slots)):
+                    if _pi >= len(pnames):
+                        break
+                    _eff_pnames.append(pnames[_pi])
+                    _eff_args.append(_aa_slots[_asi])
+                    _pi += 1
+            # Indexed, not a tuple-unpacking `for` target: the form this
+            # file's notes warn is not lowered correctly when it is
+            # self-compiled (see `_gmh_resolve_param_containers`).
+            for _ei in range(len(_eff_args)):
+                pname = _as_str(_eff_pnames[_ei])
+                a = _eff_args[_ei]
                 _static_arg_int[0] = False
                 _fe, _fne = _static_arg_elems(a, elem, nested)
                 if _fe is not None:
-                    _gmh_record_param_elem(self, callee, pnames[i], _fe, _fne)
+                    _gmh_record_param_elem(self, callee, pname, _fe, _fne)
                 elif _static_arg_int[0]:
                     # An int list records no contract (it is the default) but
                     # it IS a call site; see `_param_int_elem_obs`.
                     self._param_int_elem_obs.setdefault(callee, set()).add(
-                        _as_str(pnames[i]))
+                        _as_str(pname))
 
                 _dv = _gmh_static_arg_dict_val(self, a, dval, caller_name)
                 if _dv is not None:
-                    _gmh_record_param_dict_val(self, callee, pnames[i], _dv)
+                    _gmh_record_param_dict_val(self, callee, pname, _dv)
 
                 _pc = _static_arg_container(a, caller_name)
                 if _pc is not None:
-                    _record_param_container(callee, pnames[i], _pc)
+                    _record_param_container(callee, pname, _pc)
 
                 st = _gmh_arg_scalar_type(self, caller_name, a)
                 if _pc is None and not _unpack_from_container_slot(a, caller_name):
-                    _note_arg_kind(callee, pnames[i], a, caller_name, st)
+                    _note_arg_kind(callee, pname, a, caller_name, st)
                 if (_pc is None
                         and not _unpack_from_container_slot(a, caller_name)
                         and (_gmh_is_noncontainer_arg(self, a, caller_name, st)
                              or _unpack_from_scalar_slot(a, caller_name))):
-                    _gmh_record_param_noncontainer(self, callee, pnames[i])
+                    _gmh_record_param_noncontainer(self, callee, pname)
                 if not st:
                     # An int/bool/None literal contributes NOTHING above, and
                     # that silence is the bug this records against: `f(1)`
@@ -23846,7 +23956,7 @@ def gen_module_impl(self, stmts: list):
                         st = 'void *'
                 if st:
                     # Split the chained `_scalar_obs.setdefault(callee, {})
-                    # .setdefault(pnames[i], set()).add(st)` into typed
+                    # .setdefault(pname, set()).add(st)` into typed
                     # locals: the chained form's INTERMEDIATE results have
                     # no static type on the self-hosted path, so `.add(st)`
                     # lowered as `mojo_set_add_int` on the inner DICT
@@ -23856,7 +23966,7 @@ def gen_module_impl(self, stmts: list):
                     # container-kind preservation (`_lower_dict_method`'s
                     # "Preserve a container/pointer default's static type").
                     _so_inner = _scalar_obs.setdefault(callee, {})
-                    _so_set = _so_inner.setdefault(pnames[i], set())
+                    _so_set = _so_inner.setdefault(pname, set())
                     _so_set.add(_gmi_as_str(st))
                 spt = _gmh_arg_struct_ptr_type(self, caller_name, a)
                 # Only a DERIVED argument (a field read, a subscript) vetoes.
@@ -23883,7 +23993,7 @@ def gen_module_impl(self, stmts: list):
                     # Same "split the chained setdefault so the intermediate
                     # result has a static type" reason as the block above.
                     _sp_inner = _struct_obs.setdefault(callee, {})
-                    _sp_set = _sp_inner.setdefault(pnames[i], set())
+                    _sp_set = _sp_inner.setdefault(pname, set())
                     _sp_set.add(_gmi_as_str(spt))
             # Keyword arguments name the parameter directly, so the element
             # contract reads them the same way — `show(data=[1.5, 2.5])` is
