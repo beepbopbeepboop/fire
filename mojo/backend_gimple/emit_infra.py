@@ -49,6 +49,10 @@ import mojo.middle.solvers as gimple_solvers
 import mojo.middle.coro as coro_mod
 from mojo.middle.valueinfo import WordFacts
 import mojo.middle.exprtypes as gimple_exprtypes
+# `is_none_literal_node` is the public name emit_stmts reads; it is the shared
+# predicate under a second name, not a second definition.
+from mojo.middle.exprtypes import is_none_literal_expr
+is_none_literal_node = is_none_literal_expr
 import mojo.middle.float8_dtype as _float8_dtype
 import gimple_codegen
 import mojo.ir.build as build
@@ -6206,18 +6210,6 @@ def param_value_class(gen, func_name, param_name) -> str:
     return 'unknown'
 
 
-def is_none_literal_node(value) -> bool:
-    """True for a literal `None` (the parser spells it as a `NoneLiteral` or as
-    the bare name)."""
-    return _pv_is_none_node(value)
-
-
-def _pv_is_none_node(value) -> bool:
-    return isinstance(value, gimple_ctypes.NoneLiteral) \
-        or (isinstance(value, gimple_ctypes.IdentExpr)
-            and gimple_ctypes.TypeLattice.is_none_type(_as_str(value.name)))
-
-
 def _pv_type_class(t) -> str:
     """The value class a C type spelling proves: `'refs'`, `'scalar'`, or
     `'unknown'` (the `int64_t` word is also the default for "cannot tell")."""
@@ -6405,7 +6397,7 @@ def value_class_of(gen, node, caller_key, caller_struct, depth) -> str:
     old literal-only store scan had)."""
     if node is None:
         return 'unknown'
-    if _pv_is_none_node(node):
+    if is_none_literal_expr(node):
         return 'none'
     if isinstance(node, gimple_ctypes.UnaryOp) \
             and _as_str(node.op) in ('-', '+') \
@@ -6849,13 +6841,13 @@ def _pv_collect_tagged(gen, bodies: list, structs: dict, defs: dict,
                     continue
                 if _pv_is_tagged_literal(call.args[i]):
                     out[param_value_key(callee, names[i])] = 1
-                if _pv_is_none_node(call.args[i]):
+                if is_none_literal_expr(call.args[i]):
                     none_out[param_value_key(callee, names[i])] = 1
             for kw in (getattr(call, 'kwargs', None) or []):
                 kn = _as_str(kw[0])
                 if kn in names and kn not in _ann and _pv_is_tagged_literal(kw[1]):
                     out[param_value_key(callee, kn)] = 1
-                if kn in names and kn not in _ann and _pv_is_none_node(kw[1]):
+                if kn in names and kn not in _ann and is_none_literal_expr(kw[1]):
                     none_out[param_value_key(callee, kn)] = 1
     return out
 
