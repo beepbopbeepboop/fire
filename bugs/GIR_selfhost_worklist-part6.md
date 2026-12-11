@@ -188,3 +188,62 @@ The mechanism above is inferred from source comments, not observed.
 - Quick test not completed: `test_gimple.py` (18k lines, no case filter) ran for over 10 minutes
   under `memslot --gb 8` with no result and was stopped by hand before it reported. This is NOT a
   pass. The integrator should run it, or the `_lower_StringLiteral` f-string cases, on a gate.
+
+## Status (2026-12-10, round 5): round-4 annotation REVERTED (its mechanism is wrong); real gap located by source
+
+### Reverted
+
+- The `parts: list[tuple[str, str, str, str]]` annotation in `emit_exprs.py::_lower_StringLiteral`
+  (round 4, fc0af9d04) is removed. It cannot type the loop slots: a local's annotation does not
+  record per-slot tuple types. The loop's targets are typed from `gen._tuple_slot_types[<list>]`
+  (`loops_shared.py::_tuple_unpack_slot_elems`), and a `VarDecl` only copies that record from a
+  source name that already has one (`emit_stmts.py::_gen_stmt_VarDecl`). Nothing records one for
+  this call result. The reverted file is byte-identical to the round-3 parent.
+
+### Measured / read (source only; no self-host build)
+
+- `_tuple_unpack_slot_elems` with no per-slot record falls back to ONE pair type
+  (`_nested_elem_types[list]`, default `int64_t`) for every slot. So all four slots of
+  `for kind, text, _spec, _conv in parts` take the same type, and that type is the int word.
+  `_gen_for_list` then declares the slots as `_dyn_word_locals` (kind-aware reads), so `_conv == 'a'`
+  is a comparison on a word, not on the `str` it should be.
+- The only writer of a per-slot record for a CALL RESULT is `emit_calls.py` (~16597):
+  `_tuple_slot_types[t] = _return_slot_types[fname]`. `_return_slot_types` is filled from a body's
+  own `return a, b` literal. The annotation table that exists for signatures,
+  `funcs_shared.record_annotated_tuple_slots` (`_return_ann_slot_types`), accepts only a `tuple[...]`
+  head. A `list[tuple[...]]` return, which is what `_parse_fstring_parts` declares, records NOTHING.
+  So the `_conv` slot has no declared type at the one place it could get one.
+- Mechanism (inferred from source, NOT observed on the self-hosted binary): `_parse_fstring_parts`
+  returns a list of tuples; its caller's loop therefore has no per-slot type; the `!a` / `!r` arms
+  compare a boxed word. This is consistent with the symptom but must be confirmed by the probe.
+
+### The fix to make (next round; not landed here)
+
+1. In `funcs_shared.record_annotated_tuple_slots`, accept a `list[tuple[A, B, ...]]` return
+   annotation and record its per-slot types in a SEPARATE table (for example
+   `_return_ann_row_slot_types[key]`), so the existing `tuple[...]` meaning (a tuple's own slots,
+   read by `a, b = f()`) keeps its meaning. Do not merge the two.
+2. At the call site (`emit_calls.py`, next to the `_return_slot_types` write ~16597), when the callee
+   has a row record, set `gen._tuple_slot_types[t]` to it. This is the same representation a
+   heterogeneous tuple-literal list already uses (`_lower_list_literal`), so `_tuple_unpack_slot_elems`
+   reads it unchanged.
+3. Quick test (reference path, runs in seconds): a small module whose function is annotated
+   `-> list[tuple[str, str, str, str]]`, called from a `for` loop, asserting the recorded row slot
+   types (`gen._tuple_slot_types` on the call's result) are `['char *', 'char *', 'char *', 'char *']`.
+   It fails before step 1 (nothing recorded). Put it in `test_gir_selfhost_worklist_part6.py`.
+4. Blast radius (integrator's gate): every `list[tuple[...]]`-returning function changes its
+   loop-slot types. `module_gen.py` (~16319, ~21589) and `emit_calls.py` (~8874) document slots that
+   were boxed on purpose for other shapes, so the stdlib compile must be compared
+   (`skip` count and `U` count) before landing.
+5. Then the integrator's probe: `python3 tools/memcap.py --limit-gb 30 -- python3 tools/selfhost_probe.py
+   build <dir>`, `probe <dir> tools/pydiff_corpus/strings/10_fstring_conversions.py -v`, and
+   `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part6.py`. Delete this doc only when that
+   reads `identical`.
+
+### Quick tests this round
+
+- `python3 test_gir_selfhost_worklist_part6.py` under `memslot --gb 8`: reference guard passes
+  (peak 0.1 GB); the self-host check fails with `SELFHOST_OUT is unset`, as designed (exit 1).
+- `test_runtime_diff.py` was started and stopped by hand after it ran past 10 minutes under
+  `memslot --gb 8`: it compiles the whole corpus, too heavy for a light worker. NOT a pass. The
+  integrator should run it. The revert is type-only and leaves the reference `.ci` unchanged.
