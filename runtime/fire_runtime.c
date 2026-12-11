@@ -18750,6 +18750,13 @@ MojoList *mojo_iter_boxed_list(int64_t v)
      * reached with the struct tag 2306964 and answered with the TypeError
      * below. */
     { MojoList *cm = mojo_class_members(v); if (cm) return cm; }
+    /* A list held in a TAGGED word (a kind-'l' box, see mojo_box_from_list) iterates
+     * the list it holds. mojo_isinstance_p and mojo_value_eq already unwrap this box
+     * to its list; without this arm `for x in v` over an untyped list-valued field
+     * (the compiled coro.py rewriter's `getattr(node, k, None)` loop) raised
+     * "object is not iterable" on a box that isinstance() had just called a list. */
+    if (mojo_is_boxed(v) && ((MojoBox *)(intptr_t)v)->kind == 'l')
+        return (MojoList *)(intptr_t)((MojoBox *)(intptr_t)v)->bits;
     /* A type-erased bytes value iterates its bytes as ints 0-255
      * (CPython), the same element source the statically-typed
      * `MojoBytes *` arm of `_materialize_as_list` uses. Before this arm,
