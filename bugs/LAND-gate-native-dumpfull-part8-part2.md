@@ -1,7 +1,7 @@
 # Fresh list operand of `*` (repeat) is never freed
 
 Part 2 of `bugs/hard/LAND-gate-native-dumpfull-part8.md` (see that doc's SPLIT line). Carries the list half of
-the work of the deleted `bugs/gate-native-dumpfull-part8.md`; part 1 carries the string half.
+the work of the deleted fresh `*` repeat-operand planning doc; part 1 carries the string half.
 
 ## Goal
 

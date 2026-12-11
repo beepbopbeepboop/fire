@@ -1,7 +1,7 @@
 # Fresh string operand of `*` (repeat) is never freed
 
-Part 1 of `bugs/hard/LAND-gate-native-dumpfull-part8.md` (see that doc's SPLIT line). Replaces the open
-`bugs/gate-native-dumpfull-part8.md`, whose work is carried here and in part 2.
+Part 1 of `bugs/hard/LAND-gate-native-dumpfull-part8.md` (see that doc's SPLIT line). Replaces the
+deleted fresh `*` repeat-operand planning doc, whose work is carried here and in part 2.
 
 ## Goal
 
