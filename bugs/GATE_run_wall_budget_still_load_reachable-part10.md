@@ -57,3 +57,21 @@ here so the part is checkable without reading the rest of the campaign.)
 Files owned by a claimed lane are not in any batch here; they are listed in
 `GATE_run_wall_budget_still_load_reachable-part23`. If a file in this batch becomes
 claimed before you start, drop it from the batch and say so in the commit.
+
+## Status (2026-12-11)
+
+Landed: all 14 run sites in the 7 files are on `exec_budget.run_captured`
+(compiles keep their compile budgets). Each file has a `test_every_run_is_cpu_bounded`
+pin (`exec_budget.wall_timeout_lines`), red on HEAD at the 14 lines and green
+after. `test_nonlocal.py` and `test_nonascii_len_regression.py` run the
+interpreter (`fire.py run`), measured 0.18-0.19 s CPU worst case, so they use
+`cpu_s=20` (~100x); the global `RUN_CPU_BUDGET_S` is unchanged.
+
+Not done: the Done-when command (`exec_budget.py --check ...`) does not exist
+yet. That is part1's deliverable and part1 is claimed by another lane, so this
+doc stays open until part1 lands; the pins above check the same property
+per file in the meantime. Once `--check` exists, run the Done-when command and,
+if it exits 0, delete this doc in that commit.
+
+Pre-existing red on HEAD, left as is: `test_nested_generator_yield_from_in_coroutine.py`
+`negative-rebound` (refusal text mismatch). Not caused by this conversion.
