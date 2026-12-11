@@ -518,9 +518,7 @@ def build_elf(code: bytes, entry: int = DEFAULT_BASE,
     # `deps` is the module libraries on this image's link line, each one a
     # `DT_NEEDED`. `lib_name` is the C library and stays the fallback so a
     # caller that never heard of modules keeps its one entry.
-    needed = elf_needed(list(deps or []) + ([lib_name] if external_syms
-                                            else []),
-                        bool(external_syms))
+    needed = elf_needed(deps, bool(external_syms), lib_name)
     lay = _layout(len(code), external_syms, needed, None, None, len(gblob))
     dynstr_data, str_offsets = _sym_name_offsets(lay["names"])
     lay["vaddr"] = vaddr
@@ -835,9 +833,10 @@ def _st_name(strings: bytes, offset: int) -> str:
     return strings[offset:end].decode("utf-8", "replace")
 
 
-def elf_needed(deps: list, has_externs: bool) -> list:
+def elf_needed(deps: list, has_externs: bool,
+               lib_name: str = DEFAULT_LIBC) -> list:
     """The `DT_NEEDED` list for an image: the libraries it was given, plus the
-    C library when it has anything to bind through it.
+    C library (`lib_name`) when it has anything to bind through it.
 
     **One function, because the list is written into the image AND read back to
     compute the addresses the code was patched against.** `build_elf_dylib` and
@@ -847,13 +846,37 @@ def elf_needed(deps: list, has_externs: bool) -> list:
     a refusal, and one that only shows up at run time on a machine with the
     dependency installed.
 
+    The C library is added ONCE, and only when `deps` does not already name it:
+    `formal/build.py` passes a list that already carries `libc.so.6`, and a
+    second entry here is a `.dynamic` one entry longer than the `.got` layout
+    `compute_got_addrs` computed from the first list.
+
     Order is the caller's: the C library goes last, which is where `ld` puts it
     and where an executable's single entry already was.
     """
     out = list(deps or [])
-    if has_externs and DEFAULT_LIBC not in out:
-        out.append(DEFAULT_LIBC)
+    if has_externs and lib_name not in out:
+        out.append(lib_name)
     return out
+
+
+def dt_needed_names(data: bytes, path: str = "<image>") -> list:
+    """The `DT_NEEDED` names of the ELF image `data`, read back from the file.
+
+    The reader half of `elf_needed`: it walks the image's own `.dynamic` (found
+    through `PT_DYNAMIC`) and decodes each `DT_NEEDED` value as an offset into
+    the `.dynstr` that `DT_STRTAB` points at, through the PT_LOAD that maps it.
+    Returns the names in file order, which is the order `elf_needed` gives them.
+    An image with no `PT_DYNAMIC` (an executable built with nothing to bind
+    through) has no `DT_NEEDED` and returns `[]`.
+    """
+    head = _read_header(data, path)
+    if not any(p[0] == PT_DYNAMIC for p in _program_headers(data, head)):
+        return []
+    dyn = _dyn_entries(data, head)
+    strs = _at_vaddr(data, head, dyn_tag(dyn, DT_STRTAB),
+                     dyn_tag(dyn, DT_STRSZ))
+    return [_st_name(strs, off) for t, off in dyn if t == DT_NEEDED]
 
 
 def build_elf_dylib(code: bytes, base_addr: int = DYLIB_BASE,

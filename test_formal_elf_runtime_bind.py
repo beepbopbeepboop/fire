@@ -48,14 +48,9 @@ def check(ok, what, detail=''):
 
 
 def needed_names(path):
-    """The `DT_NEEDED` names of the ELF at `path`, read from its own `.dynamic`."""
+    """The `DT_NEEDED` names of the ELF at `path` (`formal/elf.py::dt_needed_names`)."""
     with open(path, 'rb') as f:
-        data = f.read()
-    head = elf._read_header(data, path)
-    dyn = elf._dyn_entries(data, head)
-    strs = elf._at_vaddr(data, head, elf.dyn_tag(dyn, elf.DT_STRTAB),
-                         elf.dyn_tag(dyn, elf.DT_STRSZ))
-    return [elf._st_name(strs, off) for t, off in dyn if t == elf.DT_NEEDED]
+        return elf.dt_needed_names(f.read(), path)
 
 
 def test_elf_word_call_builds_binds_and_needs_runtime(work):
