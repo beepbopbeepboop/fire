@@ -15942,6 +15942,39 @@ def _lnc_min_max_strings_arm(gen, fname_raw: str, node: gimple_ctypes.CallExpr, 
     return 'int64_t', acc
 
 
+def _lnc_boxed_word_ret(gen, t: str) -> tuple[str, str] | None:
+    """A callee recorded in gen._ret_boxed_word_funcs returns a word of unknown kind, so its result carries the boxed / maybe-None / dyn marks and is-None, print and arithmetic ask that kind rather than the word bits.
+
+    One arm of `_lower_named_call`, which tests the condition and calls this."""
+    # The callee returns a word of unknown kind (see emit_stmts' return
+    # handler): the result carries a kind, so `is None`/print/arithmetic
+    # must ask it rather than read the word's bits.
+    #
+    # NOT for a callee already marked STRUCT-UNION (the caller's test
+    # excludes it). Both sets describe the same word for
+    # `def node(kind): ... return Pos(1) /
+    # Tok('t') / None`: the union mark is the representation (a RAW struct
+    # pointer on the struct arms, the shared None BOX on the `None` one),
+    # while `_ret_boxed_word_funcs` is only there because that `None` arm
+    # IS a box (`emit_stmts`' return handler records the function when a
+    # returned value is a box). Letting the box mark win made a bind of
+    # the call result take `_word_bind_box`'s UNBOX path --
+    # `r = mojo_box_word (<call>)` -- which turns the None box into its
+    # bare 0 bits and hands every renderer a raw pointer it spells as
+    # digits: the repro printed `4306440848` / `0` where CPython prints
+    # `Pos(line=1)` / `None`. The union mark already answers everything
+    # the box mark was for: `mark_struct_union` sets the DYN kind (so
+    # print/str/arithmetic ask the runtime), and `_lbt_boxed_none_compare`
+    # takes a struct-union word by its box kind
+    # (`valueinfo.FLAG_STRUCT_UNION`). A bind must keep the WORD, exactly
+    # as the method-call path does -- it never consulted this set, which
+    # is why the same three arms as a METHOD kept the pointer.
+    gen._word_mark_boxed(t)
+    gen._word_mark_maybe_none(t)
+    gen._word_mark_dyn(t)
+    return None
+
+
 def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     """Final dispatch for user-defined and C stdlib functions."""
     # `_locally_binds_name` gate: BUILTIN_VALUE_MAP's entries (open,
@@ -16808,31 +16841,9 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     # result for `a, b = f()` to read slot 0 with slot 0's type.
     if (fname_raw in getattr(gen, '_ret_boxed_word_funcs', ())
             and not (isinstance(t, str) and gen._word_is_struct_union(t))):
-        # The callee returns a word of unknown kind (see emit_stmts' return
-        # handler): the result carries a kind, so `is None`/print/arithmetic
-        # must ask it rather than read the word's bits.
-        #
-        # NOT for a callee the block above already marked STRUCT-UNION. Both
-        # sets describe the same word for `def node(kind): ... return Pos(1) /
-        # Tok('t') / None`: the union mark is the representation (a RAW struct
-        # pointer on the struct arms, the shared None BOX on the `None` one),
-        # while `_ret_boxed_word_funcs` is only there because that `None` arm
-        # IS a box (`emit_stmts`' return handler records the function when a
-        # returned value is a box). Letting the box mark win made a bind of
-        # the call result take `_word_bind_box`'s UNBOX path --
-        # `r = mojo_box_word (<call>)` -- which turns the None box into its
-        # bare 0 bits and hands every renderer a raw pointer it spells as
-        # digits: the repro printed `4306440848` / `0` where CPython prints
-        # `Pos(line=1)` / `None`. The union mark already answers everything
-        # the box mark was for: `mark_struct_union` sets the DYN kind (so
-        # print/str/arithmetic ask the runtime), and `_lbt_boxed_none_compare`
-        # takes a struct-union word by its box kind
-        # (`valueinfo.FLAG_STRUCT_UNION`). A bind must keep the WORD, exactly
-        # as the method-call path does -- it never consulted this set, which
-        # is why the same three arms as a METHOD kept the pointer.
-        gen._word_mark_boxed(t)
-        gen._word_mark_maybe_none(t)
-        gen._word_mark_dyn(t)
+        _arm_r = _lnc_boxed_word_ret(gen, t)
+        if _arm_r is not None:
+            return _arm_r
     if fname_raw in gen._return_slot_types:
         gen._tuple_slot_types[t] = gen._return_slot_types[fname_raw]
     if fname_raw in getattr(gen, '_return_runtime_kinded', ()):
