@@ -1,5 +1,3 @@
-SPLIT: FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part2-part1-part1
-
 # FORMAL: record the `bigbody_proof` peak with its text fingerprint (replan of part 2-part2-part2)
 
 Part of the replan of `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part2.md`.

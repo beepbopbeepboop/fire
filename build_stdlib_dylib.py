@@ -78,7 +78,7 @@ DEFAULT_OUT = os.path.join(HERE, 'build', f'libmojostdlib{_dylib_ext()}')
 
 # The arch spelling and the flags that select it live in `target_arch`, shared
 # with `monomorphize` (which must not import this module: see target_arch).
-from target_arch import normalize_arch, arch_flags
+from target_arch import normalize_arch, arch_flags, coro_ctx_source
 
 
 # ELF `e_machine` values (the header's machine field, bytes 18-19) for the
@@ -414,24 +414,28 @@ def _gimple_refusal(arch: str, tried: list) -> str:
 # artifacts, and a caller who believed the flag had been honoured was wrong.
 # One table, one flag computation, used by both.
 #
-# (source, language, arch predicate or None for "every architecture").
-# The aarch64 context-switch file is hand-written assembly and has no x86-64
-# counterpart, which is why the pair below is selected on the TARGET and not
-# on the host: selecting on the host is how an x86-64 build ends up assembling
-# aarch64 instructions and getting an assembler error naming a register that
-# does not exist on that architecture.
+# (source, language) for a unit every architecture builds.
+#
+# The Layer-3 context switch (`doc/COROUTINE.html`) is NOT in this table: its
+# file is chosen on two axes, and the table can only express one. It is
+# `target_arch.coro_ctx_source(arch)`, which answers the TARGET-architecture
+# axis (an x86-64 build must never assemble aarch64 instructions — the
+# assembler rejects registers that do not exist there) and the HOST-container
+# axis (the aarch64 switch is Mach-O — `__TEXT,__text`, `@PAGE`/`@PAGEOFF` —
+# so an ELF assembler rejects it at its first directive, and a Linux arm64 host
+# takes the portable `<ucontext.h>` unit instead). Selecting that file by
+# architecture alone is how a Linux arm64 runtime dylib became unbuildable;
+# `runtime_units` splices the answer in, so the decision has one home.
 _C_UNIT = 'c'
 _CPP_UNIT = 'fire_async_runtime.cpp'
 _ASM_UNIT = 'asm'
 
 _RUNTIME_UNITS = (
-    ('fire_runtime.c', _C_UNIT, None),
-    (_CPP_UNIT, 'c++', None),
-    ('fire_coro.c', _C_UNIT, None),
-    ('fire_coro_gen.c', _C_UNIT, None),
-    ('fire_async_sched.c', _C_UNIT, None),
-    ('fire_coro_ctx_aarch64.S', _ASM_UNIT, 'arm64'),
-    ('fire_coro_ctx_generic.c', _C_UNIT, 'x86_64'),
+    ('fire_runtime.c', _C_UNIT),
+    (_CPP_UNIT, 'c++'),
+    ('fire_coro.c', _C_UNIT),
+    ('fire_coro_gen.c', _C_UNIT),
+    ('fire_async_sched.c', _C_UNIT),
 )
 
 # Per-language base flags. `fire_async_runtime.cpp` is a real C++20 translation
@@ -464,12 +468,19 @@ def runtime_units(arch: str, opt_flag: str = None, extra_flags: tuple = ()) -> l
     the C/C++ units), and the caller's `extra_flags` — in that order, so a
     caller's flag is the last word and an optimization level applies to every
     unit rather than to whichever one a caller remembered.
+
+    The Layer-3 context-switch unit is appended from
+    `target_arch.coro_ctx_source(arch)` rather than read out of
+    `_RUNTIME_UNITS`: which file that is depends on the host's container as
+    well as on the target architecture, and it is the only unit for which that
+    is true.
     """
     arch = normalize_arch(arch)
+    ctx = coro_ctx_source(arch)
+    units = list(_RUNTIME_UNITS) + [
+        (ctx, _ASM_UNIT if ctx.endswith('.S') else _C_UNIT)]
     out = []
-    for src, lang, only in _RUNTIME_UNITS:
-        if only is not None and normalize_arch(only) != arch:
-            continue
+    for src, lang in units:
         flags = tuple(_UNIT_FLAGS[lang]) + (f'-I{RUNTIME}',) + arch_flags(arch)
         if opt_flag:
             flags += (opt_flag,)
@@ -477,8 +488,6 @@ def runtime_units(arch: str, opt_flag: str = None, extra_flags: tuple = ()) -> l
             flags += (_RUNTIME_DEFAULT_OPT,)
         flags += tuple(extra_flags)
         out.append((os.path.join(RUNTIME, src), lang, flags))
-    if not out:
-        raise ArchError(f"no runtime units are defined for {arch}")
     return out
 
 

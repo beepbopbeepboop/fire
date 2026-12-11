@@ -8618,39 +8618,6 @@ def _gen_block_walk_lemmas(S: str, cert_name: str, mid_name: str, exit_expr: str
     return "\n".join(out)
 
 
-def _gen_arm_frame_lemma(S: str, index: int, exit_term: str,
-                         def_names: list) -> str:
-    """One cont arm's frame lemma `{S}_arm{index}_frame`, generic in `st`.
-
-    `exit_term` is the arm's exit state written as a closed term in `st`
-    (the chain's blocks composed, see `_arm_frame_term`), and `def_names` the
-    block defs that term unfolds through.  The lemma states the frame fact the
-    continuation's `have hfr` proves inline: the exit `sp` is the entry `sp`,
-    and each `_FRAME_WORDS` word the arm leaves alone reads as it did at entry
-    (the words `{S_R}_qS{m_R - 1}`'s epilogue loads its x30 from).  Proved as
-    `{S}_mem_frame` is: the defs unfolded, then the memory-frame simp set.
-    """
-    unfold = ", ".join(list(def_names) + ['arm64_reg', 'arm64_set_reg',
-                                          'arm64_set_reg_reg_eq'])
-    conj = [f"({exit_term}).sp = st.sp"]
-    for off in _FRAME_WORDS:
-        addr = "st.sp" if off == 0 else f"st.sp + {off}"
-        conj.append(f"mem_read_u64 ({exit_term}).mem ({addr}).toNat = "
-                    f"mem_read_u64 st.mem ({addr}).toNat")
-    simp_tail = ("UInt64.toNat_sub, UInt64.toNat_add, "
-                 "mem_read_after_write_u64, mem_read_after_write_u64_ne, "
-                 "mem_read_two_writes_same")
-    out = [f"/-- The frame of cont arm {index}: the arm's exit `sp` is the "
-           f"entry `sp`, and the frame words it leaves alone are the "
-           f"entry's. -/",
-           f"theorem {S}_arm{index}_frame (st : Arm64State) :",
-           "    " + " ∧\n    ".join(conj) + " := by",
-           f"  simp only [{unfold}]",
-           "  refine ⟨" + ", ".join("?_" for _ in conj) + "⟩ <;>",
-           f"    simp (disch := omega) [{simp_tail}]"]
-    return "\n".join(out)
-
-
 def _gen_halt_cert(name: str, words: dict, base: int, tag: str, run_pcs: list,
                    exit_pc: int, code_name: str = None, sr_name: str = None,
                    leaders=frozenset(), svc_assumed: dict[int, tuple[str, str]] | None = None):
@@ -16812,68 +16779,6 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             _guard_chain("  ", "st", "f", 0, [], [])
 
         # ---- cont_j (j < K): the split at Cs[j], the two arms ----
-        arm_count = [0]
-
-        def _arm_frame_term(C_bi, tgt, chain):
-            """An arm's exit state as a closed term in the cont's `st`.
-
-            The arm is the split block `C_bi`'s run, its branch edge to `tgt`,
-            then `chain`'s blocks, exactly as `_emit_cont_arm` steps them, but
-            with each block's exit substituted into the next instead of named
-            (`s_<bi>`), so the lemma that states it needs no local in scope.
-            Returns `(term, def_names)`: the term, and the block defs it
-            unfolds through.
-
-            Raises when a block is not net-zero in `sp` (the arm's `.sp` fact
-            is false for it), when its footprint is undecidable, or when the
-            arm writes a `_FRAME_WORDS` word: then no frame fact holds, and
-            the continuation's inline `have hfr` could not be proved either.
-            """
-            closed = "st"
-            defs = []
-            writes = []
-            for bi in [C_bi] + list(chain):
-                kind = blocks[bi]["kind"]
-                if run_info[bi][3]:
-                    run_pcs_bi = run_info[bi][7]
-                    if _reduced_sp_num(run_pcs_bi, words) != 0:
-                        raise ValueError(
-                            f"{name}: arm block {bi} is not net-zero in sp; "
-                            f"its arm has no frame lemma")
-                    wr = _run_write_intervals(words, run_pcs_bi)
-                    if wr is None:
-                        raise ValueError(
-                            f"{name}: arm block {bi}'s writes are not all "
-                            f"placed; its arm has no frame lemma")
-                    writes.extend(wr)
-                    closed = re.sub(r"\bst\b", f"({closed})", run_info[bi][2])
-                    defs.extend(run_info[bi][4])
-                if bi == C_bi:
-                    closed = _over(closed, tgt)
-                elif kind == "b":
-                    closed = _over(closed, blocks[bi]["targets"][0])
-            clear = [off for off in _FRAME_WORDS
-                     if not any(lo < off + 8 and off < hi
-                                for lo, hi in writes)]
-            if clear != list(_FRAME_WORDS):
-                raise ValueError(
-                    f"{name}: an arm of block {C_bi} writes a frame word "
-                    f"({[o for o in _FRAME_WORDS if o not in clear]}); its "
-                    f"arm has no frame lemma")
-            return closed, defs
-
-        def _emit_arm_frames(C_bi, arm_chains):
-            """Declare both arms' frame lemmas of the split at `C_bi`, before
-            the `_cont_` theorem that holds the arms (the text order is the
-            arm numbering: cont_K-1 first, then each arm T, F)."""
-            fall, taken = blocks[C_bi]["targets"]
-            for chain, tgt in ((arm_chains[0], taken), (arm_chains[1], fall)):
-                arm_count[0] += 1
-                term, dn = _arm_frame_term(C_bi, tgt, chain)
-                A(_gen_arm_frame_lemma(S_R, arm_count[0], term,
-                                       list(dict.fromkeys(dn))))
-                A("")
-
         def _emit_cont_arm(j, chain, E, fuel_M, BIND, hsids, defs, C_bi,
                            src):
             """One arm of cont_j's split: the arm chain's advances, then
@@ -16933,7 +16838,6 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
               f"(by omega) hpc_c{_hxp} hx30_c {_args}")
 
         def _emit_cont_mid(j):
-            _emit_arm_frames(Cs[j], (arms[j][0], arms[j][1]))
             A("")
             A(f"/-- The merge at block {Cs[j - 1]}'s shared continuation: "
               f"the split at block {Cs[j]}, its two arms, and the citation "
