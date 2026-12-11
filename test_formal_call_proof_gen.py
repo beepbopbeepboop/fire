@@ -5038,6 +5038,48 @@ class TestAReachableCallBehindAnOverflowGuard(unittest.TestCase):
                          "call IS after the merge")
 
 
+class TestALocalComputedInAnEarlierBlockCondition(unittest.TestCase):
+    """A branch on a local computed in an EARLIER block typechecks.
+
+    `b` is computed by block 2 and left in a register; the branch in block 6
+    tests it. The branch's `hcond` must unfold the prior block's chain so the
+    tested value is `((n &&& 65535) + 3) &&& 65535`, not an opaque `s_2.x0`.
+    Before the closer carried the prior chain, Lean rejected the proof at the
+    branch's `hcond` ("potentially spurious counterexample").
+    """
+
+    SRC = (
+        "def f(n) -> Int:\n"
+        "    a = (n & 0xFFFF)\n"
+        "    b = (a + 3) & 0xFFFF\n"
+        "    if b > 100:\n"
+        "        c = 1\n"
+        "    else:\n"
+        "        c = 2\n"
+        "    return c\n"
+    )
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="local-cond-")
+        cls.proof, cls.error = _generate(cls.tmp, cls.SRC, "local_cond")
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_the_branch_condition_on_an_earlier_local_typechecks(self):
+        self.assertIsNone(self.error, f"the program was refused: {self.error}")
+        self.assertIsNotNone(self.proof, "no proof was written")
+        got = _check_proof(self.proof)
+        if got is None:
+            self.skipTest("Lean library not built: the generated proof was "
+                          "not typechecked")
+        ok, detail, n = got
+        self.assertTrue(ok, detail[-800:])
+        self.assertEqual(n, 0, "the proof uses a sorry: " + detail[-400:])
+
+
 # A call AFTER an `if`/`else` merge runs for every input: both arms rejoin before
 # it, so every path from the entry reaches it, whichever arm the condition
 # selects. The path walk alone refused these (it asks for a path that crosses NO
