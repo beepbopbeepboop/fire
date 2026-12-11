@@ -13,7 +13,7 @@ named here.
 
 Today types come out of about a dozen passes inside `gen_module_impl`
 (`_gmp_infer_return_types`, `_gmp_infer_return_types_fixpoint`,
-`_gmp_infer_unannotated_function_returns`, `_gmp_infer_return_types_late`,
+`_gmp_infer_return_types_late`,
 `_gmi_apply_call_site_param_evidence`, `_gmp_collect_param_value_obs`, ...). They
 run **per module, depth-first, during code generation**, and they write C spellings
 into name-keyed dictionaries on `gen`. That has three consequences:
@@ -303,10 +303,12 @@ Each stage is shippable on its own and has its own acceptance test.
   rows. Disagreements are worked down by adjusting `join`, the builtin tables, or
   the summarizer, each with a unit test. Track the number in this doc's Status.
 - **S3: returns come from the solver.** Once S2 agreement is 100% on the pydiff
-  corpus and the self-host closure, delete `_gmp_infer_return_types`,
-  `_gmp_infer_return_types_fixpoint`, `_gmp_infer_unannotated_function_returns` and
-  `_gmp_infer_return_types_late`. `_home_def_return_types` is then seeded from the
-  solution at module start. Oracle: `tools/c_oracle.py check` identical.
+  corpus and the self-host closure, delete `_gmp_infer_return_types` and
+  `_gmp_infer_return_types_late` (`_gmp_infer_unannotated_function_returns` was
+  deleted 2026-12-10, see Status). `_gmp_infer_return_types_fixpoint` is NOT a
+  return-type pass (it infers `_return_elem_types`, the element types of returned
+  containers) and is out of S3's scope. `_home_def_return_types` is then seeded
+  from the solution at module start. Oracle: `tools/c_oracle.py check` identical.
 - **S4: parameters and the overload hash.** The solver already computes parameter
   types (call-site flows). Make `overload_suffix_for` read the solved parameter
   ctypes, so both halves of a mangled symbol come from one computation. That deletes
@@ -876,3 +878,39 @@ until then each stage has its own acceptance, in order:
     (`__len__`, `__str__`, `__iter__`, `__next__`, the operators) keep the measured pointer; each needs its own
     consumer audit the same way before it is added to `_ERASABLE_DUNDERS`. Until a corpus row or a stdlib class
     shows one, that audit is not forced.
+- 2026-12-10 (S3 return passes: one deleted, byte-identical; one measured to matter). Read and measured:
+  - The four `_gmp_infer_return_types*` names are NOT four copies of one pass. `_gmp_infer_return_types_fixpoint`
+    (module_gen.py, call in `gen_module_impl`) infers `_return_elem_types` and `_passthrough_param_idx` to a fixpoint;
+    it is not a return-type measurement and stays (see the S3 bullet above, now corrected).
+  - `_gmp_infer_unannotated_function_returns` and `_gmp_infer_return_types_late` were the same measurement with the
+    same parameter binding (`_inferred_param_types`, scratch copy of `var_types`), and `late` is a strict superset
+    (it also sets `current_func_name` and binds closure value locals). **Landed:** `_gmp_infer_unannotated_function_returns`
+    is deleted with its call; `_gmp_infer_return_types_late` (later call site, which already re-records every unannotated
+    function, so it overwrites the earlier entry) is the one measurement left. `tools/c_oracle.py check`: all 294 corpus
+    programs and all 35 coroutine programs generate identical C and C++ companions to the pre-change base (`87fff2682`).
+    `test_gimple_module_passes.py`'s pinned-pass table lost its row for the deleted function.
+  - **Not landed: deleting `_gmp_infer_return_types` (the first call site).** Tried, measured, reverted: the oracle reports
+    4 of 294 programs changed (`flow/36_bool_function_combine.py`, `funcs/30_dispatch_dict_by_string.py`,
+    `min/bool_print.py`, `params/40_dispatch_table_of_defs.py`). The C diff (dumped in process, base vs without the pass):
+    top-level locals bound to a call of a function returning `bool` are typed `int64_t` instead of `_Bool`
+    (`positive` in `check_all_*`, `r` in `_gimple_main` of `min/bool_print.py`), and a call to a `char *`-or-int dispatch
+    function is printed through `mojo_repr_boxed`/`free` instead of `mojo_cstr_or_int_str`/`mojo_cstr_or_int_release`. So the
+    first pass is what publishes the return ctype that top-level code (lowered before the late pass runs) reads. It is the
+    load-bearing one.
+  - **Next step (the S3 deletion's real precondition):** seed `self.func_return_types` for every unannotated free function and
+    method from the solver answer BEFORE the top-level typing that reads it, instead of from the first measurement. Concretely:
+    1. Find the top-level reader that needs the early answer (the `_gimple_main` local typing reached from the statement loop
+       after `gen_module_impl`'s first pass). Probe: with the first pass removed, print `self.func_return_types` for
+       `check_all_*`/`run_*` at that reader; the expected value is the solver's (`bool` → `_Bool`, `char * | int` → boxed word).
+    2. Publish the solver's answer at the first pass's position (a new `_gmp_seed_solver_return_types(self, all_functions)` that
+       uses `_solver_erased_word`/`_adopt_solver_refinement`'s rows, or the `Solution.ret_ctype` the report already reads), for
+       the functions where the solver is not `dyn`/`weak`. Keep the measured type for the rest. This is the S3 "seeded from the
+       solution at module start" step; it is not a re-measure.
+    3. Oracle: `python3 tools/c_oracle.py check -j 4` under `tools/memslot.py --gb 8` (about 1 minute; base cached). The four
+       programs above are the acceptance rows; any other changed program is a regression to explain.
+    4. Only then delete `_gmp_infer_return_types`'s call and body. Its `_gmh_is_foreign_main` skip and
+       `_gmi_scan_imported_global_homes` side effect must be kept (the scan moves to the seeding pass).
+  - Quick tests run for the landed deletion: `test_gimple_module_passes.py` is RED on HEAD and after, for reasons not in this
+    change: `gen_module_impl` is 9465 lines at HEAD against its 8679 ratchet, `_gmp_class_attr_reader_arms` is called from two
+    sites, and 193 lines are movable (filed: `bugs/GIR_gen_module_impl_pass_ratchet_red.md`). Its failure count is unchanged
+    by this edit. `test_tsolve.py` is not touched by the change.

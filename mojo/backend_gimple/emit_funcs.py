@@ -2842,9 +2842,10 @@ def record_inferred_return_type(gen, stmt, name: str, inferred: str):
     void expression" at its call; `printer.info(...)` (a skipped variadic
     method) has the same shape one level out.
 
-    ONE definition because THREE passes infer and publish this answer
-    (`_gmp_infer_return_types`, `_gmp_infer_return_types_late` and the 2.3e
-    pass); the first was fixed alone and the others kept overwriting the entry.
+    ONE definition because TWO passes infer and publish this answer
+    (`_gmp_infer_return_types` and `_gmp_infer_return_types_late`; the 2.3e
+    pass was the same measurement and is deleted); the first was fixed alone
+    and the other kept overwriting the entry.
 
     Returns the ctype to store under `func_return_types[name]`, or None when
     the name is a generator and nothing should be stored (the generator pass

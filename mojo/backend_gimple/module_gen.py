@@ -17638,50 +17638,6 @@ def _gmp_collect_nested_call_shapes(self, _calls: dict, _copies: dict, _fn_by_na
                                        list(_nd.args or [])))
 
 
-def _gmp_infer_unannotated_function_returns(self, all_functions: list) -> None:
-    """Infer return types for every function left unannotated.
-
-    One pass of `gen_module_impl`, which calls this once."""
-    for s in all_functions:
-        if isinstance(s, FunctionDef) and s.return_type is None:
-            # `_as_funcdef_node` — see the identical fix + comment at the
-            # other `for s in all_functions:` return-type-inference pass
-            # above: `all_functions` is a heterogeneous statement list, so
-            # `s`'s self-hosted element type is opaque int64_t regardless
-            # of the isinstance filter.
-            # The RAW node is kept for `record_inferred_return_type`'s
-            # identity test, which asks "does THIS unit define the name" by
-            # statement id.
-            _p23e_raw = s
-            s = _as_funcdef_node(s)
-            _saved_vt_23e = self.var_types
-            _scratch_mark_23e: int = self._scan_scratch_top
-            self.var_types = self._scratch_dict_copy(_saved_vt_23e)
-            # Index, don't unpack — see the identical fix + comment at the
-            # earlier return-type-inference pass above.
-            _p23e_params = s.params
-            for _p23ei in range(len(_p23e_params)):
-                pname = _as_str(_p23e_params[_p23ei][0])
-                ptype = _p23e_params[_p23ei][1]
-                bare = pname.lstrip('*')
-                if pname.startswith('*'):
-                    _var_put(self, bare, 'MojoList *')
-                elif _ann_absent(ptype):
-                    _var_put(self, bare, self._inferred_param_types.get(s.name, {}).get(bare)
-                                             or self._resolve_type(ptype))
-                else:
-                    _var_put(self, bare, self._param_ctype(pname, ptype, s))
-            inferred = self._infer_return_type(s.body, s)
-            if s.name == 'main' and gimple_ctypes.TypeLattice.is_void(inferred):
-                inferred = 'int64_t'
-            self.var_types = _saved_vt_23e
-            self._scan_scratch_top = _scratch_mark_23e
-            _pub2 = _ggf_dup.record_inferred_return_type(
-                self, _p23e_raw, s.name, inferred)
-            if _pub2 is not None:
-                self.func_return_types[s.name] = _pub2
-
-
 def _gmp_propagate_generator_returns(self, _ret_changed: bool, _ret_defs: list) -> None:
     """Propagate generator provenance through return values to a fixpoint.
 
@@ -23814,8 +23770,6 @@ def gen_module_impl(self, stmts: list):
     except Exception:
         _stub_def_pts = {}
     _gmp_refuse_or_stub_generators(self, _async_gen, _async_only, _gen_only, _stub_def_pts)
-
-    _gmp_infer_unannotated_function_returns(self, all_functions)
 
     for s in all_functions:
         if isinstance(s, FunctionDef):
