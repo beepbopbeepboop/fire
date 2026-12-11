@@ -235,6 +235,38 @@ def test_doc_refs_job_is_enabled():
         f'doc-refs is marked known-failing again (expect={spec.expect!r})'
 
 
+def test_ratchet_regress_file_is_registered_in_check():
+    """This file's own retirement of the unregistered-file filing: it was
+    in no bucket and named by no spec, so its pins only ran when a worker
+    happened to run the file by hand, and two of them went stale with a
+    FileNotFoundError that no gate noticed. The estate check excused it
+    only through the `*regress*` family rule, which a registration
+    supersedes by design. This pins the registration itself: the job
+    exists, its command names this file, it is in `check` next to
+    `doc-refs`, it carries no `disabled=`/`expect=` marker, and the
+    finding doc has left the queue with the fix (its stem is assembled
+    below so this file does not itself become a citation of it)."""
+    sys.path.insert(0, os.path.join(HERE, 'tools'))
+    import suite  # noqa: E402 — after the sys.path line
+    spec = suite.REGISTRY.get('doc-refs-ratchet-regress')
+    assert spec is not None, \
+        'test_doc_refs_ratchet_regress.py is named by no suite spec; ' \
+        'its pins run only by hand and go stale silently'
+    assert 'test_doc_refs_ratchet_regress.py' in \
+        [os.path.basename(str(c)) for c in spec.cmd], \
+        f'doc-refs-ratchet-regress runs {spec.cmd!r}, not this file'
+    assert not spec.disabled, \
+        f'doc-refs-ratchet-regress is switched off (disabled={spec.disabled!r})'
+    assert not spec.expect, \
+        f'doc-refs-ratchet-regress is marked known-failing (expect={spec.expect!r})'
+    assert 'doc-refs-ratchet-regress' in suite.expand_bucket('check'), \
+        'doc-refs-ratchet-regress is registered but in no `check` run'
+    assert not os.path.exists(os.path.join(
+        HERE, 'bugs', 'DOCREFS_regress_file_unregistered' + '.md')), \
+        'the unregistered-file finding doc is back in the queue; it ' \
+        'leaves with the registration that fixes it'
+
+
 def test_gate_doc_refs_svc_and_gpu_citations_are_retargeted():
     """The gate-doc-refs filing at 71dc8531f1 (first bad 13b5cf73a9): the
     ratchet was red for two gains, each a citation of a doc deleted with
@@ -811,9 +843,10 @@ def test_gate_doc_refs_2026_12_11_gains_are_retargeted():
     # The bridge part-1-half doc: the frame-carry shrink's own doc is deleted
     # with its fix (c7cb3e0c5), and the ceiling-registration part lives in
     # bugs/mid/ after 28743f54d.
-    # e65f45163 moved this doc from the bugs/ root to bugs/mid/.
+    # e65f45163 moved this doc from the bugs/ root to bugs/mid/, and
+    # 618d840d0 moved it on to bugs/hard/; the pin follows it there.
     with open(os.path.join(
-            HERE, 'bugs', 'mid', bridge + '-part2-part2-part2-part1' + '.md'),
+            HERE, 'bugs', 'hard', bridge + '-part2-part2-part2-part1' + '.md'),
             encoding='utf-8') as f:
         text = f.read()
     deleted_shrink = 'bugs/hard/' + bridge + '-part2-part2-part1' + '.md'
@@ -832,8 +865,9 @@ def test_gate_doc_refs_2026_12_11_gains_are_retargeted():
         'the peak-record doc lost its pointer to the ceiling-registration ' \
         'part at its current bugs/hard/ path'
     # The ret-block part-2 doc: expand the literal `...` abbreviation.
+    # 4e87cbb1c moved it from the bugs/ root to bugs/mid/; same follow.
     with open(os.path.join(
-            HERE, 'bugs', bridge + '-part2-part1-part2-part2' + '.md'),
+            HERE, 'bugs', 'mid', bridge + '-part2-part1-part2-part2' + '.md'),
             encoding='utf-8') as f:
         text = f.read()
     assert '...-part2-part1-part3' not in text, \
@@ -842,9 +876,10 @@ def test_gate_doc_refs_2026_12_11_gains_are_retargeted():
     assert 'bugs/mid/' + bridge + '-part2-part1-part3' + '.md' in text, \
         'the ret-block part-2 doc lost its pointer to part 3 in bugs/mid/'
     # The wide_expr gap-branch doc: the planned part 4 is a stem in prose,
-    # never a `bugs/` path, because the file does not exist yet.
+    # never a `bugs/` path, because the file does not exist yet. It too
+    # moved from the bugs/ root to bugs/mid/; the pin follows it there.
     with open(os.path.join(
-            HERE, 'bugs', 'FORMAL_x86_endtoend_memory_ceiling_over8GB'
+            HERE, 'bugs', 'mid', 'FORMAL_x86_endtoend_memory_ceiling_over8GB'
             '-part4-part1-part3-part2' + '.md'), encoding='utf-8') as f:
         text = f.read()
     planned = ('bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB'
@@ -964,6 +999,7 @@ if __name__ == '__main__':
     test_gate_0751f8cb_gains_are_retargeted()
     test_gate_34f0a6cb_gain_is_retargeted()
     test_doc_refs_job_is_enabled()
+    test_ratchet_regress_file_is_registered_in_check()
     test_gate_doc_refs_svc_and_gpu_citations_are_retargeted()
     test_gate_doc_refs_2026_12_09_gain_is_retargeted()
     test_gate_doc_refs_c57b6813_gains_are_retargeted()

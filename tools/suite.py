@@ -864,6 +864,7 @@ MEASURED_PEAK_GB = {
     'gir-builder':                            (0.06, 'measured'),  # 2026-12-10 first registration run: one small compile in a single python process (maxRSS 57.8 MB, memcap peak 0.0 GB)
     'pydiff-ratchet':                         (1.00, 'estimated'),  # ~3 min; 8 compiles at a time, each well under 1 GB (not yet measured)
     'doc-refs':                               (0.15, 'measured'),  # 1.4 s
+    'doc-refs-ratchet-regress':               (0.11, 'measured'),  # 2026-12-11 first registration measurement: procrun.tree_rss polled at 20 ms under memslot --gb 8, peak 0.108 GB over 2 procs; sequential ratchet walks plus one suite import
     'returned-frame-layout':                  (0.09, 'measured'),  # 0.8 s
     'formal-typed-flag':                      (0.08, 'measured'),  # 0.8 s
     'examples-parse':                         (0.09, 'measured'),  # 0.8 s
@@ -2379,6 +2380,20 @@ test('doc-refs', [PY, 'tools/dangling_doc_refs.py', '--ratchet'], cache=True,
             'checked_run.py'],
      extraglob=['**/*.md', '**/*.py'],
      desc='no file cites a deleted bug doc more than it used to')
+# The ratchet's own regress pins. This file was named by no spec and sat in
+# no bucket (the estate check excused it only through the `*regress*` family
+# rule), so its pins ran only when someone ran the file by hand -- and two
+# of them went stale unnoticed that way. Registered next to `doc-refs` with
+# the same cache key as that job (its subject is the same tree walk, plus
+# `tools/suite.py`, which two of its pins import), and its own file named
+# in `extra` as every cached spec's must be.
+test('doc-refs-ratchet-regress', [PY, 'test_doc_refs_ratchet_regress.py'],
+     cache=True, mem='tiny',
+     extra=['test_doc_refs_ratchet_regress.py', 'tools/dangling_doc_refs.py',
+            'tools/dangling_refs_baseline.py', 'tools/suite.py',
+            'checked_run.py'],
+     extraglob=['**/*.md', '**/*.py'],
+     desc='the doc-refs ratchet regress pins pass in the gate, not by hand')
 # Reads the CHECKABLE half of FORMAL.md, doc/ABI.md and OPUS.md (counts,
 # function names, limits, refusal messages, ABI signatures, tool flags) out of
 # the documents and compares them with the tree, both directions. Registered
@@ -5508,8 +5523,9 @@ BUCKETS = {
               # so it already runs in almost every gate — as a dependency
               # rather than as a counted test, which is why an estate failure
               # is a FAIL on a test the tally does not mention.
-'preflight', 'suite-self-test', 'doc-refs', 'formal-doc-truth',
-              'doc-refs-stale-verdicts', 'comprehension-parse-shape',
+'preflight', 'suite-self-test', 'doc-refs', 'doc-refs-ratchet-regress',
+               'formal-doc-truth', 'doc-refs-stale-verdicts',
+               'comprehension-parse-shape',
               # The four cheapest of the eight formal host-module suites, and
               # the only formal BUILD-AND-RUN coverage in the gate. 4-7 s and
               # 0.04-0.06 GB each, against the same two backends the proofs
