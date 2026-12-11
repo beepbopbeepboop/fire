@@ -2611,7 +2611,7 @@ def note_fresh_result(gen, t: str) -> None:
     `%`-format width specs call it with the `_sprintf_n` buffer they hand to
     the cat: the buffer is a fresh malloc the cat copies out of and keeps
     nothing of, so the cat may release it (Status 2026-12-10f of
-    `bugs/mid/gate-native-dumpfull.md`)."""
+    `bugs/hard/gate-native-dumpfull.md`)."""
     gen._fresh_vals.add(t)
 
 
