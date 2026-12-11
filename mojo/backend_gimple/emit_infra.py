@@ -9072,6 +9072,23 @@ class _RuntimeKinded(list):
     mixed" test classifies it as mixed."""
 
 
+def mark_runtime_kinded_container(gen, t: str) -> None:
+    """Record that the container word `t` carries its own per-slot kinds row
+    (filled at run time by `mojo_list_append_word`). The ONE writer of the
+    runtime-kinded tag: it sets the `_struct_slot_kinds` row AND both WordFacts
+    marks (`FLAG_SLOT_KINDS`, `FLAG_RUNTIME_KINDED`) on the same value.
+
+    The row alone is not the tag that survives self-hosting: the compiled
+    compiler lowers `_RuntimeKinded([...])` to a sentinel 0, so
+    `_list_repr_fn`'s isinstance answers False there, and only the
+    `FLAG_RUNTIME_KINDED` mark routes the repr to `mojo_repr_list_kinds`.
+    Every list/tuple/set/dict element append that stores a runtime-kinded
+    word goes through here so the two forms cannot drift apart."""
+    gen._struct_slot_kinds[t] = _RuntimeKinded(['int', 'str'])
+    gen._word_mark_slot_kinds(t)
+    gen._word_mark_runtime_kinded(t)
+
+
 def _struct_slot_kind_bytes(gen, rav: str) -> str | None:
     kinds = gen._struct_slot_kinds.get(rav)
     if not kinds or len(set(kinds)) == 1:

@@ -65,3 +65,30 @@ It fails (not skips) when `SELFHOST_OUT` is unset.
   `test_rowless_list_repr.py`. The gap is the tag, not the kinds table.
 - Keep the change to the tag writers named above. If the probe shows the compiled `.ci`
   already routes via the first branch for some other shape, do not touch it here.
+
+## Status (2026-12-10, partial)
+
+**Landed:** the tag-writer half of Acceptance.
+
+- `emit_infra.mark_runtime_kinded_container(gen, t)` (beside `_RuntimeKinded`) is the one
+  writer of the runtime-kinded tag: it sets the `_struct_slot_kinds` row and both WordFacts
+  marks (`FLAG_SLOT_KINDS`, `FLAG_RUNTIME_KINDED`).
+- `_lower_list_literal`'s two append-word arms (box word, not-provably-int word) and
+  `_append_container_word_element` (shared with tuples) now call it. Before, the two arms set
+  the row and `FLAG_SLOT_KINDS` but never `FLAG_RUNTIME_KINDED`, so the compiled compiler's
+  `_list_repr_fn` (which only sees the flag) fell through to `_mojo_repr_list`.
+- Pinned by `test_gir_selfhost_worklist_part4_part1.py --pins` (no build needed). Both pins
+  fail on the pre-fix tree. `test_gimple_list_repr_precedence.py` passes.
+
+**Not landed / not verified:**
+
+- The Done-when probe (`strings/17_str_repr_bool_none` `identical`, and the `.ci` containing
+  `mojo_repr_list_kinds (`) has NOT been run. It needs a built self-host dir:
+  `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part4_part1.py`. The integrator should
+  run it after building. The doc is deleted only once that passes.
+- Left in place on purpose: the two open-coded `_RuntimeKinded` pairs in `emit_resolve.py`
+  (~6422, ~6434), which already pair the row with `_word_mark_runtime_kinded`, and the tuple
+  sites in `_lower_tuple_literal` (~13032, ~13042, ~13058), which belong to part 2. Both should
+  move to `mark_runtime_kinded_container` (part 2 owns the tuple ones).
+- `_lower_binary_tail`'s list+list and the `emit_calls.py` writers are not list-literal
+  producers and are out of this part's scope.
