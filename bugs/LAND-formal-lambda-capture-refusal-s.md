@@ -34,3 +34,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 - 2026-12-11 03:59:31: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 2 commit(s) ahead of master, 76 behind it; task started 2026-12-11 03:24:07)
   Branch: work/fix-proof-bug-land-formal-lambda-capture-refusal-s
   Conflicting files: bugs/OPEN_WORK.md
+- 2026-12-11 06:52:33: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 3 commit(s) ahead of master, 6 behind it; task started 2026-12-11 06:20:57)
+  Branch: work/bug-land-formal-lambda-capture-refusal-s
+  Conflicting files: bugs/OPEN_WORK.md
