@@ -27,7 +27,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from exec_budget import BUILD_TIMEOUT, run_captured
+from exec_budget import BUILD_TIMEOUT, RUN_TIMEOUT
 
 
 ROOT = Path(__file__).resolve().parent
@@ -105,7 +105,9 @@ def _build_and_run(src: str, stem: str) -> tuple[subprocess.CompletedProcess[str
 
 
 def _run_binary(binary: Path) -> subprocess.CompletedProcess[str]:
-    return run_captured([str(binary)], cwd=ROOT)
+    return subprocess.run(
+        [str(binary)], cwd=ROOT, capture_output=True, text=True, timeout=RUN_TIMEOUT
+    )
 
 
 class TestUnboundSpecializationParameterCompiled(unittest.TestCase):

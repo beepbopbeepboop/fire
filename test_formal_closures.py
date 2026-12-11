@@ -49,11 +49,10 @@ import subprocess
 import sys
 import tempfile
 
-from exec_budget import BudgetExceeded, run_captured
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
 BUILD_TIMEOUT = 180
+RUN_TIMEOUT = 60
 
 # ── ANSWERED cases: (name, source) ────────────────────────────────────────
 #
@@ -975,7 +974,8 @@ def run_cpython(source, tmpdir, name):
     path = os.path.join(tmpdir, name + ".py")
     with open(path, "w") as f:
         f.write(source + "\nmain()\n")
-    p = run_captured([sys.executable, path], cwd=tmpdir)
+    p = subprocess.run([sys.executable, path], capture_output=True, text=True,
+                       timeout=RUN_TIMEOUT, cwd=tmpdir)
     if p.returncode != 0:
         return None, (f"CPython itself failed on this source, so it cannot be "
                       f"the oracle: exit {p.returncode}: "
@@ -1002,10 +1002,10 @@ def run_answered(name, source, tmpdir, verbose, needle=None):
         if not os.path.isfile(out):
             return False, f"--backend={backend} reported success but wrote no binary"
         try:
-            run = run_captured([out])
-        except (subprocess.TimeoutExpired, BudgetExceeded):
-            return False, (f"--backend={backend} image did not finish "
-                           f"within its run budget")
+            run = subprocess.run([out], capture_output=True, text=True,
+                                 timeout=RUN_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            return False, f"--backend={backend} image hung (a {RUN_TIMEOUT}s timeout)"
         if run.returncode != 0:
             return False, (f"--backend={backend} exited {run.returncode} "
                            f"(CPython exits 0); stderr: {run.stderr.strip()[:160]}")

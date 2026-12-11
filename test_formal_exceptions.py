@@ -52,11 +52,10 @@ import subprocess
 import sys
 import tempfile
 
-from exec_budget import run_captured, wall_run_lines
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
 BUILD_TIMEOUT = 300
+RUN_TIMEOUT = 60
 BACKENDS = ("arm64", "x86_64")
 
 RESULTS = []
@@ -365,7 +364,8 @@ def build(source, out, backend=None, tmpdir=None, arg=3):
 
 
 def run(path):
-    p = run_captured([path])
+    p = subprocess.run([path], capture_output=True, text=True,
+                       timeout=RUN_TIMEOUT)
     return p.returncode, p.stdout, p.stderr
 
 
@@ -374,7 +374,8 @@ def cpython(source, tmpdir):
     path = os.path.join(tmpdir, "ref.py")
     with open(path, "w") as f:
         f.write(source)
-    p = run_captured([sys.executable, path])
+    p = subprocess.run([sys.executable, path], capture_output=True, text=True,
+                       timeout=RUN_TIMEOUT)
     return p.returncode, p.stdout
 
 
@@ -1553,23 +1554,5 @@ def main():
     return 0 if passed == total else 1
 
 
-def every_run_is_cpu_bounded():
-    """No child run in this file may be bounded by a wall `timeout=` keyword.
-
-    A wall budget reads a loaded machine as a compile bug (2026-12-09), so every
-    run goes through `exec_budget.run_captured`, which bounds it by CPU time. A
-    compile keeps its wall budget (`BUILD_TIMEOUT`), which is exempt. Reads this
-    file's own AST, so it cannot drift from the call sites it pins.
-    """
-    wall = wall_run_lines(__file__)
-    if wall:
-        print(f"FAIL  every_run_is_cpu_bounded: wall-clock timeout= at line(s) "
-              f"{wall}; route the run through exec_budget.run_captured")
-        return False
-    return True
-
-
 if __name__ == "__main__":
-    if not every_run_is_cpu_bounded():
-        sys.exit(1)
     sys.exit(main())

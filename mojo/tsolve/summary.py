@@ -1,4 +1,4 @@
-"""The constraint IR of the whole-closure type solver (bugs/hard/GIR_type_solver.md, 2.2).
+"""The constraint IR of the whole-closure type solver (bugs/mid/GIR_type_solver.md, 2.2).
 
 A function body is summarized as FLOWS, `term -> var`: the value of the term may
 reach the variable. Flows are flow-insensitive; statement order is ignored. The
@@ -71,8 +71,6 @@ class FnSummary:
         self.cls: str = cls        # the class of a method, else ''
         self.params: list = []     # TVar per parameter (`self` included)
         self.param_names: list = []
-        self.param_declared: list = []   # bool per parameter: its type is stated (an annotation, `*args`, `cls`), so the solver claims nothing for it (S4)
-        self.local_vars: dict = {}       # name -> TVar of every local the body binds, `self`/params excluded (S6)
         self.ret: int = -1         # TVar of the return
         self.annotated_ret: bool = False  # the return is pinned to its annotation
         self.decidable: bool = True       # False: no answer is claimed for it
@@ -125,7 +123,7 @@ class ClassSummary:
         self.name: str = name
         self.path: str = path
         self.bases: list = bases        # base class names, as written
-        self.fields: dict[str, int] = {}          # field name -> TVar (typed: an untyped dict stores/reads BOXED ints, and the compiled solver then indexed `vars` with a box)
+        self.fields: dict = {}          # field name -> TVar
         self.methods: dict = {}         # method name -> FnSummary
         self.unique: bool = True        # False: another class of this name exists
 
@@ -151,8 +149,8 @@ class Program:
         self.flows: list = []
         self.fns: dict = {}            # FuncKey -> FnSummary
         self.classes: dict = {}        # class name -> ClassSummary (first definition)
-        self.field_index: dict[str, list[int]] = {}    # field name -> [TVar] over every class
-        self.loose: dict[str, int] = {}          # field name -> TVar, for a field no class declares (4.2f)
+        self.field_index: dict = {}    # field name -> [TVar] over every class
+        self.loose: dict = {}          # field name -> TVar, for a field no class declares (4.2f)
         self.kind_pinned: dict = {}    # TVar -> container kind of a bare annotation (4.2g)
         self.discarded: int = -1       # TVar every method term's result joins into (-1 until first use)
 
@@ -213,63 +211,44 @@ class Program:
         cs: ClassSummary = self.classes[name]
         return cs.unique
 
-    def find_field_var_in(self, cs0, name: str, depth: int = 0) -> int:
-        """The TVar of field `name` on class `cs0` or a base, else -1 (not None: an
-        untyped None is the word 0 in the compiled compiler, which is also TVar 0, and
-        `is None` against it was never true)."""
+    def find_field_var_in(self, cs0, name: str, depth: int = 0):
+        """The TVar of field `name` on class `cs0` or a base, else None."""
         # Typed views: `cs0` arrives as an erased word in the compiled compiler, where
         # `cs0.fields` is a dynamic getattr that misses, and an untyped `.get()` miss on
         # `self.classes` is a truthy None box, so bases are looked up by membership.
         cs: ClassSummary = cs0
-        fields: dict[str, int] = cs.fields
+        fields: dict = cs.fields
         if name in fields:
             return fields[name]
         if depth > 16:
-            return -1
+            return None
         bases: list = cs.bases
         for b0 in bases:
             b: str = b0
             if b in self.classes:
                 bc: ClassSummary = self.classes[b]
-                v: int = self.find_field_var_in(bc, name, depth + 1)
-                if v >= 0:
+                v = self.find_field_var_in(bc, name, depth + 1)
+                if v is not None:
                     return v
-        return -1
+        return None
 
-    def has_method_in(self, cs0, name: str, depth: int = 0) -> bool:
-        """Whether method `name` is defined on class `cs0` or a base. Callers test this
-        BEFORE `find_method_in`: an untyped None is erased word 0 in the self-hosted binary,
-        so `find_method_in(...) is not None` cannot be trusted there."""
-        cs: ClassSummary = cs0
-        methods: dict = cs.methods
-        if name in methods:
-            return True
-        if depth > 16:
-            return False
-        bases: list = cs.bases
-        for b0 in bases:
-            b: str = b0
-            if b in self.classes:
-                bc: ClassSummary = self.classes[b]
-                if self.has_method_in(bc, name, depth + 1):
-                    return True
-        return False
-
-    def find_method_in(self, cs0, name: str, depth: int = 0) -> FnSummary:
-        """The FnSummary of method `name` on class `cs0` or a base. Only call when
-        `has_method_in` is true."""
+    def find_method_in(self, cs0, name: str, depth: int = 0):
+        """The FnSummary of method `name` on class `cs0` or a base, else None."""
         cs: ClassSummary = cs0
         methods: dict = cs.methods
         if name in methods:
             return methods[name]
+        if depth > 16:
+            return None
         bases: list = cs.bases
         for b0 in bases:
             b: str = b0
             if b in self.classes:
                 bc: ClassSummary = self.classes[b]
-                if self.has_method_in(bc, name, depth + 1):
-                    return self.find_method_in(bc, name, depth + 1)
-        return methods[name]
+                m = self.find_method_in(bc, name, depth + 1)
+                if m is not None:
+                    return m
+        return None
 
     def receiver_offset(self, fs: FnSummary) -> int:
         """Where a method's first ARGUMENT lands: after `self` or `cls` (1), or at parameter 0

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """test_formal_elf_runtime_bind.py -- build-and-bind half of the ELF runtime.
 
-FORMAL ELF part 1 (bugs/hard/FORMAL_elf_runtime_not_built-part4-part1.md): a formal
+FORMAL ELF part 1 (bugs/mid/FORMAL_elf_runtime_not_built-part4-part1.md): a formal
 image that calls a word-shaped `mojo_*` helper, asked for as an ELF, must build
 and bind on a Linux host. Before this part the ELF ask on Linux either raised
 `FormalBuildError` or produced an image whose link line did not carry the
@@ -19,18 +19,7 @@ a cross-host ask (`fmt != default_format(arch)`), and `runtime_dylib` builds the
 runtime with the host toolchain into the host's own container. On a macOS host
 an ELF image is refused by design, so this file reports the skip and exits 0
 without counting it as the part being done. The proof has to run on a Linux
-runner.
-
-The image is asked for in the HOST's architecture (`target_arch.normalize_arch`),
-never a hardcoded one: off Darwin `target_arch.arch_flags` is empty, so the
-host toolchain can build the runtime only for the host architecture, and
-asking `compile_formal` for, say, `arm64` on an x86_64 Linux host would have
-the runtime build refuse with `ArchError` before any bind happened -- a
-failure of the ask, not of the bind this file exists to prove. (The arm64
-ELF writer/reader shapes are pinned host-independently by
-`test_formal_elf_needed_roundtrip.py` and
-`test_formal_runtime_manifest_elf.py`; what only a Linux host can show is
-the real runtime building, binding, and landing in `DT_NEEDED`.)
+runner:
 
     python3 tools/memslot.py --gb 8 --label formal-elf-bind -- python3 test_formal_elf_runtime_bind.py
 """
@@ -42,7 +31,6 @@ import traceback
 
 import formal.build as B
 from formal import elf
-from target_arch import normalize_arch
 
 PROGRAM = (
     "def main():\n"
@@ -60,25 +48,29 @@ def check(ok, what, detail=''):
 
 
 def needed_names(path):
-    """The `DT_NEEDED` names of the ELF at `path` (`formal/elf.py::dt_needed_names`)."""
+    """The `DT_NEEDED` names of the ELF at `path`, read from its own `.dynamic`."""
     with open(path, 'rb') as f:
-        return elf.dt_needed_names(f.read(), path)
+        data = f.read()
+    head = elf._read_header(data, path)
+    dyn = elf._dyn_entries(data, head)
+    strs = elf._at_vaddr(data, head, elf.dyn_tag(dyn, elf.DT_STRTAB),
+                         elf.dyn_tag(dyn, elf.DT_STRSZ))
+    return [elf._st_name(strs, off) for t, off in dyn if t == elf.DT_NEEDED]
 
 
 def test_elf_word_call_builds_binds_and_needs_runtime(work):
     src = os.path.join(work, 'elfbind.mojo')
     with open(src, 'w') as f:
         f.write(PROGRAM)
-    host_arch = normalize_arch()
-    out = os.path.join(work, f'elfbind.{host_arch}.elf')
-    host_fmt = B.default_format(host_arch)
+    out = os.path.join(work, 'elfbind.arm64.elf')
+    host_fmt = B.default_format('arm64')
     if host_fmt != 'elf':
         print(f"SKIP  host container is {host_fmt!r}, not ELF: the ELF runtime "
               "is built only on a Linux host, so this is NOT the part being "
               "done -- run it on a Linux runner", flush=True)
         return
     try:
-        r = B.compile_formal(src, output=out, arch=host_arch, fmt='elf',
+        r = B.compile_formal(src, output=out, arch='arm64', fmt='elf',
                              prove=False, check=False)
     except B.FormalBuildError as e:
         check(False, 'compile_formal(fmt="elf") on a Linux host does not raise '

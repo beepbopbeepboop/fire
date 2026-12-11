@@ -2,7 +2,7 @@
 
 **Branch:** `work/bug-land-formal-x86-64-extern-executable` (task `bug-land-formal-x86-64-extern-executable`; its tip is also saved as `refs/archive/work/bug-land-formal-x86-64-extern-executable`, so dropping it loses nothing).
 **Age:** last commit 2026-12-10, first unlanded commit 2026-12-10; 1 commit(s) ahead of master, 22 behind it; task started 2026-12-10 02:26:32
-**Original work:** Fix the bug in the land doc for branch bug-formal-x86-64-extern-executable-over (FORMAL x86-64 extern executable: __DATA and __LINKEDIT overlap) at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, o
+**Original work:** Fix the bug in bugs/LAND-formal-x86-64-extern-executable-over.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, o
 **Original claims:** bug:LAND-formal-x86-64-extern-executable-over
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:

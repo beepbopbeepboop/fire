@@ -16,6 +16,7 @@ as the hashed inputs — the sweep's verdict is a function of all of those, so a
 cached result from a different set would be a different answer.
 """
 import argparse
+import ast
 import io
 import os
 import re
@@ -46,7 +47,7 @@ import procrun
 # the call, and the two that are NOT a child budget say so.
 # Pinned by `TestRunsAreCpuBounded` below.
 from exec_budget import (COMPILE_TIMEOUT_S, NON_RUN_BUDGET_NAMES, run_captured,
-                         wall_run_lines)
+                         wall_timeout_lines)
 
 #: How long this process waits for a memcap wrapper it has just SIGTERMed, and
 #: then for its corpse. NOT a per-child budget: `exec_budget`'s three constants
@@ -3449,11 +3450,11 @@ class TestRoundOverRound(unittest.TestCase):
 class TestRunsAreCpuBounded(unittest.TestCase):
     """Every child RUN in this file is bounded by CPU time, not a wall clock.
 
-    Regression pin for bugs/hard/GATE_run_wall_budget_still_load_reachable.md: a wall
+    Regression pin for bugs/mid/GATE_run_wall_budget_still_load_reachable.md: a wall
     `timeout=` on a run reads a loaded machine as a verdict on the image. Reads
     this file's own AST, so it cannot drift from the call sites it pins. The
     compile budget (`COMPILE_TIMEOUT_S`) is exempt: a compile is a wall budget
-    on purpose, and `wall_run_lines` is the shared walk every per-file pin
+    on purpose, and `wall_timeout_lines` is the shared walk every per-file pin
     uses. So are the two SIGTERM waits (`SIGTERM_DRAIN_S`, `SIGTERM_REAP_S`):
     they bound a `communicate()` on a memcap wrapper this process has already
     signalled, not a run of a program, and the file says so where they are
@@ -3461,10 +3462,11 @@ class TestRunsAreCpuBounded(unittest.TestCase):
     """
 
     def test_every_run_is_cpu_bounded(self):
-        wall_runs = wall_run_lines(
-            __file__,
-            exempt=NON_RUN_BUDGET_NAMES | {"SIGTERM_DRAIN_S",
-                                           "SIGTERM_REAP_S"})
+        with open(os.path.abspath(__file__)) as f:
+            wall_runs = wall_timeout_lines(
+                ast.parse(f.read()),
+                exempt=NON_RUN_BUDGET_NAMES | {"SIGTERM_DRAIN_S",
+                                               "SIGTERM_REAP_S"})
         self.assertEqual(
             wall_runs, [],
             f"wall-clock timeout= on a call at line(s) {wall_runs}; route the "

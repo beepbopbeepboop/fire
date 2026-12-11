@@ -35,7 +35,3 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
   Branch: work/fix-rescue-codegen-a-none-held-in-an-int64-local-is-indistin
 - 2026-12-10 18:25:41: worker says nothing, not DONE, and no bug doc is left to continue it on (last commit 2026-11-15, first unlanded commit 2026-11-01; 7 commit(s) ahead of master, 7720 behind it; task started 2026-12-10 18:25:08)
   Branch: work/fix-rescue-codegen-a-none-held-in-an-int64-local-is-indistin
-- 2026-12-11 04:49:37: worker says nothing, not DONE, and no bug doc is left to continue it on (last commit 2026-11-15, first unlanded commit 2026-11-01; 7 commit(s) ahead of master, 8286 behind it; task started 2026-12-11 04:49:12)
-  Branch: work/fix-rescue-codegen-a-none-held-in-an-int64-local-is-indistin
-- 2026-12-11 06:31:20: worker says PARTIAL, not DONE, and no bug doc is left to continue it on (last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 15 behind it; task started 2026-12-11 05:21:19)
-  Branch: work/fix-rescue-codegen-a-none-held-in-an-int64-local-is-indistin

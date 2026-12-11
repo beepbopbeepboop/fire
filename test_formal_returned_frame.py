@@ -40,6 +40,7 @@ describe must not build on either machine, and must say why in the same words.
     python3 test_formal_returned_frame.py [-v] [case ...]
 """
 import argparse
+import ast
 import os
 import platform
 import subprocess
@@ -49,7 +50,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-from exec_budget import BudgetExceeded, run_captured, wall_run_lines  # noqa: E402
+from exec_budget import BudgetExceeded, run_captured, wall_timeout_lines  # noqa: E402
 
 FIRE = os.path.join(HERE, "fire.py")
 BACKENDS = ("arm64", "x86_64")
@@ -1766,13 +1767,14 @@ def run_case(name, source, mode, expectation, tmpdir, verbose):
 def check_every_run_is_cpu_bounded():
     """Every child run in this file is bounded by CPU time, not wall clock.
 
-    Regression pin for bugs/hard/GATE_run_wall_budget_still_load_reachable.md: a wall
+    Regression pin for bugs/mid/GATE_run_wall_budget_still_load_reachable.md: a wall
     `timeout=` on a run reads a loaded machine as a compile or image bug. Reads
     this file's own AST, so it cannot drift from the call sites it pins. The
     compile budget (`BUILD_TIMEOUT`) is exempt: a compile is a wall budget on
     purpose.
     """
-    wall_runs = wall_run_lines(__file__)
+    with open(os.path.abspath(__file__)) as f:
+        wall_runs = wall_timeout_lines(ast.parse(f.read()))
     if wall_runs:
         print(f"FAIL  every_run_is_cpu_bounded: wall-clock timeout= on a call "
               f"at line(s) {wall_runs}; route the run through "

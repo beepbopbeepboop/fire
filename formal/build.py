@@ -662,6 +662,10 @@ def _lift_lambdas(functions) -> list:
     """
     lifted: list = []
     used_names = {f.name for f in functions}
+    # Every name each function binds, for `make_fn`'s capture check. Keyed by
+    # the function's own name, which is the `owner` every lambda in its body
+    # is walked under.
+    owner_locals = {f.name: _names_bound_in(f) for f in functions}
     counter = [0]
 
     def fresh_name(base: str) -> str:
@@ -676,12 +680,23 @@ def _lift_lambdas(functions) -> list:
         used_names.add(name)
         return name
 
-    def make_fn(lam: F.LambdaExpr, base: str) -> str:
+    def make_fn(lam: F.LambdaExpr, base: str, owner: str) -> str:
         name = fresh_name(base)
         # Determine captured variables
         declared = set(pn for pn, _pd in (lam.params or []))
         free = M.free_names_in_lambda(lam) - declared
-        
+        # A name the ENCLOSING function binds is a local the lifted body cannot
+        # reach: the lift is to a module-level function of the lambda's own
+        # parameters, and no call site passes an environment. Refused here, in
+        # the lift, so the reader gets the lambda's own reason before any later
+        # pass classifies the call that uses it (a `print()` of a call through
+        # the lambda's value is otherwise refused by print-kind, not by capture).
+        # Module-level names (functions, globals, builtins) are not locals of
+        # `owner` and keep the path they have always taken.
+        captured = free & owner_locals.get(owner, frozenset())
+        if captured:
+            raise CodegenError(M.capturing_lambda_refusal(captured, base))
+
         params = []
         param_has_default: dict = {}
         param_defaults: dict = {}
@@ -826,12 +841,12 @@ def _lift_lambdas(functions) -> list:
         if expr is None or isinstance(expr, (str, int, float, bool)):
             return
         if isinstance(expr, F.LambdaExpr):
-            make_fn(expr, owner_name)
+            make_fn(expr, owner_name, owner_name)
             return
         if isinstance(expr, F.CallExpr):
             if isinstance(expr.func, F.LambdaExpr):
                 # Immediately-invoked: lift, then call the named symbol.
-                lam_name = make_fn(expr.func, owner_name)
+                lam_name = make_fn(expr.func, owner_name, owner_name)
                 expr.func = F.IdentExpr(lam_name, line=expr.func.line,
                                         col=expr.func.col)
             else:
@@ -912,7 +927,7 @@ def _lift_lambdas(functions) -> list:
                     and isinstance(stmt.value, F.LambdaExpr)
                     and isinstance(stmt.target, F.IdentExpr)):
                 # `name = lambda ...` → top-level def; drop the assign.
-                make_fn(stmt.value, stmt.target.name)
+                make_fn(stmt.value, stmt.target.name, owner_name)
                 continue
 
             for attr in ("value", "iterable", "condition", "subject", "test"):
@@ -12407,16 +12422,6 @@ def _rewrite_self_fields(fn, one_word: dict, structs_by_name: dict,
                                                 one_field)
                for name, one in one_word.items()}
     call_recv = _call_receivers(fn)
-    # A STORE target is not a read. `g().x = 1` names a field of a call's
-    # result, and collapsing that member to the call (`g()`) would turn the
-    # store into an assignment whose target is a call, which no emitter can
-    # store to: the arm64 emitter refused it with an AST type name. The
-    # call-base collapse below keeps a store target's member so the store
-    # reaches the member-target refusal, which names the base. A plain-name
-    # store (`p.x = 5` on a one-word local) is NOT affected: it collapses to
-    # the word the field IS, which is the store that is wanted.
-    store_targets = {id(s.target) for s in M.iter_nodes(body or [])
-                     if isinstance(s, F.AssignStmt)}
 
     def visit(n):
         if not isinstance(n, F.MemberExpr):
@@ -12465,8 +12470,6 @@ def _rewrite_self_fields(fn, one_word: dict, structs_by_name: dict,
                         raise CodegenError(M.sole_field_call_refusal(
                             _member_chain(n), st.name, ".".join(sole), _member_chain(n),
                             getattr(fn, "name", None)))
-                    if id(n) in store_targets:
-                        return n
                     return call_base
                 else:
                     return n

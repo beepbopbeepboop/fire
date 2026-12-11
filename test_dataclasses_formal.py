@@ -46,11 +46,10 @@ import subprocess
 import sys
 import tempfile
 
-from exec_budget import BudgetExceeded, run_captured
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
 BUILD_TIMEOUT = 300
+RUN_TIMEOUT = 60
 
 # The CPython side of the comparison. `printf` is this backend's own output
 # primitive (`formal/arm64_codegen.py` lowers it to a libSystem call), so the
@@ -72,7 +71,8 @@ def cpython_run(tmpdir, name, source):
         f.write(_PRELUDE)
         f.write(source)
         f.write("\nsys.exit(main(0))\n")
-    r = run_captured([sys.executable, path], cwd=HERE)
+    r = subprocess.run([sys.executable, path], capture_output=True, text=True,
+                       timeout=RUN_TIMEOUT, cwd=HERE)
     return r.stdout, r.returncode
 
 
@@ -88,7 +88,8 @@ def formal_run(tmpdir, name, source, arch="arm64"):
         capture_output=True, text=True, timeout=BUILD_TIMEOUT, cwd=HERE)
     if b.returncode != 0:
         raise BuildRefused((b.stderr or b.stdout).strip())
-    r = run_captured([out])
+    r = subprocess.run([out], capture_output=True, text=True,
+                       timeout=RUN_TIMEOUT)
     return r.stdout, r.returncode
 
 
@@ -742,9 +743,6 @@ def run_exec_cases(tmpdir, only=None):
         except subprocess.TimeoutExpired:
             check(False, name, "build timed out")
             continue
-        except BudgetExceeded as e:
-            check(False, name, f"run exceeded its CPU budget: {e}")
-            continue
         want_out, want_rc = cpython_run(tmpdir, name, source)
         check(got_out == want_out,
               f"{name}: the arm64 image and CPython disagree on stdout",
@@ -1038,9 +1036,6 @@ def run_refuse_cases(tmpdir, only=None):
         except subprocess.TimeoutExpired:
             check(False, name, "build timed out")
             continue
-        except BudgetExceeded as e:
-            check(False, name, f"run exceeded its CPU budget: {e}")
-            continue
         check(False, name, "BUILT a construct that has to be refused")
 
 
@@ -1086,10 +1081,6 @@ def run_representation_cases(tmpdir, only=None):
                 break
             except subprocess.TimeoutExpired:
                 check(False, name, f"{arch} build timed out")
-                answers = None
-                break
-            except BudgetExceeded as e:
-                check(False, name, f"{arch} run exceeded its CPU budget: {e}")
                 answers = None
                 break
         if answers is None:
@@ -1174,8 +1165,6 @@ def run_corpus_case(tmpdir, only=None):
             verdict = str(e)
         except subprocess.TimeoutExpired:
             verdict = "timed out"
-        except BudgetExceeded as e:
-            verdict = f"run exceeded its CPU budget: {e}"
         check("Traceback" not in verdict and bool(verdict),
               f"{name}: {rel} is classified, not crashed",
               verdict[-300:])

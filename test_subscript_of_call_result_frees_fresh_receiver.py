@@ -118,8 +118,7 @@ def test_named_list_subscript_is_not_freed_by_the_subscript():
         '    return xs[0]\n'))
     body = _function_body(lines, "f")
     read_idx = next(i for i, line in enumerate(body)
-                    if "mojo_list_get_int_fast (xs" in line
-                    or "mojo_list_get_int_checked (xs" in line)
+                    if "mojo_list_get_int_checked (xs" in line)
     assert not any(re.search(r"\bmojo_list_free \(xs\);", line)
                    for line in body[:read_idx + 1]), "\n".join(body)
     assert not any(re.search(r"\bmojo_list_free \(xs\);", line)

@@ -38,7 +38,7 @@ sys.path.insert(0, str(ROOT))
 
 from build_config import find_gcc  # noqa: E402
 from build_stdlib_dylib import compile_module_to_c  # noqa: E402
-from exec_budget import COMPILE_TIMEOUT_S, run_captured  # noqa: E402
+from exec_budget import COMPILE_TIMEOUT_S, RUN_TIMEOUT_S  # noqa: E402
 
 # `state` is the parameter the text scan drops (no annotation); `node_list`
 # is the one it keeps. Exactly the 1-scanned-vs-2-defined shape.
@@ -81,7 +81,8 @@ def main() -> int:
 
         # Oracle: the reduced program must itself be valid, or a compiler
         # refusal below would be a harness mistake.
-        py = run_captured([sys.executable, main_path], cwd=td)
+        py = subprocess.run([sys.executable, main_path], capture_output=True,
+                            text=True, cwd=td, timeout=RUN_TIMEOUT_S)
         if py.returncode != 0 or not py.stdout.strip():
             print(f"FAIL: CPython on the fixture exited {py.returncode} "
                   f"printing {py.stdout!r} ({py.stderr[:400]}) — the fixture "

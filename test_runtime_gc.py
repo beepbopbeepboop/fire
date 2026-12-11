@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The conservative collector (runtime/fire_gc.inc; on by default, MOJO_GC=0 / -DMOJO_NO_GC off).
+"""The opt-in conservative collector (runtime/fire_gc.inc, -DMOJO_GC).
 
 Each case is a small C program that includes fire_runtime.c, built with the default (collector on). What is checked is the contract that makes collecting safe, not its speed:
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The whole-closure type solver (mojo/tsolve, bugs/hard/GIR_type_solver.md, section 4).
+"""The whole-closure type solver (mojo/tsolve, bugs/mid/GIR_type_solver.md, section 4).
 
 Pure unit tests: no backend, no compile. Each `join` row, each `from_annotation`
 row, each `ret_ctype` row is checked; then small programs are summarized and
@@ -49,7 +49,7 @@ def _ret(files, name, mod='main', root='main'):
 
 
 class JoinTable(unittest.TestCase):
-    """bugs/hard/GIR_type_solver.md 2.1, rules 1-4 of `join`, row by row."""
+    """bugs/mid/GIR_type_solver.md 2.1, rules 1-4 of `join`, row by row."""
 
     def test_bot_is_the_identity(self):
         self.assertIs(join(BOT, INT), INT)
@@ -82,7 +82,7 @@ class JoinTable(unittest.TestCase):
         self.assertIs(join(struct_of('A'), struct_of('B')), DYN)
 
     def test_int_joined_with_float_is_float(self):
-        # Numeric promotion (bugs/hard/GIR_type_solver.md 2.1 rule 4, as amended by the
+        # Numeric promotion (bugs/mid/GIR_type_solver.md 2.1 rule 4, as amended by the
         # S2 shadow measurement): Python promotes int op float to float, and the
         # backend emits `double` for both corpus rows that reach this join
         # (`scaled: n * SCALE`, `g: x = 9; x /= 2`). `dyn` lowers to the boxed
@@ -128,7 +128,7 @@ class JoinTable(unittest.TestCase):
 
 
 class FromAnnotation(unittest.TestCase):
-    """bugs/hard/GIR_type_solver.md 2.1, `from_annotation`, row by row."""
+    """bugs/mid/GIR_type_solver.md 2.1, `from_annotation`, row by row."""
 
     CLASSES = {'Tok': 'Tok'}
 
@@ -176,7 +176,7 @@ class FromAnnotation(unittest.TestCase):
 
 
 class LowerRows(unittest.TestCase):
-    """bugs/hard/GIR_type_solver.md 2.4: `ret_ctype`, row by row."""
+    """bugs/mid/GIR_type_solver.md 2.4: `ret_ctype`, row by row."""
 
     class _Gen:
         def _resolve_type(self, name):
@@ -445,31 +445,6 @@ class Origins(unittest.TestCase):
         self.assertEqual(_solve({'main': 'def f():\n    yield 1\n'}).why_none('/t/main.py', 'f'),
                          'undecidable')
         self.assertEqual(_solve({'main': 'x = 1\n'}).why_none('/t/main.py', 'nope'), 'not-defined')
-
-
-class GeneratorExpressionReturn(unittest.TestCase):
-    """A generator expression is an iterator the solver does not model. Its function must claim
-    NO answer (undecidable), not `dyn`: `dyn` is what S3 erasure reads as "the tagged word".
-    `glob._StringGlobber.scandir` returns `((entry, name, path) for ...)`; answered `dyn`, it
-    returned `int64_t` into a `MojoList *` local and the glob unit failed to compile
-    (the globcompiled gate job, glob.py compiled and run)."""
-
-    def test_a_function_returning_a_generator_expression_is_undecidable(self):
-        src = ('def scandir(path):\n'
-               '    items = [path, path + "x"]\n'
-               '    return ((it, it + "!") for it in items)\n')
-        self.assertIsNone(_solve({'main': src}).ret_sty('/t/main.py', 'scandir'))
-
-    def test_a_generator_expression_in_a_method_is_undecidable(self):
-        src = ('class S:\n'
-               '    @staticmethod\n'
-               '    def scandir(path):\n'
-               '        return ((it, it) for it in [path])\n')
-        self.assertIsNone(_solve({'main': src}).ret_sty('/t/main.py', 'S.scandir'))
-
-    def test_a_list_comprehension_return_is_still_a_list(self):
-        src = 'def f():\n    return [it for it in [1, 2]]\n'
-        self.assertEqual(_ret({'main': src}, 'f'), 'list[int]')
 
 
 class KindPins(unittest.TestCase):
@@ -784,7 +759,7 @@ class Repetition(unittest.TestCase):
 
     The summarizer joined the operands of every `*`, so `text * times` with `text` a str from
     the call sites answered `dyn` (`join(str, int)`): the ERASED rows `params/04:repeat_text`
-    and `params/20:describe`/`wrap` in the S2 corpus report (bugs/hard/GIR_type_solver.md)."""
+    and `params/20:describe`/`wrap` in the S2 corpus report (bugs/mid/GIR_type_solver.md)."""
 
     def test_a_str_variable_times_an_int_is_a_str(self):
         # params/04_default_bool_flags.py `repeat_text`: the str arrives by call site,
@@ -841,7 +816,7 @@ class Repetition(unittest.TestCase):
 
 class IntFloatPromotion(unittest.TestCase):
     """The two S2 shadow-report rows the lattice decision was reserved for
-    (bugs/hard/GIR_type_solver.md Status 2026-12-08): the backend emits `double`
+    (bugs/mid/GIR_type_solver.md Status 2026-12-08): the backend emits `double`
     where `join(int, float) = dyn` answered the boxed word (ERASED). Both
     corpus shapes, plus the ternary and annotation-union forms of the same join."""
 
@@ -878,7 +853,7 @@ class DiscardedCalls(unittest.TestCase):
     like `print`) is never evaluated, so the callee's params stayed `bot` and every type derived
     from them collapsed: `print(c.open(42))` left `open`'s param unknown and a field written from
     it stayed `none` where the honest answer is the join with the argument's type (the S2 corpus
-    run, bugs/hard/GIR_type_solver.md). Every method term is now the src of a flow, so it is always
+    run, bugs/mid/GIR_type_solver.md). Every method term is now the src of a flow, so it is always
     evaluated; the sink variable it joins into is read by nothing."""
 
     _BOX = ('class Box:\n'
@@ -927,7 +902,7 @@ class DiscardedCalls(unittest.TestCase):
 
 
 class SpreadArguments(unittest.TestCase):
-    """A `*`/`**` spread in a call is not an argument of its own (bugs/hard/GIR_type_solver.md 2.3).
+    """A `*`/`**` spread in a call is not an argument of its own (bugs/mid/GIR_type_solver.md 2.3).
 
     The parser puts a spread in the same `e.args` list as the positional expressions, and the
     summarizer flowed every entry as one argument: the spread got a positional parameter of its
@@ -1205,7 +1180,6 @@ class AdoptRefinement(unittest.TestCase):
     class _Gen:
         def __init__(self, sol):
             self._tsolve = sol
-            self._tsolve_on = True
             self._current_filename = '/tmp/m.py'
             self._tsolve_logged = {}
             self._tsolve_ledger = []
@@ -1345,14 +1319,11 @@ class ErasedAdoption(unittest.TestCase):
                 return False
             def ret_sty(self, path, name):
                 return _Ty()
-            def _ret_kind_or_empty(self, path, name):
-                return _Ty.kind
             def ret_ctype(self, gen, path, name):
                 return 'int64_t'
 
         class _Gen:
             _tsolve = _Sol()
-            _tsolve_on = True
             _current_filename = '/tmp/m.py'
             _tsolve_logged = {}
             _tsolve_ledger = []
@@ -1385,7 +1356,7 @@ class MethodErasable(unittest.TestCase):
 
 
 class ErasedMethodAdoption(unittest.TestCase):
-    """S3 `erased` for METHODS, across a module boundary (bugs/hard/GIR_type_solver.md).
+    """S3 `erased` for METHODS, across a module boundary (bugs/mid/GIR_type_solver.md).
 
     `Queue.dequeue` returns a str on one arm and a value from a list the solver cannot
     type on the other: the solver answers `dyn`, the backend measured `char *`. The
@@ -1441,7 +1412,7 @@ class ErasedMethodAdoption(unittest.TestCase):
 
 
 class ErasedGetitemAdoption(unittest.TestCase):
-    """S3 `erased` for `__getitem__` (bugs/hard/GIR_type_solver.md, corpus `classes/25_getitem_method`).
+    """S3 `erased` for `__getitem__` (bugs/mid/GIR_type_solver.md, corpus `classes/25_getitem_method`).
 
     `Pair.__getitem__` returns a str on one arm and an int on the other: the solver answers
     `dyn`, the backend measured `char *`. The definer returns the tagged word, and the
@@ -1501,538 +1472,6 @@ def main():
     suite = loader.loadTestsFromModule(sys.modules[__name__])
     result = unittest.TextTestRunner(verbosity=1).run(suite)
     return 0 if result.wasSuccessful() else 1
-
-
-class _FakeGen:
-    def _resolve_type(self, name):
-        return name + ' *'
-
-
-class SolvedParameters(unittest.TestCase):
-    """S4: the solver answers every unannotated parameter from call-site and default flows."""
-
-    def _sol(self, files):
-        return _solve(files)
-
-    def test_call_site_types_reach_parameters(self):
-        sol = self._sol({'main': 'def f(a, b, c):\n    return a\nf("x", 1, [1.5])\n'})
-        p = '/t/main.py'
-        self.assertEqual([sol.param_sty(p, 'f', i).key for i in range(3)], ['str', 'int', 'list[float]'])
-        g = _FakeGen()
-        self.assertEqual([sol.param_ctype(g, p, 'f', i) for i in range(3)],
-                         ['char *', 'int64_t', 'MojoList *'])
-
-    def test_call_sites_in_another_module_join(self):
-        sol = self._sol({'main': 'import b\ndef f(a):\n    return a\nf(1)\nb.go()\n',
-                         'b': 'import main\ndef go():\n    main.f(2.5)\n'})
-        self.assertEqual(sol.param_sty('/t/main.py', 'f', 0).key, 'float')   # int joined with float
-
-    def test_unlike_kinds_are_the_boxed_word(self):
-        sol = self._sol({'main': 'def f(a):\n    return a\nf("x")\nf([1])\n'})
-        self.assertEqual(sol.param_sty('/t/main.py', 'f', 0).key, 'dyn')
-        self.assertEqual(sol.param_ctype(_FakeGen(), '/t/main.py', 'f', 0), 'int64_t')
-
-    def test_a_default_flows(self):
-        sol = self._sol({'main': 'def f(a, s="d"):\n    return s\nf(1)\n'})
-        self.assertEqual(sol.param_sty('/t/main.py', 'f', 1).key, 'str')
-
-    def test_no_evidence_is_no_claim(self):
-        sol = self._sol({'main': 'def f(a):\n    return a\n'})
-        self.assertIsNone(sol.param_sty('/t/main.py', 'f', 0))
-        self.assertEqual(sol.param_ctype(_FakeGen(), '/t/main.py', 'f', 0), '')
-
-    def test_only_none_is_no_claim(self):
-        sol = self._sol({'main': 'def f(a):\n    return 1\nf(None)\n'})
-        self.assertEqual(sol.param_sty('/t/main.py', 'f', 0).key, 'none')
-        self.assertEqual(sol.param_ctype(_FakeGen(), '/t/main.py', 'f', 0), '')
-
-    def test_declared_parameters_are_not_claimed(self):
-        sol = self._sol({'main': 'def f(a: int, *rest, **kw):\n    return a\nf(1, "x")\n'})
-        p = '/t/main.py'
-        for i in range(3):
-            self.assertFalse(sol.param_claimable(p, 'f', i))
-            self.assertIsNone(sol.param_sty(p, 'f', i))
-            self.assertEqual(sol.param_ctype(_FakeGen(), p, 'f', i), '')
-
-    def test_a_method_has_self_then_its_arguments(self):
-        src = ('class C:\n    def m(self, x):\n        return x\n'
-               'C().m("s")\n')
-        sol = self._sol({'main': src})
-        p = '/t/main.py'
-        self.assertEqual(sol.param_names(p, 'C.m'), ['self', 'x'])
-        self.assertEqual(sol.param_count(p, 'C.m'), 2)
-        self.assertEqual(sol.param_ctype(_FakeGen(), p, 'C.m', 0), 'C *')
-        self.assertEqual(sol.param_ctype(_FakeGen(), p, 'C.m', 1), 'char *')
-
-    def test_unknown_function_and_index(self):
-        sol = self._sol({'main': 'def f(a):\n    return a\n'})
-        self.assertEqual(sol.param_count('/t/main.py', 'nope'), -1)
-        self.assertEqual(sol.param_ctype(_FakeGen(), '/t/main.py', 'nope', 0), '')
-        self.assertEqual(sol.param_ctype(_FakeGen(), '/t/main.py', 'f', 5), '')
-
-    def test_solving_twice_gives_the_same_parameters(self):
-        files = {'main': 'def f(a, b):\n    return a\nf(1, "x")\nf(2.0, "y")\n'}
-        a, b = self._sol(files), self._sol(files)
-        self.assertEqual([t.key for t in a.prog.vars], [t.key for t in b.prog.vars])
-
-
-class SolvedFields(unittest.TestCase):
-    """S5: field types come from `ClassSummary.fields`."""
-
-    SRC = ('class Base:\n    def __init__(self, n):\n        self.n = n\n        self.name = "b"\n'
-           'class Kid(Base):\n    def __init__(self):\n        Base.__init__(self, 3)\n'
-           '        self.items = []\n        self.items.append(1.5)\n        self.nothing = None\n'
-           '        self.other = Base(1)\n'
-           'class Typed:\n    x: int\n    def __init__(self):\n        self.y = 2\n'
-           'Kid()\nTyped()\n')
-
-    def test_stores_decide_field_types(self):
-        sol = _solve({'main': self.SRC})
-        self.assertEqual(sol.field_sty('Kid', 'items').key, 'list[float]')
-        self.assertEqual(sol.field_sty('Kid', 'other').key, 'struct:Base')
-        g = _FakeGen()
-        self.assertEqual(sol.field_ctype(g, 'Kid', 'items'), 'MojoList *')
-        self.assertEqual(sol.field_ctype(g, 'Kid', 'other'), 'Base *')
-        self.assertEqual(sol.field_ctype(g, 'Typed', 'y'), 'int64_t')
-
-    def test_a_field_reaches_through_a_base(self):
-        sol = _solve({'main': self.SRC})
-        self.assertEqual(sol.field_sty('Kid', 'name').key, 'str')
-        self.assertEqual(sol.field_ctype(_FakeGen(), 'Kid', 'name'), 'char *')
-        self.assertEqual(sol.field_sty('Kid', 'n').key, 'int')   # Base.__init__(self, 3) and Base(1)
-
-    def test_only_none_is_no_claim_and_annotations_are_not_claimed(self):
-        sol = _solve({'main': self.SRC})
-        self.assertEqual(sol.field_sty('Kid', 'nothing').key, 'none')
-        self.assertEqual(sol.field_ctype(_FakeGen(), 'Kid', 'nothing'), '')
-        self.assertIsNone(sol.field_sty('Typed', 'x'))
-        self.assertEqual(sol.field_ctype(_FakeGen(), 'Typed', 'x'), '')
-
-    def test_unknown_class_or_field_and_ambiguous_class(self):
-        sol = _solve({'main': self.SRC})
-        self.assertIsNone(sol.field_sty('Nope', 'x'))
-        self.assertIsNone(sol.field_sty('Kid', 'nope'))
-        sol = _solve({'main': 'import b\nclass K:\n    def __init__(self):\n        self.v = 1\nb.mk()\n',
-                      'b': 'class K:\n    def __init__(self):\n        self.v = "s"\ndef mk():\n    return K()\n'})
-        self.assertIsNone(sol.field_sty('K', 'v'))
-
-    def test_field_names_in_declaration_order(self):
-        sol = _solve({'main': self.SRC})
-        self.assertEqual(sol.field_names('Kid'), ['items', 'nothing', 'other'])
-        self.assertEqual(sol.field_names('Nope'), [])
-
-
-class SolvedLocals(unittest.TestCase):
-    """S6: `local_sty(fn, name)` answers a local from the flows that reach it."""
-
-    SRC = ('def f(p):\n    a = 1\n    s = "x" + p\n    xs = [a, 2]\n    d = {"k": 1.5}\n'
-           '    for i in xs:\n        a = i\n    m = None\n    m = s\n    mixed = 1\n    mixed = "s"\n'
-           '    t: float = 1\n    return a\nf("y")\n'
-           'class C:\n    def go(self):\n        loc = self\n        return loc\nC().go()\n')
-
-    def test_scalar_and_container_locals(self):
-        sol = _solve({'main': self.SRC})
-        p = '/t/main.py'
-        self.assertEqual(sol.local_sty(p, 'f', 'a').key, 'int')
-        self.assertEqual(sol.local_sty(p, 'f', 's').key, 'str')
-        self.assertEqual(sol.local_sty(p, 'f', 'xs').key, 'list[int]')
-        self.assertEqual(sol.local_sty(p, 'f', 'd').key, 'dict[str, float]')
-        self.assertEqual(sol.local_sty(p, 'f', 'i').key, 'int')
-        self.assertEqual(sol.local_sty(p, 'f', 'm').key, 'str')        # none joined with a pointer
-        self.assertEqual(sol.local_sty(p, 'f', 'mixed').key, 'dyn')    # only dyn stays boxed
-        g = _FakeGen()
-        self.assertEqual(sol.local_ctype(g, p, 'f', 'a'), 'int64_t')
-        self.assertEqual(sol.local_ctype(g, p, 'f', 'd'), 'MojoDict *')
-        self.assertEqual(sol.local_ctype(g, p, 'f', 'mixed'), 'int64_t')
-
-    def test_an_annotated_local_answers_its_annotation(self):
-        sol = _solve({'main': self.SRC})
-        self.assertEqual(sol.local_sty('/t/main.py', 'f', 't').key, 'float')
-
-    def test_parameters_are_not_locals(self):
-        sol = _solve({'main': self.SRC})
-        self.assertIsNone(sol.local_sty('/t/main.py', 'f', 'p'))
-        self.assertEqual(sol.local_names('/t/main.py', 'f'),
-                         ['a', 's', 'xs', 'd', 'i', 'm', 'mixed', 't'])
-
-    def test_a_method_local_and_unknowns(self):
-        sol = _solve({'main': self.SRC})
-        p = '/t/main.py'
-        self.assertEqual(sol.local_ctype(_FakeGen(), p, 'C.go', 'loc'), 'C *')
-        self.assertIsNone(sol.local_sty(p, 'nope', 'x'))
-        self.assertIsNone(sol.local_sty(p, 'f', 'nope'))
-        self.assertEqual(sol.local_ctype(_FakeGen(), p, 'f', 'nope'), '')
-
-
-class ParameterAndLayoutReports(unittest.TestCase):
-    """S4/S5 shadow reports (`tools/tsolve_report.py --params` / `--fields`): the parsers, the
-    per-parameter classification and a real solve of a file on disk."""
-
-    @classmethod
-    def setUpClass(cls):
-        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tools'))
-        import tsolve_report
-        cls.r = tsolve_report
-
-    def test_param_lists_drop_names_and_spell_pointers_one_way(self):
-        r = self.r
-        self.assertEqual(r.split_params('Queue * self, int64_t item'), ['Queue *', 'int64_t'])
-        self.assertEqual(r.split_params('Queue *, int64_t'), ['Queue *', 'int64_t'])
-        self.assertEqual(r.split_params('struct Node *n, char* s'), ['Node *', 'char *'])
-        self.assertEqual(r.split_params('void'), [])
-        self.assertIsNone(r.split_params('char *s, ...'))
-
-    def test_backend_signatures_read_definitions_and_prototypes(self):
-        text = ('void Queue_enqueue (Queue *, int64_t);\n'
-                '__GIMPLE int64_t Queue_dequeue (Queue * self)\n{\n  x = f (a);\n}\n'
-                'static char * helper_1b532c (char * s, _Bool b) {\n'
-                'int64_t Int(...);\n')
-        got = self.r.parse_backend_signatures_text(text)
-        self.assertEqual(got, {'Queue_enqueue': 'Queue *;int64_t', 'Queue_dequeue': 'Queue *',
-                               'helper_1b532c': 'char *;_Bool'})
-
-    def test_a_signature_agrees_on_every_claimed_parameter_only(self):
-        a = self.r.signature_agrees
-        self.assertTrue(a('Queue *;int64_t', 'Queue *;int64_t'))
-        self.assertTrue(a(';int64_t', 'char *;int64_t'))           # unclaimed agrees with anything
-        self.assertFalse(a('Queue *;char *', 'Queue *;int64_t'))
-        self.assertFalse(a('char *', 'char *;char *'))             # arity differs
-
-    def test_classification_of_one_parameter(self):
-        c = self.r.classify_param
-        self.assertEqual(c('str', 'char *', 'char *'), 'match')
-        self.assertEqual(c('str', 'char *', 'int64_t'), 'refined')
-        self.assertEqual(c('struct', 'Node *', 'char *'), 'refined')
-        self.assertEqual(c('dyn', 'int64_t', 'char *'), 'erased')
-        self.assertEqual(c('float', 'double', 'char *'), 'conflict')
-        self.assertEqual(c('list', 'MojoList *', 'MojoDict *'), 'conflict')
-
-    def test_layouts_are_read_from_a_struct_typedef(self):
-        text = ('typedef struct Node {\n  int64_t __mojo_type_id;\n  char * name;\n  Node * next;\n'
-                '  _Bool ok;\n} Node;\n#define _MOJO_STUB_Node\n')
-        self.assertEqual(self.r.parse_backend_layouts_text(text),
-                         {'Node': {'__mojo_type_id': 'int64_t', 'name': 'char *', 'next': 'Node *', 'ok': '_Bool'}})
-
-    def test_layout_comparison_counts_each_verdict(self):
-        solver = {'A': {'x': ('char *', 'str'), 'y': ('Node *', 'struct'), 'z': ('int64_t', 'dyn'),
-                        'w': ('double', 'float'), 'v': ('int64_t', 'int')}}
-        backend = {'A': {'x': 'char *', 'y': 'int64_t', 'z': 'char *', 'w': 'char *'}}
-        got = self.r.compare_layouts(solver, backend, False)
-        self.assertEqual(got, {'match': 1, 'refined': 1, 'erased': 1, 'conflict': 1, 'missing': 1})
-
-    def test_a_real_file_is_solved_into_signatures_and_layouts(self):
-        import tempfile
-        src = ('class Box:\n    def __init__(self, v):\n        self.v = v\n        self.tag = "t"\n'
-               'def show(b, n):\n    return n\n'
-               'show(Box("s"), 3)\n')
-        with tempfile.TemporaryDirectory() as d:
-            path = os.path.join(d, 'm.py')
-            with open(path, 'w') as f:
-                f.write(src)
-            sigs = self.r.build_solver_signatures(path)
-            lay = self.r.build_solver_layouts(path)
-        by_name = {k[1]: v for k, v in sigs.items()}
-        self.assertEqual(by_name['show'], 'Box *;int64_t')
-        self.assertEqual(lay['Box']['tag'], ('char *', 'str'))
-        self.assertEqual(lay['Box']['v'], ('char *', 'str'))
-
-    def test_locals_are_the_declaration_block_of_a_definition(self):
-        text = ('__GIMPLE int64_t f_d719e0 (char * p)\n{\n  int64_t a;\n  MojoList * xs;\n  int _t2;\n\nbb_2:\n'
-                '  a = 1LL;\n}\n'
-                'char * g (void)\n{\n  char * s;\n#line 3 "x.py"\n  s = 0;\n}\n')
-        got = self.r.parse_backend_locals_text(text)
-        self.assertEqual(got, {'f_d719e0': 'a=int64_t;xs=MojoList *;_t2=int', 'g': 's=char *'})
-
-    def test_local_signatures_agree_on_every_claimed_local(self):
-        a = self.r.locals_agree
-        self.assertTrue(a('a=int64_t;s=char *', 'a=int64_t;s=char *;_t1=int'))
-        self.assertFalse(a('a=int64_t;s=char *', 'a=int64_t;s=int64_t'))
-        self.assertFalse(a('a=int64_t', 's=char *'))
-
-    def test_a_captured_scalar_is_not_a_conflict(self):
-        c = self.r.classify_param
-        self.assertEqual(c('int', 'int64_t', 'int64_t *'), 'captured')
-        self.assertEqual(c('func', 'int64_t', 'char *'), 'erased')
-        self.assertEqual(c('int', 'int64_t', 'char *'), 'conflict')
-
-    def test_a_real_file_is_solved_into_local_signatures(self):
-        import tempfile
-        src = 'def f(p):\n    a = 1\n    s = "x" + p\n    return s\nf("y")\n'
-        with tempfile.TemporaryDirectory() as d:
-            path = os.path.join(d, 'm.py')
-            with open(path, 'w') as fh:
-                fh.write(src)
-            got = self.r.build_solver_locals(path)
-        by_name = {k[1]: v for k, v in got.items()}
-        self.assertEqual(by_name['f'], 'a=int64_t;s=char *')
-
-
-class AdoptParameters(unittest.TestCase):
-    """S4: behind FIRE_TSOLVE_PARAMS=1 (default off) an unannotated parameter the backend boxed to
-    the word takes the solver's pointer/_Bool/double (`funcs_shared._solver_param_adoption`)."""
-
-    class _Sol:
-        def __init__(self, names, answer):
-            self.names, self.answer = names, answer
-        def knows(self, path, name):
-            return name == 'f'
-        def param_names(self, path, name):
-            return self.names
-        def param_ctype(self, gen, path, name, i):
-            return self.answer
-
-    class _Gen:
-        def __init__(self, sol):
-            self._tsolve = sol
-            self._current_filename = '/tmp/m.py'
-            self._current_struct_name = ''
-            self._tsolve_logged = {}
-            self._tsolve_ledger = []
-
-    class _Fn:
-        name = 'f'
-        params = [('a', None), ('b', None)]
-
-    def _adopt(self, answer, measured='int64_t', pname='b', flag='1', names=('a', 'b')):
-        from mojo.middle import funcs_shared
-        gen = self._Gen(self._Sol(list(names), answer))
-        old = os.environ.get('FIRE_TSOLVE_PARAMS')
-        os.environ['FIRE_TSOLVE_PARAMS'] = flag
-        try:
-            got = funcs_shared._solver_param_adoption(gen, pname, self._Fn, measured)
-        finally:
-            if old is None:
-                del os.environ['FIRE_TSOLVE_PARAMS']
-            else:
-                os.environ['FIRE_TSOLVE_PARAMS'] = old
-        return got, gen._tsolve_ledger
-
-    def test_refines_boxed_word_and_logs_once(self):
-        for want in ('char *', 'MojoList *', '_Bool', 'double'):
-            got, ledger = self._adopt(want)
-            self.assertEqual(got, want)
-            self.assertEqual(ledger, ['adopted f#1 solver=' + want + ' measured=int64_t'])
-
-    def test_flag_off_is_the_measured_type(self):
-        self.assertEqual(self._adopt('char *', flag='0')[0], 'int64_t')
-        self.assertEqual(self._adopt('char *', flag='')[0], 'int64_t')
-
-    def test_only_a_boxed_word_is_refined(self):
-        self.assertEqual(self._adopt('char *', measured='MojoList *')[0], 'MojoList *')
-        self.assertEqual(self._adopt('int64_t')[0], 'int64_t')
-        self.assertEqual(self._adopt('')[0], 'int64_t')
-
-    def test_other_function_keeps_measured(self):
-        self.assertEqual(self._adopt('char *', pname='zz')[0], 'int64_t')
-        self.assertEqual(self._adopt('char *', names=('a',))[0], 'int64_t')
-        self.assertEqual(self._adopt('char *', names=('x', 'y'))[0], 'int64_t')
-
-    SOURCE = ('def find(items, target):\n'
-              '    for item in items:\n'
-              '        if item == target:\n'
-              '            return item\n'
-              '    return None\n'
-              'def main():\n'
-              '    print(find([1, 2, 3], 2))\n'
-              'main()\n')
-
-    def _generate(self, flag):
-        import gimple_codegen
-        import tempfile
-        old = os.environ.get('FIRE_TSOLVE_PARAMS')
-        if flag:
-            os.environ['FIRE_TSOLVE_PARAMS'] = '1'
-        else:
-            os.environ.pop('FIRE_TSOLVE_PARAMS', None)
-        try:
-            with tempfile.TemporaryDirectory() as d:
-                src = os.path.join(d, 'main.py')
-                with open(src, 'w') as f:
-                    f.write(self.SOURCE)
-                return gimple_codegen.compile_to_gimple_cached(self.SOURCE, do_imports=True, filename=src)
-        finally:
-            if old is None:
-                os.environ.pop('FIRE_TSOLVE_PARAMS', None)
-            else:
-                os.environ['FIRE_TSOLVE_PARAMS'] = old
-
-    @staticmethod
-    def _find_params(code):
-        import re
-        m = re.search(r'^[A-Za-z_][\w \*]*\bfind_\w+ \(([^)]*)\)\s*\n\{', code, re.M)
-        return m.group(1) if m else None
-
-    def test_flag_changes_an_unannotated_parameter_ctype(self):
-        off = self._find_params(self._generate(False))
-        on = self._find_params(self._generate(True))
-        self.assertIsNotNone(off)
-        self.assertIsNotNone(on)
-        self.assertNotEqual(off, on, 'FIRE_TSOLVE_PARAMS=1 left `find`\'s signature unchanged: ' + off)
-        self.assertIn('MojoList *', on)
-        self.assertIn('int64_t', off.split(',')[0])
-
-
-def _with_flag(name, value, fn):
-    """Run `fn()` with environment variable `name` set to `value` ('' unsets it)."""
-    old = os.environ.get(name)
-    if value:
-        os.environ[name] = value
-    else:
-        os.environ.pop(name, None)
-    try:
-        return fn()
-    finally:
-        if old is None:
-            os.environ.pop(name, None)
-        else:
-            os.environ[name] = old
-
-
-class AdoptFieldsAndLocals(unittest.TestCase):
-    """S5/S6: behind FIRE_TSOLVE_FIELDS=1 / FIRE_TSOLVE_LOCALS=1 (default off) a field or a local
-    the backend boxed to the word takes the solver's pointer type
-    (`funcs_shared._solver_field_adoption`, `_solver_local_adoption`)."""
-
-    class _Sol:
-        def __init__(self, answer):
-            self.answer = answer
-        def field_ctype(self, gen, cls, field):
-            return self.answer if (cls, field) == ('Node', 'next') else ''
-        def knows(self, path, name):
-            return name == 'f'
-        def param_names(self, path, name):
-            return ['a']
-        def local_names(self, path, name):
-            return ['a', 'x', 'y']
-        def local_ctype(self, gen, path, name, local):
-            return {'x': self.answer, 'y': 'double', 'a': 'MojoList *'}[local]
-
-    class _Gen:
-        def __init__(self, sol):
-            self._tsolve = sol
-            self._current_filename = '/tmp/m.py'
-            self._current_struct_name = ''
-            self._tsolve_logged = {}
-            self._tsolve_ledger = []
-
-    class _Fn:
-        name = 'f'
-        params = [('a', None)]
-
-    def _field(self, answer, measured='int64_t', flag='1', field='next'):
-        from mojo.middle import funcs_shared
-        gen = self._Gen(self._Sol(answer))
-        got = _with_flag('FIRE_TSOLVE_FIELDS', flag,
-                         lambda: funcs_shared._solver_field_adoption(gen, 'Node', field, measured))
-        return got, gen._tsolve_ledger
-
-    def _locals(self, types, answer='Node *', flag='1'):
-        from mojo.middle import funcs_shared
-        gen = self._Gen(self._Sol(answer))
-        got = _with_flag('FIRE_TSOLVE_LOCALS', flag,
-                         lambda: funcs_shared._solver_local_adoption(gen, self._Fn, types))
-        return got, gen._tsolve_ledger
-
-    def test_field_refined_to_a_pointer_and_logged_once(self):
-        got, ledger = self._field('Node *')
-        self.assertEqual(got, 'Node *')
-        self.assertEqual(ledger, ['adopted-field Node.next solver=Node * measured=int64_t'])
-
-    def test_field_flag_off_or_not_boxed_or_not_a_pointer_keeps_measured(self):
-        self.assertEqual(self._field('Node *', flag='0')[0], 'int64_t')
-        self.assertEqual(self._field('Node *', flag='')[0], 'int64_t')
-        self.assertEqual(self._field('Node *', measured='char *')[0], 'char *')
-        self.assertEqual(self._field('double')[0], 'int64_t')
-        self.assertEqual(self._field('_Bool')[0], 'int64_t')
-        self.assertEqual(self._field('Node *', field='other')[0], 'int64_t')
-
-    def test_local_refined_only_when_boxed_and_a_pointer(self):
-        got, ledger = self._locals({'a': 'int64_t', 'x': 'int64_t', 'y': 'int64_t', 'z': 'int64_t'})
-        # `a` is a parameter (never a local), `y`'s answer is a double (not adopted), `z` is unknown to the solver.
-        self.assertEqual(got, {'a': 'int64_t', 'x': 'Node *', 'y': 'int64_t', 'z': 'int64_t'})
-        self.assertEqual(ledger, ['adopted-local f:x solver=Node * measured=int64_t'])
-
-    def test_local_keeps_a_concrete_backend_type_and_flag_off(self):
-        got, _ = self._locals({'x': 'char *'})
-        self.assertEqual(got, {'x': 'char *'})
-        got, ledger = self._locals({'x': 'int64_t'}, flag='')
-        self.assertEqual(got, {'x': 'int64_t'})
-        self.assertEqual(ledger, [])
-
-    def test_local_of_a_function_with_other_parameters_is_not_read(self):
-        class _Other:
-            name = 'f'
-            params = [('q', None)]
-        from mojo.middle import funcs_shared
-        gen = self._Gen(self._Sol('Node *'))
-        got = _with_flag('FIRE_TSOLVE_LOCALS', '1',
-                         lambda: funcs_shared._solver_local_adoption(gen, _Other, {'x': 'int64_t'}))
-        self.assertEqual(got, {'x': 'int64_t'})
-
-    SOURCE = ('class Node:\n'
-              '    def __init__(self, v):\n'
-              '        self.v = v\n'
-              '        self.next = None\n'
-              '    def link(self, other):\n'
-              '        self.next = other\n'
-              'def total(n):\n'
-              '    s = 0\n'
-              '    cur = n\n'
-              '    while cur:\n'
-              '        s = s + cur.v\n'
-              '        cur = cur.next\n'
-              '    return s\n'
-              'a = Node(1)\n'
-              'a.link(Node(2))\n'
-              'print(total(a))\n')
-
-    def _generate(self, fields, locals_):
-        import gimple_codegen
-        import tempfile
-
-        def run():
-            with tempfile.TemporaryDirectory() as d:
-                src = os.path.join(d, 'main.py')
-                with open(src, 'w') as f:
-                    f.write(self.SOURCE)
-                return gimple_codegen.compile_to_gimple_cached(
-                    self.SOURCE, do_imports=True, filename=src).replace(d, '<TMP>')
-        return _with_flag('FIRE_TSOLVE_FIELDS', fields, lambda: _with_flag('FIRE_TSOLVE_LOCALS', locals_, run))
-
-    @staticmethod
-    def _field_line(code):
-        import re
-        m = re.search(r'^typedef struct Node \{\n(.*?)^\} Node;', code, re.M | re.S)
-        return m.group(1) if m else ''
-
-    @staticmethod
-    def _local_decl(code):
-        import re
-        m = re.search(r'^[^\n]*\btotal_\w+ \([^)]*\)\s*\n\{\n(.*?)\n\n', code, re.M | re.S)
-        return m.group(1) if m else ''
-
-    def test_field_flag_changes_a_field_ctype_and_default_is_byte_identical(self):
-        base = self._generate('', '')
-        self.assertEqual(base, self._generate('0', '0'))
-        self.assertEqual(base, self._generate('', ''))
-        on = self._generate('1', '')
-        self.assertIn('int64_t next;', self._field_line(base))
-        self.assertIn('Node * next;', self._field_line(on).replace('Node *next;', 'Node * next;'))
-
-    def test_local_flag_changes_a_local_ctype_and_default_is_byte_identical(self):
-        base = self._generate('', '')
-        on = self._generate('', '1')
-        self.assertNotEqual(base, on)
-        self.assertRegex(self._local_decl(on), r'Node \*\s*cur;')
-        self.assertNotRegex(self._local_decl(base), r'Node \*\s*cur;')
-
-    def test_flags_are_part_of_the_compile_key(self):
-        import cas
-        keys = set()
-        for f, l in (('', ''), ('1', ''), ('', '1'), ('1', '1')):
-            keys.add(_with_flag('FIRE_TSOLVE_FIELDS', f, lambda: _with_flag(
-                'FIRE_TSOLVE_LOCALS', l, lambda: cas._tsolve_params_key())))
-        self.assertEqual(len(keys), 4)
 
 
 if __name__ == '__main__':

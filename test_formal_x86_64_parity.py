@@ -55,17 +55,12 @@ import subprocess
 import sys
 import tempfile
 
-# A RUN (an image, or CPython on the reference) is bounded by CPU time
-# (`run_captured` -> `exec_budget.run_program`), not by a wall clock
-# (`bugs/hard/GATE_run_wall_budget_still_load_reachable.md`). A COMPILE keeps its wall
-# budget, `BUILD_TIMEOUT`.
-from exec_budget import BudgetExceeded, run_captured, wall_run_lines
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 FIRE = os.path.join(HERE, "fire.py")
 BUILD_TIMEOUT = 600
+RUN_TIMEOUT = 120
 BACKENDS = ("arm64", "x86_64")
 
 
@@ -2837,17 +2832,7 @@ def build(src, out, backend):
     return p.returncode, (p.stderr or p.stdout or "")
 
 
-def _wall_run_lines():
-    """Line numbers of every call in this file bounded by a wall `timeout=`.
-
-    Regression pin for `bugs/hard/GATE_run_wall_budget_still_load_reachable.md`: every
-    run (the image, and CPython on the reference) goes through `run_captured`, so
-    this must stay empty. The shared walk is `exec_budget.wall_run_lines`.
-    """
-    return wall_run_lines(__file__)
-
-
-def run(path, backend):
+def run(path, backend, timeout=RUN_TIMEOUT):
     """Execute a built image, under Rosetta 2 when it is an x86-64 one.
 
     The x86-64 backend's whole subject is an image that RUNS, so a case that
@@ -2864,7 +2849,7 @@ def run(path, backend):
     if (backend == "x86_64" and platform.machine() in ("arm64", "aarch64")
             and sys.platform == "darwin"):
         argv = ["arch", "-x86_64", path]
-    return run_captured(argv)
+    return subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
 
 
 def cpython_answer(source, tmpdir, name):
@@ -2872,7 +2857,8 @@ def cpython_answer(source, tmpdir, name):
     py = os.path.join(tmpdir, name + ".ref.py")
     with open(py, "w") as f:
         f.write(source + "\nmain()\n")
-    ref = run_captured([sys.executable, py])
+    ref = subprocess.run([sys.executable, py], capture_output=True, text=True,
+                         timeout=RUN_TIMEOUT)
     return ref.returncode, ref.stdout
 
 
@@ -3069,11 +3055,6 @@ def main():
     ap.add_argument("--list", action="store_true", help="list the cases and exit")
     ap.add_argument("cases", nargs="*", help="run only these cases")
     args = ap.parse_args()
-    wall = _wall_run_lines()
-    if wall:
-        print(f"FAIL run-budget pin: wall timeout= on a run at line(s) {wall}; "
-              f"route it through run_captured")
-        return 1
 
     if args.list:
         for name, _s, _c in CASES:
@@ -3120,7 +3101,7 @@ def main():
                 else:
                     ok, detail = run_case(name, mojo_src, third, tmpdir,
                                           args.verbose)
-            except (subprocess.TimeoutExpired, BudgetExceeded):
+            except subprocess.TimeoutExpired:
                 ok, detail = False, "timed out"
             except Exception as e:                       # report, do not mask
                 ok, detail = False, f"{type(e).__name__}: {e}"

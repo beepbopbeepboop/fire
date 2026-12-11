@@ -1284,40 +1284,23 @@ def _generator_tuple_shapes(fn: N.FunctionDef, env: dict | None = None):
 
 
 def _generator_tuple_unify(shapes):
-    """Return the max-width compatible slot-KIND list, or None.
-
-    One `str` per slot, '' for a slot whose kind is unknown (every yield site
-    gave it None). A list of plain `str`s and typed reads (`x: str = row[i]`)
-    on purpose: a slot kind is a `str` or None, a kind-mixed tuple/list hands
-    its str slots back as BOXES, and a boxed kind used as a dict key
-    (`_KIND_TO_SLOT_CTYPE[<box>]`) was a KeyError('\x01') self-hosted, which
-    dropped every module with a generator yielding `('tag', x, None)` tuples
-    (fire_compiler's `_mlir_child_scopes`, elaborate.py)."""
+    """Return the max-width compatible slot-KIND list, or None."""
     if not shapes:
         return None
     ar = 0
     for s in shapes:
         if len(s) > ar:
             ar = len(s)
-    out: list = []
+    out = []
     for i in range(ar):
-        kinds: list[str] = []
+        kinds = set()
         for s in shapes:
             if i < len(s):
-                if isinstance(s[i], str):
-                    _kk: str = s[i]
-                    _have = False
-                    for _seen in kinds:
-                        if _seen == _kk:
-                            _have = True
-                    if not _have:
-                        kinds.append(_kk)
+                kinds.add(s[i])
+        kinds.discard(None)
         if len(kinds) > 1:
             return None
-        _slot: str = ''
-        if len(kinds) == 1:
-            _slot = kinds[0]
-        out.append(_slot)
+        out.append(list(kinds)[0] if kinds else None)
     return out
 
 
@@ -1330,17 +1313,13 @@ def _generator_tuple_slots(fn: N.FunctionDef, env: dict | None = None):
     if kinds is None:
         return None
     slots = []
-    for _ki in range(len(kinds)):
-        # Typed read of the slot kind (see `_generator_tuple_unify`): '' is the
-        # unknown kind. The compares are on a TYPED `str`, since an untyped
-        # `k == 'tuple'` compares addresses.
-        _ks: str = kinds[_ki]
-        if _ks.startswith('list:'):
+    for k in kinds:
+        if isinstance(k, str) and k.startswith('list:'):
             # A list-valued element: its MojoList * pointer bits, read back
             # as the list itself (`_emit_generator_tuple_unpack`).
             slots.append('MojoList *')
             continue
-        if _ks == 'tuple':
+        if k == 'tuple':
             # A nested tuple literal in a slot (Lib/modulefinder.py's
             # `yield "store", (name,)` / `yield "relative_import", (level,
             # fromlist, name)`): boxed as its own `[tag, word, ...]` pair
@@ -1354,10 +1333,12 @@ def _generator_tuple_slots(fn: N.FunctionDef, env: dict | None = None):
             # name)`) -- the tag is what makes that safe.
             slots.append('MojoList *')
             continue
-        if len(_ks) == 0:
+        # `not k`: the table's `None` key (an unknown slot kind) arrives as the word 0 in the compiled
+        # compiler, and `_KIND_TO_SLOT_CTYPE[0]` is a KeyError there (stage2 --dump of fire_compiler.py).
+        if not k:
             slots.append('int64_t')
         else:
-            slots.append(_cm_as_str(_KIND_TO_SLOT_CTYPE[_ks]))
+            slots.append(_cm_as_str(_KIND_TO_SLOT_CTYPE[k]))
     return slots
 
 
@@ -1372,20 +1353,9 @@ def _generator_tuple_slot_elems(fn: N.FunctionDef, env: dict | None = None):
     kinds = _generator_tuple_unify(shapes)
     if kinds is None:
         return None
-    out: list = []
-    for _ki in range(len(kinds)):
-        _ks: str = kinds[_ki]
-        _picked = False
-        if _ks.startswith('list:'):
-            _inner: str = _ks[len('list:'):]
-            _ct: str = 'int64_t'
-            if _inner and _inner in _KIND_TO_SLOT_CTYPE:
-                _ct = _cm_as_str(_KIND_TO_SLOT_CTYPE[_inner])
-            out.append(_ct)
-            _picked = True
-        if not _picked:
-            out.append(None)
-    return out
+    return [_KIND_TO_SLOT_CTYPE.get(k[len('list:'):] or None, 'int64_t')
+            if isinstance(k, str) and k.startswith('list:') else None
+            for k in kinds]
 
 
 def _generator_nested_slots(fn: N.FunctionDef, env: dict | None = None):
@@ -1399,11 +1369,7 @@ def _generator_nested_slots(fn: N.FunctionDef, env: dict | None = None):
     kinds = _generator_tuple_unify(shapes)
     if kinds is None:
         return None
-    out: list = []
-    for _ki in range(len(kinds)):
-        _ks: str = kinds[_ki]
-        out.append(_ks == 'tuple')
-    return out
+    return [k == 'tuple' for k in kinds]
 
 
 def _yield_nodes_of(fn: N.FunctionDef) -> list:
@@ -1711,26 +1677,18 @@ class _ParamFlow:
         elif isinstance(n, N.IdentExpr):
             self.refs[n.name] = self.refs.get(n.name, 0) + 1
 
-    def _has_plain(self, fname: str) -> bool:
-        # An explicit flag: `_plain`'s `None` is an erased word self-hosted, so
-        # `_plain(..) is None` cannot be trusted there.
-        return len(self.defs.get(fname) or []) == 1
-
     def _plain(self, fname: str):
         """The one plain module-level def named `fname`, or None (absent,
         duplicated, or a generator/async def)."""
         ds = self.defs.get(fname) or []
         return ds[0] if len(ds) == 1 else None
 
-    def _sites_of(self, fname: str) -> list:
-        """Every call of `fname`, or [] when `fname` is also referenced
-        other than as the func of a call (passed as a value, rebound). Typed
-        `list`: an untyped None is an erased word self-hosted, and callers test
-        truthiness only."""
-        calls: list = self.sites[fname] if fname in self.sites else []
-        nrefs: int = self.refs[fname] if fname in self.refs else 0
-        if nrefs != len(calls):
-            return []
+    def _sites_of(self, fname: str):
+        """Every call of `fname`, or None when `fname` is also referenced
+        other than as the func of a call (passed as a value, rebound)."""
+        calls = self.sites.get(fname, [])
+        if self.refs.get(fname, 0) != len(calls):
+            return None
         return calls
 
     @staticmethod
@@ -1741,12 +1699,12 @@ class _ParamFlow:
                     return True
         return False
 
-    def source_ok(self, fd: N.FunctionDef, pidx: int, visiting: set) -> bool:
+    def source_ok(self, fd, pidx: int, visiting: set) -> bool:
         """True when parameter `pidx` of plain def `fd` is the tagged generator
         at every call site of `fd`, and is consumed boxed inside `fd`."""
         return self.sources_ok(fd, pidx, visiting, consumed=True) == 'fed'
 
-    def boxed_consumer_ok(self, fd: N.FunctionDef, pidx: int, visiting: set) -> bool:
+    def boxed_consumer_ok(self, fd, pidx: int, visiting: set) -> bool:
         """True when `fd`'s parameter `pidx` is never fed a non-generator value
         and is consumed boxed. Unlike `source_ok` this does not require a real
         `g(...)` to reach it: inside `use_ok`, a pass-through whose only way
@@ -1757,7 +1715,7 @@ class _ParamFlow:
         `use(g())` -> `inner(it)` (test_gimple_generator_runner.py)."""
         return self.sources_ok(fd, pidx, visiting, consumed=True) is not False
 
-    def sources_ok(self, fd: N.FunctionDef, pidx: int, visiting: set, consumed: bool):
+    def sources_ok(self, fd, pidx: int, visiting: set, consumed: bool):
         """The source half of `source_ok`: the tagged generator at every call
         site of `fd`. With `consumed` it also requires the boxed-consumer check
         in `fd`'s body (`use_ok`). The per-kind split asks the source half alone:
@@ -1782,7 +1740,7 @@ class _ParamFlow:
         finally:
             visiting.discard(key)
 
-    def _sources_ok(self, fd: N.FunctionDef, pidx: int, visiting: set, consumed: bool):
+    def _sources_ok(self, fd, pidx: int, visiting: set, consumed: bool):
         if (fd.comptime_params or fd.kwonly or pidx >= len(fd.params)
                 or fd.params[pidx][0].startswith('*')):
             return False
@@ -1827,7 +1785,7 @@ class _ParamFlow:
         q = [i for i, p in enumerate(caller.params) if p[0] == aname]
         return len(q) == 1 and self.sources_ok(caller, q[0], visiting, consumed)
 
-    def use_ok(self, fd: N.FunctionDef, pname: str, visiting: set) -> bool:
+    def use_ok(self, fd, pname: str, visiting: set) -> bool:
         if self._rebinds(fd, pname):
             return False
         ok_ids = set()
@@ -1849,12 +1807,9 @@ class _ParamFlow:
                 ok_ids.add(id(n.args[0]))
             elif isinstance(n, N.CallExpr) and isinstance(n.func, N.IdentExpr) \
                     and n.func.name != pname:
-                # Typed view (not the untyped `_plain` word): `h.params` below
-                # went through `_mojo_dispatch_getattr` and raised
-                # AttributeError self-hosted (funcs/22_gen_with_args).
-                if not self._has_plain(n.func.name):
+                h = self._plain(n.func.name)
+                if h is None:
                     continue
-                h: N.FunctionDef = N._as_funcdef_node(self._plain(n.func.name))
                 for q, a in enumerate(n.args):
                     if _is_name(a, pname) and q < len(h.params) \
                             and self.boxed_consumer_ok(h, q, visiting):
@@ -1869,9 +1824,9 @@ class _ParamFlow:
         AND reach a boxed-consumer parameter of their callee. Empty when none."""
         if not isinstance(call.func, N.IdentExpr):
             return []
-        if call.kwargs or not self._has_plain(call.func.name):
+        h = self._plain(call.func.name)
+        if h is None or call.kwargs:
             return []
-        h: N.FunctionDef = N._as_funcdef_node(self._plain(call.func.name))
         out = []
         for i, a in enumerate(call.args):
             if (isinstance(a, N.CallExpr) and isinstance(a.func, N.IdentExpr)
@@ -2098,16 +2053,14 @@ def _mixed_generator_callee(stmts: list, g: str):
     flow = _ParamFlow(g, stmts)
     for fd in stmts:
         if (not isinstance(fd, N.FunctionDef) or fd.comptime_params or fd.kwonly
-                or not flow._has_plain(fd.name)):
+                or flow._plain(fd.name) is not fd):
             continue
-        sites: list = flow._sites_of(fd.name)
+        sites = flow._sites_of(fd.name)
         if not sites or any(
                 c.kwargs or any(isinstance(a, N.UnaryOp) and a.op in ('*', '**')
                                 for a in c.args) for c in sites):
             continue
-        params: list = fd.params
-        for pidx in range(len(params)):
-            pname: str = params[pidx][0]
+        for pidx, (pname, _t) in enumerate(fd.params):
             if pname.startswith('*') or any(pidx >= len(c.args) for c in sites):
                 continue
             gen = [c for c in sites
@@ -6661,40 +6614,6 @@ def _cm_calls_member_in(sub, names) -> bool:
     return False
 
 
-def _scan_facts(env, key: str) -> dict:
-    """The callable-facts dict `env` carries under `key`, or an empty dict.
-
-    `in` + an indexed read, never `env.get(key)`: a `.get()` miss is a truthy
-    BOX in the self-hosted compiler, which the callers then took for the facts
-    dict and indexed (a SIGSEGV in `_visit_call`'s `dict_slot_boxed`)."""
-    facts: dict = {}
-    if isinstance(env, dict):
-        if key in env:
-            facts = env[key]
-    return facts
-
-
-def _scan_fnref(env, key: str, name: str) -> str:
-    """The registered callee the facts in `env` resolve the local/parameter
-    `name` to, or '' when they resolve it to none."""
-    facts = _scan_facts(env, key)
-    if 'fnref' in facts:
-        refs: dict = facts['fnref']
-        if name in refs:
-            _hit: str = _cm_as_str(refs[name])
-            return _hit
-    return ''
-
-
-def _scan_var_facts(env, key: str) -> dict:
-    """The `var` half of `_scan_facts` (`*`/`**` parameter names -> entries)."""
-    facts = _scan_facts(env, key)
-    out: dict = {}
-    if 'var' in facts:
-        out = facts['var']
-    return out
-
-
 def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                                module_name: str | None = None) -> None:
     """Populate `_CALLSITE_PARAM_KINDS` (generators / async defs),
@@ -6862,9 +6781,9 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                 return _nm
             if _nm in _foreign_gen_params or _nm in _foreign_plain_params:
                 return _nm
-            _rn = _scan_fnref(cenv, _FNFACT_KEY, _cm_as_str(_nm))
-            if _rn:
-                return _rn
+            _f = cenv.get(_FNFACT_KEY) if isinstance(cenv, dict) else None
+            if _f is not None:
+                return _f.get('fnref', {}).get(_nm)
             return None
         if isinstance(a, N.MemberExpr):
             if a.member in gen_names or a.member in plain_names:
@@ -6895,8 +6814,10 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
             # evidence went to the wrong slot, and the real callee's
             # parameters kept the `int64_t` default -- the string printed
             # as its decimal address.
-            _r = _scan_fnref(caller_env, _FNFACT_KEY, _cm_as_str(fn.name))
-            if _r:
+            _f = (caller_env.get(_FNFACT_KEY)
+                  if isinstance(caller_env, dict) else None)
+            _r = _f.get('fnref', {}).get(fn.name) if _f is not None else None
+            if _r is not None:
                 gname = _r
         if gname in gen_names:
             pinfo = gen_params[gname]
@@ -6971,17 +6892,18 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         # below, unchanged.
         _star_cov = None   # (arg index, (fnname, star pname)) when covered
         _kw_cov = None     # (fnname, kw pname) when covered
-        _varfacts = _scan_var_facts(caller_env, _FNFACT_KEY)
+        _cfacts = (caller_env.get(_FNFACT_KEY)
+                   if isinstance(caller_env, dict) else None)
+        _varfacts = _cfacts.get('var', {}) if _cfacts is not None else {}
         for _ci, _ca in enumerate(node.args):
             if not (isinstance(_ca, N.UnaryOp) and _ca.op in ('*', '**')):
                 continue
             _cop = getattr(_ca, 'operand', None)
             if not isinstance(_cop, N.IdentExpr):
                 continue
-            _vname = _cm_as_str(_cop.name)
-            if _vname not in _varfacts:
+            _vent = _varfacts.get(_cop.name)
+            if _vent is None:
                 continue
-            _vent = _varfacts[_vname]
             _vkey = (_vent[0], _vent[1])
             if _ca.op == '*' and _vent[2] == 'star' and _star_cov is None \
                     and _vkey in _star_clean and _vkey not in _star_spread:
@@ -7034,30 +6956,24 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
             # on_exit.tag 'p', on_exit.n 'i'). A position never observed is
             # a hole, exactly as the generic rule below records it.
             _cov_i, _cov_key = _star_cov
-            _cov_elems: dict = {}
-            if _cov_key in _star_elem_kinds:
-                _cov_elems = _star_elem_kinds[_cov_key]
+            _cov_elems = _star_elem_kinds.get(_cov_key, {})
             for _j in range(_cov_i, _n_positional):
                 if _j >= len(pinfo):
                     break
                 _pn, _pa = pinfo[_j]
                 if not _unannotated(_pa):
                     continue
-                _jj = _j - _cov_i
-                _ek_ok = False
-                if _jj in _cov_elems:
-                    _ekinds = _cov_elems[_jj]
-                    if _ekinds:
-                        _ek_ok = True
-                        for _k in _ekinds:
-                            if _j == _star_pi:
-                                # The callee's own `*args` slot: the covered
-                                # elements ARE its elements, in list form.
-                                slot.setdefault(_pn, set()).add(
-                                    ('list', _k) if isinstance(_k, str) else None)
-                            else:
-                                slot.setdefault(_pn, set()).add(_k)
-                if not _ek_ok:
+                _ekinds = _cov_elems.get(_j - _cov_i)
+                if _ekinds:
+                    for _k in _ekinds:
+                        if _j == _star_pi:
+                            # The callee's own `*args` slot: the covered
+                            # elements ARE its elements, in list form.
+                            slot.setdefault(_pn, set()).add(
+                                ('list', _k) if isinstance(_k, str) else None)
+                        else:
+                            slot.setdefault(_pn, set()).add(_k)
+                else:
                     slot.setdefault(_pn, set()).add(None)
         elif _star_i is not None:
             # From the spread's own index to the end of the POSITIONAL
@@ -7098,10 +7014,7 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
             # provably does not carry are NOT holes (the generic rule's
             # whole point is an opaque spread's unknown contents); each
             # observed entry records its kinds by name.
-            _kw_cov_elems: dict = {}
-            if _kw_cov in _kw_elem_kinds:
-                _kw_cov_elems = _kw_elem_kinds[_kw_cov]
-            for _kwn, _kinds in _kw_cov_elems.items():
+            for _kwn, _kinds in _kw_elem_kinds.get(_kw_cov, {}).items():
                 if _kwn in by_name and _unannotated(by_name[_kwn]):
                     for _k in _kinds:
                         slot.setdefault(_kwn, set()).add(_k)
@@ -7254,11 +7167,10 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         # are neither its parameters nor its locals) -- a call through one
         # is wanted exactly as one through an own parameter is.
         if isinstance(parent_env, dict):
-            _pf0 = _scan_facts(parent_env, _FNFACT_KEY)
-            if 'fnref' in _pf0:
-                _cands.update(_pf0['fnref'])
-            if 'var' in _pf0:
-                _cands.update(_pf0['var'])
+            _pf0 = parent_env.get(_FNFACT_KEY)
+            if _pf0 is not None:
+                _cands.update(_pf0.get('fnref', {}))
+                _cands.update(_pf0.get('var', {}))
         for _pp in (getattr(fn, 'params', []) or []):
             _pn = _pp[0] if isinstance(_pp, (tuple, list)) else _pp
             _cands.add(_pn)
@@ -7293,16 +7205,10 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         # their in-code names. A nested def inherits the enclosing scope's
         # facts for the names it captures (`callback`, `args`, `kwds`).
         _bound = _scope_bound_names(fn)
-        _pfacts = _scan_facts(env, _FNFACT_KEY)
-        _pfref: dict = {}
-        if 'fnref' in _pfacts:
-            _pfref = _pfacts['fnref']
-        _pfvar: dict = {}
-        if 'var' in _pfacts:
-            _pfvar = _pfacts['var']
-        _fnref = {_k: _v for _k, _v in _pfref.items()
+        _pfacts = env.get(_FNFACT_KEY) or {'fnref': {}, 'var': {}}
+        _fnref = {_k: _v for _k, _v in _pfacts.get('fnref', {}).items()
                   if _k not in _bound}
-        _varf = {_k: _v for _k, _v in _pfvar.items()
+        _varf = {_k: _v for _k, _v in _pfacts.get('var', {}).items()
                  if _k not in _bound}
         _own_params: set = set()
         for _pp in (getattr(fn, 'params', []) or []):
@@ -7310,11 +7216,9 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
             if not isinstance(_pn, str):
                 continue
             _own_params.add(_pn)
-            _pck = (fn.name, _pn)
-            if _pck in _param_callables:
-                _pcs = _param_callables[_pck]
-                if len(_pcs) == 1:
-                    _fnref[_pn] = list(_pcs)[0]
+            _pcs = _param_callables.get((fn.name, _pn))
+            if _pcs is not None and len(_pcs) == 1:
+                _fnref[_pn] = list(_pcs)[0]
             if _pn.startswith('**'):
                 _varf[_pn[2:]] = (fn.name, _pn, 'kw')
             elif _pn.startswith('*'):

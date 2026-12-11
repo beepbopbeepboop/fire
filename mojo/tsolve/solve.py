@@ -1,4 +1,4 @@
-"""The fixpoint of the whole-closure type solver (bugs/hard/GIR_type_solver.md, 2.3).
+"""The fixpoint of the whole-closure type solver (bugs/mid/GIR_type_solver.md, 2.3).
 
 `solve(prog)` fills `prog.vars`. It is a worklist over the flows: each flow
 evaluates its source term and joins the result into its destination variable.
@@ -15,7 +15,7 @@ lambdas, no `re`, no tuple unpacking, no `getattr`, no generators.
 from __future__ import annotations
 
 from mojo.tsolve import sty
-from mojo.tsolve.summary import FILE_KIND, ClassSummary, Flow, FnSummary, Program, Term
+from mojo.tsolve.summary import FILE_KIND, Flow, Program, Term
 
 # How many flow evaluations a solve may take per flow before it is a bug.
 # The lattice is finite (`sty.cap`), so a correct fixpoint is far below this.
@@ -139,7 +139,7 @@ class _Solver:
                     # (no call-site evidence) then answered `none`, lowered to `void`,
                     # and an import-cycle back-edge froze that `void`: the definition
                     # was emitted returning nothing and the caller read a zero word
-                    # where python prints the number (bugs/hard/GIR_type_solver.md,
+                    # where python prints the number (bugs/mid/GIR_type_solver.md,
                     # Status 2026-12-09). The `has_bot_return` guard (4.3) exists to
                     # refuse such an answer; absorption hid it from the guard.
                     return sty.BOT
@@ -215,13 +215,11 @@ class _Solver:
         if recv.kind == 'bot' or recv.kind == 'none':
             return sty.BOT
         if recv.kind == 'struct':
-            if recv.name not in self.prog.classes:
+            cs = self.prog.classes.get(recv.name)
+            if cs is None or not cs.unique:
                 return sty.DYN
-            cs: ClassSummary = self.prog.classes[recv.name]
-            if not cs.unique:
-                return sty.DYN
-            v: int = self.prog.find_field_var_in(cs, t.name)
-            if v < 0:
+            v = self.prog.find_field_var_in(cs, t.name)
+            if v is None:
                 # No class declares it, but a store to it may exist (4.2f).
                 if t.name in self.prog.loose:
                     return self.read(self.prog.loose[t.name])
@@ -233,10 +231,7 @@ class _Solver:
             # whose field type is not yet known (`bot`) makes the join wait: the
             # reader may be reading that class, and answering with the resolved
             # classes alone would drop it (the `ev` join rule).
-            fname: str = t.name
-            if fname not in self.prog.field_index:
-                return sty.DYN
-            found: list[int] = self.prog.field_index[fname]
+            found = self.prog.field_index.get(t.name)
             if not found:
                 return sty.DYN
             out = sty.BOT
@@ -255,14 +250,12 @@ class _Solver:
         if recv.kind == 'struct' and recv.name == FILE_KIND:
             return builtin_method(recv, t.name, t, self)
         if recv.kind == 'struct':
-            if recv.name not in self.prog.classes:
+            cs = self.prog.classes.get(recv.name)
+            if cs is None or not cs.unique:
                 return sty.DYN
-            cs: ClassSummary = self.prog.classes[recv.name]
-            if not cs.unique:
+            fs = self.prog.find_method_in(cs, t.name)
+            if fs is None:
                 return sty.DYN
-            if not self.prog.has_method_in(cs, t.name):
-                return sty.DYN
-            fs: FnSummary = self.prog.find_method_in(cs, t.name)
             # The key is the CALL SITE (the term object), not the flow being evaluated: every
             # method term is also the src of a sink flow (`Program.discarded_var`), so the same
             # term can be evaluated more than once, and its arguments must flow to the resolved
@@ -413,7 +406,7 @@ _DICT_TO_NONE = ('update', 'clear')
 
 
 def builtin_method(recv: sty.STy, name: str, t: Term, solver: _Solver) -> sty.STy:
-    """The result of a method of a builtin container or string (bugs/hard/GIR_type_solver.md, 2.3)."""
+    """The result of a method of a builtin container or string (bugs/mid/GIR_type_solver.md, 2.3)."""
     if recv.kind == 'str':
         if name in _STR_TO_STR:
             return sty.STR
@@ -497,7 +490,7 @@ def eval_term(prog: Program, t: Term) -> sty.STy:
 
 
 def solve(prog: Program) -> None:
-    """Fill `prog.vars` with the least solution of the flows (bugs/hard/GIR_type_solver.md, 2.3)."""
+    """Fill `prog.vars` with the least solution of the flows (bugs/mid/GIR_type_solver.md, 2.3)."""
     if not prog.vars:
         return
     s = _Solver(prog)

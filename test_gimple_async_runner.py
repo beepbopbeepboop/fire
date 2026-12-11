@@ -33,7 +33,7 @@ from build_config import find_gcc, find_gxx
 # wall backstop, while a spinning image is caught by its CPU budget. The row's
 # own elapsed assertion still bounds the timing, so a slow machine stops being
 # a crash.
-from exec_budget import COMPILE_TIMEOUT_S, run_program, wall_run_lines
+from exec_budget import COMPILE_TIMEOUT_S, run_program
 
 # This file exercises the gimple_cpp_* C++20-coroutine backend end to end
 # (its build helper links fire_async_runtime.cpp, the cpp scheduler). Since
@@ -445,7 +445,7 @@ def test_sock_recv_eof(name: str):
 
 
 def _run_children_are_cpu_bounded():
-    """Regression pin for bugs/hard/GATE_run_wall_budget_still_load_reachable.md.
+    """Regression pin for bugs/mid/GATE_run_wall_budget_still_load_reachable.md.
 
     A compiled async image is run by `exec_budget.run_program`, which bounds a
     spinning child by its CPU time (load cannot inflate that) and keeps the
@@ -459,8 +459,19 @@ def _run_children_are_cpu_bounded():
     Reads this file's own AST, so it cannot drift from the call sites it is
     pinning.
     """
+    import ast
+
     global _PASS, _FAIL
-    wall_runs = wall_run_lines(__file__)
+    with open(os.path.abspath(__file__)) as f:
+        tree = ast.parse(f.read())
+    wall_runs = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        for kw in node.keywords:
+            if kw.arg == 'timeout' and isinstance(kw.value, ast.Name) \
+                    and kw.value.id in ('RUN_TIMEOUT_S', 'RUN_TIMEOUT'):
+                wall_runs.append(node.lineno)
     name = "run children are CPU-bounded (no wall RUN_TIMEOUT_S)"
     if wall_runs:
         print(f"FAIL  {name}: run budget is a wall clock at line(s) "

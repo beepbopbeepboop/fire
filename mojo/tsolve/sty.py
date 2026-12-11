@@ -1,4 +1,4 @@
-"""Source-level types of the whole-closure type solver (bugs/hard/GIR_type_solver.md, 2.1).
+"""Source-level types of the whole-closure type solver (bugs/mid/GIR_type_solver.md, 2.1).
 
 An `STy` is a SOURCE-level type: the lattice the solver computes over. It is
 neither a GIR type (`mojo/ir/types.py`) nor a C spelling; `mojo/tsolve/lower.py`
@@ -19,7 +19,7 @@ yet") and the identity of `join`.
 KINDS = ('bot', 'none', 'bool', 'int', 'float', 'str', 'list', 'tuple', 'dict',
          'set', 'struct', 'func', 'dyn')
 
-# Container nesting limit (bugs/hard/GIR_type_solver.md, 2.1 `cap`). A container
+# Container nesting limit (bugs/mid/GIR_type_solver.md, 2.1 `cap`). A container
 # nested deeper than this becomes `dyn`, so the lattice has finite height and
 # the solver terminates.
 MAX_DEPTH = 3
@@ -168,7 +168,7 @@ def cap(t: STy) -> STy:
 
 
 def join(a: STy, b: STy) -> STy:
-    """The least upper bound of two source types (bugs/hard/GIR_type_solver.md, 2.1)."""
+    """The least upper bound of two source types (bugs/mid/GIR_type_solver.md, 2.1)."""
     # 1. `bot` is the identity; equal types join to themselves.
     if a.kind == 'bot':
         return b
@@ -189,7 +189,7 @@ def join(a: STy, b: STy) -> STy:
     # Numeric promotion: int joined with float is float. Python's arithmetic
     # promotes (`2 * 2.5` is a float), a variable assigned both is a float, and
     # the backend emits `double` for both shapes the S2 shadow report measured
-    # (bugs/hard/GIR_type_solver.md, Status 2026-12-08): without this rule those
+    # (bugs/mid/GIR_type_solver.md, Status 2026-12-08): without this rule those
     # returns lowered to the boxed word from `dyn`.
     if (ka == 'int' and kb == 'float') or (ka == 'float' and kb == 'int'):
         return FLOAT
@@ -267,7 +267,7 @@ def _bare(name: str, class_names: dict[str, str]) -> STy:
 
 
 def from_annotation(text, class_names: dict[str, str]) -> STy:
-    """Parse an annotation string into an `STy` (bugs/hard/GIR_type_solver.md, 2.1).
+    """Parse an annotation string into an `STy` (bugs/mid/GIR_type_solver.md, 2.1).
 
     `class_names` maps each spelling a closure class can be written as (its bare name,
     `alias.Class` through a module binding) to the class's name, and a name in it is
