@@ -92,6 +92,11 @@ class NvidiaEmitter(Float8DeviceRefusals):
         # The `ld.param` lines that materialise the parameters, emitted at
         # the top of the body before any statement can read them.
         self._param_loads: list[str] = []
+        # Body registers declared by a hand-tuned pattern body, as
+        # (PTX type, register) pairs in declaration order. Collected by
+        # `_body_reg` while `_emit_pattern` runs the body and rendered by
+        # the shared frame alongside the parameter registers.
+        self._pattern_decls: list[tuple[str, str]] = []
         # (continue label, break label) per enclosing loop, innermost last.
         self._loop_stack: list[tuple[str, str]] = []
 
@@ -398,6 +403,27 @@ class NvidiaEmitter(Float8DeviceRefusals):
         finally:
             self.lines = saved
         self._f8_finish()
+        # Every register the body may name is declared by the frame,
+        # before any use: the temporaries allocated during emission
+        # (in `_regs`, parameters included) and the body's own scalar
+        # locals (in `_ltypes`). A scalar local is a `.reg`, not a
+        # `.local` -- `.local` allocates local-memory storage that then
+        # needs explicit loads and stores, which is not the model this
+        # emitter walks.
+        decls = [(t, name) for name, t in self._ltypes.items()]
+        return self._render_frame(sig, decls, body)
+
+    def _render_frame(self, sig: str, decls, body: list[str]) -> str:
+        """The standard kernel frame around an already-emitted body.
+
+        Preamble, the `.entry` line from `_signature`, every register
+        declaration, the `ld.param` loads and the index-register
+        initialisers -- spelled once here so the generic body and the
+        five hand-tuned pattern bodies cannot drift apart on the launch
+        ABI. `decls` is the body's own (PTX type, register) pairs beyond
+        the parameter registers `_signature` allocated into `_regs`;
+        `body` is the already-indented instruction lines.
+        """
         self.lines = []
         self._ind = 0
         for pline in self.PREAMBLE.rstrip('\n').split('\n'):
@@ -406,15 +432,21 @@ class NvidiaEmitter(Float8DeviceRefusals):
         self._emit(sig)
         self._emit('{')
         self._ind = 1
-        # Every register the body may name is declared here, before any use:
-        # the temporaries allocated during emission and the body's own
-        # scalar locals. A scalar local is a `.reg`, not a `.local` --
-        # `.local` allocates local-memory storage that then needs explicit
-        # loads and stores, which is not the model this emitter walks.
         for reg, t in self._regs.items():
             self._emit(f'.reg {t} {reg};')
-        for name, t in self._ltypes.items():
-            self._emit(f'.reg {t} {name};')
+        # A body register redeclaring a frame register (a tuned body
+        # naming one of its registers %r0..%rN, which are the parameter
+        # registers) is not PTX ptxas accepts; refuse it here, where the
+        # collision is named, rather than emit a second declaration.
+        declared = set(self._regs)
+        for t, reg in decls:
+            if reg in declared:
+                raise NvidiaUnsupported(
+                    f'kernel {self.name}: register {reg} is declared '
+                    'twice; a pattern body register must not reuse a '
+                    'parameter register name (%r0..%rN).')
+            declared.add(reg)
+            self._emit(f'.reg {t} {reg};')
         # The index space: declare each register, then read it from the
         # hardware special registers. PTX needs every .reg ahead of the first
         # executable instruction, which is why both the declarations and the
@@ -443,24 +475,119 @@ class NvidiaEmitter(Float8DeviceRefusals):
     # 3. attn_read: o = S^T q  (column-wise matrix-vector)
     # 4. swiglu_axpy: out = x + k*y  (elementwise)
     # 5. grad_row_update: row += s*col  (elementwise in-place)
+    #
+    # A tuned body is only its own instruction sequence: `_emit_pattern`
+    # renders it through the same frame `emit_function` uses (signature,
+    # parameter loads, index registers), after
+    # `_try_emit_optimized_pattern` has checked the kernel declares
+    # exactly the parameters the body was written for. Nothing here
+    # spells the launch ABI itself.
 
     def _try_emit_optimized_pattern(self, fdef: FunctionDef):
         """Detect and emit optimized PTX for known hot kernels.
-        
-        Returns optimized PTX string if pattern matched, None otherwise.
+
+        Returns optimized PTX string if a pattern matched AND the
+        kernel's declared parameters are exactly the ones its tuned
+        body was written for (names and resolved types; see
+        `_pattern_params_match`). A shape whose parameters the tuned
+        body cannot honour returns None here, so `emit_kernel` falls
+        back to the generic emitter -- inventing plausible PTX for a
+        parameter the body does not use correctly is exactly what this
+        emitter refuses to do.
         """
-        # Check each pattern in order of specificity
-        if self._is_matvec_pattern(fdef):
-            return self._emit_matvec_kernel(fdef)
-        if self._is_attn_state_update_pattern(fdef):
-            return self._emit_attn_state_update_kernel(fdef)
-        if self._is_attn_read_pattern(fdef):
-            return self._emit_attn_read_kernel(fdef)
-        if self._is_swiglu_axpy_pattern(fdef):
-            return self._emit_swiglu_axpy_kernel(fdef)
-        if self._is_grad_row_update_pattern(fdef):
-            return self._emit_grad_row_update_kernel(fdef)
+        # Check each pattern in order of specificity. The expected
+        # parameter types are the ones the tuned bodies hard-code: f32
+        # buffers (4-byte elements, f32 loads/stores) and scalars of the
+        # declared width (an `Int` bound is `.b32` arithmetic, so an
+        # `Int64` bound is a different kernel to the body).
+        patterns = (
+            (self._is_matvec_pattern, self._emit_matvec_kernel,
+             (('W', '.f32*'), ('x', '.f32*'), ('y', '.f32*'),
+              ('rows', '.b32'), ('cols', '.b32'))),
+            (self._is_attn_state_update_pattern,
+             self._emit_attn_state_update_kernel,
+             (('S', '.f32*'), ('k', '.f32*'), ('v', '.f32*'),
+              ('alpha', '.f32'), ('d', '.b32'))),
+            (self._is_attn_read_pattern, self._emit_attn_read_kernel,
+             (('S', '.f32*'), ('q', '.f32*'), ('o', '.f32*'),
+              ('d', '.b32'))),
+            (self._is_swiglu_axpy_pattern, self._emit_swiglu_axpy_kernel,
+             (('out', '.f32*'), ('x', '.f32*'), ('y', '.f32*'),
+              ('k', '.f32'), ('n', '.b32'))),
+            (self._is_grad_row_update_pattern,
+             self._emit_grad_row_update_kernel,
+             (('row', '.f32*'), ('col', '.f32*'), ('s', '.f32'),
+              ('n', '.b32'))),
+        )
+        for detect, emit, expected in patterns:
+            if detect(fdef):
+                if not self._pattern_params_match(expected):
+                    return None
+                return emit(fdef)
         return None
+
+    def _pattern_params_match(self, expected) -> bool:
+        """True when the kernel's parameters are exactly `expected`.
+
+        `expected` is a sequence of (name, PTX type) pairs the tuned
+        body was written for: a buffer's type is its element type with
+        `*` (`.f32*`), a scalar's is its `.param` type (`.f32`, `.b32`).
+        Names are matched as a set, not in order -- `_signature` puts
+        buffers first whatever the declaration order, and the tuned
+        bodies address parameters through `_param_regs` by name.
+        Resolved through `_param_type`, the same resolver `_signature`
+        uses, so an `Int` bound is `.b32` here exactly as in the
+        `.entry` line (and a type with no PTX form raises the same
+        refusal the generic path would).
+        """
+        declared = {_as_str(pname): ptype for pname, ptype in self.params}
+        if set(declared) != {name for name, _want in expected}:
+            return False
+        for pname, want in expected:
+            got = self._param_type(pname, declared[pname])
+            if want.endswith('*'):
+                if not got.endswith('*'):
+                    return False
+                elem = got[:-1].strip().split()[-1]
+                if elem != want[:-1]:
+                    return False
+            elif got != want:
+                return False
+        return True
+
+    def _body_reg(self, ptx_type: str, reg: str) -> None:
+        """Declare one register a tuned pattern body uses.
+
+        The declaration is rendered by the shared frame, ahead of the
+        first use; the body only records it here. Parameter registers
+        are not declared this way -- `_signature` allocates them and the
+        frame renders them from `_regs`.
+        """
+        self._pattern_decls.append((ptx_type, reg))
+
+    def _emit_pattern(self, build) -> str:
+        """Render one tuned pattern body through the standard frame.
+
+        Takes the signature first, so `build` can address parameters by
+        the registers `_param_regs` holds for them; `build` then emits
+        only its own instructions (declaring its registers with
+        `_body_reg`) and the frame supplies everything around them --
+        the `.entry` line is the kernel's own parameters, the index
+        variables are registers initialised from the special registers,
+        never kernel arguments.
+        """
+        sig = self._signature()
+        self._pattern_decls = []
+        body: list[str] = []
+        saved, self.lines = self.lines, body
+        self._ind = 1
+        try:
+            build()
+        finally:
+            self.lines = saved
+        self._f8_finish()
+        decls, self._pattern_decls = self._pattern_decls, []
+        return self._render_frame(sig, decls, body)
 
     def _is_matvec_pattern(self, fdef: FunctionDef) -> bool:
         """Check if function matches matvec: y[i] = sum_j W[i*cols+j] * x[j]"""
@@ -547,561 +674,478 @@ class NvidiaEmitter(Float8DeviceRefusals):
         return _as_str(it.args[0].name) == bound_name
 
     def _emit_matvec_kernel(self, fdef: FunctionDef) -> str:
-        """Emit optimized matvec PTX with shared memory for x vector."""
-        self.lines = []
-        self._ind = 0
-        for pline in self.PREAMBLE.rstrip('\n').split('\n'):
-            self._emit(pline)
-        self._emit('')
-        # Signature: we know the params are W, x, y, rows, cols
-        self._emit(f'.entry {self.name}(.param .u64 W, .param .u64 x, .param .u64 y, .param .b32 rows, .param .b32 cols, .param .b32 __gid, .param .b32 __bid, .param .b32 __lid, .param .b32 __grid, .param .b32 __block)')
-        self._emit('{')
-        self._ind = 1
-        # Register declarations - ALL registers used must be declared here
-        self._emit('.reg .u64 %W;')
-        self._emit('.reg .u64 %x;')
-        self._emit('.reg .u64 %y;')
-        self._emit('.reg .b32 %rows;')
-        self._emit('.reg .b32 %cols;')
-        self._emit('.reg .b32 %gid;')
-        self._emit('.reg .b32 %bid;')
-        self._emit('.reg .b32 %lid;')
-        self._emit('.reg .b32 %grid;')
-        self._emit('.reg .b32 %block;')
-        # Load registers
-        self._emit('.reg .u64 %x_src;')
-        self._emit('.reg .u64 %idx64;')
-        self._emit('.reg .u64 %byte_offset;')
-        self._emit('.reg .f32 %val;')
-        self._emit('.reg .u64 %W_addr;')
-        self._emit('.reg .f32 %W_val;')
-        self._emit('.reg .u64 %x_addr;')
-        self._emit('.reg .f32 %x_val;')
-        self._emit('.reg .f32 %prod;')
-        self._emit('.reg .f32 %sum;')
-        self._emit('.reg .b32 %row;')
-        self._emit('.reg .b32 %j;')
-        self._emit('.reg .b32 %idx;')
-        self._emit('.reg .b32 %tid;')
-        self._emit('.reg .pred %p;')
-        self._emit('.reg .u64 %row64;')
-        self._emit('.reg .u64 %y_offset;')
-        self._emit('.reg .u64 %y_addr;')
-        self._emit('.reg .u64 %x_offset;')
-        self._emit('.reg .u64 %j64;')
-        self._emit('.reg .u64 %shared_base;')
-        self._emit('ld.param.u64 %W, [W];')
-        self._emit('ld.param.u64 %x, [x];')
-        self._emit('ld.param.u64 %y, [y];')
-        self._emit('ld.param.b32 %rows, [rows];')
-        self._emit('ld.param.b32 %cols, [cols];')
-        self._emit('ld.param.b32 %gid, [__gid];')
-        self._emit('ld.param.b32 %bid, [__bid];')
-        self._emit('ld.param.b32 %lid, [__lid];')
-        self._emit('ld.param.b32 %grid, [__grid];')
-        self._emit('ld.param.b32 %block, [__block];')
-        
-        # Shared memory for x vector (max 4096 bytes = 1024 floats)
-        self._emit('.shared .b8 x_s[4096];')
-        # Precompute shared memory base address
-        self._emit('mov.u64 %shared_base, x_s;')
-        
-        # Load x into shared memory (coalesced, each thread loads multiple elements)
-        self._emit('mov.u32 %tid, %lid;')
-        self._emit('L_load_x:')
-        self._emit('setp.ge.u32 %p, %tid, %cols;')
-        self._emit('@%p bra L_load_x_done;')
-        self._emit('cvt.u64.u32 %idx64, %tid;')
-        self._emit('mul.lo.u64 %byte_offset, %idx64, 4;')
-        self._emit('add.u64 %x_src, %x, %byte_offset;')
-        self._emit('ld.global.f32 %val, [%x_src];')
-        self._emit('add.u64 %x_addr, %shared_base, %byte_offset;')
-        self._emit('st.shared.f32 [%x_addr], %val;')
-        self._emit('add.u32 %tid, %tid, %block;')
-        self._emit('bra L_load_x;')
-        self._emit('L_load_x_done:')
-        self._emit('bar.sync 0;')
-        
-        # Each thread computes one output row
-        self._emit('mov.u32 %row, %gid;')
-        self._emit('setp.ge.u32 %p, %row, %rows;')
-        self._emit('@%p bra L_exit;')
-        
-        # Dot product
-        self._emit('mov.f32 %sum, 0.0;')
-        self._emit('mov.b32 %j, 0;')
-        self._emit('L_inner:')
-        self._emit('setp.lt.s32 %p, %j, %cols;')
-        self._emit('@%p bra L_inner_body;')
-        self._emit('bra L_inner_done;')
-        self._emit('L_inner_body:')
-        # W[row*cols + j]
-        self._emit('mul.lo.s32 %idx, %row, %cols;')
-        self._emit('add.s32 %idx, %idx, %j;')
-        self._emit('cvt.u64.s32 %idx64, %idx;')
-        self._emit('mul.lo.u64 %byte_offset, %idx64, 4;')
-        self._emit('add.u64 %W_addr, %W, %byte_offset;')
-        self._emit('ld.global.f32 %W_val, [%W_addr];')
-        # x[j] from shared memory
-        self._emit('cvt.u64.s32 %j64, %j;')
-        self._emit('mul.lo.u64 %x_offset, %j64, 4;')
-        self._emit('add.u64 %x_addr, %shared_base, %x_offset;')
-        self._emit('ld.shared.f32 %x_val, [%x_addr];')
-        # Multiply and accumulate
-        self._emit('mul.f32 %prod, %W_val, %x_val;')
-        self._emit('add.f32 %sum, %sum, %prod;')
-        # Increment j
-        self._emit('add.s32 %j, %j, 1;')
-        self._emit('bra L_inner;')
-        self._emit('L_inner_done:')
-        
-        # Store result
-        self._emit('cvt.u64.s32 %row64, %row;')
-        self._emit('mul.lo.u64 %y_offset, %row64, 4;')
-        self._emit('add.u64 %y_addr, %y, %y_offset;')
-        self._emit('st.global.f32 [%y_addr], %sum;')
-        self._emit('L_exit:')
-        self._emit('ret;')
-        self._ind = 0
-        self._emit('}')
-        return self.text()
+        """Emit optimized matvec PTX with shared memory for x vector.
+
+        The tuned instructions run through the standard frame
+        (`_emit_pattern`): the `.entry` signature, the parameter
+        loads and the index registers are the generic emitter's,
+        not spelled out here.
+        """
+
+        def body() -> None:
+            W = self._param_regs['W']
+            x = self._param_regs['x']
+            y = self._param_regs['y']
+            rows = self._param_regs['rows']
+            cols = self._param_regs['cols']
+            self._body_reg('.u64', '%x_src')
+            self._body_reg('.u64', '%idx64')
+            self._body_reg('.u64', '%byte_offset')
+            self._body_reg('.f32', '%val')
+            self._body_reg('.u64', '%W_addr')
+            self._body_reg('.f32', '%W_val')
+            self._body_reg('.u64', '%x_addr')
+            self._body_reg('.f32', '%x_val')
+            self._body_reg('.f32', '%prod')
+            self._body_reg('.f32', '%sum')
+            self._body_reg('.b32', '%row')
+            self._body_reg('.b32', '%j')
+            self._body_reg('.b32', '%idx')
+            self._body_reg('.b32', '%tid')
+            self._body_reg('.pred', '%p')
+            self._body_reg('.u64', '%row64')
+            self._body_reg('.u64', '%y_offset')
+            self._body_reg('.u64', '%y_addr')
+            self._body_reg('.u64', '%x_offset')
+            self._body_reg('.u64', '%j64')
+            self._body_reg('.u64', '%shared_base')
+
+            # Shared memory for x vector (max 4096 bytes = 1024 floats)
+            self._emit('.shared .b8 x_s[4096];')
+            # Precompute shared memory base address
+            self._emit('mov.u64 %shared_base, x_s;')
+
+            # Load x into shared memory (coalesced, each thread loads multiple elements)
+            self._emit('mov.u32 %tid, __lid;')
+            self._emit('L_load_x:')
+            self._emit(f'setp.ge.u32 %p, %tid, {cols};')
+            self._emit('@%p bra L_load_x_done;')
+            self._emit('cvt.u64.u32 %idx64, %tid;')
+            self._emit('mul.lo.u64 %byte_offset, %idx64, 4;')
+            self._emit(f'add.u64 %x_src, {x}, %byte_offset;')
+            self._emit('ld.global.f32 %val, [%x_src];')
+            self._emit('add.u64 %x_addr, %shared_base, %byte_offset;')
+            self._emit('st.shared.f32 [%x_addr], %val;')
+            self._emit('add.u32 %tid, %tid, __block;')
+            self._emit('bra L_load_x;')
+            self._emit('L_load_x_done:')
+            self._emit('bar.sync 0;')
+
+            # Each thread computes one output row
+            self._emit('mov.u32 %row, __gid;')
+            self._emit(f'setp.ge.u32 %p, %row, {rows};')
+            self._emit('@%p bra L_exit;')
+
+            # Dot product
+            self._emit('mov.f32 %sum, 0.0;')
+            self._emit('mov.b32 %j, 0;')
+            self._emit('L_inner:')
+            self._emit(f'setp.lt.s32 %p, %j, {cols};')
+            self._emit('@%p bra L_inner_body;')
+            self._emit('bra L_inner_done;')
+            self._emit('L_inner_body:')
+            # W[row*cols + j]
+            self._emit(f'mul.lo.s32 %idx, %row, {cols};')
+            self._emit('add.s32 %idx, %idx, %j;')
+            self._emit('cvt.u64.s32 %idx64, %idx;')
+            self._emit('mul.lo.u64 %byte_offset, %idx64, 4;')
+            self._emit(f'add.u64 %W_addr, {W}, %byte_offset;')
+            self._emit('ld.global.f32 %W_val, [%W_addr];')
+            # x[j] from shared memory
+            self._emit('cvt.u64.s32 %j64, %j;')
+            self._emit('mul.lo.u64 %x_offset, %j64, 4;')
+            self._emit('add.u64 %x_addr, %shared_base, %x_offset;')
+            self._emit('ld.shared.f32 %x_val, [%x_addr];')
+            # Multiply and accumulate
+            self._emit('mul.f32 %prod, %W_val, %x_val;')
+            self._emit('add.f32 %sum, %sum, %prod;')
+            # Increment j
+            self._emit('add.s32 %j, %j, 1;')
+            self._emit('bra L_inner;')
+            self._emit('L_inner_done:')
+
+            # Store result
+            self._emit('cvt.u64.s32 %row64, %row;')
+            self._emit('mul.lo.u64 %y_offset, %row64, 4;')
+            self._emit(f'add.u64 %y_addr, {y}, %y_offset;')
+            self._emit('st.global.f32 [%y_addr], %sum;')
+            self._emit('L_exit:')
+            self._emit('ret;')
+
+        return self._emit_pattern(body)
 
     def _emit_attn_state_update_kernel(self, fdef: FunctionDef) -> str:
-        """Emit optimized attn state update: S = alpha*S + k ⊗ v (rank-1 outer product)"""
-        self.lines = []
-        self._ind = 0
-        for pline in self.PREAMBLE.rstrip('\n').split('\n'):
-            self._emit(pline)
-        self._emit('')
-        # Params: S, k, v, alpha, d
-        self._emit(f'.entry {self.name}(.param .u64 S, .param .u64 k, .param .u64 v, .param .f32 alpha, .param .b32 d, .param .b32 __gid, .param .b32 __bid, .param .b32 __lid, .param .b32 __grid, .param .b32 __block)')
-        self._emit('{')
-        self._ind = 1
-        # Registers - ALL registers used must be declared here
-        self._emit('.reg .u64 %S;')
-        self._emit('.reg .u64 %k;')
-        self._emit('.reg .u64 %v;')
-        self._emit('.reg .f32 %alpha;')
-        self._emit('.reg .b32 %d;')
-        self._emit('.reg .b32 %gid;')
-        self._emit('.reg .b32 %bid;')
-        self._emit('.reg .b32 %lid;')
-        self._emit('.reg .b32 %grid;')
-        self._emit('.reg .b32 %block;')
-        self._emit('.reg .b32 %tid;')
-        self._emit('.reg .b32 %total_threads;')
-        self._emit('.reg .b32 %j;')
-        self._emit('.reg .b32 %i;')
-        self._emit('.reg .pred %p;')
-        self._emit('.reg .pred %p_j;')
-        self._emit('.reg .pred %p_i;')
-        self._emit('.reg .pred %p_oob;')
-        self._emit('.reg .u64 %j64;')
-        self._emit('.reg .u64 %i64;')
-        self._emit('.reg .u64 %k_offset;')
-        self._emit('.reg .u64 %k_addr;')
-        self._emit('.reg .f32 %k_j;')
-        self._emit('.reg .u64 %v_offset;')
-        self._emit('.reg .u64 %v_addr;')
-        self._emit('.reg .f32 %v_i;')
-        self._emit('.reg .b32 %idx;')
-        self._emit('.reg .u64 %idx64;')
-        self._emit('.reg .u64 %byte_offset;')
-        self._emit('.reg .u64 %S_addr;')
-        self._emit('.reg .f32 %S_old;')
-        self._emit('.reg .f32 %outer;')
-        self._emit('.reg .f32 %scaled;')
-        self._emit('.reg .f32 %S_new;')
-        self._emit('ld.param.u64 %S, [S];')
-        self._emit('ld.param.u64 %k, [k];')
-        self._emit('ld.param.u64 %v, [v];')
-        self._emit('ld.param.f32 %alpha, [alpha];')
-        self._emit('ld.param.b32 %d, [d];')
-        self._emit('ld.param.b32 %gid, [__gid];')
-        self._emit('ld.param.b32 %bid, [__bid];')
-        self._emit('ld.param.b32 %lid, [__lid];')
-        self._emit('ld.param.b32 %grid, [__grid];')
-        self._emit('ld.param.b32 %block, [__block];')
-        
-        # 1D grid: each thread handles one element (j, i) of the d x d matrix
-        # Use 1D grid: tid = blockIdx.x * blockDim.x + threadIdx.x
-        # j = tid / d, i = tid % d
-        self._emit('mov.u32 %tid, %gid;')
-        self._emit('mov.u32 %total_threads, %grid;')
-        self._emit('mul.lo.u32 %total_threads, %total_threads, %block;')
-        self._emit('setp.ge.u32 %p, %tid, %d;')
-        self._emit('@%p bra L_exit;')
-        
-        # Compute j = tid / d, i = tid % d using integer division
-        self._emit('mov.u32 %j, %tid;')
-        self._emit('div.u32 %j, %j, %d;')
-        self._emit('mov.u32 %i, %tid;')
-        self._emit('rem.u32 %i, %i, %d;')
-        self._emit('setp.ge.u32 %p_j, %j, %d;')
-        self._emit('setp.ge.u32 %p_i, %i, %d;')
-        self._emit('or.pred %p_oob, %p_j, %p_i;')
-        self._emit('@%p_oob bra L_exit;')
-        
-        # Load k and v into registers (each thread loads its own k[j] and v[i])
-        self._emit('cvt.u64.s32 %j64, %j;')
-        self._emit('mul.lo.u64 %k_offset, %j64, 4;')
-        self._emit('add.u64 %k_addr, %k, %k_offset;')
-        self._emit('ld.global.f32 %k_j, [%k_addr];')
-        self._emit('cvt.u64.s32 %i64, %i;')
-        self._emit('mul.lo.u64 %v_offset, %i64, 4;')
-        self._emit('add.u64 %v_addr, %v, %v_offset;')
-        self._emit('ld.global.f32 %v_i, [%v_addr];')
-        
-        # S[j*d + i] = alpha * S[j*d + i] + k_j * v_i
-        self._emit('mul.lo.s32 %idx, %j, %d;')
-        self._emit('add.s32 %idx, %idx, %i;')
-        self._emit('cvt.u64.s32 %idx64, %idx;')
-        self._emit('mul.lo.u64 %byte_offset, %idx64, 4;')
-        self._emit('add.u64 %S_addr, %S, %byte_offset;')
-        self._emit('ld.global.f32 %S_old, [%S_addr];')
-        self._emit('mul.f32 %outer, %k_j, %v_i;')
-        self._emit('mul.f32 %scaled, %alpha, %S_old;')
-        self._emit('add.f32 %S_new, %scaled, %outer;')
-        self._emit('st.global.f32 [%S_addr], %S_new;')
-        self._emit('L_exit:')
-        self._emit('ret;')
-        self._ind = 0
-        self._emit('}')
-        return self.text()
+        """Emit optimized attn state update: S = alpha*S + k ⊗ v (rank-1 outer product)
+
+        The tuned instructions run through the standard frame
+        (`_emit_pattern`): the `.entry` signature, the parameter
+        loads and the index registers are the generic emitter's,
+        not spelled out here.
+        """
+
+        def body() -> None:
+            S = self._param_regs['S']
+            k = self._param_regs['k']
+            v = self._param_regs['v']
+            alpha = self._param_regs['alpha']
+            d = self._param_regs['d']
+            self._body_reg('.b32', '%tid')
+            self._body_reg('.b32', '%total_threads')
+            self._body_reg('.b32', '%j')
+            self._body_reg('.b32', '%i')
+            self._body_reg('.pred', '%p')
+            self._body_reg('.pred', '%p_j')
+            self._body_reg('.pred', '%p_i')
+            self._body_reg('.pred', '%p_oob')
+            self._body_reg('.u64', '%j64')
+            self._body_reg('.u64', '%i64')
+            self._body_reg('.u64', '%k_offset')
+            self._body_reg('.u64', '%k_addr')
+            self._body_reg('.f32', '%k_j')
+            self._body_reg('.u64', '%v_offset')
+            self._body_reg('.u64', '%v_addr')
+            self._body_reg('.f32', '%v_i')
+            self._body_reg('.b32', '%idx')
+            self._body_reg('.u64', '%idx64')
+            self._body_reg('.u64', '%byte_offset')
+            self._body_reg('.u64', '%S_addr')
+            self._body_reg('.f32', '%S_old')
+            self._body_reg('.f32', '%outer')
+            self._body_reg('.f32', '%scaled')
+            self._body_reg('.f32', '%S_new')
+
+            # 1D grid: each thread handles one element (j, i) of the d x d matrix
+            # Use 1D grid: tid = blockIdx.x * blockDim.x + threadIdx.x
+            # j = tid / d, i = tid % d
+            self._emit('mov.u32 %tid, __gid;')
+            self._emit('mov.u32 %total_threads, __grid;')
+            self._emit('mul.lo.u32 %total_threads, %total_threads, __block;')
+            self._emit(f'setp.ge.u32 %p, %tid, {d};')
+            self._emit('@%p bra L_exit;')
+
+            # Compute j = tid / d, i = tid % d using integer division
+            self._emit('mov.u32 %j, %tid;')
+            self._emit(f'div.u32 %j, %j, {d};')
+            self._emit('mov.u32 %i, %tid;')
+            self._emit(f'rem.u32 %i, %i, {d};')
+            self._emit(f'setp.ge.u32 %p_j, %j, {d};')
+            self._emit(f'setp.ge.u32 %p_i, %i, {d};')
+            self._emit('or.pred %p_oob, %p_j, %p_i;')
+            self._emit('@%p_oob bra L_exit;')
+
+            # Load k and v into registers (each thread loads its own k[j] and v[i])
+            self._emit('cvt.u64.s32 %j64, %j;')
+            self._emit('mul.lo.u64 %k_offset, %j64, 4;')
+            self._emit(f'add.u64 %k_addr, {k}, %k_offset;')
+            self._emit('ld.global.f32 %k_j, [%k_addr];')
+            self._emit('cvt.u64.s32 %i64, %i;')
+            self._emit('mul.lo.u64 %v_offset, %i64, 4;')
+            self._emit(f'add.u64 %v_addr, {v}, %v_offset;')
+            self._emit('ld.global.f32 %v_i, [%v_addr];')
+
+            # S[j*d + i] = alpha * S[j*d + i] + k_j * v_i
+            self._emit(f'mul.lo.s32 %idx, %j, {d};')
+            self._emit('add.s32 %idx, %idx, %i;')
+            self._emit('cvt.u64.s32 %idx64, %idx;')
+            self._emit('mul.lo.u64 %byte_offset, %idx64, 4;')
+            self._emit(f'add.u64 %S_addr, {S}, %byte_offset;')
+            self._emit('ld.global.f32 %S_old, [%S_addr];')
+            self._emit('mul.f32 %outer, %k_j, %v_i;')
+            self._emit(f'mul.f32 %scaled, {alpha}, %S_old;')
+            self._emit('add.f32 %S_new, %scaled, %outer;')
+            self._emit('st.global.f32 [%S_addr], %S_new;')
+            self._emit('L_exit:')
+            self._emit('ret;')
+
+        return self._emit_pattern(body)
 
     def _emit_attn_read_kernel(self, fdef: FunctionDef) -> str:
-        """Emit optimized attn read: o = S^T q (column-wise matrix-vector)"""
-        self.lines = []
-        self._ind = 0
-        for pline in self.PREAMBLE.rstrip('\n').split('\n'):
-            self._emit(pline)
-        self._emit('')
-        self._emit(f'.entry {self.name}(.param .u64 S, .param .u64 q, .param .u64 o, .param .b32 d, .param .b32 __gid, .param .b32 __bid, .param .b32 __lid, .param .b32 __grid, .param .b32 __block)')
-        self._emit('{')
-        self._ind = 1
-        # Registers - ALL registers used must be declared here
-        self._emit('.reg .u64 %S;')
-        self._emit('.reg .u64 %q;')
-        self._emit('.reg .u64 %o;')
-        self._emit('.reg .b32 %d;')
-        self._emit('.reg .b32 %gid;')
-        self._emit('.reg .b32 %bid;')
-        self._emit('.reg .b32 %lid;')
-        self._emit('.reg .b32 %grid;')
-        self._emit('.reg .b32 %block;')
-        self._emit('.reg .b32 %tid;')
-        self._emit('.reg .b32 %i;')
-        self._emit('.reg .b32 %j;')
-        self._emit('.reg .pred %p;')
-        self._emit('.reg .f32 %sum;')
-        self._emit('.reg .b32 %idx;')
-        self._emit('.reg .u64 %idx64;')
-        self._emit('.reg .u64 %byte_offset;')
-        self._emit('.reg .u64 %S_addr;')
-        self._emit('.reg .f32 %S_val;')
-        self._emit('.reg .u64 %j64;')
-        self._emit('.reg .u64 %q_offset;')
-        self._emit('.reg .u64 %q_addr;')
-        self._emit('.reg .f32 %q_val;')
-        self._emit('.reg .f32 %prod;')
-        self._emit('.reg .u64 %i64;')
-        self._emit('.reg .u64 %o_offset;')
-        self._emit('.reg .u64 %o_addr;')
-        # Temporaries for load_q loop
-        self._emit('.reg .u64 %q_src;')
-        self._emit('.reg .u64 %q_dst;')
-        self._emit('.reg .f32 %val;')
-        self._emit('.reg .u64 %shared_base;')
-        self._emit('ld.param.u64 %S, [S];')
-        self._emit('ld.param.u64 %q, [q];')
-        self._emit('ld.param.u64 %o, [o];')
-        self._emit('ld.param.b32 %d, [d];')
-        self._emit('ld.param.b32 %gid, [__gid];')
-        self._emit('ld.param.b32 %bid, [__bid];')
-        self._emit('ld.param.b32 %lid, [__lid];')
-        self._emit('ld.param.b32 %grid, [__grid];')
-        self._emit('ld.param.b32 %block, [__block];')
-        
-        # Shared memory for q vector (max 4096 bytes = 1024 floats)
-        self._emit('.shared .b8 q_s[4096];')
-        # Precompute shared memory base address
-        self._emit('mov.u64 %shared_base, q_s;')
-        
-        # Load q into shared memory (coalesced)
-        self._emit('mov.u32 %tid, %lid;')
-        self._emit('L_load_q:')
-        self._emit('setp.ge.u32 %p, %tid, %d;')
-        self._emit('@%p bra L_load_q_done;')
-        self._emit('cvt.u64.u32 %idx64, %tid;')
-        self._emit('mul.lo.u64 %byte_offset, %idx64, 4;')
-        self._emit('add.u64 %q_src, %q, %byte_offset;')
-        self._emit('ld.global.f32 %val, [%q_src];')
-        self._emit('add.u64 %q_dst, %shared_base, %byte_offset;')
-        self._emit('st.shared.f32 [%q_dst], %val;')
-        self._emit('add.u32 %tid, %tid, %block;')
-        self._emit('bra L_load_q;')
-        self._emit('L_load_q_done:')
-        self._emit('bar.sync 0;')
-        
-        # Each thread computes one output element o[i] = sum_j S[j*d + i] * q_s[j]
-        self._emit('mov.u32 %i, %gid;')
-        self._emit('setp.ge.u32 %p, %i, %d;')
-        self._emit('@%p bra L_exit;')
-        self._emit('mov.f32 %sum, 0.0;')
-        self._emit('mov.b32 %j, 0;')
-        self._emit('L_j_loop:')
-        self._emit('setp.lt.s32 %p, %j, %d;')
-        self._emit('@%p bra L_j_body;')
-        self._emit('bra L_j_done;')
-        self._emit('L_j_body:')
-        self._emit('mul.lo.s32 %idx, %j, %d;')
-        self._emit('add.s32 %idx, %idx, %i;')
-        self._emit('cvt.u64.s32 %idx64, %idx;')
-        self._emit('mul.lo.u64 %byte_offset, %idx64, 4;')
-        self._emit('add.u64 %S_addr, %S, %byte_offset;')
-        self._emit('ld.global.f32 %S_val, [%S_addr];')
-        self._emit('cvt.u64.s32 %j64, %j;')
-        self._emit('mul.lo.u64 %q_offset, %j64, 4;')
-        self._emit('add.u64 %q_addr, %shared_base, %q_offset;')
-        self._emit('ld.shared.f32 %q_val, [%q_addr];')
-        self._emit('mul.f32 %prod, %S_val, %q_val;')
-        self._emit('add.f32 %sum, %sum, %prod;')
-        self._emit('add.s32 %j, %j, 1;')
-        self._emit('bra L_j_loop;')
-        self._emit('L_j_done:')
-        self._emit('cvt.u64.s32 %i64, %i;')
-        self._emit('mul.lo.u64 %o_offset, %i64, 4;')
-        self._emit('add.u64 %o_addr, %o, %o_offset;')
-        self._emit('st.global.f32 [%o_addr], %sum;')
-        self._emit('L_exit:')
-        self._emit('ret;')
-        self._ind = 0
-        self._emit('}')
-        return self.text()
+        """Emit optimized attn read: o = S^T q (column-wise matrix-vector)
+
+        The tuned instructions run through the standard frame
+        (`_emit_pattern`): the `.entry` signature, the parameter
+        loads and the index registers are the generic emitter's,
+        not spelled out here.
+        """
+
+        def body() -> None:
+            S = self._param_regs['S']
+            q = self._param_regs['q']
+            o = self._param_regs['o']
+            d = self._param_regs['d']
+            self._body_reg('.b32', '%tid')
+            self._body_reg('.b32', '%i')
+            self._body_reg('.b32', '%j')
+            self._body_reg('.pred', '%p')
+            self._body_reg('.f32', '%sum')
+            self._body_reg('.b32', '%idx')
+            self._body_reg('.u64', '%idx64')
+            self._body_reg('.u64', '%byte_offset')
+            self._body_reg('.u64', '%S_addr')
+            self._body_reg('.f32', '%S_val')
+            self._body_reg('.u64', '%j64')
+            self._body_reg('.u64', '%q_offset')
+            self._body_reg('.u64', '%q_addr')
+            self._body_reg('.f32', '%q_val')
+            self._body_reg('.f32', '%prod')
+            self._body_reg('.u64', '%i64')
+            self._body_reg('.u64', '%o_offset')
+            self._body_reg('.u64', '%o_addr')
+            # Temporaries for load_q loop
+            self._body_reg('.u64', '%q_src')
+            self._body_reg('.u64', '%q_dst')
+            self._body_reg('.f32', '%val')
+            self._body_reg('.u64', '%shared_base')
+
+            # Shared memory for q vector (max 4096 bytes = 1024 floats)
+            self._emit('.shared .b8 q_s[4096];')
+            # Precompute shared memory base address
+            self._emit('mov.u64 %shared_base, q_s;')
+
+            # Load q into shared memory (coalesced)
+            self._emit('mov.u32 %tid, __lid;')
+            self._emit('L_load_q:')
+            self._emit(f'setp.ge.u32 %p, %tid, {d};')
+            self._emit('@%p bra L_load_q_done;')
+            self._emit('cvt.u64.u32 %idx64, %tid;')
+            self._emit('mul.lo.u64 %byte_offset, %idx64, 4;')
+            self._emit(f'add.u64 %q_src, {q}, %byte_offset;')
+            self._emit('ld.global.f32 %val, [%q_src];')
+            self._emit('add.u64 %q_dst, %shared_base, %byte_offset;')
+            self._emit('st.shared.f32 [%q_dst], %val;')
+            self._emit('add.u32 %tid, %tid, __block;')
+            self._emit('bra L_load_q;')
+            self._emit('L_load_q_done:')
+            self._emit('bar.sync 0;')
+
+            # Each thread computes one output element o[i] = sum_j S[j*d + i] * q_s[j]
+            self._emit('mov.u32 %i, __gid;')
+            self._emit(f'setp.ge.u32 %p, %i, {d};')
+            self._emit('@%p bra L_exit;')
+            self._emit('mov.f32 %sum, 0.0;')
+            self._emit('mov.b32 %j, 0;')
+            self._emit('L_j_loop:')
+            self._emit(f'setp.lt.s32 %p, %j, {d};')
+            self._emit('@%p bra L_j_body;')
+            self._emit('bra L_j_done;')
+            self._emit('L_j_body:')
+            self._emit(f'mul.lo.s32 %idx, %j, {d};')
+            self._emit('add.s32 %idx, %idx, %i;')
+            self._emit('cvt.u64.s32 %idx64, %idx;')
+            self._emit('mul.lo.u64 %byte_offset, %idx64, 4;')
+            self._emit(f'add.u64 %S_addr, {S}, %byte_offset;')
+            self._emit('ld.global.f32 %S_val, [%S_addr];')
+            self._emit('cvt.u64.s32 %j64, %j;')
+            self._emit('mul.lo.u64 %q_offset, %j64, 4;')
+            self._emit('add.u64 %q_addr, %shared_base, %q_offset;')
+            self._emit('ld.shared.f32 %q_val, [%q_addr];')
+            self._emit('mul.f32 %prod, %S_val, %q_val;')
+            self._emit('add.f32 %sum, %sum, %prod;')
+            self._emit('add.s32 %j, %j, 1;')
+            self._emit('bra L_j_loop;')
+            self._emit('L_j_done:')
+            self._emit('cvt.u64.s32 %i64, %i;')
+            self._emit('mul.lo.u64 %o_offset, %i64, 4;')
+            self._emit(f'add.u64 %o_addr, {o}, %o_offset;')
+            self._emit('st.global.f32 [%o_addr], %sum;')
+            self._emit('L_exit:')
+            self._emit('ret;')
+
+        return self._emit_pattern(body)
 
     def _emit_swiglu_axpy_kernel(self, fdef: FunctionDef) -> str:
-        """Emit optimized swiglu axpy: out = x + k*y (4 elements per thread)"""
-        self.lines = []
-        self._ind = 0
-        for pline in self.PREAMBLE.rstrip('\n').split('\n'):
-            self._emit(pline)
-        self._emit('')
-        self._emit(f'.entry {self.name}(.param .u64 out, .param .u64 x, .param .u64 y, .param .f32 k, .param .b32 n, .param .b32 __gid, .param .b32 __bid, .param .b32 __lid, .param .b32 __grid, .param .b32 __block)')
-        self._emit('{')
-        self._ind = 1
-        # Register declarations - ALL registers used must be declared here
-        self._emit('.reg .u64 %out;')
-        self._emit('.reg .u64 %x;')
-        self._emit('.reg .u64 %y;')
-        self._emit('.reg .f32 %k;')
-        self._emit('.reg .b32 %n;')
-        self._emit('.reg .b32 %gid;')
-        self._emit('.reg .b32 %bid;')
-        self._emit('.reg .b32 %lid;')
-        self._emit('.reg .b32 %grid;')
-        self._emit('.reg .b32 %block;')
-        self._emit('.reg .u32 %total_threads;')
-        self._emit('.reg .u32 %base_idx;')
-        self._emit('.reg .u64 %base64;')
-        self._emit('.reg .u64 %byte_base;')
-        self._emit('.reg .u64 %out_base;')
-        self._emit('.reg .u64 %x_base;')
-        self._emit('.reg .u64 %y_base;')
-        self._emit('.reg .f32 %x0;')
-        self._emit('.reg .f32 %y0;')
-        self._emit('.reg .f32 %k_y0;')
-        self._emit('.reg .f32 %out0;')
-        self._emit('.reg .u64 %addr1;')
-        self._emit('.reg .u64 %addr2;')
-        self._emit('.reg .u64 %addr3;')
-        self._emit('.reg .f32 %x1;')
-        self._emit('.reg .f32 %y1;')
-        self._emit('.reg .f32 %k_y1;')
-        self._emit('.reg .f32 %out1;')
-        self._emit('.reg .f32 %x2;')
-        self._emit('.reg .f32 %y2;')
-        self._emit('.reg .f32 %k_y2;')
-        self._emit('.reg .f32 %out2;')
-        self._emit('.reg .f32 %x3;')
-        self._emit('.reg .f32 %y3;')
-        self._emit('.reg .f32 %k_y3;')
-        self._emit('.reg .f32 %out3;')
-        self._emit('.reg .pred %p;')
-        self._emit('ld.param.u64 %out, [out];')
-        self._emit('ld.param.u64 %x, [x];')
-        self._emit('ld.param.u64 %y, [y];')
-        self._emit('ld.param.f32 %k, [k];')
-        self._emit('ld.param.b32 %n, [n];')
-        self._emit('ld.param.b32 %gid, [__gid];')
-        self._emit('ld.param.b32 %bid, [__bid];')
-        self._emit('ld.param.b32 %lid, [__lid];')
-        self._emit('ld.param.b32 %grid, [__grid];')
-        self._emit('ld.param.b32 %block, [__block];')
-        
-        # 4 elements per thread
-        self._emit('mov.u32 %total_threads, %grid;')
-        self._emit('mul.lo.u32 %total_threads, %total_threads, %block;')
-        self._emit('mul.lo.u32 %total_threads, %total_threads, 4;')
-        self._emit('mov.u32 %base_idx, %gid;')
-        self._emit('mul.lo.u32 %base_idx, %base_idx, 4;')
-        self._emit('setp.ge.u32 %p, %base_idx, %n;')
-        self._emit('@%p bra L_exit;')
-        
-        # Process 4 elements
-        self._emit('cvt.u64.s32 %base64, %base_idx;')
-        self._emit('mul.lo.u64 %byte_base, %base64, 4;')
-        self._emit('add.u64 %out_base, %out, %byte_base;')
-        self._emit('add.u64 %x_base, %x, %byte_base;')
-        self._emit('add.u64 %y_base, %y, %byte_base;')
-        
-        self._emit('ld.global.f32 %x0, [%x_base];')
-        self._emit('ld.global.f32 %y0, [%y_base];')
-        self._emit('mul.f32 %k_y0, %k, %y0;')
-        self._emit('add.f32 %out0, %x0, %k_y0;')
-        self._emit('st.global.f32 [%out_base], %out0;')
-        
-        self._emit('add.u64 %addr1, %x_base, 4;')
-        self._emit('add.u64 %addr2, %y_base, 4;')
-        self._emit('add.u64 %addr3, %out_base, 4;')
-        self._emit('ld.global.f32 %x1, [%addr1];')
-        self._emit('ld.global.f32 %y1, [%addr2];')
-        self._emit('mul.f32 %k_y1, %k, %y1;')
-        self._emit('add.f32 %out1, %x1, %k_y1;')
-        self._emit('st.global.f32 [%addr3], %out1;')
-        
-        self._emit('add.u64 %addr1, %addr1, 4;')
-        self._emit('add.u64 %addr2, %addr2, 4;')
-        self._emit('add.u64 %addr3, %addr3, 4;')
-        self._emit('ld.global.f32 %x2, [%addr1];')
-        self._emit('ld.global.f32 %y2, [%addr2];')
-        self._emit('mul.f32 %k_y2, %k, %y2;')
-        self._emit('add.f32 %out2, %x2, %k_y2;')
-        self._emit('st.global.f32 [%addr3], %out2;')
-        
-        self._emit('add.u64 %addr1, %addr1, 4;')
-        self._emit('add.u64 %addr2, %addr2, 4;')
-        self._emit('add.u64 %addr3, %addr3, 4;')
-        self._emit('ld.global.f32 %x3, [%addr1];')
-        self._emit('ld.global.f32 %y3, [%addr2];')
-        self._emit('mul.f32 %k_y3, %k, %y3;')
-        self._emit('add.f32 %out3, %x3, %k_y3;')
-        self._emit('st.global.f32 [%addr3], %out3;')
-        
-        self._emit('L_exit:')
-        self._emit('ret;')
-        self._ind = 0
-        self._emit('}')
-        return self.text()
+        """Emit optimized swiglu axpy: out = x + k*y (4 elements per thread)
+
+        The tuned instructions run through the standard frame
+        (`_emit_pattern`): the `.entry` signature, the parameter
+        loads and the index registers are the generic emitter's,
+        not spelled out here.
+        """
+
+        def body() -> None:
+            out = self._param_regs['out']
+            x = self._param_regs['x']
+            y = self._param_regs['y']
+            k = self._param_regs['k']
+            n = self._param_regs['n']
+            self._body_reg('.u32', '%total_threads')
+            self._body_reg('.u32', '%base_idx')
+            self._body_reg('.u64', '%base64')
+            self._body_reg('.u64', '%byte_base')
+            self._body_reg('.u64', '%out_base')
+            self._body_reg('.u64', '%x_base')
+            self._body_reg('.u64', '%y_base')
+            self._body_reg('.f32', '%x0')
+            self._body_reg('.f32', '%y0')
+            self._body_reg('.f32', '%k_y0')
+            self._body_reg('.f32', '%out0')
+            self._body_reg('.u64', '%addr1')
+            self._body_reg('.u64', '%addr2')
+            self._body_reg('.u64', '%addr3')
+            self._body_reg('.f32', '%x1')
+            self._body_reg('.f32', '%y1')
+            self._body_reg('.f32', '%k_y1')
+            self._body_reg('.f32', '%out1')
+            self._body_reg('.f32', '%x2')
+            self._body_reg('.f32', '%y2')
+            self._body_reg('.f32', '%k_y2')
+            self._body_reg('.f32', '%out2')
+            self._body_reg('.f32', '%x3')
+            self._body_reg('.f32', '%y3')
+            self._body_reg('.f32', '%k_y3')
+            self._body_reg('.f32', '%out3')
+            self._body_reg('.pred', '%p')
+
+            # 4 elements per thread
+            self._emit('mov.u32 %total_threads, __grid;')
+            self._emit('mul.lo.u32 %total_threads, %total_threads, __block;')
+            self._emit('mul.lo.u32 %total_threads, %total_threads, 4;')
+            self._emit('mov.u32 %base_idx, __gid;')
+            self._emit('mul.lo.u32 %base_idx, %base_idx, 4;')
+            self._emit(f'setp.ge.u32 %p, %base_idx, {n};')
+            self._emit('@%p bra L_exit;')
+
+            # Process 4 elements
+            self._emit('cvt.u64.s32 %base64, %base_idx;')
+            self._emit('mul.lo.u64 %byte_base, %base64, 4;')
+            self._emit(f'add.u64 %out_base, {out}, %byte_base;')
+            self._emit(f'add.u64 %x_base, {x}, %byte_base;')
+            self._emit(f'add.u64 %y_base, {y}, %byte_base;')
+
+            self._emit('ld.global.f32 %x0, [%x_base];')
+            self._emit('ld.global.f32 %y0, [%y_base];')
+            self._emit(f'mul.f32 %k_y0, {k}, %y0;')
+            self._emit('add.f32 %out0, %x0, %k_y0;')
+            self._emit('st.global.f32 [%out_base], %out0;')
+
+            self._emit('add.u64 %addr1, %x_base, 4;')
+            self._emit('add.u64 %addr2, %y_base, 4;')
+            self._emit('add.u64 %addr3, %out_base, 4;')
+            self._emit('ld.global.f32 %x1, [%addr1];')
+            self._emit('ld.global.f32 %y1, [%addr2];')
+            self._emit(f'mul.f32 %k_y1, {k}, %y1;')
+            self._emit('add.f32 %out1, %x1, %k_y1;')
+            self._emit('st.global.f32 [%addr3], %out1;')
+
+            self._emit('add.u64 %addr1, %addr1, 4;')
+            self._emit('add.u64 %addr2, %addr2, 4;')
+            self._emit('add.u64 %addr3, %addr3, 4;')
+            self._emit('ld.global.f32 %x2, [%addr1];')
+            self._emit('ld.global.f32 %y2, [%addr2];')
+            self._emit(f'mul.f32 %k_y2, {k}, %y2;')
+            self._emit('add.f32 %out2, %x2, %k_y2;')
+            self._emit('st.global.f32 [%addr3], %out2;')
+
+            self._emit('add.u64 %addr1, %addr1, 4;')
+            self._emit('add.u64 %addr2, %addr2, 4;')
+            self._emit('add.u64 %addr3, %addr3, 4;')
+            self._emit('ld.global.f32 %x3, [%addr1];')
+            self._emit('ld.global.f32 %y3, [%addr2];')
+            self._emit(f'mul.f32 %k_y3, {k}, %y3;')
+            self._emit('add.f32 %out3, %x3, %k_y3;')
+            self._emit('st.global.f32 [%addr3], %out3;')
+
+            self._emit('L_exit:')
+            self._emit('ret;')
+
+        return self._emit_pattern(body)
 
     def _emit_grad_row_update_kernel(self, fdef: FunctionDef) -> str:
-        """Emit optimized grad row update: row += s*col (4 elements per thread)"""
-        self.lines = []
-        self._ind = 0
-        for pline in self.PREAMBLE.rstrip('\n').split('\n'):
-            self._emit(pline)
-        self._emit('')
-        self._emit(f'.entry {self.name}(.param .u64 row, .param .u64 col, .param .f32 s, .param .b32 n, .param .b32 __gid, .param .b32 __bid, .param .b32 __lid, .param .b32 __grid, .param .b32 __block)')
-        self._emit('{')
-        self._ind = 1
-        # Register declarations - ALL registers used must be declared here
-        self._emit('.reg .u64 %row;')
-        self._emit('.reg .u64 %col;')
-        self._emit('.reg .f32 %s;')
-        self._emit('.reg .b32 %n;')
-        self._emit('.reg .b32 %gid;')
-        self._emit('.reg .b32 %bid;')
-        self._emit('.reg .b32 %lid;')
-        self._emit('.reg .b32 %grid;')
-        self._emit('.reg .b32 %block;')
-        self._emit('.reg .u32 %total_threads;')
-        self._emit('.reg .u32 %base_idx;')
-        self._emit('.reg .u64 %base64;')
-        self._emit('.reg .u64 %byte_base;')
-        self._emit('.reg .u64 %row_base;')
-        self._emit('.reg .u64 %col_base;')
-        self._emit('.reg .f32 %r0;')
-        self._emit('.reg .f32 %c0;')
-        self._emit('.reg .f32 %s_c0;')
-        self._emit('.reg .f32 %r0_new;')
-        self._emit('.reg .u64 %row1;')
-        self._emit('.reg .u64 %col1;')
-        self._emit('.reg .f32 %r1;')
-        self._emit('.reg .f32 %c1;')
-        self._emit('.reg .f32 %s_c1;')
-        self._emit('.reg .f32 %r1_new;')
-        self._emit('.reg .u64 %row2;')
-        self._emit('.reg .u64 %col2;')
-        self._emit('.reg .f32 %r2;')
-        self._emit('.reg .f32 %c2;')
-        self._emit('.reg .f32 %s_c2;')
-        self._emit('.reg .f32 %r2_new;')
-        self._emit('.reg .u64 %row3;')
-        self._emit('.reg .u64 %col3;')
-        self._emit('.reg .f32 %r3;')
-        self._emit('.reg .f32 %c3;')
-        self._emit('.reg .f32 %s_c3;')
-        self._emit('.reg .f32 %r3_new;')
-        self._emit('.reg .pred %p;')
-        self._emit('ld.param.u64 %row, [row];')
-        self._emit('ld.param.u64 %col, [col];')
-        self._emit('ld.param.f32 %s, [s];')
-        self._emit('ld.param.b32 %n, [n];')
-        self._emit('ld.param.b32 %gid, [__gid];')
-        self._emit('ld.param.b32 %bid, [__bid];')
-        self._emit('ld.param.b32 %lid, [__lid];')
-        self._emit('ld.param.b32 %grid, [__grid];')
-        self._emit('ld.param.b32 %block, [__block];')
-        
-        # 4 elements per thread
-        self._emit('mov.u32 %total_threads, %grid;')
-        self._emit('mul.lo.u32 %total_threads, %total_threads, %block;')
-        self._emit('mul.lo.u32 %total_threads, %total_threads, 4;')
-        self._emit('mov.u32 %base_idx, %gid;')
-        self._emit('mul.lo.u32 %base_idx, %base_idx, 4;')
-        self._emit('setp.ge.u32 %p, %base_idx, %n;')
-        self._emit('@%p bra L_exit;')
-        
-        self._emit('cvt.u64.s32 %base64, %base_idx;')
-        self._emit('mul.lo.u64 %byte_base, %base64, 4;')
-        self._emit('add.u64 %row_base, %row, %byte_base;')
-        self._emit('add.u64 %col_base, %col, %byte_base;')
-        
-        # 4 elements
-        self._emit('ld.global.f32 %r0, [%row_base];')
-        self._emit('ld.global.f32 %c0, [%col_base];')
-        self._emit('mul.f32 %s_c0, %s, %c0;')
-        self._emit('add.f32 %r0_new, %r0, %s_c0;')
-        self._emit('st.global.f32 [%row_base], %r0_new;')
-        
-        self._emit('add.u64 %row1, %row_base, 4;')
-        self._emit('add.u64 %col1, %col_base, 4;')
-        self._emit('ld.global.f32 %r1, [%row1];')
-        self._emit('ld.global.f32 %c1, [%col1];')
-        self._emit('mul.f32 %s_c1, %s, %c1;')
-        self._emit('add.f32 %r1_new, %r1, %s_c1;')
-        self._emit('st.global.f32 [%row1], %r1_new;')
-        
-        self._emit('add.u64 %row2, %row1, 4;')
-        self._emit('add.u64 %col2, %col1, 4;')
-        self._emit('ld.global.f32 %r2, [%row2];')
-        self._emit('ld.global.f32 %c2, [%col2];')
-        self._emit('mul.f32 %s_c2, %s, %c2;')
-        self._emit('add.f32 %r2_new, %r2, %s_c2;')
-        self._emit('st.global.f32 [%row2], %r2_new;')
-        
-        self._emit('add.u64 %row3, %row2, 4;')
-        self._emit('add.u64 %col3, %col2, 4;')
-        self._emit('ld.global.f32 %r3, [%row3];')
-        self._emit('ld.global.f32 %c3, [%col3];')
-        self._emit('mul.f32 %s_c3, %s, %c3;')
-        self._emit('add.f32 %r3_new, %r3, %s_c3;')
-        self._emit('st.global.f32 [%row3], %r3_new;')
-        
-        self._emit('L_exit:')
-        self._emit('ret;')
-        self._ind = 0
-        self._emit('}')
-        return self.text()
+        """Emit optimized grad row update: row += s*col (4 elements per thread)
+
+        The tuned instructions run through the standard frame
+        (`_emit_pattern`): the `.entry` signature, the parameter
+        loads and the index registers are the generic emitter's,
+        not spelled out here.
+        """
+
+        def body() -> None:
+            row = self._param_regs['row']
+            col = self._param_regs['col']
+            s = self._param_regs['s']
+            n = self._param_regs['n']
+            # The row values are %rv0..%rv3, not %r0..%r3: the frame's
+            # parameter registers are %r0..%rN, and a body register with
+            # the same name would be redeclared under a second type.
+            self._body_reg('.u32', '%total_threads')
+            self._body_reg('.u32', '%base_idx')
+            self._body_reg('.u64', '%base64')
+            self._body_reg('.u64', '%byte_base')
+            self._body_reg('.u64', '%row_base')
+            self._body_reg('.u64', '%col_base')
+            self._body_reg('.f32', '%rv0')
+            self._body_reg('.f32', '%c0')
+            self._body_reg('.f32', '%s_c0')
+            self._body_reg('.f32', '%rv0_new')
+            self._body_reg('.u64', '%row1')
+            self._body_reg('.u64', '%col1')
+            self._body_reg('.f32', '%rv1')
+            self._body_reg('.f32', '%c1')
+            self._body_reg('.f32', '%s_c1')
+            self._body_reg('.f32', '%rv1_new')
+            self._body_reg('.u64', '%row2')
+            self._body_reg('.u64', '%col2')
+            self._body_reg('.f32', '%rv2')
+            self._body_reg('.f32', '%c2')
+            self._body_reg('.f32', '%s_c2')
+            self._body_reg('.f32', '%rv2_new')
+            self._body_reg('.u64', '%row3')
+            self._body_reg('.u64', '%col3')
+            self._body_reg('.f32', '%rv3')
+            self._body_reg('.f32', '%c3')
+            self._body_reg('.f32', '%s_c3')
+            self._body_reg('.f32', '%rv3_new')
+            self._body_reg('.pred', '%p')
+
+            # 4 elements per thread
+            self._emit('mov.u32 %total_threads, __grid;')
+            self._emit('mul.lo.u32 %total_threads, %total_threads, __block;')
+            self._emit('mul.lo.u32 %total_threads, %total_threads, 4;')
+            self._emit('mov.u32 %base_idx, __gid;')
+            self._emit('mul.lo.u32 %base_idx, %base_idx, 4;')
+            self._emit(f'setp.ge.u32 %p, %base_idx, {n};')
+            self._emit('@%p bra L_exit;')
+
+            self._emit('cvt.u64.s32 %base64, %base_idx;')
+            self._emit('mul.lo.u64 %byte_base, %base64, 4;')
+            self._emit(f'add.u64 %row_base, {row}, %byte_base;')
+            self._emit(f'add.u64 %col_base, {col}, %byte_base;')
+
+            # 4 elements
+            self._emit('ld.global.f32 %rv0, [%row_base];')
+            self._emit('ld.global.f32 %c0, [%col_base];')
+            self._emit(f'mul.f32 %s_c0, {s}, %c0;')
+            self._emit('add.f32 %rv0_new, %rv0, %s_c0;')
+            self._emit('st.global.f32 [%row_base], %rv0_new;')
+
+            self._emit('add.u64 %row1, %row_base, 4;')
+            self._emit('add.u64 %col1, %col_base, 4;')
+            self._emit('ld.global.f32 %rv1, [%row1];')
+            self._emit('ld.global.f32 %c1, [%col1];')
+            self._emit(f'mul.f32 %s_c1, {s}, %c1;')
+            self._emit('add.f32 %rv1_new, %rv1, %s_c1;')
+            self._emit('st.global.f32 [%row1], %rv1_new;')
+
+            self._emit('add.u64 %row2, %row1, 4;')
+            self._emit('add.u64 %col2, %col1, 4;')
+            self._emit('ld.global.f32 %rv2, [%row2];')
+            self._emit('ld.global.f32 %c2, [%col2];')
+            self._emit(f'mul.f32 %s_c2, {s}, %c2;')
+            self._emit('add.f32 %rv2_new, %rv2, %s_c2;')
+            self._emit('st.global.f32 [%row2], %rv2_new;')
+
+            self._emit('add.u64 %row3, %row2, 4;')
+            self._emit('add.u64 %col3, %col2, 4;')
+            self._emit('ld.global.f32 %rv3, [%row3];')
+            self._emit('ld.global.f32 %c3, [%col3];')
+            self._emit(f'mul.f32 %s_c3, {s}, %c3;')
+            self._emit('add.f32 %rv3_new, %rv3, %s_c3;')
+            self._emit('st.global.f32 [%row3], %rv3_new;')
+
+            self._emit('L_exit:')
+            self._emit('ret;')
+
+        return self._emit_pattern(body)
 
     def _is_attn_state_update_pattern(self, fdef: FunctionDef) -> bool:
         """Check if function matches attn state update: S[j][i] = alpha*S[j][i] + k[j]*v[i]"""
