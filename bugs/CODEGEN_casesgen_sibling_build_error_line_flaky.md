@@ -272,3 +272,61 @@ apply because the receiver is a struct, not a scalar.
 Not verified: the stdlib compile (`compile_stdlib.py`) and `build_stdlib_dylib.py`
 (integrator's job). The `__bf16` change reaches every `Scalar[DType.bfloat16]` and
 `SIMD[.bfloat16, N]` annotation, so the `skip` count must be compared before and after.
+
+## Status (2026-12-11, round 4): the bf16 elaboration is removed; the flake is not closed
+
+Landed this round (behaviour changed; the regression test fails on the pre-round
+tree and passes now):
+
+1. **`SIMD[DType.bfloat16, N]` is scalar-erased at the constructor.** `__bf16` was
+   missing from `emit_calls._CAST_SCALAR_CTYPES` (`__fp16` was there), so
+   `SIMD[DType.bfloat16, 2](1.5)` fell through to the struct constructor and
+   elaborated the stdlib SIMD struct for that instance. That instance is the source of
+   the three `invalid conversion in gimple call` errors.
+2. **`__bf16` / `__fp16` are scalars for method dispatch.** Both were missing from
+   `emit_methods._lmc_scalar_receiver`'s `_ALL_SCALARS`, so a method call on a narrow
+   float receiver went to `_lower_struct_method_call` with a struct named `__bf16`
+   (a weak "unavailable in compiled mode" stub at run time).
+3. **Narrow-float `__floor__` / `__ceil__` / `__trunc__`.** `emit_methods`' libm arm
+   now covers `__bf16` / `__fp16` by widening to `float`, calling `floorf` etc., and
+   narrowing back (gcc rejects a `double`-returning libm call assigned to a narrow temp).
+
+Regression test: `test_simd_narrow_float_floor_build.py`. A cold `fire.py build` on a
+scratch `GMOJO_HOME` of `SIMD[DType.bfloat16, 2]` floor/ceil/trunc, requiring exit 0, no
+`error:`/`skip` line, and stdout `1.0 2.0 1.0`. Pre-change: FAIL (`error:` + `skip ...
+simd.mojo`). Post-change: PASS.
+
+Measured, and what it does NOT settle:
+
+- The sibling `test_casesgen_dataclass_ctor_literal_union.py` cold build on a scratch
+  home FAILED once (rc 0, 3 `error:` lines, 1 `skip ... simd.mojo`, the same bf16
+  instance) with these changes in place, after 4 minutes. Its other runs were clean:
+  48 fixed-seed cold builds (`PYTHONHASHSEED` 1..8 and 11..50) and 10 unseeded ones,
+  all rc 0 and no skip, each about 11 s. The one failing run took 4 minutes against
+  about 11 s for the clean ones, so it is likely that the failing run also invoked gcc
+  on the bf16 instance (not measured directly). So the failure rate is roughly 1 in
+  60 cold runs. The trigger that makes elaboration reach the
+  SIMD bf16 struct on some runs is NOT identified. `trace_inst`-style monkeypatching
+  of `monomorphize.instantiate` in-process saw no elaboration on the clean runs,
+  so the next step is to capture a FAILING run's stack, not a clean one.
+- The **`## Done when`** clause is therefore NOT met: the doc is kept.
+- Printing a `__bf16` scalar shows its bit pattern (`print(y[0])` -> `16320`). Filed
+  separately: `bugs/CODEGEN_bf16_scalar_print_shows_bits.md`.
+
+### Next step (for the next round)
+
+1. Reproduce the FAILING case. Loop the cold sibling build (no `PYTHONHASHSEED`, or
+   1..200 seeds, each ~11 s clean) under a scratch `GMOJO_HOME` until one run skips
+   `simd.mojo`; keep its scratch home and stderr. Then find the elaboration that
+   requests `SIMD[.bfloat16, 2]` on that run (the `mojo_inst_*` dir it keeps is the
+   instance; the caller is in `elaborate.py` / `monomorphize.instantiate`, and the
+   failing runs are the ones where gcc is invoked for the instance).
+2. Decide whether the instance should be elaborated at all: a `SIMD[bf16, N]` whose
+   methods all lower through the scalar arms should never need a struct instance. If
+   the elaborator still requests one, its `-> Self` return must resolve to `__bf16`
+   (the `SIMD[...]` annotation answer), and the constructor body must return the
+   scalar, not a `SIMD *`.
+3. Done-when: a 3x cold sibling build (scratch homes) with no `error:` and no `skip`, plus
+   `test_simd_narrow_float_floor_build.py`, `test_concrete_type_arg.py` and
+   `test_mlir_bracket_type.py` passing. Then delete this doc (`git rm`) with
+   `dangling_doc_refs.py --ratchet`.
