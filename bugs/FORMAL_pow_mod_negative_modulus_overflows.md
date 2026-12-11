@@ -1,7 +1,8 @@
 # FORMAL: `operator.pow_mod` with a negative modulus still stops on the wide product
 
-Found 2026-12-11 while fixing `bugs/FORMAL_pow_mod_intermediate_product_overflows.md`
-(now fixed: positive moduli reduce at every multiply through `_mul_mod`).
+Found 2026-12-11 while fixing the positive-modulus intermediate-product overflow
+in `pow_mod` (fixed in affd9b122: positive moduli reduce at every multiply
+through `_mul_mod`).
 
 ## What is still true
 
