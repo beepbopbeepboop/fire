@@ -1,3 +1,5 @@
+SPLIT: GIR_selfhost_worklist-part4-part2-part1
+
 # GIR self-host worklist part 4, part 2: tuple-literal `_RuntimeKinded` tag and read-side marker (strings/20)
 
 Split from `GIR_selfhost_worklist-part4` (hard): containers holding `None`/`bool` take the
