@@ -9019,7 +9019,17 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     # MojoList * * int → list repetition (e.g., [0] * n)
     if op == '*' and gimple_ctypes.TypeLattice.is_list(lt) and (gimple_ctypes.TypeLattice.is_int_word(rt) or gimple_ctypes.TypeLattice.is_uword(rt)):
         cnt = gen._cast('int64_t', f"{rv}")
+        # Freshness is decided BEFORE the repeat is emitted, on the operand the
+        # repeat actually reads (`lv`). `mojo_list_repeat` copies the operand's
+        # ELEMENTS into a new list and keeps neither its shell nor its slot
+        # buffer, so a fresh operand (`xs[0:2] * 3`) is dead once it returns and
+        # its shell is freed right after the call. An operand that OWNS its
+        # element strings (`s.split(",") * 3`) is never freed here: the result
+        # shares those strings, and the owned-strings free would release them.
+        _free_op = gen._is_fresh_container_operand(left_node, lv) and lv not in gen._owned_str_elem_vals
         t = gen._call_expr('MojoList *', 'mojo_list_repeat', [('MojoList *', lv), ('int64_t', cnt)])
+        if _free_op:
+            gen._free_fresh_container(lv, 'MojoList *')
         # The repeat copies the source's ELEMENTS, so the result's element
         # type is the source's — but the result is a FRESH temp, and every
         # consumer keys element type off the value name. Without this copy
