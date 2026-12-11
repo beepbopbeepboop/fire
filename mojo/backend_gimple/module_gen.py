@@ -19392,8 +19392,15 @@ def gen_module_impl(self, stmts: list):
     # `_all_transitive_stmts_ordered` holds them unit-wide), so the IDs cannot
     # be recycled under a later allocation — the same argument
     # `_struct_cname_by_id` / `_all_transitive_stmts_ids` rest on.
-    self._local_top_level_func_stmt_ids = {
-        id(s) for s in stmts if isinstance(s, FunctionDef)}
+    # An explicit loop into a typed set, not a set comprehension: self-hosted, the comprehension
+    # kept 4 of this module's 10 definitions, so `_record_home_def_return_type` returned early for
+    # the rest and a solver-refined return type (`def f(flag): flag = not flag; return flag` ->
+    # `_Bool`) was never adopted (params/12, params/37).
+    _lt_ids: set = set()
+    for _lt_s in stmts:
+        if isinstance(_lt_s, FunctionDef):
+            _lt_ids.add(id(_lt_s))
+    self._local_top_level_func_stmt_ids = _lt_ids
 
     for _s in stmts:
         if isinstance(_s, FunctionDef):
