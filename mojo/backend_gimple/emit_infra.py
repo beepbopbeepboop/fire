@@ -2611,7 +2611,7 @@ def note_fresh_result(gen, t: str) -> None:
     `%`-format width specs call it with the `_sprintf_n` buffer they hand to
     the cat: the buffer is a fresh malloc the cat copies out of and keeps
     nothing of, so the cat may release it (Status 2026-12-10f of
-    `bugs/hard/gate-native-dumpfull.md`)."""
+    `bugs/mid/gate-native-dumpfull.md`)."""
     gen._fresh_vals.add(t)
 
 
@@ -9866,7 +9866,7 @@ def _elaborate_overload_call(gen, node: gimple_ctypes.CallExpr):
     try:
         module_src = gen._generic_source_text(source)
         import elaborate
-        info = elaborate.Elaborator(arch=gen._target_arch).elaborate_overload_call(
+        info = elaborate.Elaborator().elaborate_overload_call(
             module_src, g, [ct for ct, _ in arg_pairs], qualifier=_q)
     except Exception:
         gimple_ctypes._debug_note('overload elaboration failed')

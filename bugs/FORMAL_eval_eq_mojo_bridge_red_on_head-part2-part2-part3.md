@@ -41,3 +41,33 @@ Pure Python, no Lean; seconds. Red until part 2 lands the record; then green.
   the frame-carry shrink, so the measured peak in part 2 is what counts, not
   this note.
 - This part fixes ceiling configuration only. It does not claim `bigbody` passes.
+
+## Status (2026-12-10)
+
+PARTIAL. Landed: the red regression test
+`TestMemoryCeilingTableMatchesRecord.test_bigbody_ceiling_matches_policy` in
+`test_formal_lean_proof_memory_ceiling.py`. It fails with the intended message:
+`formal/proof_memory_peaks.json` has no `bigbody_proof` record. It goes green
+only once the record exists and `PROOF_MEMORY_MB` (or the absence) matches
+`proof_ceiling_mb(peak)`.
+
+Not done, blocked on upstream parts:
+
+1. `bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part1.md` has not
+   landed: `tools/measure_proof_peaks.py` `STEMS` is still
+   `("wide_expr", "wide_recv", "list_literal_index")`, so `_generate` cannot
+   produce `bigbody_proof`.
+2. `bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1.md` (the
+   frame-carry shrink) has not landed.
+3. `bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part2.md` has not
+   landed: no `bigbody_proof` record. Its measurement is one heavy Lean run
+   (`python3 tools/measure_proof_peaks.py bigbody_proof`) for the integrator,
+   not a light worker.
+
+Next step once those land: the measured record drives the `PROOF_MEMORY_MB`
+entry, and this test goes green. Do not hand-edit `PROOF_MEMORY_MB` without the
+record.
+
+Pre-existing, unrelated to this part: `test_wide_expr_record_is_fresh` is red on
+this tree (the `wide_expr` record's `text_sha256` does not match the current
+emitter). Its fix is a re-measurement of `wide_expr`, not this change.

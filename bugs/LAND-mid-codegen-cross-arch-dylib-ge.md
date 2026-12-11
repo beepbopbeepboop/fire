@@ -1,9 +1,9 @@
-# Land: should finished branch fix-rescue-codegen-peek-result-prints-raw-address land?
+# Land: should finished branch bug-land-mid-codegen-cross-arch-dylib-ge land?
 
-**Branch:** `work/fix-rescue-codegen-peek-result-prints-raw-address` (task `fix-rescue-codegen-peek-result-prints-raw-address`; its tip is also saved as `refs/archive/work/fix-rescue-codegen-peek-result-prints-raw-address`, so dropping it loses nothing).
-**Age:** last commit 2026-11-15, first unlanded commit 2026-11-15; 2 commit(s) ahead of master, 4296 behind it; task started 2026-12-10 18:24:44
-**Original work:** You are RESCUING work a dead attempt left behind: branch work/bug-codegen-peek-result-prints-raw-addre-241 carries 2 commit(s) master does not (its worktree was /Users/mrs/net/chatgpt/claude/work-6628
-**Original claims:** bug:CODEGEN_peek_result_prints_raw_address
+**Branch:** `work/bug-land-mid-codegen-cross-arch-dylib-ge` (task `bug-land-mid-codegen-cross-arch-dylib-ge`; its tip is also saved as `refs/archive/work/bug-land-mid-codegen-cross-arch-dylib-ge`, so dropping it loses nothing).
+**Age:** last commit 2026-12-10, first unlanded commit 2026-12-10; 4 commit(s) ahead of master, 22 behind it; task started 2026-12-10 17:08:56
+**Original work:** Fix the bug in bugs/LAND-mid-codegen-cross-arch-dylib-generic-2.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test,
+**Original claims:** bug:LAND-mid-codegen-cross-arch-dylib-generic-2
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,5 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-10 18:25:40: worker says nothing, not DONE, and no bug doc is left to continue it on (last commit 2026-11-15, first unlanded commit 2026-11-15; 2 commit(s) ahead of master, 4296 behind it; task started 2026-12-10 18:24:44)
-  Branch: work/fix-rescue-codegen-peek-result-prints-raw-address
+- 2026-12-10 17:46:18: conflicts with master (last commit 2026-12-10, first unlanded commit 2026-12-10; 4 commit(s) ahead of master, 22 behind it; task started 2026-12-10 17:08:56)
+  Branch: work/bug-land-mid-codegen-cross-arch-dylib-ge
+  Conflicting files: bugs/hard/CODEGEN_cross_arch_dylib_generic_instances_unlinked.md, monomorphize.py

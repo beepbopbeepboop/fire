@@ -1010,7 +1010,7 @@ class GimpleGen:
                  emit_entry_points: bool = True, module_name: str = "", link_imports: bool = False,
                  no_mangle: set[str] = (), relaxed_imports: bool = False,
                  auto_gpu: bool = True, stdlib_mode: bool = False,
-                 gpu_target: str = 'metal', arch: str = None):
+                 gpu_target: str = 'metal'):
         # Function names that must NOT be overload-mangled in this TU — e.g. a
         # generic instantiation's own symbol, which is already uniquely named by
         # its type args and is referenced by that exact name from call sites.
@@ -1021,13 +1021,6 @@ class GimpleGen:
         self._extra_no_mangle: set[str] = set(no_mangle)
         self._stdlib_mode: bool = stdlib_mode
         self._gpu_target: str = gpu_target
-        # The TARGET architecture of this compile (None = the host). Purely
-        # compile-side: it never changes the C this generator emits, but every
-        # `elaborate.Elaborator` constructed from this instance is given it, so
-        # the generic instances this module's C references are built (and
-        # CAS-keyed) for the target rather than the host. A cross-arch dylib
-        # linking them would otherwise put host objects on a foreign link line.
-        self._target_arch: str | None = arch
         # (struct name, method name) pairs that are OVERLOADED in this compile —
         # declared more than once on one struct. The UNSUFFIXED C symbol for
         # such a pair is defined by NEITHER overload (each carries a hash of its

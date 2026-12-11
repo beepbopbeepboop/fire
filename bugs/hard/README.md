@@ -38,7 +38,3 @@ deleted in the same commit, as for any bug.
 | `CODEGEN_contextlib_exit_wrapper_captured_callback-part5.md` | see doc | workers |
 | `GIR_selfhost_worklist-part2.md` | see doc | workers |
 | `GIR_selfhost_worklist-part4.md` | see doc | workers |
-| `GIR_selfhost_worklist-part8.md` | see doc | workers |
-| `GIR_selfhost_worklist-part1.md` | see doc | workers |
-| `gate-native-dumpfull.md` | see doc | workers |
-| `FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1.md` | see doc | workers |
