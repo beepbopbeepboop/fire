@@ -1,3 +1,5 @@
+SPLIT: FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part1, FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2, FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3
+
 # FORMAL: nested-walk frame carries are inline frame-step simps; name them per block (part 1 of 3)
 
 Part of the split of `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md`
