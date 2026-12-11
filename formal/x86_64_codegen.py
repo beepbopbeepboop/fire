@@ -5299,6 +5299,25 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             return
         raise CodegenError(M.text_builtin_refusal(name, args))
 
+    def _emit_text_conversion_literal(self, e: F.CallExpr) -> bool:
+        """`str(<integer literal>)` / `repr(<integer literal>)` — fold or decline.
+
+        The literal's decimal text, interned like any string literal: no
+        buffer, no pointer arithmetic, same on both architectures. Returns
+        False for every other shape — `str(n)` of a RUN-TIME integer stays
+        refused downstream (`model.string_conversion_refusal`), because
+        formatting needs a buffer that outlives the call, which this path
+        does not have. Named in `model.EMITTER_BUILTINS` for both names, so
+        the table's suffix is a method both emitters define rather than a
+        spelling only the dispatch chain knows."""
+        if len(e.args or []) != 1 or getattr(e, "kwargs", None):
+            return False
+        lit = M.integer_literal_text(e.args[0])
+        if lit is None:
+            return False
+        self._emit_expr(F.StringLiteral(lit))
+        return True
+
     # ── print ────────────────────────────────────────────────────────────
 
     # ── what a value is, for the paths that must decide before emitting ──
@@ -13910,17 +13929,12 @@ ctor_field_value=self._ctor_field_value_for(name),
         # list. `M` is the model import under the same name as on arm64 — the
         # two files are the same function in two architectures, and a dispatch
         # that can only be read on one of them is a dispatch that will drift.
-        # `str(<integer literal>)` / `repr(<integer literal>)` is a build-time
-        # constant: the literal's decimal text, interned like any string
-        # literal. No buffer, no pointer arithmetic, same on both architectures.
-        # (`str(n)` of a RUN-TIME integer stays refused: formatting needs a
-        # buffer that outlives the call, which this path does not have.)
+        # `str(<integer literal>)` / `repr(<integer literal>)` folds in
+        # `_emit_text_conversion_literal`; every other shape declines there
+        # and is refused downstream for the run-time value it is.
         if not is_extern_call and name in ("str", "repr") \
-                and len(e.args) == 1 and not e.kwargs:
-            _lit = M.integer_literal_text(e.args[0])
-            if _lit is not None:
-                self._emit_expr(F.StringLiteral(_lit))
-                return
+                and self._emit_text_conversion_literal(e):
+            return
         # A NAME THIS UNIT DEFINES WINS OVER THE BUILTIN TABLE. `self._functions`
         # is every function this image compiles, and `formal/examples/sum.mojo`
         # is a real program whose `def sum(n)` recurses — the arm below refused

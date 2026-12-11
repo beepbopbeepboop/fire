@@ -4409,8 +4409,13 @@ EMITTER_BUILTINS = {
     "range": "range_list",
     "len": "len",
     "print": "print",
-    "str": "str",
-    "repr": "repr",
+    # Both names fold an integer LITERAL through the one method both emitters
+    # define for the shape (`_emit_text_conversion_literal`); a run-time
+    # value is refused downstream. There is no `_emit_str`/`_emit_repr`:
+    # the suffixes here used to claim there were, which is what
+    # `check_emitter_builtin_agreement` measured.
+    "str": "text_conversion_literal",
+    "repr": "text_conversion_literal",
     # `bool` was here for one day (2026-11-29, `f85a05449`) with an arm64-only
     # `_emit_bool`, and it is GONE. The arm compared the lowered expression's
     # ONE word against zero, which is `bool(5)` correct and `bool(a)` for an

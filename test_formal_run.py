@@ -26581,10 +26581,18 @@ def check_emitter_builtin_agreement():
                 f"the chain this reads was renamed or removed")
         # `M.emitter_lowers(name)` gates the two `_emit_*` calls the table names,
         # and each named method must be one the file defines, or the table would
-        # be routing a name to a method that is not there.
+        # be routing a name to a method that is not there. The suffixes of the
+        # names an emitter REFUSES by name (`EMITTER_REFUSED_BY_NAME`, checked
+        # against their `if name == …` arms below) are exempt: those names are
+        # dispatched to a refusal, not to a method — and `list`'s suffix
+        # otherwise passes spuriously on the unrelated `_emit_list(ListExpr)`.
+        refused_suffixes = {m.EMITTER_BUILTINS[n]
+                            for n in m.EMITTER_REFUSED_BY_NAME}
         for suffix in set(m.EMITTER_BUILTINS.values()):
             if suffix == "range_list":
                 continue        # `range` is spelled, not dispatched
+            if suffix in refused_suffixes:
+                continue        # refused by name; the arm check below is its half
             if f"def _emit_{suffix}(" not in src:
                 failures.append(
                     f"emitter-builtins: {backend} does not define "
