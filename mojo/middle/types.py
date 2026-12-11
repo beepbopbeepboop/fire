@@ -3616,9 +3616,9 @@ def _exc_desc_add(descendants: dict, key: str, val: str) -> None:
     and dropped members (flow/13's tag chain lost UnicodeError and its subclasses)."""
     if key not in descendants:
         descendants[key] = [key]
-    _cur = descendants[key]
+    _cur: list[str] = descendants[key]
     for _i in range(len(_cur)):
-        if _as_str(_cur[_i]) == val:
+        if _cur[_i] == val:
             return
     _cur.append(val)
 
@@ -3644,7 +3644,7 @@ def _compute_exc_descendants(all_struct_defs: list) -> dict:
     for name in by_name:
         s = by_name[name]
         stack = list(getattr(s, 'bases', None) or [])
-        seen = []
+        seen: list[str] = []
         while stack:
             base_name = _as_str(stack.pop())
             if _exc_name_listed(seen, base_name):
@@ -3668,7 +3668,7 @@ def _compute_exc_descendants(all_struct_defs: list) -> dict:
     for name in by_name:
         s = by_name[name]
         stack = list(getattr(s, 'bases', None) or [])
-        seen = []
+        seen: list[str] = []
         while stack:
             base_name = _as_str(stack.pop())
             if _exc_name_listed(seen, base_name):
@@ -3682,9 +3682,9 @@ def _compute_exc_descendants(all_struct_defs: list) -> dict:
     return descendants
 
 
-def _exc_name_listed(names: list, name: str) -> bool:
+def _exc_name_listed(names: list[str], name: str) -> bool:
     for _i in range(len(names)):
-        if _as_str(names[_i]) == name:
+        if names[_i] == name:
             return True
     return False
 
