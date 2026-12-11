@@ -2597,14 +2597,14 @@ test('coro-paramflow-cycle', [PY, 'test_coro_paramflow_cycle.py'], cache=True,
 test('formal-x86-parity', [PY, 'test_formal_x86_64_parity.py'], mem='tiny',
      deps=['preflight'],
      extra=['test_formal_x86_64_parity.py', 'formal/x86_64.py',
-                'formal/arm64.py', 'formal/x86_64_codegen.py',
-                'formal/arm64_codegen.py',
-                # The model holds the refusal messages these rows assert on; without
-                # the model directory a recorded PASS replays across a wording
-                # change in formal/model/builtins.py (the 2026-12-10 NOT_LOWERED_
-                # BUILTINS drift, bugs/FORMAL_builtin_refusal_wording_drift.md).
-                'formal/model/builtins.py', 'formal/model/module.py',
-                'formal/model/values.py'],
+            'formal/arm64.py', 'formal/x86_64_codegen.py',
+            'formal/arm64_codegen.py',
+            # The model holds the refusal messages these rows assert on; without
+            # it a recorded PASS replays across a wording change in
+            # formal/model/builtins.py (the 2026-12-10 NOT_LOWERED_BUILTINS
+            # drift). The whole directory rather than the three files the drift
+            # named, so a new model module cannot leave the key blind again.
+            'formal/model'],
      desc='both backends answer every construct, and the CPython oracle')
 test('x86-containers', [PY, 'test_x86_64_containers.py'], mem='tiny',
      deps=['preflight'],

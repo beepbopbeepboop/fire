@@ -6112,7 +6112,6 @@ ctor_field_value=self._ctor_field_value_for(name),
 
     def _emit_subscript(self, e: F.SubscriptExpr) -> None:
         """`obj[index]` → element/byte value in X0.
-        import sys as _s; print('DBG ARMSUBS', type(e.obj).__name__, getattr(e.obj, 'name', None), file=_s.stderr)
 
         List/tuple blobs: `[count:i64][e0…]`, unsigned bounds-checked
         (negative indices wrap like Python, then bounds-check); OOB →
@@ -6942,9 +6941,15 @@ ctor_field_value=self._ctor_field_value_for(name),
         # the one thing this pair may not do. A string base is not here
         # because it never reaches this gate: `_is_string_subscript` above
         # takes it as a byte load.
+        # A SLICE is here for the same reason the comprehension is:
+        # `xs[1:3][0]` materialises the slice blob (`_emit_slice`) exactly as a
+        # bound slice does, and refusing it here while this backend's own
+        # `in`/`not in` gate accepts `F.SliceExpr` was a two-backend
+        # disagreement over one program — x86-64 computed it, and the
+        # `subscript` conformance cases pin the agreement.
         obj_ok = type(e.obj) in (F.IdentExpr, F.CallExpr, F.ListExpr,
                                  F.TupleExpr, F.Comprehension, F.MemberExpr,
-                                 F.SubscriptExpr)
+                                 F.SubscriptExpr, F.SliceExpr)
         if not obj_ok:
             raise CodegenError(
                 "subscript base must be a list/tuple name or literal on "
@@ -7317,6 +7322,25 @@ ctor_field_value=self._ctor_field_value_for(name),
             self._emit_mov_imm("X0", fold)
             return
         raise CodegenError(M.text_builtin_refusal(name, args))
+
+    def _emit_text_conversion_literal(self, e: F.CallExpr) -> bool:
+        """`str(<integer literal>)` / `repr(<integer literal>)` — fold or decline.
+
+        The literal's decimal text, interned like any string literal: no
+        buffer, no pointer arithmetic, same on both architectures. Returns
+        False for every other shape — `str(n)` of a RUN-TIME integer stays
+        refused downstream (`model.string_conversion_refusal`), because
+        formatting needs a buffer that outlives the call, which this path
+        does not have. Named in `model.EMITTER_BUILTINS` for both names, so
+        the table's suffix is a method both emitters define rather than a
+        spelling only the dispatch chain knows."""
+        if len(e.args or []) != 1 or getattr(e, "kwargs", None):
+            return False
+        lit = M.integer_literal_text(e.args[0])
+        if lit is None:
+            return False
+        self._emit_expr(F.StringLiteral(lit))
+        return True
 
     # ── print ────────────────────────────────────────────────────────────
 
@@ -9702,10 +9726,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         rather than through a CallExpr. `total` is how many arguments are in the
         registers right now, which is what decides whether a variadic tail has
         to be laid out; a name that is not variadic ignores it."""
-        import sys
-        print(f"DEBUG _emit_extern_call: symbol={symbol}, total={total}", file=sys.stderr)
         area = self._emit_variadic_area(symbol, total)
-        print(f"DEBUG _emit_extern_call: area={area}", file=sys.stderr)
         self.asm.emit_extern_bl(self._dylib_syms.get(symbol, symbol))
         if area:
             self.asm.emit(encode_add_xd_xn_imm(31, 31, area))
@@ -12914,17 +12935,12 @@ ctor_field_value=self._ctor_field_value_for(name),
         if not is_extern_call and name == "range":
             self._emit_range_list(list(e.args))
             return
-        # `str(<integer literal>)` / `repr(<integer literal>)` is a build-time
-        # constant: the literal's decimal text, interned like any string
-        # literal. No buffer, no pointer arithmetic, same on both architectures.
-        # (`str(n)` of a RUN-TIME integer stays refused: formatting needs a
-        # buffer that outlives the call, which this path does not have.)
+        # `str(<integer literal>)` / `repr(<integer literal>)` folds in
+        # `_emit_text_conversion_literal`; every other shape declines there
+        # and is refused downstream for the run-time value it is.
         if not is_extern_call and name in ("str", "repr") \
-                and len(e.args) == 1 and not e.kwargs:
-            _lit = M.integer_literal_text(e.args[0])
-            if _lit is not None:
-                self._emit_expr(F.StringLiteral(_lit))
-                return
+                and self._emit_text_conversion_literal(e):
+            return
         # A NAME THIS UNIT DEFINES WINS OVER THE BUILTIN TABLE — see x86_64's
         # twin of this guard for the corpus program (`formal/examples/sum.mojo`,
         # a `def sum` that recurses) and for why the pre-pass and the emitters
@@ -15455,9 +15471,6 @@ ctor_field_value=self._ctor_field_value_for(name),
             self.asm.emit(encode_mov_zr_xn(_reg_num(reg), 0))
 
     def _emit_mov_imm(self, reg: str, imm: int) -> None:
-        import sys
-        pass_num = getattr(self, '_pass_num', 'unknown')
-        print(f"DEBUG _emit_mov_imm [pass={pass_num}]: reg={reg}, imm={imm}", file=sys.stderr)
         rd = _reg_num(reg)
         if imm < 0:
             imm = imm & 0xffffffffffffffff
@@ -17368,15 +17381,10 @@ ctor_field_value=self._ctor_field_value_for(name),
         """Allocate memory using heap_malloc (exported from heap host module), return pointer in X16.
         Returns 0 on failure.
         """
-        import sys
-        pass_num = getattr(self, '_pass_num', 'unknown')
-        print(f"DEBUG _emit_malloc [pass={pass_num}]: size={size}, cur_fn={getattr(self._cur_fn, 'name', 'None')}", file=sys.stderr)
         # Align size to 16 bytes for proper alignment of closure structs
         size = (size + 15) & ~15
-        print(f"DEBUG _emit_malloc [pass={pass_num}]: aligned size={size}", file=sys.stderr)
         
         # Move size to X0 (first argument for heap_malloc)
-        print(f"DEBUG _emit_malloc [pass={pass_num}]: calling _emit_mov_imm(X0, {size})", file=sys.stderr)
         self._emit_mov_imm("X0", size)
         
         # Call heap_malloc via extern call

@@ -6751,8 +6751,6 @@ def bind_call_arguments(name: str, fn, args: list, kwargs: list,
         expression, so its side effect has to happen. So the drop is not a gap
         in this function: it is the placement decision, and the evaluation is
         put back at the call site rather than lost."""
-    import sys
-    print(f"DEBUG bind_call_arguments: name={name}, args={args}, implicit_args={implicit_args}", file=sys.stderr)
 
     shape = function_param_shape(fn)
     positional = shape.positional
