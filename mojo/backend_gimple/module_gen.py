@@ -21260,14 +21260,14 @@ def gen_module_impl(self, stmts: list):
     # real value (probe_intattr/probe_slots). The flatten is defined at its
     # FIRST use — this line — and the later Phase-1.7/emit sites call the
     # same local (the definition that used to live beside them moved up; it
-    # only closes over `self._eval_const_bool`, so the earlier position
+    # only closes over `self._eval_const_bool_state`, so the earlier position
     # resolves identically — every site runs before the emission loop's
     # module-level comptime registrations, the one write that could change
     # a resolution verdict mid-function).
     #
     # The condition is read as the int tri-state (`_eval_const_bool_state`:
-    # CONST_TRUE / CONST_FALSE / CONST_UNKNOWN), never `_eval_const_bool`'s
-    # `bool | None`: compiled, that spelling collapses an UNKNOWN condition
+    # CONST_TRUE / CONST_FALSE / CONST_UNKNOWN), never a `bool | None`
+    # spelling: compiled, that spelling collapses an UNKNOWN condition
     # into False and takes the else arm of a condition nobody could decide
     # (see comptime.CONST_UNKNOWN). This is the ONLY flatten in this
     # function; a second, `bool | None` copy used to be defined further down
@@ -26155,7 +26155,7 @@ def gen_module_impl(self, stmts: list):
         compile-time constant (e.g. `if os.name == "nt": ENCODING =
         "utf-8" else: ENCODING = sys.getfilesystemencoding()` —
         `os.name` isn't one of the handful of comptime-foldable
-        expressions `_eval_const_bool` recognizes, unlike
+        expressions `_eval_const_bool_state` recognizes, unlike
         `sys.platform`). An unresolved IfStmt is left as a single
         nested node in `_phase17_stmts` (never flattened into its
         branches the way a resolved one is), so the flat top-level

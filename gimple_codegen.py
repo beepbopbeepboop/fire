@@ -6361,7 +6361,7 @@ class GimpleGen:
         return gex._lower_comprehension(self, node)
 
     # ---- delegates via gcc_ ----
-    def _cpp_short_circuit_bool(self, node) -> bool | None:
+    def _cpp_short_circuit_bool(self, node) -> int:
         return gcc_._cpp_short_circuit_bool(self, node)
     def _cpp_in_link(self, a: str, a_node, b: str, b_node, negate: bool) -> str:
         return gcc_._cpp_in_link(self, a, a_node, b, b_node, negate)
@@ -6819,8 +6819,6 @@ class GimpleGen:
         return ginf._eval_const_int(self, node)
     def _eval_const_bool_state(self, node) -> int:
         return ginf._eval_const_bool_state(self, node)
-    def _eval_const_bool(self, node) -> bool | None:
-        return ginf._eval_const_bool(self, node)
     def _split_top_level_comma(self, s: str) -> list[str]:
         return ginf._split_top_level_comma(s)
     def _dedup_variadic_externs(self, parts: list) -> str:
