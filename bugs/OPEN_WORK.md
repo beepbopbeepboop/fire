@@ -52,7 +52,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 | doc | claim | what it is (its own title) |
 |---|---|---|
 | `bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2.md` | **unclaimed** | the ret block's x30 frame carry is a named window lemma, not an inline simp (part 2 of 3 of the frame-carry split) |
-| `bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3.md` | **unclaimed** | the nested-merge arm frame carries are named, and the unused `_mem_frame` lemmas are cited or removed (part 3 of 3 of the frame-carry split) |
+| `bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3.md` | **unclaimed** | the nested-merge arm frame carries are named, and the unused `_mem_frame` lemmas are cited or removed (part 3 of 3 of the frame-carry split) |
 | `bugs/hard/FORMAL_PEP750_tstring_proof_model.md` | **unclaimed** | PEP 750 t-strings — proof model lacks Template/Interpolation types |
 | `bugs/hard/FORMAL_arm64_instruction_coverage.md` | **unclaimed** | the scalar-FP step-table entries (70-79) had no right-hand side, so every block containing one was refused with a message that did not name it |
 | `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head.md` | **unclaimed** | `test_formal_eval_eq_mojo_bridge.py` is red on head (5 failures) |
