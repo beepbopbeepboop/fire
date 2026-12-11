@@ -1,5 +1,3 @@
-SPLIT: GIR_selfhost_worklist-part1, GIR_selfhost_worklist-part2, GIR_selfhost_worklist-part3, GIR_selfhost_worklist-part4, GIR_selfhost_worklist-part5, GIR_selfhost_worklist-part6, GIR_selfhost_worklist-part7, GIR_selfhost_worklist-part8, GIR_selfhost_worklist-part9, GIR_selfhost_worklist-part10
-
 # GIR self-hosted compiler: per-program worklist
 
 One line per failing class. Fix one, check it, delete the line. Delete this file when empty.

@@ -603,12 +603,6 @@ def _lower_StringLiteral(gen, node):
                     # repr() the ORIGINAL typed value, not the stringified
                     # one — _repr_value(et, ev) expects the raw value.
                     part_val = gen._repr_value(et, ev, expr_node)
-                    # The repr reads the operand and keeps nothing of it
-                    # (the result is a new string), so a fresh operand
-                    # (`f"{s[1:4]!r}"`) is released behind that read. A
-                    # repr that handed back the operand itself keeps it.
-                    if part_val != ev:
-                        ginf.free_fresh_read_operand(gen, expr_node, et, ev)
                 elif _conv == 'a':
                     # `!a` is CPython's ascii(): repr() with every non-ASCII
                     # code point escaped. Rendering the raw value through the
@@ -633,11 +627,6 @@ def _lower_StringLiteral(gen, node):
                         gen._emit_call('void', '', 'free',
                                        [('char *', _repr_val)])
                         gen._fresh_vals.discard(_repr_val)
-                    # The operand is read by the repr alone, exactly as on
-                    # the `!r` arm: a fresh one (`f"{s[1:4]!a}"`) is released
-                    # behind it, and a repr that is the operand keeps it.
-                    if _repr_val != ev:
-                        ginf.free_fresh_read_operand(gen, expr_node, et, ev)
                 else:
                     part_val = ''
                     if _spec and not _conv:
@@ -1213,27 +1202,10 @@ def _note_func_value(gen, word: str, name: str, ctype: str = None) -> None:
 
 
 def _lie_comptime_val(gen, name: str) -> tuple[str, str] | None:
-    """`name` bound in the current scope's comptime values: a bool as a bool literal, a string as its literal, an int as a constant, a float as a double literal, and None as a null word.
+    """`name` bound in the current scope's comptime values: a bool as a bool literal, a string as its literal, an int as a constant, and None as a null word.
 
     One arm of `_lower_IdentExpr`, which tests the condition and calls this."""
     _ct = gen._comptime_vals.get(name)
-    if isinstance(_ct, float):
-        # A comptime FLOAT binding (`comptime c_last = coeffs[n - 1]` in
-        # std.math.polynomial's `_horner_evaluate`, folded by
-        # `_gen_stmt_ComptimeVarStmt`): without this arm the read fell to
-        # the `/* ct param or undeclared */` placeholder 0 in `_lower_IdentExpr`
-        # even though the value WAS recorded — every Horner evaluation then
-        # ran with zero coefficients (`exp(1.0)` -> 2.0 through the polynomial
-        # route). bool is checked first below only because bool subclasses
-        # int, not float, so order vs. float does not matter.
-        _ftxt = repr(_ct)
-        if _ftxt == 'inf':
-            _ftxt = 'INFINITY'
-        elif _ftxt == '-inf':
-            _ftxt = '-INFINITY'
-        elif _ftxt == 'nan':
-            _ftxt = 'NAN'
-        return 'double', gen._new_val('double', _ftxt)
     if isinstance(_ct, bool):
         # `1`/`0`, not C's `true`/`false`: `_new_val` turns an integer literal
         # into the `(_Bool)` cast GIMPLE needs, while `true` is only an
@@ -2179,9 +2151,6 @@ def _lower_UnaryOp(gen, node) -> tuple[str, str]:
             # GIMPLE doesn't accept `!x`; cast-and-compare instead
             # (mirrors the existing _Bool branch below).
             cond = gen._ensure_bool_cond(ot, ov)
-            # `not <fresh>` keeps nothing but the bool: the operand temp's
-            # only consumer was the truthiness read just emitted.
-            ginf.free_fresh_read_operand(gen, node.operand, ot, ov)
             cond_i = gen._cast('int', f"{cond}")
             gen._binop_into(f"{t}", f"{cond_i}", '==', '0')
             return '_Bool', t
@@ -2413,12 +2382,7 @@ def _lower_TernaryExpr(gen, node) -> tuple[str, str]:
     # result type — and therefore the shared result temp's declared
     # type — can be fixed before either branch actually executes.
     ct, cv = gen.lower_expr(node.condition)
-    _cv0 = cv
     cv = gen._ensure_bool_cond(ct, cv)
-    # A ternary condition is a pure truthiness test (the arms below are
-    # separate basic blocks): a fresh condition temp is freed behind the
-    # read that tested it.
-    ginf.free_fresh_read_operand(gen, node.condition, ct, _cv0)
     res_type = gimple_ctypes.TypeLattice.join(gen._quick_type(node.then_val), gen._quick_type(node.else_val))
     # Two arms of different KINDS (a number beside a str) cannot share the C
     # type `join` picks: it picks one of them and coerces the other, so the
@@ -8055,16 +8019,6 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
     # box; see `valueinfo.FLAG_MAYBE_NONE`. Only the None question asks the
     # box -- the same word is a bare str pointer for every other reader.
     _maybe_none = gen._word_is_maybe_none(_other)
-    # A STRUCT-UNION word (`valueinfo.FLAG_STRUCT_UNION`, a callee whose
-    # returns mix unrelated struct pointers) is a raw pointer on its struct
-    # arms but the SHARED NONE BOX on its `None` arm -- `return None` from a
-    # word-returning callee emits `mojo_box_none()`, which is why the kind of
-    # this word is DYN. So the None question asks the box's kind like the
-    # MAYBE_NONE case; the plain word compare unboxed only the None LITERAL
-    # (to 0) and left the box pointer in place, answering "not None" and
-    # appending a spurious `None` element to the caller's node list
-    # (`gimple_parser_shaped_node_list_none_returns`).
-    _struct_union = gen._word_is_struct_union(_other)
     # An UNANNOTATED PARAMETER is a word of unknown kind by construction
     # (`_cur_untyped_params`), and a caller that passes `None` passes the
     # SHARED NONE BOX (every `None` argument lowering does: `collect(1,
@@ -8100,10 +8054,10 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
     # A float box answers 0 here, which is the right answer for a float.
     if (gimple_ctypes.TypeLattice.is_int_word(_other_t)
             and (gen._word_may_be_box(_other) or _mixed_none or _maybe_none
-                 or _none_default or _struct_union)
+                 or _none_default)
             and (not _ident or gen._word_is_tagged(_other)
                  or _for_tagged or _mixed_none or _maybe_none
-                 or _none_default or _struct_union)):
+                 or _none_default)):
         _is_none = gen._call_expr('int', 'mojo_word_is_none', [('int64_t', _other)])
         _cmp = '!= 0' if op in ('==', 'is') else '== 0'
         _t = gen._new_temp('_Bool')
@@ -10307,10 +10261,6 @@ def _lower_percent_format(gen, node: gimple_ctypes.BinaryOp, fmt_text: str) -> t
 
     arg_i = 0
     acc_val: str | None = None
-    # Whether `acc_val` is a value this lowering owns and nothing else names
-    # (a fresh operand, or the cat result built below). Only then may the
-    # next cat free it.
-    acc_fresh = False
     # Plain 4-way unpack, NOT `for part in parts: ... part[1]`/`part[2]` --
     # `_as_str(part[1])` alone was NOT sufficient: `part` here comes from
     # single-var for-loop iteration over a freshly-built `list[tuple]`,
@@ -10325,7 +10275,6 @@ def _lower_percent_format(gen, node: gimple_ctypes.BinaryOp, fmt_text: str) -> t
     # entries are normalized to 4-tuples (`'lit'` entries carry dummy
     # conv and dyn slots) so one uniform unpack shape covers both kinds.
     for kind, text_or_spec, conv, dyn in parts:
-        part_fresh = False
         if kind == 'lit':
             text = text_or_spec
             if not text:
@@ -10339,27 +10288,7 @@ def _lower_percent_format(gen, node: gimple_ctypes.BinaryOp, fmt_text: str) -> t
             et, ev = gen.lower_expr(_enode)
             arg_i += 1
             part_val = gen._format_percent_spec(full_spec, conv, et, ev, _enode, width_ints)
-            # A sprintf-rendered piece (every numeric conversion and the
-            # width forms of `%s`/`%r`/`%c`) is a buffer `_format_percent_spec`
-            # malloc'd and registered fresh there, so the cat that copies it
-            # releases it whatever the operand node's shape (`"%d!" % n`
-            # frees the buffer of a NAMED int; `%5s! % t` frees the buffer
-            # while `t` keeps its owner). This membership question is the one
-            # the f-string cat asks of its right part. Any other piece is the
-            # operand's own value (`%s` of a slice, a call result) or a render
-            # result (`%r`), freed by that cat only when
-            # `is_fresh_container_operand` says nothing else can reference it:
-            # a named or borrowed value is declined.
-            part_fresh = (_as_str(part_val) in gen._fresh_vals
-                          or ginf.is_fresh_container_operand(gen, _enode, part_val))
-        if acc_val is None:
-            acc_val, acc_fresh = part_val, part_fresh
-        else:
-            # The cat copies both pieces and keeps neither, so a fresh piece
-            # is dead once it returns. `_emit_str_cat` frees each one that is
-            # flagged, exactly as the `+` operator does for its operands.
-            acc_val = gen._emit_str_cat(acc_val, part_val, acc_fresh, part_fresh)
-            acc_fresh = True
+        acc_val = part_val if acc_val is None else gen._rt_call('char *', 'mojo_str_cat', [f"{acc_val}", f"{part_val}"])
     if acc_val is None:
         acc_val = gen._new_val('char *', gen._intern_string(''))
     return 'char *', acc_val
@@ -10788,63 +10717,33 @@ def _membership_container_type(gen, right_node) -> str | None:
 
 def _lower_in_range(gen, x_val: str, range_args: list,
                     negate: bool) -> tuple[str, str]:
-    """`x in range(...)` without building the range value.
-
-    The plain two-compare spelling is only sound when every operand is a
-    PROVEN plain int word (`_word_is_int_word`): a bound or needle that is
-    an unbounded int travels as an 'I' box, whose word is a heap address,
-    and comparing addresses answered membership by allocation luck
-    (`(2**100 + 2) in range(2**100, 2**100 + 5)` was False); a float needle
-    compared in double lost the exact conversion; and a three-argument
-    range answered False unconditionally. Everything outside the proven
-    spelling goes through the runtime's bounds-taking membership helpers
-    (`mojo_range_contains_words` / `_double_words`), which answer from the
-    same exact quotient a built lazy range does — step included — in
-    O(limbs), never by materializing the range."""
-    bounds = [gen.lower_expr(a) for a in range_args[:3]]
-    if not bounds:
-        bounds = [('int64_t', '0')]   # `range()`: no bounds to lower; the
-        # word path below answers False for the empty range (the arity
-        # error itself is the ordinary range() call's business).
-    if len(bounds) == 1:
-        start_v, stop_v, step_v = '0', bounds[0][1], '1'
-    elif len(bounds) == 2:
-        start_v, stop_v, step_v = bounds[0][1], bounds[1][1], '1'
-    else:
-        start_v, stop_v, step_v = bounds[0][1], bounds[1][1], bounds[2][1]
-    proven_plain = (len(bounds) < 3
-                    and gen._word_is_int_word(x_val)
-                    and all(gen._word_is_int_word(v) for _, v in bounds))
-    if proven_plain:
+    if len(range_args) == 1:
+        _, n_val = gen.lower_expr(range_args[0])
         t1 = gen._new_temp('_Bool')
         t2 = gen._new_temp('_Bool')
         t3 = gen._new_temp('_Bool')
-        gen._binop_into(t1, x_val, '>=', start_v)
-        gen._binop_into(t2, x_val, '<', stop_v)
+        gen._binop_into(t1, x_val, '>=', '0')
+        gen._binop_into(t2, x_val, '<', n_val)
         gen._binop_into(t3, t1, '&', t2)
-        if negate:
-            ti = gen._new_temp('int')
-            tn = gen._new_temp('_Bool')
-            build.assign(gen, f'{ti}', f'(int) {t3}')
-            gen._binop_into(tn, ti, '==', '0')
-            return '_Bool', tn
-        return '_Bool', t3
-    needle_t = gimple_ctypes.TypeLattice.is_double(
-        gimple_ctypes._var_of(gen, x_val)) or gimple_ctypes.TypeLattice.is_c_float(
-        gimple_ctypes._var_of(gen, x_val))
-    if needle_t:
-        res = gen._rt_call('int', 'mojo_range_contains_double_words',
-                           [gen._cast('int64_t', start_v),
-                            gen._cast('int64_t', stop_v),
-                            gen._cast('int64_t', step_v),
-                            gen._cast('double', x_val)])
+    elif len(range_args) == 2:
+        _, a_val = gen.lower_expr(range_args[0])
+        _, b_val = gen.lower_expr(range_args[1])
+        t1 = gen._new_temp('_Bool')
+        t2 = gen._new_temp('_Bool')
+        t3 = gen._new_temp('_Bool')
+        gen._binop_into(t1, x_val, '>=', a_val)
+        gen._binop_into(t2, x_val, '<', b_val)
+        gen._binop_into(t3, t1, '&', t2)
     else:
-        res = gen._rt_call('int', 'mojo_range_contains_words',
-                           [gen._cast('int64_t', start_v),
-                            gen._cast('int64_t', stop_v),
-                            gen._cast('int64_t', step_v),
-                            gen._cast('int64_t', x_val)])
-    return _in_question_result(gen, res, negate)
+        # Skip emitting comment to avoid GIMPLE global-passing issues
+        t3 = gen._new_val('_Bool', "0")
+    if negate:
+        ti = gen._new_temp('int')
+        tn = gen._new_temp('_Bool')
+        build.assign(gen, f'{ti}', f'(int) {t3}')
+        gen._binop_into(tn, ti, '==', '0')
+        return '_Bool', tn
+    return '_Bool', t3
 
 
 def _lower_in_impl(gen, node: gimple_ctypes.BinaryOp, negate: bool) -> tuple[str, str]:
@@ -10867,26 +10766,18 @@ def _lower_in_impl(gen, node: gimple_ctypes.BinaryOp, negate: bool) -> tuple[str
         xv = gen._cast(xt, xv)
     return gen._lower_in_impl_values(xt, xv, node.right, negate,
                                      x_is_none=gmp.is_none_needle(gen, node.left),
-                                     x_is_word=ginf.is_box_word_expr(gen, node.left, xv),
-                                     left_node=node.left)
+                                     x_is_word=ginf.is_box_word_expr(gen, node.left, xv))
 
 
 def _lower_in_impl_values(gen, xt: str, xv: str, right_node, negate: bool,
                           x_is_none: bool = False,
-                          x_is_word: bool = False,
-                          left_node=None) -> tuple[str, str]:
+                          x_is_word: bool = False) -> tuple[str, str]:
     """The rest of `in`/`not in` lowering, taking the already-lowered
     left operand (xt, xv) instead of re-lowering it from an AST node.
-    Split out of _lower_in_impl so the plain BinaryOp path and nothing else
-    lowers the test this way: a CompareChain link (`a in b < c`) calls
-    _lower_in_dispatch directly, because the previous link's right operand
-    is the next link's left and must not be freed under it.
-
-    `left_node` (the needle's AST node) is passed by the plain path only, so
-    both operands can be freed once the membership test has read them: the
-    test keeps neither (`s[1:4] in t`, `s in t[1:4]`, `x in [1, 2]`). A
-    fresh operand is freed by free_fresh_read_operand, which declines a name
-    or any value that is no longer in `_fresh_vals`."""
+    Split out of _lower_in_impl so a CompareChain link (`a in b < c`,
+    however rare) can reuse this without evaluating the shared operand
+    `a` (or, for a middle link, the previous link's right-hand operand)
+    a second time — see _lower_compare_chain."""
     if (isinstance(right_node, gimple_ctypes.CallExpr) and
             isinstance(right_node.func, gimple_ctypes.IdentExpr) and
             right_node.func.name == 'range'):
@@ -10897,17 +10788,19 @@ def _lower_in_impl_values(gen, xt: str, xv: str, right_node, negate: bool,
 
     rt, rv = gen.lower_expr(right_node)
     res = gen._lower_in_dispatch(xt, xv, rt, rv, negate, x_is_none=x_is_none,
-                                 x_is_word=x_is_word)
-    # The test has read both operands and its result is already in `res`, so
-    # a fresh operand is released here, after the read. A tuple literal lowers
-    # to a fresh heap list on every path and is never in `_fresh_vals`, so it
-    # is freed unconditionally.
+                                 x_is_word=x_is_word)    # `c in ('[', '(', '{')`, `k in {"a", "b"}`, `x in [1, 2]`: the container is
+    # built for this one membership test and no name can ever refer to it, yet
+    # it was never released -- three per character of every tokenizer scan.
+    # Free it once the test has read it. Only a display is treated this way (an
+    # identifier, field or call result names a container somebody else owns);
+    # a tuple literal lowers to a fresh heap list on every path.
     if isinstance(right_node, gimple_ctypes.TupleExpr) and gimple_ctypes.TypeLattice.is_list(rt):
         gen._rt_void('mojo_list_free', [rv])
-    else:
-        ginf.free_fresh_read_operand(gen, right_node, rt, rv)
-    if left_node is not None:
-        ginf.free_fresh_read_operand(gen, left_node, xt, xv)
+    elif (isinstance(right_node, (gimple_ctypes.ListExpr, gimple_ctypes.SetExpr,
+                                  gimple_ctypes.DictExpr))
+            and (gimple_ctypes.TypeLattice.is_set(rt) or gimple_ctypes.TypeLattice.is_dict(rt) or gimple_ctypes.TypeLattice.is_list(rt))
+            and rv in gen._fresh_vals):
+        gen._free_fresh_container(rv, rt)
     return res
 
 
@@ -11328,21 +11221,6 @@ def _lower_external_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     cname = ''
     if isinstance(_e0, gimple_ctypes.StringLiteral):
         cname = _as_str(_e0.value)
-    if not cname and _e0 is not None:
-        # A comptime-bound name (`comptime libm_name = 'expm1' + ...` then
-        # `_external_call_const[libm_name, ...](x)` — std.math's
-        # `_call_libm`): the name IS a compile-time string, recorded in
-        # `_comptime_vals` by the ComptimeVarStmt handler, so fold it the
-        # same way every other comptime read folds. Without this the call
-        # took the literal-only fallback below and answered 0, so
-        # `_call_libm['expm1']` returned 0.0 for every input (and `tanh`
-        # with it).
-        try:
-            _folded_name = gen._eval_const(_e0)
-        except Exception:
-            _folded_name = None
-        if isinstance(_folded_name, str):
-            cname = _folded_name
     if not cname:
         t = gen._new_temp('int')
         build.assign(gen, f'{t}', f'0', f'  /* external_call with non-literal name */')

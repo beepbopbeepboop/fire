@@ -1169,28 +1169,12 @@ def _make_codegen(arch: str, fmt: str, test_input,
                              dylib_exports=dylib_exports,
                              globals_base=gbase,
                              target_fmt=fmt,
-                             # The same two tables arm64 receives above, and
-                             # for the same reason: `import_aliases` is what
-                             # binds `from m import f as g` to `f`'s export,
-                             # and `extern_decls` is what lets a cross-module
-                             # call bind its arguments against the callee's
-                             # own declaration — keywords by name, defaults
-                             # materialized. Omitting both left every x86_64
-                             # cross-module call on the no-declaration path:
-                             # keywords dropped, then refused for the
-                             # defaulted gap the binder would have filled
-                             # (`subprocess.run([...], capture_output=True,
-                             # ...)` built on arm64 and was refused here).
-                             # `opt` rides along for the same parity.
-                             import_aliases=import_aliases,
-                             extern_decls=extern_decls,
                              # The FULL list, exactly as arm64 receives it: the
                              # stub materialises one argument per entry
                              # parameter, and a register it leaves alone holds
                              # the process' own value (x86-64 measured 66 for
                              # `twoparams`' second parameter).
                              entry_args=entry_args,
-                             opt=opt,
                              disable_stack_limit=disable_stack_limit)
     raise FormalBuildError(
         f"unknown arch {arch!r} (expected one of {', '.join(ARCHES)})")
@@ -22439,7 +22423,7 @@ def _runtime_library_for(ordered: list, arch: str, fmt: str):
 
     The tree-level figures live in one place and are checked against the live
     census by `test_runtime_header_scan.py` — `bugs/FORMAL_known_limits.md`
-    §3.1 for the word-shaped surface (1174 entry points, 575 of them word-shaped,
+    §3.1 for the word-shaped surface (1161 entry points, 564 of them word-shaped,
     measured over every header in `runtime/`).
     """
     named = _runtime_word_calls(ordered)
@@ -23915,18 +23899,6 @@ def compile_formal_dylib(source_paths: list, output: str = None,
         for local, pair in _import_aliases(
                 _module_statements(source_path)).items():
             library_aliases.setdefault(local, pair)
-    # The declarations of the libraries THIS library links, for the same
-    # reason the aliases above are handed over: a call from this library into
-    # a sibling (`mid` calling `leaf.base(1)`, where `b` defaults) binds its
-    # arguments against the callee's own parameter list only if the emitter
-    # can read it, and the executable path has always handed that table over
-    # (`compile_formal`, `_external_declarations(linked)`) while this library
-    # path did not — so such a call was refused on BOTH architectures for a
-    # default only the declaration carries, with the declaration's source
-    # sitting on disk in the linked manifest. Libraries with no readable
-    # source contribute nothing (`external_declarations` skips them), which
-    # keeps the no-declaration refusal for exactly the case it exists for.
-    library_extern_decls = _external_declarations(linked)
     # The library's struct declarations, MERGED and attributed, and both halves
     # are load-bearing.
     #
@@ -24409,8 +24381,7 @@ def compile_formal_dylib(source_paths: list, output: str = None,
         elf_deps = [os.path.basename(name) for name in dep_install]
         codegen = _make_codegen(arch, fmt, test_input, dylib_syms,
                                 dylib_exports=dylib_exports,
-                                import_aliases=library_aliases,
-                                extern_decls=library_extern_decls)
+                                import_aliases=library_aliases)
         try:
             code, info = codegen.compile(ordered, base_addr=elf.DYLIB_BASE,
                                          emit_startup=False,
@@ -24493,8 +24464,7 @@ def compile_formal_dylib(source_paths: list, output: str = None,
     # Emit object file first (handles relocations for system linker), then link
     codegen = _make_codegen(arch, fmt, test_input, dylib_syms,
                             dylib_exports=dylib_exports,
-                            import_aliases=library_aliases,
-                            extern_decls=library_extern_decls)
+                            import_aliases=library_aliases)
     _data = (linked_data_image("macho") if fmt == "macho" else b"")
     _seg_base = globals_base(fmt)
     _data_base = _seg_base
@@ -24585,7 +24555,6 @@ def compile_formal_dylib(source_paths: list, output: str = None,
                     arch, fmt, test_input, dylib_syms,
                     dylib_exports=dylib_exports,
                     import_aliases=library_aliases,
-                    extern_decls=library_extern_decls,
                     globals_base_override=_data_base)
                 obj_bytes, info, code = _codegen2.emit_object(
                     ordered,

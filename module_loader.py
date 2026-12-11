@@ -836,14 +836,6 @@ _HOST_SHIM_SOURCES = {
     # `max.gpu.host.info`, a sibling shim with its own basename.
     'std.gpu.host.info': os.path.join(HERE, 'runtime', 'host_shims',
                                       'std_gpu_host_info.mojo'),
-    # CPython's `contextlib` has no source in the Mojo stdlib checkout and
-    # the loader refuses bare non-`std` names, so compiled uses of it used
-    # to degrade to opaque stubs (and `AsyncExitStack()` in a coroutine body
-    # refused the module). The shim hand-ports the exit-stack family in the
-    # subset the compiler accepts; see the file's own docstring for scope.
-    # The interpreter never consults this table and keeps CPython's module.
-    'contextlib': os.path.join(HERE, 'runtime', 'host_shims',
-                               'contextlib.mojo'),
 }
 
 

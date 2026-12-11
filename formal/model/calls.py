@@ -411,24 +411,9 @@ def printf_none_argument_rewrite(name: str, args, is_none_value):
     text would otherwise be a raw word (`print`'s is `print_constant_text`'s).
     `%s` is the one conversion that RENDERS text, so a known-`None` operand
     there becomes the literal `None` — the same four characters CPython writes
-    for `"%s" % None`. A number conversion of the same operand is decided by
-    WHAT the `None` is, and the two answers are decided together here so the
-    two emitters cannot disagree about one call:
-
-      * the `None` SINGLETON — a module-level constant the substitution spelled
-        `None`, or a `None` literal — is the fold's definite word 0
-        (`NONE_WORD`), so a number conversion is the FOLD reaching the printf
-        argument exactly as it reaches an arithmetic operand and a struct-field
-        default: the operand is replaced by `IntLiteral(NONE_WORD)` and `%d`
-        prints 0. This is the gap `003053a3f` left and the later numeric
-        refusal over-captured — the word the source wrote (None, represented as
-        0) is not "a number nothing in the source wrote".
-      * a RETURN-LESS CALL or a LOCAL BINDING is `None` the build cannot
-        resolve to a word: the call's value is an absence (its epilogue wrote
-        no return register), and a local's slot may hold that leftover instead
-        of a stored 0. A number conversion of either is
-        `printf_none_conversion_refusal`'s — printing the leftover word would
-        be the silent number this whole reader exists to stop.
+    for `"%s" % None`. A number conversion of the same operand is
+    `printf_none_conversion_refusal`'s, and the two answers are decided
+    together here so the two emitters cannot disagree about one call.
 
     `is_none_value` is the caller's `ValueKinds.is_none_value` hook (the ONE
     reader of "this expression is statically `None`"), and it is tri-state —
@@ -460,17 +445,6 @@ def printf_none_argument_rewrite(name: str, args, is_none_value):
         if is_none_value(new_args[k]) is not True:
             continue
         if conv != "s":
-            if is_none_expression(new_args[k]):
-                # The `None` SINGLETON: the fold's definite word 0. Replace the
-                # operand with `IntLiteral(NONE_WORD)` so the number conversion
-                # prints the representation, the same fold that reaches an
-                # arithmetic operand and a struct-field default. The template is
-                # the operand itself, so the literal keeps the read site's
-                # line/col for any later diagnostic. A return-less call or a
-                # local binding is NOT the singleton and keeps the refusal.
-                new_args[k] = folded_literal_node(NONE_WORD, new_args[k])
-                changed = True
-                continue
             return (None, printf_none_conversion_refusal(name, conv))
         new_args[k] = F.StringLiteral(NONE_TEXT)
         changed = True

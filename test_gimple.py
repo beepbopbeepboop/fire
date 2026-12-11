@@ -1858,90 +1858,6 @@ def test_raises(name: str, mojo_src: str, expected_substr: str):
     _FAIL += 1
 
 
-def test_imports_raise(name: str, main_src: str, sibling_src: str,
-                       expected_substr: str):
-    """`test_raises` for a program whose decorator is IMPORTED: `main_src`
-    imports the sibling module `mod` (written next to it as `mod.py`), and the
-    inline do_imports compile must refuse it with `expected_substr`. The
-    sibling is what the refusal needs in hand, so `compile_to_gimple` runs with
-    do_imports=True on a real file, not on a source string."""
-    global _PASS, _FAIL
-    with tempfile.TemporaryDirectory() as td:
-        with open(os.path.join(td, 'mod.py'), 'w') as fh:
-            fh.write(sibling_src)
-        entry = os.path.join(td, 'main.py')
-        with open(entry, 'w') as fh:
-            fh.write(main_src)
-        try:
-            compile_to_gimple(main_src, do_imports=True, filename=entry)
-        except Exception as e:
-            if expected_substr in str(e):
-                print(f"PASS  {name}")
-                _PASS += 1
-            else:
-                print(f"FAIL  {name}: wrong error: {e}")
-                _FAIL += 1
-            return
-    print(f"FAIL  {name}: expected an exception containing {expected_substr!r}, "
-          f"compile_to_gimple succeeded instead")
-    _FAIL += 1
-
-
-def test_imports_compile(name: str, main_src: str, sibling_src: str):
-    """The do_imports compile of `main_src` with the sibling `mod.py` must
-    succeed: the negative control for `test_imports_raise`."""
-    global _PASS, _FAIL
-    with tempfile.TemporaryDirectory() as td:
-        with open(os.path.join(td, 'mod.py'), 'w') as fh:
-            fh.write(sibling_src)
-        entry = os.path.join(td, 'main.py')
-        with open(entry, 'w') as fh:
-            fh.write(main_src)
-        try:
-            compile_to_gimple(main_src, do_imports=True, filename=entry)
-        except Exception as e:
-            print(f"FAIL  {name}: compile refused a decorator it must keep: {e}")
-            _FAIL += 1
-            return
-    print(f"PASS  {name}")
-    _PASS += 1
-
-
-def test_mojoc_imports_raise(name: str, main_src: str, pkg_src: str,
-                             expected_substr: str):
-    """`test_imports_raise` for a decorator whose package reaches the compile
-    only as a precompiled `.mojoc` signature artifact (`fire.py precompile`).
-    The package's sources are written to a scratch dir, the artifact is written
-    next to `main.py` as `mod.mojoc`, and the sources are then DELETED, so the
-    refusal can only read the def from the artifact."""
-    global _PASS, _FAIL
-    import shutil
-    from mojo.middle import mojoc_artifact
-    with tempfile.TemporaryDirectory() as td:
-        pkg_dir = os.path.join(td, 'src', 'mod')
-        os.makedirs(pkg_dir)
-        with open(os.path.join(pkg_dir, '__init__.mojo'), 'w') as fh:
-            fh.write(pkg_src)
-        mojoc_artifact.write_artifact(pkg_dir, os.path.join(td, 'mod.mojoc'))
-        shutil.rmtree(os.path.join(td, 'src'))
-        entry = os.path.join(td, 'main.py')
-        with open(entry, 'w') as fh:
-            fh.write(main_src)
-        try:
-            compile_to_gimple(main_src, do_imports=True, filename=entry)
-        except Exception as e:
-            if expected_substr in str(e):
-                print(f"PASS  {name}")
-                _PASS += 1
-            else:
-                print(f"FAIL  {name}: wrong error: {e}")
-                _FAIL += 1
-            return
-    print(f"FAIL  {name}: expected an exception containing {expected_substr!r}, "
-          f"compile_to_gimple succeeded instead")
-    _FAIL += 1
-
-
 # ---------------------------------------------------------------------------
 # Test cases
 # ---------------------------------------------------------------------------
@@ -12447,119 +12363,6 @@ print(guarded(7))
         print(f"PASS  {name}")
         _PASS += 1
 
-    def test_decorator_from_an_imported_module_is_applied_at_runtime():
-        """A decorator that this module IMPORTS must still be applied.
-
-        Every spelling of the reference resolves to the same rebinding the
-        same-module case does: `from mod import twice`, `from mod import
-        twice as dbl`, `import mod` + `@mod.twice` (bare, factory and
-        stacked), and a dotted `import pkg.mod` + `@pkg.mod.twice`.
-
-        The module-attribute spellings were the silent half: `_gmi_is_
-        rebindable` looked a decorator up by its bare head, so `mod.twice`
-        matched neither the module scope nor `_gmi_imported_names`, the
-        decorator stayed on the `def`, and the binary called the UNDECORATED
-        body (`8` where CPython prints `16`). CPython is the oracle for each
-        case, so the expectation is the program's own answer.
-
-        The `from` spellings already rebound; they are here because the
-        imported-decorator fix had no regression test at all, which is how the
-        dotted sibling stayed broken."""
-        global _PASS, _FAIL
-        name = "decorator_from_an_imported_module_is_applied_at_runtime"
-        mod_src = '''\
-def twice(f):
-    def wrap(x):
-        return f(x) * 2
-    return wrap
-
-
-def scale(k):
-    def deco(f):
-        def wrap(x):
-            return f(x) * k
-        return wrap
-    return deco
-'''
-        cases = {
-            'from-import':
-                'from mod import twice\n\n@twice\ndef step(x):\n'
-                '    return x + 1\n\nprint(step(7))\n',
-            'aliased-from-import':
-                'from mod import twice as dbl\n\n@dbl\ndef step(x):\n'
-                '    return x + 1\n\nprint(step(7))\n',
-            'module-attribute':
-                'import mod\n\n@mod.twice\ndef step(x):\n'
-                '    return x + 1\n\nprint(step(7))\n',
-            'aliased-module-attribute':
-                'import mod as m\n\n@m.twice\ndef step(x):\n'
-                '    return x + 1\n\nprint(step(7))\n',
-            'module-attribute-factory':
-                'import mod\n\n@mod.scale(3)\ndef step(x):\n'
-                '    return x + 1\n\nprint(step(7))\n',
-            'module-attribute-stacked':
-                'import mod\n\n@mod.twice\n@mod.twice\ndef step(x):\n'
-                '    return x + 1\n\nprint(step(7))\n',
-            'dotted-module-import':
-                'import pkg.mod\n\n@pkg.mod.twice\ndef step(x):\n'
-                '    return x + 1\n\nprint(step(7))\n',
-        }
-        for label, src in cases.items():
-            # `import pkg.mod` binds the TOP-LEVEL package, so the module lives
-            # under `pkg/`; every other spelling imports the sibling `mod`.
-            if label == 'dotted-module-import':
-                files = {'main.py': src, 'pkg/__init__.py': '',
-                         'pkg/mod.py': mod_src}
-            else:
-                files = {'main.py': src, 'mod.py': mod_src}
-            with tempfile.TemporaryDirectory() as td:
-                for rel, body in files.items():
-                    fp = os.path.join(td, rel)
-                    os.makedirs(os.path.dirname(fp), exist_ok=True)
-                    with open(fp, 'w') as fh:
-                        fh.write(body)
-                entry = os.path.join(td, 'main.py')
-                # PYTHONPATH=td: running a script puts the SCRIPT'S directory
-                # on sys.path, and the dotted case's package is a sibling of
-                # it, exactly as the `p/p_main` tests note.
-                py = subprocess.run(
-                    [sys.executable, entry], capture_output=True, text=True,
-                    cwd=td, timeout=RUN_TIMEOUT_S,
-                    env=dict(os.environ, PYTHONPATH=td))
-                if py.returncode != 0 or not py.stdout:
-                    print(f"FAIL  {name} [{label}]: CPython on the same "
-                          f"program exited {py.returncode} printing "
-                          f"{py.stdout!r} ({py.stderr[:400]}) — the fixture is "
-                          f"wrong, not the compiler")
-                    _FAIL += 1
-                    return
-                c_src = gimple_codegen._run_pipeline(
-                    src, filename=entry, do_imports=True)[0]
-                c_file = os.path.join(td, 'case.c')
-                exe = os.path.join(td, 'case.exe')
-                with open(c_file, 'w') as fh:
-                    fh.write(c_src)
-                cc = subprocess.run(
-                    [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-                     os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
-                    capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S,
-                    cwd=td)
-                if cc.returncode != 0:
-                    print(f"FAIL  {name} [{label}]: gcc -fgimple failed:\n"
-                          f"{cc.stderr[:1200]}")
-                    _FAIL += 1
-                    return
-                run = subprocess.run([exe], capture_output=True, text=True,
-                                     timeout=RUN_TIMEOUT_S, cwd=td)
-                if run.stdout != py.stdout:
-                    print(f"FAIL  {name} [{label}]: compiled printed "
-                          f"{run.stdout!r}, CPython printed {py.stdout!r} — "
-                          f"the decorator was not applied")
-                    _FAIL += 1
-                    return
-        print(f"PASS  {name}")
-        _PASS += 1
-
     def test_print_of_a_closure_value_is_not_a_decimal_address():
         global _PASS, _FAIL
         name = "print_of_a_closure_value_is_not_a_decimal_address"
@@ -17154,7 +16957,6 @@ print(run('x/y.txt'))
     _run_isolated(lambda: test_print_of_a_closure_value_is_not_a_decimal_address(), 'test_print_of_a_closure_value_is_not_a_decimal_address (line 12725)')
     _run_isolated(lambda: test_decorator_rebinding_is_applied_at_runtime(), 'test_decorator_rebinding_is_applied_at_runtime')
     _run_isolated(lambda: test_decorator_in_a_compound_block_is_applied_at_runtime(), 'test_decorator_in_a_compound_block_is_applied_at_runtime')
-    _run_isolated(lambda: test_decorator_from_an_imported_module_is_applied_at_runtime(), 'test_decorator_from_an_imported_module_is_applied_at_runtime')
     _run_isolated(lambda: test_a_local_rebound_from_a_scalar_to_a_container_is_the_box(), 'test_a_local_rebound_from_a_scalar_to_a_container_is_the_box (line 12726)')
 
     # A `@deco def f` whose decorator returns a scalar rebinds `f` to a
@@ -17270,21 +17072,6 @@ def outer(n):
 
 print(outer(7))
 """, "returns int64_t (not callable)"), 'nested_scalar_decorator_rebind_is_refused')
-    # An IMPORTED decorator that returns a scalar is refused for the same
-    # reason the same-module one is: the rebind would make `step` a
-    # non-callable. The def lives in the sibling module, so the refusal reads
-    # it from the parsed module (see `_gmi_check_imported_scalar_rebinds`).
-    _imp_scalar_sib = 'def scalar(f):\n    return 99\n'
-    _run_isolated(lambda: test_imports_raise("imported_scalar_decorator_rebind_is_refused", "from mod import scalar\n\n@scalar\ndef step(x):\n    return x + 1\n\nprint(step(7))\n", _imp_scalar_sib, "returns int64_t (not callable)"), 'imported_scalar_decorator_rebind_is_refused')
-    _run_isolated(lambda: test_imports_raise("imported_module_attr_scalar_decorator_is_refused", "import mod\n\n@mod.scalar\ndef step(x):\n    return x + 1\n\nprint(step(7))\n", _imp_scalar_sib, "returns int64_t (not callable)"), 'imported_module_attr_scalar_decorator_is_refused')
-    _run_isolated(lambda: test_imports_raise("imported_aliased_scalar_decorator_factory_is_refused", "from mod import scale as s\n\n@s(3)\ndef step(x):\n    return x + 1\n\nprint(step(7))\n", 'def scale(k):\n    return 99\n', "returns int64_t (not callable)"), 'imported_aliased_scalar_decorator_factory_is_refused')
-    # An imported decorator that hands its argument back is the identity on
-    # the def and must still compile, pinning that the refusal is narrow.
-    _run_isolated(lambda: test_imports_compile("imported_pass_through_decorator_still_compiles", "from mod import ident\n\n@ident\ndef step(x):\n    return x + 1\n\nprint(step(7))\n", 'def ident(f):\n    return f\n'), 'imported_pass_through_decorator_still_compiles')
-    # The same refusal when the decorator's package reaches the compile only as
-    # a precompiled `.mojoc` artifact: its sources are deleted before the
-    # compile, so the def must come from the artifact's stored sources.
-    _run_isolated(lambda: test_mojoc_imports_raise("mojoc_imported_scalar_decorator_is_refused", "import mod\n\n@mod.scalar\ndef step(x):\n    return x + 1\n\nprint(step(7))\n", "def scalar(f):\n    return 99\n", "returns int64_t (not callable)"), 'mojoc_imported_scalar_decorator_is_refused')
     # A decorated def inside a MODULE-level block is refused when the decorator
     # returns a DIFFERENT callable: the block's rebinding would change what a
     # call site sees, and the compiled path could silently leave it undecorated.

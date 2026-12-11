@@ -71,14 +71,13 @@
     {
       "name": "haiku",
       "model": "claude-haiku-5-5",
-      "count": 16,
+      "count": 10,
       "kind": "claude",
       "recover_hours": 4.23,
       "class": "easy",
       "also": [
         "mid"
-      ],
-      "note": "Count 10 -> 16 on the owner's word, 2026-12-10 (\"we seem to be missing haiku models\"). The 2026-12-09 2 -> 10 stands; this is the same slot, one count up. The ban is keyed by MODEL (see doc/ORCHESTRATION.html): at 16 the workers spend the quota 16x faster, and one limit kill pauses ALL haiku capacity until its reset -- a new strike re-bans the whole slot for the slot's recover_hours (4.23) or the CLI's printed reset, whichever the limit line carries."
+      ]
     },
     {
       "name": "opencode-paid",

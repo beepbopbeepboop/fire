@@ -650,93 +650,6 @@ def test_keyword_arguments_cross_the_boundary(tmpdir, _):
         check(want in text, f"{want} missing from {text!r}")
 
 
-DOTTED_KEYWORD_PROG = """\
-import deflib
-
-
-def main(k):
-    printf("dotted-kw=%d@", deflib.need_two(1, b=77))
-    printf("dotted-default=%d@", deflib.need_two(1))
-    printf("dotted-kwdefault=%d@@", deflib.need_two(a=1))
-    return 0
-"""
-
-
-def test_a_dotted_keyword_call_fills_defaults_on_both_backends(tmpdir, _):
-    """`import deflib; deflib.need_two(1, b=77)` — the dotted spelling, both archs.
-
-    The bug this pins (the x86_64 cross-module defaulted-arguments refusal)
-    was filed on `subprocess.run([...], capture_output=True, timeout=120, ...)`: 
-    arm64 built it, x86_64 refused it with "1 argument(s) for 14
-    parameter(s), which subprocess published it as ..., and 'capture_output',
-    ... have a default that only the callee's DECLARATION carries". The
-    refusal text was the shared `extern_call_count_refusal`, which is
-    CORRECT for a callee whose declaration this image cannot read — but on
-    x86_64 the declaration was readable and never handed over:
-    `formal/build.py::_make_codegen` passed `import_aliases` and
-    `extern_decls` to the arm64 constructor and omitted both (and `opt`)
-    from the x86_64 one, even though `X86_64Codegen.__init__` accepts and
-    stores them and its `_callee_decl` reads them. So every cross-module
-    call on x86_64 took the no-declaration path: keywords dropped, then
-    refused for the defaulted gap the binder would have filled.
-
-    `need_two`'s default is 511, so a keyword bound to the wrong slot, a
-    dropped keyword, or a default read out of a stale register cannot
-    produce these three numbers by accident. Both architectures, because
-    the divergence IS the claim.
-    """
-    fresh_cas()
-    root = os.path.join(tmpdir, "dottedkw")
-    os.makedirs(root)
-    write_tree(root, {"deflib.mojo": DEF_LIB,
-                      "prog.mojo": DOTTED_KEYWORD_PROG})
-    for arch in ("arm64", "x86_64"):
-        _result, out = build(root, "prog.aout", arch=arch)
-        rc, text = run(out)
-        check(rc == 0 and text == "dotted-kw=77@dotted-default=511@"
-              "dotted-kwdefault=511@@",
-              f"{arch}: the dotted keyword/default call answered wrongly: "
-              f"exit {rc}, {text!r}")
-
-
-def test_a_library_calling_a_siblings_defaulted_function_fills_it(tmpdir, _):
-    """A LIBRARY that calls its linked sibling's defaulted function.
-
-    The same omission, one boundary deeper: `compile_formal` handed its
-    emitters the linked libraries' declarations, but `compile_formal_dylib`
-    handed them only the import aliases — so `mid` calling `leaf.base(1)`
-    (where `b` defaults to 511) was refused on BOTH architectures while
-    building `mid`:
-
-        call base(): 1 argument(s) for 2 parameter(s), which leaf published
-        it as `void base (int64_t, int64_t)`, and 'b' has a default that only
-        the callee's DECLARATION carries
-
-    …with `leaf`'s source on disk and named in its manifest. The executable
-    case above is the x86_64 half of that pattern; this is the library half,
-    and it is asserted on both architectures because the omission was.
-    `base` returns its second parameter, so 511 cannot arrive by accident.
-    """
-    fresh_cas()
-    root = os.path.join(tmpdir, "libdefault")
-    os.makedirs(root)
-    write_tree(root, {
-        "leaf.mojo": "def base(a, b=511):\n    return b\n",
-        "mid.mojo": "from leaf import base\n\n\n"
-                    "def marker(k):\n    return base(1)\n",
-        "prog.mojo": "from mid import marker\n\n\n"
-                     "def main(k):\n"
-                     "    printf(\"marker=%d@@\", marker(0))\n"
-                     "    return 0\n",
-    })
-    for arch in ("arm64", "x86_64"):
-        _result, out = build(root, "prog.aout", arch=arch)
-        rc, text = run(out)
-        check(rc == 0 and text == "marker=511@@",
-              f"{arch}: a library's call into its sibling's default answered "
-              f"wrongly: exit {rc}, {text!r}")
-
-
 def test_a_keyword_is_refused_by_name_across_the_boundary(tmpdir, _):
     """A keyword that names NO parameter is a `TypeError`, by name.
 
@@ -2253,12 +2166,12 @@ def test_a_try_around_another_modules_raiser_is_refused(tmpdir, _):
     os.makedirs(root)
     for label, prog, needle in (
             ("dotted", RAISER_PROG_DOTTED,
-             "the `try` body calls `raiser.boom(...)`, which can end the "
+             "the `try` body calls `raiser.boom(…)`, which can end the "
              "process"),
             ("from-import", RAISER_PROG_FROM,
-             "the `try` body calls `raiser.boom(...)`, which can end the process"),
+             "the `try` body calls `raiser.boom(…)`, which can end the process"),
             ("one hop", RAISER_PROG_LOCAL_HOP,
-             "the `try` body calls `helper(...)`, which can end the process")):
+             "the `try` body calls `helper(…)`, which can end the process")):
         write_tree(root, {"raiser.mojo": RAISER_LIB, "prog.mojo": prog})
         for arch in ("arm64", "x86_64"):
             result, _out = build(root, "prog.aout", expect_ok=False, arch=arch)
@@ -2295,7 +2208,7 @@ def test_a_try_around_another_modules_raiser_is_refused(tmpdir, _):
                       "prog.mojo": RAISER_PROG_METHOD})
     for arch in ("arm64", "x86_64"):
         result, _out = build(root, "prog.aout", expect_ok=False, arch=arch)
-        refuses(result, "the `try` body calls the method `get(...)`, which can "
+        refuses(result, "the `try` body calls the method `get(…)`, which can "
                         "end the process")
 
     # …and ITS control, which is the half that makes the method rule safe to
@@ -2345,10 +2258,6 @@ TESTS = [
      test_a_default_argument_crosses_the_boundary),
     ("a keyword argument binds a cross-module callee by name",
      test_keyword_arguments_cross_the_boundary),
-    ("a dotted keyword call fills defaults on both backends",
-     test_a_dotted_keyword_call_fills_defaults_on_both_backends),
-    ("a library calling a sibling's defaulted function fills it",
-     test_a_library_calling_a_siblings_defaulted_function_fills_it),
     ("a keyword naming no parameter is refused across the boundary",
      test_a_keyword_is_refused_by_name_across_the_boundary),
     ("a positional and a keyword on one parameter are refused",

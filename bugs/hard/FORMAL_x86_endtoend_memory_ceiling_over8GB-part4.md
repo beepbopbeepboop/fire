@@ -67,20 +67,6 @@ Part 4 is complete: both stems measured (wide_expr 7987 gap; list_literal_index
 (not PROVED under -M 8192), so the parent's Done-when (elaborate to
 completion) is not met.
 
-Correction (2026-12-10, part1 doc round 6): the wide_expr figure above
-measured the PRE-split text. Its run started 2026-12-10T10:23:11Z (`ran_at`
-11:57:13Z minus `wall_s` 5641.98), before either Decision B split commit
-(253aeeff2 10:42:13Z, 554be63ef 11:45:33Z), and the measuring tree
-(110db3d1a) carries no `CHAIN_BLOCK` — so the split text has never been
-measured and 7987 MB says nothing about it. `ran_at` could not catch this:
-it is stamped when the record is WRITTEN, not when the text is generated.
-The harness now records the text's `text_sha256` and
-`test_wide_expr_record_is_fresh` compares it against the current emission
-(red until the re-measurement is committed); details in
-`bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1.md`'s Status.
-The "does NOT fit" conclusion holds for the text measured; the current text
-needs its own measurement before part 1 can close.
-
 ## Done when
 
 Test: `test_formal_lean_proof_memory_ceiling.py` (existing; pure Python, loads

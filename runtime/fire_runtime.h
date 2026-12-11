@@ -2134,15 +2134,10 @@ void        mojo_raise_file_not_found(char *path);
  * missing key, matching real Python's `"...%(k)s..." % {}` behavior. */
 void        mojo_raise_key_error(char *key);
 /* The same KeyError for a missing STR key, with the message repr-quoted as
- * CPython's `str(KeyError(k))` is (`'x'`, `"it's"`), and `e.args` the key
- * unquoted. Use this, not mojo_raise_key_error, whenever the key is a str.
- * An INT key goes through mojo_raise_key_error_int and the None key through
- * mojo_raise_key_error_none, so their args hold the int / None themselves. The
- * bare mojo_raise_key_error is for a key whose spelling the caller made and
- * whose type it cannot name (a struct's type name). */
+ * CPython's `str(KeyError(k))` is (`'x'`, `"it's"`). Use this, not
+ * mojo_raise_key_error, whenever the key is a str; the bare form is for a
+ * key whose spelling the caller already made (an int, None). */
 void        mojo_raise_key_error_str(char *key);
-void        mojo_raise_key_error_int(int64_t key);
-void        mojo_raise_key_error_none(void);
 void        mojo_raise_name_error(char *name);
 /* Raises a real, catchable TypeError for calling something that is not
  * callable — the same mechanism as mojo_raise_attribute_error /
@@ -2715,20 +2710,6 @@ int64_t mojo_len(int obj);
 int64_t mojo_len_word(int64_t v);   /* len() of a word of unknown kind */
 void *mojo_range(int64_t start, int64_t stop);
 void *mojo_range3(int64_t start, int64_t stop, int64_t step);
-/* Lazy range VALUES: `mojo_range`/`mojo_range3` return one of these
- * (behind the same `void *`) when a bound is an unbounded int or the
- * element count does not fit int64_t, instead of a MojoList. The list
- * entry points (len/get/slice/...) recognize the record through
- * `mojo_is_lazy_range` and answer from it exactly; `mojo_range_len`
- * raises CPython's OverflowError when the count does not fit Py_ssize_t,
- * which is what stops a materialization before it builds anything. */
-void *mojo_range_lazy(int64_t start, int64_t stop, int64_t step);
-int64_t mojo_range_len(void *r);
-int64_t mojo_range_get(void *r, int64_t i);
-int mojo_is_lazy_range(int64_t w);
-char *mojo_range_repr(void *r);   /* fresh heap string; caller frees */
-int mojo_range_contains_words(int64_t start, int64_t stop, int64_t step, int64_t v);
-int mojo_range_contains_double_words(int64_t start, int64_t stop, int64_t step, double v);
 /* Counted range-for with an unbounded-int bound (emit_loops._gen_for_range):
  * decided once per loop entry, then the exact per-step helpers. */
 int mojo_range_is_big(int64_t start, int64_t stop, int64_t step);
@@ -3374,6 +3355,10 @@ char *mojo_regex_sub_fn(const ReNode *prog, const ReRange *ranges, const ReClass
                          char *(*callback)(void *, char *), void *env, char *src);
 char *mojo_regex_sub_str(const ReNode *prog, const ReRange *ranges, const ReClassInfo *classinfo,
                           int root, int ngroups, char *repl, char *src);
+
+/* Heap allocator for the formal backend — wrapper around libc malloc.
+ * Exported so the formal backend can allocate closure environments. */
+__attribute__((used)) void *heap_malloc(int64_t size);
 
 /* Heap allocator for the formal backend — wrapper around libc malloc.
  * Exported so the formal backend can allocate closure environments. */

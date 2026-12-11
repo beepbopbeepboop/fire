@@ -1,4 +1,4 @@
-"""The constraint IR of the whole-closure type solver (bugs/mid/GIR_type_solver.md, 2.2).
+"""The constraint IR of the whole-closure type solver (bugs/GIR_type_solver.md, 2.2).
 
 A function body is summarized as FLOWS, `term -> var`: the value of the term may
 reach the variable. Flows are flow-insensitive; statement order is ignored. The

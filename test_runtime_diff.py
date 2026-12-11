@@ -1253,88 +1253,6 @@ BUILTIN_PROGRAMS = {
             except Error as e:
                 print("caught")
     """),
-    # A caught KeyError's `args` is `(key,)` with the KEY itself, while `str(e)`
-    # is the key's repr. The compiled runtime built the one text for both, so
-    # `e.args` carried the quoted message: `("'k'",)` against `('k',)` in CPython
-    # and the interpreter, and `len(e.args[0])` was 3 instead of 1. An int key's
-    # args element is the int (`(7,)`), not its decimal text.
-    "keyerror_args_are_the_key": textwrap.dedent("""\
-        def main():
-            d = {"a": 1}
-            try:
-                print(d["k"])
-            except KeyError as e:
-                print(e)
-                print(e.args)
-                print(e.args[0])
-                print(len(e.args[0]))
-            di = {1: 2}
-            try:
-                print(di[7])
-            except KeyError as e:
-                print(e)
-                print(e.args)
-            try:
-                print(d["it's"])
-            except KeyError as e:
-                print(str(e))
-                print(e.args)
-            s = {1, 2}
-            try:
-                s.remove(7)
-            except KeyError as e:
-                print(e.args)
-            b = {b"x": 1}
-            try:
-                print(b[b"y"])
-            except KeyError as e:
-                print(e.args)
-    """),
-    # `except ... as e` binds the MESSAGE TEXT in both engines: the compiled
-    # path has bound the registered message `char *` (args list in a header
-    # before it) since 87ab6cfbf, and every consumer (`print`/`str`/f-string,
-    # `len`, concatenation, string methods, a `List[String]` element read,
-    # `e.args`, `e.value`) is built on that representation. The interpreter
-    # bound the raised exception OBJECT instead, so `len(e)`, `e + "|"`,
-    # `e.upper()` and the append-then-read below raised TypeError under
-    # `fire.py run` while printing fine compiled. Both engines now bind the
-    # text (the interpreter binds a str carrying the exception's `.args` /
-    # `.value` / re-raise identity), so they agree. Deliberately NOT in
-    # CPYTHON_COMPARABLE: CPython binds the instance and `len(e)` raises
-    # there — this dialect's compiled semantics are the pinned ones, and
-    # this case exists to stop the two FIRE engines drifting apart again.
-    "except_as_binding_is_message_text": textwrap.dedent("""\
-        def boom(n: Int) raises:
-            raise Error("zero")
-
-        def g(kept: List[String]):
-            try:
-                boom(0)
-            except Error as e:
-                kept.append(e)
-
-        def main():
-            var kept: List[String] = []
-            g(kept)
-            g(kept)
-            print(kept[0] + "|" + kept[1])
-            try:
-                boom(0)
-            except Error as e:
-                print(e)
-                print(len(e))
-                print(e + "|")
-                print(str(e))
-                print(e.args)
-                print(e == "zero")
-                print(isinstance(e, str))
-                print(e.upper())
-            try:
-                raise StopIteration(5)
-            except StopIteration as e:
-                print(e.value)
-                print(str(e))
-    """),
     "generator_simple": textwrap.dedent("""\
         def gen():
             yield 1
@@ -2001,13 +1919,6 @@ BUILTIN_PROGRAMS = {
                 print(int(float("nan")))
             except ValueError:
                 print("nan ValueError")
-            r = range(2 ** 100)
-            print(r[0], r[1])
-            print(range(2 ** 100, 2 ** 100 + 5)[0])
-            try:
-                list(range(2 ** 100))
-            except OverflowError:
-                print("materialize OverflowError")
     """),
 }
 
@@ -2024,9 +1935,6 @@ BUILTIN_PROGRAMS = {
 CPYTHON_COMPARABLE = {
     "minimal_main", "function_def", "method_call_result",
     "dict_get_none_guard",
-    # `KeyError.args` is `(key,)` and `str(e)` is repr(key) in CPython; this
-    # row is the witness that the compiled path spells both as CPython does.
-    "keyerror_args_are_the_key",
     # Integer overflow is unbounded on all three (the interpreter's int64
     # wrap was removed — fixed 2026-12-06, pinned by the int_overflow rows
     # in test_interp_oracle / test_runtime_diff); this row is the witness
@@ -2040,9 +1948,8 @@ CPYTHON_COMPARABLE = {
     # int/float rows, stability): plain Python, so CPython witnesses all
     # three engines getting it right, not merely agreeing.
     "bignum_list_ordering",
-    # chr's bound check, int(float)'s exact bignum answer and the lazy bignum
-    # range (r[0]/r[1] answer, list(range(2**100)) refuses): plain Python, so
-    # CPython witnesses that the compiled path is RIGHT and not merely
+    # chr's bound check and int(float)'s exact bignum answer: plain Python,
+    # so CPython witnesses that the compiled path is RIGHT and not merely
     # agreeing with the interpreter.
     "bignum_coercion_sites",
     # Int-key spelling in a repr: both engines and CPython agree on these shapes.

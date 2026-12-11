@@ -2965,13 +2965,6 @@ def param_boxed_names(gen, func, func_key: str = None,
                 _conf = untyped_param_mixed_kinds(gen, _pn, body)
             except Exception:
                 _conf = None
-        elif _pn in (getattr(func, '_mojo_dynamic_params', None) or ()):
-            # A DYNAMIC-word parameter of a moved generator (`coro._lower_
-            # escaping_generators` stamps these): the caller must keep the box a
-            # bool or str capture arrives in, or `mojo_unbox_plain` flattens a
-            # `False` to the integer 0 before the callee can print it.
-            out.add(_pn)
-            continue
         else:
             try:
                 _ann_ct = gen._resolve_type(_ann)

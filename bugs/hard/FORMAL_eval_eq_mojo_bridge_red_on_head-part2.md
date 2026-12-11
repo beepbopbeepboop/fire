@@ -1,5 +1,3 @@
-SPLIT: FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1, FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2, FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part3
-
 # FORMAL_eval_eq_mojo_bridge_red_on_head-part2: Compositional universal walk over the block sequence in `_gen_universal_e2e_cfg`
 
 ## Goal
@@ -1635,11 +1633,9 @@ from the branch's 10-13, because master used "round 10" for that LAND).
 - `test_formal_call_proof_gen.py`: `TestTheBranchFlagLemmaIsTheBranchOwns`'
   `_fact_lines`/`_proof_lines` readers, so a cited `hcond` is judged by the
   fact's own closer text (the citation round 10 landed).
-- The `%d`-of-a-module-constant-`None` refusal (filed on the branch,
-  re-verified still red here: `test_formal_run.py
-  none_module_constant_is_the_word_zero` => `PASS=108 FAIL=1`; now FIXED —
-  the module-constant `None` folds to the word 0 at the printf argument, and
-  its bug doc was deleted by that fix).
+- `bugs/CODEGEN_none_module_constant_printf_d_conversion_refused.md` (filed on
+  the branch, re-verified still red here: `test_formal_run.py
+  none_module_constant_is_the_word_zero` => `PASS=108 FAIL=1`).
 
 ### Merged against master's 2026-12-08..10 drift (three conflicts)
 

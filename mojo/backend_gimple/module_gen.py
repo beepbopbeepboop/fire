@@ -110,7 +110,7 @@ import mojo.backend_gimple.cpp_async as _gca
 import mojo.backend_gimple.emit_metal as _gmi_emit_metal
 import mojo.backend_gimple.emit_nvidia as _gmi_emit_nvidia
 import mojo.middle.funcs_shared as funcs_shared
-from mojo.middle.calls_shared import _callable_value_symbol, _variadic_param_shape
+from mojo.middle.calls_shared import _callable_value_symbol
 import mojo.middle.itcursor as itc
 from mojo.middle.funcs_shared import param_default_pairs
 from mojo.middle.funcs_shared import _upgrade_home_struct_params, _upgrade_home_struct_return
@@ -3673,8 +3673,6 @@ def _emit_reflection_dispatch(self, parts):
                "     function body. */\n"
                "  if (val == 0) return strdup(\"None\");\n"
                "  if (val > 65536) {\n"
-               "    if (mojo_is_lazy_range(val))\n"
-               "      return mojo_range_repr((void *)(intptr_t)val);\n"
                "    if (mojo_is_registered_list(val))\n"
                "      return _mojo_repr_list((MojoList *)(intptr_t)val);\n"
                "    if (mojo_is_registered_dict(val))\n"
@@ -3759,11 +3757,6 @@ def _emit_reflection_dispatch(self, parts):
                "     runtime's kinds walker would print it as a decimal. Such a\n"
                "     row is walked here, slot by slot: 'o' slots by the generic\n"
                "     repr, every other described slot by its kind. */\n"
-                              "  /* A lazy range value reprs as `range(start, stop[, step])`,\n"
-               "     never as the materialized list the walker below builds\n"
-               "     from its len/get pair. */\n"
-               "  if (lst && mojo_is_lazy_range((int64_t)(intptr_t)lst))\n"
-               "    return mojo_range_repr(lst);\n"
                "  const char *_kinds = mojo_list_get_kinds(lst);\n"
                "  if (_kinds && !strchr(_kinds, 'o'))\n"
                "    return mojo_repr_list_kinds(lst, 0);\n"
@@ -5769,73 +5762,15 @@ def _subst_ident_tree(node, mapping: dict):
 _GMI_NONCALLABLE_DECORATOR_RET = frozenset({'int64_t', 'double', '_Bool', 'char *'})
 
 
-def _gmi_name_path(expr):
-    """The dotted-name parts an IdentExpr/MemberExpr chain spells, or None.
-
-    `mod.twice` is `MemberExpr(IdentExpr('mod'), 'twice')` and answers
-    `['mod', 'twice']`; a bare `twice` answers `['twice']`; anything that is
-    not a plain attribute chain (`mod[0].deco`, `get_mod().deco`) answers
-    None, because no name-keyed table can answer for it."""
-    _parts = []
-    while isinstance(expr, MemberExpr):
-        _member = _as_str(expr.member)
-        if not _member:
-            return None
-        _parts.append(_member)
-        expr = expr.obj
-    if not isinstance(expr, IdentExpr):
-        return None
-    _root = _as_str(expr.name)
-    if not _root:
-        return None
-    _parts.append(_root)
-    _parts.reverse()
-    return _parts
-
-
-def _gmi_decorator_path(dec):
-    """The dotted-name parts a decorator spelling resolves to, or None.
-
-    `@deco` is stored as the bare string `"deco"` and `@mod.deco` as the bare
-    string `"mod.deco"`; `@deco(x)` as a CallExpr whose callee is the
-    IdentExpr `deco`, and `@mod.deco(x)` as a CallExpr over a MemberExpr."""
-    if isinstance(dec, str):
-        _parts = [p for p in dec.split('.') if p]
-        return _parts or None
-    if isinstance(dec, CallExpr):
-        return _gmi_name_path(dec.func)
-    return None
-
-
 def _gmi_decorator_head(dec):
-    """The name a decorator resolves to, or None when it is not a bare-name,
-    dotted-name or factory-call spelling. For a dotted decorator the answer is
-    the dotted name (`@mod.deco` -> `"mod.deco"`), which is what the
-    same-module scope lookup needs to MISS: a local `deco` is not `mod.deco`."""
-    _parts = _gmi_decorator_path(dec)
-    return '.'.join(_parts) if _parts else None
-
-
-def _gmi_decorator_root(dec):
-    """The first component of the decorator's dotted name (`mod` for
-    `@mod.deco`), or None. It is the name the import statement binds."""
-    _parts = _gmi_decorator_path(dec)
-    return _parts[0] if _parts else None
-
-
-def _gmi_name_expr(dotted: str, line: int, col: int):
-    """The IdentExpr/MemberExpr `dotted` spells: `mod.twice` ->
-    `MemberExpr(IdentExpr('mod'), 'twice')`.
-
-    A dotted decorator is stored as the bare STRING `"mod.deco"`, so the
-    rebinding statement has to rebuild the attribute access; an
-    `IdentExpr("mod.deco")` would name a local variable with a dot in it and
-    lower to an unresolved symbol."""
-    _parts = [p for p in dotted.split('.') if p]
-    _node = IdentExpr(_parts[0], line=line, col=col)
-    for _p in _parts[1:]:
-        _node = MemberExpr(obj=_node, member=_p, line=line, col=col)
-    return _node
+    """The name a decorator resolves to, or None when it is not a bare-name or
+    factory-call spelling. `@deco` is stored as the bare string `"deco"`;
+    `@deco(x)` as a CallExpr whose callee is the IdentExpr `deco`."""
+    if isinstance(dec, str):
+        return dec
+    if isinstance(dec, CallExpr) and isinstance(dec.func, IdentExpr):
+        return dec.func.name
+    return None
 
 
 def _gmh_attr_only_identity_param(fn) -> str:
@@ -5995,8 +5930,7 @@ def _gmi_decorator_pass(self, stmts: list, outer_defs: dict, at_module: bool) ->
 
 
 def _gmi_is_rebindable(gen, dec, scope: dict, def_name: str) -> bool:
-    _parts = _gmi_decorator_path(dec)
-    _head = '.'.join(_parts) if _parts else None
+    _head = _gmi_decorator_head(dec)
     if _head is None or _head == def_name:
         return False
     _ANNOTATION_DECORATORS = frozenset({
@@ -6009,16 +5943,7 @@ def _gmi_is_rebindable(gen, dec, scope: dict, def_name: str) -> bool:
         return False
     if _head in scope:
         return True
-    _imported = getattr(gen, '_gmi_imported_names', set())
-    if _head in _imported:
-        return True
-    # `@mod.deco` — a decorator reached THROUGH an imported module. `deco` is
-    # not a name this module imported, but `mod` is, and the decoration is a
-    # module-qualified call `mod.deco(f)`, which the call machinery already
-    # resolves for any other `mod.deco(...)` call site. Before this, the dotted
-    # spelling was not rebindable and the decorator was silently left on the
-    # def, so the binary called the UNDECORATED function.
-    if len(_parts) > 1 and _parts[0] in _imported:
+    if _head in getattr(gen, '_gmi_imported_names', set()):
         return True
     return False
 
@@ -6153,12 +6078,6 @@ def _gmi_rebind_stmt(self, s, scope: dict, at_module: bool) -> list:
         else:
             _rb_kept.append(_rb_dec)
     if _rb_applied:
-        # A decorator that names no def in scope is an imported one. Its def
-        # is not here, so the scalar-return check runs once the imported
-        # module is parsed (`_gmi_check_imported_scalar_rebinds`).
-        for _rb_dec in _rb_applied:
-            if _gmi_decorator_head(_rb_dec) not in scope:
-                self._gmi_imported_rebinds.append((_rb_dec, s))
         # The undecorated body keeps the annotation decorators and takes a
         # suffixed name, so it cannot be mistaken for the rebound name.
         _rb_head = copy.copy(s)
@@ -6175,12 +6094,12 @@ def _gmi_rebind_stmt(self, s, scope: dict, at_module: bool) -> list:
         # Innermost-first: `@a @b def f` is `f = a(b(f_undecorated))`.
         _rb_value = IdentExpr(_rb_head.name, line=s.line, col=s.col)
         for _rb_dec in reversed(_rb_applied):
-            _rb_callee = _gmi_name_expr(_rb_dec, s.line, s.col) if isinstance(_rb_dec, str) else _rb_dec
+            _rb_callee = IdentExpr(_rb_dec, line=s.line, col=s.col) if isinstance(_rb_dec, str) else _rb_dec
             _rb_value = CallExpr(func=_rb_callee, args=[_rb_value], line=s.line, col=s.col)
         # Imported decorators return closures typed as MojoBoundMethod *;
         # store the result as the int64_t function value the global holds.
         _rb_imported_applied = any(
-            _gmi_decorator_root(d) in getattr(self, '_gmi_imported_names', set())
+            (d if isinstance(d, str) else _gmi_decorator_head(d)) in getattr(self, '_gmi_imported_names', set())
             for d in _rb_applied)
         if _rb_imported_applied:
             _rb_value = gimple_ctypes.CastExpr('int64_t', _rb_value, line=s.line, col=s.col)
@@ -6215,10 +6134,10 @@ def _gmi_refuse_scalar_decorator_rebind(self, stmts: list, scope: dict) -> None:
       every function uses, so no second notion of "scalar" is introduced.
     - An identity or pass-through decorator (`return f`) is not refused: it
       rebinds `f` to the same object, and the undecorated answer is correct.
-    - An IMPORTED decorator has no def in this scope. It is recorded by
-      `_gmi_decorator_pass` and judged by `_gmi_check_imported_scalar_rebinds`
-      once the imported module's statements are known.
+    - An imported decorator is not inspected here. It is unrefused, not
+      proven correct; the doc's remaining work covers it.
     """
+    _rd_defs = scope
     for _rd_fn in (_rs for _rs in (stmts or []) if isinstance(_rs, FunctionDef)):
         for _rd_dec in (getattr(_rd_fn, 'decorators', None) or []):
             # `@deco` is stored as the bare name; `@deco(x)` as a CallExpr
@@ -6228,7 +6147,8 @@ def _gmi_refuse_scalar_decorator_rebind(self, stmts: list, scope: dict) -> None:
             _rd_name = _gmi_decorator_head(_rd_dec)
             if _rd_name is None:
                 continue
-            _rd_target = scope.get(_rd_name)
+            _rd_shown = _rd_dec if isinstance(_rd_dec, str) else f"{_rd_name}(...)"
+            _rd_target = _rd_defs.get(_rd_name)
             if _rd_target is None or _rd_target is _rd_fn:
                 continue
             # `scope` holds StructDefs too (a class is a callable decorator),
@@ -6238,140 +6158,65 @@ def _gmi_refuse_scalar_decorator_rebind(self, stmts: list, scope: dict) -> None:
             # the scalar-rebind refusal cannot apply to it.
             if not isinstance(_rd_target, FunctionDef):
                 continue
-            _gmi_check_scalar_rebind(self, _rd_fn, _rd_dec, _rd_target, scope, stmts)
-
-
-def _gmi_check_scalar_rebind(self, _rd_fn, _rd_dec, _rd_target, scope: dict, stmts: list) -> None:
-    """Refuse `_rd_fn` if its decorator `_rd_dec`, whose def is `_rd_target`,
-    returns a scalar. Shared by the same-module check and the imported one,
-    so both spellings get one verdict.
-
-    `scope` holds the defs a decorator's own callables may name (the
-    decorator's module); `stmts` is that module's statement list, read for
-    its StructDef names."""
-    _rd_defs = scope
-    _rd_ret = self._infer_return_type(_rd_target.body, _rd_target)
-    if _rd_ret not in _GMI_NONCALLABLE_DECORATOR_RET:
-        return
-    _rd_shown = _rd_dec if isinstance(_rd_dec, str) else f"{_gmi_decorator_head(_rd_dec)}(...)"
-    # An untyped parameter infers as int64_t, so `return f` looks
-    # scalar too. A decorator that hands its own parameter back is
-    # the identity on `f`, and its undecorated answer IS correct. A
-    # factory's argument is not the decorated function, so for a
-    # factory any of its parameters may be the callable that comes
-    # back (`@wrap(helper)` with `return g`): it is exempt for all of
-    # them, and that case is unrefused rather than proven correct.
-    # A decorator that returns a `def` (its own nested `wrap`, or a
-    # module-level one) is a callable, so `_infer_return_type` (which
-    # types a bare def name as int64_t) must not be taken at its word.
-    if isinstance(_rd_dec, CallExpr):
-        _rd_params = {_rp[0] for _rp in (_rd_target.params or [])}
-    else:
-        _rd_params = {_rd_target.params[0][0]} if _rd_target.params else set()
-    _rd_callables = _rd_params | set(_rd_defs) | {
-        _rn.name for _rn in _walk_ast(_rd_target)
-        if isinstance(_rn, FunctionDef)} | {
-        _rn.name for _rn in _walk_ast(_rd_target)
-        if isinstance(_rn, StructDef)}
-    # Also include any StructDef names in scope (classes are callable)
-    for _sname, _sdef in (scope or {}).items():
-        if isinstance(_sdef, StructDef):
-            _rd_callables.add(_sname)
-    for _s in (stmts or []):
-        if isinstance(_s, StructDef):
-            _rd_callables.add(_s.name)
-    _exempt = False
-    for _rd_n in _walk_ast(_rd_target):
-        if isinstance(_rd_n, ReturnStmt):
-            if isinstance(_rd_n.value, IdentExpr) and _rd_n.value.name in _rd_callables:
-                _exempt = True
-                break
-            # Returning a call to a class/constructor is callable
-            if isinstance(_rd_n.value, CallExpr):
-                if isinstance(_rd_n.value.func, IdentExpr) and _rd_n.value.func.name in _rd_callables:
-                    _exempt = True
-                    break
-                # Could also be calling a method etc, be permissive for common patterns
-    # Also be permissive if decorator returns a CallExpr to any name that
-    # is a struct in the module scope we can find
-    if not _exempt:
-        for _rd_n in _walk_ast(_rd_target):
-            if isinstance(_rd_n, ReturnStmt) and isinstance(_rd_n.value, CallExpr):
-                if isinstance(_rd_n.value.func, IdentExpr):
-                    _fn = _rd_n.value.func.name
-                    # Check if it's a struct anywhere in scope
-                    if _fn in scope and isinstance(scope[_fn], StructDef):
+            _rd_ret = self._infer_return_type(_rd_target.body, _rd_target)
+            if _rd_ret not in _GMI_NONCALLABLE_DECORATOR_RET:
+                continue
+            # An untyped parameter infers as int64_t, so `return f` looks
+            # scalar too. A decorator that hands its own parameter back is
+            # the identity on `f`, and its undecorated answer IS correct. A
+            # factory's argument is not the decorated function, so for a
+            # factory any of its parameters may be the callable that comes
+            # back (`@wrap(helper)` with `return g`): it is exempt for all of
+            # them, and that case is unrefused rather than proven correct.
+            # A decorator that returns a `def` (its own nested `wrap`, or a
+            # module-level one) is a callable, so `_infer_return_type` (which
+            # types a bare def name as int64_t) must not be taken at its word.
+            if isinstance(_rd_dec, CallExpr):
+                _rd_params = {_rp[0] for _rp in (_rd_target.params or [])}
+            else:
+                _rd_params = {_rd_target.params[0][0]} if _rd_target.params else set()
+            _rd_callables = _rd_params | set(_rd_defs) | {
+                _rn.name for _rn in _walk_ast(_rd_target)
+                if isinstance(_rn, FunctionDef)} | {
+                _rn.name for _rn in _walk_ast(_rd_target)
+                if isinstance(_rn, StructDef)}
+            # Also include any StructDef names in scope (classes are callable)
+            for _sname, _sdef in (scope or {}).items():
+                if isinstance(_sdef, StructDef):
+                    _rd_callables.add(_sname)
+            for _s in (stmts or []):
+                if isinstance(_s, StructDef):
+                    _rd_callables.add(_s.name)
+            _exempt = False
+            for _rd_n in _walk_ast(_rd_target):
+                if isinstance(_rd_n, ReturnStmt):
+                    if isinstance(_rd_n.value, IdentExpr) and _rd_n.value.name in _rd_callables:
                         _exempt = True
                         break
-    if not _exempt:
-        raise RuntimeError(
-            f"decorator {_rd_shown!r} on {_rd_fn.name!r} returns {_rd_ret} "
-            f"(not callable), so {_rd_fn.name!r} is rebound to a scalar, and "
-            f"calling it would raise TypeError (CPython: 'int' object is not "
-            f"callable); the compiled path cannot carry that rebinding")
-
-
-def _gmi_imported_decorator_ref(dec, stmts: list):
-    """`(module, symbol)` the decorator spelling `dec` names through an import
-    in this module, or None when it names no import.
-
-    `@deco` after `from mod import deco [as x]` (`@x`), `@mod.deco` after
-    `import mod` (or `import mod as m`, `@m.deco`), `@pkg.mod.deco` after
-    `import pkg.mod`. A factory `@deco(x)` is judged by its callee, as
-    everywhere else. Imports are read at any depth, the same over-approximation
-    `_gmi_imported_names` makes."""
-    _parts = _gmi_decorator_path(dec)
-    if not _parts:
-        return None
-    _from_names = {}
-    _modules = []
-    for _ir_s in _walk_ast(stmts or []):
-        if isinstance(_ir_s, FromImportStmt) and not getattr(_ir_s, 'wildcard', False):
-            for _ir_nm in (getattr(_ir_s, 'name_alias_strs', None) or []):
-                _ir_orig = gimple_ctypes._fi_name(_ir_nm)
-                _ir_alias = gimple_ctypes._fi_alias(_ir_nm)
-                _from_names[_ir_alias if _ir_alias else _ir_orig] = (_ir_s.module, _ir_orig)
-        elif isinstance(_ir_s, ImportStmt):
-            for _ir_pair in gimple_ctypes._import_targets(_ir_s):
-                _modules.append(_ir_pair)
-    if len(_parts) == 1:
-        return _from_names.get(_parts[0])
-    for _ir_mod, _ir_alias in _modules:
-        _mod_parts = [_ir_p for _ir_p in _ir_mod.split('.') if _ir_p]
-        if _ir_alias:
-            if _parts[0] != _ir_alias:
-                continue
-            _rest = _parts[1:]
-        else:
-            if _parts[:len(_mod_parts)] != _mod_parts:
-                continue
-            _rest = _parts[len(_mod_parts):]
-        if len(_rest) == 1:
-            return (_ir_mod, _rest[0])
-    return None
-
-
-def _gmi_check_imported_scalar_rebinds(self, stmts: list) -> None:
-    """Refuse each IMPORTED decorator rebind whose decorator returns a scalar.
-
-    `_gmi_decorator_pass` recorded every decorator it rebound that names no
-    def in this module. Its def lives in the imported module, which is in
-    `_imported_module_stmts` either because the inline closure parsed its
-    source or because it is a precompiled `.mojoc` whose stored sources were
-    re-parsed (`_record_mojoc_def_stmts`). A decorator whose module has no
-    statements in that map is left unrefused."""
-    for _ir_dec, _ir_fn in (self._gmi_imported_rebinds or []):
-        _ir_ref = _gmi_imported_decorator_ref(_ir_dec, stmts)
-        if _ir_ref is None:
-            continue
-        _ir_mod_stmts = self._imported_module_stmts.get(_ir_ref[0])
-        if not _ir_mod_stmts:
-            continue
-        _ir_scope = {_ir_d.name: _ir_d for _ir_d in _gmi_scope_defs(_ir_mod_stmts)}
-        _ir_target = _ir_scope.get(_ir_ref[1])
-        if not isinstance(_ir_target, FunctionDef):
-            continue
-        _gmi_check_scalar_rebind(self, _ir_fn, _ir_dec, _ir_target, _ir_scope, _ir_mod_stmts)
+                    # Returning a call to a class/constructor is callable
+                    if isinstance(_rd_n.value, CallExpr):
+                        if isinstance(_rd_n.value.func, IdentExpr) and _rd_n.value.func.name in _rd_callables:
+                            _exempt = True
+                            break
+                        # Could also be calling a method etc, be permissive for common patterns
+            # Also be permissive if decorator returns a CallExpr to any name that
+            # is a struct in the module scope we can find
+            if not _exempt:
+                for _rd_n in _walk_ast(_rd_target):
+                    if isinstance(_rd_n, ReturnStmt) and isinstance(_rd_n.value, CallExpr):
+                        if isinstance(_rd_n.value.func, IdentExpr):
+                            _fn = _rd_n.value.func.name
+                            # Check if it's a struct anywhere in scope
+                            if _fn in scope and isinstance(scope[_fn], StructDef):
+                                _exempt = True
+                                break
+            if not _exempt:
+                raise RuntimeError(
+                    f"decorator {_rd_shown!r} on {_rd_fn.name!r} returns {_rd_ret} "
+                    f"(not callable), so {_rd_fn.name!r} is rebound to a scalar; "
+                    f"the compiled path does not apply decorators to a def yet and "
+                    f"would silently call the undecorated function (see "
+                    f"COMPILE_FAIL_decorator_application_dropped)")
 
 
 def _declare_posthoc_class_attrs(stmts: list) -> None:
@@ -7764,23 +7609,6 @@ def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
                 _fparams = ', '.join(
                     p.replace('_Bool', 'bool') for p in self._cpp_fnvalue_start_refs[_fb]) or 'void'
                 cpp_parts.append(f'extern "C" MojoAsync *{_fb}_start ({_fparams});')
-            cpp_parts.append('')
-        if getattr(self, '_cpp_xmod_async_refs', None):
-            # Extern "C" declarations of the `{base}_start` entries of
-            # FOREIGN compiled async functions this module's coroutine
-            # bodies compose with through `_mojoasync_DynAwaiter`
-            # (cpp_core._cpp_xmod_async_await_ex): the definitions live in
-            # the defining sibling module's own linked object
-            # (_compile_imported_module -> _compile_link_inline_cpp_unit).
-            # Same sorted-for-determinism convention as the blocks above.
-            cpp_parts.append('/* Extern declarations for the start entries of')
-            cpp_parts.append('   foreign compiled async functions this')
-            cpp_parts.append('   module\'s coroutine bodies await (defined')
-            cpp_parts.append('   in an imported sibling\'s linked object). */')
-            for _xb in sorted(self._cpp_xmod_async_refs):
-                _xparams = ', '.join(
-                    p.replace('_Bool', 'bool') for p in self._cpp_xmod_async_refs[_xb]) or 'void'
-                cpp_parts.append(f'extern "C" MojoAsync *{_xb}_start ({_xparams});')
             cpp_parts.append('')
         if getattr(self, '_cpp_agen_start_refs', None):
             # Extern "C" declarations of the async-generator value constructors
@@ -18772,38 +18600,17 @@ def gen_module_impl(self, stmts: list):
                 _al = _na[1] if isinstance(_na, (tuple, list)) and len(_na) > 1 else None
                 _imported_names.add(_al if _al else _nm)
         elif isinstance(_s, ImportStmt):
-            # The name `import a.b` binds is the TOP-LEVEL PACKAGE `a` (Python's
-            # rule, and the same first component `_emit_imported_global_
-            # accessors` registers a dotted module's members under). Recording
-            # the LAST component made a dotted decorator `@a.b.deco`
-            # unrecognizable, so it was left on the `def` and the binary called
-            # the UNDECORATED function.
-            #
-            # The bound names come from the shared `_import_local_names`
-            # (alias-or-module per target, read off the node directly) rather
-            # than by unpacking `_import_targets(_s)`: on the self-hosted path
-            # an unpacked tuple's None alias slot boxes to a stray pointer, so
-            # `alias if alias else ...` picks garbage and the bound name is
-            # lost (the failure `_import_local_names`'s docstring records).
-            # That helper answers the full dotted module for an unaliased
-            # `import a.b`, so take its first component here -- built
-            # character by character, not sliced or split: a sliced string's
-            # hash is corrupted on the self-hosted path (`_fi_name`'s lesson),
-            # and these names are only ever used as set members.
-            for _im_name in gimple_ctypes._import_local_names(_s):
-                _im_dot = _im_name.find('.')
-                _im_bound = ''
-                for _ci in range(_im_dot if _im_dot >= 0 else len(_im_name)):
-                    _im_bound += _im_name[_ci]
-                if _im_bound:
-                    _imported_names.add(_im_bound)
+            _al = _s.alias
+            _imported_names.add(_al if _al else _s.module.split('.')[-1])
+            if _s.extra:
+                for _em, _ea in _s.extra:
+                    _imported_names.add(_ea if _ea else _em.split('.')[-1])
     self._gmi_imported_names = _imported_names
     # Two `from M import X` of one name from different modules is an error at
     # module scope too (modular's import_ambiguous). Raised before anything is
     # lowered, with every conflict in the file gathered into the one message.
     import mojo.middle.import_ambiguity as _import_ambiguity
     _import_ambiguity.check_module_from_imports(self, stmts)
-    self._gmi_imported_rebinds = []
     stmts = _gmi_decorator_pass(self, stmts, {}, True)
     # A function called with a list at one site and a str at another, and
     # iterated in its body, gets one clone per argument kind before any
@@ -19682,7 +19489,6 @@ def gen_module_impl(self, stmts: list):
     # (the cross-module-import report's rows 2/4/6/8; see the 2026-09-29
     # section of bugs/hard/README.md).
     _gmp_compile_imports(self, stmts, imported_code, imported_stmts)
-    _gmi_check_imported_scalar_rebinds(self, stmts)
 
     # A post-hoc class attribute belongs to the class wherever the class is
     # DEFINED, but a reader's ctype tables are built from the imported
@@ -20765,7 +20571,10 @@ def gen_module_impl(self, stmts: list):
     # answer of `_infer_return_maybe_kinds` depends on `callee_kinds` ONLY through call
     # names (`_valued`: a bare `f(...)` or a `obj.m(...)` spelled `obj_m`), so a body with
     # no such call has the same answer every round -- and most bodies have none.
-    _mk_first_maybe: dict = {}
+    # Typed `dict[int, bool]`, not a bare `dict`: an untyped dict's bool read comes back
+    # as a boxed word in the self-hosted build, the box is truthy, and EVERY function
+    # was marked as kinds-carrying (lldb: `_maybe` read as a heap pointer, not 0).
+    _mk_first_maybe: dict[int, bool] = {}
     _mk_first_slots: dict = {}
     _mk_first_calls: dict = {}
 
@@ -20783,7 +20592,7 @@ def gen_module_impl(self, stmts: list):
         # `if _maybe:` asked the length of the word 1, and no function was
         # ever marked -- every kinds-carrying return read its slots with the
         # str accessor there.
-        _mk_maybe: dict = {}
+        _mk_maybe: dict[int, bool] = {}
         _mk_slots: dict = {}
         # `callee_kinds` is `self._return_maybe_kinds` itself, and `_mk` grows it as the round goes, so
         # a later body must see what an earlier one added. The `,name,` spelling the reuse test looks
@@ -24114,14 +23923,6 @@ def gen_module_impl(self, stmts: list):
             'base': base, 'value_ctype': value_ctype, 'params': param_ctypes,
             'param_names': _apnames,
             'star_slot': _astar, 'kwargs_slot': _akw,
-            # Defining module, so a coroutine body in ANOTHER module knows
-            # this callee's unit lives in that module's own linked object
-            # and must compose through `{base}_start` + DynAwaiter rather
-            # than the typed `{base}_Awaiter{{base}_impl(...).h}` spelling
-            # (cpp_core._cpp_xmod_async_await_ex). `_async_api` is shared
-            # by reference across every temp_gen, which is exactly why the
-            # home has to ride in the entry.
-            'module': self.module_name,
         }
         self.func_param_types[f"{base}_start"] = param_ctypes
         self._generator_cpp_units.append(cpp_text)
@@ -24206,8 +24007,6 @@ def gen_module_impl(self, stmts: list):
                 'base': base, 'value_ctype': value_ctype, 'params': param_ctypes,
                 'param_names': _apnames,
                 'star_slot': _astar, 'kwargs_slot': _akw,
-                # Defining module — see the pass-1 registration above.
-                'module': self.module_name,
             }
             for _ak in _api_keys:
                 self._supported_async[_ak] = s
@@ -27796,8 +27595,11 @@ def gen_module_impl(self, stmts: list):
             _mc_caps = _api.get('captures') or []
             _mc_names = _api.get('param_names') or []
             _mc_own = _mc_names[:len(_mc_names) - len(_mc_caps)] if _mc_names else []
-            _mc_n_fixed, _mc_kind = _variadic_param_shape(_mc_own)
-            if _mc_caps and not _api.get('mut_capture_names') and (_mc_kind < 0 or _mc_n_fixed <= 4):
+            _mc_var = False
+            for _mcn in _mc_own:
+                if _as_str(_mcn).startswith('*'):
+                    _mc_var = True
+            if _mc_caps and not _api.get('mut_capture_names') and not _mc_var:
                 _mc_types = ', '.join(_mc[1] for _mc in _mc_caps)
                 parts.append(f"extern void *{_base}_make_closure ({_mc_types});")
         # Async generator VALUE constructors (see _gen_cpp_async_generator_unit):
@@ -27821,8 +27623,11 @@ def gen_module_impl(self, stmts: list):
             _mc_caps = _api.get('captures') or []
             _mc_names = _api.get('param_names') or []
             _mc_own = _mc_names[:len(_mc_names) - len(_mc_caps)] if _mc_names else []
-            _mc_n_fixed, _mc_kind = _variadic_param_shape(_mc_own)
-            if _mc_caps and not _api.get('mut_capture_names') and (_mc_kind < 0 or _mc_n_fixed <= 4):
+            _mc_var = False
+            for _mcn in _mc_own:
+                if _as_str(_mcn).startswith('*'):
+                    _mc_var = True
+            if _mc_caps and not _api.get('mut_capture_names') and not _mc_var:
                 _mc_types = ', '.join(_mc[1] for _mc in _mc_caps)
                 parts.append(f"extern void *{_base}_make_closure ({_mc_types});")
         parts.append('')
