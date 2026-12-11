@@ -53,9 +53,16 @@ Where `_RuntimeKinded` is SET in the reference (the placeholder `_struct_slot_ki
   not-provably-int arms (part 2).
 - `mojo/backend_gimple/emit_resolve.py` — the only two sites that pair the placeholder with
   `gen._word_mark_runtime_kinded(res)` (lines ~6424, ~6436): the precedent.
-- Other writers, unpaired (part 4 census, 23 `_RuntimeKinded(` occurrences over `mojo/backend_gimple/`):
-  `emit_calls.py` (chain, `_lower_slice` static-kinds propagation), `emit_infra.py` (`*args` packing,
-  tagged-word generator drain), `emit_methods.py` (kind-mixing `append`), `emit_exprs.py` concat arms.
+- Other writers, unpaired (part 4 census, 23 `_RuntimeKinded(` occurrences over `mojo/backend_gimple/`,
+  re-mapped to enclosing function 2026-12-11; line numbers as of that date):
+  - `emit_calls.py`: `_lower_call` (5690, 5749), `_build_per_element_list` (9139), `_lower_named_call` (16623),
+    `_slice_slot_kinds` (18529, 18533; called from `_lower_slice` at 18650).
+  - `emit_exprs.py`: `_lower_binary_tail` (8662, 9464 — the concat arms).
+  - `emit_infra.py`: `_reset_func` (342, `_vpb`), `_generator_to_list` (8490, the tagged-word generator drain).
+  - `emit_methods.py`: `_lower_list_method` (8512, kind-mixing `append`).
+  - `emit_resolve.py`: `_gen_compr_append` (6422, 6434) — the paired precedent, listed above.
+  The `class _RuntimeKinded(list)` definition is `emit_infra.py:9066`; `emit_methods.py:653` and `:5643` are
+  comments/docstrings that mention it, not writers.
 
 Where it is DROPPED compiled:
 - `mojo/backend_gimple/emit_infra.py::_list_repr_fn` — its `isinstance(gen._struct_slot_kinds.get(rav),
