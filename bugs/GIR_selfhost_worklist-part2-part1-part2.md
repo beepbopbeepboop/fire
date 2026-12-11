@@ -17,9 +17,10 @@ from readings and not from a guess.
 
 - The emitted C for the unknown-arity arm, from `gimple_codegen.compile_to_gimple(<emit_calls.py>,
   do_imports=False)`, is recorded in the test's assertions: the pair is built with
-  `mojo_list_new()` and appended with `mojo_list_append_kinded(out, <pair>, 'l', 'l')`; the
-  consumer reads element `i` with `mojo_list_get_untyped(arg_pairs, i)` and subscripts the word with
-  `mojo_word_subscript`.
+  `mojo_list_new()` and appended with `mojo_list_append_kinded(out, <pair>, 'l', 'i')` (the kinds
+  the compiler actually emits; the original `'l', 'l'` was a guess, corrected by measurement, see
+  Status); the consumer reads element `i` with `mojo_list_get_untyped(arg_pairs, i)` and subscripts
+  the word with `mojo_word_subscript`.
 - Runtime half (integrator, not this part's test): on the self-hosted binary built with
   `tools/selfhost_probe.py build`, run `probe` on `def add3(a, b, c)` / `args = [1, 2, 3]` /
   `print(add3(*args))` under lldb with a breakpoint on `mojo_word_subscript`, and print the runtime
@@ -37,4 +38,28 @@ any of them is absent, so a rename of the arm cannot silently make the test vacu
 
 ## Status
 
-- Not yet measured on the binary. The integrator's lldb reading goes here when it lands.
+Static half (2026-12-11, worker `bug-gir-selfhost-worklist-part2-part1-pa-2`): the test is in
+`test_gir_selfhost_worklist_part2_part1_part2.py`. It is RED because the whole-file compile is refused
+(see below), so the Done-when is NOT yet met and this doc stays.
+
+Measured on the reference compiler, at 0960086de:
+
+- **Line numbers have moved.** The producer `out.append((_st, _sv))` is at `emit_calls.py:13375`, in
+  `lower_call_arg_pairs` (13298). The consumer reads `arg_pairs[_ai][0]` / `[1]` at 13603-13604, in
+  `_expand_sole_spread_into_fixed_slots` (13471). 13197 and 13359 are stale.
+- **Producer C** (`lower_call_arg_pairs` compiled alone; the arm is its `#line 78`): `_t = mojo_list_new();
+  mojo_list_append_str(_t, _st); mojo_list_append_word(_t, _sv); mojo_mark_as_tuple(_t);
+  mojo_list_set_kinds(_t, <kinds slit>); ... mojo_list_append_kinded(out, _t<cast>, 'l', 'i');`. The
+  kinds are `'l', 'i'`, not `'l', 'l'`. The second slot is written as a WORD (`append_word`), so the
+  pair's value slot holds whatever `_sv` is boxed as.
+- **Consumer C** (`_expand_sole_spread_into_fixed_slots` compiled alone): `_t356 =
+  mojo_list_get_untyped(arg_pairs, _t355); _t359 = mojo_word_subscript(_t356, _t358);`. So the read and
+  the word subscript are as the acceptance says.
+- **Blocker.** `gimple_codegen.compile_to_gimple` on the WHOLE `emit_calls.py` raises the mixed-name
+  refusal (`'arg_pairs': ... cannot also hold a value of another C type`) from `_lower_named_call`
+  (emit_calls.py:16211). Bisected: that function alone reproduces it, nothing else in the file does. It
+  is a separate bug, filed as `bugs/CODEGEN_arg_pairs_tagged_word_refusal_misfires.md`. Until it is
+  fixed, the Done-when test errors, which is the honest state, not a skip.
+
+Runtime half (integrator, not yet measured): the binary's rejected word, its kind, and its element
+index. This is still the part that picks part 3's fix.
