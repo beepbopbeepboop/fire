@@ -17610,6 +17610,21 @@ void mojo_raise_type_error(char *detail) {
     mojo_raise();
 }
 
+/* The no-`**kwargs` arm of a `**dict` spread call, once every named parameter
+ * has been popped from the spread copy: a key still in `left` names no
+ * parameter. Raises CPython's `TypeError: f() got an unexpected keyword
+ * argument 'k'` for the first such key in insertion order, the key
+ * `_gen_sig_call` names. Requires `left` to be non-empty; the caller tests
+ * `mojo_dict_len` first. */
+void mojo_raise_unexpected_keyword(char *fname, MojoDict *left) {
+    int64_t *order = mojo_dict_order_indices(left);
+    char msg[512];
+    snprintf(msg, sizeof msg, "%s() got an unexpected keyword argument '%s'",
+             fname, _slot_key(&left->slots[order[0]]));
+    free(order);
+    mojo_raise_type_error(msg);
+}
+
 /* `ZeroDivisionError` with the bare detail `division by zero` — the raiser
  * behind mojo_int_divisor (fire_runtime.h) and the boxed `/ // %` answers
  * below. Same sequence and tag derivation as the siblings here. */

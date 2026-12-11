@@ -2154,6 +2154,10 @@ void        mojo_raise_name_error(char *name);
  * (struct.Struct's `format`/`size`), which it previously answered with a
  * silent 0. */
 void        mojo_raise_type_error(char *detail);
+/* The leftover-key arm of a `**dict` spread call with no `**kwargs` slot:
+ * raises `TypeError: <fname>() got an unexpected keyword argument '<key>'`
+ * for the first key left in `left` (non-empty). See fire_runtime.c. */
+void        mojo_raise_unexpected_keyword(char *fname, MojoDict *left);
 /* Raises a real, catchable ValueError for `detail` — the same mechanism and
  * the same tag derivation (crc32("ValueError") & 0x7fffffff) as
  * mojo_raise_attribute_error / mojo_raise_key_error / mojo_raise_type_error
