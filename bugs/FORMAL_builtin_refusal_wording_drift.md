@@ -79,6 +79,14 @@ not this lane's `formal/x86_64_endtoend_test.py`.
    is run by hand. Register it or say why it is out; that is a coverage
    decision, not part of the wording fix.
 
+3. Separate, and the reason this was found late: `formal-x86-parity`'s
+   `extra` list in `tools/suite.py` is
+   `['test_formal_x86_64_parity.py', 'formal/x86_64.py', 'formal/arm64.py',
+   'formal/x86_64_codegen.py', 'formal/arm64_codegen.py']` — it does NOT
+   include `formal/model/*`, which is where the messages the test asserts on
+   live, so a recorded PASS would be replayed across a change to the wording.
+   Add the model files (or the directory) to that `extra` in the same commit.
+
 ## Verified 2026-12-10 (landed)
 
 The wording fix is landed: `formal/model/builtins.py:257` now says
@@ -99,3 +107,8 @@ the fix:
   drift and stays red for other reasons.  The conformance file is unregistered
   in `tools/suite.py` and run by hand; those pre-existing failures are a
   separate filing, not part of this wording fix.
+
+Item 3 (the `extra` list) is landed too: `tools/suite.py`'s
+`formal-x86-parity` `extra` now includes `formal/model/builtins.py`,
+`formal/model/module.py`, `formal/model/values.py`, so a recorded PASS can no
+longer replay across a wording change in the model.
