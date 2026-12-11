@@ -889,10 +889,11 @@ def _reset_func(gen, body: list = None, params: list = None,
     # Names bound from an unpack slot whose kind is `none` (the shared None
     # box): the bind keeps the box instead of unwrapping it to 0.
     gen._tuple_none_targets: set = set()
-    # Lowered temps read for DESTRUCTURING out of a kind-carrying container
-    # (`_tuple_elem_value`'s boxed arm): the binder keeps a None box among
-    # them instead of flattening it (see `mojo_unbox_keep_none`). Reset per
-    # function because temps are.
+    # Lowered temps read for DESTRUCTURING or a CALL ARGUMENT out of a
+    # kind-carrying container (`_tuple_elem_value`'s boxed arm): the binder
+    # keeps a None box among them instead of flattening it (see
+    # `mojo_unbox_keep_none`), and a call keeps a None/bool box (see
+    # `mojo_unbox_keep_none_bool`). Reset per function because temps are.
     gen._keep_none_unbox_vals: set = set()
     # Any callable VALUE (a lambda's `_funcptr_X` static, a bound-method
     # handle, a struct method taken as a value) -> that callee's real return
@@ -4153,7 +4154,17 @@ def _emit_call(gen, ret_type: str, result_var: str, fname: str, arg_pairs: list[
             # `strdup`. Every other kind of box is passed as it was; runtime
             # helpers (`mojo_*`) are box-aware and keep the box.
             _un = gen._new_temp('int64_t')
-            gen._rt_into(_un, 'mojo_unbox_plain', [f"{aval}"])
+            # A slot read out of a kind-mixed tuple/list by `_tuple_elem_value`
+            # is flagged in `_keep_none_unbox_vals`: its None/True/False slots
+            # are the only spelling that reprs as CPython's `None`/`True`/
+            # `False`, and a direct literal argument already reaches the callee
+            # as that box (`box_word_value`). Flattening it here made
+            # `f(*(None, False))` print `0 0` where `f(None, False)` prints
+            # `None False`; every other kind still flattens as before.
+            _unbox_fn = ('mojo_unbox_keep_none_bool'
+                         if aval in getattr(gen, '_keep_none_unbox_vals', ())
+                         else 'mojo_unbox_plain')
+            gen._rt_into(_un, _unbox_fn, [f"{aval}"])
             aval = _un
         if ptype == atype or ptype == '...':
             # Skip coercion only if C types match exactly
