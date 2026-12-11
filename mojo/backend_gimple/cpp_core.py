@@ -14703,7 +14703,7 @@ def _cpp_try_core(gen, node, declared: dict, body_indent: str) -> list[Instr]:
         for h in typed:
             names = set()
             for dn in gen._handler_exc_all_names(h):
-                names |= gen._exc_descendants.get(dn, {dn})
+                names |= set(gen._exc_descendants.get(dn, [dn]))
             if not names:
                 names = {gen._handler_exc_name(h)}
             cond = ' || '.join(
