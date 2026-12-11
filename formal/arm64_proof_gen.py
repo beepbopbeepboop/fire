@@ -15852,11 +15852,6 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         """
         if not _walk_lane_ok():
             return None
-        if _none_br != "True":
-            return None
-            # the guard's trap-arm closure (`exact True.intro`) is only valid
-            # when the statement's none arm is True
-            return None
         _param = fn.params[0][0] if (fn is not None and fn.params) else None
         if _param is None or _param not in _var_regs:
             return None
@@ -16057,17 +16052,37 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                     return None
                 if run_info[cur][0] is None:
                     return None
-                tp, t_end = _arm_blocks(taken)
-                if tp is None or blocks[t_end]["kind"] != "bl":
-                    return None
+                # A DEAD taken edge: the guard's trap arm is not a path any
+                # run takes (the stack-floor / overflow guard whose trap no
+                # reachable state reaches), so there is no trap chain to
+                # close -- the walk continues on the fall arm alone, and the
+                # taken arm is closed by absurdity (`_emit_dead_arm`).
+                dead_taken = (g["start"], taken) in _dead_edges
+                if dead_taken:
+                    tp, t_end = [], None
+                else:
+                    # A LIVE trap arm closes with the reusable `none` closure
+                    # (`exact True.intro`), valid only where the statement's
+                    # none arm is True.  A live trap makes `_trap_stop`, which
+                    # makes `_none_br` True, so this refuses no reachable
+                    # shape -- it only keeps the closure honest.
+                    if _none_br != "True":
+                        return None
+                    tp, t_end = _arm_blocks(taken)
+                    if tp is None or blocks[t_end]["kind"] != "bl":
+                        return None
                 fp, f_end = _arm_blocks(fall)
                 if fp is None:
                     return None
                 if set(tp) & seen or set(fp) & seen or set(tp) & set(fp):
                     return None
-                seen |= set(tp) | set(fp) | {cur, t_end}
-                guards.append({"G": cur, "tp": tp + [t_end], "fp": fp,
-                               "nxt": f_end})
+                seen |= set(tp) | set(fp) | {cur}
+                if t_end is not None:
+                    seen.add(t_end)
+                guards.append({"G": cur,
+                               "tp": tp + [t_end] if t_end is not None else [],
+                               "fp": fp, "nxt": f_end,
+                               "dead_taken": dead_taken})
                 if blocks[f_end]["kind"] == "ret":
                     R_bi = f_end
                     break
@@ -16263,11 +16278,16 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             A(f"{IND}rw [hg_{bi}]")
             return _over(s_cur, tgt), fuel_1
 
-        def _emit_dead_arm(bi, condtxt, IND, hsids, defs):
-            """The dead trap edge's arm: the guard's condition is proved from
-            the block's own run and the case hypothesis contradicted."""
+        def _emit_dead_arm(bi, condtxt, IND, hsids, defs, dead_taken=False):
+            """The dead trap edge's arm: the case hypothesis is contradicted
+            by a fact the block's own run establishes.  A dead FALL edge (the
+            DFS's and the terminal walk's shape) proves the taken condition
+            and refutes the not-taken case; a dead TAKEN edge (`dead_taken`,
+            the nested walk's bigbody / seq2 guards) proves the negation and
+            refutes the taken case."""
             def_names = run_info[bi][4]
-            A(f"{IND}have hguard_{bi} : {condtxt} := by")
+            prop = f"¬ ({condtxt})" if dead_taken else condtxt
+            A(f"{IND}have hguard_{bi} : {prop} := by")
             A(f"{IND}  rw [hsid_{bi}]")
             _unfold = list(reversed(hsids)) + list(defs) + list(def_names) + [
                 'arm64_reg', 'arm64_set_reg', 'Arm64State.init',
@@ -16278,7 +16298,10 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             A(f"{IND}  try simp (disch := decide) [mem_read_after_write_u64, "
               f"mem_read_after_write_u64_ne, mem_read_two_writes_same]")
             A(f"{IND}  all_goals native_decide")
-            A(f"{IND}exact absurd hguard_{bi} hc_{bi}")
+            if dead_taken:
+                A(f"{IND}exact absurd hc_{bi} hguard_{bi}")
+            else:
+                A(f"{IND}exact absurd hguard_{bi} hc_{bi}")
 
         def _emit_chain_steps(chain, E, fuel_M, IND, hsids, defs):
             """One arm/fall/trap chain's steps: each block's advance (+ the
@@ -16411,7 +16434,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         case by case (the `eval_eq_mojo` bridge's shape, paid once per
         program, not once per leaf).
         """
-        wpf, _pfact, _advance, _hcbz, _edge, _emit_b_edge, _, \
+        wpf, _pfact, _advance, _hcbz, _edge, _emit_b_edge, _emit_dead_arm, \
             _emit_chain_steps = _walk_helpers()
         Cs = plan["C"]
         K = len(Cs)
@@ -16573,8 +16596,12 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             A(f"{IND}by_cases hc_{G} : {condtxt}")
             BIND = IND + "  "
             A(f"{IND}·")
-            E_T, f_T = _edge(G, s_G, taken, f_G, cbz_pc, BIND, True)
-            _trap_chain(g["tp"], E_T, f_T, BIND)
+            if g["dead_taken"]:
+                _emit_dead_arm(G, condtxt, BIND, hsids2, defs2,
+                               dead_taken=True)
+            else:
+                E_T, f_T = _edge(G, s_G, taken, f_G, cbz_pc, BIND, True)
+                _trap_chain(g["tp"], E_T, f_T, BIND)
             A(f"{IND}·")
             E_F, f_F = _edge(G, s_G, fall, f_G, cbz_pc, BIND, False)
             _fall_chain(g["fp"], E_F, f_F, BIND, k + 1, hsids2, defs2)

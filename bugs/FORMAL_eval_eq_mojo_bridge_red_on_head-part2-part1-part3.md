@@ -1,8 +1,9 @@
 # FORMAL: the nested-merge arm frame carries are named, and the unused `_mem_frame` lemmas are cited or removed (part 3 of 3 of the frame-carry split)
 
 Part of the split of `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1.md`
-(replanned 2026-12-10). Depends on `bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part1.md`
-(the walk must plan the `_cont_K` chain) and on `bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2.md`
+(replanned 2026-12-10). Depends on part 1 of the split (the walk planning the `_cont_K`
+chain again, landed with the deletion of the part-1 doc) and on
+`bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2.md`
 (the ret-block window lemma and its pattern).
 
 ## Goal
