@@ -200,7 +200,10 @@ def test_missing_sanitizer_value_is_an_error():
 def test_extract_sanitize_leaves_other_args_alone():
     sys.path.insert(0, HERE)
     import fire
-    assert fire._extract_sanitize(['-O2', 'a.mojo']) == (None, ['-O2', 'a.mojo'])
+    # '' (not None) when absent: `fire._extract_sanitize`'s documented
+    # sentinel, because an untyped None is the erased word 0 in the
+    # self-hosted binary.
+    assert fire._extract_sanitize(['-O2', 'a.mojo']) == ('', ['-O2', 'a.mojo'])
     assert fire._extract_sanitize(['--sanitize', 'address', 'a.mojo']) == \
         ('address', ['a.mojo'])
     assert fire._extract_sanitize(['--sanitize=address', '-g']) == \
