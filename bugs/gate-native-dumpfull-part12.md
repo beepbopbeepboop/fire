@@ -72,3 +72,60 @@ read after its block, then free the fresh `char *` key (slice, `upper()`, concat
 
 **Still open:** the Acceptance bullet "fresh key temp freed after the lookup" (the leak remains for
 slice, `upper()` and concat keys). The doc stays open for that free.
+
+### 2026-12-11 (round 2): lifetime measured, free design decided as a guide
+
+**Measured (`compile_to_gimple`, no build):**
+
+- `x = d[s[1:4]]` then `print(x)` in one function. The lowering is
+  `_t8 = mojo_cstr_slice_cp(s, ...)`, `_t9 = mojo_dict_subscript_boxed(d, _t8)`,
+  then `_t10 = mojo_dict_slot_boxed(d, _t8)`. The key `_t8` is NAMED AFTER the lookup,
+  so a free placed at the lookup gives a use-after-free at `_t10`. Confirmed in the
+  generated C, not by running it.
+- The same key inside a `for` body (`t = t + d[s[1:4]]`) emits
+  `_t17 = mojo_cstr_slice_cp(...)`, `_t18 = mojo_dict_subscript_boxed(d, _t17)` inside
+  the loop. There is no re-read here, but the lowering does not know that when it
+  records the key.
+
+**Why the obvious free sites are wrong:**
+
+- Statement-end free (`claim_fresh_temp`, `emit_statement_temp_frees`): the record
+  outlives the statement (`x = d[...]` read by a later `print(x)`), so it frees too early.
+- Block-end free (`_open_block_scope` / `_close_block_scope`): those close only
+  `var` shadows. They are not a free lifetime, and a key recorded in an `if` body can
+  still be re-read after it.
+- Function-exit free through `_scope_live` (`_emit_scope_frees` at each return and
+  fallthrough): a key temp inside a loop is overwritten on each iteration, so only the
+  last key is freed and the rest leak. A return before the lookup frees an unassigned
+  `_tN`. Neither is safe without a definite-assignment proof for temps, and no such
+  proof exists here.
+
+**Decision needed (the doc's options (a) and (b)):**
+
+- **(b) the record owns its key.** Recommended. Replace the record's key with a
+  runtime-owned copy whose lifetime is the dict's, so a free is never needed at the
+  lowering site. Costs one allocation per read, which is the leak-free trade. The
+  runtime gains `mojo_dict_subscript_boxed_owned` (or the record holds the key in a
+  per-dict string table freed by `mojo_dict_destroy`). Reads then never free the key
+  themselves, and the leak is closed by the dict's own teardown.
+- **(a) scope-exit free.** Rejected for now. It needs a definite-assignment analysis
+  of temps that `_scope_live` does not have.
+
+**Plan for the next round (option b):**
+
+1. Runtime: add the owned-key path to `runtime/fire_runtime.c` and its header. A key
+   copy is held by the dict and freed in `mojo_dict_destroy`. Lands with a C-level
+   unit check if one exists for the dict runtime.
+2. Lowering: in `emit_calls._ls_dict` (line ~18184) and `_ls_dict_subclass`
+   (~18453), route a FRESH `char *` key (slice, `upper()`, concat: the
+   `is_fresh_container_operand` predicate) to the owned variant. A named key keeps the
+   borrowed path, so `d[k]` output is unchanged.
+3. Tests, in `test_dict_subscript_slice_key_regress.py`: a shape assertion that the
+   fresh key goes to the owned variant, and a named-key assertion that it does not.
+   Add a linked run that exercises `x = d[s[1:4]]; print(x)` and the loop shape. Pins:
+   `test_dict_slot_read_regression.py`, `test_dict_none_key.py`.
+4. Doc: delete this file in the commit where the named test passes and the owned path
+   is in place. Until then the leak remains for slice, `upper()` and concat keys.
+
+**Still open:** the Acceptance bullet "fresh key temp freed after the lookup". The routing
+fix above is landed, and its test passes. The doc stays open for the free.
