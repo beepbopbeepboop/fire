@@ -2351,6 +2351,24 @@ test('cli-usage-text', [PY, 'test_cli_usage_text.py'], cache=True, mem='tiny',
 # fix commit. The gate doc leaves with the fix, and the round is pinned in
 # test_gate_doc_refs_e2263d592_gain_is_retargeted.
 #
+# Turned back on again after the 2d2d86707d full gate went red on it (the
+# ledger's last good 3b16dc0320, first bad 01623422e6, and it reproduces
+# alone on master -- the ratchet exits 1 naming three files, so it is not
+# load). The e2263d592 gain above was fixed at 48d1dae97, but three later
+# gains re-broke it:
+#   * the eval_eq bridge split (358533c00) filed its part-2 doc citing the
+#     x86 endtoend memory-ceiling part-1 doc at the bugs/ root; that doc
+#     lives in bugs/hard/ now, so the citation names bugs/hard/;
+#   * the shared is_none_literal_expr fix (d6c9a9042) deleted its GIR
+#     part4-part3-part1 doc, which its regression test still cited by path;
+#     the test now names the fix commit; and
+#   * the DOCREFS pins finding doc quoted the eval_eq bridge docs at the
+#     paths 5aa601a29 and e65f45163 moved them from; its pins are retargeted
+#     to bugs/hard/ and bugs/mid/ respectively and the finding doc leaves
+#     with this fix, as a fixed bug's doc does.
+# The gate doc leaves with the fix, and the round is pinned in
+# test_gate_doc_refs_2d2d8670_gains_are_retargeted.
+#
 # The key covers `**/*.md` and `**/*.py` because the walk's subject is every
 # `.md` and `.py` in the tree — `fire_compiler.py` alone is 24 of the citations,
 # and a key that cannot see a change there serves the last green run. Same
@@ -2360,8 +2378,7 @@ test('doc-refs', [PY, 'tools/dangling_doc_refs.py', '--ratchet'], cache=True,
      extra=['tools/dangling_doc_refs.py', 'tools/dangling_refs_baseline.py',
             'checked_run.py'],
      extraglob=['**/*.md', '**/*.py'],
-     desc='no file cites a deleted bug doc more than it used to',
-     disabled='bugs/gate-doc-refs.md')
+     desc='no file cites a deleted bug doc more than it used to')
 # Reads the CHECKABLE half of FORMAL.md, doc/ABI.md and OPUS.md (counts,
 # function names, limits, refusal messages, ABI signatures, tool flags) out of
 # the documents and compares them with the tree, both directions. Registered
