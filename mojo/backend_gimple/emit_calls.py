@@ -14456,18 +14456,28 @@ def _bind_spread_vararg_call(gen, fname, fname_raw, node: CallExpr, arg_pairs: l
     # `node.args` as a `**` UnaryOp, and arg_pairs is 1:1 with node.args
     # here). Its pair is the keyword source; every other pair contributes to
     # the positional pack.
-    _kw_pair = None
-    _dstar_idx = -1
+    # The `**` mapping is held as TYPED strings plus an explicit 0/1 flag, never
+    # as an untyped pair tested with `is not None`: a call with no `**` spread
+    # (`count_args(*[])`) left the untyped None as the erased word 0, the
+    # compiled compiler's `is not None` on that word answered True, and the
+    # `_kw_pair[0]` subscript it guarded raised "object is not subscriptable"
+    # in mojo_word_subscript.
+    _has_kw: int = 0
+    _kw_t: str = ''
+    _kwv: str = ''
+    _dstar_idx: int = -1
     for _ai in range(len(_nargs)):
         _an = _nargs[_ai]
         if isinstance(_an, gimple_ctypes.UnaryOp) and _as_str(_an.op) == '**':
             if _dstar_idx >= 0 or _ai >= len(arg_pairs):
                 return None
             _dstar_idx = _ai
-            _kw_pair = arg_pairs[_ai]
-    if _kw_pair is not None and not gimple_ctypes.TypeLattice.is_dict(_as_str(_kw_pair[0])):
+            _kp: list = arg_pairs[_ai]
+            _kw_t = _as_str(_kp[0])
+            _kwv = _as_str(_kp[1])
+            _has_kw = 1
+    if _has_kw == 1 and not gimple_ctypes.TypeLattice.is_dict(_kw_t):
         return None
-    _kwv = _as_str(_kw_pair[1]) if _kw_pair is not None else ''
     _lst = gen._rt_call('MojoList *', 'mojo_list_new', [])
     _kind_bytes = []
     for _ai in range(len(arg_pairs)):
@@ -14487,7 +14497,7 @@ def _bind_spread_vararg_call(gen, fname, fname_raw, node: CallExpr, arg_pairs: l
         _kind_bytes.append(_vararg_elem_kind(_at))
     if _kind_bytes:
         _pack_vararg_kinds(gen, _lst, ''.join(_kind_bytes))
-    _dflt_by_name = {}
+    _dflt_by_name: dict = {}
     for _dp in _pdefs_for(gen, fname, fname_raw):
         if isinstance(_dp, tuple) and len(_dp) == 2:
             _dflt_by_name[_as_str(_dp[0])] = _dp[1]
@@ -14536,7 +14546,7 @@ def _bind_spread_vararg_call(gen, fname, fname_raw, node: CallExpr, arg_pairs: l
                           else f"{_raw}"))
         gen._goto(_bb_done)
         gen._emit_label(_bb_kw)
-        if _kw_pair is not None and _pn in _dflt_by_name:
+        if _has_kw == 1 and _pn in _dflt_by_name:
             _has = gen._rt_call('int', 'mojo_dict_contains',
                                 [_kwv, gen._intern_string(_pn)])
             gen._cond_goto(f"{_has} != 0", _bb_read, _bb_dflt)
@@ -14576,12 +14586,12 @@ def _bind_spread_vararg_call(gen, fname, fname_raw, node: CallExpr, arg_pairs: l
             if _pn not in _dflt_by_name:
                 return None
             _trailing.append(_kwonly_slot_from_dict_or_default(
-                gen, _ptype, _pn, _kwv if _kw_pair is not None else None, _dflt_by_name[_pn]))
+                gen, _ptype, _pn, _kwv if _has_kw == 1 else None, _dflt_by_name[_pn]))
     if not _has_kwdict:
         return _expanded + _trailing
-    _dict_pair = _kw_pair if _kw_pair is not None else (
-        'MojoDict *', gen._pack_kwargs_dict({}, kwarg_exprs))
-    return _expanded + _trailing + [_dict_pair]
+    if _has_kw == 1:
+        return _expanded + _trailing + [(_kw_t, _kwv)]
+    return _expanded + _trailing + [('MojoDict *', gen._pack_kwargs_dict({}, kwarg_exprs))]
 
 def _pack_kwargs_slot_call(gen, fname, fname_raw, arg_pairs, kwarg_dict,
                            call_has_spread=False, kwarg_exprs=None):
