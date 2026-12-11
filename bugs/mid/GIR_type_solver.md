@@ -919,7 +919,7 @@ S4-S6 unchanged.
        `_gmi_scan_imported_global_homes` side effect must be kept (the scan moves to the seeding pass).
   - Quick tests run for the landed deletion: `test_gimple_module_passes.py` is RED on HEAD and after, for reasons not in this
     change: `gen_module_impl` is 9465 lines at HEAD against its 8679 ratchet, `_gmp_class_attr_reader_arms` is called from two
-    sites, and 193 lines are movable (filed: `bugs/GIR_gen_module_impl_pass_ratchet_red.md`). Its failure count is unchanged
+    sites, and 193 lines are movable (the pass-ratchet red that was fixed 2026-12-11; see `git log -- test_gimple_module_passes.py`). Its failure count is unchanged
     by this edit. `test_tsolve.py` is not touched by the change.
 - 2026-12-10 (S3 `_gmp_infer_return_types` deletion: planning round. Measured. The planned seeding step cannot
   supply the four acceptance rows as written, the straight move of the late pass is not byte-identical, and the
@@ -982,7 +982,7 @@ S4-S6 unchanged.
     corpus measurement), the `tools/suite.py` `import-class-name-collision` dependency list.
   - **Not changed by the merge:** `test_gimple_module_passes.py` is RED on master with the same 3 failures (`gen_module_impl`
     9554/8679 lines), and RED on the merged tree with 9565/8679 and the same 3 failures. The branch removed one pinned row
-    (28 pinned against master's 29). `bugs/GIR_gen_module_impl_pass_ratchet_red.md` (added by the branch) records it.
+    (28 pinned against master's 29). The pass-ratchet red it references was fixed 2026-12-11 (`git log -- test_gimple_module_passes.py`).
   - **Still open, unchanged by this landing:** the S3 `_gmp_infer_return_types` deletion decision (A vs B, the
     "Decision needed" entry above). The merge does not take either option; it lands the branch's state as it stood.
   - **Not verified here:** the stdlib compile (`compile_stdlib.py`, `build_stdlib_dylib.py`) and `make check` on the merged

@@ -120,16 +120,31 @@ ROUND_2026_12_10 = [
     ('_gmp_collect_imported_names', 'self, stmts: list, _imported_names: set'),
 ]
 
-ROUNDS = [ROUND_2026_11_21, ROUND_2026_11_21B, ROUND_2026_11_23, ROUND_2026_12_10]
+# 2026-12-11: the module-level VarDecl scan (the `for stmt in
+# _gmi_collect_global_stmts(...)` loop, 223 lines, the last movable statement
+# after the closures below were lifted) moved whole with `--phase`. Its
+# free names are passed in; the loop binds nothing read afterwards.
+ROUND_2026_12_11 = [
+    ('_gmp_declare_module_globals', 'self, _declared_global_inits: dict, _declared_globals: dict, _phase17_mod: str, all_global_scan: list, current_mod_name: str, global_decls: list'),
+]
+
+ROUNDS = [ROUND_2026_11_21, ROUND_2026_11_21B, ROUND_2026_11_23, ROUND_2026_12_10, ROUND_2026_12_11]
 
 # The parent's own line span; it may only shrink as passes move out.  A pass
 # written inline here instead of extracted makes this fail.  Measured
-# 2026-11-23 (8674 at `8eba91535`).  The +5 that remains is not an inlined
+# 2026-12-11 at 8441, after four nested closures that captured only parent
+# locals were lifted to module level with their free variables passed in
+# (`_scan_body_for_local_field_access`, `_scan_scopes_for_local_field_access`,
+# `_scan_module_level_for_func_attrs`, `_gscan_declare_global`) and the
+# VarDecl scan moved to `_gmp_declare_module_globals`. `tools/c_oracle.py
+# check` is byte-identical (294 + 35 programs). The 2026-11-23 history below
+# is superseded by that figure.
+# Measured 2026-11-23 (8674 at `8eba91535`).  The +5 that remains is not an inlined
 # pass: the two `--phase` moves left one call line each, `2adea3531` wrapped
 # its `_gmh_record_param_box_names(..., stmts)` call over two lines in each of
 # this function's two call sites (+2), and the rest is call-site growth from
 # `4e2efdfee` and stage 5c (`ef2df0065`, `84dc1ba8e`, merged in `8f244354d`).
-PARENT_LINES = 8679
+PARENT_LINES = 8441
 
 
 def main() -> int:
