@@ -116,7 +116,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 | `bugs/FORMAL_arity_two_universal_proof_is_red.md` | **unclaimed** | an arity-2 universal proof is red (the condition fact binds `n1` to nothing) |
 | `bugs/FORMAL_formal_run_nine_reds_on_master.md` | **unclaimed** | formal-run: 9 reds on master, in five unrelated clusters |
 | `bugs/FORMAL_lambda_capture_refusal_shadowed_by_print_kind.md` | **unclaimed** | Lambda-capture refusals are shadowed: two cases build wrong, two refuse about print() |
-| `bugs/FORMAL_pow_mod_intermediate_product_overflows.md` | **unclaimed** | `operator.pow_mod` stops on an intermediate product whose modular answer fits |
+| `bugs/FORMAL_pow_mod_negative_modulus_overflows.md` | **unclaimed** | `operator.pow_mod` with a negative modulus still stops on the unreduced product |
 | `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB.md` | **unclaimed** | two proofs still exceed the 8192 MB ceiling |
 
 ---
