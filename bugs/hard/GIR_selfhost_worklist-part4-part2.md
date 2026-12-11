@@ -1,4 +1,4 @@
-SPLIT: GIR_selfhost_worklist-part4-part2-part1
+SPLIT: the returned-tuple repr route (`repr(f())` where `f` returns `(None,)` printed through `_mojo_repr_list`), fixed in the commit that landed `test_returned_tuple_none_routes_to_kinds`.
 
 # GIR self-host worklist part 4, part 2: tuple-literal `_RuntimeKinded` tag and read-side marker (strings/20)
 

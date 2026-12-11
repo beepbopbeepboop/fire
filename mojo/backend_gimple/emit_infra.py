@@ -3135,6 +3135,49 @@ def carry_value_info(gen, dst: str, src: str) -> None:
     gen._word_carry(dst, src)
 
 
+def retype_boxed_container(gen, et: str, ev: str) -> tuple[str, str]:
+    """A BOXED CONTAINER word — a module-global list/dict/set read back as an
+    `int64_t`, or a call result whose static type is the box but whose real
+    value, per `_get_actual_type`, is a container — as the container it is.
+
+    The one re-typing the `repr()` route (`_repr_value`) and the `str()` /
+    `%s` / f-string route (`_stringify_value`) both need, so it lives here
+    once. The cast is the same value under a container type, so the per-slot
+    kinds the word carries travel to the cast temp (`carry_slot_kinds`);
+    without that a returned tuple's `(None,)` reached `_list_repr_fn` unmarked.
+    Returns `(et, ev)` unchanged when the word is not a boxed container."""
+    if gimple_ctypes.TypeLattice.is_int_word_or_voidp(et):
+        _real = gen._get_actual_type(et, ev)
+        if (gimple_ctypes.TypeLattice.is_set(_real) or gimple_ctypes.TypeLattice.is_dict(_real) or gimple_ctypes.TypeLattice.is_list(_real)):
+            _src = ev
+            ev = gen._cast(_real, ev)
+            carry_slot_kinds(gen, ev, _src)
+            return _real, ev
+    return et, ev
+
+
+def carry_slot_kinds(gen, dst: str, src: str) -> None:
+    """`dst` is a re-typed view of the SAME value as `src` (a cast to a
+    container type, not a copy into a new value): the per-slot kinds `src`
+    carries travel with it.
+
+    The narrow half of `carry_value_info`, for a conversion that is not a
+    plain copy. `carry_value_info` also moves the word's KIND (int, dyn, box),
+    which a cast to `MojoList *` does not preserve, so only the slot-kinds
+    facts are copied here: the statically known row (`_struct_slot_kinds`),
+    the boolean "has per-slot kinds", and the "runtime-kinded" mark that
+    tells `_list_repr_fn` to ask the runtime. A fact is only ADDED, the same
+    rule `carry_value_info` uses."""
+    if src == dst:
+        return
+    if src in gen._struct_slot_kinds and dst not in gen._struct_slot_kinds:
+        gen._struct_slot_kinds[dst] = gen._struct_slot_kinds[src]
+    if gen._word_has_slot_kinds(src):
+        gen._word_mark_slot_kinds(dst)
+    if gen._word_is_runtime_kinded(src):
+        gen._word_mark_runtime_kinded(dst)
+
+
 def note_call_result(gen, dst: str, fname: str) -> None:
     """`dst` is about to receive the result of a call to `fname`: record what
     that says about who owns it.
@@ -9471,11 +9514,7 @@ def _stringify_value(gen, et: str, ev: str, enode=None) -> str:
     # f"{struct.unpack(...)}" / str(a_call_result()) fell straight to the
     # generic `mojo_str` branch below and read the container's header bytes
     # as a C string (“`f"{a_list}"` and `str(a_list)` print the container's raw header bytes”).
-    if gimple_ctypes.TypeLattice.is_int_word_or_voidp(et):
-        _real = gen._get_actual_type(et, ev)
-        if (gimple_ctypes.TypeLattice.is_set(_real) or gimple_ctypes.TypeLattice.is_dict(_real) or gimple_ctypes.TypeLattice.is_list(_real)):
-            et = _real
-            ev = gen._cast(_real, ev)
+    et, ev = retype_boxed_container(gen, et, ev)
     if gimple_ctypes.TypeLattice.is_list(et) or gimple_ctypes.TypeLattice.is_set(et):
         # A plain container value (a literal, or a local whose static type
         # is already known) reaches here directly, same value the `print`
