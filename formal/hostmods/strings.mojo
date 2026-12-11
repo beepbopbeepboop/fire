@@ -189,7 +189,7 @@ def _memcpy(dest: Pointer[UInt8], src: String, n: Int) -> Pointer[UInt8]:
     return dest
 
 
-@admitted("string to pointer cast")
+@admitted("the address of the string's UTF-8 bytes, NUL-terminated")
 def _str_to_ptr(s: String) -> Pointer[UInt8]:
     """Convert a String to Pointer[UInt8] for byte access."""
     return _admitted("_str_to_ptr")
@@ -197,43 +197,43 @@ def _str_to_ptr(s: String) -> Pointer[UInt8]:
 
 # ── admitted string builder field accessors ─────────────────────────────
 
-@admitted("string builder get buffer")
+@admitted("the pointer word at byte offset 0 of the builder, its buffer address")
 def _sb_get_buffer(builder: Pointer[UInt8]) -> Pointer[UInt8]:
     """Get the buffer pointer from a StringBuilder (offset 0)."""
     return _admitted("_sb_get_buffer")
 
 
-@admitted("string builder set buffer")
+@admitted("the pointer word at byte offset 0 of the builder is overwritten with the buffer address, and this answers 0")
 def _sb_set_buffer(builder: Pointer[UInt8], buf: Pointer[UInt8]) -> Int:
     """Set the buffer pointer in a StringBuilder (offset 0)."""
     return _admitted("_sb_set_buffer")
 
 
-@admitted("string builder get length")
+@admitted("the 64-bit word at byte offset 8 of the builder, its length")
 def _sb_get_length(builder: Pointer[UInt8]) -> Int:
     """Get the length from a StringBuilder (offset 8)."""
     return _admitted("_sb_get_length")
 
 
-@admitted("string builder set length")
+@admitted("the 64-bit word at byte offset 8 of the builder is overwritten with the length, and this answers 0")
 def _sb_set_length(builder: Pointer[UInt8], length: Int) -> Int:
     """Set the length in a StringBuilder (offset 8)."""
     return _admitted("_sb_set_length")
 
 
-@admitted("string builder get capacity")
+@admitted("the 64-bit word at byte offset 16 of the builder, its capacity")
 def _sb_get_capacity(builder: Pointer[UInt8]) -> Int:
     """Get the capacity from a StringBuilder (offset 16)."""
     return _admitted("_sb_get_capacity")
 
 
-@admitted("string builder set capacity")
+@admitted("the 64-bit word at byte offset 16 of the builder is overwritten with the capacity, and this answers 0")
 def _sb_set_capacity(builder: Pointer[UInt8], capacity: Int) -> Int:
     """Set the capacity in a StringBuilder (offset 16)."""
     return _admitted("_sb_set_capacity")
 
 
-@admitted("string builder null terminate")
+@admitted("a 0 byte is written at the buffer address plus the length")
 def _sb_null_terminate(builder: Pointer[UInt8], length: Int) -> Int:
     """Write null terminator at buffer + length."""
     return _admitted("_sb_null_terminate")
@@ -241,7 +241,7 @@ def _sb_null_terminate(builder: Pointer[UInt8], length: Int) -> Int:
 
 # ── qsort for string lists ──────────────────────────────────────────────────
 
-@admitted("qsort strings - sort list of strings in place")
+@admitted("the list's elements are NUL-terminated string pointers, sorted in place by bytewise strcmp order, and this answers 0")
 def qsort_strings(list_ptr: Pointer[UInt8]) -> Int:
     """Sort a formal heap list of strings in place using qsort.
     
@@ -253,7 +253,7 @@ def qsort_strings(list_ptr: Pointer[UInt8]) -> Int:
     return _admitted("qsort_strings")
 
 
-@admitted("qsort strings returning sorted list")
+@admitted("the same list pointer it was given, after sorting in place; CPython's sorted returns a new list and list.sort returns None")
 def qsort_strings_return(list_ptr: Pointer[UInt8]) -> Pointer[UInt8]:
     """Sort a formal heap list of strings in place and return the sorted list.
     

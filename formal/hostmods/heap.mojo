@@ -69,25 +69,25 @@ def realloc(ptr: Pointer[UInt8], size: Int) -> Pointer[UInt8]:
 
 # ── admitted implementations ──────────────────────────────────────────────
 
-@admitted("libc malloc")
+@admitted("a block of at least size bytes, writable, valid until freed, and NULL when the request cannot be satisfied")
 def _malloc_admitted(size: Int) -> Pointer[UInt8]:
     """Libc malloc - allocate uninitialized memory."""
     return _admitted("malloc")
 
 
-@admitted("libc free")
+@admitted("libc free deallocates a block from malloc, calloc or realloc and returns nothing; this model answers 0")
 def _free_admitted(ptr: Pointer[UInt8]) -> Int:
     """Libc free - deallocate memory."""
     return _admitted("free")
 
 
-@admitted("libc calloc")
+@admitted("a block of count times size bytes, all zeroed, and NULL when the request cannot be satisfied")
 def _calloc_admitted(count: Int, size: Int) -> Pointer[UInt8]:
     """Libc calloc - allocate zero-initialized memory."""
     return _admitted("calloc")
 
 
-@admitted("libc realloc")
+@admitted("a resize of the block in place or elsewhere, preserving the first min(old, new) bytes, and NULL when the request cannot be satisfied")
 def _realloc_admitted(ptr: Pointer[UInt8], size: Int) -> Pointer[UInt8]:
     """Libc realloc - resize allocation."""
     return _admitted("realloc")
@@ -105,12 +105,12 @@ def memcpy(dest: Pointer[UInt8], src: Pointer[UInt8], size: Int) -> Pointer[UInt
     return _memcpy_admitted(dest, src, size)
 
 
-@admitted("libc memset")
+@admitted("size bytes filled with the low 8 bits of value, returning the pointer")
 def _memset_admitted(ptr: Pointer[UInt8], value: Int, size: Int) -> Pointer[UInt8]:
     return _admitted("memset")
 
 
-@admitted("libc memcpy")
+@admitted("size bytes copied from src to dest, returning dest")
 def _memcpy_admitted(dest: Pointer[UInt8], src: Pointer[UInt8], size: Int) -> Pointer[UInt8]:
     return _admitted("memcpy")
 
@@ -141,19 +141,19 @@ def heap_realloc(ptr: Pointer[UInt8], size: Int) -> Pointer[UInt8]:
 
 # ── low-level pointer operations (admitted) ───────────────────────────────
 
-@admitted("pointer cast to int pointer")
+@admitted("the same address, read as 64-bit signed integer words")
 def _ptr_to_int_ptr(ptr: Pointer[UInt8]) -> Pointer[Int]:
     """Convert a Pointer[UInt8] to Pointer[Int] for count access."""
     return _admitted("_ptr_to_int_ptr")
 
 
-@admitted("pointer addition")
+@admitted("the address plus offset bytes")
 def _ptr_add(ptr: Pointer[UInt8], offset: Int) -> Pointer[UInt8]:
     """Add an offset (in bytes) to a pointer."""
     return _admitted("_ptr_add")
 
 
-@admitted("pointer to int pointer addition")
+@admitted("the address plus offset 64-bit elements of 8 bytes each")
 def _int_ptr_add(ptr: Pointer[Int], offset: Int) -> Pointer[Int]:
     """Add an offset (in elements) to an int pointer."""
     return _admitted("_int_ptr_add")
@@ -229,13 +229,13 @@ def list_alloc(capacity: Int) -> Pointer[UInt8]:
     return ptr
 
 
-@admitted("pointer to int pointer count get")
+@admitted("the 64-bit signed word the count pointer addresses, the list's count")
 def _list_count_get(count_ptr: Pointer[Int]) -> Int:
     """Get the count value from a count pointer."""
     return _admitted("_list_count_get")
 
 
-@admitted("pointer to int pointer count set")
+@admitted("the 64-bit signed word the count pointer addresses is overwritten with value, and this answers 0")
 def _list_count_set(count_ptr: Pointer[Int], value: Int) -> Int:
     """Set the count value in a count pointer."""
     return _admitted("_list_count_set")
@@ -250,6 +250,6 @@ def string_concat(s1: String, s2: String) -> String:
 
 # ── admitted implementations ────────────────────────────────────────────
 
-@admitted("string concatenation")
+@admitted("a newly allocated NUL-terminated UTF-8 string of s1 followed by s2, aliasing neither")
 def _string_concat_admitted(s1: String, s2: String) -> String:
     return _admitted("_string_concat")
