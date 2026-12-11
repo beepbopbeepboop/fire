@@ -987,3 +987,27 @@ S4-S6 unchanged.
     "Decision needed" entry above). The merge does not take either option; it lands the branch's state as it stood.
   - **Not verified here:** the stdlib compile (`compile_stdlib.py`, `build_stdlib_dylib.py`) and `make check` on the merged
     tree. The integrator gates it.
+- 2026-12-10 (S3 `_gmp_infer_return_types` deletion, round 2: the fixpoint is NOT the fix; measured and reverted.
+  No code lands.) Tried the order-independence step the previous entry proposed as "run the late sweep TWICE at the
+  first position": first pass deleted, `_gmi_scan_imported_global_homes` kept, `_gmp_infer_return_types_late` run to a
+  fixpoint (until `func_return_types` stops changing, capped at 4) at the first pass's position, late call removed from
+  its old site. `c_oracle.py check` (base 65dc90ee46ba, cached): **1 of 294** differs, `params/20_passthrough_helper.py`
+  (the Measurement D row), 0 of 35 coroutine. The fixpoint did not change it. Trace of that program (per sweep, and in the
+  base's own two passes):
+  - Base: after the first pass `describe='char *'`, `wrap='int64_t'`; after the late pass `wrap='char *'`.
+  - Probe: sweep 0 and sweep 1 both give `describe='int64_t'`, `wrap='int64_t'`. The fixpoint terminates at once because
+    sweep 1 publishes nothing new, so the `char *` in the emitted C comes from a LATER pass, not from the sweep.
+  - Cause (measured by the difference, not by reading a probe of `_inferred_param_types`): `describe(text, sep=":", count=1)`
+    returns `(text + sep) * count`, which is `char *` only when `text` and `sep` are typed. In the base, the late sweep runs
+    AFTER pass 2b and the multi-kind rounds, which type the parameters; moved to the first pass's position it runs before
+    them, so `text`/`sep` are untyped and `describe` comes out `int64_t`. Repeating the sweep cannot supply types that a
+    later pass has not computed yet. So the order-dependence is not "one sweep is too few"; it is that the return sweep is
+    not a prefix of the pipeline it needs.
+  - Consequence for the deletion decision: the first pass cannot be removed by moving the late sweep forward (the probe above),
+    and cannot be removed by keeping the late sweep where it is (Measurement A: the four top-level rows read
+    `func_return_types` before it runs). Both options in "Decision needed" remain the only two. The fixpoint helper is reverted
+    (saved as `.tmp/experiment_fixpoint.patch`, not committed).
+  - Next step, unchanged in substance: decide (A) keep the measurement on the no-import path or (B) make the solver answer every
+    path (Measurement C), then for (B) the first pass's answer must be the solver's at the seed point, not a moved measurement.
+    A worker that picks (B) should start by reading which pass 2b/multi-kind output `describe`'s param types depend on, because
+    that is what a seed would have to reproduce.
