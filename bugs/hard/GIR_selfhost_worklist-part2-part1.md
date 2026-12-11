@@ -1,3 +1,5 @@
+SPLIT: GIR_selfhost_worklist-part2-part1-part1, GIR_selfhost_worklist-part2-part1-part2, GIR_selfhost_worklist-part2-part1-part3
+
 # GIR self-host worklist part 2 part 1: the unknown-arity `*args` pair in `lower_call_args`
 
 Split from `GIR_selfhost_worklist-part2` (hard). `funcs/28` crashes the self-hosted compiler with
