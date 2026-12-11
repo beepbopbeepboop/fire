@@ -1,4 +1,4 @@
-SPLIT: LAND-gate-native-dumpfull-part8-part1, LAND-gate-native-dumpfull-part8-part2
+SPLIT: LAND-gate-native-dumpfull-part8-part2 (part1, the string arms of `*`, landed and its doc deleted; test_repeat_frees_fresh_string_operand.py)
 
 # Land: should finished branch bug-gate-native-dumpfull-part8 land?
 
