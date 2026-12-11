@@ -19,7 +19,6 @@ deleted in the same commit, as for any bug.
 | `FORMAL_eval_eq_mojo_bridge_red_on_head.md` | see doc | workers |
 | `FORMAL_x86_endtoend_memory_ceiling.md` | see doc | workers |
 | `GIR_selfhost_compiled_output_diverges.md` | see doc | workers |
-| `CODEGEN_contextlib_exit_wrapper_captured_callback.md` | see doc | workers |
 | `CODEGEN_contextlib_inner_async_with_requires_compiled_aenter_aexit.md` | see doc | workers |
 | `FORMAL_x86_endtoend_memory_ceiling_over8GB.md` | see doc | workers |
 | `LAND-codegen-bignum-coercion-site-gaps.md` | see doc | workers |
@@ -35,7 +34,7 @@ deleted in the same commit, as for any bug.
 | `FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2.md` | see doc | workers |
 | `GPU_offload_validation_nvidia-ptx_emitter_not_in_build.md` | see doc | workers |
 | `FORMAL_PEP750_tstring_proof_model-part7.md` | see doc | workers |
-| `CODEGEN_contextlib_exit_wrapper_captured_callback-part5.md` | see doc | workers |
+
 | `GIR_selfhost_worklist-part2.md` | see doc | workers |
 | `GIR_selfhost_worklist-part4.md` | see doc | workers |
 | `GIR_selfhost_worklist-part8.md` | see doc | workers |

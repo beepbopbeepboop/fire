@@ -501,6 +501,17 @@ def _quick_type_raw(gen, node) -> str:
                 # Fallback if element table missing: value type itself.
                 return _as_str(_dvt)
     if (isinstance(node, gimple_ctypes.CallExpr)
+            and isinstance(node.func, gimple_ctypes.MemberExpr)
+            and isinstance(node.func.obj, gimple_ctypes.IdentExpr)
+            and _as_str(node.func.obj.name) == 'sys'
+            and _as_str(node.func.member) == 'exception'
+            and not node.args and not node.kwargs):
+        # `sys.exception()` is the handled-exception WORD (an int64_t; see the
+        # coroutine emitter's _cpp_sys_exception_word). Answering it here keeps a
+        # local bound to it typed for a nested helper's capture, the same as the
+        # coroutine body's own declaration of it.
+        return 'int64_t'
+    if (isinstance(node, gimple_ctypes.CallExpr)
             and isinstance(node.func, gimple_ctypes.IdentExpr)
             and _as_str(node.func.name) == 'next'
             and not gen._locally_binds_name('next')
