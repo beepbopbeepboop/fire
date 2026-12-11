@@ -52,7 +52,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 | doc | claim | what it is (its own title) |
 |---|---|---|
 | `bugs/FORMAL_bl_outside_range_in_image_callee.md` | `bl-outside-range in-image callee [me]` | a `bl` to an in-image helper outside the export's range is refused as "OUTSIDE this export's own range" |
-| `bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1.md` | `bug-mid-formal-eval-eq-mojo-bridge-red-o-6` | nested-walk frame carries are inline frame-step simps; name them per block (part 1 of 3) |
+| `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1.md` | `bug-mid-formal-eval-eq-mojo-bridge-red-o-6` | nested-walk frame carries are inline frame-step simps; name them per block (part 1 of 3) |
 | `bugs/FORMAL_conditional_call_after_a_merge_is_falsely_refused.md` | **unclaimed** | a call after an `if`/`else` MERGE is refused as "behind a CONDITIONAL" |
 | `bugs/hard/FORMAL_PEP750_tstring_proof_model.md` | **unclaimed** | PEP 750 t-strings — proof model lacks Template/Interpolation types |
 | `bugs/hard/FORMAL_arm64_instruction_coverage.md` | **unclaimed** | the scalar-FP step-table entries (70-79) had no right-hand side, so every block containing one was refused with a message that did not name it |
@@ -63,7 +63,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/FORMAL_elf_runtime_not_built-part4-part1.md` | **unclaimed** | FORMAL ELF: a word-shaped runtime call builds and binds as an ELF image (Linux host) |
+| `bugs/mid/FORMAL_elf_runtime_not_built-part4-part1.md` | **unclaimed** | FORMAL ELF: a word-shaped runtime call builds and binds as an ELF image (Linux host) |
 | `bugs/FORMAL_elf_runtime_not_built-part4-part2.md` | **unclaimed** | FORMAL ELF: an ELF image with a runtime call executes and exits with the interpreter's value |
 | `bugs/hard/FORMAL_elf_runtime_not_built.md` | **unclaimed** | no ELF build of `runtime/`, so every `mojo_*` word-shaped call is unprovided on ELF |
 | `bugs/hard/FORMAL_elf_runtime_not_built-part4.md` | **unclaimed** | FORMAL ELF: a word-shaped runtime call builds, binds and runs as an ELF image |
