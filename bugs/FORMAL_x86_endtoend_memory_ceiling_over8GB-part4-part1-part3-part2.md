@@ -57,9 +57,10 @@ emitter says nothing about the current text, however recent its `ran_at`.
        the next reduction: name it as the next step in both Status entries
        and file nothing new. Do not duplicate it under `bugs/`.
     2. If that hoist has landed and the fresh peak still does not fit, file
-       `bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part4.md`
-       (easy, in `bugs/`, never `bugs/mid/` or `bugs/hard/`) for the
-       `CHAIN_BLOCK` tunable named in the parent doc's round 5: in
+       a new easy doc in `bugs/` (never `bugs/mid/` or `bugs/hard/`) for the
+       `CHAIN_BLOCK` tunable named in the parent doc's round 5, with the stem
+       `FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part4`
+       (part 4 of the split): in
        `formal/x86_64_endtoend_test.py:4078`, `CHAIN_BLOCK = {"wide_expr": 16}`,
        try a smaller block (8, then 4; one variable at a time), update
        `PINNED["wide_expr"]` in `test_formal_x86_endtoend_hval_cost_baseline.py`
