@@ -80,8 +80,8 @@ the integrator's, exactly as for `test_selfhost.py`.
 - The parent doc's note "keep the fix scoped to `lower_call_args`" predates this dispatch
   measurement; for the `**` family the scope is this binder plus the `_kwp` read it falls to.
 - Do not fix `**d` with an unknown key in the same change: CPython raises `TypeError` there and the
-  binder currently drops the key (both engines, measured), but that is a separate defect with its
-  own doc: `bugs/CODEGEN_dict_spread_unexpected_key_silently_dropped.md`.
+  binder currently drops the key (both engines, measured), but that is a separate defect: an unexpected
+  keyword silently dropped under `**d` (fixed 2026-12-10, `test_dict_spread_unexpected_key.py`).
 
 ## Status (2026-12-10)
 
@@ -137,3 +137,96 @@ Plan for the next round (needs a built `SELFHOST_OUT`):
    presence flag). Do not change both carriers in one commit.
 4. Quick test to pass before any deletion: `SELFHOST_OUT=<dir> python3
    test_gir_selfhost_worklist_part2_part4.py` (the self-hosted half is the integrator's build).
+
+## Status (2026-12-11, part-6 round): the binder family fixed and measured on the REFERENCE COMPILER
+
+The doc's six shapes and `funcs/28` itself were re-measured through every engine that needs no
+binary: CPython, `fire.py run` (interpreter) and `fire.py build` + run (reference compiler). All
+three agree on the six shapes and on `funcs/28`'s 11 lines (measured this round; the compiler
+half is new coverage -- earlier rounds only measured the interpreter). Probing the WIDER family
+the doc owns ("the by-name binder, and the `_kwp` pair read the call falls to when the binder
+DECLINES") with ~30 more shapes found the family badly broken in the compiled engine even
+without a self-hosted binary: 12+ shapes printed a heap pointer, a wrong arity, or segfaulted
+(rc=139) where CPython prints a value or raises. Those defects are in the binder and the
+call-binding judgment -- code this doc owns -- and are fixed here.
+
+### Landed (mojo/backend_gimple/emit_calls.py)
+
+- **Star-slot callees are no longer declined.** `_func_param_names` strips the `*`/`**`
+  spellings (module_gen's registration loop) while `expected_params` keeps every emitted C
+  slot, so the old `len(param_names) != len(expected_params)` guard declined EVERY `**kwargs`
+  and `*args` callee, and the positional path passed the spread dict as parameter 0
+  (`g(**{"a": 1, "b": 2})` on `def g(a, **kw)` printed `0|2`; `f(**{"a": 1})` on
+  `def f(a, *xs)` printed a heap pointer). The guard now aligns through `_callee_slot_layout`
+  (C-slot-aligned names + the pack slot) under a TRAILING-STARS condition -- the pack and dict
+  slots must come after every named parameter, or `param_names` is not slot-aligned and the
+  shape declines as before (`def f(*xs, a)`). The binder's existing kwslot/vararg machinery
+  fills the star slots; an unreached `*args` pack now gets the EMPTY tuple-marked pack instead
+  of a null word.
+- **Several `**` spreads merge.** CPython binds `f(**d1, **d2)` left to right; the binder used
+  to decline (`len(spread_args) != 1`) and each dict went in AS a positional argument
+  (heap-pointer prints; `add3(*[1], **{"b": 2}, **{"c": 3})` died at run time in the fallback
+  packer, "object is not iterable" in `mojo_args_extend_word`). The binder now unions copies
+  (`mojo_dict_copy` + `mojo_dict_union`), so no caller dict is mutated.
+- **Trailing `'...'` sentinel packs ride raw.** `_emit_call` packs `arg_pairs[n_fixed:]` into
+  the callee's tuple ITSELF; the binder's pre-packed list became an ELEMENT of its own pack
+  (`len(xs)==1` where CPython's is 0). The binder now returns the fixed pairs plus the surplus
+  positionals raw and omits the pack slot, and the `_lnc_pad_args` path no longer pads a
+  binder-bound call (it would install a null over the empty tuple).
+- **Non-mapping spread operands raise CPython's TypeError.** The bare cast handed the dict
+  readers a list's bits -- a measured segfault for `add3(**[1, 2])`, `**5` and `**xs`. A
+  statically non-mapping container/str operand raises "Value after ** must be a mapping, not
+  X" (CPython's exact text, no function name -- measured); a word-typed operand keeps a
+  runtime test (`mojo_is_registered_dict`; every dict is registered via `mojo_dict_init`),
+  whose message cannot name the type (no runtime type-name helper) -- the catchable class is
+  right, the "not X" tail is missing.
+- **Surplus positionals beside a spread raise.** `_direct_call_binding_message` bailed on ANY
+  spread; now a `**` spread (which never contributes a positional) and a LITERAL `*` (compile-time
+  arity) keep the count static and the surplus judgment applies (`add3(1, 2, 3, 4, **{"c": 4})`
+  raised CPython's "takes 3 positional arguments but 4 were given" instead of printing 6). A
+  non-literal `*` still bails (runtime count). The kwonly-missing check stands down when a `**`
+  spread is present -- the dict can supply that name at run time.
+- The collapsed-sentinel shape (`def f(a, *xs, b)`: trailing params collapse into the pack, no
+  aligned layout) is now DECLINED by the binder (legacy branch + `'...'` test) instead of
+  misbinding through it -- see the open gap below.
+
+### Measured this round (no binary; reference compiler under memslot)
+
+- `test_gir_selfhost_worklist_part2_part4.py` gained a compiler half: `fire.py build` + run vs
+  CPython on the doc's six shapes plus 17 family shapes. BEFORE the fix 12 of the 23 fail
+  (three of them rc=139 segfaults); AFTER, all 23 pass. The self-hosted half is unchanged and
+  still FAILS with `SELFHOST_OUT` unset, as the Done-when requires.
+- `funcs/28` itself: compiled == CPython == interpreter, 11 lines exact (all six `**` shapes,
+  the three `*` shapes, `label("", "")`).
+- `funcs/29` (the keyword-only binding corpus): compiled == CPython -- the binding-message
+  change does not regress the plain-call judgments.
+- A generator start fed a `**` spread (`gen(2, **{"a": 1})`): all three engines agree (the
+  generator-start binder call site shares the guard).
+
+### Still open (the doc is NOT deleted)
+
+1. **The self-hosted binary verdict** -- the doc's core acceptance, still unmeasured:
+   `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part2_part4.py` with the integrator's
+   build, plus the per-shape bound-by-name vs declined reading and the `_kwp` value on a
+   decline. The parent worklist records that the master-tip self-host build was REFUSED
+   (myinterpreter.py, 2026-12-11) -- until that is cleared no new binary measurement is
+   possible at all.
+2. **Shapes completed by fixes that landed on master AFTER this branch's merge base.** The
+   missing-required raise (74fd6702d) and the binder's leftover-key unexpected-keyword raise
+   live in master's fill loop / else branch; this branch predates them. With the guard fix
+   above they now REACH those raises after a merge: `add3(**{"a": 1})` (missing 'b','c'),
+   `g(**{"b": 3})` on `def g(a, **kw)`, leftover-key `f(1, 2, **{"b": 3})` on
+   `def f(a, *xs)`, and `add3(**{"a": 1, "b": 2, "c": 3, "zz": 4})`. Measured on THIS branch
+   the compiled engine still prints the bound value (no raise) -- expected, the raises are on
+   the master side, and the integrator's stdlib compile is the gate that sees the merged tree.
+3. **Duplicate keys across several spreads**: CPython raises "got multiple values for keyword
+   argument 'a'"; both engines take the LAST value (the interpreter via `kwargs.update`, the
+   compiled path via `mojo_dict_union` -- a deliberate engine-consistent choice this round).
+   The interpreter-side operand/duplicate gaps are filed separately:
+   `bugs/INTERP_double_star_spread_binding_gaps.md`.
+4. **The vararg + trailing-kwonly collapsed shape** (`f(1, 2, **{"b": 3})` on `def f(a, *xs,
+   b)`): the binder now declines it, but `_pack_vararg_trailing_params` -- the path that owns
+   it -- still binds the spread DICT into the trailing keyword-only slot (measured `1|1|513899428864`
+   where CPython prints `1|1|3`). Next step: make that packer consume a trailing spread-dict
+   pair as the keyword source for the trailing slots (the binder cannot: the collapsed
+   signature has no slot for `b`).
