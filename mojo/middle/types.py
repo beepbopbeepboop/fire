@@ -3599,6 +3599,16 @@ def _used_idents_generic(node) -> set[str]:
         out |= _used_idents_node(getattr(node, f.name, None))
     return out
 
+def _exc_parent_of(name: str) -> str:
+    """The builtin parent of exception `name`, or '' at a root. An explicit
+    membership test: `.get(name, '')` on a miss is a truthy box in the compiled
+    compiler, so `while anc:` kept walking past the root and put a garbage name
+    in every ancestor's descendant set."""
+    if name in _BUILTIN_EXC_PARENT:
+        return _as_str(_BUILTIN_EXC_PARENT[name])
+    return ''
+
+
 def _compute_exc_descendants(all_struct_defs: list) -> dict:
     """For each struct name, the set of all struct names that transitively
     inherit from it (including itself) — used so a compiled `except
@@ -3634,7 +3644,7 @@ def _compute_exc_descendants(all_struct_defs: list) -> dict:
         while anc:
             if anc not in by_name:
                 descendants.setdefault(anc, {anc}).add(child)
-            anc = _BUILTIN_EXC_PARENT.get(anc, '')
+            anc = _exc_parent_of(anc)
     for name, s in by_name.items():
         stack = list(getattr(s, 'bases', None) or [])
         seen = set()
@@ -3647,7 +3657,7 @@ def _compute_exc_descendants(all_struct_defs: list) -> dict:
             while anc and anc in _BUILTIN_EXC_PARENT_OR_ROOT:
                 if anc not in by_name:
                     descendants.setdefault(anc, {anc}).add(name)
-                anc = _BUILTIN_EXC_PARENT.get(anc, '')
+                anc = _exc_parent_of(anc)
     return descendants
 
 # child -> parent for the builtin exceptions whose parent a compiled `except`
