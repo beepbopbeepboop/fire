@@ -189,6 +189,13 @@ call-binding judgment -- code this doc owns -- and are fixed here.
 - The collapsed-sentinel shape (`def f(a, *xs, b)`: trailing params collapse into the pack, no
   aligned layout) is now DECLINED by the binder (legacy branch + `'...'` test) instead of
   misbinding through it -- see the open gap below.
+- **Self-host hardening of the newly-live paths**: the guard and the pack bookkeeping use INT
+  tests only (`_star_slot_b`/`kwslot`/`_var_slot >= 0`) and a boolean presence flag for the
+  merged dict (`_have_dvar`, not `_dvar is None`). A None-literal-initialized local tested with
+  `is None` is the exact shape that read wrong for `_kwp` in this binder's decline path
+  (fca35dff2 -- the bug this doc was split from), and the guard change makes those paths live
+  under the self-hosted binary for the first time. Measured identical to the unhardened version
+  on every battery shape and the doc test.
 
 ### Measured this round (no binary; reference compiler under memslot)
 
@@ -230,3 +237,12 @@ call-binding judgment -- code this doc owns -- and are fixed here.
    where CPython prints `1|1|3`). Next step: make that packer consume a trailing spread-dict
    pair as the keyword source for the trailing slots (the binder cannot: the collapsed
    signature has no slot for `b`).
+5. **A generator with BOTH star slots plus a spread does not build -- PRE-EXISTING, measured
+   identical before and after this round** (`def gen(n, *xs, **kw)` + `gen(2, 3, **{"a": 1})`:
+   `error: too few arguments to function '__mgco_gen_start'; expected 3, have 2`, on both the
+   branch point and this fix; the interpreter prints `[0, 1]`). The generator-start call site
+   has its own star packing (`_generator_star_slot` / `_pack_generator_star_args`) that the
+   spread shapes reach differently in each version, and both land on the same wrong-arity
+   start call. Next step: give the generator-start binder path the same star-slot binding the
+   free-function binder now has, or decline spreads at that site into a packing the start
+   wrapper's arity accounts for.

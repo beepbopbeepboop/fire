@@ -431,12 +431,14 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
     # kw took both keys) and `f(**{"a": 1})` on `def f(a, *xs)` printed a
     # heap pointer. The binder fills the star slots itself (the `_var_slot`
     # pack below, the kwslot dict after the named fill), so the guard
-    # compares the names against the slots that CARRY one: when this compile
-    # defines the callee, `_callee_slot_layout` aligns the parameter names
-    # with the C slots and names the pack slot (-1 when there is none).
-    # A callee the compile does not define keeps the old equality -- a
-    # star-slot callee's name list is shorter than its slot list by
-    # construction, so it declines here exactly as before.
+    # compares the names against the slots that CARRY one: `_callee_slot_layout`
+    # names the pack slot (-1 when this compile defines no pack for the
+    # callee), and the `**kwargs` dict slot is `kwslot`.
+    #
+    # Every test below is on INTS only -- a None-literal-initialized local
+    # tested with `is None` is the exact shape that read wrong for `_kwp` in
+    # this binder's decline path (fca35dff2), and this guard change makes the
+    # star-slot paths live for the first time.
     #
     # TRAILING-STARS condition: the fill loops below walk `param_names`
     # positionally, so they are slot-aligned only when every star slot comes
@@ -446,51 +448,48 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
     # the paths that own it.
     _slot_names_b, _star_slot_b = _callee_slot_layout(gen, fname_raw,
                                                       len(expected_params))
-    if _slot_names_b is not None:
-        if _star_slot_b >= 0 and _star_slot_b < len(param_names):
+    _n_star_b = 0
+    if _star_slot_b >= 0:
+        if _star_slot_b < len(param_names):
             return None
-        if (kwslot is not None and 0 <= kwslot < len(expected_params)
-                and kwslot < len(param_names)):
+        _n_star_b += 1
+    if kwslot is not None and 0 <= kwslot < len(expected_params):
+        if kwslot < len(param_names):
             return None
-        _n_named_b = len(expected_params)
-        if _star_slot_b >= 0:
-            _n_named_b -= 1
-        if kwslot is not None and 0 <= kwslot < len(expected_params):
-            _n_named_b -= 1
-        if len(param_names) != _n_named_b:
-            return None
-        # The layout answered: every C slot has an aligned name and the pack
-        # slot is known, so this binder's one-slot-per-parameter model fits
-        # -- a vararg-only callee's `'...'` pack slot included (see
-        # `_sentinel_tail` below for how that slot is returned).
-    else:
-        if not param_names or len(param_names) != len(expected_params):
-            return None
-        # The collapsed packing sentinel: WITHOUT an aligned layout, a
-        # `'...'` in the slot list means the callee's trailing parameters
-        # collapsed into the pack (`def f(a, *xs, b)` -- `_signature_ctypes`
-        # drops everything after the first `*` when there is no `**kwargs`),
-        # so the slots are not the one-per-parameter list this binder models
-        # and the name list is NOT slot-aligned (`param_names` would bind
-        # `b` into the pack's place). `_pack_vararg_trailing_params` owns
-        # that shape; declining costs nothing the binder could answer.
+        _n_star_b += 1
+    if len(param_names) != len(expected_params) - _n_star_b:
+        return None
+    # The collapsed packing sentinel: with no pack slot identified, a `'...'`
+    # in the slot list means the callee's trailing parameters collapsed into
+    # the pack (`def f(a, *xs, b)` -- `_signature_ctypes` drops everything
+    # after the first `*` when there is no `**kwargs`), so the slots are not
+    # the one-per-parameter list this binder models and the name list is NOT
+    # slot-aligned (`param_names` would bind `b` into the pack's place).
+    # `_pack_vararg_trailing_params` owns that shape; declining costs nothing
+    # the binder could answer. (With a pack slot identified the `'...'` IS
+    # that slot -- `_sentinel_tail` below returns it raw.)
+    if _star_slot_b < 0:
         for _ep in expected_params:
             if '...' in _as_str(_ep):
                 return None
     if not expected_params:
         return None
-    # The `*args` pack's C slot. The aligned layout answers it for any callee
+    # The `*args` pack's C slot: -1 means "no pack" -- ALWAYS an int. A
+    # None-literal-initialized local tested with `is None` is the shape that
+    # read wrong for `_kwp` in this binder's decline path (fca35dff2), and
+    # this guard change makes the pack paths live for the first time, so the
+    # int comparison has no such class. The layout answers it for any callee
     # this compile defines -- a vararg-ONLY callee has no `_func_vararg_slot`
     # row (module_gen registers that table only beside a `**kwargs` slot), so
     # the layout leads and the registration tables are the fallback.
-    _var_slot = None
+    _var_slot = -1
     if _star_slot_b >= 0:
         _var_slot = _star_slot_b
-    if _var_slot is None and kwslot is not None and kwslot >= 0:
-        _var_slot = gen._func_vararg_slot.get(fname_raw)
-        if _var_slot is None:
-            _var_slot = gen._func_vararg_slot.get(fname)
-        if _var_slot is None and gen._func_kwargs_has_vararg.get(
+    if _var_slot < 0 and kwslot is not None and kwslot >= 0:
+        _var_slot = gen._func_vararg_slot.get(fname_raw, -1)
+        if _var_slot < 0:
+            _var_slot = gen._func_vararg_slot.get(fname, -1)
+        if _var_slot < 0 and gen._func_kwargs_has_vararg.get(
                 fname_raw, gen._func_kwargs_has_vararg.get(fname, False)):
             _var_slot = kwslot - 1
     # The TRAILING packing sentinel: `_emit_call` packs `arg_pairs` past its
@@ -503,16 +502,16 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
     # omits the pack slot entirely: empty varargs make `_emit_call` build
     # the empty tuple, non-empty ones it packs itself.
     _sentinel_tail = False
-    if (_var_slot is not None and _var_slot == len(expected_params) - 1
+    if (_var_slot >= 0 and _var_slot == len(expected_params) - 1
             and '...' in _as_str(expected_params[_var_slot])):
         _sentinel_tail = True
     _raw_surplus: list = []
     _named_slots = len(expected_params)
     if kwslot is not None and 0 <= kwslot < _named_slots:
         _named_slots -= 1
-    if _var_slot is not None and 0 <= _var_slot < len(expected_params):
+    if _var_slot >= 0:
         _named_slots -= 1
-    if _var_slot is None and len(pos_nodes) > _named_slots:
+    if _var_slot < 0 and len(pos_nodes) > _named_slots:
         return None
     if 'double' in expected_params:
         return None
@@ -588,7 +587,7 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
             # if kwslot is also where positional filling would go, still fill? no,
             # **kwargs slot isn't a positional param. skip it.
             continue
-        if _var_slot is not None and _i == _var_slot:
+        if _var_slot >= 0 and _i == _var_slot:
             if _sentinel_tail:
                 # The surplus positionals ride RAW past the fixed prefix:
                 # `_emit_call`'s trailing-'...' arm packs them (see
@@ -662,6 +661,13 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
     # (`mojo_is_registered_dict`), because an untyped slot may hold a dict
     # pointer the static type cannot see.
     _dvar = None
+    # `_have_dvar` is the presence flag, NOT `_dvar is None`: an untyped None
+    # is the erased word 0 in the compiled compiler, and `X is None` against a
+    # None-literal-initialized local is the exact shape that read wrong for
+    # `_kwp` in this binder's decline path (funcs/28 "object is not
+    # subscriptable", fixed with the `_has_kwp` flag, fca35dff2). A boolean
+    # is the established remedy for this class.
+    _have_dvar = False
     for _si in range(len(spread_args)):
         _spr_t, _spr_v = gen.lower_expr(spread_args[_si])
         if not gimple_ctypes.TypeLattice.is_dict(_spr_t):
@@ -692,8 +698,9 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
                     gen, 'Value after ** must be a mapping')
                 gen._emit_label(_bb_isd)
                 _spr_v = gen._cast('MojoDict *', _spr_v)
-        if _dvar is None:
+        if not _have_dvar:
             _dvar = gen._rt_call('MojoDict *', 'mojo_dict_copy', [f"{_spr_v}"])
+            _have_dvar = True
         else:
             _dvar = gen._rt_call('MojoDict *', 'mojo_dict_union',
                                  [f"{_dvar}", f"{_spr_v}"])
@@ -792,7 +799,7 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
         if bound[_i] is None:
             if kwslot is not None and _i == kwslot and kwslot >= 0:
                 bound[_i] = ('MojoDict *', gen._rt_call('MojoDict *', 'mojo_dict_new', []))
-            elif (_var_slot is not None and _i == _var_slot
+            elif (_var_slot >= 0 and _i == _var_slot
                     and not _sentinel_tail):
                 # A `*args` pack the call never reached: CPython passes the
                 # EMPTY tuple. The null default bound the pack slot to the
