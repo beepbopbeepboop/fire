@@ -34,7 +34,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
 from build_config import find_gcc  # noqa: E402
-from exec_budget import COMPILE_TIMEOUT_S, RUN_TIMEOUT_S  # noqa: E402
+from exec_budget import COMPILE_TIMEOUT_S, run_captured  # noqa: E402
 from gimple_codegen import compile_to_gimple  # noqa: E402
 
 RUNTIME = ROOT / 'runtime'
@@ -53,8 +53,7 @@ main([("a", "1"), ("c", "2")])
 
 def main() -> int:
     with tempfile.TemporaryDirectory() as td:
-        py = subprocess.run([sys.executable, '-c', SRC], capture_output=True,
-                            text=True, timeout=RUN_TIMEOUT_S)
+        py = run_captured([sys.executable, '-c', SRC])
         if py.returncode != 0 or py.stdout != '0 a\n':
             print(f'FAIL: CPython on the fixture exited {py.returncode} '
                   f'printing {py.stdout!r} ({py.stderr[:400]}) — the fixture '
@@ -95,8 +94,7 @@ def main() -> int:
                   f'rejected the C:\n{cc.stderr[:2000]}')
             return 1
 
-        p = subprocess.run([exe], capture_output=True, text=True,
-                           timeout=RUN_TIMEOUT_S)
+        p = run_captured([exe])
         if p.returncode != 0 or p.stdout != want:
             print(f'FAIL: compiled program exited {p.returncode} printing '
                   f'{p.stdout!r}; CPython prints {want!r} '

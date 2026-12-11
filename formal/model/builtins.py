@@ -367,8 +367,15 @@ def builtin_binding_refusal(name: str, extra: str = ""):
         )
 
     # Also handle NOT_LOWERED_BUILTINS (sorted, list, enumerate, sum, etc.)
-    # which are builtins that the formal backend cannot lower at all
-    if name in NOT_LOWERED_BUILTINS:
+    # which are builtins that the formal backend cannot lower at all.
+    #
+    # `LOWERED_CALL_SHAPED_BUILTINS` names are in the table for the VALUE
+    # model's sake (a double is not a value on this path) but their CALL is
+    # lowered by the conversion path, which the emitters reach after this
+    # question. Refusing them here refused every `float(x)` before the
+    # conversion could lower it. The pre-pass `not_lowered_builtin_refusal`
+    # makes the same exemption, and this must agree with it.
+    if name in NOT_LOWERED_BUILTINS and name not in LOWERED_CALL_SHAPED_BUILTINS:
         # If the caller provided a custom message (extra), use it as-is.
         # Otherwise, use the reason from NOT_LOWERED_BUILTINS.
         if extra:

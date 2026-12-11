@@ -1425,6 +1425,31 @@ def _entry_env(fn, arity: int, typed: bool = False,
     return {params[i]: names[i] for i in range(span)}
 
 
+def _entry_var_regs(fn, arity: int, var_regs: dict) -> dict:
+    """`var_regs` re-keyed by the names a RENDERED condition uses.
+
+    `var_register_map` is keyed by SOURCE parameter names, but every condition
+    text this generator matches against it is rendered through `_entry_env`,
+    which spells each parameter as its theorem binder (`n`, `n1`, ...).  Matching
+    the rendered text against the source keys therefore finds the first
+    parameter only, and at arity two the second parameter's per-block fact is
+    stated over a free binder (`main_b2_cond` cited `n1`, which nothing bound).
+    This returns the same register map with each mapped parameter re-keyed to
+    the binder `_entry_env` gives it; locals and any parameter past the entry
+    arity keep their own names.  At arity one over an `n` parameter it is the
+    identity, which is why the corpus was byte-identical.
+    """
+    out = dict(var_regs)
+    if fn is None:
+        return out
+    enames = _entry_arg_names(arity)
+    for i, (pname, _ptype) in enumerate(fn.params or []):
+        if pname in var_regs and i < len(enames):
+            out.pop(pname)
+            out[enames[i]] = var_regs[pname]
+    return out
+
+
 def _cond_nodes(fn, param: str, env: dict = None, vtypes: dict = None,
                 call_types: dict = None, scope=None):
     """`(node, env)` for every condition `_collect_conds` renders, in ITS order.
@@ -8367,11 +8392,79 @@ def _frame_words_clear(words: dict, run_pcs: list):
             if not any(lo < off + 8 and off < hi for lo, hi in writes)]
 
 
+_MEM_READ_RE = re.compile(r"mem_read_u64 s\.mem (.+?)\.toNat")
+
+
+def _ret_window(words: dict, run_pcs: list):
+    """The ret block's read window, or None when it cannot be stated.
+
+    Returns `(sp_deltas, base, offsets)`: the run's `sp` updates as signed
+    deltas in order (their sum is the net shift), the first read's offset
+    from the entry `sp`, and every `mem_read_u64` address the run reads, as
+    offsets from the entry `sp`, in order of first appearance.
+    The offsets are read off the block's own words the way
+    `_reduced_sp_num` reads a net `sp` shift: each step's model text
+    (`_step_rhs`) is read for its `sp` update and its `mem_read_u64`
+    addresses, and an address is evaluated against the running `sp` offset
+    (the `s.sp` substitution `_reduced_sp_num` uses).  The epilogue this
+    exists for opens with `sp := sp + 131072` (`qT0`) and then loads pairs
+    at the running `sp` and `sp + 8`, stepping `sp := +16` after each, so
+    the window is `131072 + {0, 8, ..., 72}` and the net shift is the base
+    plus one step per pair -- derived, not pinned, so a frame layout change
+    moves both together.
+
+    None when any step is unmodelled, any read or `sp` update cannot be
+    evaluated (a read through a base other than `sp` is not a fixed entry
+    offset), the run writes one of the words it reads, or the run reads
+    nothing: a window fact is only stated when every conjunct is decidable
+    from the words.  The write-footprint half is `_run_write_intervals`'s,
+    the same placed-write reading `_frame_words_clear` uses.
+    """
+    writes = _run_write_intervals(words, run_pcs)
+    if writes is None:
+        return None
+    sp = 0
+    deltas = []
+    offsets = []
+    for pc in run_pcs:
+        w = words.get(pc)
+        if w is None:
+            return None
+        idx = _step_branch_index(w)
+        rhs = _step_rhs(w, idx)
+        if rhs is None:
+            return None
+        for addr in _MEM_READ_RE.findall(rhs):
+            expr = re.sub(r"UInt64\.ofNat (\d+)", r"\1", addr)
+            expr = expr.replace("s.sp", str(sp))
+            val = _eval_arith_expr(expr.strip())
+            if val is None:
+                return None
+            if val not in offsets:
+                offsets.append(val)
+        m = re.search(r"sp := ([^,}]+)", rhs)
+        if m:
+            expr = re.sub(r"UInt64\.ofNat (\d+)", r"\1",
+                          m.group(1).strip()).replace("s.sp", str(sp))
+            val = _eval_arith_expr(expr)
+            if val is None:
+                return None
+            deltas.append(val - sp)
+            sp = val
+    if not offsets:
+        return None
+    if any(lo < off + 8 and off < hi
+           for off in offsets for lo, hi in writes):
+        return None
+    return (deltas, offsets[0], offsets)
+
+
 def _gen_block_walk_lemmas(S: str, cert_name: str, mid_name: str, exit_expr: str,
                            run_pcs: list, exit_pc: int, code_name: str,
                            is_ret: bool, svc_hyp: tuple | None,
                            frame_defs: list | None,
-                           frame_words: list | None = None) -> str:
+                           frame_words: list | None = None,
+                           ret_frame: tuple | None = None) -> str:
     """Emit one block's GENERIC advance and identity lemmas.
 
     `_gen_run_cert` proves the block's run certificate at an arbitrary entry
@@ -8411,6 +8504,14 @@ def _gen_block_walk_lemmas(S: str, cert_name: str, mid_name: str, exit_expr: str
     `frame_words` is `_frame_words_clear` of the run: the frame words the run
     leaves alone, which are the only memory conjuncts `{S}_mem_frame` states.
     None (the run's writes are not all placed) gets no lemma either.
+
+    `ret_frame` is a ret block's `_ret_window` paired with the block's def
+    list, or None for a block that is not a ret block (or whose window is
+    not decidable).  A ret block moves `sp`, so `{S}_mem_frame`'s
+    `exit.sp = st.sp` is false for it; it gets `{S}_ret_frame` instead: the
+    exit `sp` at its net shift, and the memory word at every offset the
+    block reads preserved from the entry state.  Declared here, beside
+    `_adv`/`_eq`, so the continuation chain below can cite it.
     """
     m = len(run_pcs)
     pcs = ", ".join(str(pc) for pc in run_pcs)
@@ -8482,6 +8583,38 @@ def _gen_block_walk_lemmas(S: str, cert_name: str, mid_name: str, exit_expr: str
             A(f"  simp only [{unfold}]")
             A("  refine ⟨" + ", ".join("?_" for _ in conj) + "⟩ <;>")
             A(f"    simp (disch := omega) [{simp_tail}]")
+    # The ret block's window: the same frame shape, stated at the offsets
+    # the block actually reads.  `qT0` sets `sp := sp + <base>` and each
+    # pair load then steps `sp`, so the exit state sits at `st.sp` plus the
+    # block's own `sp` steps in order (the form the unfolded exit `sp`
+    # normalises to, which is what the frame simp closes), and its memory
+    # at each read offset is the entry state's -- the block writes none of
+    # the words it reads (`_ret_window` declines otherwise).  Stated in the
+    # exit expression like `{S}_mem_frame`, generic in `st`, with the same
+    # proof the walk's inline frame carry uses: the block's defs unfolded,
+    # then the frame simp set.  One per ret block; nothing cites it yet.
+    if ret_frame is not None:
+        ret_defs, sp_deltas, base, offsets = ret_frame
+        unfold = ", ".join(list(ret_defs) + ['arm64_reg', 'arm64_set_reg',
+                                              'arm64_set_reg_reg_eq'])
+        sp_rhs = "st.sp" + "".join(f" + {d}" if d >= 0 else f" - {-d}"
+                                   for d in sp_deltas)
+        conj = [f"({exit_expr}).sp = {sp_rhs}"]
+        for off in offsets:
+            addr = f"st.sp + {base} + {off - base}"
+            conj.append(f"mem_read_u64 ({exit_expr}).mem ({addr}).toNat = "
+                        f"mem_read_u64 st.mem ({addr}).toNat")
+        simp_tail = ("UInt64.toNat_sub, UInt64.toNat_add, "
+                     "mem_read_after_write_u64, mem_read_after_write_u64_ne, "
+                     "mem_read_two_writes_same")
+        A("/-- The ret block's frame window: the exit `sp` at the block's "
+          "net shift, and each word the block's pair loads read "
+          "preserved from the entry state. -/")
+        A(f"theorem {S}_ret_frame (st : Arm64State){svc_binder} :")
+        A("    " + " ∧\n    ".join(conj) + " := by")
+        A(f"  simp only [{unfold}]")
+        A("  refine ⟨" + ", ".join("?_" for _ in conj) + "⟩ <;>")
+        A(f"    simp (disch := omega) [{simp_tail}]")
     return "\n".join(out)
 
 
@@ -12706,11 +12839,16 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
     # nested-condition value flow can name the prior-block register carrying a
     # variable instead of unfolding that block inline (kernel-depth).
     _var_regs = var_register_map(fn) if fn is not None else {}
+    # The same map keyed by the names the rendered condition text uses (entry
+    # binders).  Every site below that matches rendered source text against the
+    # variables reads this one; `_var_regs` stays keyed by source names for the
+    # sites that look up a source parameter (`pat_bt["param"]` and the like).
+    _entry_regs = _entry_var_regs(fn, entry_arity, _var_regs)
     # The registers a condition reads: the frame facts below are emitted for
     # these (and only these), so a block's frame set is what the walk needs to
     # carry a condition variable's value across it, not every register.
-    _frame_regs = sorted({_var_regs[_v] for _src in _cbz_src_map.values()
-                          for _v in _var_regs
+    _frame_regs = sorted({_entry_regs[_v] for _src in _cbz_src_map.values()
+                          for _v in _entry_regs
                           if re.search(rf"\b{re.escape(_v)}\b", _src)})
 
     # --- one arm of one source conditional, and the two-path disjunction ----
@@ -12866,11 +13004,13 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         # certificate binds the walk's `svc_write_assumed` hypothesis when a step
         # of this run uses an assumed write, and the lemmas carry the same
         # binder (they are proved BY that certificate, so they need it too).
+        _ret_win = _ret_window(words, run_pcs) if is_ret else None
         A(_gen_block_walk_lemmas(
             f"{name}_b{bi}", cert_name, mid_name, exit_expr, run_pcs, exit_pc,
             code_name, is_ret, _svc_hyp if _svc_assumed_for(run_pcs) else None,
             def_names if _reduced_sp_num(run_pcs, words) == 0 else None,
-            _frame_words_clear(words, run_pcs)))
+            _frame_words_clear(words, run_pcs),
+            ret_frame=(def_names, *_ret_win) if _ret_win else None))
         # The block's register summaries, beside the advance/identity they
         # prepare: one `_sum_x{r}` per written register the walk reads (x0
         # today), generic in the entry state, proved from the block's own defs.
@@ -12895,7 +13035,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         if _cb_src is not None and not _cb_sc and not _cb_loop_head:
             _cfact = _gen_block_cond_fact(
                 name, f"b{bi}", words, block, run_pcs, exit_expr, _cb_src,
-                _var_regs, _tw_defs,
+                _entry_regs, _tw_defs,
                 narrow_bounds=dict(_narrow_param_bound(fn)) if fn else None)
             if _cfact:
                 _cond_fact_blocks.add(bi)
@@ -14267,7 +14407,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                 _prior_blocks = (ctx.get("flow_blocks") or [bi])[:-1]
                 _hpriors = []
                 if _prior_blocks:
-                        _vars = [v for v in _var_regs
+                        _vars = [v for v in _entry_regs
                                  if re.search(rf"\b{re.escape(v)}\b", _src)]
                         # A `for i in range(…)` loop head compares the counter
                         # register against the bound register; the counter is
@@ -14301,11 +14441,11 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                             # identifier rather than a no-op.
                             for _v in _vars:
                                 _hp = f"hprior_{_pb}_{_v}"
-                                if (_pb, _var_regs[_v], _v) in _memo:
+                                if (_pb, _entry_regs[_v], _v) in _memo:
                                     _hpriors.append(_hp)
                                     continue
-                                _memo[(_pb, _var_regs[_v], _v)] = _hp
-                                A(f"{IND}have {_hp} : (s_{_pb}).x{_var_regs[_v]} = {_v} := by")
+                                _memo[(_pb, _entry_regs[_v], _v)] = _hp
+                                A(f"{IND}have {_hp} : (s_{_pb}).x{_entry_regs[_v]} = {_v} := by")
                                 A(f"{IND}  rw [hsid_{_pb}]")
                                 A(f"{IND}  simp only [{', '.join(_pb_defs + ['arm64_reg', 'arm64_set_reg', 'Arm64State.init'])}]")
                                 A(f"{IND}  all_goals try simp (disch := decide) [mem_read_after_write_u64, "
@@ -14414,7 +14554,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                     if _cite_ok:
                         # The fact's binders, in the fact's own order: the
                         # same comprehension `_gen_block_cond_fact` spells.
-                        _cite_vars = [v for v in _var_regs
+                        _cite_vars = [v for v in _entry_regs
                                       if re.search(rf"\b{re.escape(v)}\b", _src)]
                         _entry_base = None
                         _sb = re.fullmatch(r"s_(\d+)", state)
@@ -16873,7 +17013,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             # --- the first branch: the split, the citation, the two arms ---
             BIND = IND + "  "
             _src = _src_of(bi)
-            _cite_vars = [v for v in _var_regs
+            _cite_vars = [v for v in _entry_regs
                           if re.search(rf"\b{re.escape(v)}\b", _src)]
             _base = None
             _sb = re.fullmatch(r"s_(\d+)", state.strip())
@@ -16891,7 +17031,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             for v in _cite_vars:
                 pb_defs = list(run_info[_base][4])
                 A(f"{IND}have hprior_{_base}_{v} : (s_{_base})."
-                  f"x{_var_regs[v]} = {v} := by")
+                  f"x{_entry_regs[v]} = {v} := by")
                 A(f"{IND}  rw [hsid_{_base}]")
                 _pb_set = pb_defs + ['arm64_reg', 'arm64_set_reg',
                                      'Arm64State.init']
@@ -17024,7 +17164,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             # --- the merge: the split, the citation, the two arms ---
             BIND = IND + "  "
             _src = _cbz_src_map.get(b["start"])
-            _cite_vars = [v for v in _var_regs
+            _cite_vars = [v for v in _entry_regs
                           if re.search(rf"\b{re.escape(v)}\b", _src)]
             # The citation's entry hypotheses come from the block the entry
             # state is built from -- `s_{pb}` or `{ s_{pb} with pc := … }` --
@@ -17044,7 +17184,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             for v in _cite_vars:
                 pb_defs = list(run_info[_base][4])
                 A(f"{IND}have hprior_{_base}_{v} : (s_{_base})."
-                  f"x{_var_regs[v]} = {v} := by")
+                  f"x{_entry_regs[v]} = {v} := by")
                 A(f"{IND}  rw [hsid_{_base}]")
                 _pb_set = pb_defs + ['arm64_reg', 'arm64_set_reg',
                                      'Arm64State.init']

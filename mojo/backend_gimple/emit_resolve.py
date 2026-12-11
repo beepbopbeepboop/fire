@@ -1101,6 +1101,10 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
             try:
                 with open(path, 'r') as f:
                     source = f.read()
+                # The compiler's own module_loader.py records its source
+                # directory here (see bake_build_source_dir); every other file
+                # comes back unchanged.
+                source = gimple_codegen.bake_build_source_dir(source, path)
                 # Any sys.path.insert(...) in THIS module's own source
                 # extends the search path for modules IT imports too.
                 gen._record_sys_path_inserts(source, gimple_ctypes.os.path.dirname(gimple_ctypes.os.path.abspath(path)))
@@ -3808,11 +3812,7 @@ def _repr_value(gen, rat: str, rav: str, enode=None) -> str:
     # and its absence here is why `repr(x)` and `'%r' % x` printed the box's
     # decimal address while `str(x)`, `print(x)` and `'%s' % x` were right.
     # The container arms below are the same ones `_stringify_value` uses.
-    if gimple_ctypes.TypeLattice.is_int_word_or_voidp(rat):
-        _real = gen._get_actual_type(rat, rav)
-        if (gimple_ctypes.TypeLattice.is_set(_real) or gimple_ctypes.TypeLattice.is_dict(_real) or gimple_ctypes.TypeLattice.is_list(_real)):
-            rat = _real
-            rav = gen._cast(_real, rav)
+    rat, rav = ginf.retype_boxed_container(gen, rat, rav)
     # A `d[k]` read whose value type was unknown at compile time: the slot's
     # runtime kind (None/True/1.5/...) is recoverable from (dict,key).
     _dsr = getattr(gen, '_dict_slot_reads', {})
@@ -6419,9 +6419,7 @@ def _gen_compr_append(gen, node: gimple_ctypes.Comprehension, gen0, res: str,
             # and let the list render itself from its own kinds row.
             gen._emit_call('void', '', 'mojo_list_append_word',
                            [('MojoList *', res), ('int64_t', ev)])
-            gen._struct_slot_kinds[res] = ginf._RuntimeKinded(['int', 'str'])
-            gen._word_mark_slot_kinds(res)
-            gen._word_mark_runtime_kinded(res)
+            ginf.mark_runtime_kinded_container(gen, res)
             return
         if gimple_ctypes.TypeLattice.is_word(et) and (gen._word_is_dyn(ev)
                                 or gen._is_dyn_word(None, ev)):
@@ -6431,9 +6429,7 @@ def _gen_compr_append(gen, node: gimple_ctypes.Comprehension, gen0, res: str,
             # the raw pointer; append under the kind it carries instead.
             gen._emit_call('void', '', 'mojo_list_append_word',
                            [('MojoList *', res), ('int64_t', ev)])
-            gen._struct_slot_kinds[res] = ginf._RuntimeKinded(['int', 'str'])
-            gen._word_mark_slot_kinds(res)
-            gen._word_mark_runtime_kinded(res)
+            ginf.mark_runtime_kinded_container(gen, res)
             return
         suf = gimple_ctypes.TypeLattice.list_suffix(et)
         ev_cast = gen._cast_for_list(et, ev, suf)

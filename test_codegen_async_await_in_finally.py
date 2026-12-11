@@ -13,11 +13,10 @@ suspension inside the finally), an exception unwinding through the finally
 Expected stdout: `5\\n1\\n5\\ncaught\\n` (the first `5` and `1` come from
 `normal()`, the second `5` and `caught` from `guard()`).
 """
-import subprocess
 import sys
 
 from test_regress_codegen_async_with_aenter_boxed import _build_async_program
-from exec_budget import RUN_TIMEOUT_S
+from exec_budget import run_captured
 
 _PASS = 0
 _FAIL = 0
@@ -77,7 +76,7 @@ def test_await_in_finally_runs_on_return_and_unwind():
               'skipped due to previous failure')
         return
     check('await in finally compiles', True)
-    r = subprocess.run([exe], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
+    r = run_captured([exe])
     check('await in finally program exits 0', r.returncode == 0,
           f'rc={r.returncode} stderr={r.stderr} stdout={r.stdout}')
     check('await in finally output is exact', r.stdout == expected,
@@ -151,7 +150,7 @@ def test_await_in_finally_handler_return_loop_and_raise():
               'skipped due to previous failure')
         return
     check('await in finally: handler/loop/raise program compiles', True)
-    r = subprocess.run([exe], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
+    r = run_captured([exe])
     check('await in finally: handler/loop/raise output is exact',
           r.returncode == 0 and r.stdout == expected,
           f'rc={r.returncode} expected {expected!r} got {r.stdout!r} stderr={r.stderr}')

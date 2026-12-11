@@ -60,6 +60,7 @@ budget from a stale one.
 import collections
 import os
 import subprocess
+import sys
 import tempfile
 
 # A single `gcc -fgimple` over one module, or the link of the result. Measured
@@ -314,7 +315,8 @@ RunResult = collections.namedtuple('RunResult', 'rc stdout stderr')
 
 def run_program(argv, *, cpu_s: float = RUN_CPU_BUDGET_S,
                 wall_s: float = RUN_WALL_BACKSTOP_S, cwd=None, env=None,
-                pass_fds=(), on_start=None, subject: str = 'the program'):
+                pass_fds=(), on_start=None, subject: str = 'the program',
+                input=None):
     """Run one child program under a CPU wedge bound and a wall backstop.
 
     Raises `BudgetExceeded` naming the bound it hit; returns a `RunResult`
@@ -331,18 +333,32 @@ def run_program(argv, *, cpu_s: float = RUN_CPU_BUDGET_S,
     which is what lets a test act on the child mid-run: stall it (a stopped
     process is the starved case made deterministic), or make a delayed write
     to a pipe the child is blocked on. If it raises, the child is killed
-    rather than left running. `stdin` is `/dev/null`: a test image must not
-    wait on a terminal.
+    rather than left running.
+
+    `input` is the child's stdin, as bytes (a str is sent as UTF-8), the same
+    as `subprocess.run(input=...)`. It is spooled to a temporary file rather
+    than written through a pipe, so a child that reads it in full and writes
+    a lot of output cannot deadlock the parent. With no `input`, `stdin` is
+    `/dev/null`: a test image must not wait on a terminal.
     """
     import signal
     import subprocess
     from tools import procrun
 
+    if isinstance(input, str):
+        input = input.encode('utf-8')
     with tempfile.TemporaryFile(mode='w+b') as out, \
-            tempfile.TemporaryFile(mode='w+b') as err:
+            tempfile.TemporaryFile(mode='w+b') as err, \
+            tempfile.TemporaryFile(mode='w+b') as stdin:
+        if input is None:
+            stdin_fd = subprocess.DEVNULL
+        else:
+            stdin.write(input)
+            stdin.seek(0)
+            stdin_fd = stdin
         proc = subprocess.Popen(
             [str(a) for a in argv], cwd=cwd, env=env,
-            stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+            stdin=stdin_fd, stdout=out, stderr=err,
             pass_fds=tuple(pass_fds),
             start_new_session=True, preexec_fn=_cpu_budget(cpu_s))
         if on_start:
@@ -393,7 +409,7 @@ def _stderr_tail(stderr, limit: int = 300) -> str:
 
 def run_captured(argv, *, env=None, cwd=None, cpu_s: float = RUN_CPU_BUDGET_S,
                  wall_s: float = RUN_WALL_BACKSTOP_S, subject=None,
-                 text: bool = True):
+                 text: bool = True, input=None):
     """`subprocess.run(..., capture_output=True, text=True)` under the CPU bound.
 
     The shape a test file's run sites read is a `subprocess.CompletedProcess`,
@@ -403,14 +419,15 @@ def run_captured(argv, *, env=None, cwd=None, cpu_s: float = RUN_CPU_BUDGET_S,
     way `subprocess.run(text=False)` does: a row that decodes a stream itself
     (to prove a refusal's bytes are valid UTF-8, say) cannot be handed text
     that was decoded with replacement characters, because the replacement is
-    exactly what it is checking for. A `BudgetExceeded` (a wedge, or a wall
+    exactly what it is checking for. `input` is the child's stdin, as
+    `run_program` takes it. A `BudgetExceeded` (a wedge, or a wall
     backstop) propagates to the caller rather than being reported as an exit
     status.
     """
     if subject is None:
         subject = os.path.basename(str(argv[0]))
     res = run_program(argv, env=env, cwd=cwd, cpu_s=cpu_s, wall_s=wall_s,
-                      subject=subject)
+                      subject=subject, input=input)
     out, err = res.stdout, res.stderr
     if text:
         out = out.decode('utf-8', 'replace')
@@ -483,6 +500,62 @@ def wall_timeout_lines(tree, exempt=NON_RUN_BUDGET_NAMES):
                    in wall_timeout_sites(tree, exempt)})
 
 
+def _parse_file(path):
+    """The parsed tree of `path`. Raises `OSError` or `SyntaxError`.
+
+    A docstring with a `\\`` escape in it is the file's business, not the
+    census's, so the SyntaxWarning it draws is suppressed here.
+    """
+    import ast
+    import warnings
+    with open(path, encoding="utf-8", errors="replace") as f:
+        source = f.read()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", SyntaxWarning)
+        return ast.parse(source, filename=path)
+
+
+def run_budget_sites(tree):
+    """`wall_timeout_sites` narrowed to RUN budgets (`RUN_BUDGET_NAMES`).
+
+    This is the tree-wide pin's definition of a run site, shared by
+    `--census --run-budget` and `--check`, so the two cannot disagree about
+    what counts.
+    """
+    return [s for s in wall_timeout_sites(tree)
+            if s[2].split(".")[-1] in RUN_BUDGET_NAMES]
+
+
+def check_files(paths):
+    """Print every run-budget wall site in `paths`; return the exit status.
+
+    Output is `path:line: call(timeout=budget)` per site, a format the
+    converting parts pin against, so keep it stable. Exit status: 2 if a path
+    could not be read or parsed (the path is named on stderr), else 1 if any
+    site was found, else 0. An unreadable path is an error and never a silent
+    pass.
+    """
+    errors = 0
+    sites = 0
+    for path in paths:
+        try:
+            tree = _parse_file(path)
+        except OSError as e:
+            print(f"{path}: cannot read: {e.strerror}", file=sys.stderr)
+            errors += 1
+            continue
+        except SyntaxError as e:
+            print(f"{path}:{e.lineno}: does not parse: {e.msg}", file=sys.stderr)
+            errors += 1
+            continue
+        for line, call, budget in run_budget_sites(tree):
+            print(f"{path}:{line}: {call}(timeout={budget})")
+            sites += 1
+    if errors:
+        return 2
+    return 1 if sites else 0
+
+
 def main(argv=None):
     """The census the wall-budget campaign is worked from.
 
@@ -499,9 +572,7 @@ def main(argv=None):
     are wall clocks on purpose.
     """
     import argparse
-    import ast
     import glob
-    import warnings
 
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--census", action="store_true",
@@ -510,24 +581,27 @@ def main(argv=None):
                     help="with --census, only sites whose budget is a RUN budget")
     ap.add_argument("--sites", action="store_true",
                     help="with --census, name each call and its budget")
+    ap.add_argument("--check", nargs="+", metavar="FILE",
+                    help="exit 1 and print `path:line:` for every RUN-budget "
+                         "wall site in FILE(s); exit 0 if there are none, 2 if "
+                         "a FILE is missing or does not parse")
     args = ap.parse_args(argv)
+    if args.check is not None:
+        if args.census:
+            ap.error("--check and --census are separate modes")
+        return check_files(args.check)
     if not args.census:
-        ap.error("nothing to do: pass --census")
+        ap.error("nothing to do: pass --census or --check FILE [FILE ...]")
 
     rows = []
     for path in sorted(glob.glob("test_*.py") + glob.glob("tools/*.py")):
         try:
-            with open(path, encoding="utf-8", errors="replace") as f:
-                with warnings.catch_warnings():
-                    # A docstring with a `\`` escape in it is the file's
-                    # business; the census only wants the call sites.
-                    warnings.simplefilter("ignore", SyntaxWarning)
-                    tree = ast.parse(f.read(), filename=path)
+            tree = _parse_file(path)
         except (OSError, SyntaxError):
             continue
         sites = wall_timeout_sites(tree)
         if args.run_budget:
-            sites = [s for s in sites if s[2].split(".")[-1] in RUN_BUDGET_NAMES]
+            sites = run_budget_sites(tree)
         if sites:
             rows.append((path, sites))
     rows.sort(key=lambda r: (-len(r[1]), r[0]))

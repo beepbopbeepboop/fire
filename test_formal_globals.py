@@ -58,10 +58,19 @@ import subprocess
 import sys
 import tempfile
 
+# Compile budget stays a wall clock on purpose; each child RUN goes through
+# `run_captured`, bounded by its own CPU time (see `exec_budget`'s docstring).
+from exec_budget import BudgetExceeded, run_captured
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
 BUILD_TIMEOUT = 180
-RUN_TIMEOUT = 60
+# CPU budget for each child RUN. The default (`RUN_CPU_BUDGET_S`, 10 s) is
+# under 100x the healthy worst case for every run in the other six files of
+# this batch, but not here: measured 2026-12-11 across all 133 run children
+# (interpreter runs and image runs, both backends), the worst was 0.171 s CPU,
+# so 18 s is about 100x that. The global constant is not raised.
+RUN_CPU_S = 18
 BACKENDS = ("arm64", "x86_64")
 
 # (name, source, expected stdout)
@@ -2011,7 +2020,8 @@ def interpreter_stdout(tmpdir, name, files):
     """
     entry = files["prog.mojo"] if isinstance(files, dict) else files
     src, _paths = write_sources(tmpdir, name, files)
-    p = run([sys.executable, FIRE, "run", src], timeout=RUN_TIMEOUT)
+    p = run_captured([sys.executable, FIRE, "run", src], cwd=HERE,
+                     cpu_s=RUN_CPU_S)
     return p.returncode, p.stdout
 
 
@@ -2047,7 +2057,7 @@ def image_stdout(tmpdir, name, backend, files):
              f"--backend={backend}", "-o", out, entry])
     if p.returncode != 0:
         return None, f"build failed on {backend}: {(p.stderr or p.stdout).strip()[-300:]}"
-    q = run([out], timeout=RUN_TIMEOUT)
+    q = run_captured([out], cwd=HERE, cpu_s=RUN_CPU_S)
     return (q.returncode, q.stdout), None
 
 
@@ -2356,6 +2366,8 @@ def main():
                                           args.verbose)
             except subprocess.TimeoutExpired:
                 ok, detail = False, "timed out"
+            except BudgetExceeded as e:   # an image/run that wedged or starved
+                ok, detail = False, str(e)
             except Exception as e:  # unexpected: report, do not mask
                 ok, detail = False, f"{type(e).__name__}: {e}"
                 if args.verbose:

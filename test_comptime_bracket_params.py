@@ -15,11 +15,10 @@ on its ACTUAL stdout — mirrors test_gimple_generator_runner.py's/
 test_gimple_async_runner.py's "real build+link+run, not compile-only" shape.
 """
 import os
-import subprocess
 import tempfile
 
 import driver
-from exec_budget import RUN_TIMEOUT_S
+from exec_budget import run_captured
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -44,7 +43,7 @@ def _build_and_run(mojo_src: str, filename: str = 'prog.mojo') -> str:
     rc = driver.compile_program(src_path, mojo_src, output=exe, run=False)
     if rc is None:
         raise RuntimeError("driver.compile_program failed to build (returned None)")
-    r = subprocess.run([exe], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
+    r = run_captured([exe])
     if r.returncode != 0:
         raise RuntimeError(f"program exited {r.returncode}, stderr={r.stderr}")
     return r.stdout
@@ -243,6 +242,36 @@ def test_unannotated_return_bracket_call_link_mode():
           ok, detail=repr(out))
     # `check` only counts; raise too, so a pytest run cannot pass vacuously.
     assert ok, f"expected stdout '8\\n', got {out!r}"
+
+
+def test_dot_relative_dtype_predicate_folds_in_comptime_if():
+    """Regression for a `comptime if` in a monomorphized generic body:
+    a generic body's `comptime if dt.is_unsigned()`, once monomorphized for a
+    dot-relative DType argument (`.float64`, the spelling `_type_expr_to_ann`
+    renders a bracket argument as), must fold the condition. Before the fix
+    `comptime.eval_const` returned None for the DottedLiteral receiver, so the
+    branch was emitted at runtime and the taken-away `~Scalar[.float64](0)`
+    reached gcc. Each case must pick the branch the instantiated type selects."""
+    from mojo.middle import comptime
+    from fire_compiler import Parser, py_tokenize, ComptimeIfStmt
+    import monomorphize as mm
+    template = (
+        "def f[dt: DType]() -> Int:\n"
+        "    comptime if dt.is_unsigned():\n"
+        "        return Int(~Scalar[dt](0))\n"
+        "    elif dt.is_integral():\n"
+        "        return 7\n"
+        "    else:\n"
+        "        return 9\n"
+    )
+    cases = {'.float64': 'else', '.uint8': 'then', '.int32': ('elif', 0)}
+    for dt, want in cases.items():
+        _, concrete = mm.monomorphize_source(template, {'dt': dt})
+        fn = Parser(py_tokenize(concrete)).parse_module()[0]
+        stmt = next(s for s in fn.body if isinstance(s, ComptimeIfStmt))
+        got = comptime.resolve_if(stmt, {})
+        check(f"comptime if folds for {dt}", got == want,
+              detail=f"resolve_if -> {got!r}, expected {want!r}")
 
 
 def run_all():

@@ -445,7 +445,7 @@ def test_sock_recv_eof(name: str):
 
 
 def _run_children_are_cpu_bounded():
-    """Regression pin for bugs/mid/GATE_run_wall_budget_still_load_reachable.md.
+    """Regression pin for bugs/hard/GATE_run_wall_budget_still_load_reachable.md.
 
     A compiled async image is run by `exec_budget.run_program`, which bounds a
     spinning child by its CPU time (load cannot inflate that) and keeps the

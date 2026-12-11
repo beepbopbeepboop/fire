@@ -33,7 +33,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from exec_budget import BUILD_TIMEOUT, RUN_TIMEOUT
+from exec_budget import BUILD_TIMEOUT, run_captured
+
+# CPU budget for this file's runs (`fire.py run` and the compiled probe). Measured
+# 2026-12-11 on HEAD: the worst healthy run is `fire.py run` of a 6-line program
+# at 0.179 s CPU, so 20 s is about 100x it. The global RUN_CPU_BUDGET_S (10 s)
+# is not raised; this file alone is sized.
+RUN_CPU_S = 20
 
 
 ROOT = Path(__file__).resolve().parent
@@ -118,7 +124,7 @@ class TestGpuOffloadValidationPart1(unittest.TestCase):
             # own timeout — on 2026-12-08 an 8 GB request queued 90 s behind
             # other lanes and the test timed out with the program never
             # having started. The compiled build below does reserve.
-            r = subprocess.run(
+            r = run_captured(
                 [
                     sys.executable,
                     "fire.py",
@@ -126,9 +132,7 @@ class TestGpuOffloadValidationPart1(unittest.TestCase):
                     str(path),
                 ],
                 cwd=ROOT,
-                capture_output=True,
-                text=True,
-                timeout=RUN_TIMEOUT,
+                cpu_s=RUN_CPU_S,
             )
         finally:
             path.unlink(missing_ok=True)
@@ -180,9 +184,8 @@ class TestGpuOffloadValidationPart1(unittest.TestCase):
                 msg="compiled backend must build the probe\n"
                 f"stdout:\n{built.stdout}\nstderr:\n{built.stderr}",
             )
-            ran = subprocess.run(
-                [str(binary)], cwd=ROOT, capture_output=True, text=True,
-                timeout=RUN_TIMEOUT,
+            ran = run_captured(
+                [str(binary)], cwd=ROOT, cpu_s=RUN_CPU_S,
             )
         finally:
             path.unlink(missing_ok=True)

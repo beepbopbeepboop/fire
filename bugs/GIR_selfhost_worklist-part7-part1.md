@@ -1,0 +1,105 @@
+# GIR self-host worklist part 7 part 1: the padding loop's keyword LOOKUP name must use the same `str` view as its key
+
+Split from `bugs/hard/GIR_selfhost_worklist-part7.md` (hard). Part 7 normalised the keyword-argument
+KEYS of a bare-statement call's `kwarg_dict` and `_kwarg_exprs` with the same-module `str` view
+(`ggc._ggc_as_str`, commit 254d330b8, `mojo/backend_gimple/emit_stmts.py` ~7456-7467). The by-name
+PADDING loop under it still reads its LOOKUP name through the imported `fire_compiler._as_str`
+(`emit_stmts.py:7576`), while the value-receiving twin does that same read with `_ggc_as_str`
+(`emit_calls.py:15331`). If `_as_str`'s `-> str` return type does not resolve at a module-level call
+site in `emit_stmts.py` — the exact reason `_ggc_as_str` exists (its own docstring,
+`emit_calls.py:2037-2044`) — the lookup name is an erased word and `_kwn_here in kwarg_dict` misses
+even when the key is correct, so `my_func(5, b=20)` as a statement still passes `b`'s default (10).
+
+The corpus cannot see this today, and part 7's own Done-when target is blind to it:
+`tools/pydiff_corpus/funcs/26_kwargs_sorted_items.py` declares only `describe(**kwargs)` and
+`keys_of(**kwargs)`, so every statement call in it is a `_pack_kwargs_slot_call` dict-packing call and
+none reaches the padding loop. The minimal repro `test_kwargs_stmt.py` (`my_func(x, b=20)`) discards
+the call's value and prints only `done`, so a wrong binding has no observable at all (it is an
+`UNREGISTERED` estate entry in `test_suite.py` for that reason).
+
+## Goal
+
+Give the by-name padding half an observable corpus case, and make the loop's lookup name and its dict
+key agree on one `str` view, so a statement-level call that binds a keyword to a DECLARED parameter
+passes the keyword's value (`my_func(5, b=20)` prints 25, not the default's 15).
+
+## Acceptance
+
+- New `tools/pydiff_corpus/funcs/41_kwargs_statement_fixed_param.py` binds a keyword to a declared
+  parameter at statement level in three shapes (in declaration order, out of order, omitted) and
+  prints the bound value from the callee, so the default and the passed value are different lines of
+  output. It is listed in `tools/pydiff_ok.txt`.
+- `emit_stmts.py`'s padding loop normalises its LOOKUP name the way `emit_calls.py:15331` does
+  (`ggc._ggc_as_str`), so key and lookup are one view; the reference output is unchanged (the
+  reference's names are already `str`, so the helper is the identity there).
+- The built self-hosted binary's `.ci` for funcs/41 is `identical` to the reference's, and funcs/26
+  stays `identical`.
+- The doc records which half of `_gen_stmt_ExprStmt` funcs/26 covers (dict packing through
+  `_pack_kwargs_slot_call` → `_pack_kwargs_dict`) and which half funcs/41 covers (by-name padding
+  into declared slots), with the measured verdicts.
+
+## Done when
+
+`SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part7.py` (the existing test, extended by this
+part to probe funcs/26 AND funcs/41) prints `identical` for both programs and exits 0. It fails when
+`SELFHOST_OUT` is unset, as it does today. The cheap, always-runnable reference half is
+`python3 tools/pydiff.py tools/pydiff_corpus/funcs/41_kwargs_statement_fixed_param.py` → `1 programs: OK 1`.
+The build the probe needs is the integrator's:
+`python3 tools/memcap.py --limit-gb 30 -- python3 tools/selfhost_probe.py build <dir>` (~15 min,
+~10 GB); run the probe test under `python3 tools/memcap.py --limit-gb 8 -- ...`.
+
+## Measured 2026-12-11 (this worktree)
+
+- The reference compiled path is already correct for the three shapes: `python3 tools/pydiff.py` on
+  the candidate program prints `1 programs: OK 1` (run under `tools/memslot.py --gb 8`, peak 0.2 GB),
+  and `python3` on the same text prints `25`, `25`, `15`.
+- The statement twin's lookup name is `emit_stmts.py:7576`
+  `_kwn_here = _as_str(_kwn_names[_pos])`; the value twin's is `emit_calls.py:15331`
+  `_kwn_here = _ggc_as_str(_kwn_names[_pos])`. Same assignment, different view — the asymmetry this
+  part removes.
+- `grep -rn "file=" tools/pydiff_corpus/` finds no `file=` keyword anywhere; the `print(file=...)`
+  shape is part 2's case, not this one.
+
+## Notes
+
+- Keep part 7's funcs/26 probe: funcs/26 covers the `**kwargs` dict-packing half
+  (`_pack_kwargs_dict`), and removing it would un-cover the landed 254d330b8 normalisation.
+- Do not register `test_kwargs_stmt.py` and do not add it to `pydiff_ok.txt`: it has no observable
+  (it prints `done` whatever the binding), which is why `test_suite.py` lists it as unregistered.
+- If only the corpus + `_ggc_as_str` half can land here (the probe needs the integrator's binary),
+  commit that and finish `CONTROL-STATUS: PARTIAL` naming the probe command above.
+
+## Status (2026-12-11): partial fix landed, Done-when still open
+
+Landed:
+
+- `mojo/backend_gimple/emit_stmts.py` `_gen_stmt_ExprStmt`: the by-name padding loop's LOOKUP name
+  `_kwn_here` is now `ggc._ggc_as_str(_kwn_names[_pos])`, the same view as the `kwarg_dict` keys
+  and as the value twin's `emit_calls.py` `_kwn_here` line. It was `_as_str(...)`.
+- `tools/pydiff_corpus/funcs/41_kwargs_statement_fixed_param.py`: `show(a, b=10, c=100)` bound at
+  statement level in declaration order, out of order, omitted, and with one keyword. Registered in
+  `tools/pydiff_ok.txt`. Reference (CPython and `tools/pydiff.py`) output is `1 20 30`, `1 20 30`,
+  `1 10 100`, `1 20 100`, `1 10 7`, and `1 programs: OK 1`.
+- `test_gir_selfhost_worklist_part7_part1.py` (quick, no compile): fails on the pre-fix source
+  (lookup is `_as_str`) and passes now; also checks funcs/41 is registered and matches CPython.
+- `test_gir_selfhost_worklist_part7.py` now probes funcs/26 AND funcs/41 with `SELFHOST_OUT`.
+  Unset still FAILs.
+
+Measured here: funcs/26 reference `1 programs: OK 1`. The fixed binary's `.ci` verdicts were not
+measured (no self-host build in this lane).
+
+Still open (the Done-when is not yet proven):
+
+- Build the self-hosted binary and run the probe. Command:
+  `python3 tools/memcap.py --limit-gb 30 -- python3 tools/selfhost_probe.py build <dir>` (~15 min,
+  ~10 GB), then
+  `SELFHOST_OUT=<dir> python3 tools/memcap.py --limit-gb 8 -- python3 test_gir_selfhost_worklist_part7.py`.
+  It must print `identical` for funcs/26 and funcs/41 and exit 0. Until then the doc stays.
+- Once that passes, delete this doc with `git rm` and run `python3 tools/dangling_doc_refs.py --ratchet`.
+- Not verified: whether the self-hosted `.ci` for funcs/41 is `identical` with the fix. The
+  pre-fix self-hosted behavior (`my_func(5, b=20)` as a statement passing 10) is inferred from the
+  doc's own measurement and the code path, not reproduced in this lane.
+- Not changed, same shape, noted for the next pass: the padding loop's default-name lookup
+  `_dflt_by_pos_s.get(_as_str(_slot_names_s[_pos]))` and its dict build `{_as_str(_dp[0]): ...}`
+  still use `_as_str`. The value twin (`emit_calls.py`) also keeps `_as_str` there, so this
+  change does not match it. Whether these need the same view is for the self-host probe to decide.

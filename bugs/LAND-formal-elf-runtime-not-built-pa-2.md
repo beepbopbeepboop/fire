@@ -34,3 +34,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 - 2026-12-10 03:14:03: conflicts with master (last commit 2026-12-10, first unlanded commit 2026-12-10; 3 commit(s) ahead of master, 42 behind it; task started 2026-12-10 02:26:29)
   Branch: work/bug-land-formal-elf-runtime-not-built-pa-2
   Conflicting files: bugs/OPEN_WORK.md
+- 2026-12-11 12:31:56: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 13 behind it; task started 2026-12-11 12:18:36)
+  Branch: work/bug-land-formal-elf-runtime-not-built-pa-2
+  Conflicting files: bugs/OPEN_WORK.md

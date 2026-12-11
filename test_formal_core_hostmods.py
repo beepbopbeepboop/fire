@@ -1031,6 +1031,24 @@ OP_POW = [
 OP_POW_MOD = [
     (2, 10, 1000), (3, 39, 1000000007), (2, 0, 7), (0, 0, 7),
     (0 - 2, 3, 7), (5, 13, 1),
+    # The moduli past 2**32, where the unreduced product `base * base` leaves
+    # the word while the modular answer fits: `4000000000**2` is 1.6e19, past
+    # INT64_MAX, and CPython answers 0. The second row's modulus is the largest
+    # prime below 2**63, so every product of two residues overflows.
+    (4000000000, 2, 5000000000), (4000000000, 3, 9223372036854775783),
+    # The negative-modulus mirror of those rows, and the same trap: the reduced
+    # base is past 2**31.5 in magnitude, so squaring it left the word while
+    # CPython's answer fits (both rows stopped the image on `*` before
+    # `_mul_mod` learned the negative modulus; measured on the first, whose
+    # CPython answer is -855667013945526832). The doc's example
+    # `pow_mod(4000000000, 2, -5000000000)` is NOT one of these rows: its
+    # reduced base is -1000000000, whose square fits, and it already answered
+    # (measured) — a mirror in sign only, not in magnitude. The small rows pin
+    # CPython's sign convention for a negative modulus (the answer is in
+    # `(m, 0]`) and the `m == -1` edge, where the only residue is 0.
+    (0 - 4000000000, 2, 0 - 5000000000),
+    (4000000000, 3, 0 - 9223372036854775783),
+    (2, 10, 0 - 1000), (0 - 2, 3, 0 - 7), (5, 13, 0 - 1),
 ]
 
 # Where CPython RAISES and this path answers -1. Each row is
@@ -1393,7 +1411,7 @@ def main() -> int:
 def group_run_cpu_bounded(tmpdir, verbose):
     """Every child run in this file is bounded by CPU time, not wall clock.
 
-    Regression pin for bugs/mid/GATE_run_wall_budget_still_load_reachable.md: a wall
+    Regression pin for bugs/hard/GATE_run_wall_budget_still_load_reachable.md: a wall
     `timeout=` on a run reads a loaded machine as a compile bug (2026-12-09).
     Reads this file's own AST, so it cannot drift from the call sites it pins.
     Compile budgets (`BUILD_TIMEOUT`) are exempt; a compile is wall on purpose.

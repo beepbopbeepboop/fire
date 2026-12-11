@@ -4648,7 +4648,7 @@ def test_a_callees_own_parameter_is_not_an_inference(tmpdir):
 def test_every_run_is_cpu_bounded(tmpdir):
     """Every child run in this file is bounded by CPU time, not wall clock.
 
-    Regression pin for bugs/mid/GATE_run_wall_budget_still_load_reachable.md: a wall
+    Regression pin for bugs/hard/GATE_run_wall_budget_still_load_reachable.md: a wall
     `timeout=` on a run reads a loaded machine as a compile bug. Reads this
     file's own AST, so it cannot drift from the call sites it pins. The compile
     budget (`BUILD_TIMEOUT`) is exempt: a compile is a wall budget on purpose.

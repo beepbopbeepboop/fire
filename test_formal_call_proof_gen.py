@@ -75,7 +75,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-from exec_budget import COMPILE_TIMEOUT_S, RUN_TIMEOUT_S
+from exec_budget import COMPILE_TIMEOUT_S, run_captured
 
 PROOF_GEN =os.path.join(HERE, "formal", "arm64_proof_gen.py")
 
@@ -5179,6 +5179,89 @@ class TestACallAfterAnIfElseMergeIsReachedOnEveryPath(unittest.TestCase):
         self.assertIn("behind a CONDITIONAL", err, err)
 
 
+class TestArityTwoBlockConditionFactBindsItsEntryArgument(unittest.TestCase):
+    """A per-block condition fact over a SECOND parameter binds that parameter.
+
+    `_gen_block_cond_fact` renders its condition through `_entry_env`, so the
+    text says `n1`, the theorem's binder for the second entry argument.  Matching
+    that text against the SOURCE-keyed register map used to find nothing for
+    `m`, so the fact was either emitted over a free `n1` (false, and the walk
+    cites it) or not at all.  The fact must now be emitted with its own binder
+    and its own entry hypothesis.  Measured before the fix: no `main_b2_cond`
+    theorem in the proof at all for this program.
+    """
+
+    SRC = ("def main(n, m) -> Int:\n"
+           "    if m > 100:\n"
+           "        c = 1\n"
+           "    else:\n"
+           "        c = 2\n"
+           "    print(c)\n"
+           "    return 0\n")
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="a2-blockfact-")
+        cls.proof, cls.error = _generate(cls.tmp, cls.SRC, "arity2_cond")
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_block_condition_fact_binds_second_argument(self):
+        self.assertIsNone(self.error, self.error)
+        self.assertIsNotNone(self.proof, "no proof was written")
+        with open(self.proof, encoding="utf-8") as f:
+            text = f.read()
+        m = re.search(r"^theorem (main_b\d+_cond) \(st : Arm64State\)"
+                      r"(?P<binders>.*) :$", text, re.M)
+        self.assertIsNotNone(
+            m, "no per-block condition fact for `m > 100`: the branch on the "
+               "second parameter is not stated over its own entry argument")
+        binders = m.group("binders")
+        self.assertIn("(n1 : UInt64)", binders,
+                      "the fact talks about `n1` but does not bind it")
+        self.assertRegex(binders, r"\(hx_n1 : st\.x\d+ = n1\)",
+                         "the fact's entry hypothesis is not on `n1`")
+        # Every name the statement uses in the entry-argument family is bound.
+        stmt = text[m.end():text.index(":= by", m.end())]
+        used = set(re.findall(r"\bn\d*\b", stmt))
+        for name in used:
+            self.assertIn(f"({name} : UInt64)", binders,
+                          f"the fact cites `{name}`, which no binder introduces")
+
+    def test_arity_two_proof_typechecks_in_lean(self):
+        """The whole arity-2 file checks: no kernel blow-up at the statement.
+
+        This is the end-to-end form of the defect above.  With the fact
+        mis-bound (or, after the `_block_cond_inputs` slice, not emitted at
+        all), the walk proves the block condition inline -- unfolding both
+        prior blocks' step chains over the entry state and closing with
+        `bv_decide` -- and Lean rejects the file with
+        `(kernel) excessive memory consumption detected` at
+        `main_reaches_call_at_0x…`'s statement.  The statement text is
+        byte-identical in the passing and failing files, so that failure is
+        the inline proof term the kernel must check under it, not the
+        statement's spelling: with `main_b2_cond` bound over `n1` the walk
+        cites the fact and the same statement checks cleanly.  Measured
+        2026-12-11: pre-fix generator, lean rc=1 at the statement (6.0 GB
+        peak); with `_entry_var_regs`, rc=0, 0 sorries (2.1 GB peak).
+        """
+        self.assertIsNone(self.error, self.error)
+        self.assertIsNotNone(self.proof, "no proof was written")
+        got = _check_proof(self.proof)
+        if got is None:
+            self.skipTest(
+                "Lean library not built (no lib/ProofLib.olean): the text "
+                "checks above ran, but the generated file was not "
+                "typechecked")
+        ok, detail, n = got
+        self.assertTrue(ok, detail[-800:])
+        self.assertEqual(
+            n, 0,
+            "the generated proof carries a sorry: " + detail[-400:])
+
+
 class TestCallProofs(unittest.TestCase):
     """Compile the programs and read what came out."""
 
@@ -9891,7 +9974,6 @@ class TestTheZeroDivisorGuardIsAFalseGoal(unittest.TestCase):
         be right or wrong about, which is what makes `fdiv64`'s div0 arm a
         claim about a path the source never returns from.
         """
-        import subprocess
         src = os.path.join(self.tmp, "zero.mojo")
         with open(src, "w") as f:
             f.write("def q(a, b):\n"
@@ -9911,8 +9993,7 @@ class TestTheZeroDivisorGuardIsAFalseGoal(unittest.TestCase):
                             f"{backend}: the image was not written")
             argv = ([out] if backend == "arm64" or sys.platform != "darwin"
                     else ["arch", "-x86_64", out])
-            p = subprocess.run(argv, capture_output=True, text=True,
-                               timeout=RUN_TIMEOUT_S)
+            p = run_captured(argv)
             self.assertNotEqual(p.returncode, 0,
                                 f"{backend}: a zero divisor did not leave the "
                                 f"image — the div0 arm is reachable code, so "
@@ -11412,7 +11493,6 @@ class TestTheDivisionExamplesHaveNoProofToCheck(unittest.TestCase):
         # architectures and both spellings run and answer. If this stopped being
         # true the two would be a codegen defect rather than a proof-layer one,
         # and `test_formal.py`'s marker would be naming the wrong subject.
-        import subprocess
         import formal.build as fb
         for stem in self.STEMS:
             for backend, runner in (("arm64", None),
@@ -11423,9 +11503,7 @@ class TestTheDivisionExamplesHaveNoProofToCheck(unittest.TestCase):
                     fb.compile_formal(
                         os.path.join(HERE, "formal", "examples", f"{stem}.mojo"),
                         arch=backend, output=out, prove=False, check=False)
-                    proc = subprocess.run((runner or []) + [out],
-                                          capture_output=True,
-                                          timeout=RUN_TIMEOUT_S)
+                    proc = run_captured((runner or []) + [out], text=False)
                     # The entry IS the function, so the exit status is its
                     # answer. `//` is CPython's own floor and both stems'
                     # remainder is CPython's, so ONE expectation covers both

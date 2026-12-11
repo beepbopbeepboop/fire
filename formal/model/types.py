@@ -4201,6 +4201,18 @@ def comprehension_element_is_relocatable(element) -> bool:
     if not isinstance(element, (F.ListExpr, F.TupleExpr, F.SetExpr,
                                 F.DictExpr)):
         return False
+    # A FLAT display (`[y]`, `(y, y + 1)`) holds no container of its own, so
+    # it has no address to relocate: `comprehension_element_is_flat_container`
+    # gives it a per-iteration COPY in `_materialize_compr_element`. Letting it
+    # through here as well made the emitters relocate it too — `_emit_list`
+    # reserved a `cap`-slot array of its own (cap * 8*(1+1) bytes) at the
+    # element site, and the flat copy then charged that whole span as ONE
+    # element and reserved `cap` of them: 64 * 1024 bytes for a 3-element
+    # `[[y] for y in ys]` on x86-64, refused against a 14808-byte region. It
+    # was only ever accepted by arm64's 128 KiB budget, which is why the two
+    # backends disagreed about the same program.
+    if comprehension_element_is_flat_container(element):
+        return False
     return not _descendant_builds_a_non_literal_container(element)
 
 

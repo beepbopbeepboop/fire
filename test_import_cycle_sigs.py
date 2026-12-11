@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""An import-cycle back-edge gets the solver's return type (bugs/mid/GIR_type_solver.md, S1).
+"""An import-cycle back-edge gets the solver's return type (bugs/hard/GIR_type_solver.md, S1).
 
 `main` imports `a`, `a` imports `b` at the top, and `b` calls `a`'s functions
 through the module attribute. Compiled in order, `b` is generated inside `a`'s

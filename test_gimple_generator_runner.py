@@ -8240,7 +8240,61 @@ main()
         test_generator_matches_cpython("cpp_member_subscript_str_field", src, src)
 
 
+def run_list_of_rows_from_a_call_tests():
+    # A call's returned list of ROWS (`[(it, it + "!") for it in items]`, or the
+    # genexp of the same rows, as `glob._StringGlobber.scandir` returns) was
+    # typed by the row's SLOTS: the pre-pass answered the list's element as the
+    # tuple's own `char *`, so a generator that looped over the call's result
+    # read each row through `mojo_list_get_str` and `e[0]` indexed a string.
+    # Pinned three ways, each on the shape that used to break: a function
+    # returning the genexp, iterated by one name (`e[0]`) and by a tuple target
+    # (`a, b`); and a METHOD returning the list, consumed by a method generator
+    # through `self.scandir`. The expected text is CPython's, for the same source.
+    test_generator_stdout("list_of_rows_from_a_call_iterates_with_row_slot_types", """\
+def scandir(path: str):
+    items = [path, path + "x"]
+    return ((it, it + "!") for it in items)
+
+
+class G:
+    def scandir(self, path: str):
+        items = [path, path + "x"]
+        return [(it, it + "!") for it in items]
+
+    def walk(self, path: str, pat: str):
+        entries = self.scandir(path)
+        for a, b in entries:
+            yield a + pat + b
+
+
+def gen(path: str, pat: str):
+    entries = scandir(path)
+    for e in entries:
+        yield e[0] + pat
+
+
+def gen2(path: str, pat: str):
+    entries = scandir(path)
+    for a, b in entries:
+        yield a + pat + b
+
+
+def main():
+    for v in gen("ab", "-"):
+        print(v)
+    for v in gen2("ab", "-"):
+        print(v)
+    g = G()
+    for v in g.walk("ab", "-"):
+        print(v)
+
+
+main()
+""", 'ab-\nabx-\nab-ab!\nabx-abx!\nab-ab!\nabx-abx!\n')
+
+
 def run_tests():
+    run_list_of_rows_from_a_call_tests()
     run_cpp_member_subscript_tests()
     run_generator_tuple_repr_tests()
     run_nested_recursive_generator_getattr_tests()
@@ -10519,6 +10573,29 @@ def main():
         print(v)
 main()
 """, "3.5\n")
+
+    # os.fwalk shape: `sys.audit(event, *args)` inside a generator body with
+    # keyword-only parameters. The cpp path refused every `sys.<member>()`
+    # but `exception()`, so the whole generator fell back to source
+    # interpretation ("Unsupported shape(s): g: sys.audit(...)"). This
+    # runtime installs no audit hooks: the event is a no-op, but its
+    # arguments are still evaluated, in order.
+    test_generator_stdout("generator_sys_audit_is_noop_and_evaluates_args", """\
+import sys
+
+def tag(x):
+    print("arg", x)
+    return x
+
+def g(top=".", *, follow=False, dir_fd=None):
+    sys.audit("os.fwalk", tag(top), follow, dir_fd)
+    yield top
+
+def main():
+    for v in g("x"):
+        print(v)
+main()
+""", "arg x\nx\n")
 
     # ---- Regression tests distilled from the 30 bugs/CODEGEN_generator_
     # function_Lib_*.md stdlib shapes that the doc/COROUTINE.html §5.5 A3

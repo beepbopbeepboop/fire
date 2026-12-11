@@ -1501,8 +1501,9 @@ MojoBytes *mojo_bytes_upper(MojoBytes *b);
 MojoBytes *mojo_bytes_lower(MojoBytes *b);
 MojoList  *mojo_bytes_split(MojoBytes *b, MojoBytes *sep);
 MojoList  *mojo_bytes_rsplit(MojoBytes *b, MojoBytes *sep);
-/* maxsplit == MOJO_SLICE_STOP_OMITTED means unbounded; from_right selects
- * rsplit semantics (splitting anchored at the end). */
+/* A negative maxsplit (including MOJO_SLICE_STOP_OMITTED) means unbounded, and
+ * maxsplit == 0 means no split at all; from_right selects rsplit semantics
+ * (splitting anchored at the end). */
 MojoList  *mojo_bytes_split_max(MojoBytes *b, MojoBytes *sep, int64_t maxsplit, int from_right);
 MojoBytes *mojo_bytes_sep_or_none(MojoBytes *coerced, int64_t raw);   /* split/rsplit sep from a word: the None box is NULL (whitespace split) */
 MojoList  *mojo_bytes_splitlines(MojoBytes *b);
@@ -1790,6 +1791,14 @@ typedef struct {
      * this flag and raise TypeError/AttributeError as CPython does. Appended
      * so existing field offsets are unchanged. */
     int         frozen;
+    /* Dict-owned copies of FRESH `char *` keys handed to `mojo_dict_adopt_key`
+     * (a slice, `upper()` or concat key a subscript read consumed). An open-
+     * addressed set keyed by content (FNV-1a), `okeys_cap` a power of two and
+     * 0 until the first adopt, and freed with the dict in `mojo_dict_destroy`.
+     * Appended so existing field offsets are unchanged. */
+    char      **okeys;
+    int64_t     okeys_cap;
+    int64_t     okeys_used;
 } MojoDict;
 
 MojoDict   *mojo_dict_new(void);
@@ -1824,8 +1833,18 @@ void        mojo_dict_set_int(MojoDict *d, char *key, int64_t v);
 int64_t mojo_gen_call_with(void *start, MojoList *pre, MojoList *a, MojoDict *kw);
 /* run-time class attributes (see the definitions): a class is its type tag */
 void    mojo_register_getattr_dispatch(int64_t (*fn)(void *, char *));
+/* The WRITE side of the same cross-module struct reflection: `fn(obj, attr,
+ * val)` returns 1 when it knew the object's runtime type and stored the field
+ * (or its dynamic attribute), 0 when it did not. */
+void    mojo_register_setattr_dispatch(int (*fn)(void *, char *, int64_t));
+/* `obj.attr = val` on a word whose class no single unit names: every module's
+ * registered setter in turn, then `mojo_setattr`'s per-object table. */
+void    mojo_setattr_any(void *obj, char *attr, int64_t val);
 /* struct repr across modules: `fn(word)` is the struct's repr text, or NULL for a word whose type tag it does not know */
 void    mojo_register_struct_repr(char *(*fn)(int64_t));
+/* struct str across modules: the `str()` twin of the above, asked by `_mojo_dispatch_str` */
+void    mojo_register_struct_str(char *(*fn)(int64_t));
+char   *mojo_str_struct_word(int64_t v);
 /* repr() of a tagged box word, or NULL when the word is not a box */
 char   *mojo_repr_box(int64_t v);
 int64_t mojo_getattr_any(void *obj, char *attr);   /* obj.attr on a word: struct reflection of any module */
@@ -1978,6 +1997,7 @@ int64_t     mojo_dict_subscript_int(MojoDict *d, char *key);
 double      mojo_dict_subscript_double(MojoDict *d, char *key);
 char *mojo_dict_subscript_str(MojoDict *d, char *key);
 int64_t     mojo_dict_subscript_boxed(MojoDict *d, char *key);
+char       *mojo_dict_adopt_key(MojoDict *d, char *key);
 int64_t     mojo_globals_overflow_get_boxed(MojoDict *ov, char *name);
 void        mojo_globals_overflow_merge(MojoDict *dst, MojoDict *ov);
 int64_t     mojo_dict_get_int_or(MojoDict *d, char *key, int64_t dflt);

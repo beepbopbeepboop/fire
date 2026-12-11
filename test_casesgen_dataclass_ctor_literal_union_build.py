@@ -19,12 +19,16 @@ import subprocess
 import sys
 import tempfile
 
+from exec_budget import run_captured
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRATCH = os.path.join(HERE, '.tmp')
 os.makedirs(SCRATCH, exist_ok=True)
 
 SIBLING = os.path.join(HERE, 'test_casesgen_dataclass_ctor_literal_union.py')
-RUN_TIMEOUT = 300
+# A compile (`fire.py build`) is a wall budget on purpose; the two program runs
+# below are bounded by CPU time through exec_budget.run_captured.
+BUILD_TIMEOUT = 300
 
 
 def main() -> int:
@@ -43,7 +47,7 @@ def main() -> int:
              '--label', 'casesgen-sib-build', '--',
              sys.executable, os.path.join(HERE, 'fire.py'), 'build',
              '-o', exe, src],
-            capture_output=True, text=True, cwd=HERE, timeout=RUN_TIMEOUT)
+            capture_output=True, text=True, cwd=HERE, timeout=BUILD_TIMEOUT)
         out = build.stdout + build.stderr
         errors = [ln for ln in out.splitlines() if 'error:' in ln]
         if build.returncode != 0 or errors:
@@ -51,15 +55,13 @@ def main() -> int:
                   f'{len(errors)} error line(s); first: {errors[:1]}')
             return 1
 
-        compiled = subprocess.run([exe], capture_output=True, text=True,
-                                  timeout=RUN_TIMEOUT)
+        compiled = run_captured([exe])
         if compiled.returncode != 0:
             print(f'FAIL  casesgen-sib compiled exit {compiled.returncode}: '
                   f'{compiled.stderr[:500]}')
             return 1
 
-        ref = subprocess.run([sys.executable, src], capture_output=True,
-                             text=True, cwd=tmp, timeout=RUN_TIMEOUT)
+        ref = run_captured([sys.executable, src], cwd=tmp)
         if ref.returncode != 0:
             print(f'FAIL  casesgen-sib CPython exit {ref.returncode}: '
                   f'{ref.stderr[:500]}')

@@ -381,6 +381,13 @@ class TestAgainstTheRealCorpus(unittest.TestCase):
         classes are declared abstract, while the name `abstractmethod` was
         never used. Deleting the line makes the file say what it means, and
         this ratchet now fails if any dead host import comes back.
+
+        The next one was `test_formal_cross_module.py`'s `import subprocess`,
+        left behind when its run sites moved to `exec_budget.run_captured`
+        (2026-12-11): every `subprocess.run` became `run_captured`, the import
+        stayed, and this ratchet caught it at the next gate. That is the job
+        working — a conversion that leaves the import it was the only reader of
+        is exactly the dead import a reader would trust.
         """
         found = dict(S.dead_host_imports(HERE))
         self.assertEqual(

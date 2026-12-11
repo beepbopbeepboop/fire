@@ -2,7 +2,7 @@
 
 **Branch:** `work/bug-gir-type-solver` (task `bug-gir-type-solver`; its tip is also saved as `refs/archive/work/bug-gir-type-solver`, so dropping it loses nothing).
 **Age:** last commit 2026-12-10, first unlanded commit 2026-12-09; 10 commit(s) ahead of master, 390 behind it; task started 2026-12-10 03:42:57
-**Original work:** An earlier attempt left 9 commit(s) on branch work/bug-gir-type-solver-2, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. Fix the bug in bugs/mid/GIR_type_solver.md a
+**Original work:** An earlier attempt left 9 commit(s) on branch work/bug-gir-type-solver-2, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. Fix the bug in bugs/hard/GIR_type_solver.md a
 **Original claims:** bug:GIR_type_solver
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
@@ -33,7 +33,7 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 ## Status
 - 2026-12-10 04:10:31: conflicts with master (last commit 2026-12-10, first unlanded commit 2026-12-09; 10 commit(s) ahead of master, 390 behind it; task started 2026-12-10 03:42:57)
   Branch: work/bug-gir-type-solver
-  Conflicting files: bugs/mid/GIR_type_solver.md
+  Conflicting files: bugs/hard/GIR_type_solver.md
 - 2026-12-10 05:08:11: conflicts with master (last commit 2026-12-10, first unlanded commit 2026-12-10; 4 commit(s) ahead of master, 41 behind it; task started 2026-12-10 04:18:42)
   Branch: work/bug-land-gir-type-solver
-  Conflicting files: bugs/mid/GIR_type_solver.md
+  Conflicting files: bugs/hard/GIR_type_solver.md

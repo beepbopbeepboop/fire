@@ -1,4 +1,4 @@
-"""The AST to `Program` pass of the whole-closure type solver (bugs/mid/GIR_type_solver.md, 2.3).
+"""The AST to `Program` pass of the whole-closure type solver (bugs/hard/GIR_type_solver.md, 2.3).
 
 `summarize_closure(root_path, root_stmts, load)` walks the import closure of the
 root breadth-first, declares every module-level name, and then summarizes every
@@ -1559,8 +1559,16 @@ class _Summarizer:
             k = self._term(scope, e.element)
             v = self._term(scope, e.value)
             return op_term('cont', 'dict', [k, v])
-        # A generator expression is an iterator: its type is not modelled.
+        # A generator expression is an iterator: its type is not modelled. It must NOT be
+        # answered `dyn`: `dyn` is the solver's claim of a conflicting join, and the S3
+        # erasure (`emit_funcs._solver_erased_word`) reads that claim to make the
+        # function return the tagged word. A function returning a generator expression
+        # (`glob._StringGlobber.scandir`) then returned `int64_t` into a `MojoList *`
+        # local and the link-mode C unit stopped compiling. Making the enclosing function
+        # undecidable claims no answer, which is the design's rule for an unmodelled
+        # construct (see the module docstring).
         self._term(scope, e.element)
+        self._undecidable(scope)
         return const_term(sty.DYN)
 
     def _call_arguments(self, scope: _Scope, e):
@@ -1754,7 +1762,7 @@ def _param_slot(fs: FnSummary, name: str) -> int:
 
 
 def summarize_closure(root_path: str, root_stmts: list, loader) -> Program:
-    """The summary of the import closure of `root_stmts` (bugs/mid/GIR_type_solver.md, 2.3).
+    """The summary of the import closure of `root_stmts` (bugs/hard/GIR_type_solver.md, 2.3).
 
     `loader.resolve(ref, importer_path)` returns a ModuleFile, or None for a module that is
     not in the closure (an external one)."""

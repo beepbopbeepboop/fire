@@ -1163,7 +1163,7 @@ def _lower_struct_subscript_dunder(gen, ot: str, ov: str, method: str,
     mangled = _gmm_as_str(_ggf._struct_method_csym(gen, sn, method, overload_id))
     ret_type = (chosen or {}).get('ret_type') or gen.func_return_types.get(
         _gmm_as_str(mangled), gen.func_return_types.get(f"{sn}_{method}", 'int64_t'))
-    # S3 `erased` (bugs/mid/GIR_type_solver.md): a `__getitem__` the solver answers `dyn` returns
+    # S3 `erased` (bugs/hard/GIR_type_solver.md): a `__getitem__` the solver answers `dyn` returns
     # the tagged word (`emit_funcs.method_erasable`). The read takes the word as its ctype
     # and is tagged, as a named method's call site is (`emit_methods`' method path), so the
     # consumer renders it by the box's kind instead of casting the word to the measured
@@ -1201,6 +1201,8 @@ def _lower_struct_subscript_dunder(gen, ot: str, ov: str, method: str,
         gen._word_mark_tagged(t)
     if mangled in gen._return_elem_types:
         _elem_put(gen, t, gen._return_elem_types[mangled])
+        if mangled in gen._return_nested_elem_types:
+            gen._nested_elem_types[t] = gen._return_nested_elem_types[mangled]
     # The per-slot twin of the block above. A struct method that RETURNS a
     # heterogeneous tuple (`_ListIter.bounds` -> `(iter_len, {iter_len})` —
     # int slot + MojoSet* slot) records its per-slot ctypes at the return
@@ -6908,10 +6910,14 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
 
     # ── Container / pointer / scalar dispatch ────────────────────────────
     if gimple_ctypes.TypeLattice.is_dict(ot):
-        return gen._lower_dict_method(ov, method, node.args, node.kwargs)
+        _res = gen._lower_dict_method(ov, method, node.args, node.kwargs)
+        _free_fresh_read_receiver(gen, node, ov, method, is_dict=True)
+        return _res
     if gimple_ctypes.TypeLattice.is_list(ot):
-        return gen._lower_list_method(ov, method, node.args, node.kwargs,
+        _res = gen._lower_list_method(ov, method, node.args, node.kwargs,
                                       recv_global=_module_global_list_receiver(gen, node.func.obj))
+        _free_fresh_read_receiver(gen, node, ov, method, is_dict=False)
+        return _res
     if gimple_ctypes.TypeLattice.is_set(ot):
         return gen._lower_set_method(ov, method, node.args)
     if gimple_ctypes.TypeLattice.is_bytes(ot):
@@ -7228,10 +7234,14 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
     if gimple_ctypes.TypeLattice.ends_in_star(ot):
         _sn = gimple_exprtypes._struct_name_of(ot)
     if _sn == 'MojoList':
-        return gen._lower_list_method(ov, method, node.args, node.kwargs,
+        _res = gen._lower_list_method(ov, method, node.args, node.kwargs,
                                       recv_global=_module_global_list_receiver(gen, node.func.obj))
+        _free_fresh_read_receiver(gen, node, ov, method, is_dict=False)
+        return _res
     if _sn == 'MojoDict':
-        return gen._lower_dict_method(ov, method, node.args, node.kwargs)
+        _res = gen._lower_dict_method(ov, method, node.args, node.kwargs)
+        _free_fresh_read_receiver(gen, node, ov, method, is_dict=True)
+        return _res
     if _sn == 'MojoSet':
         return gen._lower_set_method(ov, method, node.args)
     if _sn == 'MojoStr':
@@ -7657,11 +7667,56 @@ def _ldm_pop(gen, ov: str, args: list) -> tuple:
         [('MojoDict *', ov)] + _key_args + [(dflt_ct, dflt_expr)])
 
 
+def _free_fresh_read_receiver(gen, node, ov: str, method: str, is_dict: bool) -> None:
+    """Free a fresh display receiver once `dict.get` / `list.pop` has read it.
+
+    `get` answers a value copied out of the dict or a default, and `pop` answers
+    one element it removed; neither keeps the container. The release is
+    SHELL-ONLY: `mojo_dict_free` / `mojo_list_free` free the container and its
+    slot buffer (and a dict's key copies), never the values or elements. So a
+    `str` value or a popped string, which the slots reference, outlives the free.
+    An owned-strings release (`mojo_list_free_owned_strs`) is deliberately not
+    used: it would dangle a popped owned string (`"b,a".split(",").pop()`).
+    A list that owns its strings therefore leaks those strings, as before.
+
+    The predicate is `is_fresh_container_operand`, the one every consumer uses:
+    a name or a field (`t.pop()`, `self.xs.pop()`) keeps its owner and is not
+    freed here. Called AFTER the method has emitted its read, so the free lands
+    behind it."""
+    if is_dict:
+        if method != 'get' or not node.args:
+            return
+        fn = 'mojo_dict_free'
+    else:
+        if method != 'pop':
+            return
+        fn = 'mojo_list_free'
+    if not ginf.is_fresh_container_operand(gen, node.func.obj, ov):
+        return
+    gen._rt_void(fn, [ov])
+    gen._fresh_vals.discard(ov)
+    gen._owned_str_elem_vals.discard(ov)
+
+
 def _ldm_get(gen, ov: str, args: list) -> tuple:
     """dict.get(key[, default]): reads the slot with the dict's key type and returns the value (converted to the dict's value type), or the default when the key is absent.
 
-    One arm of `_lower_dict_method`, which tests the condition and calls this."""
+    One arm of `_lower_dict_method`, which tests the condition and calls this.
+    A fresh `char *` key (`d.get(s[1:4])`) is read once by the lookup and kept
+    by nothing, so it is freed right after it; the lookup itself is
+    `_ldm_get_lookup`. The key is probed through `_char_to_cstr`, which hands a
+    `char *` key back as the value it was given (its final `return typ, val`),
+    so the freed value is the one the lookup read."""
     _ky_t, _ky_v = gen.lower_expr(args[0])
+    _res = _ldm_get_lookup(gen, ov, args, _ky_t, _ky_v)
+    if gimple_ctypes.TypeLattice.is_cstr(_ky_t):
+        ginf.free_fresh_read_operand(gen, args[0], _ky_t, _ky_v)
+    return _res
+
+
+def _ldm_get_lookup(gen, ov: str, args: list, _ky_t: str, _ky_v: str) -> tuple:
+    """The lookup half of `dict.get`: `args[0]` is already lowered to `_ky_t`/`_ky_v`
+    (the caller frees a fresh key behind the read)."""
     key_type, key_val, key_is_bytes = _dict_key_probe(gen, _ky_t, _ky_v, args[0])
     default_ty = None
     default_val = None
@@ -9616,6 +9671,25 @@ def _lower_str_format_call(gen, tmpl: str, arg_pairs: list, kwargs,
                                      ('MojoDict *', kd)])
 
 
+def _free_fresh_str_arg(gen, node, ctype: str, val: str) -> None:
+    """Free a fresh `char *` ARGUMENT of a str method once its runtime call has
+    read it.
+
+    The str arms whose runtime helper only reads its argument (the replacement
+    and old string of `replace`, the needle of `find`/`index`/`rfind`/`count`/
+    `startswith`/`endswith`, the separator of `split`) keep nothing: the
+    helpers copy what they return. A fresh slice passed as one of them
+    (`s.find(s[1:3])`) was therefore leaked on every evaluation. A named
+    argument is not in `_fresh_vals` and is left alone; `node` must be the
+    expression that produced `val`, which the shared predicate checks. Only
+    `char *` is freed here: a fresh container passed to these arms (a tuple
+    of affixes) is not something these runtime helpers are known to copy.
+    """
+    if node is None or not gimple_ctypes.TypeLattice.is_cstr(ctype):
+        return
+    ginf.free_fresh_read_operand(gen, node, ctype, val)
+
+
 def _lower_str_method(gen, ov: str, method: str, args: list, kwargs=None) -> tuple:
     """Lower char * string method calls."""
     # Lower each argument exactly once. Calling self.lower_expr(a) twice
@@ -9798,6 +9872,7 @@ def _lower_str_method(gen, ov: str, method: str, args: list, kwargs=None) -> tup
             t = gen._call_expr('int', fn, [
                 ('char *', cstr_ov), (ntype, nval),
                 ('int64_t', st), ('int64_t', sp)])
+        _free_fresh_str_arg(gen, args[0], arg0_type, arg0_val)
         return '_Bool', gen._cmp(f"{t}", '!=', '0')
     if method in ('find', 'index', 'rfind', 'rindex', 'count') and arg_vals:
         # index and rindex are find and rfind with ValueError instead of -1
@@ -9814,6 +9889,7 @@ def _lower_str_method(gen, ov: str, method: str, args: list, kwargs=None) -> tup
                   'find': 'mojo_str_find', 'index': 'mojo_str_find'}[method]
             _at = gen._call_expr('int64_t', fn,
                                  [('char *', cstr_ov), (sep_type, arg_vals[0])])
+            _free_fresh_str_arg(gen, args[0], sep_type, arg_vals[0])
             if raising:
                 _at = _index_or_raise(gen, _at, '"substring not found"')
             return 'int64_t', _at
@@ -9827,6 +9903,7 @@ def _lower_str_method(gen, ov: str, method: str, args: list, kwargs=None) -> tup
         _at = gen._call_expr('int64_t', fn, [
             ('char *', cstr_ov), (ntype, nval),
             ('int64_t', st), ('int64_t', sp)])
+        _free_fresh_str_arg(gen, args[0], sep_type, arg_vals[0])
         if raising:
             _at = _index_or_raise(gen, _at, '"substring not found"')
         return 'int64_t', _at
@@ -9838,6 +9915,7 @@ def _lower_str_method(gen, ov: str, method: str, args: list, kwargs=None) -> tup
         # subprocess argv (see mojo_str_split's doc comment).
         sep_type = arg_pairs[0][0] if arg_pairs else 'char *'
         sep_val = arg_vals[0] if arg_vals else '0'
+        sep_node = args[0] if args else None
         # `split(sep, maxsplit)` / `split(maxsplit=n)`: the limit was dropped,
         # so `"a,b,,c".split(",", 1)` split at every comma.
         _ms = arg_vals[1] if len(arg_vals) > 1 else None
@@ -9847,13 +9925,16 @@ def _lower_str_method(gen, ov: str, method: str, args: list, kwargs=None) -> tup
                 _ms_t, _ms = gen.lower_expr(_kv)
             elif _as_str(_kn) == 'sep':
                 sep_type, sep_val = gen.lower_expr(_kv)
+                sep_node = _kv
         if _ms is not None:
             t = gen._call_expr('MojoList *', 'mojo_str_split_n',
                                [('char *', cstr_ov), (sep_type, sep_val),
                                 ('int64_t', gen._to_int64(_ms_t, _ms))])
+            _free_fresh_str_arg(gen, sep_node, sep_type, sep_val)
             _elem_put(gen, t, 'char *')
             return 'MojoList *', t
         t = gen._call_expr('MojoList *', 'mojo_str_split', [('char *', cstr_ov), (sep_type, sep_val)])
+        _free_fresh_str_arg(gen, sep_node, sep_type, sep_val)
         _elem_put(gen, t, 'char *')
         return 'MojoList *', t
     if method == 'rsplit':
@@ -9889,6 +9970,8 @@ def _lower_str_method(gen, ov: str, method: str, args: list, kwargs=None) -> tup
         t = gen._call_expr('char *', 'mojo_str_replace_n',
                            [('char *', cstr_ov), (_o0t, arg_vals[0]), (_o1t, arg_vals[1]),
                             ('int64_t', gen._to_int64(_cnt_t, _cnt))])
+        _free_fresh_str_arg(gen, args[0], _o0t, arg_vals[0])
+        _free_fresh_str_arg(gen, args[1], _o1t, arg_vals[1])
         gen._fresh_vals.add(t)
         return 'char *', t
     if method == 'replace' and len(arg_vals) >= 2:
@@ -9897,6 +9980,8 @@ def _lower_str_method(gen, ov: str, method: str, args: list, kwargs=None) -> tup
         t = gen._new_temp('int64_t')
         gen._emit_call('int64_t', t, '_char_replace_impl',
                          [('char *', cstr_ov), (arg0_type, arg_vals[0]), (arg1_type, arg_vals[1])])
+        _free_fresh_str_arg(gen, args[0], arg0_type, arg_vals[0])
+        _free_fresh_str_arg(gen, args[1], arg1_type, arg_vals[1])
         _rep = gen._cast('char *', t)
         gen._fresh_vals.add(_rep)   # _char_replace_impl always returns a copy
         return 'char *', _rep
@@ -10948,6 +11033,57 @@ def _lsmc_autostub(gen, method: str, mangled: str, struct_name: str) -> tuple | 
     return None
 
 
+def _lsmc_dict_spread_pairs(gen, mangled, struct_name, method, node,
+                            full_param_list, drop_receiver, dflts):
+    """`obj.method(..., **dict)`: bind the method's parameters from `dict` by name.
+
+    The spread arm of `_lower_struct_method_call`. The ordinary path lowers
+    the `**dict` pair as a positional argument, so it lands in the first slot
+    after the receiver (`c.m(**d)` printed a heap address); the free-function
+    binder `_try_lower_call_with_dict_spreads` does the by-name binding
+    correctly, and this hands it the method's own slots. Returns the arguments
+    in C slot order WITHOUT the receiver when `drop_receiver` (the caller
+    prepends it as for any direct call), with every parameter bound, or None
+    when the binder declines the shape so the ordinary path runs unchanged.
+
+    Declined: a method whose parameter names are not recorded (an imported
+    struct's method), and a `*args` pack, whose positional binding the binder
+    does not model for a method. A class-reference call (`C.m(**d)`) keeps the
+    receiver as an ordinary parameter, which is Python's own rule: the dict
+    must then supply `self` by name.
+    """
+    _mkey = f"{struct_name}_{method}"
+    if _as_str(mangled) in gen._full_param_names:
+        _mkey = _as_str(mangled)
+    _names_src = gen._full_param_names.get(_mkey)
+    _kwonly_src = gen._func_kwonly.get(_mkey)
+    if _names_src is None or _kwonly_src is None or not full_param_list:
+        return None
+    _pnames = []
+    for _pn in _names_src:
+        _pnames.append(_as_str(_pn))
+    if len(_pnames) != len(full_param_list):
+        return None
+    _ptypes = []
+    for _pt in full_param_list:
+        _ptypes.append(_pt)
+    if drop_receiver:
+        if not _pnames:
+            return None
+        _pnames = _pnames[1:]
+        _ptypes = _ptypes[1:]
+    _kwslot = -1
+    for _i in range(len(_pnames)):
+        _n = _pnames[_i]
+        if _n.startswith('**'):
+            _kwslot = _i
+        elif _n.startswith('*'):
+            return None
+    return ggc._try_lower_call_with_dict_spreads(
+        gen, node, _as_str(mangled), method, _ptypes, dflts, _pnames,
+        kwslot=_kwslot, kwonly=_kwonly_src, star_slot=-1)
+
+
 def _lsmc_pad_defaults(gen, _is_cls_receiver: bool, _method_dflt_map: dict, _slot_names: list, arg_pairs: list, expected_non_self, full_param_list, is_class_ref: bool) -> tuple | None:
     """call that omits trailing method arguments: appends each missing slot's recorded default, or a typed NULL for a pointer parameter, so the emitted call matches the method's C signature.
 
@@ -11563,16 +11699,6 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
             continue
         _pn0, _dv0 = _dflt
         _method_dflt_map[_gmm_as_str(_pn0)] = _dv0
-    if _chosen_method is not None:
-        arg_pairs = ggc._build_call_args_for_candidate(
-            gen, _chosen_method, _cnode.args, _cnode.kwargs, defaults=_method_dflt_map)
-    else:
-        # Explicit accumulation loop, NOT `[gen.lower_expr(a) for a in
-        # _cnode.args]` — a list comprehension is the established
-        # self-hosted trap (result erased to the garbage non-list 1).
-        arg_pairs = gen._lower_call_args(_cnode.args)
-        arg_pairs = _repack_method_call_spread_args(
-            gen, mangled, struct_name, method, _cnode.args, arg_pairs)
     full_param_list = gen.func_param_types.get(mangled,
         gen.func_param_types.get(f"{struct_name}_{method}{_method_overload_suffix}", []))
     # The method-parameter registration passes key `func_param_types` by
@@ -11614,6 +11740,29 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
     # `_is_cls_receiver`: `cls` is prepended as arg 0 (like `self`), so one
     # C parameter is supplied by the receiver — same as `not is_class_ref`.
     expected_non_self = len(full_param_list) - (0 if (is_class_ref and not _is_cls_receiver) else 1)
+
+    # A call-site `**dict` spread binds by parameter NAME, never as one
+    # positional argument (the ordinary path below would put the dict in the
+    # first slot after the receiver). The receiver is bound here, so the
+    # binder sees the method's own parameters. An overloaded method, or a
+    # shape `_lsmc_dict_spread_pairs` declines, takes the ordinary path.
+    _dict_spread_pairs = None
+    if _chosen_method is None and ggc._call_has_double_star_spread(node):
+        _dict_spread_pairs = _lsmc_dict_spread_pairs(
+            gen, mangled, struct_name, method, node, full_param_list,
+            (not is_class_ref) or _is_cls_receiver, _method_dflts)
+    if _dict_spread_pairs is not None:
+        arg_pairs = _dict_spread_pairs
+    elif _chosen_method is not None:
+        arg_pairs = ggc._build_call_args_for_candidate(
+            gen, _chosen_method, _cnode.args, _cnode.kwargs, defaults=_method_dflt_map)
+    else:
+        # Explicit accumulation loop, NOT `[gen.lower_expr(a) for a in
+        # _cnode.args]` — a list comprehension is the established
+        # self-hosted trap (result erased to the garbage non-list 1).
+        arg_pairs = gen._lower_call_args(_cnode.args)
+        arg_pairs = _repack_method_call_spread_args(
+            gen, mangled, struct_name, method, _cnode.args, arg_pairs)
     if full_param_list and len(arg_pairs) < expected_non_self:
         # Slot names for the by-name default lookup: the resolved overload's, or
         # the sole candidate's when there was no overload resolution (a
@@ -11803,6 +11952,8 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
 
     if mangled in gen._return_elem_types:
         _elem_put(gen, t, gen._return_elem_types[mangled])
+        if mangled in gen._return_nested_elem_types:
+            gen._nested_elem_types[t] = gen._return_nested_elem_types[mangled]
         if gimple_ctypes.TypeLattice.is_int_word(ret_type):
             gen._actual_types[t] = 'MojoList *'
     # The per-slot twin of the block above. A struct method that RETURNS a

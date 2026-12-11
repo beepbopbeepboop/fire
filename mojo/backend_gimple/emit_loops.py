@@ -2209,6 +2209,17 @@ def _gen_for_zip(gen, node):
         _e = gen._elem_of(ptr)
         seq_elems.append(_e if _e else 'int64_t')
 
+    # A fresh sequence operand (`zip(s.split(","), ...)`) is consumed by this
+    # loop alone, so the loop statement owns it: claimed exactly as the plain
+    # `for x in <fresh>:` claims its iterable (`_gen_for_iter`), and freed when
+    # the statement ends on every exit path. A named operand is not fresh, so
+    # `claim_loop_iterable_temp` leaves its owner alone. Claimed only after
+    # the operand and target checks above. A raise later in the loop lowering
+    # is rolled back together with its scope registration by the
+    # transactional zip attempt in `_gen_stmt_ForStmt`.
+    for _ci in range(len(args)):
+        ginf.claim_loop_iterable_temp(gen, args[_ci], seq_ptrs[_ci], 'MojoList *')
+
     # Declare each target by its OWN slot's element type BEFORE the loop
     # (mirrors _gen_for_zip_longest / _gen_for_enumerate ordering).
     # `_declare_var` is first-decl-wins, so a later loop reusing the same
@@ -2385,6 +2396,13 @@ def _gen_for_enumerate(gen, node):
             return
         gimple_ctypes._debug_note(
             'enumerate() over MojoGenerator* with no known api', lst_val)
+
+    # `for i, x in enumerate(<fresh>)` consumes its operand only through this
+    # loop, so the statement owns it, as `_gen_for_iter` makes the plain for
+    # own its iterable. Placed after the generator arm, which frees its own
+    # operand (`destroy_after`), and the bytes-iterator arm above, which
+    # consumes a struct pointer no list free applies to.
+    ginf.claim_loop_iterable_temp(gen, lst_arg, lst_val, lst_type)
 
     if gimple_ctypes.TypeLattice.is_cstr(lst_type):
         _gen_for_enumerate_str(gen, node, lst_val, start_val)

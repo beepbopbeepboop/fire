@@ -379,6 +379,27 @@ def _note_vararg_trailing_param_types(gen, s) -> None:
                 except Exception:
                     pass
 
+def _callsite_container_ctype(gen, func_name, pname):
+    """The container kind EVERY call site of `func_name` passes for `pname`
+    (`gen._param_container_types[func_name][pname]`, a list/set/dict C type),
+    or `None` when there is no such evidence.
+
+    One helper for both readers of the call-site table: `_param_ctype` (the
+    signature resolver, which picks the default type) and
+    `param_binding_ctype` (the reconcile pass). Unanimity is the contract's
+    job, not this function's: disagreeing call sites are recorded as `''`,
+    which is not a container kind and so answers `None` here.
+    """
+    _pct = getattr(gen, '_param_container_types', None) or {}
+    _xcf = _pct.get(func_name)
+    if _xcf is None:
+        return None
+    _xc = _xcf.get(pname)
+    if (gimple_ctypes.TypeLattice.is_set(_xc) or gimple_ctypes.TypeLattice.is_dict(_xc) or gimple_ctypes.TypeLattice.is_list(_xc)):
+        return _xc
+    return None
+
+
 def param_binding_ctype(gen, func_name: str, pname: str, ctype: str) -> str:
     """The container kind `pname`'s own BINDINGS say it holds, when that
     disagrees with the container kind USAGE evidence concluded as `ctype`.
@@ -446,17 +467,8 @@ def param_binding_ctype(gen, func_name: str, pname: str, ctype: str) -> str:
     # binding-site evidence is the only one it touches. The contract's
     # unanimity rule is what keeps it honest from there: disagreeing call
     # sites resolve to `''`, which is not a container kind and so is ignored.
-    _xc = None
-    _pct = getattr(gen, '_param_container_types', None) or {}
-    _xcf = _pct.get(func_name)
-    if _xcf is not None:
-        _xc = _xcf.get(pname)
-    if (gimple_ctypes.TypeLattice.is_set(_xc) or gimple_ctypes.TypeLattice.is_dict(_xc) or gimple_ctypes.TypeLattice.is_list(_xc)) and _xc != ctype:
-        # Apply unanimous container evidence when usage left the slot at the
-        # int64_t default, but preserve scalar (char* / double) or struct
-        # conclusions.
-        if (gimple_ctypes.TypeLattice.is_int_word(ctype) or gimple_ctypes.TypeLattice.is_no_type(ctype)):
-            return _xc
+    _xc = _callsite_container_ctype(gen, func_name, pname)
+    if _xc is not None and _xc != ctype:
         return _xc
     if not (gimple_ctypes.TypeLattice.is_set(ctype) or gimple_ctypes.TypeLattice.is_dict(ctype) or gimple_ctypes.TypeLattice.is_list(ctype)):
         return ctype
@@ -772,6 +784,13 @@ def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
             ctype = _coro._KIND_TO_SLOT_CTYPE[_ck]
         elif isinstance(_ck, str) and _ck == 'w':
             ctype = 'int64_t'
+    # The unanimous call-site CONTAINER answer, applied here at the default
+    # rather than only by the later reconcile pass (`param_binding_ctype`,
+    # which reads the same helper), so the signature and its prototype do not
+    # depend on that pass having run. Scalar and conflicting evidence is not a
+    # container kind and leaves the default alone.
+    if ctype is None and _ann_absent(ptype):
+        ctype = _callsite_container_ctype(gen, node.name, pname)
     if ctype is None:
         ctype = gen._resolve_type(ptype)
     # An erased `Span[...]` parameter of an ISOLATED instantiation: the C type
@@ -3749,7 +3768,7 @@ _SELFHOST_EXTRA_FIELD_CACHE: dict = {}
 
 class ClosureLoader:
     """The `load(ref, importer_path)` the whole-closure type solver uses
-    (bugs/mid/GIR_type_solver.md, 2.3).
+    (bugs/hard/GIR_type_solver.md, 2.3).
 
     It returns the file `_compile_imported_module` compiles for `ref`: the first
     existing candidate of `_module_candidate_paths_from`, the same lookup the compile

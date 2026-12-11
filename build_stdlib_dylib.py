@@ -227,9 +227,14 @@ class _StagingDir:
         return False
 
 
-def _driver_targets(driver: str, arch: str) -> tuple:
-    """(works, why) — can `driver` emit an object FOR `arch`? Measured, not assumed."""
-    key = (driver, arch)
+def _driver_targets(driver: str, arch: str, extra: tuple = ()) -> tuple:
+    """(works, why) — can `driver` emit an object FOR `arch`? Measured, not assumed.
+
+    `extra` is any further flag the probed object must be compiled with (the
+    gimple driver's `-fgimple`): a driver that targets the arch but rejects that
+    flag does not work for the caller, and the probe says so."""
+    extra = tuple(extra)
+    key = (driver, arch, extra)
     if key in _driver_probe:
         return _driver_probe[key]
     result = (False, 'not probed')
@@ -243,7 +248,7 @@ def _driver_targets(driver: str, arch: str) -> tuple:
             out = os.path.join(wd, 'probe.o')
             with open(src, 'w') as f:
                 f.write(_PROBE_SRC)
-            proc = subprocess.run([driver, *arch_flags(arch), '-c', '-o', out, src],
+            proc = subprocess.run([driver, *extra, *arch_flags(arch), '-c', '-o', out, src],
                                   capture_output=True, text=True)
             if proc.returncode == 0 and os.path.exists(out):
                 made = arches_of(out)
@@ -339,19 +344,64 @@ def gimple_driver_for(arch: str, gcc: str = None) -> str:
     A build that trusted the flag linked that object into an x86_64 dylib,
     `ld` discarded it with a warning, and the dylib shipped without its
     modules — the module object silently dropped. Refusing here, before any
-    module compiles, is that bug's fix: the alternative producer is a GCC
-    that can target `arch`, which `find_gcc()` would have to return.
+    module compiles, is that bug's fix.
+
+    Which driver this is, when the caller names none, is `toolchain_for`'s
+    shape rather than one name: `find_gcc()` is tried first and is what the
+    host build has always used, and if it cannot produce a `-fgimple` object
+    for `arch`, the `gcc`/`cc`/`clang` on PATH are tried in that order (by
+    resolved path, deduplicated) so a GCC that CAN target `arch` is found
+    here instead of the refusal sending the reader to install a compiler
+    that is already on their PATH. An explicit `gcc=` is exclusive: the
+    caller asked for that driver, so only that driver is measured.
+
+    The probe compiles with `-fgimple` as well as `-arch`: a driver that
+    targets the arch but rejects that flag (clang: "unknown argument:
+    '-fgimple'") cannot build a module object, whatever its arch.
     """
     arch = normalize_arch(arch)
-    driver = gcc or find_gcc()
-    ok, why = _driver_targets(driver, arch)
-    if not ok:
-        raise ArchError(
-            f"no gimple driver here can target {arch}: {driver} {why}; "
-            f"module objects need a GCC-family driver that targets {arch} "
-            f"(clang cannot compile their generated C), so a {arch} dylib "
-            f"built here would link without its module objects")
-    return driver
+    if gcc:
+        # An explicit driver is exclusive: the caller chose it, so a driver
+        # that rejects `-fgimple` is refused rather than silently replaced by
+        # one from PATH.
+        ok, why = _driver_targets(gcc, arch, extra=('-fgimple',))
+        if not ok:
+            raise ArchError(_gimple_refusal(arch, [f"{gcc} {why}"]))
+        return gcc
+    tried = []
+    seen = set()
+    for c in (find_gcc(), 'gcc', 'cc', 'clang'):
+        if not c:
+            continue
+        # Absolute existing paths pass through; a bare name is resolved. The
+        # resolution is also what the refusal reports: "gcc: cannot target
+        # x86_64" when it means /usr/bin/gcc sends the next reader to
+        # install a gcc that is already installed and already works.
+        path = shutil.which(c) or (c if os.path.isabs(c) and os.path.exists(c) else '')
+        if not path:
+            continue
+        # `gcc`, `cc` and `clang` are frequently the same binary; probing it
+        # once and reporting it once is the difference between a `tried` list
+        # that explains the refusal and one that repeats an entry.
+        real = os.path.realpath(path)
+        if real in seen:
+            continue
+        seen.add(real)
+        ok, why = _driver_targets(path, arch, extra=('-fgimple',))
+        if ok:
+            return path
+        tried.append(f"{path}: {why}")
+    raise ArchError(_gimple_refusal(arch, tried))
+
+
+def _gimple_refusal(arch: str, tried: list) -> str:
+    """The one refusal message `gimple_driver_for` raises, for both its paths."""
+    return (
+        f"no gimple driver here can target {arch}: "
+        + ("; ".join(tried) if tried else "none found")
+        + f"; module objects need a GCC-family driver that accepts -fgimple "
+          f"and targets {arch} (clang cannot compile their generated C), so "
+          f"a {arch} dylib built here would link without its module objects")
 
 
 # ── The runtime's translation units: ONE table, two callers ─────────────────
@@ -2132,21 +2182,18 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
         # body; the object has to be on THIS link line or the dylib carries the
         # declaration and no definition — the `@inline(.always)`
         # `polynomial_evaluate` undefined-reference failure in `std/math`.
-        # These objects are compiled by `monomorphize` for the HOST toolchain,
-        # so a cross-architecture dylib must not link them; that path keeps its
-        # previous (undefined-reference) behaviour and says so once below. The
-        # instances a caller could NOT elaborate are the other route and are
-        # handled by `_generic_instance_requests` above.
+        # These objects are compiled by `monomorphize` for the dylib's TARGET
+        # arch (`elaborate` threads `arch` into `mm.instantiate`), so they link
+        # for every arch. The instances a caller could NOT elaborate are the
+        # other route and are handled by `_generic_instance_requests` above.
         _inst_objs = []
         for _row in results:
             for _o in (_row[6] or []):
                 if _o not in _inst_objs:
                     _inst_objs.append(_o)
-        _inst_ok = (arch == normalize_arch(None))
-        _inst_defs = _defined_symbols_by_object(_inst_objs) if (_inst_ok and _inst_objs) else {}
+        _inst_defs = _defined_symbols_by_object(_inst_objs) if _inst_objs else {}
         _inst_seen = set()
         _inst_dropped = 0
-        _inst_cross = 0 if _inst_ok else len(_inst_objs)
         for path, name, ofile, exports, error, _hit, inst_objs in results:
             if error is not None:
                 print(f"  skip {os.path.relpath(path)}: {error}", file=sys.stderr)
@@ -2181,24 +2228,23 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
             # symbol clashes and cannot be localized is left off the link (its
             # reference stays undefined, the documented source-fallback state)
             # rather than failing the whole dylib.
-            if _inst_ok:
-                for _io in inst_objs:
-                    if _io in _inst_seen:
+            for _io in inst_objs:
+                if _io in _inst_seen:
+                    continue
+                _inst_seen.add(_io)
+                _idefs = _inst_defs.get(_io, set())
+                _iclash = _idefs & seen_syms
+                if _iclash:
+                    _iedit = _localize_symbols(
+                        _io, _iclash, workdir,
+                        'inst_' + os.path.basename(_io))
+                    if not _iedit:
+                        _inst_dropped += 1
                         continue
-                    _inst_seen.add(_io)
-                    _idefs = _inst_defs.get(_io, set())
-                    _iclash = _idefs & seen_syms
-                    if _iclash:
-                        _iedit = _localize_symbols(
-                            _io, _iclash, workdir,
-                            'inst_' + os.path.basename(_io))
-                        if not _iedit:
-                            _inst_dropped += 1
-                            continue
-                        _io = _iedit
-                        _idefs = _idefs - _iclash
-                    seen_syms |= _idefs
-                    objs.append(_io)
+                    _io = _iedit
+                    _idefs = _idefs - _iclash
+                seen_syms |= _idefs
+                objs.append(_io)
         if skipped:
             print(f"  ({skipped} modules skipped)", file=sys.stderr)
         if excluded:
@@ -2206,10 +2252,6 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
         if _inst_dropped:
             print(f"  ({_inst_dropped} generic-instance objects left off the link: "
                   f"a symbol they define could not be localized)", file=sys.stderr)
-        if _inst_cross:
-            print(f"  ({_inst_cross} generic-instance objects not linked: they are "
-                  f"built for the host toolchain and this dylib targets {arch})",
-                  file=sys.stderr)
 
         # Runtime handling:
         # - For production (link_runtime=False): compile each unit of the runtime

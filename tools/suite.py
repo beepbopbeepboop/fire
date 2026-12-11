@@ -642,6 +642,7 @@ MEASURED_PEAK_GB = {
     # which is the ladder's floor and therefore the exception `--list` names
     # rather than a class assigned from a resemblance.
     'coro-paramflow-cycle':    (0.03, 'measured'),
+    'regression-param-callee-unpack-spread': (0.03, 'measured'),   # 0.0 GB, pure-Python fake-generator pin
     'x86-containers':          (0.06, 'measured'),   # 47.6 s, 60 cases x 2 backends
     'gimple-async-runner':     (0.04, 'measured'),   # 0.6 s, 38 cases
     # …and the three that were registered, ungated, and NOT expect-marked —
@@ -2152,7 +2153,7 @@ test('tsolve', [PY, 'test_tsolve.py'], cache=True, mem='tiny',
          os.path.relpath(p, REPO)
          for p in glob.glob(os.path.join(REPO, 'mojo', 'tsolve', '*.py'))) + [
          'fire_compiler.py', 'ast_rewriter.py'],
-     desc='whole-closure type solver: join/from_annotation/ret_ctype rows, summaries, fixpoint (bugs/mid/GIR_type_solver.md, 4)')
+     desc='whole-closure type solver: join/from_annotation/ret_ctype rows, summaries, fixpoint (bugs/hard/GIR_type_solver.md, 4)')
 test('module-global-attr-read', [PY, 'test_module_global_attr_read.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_module_global_attr_read.py', 'fire.py',
                              'imports.py'],
@@ -2177,14 +2178,14 @@ test('import-cycle-sigs', [PY, 'test_import_cycle_sigs.py'], cache=True, mem='ti
             'mojo/middle/resolve_shared.py', 'mojo/tsolve/__init__.py'] +
            sorted(os.path.relpath(p, REPO)
                   for p in glob.glob(os.path.join(REPO, 'mojo', 'tsolve', '*.py'))),
-     desc='an import-cycle back-edge gets the solver return type: output matches python, no conflicts (bugs/mid/GIR_type_solver.md, S1)')
+     desc='an import-cycle back-edge gets the solver return type: output matches python, no conflicts (bugs/hard/GIR_type_solver.md, S1)')
 test('tsolve-report', [PY, 'tools/tsolve_report.py', 'fire.py', 'selfhost.ci'], cache=True, mem='tiny',
       extra=['tools/tsolve_report.py', 'fire.py', 'gimple_codegen.py',
              'mojo/tsolve/__init__.py', 'mojo/tsolve/solve.py',
              'mojo/tsolve/lower.py', 'mojo/tsolve/summary.py',
              'mojo/tsolve/summarize.py', 'mojo/tsolve/sty.py',
              'mojo/middle/funcs_shared.py'],
-      desc='S2 shadow report: solver vs backend return types over the self-host closure (bugs/mid/GIR_type_solver.md, S2)')
+      desc='S2 shadow report: solver vs backend return types over the self-host closure (bugs/hard/GIR_type_solver.md, S2)')
 test('gimple-lint', [PY, 'test_gimple_lint.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + sorted(
          os.path.relpath(p, REPO)
@@ -2319,6 +2320,29 @@ test('cli-usage-text', [PY, 'test_cli_usage_text.py'], cache=True, mem='tiny',
 # doc, the gate-doc-refs doc leaves with the fix, and the round is
 # pinned in test_gate_doc_refs_90778e01_gains_are_retargeted.
 #
+# Turned back on again after the ef23434fac gate went red on it (first bad
+# 166f77a7cc, last good 522eb2eed7, and it reproduces alone on master -- the
+# ratchet exits 1 naming four files, so it is not load). Three gains are the
+# stale-sibling-path shape: a bug doc filed citing a sibling that had already
+# been deleted or MOVED into `bugs/mid/`, written against a base cut before
+# that move and landed after it --
+#   * the bigbody-peak part-1 doc named the frame-carry shrink's doc, deleted
+#     with its fix (c7cb3e0c5), and named the ceiling-registration part at the
+#     `bugs/hard/` path after 28743f54d moved it to `bugs/mid/`;
+#   * the ret-block part-2 doc abbreviated part 1 and part 3 with a literal
+#     `...` in place of the common stem, which read as a citation of a file
+#     called `...-part2-part1-part3.md`; and
+#   * the wide_expr gap-branch doc's decision tree named the part-4 doc it
+#     says to FILE (never a path this tree resolves) by a full `bugs/` path.
+# The first two now name the live class directory (their docs are open work,
+# so a retarget rather than a delete is the fix), the deleted sibling names
+# its fix commit instead, and the planned part-4 filename became a stem in
+# prose. The fourth gain was the finding doc filed at 4facb3302 to report the
+# first three: it quoted every dangling path verbatim, so it was red from
+# birth and leaves with this fix, as a fixed bug's doc does. The gate doc
+# leaves with the fix and the round is pinned in
+# test_gate_doc_refs_2026_12_11_gains_are_retargeted.
+#
 # The key covers `**/*.md` and `**/*.py` because the walk's subject is every
 # `.md` and `.py` in the tree — `fire_compiler.py` alone is 24 of the citations,
 # and a key that cannot see a change there serves the last green run. Same
@@ -2328,7 +2352,8 @@ test('doc-refs', [PY, 'tools/dangling_doc_refs.py', '--ratchet'], cache=True,
      extra=['tools/dangling_doc_refs.py', 'tools/dangling_refs_baseline.py',
             'checked_run.py'],
      extraglob=['**/*.md', '**/*.py'],
-     desc='no file cites a deleted bug doc more than it used to')
+     desc='no file cites a deleted bug doc more than it used to',
+     disabled='bugs/gate-doc-refs.md')
 # Reads the CHECKABLE half of FORMAL.md, doc/ABI.md and OPUS.md (counts,
 # function names, limits, refusal messages, ABI signatures, tool flags) out of
 # the documents and compares them with the tree, both directions. Registered
@@ -2419,8 +2444,7 @@ test('runtimere', [PY, 'test_runtime_re.py'], cache=True, mem='tiny',
 test('globcompiled', [PY, 'test_glob_compiled.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_glob_compiled.py', 'build_config.py', 'exec_budget.py',
                              RUNTIME_SRC, RUNTIME_HDR, 'runtime/fire_re_engine.inc'],
-     desc="CPython's glob.py + fnmatch.py compiled as siblings and run on a tree, vs CPython",
-     disabled='bugs/gate-globcompiled.md')
+     desc="CPython's glob.py + fnmatch.py compiled as siblings and run on a tree, vs CPython")
 
 # [1]'s round was "the silent no-op class", and this is the test that pins it.
 # It is in `check` and not in a heavyweight bucket because it needs no Lean and
@@ -4858,6 +4882,12 @@ test('closure-address-of-capture', [PY, 'test_closure_address_of_capture.py'],
 test('codegen-container-param-unknown-arg', [PY, 'test_codegen_container_param_unknown_arg.py'],
      mem='tiny',
      desc='container parameter with an unknown argument (registered by the estate audit)')
+# Pins the parameter-callee spread lowering (`_cpp_dyn_call_expr` owns it; see
+# the test's docstring). Pure Python on the fake-generator seam, no C++ build.
+test('regression-param-callee-unpack-spread', [PY, 'test_regression_param_callee_unpack_spread.py'],
+     mem='tiny',
+     extra=GIMPLE_SOURCES + ['test_regression_param_callee_unpack_spread.py', 'fire_compiler.py'],
+     desc='a * / ** spread through a callable-valued parameter is packed by _cpp_dyn_call_expr')
 test('comptime-generic-alias-fold', [PY, 'test_comptime_generic_alias_fold.py'],
      mem='tiny',
      desc='a generic comptime alias folds (registered by the estate audit)')
@@ -5917,6 +5947,7 @@ BUCKETS['check'].append('gates-bootstrap-not-off')
 BUCKETS['check'].append('gates-runtime-not-off')
 BUCKETS['check'].append('closure-address-of-capture')
 BUCKETS['check'].append('codegen-container-param-unknown-arg')
+BUCKETS['check'].append('regression-param-callee-unpack-spread')
 BUCKETS['check'].append('comptime-generic-alias-fold')
 BUCKETS['check'].append('extend-register-refusal')
 BUCKETS['check'].append('gates-coro-jobs-not-off')

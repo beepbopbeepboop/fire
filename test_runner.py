@@ -354,6 +354,10 @@ def main() -> Int:
                   _exit_status_and_streams_are_separate)
     _harness_case("budget_run_captured_returns_the_subprocess_shape",
                   _run_captured_returns_the_subprocess_shape)
+    _harness_case("budget_check_flags_wall_run_sites_and_passes_converted_ones",
+                  _check_flags_wall_run_sites_and_passes_converted_ones)
+    _harness_case("budget_run_cpu_bounded_batch_has_no_wall_run_site",
+                  _converted_run_sites_carry_no_wall_budget)
 
 
 def _harness_case(name, fn):
@@ -455,6 +459,46 @@ def _exit_status_and_streams_are_separate():
     assert r.stderr == b'err\n', r.stderr
 
 
+def _check_flags_wall_run_sites_and_passes_converted_ones():
+    """`exec_budget.py --check FILE` is the per-file pin the conversion parts use.
+
+    A fixture with a `subprocess.run(..., timeout=RUN_TIMEOUT_S)` run site must
+    fail with its `path:line:` naming the site, a fixture that runs its child
+    through `run_captured` must pass, and a missing path must fail naming the
+    path rather than passing silently.
+    """
+    exec_budget = os.path.join(HERE, 'exec_budget.py')
+    with tempfile.TemporaryDirectory() as d:
+        unconverted = os.path.join(d, 'unconverted.py')
+        with open(unconverted, 'w') as f:
+            f.write('import subprocess\n'
+                    'from exec_budget import RUN_TIMEOUT_S\n'
+                    'subprocess.run(["true"], timeout=RUN_TIMEOUT_S)\n')
+        converted = os.path.join(d, 'converted.py')
+        with open(converted, 'w') as f:
+            f.write('from exec_budget import run_captured\n'
+                    'run_captured(["true"])\n')
+        missing = os.path.join(d, 'no_such_file.py')
+
+        def check(*paths):
+            return subprocess.run(
+                [sys.executable, exec_budget, '--check', *paths],
+                capture_output=True, text=True, cwd=HERE)
+
+        r = check(unconverted)
+        assert r.returncode != 0, f'a run site passed --check: {r.stdout!r}'
+        assert f'{unconverted}:3: subprocess.run(timeout=RUN_TIMEOUT_S)' in r.stdout, \
+            r.stdout
+
+        r = check(converted)
+        assert r.returncode == 0, f'a converted file failed --check: {r.stdout!r}{r.stderr!r}'
+        assert r.stdout == '', r.stdout
+
+        r = check(missing)
+        assert r.returncode != 0, 'a missing path passed --check'
+        assert missing in r.stderr, r.stderr
+
+
 def _run_captured_returns_the_subprocess_shape():
     """`run_captured` is the drop-in a converted suite's run sites call.
 
@@ -475,6 +519,43 @@ def _run_captured_returns_the_subprocess_shape():
     assert b.returncode == 0, f'expected exit 0, got {b.returncode}'
     assert isinstance(b.stdout, bytes), f'text=False returned {type(b.stdout)}'
     assert b.stdout == 'h\u00e9llo\n'.encode(), b.stdout
+
+
+# The seven test files whose run sites were converted from wall-clock run
+# budgets to exec_budget.run_captured (GATE run-budget part11).
+# Every child run in them goes through `run_captured`, so none may keep a
+# RUN-budget wall `timeout=` (a compile keeps its wall budget and is exempt by
+# name). Same walk `exec_budget.py --census --run-budget` uses.
+_RUN_CPU_BOUNDED_BATCH = (
+    'test_regress_codegen_generator_frame.py',
+    'test_regress_gpu_offload_validation_modular_part1.py',
+    'test_regress_gpu_offload_validation_modular_part8.py',
+    'test_regress_list_extend_owned_kinds.py',
+    'test_regress_list_slot_store_kind.py',
+    'test_regression_ctor_temp_field_read_loses_element_type.py',
+    'test_arm64_emission.py',
+    # run-budget part17: formal files whose run sites moved to `run_captured`.
+    'test_formal_metamorph.py',
+    'test_formal_mlir_precedence.py',
+    'test_formal_peephole.py',
+    'test_formal_platform.py',
+    'test_formal_posixpath.py',
+    'test_formal_random.py',
+    'test_formal_reproducible.py',
+)
+
+
+def _converted_run_sites_carry_no_wall_budget():
+    import ast
+    from exec_budget import RUN_BUDGET_NAMES, wall_timeout_sites
+    found = []
+    for rel in _RUN_CPU_BOUNDED_BATCH:
+        with open(os.path.join(HERE, rel), encoding='utf-8') as f:
+            tree = ast.parse(f.read(), filename=rel)
+        for line, call, budget in wall_timeout_sites(tree):
+            if budget.split('.')[-1] in RUN_BUDGET_NAMES:
+                found.append(f'{rel}:{line}: {call}(timeout={budget})')
+    assert not found, 'run site(s) still on a wall budget: ' + '; '.join(found)
 
 
 def main():

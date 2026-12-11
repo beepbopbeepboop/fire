@@ -449,6 +449,42 @@ if __file__ == '<bootstrap>':
     _SELFHOST_DIR = compiler_source_dir(__file__)
 
 
+_BUILD_SOURCE_DIR_LINE = "BUILD_SOURCE_DIR = ''"
+
+
+def bake_build_source_dir(source: str, path: str) -> str:
+    """Return `source` with module_loader's `BUILD_SOURCE_DIR` set to the
+    directory `path` lives in, when `path` is this compiler's own
+    `module_loader.py`; otherwise return `source` unchanged.
+
+    This is the one place the self-host build records where the compiler's
+    source tree is, so `module_loader.compiler_source_dir('<bootstrap>')` can
+    answer without depending on the process CWD. The compiler's own tree is
+    recognised by `fire_compiler.py` and `gimple_codegen.py` beside
+    `module_loader.py`. The placeholder line must occur exactly once in that
+    file: zero or several matches is a broken build, so it raises rather than
+    bake nothing or bake the wrong line. Every compile of module_loader.py
+    (CPython or self-hosted) goes through the same import read in
+    `emit_resolve._compile_imported_module`, so this is the single choke point.
+    """
+    if os.path.basename(path) != 'module_loader.py':
+        return source
+    _d = os.path.dirname(os.path.abspath(path))
+    if not (os.path.isfile(os.path.join(_d, 'fire_compiler.py'))
+            and os.path.isfile(os.path.join(_d, 'gimple_codegen.py'))):
+        return source
+    if "'" in _d or '\n' in _d:
+        raise RuntimeError('bake_build_source_dir: source directory %r cannot be '
+                           'written into a string literal' % _d)
+    _lines = source.split('\n')
+    _hits = [i for i, ln in enumerate(_lines) if ln == _BUILD_SOURCE_DIR_LINE]
+    if len(_hits) != 1:
+        raise RuntimeError('bake_build_source_dir: %s has %d %r lines, expected exactly 1'
+                           % (path, len(_hits), _BUILD_SOURCE_DIR_LINE))
+    _lines[_hits[0]] = "BUILD_SOURCE_DIR = '" + _d + "'"
+    return '\n'.join(_lines)
+
+
 def _selfhost_impl_py_files(sd: str) -> list[str]:
     """Compiler implementation sources under `sd`: root `gimple_*.py` plus
     `mojo/middle/*.py` and `mojo/backend_gimple/*.py`.
@@ -1843,6 +1879,9 @@ class GimpleGen:
         self._global_container_callable_ret: dict[str, str] = {}
         self._struct_field_owners: dict[str, list[tuple[str, str]]] = {}
         self._return_elem_types: dict[str, str] = {}
+        # The inner element type of a returned list of containers, keyed like
+        # `_return_elem_types` (see emit_stmts `_gen_stmt_ReturnStmt`).
+        self._return_nested_elem_types: dict[str, str] = {}
         # Which PARAMETER each function's result IS, for the functions whose
         # whole body is `return <param>` (`ident`, `passthrough`). Their
         # return ELEMENT type is then a property of the CALL, not of the
@@ -3947,7 +3986,7 @@ class GimpleGen:
         # `_home_def_return_types`, last-wins (re-emission of the same symbol
         # is the same signature; a later refinement is an improvement).
         self._emitted_sym_sigs: dict = {}
-        # The whole-closure type solver (bugs/mid/GIR_type_solver.md, S1). `_tsolve` is
+        # The whole-closure type solver (bugs/hard/GIR_type_solver.md, S1). `_tsolve` is
         # the solution for this compile (None without imports); `_qualifier_paths`
         # maps a module qualifier to its abspath once the module starts compiling;
         # `_analyzed_paths` holds the modules whose return-type passes have finished;
@@ -4321,6 +4360,7 @@ class GimpleGen:
         '_mojo_dispatch_shallow_copy': ('int64_t', ['void *']),
         '_mojo_dispatch_repr':       ('char *',    ['void *']),
         '_mojo_dispatch_repr_owned': ('char *',    ['void *']),
+        '_mojo_dispatch_str':        ('char *',    ['void *']),
         '_mojo_repr_list':           ('char *',    ['MojoList *']),
         'mojo_repr_list_doubles':    ('char *',    ['MojoList *']),
         'mojo_repr_list_ints':       ('char *',    ['MojoList *']),
@@ -5563,8 +5603,8 @@ class GimpleGen:
     def _pack_vararg_trailing_params(self, fname, fname_raw, arg_pairs, kwarg_dict: dict, call_has_spread=False):
         return ggc._pack_vararg_trailing_params(self, fname, fname_raw, arg_pairs, kwarg_dict, call_has_spread)
 
-    def _expand_sole_spread_into_fixed_slots(self, node: CallExpr, fname, fname_raw, arg_pairs, expected_params):
-        return ggc._expand_sole_spread_into_fixed_slots(self, node, fname, fname_raw, arg_pairs, expected_params)
+    def _expand_sole_spread_into_fixed_slots(self, node: CallExpr, fname, fname_raw, arg_pairs, expected_params, arg_kinds):
+        return ggc._expand_sole_spread_into_fixed_slots(self, node, fname, fname_raw, arg_pairs, expected_params, arg_kinds)
 
     def _lower_named_call(self, fname_raw: str, node: CallExpr) -> tuple[str, str]:
         return ggc._lower_named_call(self, fname_raw, node)
@@ -6360,7 +6400,7 @@ class GimpleGen:
         return gex._lower_comprehension(self, node)
 
     # ---- delegates via gcc_ ----
-    def _cpp_short_circuit_bool(self, node) -> bool | None:
+    def _cpp_short_circuit_bool(self, node) -> int:
         return gcc_._cpp_short_circuit_bool(self, node)
     def _cpp_in_link(self, a: str, a_node, b: str, b_node, negate: bool) -> str:
         return gcc_._cpp_in_link(self, a, a_node, b, b_node, negate)
@@ -6818,8 +6858,6 @@ class GimpleGen:
         return ginf._eval_const_int(self, node)
     def _eval_const_bool_state(self, node) -> int:
         return ginf._eval_const_bool_state(self, node)
-    def _eval_const_bool(self, node) -> bool | None:
-        return ginf._eval_const_bool(self, node)
     def _split_top_level_comma(self, s: str) -> list[str]:
         return ginf._split_top_level_comma(s)
     def _dedup_variadic_externs(self, parts: list) -> str:
@@ -6977,12 +7015,13 @@ class GimpleGen:
         return grsl._prepass_callee_key(self, node)
     def _collect_local_container_elems(self, stmts) -> None:
         return grsl._collect_local_container_elems(self, stmts)
-    def _collect_return_elems(self, stmts, acc) -> None:
-        return grsl._collect_return_elems(self, stmts, acc)
+    def _collect_return_elems(self, stmts, acc, rows=None) -> None:
+        return grsl._collect_return_elems(self, stmts, acc, rows)
     def _infer_return_elem_type(self, body, func_def=None,
-                                _base_var_types=None) -> str | None:
+                                _base_var_types=None, rows_out=None) -> str | None:
         return grsl._infer_return_elem_type(self, body, func_def=func_def,
-                                            _base_var_types=_base_var_types)
+                                            _base_var_types=_base_var_types,
+                                            rows_out=rows_out)
     def _scratch_dict_copy(self, src: dict) -> dict:
         return grsl._scratch_dict_copy(self, src)
 
@@ -7070,12 +7109,15 @@ def _selfhost_load_gimplegen_class(_src_dir=None):
     compile — so parse the file directly. Cached on path+mtime.
 
     `_src_dir` (passed from `_run_pipeline`'s resolved entry-file dir) is
-    tried first: in the COMPILED binary `_SELFHOST_DIR` is the process CWD
-    (`stage2/`), not the real source dir, so the old
-    `os.path.join(_SELFHOST_DIR, ...)` did not exist and this returned
-    None."""
+    tried first, then `_SELFHOST_DIR` (the compiler's own directory). The
+    process CWD and its parent are deliberately NOT candidates: a directory
+    that happens to hold a `gimple_codegen.py` (a program's own directory, a
+    scratch copy) would otherwise be parsed as the compiler's GimpleGen
+    source. In the COMPILED binary `_SELFHOST_DIR` is the process CWD
+    (`stage2/`), but that is a property of how `_SELFHOST_DIR` is set (part2's
+    territory), not a reason to search the CWD here."""
     _p = None
-    for _cand_dir in (_src_dir, _SELFHOST_DIR, '.', '..'):
+    for _cand_dir in (_src_dir, _SELFHOST_DIR):
         if _cand_dir is None:
             continue
         _c = os.path.join(_cand_dir, 'gimple_codegen.py')
@@ -7490,7 +7532,7 @@ def _is_c_container(ctype: str) -> bool:
 
 
 def _solve_import_closure(gen, filename: str, stmts: list):
-    """The whole-closure type solution for this compile (bugs/mid/GIR_type_solver.md,
+    """The whole-closure type solution for this compile (bugs/hard/GIR_type_solver.md,
     S1). It runs once, before any code generation, over the same import closure
     the compile walks, and reads each module through the compile's own lookup."""
     from mojo.tsolve import solve_closure

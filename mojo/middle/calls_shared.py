@@ -1317,6 +1317,26 @@ def user_dunder_repr_call(gen, struct_name: str, ctype: str, cval: str, prefer,
 FRAME_SETTABLE_IDS = {'f_trace': 0, 'f_trace_lines': 1, 'f_trace_opcodes': 2}
 
 
+def is_sys_audit_call(func_node, sys_bound: bool) -> bool:
+    """True when a call's callee is `sys.audit` (the `audit` member of the
+    `sys` module object).
+
+    Shared by both lowerings of the call: the ordinary GIMPLE path
+    (emit_calls.py) and the generator/coroutine C++ body path (cpp_core.py),
+    so the rule for what counts as `sys.audit` lives in one place. The
+    module-binding question is the caller's, because the two paths resolve a
+    bare name differently (imported-symbol table vs. the body model's
+    declared locals), and `sys_bound` carries that answer in.
+
+    The lowering both paths share: this runtime installs no audit hooks, so
+    an audit event has no observable effect. The call evaluates its arguments
+    for their side effects and yields 0."""
+    return (isinstance(func_node, MemberExpr)
+            and _as_str(func_node.member) == 'audit'
+            and isinstance(func_node.obj, IdentExpr)
+            and sys_bound)
+
+
 def _py_box_expr(gen, node):
     """Does this expression STATICALLY produce a PythonObject box word?
 

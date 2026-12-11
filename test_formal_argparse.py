@@ -71,7 +71,7 @@ import tempfile
 # One COMPILE budget and the RUN bound, by argv: the `fire.py build --formal`
 # that produces each case's image, and then the image itself or the CPython
 # oracle beside it. Runs are `run_captured` -> `exec_budget.run_program` (a CPU
-# bound, not a wall clock: bugs/mid/GATE_run_wall_budget_still_load_reachable.md). The compile was 900 s and is `COMPILE_TIMEOUT_S`'s 600 —
+# bound, not a wall clock: bugs/hard/GATE_run_wall_budget_still_load_reachable.md). The compile was 900 s and is `COMPILE_TIMEOUT_S`'s 600 —
 # a narrowing, and the only one in this batch, so it is stated here rather than
 # left to be discovered: the seven builds this file makes per case are one
 # `formal/build.py` over a source with no import closure, and `exec_budget`'s
@@ -1148,7 +1148,7 @@ def test_prog_is_the_basename_of_argv0(tmp, _shared):
 
 
 def test_every_run_is_cpu_bounded(tmp, _shared):
-    """Regression pin for bugs/mid/GATE_run_wall_budget_still_load_reachable.md.
+    """Regression pin for bugs/hard/GATE_run_wall_budget_still_load_reachable.md.
 
     No child run in this file may be bounded by a wall `timeout=` keyword: a
     wall budget reads a loaded machine as a compile bug (2026-12-09). Every run

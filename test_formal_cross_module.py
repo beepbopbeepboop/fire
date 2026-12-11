@@ -53,13 +53,15 @@ Invoked directly:
     python3 test_formal_cross_module.py [-v]
 """
 import argparse
+import ast
 import os
 import platform
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
+
+from exec_budget import run_captured, wall_timeout_lines
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -67,7 +69,6 @@ sys.path.insert(0, HERE)
 # The driver and the pass/fail helper live in the dylib suite; imported rather
 # than copied so a fix to one cannot leave a second, quietly different one.
 from test_formal_dylib import TestFailure, check, run_fire
-from exec_budget import RUN_TIMEOUT_S
 
 # Module dylibs are cached by content and written per architecture, so a test
 # that looks for one has to ask for the architecture it built — and it must not
@@ -132,7 +133,7 @@ def build_dylib(root, name, sources, expect_ok=True):
 
 
 def run(out):
-    r = subprocess.run([out], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
+    r = run_captured([out])
     return r.returncode, (r.stderr or r.stdout)
 
 
@@ -264,8 +265,7 @@ def cpython(root, name, main_arg="0", preamble=""):
     env = os.environ.copy()
     env["PYTHONPATH"] = os.pathsep.join(
         r for r in (root, os.path.dirname(root)) if r and os.path.isdir(r))
-    r = subprocess.run([sys.executable, path], capture_output=True,
-                       text=True, timeout=RUN_TIMEOUT_S, cwd=root, env=env)
+    r = run_captured([sys.executable, path], cwd=root, env=env)
     check(r.returncode in (0, 1),
           f"CPython itself failed on {path}: {r.stderr.strip()[-400:]}")
     return r.returncode, r.stdout
@@ -2470,7 +2470,26 @@ def main():
     return 1 if failed else 0
 
 
+def every_run_is_cpu_bounded():
+    """No child run in this file may be bounded by a wall `timeout=` keyword.
+
+    A wall budget reads a loaded machine as a compile bug (2026-12-09), so every
+    run goes through `exec_budget.run_captured`, which bounds it by CPU time. A
+    compile keeps its wall budget (`BUILD_TIMEOUT`), which is exempt. Reads this
+    file's own AST, so it cannot drift from the call sites it pins.
+    """
+    with open(os.path.abspath(__file__)) as f:
+        wall = wall_timeout_lines(ast.parse(f.read()))
+    if wall:
+        print(f"FAIL  every_run_is_cpu_bounded: wall-clock timeout= at line(s) "
+              f"{wall}; route the run through exec_budget.run_captured")
+        return False
+    return True
+
+
 if __name__ == "__main__":
+    if not every_run_is_cpu_bounded():
+        sys.exit(1)
     try:
         sys.exit(main())
     finally:

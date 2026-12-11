@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The whole-closure type solver (mojo/tsolve, bugs/mid/GIR_type_solver.md, section 4).
+"""The whole-closure type solver (mojo/tsolve, bugs/hard/GIR_type_solver.md, section 4).
 
 Pure unit tests: no backend, no compile. Each `join` row, each `from_annotation`
 row, each `ret_ctype` row is checked; then small programs are summarized and
@@ -49,7 +49,7 @@ def _ret(files, name, mod='main', root='main'):
 
 
 class JoinTable(unittest.TestCase):
-    """bugs/mid/GIR_type_solver.md 2.1, rules 1-4 of `join`, row by row."""
+    """bugs/hard/GIR_type_solver.md 2.1, rules 1-4 of `join`, row by row."""
 
     def test_bot_is_the_identity(self):
         self.assertIs(join(BOT, INT), INT)
@@ -82,7 +82,7 @@ class JoinTable(unittest.TestCase):
         self.assertIs(join(struct_of('A'), struct_of('B')), DYN)
 
     def test_int_joined_with_float_is_float(self):
-        # Numeric promotion (bugs/mid/GIR_type_solver.md 2.1 rule 4, as amended by the
+        # Numeric promotion (bugs/hard/GIR_type_solver.md 2.1 rule 4, as amended by the
         # S2 shadow measurement): Python promotes int op float to float, and the
         # backend emits `double` for both corpus rows that reach this join
         # (`scaled: n * SCALE`, `g: x = 9; x /= 2`). `dyn` lowers to the boxed
@@ -128,7 +128,7 @@ class JoinTable(unittest.TestCase):
 
 
 class FromAnnotation(unittest.TestCase):
-    """bugs/mid/GIR_type_solver.md 2.1, `from_annotation`, row by row."""
+    """bugs/hard/GIR_type_solver.md 2.1, `from_annotation`, row by row."""
 
     CLASSES = {'Tok': 'Tok'}
 
@@ -176,7 +176,7 @@ class FromAnnotation(unittest.TestCase):
 
 
 class LowerRows(unittest.TestCase):
-    """bugs/mid/GIR_type_solver.md 2.4: `ret_ctype`, row by row."""
+    """bugs/hard/GIR_type_solver.md 2.4: `ret_ctype`, row by row."""
 
     class _Gen:
         def _resolve_type(self, name):
@@ -445,6 +445,31 @@ class Origins(unittest.TestCase):
         self.assertEqual(_solve({'main': 'def f():\n    yield 1\n'}).why_none('/t/main.py', 'f'),
                          'undecidable')
         self.assertEqual(_solve({'main': 'x = 1\n'}).why_none('/t/main.py', 'nope'), 'not-defined')
+
+
+class GeneratorExpressionReturn(unittest.TestCase):
+    """A generator expression is an iterator the solver does not model. Its function must claim
+    NO answer (undecidable), not `dyn`: `dyn` is what S3 erasure reads as "the tagged word".
+    `glob._StringGlobber.scandir` returns `((entry, name, path) for ...)`; answered `dyn`, it
+    returned `int64_t` into a `MojoList *` local and the glob unit failed to compile
+    (the globcompiled gate job, glob.py compiled and run)."""
+
+    def test_a_function_returning_a_generator_expression_is_undecidable(self):
+        src = ('def scandir(path):\n'
+               '    items = [path, path + "x"]\n'
+               '    return ((it, it + "!") for it in items)\n')
+        self.assertIsNone(_solve({'main': src}).ret_sty('/t/main.py', 'scandir'))
+
+    def test_a_generator_expression_in_a_method_is_undecidable(self):
+        src = ('class S:\n'
+               '    @staticmethod\n'
+               '    def scandir(path):\n'
+               '        return ((it, it) for it in [path])\n')
+        self.assertIsNone(_solve({'main': src}).ret_sty('/t/main.py', 'S.scandir'))
+
+    def test_a_list_comprehension_return_is_still_a_list(self):
+        src = 'def f():\n    return [it for it in [1, 2]]\n'
+        self.assertEqual(_ret({'main': src}, 'f'), 'list[int]')
 
 
 class KindPins(unittest.TestCase):
@@ -759,7 +784,7 @@ class Repetition(unittest.TestCase):
 
     The summarizer joined the operands of every `*`, so `text * times` with `text` a str from
     the call sites answered `dyn` (`join(str, int)`): the ERASED rows `params/04:repeat_text`
-    and `params/20:describe`/`wrap` in the S2 corpus report (bugs/mid/GIR_type_solver.md)."""
+    and `params/20:describe`/`wrap` in the S2 corpus report (bugs/hard/GIR_type_solver.md)."""
 
     def test_a_str_variable_times_an_int_is_a_str(self):
         # params/04_default_bool_flags.py `repeat_text`: the str arrives by call site,
@@ -816,7 +841,7 @@ class Repetition(unittest.TestCase):
 
 class IntFloatPromotion(unittest.TestCase):
     """The two S2 shadow-report rows the lattice decision was reserved for
-    (bugs/mid/GIR_type_solver.md Status 2026-12-08): the backend emits `double`
+    (bugs/hard/GIR_type_solver.md Status 2026-12-08): the backend emits `double`
     where `join(int, float) = dyn` answered the boxed word (ERASED). Both
     corpus shapes, plus the ternary and annotation-union forms of the same join."""
 
@@ -853,7 +878,7 @@ class DiscardedCalls(unittest.TestCase):
     like `print`) is never evaluated, so the callee's params stayed `bot` and every type derived
     from them collapsed: `print(c.open(42))` left `open`'s param unknown and a field written from
     it stayed `none` where the honest answer is the join with the argument's type (the S2 corpus
-    run, bugs/mid/GIR_type_solver.md). Every method term is now the src of a flow, so it is always
+    run, bugs/hard/GIR_type_solver.md). Every method term is now the src of a flow, so it is always
     evaluated; the sink variable it joins into is read by nothing."""
 
     _BOX = ('class Box:\n'
@@ -902,7 +927,7 @@ class DiscardedCalls(unittest.TestCase):
 
 
 class SpreadArguments(unittest.TestCase):
-    """A `*`/`**` spread in a call is not an argument of its own (bugs/mid/GIR_type_solver.md 2.3).
+    """A `*`/`**` spread in a call is not an argument of its own (bugs/hard/GIR_type_solver.md 2.3).
 
     The parser puts a spread in the same `e.args` list as the positional expressions, and the
     summarizer flowed every entry as one argument: the spread got a positional parameter of its
@@ -1356,7 +1381,7 @@ class MethodErasable(unittest.TestCase):
 
 
 class ErasedMethodAdoption(unittest.TestCase):
-    """S3 `erased` for METHODS, across a module boundary (bugs/mid/GIR_type_solver.md).
+    """S3 `erased` for METHODS, across a module boundary (bugs/hard/GIR_type_solver.md).
 
     `Queue.dequeue` returns a str on one arm and a value from a list the solver cannot
     type on the other: the solver answers `dyn`, the backend measured `char *`. The
@@ -1412,7 +1437,7 @@ class ErasedMethodAdoption(unittest.TestCase):
 
 
 class ErasedGetitemAdoption(unittest.TestCase):
-    """S3 `erased` for `__getitem__` (bugs/mid/GIR_type_solver.md, corpus `classes/25_getitem_method`).
+    """S3 `erased` for `__getitem__` (bugs/hard/GIR_type_solver.md, corpus `classes/25_getitem_method`).
 
     `Pair.__getitem__` returns a str on one arm and an int on the other: the solver answers
     `dyn`, the backend measured `char *`. The definer returns the tagged word, and the

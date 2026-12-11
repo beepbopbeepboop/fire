@@ -87,8 +87,9 @@ two of its rows were FALSE about CPython:
      answer the guard prevents.
 
 A FOURTH way is not a number at all and is not one of the three: `add`, `sub`,
-`mul`, `floordiv`, `pow` and `pow_mod` compute their answers with the target's
-own `+`/`-`/`*`/`//`, and the tree now STOPS the image when one of those leaves
+`mul`, `floordiv` and `pow` compute their answers with the target's own
+`+`/`-`/`*`/`//` (`pow_mod` reduces every product through `_mul_mod` instead),
+and the tree now STOPS the image when one of those leaves
 the signed 64-bit range (the paragraph at the top of this docstring; the status
 and the message are `formal/model/layout.py`'s). The group asserts that stop for
 the rows whose CPython answer is past the word, per backend, instead of
@@ -240,20 +241,80 @@ def pow(a, b) -> int:
     return result
 
 
+def _mul_mod(a, b, m) -> int:
+    """`(a * b) % m` for operands already reduced, without the wide product.
+
+    The unreduced product of two residues can be near `m**2`, which leaves the
+    signed 64-bit word for any `|m|` above about `2**31.5` even when the answer
+    fits. So this is the schoolbook multiply with the reduction folded into each
+    step: `x` is `a` doubled `i` times modulo `m`, and `result` adds `x` for each
+    set bit of `b`. Every value stays in `[0, m)` at every step, and every
+    addition is written as a compare-and-subtract against `m - x` rather than a
+    sum, so neither the sum nor the double can leave the word. 64 iterations,
+    and no 128-bit type is needed.
+
+    The operands must already be reduced: in `[0, m)` for a positive modulus,
+    and in `(m, 0]` — CPython's `%` range for a negative one — for `m < 0`. The
+    negative case is the same schoolbook shape mirrored into that range: every
+    residue stays in `(m, 0]`, and a sum or double that would cross `m` is
+    brought back by subtracting `m - x` (which is adding `-m`). The comparisons
+    are written so the sum is only formed when it is known to stay above `m`,
+    hence inside the word. The multiplier cannot be iterated as `b` itself, so
+    it is `b`'s representative in `[0, -m)`: `b - m` for a non-zero `b`, and 0
+    for `b == 0` (where `b - m` would be `-m`, a value outside that range —
+    and, at `m` == INT64_MIN, outside the word altogether, which this branch
+    never forms: `-m` appears nowhere in it). The answer is then already in
+    CPython's `(m, 0]` convention, with no final sign adjustment.
+    """
+    if m < 0:
+        result = 0
+        x = a
+        y = b
+        if y != 0:
+            y = y - m
+        while y > 0:
+            if y % 2 == 1:
+                if result <= m - x:
+                    result = result - (m - x)
+                else:
+                    result = result + x
+            y = y // 2
+            if y > 0:
+                if x <= m - x:
+                    x = x - (m - x)
+                else:
+                    x = x + x
+        return result
+    result = 0
+    x = a
+    y = b
+    while y > 0:
+        if y % 2 == 1:
+            if result >= m - x:
+                result = result - (m - x)
+            else:
+                result = result + x
+        y = y // 2
+        if y > 0:
+            if x >= m - x:
+                x = x - (m - x)
+            else:
+                x = x + x
+    return result
+
+
 def pow_mod(a, b, m) -> int:
     """`pow(a, b, m)` — CPython spells this `operator.pow` with three arguments.
 
-    The modulus is applied at every step rather than to a finished power, so the
-    ANSWER is inside `[0, m)` for any `m` the word holds. The intermediate
-    PRODUCT still has to fit, though: `result * base` and `base * base` are both
-    below `m**2`, so a modulus above about `2**31.5` can leave the word on an
-    operation whose modular answer fits, and the image stops on the target's
-    overflow check. Measured: `pow_mod(4000000000, 2, 5000000000)` is 0 in
-    CPython and stops here on the `base * base` (1.6e19). That is a defect in
-    this function and not a width limit of the target, because the answer fits;
-    it is filed as `bugs/FORMAL_pow_mod_intermediate_product_overflows.md` and
-    the fix is a modular multiply that reduces while it multiplies. Until then,
-    a modulus above `2**31` is only answered when its products happen to fit.
+    The modulus is applied at every step rather than to a finished power, and
+    every product goes through `_mul_mod`, which reduces as it multiplies. So
+    neither the intermediate products nor the answer ever leave the word, for
+    a negative modulus `m` any more than for a positive one:
+    `pow_mod(4000000000, 2, 5000000000)` is 0, as in CPython, and the
+    `base * base` that used to stop the image (1.6e19) is never formed; neither
+    is the square `(4000000000 % -9223372036854775783) ** 2` behind
+    `pow_mod(4000000000, 3, -9223372036854775783)`, which is
+    -855667013945526832 in CPython and stopped the image the same way.
 
     `m == 0` is -1: CPython raises `ValueError: pow() 3rd argument cannot be 0`.
     """
@@ -266,13 +327,13 @@ def pow_mod(a, b, m) -> int:
         if m == 1 or m == 0 - 1:
             return 1
         return 0 - 1
-    result = 1
+    result = 1 % m
     base = a % m
     e = b
     while e > 0:
         if e % 2 == 1:
-            result = (result * base) % m
-        base = (base * base) % m
+            result = _mul_mod(result, base, m)
+        base = _mul_mod(base, base, m)
         e = e // 2
     return result % m
 

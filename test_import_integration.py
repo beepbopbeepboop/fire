@@ -1,4 +1,9 @@
-"""Integration test: compile mojo with imports and link with helper modules."""
+"""Integration test: compile mojo with imports and link with helper modules.
+
+The built program's RUN is bounded by CPU time (`exec_budget.run_captured`,
+`RUN_CPU_BUDGET_S`), not by a wall clock a loaded machine can reach; the
+compiles and the link keep their wall budgets.
+"""
 import os
 import re
 import sys
@@ -12,7 +17,8 @@ from gimple_codegen import compile_to_gimple, GimpleGen
 from fire_compiler import py_tokenize, Parser
 import ast_rewriter
 from build_config import find_gcc
-from exec_budget import COMPILE_TIMEOUT_S, LINK_TIMEOUT_S, RUN_TIMEOUT_S
+from exec_budget import COMPILE_TIMEOUT_S, LINK_TIMEOUT_S, run_captured
+from exec_budget import wall_timeout_lines
 
 def compile_and_link(main_src: str, helper_srcs: dict) -> str:
     """Compile Mojo code with imports and link against helper modules.
@@ -155,6 +161,27 @@ def test_scan_from_imports_flat_comment_paren():
     return True
 
 
+def test_every_run_is_cpu_bounded():
+    """No child RUN in this file may carry a wall `timeout=` (CPU-bound instead).
+
+    A wall budget reads a loaded machine as a compile bug: a compiled program
+    that executes in milliseconds was reported as a timeout under the gate's
+    load (bugs/hard/GATE_run_wall_budget_still_load_reachable.md). Runs go
+    through `exec_budget.run_captured`, bounded by CPU time; compiles and links
+    keep their wall budgets. The AST walk is `exec_budget.wall_timeout_lines`,
+    shared with the other suites' pins, so it cannot drift from the call sites.
+    """
+    import ast
+    with open(os.path.abspath(__file__)) as f:
+        wall = wall_timeout_lines(ast.parse(f.read()))
+    if wall:
+        print(f"✗ wall-clock timeout= on a run at line(s) {wall}; route it "
+              f"through run_captured")
+        return False
+    print("✓ every run is CPU-bounded")
+    return True
+
+
 def test_import_integration():
     """Test that imports work with compilation and linking.
 
@@ -238,7 +265,7 @@ def main() -> Int:
         print("✗ Failed to compile and link the import-integration program")
         return False
 
-    run_result = subprocess.run([exe], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
+    run_result = run_captured([exe])
     if run_result.returncode != 0:
         print(f"✗ Program exited with code {run_result.returncode}: {run_result.stderr}")
         return False
@@ -251,6 +278,12 @@ def main() -> Int:
 
 if __name__ == '__main__':
     ok = True
+    if test_every_run_is_cpu_bounded():
+        print("\n✓ Run-budget pin passed!")
+    else:
+        print("\n✗ Run-budget pin failed")
+        ok = False
+
     if test_import_integration():
         print("\n✓ Import integration test passed!")
     else:

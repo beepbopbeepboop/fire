@@ -1,3 +1,5 @@
+SPLIT: GIR_selfhost_worklist-part10-part1, GIR_selfhost_worklist-part10-part2
+
 # GIR self-host worklist part 10: mojoc segfaults in gen_module_impl, depending on cwd
 
 Split from `GIR_selfhost_worklist` (hard). The self-hosted `mojoc` intermittently segfaults inside
@@ -93,3 +95,24 @@ The compiled binary has no source location of its own: `__file__` is `<bootstrap
 The quick test is the harness above with `SELFHOST_OUT` set (integrator-run), plus the pure-Python
 pin. Byte-identical `--dump-full` output before/after on one succeeding program is the behaviour
 check, since the fix must not change any compile that already works from the repo root.
+
+### Replan (2026-12-11): split into parts
+
+Part 1 (the `_selfhost_load_gimplegen_class` CWD candidates, `gimple_codegen.py`; FIXED: the `'.'`/`'..'`
+candidates were removed, pinned by `test_gir_selfhost_worklist_part10_part1.py`) and part 2
+(`compiler_source_dir('<bootstrap>')`
+answering the CWD, `module_loader.py:30`), each with a pure-Python quick test that fails on the current tree.
+Part 2 is FIXED (2026-12-11): `compiler_source_dir('<bootstrap>')` no longer answers the CWD; the compiler's
+source directory is baked into `module_loader.BUILD_SOURCE_DIR` by `gimple_codegen.bake_build_source_dir` at
+the import read in `emit_resolve._compile_imported_module`, and the `selfhost_fingerprint()` covers it. Its
+doc is deleted. Part 1 is NOT fixed: `test_gir_selfhost_worklist_part10_part1.py` still fails on master.
+This doc stays hard and keeps what the parts do not cover:
+
+- The binary-level acceptance: the ten-run harness `test_gir_selfhost_worklist_part10.py` with `SELFHOST_OUT`,
+  the trigger split (step 3 above), and the lldb backtrace (step 4). These need a built `mojo_selfhost` and are
+  integrator work; nothing here has been measured on a binary yet.
+- The `_sh_sibling` bare-name fallback at `gimple_codegen.py:7731-7732` (`os.path.isfile('fire_compiler.py')` when
+  `filename` has no directory). Same class of bug; not reachable from the harness program. Not yet split.
+- Whether the harness crash is caused by the seeders (`module_gen.py`) or by the import shadow (`emit_infra.py`)
+  is still unmeasured. Parts 1 and 2 remove the CWD answer either way; the step-3 split decides whether
+  `emit_infra.py` needs its own part.

@@ -144,7 +144,7 @@ ROUNDS = [ROUND_2026_11_21, ROUND_2026_11_21B, ROUND_2026_11_23, ROUND_2026_12_1
 # its `_gmh_record_param_box_names(..., stmts)` call over two lines in each of
 # this function's two call sites (+2), and the rest is call-site growth from
 # `4e2efdfee` and stage 5c (`ef2df0065`, `84dc1ba8e`, merged in `8f244354d`).
-PARENT_LINES = 8441
+PARENT_LINES = 8421
 
 
 def main() -> int:
@@ -176,6 +176,28 @@ def main() -> int:
         elif calls[name] != 1:
             failures.append(f'{name}: called {calls[name]} times from '
                             f'gen_module_impl; a pass is called once')
+
+    # `_flatten_resolved_conditionals` is one nested def, and it reads the
+    # condition as the int tri-state. A second def under the same name rebinds
+    # it, so every later call site gets whichever copy is written last; that
+    # is how two evaluators (`bool | None` and the int state) ended up live
+    # at once (GIR: "two variants" of _flatten_resolved_conditionals).
+    flatten_defs = [n for n in ast.walk(parent)
+                    if isinstance(n, ast.FunctionDef)
+                    and n.name == '_flatten_resolved_conditionals']
+    if len(flatten_defs) != 1:
+        failures.append(f'_flatten_resolved_conditionals is defined '
+                        f'{len(flatten_defs)} times in gen_module_impl; '
+                        f'it must be defined once')
+    for fd in flatten_defs:
+        for n in ast.walk(fd):
+            if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                    and n.func.attr == '_eval_const_bool'):
+                failures.append(f'_flatten_resolved_conditionals line '
+                                f'{n.lineno} calls self._eval_const_bool; '
+                                f'use _eval_const_bool_state (the bool|None '
+                                f'spelling collapses UNKNOWN into False '
+                                f'once compiled)')
 
     pinned = [row for rows in ROUNDS for row in rows]
     for name, sig in pinned:

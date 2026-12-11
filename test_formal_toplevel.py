@@ -119,8 +119,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
 sys.path.insert(0, HERE)
 
+from exec_budget import run_captured  # noqa: E402, per-child CPU budget
+
 BUILD_TIMEOUT = 300
-RUN_TIMEOUT = 120
 BACKENDS = ("arm64", "x86_64")
 
 # The only architecture whose image this host can EXECUTE. Building the other
@@ -151,14 +152,12 @@ def build(source, out, backend="arm64", cwd=None):
 
 def cpython(source, cwd=None):
     """CPython's own answer for `source`: (exit status, stdout)."""
-    r = subprocess.run([sys.executable, source], capture_output=True,
-                       text=True, timeout=RUN_TIMEOUT, cwd=cwd or HERE)
+    r = run_captured([sys.executable, source], cwd=cwd or HERE)
     return r.returncode, r.stdout
 
 
 def run_binary(out):
-    r = subprocess.run([out], capture_output=True, text=True,
-                       timeout=RUN_TIMEOUT)
+    r = run_captured([out])
     return r.returncode, r.stdout
 
 

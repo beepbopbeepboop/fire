@@ -49,13 +49,19 @@ without it (both verified with Mojo's own `{mut}` spelling in place of
     reaches `nonlocal working_dir` exactly that way, which is why its
     `subdir`-shaped case is exercised here through a direct call instead.
 """
+import ast
 import os
-import subprocess
 import sys
 import tempfile
 
 import driver
-from exec_budget import RUN_TIMEOUT_S
+from exec_budget import run_captured, wall_timeout_lines
+
+# `fire.py run` (the interpreter) is CPU-heavier than a compiled image: measured
+# 2026-12-11, the worst of the nine interpreted cases here is 0.19 s CPU (every
+# case 0.17-0.19 s). 20 s is ~100x that worst case, per exec_budget's sizing
+# rule. The default RUN_CPU_BUDGET_S (10 s) stays for the compiled images.
+INTERP_CPU_BUDGET_S = 20
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -85,7 +91,7 @@ def _build_and_run_compiled(mojo_src: str) -> str:
     rc = driver.compile_program(src_path, mojo_src, output=exe, run=False)
     if rc is None:
         raise RuntimeError("driver.compile_program failed to build")
-    r = subprocess.run([exe], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
+    r = run_captured([exe])
     if r.returncode != 0:
         raise RuntimeError(f"program exited {r.returncode}, stderr={r.stderr}")
     return r.stdout
@@ -98,8 +104,8 @@ def _run_interpreted(mojo_src: str) -> str:
     src_path = os.path.join(wd, 'prog.mojo')
     with open(src_path, 'w') as f:
         f.write(mojo_src)
-    r = subprocess.run([sys.executable, os.path.join(HERE, 'fire.py'), 'run', src_path],
-                       capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
+    r = run_captured([sys.executable, os.path.join(HERE, 'fire.py'), 'run', src_path],
+                     cpu_s=INTERP_CPU_BUDGET_S)
     if r.returncode != 0:
         raise RuntimeError(f"interpreter run exited {r.returncode}, stderr={r.stderr}")
     return r.stdout
@@ -320,7 +326,22 @@ _CASES += [
 ]
 
 
+def check_every_run_is_cpu_bounded():
+    """Regression pin for bugs/hard/GATE_run_wall_budget_still_load_reachable.md.
+
+    No child run in this file may carry a wall `timeout=`: a wall budget reads
+    a loaded machine as a compile bug. Every run goes through `run_captured`,
+    which bounds it by CPU time. The AST walk is shared with the other pins
+    (`exec_budget.wall_timeout_lines`), so it cannot drift from the call sites.
+    """
+    with open(os.path.abspath(__file__)) as f:
+        wall = wall_timeout_lines(ast.parse(f.read()))
+    check("every run is CPU-bounded (no wall timeout= on a run)", not wall,
+          detail=f"wall timeout= at line(s) {wall}")
+
+
 def main():
+    check_every_run_is_cpu_bounded()
     for name, src, want in _CASES:
         try:
             got = _run_interpreted(src)

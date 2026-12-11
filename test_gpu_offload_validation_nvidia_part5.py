@@ -44,7 +44,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from exec_budget import BUILD_TIMEOUT, RUN_TIMEOUT
+from exec_budget import BUILD_TIMEOUT, run_captured
 
 ROOT = Path(__file__).resolve().parent
 
@@ -156,14 +156,14 @@ class NvidiaSidecarOneEntryTest(unittest.TestCase):
     def test_kernel_free_nvidia_build_still_builds_and_runs(self) -> None:
         r, binary = _build(self.tmp, "free", KERNEL_FREE_SRC, ["--gpu-target", "nvidia"])
         self.assertEqual(r.returncode, 0, msg=(r.stdout + r.stderr)[-4000:])
-        run = subprocess.run([str(binary)], capture_output=True, text=True, timeout=RUN_TIMEOUT)
+        run = run_captured([str(binary)])
         self.assertEqual(run.returncode, 0, msg=run.stderr)
         self.assertIn("ran-host", run.stdout)
 
     def test_host_build_of_the_probe_still_runs(self) -> None:
         r, binary = _build(self.tmp, "host", DIRECT_AND_THUNK_SRC, [])
         self.assertEqual(r.returncode, 0, msg=(r.stdout + r.stderr)[-4000:])
-        run = subprocess.run([str(binary)], capture_output=True, text=True, timeout=RUN_TIMEOUT)
+        run = run_captured([str(binary)])
         self.assertEqual(run.returncode, 0, msg=run.stderr)
         self.assertIn("ran-host", run.stdout)
 

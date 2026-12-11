@@ -26,9 +26,9 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+from exec_budget import run_captured  # noqa: E402
 RUNTIME = os.path.join(HERE, 'runtime')
 
-RUN_TIMEOUT_S = 60
 COMPILE_TIMEOUT_S = 300
 
 # (name, body). Each body is a list of statements run inside `def f():`.
@@ -136,8 +136,7 @@ def _cpython(src, tmp):
     path = os.path.join(tmp, 'ref.py')
     with open(path, 'w') as f:
         f.write(src)
-    p = subprocess.run([sys.executable, path], capture_output=True, text=True,
-                       timeout=RUN_TIMEOUT_S)
+    p = run_captured([sys.executable, path])
     if p.returncode != 0:
         raise RuntimeError('CPython failed:\n' + p.stderr[-2000:])
     return p.stdout
@@ -160,8 +159,7 @@ def _compiled(src, tmp):
     if r.returncode != 0:
         raise RuntimeError('generated C rejected by gcc -fgimple:\n'
                            + r.stderr[-3000:])
-    p = subprocess.run([exe], capture_output=True, text=True,
-                       timeout=RUN_TIMEOUT_S)
+    p = run_captured([exe])
     if p.returncode != 0:
         raise RuntimeError('compiled program exited %d:\n%s'
                            % (p.returncode, p.stderr[-2000:]))

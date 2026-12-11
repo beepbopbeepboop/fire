@@ -47,6 +47,7 @@ from mojo.tsolve.sty import _str_eq
 import mojo.ir.build as build
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
+from mojo.middle.exprtypes import is_none_literal_expr as _is_none_literal
 import mojo.middle.float8_dtype as _float8_dtype
 import mojo.middle.itcursor as itc
 import gimple_codegen
@@ -461,7 +462,7 @@ def _lower_DottedLiteral(gen, node) -> tuple[str, str]:
     return 'int64_t', t
 
 
-def _lower_StringLiteral(gen, node):
+def _lower_StringLiteral(gen: gimple_codegen.GimpleGen, node):
     # `_as_str`: on the self-hosted path a `StringLiteral` reached as a boxed
     # list element (e.g. `node.args[1]` inside `_lower_builtin_getattr`, after
     # only an `isinstance` narrowing) has its `.value` read typed as int64_t,
@@ -563,6 +564,14 @@ def _lower_StringLiteral(gen, node):
     # below hashed the pointer, never found it, and no accumulator was freed.
     acc_val: str = ''
     for kind, text, _spec, _conv in parts:
+        # `_as_str` on the conversion and spec slots, the same re-tag the
+        # plain-literal loop above applies to `_pv2`: the 4-tuple unpack can
+        # leave these slots boxed to int64_t on the self-hosted path, so a
+        # `!a` / `!r` conversion compared against `'a'` / `'r'` never matched
+        # and the conversion was silently dropped. `kind` already compares as
+        # a string; `text` is read through `_c_escape` / `_intern_string`.
+        _spec = _as_str(_spec)
+        _conv = _as_str(_conv)
         if kind == 'lit':
             if not text:
                 continue
@@ -11880,11 +11889,6 @@ def _lower_list_literal(gen, node: gimple_ctypes.ListExpr) -> tuple[str, str]:
 # lowered type, which is the same int64_t every other integer has; everything
 # else is the shared element-type mapping (TypeLattice.slot_kind_byte), the
 # same one the sorters and the per-slot readers use.
-
-
-def _is_none_literal(e) -> bool:
-    return isinstance(e, gimple_ctypes.NoneLiteral) or (
-        isinstance(e, gimple_ctypes.IdentExpr) and gimple_ctypes.TypeLattice.is_none_type(e.name))
 
 
 def none_bound_locals(gen) -> set:

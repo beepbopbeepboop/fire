@@ -49,6 +49,10 @@ import mojo.middle.solvers as gimple_solvers
 import mojo.middle.coro as coro_mod
 from mojo.middle.valueinfo import WordFacts
 import mojo.middle.exprtypes as gimple_exprtypes
+# `is_none_literal_node` is the public name emit_stmts reads; it is the shared
+# predicate under a second name, not a second definition.
+from mojo.middle.exprtypes import is_none_literal_expr
+is_none_literal_node = is_none_literal_expr
 import mojo.middle.float8_dtype as _float8_dtype
 import gimple_codegen
 import mojo.ir.build as build
@@ -2698,9 +2702,11 @@ def free_fresh_read_operand(gen, node, ctype: str, val: str) -> None:
     `if`/`elif`/`while` condition, a `not` operand delegated to
     `_ensure_bool_cond`, a ternary condition, a comprehension filter and the
     `bool(x)` builtin, which ask the runtime for the truth value through
-    `mojo_truthy_cstr`, a container `len`, `mojo_truthy_word`) and the two
+    `mojo_truthy_cstr`, a container `len`, `mojo_truthy_word`), the two
     operands of a plain `in`/`not in` (`_lower_in_impl_values`, which asks
-    the container's membership test and keeps neither operand). A provably-fresh
+    the container's membership test and keeps neither operand), and the
+    `char *` arguments of the builtin str methods whose runtime helper only
+    reads them (`emit_methods._free_fresh_str_arg`). A provably-fresh
     container or string temp there (`s[1:4]`, `s.strip()`, `[1, 2]`, a
     fresh-returning call) leaked on every evaluation -- the containers-and-strings
     live set of the 2026-12-08c census (85M lists, 135M small strings). Callers
@@ -3131,6 +3137,49 @@ def carry_value_info(gen, dst: str, src: str) -> None:
     # are not a kind (tagged, per-slot kinds, an unknown-kind container). They
     # describe the VALUE, like every table above, so they travel with a copy.
     gen._word_carry(dst, src)
+
+
+def retype_boxed_container(gen, et: str, ev: str) -> tuple[str, str]:
+    """A BOXED CONTAINER word — a module-global list/dict/set read back as an
+    `int64_t`, or a call result whose static type is the box but whose real
+    value, per `_get_actual_type`, is a container — as the container it is.
+
+    The one re-typing the `repr()` route (`_repr_value`) and the `str()` /
+    `%s` / f-string route (`_stringify_value`) both need, so it lives here
+    once. The cast is the same value under a container type, so the per-slot
+    kinds the word carries travel to the cast temp (`carry_slot_kinds`);
+    without that a returned tuple's `(None,)` reached `_list_repr_fn` unmarked.
+    Returns `(et, ev)` unchanged when the word is not a boxed container."""
+    if gimple_ctypes.TypeLattice.is_int_word_or_voidp(et):
+        _real = gen._get_actual_type(et, ev)
+        if (gimple_ctypes.TypeLattice.is_set(_real) or gimple_ctypes.TypeLattice.is_dict(_real) or gimple_ctypes.TypeLattice.is_list(_real)):
+            _src = ev
+            ev = gen._cast(_real, ev)
+            carry_slot_kinds(gen, ev, _src)
+            return _real, ev
+    return et, ev
+
+
+def carry_slot_kinds(gen, dst: str, src: str) -> None:
+    """`dst` is a re-typed view of the SAME value as `src` (a cast to a
+    container type, not a copy into a new value): the per-slot kinds `src`
+    carries travel with it.
+
+    The narrow half of `carry_value_info`, for a conversion that is not a
+    plain copy. `carry_value_info` also moves the word's KIND (int, dyn, box),
+    which a cast to `MojoList *` does not preserve, so only the slot-kinds
+    facts are copied here: the statically known row (`_struct_slot_kinds`),
+    the boolean "has per-slot kinds", and the "runtime-kinded" mark that
+    tells `_list_repr_fn` to ask the runtime. A fact is only ADDED, the same
+    rule `carry_value_info` uses."""
+    if src == dst:
+        return
+    if src in gen._struct_slot_kinds and dst not in gen._struct_slot_kinds:
+        gen._struct_slot_kinds[dst] = gen._struct_slot_kinds[src]
+    if gen._word_has_slot_kinds(src):
+        gen._word_mark_slot_kinds(dst)
+    if gen._word_is_runtime_kinded(src):
+        gen._word_mark_runtime_kinded(dst)
 
 
 def note_call_result(gen, dst: str, fname: str) -> None:
@@ -6161,18 +6210,6 @@ def param_value_class(gen, func_name, param_name) -> str:
     return 'unknown'
 
 
-def is_none_literal_node(value) -> bool:
-    """True for a literal `None` (the parser spells it as a `NoneLiteral` or as
-    the bare name)."""
-    return _pv_is_none_node(value)
-
-
-def _pv_is_none_node(value) -> bool:
-    return isinstance(value, gimple_ctypes.NoneLiteral) \
-        or (isinstance(value, gimple_ctypes.IdentExpr)
-            and gimple_ctypes.TypeLattice.is_none_type(_as_str(value.name)))
-
-
 def _pv_type_class(t) -> str:
     """The value class a C type spelling proves: `'refs'`, `'scalar'`, or
     `'unknown'` (the `int64_t` word is also the default for "cannot tell")."""
@@ -6360,7 +6397,7 @@ def value_class_of(gen, node, caller_key, caller_struct, depth) -> str:
     old literal-only store scan had)."""
     if node is None:
         return 'unknown'
-    if _pv_is_none_node(node):
+    if is_none_literal_expr(node):
         return 'none'
     if isinstance(node, gimple_ctypes.UnaryOp) \
             and _as_str(node.op) in ('-', '+') \
@@ -6804,13 +6841,13 @@ def _pv_collect_tagged(gen, bodies: list, structs: dict, defs: dict,
                     continue
                 if _pv_is_tagged_literal(call.args[i]):
                     out[param_value_key(callee, names[i])] = 1
-                if _pv_is_none_node(call.args[i]):
+                if is_none_literal_expr(call.args[i]):
                     none_out[param_value_key(callee, names[i])] = 1
             for kw in (getattr(call, 'kwargs', None) or []):
                 kn = _as_str(kw[0])
                 if kn in names and kn not in _ann and _pv_is_tagged_literal(kw[1]):
                     out[param_value_key(callee, kn)] = 1
-                if kn in names and kn not in _ann and _pv_is_none_node(kw[1]):
+                if kn in names and kn not in _ann and is_none_literal_expr(kw[1]):
                     none_out[param_value_key(callee, kn)] = 1
     return out
 
@@ -8837,6 +8874,11 @@ def _quick_container_elem(gen, node) -> str | None:
     if isinstance(node, (gimple_ctypes.ListExpr, gimple_ctypes.TupleExpr, gimple_ctypes.SetExpr)):
         return gen._prepass_list_elem(node.elements)
     if isinstance(node, gimple_ctypes.Comprehension):
+        # `[(it, it + "!") for it in items]`: a row that is itself a container
+        # makes this a list of containers, `MojoList *`, exactly as
+        # `_prepass_list_elem` answers for the same rows written as a literal.
+        if isinstance(node.element, (gimple_ctypes.ListExpr, gimple_ctypes.TupleExpr)):
+            return 'MojoList *'
         # `[f(x) for _, x in it]` — element type is the mapped expression's
         # container-elem (or scalar-leaf) type.
         return gen._quick_container_elem(node.element)
@@ -9341,8 +9383,9 @@ def _struct_union_str(gen, word: str) -> str:
       `None`, a float's spelling) -- the same helper every other boxed word is
       printed through;
     - anything else through this compile's own type-tag dispatch
-      (`_mojo_dispatch_repr_owned`, whose NULL arm is "None" and whose struct
-      arms are the reflected field dumps). That call is also what keeps the
+      (`_mojo_dispatch_str`, the str() twin of `_mojo_dispatch_repr_owned`:
+      NULL is "None", and a struct arm answers through THAT struct's `__str__`
+      when it defines one, else its reflected field dump). That call is also what keeps the
       repr cluster in the module (module_gen's `_repr_cluster_reachable`): a
       word no other site renders statically would otherwise withdraw the
       helpers this very call needs.
@@ -9363,7 +9406,7 @@ def _struct_union_str(gen, word: str) -> str:
     _sv = gen._select_val(
         'char *', 'int', _boxed,
         lambda: gen._call_expr('char *', 'mojo_repr_boxed', [('int64_t', word)]),
-        lambda: gen._call_expr('char *', '_mojo_dispatch_repr_owned',
+        lambda: gen._call_expr('char *', '_mojo_dispatch_str',
                                [('void *', _vp)]))
     gen._note_fresh_result(_sv)
     return _sv
@@ -9468,11 +9511,7 @@ def _stringify_value(gen, et: str, ev: str, enode=None) -> str:
     # f"{struct.unpack(...)}" / str(a_call_result()) fell straight to the
     # generic `mojo_str` branch below and read the container's header bytes
     # as a C string (“`f"{a_list}"` and `str(a_list)` print the container's raw header bytes”).
-    if gimple_ctypes.TypeLattice.is_int_word_or_voidp(et):
-        _real = gen._get_actual_type(et, ev)
-        if (gimple_ctypes.TypeLattice.is_set(_real) or gimple_ctypes.TypeLattice.is_dict(_real) or gimple_ctypes.TypeLattice.is_list(_real)):
-            et = _real
-            ev = gen._cast(_real, ev)
+    et, ev = retype_boxed_container(gen, et, ev)
     if gimple_ctypes.TypeLattice.is_list(et) or gimple_ctypes.TypeLattice.is_set(et):
         # A plain container value (a literal, or a local whose static type
         # is already known) reaches here directly, same value the `print`
@@ -13136,7 +13175,7 @@ _OWNED_REPR_FNS = frozenset({
     # the generated per-module walkers
     '_mojo_repr_list', '_mojo_repr_dict', '_mojo_repr_set', '_mojo_repr_none',
     '_mojo_repr_pair', '_mojo_repr_intlists', '_mojo_repr_pairlist',
-    '_mojo_generic_elem_repr',
+    '_mojo_generic_elem_repr', '_mojo_dispatch_str',
     # the scalar formatters that malloc unconditionally
     'mojo_str_from_int', 'mojo_repr_int', 'mojo_repr_str', 'mojo_repr_str_or_none', 'mojo_repr_boxed',
     'mojo_bytes_repr', 'mojo_memoryview_repr', 'mojo_sprintf_ptr', 'mojo_repr_float',
@@ -14291,17 +14330,11 @@ def _eval_const_int(gen, node) -> int | None:
 
 def _eval_const_bool_state(gen, node) -> int:
     """comptime_eval.CONST_TRUE / CONST_FALSE / CONST_UNKNOWN -- the spelling
-    every branching caller uses, because `_eval_const_bool`'s `bool | None`
-    collapses None into False once compiled (see comptime.CONST_UNKNOWN)."""
+    every branching caller uses, because a `bool | None` spelling collapses
+    None into False once compiled (see comptime.CONST_UNKNOWN)."""
     return comptime_eval.eval_const_bool_state(node, gen._comptime_vals,
                                                _comptime_call_hook(gen),
                                                conforms_to_pred=_conforms_to_pred(gen))
-
-def _eval_const_bool(gen, node) -> bool | None:
-    """Evaluate an expression as a compile-time bool, or return None."""
-    return comptime_eval.eval_const_bool(node, gen._comptime_vals,
-                                           _comptime_call_hook(gen),
-                                           conforms_to_pred=_conforms_to_pred(gen))
 
 def _split_top_level_comma(s: str) -> list[str]:
     """Split s by top-level commas only (bracket-aware), stripped.
@@ -15297,6 +15330,14 @@ def _emit_scope_end(gen, mark: int) -> None:
         n = _emit_scope_frees(gen, mark)
         if n:
             gen._rt_void('mojo_cleanup_cancel_n', [f"{n}"])
+    truncate_scope_live(gen, mark)
+
+
+def truncate_scope_live(gen, mark: int) -> None:
+    """Forget every scope registration made after `mark` WITHOUT emitting
+    its free. `_emit_scope_end` is the normal close (it emits the frees
+    first); a transactional lowering that rolls back its emitted lines uses
+    this, because the registrations it made went with those lines."""
     gen._scope_live = gen._scope_live[:mark]
     gen._scope_live_depth = gen._scope_live_depth[:mark]
     gen._scope_live_fn = gen._scope_live_fn[:mark]

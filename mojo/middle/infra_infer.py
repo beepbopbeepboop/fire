@@ -2950,6 +2950,27 @@ def forwarded_param_names(gen, func, boxed_map: dict = None) -> set:
     return out - _bad
 
 
+def kwonly_param_names(fd) -> set:
+    """The KEYWORD-ONLY parameter names of a `FunctionDef` (or method node).
+
+    `def f(w, *, h=1)` AND every parameter after a `*args` (`def g(*parts,
+    sep=" ")`) are keyword-only in Python, while the parser's own `kwonly` list
+    records only the bare-star spelling. Free functions and methods both
+    register their set with this, so the two tables cannot disagree."""
+    _kw_set = set()
+    for _kn in (getattr(fd, 'kwonly', None) or []):
+        _kw_set.add(_as_str(_kn))
+    _after_star = False
+    for _kpn, _kpt in (fd.params or []):
+        _kpn_s = _as_str(_kpn)
+        if _kpn_s.startswith('*'):
+            _after_star = True
+            continue
+        if _after_star:
+            _kw_set.add(_kpn_s)
+    return _kw_set
+
+
 def param_boxed_names(gen, func, func_key: str = None,
                      include_forwarded: bool = True) -> set:
     """The parameter names of `func` that need the tagged word: an
@@ -4759,6 +4780,14 @@ def _prepass_list_elem(gen, elements) -> str | None:
         return None
     types = []
     for e in elements:
+        if isinstance(e, (gimple_ctypes.ListExpr, gimple_ctypes.TupleExpr)):
+            # A ROW: this literal's element is itself a container, so its
+            # element type is `MojoList *`. The row's OWN slots are the row's
+            # elements, not this list's (`[(it, it + "!") for it in items]`
+            # answered the slots' `char *`, so a caller iterating the list read
+            # each row as a string).
+            types.append('MojoList *')
+            continue
         le = gen._quick_container_elem(e)
         types.append(le if le is not None else gen._quick_type(e))
     return gimple_ctypes.TypeLattice.join_all(types) if types else 'int64_t'

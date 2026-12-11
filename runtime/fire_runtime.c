@@ -4280,27 +4280,41 @@ int mojo_truthy_word(int64_t w)
  * int/boxed repr asks these before it spells a word as digits. Gated by
  * `_mojo_tagged_addr_ok` (a live, aligned heap block), so an ordinary integer
  * never reaches a hook. */
-static char *(**_struct_repr_hooks)(int64_t) = 0;
-static int _n_struct_repr_hooks = 0, _cap_struct_repr_hooks = 0;
-void mojo_register_struct_repr(char *(*fn)(int64_t))
+/* One table of per-word struct hooks: a translation unit registers a
+ * `_mojo_try_*_struct` for the structs it owns, and the runtime asks every
+ * registered hook until one answers. Two tables share the one implementation:
+ * the repr table (`mojo_register_struct_repr`) and the str table
+ * (`mojo_register_struct_str`, `str()` of a struct word consults the owner's
+ * `__str__`). Each hook returns NULL for a word whose type tag it does not
+ * recognise, and an owned string otherwise. */
+typedef struct { char *(**fns)(int64_t); int n, cap; } _StructHookTable;
+static _StructHookTable _repr_struct_hooks = {0, 0, 0};
+static _StructHookTable _str_struct_hooks = {0, 0, 0};
+static void _struct_hook_add(_StructHookTable *t, char *(*fn)(int64_t))
 {
-    for (int i = 0; i < _n_struct_repr_hooks; i++) if (_struct_repr_hooks[i] == fn) return;
-    if (_n_struct_repr_hooks == _cap_struct_repr_hooks) {
-        _cap_struct_repr_hooks = _cap_struct_repr_hooks ? _cap_struct_repr_hooks * 2 : 16;
-        _struct_repr_hooks = (char *(**)(int64_t))realloc(
-            (void *)_struct_repr_hooks, (size_t)_cap_struct_repr_hooks * sizeof *_struct_repr_hooks);
+    for (int i = 0; i < t->n; i++) if (t->fns[i] == fn) return;
+    if (t->n == t->cap) {
+        t->cap = t->cap ? t->cap * 2 : 16;
+        t->fns = (char *(**)(int64_t))realloc((void *)t->fns, (size_t)t->cap * sizeof *t->fns);
     }
-    _struct_repr_hooks[_n_struct_repr_hooks++] = fn;
+    t->fns[t->n++] = fn;
 }
-static char *_mojo_try_struct_repr(int64_t v)
+static char *_struct_hook_try(_StructHookTable *t, int64_t v)
 {
-    if (_n_struct_repr_hooks == 0 || !_mojo_tagged_addr_ok(v)) return 0;
-    for (int i = 0; i < _n_struct_repr_hooks; i++) {
-        char *r = _struct_repr_hooks[i](v);
+    if (t->n == 0 || !_mojo_tagged_addr_ok(v)) return 0;
+    for (int i = 0; i < t->n; i++) {
+        char *r = t->fns[i](v);
         if (r) return r;
     }
     return 0;
 }
+void mojo_register_struct_repr(char *(*fn)(int64_t)) { _struct_hook_add(&_repr_struct_hooks, fn); }
+void mojo_register_struct_str(char *(*fn)(int64_t)) { _struct_hook_add(&_str_struct_hooks, fn); }
+static char *_mojo_try_struct_repr(int64_t v) { return _struct_hook_try(&_repr_struct_hooks, v); }
+/* str() of a word that is a registered STRUCT pointer whose owner answers
+ * through its `__str__`, or NULL. Owned: the generated `_mojo_dispatch_str`
+ * returns it as its own result. */
+char *mojo_str_struct_word(int64_t v) { return _struct_hook_try(&_str_struct_hooks, v); }
 
 /* repr() of a word that is a registered STRUCT pointer, or NULL: the public face of
  * `_mojo_try_struct_repr` for the generated dict walker, whose kind-0 slot may hold a
@@ -8692,9 +8706,12 @@ static int mojo_cstr_is(char *s, int kind)
 { return s ? mojo_is_kind((const uint8_t *)s, (int64_t)strlen(s), kind) : 0; }
 
 
-/* split/rsplit with a maxsplit bound (MOJO_SLICE_STOP_OMITTED = unbounded).
- * Python splits from the right for rsplit, and neither form drops a
- * trailing empty piece when the bound is not reached. */
+/* split/rsplit with a maxsplit bound. A NEGATIVE maxsplit — the omitted
+ * argument's MOJO_SLICE_STOP_OMITTED sentinel or an explicit negative — is
+ * unbounded, as in CPython; the bound is checked BEFORE a cut, so maxsplit=0
+ * is zero splits and yields the unsplit input. Python splits from the right
+ * for rsplit, and neither form drops a trailing empty piece when the bound
+ * is not reached. */
 /* The separator argument of split/rsplit when its static type is a machine
  * word (an untyped parameter, a list or dict element): the word may hold the
  * None box, which is the absent separator (whitespace split), not a zero-length
@@ -8735,7 +8752,7 @@ MojoList *mojo_bytes_split_max(MojoBytes *b, MojoBytes *sep, int64_t maxsplit, i
         for (;;) {
             while (e > 0 && mojo_bytes_isspace_byte(b->data[e - 1])) e--;
             if (e == 0) break;
-            if (maxsplit != MOJO_SLICE_STOP_OMITTED && done >= maxsplit) {
+            if (maxsplit >= 0 && done >= maxsplit) {
                 mojo_bytes_list_push(l, b->data, e);
                 break;
             }
@@ -8753,23 +8770,31 @@ MojoList *mojo_bytes_split_max(MojoBytes *b, MojoBytes *sep, int64_t maxsplit, i
         /* whitespace split, no empty pieces, no leading/trailing padding */
         int64_t i = 0;
         while (i < n) {
+            /* The bound is tested BEFORE the piece is cut, so maxsplit=0 is
+             * ZERO splits: the whole input comes back as one piece (with
+             * its leading whitespace run still consumed, since that run is
+             * a separator and not a piece). It used to be tested after the
+             * first word was pushed, so `b'a b'.split(None, 0)` split once.
+             * A negative bound is unbounded, like the omitted one. */
+            if (maxsplit >= 0 && (int64_t)mojo_list_len(l) >= maxsplit) {
+                /* The REST of the input is ONE more piece, verbatim: the
+                 * separator whitespace run before it is consumed, but its
+                 * own trailing whitespace is KEPT — CPython does too, so
+                 * `b'a b  c '.split(None, 1)` is [b'a', b'b  c ']. The
+                 * rest used to be pushed as a single ZERO-length piece, so
+                 * `b'a b c'.split(maxsplit=1)` came back
+                 * [b'a', b'', b'', b''], where CPython answers
+                 * [b'a', b' b c']. */
+                int64_t rest = i;
+                while (rest < n && mojo_bytes_isspace_byte(b->data[rest])) rest++;
+                if (rest < n) mojo_bytes_list_push(l, b->data + rest, n - rest);
+                return l;
+            }
             while (i < n && mojo_bytes_isspace_byte(b->data[i])) i++;
             if (i >= n) break;
             int64_t start = i;
             while (i < n && !mojo_bytes_isspace_byte(b->data[i])) i++;
             mojo_bytes_list_push(l, b->data + start, i - start);
-            if (maxsplit != MOJO_SLICE_STOP_OMITTED && (int64_t)mojo_list_len(l) >= maxsplit) {
-                /* The REST of the input is ONE more piece, verbatim. It
-                 * was pushed as a single ZERO-length piece, so
-                 * `b'a b c'.split(maxsplit=1)` came back
-                 * [b'a', b'', b'', b''] — one real piece followed by
-                 * three empty ones, where CPython answers
-                 * [b'a', b' b c']. */
-                int64_t rest = i;
-                while (rest < n && mojo_bytes_isspace_byte(b->data[rest])) rest++;
-                if (rest < n) mojo_bytes_list_push(l, b->data + rest, n - rest);
-                i = n;
-            }
         }
         return l;
     }
@@ -8785,9 +8810,11 @@ MojoList *mojo_bytes_split_max(MojoBytes *b, MojoBytes *sep, int64_t maxsplit, i
         }
         for (int64_t i = 0; i + sn <= n; ) {
             if (memcmp(b->data + i, sep->data, (size_t)sn) == 0) {
+                /* Bound BEFORE the cut: maxsplit=0 means no cut at all, and
+                 * the trailing push below yields the whole input unsplit. */
+                if (maxsplit >= 0 && done >= maxsplit) break;
                 mojo_bytes_list_push(l, b->data + start, i - start);
-                i += sn; start = i;
-                if (maxsplit != MOJO_SLICE_STOP_OMITTED && ++done >= maxsplit) break;
+                i += sn; start = i; done++;
             } else i++;
         }
         mojo_bytes_list_push(l, b->data + start, n - start);
@@ -8796,9 +8823,9 @@ MojoList *mojo_bytes_split_max(MojoBytes *b, MojoBytes *sep, int64_t maxsplit, i
     int64_t stop = n, done = 0;
     for (int64_t i = n - sn; i >= 0; ) {
         if (memcmp(b->data + i, sep->data, (size_t)sn) == 0) {
+            if (maxsplit >= 0 && done >= maxsplit) break;
             mojo_bytes_list_push(l, b->data + i + sn, stop - i - sn);
-            stop = i; i -= sn;
-            if (maxsplit != MOJO_SLICE_STOP_OMITTED && ++done >= maxsplit) break;
+            stop = i; i -= sn; done++;
         } else i--;
     }
     mojo_bytes_list_push(l, b->data, stop);
@@ -10655,6 +10682,9 @@ void mojo_dict_init(MojoDict *d)
     d->next_seq = 0;
     d->val_repr = NULL;
     d->frozen   = 0;
+    d->okeys      = NULL;
+    d->okeys_cap  = 0;
+    d->okeys_used = 0;
     d->slots    = d->inl;       /* the first table lives inside the struct */
     memset(d->inl, 0, sizeof d->inl);
     _pr_add(&_reg_dict, (uint64_t)(uintptr_t)d);
@@ -10665,6 +10695,11 @@ void mojo_dict_destroy(MojoDict *d)
     _pr_del(&_reg_dict, (uint64_t)(uintptr_t)d);
     for (int64_t i = 0; i < d->cap; i++) _slot_free_key(&d->slots[i]);
     if (d->slots != d->inl) free(d->slots);
+    for (int64_t i = 0; i < d->okeys_cap; i++) free(d->okeys[i]);
+    free(d->okeys);
+    d->okeys = NULL;
+    d->okeys_cap = 0;
+    d->okeys_used = 0;
 }
 
 MojoDict *mojo_dict_new(void)
@@ -11390,6 +11425,62 @@ double mojo_dict_subscript_double(MojoDict *d, char *key)
 
 int64_t mojo_dict_subscript_boxed(MojoDict *d, char *key)
 { return _dict_slot_boxed(_dict_subscr_slot(d, key)); }
+
+/* A dict-owned copy of a FRESH key string, for the subscript reads whose key
+ * the lowering frees right after the lookup (`d[s[1:4]]`, `d[s.upper()]`).
+ * The read's record names the key by its C temp, and later re-reads
+ * (`x = d[k]; print(x)`) look the key up again by that name, so the temp
+ * cannot be the thing that is freed. This copy is what the record names
+ * instead.
+ *
+ * Interned by content, so a loop that reads the same key every iteration
+ * reuses one copy instead of growing the set: memory is bounded by the
+ * number of DISTINCT keys read, the same bound the dict's own slots have.
+ * The copy is NOT the slot's stored key: `del d[k]` frees that one, and a
+ * re-read through this copy must stay valid after the deletion. */
+static uint64_t _okey_hash(const char *s)
+{
+    uint64_t h = 1469598103934665603ULL;          /* FNV-1a offset basis */
+    for (; *s; s++) {
+        h ^= (unsigned char)*s;
+        h *= 1099511628211ULL;                    /* FNV-1a prime */
+    }
+    return h;
+}
+
+static void _okeys_grow(MojoDict *d)
+{
+    int64_t ncap = d->okeys_cap ? d->okeys_cap * 2 : 16;
+    uint64_t mask = (uint64_t)ncap - 1;
+    char **nt = calloc((size_t)ncap, sizeof(char *));
+    for (int64_t i = 0; i < d->okeys_cap; i++) {
+        char *k = d->okeys[i];
+        if (!k) continue;
+        uint64_t j = _okey_hash(k) & mask;
+        while (nt[j]) j = (j + 1) & mask;
+        nt[j] = k;
+    }
+    free(d->okeys);
+    d->okeys = nt;
+    d->okeys_cap = ncap;
+}
+
+char *mojo_dict_adopt_key(MojoDict *d, char *key)
+{
+    /* Keep the load factor under one half, so every probe ends at an empty
+     * slot and the set never needs a tombstone. */
+    if (d->okeys_used * 2 >= d->okeys_cap) _okeys_grow(d);
+    uint64_t mask = (uint64_t)d->okeys_cap - 1;
+    uint64_t j = _okey_hash(key) & mask;
+    while (d->okeys[j]) {
+        if (strcmp(d->okeys[j], key) == 0) return d->okeys[j];
+        j = (j + 1) & mask;
+    }
+    char *own = strdup(key);
+    d->okeys[j] = own;
+    d->okeys_used++;
+    return own;
+}
 
 /* `d[key]` for an identity test against None (`d[k] is None`): every kind is a
  * box, including an int and a bool, so the None test is `mojo_word_is_none` and
@@ -27714,6 +27805,37 @@ int64_t mojo_getattr_default(void *obj, char *attr, int64_t dflt)
     int found;
     int64_t r = _getattr_any_lookup(obj, attr, &found);
     return found ? r : dflt;
+}
+/* Struct reflection across modules, WRITE side. Every translation unit
+ * registers its own `_mojo_try_setattr` (the tag table over THAT unit's
+ * structs) exactly as it registers `_mojo_dispatch_getattr` for reads;
+ * `mojo_setattr_any` asks them in turn and, when no unit knows the object's
+ * runtime type, falls back to `mojo_setattr`'s per-object dynamic-attribute
+ * table. The in-unit `_mojo_dispatch_setattr` the ordinary GIMPLE path calls
+ * is the same dispatch for a caller in the same translation unit; this is the
+ * entry point for the companion `.cpp` unit, which cannot see that `static`.
+ * Without it, an `obj.attr = val` in a compiled coroutine had no lowering at
+ * all (the whole coroutine was refused), and routing it to bare
+ * `mojo_setattr` would have put the `__DATA` side table record beside the
+ * real C field, silently losing the write for any receiver laid out as a
+ * registered struct. */
+static int (** _setattr_dispatchers)(void *, char *, int64_t) = 0;
+static int _n_setattr_dispatchers = 0, _cap_setattr_dispatchers = 0;
+void mojo_register_setattr_dispatch(int (*fn)(void *, char *, int64_t))
+{
+    for (int i = 0; i < _n_setattr_dispatchers; i++) if (_setattr_dispatchers[i] == fn) return;
+    if (_n_setattr_dispatchers == _cap_setattr_dispatchers) {
+        _cap_setattr_dispatchers = _cap_setattr_dispatchers ? _cap_setattr_dispatchers * 2 : 64;
+        _setattr_dispatchers = (int (**)(void *, char *, int64_t))realloc(
+            (void *)_setattr_dispatchers, (size_t)_cap_setattr_dispatchers * sizeof *_setattr_dispatchers);
+    }
+    _setattr_dispatchers[_n_setattr_dispatchers++] = fn;
+}
+void mojo_setattr_any(void *obj, char *attr, int64_t val)
+{
+    for (int i = 0; i < _n_setattr_dispatchers; i++)
+        if (_setattr_dispatchers[i](obj, attr, val)) return;
+    mojo_setattr(obj, attr, val);
 }
 
 /* ── Instances of compiled classes inside the GENERIC comparison paths ─────

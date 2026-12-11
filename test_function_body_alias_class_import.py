@@ -50,10 +50,10 @@ sys.path.insert(0, HERE)
 
 from build_config import find_gcc                       # noqa: E402
 from gimple_codegen import compile_to_gimple            # noqa: E402
+from exec_budget import run_captured                    # noqa: E402
 
 RUNTIME = os.path.join(HERE, 'runtime')
 COMPILE_TIMEOUT_S = 120
-RUN_TIMEOUT_S = 10
 
 M_SRC = (
     'class Thing:\n'
@@ -148,8 +148,7 @@ def build_and_run(name, u_src, work):
         capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
     if link.returncode != 0:
         return c_src, f'<gcc failed: {link.stderr[-400:]}>'
-    run = subprocess.run([exe], capture_output=True, text=True,
-                         timeout=RUN_TIMEOUT_S)
+    run = run_captured([exe])
     return c_src, run.stdout
 
 
@@ -188,9 +187,8 @@ def main():
                 failures.append(f'{name}: expected {expected!r}, got {got!r}')
         # CPython reference for the value spelling (documents the gap;
         # the compiled side only has to agree with itself).
-        cpython_value = subprocess.run(
+        cpython_value = run_captured(
             [sys.executable, os.path.join(work, 'value', 'u.py')],
-            capture_output=True, text=True, timeout=RUN_TIMEOUT_S,
             cwd=work + os.sep + 'value')
         if cpython_value.stdout != CASES[1][2]:
             failures.append(f'value: CPython reference drifted: '

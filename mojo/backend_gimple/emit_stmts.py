@@ -4895,6 +4895,16 @@ def _gen_stmt_ReturnStmt(gen, node):
             gen._return_runtime_kinded.add(gen.current_func_name)
         if v in gen._elem_types and not _is_empty_container_literal(node.value):
             gen._return_elem_types[gen.current_func_name] = gen._elem_types[v]
+            # A list of CONTAINERS (a list of tuples, `[(k, v) for ...]`, or a
+            # generator expression materialised as one) also has its inner
+            # element type recorded on the returned value. Carry it with the
+            # outer one, or a call site knows the rows are lists but not what
+            # their slots are, and `for e in f(): e[0]` reads each slot through
+            # the unknown-element default. The same shape as a local list of
+            # tuples (`_nested_elem_types`), keyed by function like
+            # `_return_elem_types`.
+            if v in gen._nested_elem_types:
+                gen._return_nested_elem_types[gen.current_func_name] = gen._nested_elem_types[v]
         # A `return` whose value is a container of a DIFFERENT kind than an
         # earlier `return` in this same function: the function has no single
         # container type, so its return slot is the box and a call site cannot
@@ -6849,12 +6859,16 @@ def _gen_stmt_ForStmt(gen, node):
         # shape `_gen_for_zip` can't prove supported raises, we roll back
         # whatever it emitted, and fall through to the generic path.
         body_mark, decls_mark = len(gen.body_lines), len(gen.decls)
+        scope_mark = len(gen._scope_live)
         try:
             gen._gen_for_zip(node)
             return
         except Exception as e:
             del gen.body_lines[body_mark:]
             del gen.decls[decls_mark:]
+            # `_gen_for_zip` claims its fresh operands for the statement's end;
+            # the lines that registered them are gone, so drop the claims too.
+            ginf.truncate_scope_live(gen, scope_mark)
             gimple_ctypes._debug_note('zip lowering failed, falling back', e)
         gen._gen_for_iter(node)
     elif (isinstance(node.iterable, gimple_ctypes.CallExpr) and
@@ -7423,7 +7437,16 @@ def _gen_stmt_ExprStmt(gen, node):
         # all, so without this its prototype was never recorded and the
         # call stayed an implicit declaration.
         ggc._ensure_libc_self_extern(gen, raw_name)
-        arg_pairs = [_lower_stmt_arg(gen, a) for a in node.value.args]
+        # The same argument lowering the value-consuming call path uses
+        # (`_lower_named_call` -> `lower_call_args`): a tuple-recorded or
+        # literal `*spread` expands to per-slot pairs here too. This used to
+        # be its own one-pair-per-argument loop, so a bare `f(*t)` handed the
+        # whole tuple to `_expand_sole_spread_into_fixed_slots`'s packing
+        # path, which read a dict slot back as an int word (`f(*({"k": 1}, 3))`
+        # printed `{'0<byte>': 3, ...} 0`, while `return f(*t)` was right).
+        # One expansion is the rule; the packing path only sees an argument
+        # list `lower_call_args` left unexpanded (its unknown-arity case).
+        arg_pairs, arg_kinds = ggc.lower_call_arg_pairs(gen, node.value.args)
         # An imported name its home module defines more than once: name the overload
         # the call selects, by the argument C types just lowered (the same chooser
         # `_lower_named_call` uses).
@@ -7532,7 +7555,7 @@ def _gen_stmt_ExprStmt(gen, node):
         # `f(*iterable)` unpacking against a fixed-arity callee — shared
         # with _lower_named_call's identical expansion (see there).
         arg_pairs = gen._expand_sole_spread_into_fixed_slots(
-            node.value, fname, raw_name, arg_pairs, expected_params)
+            node.value, fname, raw_name, arg_pairs, expected_params, arg_kinds)
         if expected_params and len(arg_pairs) < len(expected_params):
             # BUG-2026-020: pad with the callee's DECLARED DEFAULTS first —
             # this statement-level twin previously only knew kwargs-then-0,
@@ -7569,7 +7592,13 @@ def _gen_stmt_ExprStmt(gen, node):
                     _pos += 1
                     continue
                 if _kwn_names is not None:
-                    _kwn_here = _as_str(_kwn_names[_pos])
+                    # LOOKUP name in the same same-module `str` view as the
+                    # dict keys above (`ggc._ggc_as_str`, the value twin's
+                    # emit_calls `_kwn_here` line): the imported `_as_str`
+                    # quick-types its result as an erased word in the
+                    # self-hosted binary, so `in kwarg_dict` missed and `b`
+                    # took its default for `my_func(5, b=20)` as a statement.
+                    _kwn_here = ggc._ggc_as_str(_kwn_names[_pos])
                     if _kwn_here in kwarg_dict:
                         arg_pairs.append(kwarg_dict[_kwn_here])
                         _pos += 1
@@ -7835,10 +7864,19 @@ def _gen_stmt_AssertStmt(gen, node):
             'comptime assert: condition not provable at compile time; '
             'no runtime lowering emitted')
         return
-    _, v = gen.lower_expr(node.value)
+    # The condition's truthiness is the same read an `if` arm makes
+    # (`_ensure_bool_cond`: `mojo_truthy_cstr` for a string, a length test for
+    # a container) -- not a branch on the raw value, which tested a string's
+    # or container's pointer nullness and passed `assert ""`/`assert []`.
+    _cond_type, _cond_v = gen.lower_expr(node.value)
+    _cond_b = gen._ensure_bool_cond(_cond_type, _cond_v)
+    # The read is emitted; a fresh condition temp's only consumer was that
+    # read, so it is freed here, before the branch, as the `if` arm does. The
+    # trap block never reads the condition, so the free needs no edge of its own.
+    ginf.free_fresh_read_operand(gen, node.value, _cond_type, _cond_v)
     bb_trap = gen._new_bb()
     bb_ok   = gen._new_bb()
-    gen._cond_goto(v, bb_ok, bb_trap)
+    gen._cond_goto(_cond_b, bb_ok, bb_trap)
     gen._emit_label(bb_trap)
     # `stderr`/`stdout` are macOS macros (`__stderrp`) that are not legal in
     # -fgimple's restricted subset, so the message goes through the runtime's

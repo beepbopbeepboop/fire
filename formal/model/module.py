@@ -6223,9 +6223,9 @@ def expr_spelling(node) -> str:
         # case is what `comprehension_element_blob_refusal` fires on, and a
         # diagnostic that quoted `Comprehension` there named the AST rather
         # than the line the reader has open.
-        kind = {"dict": "{...}", "set": "{...}"}.get(getattr(node, "kind", None),
-                                                 "[...]")
-        return f"{kind} for ..."
+        kind = {"dict": "{…}", "set": "{…}"}.get(getattr(node, "kind", None),
+                                                 "[…]")
+        return f"{kind} for …"
     if isinstance(node, F.SliceExpr):
         # `a[0:2]` and not `SliceExpr`, for the same reason the Comprehension
         # arm above exists: a slice IS a comprehension element often enough to

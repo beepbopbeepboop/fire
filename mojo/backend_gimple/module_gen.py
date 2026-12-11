@@ -1851,6 +1851,7 @@ def _render_struct_typedef_body(struct_name: str, fields: dict, optional_tags=No
 REPR_CLUSTER_NAMES = (
     '_mojo_dispatch_repr',
     '_mojo_dispatch_repr_owned',
+    '_mojo_dispatch_str',
     '_mojo_generic_elem_repr',
     '_mojo_repr_list',
     '_mojo_repr_dict',
@@ -1872,6 +1873,7 @@ REPR_CLUSTER_NAMES = (
 REPR_CLUSTER_DECLS = (
     'static char * _mojo_dispatch_repr (void *);',
     'static char * _mojo_dispatch_repr_owned (void *);',
+    'static char * _mojo_dispatch_str (void *);',
     'static char * _mojo_repr_list (MojoList *);',
     'static char * _mojo_repr_dict (MojoDict *);',
     'static char * _mojo_generic_elem_repr (int64_t);',
@@ -3552,8 +3554,15 @@ def _emit_reflection_dispatch(self, parts):
         tag_cases_get = "\n".join(
             f'  if (_tag == {_struct_type_id(sn)}) return _mojo_getattr_{sn}(({sn} *)obj, attr);'
             for sn in _getattr_emitted)
+        # The WRITE cases say "handled" (return 1) rather than returning
+        # void: `_mojo_try_setattr` below is registered with the runtime
+        # (`mojo_register_setattr_dispatch`) so a companion `.cpp` unit's
+        # `obj.attr = val` can ask THIS unit's tag table through
+        # `mojo_setattr_any`, and a chain of units needs to know when one of
+        # them answered. The in-unit `_mojo_dispatch_setattr` wrapper keeps
+        # the void shape every ordinary GIMPLE call site already uses.
         tag_cases_set = "\n".join(
-            f'  if (_tag == {_struct_type_id(sn)}) {{ _mojo_setattr_{sn}(({sn} *)obj, attr, val); return; }}'
+            f'  if (_tag == {_struct_type_id(sn)}) {{ _mojo_setattr_{sn}(({sn} *)obj, attr, val); return 1; }}'
             for sn in _getattr_emitted)
         tag_cases_fields = "\n".join(
             f'  if (_tag == {_struct_type_id(sn)}) return _mojo_fieldnames_{sn}();'
@@ -3587,10 +3596,14 @@ def _emit_reflection_dispatch(self, parts):
             + f"{tag_cases_get}\n"
             + ("  return mojo_obj_getattr(obj, attr);\n"
                "}\n"
-               "static void _mojo_dispatch_setattr (void *obj, char *attr, int64_t val) {\n"
+               "static int _mojo_try_setattr (void *obj, char *attr, int64_t val) {\n"
                "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n")
             + f"{tag_cases_set}\n"
-            + ("  mojo_setattr(obj, attr, val);\n"
+            + ("  return 0;\n"
+               "}\n"
+               "static void _mojo_dispatch_setattr (void *obj, char *attr, int64_t val) {\n"
+               "  if (_mojo_try_setattr(obj, attr, val)) return;\n"
+               "  mojo_setattr(obj, attr, val);\n"
                "}\n"
                "static MojoList * _mojo_dispatch_fields (void *obj) {\n"
                "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n")
@@ -3601,6 +3614,7 @@ def _emit_reflection_dispatch(self, parts):
             + (f"void {_gr_sym} (void) __attribute__((constructor, used));\n"
                f"void {_gr_sym} (void) {{\n"
                "  mojo_register_getattr_dispatch(_mojo_dispatch_getattr);\n"
+               "  mojo_register_setattr_dispatch(_mojo_try_setattr);\n"
                "}\n")
             + ("static int _mojo_dispatch_is_dataclass (void *obj) {\n"
                "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n")
@@ -3642,6 +3656,57 @@ def _emit_reflection_dispatch(self, parts):
         _repr_tag_set_literal = ", ".join(
             str(_struct_type_id(sn)) for sn in reflect_emitted) or "0"
         _sr_sym = _ctor_sym(self, '__mojo_register_struct_repr')
+        _ss_sym = _ctor_sym(self, '__mojo_register_struct_str')
+        # The STR twin of the repr dispatch (`str()`/`print()` of a struct-union
+        # word, `emit_infra._struct_union_str`). `str()` consults the receiver's
+        # own `__str__` where `repr()` consults `__repr__`, so each struct gets a
+        # `_mojo_str_<S>` shim: its `__str__` when it defines one (the owned-copy
+        # discipline of the repr shim, keyed on the `__str__` freshness proof),
+        # else its repr dump, which is also CPython's answer for a struct with
+        # no `__str__`. The shims live INSIDE the cluster block, so the
+        # reachability gate withdraws them with `_mojo_dispatch_str`.
+        _str_shims = []
+        for sn in reflect_emitted:
+            _stsym = self._struct_method_csym(sn, '__str__', '')
+            if gimple_ctypes.TypeLattice.is_cstr(self.func_return_types.get(_stsym)):
+                _st_owned = bool(self._repr_returns_fresh.get(f"{sn}___str__", False))
+                _st_tail = ("  if (!o) return strdup(\"None\");\n"
+                            + _repr_shim_tail(f"{_stsym} (o)", _st_owned))
+            else:
+                _st_tail = f"  return _mojo_repr_{sn} (o);\n"
+            _str_shims.append(
+                f"static char * _mojo_str_{sn} (void *obj) {{\n"
+                f"  {sn} *o = ({sn} *)obj;\n"
+                + _st_tail +
+                "}\n")
+        tag_cases_str = "\n".join(
+            f'  if (_tag == {_struct_type_id(sn)}) return _mojo_str_{sn}((void *)obj);'
+            for sn in reflect_emitted)
+        _str_cluster = (
+            "\n".join(_str_shims) + "\n"
+            "static char * _mojo_dispatch_str (void *obj) {\n"
+            "  if (!obj) return strdup(\"None\");\n"
+            "  if (mojo_is_boxed((int64_t)(intptr_t)obj)) return mojo_repr_boxed((int64_t)(intptr_t)obj);\n"
+            "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n"
+            + f"{tag_cases_str}\n"
+            # A struct of ANOTHER translation unit: the runtime asks every
+            # module's `_mojo_try_str_struct` (the module that OWNS the type
+            # answers), exactly as `mojo_repr_struct_word` does for repr.
+            "  { char *_sh = mojo_str_struct_word((int64_t)(intptr_t)obj); if (_sh) return _sh; }\n"
+            "  return strdup(mojo_repr_obj((int64_t)(intptr_t)obj));\n"
+            "}\n"
+            "static char * _mojo_try_str_struct (int64_t v) {\n"
+            f"  static const int64_t _str_known[] = {{{_repr_tag_set_literal}}};\n"
+            "  int64_t _tag = mojo_read_type_tag_safe(v);\n"
+            "  if (_tag == 0) return 0;\n"
+            "  for (size_t _i = 0; _i < sizeof(_str_known)/sizeof(_str_known[0]); _i++)\n"
+            "    if (_str_known[_i] == _tag) return _mojo_dispatch_str((void *)(intptr_t)v);\n"
+            "  return 0;\n"
+            "}\n"
+            f"void {_ss_sym} (void) __attribute__((constructor, used));\n"
+            f"void {_ss_sym} (void) {{\n"
+            "  mojo_register_struct_str(_mojo_try_str_struct);\n"
+            "}\n")
         parts.append(
             (REPR_CLUSTER_DEFS_HEAD + "\n"
              "  if (!obj) return \"None\";\n"
@@ -3736,6 +3801,7 @@ def _emit_reflection_dispatch(self, parts):
                f"void {_sr_sym} (void) {{\n"
                "  mojo_register_struct_repr(_mojo_try_repr_struct);\n"
                "}\n"
+               + _str_cluster +
                # The two returns above and below the dispatch switch are the
                # only ones that were NOT owned: `mojo_repr_obj` hands back a
                # shared static, and "None" is a literal. Every walker in the
@@ -12588,6 +12654,10 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
                     self._func_vararg_slot[_pbk] = _mstar_slot
                 self._full_param_names[_pbk] = [
                     _as_str(_mp2[0]) for _mp2 in (_pm_pb.params or [])]
+                # The keyword-only set of a METHOD, keyed like its names, so a
+                # `**dict` spread on `obj.m(...)` knows which parameters are
+                # keyword-only (see `_lower_struct_method_call`).
+                self._func_kwonly[_pbk] = ginf.kwonly_param_names(_pm_pb)
                 self._param_box_defaults[_pbk] = ginf.param_tagged_defaults(
                     _pm_pb, ginf.param_default_none_names(self, _pm_pb, _pbk))
     # The DECLARATION half of the same rule, applied to the table every
@@ -16541,12 +16611,18 @@ def _gmp_infer_return_types_fixpoint(self, stmts: list, _p2c_base_var_types: dic
             # lower_expr(...)`) answers `int64_t` once self-hosted, and an
             # inferred answer used to WIN over the annotation, so every caller
             # of `lower_expr` unpacked its two `str` slots as words.
+            _row_out: list = []
             _ret_elem = _homogeneous_tuple_ann_elem(self, s.return_type)
             if _ret_elem is None:
                 _ret_elem = self._infer_return_elem_type(
-                    s.body, func_def=s, _base_var_types=_p2c_base_var_types)
+                    s.body, func_def=s, _base_var_types=_p2c_base_var_types,
+                    rows_out=_row_out)
             if _ret_elem is not None and self._return_elem_types.get(s.name) != _ret_elem:
                 self._return_elem_types[s.name] = _ret_elem
+                _c_changed = True
+            _row_elem = gimple_ctypes.TypeLattice.join_all(_row_out) if _row_out else None
+            if _row_elem is not None and self._return_nested_elem_types.get(s.name) != _row_elem:
+                self._return_nested_elem_types[s.name] = _row_elem
                 _c_changed = True
         for s in all_structs_for_methods:
             if isinstance(s, StructDef):
@@ -16564,12 +16640,18 @@ def _gmp_infer_return_types_fixpoint(self, stmts: list, _p2c_base_var_types: dic
                     # was unpacked via mojo_list_get_int → the boxed char* read
                     # back as 0 → empty string-pool entries for every user
                     # StringLiteral once self-hosted).
+                    _row_out: list = []
                     _ret_elem = _homogeneous_tuple_ann_elem(self, m.return_type)
                     if _ret_elem is None:
                         _ret_elem = self._infer_return_elem_type(
-                            m.body, _base_var_types=_p2c_base_var_types)
+                            m.body, _base_var_types=_p2c_base_var_types,
+                            rows_out=_row_out)
                     if _ret_elem is not None and self._return_elem_types.get(_key) != _ret_elem:
                         self._return_elem_types[_key] = _ret_elem
+                        _c_changed = True
+                    _row_elem = gimple_ctypes.TypeLattice.join_all(_row_out) if _row_out else None
+                    if _row_elem is not None and self._return_nested_elem_types.get(_key) != _row_elem:
+                        self._return_nested_elem_types[_key] = _row_elem
                         _c_changed = True
         self._prepass_struct = None
         if not _c_changed:
@@ -18812,7 +18894,7 @@ def _gmp_collect_boxed_return_names(self, all_functions: list,
                 _one(getattr(_m, 'body', None),
                      _sname + '_' + _as_str(_m.name), _sname, _va_names(_m),
                      _unann_names(_m))
-                # S3 (bugs/mid/GIR_type_solver.md): the definer's return decision, made HERE
+                # S3 (bugs/hard/GIR_type_solver.md): the definer's return decision, made HERE
                 # before any call site or body is emitted, and published for the call sites
                 # to read. `erased` (a `dyn` answer) also names the bare key so the call sites
                 # that read `_ret_may_hold_mixed` unbox the tagged word; `refined` publishes the
@@ -18825,7 +18907,7 @@ def _gmp_collect_boxed_return_names(self, all_functions: list,
                         _names.add(_sname + '_' + _as_str(_m.name))
                     if _dr_why is not None:
                         _ggf_dup._publish_method_return(self, _sname, _as_str(_m.name), _dr_ctype)
-    # S3 `erased` for an IMPORTED class's methods (bugs/mid/GIR_type_solver.md, step 4). The
+    # S3 `erased` for an IMPORTED class's methods (bugs/hard/GIR_type_solver.md, step 4). The
     # definer decides its own methods in ITS pre-pass; a caller in another module reads
     # the same answer here, from the solver (which is keyed by the definer's file) and the
     # definer's own body measured in this instance. The call site names the method by its
@@ -19308,17 +19390,8 @@ def _gmp_register_all_functions_sigs(self, all_functions: list) -> None:
             # the bare-star spelling. A positional argument may not reach one
             # of these (CPython's TypeError), and this backend otherwise binds
             # it there silently. See `_direct_call_binding_message`.
-            _kw_set = set(
-                _as_str(_kw) for _kw in (getattr(s, 'kwonly', None) or []))
-            _after_star = False
-            for _kpn, _kpt in (s.params or []):
-                _kpn_s = _as_str(_kpn)
-                if _kpn_s.startswith('*'):
-                    _after_star = True
-                    continue
-                if _after_star:
-                    _kw_set.add(_kpn_s)
-            self._func_kwonly[_sfn] = _kw_set
+            import mojo.middle.infra_infer as _kwo_infer
+            self._func_kwonly[_sfn] = _kwo_infer.kwonly_param_names(s)
             _ann_for = self._annotated_params.get(_sfn)
             for _spn, _spt in (s.params or []):
                 if not _ann_absent(_spt):
@@ -21211,10 +21284,18 @@ def gen_module_impl(self, stmts: list):
     # real value (probe_intattr/probe_slots). The flatten is defined at its
     # FIRST use — this line — and the later Phase-1.7/emit sites call the
     # same local (the definition that used to live beside them moved up; it
-    # only closes over `self._eval_const_bool`, so the earlier position
+    # only closes over `self._eval_const_bool_state`, so the earlier position
     # resolves identically — every site runs before the emission loop's
     # module-level comptime registrations, the one write that could change
     # a resolution verdict mid-function).
+    #
+    # The condition is read as the int tri-state (`_eval_const_bool_state`:
+    # CONST_TRUE / CONST_FALSE / CONST_UNKNOWN), never a `bool | None`
+    # spelling: compiled, that spelling collapses an UNKNOWN condition
+    # into False and takes the else arm of a condition nobody could decide
+    # (see comptime.CONST_UNKNOWN). This is the ONLY flatten in this
+    # function; a second, `bool | None` copy used to be defined further down
+    # and rebound the name, so the two evaluators were live at once.
     def _flatten_resolved_conditionals(_root_list: list) -> list:
         _out = []
         _stack = [(_root_list, 0)]
@@ -21228,18 +21309,18 @@ def gen_module_impl(self, stmts: list):
             if isinstance(_frame_stmt, IfStmt):
                 _resolved = False
                 _resolved_body = []
-                _cond_val = self._eval_const_bool(_frame_stmt.condition)
-                if _cond_val is True:
+                _cond_val = self._eval_const_bool_state(_frame_stmt.condition)
+                if _cond_val == 1:
                     _resolved = True
                     _resolved_body = _frame_stmt.then_body or []
-                elif _cond_val is False:
+                elif _cond_val == 0:
                     _resolved = True
                     for _cond2, _elif_body2 in (getattr(_frame_stmt, 'elifs', None) or []):
-                        _elif_val = self._eval_const_bool(_cond2)
-                        if _elif_val is True:
+                        _elif_val = self._eval_const_bool_state(_cond2)
+                        if _elif_val == 1:
                             _resolved_body = _elif_body2 or []
                             break
-                        if _elif_val is None:
+                        if _elif_val < 0:
                             _resolved = False
                             break
                     else:
@@ -24549,7 +24630,7 @@ def gen_module_impl(self, stmts: list):
         if funcs_shared.body_returns_mixed_word(self, _mf_body):
             _ret_mixed.add(_as_str(_mf_name))
             return
-        # S3 `erased` (bugs/mid/GIR_type_solver.md): a free function the solver answers
+        # S3 `erased` (bugs/hard/GIR_type_solver.md): a free function the solver answers
         # `dyn` returns the tagged word too. The definer decides the same thing in
         # `emit_funcs._record_home_def_return_type`, so the call sites marked here agree.
         if (_erasable and _mf_body is not None
@@ -25916,42 +25997,8 @@ def gen_module_impl(self, stmts: list):
     if self._current_filename:
         self._analyzed_paths.add(os.path.abspath(self._current_filename))
 
-    def _flatten_resolved_conditionals(_root_list: list) -> list:
-        _out = []
-        _stack = [(_root_list, 0)]
-        while _stack:
-            _frame_body, _frame_idx = _stack[-1]
-            if _frame_idx >= len(_frame_body):
-                _stack.pop()
-                continue
-            _frame_stmt = _frame_body[_frame_idx]
-            _stack[-1] = (_frame_body, _frame_idx + 1)
-            if isinstance(_frame_stmt, IfStmt):
-                _resolved = False
-                _resolved_body = []
-                _cond_val = self._eval_const_bool_state(_frame_stmt.condition)
-                if _cond_val == 1:
-                    _resolved = True
-                    _resolved_body = _frame_stmt.then_body or []
-                elif _cond_val == 0:
-                    _resolved = True
-                    for _cond2, _elif_body2 in (getattr(_frame_stmt, 'elifs', None) or []):
-                        _elif_val = self._eval_const_bool_state(_cond2)
-                        if _elif_val == 1:
-                            _resolved_body = _elif_body2 or []
-                            break
-                        if _elif_val < 0:
-                            _resolved = False
-                            break
-                    else:
-                        _resolved_body = _frame_stmt.else_body or []
-                if _resolved:
-                    _stack.append((_resolved_body, 0))
-                else:
-                    _out.append(_frame_stmt)
-            else:
-                _out.append(_frame_stmt)
-        return _out
+    # `_flatten_resolved_conditionals` is defined once, above, at its first
+    # use (see the comment there); the later call sites resolve to it.
 
     _pre_declared_globals = set()
     # Names whose module-level initialiser is the literal `None`. `None` is a
@@ -26142,7 +26189,7 @@ def gen_module_impl(self, stmts: list):
         compile-time constant (e.g. `if os.name == "nt": ENCODING =
         "utf-8" else: ENCODING = sys.getfilesystemencoding()` —
         `os.name` isn't one of the handful of comptime-foldable
-        expressions `_eval_const_bool` recognizes, unlike
+        expressions `_eval_const_bool_state` recognizes, unlike
         `sys.platform`). An unresolved IfStmt is left as a single
         nested node in `_phase17_stmts` (never flattened into its
         branches the way a resolved one is), so the flat top-level

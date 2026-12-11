@@ -200,6 +200,50 @@ class TestBridgeSimpset(unittest.TestCase):
                 self.assertIn(".sp = st.sp", body)
                 self.assertIn(f"mem_read_u64 ((", body)
 
+    def test_the_ret_block_declares_a_window_frame_lemma(self):
+        """The ret block declares ONE `{S}_ret_frame` window lemma.
+
+        The ret block is not net-zero in `sp` (its `qT0` moves
+        `sp := sp + 131072`, then each pair load is followed by `sp := +16`),
+        so `{S}_mem_frame` cannot state its frame.  What the ret block's
+        frame carry needs is the window it actually reads: the exit `sp`
+        at the block's own `sp` steps in order (the `131072` `qT0` move
+        plus one `+16` per pair load -- five pairs in `bigbody`), and each
+        of the ten words the pair loads read, at
+        `st.sp + 131072 + {0, 8, ..., 72}` (x30 is the last, at +131144).
+        The lemma is generic in the entry state, declared once beside the
+        block's `_adv`/`_eq` -- before the `_cont_` chain that will cite
+        it -- and stated in the exit expression, like `_mem_frame`.
+        Generation only; the Lean verdict for the lemma text is
+        `TestTheNestedMergeWalkTypechecks`.
+        """
+        text = _read(self.proofs["bigbody"])
+        frames = re.findall(r"^theorem (\w+_ret_frame) \(st : Arm64State\)",
+                            text, re.M)
+        self.assertEqual(
+            len(frames), 1,
+            f"bigbody declares {len(frames)} `_ret_frame` lemmas "
+            f"({frames}): the ret block must declare exactly one, "
+            "generic in the entry state")
+        body = _theorem_block(text, frames[0])
+        self.assertIn(".sp = st.sp + 131072 + 16 + 16 + 16 + 16 + 16", body,
+                      "the window lemma does not state the exit `sp` at "
+                      "the block's own steps: 131072 (the `qT0` move) plus "
+                      "five `+16` pair-load steps, as the block's words "
+                      "give it (their sum, 131152, is the net shift)")
+        self.assertIn("mem_read_u64", body,
+                      "the window lemma states no memory read")
+        for rel in range(0, 80, 8):
+            with self.subTest(offset=rel):
+                self.assertIn(f"st.sp + 131072 + {rel}", body,
+                              f"the window lemma does not state the read "
+                              f"at `st.sp + 131072 + {rel}`")
+        self.assertLess(
+            text.index(f"theorem {frames[0]}"),
+            text.index("theorem bigbody_cont_"),
+            "the window lemma is declared after the `_cont_` chain that "
+            "cites it, so the citation cannot resolve")
+
     def test_skey_is_in_the_bridge_simpset(self):
         for name, p in sorted(self.proofs.items()):
             if not p:
