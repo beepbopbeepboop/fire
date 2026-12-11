@@ -32,7 +32,7 @@ sys.path.insert(0, _HERE)
 
 from gimple_codegen import compile_to_gimple  # noqa: E402
 from build_config import find_gcc  # noqa: E402
-from exec_budget import COMPILE_TIMEOUT_S, RUN_TIMEOUT_S  # noqa: E402
+from exec_budget import COMPILE_TIMEOUT_S, run_captured  # noqa: E402
 
 _RUNTIME = os.path.join(_HERE, 'runtime')
 _STUB = 'unavailable in compiled mode'
@@ -123,8 +123,7 @@ def _cpython(src: str, td: str):
     path = os.path.join(td, 'ref.py')
     with open(path, 'w') as fh:
         fh.write(py)
-    p = subprocess.run([sys.executable, path], capture_output=True,
-                       text=True, timeout=RUN_TIMEOUT_S, cwd=td)
+    p = run_captured([sys.executable, path], cwd=td)
     assert p.returncode == 0, p.stderr[-2000:]
     return p.stdout
 
@@ -139,8 +138,7 @@ def _build_and_run(c_src: str, td: str, name: str):
          c_file, os.path.join(_RUNTIME, 'fire_runtime.c'), '-lm'],
         capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
     assert cc.returncode == 0, cc.stderr[-3000:]
-    p = subprocess.run([exe], capture_output=True, text=True,
-                       timeout=RUN_TIMEOUT_S)
+    p = run_captured([exe])
     return p.stdout, p.returncode, p.stderr
 
 
