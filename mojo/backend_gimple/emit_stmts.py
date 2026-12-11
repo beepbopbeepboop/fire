@@ -8086,6 +8086,16 @@ def _gen_stmt_RaiseStmt(gen, node):
 
 
 
+def _exc_key_listed(keys: list, key: str) -> bool:
+    """Whether `key` (a handler's `exc_handler_key` text) is in `keys`. Typed `str`
+    parameters on purpose: a `==` over untyped strings compares ADDRESSES in the
+    compiled compiler, and every key is a freshly built f-string."""
+    for _i in range(len(keys)):
+        if _as_str(keys[_i]) == key:
+            return True
+    return False
+
+
 def _handler_exc_all_names(gen, h):
     """Every exception type name a handler catches. A single-type handler
     yields one name; a parenthesized `except (A, B):` yields all of them."""
@@ -8259,7 +8269,7 @@ def _emit_except_handler(gen, handler, node, bb_after: str):
         if not _exc_obj_bound and _box_dest is None \
                 and bind_name in gen._exc_free_names:
             _exc_free_ptr = bound
-    elif ownership_destruct.exc_handler_key(handler) in gen._exc_free_bare:
+    elif _exc_key_listed(gen._exc_free_bare, ownership_destruct.exc_handler_key(handler)):
         # A nameless handler (bare `except:` / typed with no `as`) the
         # analysis cleared (analyze_bare_exc_handlers): capture the live
         # exception object now, at handler entry, so the fall-through free

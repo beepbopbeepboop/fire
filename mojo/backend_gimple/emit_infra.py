@@ -15163,7 +15163,7 @@ def _reset_scope_state(gen) -> None:
     # accumulators above: names a handler binds only as a sanctioned read,
     # and the ids of handlers that bind no name at all.
     gen._exc_free_names = set()
-    gen._exc_free_bare = set()
+    gen._exc_free_bare = []
     gen._scope_armed = set()
     gen._scope_live = []
     gen._scope_live_depth = []
@@ -15197,7 +15197,7 @@ def _reset_scope_state(gen) -> None:
     # Which of the above are SETS (the rest are lists): see `_set_elem_fields`.
     for _sf in ('_scoped_free_candidates', '_scope_armed', '_owned_str_elem_names',
                 '_owned_str_elem_vals', '_owned_closure_names', '_owned_env_names',
-                '_fresh_vals', '_fresh_str_tmps', '_exc_free_names', '_exc_free_bare'):
+                '_fresh_vals', '_fresh_str_tmps', '_exc_free_names'):
         gen._set_elem_fields.add(_sf)
 
 
