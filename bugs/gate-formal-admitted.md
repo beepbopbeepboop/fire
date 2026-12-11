@@ -23,6 +23,55 @@ is green. Then delete this doc in that commit and run
 
 ## Status
 
+**2026-12-11 (work/bug-gate-formal-admitted, round 7): failure 2 — the sqlite3
+group landed (12 of 21). Still red: 1 and 2. The truth group is green (65
+contracts checked against CPython and the C library).**
+
+- **12 `sqlite3` truth rows added** (`_truth_sqlite_*` in
+  `test_formal_admitted.py`): `sqlite3_changes`, `_total_changes`,
+  `_last_insert_rowid`, `_column_count`, `_column_type`, `_column_text`,
+  `_column_int`, `_column_int64`, `_column_double`, `_errmsg`,
+  `_enable_load_extension`, `_load_extension`. Each probe calls the C function
+  itself, through ctypes, on its own in-memory handle. A probe through
+  CPython's `sqlite3` wrapper would measure the wrapper, not `sqlite3_*`.
+- **The library is the one CPython runs on.** `_sqlite_c()` tries
+  `/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib` first. That is what
+  `_sqlite3.cpython-315-darwin.so` links (`otool -L`). The system
+  `/usr/lib/libsqlite3.dylib` (3.54.0) does not export
+  `sqlite3_enable_load_extension`. The probe refuses any candidate whose
+  `sqlite3_libversion()` differs from `sqlite3.sqlite_version` (3.54.1 here).
+- **The admissions now say the answer.** The twelve bare C names became
+  sentences about the returned word (`rows changed by the most recent INSERT,
+  UPDATE or DELETE`, `type code of a result column: 1 INTEGER, 2 FLOAT, 3 TEXT,
+  4 BLOB, 5 NULL`, and so on) in `formal/hostmods/sqlite3.mojo`. Each row
+  requires its marker phrase in the text. The emitted Lean's byte-identical
+  check (168 proofs) still passes.
+- **Two findings, both from the probes, neither a contract that was wrong:**
+  - `sqlite3_changes` is NOT reset by a SELECT. It reports the count from the
+    most recent INSERT, UPDATE or DELETE. The text already said that; the
+    first probe expected 0 and was wrong.
+  - A refused `load_extension` reports its reason through `pzErrMsg`, not
+    `sqlite3_errmsg`. With `pzErrMsg` NULL the message is lost, so the probe
+    passes an out-pointer and frees the string it gets back.
+- **Regression pin:** the twelve pre-change bare names are added to
+  `PRE_AUDIT_TEXT`, so `test_the_truth_probes_reject_the_pre_audit_text` requires
+  each row to refuse its own old name. It caught one row (`last_insert_rowid`:
+  "rowid" and "insert" are substrings of the old name), and the marker is now
+  `rowid of` / `most recent`.
+- **Still missing: 41 rows**, down from 53. `sqlite3`: `_ptr_to_string`,
+  `sqlite3_busy_timeout` (needs a file-backed second connection holding a lock,
+  so it goes in `TRUTH_NEEDS_TMPDIR`), `_close`, `_errstr`, `_exec`,
+  `_finalize`, `_open` (its text says "or 0 on error"; a failed open returns a
+  non-null handle that must still be closed, so the text needs a decision),
+  `_prepare_v2`, `_step`. Then `asyncio` 2, `heap` 12, `runtime_helpers` 8,
+  `strings` 10, as recorded in round 6. The `heap`/`runtime_helpers`/`strings`
+  rows need contract texts that name the measured fact. That changes generated
+  Lean, so it stays a design call (see round 6).
+- **Failure 1 is still the controller's decision**, unchanged.
+- Verified: `python3 test_formal_admitted.py` (under `tools/memslot.py --gb 8`)
+  reports the two FAILs above; the truth group and the pre-audit test pass when
+  run directly.
+
 **2026-12-11 (work/bug-gate-formal-admitted-2, round 6): planning only, no code
 change. Still red: 1 and 2. The file's run is PASS=27 FAIL=2 (re-measured on
 fc96dc6c0).**

@@ -1188,6 +1188,330 @@ def _truth_asyncio_sleep(c):
     return bad
 
 
+# ── sqlite3: the C API, called through ctypes ─────────────────────────────────
+#
+# Every sqlite3 contract is a SQLite C call, and CPython's `sqlite3` module hides
+# the C API behind its own methods (`cursor.rowcount` for `sqlite3_changes`, and
+# so on), so a probe through the Python wrapper would measure the wrapper.  The
+# probes below call the system libsqlite3 directly, on a handle of their own, so
+# the witness is the function the contract names.
+
+_SQLITE_LIB_CANDIDATES = (
+    # CPython's `_sqlite3` links Homebrew's build on this machine (`otool -L`
+    # on the extension), which is not the system one.  The candidates are
+    # tried in order and the first whose version is CPython's own is used.
+    "/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib",
+    "/usr/lib/libsqlite3.dylib",
+)
+
+
+def _sqlite_c():
+    """The libsqlite3 CPython's `sqlite3` module runs on, with the signatures
+    the probes use.  Raises if no candidate is that library."""
+    import ctypes
+    import ctypes.util
+    import sqlite3
+    names = list(_SQLITE_LIB_CANDIDATES)
+    found = ctypes.util.find_library("sqlite3")
+    if found:
+        names.append(found)
+    last = None
+    for name in names:
+        try:
+            lib = _load_sqlite_signatures(ctypes.CDLL(name))
+        except (OSError, AttributeError) as e:
+            last = e
+            continue
+        lib.sqlite3_libversion.restype = ctypes.c_char_p
+        if lib.sqlite3_libversion().decode() == sqlite3.sqlite_version:
+            return lib
+    raise RuntimeError(f"no candidate libsqlite3 is CPython's "
+                       f"{sqlite3.sqlite_version} (last error: {last})")
+
+
+def _load_sqlite_signatures(lib):
+    import ctypes
+    vp = ctypes.c_void_p
+    cp = ctypes.c_char_p
+    ci = ctypes.c_int
+    sig = {
+        "sqlite3_open": (ci, [cp, ctypes.POINTER(vp)]),
+        "sqlite3_close": (ci, [vp]),
+        "sqlite3_exec": (ci, [vp, cp, vp, vp, ctypes.POINTER(cp)]),
+        "sqlite3_prepare_v2": (ci, [vp, cp, ci, ctypes.POINTER(vp), vp]),
+        "sqlite3_step": (ci, [vp]),
+        "sqlite3_finalize": (ci, [vp]),
+        "sqlite3_column_count": (ci, [vp]),
+        "sqlite3_column_type": (ci, [vp, ci]),
+        "sqlite3_column_text": (cp, [vp, ci]),
+        "sqlite3_column_int": (ci, [vp, ci]),
+        "sqlite3_column_int64": (ctypes.c_int64, [vp, ci]),
+        "sqlite3_column_double": (ctypes.c_double, [vp, ci]),
+        "sqlite3_errmsg": (cp, [vp]),
+        "sqlite3_changes": (ci, [vp]),
+        "sqlite3_total_changes": (ci, [vp]),
+        "sqlite3_last_insert_rowid": (ctypes.c_int64, [vp]),
+        "sqlite3_enable_load_extension": (ci, [vp, ci]),
+        "sqlite3_load_extension": (ci, [vp, cp, cp, ctypes.POINTER(vp)]),
+        "sqlite3_free": (None, [vp]),
+    }
+    for fn, (res, args) in sig.items():
+        f = getattr(lib, fn)
+        f.restype, f.argtypes = res, args
+    return lib
+
+
+class _SqliteConn:
+    """One in-memory connection, opened and closed through the C API."""
+
+    SQLITE_ROW, SQLITE_DONE = 100, 101
+
+    def __init__(self):
+        import ctypes
+        self.lib = _sqlite_c()
+        self.db = ctypes.c_void_p()
+        rc = self.lib.sqlite3_open(b":memory:", ctypes.byref(self.db))
+        if rc != 0:
+            raise RuntimeError(f"sqlite3_open(:memory:) returned {rc}")
+
+    def run(self, sql):
+        """Execute one statement that returns no rows; return its rc."""
+        return self.lib.sqlite3_exec(self.db, sql.encode(), None, None, None)
+
+    def query(self, sql):
+        """Prepare and step `sql`; return (stmt, rc of the first step).
+
+        The statement is returned unfinalized so a probe can read its columns;
+        the caller finalizes it through `done`.
+        """
+        import ctypes
+        stmt = ctypes.c_void_p()
+        rc = self.lib.sqlite3_prepare_v2(self.db, sql.encode(), -1,
+                                         ctypes.byref(stmt), None)
+        if rc != 0:
+            raise RuntimeError(f"prepare {sql!r} returned {rc}: "
+                               f"{self.errmsg()}")
+        return stmt, self.lib.sqlite3_step(stmt)
+
+    def done(self, stmt):
+        self.lib.sqlite3_finalize(stmt)
+
+    def errmsg(self):
+        return (self.lib.sqlite3_errmsg(self.db) or b"").decode()
+
+    def load(self, path):
+        """`sqlite3_load_extension(path)`: return (rc, the error text it sets).
+
+        The text comes from `pzErrMsg`, which is what the call reports through;
+        `sqlite3_errmsg` is not set by a refusal that does not go through it.
+        """
+        import ctypes
+        err = ctypes.c_void_p()
+        rc = self.lib.sqlite3_load_extension(self.db, path.encode(), None,
+                                             ctypes.byref(err))
+        msg = ctypes.string_at(err).decode() if err.value else ""
+        if err.value:
+            self.lib.sqlite3_free(err)
+        return rc, msg
+
+    def close(self):
+        self.lib.sqlite3_close(self.db)
+
+
+def _sqlite_row(c, *markers):
+    """Problems when the admission does not carry every marker in its text."""
+    low = _low(c.assumes)
+    return [f"{c.qualified}: the admission has to say {m!r} — it is what the "
+            f"measurement turned on — and it says {c.assumes!r}"
+            for m in markers if m.lower() not in low]
+
+
+def _sqlite_scratch(probe):
+    """Run `probe(conn)` on a fresh connection, closing it whatever happens."""
+    conn = _SqliteConn()
+    try:
+        return probe(conn)
+    finally:
+        conn.close()
+
+
+@_truth("sqlite3.sqlite3_changes")
+def _truth_sqlite_changes(c):
+    def probe(conn):
+        bad = []
+        conn.run("CREATE TABLE t(x INTEGER)")
+        conn.run("INSERT INTO t VALUES (1),(2),(3)")
+        after_insert = conn.lib.sqlite3_changes(conn.db)
+        stmt, _ = conn.query("SELECT count(*) FROM t")  # not INSERT/UPDATE/DELETE
+        conn.done(stmt)
+        after_select = conn.lib.sqlite3_changes(conn.db)
+        conn.run("UPDATE t SET x = x + 10 WHERE x = 1")  # one row changed
+        after_update = conn.lib.sqlite3_changes(conn.db)
+        got = (after_insert, after_select, after_update)
+        if got != (3, 3, 1):
+            bad.append(f"{c.qualified}: changes() reads {got} after an INSERT of "
+                       f"three rows, a SELECT, and an UPDATE of one row, not "
+                       f"(3, 3, 1): a SELECT leaves the count as it was")
+        return bad
+    return _sqlite_scratch(probe) + _sqlite_row(c, "rows changed",
+                                                "INSERT, UPDATE or DELETE")
+
+
+@_truth("sqlite3.sqlite3_total_changes")
+def _truth_sqlite_total_changes(c):
+    def probe(conn):
+        conn.run("CREATE TABLE t(x INTEGER)")
+        conn.run("INSERT INTO t VALUES (1),(2)")
+        conn.run("UPDATE t SET x = 0")             # two more
+        total = conn.lib.sqlite3_total_changes(conn.db)
+        if total != 4:
+            return [f"{c.qualified}: total_changes() after two INSERTs of one "
+                    f"and two rows and then an UPDATE of two reads {total}, "
+                    f"not 4"]
+        return []
+    return _sqlite_scratch(probe) + _sqlite_row(c, "total", "rows changed")
+
+
+@_truth("sqlite3.sqlite3_last_insert_rowid")
+def _truth_sqlite_last_insert_rowid(c):
+    def probe(conn):
+        conn.run("CREATE TABLE t(x INTEGER PRIMARY KEY, y)")
+        conn.run("INSERT INTO t(x, y) VALUES (41, 'a')")
+        conn.run("INSERT INTO t(y) VALUES ('b')")  # rowid 42
+        rid = conn.lib.sqlite3_last_insert_rowid(conn.db)
+        if rid != 42:
+            return [f"{c.qualified}: last_insert_rowid() after the second INSERT "
+                    f"reads {rid}, not 42"]
+        return []
+    return _sqlite_scratch(probe) + _sqlite_row(c, "rowid of", "most recent")
+
+
+@_truth("sqlite3.sqlite3_column_count")
+def _truth_sqlite_column_count(c):
+    def probe(conn):
+        stmt, _ = conn.query("SELECT 1, 'a', 2.5")
+        n = conn.lib.sqlite3_column_count(stmt)
+        conn.done(stmt)
+        if n != 3:
+            return [f"{c.qualified}: column_count() of SELECT 1, 'a', 2.5 is "
+                    f"{n}, not 3"]
+        return []
+    return _sqlite_scratch(probe) + _sqlite_row(c, "columns", "result set")
+
+
+@_truth("sqlite3.sqlite3_column_type")
+def _truth_sqlite_column_type(c):
+    def probe(conn):
+        stmt, _ = conn.query("SELECT 1, 2.5, 'a', x'00', NULL")
+        got = [conn.lib.sqlite3_column_type(stmt, i) for i in range(5)]
+        conn.done(stmt)
+        if got != [1, 2, 3, 4, 5]:
+            return [f"{c.qualified}: column_type() of INTEGER, FLOAT, TEXT, BLOB, "
+                    f"NULL reads {got}, not [1, 2, 3, 4, 5]"]
+        return []
+    names = ("1 INTEGER", "2 FLOAT", "3 TEXT", "4 BLOB", "5 NULL")
+    return _sqlite_scratch(probe) + _sqlite_row(c, *names)
+
+
+@_truth("sqlite3.sqlite3_column_text")
+def _truth_sqlite_column_text(c):
+    def probe(conn):
+        stmt, _ = conn.query("SELECT 'héllo'")
+        raw = conn.lib.sqlite3_column_text(stmt, 0)
+        conn.done(stmt)
+        if raw is None or raw.decode("utf-8") != "héllo":
+            return [f"{c.qualified}: column_text() of 'héllo' is {raw!r}, not "
+                    f"its UTF-8 bytes"]
+        return []
+    return _sqlite_scratch(probe) + _sqlite_row(c, "text", "string")
+
+
+@_truth("sqlite3.sqlite3_column_int")
+def _truth_sqlite_column_int(c):
+    def probe(conn):
+        stmt, _ = conn.query("SELECT 4294967297")  # 2**32 + 1
+        got = conn.lib.sqlite3_column_int(stmt, 0)
+        conn.done(stmt)
+        if got != 1:
+            return [f"{c.qualified}: column_int() of 2**32 + 1 reads {got}, "
+                    f"not the low 32 bits, 1"]
+        return []
+    return _sqlite_scratch(probe) + _sqlite_row(c, "32", "low")
+
+
+@_truth("sqlite3.sqlite3_column_int64")
+def _truth_sqlite_column_int64(c):
+    def probe(conn):
+        stmt, _ = conn.query("SELECT 4294967297")
+        got = conn.lib.sqlite3_column_int64(stmt, 0)
+        conn.done(stmt)
+        if got != 4294967297:
+            return [f"{c.qualified}: column_int64() of 2**32 + 1 reads {got}"]
+        return []
+    return _sqlite_scratch(probe) + _sqlite_row(c, "64-bit")
+
+
+@_truth("sqlite3.sqlite3_column_double")
+def _truth_sqlite_column_double(c):
+    import struct
+    def probe(conn):
+        stmt, _ = conn.query("SELECT 1.5")
+        got = conn.lib.sqlite3_column_double(stmt, 0)
+        conn.done(stmt)
+        if got != 1.5:
+            return [f"{c.qualified}: column_double() of 1.5 reads {got}"]
+        # The contract's answer is the double's bit pattern as an int64.
+        bits = struct.unpack("<q", struct.pack("<d", got))[0]
+        if bits != 0x3FF8000000000000:
+            return [f"{c.qualified}: the bit pattern of 1.5 is {bits:#x}"]
+        return []
+    return _sqlite_scratch(probe) + _sqlite_row(c, "bit pattern", "64-bit")
+
+
+@_truth("sqlite3.sqlite3_errmsg")
+def _truth_sqlite_errmsg(c):
+    def probe(conn):
+        try:
+            conn.query("SELECT * FROM nope")
+        except RuntimeError:
+            pass
+        msg = conn.errmsg()
+        if msg != "no such table: nope":
+            return [f"{c.qualified}: errmsg() after a failed SELECT reads {msg!r}"]
+        return []
+    return _sqlite_scratch(probe) + _sqlite_row(c, "most recent", "failed")
+
+
+@_truth("sqlite3.sqlite3_enable_load_extension")
+def _truth_sqlite_enable_load_extension(c):
+    def probe(conn):
+        bad = []
+        # Off: the load is refused outright, by the library's own policy.
+        conn.lib.sqlite3_enable_load_extension(conn.db, 0)
+        rc_off, msg_off = conn.load("/no/such/ext")
+        conn.lib.sqlite3_enable_load_extension(conn.db, 1)
+        rc_on, msg_on = conn.load("/no/such/ext")
+        if rc_off == 0 or "not authorized" not in msg_off:
+            bad.append(f"{c.qualified}: with 0 the load gives rc {rc_off} and "
+                       f"{msg_off!r}, not a refusal")
+        if "not authorized" in msg_on:
+            bad.append(f"{c.qualified}: with 1 the load is still refused: "
+                       f"{msg_on!r}")
+        return bad
+    return _sqlite_scratch(probe) + _sqlite_row(c, "enables", "disables")
+
+
+@_truth("sqlite3.sqlite3_load_extension")
+def _truth_sqlite_load_extension(c):
+    def probe(conn):
+        conn.lib.sqlite3_enable_load_extension(conn.db, 1)
+        rc, _ = conn.load("/no/such/ext")
+        if rc == 0:
+            return [f"{c.qualified}: load_extension of a missing file returns 0"]
+        return []
+    return _sqlite_scratch(probe) + _sqlite_row(c, "non-zero", "cannot be loaded")
+
+
 # The contracts whose probe needs a scratch file, so they are called with the
 # run's temp directory rather than with a directory of their own.
 TRUTH_NEEDS_TMPDIR = frozenset({"ctypes.cdll_open", "threading.lock_acquire"})
@@ -1826,6 +2150,21 @@ PRE_AUDIT_TEXT = {
     "threading.thread_start":
         "the thread exists and has run the target callable, and nothing is "
         "assumed about what the callable computed or when",
+    # The sqlite3 rows, before their admissions said what the answer is. These
+    # were bare C symbol names: not false, but saying nothing a probe could
+    # check, so each row has to refuse its own name as the whole admission.
+    "sqlite3.sqlite3_changes": "sqlite3_changes",
+    "sqlite3.sqlite3_total_changes": "sqlite3_total_changes",
+    "sqlite3.sqlite3_last_insert_rowid": "sqlite3_last_insert_rowid",
+    "sqlite3.sqlite3_column_count": "sqlite3_column_count",
+    "sqlite3.sqlite3_column_type": "sqlite3_column_type",
+    "sqlite3.sqlite3_column_text": "sqlite3_column_text",
+    "sqlite3.sqlite3_column_int": "sqlite3_column_int",
+    "sqlite3.sqlite3_column_int64": "sqlite3_column_int64",
+    "sqlite3.sqlite3_column_double": "sqlite3_column_double",
+    "sqlite3.sqlite3_errmsg": "sqlite3_errmsg",
+    "sqlite3.sqlite3_enable_load_extension": "sqlite3_enable_load_extension",
+    "sqlite3.sqlite3_load_extension": "sqlite3_load_extension",
 }
 
 

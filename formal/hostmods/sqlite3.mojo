@@ -72,43 +72,43 @@ def sqlite3_finalize(stmt: Pointer[UInt8]) -> Int:
     return _admitted("sqlite3_finalize")
 
 
-@admitted("sqlite3_column_count")
+@admitted("number of columns in the result set")
 def sqlite3_column_count(stmt: Pointer[UInt8]) -> Int:
     """Return number of columns in result set."""
     return _admitted("sqlite3_column_count")
 
 
-@admitted("sqlite3_column_text")
+@admitted("text of a result column, as a string")
 def sqlite3_column_text(stmt: Pointer[UInt8], col: Int) -> String:
     """Return column value as text (string)."""
     return _admitted("sqlite3_column_text")
 
 
-@admitted("sqlite3_column_int")
+@admitted("the low 32 bits of a result column, as an integer")
 def sqlite3_column_int(stmt: Pointer[UInt8], col: Int) -> Int:
     """Return column value as 32-bit integer."""
     return _admitted("sqlite3_column_int")
 
 
-@admitted("sqlite3_column_int64")
+@admitted("the 64-bit integer value of a result column")
 def sqlite3_column_int64(stmt: Pointer[UInt8], col: Int) -> Int:
     """Return column value as 64-bit integer."""
     return _admitted("sqlite3_column_int64")
 
 
-@admitted("sqlite3_column_double")
+@admitted("the bit pattern of a result column's double, as a 64-bit integer")
 def sqlite3_column_double(stmt: Pointer[UInt8], col: Int) -> Int:
     """Return column value as double (returns bit pattern as int64)."""
     return _admitted("sqlite3_column_double")
 
 
-@admitted("sqlite3_column_type")
+@admitted("type code of a result column: 1 INTEGER, 2 FLOAT, 3 TEXT, 4 BLOB, 5 NULL")
 def sqlite3_column_type(stmt: Pointer[UInt8], col: Int) -> Int:
     """Return column type (SQLITE_INTEGER, SQLITE_FLOAT, SQLITE_TEXT, SQLITE_BLOB, SQLITE_NULL)."""
     return _admitted("sqlite3_column_type")
 
 
-@admitted("sqlite3_errmsg")
+@admitted("message of the most recent failed call on the connection")
 def sqlite3_errmsg(db: Pointer[UInt8]) -> String:
     """Return error message for most recent failed operation."""
     return _admitted("sqlite3_errmsg")
@@ -120,19 +120,19 @@ def sqlite3_errstr(rc: Int) -> String:
     return _admitted("sqlite3_errstr")
 
 
-@admitted("sqlite3_last_insert_rowid")
+@admitted("rowid of the most recent successful INSERT")
 def sqlite3_last_insert_rowid(db: Pointer[UInt8]) -> Int:
     """Return rowid of most recent successful INSERT."""
     return _admitted("sqlite3_last_insert_rowid")
 
 
-@admitted("sqlite3_changes")
+@admitted("rows changed by the most recent INSERT, UPDATE or DELETE")
 def sqlite3_changes(db: Pointer[UInt8]) -> Int:
     """Return number of rows changed by most recent INSERT/UPDATE/DELETE."""
     return _admitted("sqlite3_changes")
 
 
-@admitted("sqlite3_total_changes")
+@admitted("total number of rows changed on the connection by INSERT, UPDATE or DELETE")
 def sqlite3_total_changes(db: Pointer[UInt8]) -> Int:
     """Return total number of rows changed since database opened."""
     return _admitted("sqlite3_total_changes")
@@ -144,13 +144,13 @@ def sqlite3_busy_timeout(db: Pointer[UInt8], ms: Int) -> Int:
     return _admitted("sqlite3_busy_timeout")
 
 
-@admitted("sqlite3_enable_load_extension")
+@admitted("1 enables and 0 disables load_extension on the connection")
 def sqlite3_enable_load_extension(db: Pointer[UInt8], onoff: Int) -> Int:
     """Enable or disable load_extension()."""
     return _admitted("sqlite3_enable_load_extension")
 
 
-@admitted("sqlite3_load_extension")
+@admitted("a non-zero status for a file that cannot be loaded")
 def sqlite3_load_extension(
     db: Pointer[UInt8], 
     zFile: String, 
