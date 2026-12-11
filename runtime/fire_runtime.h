@@ -1472,9 +1472,9 @@ MojoBytes *mojo_bytes_fromhex(char *s);
  * path; truncates at an embedded NUL (documented lossiness). */
 char      *mojo_bytes_cstr_key(MojoBytes *b);
 MojoBytes *mojo_bytes_maketrans(MojoBytes *from, MojoBytes *to);
-MojoBytes *mojo_bytes_translate(MojoBytes *b, MojoBytes *table);
-/* `b.translate(table, delete)` — `delete` was silently dropped without it. */
-MojoBytes *mojo_bytes_translate_del(MojoBytes *b, MojoBytes *table, MojoBytes *delbytes);
+/* `b.translate(table, delete)`: NULL table keeps every byte, NULL delete
+ * removes nothing. */
+MojoBytes *mojo_bytes_translate(MojoBytes *b, MojoBytes *table, MojoBytes *delbytes);
 /* `b.expandtabs([tabsize])` — the bytes twin of mojo_str_expandtabs; this
  * had no bytes implementation and answered a raw int 0. */
 MojoBytes *mojo_bytes_expandtabs(MojoBytes *b, int64_t tabsize);

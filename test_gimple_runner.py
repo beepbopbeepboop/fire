@@ -10596,6 +10596,18 @@ fn main():
     print(b'abc'.translate(bytes.maketrans(b'a', b'b')))
 """, "b'heo'\nb'heo'\nb'heo'\nb'he'\nb'hello'\nb'hello'\nb'bbc'\n")
 
+    # `None` lowers to a BOXED word (`mojo_box_none()`, typed int64_t), not a
+    # void pointer, so the table/delete emitter has to recognise the None
+    # literal from the AST. Treating the box as a `MojoBytes *` crashed the
+    # binary on every None spelling — the one-argument table form and the
+    # `delete=` keyword with no table.
+    test_gimple_stdout("gimple_bytes_translate_none_table_forms", """\
+fn main():
+    print(b'hello'.translate(None))
+    print(b'hello'.translate(None, delete=b'l'))
+    print(b'hello'.translate(bytes(range(256)), delete=b'l'))
+""", "b'hello'\nb'heo'\nb'heo'\n")
+
     test_gimple_runtime_error("gimple_bytes_translate_short_table_raises", """\
 fn main():
     print(b'hello'.translate(b'xyz', b'l'))
