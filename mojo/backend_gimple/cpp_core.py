@@ -5216,6 +5216,16 @@ def _cpx_call_member(gen, e) -> Ex:
             and not (gen._cpp_declared and 'sys' in gen._cpp_declared)):
         if e.func.member == 'exception' and not e.args and not e.kwargs:
             return _cpp_sys_exception_word(gen)
+        # `sys.audit(event, *args)`: this runtime installs no audit hooks, so
+        # raising an event has no observable effect and the call yields None
+        # (0). Its arguments are still evaluated, in order, for their side
+        # effects and errors -- the same lowering the GIMPLE path gives it in
+        # emit_calls.py's `sys.audit` branch. A `*seq` argument has no fixed
+        # slot count to evaluate here, so that shape stays a refusal.
+        if (e.func.member == 'audit' and e.args and not e.kwargs
+                and not any(gimple_ctypes.is_star_spread(a) for a in e.args)):
+            _parts = [f"(void)({gen._cpp_expr(a)})" for a in e.args]
+            return ex_text('(' + ', '.join(_parts) + ', (int64_t)0)')
         raise gimple_exprtypes._UnsupportedGeneratorShape(
             f"sys.{e.func.member}(...) is not supported in a compiled "
             "generator/coroutine body (only sys.exception() is lowered)")
