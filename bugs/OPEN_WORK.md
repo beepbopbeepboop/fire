@@ -45,7 +45,6 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 |---|---|---|
 | `bugs/FORMAL_PEP750_tstring_proof_model-part6.md` | **unclaimed** | FORMAL PEP 750 x86_64: mirror the arm64 Template field reads — `t.strings[i]`, `t.interpolations[i].value`, `.expression` |
 | `bugs/FORMAL_PEP750_tstring_proof_model-part7-part2.md` | **unclaimed** | FORMAL PEP 750 x86_64: lower the Template `.format_spec` read, and route both `.format_spec` rows through the both-arch runner |
-| `bugs/FORMAL_value_model_module_level_store_prints_twice.md` | **unclaimed** | formal-value-model: an arm64 module-level store prints its value TWICE |
 | `bugs/hard/FORMAL_PEP750_tstring_proof_model-part7.md` | **unclaimed** | FORMAL PEP 750: lower the Template `.format_spec` read on both architectures |
 
 ### `formal/arm64_proof_gen` — 8 documents, 0 claimed
