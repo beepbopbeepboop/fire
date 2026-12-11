@@ -1,3 +1,5 @@
+SPLIT: FORMAL_elf_runtime_not_built-part4-part2-part1, FORMAL_elf_runtime_not_built-part4-part2-part2
+
 # FORMAL ELF: an ELF image with a runtime call executes and exits with the interpreter's value
 
 Part 2 of bugs/hard/FORMAL_elf_runtime_not_built-part4.md (which carries the SPLIT line).
