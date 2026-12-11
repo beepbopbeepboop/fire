@@ -62,3 +62,28 @@ detection change is proven by a reference-path test; do not weaken the assertion
   handled by the sibling parts of the original worklist.
 - The rowless-list tests (`test_rowless_list_repr.py`, `test_mixed_kind_name_representation.py`,
   `test_ptr_registry.py --group kinds_table`) must not regress; run them with the fix.
+
+## Status (2026-12-11, worker bug-gir-selfhost-worklist-part4-part3-pa-3)
+
+Nothing landed this round. No code changed; this entry is the blocker and the next step.
+
+- **Prerequisites not on master.** Part 1 (`bugs/GIR_selfhost_worklist-part4-part3-part1.md`,
+  one shared `is_none_literal_expr` predicate) and part 2 (`...-part2.md`, reference-path
+  pin of `ipnb`/`n`/`bb`/`ii`) are both still open docs, claimed by other workers
+  (`bug:GIR_selfhost_worklist-part4-part3-part1`, `-part2`). Do not edit them from here.
+- **Measurement not run.** The doc's step 1 is `tools/selfhost_probe.py build <dir>`, a
+  self-host build of roughly 10 GB and 15 minutes. The light-worker wrapper caps at 8 GB, so
+  the build would be killed before it finished. The measurement belongs to the integrator.
+- **Hypothesis still unmeasured.** `_is_none_literal` (emit_exprs / resolve_shared) and
+  `is_python_bool_expr` (`mojo/middle/exprtypes.py:1013`) are unchanged. Nothing here shows
+  which arm fails in the compiled compiler.
+- **Done-when test unchanged.** `test_gir_selfhost_worklist_part4_part3.py` still needs
+  `SELFHOST_OUT`, so it cannot be the quick test this worker can run.
+
+**Next step (for the integrator or a worker holding the build):** build once with
+`python3 tools/selfhost_probe.py build <dir>`, then run
+`python3 tools/selfhost_probe.py probe <dir> tools/pydiff_corpus/strings/19_repr_containers.py`
+and read `mojo_list_set_kinds` in `<dir>/probe/19_repr_containers.ci`. Record the strings
+for `[None]`, `[True]` and `[1, "two", None, True]` here. If `[None]` gives `i`, the
+`_is_none_literal` IdentExpr test is the failing arm. If `[True]` gives `i`, look at
+`is_python_bool_expr`. Land part 1 before changing either.
