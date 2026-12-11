@@ -16,7 +16,7 @@ import tempfile
 import gimple_codegen
 from mojo.middle import coro
 from build_config import find_gcc, find_gxx
-from exec_budget import COMPILE_TIMEOUT_S, LINK_TIMEOUT_S, RUN_TIMEOUT_S
+from exec_budget import COMPILE_TIMEOUT_S, LINK_TIMEOUT_S, run_captured
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUNTIME_DIR = os.path.join(HERE, 'runtime')
@@ -102,8 +102,7 @@ def _build_and_run(mojo_src: str, require=_AWAITABLE_SHIMS) -> str:
     if r.returncode != 0:
         raise RuntimeError(f"link failed: {r.stderr}")
     os.chmod(exe, 0o755)
-    r = subprocess.run([exe], capture_output=True, text=True,
-                       timeout=RUN_TIMEOUT_S)
+    r = run_captured([exe])
     if r.returncode != 0:
         raise RuntimeError(f"program exited {r.returncode}, stderr={r.stderr}")
     return r.stdout

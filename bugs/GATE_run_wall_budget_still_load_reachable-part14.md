@@ -57,3 +57,18 @@ here so the part is checkable without reading the rest of the campaign.)
 Files owned by a claimed lane are not in any batch here; they are listed in
 `GATE_run_wall_budget_still_load_reachable-part23`. If a file in this batch becomes
 claimed before you start, drop it from the batch and say so in the commit.
+
+## Status (2026-12-11)
+
+Landed: all 7 run sites converted to `exec_budget.run_captured`. Verified with
+an AST walk using `exec_budget.wall_timeout_sites` + `RUN_BUDGET_NAMES` (the
+definition `--check` will use): 0 run-budget wall sites remain in these files.
+Every converted file's own quick test passes with the same PASS names/counts as
+HEAD. `test_container_constructor_arg_um.py` carries `cpu_s=14` (measured
+healthy run 0.13 s CPU, see its header); the rest use the default 10 s.
+
+Remaining: the named Done-when command `python3 exec_budget.py --check ...`
+cannot run yet because `--check` is part1's work (not on master). This doc is
+NOT deleted until that command exits 0. Next step: once part1 lands, run the
+Done-when command; if it exits 0, `git rm` this doc and run
+`python3 tools/dangling_doc_refs.py --ratchet` in the same commit.
