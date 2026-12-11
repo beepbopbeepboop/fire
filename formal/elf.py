@@ -286,13 +286,17 @@ def _layout(code_size: int, external_syms: list[str], needed: list[str],
     this file's audit exists to name.
     """
     dylib = soname is not None
-    phnum = _PHNUM_NOEXTERN
-    # A PT_DYNAMIC is needed whenever there IS something dynamic: an executable
-    # with no externs has an empty `.dynamic` and needs no segment, while a
-    # shared object always has one — its `DT_SONAME` and `DT_HASH` exist even
-    # when it calls nothing out.
-    if external_syms or dylib:
-        phnum = _PHNUM_EXTERN
+    # Whether there IS a `.dynamic` at all. An executable needs one when it
+    # binds an extern OR carries a dependency: a `DT_NEEDED` is the loader's
+    # instruction to map that library and run its initializers, and that happens
+    # whether or not any symbol is bound through it (the module body of an
+    # imported module is exactly such an initializer). A shared object always
+    # has one — its `DT_SONAME` and `DT_HASH` exist even when it calls nothing
+    # out. Computed once and used for the array, its SIZE and the `PT_DYNAMIC`
+    # header, because those three disagreeing is an image whose segment
+    # describes bytes that are not there.
+    dynamic = bool(external_syms) or dylib or bool(needed)
+    phnum = _PHNUM_EXTERN if dynamic else _PHNUM_NOEXTERN
     # A `.globals` section adds a second PT_LOAD: the code segment is PF_X and a
     # slot is WRITTEN, and a program header's flags are per-segment, so the two
     # cannot be one mapping.
@@ -301,13 +305,6 @@ def _layout(code_size: int, external_syms: list[str], needed: list[str],
     text_file_offset = _EHDR_SIZE + _PHDR_SIZE * phnum
 
     exports = list(exports or [])
-    # Whether there IS a `.dynamic` at all: an executable with no externs has
-    # none (and no `DT_NEEDED`, since it binds nothing), while a shared object
-    # always has one — its `DT_SONAME` and `DT_HASH` exist even when it calls
-    # nothing out. Computed once and used for the array, its SIZE and the
-    # `PT_DYNAMIC` header, because those three disagreeing is an image whose
-    # segment describes bytes that are not there.
-    dynamic = bool(external_syms) or dylib
     # `.dynstr` order: the undefined symbols, then the `DT_NEEDED` names, then
     # the SONAME, then the exported names. Every string the image references is
     # in it exactly once and in that order, which is what makes `str_offsets` a
@@ -529,8 +526,10 @@ def build_elf(code: bytes, entry: int = DEFAULT_BASE,
     got_slots = [(sym, vaddr + lay["got_off"] + i * _GOTSLOT)
                  for i, sym in enumerate(external_syms)]
     rela_data = _build_rela_dyn(got_slots, sym_index)
+    # The `.dynamic` exists exactly when `_layout` sized one (an extern or a
+    # dependency), so the bytes written and the segment that maps them agree.
     dynamic_data = (_dynamic_for(lay, str_offsets, vaddr, needed)
-                    if external_syms else b"")
+                    if lay["dynamic_size"] else b"")
     return _assemble(lay, code, dynstr_data, dynsym_data, dynamic_data,
                      rela_data, gblob, ET_EXEC, entry)
 
