@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Regression: one shared `is_none_literal_expr` predicate for the GIR backend.
 
-bugs/GIR_selfhost_worklist-part4-part3-part1.md: the literal-`None` predicate
+Fixed in d6c9a9042 (GIR part4-part3-part1, which deleted its bug doc): the literal-`None` predicate
 was defined separately in `mojo/backend_gimple/emit_exprs.py` (the NoneLiteral
 arm OR the bare `None` name, which is what `_list_literal_slot_kind` keys its
 'n' byte on) and in `mojo/middle/resolve_shared.py` (the bare-name arm only).

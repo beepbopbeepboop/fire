@@ -503,9 +503,9 @@ def test_gate_doc_refs_2026_12_10_gains_are_retargeted():
         f'ratchet red after the 2026-12-10 gains were retargeted:\n' \
         f'{result.stdout}{result.stderr}'
     eval_eq = 'FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3'
-    # The doc's own docstring names `bugs/mid/`; 28743f54d moved it there,
-    # so read it where it lives rather than at the retired root path.
-    with open(os.path.join(HERE, 'bugs', 'mid', eval_eq + '.md'),
+    # 5aa601a29 moved it from bugs/mid/ to bugs/hard/ (its split parts went to
+    # bugs/ and bugs/mid/); read it where it lives now, not at the old path.
+    with open(os.path.join(HERE, 'bugs', 'hard', eval_eq + '.md'),
               encoding='utf-8') as f:
         eval_eq_text = f.read()
     for gone in ('FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part1',
@@ -811,8 +811,9 @@ def test_gate_doc_refs_2026_12_11_gains_are_retargeted():
     # The bridge part-1-half doc: the frame-carry shrink's own doc is deleted
     # with its fix (c7cb3e0c5), and the ceiling-registration part lives in
     # bugs/mid/ after 28743f54d.
+    # e65f45163 moved this doc from the bugs/ root to bugs/mid/.
     with open(os.path.join(
-            HERE, 'bugs', bridge + '-part2-part2-part2-part1' + '.md'),
+            HERE, 'bugs', 'mid', bridge + '-part2-part2-part2-part1' + '.md'),
             encoding='utf-8') as f:
         text = f.read()
     deleted_shrink = 'bugs/hard/' + bridge + '-part2-part2-part1' + '.md'
@@ -822,12 +823,14 @@ def test_gate_doc_refs_2026_12_11_gains_are_retargeted():
     assert 'c7cb3e0c5' in text, \
         ('the peak-record doc no longer names the frame-carry shrink fix '
          'commit c7cb3e0c5')
-    assert 'bugs/hard/' + bridge + '-part2-part2-part3' + '.md' not in text, \
-        'the peak-record doc names the ceiling-registration part at the ' \
-        'bugs/hard/ path it left in 28743f54d'
-    assert 'bugs/mid/' + bridge + '-part2-part2-part3' + '.md' in text, \
+    # The ceiling-registration part went to bugs/mid/ in 28743f54d and came
+    # back to bugs/hard/ in 5aa601a29; the citation names the current path.
+    ceiling_part = 'bugs/hard/' + bridge + '-part2-part2-part3' + '.md'
+    assert os.path.exists(os.path.join(HERE, ceiling_part)), \
+        f'{ceiling_part} is not where the ceiling-registration part lives'
+    assert ceiling_part in text, \
         'the peak-record doc lost its pointer to the ceiling-registration ' \
-        'part in bugs/mid/'
+        'part at its current bugs/hard/ path'
     # The ret-block part-2 doc: expand the literal `...` abbreviation.
     with open(os.path.join(
             HERE, 'bugs', bridge + '-part2-part1-part2-part2' + '.md'),
