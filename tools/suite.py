@@ -642,6 +642,7 @@ MEASURED_PEAK_GB = {
     # which is the ladder's floor and therefore the exception `--list` names
     # rather than a class assigned from a resemblance.
     'coro-paramflow-cycle':    (0.03, 'measured'),
+    'regression-param-callee-unpack-spread': (0.03, 'measured'),   # 0.0 GB, pure-Python fake-generator pin
     'x86-containers':          (0.06, 'measured'),   # 47.6 s, 60 cases x 2 backends
     'gimple-async-runner':     (0.04, 'measured'),   # 0.6 s, 38 cases
     # …and the three that were registered, ungated, and NOT expect-marked —
@@ -4858,6 +4859,12 @@ test('closure-address-of-capture', [PY, 'test_closure_address_of_capture.py'],
 test('codegen-container-param-unknown-arg', [PY, 'test_codegen_container_param_unknown_arg.py'],
      mem='tiny',
      desc='container parameter with an unknown argument (registered by the estate audit)')
+# Pins the parameter-callee spread lowering (`_cpp_dyn_call_expr` owns it; see
+# the test's docstring). Pure Python on the fake-generator seam, no C++ build.
+test('regression-param-callee-unpack-spread', [PY, 'test_regression_param_callee_unpack_spread.py'],
+     mem='tiny',
+     extra=GIMPLE_SOURCES + ['test_regression_param_callee_unpack_spread.py', 'fire_compiler.py'],
+     desc='a * / ** spread through a callable-valued parameter is packed by _cpp_dyn_call_expr')
 test('comptime-generic-alias-fold', [PY, 'test_comptime_generic_alias_fold.py'],
      mem='tiny',
      desc='a generic comptime alias folds (registered by the estate audit)')
@@ -5917,6 +5924,7 @@ BUCKETS['check'].append('gates-bootstrap-not-off')
 BUCKETS['check'].append('gates-runtime-not-off')
 BUCKETS['check'].append('closure-address-of-capture')
 BUCKETS['check'].append('codegen-container-param-unknown-arg')
+BUCKETS['check'].append('regression-param-callee-unpack-spread')
 BUCKETS['check'].append('comptime-generic-alias-fold')
 BUCKETS['check'].append('extend-register-refusal')
 BUCKETS['check'].append('gates-coro-jobs-not-off')
