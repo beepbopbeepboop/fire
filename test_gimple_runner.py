@@ -10701,6 +10701,20 @@ def main():
 """, "[b'a', b'b']\n[b'a', b'b']\n[b'a', b'b']\n[b'a', b'b']\n[b'a', b'b']\n"
      "[b'a', b'b']\n[b'a', b'b']\n[b'a', b'b']\n[b'a', b'b']\n[b'a', b'b']\n")
 
+    # `rsplit(None, maxsplit)` takes its pieces from the RIGHT: the bound
+    # keeps the rightmost words and the unsplit remainder is the LEFT part
+    # (trailing whitespace stripped, leading kept). The whitespace branch
+    # always scanned left to right, so these came back [b'a', b'b c'] and
+    # [b'  a', b'b', b'c'] order-wise wrong. Expected values from CPython 3.
+    test_gimple_stdout("gimple_bytes_rsplit_none_sep_maxsplit_takes_right", """\
+def main():
+    print(b'a b c'.rsplit(None, 1))
+    print(b'  a  b  c '.rsplit(None, 2))
+    print(b'  a '.rsplit(None, 0))
+    print(b'   '.rsplit(None, 1))
+    print(b' a b '.rsplit(None, 5))
+""", "[b'a b', b'c']\n[b'  a', b'b', b'c']\n[b'  a']\n[]\n[b'a', b'b']\n")
+
     # `index`/`rindex` RAISE when the subsection is absent; `find`/`rfind`
     # answer -1. All four were one function, so both halves were wrong:
     # `index` printed -1, and the byte-value form of `find` raised.
