@@ -1,3 +1,5 @@
+SPLIT: GIR_selfhost_worklist-part2-part1, GIR_selfhost_worklist-part2-part2, GIR_selfhost_worklist-part2-part3, GIR_selfhost_worklist-part2-part4
+
 # GIR self-host worklist part 2: funcs/28 "object is not subscriptable" in lower_call_args
 
 Split from `GIR_selfhost_worklist` (hard). `funcs/28` crashes the self-hosted compiler with
