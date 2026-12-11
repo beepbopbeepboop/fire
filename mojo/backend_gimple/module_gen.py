@@ -21213,6 +21213,14 @@ def gen_module_impl(self, stmts: list):
     # resolves identically — every site runs before the emission loop's
     # module-level comptime registrations, the one write that could change
     # a resolution verdict mid-function).
+    #
+    # The condition is read as the int tri-state (`_eval_const_bool_state`:
+    # CONST_TRUE / CONST_FALSE / CONST_UNKNOWN), never `_eval_const_bool`'s
+    # `bool | None`: compiled, that spelling collapses an UNKNOWN condition
+    # into False and takes the else arm of a condition nobody could decide
+    # (see comptime.CONST_UNKNOWN). This is the ONLY flatten in this
+    # function; a second, `bool | None` copy used to be defined further down
+    # and rebound the name, so the two evaluators were live at once.
     def _flatten_resolved_conditionals(_root_list: list) -> list:
         _out = []
         _stack = [(_root_list, 0)]
@@ -21226,18 +21234,18 @@ def gen_module_impl(self, stmts: list):
             if isinstance(_frame_stmt, IfStmt):
                 _resolved = False
                 _resolved_body = []
-                _cond_val = self._eval_const_bool(_frame_stmt.condition)
-                if _cond_val is True:
+                _cond_val = self._eval_const_bool_state(_frame_stmt.condition)
+                if _cond_val == 1:
                     _resolved = True
                     _resolved_body = _frame_stmt.then_body or []
-                elif _cond_val is False:
+                elif _cond_val == 0:
                     _resolved = True
                     for _cond2, _elif_body2 in (getattr(_frame_stmt, 'elifs', None) or []):
-                        _elif_val = self._eval_const_bool(_cond2)
-                        if _elif_val is True:
+                        _elif_val = self._eval_const_bool_state(_cond2)
+                        if _elif_val == 1:
                             _resolved_body = _elif_body2 or []
                             break
-                        if _elif_val is None:
+                        if _elif_val < 0:
                             _resolved = False
                             break
                     else:
@@ -25904,42 +25912,8 @@ def gen_module_impl(self, stmts: list):
     if self._current_filename:
         self._analyzed_paths.add(os.path.abspath(self._current_filename))
 
-    def _flatten_resolved_conditionals(_root_list: list) -> list:
-        _out = []
-        _stack = [(_root_list, 0)]
-        while _stack:
-            _frame_body, _frame_idx = _stack[-1]
-            if _frame_idx >= len(_frame_body):
-                _stack.pop()
-                continue
-            _frame_stmt = _frame_body[_frame_idx]
-            _stack[-1] = (_frame_body, _frame_idx + 1)
-            if isinstance(_frame_stmt, IfStmt):
-                _resolved = False
-                _resolved_body = []
-                _cond_val = self._eval_const_bool_state(_frame_stmt.condition)
-                if _cond_val == 1:
-                    _resolved = True
-                    _resolved_body = _frame_stmt.then_body or []
-                elif _cond_val == 0:
-                    _resolved = True
-                    for _cond2, _elif_body2 in (getattr(_frame_stmt, 'elifs', None) or []):
-                        _elif_val = self._eval_const_bool_state(_cond2)
-                        if _elif_val == 1:
-                            _resolved_body = _elif_body2 or []
-                            break
-                        if _elif_val < 0:
-                            _resolved = False
-                            break
-                    else:
-                        _resolved_body = _frame_stmt.else_body or []
-                if _resolved:
-                    _stack.append((_resolved_body, 0))
-                else:
-                    _out.append(_frame_stmt)
-            else:
-                _out.append(_frame_stmt)
-        return _out
+    # `_flatten_resolved_conditionals` is defined once, above, at its first
+    # use (see the comment there); the later call sites resolve to it.
 
     _pre_declared_globals = set()
     # Names whose module-level initialiser is the literal `None`. `None` is a
