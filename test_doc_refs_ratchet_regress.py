@@ -895,6 +895,64 @@ def test_gate_doc_refs_e2263d592_gain_is_retargeted():
         'the gate-doc-refs doc is back in the queue after its fix'
 
 
+def test_gate_doc_refs_2d2d8670_gains_are_retargeted():
+    """The gate filing at 2d2d86707d (the ledger's last good 3b16dc0320,
+    first bad 01623422e6): the e2263d592 gain named there was fixed at
+    48d1dae97, but three later gains re-broke the ratchet, alone on master:
+      * the eval_eq bridge split (358533c00) filed its part-2 doc citing
+        the x86 endtoend memory-ceiling part-1 doc at the bugs/ root; that
+        doc lives in bugs/hard/ now, so the citation names bugs/hard/;
+      * the shared is_none_literal_expr fix (d6c9a9042) deleted its GIR
+        part4-part3-part1 doc, which its regression test still cited by
+        path; the test now names the fix commit; and
+      * the DOCREFS pins finding doc quoted the eval_eq bridge docs at the
+        paths 5aa601a29 and e65f45163 moved them from; the pins above are
+        retargeted to bugs/hard/ and bugs/mid/ and the finding doc leaves
+        with this fix, as a fixed bug's doc does.
+    The gate doc leaves with the fix, and test_doc_refs_job_is_enabled pins
+    the registration half. Deleted stems are assembled below so this file
+    does not itself become a citation."""
+    result = subprocess.run(
+        [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
+        capture_output=True, text=True, cwd=HERE)
+    assert result.returncode == 0, \
+        f'ratchet red after the 2d2d8670 gains were retargeted:\n' \
+        f'{result.stdout}{result.stderr}'
+    with open(os.path.join(
+            HERE, 'bugs',
+            'FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3-part2.md'),
+            encoding='utf-8') as f:
+        text = f.read()
+    x86_part = ('bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB'
+                '-part4-part1' + '.md')
+    assert os.path.exists(os.path.join(HERE, x86_part)), \
+        f'{x86_part} is not where the x86 part-1 doc lives'
+    assert x86_part in text, \
+        'the eval_eq part-2 doc lost its pointer to the x86 part-1 doc at ' \
+        'its current bugs/hard/ path'
+    assert 'bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1' \
+        + '.md' not in text, \
+        'the eval_eq part-2 doc cites the x86 part-1 doc at the bugs/ ' \
+        'root again'
+    with open(os.path.join(
+            HERE, 'test_gir_selfhost_worklist_part4_part3_part1.py'),
+            encoding='utf-8') as f:
+        gir_text = f.read()
+    deleted_gir = 'bugs/GIR_selfhost_worklist-part4-part3-part1' + '.md'
+    assert deleted_gir not in gir_text, \
+        'the GIR part4-part3-part1 test cites the doc deleted by ' \
+        'd6c9a9042 again'
+    assert 'd6c9a9042' in gir_text, \
+        'the GIR part4-part3-part1 test no longer names its fix commit ' \
+        'd6c9a9042'
+    assert not os.path.exists(os.path.join(
+        HERE, 'bugs', 'DOCREFS_regress_pins_stale_doc_paths' + '.md')), \
+        'the finding doc for the stale pins is back in the queue'
+    assert not os.path.exists(
+        os.path.join(HERE, 'bugs', 'gate-doc-refs' + '.md')), \
+        'the gate-doc-refs doc is back in the queue after its fix'
+
+
 if __name__ == '__main__':
     test_doc_is_deleted()
     test_ratchet_does_not_gain_after_doc_removal()
@@ -918,4 +976,5 @@ if __name__ == '__main__':
     test_gate_doc_refs_90778e01_gains_are_retargeted()
     test_gate_doc_refs_2026_12_11_gains_are_retargeted()
     test_gate_doc_refs_e2263d592_gain_is_retargeted()
+    test_gate_doc_refs_2d2d8670_gains_are_retargeted()
     print('regression: PASS')
