@@ -3,7 +3,8 @@
 Part 2 of `bugs/hard/GIR_selfhost_worklist-part8.md` (see that doc's SPLIT
 line). This part takes the calls that contain a `*` or `**` spread against a
 callee declaring `*extra` (with keyword-only parameters after it) but no
-`**kwargs`. Ordinary calls are `-part8-part1`; method calls are
+`**kwargs`. Ordinary no-spread calls (by-name binding of a `*extra`-then-keyword-only
+callee, `_pack_vararg_trailing_params`) are fixed separately; method calls are
 `-part8-part3`.
 
 ## Goal
@@ -88,8 +89,8 @@ Pre-fix it is red (measured generated calls above). Cost: three one-program
   (`emit_stmts.py:7587-7592`) if the bare-statement shape reaches it.
   Per `CLAUDE.md`, consolidate: do not leave a second spread binder beside
   the generalised one.
-- Out of scope: ordinary no-spread calls (`-part8-part1`), method calls
+- Out of scope: ordinary no-spread calls (fixed separately, by name), method calls
   (`-part8-part3`), and spreads against a both-variadic callee, which already
   bind correctly (`params/30`'s `configure("g", *[9, 8], **{"x": 1})`).
-- The self-hosted probe stays with the hard original (see `-part8-part1`
-  Notes); it is not this part's Done-when.
+- The self-hosted probe stays with the hard original (see the hard original's
+  Notes, `bugs/hard/GIR_selfhost_worklist-part8.md`); it is not this part's Done-when.
