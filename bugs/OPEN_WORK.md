@@ -111,7 +111,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/mid/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part3.md` | `bug-mid-formal-x86-endtoend-memory-ceili-9` | FORMAL x86 endtoend memory ceiling: reconcile the formal-x86-endtoend expect= count after wide_expr enters PROOF_MEMORY_MB |
+| `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part3.md` | `bug-mid-formal-x86-endtoend-memory-ceili-9` | FORMAL x86 endtoend memory ceiling: reconcile the formal-x86-endtoend expect= count after wide_expr enters PROOF_MEMORY_MB |
 | `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling: re-measure wide_expr and enter it in PROOF_MEMORY_MB if it fits |
 | `bugs/mid/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part2.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling: hoist the shared simp set out of the wide_expr hblk chain |
 
