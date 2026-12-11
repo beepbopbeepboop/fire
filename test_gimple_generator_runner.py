@@ -1753,6 +1753,74 @@ def main():
         "_get_reader")
 
 
+def _regression_file_param_iteration():
+    # An UNANNOTATED parameter that is only iterated (`for line in infile:`)
+    # and is handed a file object. Under `do_imports` (the `fire.py build`
+    # path) the iteration-only evidence used to fall back to a `MojoList *`
+    # guess, so the file was walked with `mojo_list_len` on a FILE*: the loop
+    # body ran ZERO times and the output was empty (the c-analyzer consumer's
+    # `read_table` then raised `bad header ''`). The parameter must stay the
+    # kind-neutral word so the loop takes the runtime dispatch
+    # (`mojo_file_lines` first). Covers a plain function and a generator over
+    # the same parameter shape. Pinned on the cpp coroutine backend. The build
+    # goes through `do_imports=True` on purpose: the default single-TU path
+    # keeps the word and never shows the bug.
+    global _PASS, _FAIL
+    _d = os.path.join('.tmp', '_file_param_iteration')
+    os.makedirs(_d, exist_ok=True)
+    _data = os.path.abspath(os.path.join(_d, 'data.tsv'))
+    with open(_data, 'w', newline='') as _f:
+        _f.write('a\tb\n1\t2\n3\t4\n')
+    _entry = os.path.join(_d, 'entry.py')
+    src = f"""\
+def h(infile):
+    for line in infile:
+        print('P ' + repr(line))
+
+def g(infile):
+    for line in infile:
+        yield line
+
+def main():
+    p = r'''{_data}'''
+    h(open(p))
+    for x in g(open(p)):
+        print('G ' + repr(x))
+
+main()
+"""
+    with open(_entry, 'w') as _f:
+        _f.write(src)
+    try:
+        want = _cpython_stdout(src)
+        with coro.pinned('cpp'):
+            c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(
+                src, do_imports=True, filename=_entry)
+            exe = _build_generator_program_from_code(c_code, cpp_code)
+        got = subprocess.run([exe], capture_output=True,
+                             timeout=RUN_TIMEOUT_S).stdout.decode()
+        if got == want:
+            print("PASS  cpp_file_param_iteration")
+            _PASS += 1
+        else:
+            print(f"FAIL  cpp_file_param_iteration: CPython {want!r}, "
+                  f"compiled {got!r}")
+            _FAIL += 1
+    except Exception as e:
+        print(f"FAIL  cpp_file_param_iteration: {e}")
+        _FAIL += 1
+    finally:
+        for _pth in (_data, _entry):
+            try:
+                os.remove(_pth)
+            except OSError:
+                pass
+        try:
+            os.rmdir(_d)
+        except OSError:
+            pass
+
+
 def _regression_for_over_file_object():
     global _PASS, _FAIL
     # A compiled generator's `for line in <open file>` (fixed 2026-11-14; the
@@ -11594,6 +11662,7 @@ def main():
     _regression_read_table_callable_reader_untabled_refusal()
     _regression_with_tabled_open_in_generator()
     _regression_callable_open_default_arity()
+    _regression_file_param_iteration()
     _regression_for_over_file_object()
     _regression_raise_mixed_tuple_literal_in_generator()
     _regression_tables_module_qualified_tuple_for()

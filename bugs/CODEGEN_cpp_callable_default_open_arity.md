@@ -1,10 +1,27 @@
 # CODEGEN: a callable `open` default is called with the wrong C arity (`mode ''`)
 
-**Status 2026-12-10 (round 2): PARTIAL — planning round. The `mode ''` OSError
-stays fixed (`e893f2c1f`). The remaining consumer failure (`ValueError: bad
-header ''`) has a measured ROOT CAUSE, located below; the fix is a typing-policy
-change that needs a decision and the stdlib gate, so it is written up here as a
-guide rather than landed. No code changed in this round.**
+**Status 2026-12-10 (round 3): PARTIAL — the list-guess root cause is fixed;
+the consumer still fails on symptom B.** Landed: the `do_imports` iteration-only
+`MojoList *` guess is now demoted to the kind-neutral word unless a call site
+proves a container or a scalar (`infra_infer.py` records it;
+`module_gen.py::_gmh_demote_unproven_iteration_lists` settles it). Measured:
+the build-path signature for `h(infile)` is now `void h_... (int64_t infile)`
+with the `mojo_file_lines` arm present (was `MojoList *`); the Done-when 1 test
+`_regression_file_param_iteration` FAILS on HEAD (empty stdout) and PASSES after;
+`test_codegen_container_param_unknown_arg.py` still passes (the refusal fires for
+`each(n)` beside `each([4, 5])`). Still open: `MOJO_CORO=cpp python3
+test_gimple_tables_consumer_link.py` still prints `ValueError: bad header ''`
+(Done-when 2) because of symptom B below. The doc is kept, not deleted.
+Stdlib gate (`compile_stdlib.py`) not run here: the integrator owns it, and this
+change flips iteration-only params across the stdlib (expect `skip`/`U` movement).
+
+**Next step (symptom B, not yet root-caused):** under the word param, a csv
+reader row reaching `tuple(row)` in `read_table`'s `for row in
+_get_reader(lines, ...)` prints as pointer integers
+(`(525642776592, 525642776608)`). Start at `cpp_core.py::_cpf_word_iterable`
+(`_elem_ctype` from `_FOREIGN_CALLABLE_ITER_ELEM`) and the gimple twin
+`emit_loops.py::_gen_for_iter` word branch, which binds `_elem_put` only for the
+file arm. Repro: `.tmp/rt/rt.py` with `MOJO_CORO=cpp`.
 
 ## Done when
 

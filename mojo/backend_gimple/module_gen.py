@@ -13292,6 +13292,46 @@ def _gmh_element_is_scalar(self, callee, e):
 # Narrow on purpose. A mixed parameter the body only PRINTS never
 # reaches a container guess, so it keeps the int64_t box that
 # `_param_noncontainer_obs` exists to choose, and is not refused.
+def _gmh_demote_unproven_iteration_lists(self):
+    """An iteration-only parameter's `MojoList *` guess is not proof of a list.
+
+    `_infer_param_types` types a parameter that is ONLY iterated (`for line in
+    infile:`, no subscript, no method call, no return or rebound container) as
+    `MojoList *` under `do_imports`/`link_imports`, and records it in
+    `self._iter_list_guess`. Nothing in the body says a list: the caller may
+    hand the parameter a file object, a string or a dict. A MojoList read of a
+    FILE* finds a garbage length, so the loop body runs zero times and the
+    output is silently empty (CODEGEN_cpp_callable_default_open_arity; the
+    c-analyzer consumer's `read_table` then raised `bad header ''`).
+
+    So the guess stands only when a call site PROVES it: a call site passes a
+    container (`_param_container_obs`), or a provably scalar value
+    (`_param_numeric_obs`, the same observation the refusal reads, so
+    `test_codegen_container_param_unknown_arg`'s `each(n)` beside `each([4, 5])`
+    still refuses). Every other iteration-only parameter becomes the
+    kind-neutral word, which the loop lowers to the runtime dispatch
+    (`mojo_file_lines` / list / dict / set / str decided at run time).
+
+    Runs after every call-site observation is collected and before the
+    container-resolution and contract rounds, which read `_inferred_param_types`.
+    Iterates sorted names so the result does not depend on dict order.
+    """
+    for _ig_callee in sorted(self._iter_list_guess.keys()):
+        _ig_ck = _as_str(_ig_callee)
+        _ig_inf = self._inferred_param_types.get(_ig_ck)
+        if not _ig_inf:
+            continue
+        _ig_cobs = self._param_container_obs.get(_ig_ck) or {}
+        _ig_nobs = self._param_numeric_obs.get(_ig_ck) or set()
+        for _ig_pname in sorted(self._iter_list_guess[_ig_callee]):
+            _ig_pk = _as_str(_ig_pname)
+            if not gimple_ctypes.TypeLattice.is_list(_as_str(_ig_inf.get(_ig_pk))):
+                continue
+            if _ig_cobs.get(_ig_pk) or _ig_pk in _ig_nobs:
+                continue
+            _ig_inf[_ig_pk] = 'int64_t'
+
+
 def _gmh_refuse_mixed_container_params(self):
     """A parameter passed a container at one call site and something else at another.
 
@@ -21039,6 +21079,11 @@ def gen_module_impl(self, stmts: list):
                     self._elaborated_externs.append(bare_decl)
 
     self._inferred_param_types: dict[str, dict[str, str]] = {}  # func_name -> {param_name -> type}
+    # func_name -> {param_name}: parameters whose inferred type is the
+    # iteration-only `MojoList *` guess (`infra_infer._infer_param_types`).
+    # Settled by `_gmh_demote_unproven_iteration_lists` once the call sites
+    # are observed.
+    self._iter_list_guess: dict[str, set] = {}
     # Function name -> parameter name -> container kind ('list'/'dict'/'set'),
     # for parameters every unambiguous literal CALL SITE agrees is a
     # container. Read only by the `==` / `!=` lowering, which cannot see
@@ -22755,6 +22800,7 @@ def gen_module_impl(self, stmts: list):
     # self-hosted path, so `_vu_refs[_i]` missed every entry (KeyError: <address>).
     self._value_used_funcs = set(_vu_refs[_i] for _i in _vu_refs if _i not in _vu_callees)
     _em_before = sum(len(_v) for _v in self._param_elem_mixed.values())
+    _gmh_demote_unproven_iteration_lists(self)
     _gmh_resolve_param_dict_vals(self)
     _gmh_resolve_param_containers(self)
     while _contract_rounds < _contract_limit:
