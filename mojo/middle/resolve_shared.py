@@ -40,9 +40,6 @@ from mojo.middle.types import _var_put, _var_setdefault
 import mojo.middle.comptime as comptime_eval
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
-# The one literal-`None` predicate lives in exprtypes; this module's
-# `_is_none_literal` name is kept for its importers (emit_methods, emit_resolve).
-from mojo.middle.exprtypes import is_none_literal_expr as _is_none_literal
 
 # Bound-name walk lives in the light mojo.middle.boundnames module (formal
 # imports that directly; this file re-exports so emit_resolve's
@@ -3496,6 +3493,15 @@ def _refine_generic_return_type(gen, info: dict, module_src: str, g: str,
                     # registration made here is seen by it.
                     gen._ensure_tuple_struct(ret_ann)
             break
+
+def _is_none_literal(el) -> bool:
+    """`None` is parsed as a bare `IdentExpr(name='None')`, not a
+    dedicated literal node (see `_lower_IdentExpr`'s/`_quick_type`'s own
+    `name == 'None'` checks — this file has no case that ever
+    constructs `NoneLiteral`, despite fire_compiler.py defining the
+    class). Centralized here so every None-in-a-literal check in this
+    file recognizes the same shape."""
+    return isinstance(el, gimple_ctypes.IdentExpr) and gimple_ctypes.TypeLattice.is_none_type(el.name)
 
 def _is_sys_stderr(expr) -> bool:
     """Structural check for `sys.stderr` — deliberately not lowered as a

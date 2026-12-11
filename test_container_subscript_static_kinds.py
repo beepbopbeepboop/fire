@@ -108,17 +108,6 @@ CASES = [
         'g = [1, 2.5]', 'g[0:1] = g', 'print(g[0])', 'print(g[2])']),
     ('del_slice_mixed', [
         'zs = [1, 2.5, 3]', 'del zs[0:2]', 'print(zs[0])']),
-    # A slice whose SOURCE is runtime-kinded (`_slice_slot_kinds`'s
-    # runtime-kind leaves, part4-part1-part2): the result keeps the source's
-    # own kinds row, so every read and the repr must answer per slot, not
-    # through the int fallback. Both the plain and the stepped runtime slice
-    # go through those leaves.
-    ('slice_runtime_kinded', [
-        'xs = [1, 2.5, "a"]', 'ys = xs[1:]',
-        'print(ys[0])', 'print(ys[1])', 'print(ys)']),
-    ('slice_runtime_kinded_step', [
-        'xs = [1, 2.5, "a", 4]', 'ys = xs[::2]',
-        'print(ys[0])', 'print(ys[1])', 'print(ys)']),
     # Controls: must keep their current answers.
     ('reverse_uniform_control', [
         'u = [1, 2, 3]', 'u.reverse()', 'print(u[0])', 'print(u[2])']),

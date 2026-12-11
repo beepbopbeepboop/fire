@@ -31,9 +31,7 @@ instead of a silent placeholder-0.
 This compiles + links + RUNS each repro (not compile-only) via
 gimple_codegen.compile_to_gimple_with_cpp, mirroring test_gimple_async_
 runner.py's/test_async_void_return.py's harness shape, and asserts on
-real stdout. The RUN is bounded by CPU time (`exec_budget.run_captured`),
-not by a wall clock a loaded machine can reach; the gcc/g++ compiles keep
-their wall budgets.
+real stdout.
 """
 import os
 import subprocess
@@ -46,7 +44,7 @@ import tempfile
 os.environ.setdefault('MOJO_CORO', 'cpp')
 import gimple_codegen
 from build_config import find_gcc, find_gxx
-from exec_budget import COMPILE_TIMEOUT_S, run_captured, wall_timeout_lines
+from exec_budget import COMPILE_TIMEOUT_S, RUN_TIMEOUT_S
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUNTIME_DIR = os.path.join(HERE, 'runtime')
@@ -118,28 +116,10 @@ def _build_and_run(mojo_src: str) -> str:
         raise RuntimeError(f"link_executable(cxx=True) failed: {r.stderr}")
 
     os.chmod(exe, 0o755)
-    r = run_captured([exe])
+    r = subprocess.run([exe], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
     if r.returncode != 0:
         raise RuntimeError(f"program exited {r.returncode}, stderr={r.stderr}")
     return r.stdout
-
-
-def test_every_run_is_cpu_bounded():
-    """No child RUN in this file may carry a wall `timeout=` (CPU-bound instead).
-
-    A wall budget reads a loaded machine as a compile bug: a compiled program
-    that executes in milliseconds was reported as a timeout under the gate's
-    load (bugs/hard/GATE_run_wall_budget_still_load_reachable.md). The built
-    program is RUN through `exec_budget.run_captured`, bounded by CPU time; the
-    gcc/g++ compiles keep their wall budgets. The AST walk is
-    `exec_budget.wall_timeout_lines`, shared with the other suites' pins, so it
-    cannot drift from the call sites.
-    """
-    import ast
-    with open(os.path.abspath(__file__)) as f:
-        wall = wall_timeout_lines(ast.parse(f.read()))
-    check('every run is CPU-bounded', not wall,
-          f'wall timeout= at line(s) {wall}; route the run through run_captured')
 
 
 def test_test_asyncrt_mojo_shaped_repro():

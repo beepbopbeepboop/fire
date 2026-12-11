@@ -14,7 +14,7 @@ import re
 from mojo.middle.types import TypeLattice, _LIBM_FN_RETVALS,_C_RESERVED_FUNCS, _FORCE_RENAME_RESERVED, _split_top_level_commas, _used_idents_node, _elem_name, _CPP_CALLABLE_CTYPE, _CPP_CALLABLE_CTYPE_1ARG, _CPP_CALLABLE_CTYPE_STARARGS, _CPP_CALLABLE_CTYPE_KWARGS, _CPP_CALLABLE_CTYPE_STAR_KW, _FLOAT_TYPES, _SIGNED_INT_TRUE_DIV_TYPES
 from mojo.middle.types import _base_ctype
 import dataclasses
-from fire_compiler import is_fstring_literal, for_target_names, AugAssignStmt, MultiAssignStmt, WalrusExpr, VarDecl, WithStmt, TryStmt, IntLiteral, FloatLiteral, StringLiteral, BoolLiteral, IdentExpr, NoneLiteral, BinaryOp, UnaryOp, CompareChain, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, FunctionDef, ReturnStmt, YieldExpr, YieldFromExpr, AwaitExpr, _as_str, _as_set, _as_list, _signed_int64, ForStmt, IfStmt, MatchStmt, StructDef, AssignStmt
+from fire_compiler import is_fstring_literal, for_target_names, AugAssignStmt, MultiAssignStmt, WalrusExpr, VarDecl, WithStmt, TryStmt, IntLiteral, FloatLiteral, StringLiteral, BoolLiteral, IdentExpr, BinaryOp, UnaryOp, CompareChain, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, FunctionDef, ReturnStmt, YieldExpr, YieldFromExpr, AwaitExpr, _as_str, _as_set, _as_list, _signed_int64, ForStmt, IfStmt, MatchStmt, StructDef, AssignStmt
 _WALK_FIELD_NAMES_CACHE: dict[type, tuple] = {}
 # Whether a node's CLASS is a dataclass, cached beside the field names for
 # the same reason and on the same key. `dataclasses.is_dataclass` is a pure
@@ -1008,19 +1008,6 @@ def bool_default_param_in_scope(gen, name: str) -> bool:
         if isinstance(_p, (tuple, list)) and len(_p) > 1 and _as_str(_p[0]) == name:
             return _ann_absent(_p[1])
     return False
-
-
-def is_none_literal_expr(e) -> bool:
-    """Is this AST expression the literal `None`?
-
-    The parser spells `None` as a bare `IdentExpr('None')`; a `NoneLiteral`
-    node is accepted too (fire_compiler defines it, and a producer that builds
-    one must not be missed). This is the one definition: the GIR backend's
-    list-literal slot kinds (`emit_exprs`), its node predicate (`emit_infra`),
-    and the resolver's literal-shape checks (`resolve_shared`) all import it.
-    """
-    return isinstance(e, NoneLiteral) or (
-        isinstance(e, IdentExpr) and TypeLattice.is_none_type(_as_str(e.name)))
 
 
 def is_python_bool_expr(gen, node) -> bool:
@@ -2467,25 +2454,11 @@ def dict_kind_join(a, b):
     """The join of two dict value kinds: an unknown (None) side joins to the other; equal kinds stay; two different
     kinds are 'mixed', because no single accessor reads both. Used by every writer of a dict's value type, so a
     literal and a later store cannot disagree about the same dict."""
-    # Truthiness for "unknown" and a typed text compare for "equal": self-hosted,
-    # an untyped `None` is the erased word 0 (`is None` is unreliable) and `a == b`
-    # between untyped strings compares ADDRESSES, so two equal container kinds
-    # (each a freshly built `'MojoList *'`) joined to 'mixed' -- and
-    # `{"a": (1, "x"), "b": (None, "y")}` was read through the boxed accessor.
-    if not a:
+    if a is None:
         return b
-    if not b:
-        return a
-    if _kind_text_eq(_as_str(a), _as_str(b)):
+    if b is None or a == b:
         return a
     return 'mixed'
-
-
-def _kind_text_eq(x: str, y: str) -> bool:
-    """Text equality of two dict value kinds; typed `str` parameters on purpose (see `dict_kind_join`)."""
-    if x == y:
-        return True
-    return False
 
 
 def _dict_literal_first_sample_ctype(gen, pairs) -> str:
@@ -2563,10 +2536,10 @@ def dict_literal_val_ctype(gen, pairs) -> str:
         if _is_dict_spread_pair(_pair[0]):
             continue
         _vk = dict_value_kind(gen, _pair[1])
-        if _vk and _kind_text_eq(_as_str(_vk), 'none'):
+        if _vk == 'none':
             saw_none = True
         kind = dict_kind_join(kind, _vk)
-    if kind and _kind_text_eq(_as_str(kind), 'mixed'):
+    if kind == 'mixed':
         # A `None` among the values is the BOX (the literal stores it with
         # `mojo_dict_set_none`), so reads must ask the slot's kind; that is
         # 'mixedbox' (see `emit_infra._DICT_VAL_MIXEDBOX_MARKER`). A mix with
@@ -2575,13 +2548,13 @@ def dict_literal_val_ctype(gen, pairs) -> str:
         return 'mixedbox' if saw_none else 'mixed'
     if TypeLattice.is_bool(kind):
         return 'int64_t'
-    if kind and _kind_text_eq(_as_str(kind), 'none'):
+    if kind == 'none':
         # Every value is `None`: the slot is kind 'n', so the read must take
         # the boxed accessor and `d[k] is None` must ask the kind. The
         # first-sample ctype below would claim an int domain.
         return 'mixedbox'
-    if kind:
-        return _as_str(kind)
+    if kind is not None:
+        return kind
     return _dict_literal_first_sample_ctype(gen, pairs)
 
 
@@ -2756,31 +2729,7 @@ def _is_concrete_type_arg(ann: str) -> bool:
         return False
     if re.fullmatch('[A-Z][0-9]?', base):
         return False
-    if _is_value_attribute_ref(base):
-        return False
     return True
-
-
-def _is_value_attribute_ref(base: str) -> bool:
-    """Whether a type-argument base is an ATTRIBUTE of a value in scope —
-    `exp.dtype` in `SIMD[exp.dtype, self.length]`, `self.length`, `x.y.z` —
-    rather than a type name.
-
-    A dotted name is a type when its LAST segment is a type name
-    (`std.x.Int`, `DType.float64`: the head is a module or a type, and the
-    tail is capitalised or a DType member). An attribute of a variable has a
-    lowercase head (`self`, `exp`: the parameter the call sits in) and a
-    lowercase tail (`dtype`, `length`). Before this check `exp.dtype` passed
-    as concrete, so a `__pow__` body mentioning `SIMD[exp.dtype, self.length]`
-    elaborated a bogus instance whose gcc errors were printed by a build that
-    still exited 0.
-    """
-    if '.' not in base:
-        return False
-    if re.fullmatch(r'[A-Za-z_]\w*(\.[A-Za-z_]\w*)+', base) is None:
-        return False
-    head, last = base.split('.', 1)[0], base.rsplit('.', 1)[1]
-    return head[0].islower() and last[0].islower()
 _BRACKET_HEAD_RE = re.compile('\\b(?:fn|def)\\s+(\\w+)\\s*\\[')
 
 def _matching_bracket(src: str, open_idx: int) -> int:

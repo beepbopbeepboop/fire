@@ -8943,11 +8943,8 @@ class Interpreter:
     def _resolve_from_import_name(self, mod, module, name):
         """Fetch one `from module import name` binding from `mod`."""
         _missing = object()
-        # One-element holder, not a rebound `value`: the host module object and the
-        # `_AutoStubValue` stub are different kinds of value, and the self-host
-        # build refuses one name holding both.
-        _vh = [getattr(mod, name, _missing)]
-        if _vh[0] is _missing:
+        value = getattr(mod, name, _missing)
+        if value is _missing:
             # `from package import submodule`: a submodule of a package is
             # not necessarily set as an attribute of the package until it
             # has been imported (e.g. Python 3.15's `profiling` exposes
@@ -8960,19 +8957,19 @@ class Interpreter:
             base = getattr(mod, '__name__', None) or (module if not module.startswith('.') else None)
             if base:
                 try:
-                    _vh[0] = importlib.import_module(f"{base}.{name}")
+                    value = importlib.import_module(f"{base}.{name}")
                 except Exception:
-                    _vh[0] = _AutoStubValue(_AUTO_STUB_VALUE)
+                    value = _AutoStubValue(_AUTO_STUB_VALUE)
             else:
-                _vh[0] = _AutoStubValue(_AUTO_STUB_VALUE)
-        elif _vh[0] is None:
+                value = _AutoStubValue(_AUTO_STUB_VALUE)
+        elif value is None:
             # Keep the historical fallback: `getattr(mod, name, None)`
             # previously collapsed "missing" and "present but None" into a
             # stub. Preserve that for present-but-None to avoid changing
             # unrelated behavior; the missing case above now resolves
             # package submodules before stubbing.
-            _vh[0] = _AutoStubValue(_AUTO_STUB_VALUE)
-        return _vh[0]
+            value = _AutoStubValue(_AUTO_STUB_VALUE)
+        return value
 
     def execute_FromImportStmt(self, node):
         """Execute `from mod import a, b as c` / `from mod import *`."""
@@ -11382,15 +11379,13 @@ class Interpreter:
         (MojoCoroutine only) so plain generators are entirely unaffected."""
         if isinstance(func, (MojoFunction, MojoOverloadSet, _MojoBoundComptimeFunction)):
             return func(self, *args, **kwargs)
-        # A new name, not `args = ...`: rebinding the parameter to the helper's
-        # result put two kinds of value in one name, which the self-host build refuses.
-        _bargs = _mojo_builtin_args(func, args)
+        args = _mojo_builtin_args(func, args)
         tls = self._gen_tls
         if hasattr(tls, 'is_coroutine') and tls.is_coroutine:
             yield_fn = getattr(tls, 'yield_fn') if hasattr(tls, 'yield_fn') else None
             if yield_fn is not None:
-                return yield_fn(_RealThreadCall(func, _bargs, kwargs))
-        return func(*_bargs, **kwargs)
+                return yield_fn(_RealThreadCall(func, args, kwargs))
+        return func(*args, **kwargs)
 
     def eval_MemberExpr(self, expr):
         """Evaluate member access."""

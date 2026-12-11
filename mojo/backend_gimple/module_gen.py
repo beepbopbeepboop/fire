@@ -11542,10 +11542,6 @@ def _gmp_selfhost_ast_layouts(self, _is_selfhost_file: bool) -> None:
             # is not derived from the dataclass, so a field the parser writes
             # and `_parse_funcdef` reads needs BOTH.
             '_last_bracket_variadics': 'MojoList *',
-            # `_sub_item_was_slice`: whether the last subscript item parsed was a
-            # bare slice (the postfix-subscript parser reads it; needs a row like the
-            # fields above).
-            '_sub_item_was_slice': 'int',
             # `Parser.errors` — the recovered-diagnostics list
             # (`parse_module(recover=True)` appends to it). Same
             # dataclass-field-without-a-row shape as `_lazy_import_blockers`:
@@ -13411,65 +13407,6 @@ def _gmh_resolve_param_containers(self):
                 _dst.pop(_pname, None)
 
 
-def _gmh_trace_lookup(table, fn, pn):
-    """`table[fn][pn]` as a str, or None when either key is absent.
-
-    Membership, then indexing, never `.get(...)`: see `_gmh_resolve_param_containers`
-    for why a self-hosted `.get()` miss is the shared box, not None.
-    """
-    if fn not in table:
-        return None
-    _inner = table[fn]
-    if pn not in _inner:
-        return None
-    return _as_str(_inner[pn])
-
-
-def _gmh_trace_param_chain(self):
-    """Print the four steps that give one parameter its container type.
-
-    Env-gated and read-only (GIR self-host worklist part 9 part 3). With
-    `GMH_PARAM_CHAIN=fn:param[,fn:param...]` set, one stderr line per pair:
-
-        PARAM-CHAIN <fn>.<param> container_obs=<sorted> noncontainer_obs=<sorted>
-            container_types=<repr> inferred=<repr>
-
-    The four steps are `_param_container_obs[fn][param]`,
-    `_param_noncontainer_obs[fn]`, `_param_container_types[fn][param]` and
-    `_inferred_param_types[fn][param]`. The same run on the reference path and
-    on the self-hosted binary can then be diffed to find the first step that
-    differs. Unset, this returns before touching anything, so the emitted C is
-    unchanged. It writes no table: it only reads them.
-    """
-    import os as _os
-    _spec = _os.environ.get('GMH_PARAM_CHAIN')
-    if not _spec:
-        return
-    for _pair in _spec.split(','):
-        _pair = _pair.strip()
-        if ':' not in _pair:
-            continue
-        _fn = _pair.split(':', 1)[0].strip()
-        _pn = _pair.split(':', 1)[1].strip()
-        _co: list = []
-        if _fn in self._param_container_obs:
-            _cpm = self._param_container_obs[_fn]
-            if _pn in _cpm:
-                for _t in sorted(_cpm[_pn]):
-                    _co.append(_as_str(_t))
-        _nc: list = []
-        if _fn in self._param_noncontainer_obs:
-            for _n in sorted(self._param_noncontainer_obs[_fn]):
-                _nc.append(_as_str(_n))
-        _ct = _gmh_trace_lookup(self._param_container_types, _fn, _pn)
-        _inf = _gmh_trace_lookup(self._inferred_param_types, _fn, _pn)
-        print('PARAM-CHAIN ' + _fn + '.' + _pn
-              + ' container_obs=' + repr(_co)
-              + ' noncontainer_obs=' + repr(_nc)
-              + ' container_types=' + repr(_ct)
-              + ' inferred=' + repr(_inf), file=sys.stderr)
-
-
 def _gmh_static_arg_dict_val(self, a, dict_val, caller_name=None):
     """The dict-VALUE ctype provable for one call argument, or None.
 
@@ -13712,28 +13649,23 @@ def _gmh_demote_unproven_iteration_lists(self):
         _ig_inf = self._inferred_param_types.get(_ig_ck)
         if not _ig_inf:
             continue
-        # A list of names (duplicates are harmless: the second visit finds the
-        # slot already demoted); the result does not depend on visit order.
-        for _ig_pname in self._iter_list_guess[_ig_callee]:
+        _ig_cobs = self._param_container_obs.get(_ig_ck) or {}
+        _ig_nobs = self._param_numeric_obs.get(_ig_ck) or set()
+        for _ig_pname in sorted(self._iter_list_guess[_ig_callee]):
             _ig_pk = _as_str(_ig_pname)
             if not gimple_ctypes.TypeLattice.is_list(_as_str(_ig_inf.get(_ig_pk))):
                 continue
-            # Membership then index, never `.get(k) or {}`: a `.get` miss is a
-            # truthy box in the self-hosted binary.
-            _ig_has_num: bool = (_ig_ck in self._param_numeric_obs
-                                 and _ig_pk in self._param_numeric_obs[_ig_ck])
-            _ig_has_cont: bool = (_ig_ck in self._param_container_obs
-                                  and _ig_pk in self._param_container_obs[_ig_ck]
-                                  and len(self._param_container_obs[_ig_ck][_ig_pk]) > 0)
-            if _ig_has_num and _ig_has_cont:
+            if _ig_pk in _ig_nobs and _ig_cobs.get(_ig_pk):
                 # Proven scalar beside a proven container: keep the guess so
                 # the mixed-evidence refusal still fires.
                 continue
             _ig_inf[_ig_pk] = 'int64_t'
-            if _ig_ck in self._param_container_types and _ig_pk in self._param_container_types[_ig_ck]:
-                self._param_container_types[_ig_ck].pop(_ig_pk, None)
-            if _ig_ck in self._container_param_kinds and _ig_pk in self._container_param_kinds[_ig_ck]:
-                self._container_param_kinds[_ig_ck].pop(_ig_pk, None)
+            _ig_ct = self._param_container_types.get(_ig_ck)
+            if _ig_ct is not None and _ig_pk in _ig_ct:
+                _ig_ct.pop(_ig_pk, None)
+            _ig_kinds = self._container_param_kinds.get(_ig_ck)
+            if _ig_kinds is not None and _ig_pk in _ig_kinds:
+                _ig_kinds.pop(_ig_pk, None)
 
 
 # ── a container parameter that is ALSO passed a non-container refuses ──
@@ -22460,7 +22392,7 @@ def gen_module_impl(self, stmts: list):
     # iteration-only `MojoList *` guess (`infra_infer._infer_param_types`).
     # Settled by `_gmh_demote_unproven_iteration_lists` once the call sites
     # are observed.
-    self._iter_list_guess: dict[str, list[str]] = {}
+    self._iter_list_guess: dict[str, set] = {}
     # Function name -> parameter name -> container kind ('list'/'dict'/'set'),
     # for parameters every unambiguous literal CALL SITE agrees is a
     # container. Read only by the `==` / `!=` lowering, which cannot see
@@ -23734,82 +23666,6 @@ def gen_module_impl(self, stmts: list):
             return _gmi_as_str(_e), None
         return None, None
 
-    # ── the SLOTS of a `*` spread, for the walk below ──
-    #
-    # `f(*({"k": 1}, 3))` hands the callee's parameters its SLOTS, one per
-    # slot -- exactly what `lower_call_arg_pairs` expands at emission time
-    # (`emit_calls.py`'s tuple-slot arm) -- but the per-argument walk below
-    # used to see the whole `*` node as ONE argument. A spread therefore
-    # contributed no evidence for ANY parameter, and an unannotated parameter
-    # kept the int64_t box: `print(f(*({"k": 1}, 3)))` printed the dict's
-    # ADDRESS where CPython, the direct call `f({"k": 1}, 3)` and an annotated
-    # parameter all print the dict (the dict-slot-through-a-spread defect of
-    # the GIR self-host worklist part 2/3 split, fixed here; pinned by
-    # `test_gir_tuple_spread_dict_slot.py`). The slot nodes are the element
-    # list of the spread's operand when its arity is a compile-time fact: a
-    # tuple/list LITERAL, or a name whose one binder in the caller's scope is
-    # one (`t = ({"k": 1}, 3);
-    # f(*t)` -- the single-binder census `literal_bindings.unique_literal_value`
-    # exists for). A call result, a generator, an unknown or non-literal name
-    # answers None: the spread keeps contributing nothing, which is today's
-    # answer and the honest one when the slots are not statically known.
-    #
-    # The slots are then observed by the SAME per-argument body as a written
-    # argument -- `_static_arg_container`, `_note_arg_kind`, the non-container
-    # and scalar observers each see every slot exactly as they see the direct
-    # call's argument -- so the evidence discipline (only decidable shapes
-    # vote, unanimity resolves, a scalar observation vetoes) is the direct
-    # call's discipline by construction, not a second copy of it.
-    _spread_mod_index = _gmi_binding_index(stmts)
-    # caller name -> the FunctionDef whose scope a call in that body sits in:
-    # free functions by name, methods as the `Struct.method` key
-    # `_caller_bodies` gives them. `<toplevel>` and anything unlisted have no
-    # scope of their own (a module-level call's enclosure is the module).
-    _caller_fd_by_name: dict = {}
-    for _sfd_n in _fn_by_name:
-        _caller_fd_by_name[_sfd_n] = _fn_by_name[_sfd_n]
-    for _sfs in all_structs_for_methods:
-        if isinstance(_sfs, StructDef):
-            for _sfm in _sfs.methods:
-                if isinstance(_sfm, FunctionDef):
-                    _caller_fd_by_name[
-                        f"{_as_str(_sfs.name)}.{_as_str(_sfm.name)}"] = _sfm
-    _caller_scope_cache: dict = {}
-
-    def _caller_scope_index(caller_name):
-        """`scope_index` of the FunctionDef `caller_name` names, memoized per
-        caller; {} when the caller has no FunctionDef of its own (the
-        module-scope entry). The empty census makes `unique_literal_value`
-        fall back to the module-wide one, which is the conservative direction
-        (an extra binder answers None, never a wrong node). No default
-        arguments: the self-host rule `_static_arg_container` documents."""
-        if caller_name in _caller_scope_cache:
-            return _caller_scope_cache[caller_name]
-        _cfd = None
-        if caller_name in _caller_fd_by_name:
-            _cfd = _caller_fd_by_name[caller_name]
-        if _cfd is not None:
-            _cix = _gmi_scope_index(_cfd)
-        else:
-            _cix = {}
-        _caller_scope_cache[caller_name] = _cix
-        return _cix
-
-    def _spread_slot_nodes(a, caller_name):
-        """The element nodes a `*` spread hands the callee's parameters, or
-        None when its arity is not a compile-time fact (see the block above).
-        """
-        if not (isinstance(a, UnaryOp) and _as_str(a.op) == '*'):
-            return None
-        _sop = a.operand
-        if isinstance(_sop, IdentExpr):
-            _sop = _gmi_unique_literal_value(
-                _as_str(_sop.name), _caller_scope_index(caller_name),
-                _spread_mod_index)
-        if isinstance(_sop, (TupleExpr, ListExpr)):
-            return list(_sop.elements)
-        return None
-
     for caller_name, body in _caller_bodies:
         elem, nested, dval = self._scan_container_elems(body)
         calls = []
@@ -23836,69 +23692,35 @@ def gen_module_impl(self, stmts: list):
             pnames = _free_params.get(callee)
             if not pnames:
                 continue
-            # A `*` spread of statically-known slots enters the walk as its
-            # SLOTS, one per parameter they land on (see `_spread_slot_nodes`);
-            # a plain argument is its own single slot. An unresolvable spread
-            # is one slot of its own -- the unknown-arity single pair the
-            # emission path passes -- so it keeps consuming one parameter and
-            # contributing nothing, exactly as before. The parameter cursor,
-            # not the argument index, is what a slot lands on: `f(1, *t)`
-            # puts `t`'s slots on the parameters after the first, which the
-            # old `enumerate` index could not express.
-            #
-            # The work list carries the parameter NAME beside each argument
-            # (a string read back through `_as_str`, the `_binding_slots`
-            # pattern) rather than an index: this file is in the self-host
-            # closure, and an int read back out of an append-built list has
-            # no precedent here -- a string does.
-            _eff_pnames: list = []
-            _eff_args: list = []
-            _pi = 0
-            for _ai in range(len(call.args)):
-                _aa = call.args[_ai]
-                if _pi >= len(pnames):
+            for i, a in enumerate(call.args):
+                if i >= len(pnames):
                     break
-                _aa_slots = _spread_slot_nodes(_aa, caller_name)
-                if _aa_slots is None:
-                    _aa_slots = [_aa]
-                for _asi in range(len(_aa_slots)):
-                    if _pi >= len(pnames):
-                        break
-                    _eff_pnames.append(pnames[_pi])
-                    _eff_args.append(_aa_slots[_asi])
-                    _pi += 1
-            # Indexed, not a tuple-unpacking `for` target: the form this
-            # file's notes warn is not lowered correctly when it is
-            # self-compiled (see `_gmh_resolve_param_containers`).
-            for _ei in range(len(_eff_args)):
-                pname = _as_str(_eff_pnames[_ei])
-                a = _eff_args[_ei]
                 _static_arg_int[0] = False
                 _fe, _fne = _static_arg_elems(a, elem, nested)
                 if _fe is not None:
-                    _gmh_record_param_elem(self, callee, pname, _fe, _fne)
+                    _gmh_record_param_elem(self, callee, pnames[i], _fe, _fne)
                 elif _static_arg_int[0]:
                     # An int list records no contract (it is the default) but
                     # it IS a call site; see `_param_int_elem_obs`.
                     self._param_int_elem_obs.setdefault(callee, set()).add(
-                        _as_str(pname))
+                        _as_str(pnames[i]))
 
                 _dv = _gmh_static_arg_dict_val(self, a, dval, caller_name)
                 if _dv is not None:
-                    _gmh_record_param_dict_val(self, callee, pname, _dv)
+                    _gmh_record_param_dict_val(self, callee, pnames[i], _dv)
 
                 _pc = _static_arg_container(a, caller_name)
                 if _pc is not None:
-                    _record_param_container(callee, pname, _pc)
+                    _record_param_container(callee, pnames[i], _pc)
 
                 st = _gmh_arg_scalar_type(self, caller_name, a)
                 if _pc is None and not _unpack_from_container_slot(a, caller_name):
-                    _note_arg_kind(callee, pname, a, caller_name, st)
+                    _note_arg_kind(callee, pnames[i], a, caller_name, st)
                 if (_pc is None
                         and not _unpack_from_container_slot(a, caller_name)
                         and (_gmh_is_noncontainer_arg(self, a, caller_name, st)
                              or _unpack_from_scalar_slot(a, caller_name))):
-                    _gmh_record_param_noncontainer(self, callee, pname)
+                    _gmh_record_param_noncontainer(self, callee, pnames[i])
                 if not st:
                     # An int/bool/None literal contributes NOTHING above, and
                     # that silence is the bug this records against: `f(1)`
@@ -23965,7 +23787,7 @@ def gen_module_impl(self, stmts: list):
                         st = 'void *'
                 if st:
                     # Split the chained `_scalar_obs.setdefault(callee, {})
-                    # .setdefault(pname, set()).add(st)` into typed
+                    # .setdefault(pnames[i], set()).add(st)` into typed
                     # locals: the chained form's INTERMEDIATE results have
                     # no static type on the self-hosted path, so `.add(st)`
                     # lowered as `mojo_set_add_int` on the inner DICT
@@ -23975,7 +23797,7 @@ def gen_module_impl(self, stmts: list):
                     # container-kind preservation (`_lower_dict_method`'s
                     # "Preserve a container/pointer default's static type").
                     _so_inner = _scalar_obs.setdefault(callee, {})
-                    _so_set = _so_inner.setdefault(pname, set())
+                    _so_set = _so_inner.setdefault(pnames[i], set())
                     _so_set.add(_gmi_as_str(st))
                 spt = _gmh_arg_struct_ptr_type(self, caller_name, a)
                 # Only a DERIVED argument (a field read, a subscript) vetoes.
@@ -24002,7 +23824,7 @@ def gen_module_impl(self, stmts: list):
                     # Same "split the chained setdefault so the intermediate
                     # result has a static type" reason as the block above.
                     _sp_inner = _struct_obs.setdefault(callee, {})
-                    _sp_set = _sp_inner.setdefault(pname, set())
+                    _sp_set = _sp_inner.setdefault(pnames[i], set())
                     _sp_set.add(_gmi_as_str(spt))
             # Keyword arguments name the parameter directly, so the element
             # contract reads them the same way — `show(data=[1.5, 2.5])` is
@@ -25854,7 +25676,6 @@ def gen_module_impl(self, stmts: list):
     # `_mixed_return_bodies` / `_ret_may_hold_mixed` sets the return emitter
     # and every call site already consult.
     _gmh_reconcile_param_container_kinds(self)
-    _gmh_trace_param_chain(self)
     _gmh_reconcile_augmented_param_types(
         self, all_functions, all_structs_for_methods)
     # CODEGEN_fw_provenance_call_returns: the fw-returning callee registry. Runs
@@ -25882,36 +25703,26 @@ def gen_module_impl(self, stmts: list):
     self._fn_returns_generator: dict[str, str] = {}
 
 
-    def _arg_generator_prov(caller_name, arg) -> str:
+    def _arg_generator_prov(caller_name, arg):
         """The generator function name behind call-site argument `arg`
-        (typed `MojoGenerator *` in the caller), or '' when there is none.
-
-        '' and not None: this module is self-hosted, where an untyped None
-        return is the erased word 0, so the caller's `prov is None` test was
-        False for EVERY non-generator argument (`f(3)`) and the cross-call
-        generator contract retyped the callee's unannotated parameter to
-        `MojoGenerator *`."""
+        (typed `MojoGenerator *` in the caller), or None."""
         if isinstance(arg, IdentExpr):
             t = (self._inferred_var_types.get(caller_name, {}).get(arg.name)
                  or self._inferred_param_types.get(caller_name, {}).get(arg.name))
             if not gimple_ctypes.TypeLattice.is_generator(t):
-                return ''
+                return None
             fn = _fn_by_name.get(caller_name)
             if fn is not None:
                 p = _gmh_walk_gen_prov(self, fn.body, arg.name,
                                    self._param_generator_api.get(caller_name, {}))
                 if p is not None:
-                    return _as_str(p)
-            _pga_c = self._param_generator_api.get(caller_name, {})
-            if arg.name in _pga_c:
-                return _as_str(_pga_c[arg.name])
-            return ''
+                    return p
+            return self._param_generator_api.get(caller_name, {}).get(arg.name)
         if isinstance(arg, CallExpr) and isinstance(arg.func, IdentExpr):
             if arg.func.name in self._generator_api:
-                return _as_str(arg.func.name)
-            if arg.func.name in self._fn_returns_generator:
-                return _as_str(self._fn_returns_generator[arg.func.name])
-        return ''
+                return arg.func.name
+            return self._fn_returns_generator.get(arg.func.name)
+        return None
 
     # A function returns a generator when every value it returns is a call to
     # a generator, directly or through a function that already returns one:
@@ -25962,8 +25773,8 @@ def gen_module_impl(self, stmts: list):
                 for _i, _a in enumerate(_call.args):
                     if _i >= len(_pnames):
                         break
-                    prov: str = _arg_generator_prov(_cl_name, _a)
-                    if len(prov) == 0:
+                    prov = _arg_generator_prov(_cl_name, _a)
+                    if prov is None:
                         continue
                     _pobs = _param_gen_obs.setdefault(_callee, {})
                     _fmap = _pobs.setdefault(_pnames[_i], {})

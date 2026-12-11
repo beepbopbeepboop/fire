@@ -4108,23 +4108,6 @@ int64_t mojo_unbox_keep_none(int64_t v)
     return mojo_unbox_plain(v);
 }
 
-/* `mojo_unbox_keep_none` for a CALL argument read out of a kind-carrying
- * container. `mojo_unbox_plain`'s flattening is right for a plain local, but a
- * None or bool box is the only spelling that scrutineers of the value's KIND
- * can tell from the integer 0/1: `mojo_repr_boxed` spells them `None`/`True`/
- * `False`, and `mojo_word_is_none`/`mojo_word_is_bool` answer only for the
- * box. A direct literal argument already reaches the callee as that box (the
- * literal's own lowering boxes it), so keeping the two kinds here makes a
- * spread element (`f(*(None, False))`) and a local-tuple element (`f(*t)`)
- * print what the direct call prints. Every other kind flattens exactly as
- * before: an int slot is a bare word already, and a `char *`/container slot
- * must reach a plain-word parameter as its payload, not its box. */
-int64_t mojo_unbox_keep_none_bool(int64_t v)
-{
-    if (mojo_is_boxed(v) && ((MojoBox *)(intptr_t)v)->kind == 'b') return v;
-    return mojo_unbox_keep_none(v);
-}
-
 int mojo_word_is_none(int64_t v)
 {
     if (!mojo_is_boxed(v)) return 0;
@@ -18858,13 +18841,6 @@ MojoList *mojo_iter_boxed_list(int64_t v)
      * reached with the struct tag 2306964 and answered with the TypeError
      * below. */
     { MojoList *cm = mojo_class_members(v); if (cm) return cm; }
-    /* A list held in a TAGGED word (a kind-'l' box, see mojo_box_from_list) iterates
-     * the list it holds. mojo_isinstance_p and mojo_value_eq already unwrap this box
-     * to its list; without this arm `for x in v` over an untyped list-valued field
-     * (the compiled coro.py rewriter's `getattr(node, k, None)` loop) raised
-     * "object is not iterable" on a box that isinstance() had just called a list. */
-    if (mojo_is_boxed(v) && ((MojoBox *)(intptr_t)v)->kind == 'l')
-        return (MojoList *)(intptr_t)((MojoBox *)(intptr_t)v)->bits;
     /* A type-erased bytes value iterates its bytes as ints 0-255
      * (CPython), the same element source the statically-typed
      * `MojoBytes *` arm of `_materialize_as_list` uses. Before this arm,

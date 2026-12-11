@@ -183,22 +183,15 @@ def _call_has_star_spread(node) -> bool:
     at entry under lldb) and pass the three literals straight into the
     `(list, dict)` slots (seen on corpus params/20-style wrappers).
     """
-    # `node.args` read straight into a typed local: `getattr(node, 'args', None)
-    # or []` is an untyped chain whose result the compiled compiler iterated as
-    # a box, so a spread-free call still answered True here (params/30:
-    # `configure("a")` skipped `_pack_kwargs_slot_call`'s packing and was
-    # passed no `*extra` list).
-    _args: list = node.args
-    _found: bool = False
-    for _a in _args:
+    for _a in getattr(node, 'args', None) or []:
         if isinstance(_a, gimple_ctypes.UnaryOp):
-            _op: str = _as_str(_a.op)
+            _op = _as_str(_a.op)
             if _op == '*' or _op == '**':
-                _found = True
-    return _found
+                return True
+    return False
 
 
-def _callee_expected_params(gen, fname, fname_raw) -> list:
+def _callee_expected_params(gen, fname, fname_raw):
     """The C parameter types the callee `fname_raw` (emitted as `fname`)
     expects, or an empty list when nothing is known about it."""
     # EXACT-SYMBOL signature from the emitted record FIRST. The declaration
@@ -253,34 +246,7 @@ def _callee_expected_params(gen, fname, fname_raw) -> list:
         # C bootstrap), so padding with NULL below is exactly right,
         # not just "doesn't crash."
         expected_params = gen._KNOWN_SIGS[fname][1]
-    # One list of plain `str` ctypes whichever tier answered (the tiers return
-    # lists, a `_KNOWN_SIGS` tuple slot, or a cached shared list); the caller
-    # indexes it, including from a nested closure, so it must be a real
-    # `MojoList` -- an unannotated return was inferred `int64_t` and
-    # `_ptypes[_slot]` in `_bind_vararg_spread_call` dereferenced a box
-    # (SIGSEGV in `mojo_list_get_int`, params/30_kwargs_dict_collect).
-    _out: list = []
-    for _ep in expected_params:
-        _out.append(_as_str(_ep))
-    return _out
-
-
-def _callee_has_vararg(gen, primary, secondary, default: bool) -> bool:
-    """`gen._func_kwargs_has_vararg[primary]`, else `[secondary]`, else `default`.
-
-    Presence tests into typed locals instead of nested `.get(a, .get(b, d))`:
-    an untyped `.get()` result is a boxed word in the compiled compiler, which
-    lost the stored `True` and made every `*args, **kwargs` callee look
-    vararg-less (the `*extra` pack was never built, params/30)."""
-    _tbl: dict = gen._func_kwargs_has_vararg
-    _a: str = _as_str(primary)
-    _b: str = _as_str(secondary)
-    out: bool = default
-    if _a in _tbl:
-        out = _tbl[_a]
-    elif _b in _tbl:
-        out = _tbl[_b]
-    return out
+    return expected_params
 
 
 def _sole_local_def_params(gen, fname_raw: str):
@@ -529,8 +495,8 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
         _var_slot = gen._func_vararg_slot.get(fname_raw)
         if _var_slot is None:
             _var_slot = gen._func_vararg_slot.get(fname)
-        if _var_slot is None and _callee_has_vararg(
-                gen, fname_raw, fname, False):
+        if _var_slot is None and gen._func_kwargs_has_vararg.get(
+                fname_raw, gen._func_kwargs_has_vararg.get(fname, False)):
             _var_slot = kwslot - 1
     for _i in range(nparams):
         if pos_i >= len(pos_pairs):
@@ -2885,17 +2851,9 @@ _PY_BUILTIN_NAMES = frozenset(n for n in dir(_py_builtins) if not n.startswith('
 # Deliberately NOT `int64_t`: that is also the erased word for any value this
 # backend has no struct type for (a `Coord[...]`, a tuple), so `c.cast[.uint32]()`
 # on one would be read as an integer conversion and break it (test_coord).
-#
-# `__bf16` belongs here exactly as `__fp16` does: it is the scalar C type
-# `SIMD[DType.bfloat16, N]` erases to (`types._DTYPE_CTYPE`). Left out, the
-# `SIMD[DType.bfloat16, 2](1.5)` constructor fell through to the struct
-# constructor, which elaborated the stdlib SIMD struct for that instance;
-# its methods' `-> Self` returns resolve to `int64_t` and every float
-# intrinsic on them mis-typed (gcc: `invalid conversion in gimple call`, and
-# the module skipped with exit 0). See the bug doc named in the regression.
 _CAST_SCALAR_CTYPES = frozenset({
     '_Bool', 'int8_t', 'int16_t', 'int32_t', 'uint8_t', 'uint16_t',
-    'uint32_t', 'uint64_t', 'float', 'double', '__fp16', '__bf16'})
+    'uint32_t', 'uint64_t', 'float', 'double', '__fp16'})
 
 #: The C types a `bitcast[...]` / `SIMD[...](from_bits=)` target may name: the
 #: real float scalars. An integer target stays the int64_t word (the bits are
@@ -3638,12 +3596,8 @@ def _lc_sum_total(gen, at: str, av: str) -> tuple[str, str]:
     if gimple_ctypes.TypeLattice.is_double(_esum):
         acast = av if gimple_ctypes.TypeLattice.is_voidp(at) else gen._cast('void *', f"{av}")
         return 'double', gen._call_expr('double', 'mojo_sum_double', [('void *', acast)])
-    # `not _esum`, not `_esum is None`: `_elem_stored` answers None for an
-    # unrecorded element type, which self-hosted is the erased word 0 and
-    # never `is None` (so an untyped list took `mojo_sum` instead of
-    # `mojo_sum_word`). No recorded spelling is empty.
     if (gimple_ctypes.TypeLattice.is_word(_esum)
-            or not _esum
+            or _esum is None
             or gen._word_has_slot_kinds(_as_str(av))):
         # An element kind that is a run-time fact (an untyped `list` parameter,
         # a mixed literal): add each slot by its OWN kind. A double slot summed
@@ -5817,7 +5771,9 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
             else:
                 _cw = gen._to_int64(_cat, _cav)
             gen._void_call('mojo_chain_extend', [('MojoList *', _ch), ('int64_t', _cw)])
-        ginf.mark_runtime_kinded_container(gen, _ch)
+        gen._struct_slot_kinds[_ch] = ginf._RuntimeKinded(['int', 'str'])
+        gen._word_mark_slot_kinds(_ch)
+        gen._word_mark_runtime_kinded(_ch)
         return 'MojoList *', _ch
     # `type.__new__(type, name, bases, ns)` is `type(name, bases, ns)` spelled through the
     # metaclass slot (what `EnumType.__new__` writes as `type.__new__(metacls, ..)`). Only the
@@ -5874,7 +5830,9 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         _nl = _nv if gimple_ctypes.TypeLattice.is_list(_nt) else gen._materialize_as_list(_nt, _nv)
         _res = gen._call_expr('MojoList *', 'mojo_fnmatch_filter',
                               [('MojoList *', _nl), ('int64_t', gen._to_int64(_pt, _pv))])
-        ginf.mark_runtime_kinded_container(gen, _res)
+        gen._struct_slot_kinds[_res] = ginf._RuntimeKinded(['int', 'str'])
+        gen._word_mark_slot_kinds(_res)
+        gen._word_mark_runtime_kinded(_res)
         return 'MojoList *', _res
     _dev = _lower_device_launch(gen, node)
     if _dev:
@@ -9263,7 +9221,9 @@ def _build_per_element_list(gen, fn_expr, it_val: str, elem: str | None,
                 gen._void_call('mojo_list_append_word',
                                [('MojoList *', res),
                                 ('int64_t', gen._cname(_vars[0]))])
-                ginf.mark_runtime_kinded_container(gen, res)
+                gen._struct_slot_kinds[res] = ginf._RuntimeKinded(['int', 'str'])
+                gen._word_mark_slot_kinds(res)
+                gen._word_mark_runtime_kinded(res)
             else:
                 gen._void_call('mojo_list_append_int',
                                [('MojoList *', res), ('int64_t', gen._cname(_vars[0]))])
@@ -13335,7 +13295,7 @@ def _truthy_call(e):
         args=[e], kwargs=[], line=getattr(e, 'line', 0), col=getattr(e, 'col', 0))
 
 
-def lower_call_arg_pairs(gen, args: list) -> tuple:
+def lower_call_args(gen, args: list) -> list:
     """Lower a call's positional arguments, expanding `*x` when `x` is a
     tuple of statically known ARITY into that many positional pairs.
 
@@ -13349,17 +13309,8 @@ def lower_call_arg_pairs(gen, args: list) -> tuple:
     multi-value return re-keyed onto its call result), and each slot is read
     with its own type (`_tuple_elem_value`). A spread of unknown arity keeps
     the old single-pair shape, which `_expand_sole_spread_into_fixed_slots`
-    and the vararg packing still handle.
-
-    Returns `(pairs, kinds)`, `kinds` parallel to `pairs`: `'pos'` a written
-    positional argument, `'elem'` one element of a spread whose arity was
-    known (already positional: the spread is gone), `'star'` a spread passed
-    as its whole container (unknown arity, the packer's job), `'dstar'` the
-    `**` keyword source. The binder and packer read the kinds instead of
-    re-deriving the spread shape from the source nodes, because the pairs are
-    no longer 1:1 with them once a spread is expanded."""
+    and the vararg packing still handle."""
     out: list = []
-    kinds: list = []
     for a in args:
         if isinstance(a, gimple_ctypes.UnaryOp) and _as_str(a.op) == '*':
             # A Mojo pointer DEREFERENCE (`f(*p)`) is `_lower_UnaryOp`'s, not a
@@ -13373,7 +13324,6 @@ def lower_call_arg_pairs(gen, args: list) -> tuple:
             if (gimple_ctypes.TypeLattice.ends_in_star(_qt) and not (gimple_ctypes.TypeLattice.is_voidp(_qt) or gimple_ctypes.TypeLattice.is_list(_qt) or gimple_ctypes.TypeLattice.is_cstr(_qt) or gimple_ctypes.TypeLattice.is_dict(_qt) or gimple_ctypes.TypeLattice.is_generator(_qt) or gimple_ctypes.TypeLattice.is_set(_qt))):
                 _lt, _lv = gen.lower_expr(a)
                 out.append(_box_escaping_dict_slot_read(gen, a, _lt, _lv))
-                kinds.append('pos')
                 continue
             _st, _sv = gen.lower_expr(a.operand)
             if gimple_ctypes.TypeLattice.is_generator(_as_str(_st)):
@@ -13388,7 +13338,6 @@ def lower_call_arg_pairs(gen, args: list) -> tuple:
                 for _i in range(len(_slots)):
                     _et, _ev = gen._tuple_elem_value(_st, _sv, _i)
                     out.append(_box_escaping_dict_slot_read(gen, None, _et, _ev))
-                    kinds.append('elem')
                 continue
             # A LIST/TUPLE LITERAL of statically known length is the same
             # evidence as a tuple with recorded slots: `f(*[1, 2])` passes the
@@ -13407,43 +13356,15 @@ def lower_call_arg_pairs(gen, args: list) -> tuple:
                     out.append(_note_literal_arg_node(
                         gen, _el,
                         _box_escaping_dict_slot_read(gen, _el, _lt2, _lv2)))
-                    kinds.append('elem')
                 continue
             # Unknown arity: the single pass-through pair the spread path
             # expects, built from the operand already lowered rather than
             # lowering it a second time.
             out.append((_st, _sv))
-            kinds.append('star')
             continue
         _lt, _lv = gen.lower_expr(a)
         out.append(_note_literal_arg_node(
             gen, a, _box_escaping_dict_slot_read(gen, a, _lt, _lv)))
-        _is_dstar = isinstance(a, gimple_ctypes.UnaryOp) and _as_str(a.op) == '**'
-        kinds.append('dstar' if _is_dstar else 'pos')
-    return out, kinds
-
-
-def lower_call_args(gen, args: list) -> list:
-    """The argument pairs of `lower_call_arg_pairs`, without the kinds, for
-    callers that only need the lowered values (a method's argument builder)."""
-    return lower_call_arg_pairs(gen, args)[0]
-
-
-def _source_arg_kinds(args, arg_pairs):
-    """The `arg_kinds` of pairs that were lowered 1:1 with `args` (a `**`
-    keyword-source dict-spread path): each `*` is a container, each `**` the
-    keyword source, everything else a positional. None when the counts
-    differ, which tells the expander to leave the pairs alone."""
-    if len(args) != len(arg_pairs):
-        return None
-    out: list = []
-    for _a in args:
-        if isinstance(_a, gimple_ctypes.UnaryOp) and _as_str(_a.op) == '**':
-            out.append('dstar')
-        elif isinstance(_a, gimple_ctypes.UnaryOp) and _as_str(_a.op) == '*':
-            out.append('star')
-        else:
-            out.append('pos')
     return out
 
 
@@ -13486,8 +13407,7 @@ def _has_spread_of(node: gimple_ctypes.CallExpr, op: str) -> bool:
     return False
 
 
-def _bind_star_callee_spread(gen, node: CallExpr, fname, fname_raw, arg_pairs: list, expected_params: list,
-                             arg_kinds: list):
+def _bind_star_callee_spread(gen, node: CallExpr, fname, fname_raw, arg_pairs: list, expected_params: list):
     """The one caller-side binder for a spread call to a callee that declares a
     `*args` slot (with or without `**kwargs`): `_bind_spread_vararg_call` over
     the callee's C-slot layout. Returns the completed `arg_pairs`, or None when
@@ -13500,18 +13420,15 @@ def _bind_star_callee_spread(gen, node: CallExpr, fname, fname_raw, arg_pairs: l
     if _kwslot_x is None:
         _kwslot_x = gen._func_kwargs_slot.get(fname_raw, -1)
     _layout_n = _kwslot_x + 1 if _kwslot_x >= 0 else len(expected_params)
-    _layout_x = _callee_slot_layout(gen, fname_raw, _layout_n)
-    _star_slot_x: int = _layout_x[1]
-    if _star_slot_x < 0:
+    _slot_names_x, _star_slot_x = _callee_slot_layout(gen, fname_raw, _layout_n)
+    if _slot_names_x is None or _star_slot_x < 0:
         return None
-    _slot_names_x: list = _layout_x[0]
     return _bind_spread_vararg_call(gen, fname, fname_raw, node, arg_pairs,
-                                    _kwslot_x, _slot_names_x, _star_slot_x,
-                                    arg_kinds)
+                                    _kwslot_x, _slot_names_x, _star_slot_x)
 
 
 def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fname, fname_raw,
-                                          arg_pairs: list, expected_params: list, arg_kinds):
+                                          arg_pairs: list, expected_params: list):
     """`f(*iterable)` against a callee with KNOWN, FIXED positional params
     (no `*args`/`**kwargs` of its own — those forwarding shapes are
     deliberately excluded below): real Python unpacks the iterable's
@@ -13553,17 +13470,11 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
     Shared by `_lower_named_call` (value-consuming call sites) and
     _gen_stmt_ExprStmt's statement-level twin (bare, value-discarding
     calls — which never reach _lower_named_call at all)."""
-    # `arg_kinds` (see `lower_call_arg_pairs`) says which pairs are a `*`
-    # container still to be spread, which are already-expanded positional
-    # values, and which is the `**` keyword source. None when the caller has
-    # no kinds for these pairs: nothing can be read out of them safely.
-    if arg_kinds is None or len(arg_kinds) != len(arg_pairs):
-        return arg_pairs
     _nargs = len(node.args)
     # A spread against a callee that declares `*args` is bound by name HERE,
     # before the exits below. Two of them would otherwise decline it: a `**`
-    # spread lowers to ONE pair, which an arity-equality exit read as nothing
-    # to bind (so it returned the call untouched); and the `'...'` packing sentinel that such a callee carries in
+    # spread lowers to ONE pair, so `len(arg_pairs) == _nargs` returns the call
+    # untouched; and the `'...'` packing sentinel that such a callee carries in
     # `expected_params` returns it untouched in the late dispatch. So
     # `g("a", **{"verbose": True})` and `g("a", *[])` against `def g(name,
     # retries=3, *extra, verbose=False)` handed the dict / nothing to `retries`.
@@ -13574,12 +13485,13 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
             and not getattr(node, 'kwargs', None)
             and expected_params
             and (_has_spread_of(node, '*') or _has_spread_of(node, '**'))):
-        _bound_d = _bind_star_callee_spread(gen, node, fname, fname_raw, arg_pairs, expected_params, arg_kinds)
+        _bound_d = _bind_star_callee_spread(gen, node, fname, fname_raw, arg_pairs, expected_params)
         if _bound_d is not None:
             return _bound_d
     if not (_nargs >= 1
             and not getattr(node, 'kwargs', None)
-            and expected_params):
+            and expected_params
+            and len(arg_pairs) == _nargs):
         return arg_pairs
     # An explicit loop, not `any(<generator>)`: the compiled compiler has no
     # generators, the `any` answered False there, and a `*parts` forward to a
@@ -13588,11 +13500,13 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
         _eps = _as_str(_ep)
         if '...' in _eps:
             return arg_pairs
-    # A spread whose arity was known is ALREADY expanded into positional
-    # pairs (`'elem'`), so only an unknown-arity container (`'star'`) or a
-    # `**` keyword source is left to pack or bind here.
-    _has_star = 'star' in arg_kinds
-    _has_dstar = 'dstar' in arg_kinds
+    _has_star = False
+    _has_dstar = False
+    for _ea in node.args:
+        if isinstance(_ea, gimple_ctypes.UnaryOp) and _ea.op == '*':
+            _has_star = True
+        elif isinstance(_ea, gimple_ctypes.UnaryOp) and _ea.op == '**':
+            _has_dstar = True
     if not (_has_star or _has_dstar):
         return arg_pairs
     # A callee that itself declares `*args` and/or `**kwargs` needs the
@@ -13602,7 +13516,7 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
     # express either (it bails on a `MojoList *`/`MojoDict *` parameter), so
     # `configure("g", *[9, 8], **{"x": 1})` passed the whole list as the
     # first fixed slot (params/30).
-    _bound_x = _bind_star_callee_spread(gen, node, fname, fname_raw, arg_pairs, expected_params, arg_kinds)
+    _bound_x = _bind_star_callee_spread(gen, node, fname, fname_raw, arg_pairs, expected_params)
     if _bound_x is not None:
         return _bound_x
     for _ep in expected_params:
@@ -13629,22 +13543,25 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
     # for a call with no `**` spread and subscripted the absent pair, funcs/28
     # `add3(*args)` -> "object is not subscriptable").
     _has_kwp = False
-    for _ai in range(len(arg_kinds)):
-        if arg_kinds[_ai] == 'dstar':
+    for _ai in range(_nargs):
+        _an = node.args[_ai]
+        if isinstance(_an, gimple_ctypes.UnaryOp) and _an.op == '**':
             _dstar_at = _ai
-            _kwp = arg_pairs[_ai]
-            _has_kwp = True
+            if _ai < len(arg_pairs):
+                _kwp = arg_pairs[_ai]
+                _has_kwp = True
     _kwnames = None
     if _has_kwp:
         _kwnames, _ = _callee_slot_layout(gen, fname_raw, len(expected_params))
         if not _kwnames or not gimple_ctypes.TypeLattice.is_dict(_as_str(_kwp[0])):
             return arg_pairs
-    for _ai in range(len(arg_kinds)):
+    for _ai in range(_nargs):
         if _ai == _dstar_at:
             continue
+        _an = node.args[_ai]
         _at = _as_str(arg_pairs[_ai][0])
         _av = _as_str(arg_pairs[_ai][1])
-        if arg_kinds[_ai] == 'star':
+        if isinstance(_an, gimple_ctypes.UnaryOp) and _an.op == '*':
             _w = _av if gimple_ctypes.TypeLattice.is_word(_at) else gen._cast('int64_t', f"{_av}")
             if gimple_ctypes.TypeLattice.is_word(_at):
                 # A word of unknown kind (a tuple read out of a list of
@@ -13653,7 +13570,7 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
                 _w = _as_str(gen._materialize_as_list('int64_t', _w))
             gen._rt_void('mojo_args_extend_word', [_lst_v, f"{_w}"])
         else:
-            _append_vararg_element(gen, _lst_v, _at, _av)
+            _append_vararg_element(gen, _lst_v, _at, _av, _an)
     _dflts = _pdefs_for(gen, fname, fname_raw)
     _first_dflt = len(expected_params) - len(_dflts)
     _expanded: list = []
@@ -13977,7 +13894,7 @@ def _bind_vararg_spread_call(gen, node: CallExpr, fname, fname_raw, arg_pairs: l
         _names = _pnames_tbl[_as_str(fname)]
     elif _as_str(fname_raw) in _pnames_tbl:
         _names = _pnames_tbl[_as_str(fname_raw)]
-    _ptypes: list = _callee_expected_params(gen, fname, fname_raw)
+    _ptypes = _callee_expected_params(gen, fname, fname_raw)
     _dflts = {}
     _pdefs_tbl: dict = gen._func_param_defaults
     _pdefs_key: str = ''
@@ -14094,7 +14011,7 @@ def _pack_vararg_kinds(gen, lst: str, kinds: str) -> None:
 
 
 def _pack_vararg_trailing_params(gen, fname, fname_raw, arg_pairs, kwarg_dict,
-                                  call_has_spread: bool = False):
+                                  call_has_spread=False):
     """Shared by `_lower_named_call` (value-consuming call sites) and
     `_gen_stmt_ExprStmt` (bare, value-discarding statement call sites —
     see that function's own duplicated general-call-building path for
@@ -14166,14 +14083,8 @@ def _pack_vararg_trailing_params(gen, fname, fname_raw, arg_pairs, kwarg_dict,
     # alignment `_fill_named_slots_before_kwargs` binds by). Used only when it
     # agrees with the signature's sentinel; otherwise the positional reading
     # below stays as it was.
-    # Indexed reads, not a tuple unpack (the compiled compiler boxes an untyped
-    # unpack's names); a found `*args` slot means the names are known.
-    _layout2 = _callee_slot_layout(gen, fname_raw, len(_vararg_ptypes))
-    _star_slot: int = _layout2[1]
-    _by_name: bool = _star_slot >= 0 and _star_slot == _sentinel_idx
-    _slot_names: list = []
-    if _by_name:
-        _slot_names = _layout2[0]
+    _slot_names, _star_slot = _callee_slot_layout(gen, fname_raw, len(_vararg_ptypes))
+    _by_name = _slot_names is not None and _star_slot == _sentinel_idx
     if _by_name and len(arg_pairs) < _n_fixed2:
         # Fewer positionals than fixed parameters: each omitted one is bound
         # by its keyword if the call names it, else by its own default. Done
@@ -14466,7 +14377,7 @@ def _callee_slot_layout(gen, fname_raw: str, n_expected: int):
 
 
 def _fill_named_slots_before_kwargs(gen, fname, fname_raw, fixed_pairs: list,
-                                    n_fixed: int, kwarg_dict: dict, names: list = []):
+                                    n_fixed: int, kwarg_dict: dict, names: list = None):
     """Bind the named parameters `len(fixed_pairs) .. n_fixed-1` of a callee
     that also takes `**kwargs`: from the call's keyword of that name, else
     from the parameter's default. Returns a `_NamedSlotFill`, or None when the
@@ -14475,16 +14386,9 @@ def _fill_named_slots_before_kwargs(gen, fname, fname_raw, fixed_pairs: list,
 
     `names` are the C-slot-aligned parameter names when the caller already
     has them (`_callee_slot_layout`), else `_func_param_names`."""
-    # Presence tests into a typed local: an untyped `.get(a) or .get(b) or []`
-    # stops at the truthy miss box in the compiled compiler.
-    _names: list = []
-    _pn_tbl: dict = gen._func_param_names
-    if len(names) > 0:
-        _names = names
-    elif _as_str(fname_raw) in _pn_tbl:
-        _names = _pn_tbl[_as_str(fname_raw)]
-    elif _as_str(fname) in _pn_tbl:
-        _names = _pn_tbl[_as_str(fname)]
+    _names = names if names is not None else (
+        gen._func_param_names.get(fname_raw)
+        or gen._func_param_names.get(fname) or [])
     _ptypes = _callee_expected_params(gen, fname, fname_raw)
     if len(_names) < n_fixed:
         return None
@@ -14587,7 +14491,7 @@ def _kwonly_slot_from_dict_or_default(gen, ptype: str, pn: str, kwv, dflt):
 
 def _bind_spread_vararg_call(gen, fname, fname_raw, node: CallExpr, arg_pairs: list,
                              kwslot: int, slot_names: list, star_slot: int,
-                             arg_kinds: list, kwarg_exprs=None):
+                             kwarg_exprs=None):
     """`f(..., *xs, **kw)` against a callee that declares `*args` and/or
     `**kwargs`, bound to its own C slots; returns the new `arg_pairs` (with
     the trailing `**kwargs` dict last), or None when the shape is not one
@@ -14616,29 +14520,23 @@ def _bind_spread_vararg_call(gen, fname, fname_raw, node: CallExpr, arg_pairs: l
     _ptypes: list = _ptypes_raw
     if len(_ptypes) != len(slot_names):
         return None
-    # Locate the `**` spread among the lowered pairs (`arg_kinds` marks it).
-    # Its pair is the keyword source; every other pair contributes to the
-    # positional pack, and a `*` container is spread into it.
-    # The `**` mapping is held as TYPED strings plus an explicit 0/1 flag, never
-    # as an untyped pair tested with `is not None`: a call with no `**` spread
-    # left the untyped None as the erased word 0, the compiled compiler's
-    # `is not None` answered True, and the `_kw_pair[0]` subscript it guarded
-    # raised "object is not subscriptable" in mojo_word_subscript.
-    _has_kw: int = 0
-    _kw_t: str = ''
-    _kwv: str = ''
-    _dstar_idx: int = -1
-    for _ai in range(len(arg_kinds)):
-        if arg_kinds[_ai] == 'dstar':
+    _nargs: list = node.args
+    # Locate the `**` spread among the lowered pairs (the parser keeps it in
+    # `node.args` as a `**` UnaryOp, and arg_pairs is 1:1 with node.args
+    # here). Its pair is the keyword source; every other pair contributes to
+    # the positional pack.
+    _kw_pair = None
+    _dstar_idx = -1
+    for _ai in range(len(_nargs)):
+        _an = _nargs[_ai]
+        if isinstance(_an, gimple_ctypes.UnaryOp) and _as_str(_an.op) == '**':
             if _dstar_idx >= 0 or _ai >= len(arg_pairs):
                 return None
             _dstar_idx = _ai
-            _kp: list = arg_pairs[_ai]
-            _kw_t = _as_str(_kp[0])
-            _kwv = _as_str(_kp[1])
-            _has_kw = 1
-    if _has_kw == 1 and not gimple_ctypes.TypeLattice.is_dict(_kw_t):
+            _kw_pair = arg_pairs[_ai]
+    if _kw_pair is not None and not gimple_ctypes.TypeLattice.is_dict(_as_str(_kw_pair[0])):
         return None
+    _kwv = _as_str(_kw_pair[1]) if _kw_pair is not None else ''
     _lst = gen._rt_call('MojoList *', 'mojo_list_new', [])
     _kind_bytes = []
     for _ai in range(len(arg_pairs)):
@@ -14647,23 +14545,18 @@ def _bind_spread_vararg_call(gen, fname, fname_raw, node: CallExpr, arg_pairs: l
         _apr: list = arg_pairs[_ai]
         _at = _as_str(_apr[0])
         _av = _as_str(_apr[1])
-        if arg_kinds[_ai] == 'star':
+        _an = _nargs[_ai]
+        if isinstance(_an, gimple_ctypes.UnaryOp) and _as_str(_an.op) == '*':
             _w = _av if gimple_ctypes.TypeLattice.is_word(_at) else gen._cast('int64_t', f"{_av}")
             if gimple_ctypes.TypeLattice.is_word(_at):
                 _w = gen._materialize_as_list('int64_t', _w)
             gen._rt_void('mojo_args_extend_word', [_lst, f"{_w}"])
             continue
-        # The literal `None`/`False` kinds are recorded by `lower_call_arg_
-        # pairs` (`_note_literal_arg_node`), keyed by the pair's temp, so the
-        # element needs no source node here.
-        # The kind it returns is the slot's real record: 'b' for a bool
-        # literal and 'n' for None, which the C type alone (`_Bool`/word)
-        # cannot give. Recording `_vararg_elem_kind(_at)` here stored 'i' for
-        # a boxed `True` element and the kinds row read it back as an int.
-        _kind_bytes.append(_append_vararg_element(gen, _lst, _at, _av))
+        _append_vararg_element(gen, _lst, _at, _av, _an)
+        _kind_bytes.append(_vararg_elem_kind(_at))
     if _kind_bytes:
         _pack_vararg_kinds(gen, _lst, ''.join(_kind_bytes))
-    _dflt_by_name: dict = {}
+    _dflt_by_name = {}
     for _dp in _pdefs_for(gen, fname, fname_raw):
         if isinstance(_dp, tuple) and len(_dp) == 2:
             _dflt_by_name[_as_str(_dp[0])] = _dp[1]
@@ -14712,7 +14605,7 @@ def _bind_spread_vararg_call(gen, fname, fname_raw, node: CallExpr, arg_pairs: l
                           else f"{_raw}"))
         gen._goto(_bb_done)
         gen._emit_label(_bb_kw)
-        if _has_kw == 1 and _pn in _dflt_by_name:
+        if _kw_pair is not None and _pn in _dflt_by_name:
             _has = gen._rt_call('int', 'mojo_dict_contains',
                                 [_kwv, gen._intern_string(_pn)])
             gen._cond_goto(f"{_has} != 0", _bb_read, _bb_dflt)
@@ -14752,15 +14645,15 @@ def _bind_spread_vararg_call(gen, fname, fname_raw, node: CallExpr, arg_pairs: l
             if _pn not in _dflt_by_name:
                 return None
             _trailing.append(_kwonly_slot_from_dict_or_default(
-                gen, _ptype, _pn, _kwv if _has_kw == 1 else None, _dflt_by_name[_pn]))
+                gen, _ptype, _pn, _kwv if _kw_pair is not None else None, _dflt_by_name[_pn]))
     if not _has_kwdict:
         return _expanded + _trailing
-    if _has_kw == 1:
-        return _expanded + _trailing + [(_kw_t, _kwv)]
-    return _expanded + _trailing + [('MojoDict *', gen._pack_kwargs_dict({}, kwarg_exprs))]
+    _dict_pair = _kw_pair if _kw_pair is not None else (
+        'MojoDict *', gen._pack_kwargs_dict({}, kwarg_exprs))
+    return _expanded + _trailing + [_dict_pair]
 
 def _pack_kwargs_slot_call(gen, fname, fname_raw, arg_pairs, kwarg_dict,
-                           call_has_spread: bool = False, kwarg_exprs=None):
+                           call_has_spread=False, kwarg_exprs=None):
     """Pack a call's LITERAL keyword arguments into the callee's own `**kwargs`
     slot (a real `MojoDict *`), and its surplus positionals into the `*args`
     list when it has one. A no-op unless `_func_kwargs_slot` records a
@@ -14812,28 +14705,18 @@ def _pack_kwargs_slot_call(gen, fname, fname_raw, arg_pairs, kwarg_dict,
         # together at the exact same registration site — this fallback
         # only matters for some other, not-yet-audited path that might
         # populate `_func_kwargs_slot` without its sibling.
-        _has_vararg: bool = _callee_has_vararg(gen, fname, fname_raw, True)
+        _has_vararg = gen._func_kwargs_has_vararg.get(
+            fname, gen._func_kwargs_has_vararg.get(fname_raw, True))
         # The C-slot layout, when the definition is in this compile. It names
         # slot 2 of `def configure(name, retries=3, *extra, verbose=False,
         # **options)` as the `*args` list and slot 3 as `verbose`, which is
         # what lets the fill/default/trailing steps below put each value in
         # ITS OWN slot. See `_callee_slot_layout` for the measured swap this
         # prevents (params/30).
-        # Indexed reads into typed locals, not a tuple unpack: the compiled
-        # compiler boxes the names of an untyped unpack, so `_star_slot >= 0`
-        # read a tagged word and the `*args` slot was never found.
-        _slot_names: list = []
-        _have_names: bool = False
-        _star_slot: int = -1
+        _slot_names, _star_slot = (None, -1)
         if _has_vararg:
-            _layout = _callee_slot_layout(
+            _slot_names, _star_slot = _callee_slot_layout(
                 gen, fname_raw, _kwslot_for_pack + 1)
-            _star_slot = _layout[1]
-            # A layout is known exactly when it found the `*args` slot (this
-            # branch only runs for a callee that declares one).
-            if _star_slot >= 0:
-                _slot_names = _layout[0]
-                _have_names = True
         # `_n_fixed` is the number of parameters BEFORE the `*args` slot. The
         # old arithmetic (`kwslot - 1`) also counted every keyword-only
         # parameter that sits BETWEEN `*args` and `**kwargs`, so for
@@ -14853,14 +14736,9 @@ def _pack_kwargs_slot_call(gen, fname, fname_raw, arg_pairs, kwarg_dict,
         # the `**kw` slot (`def outer(items, groups=5, **kw)` called as
         # `outer(x, group=7)` received `kw == 5` and crashed on first use).
         if len(_fixed_pairs) < _n_fixed:
-            if _have_names:
-                _fill = _fill_named_slots_before_kwargs(
-                    gen, fname, fname_raw, _fixed_pairs, _n_fixed,
-                    kwarg_dict, _slot_names)
-            else:
-                _fill = _fill_named_slots_before_kwargs(
-                    gen, fname, fname_raw, _fixed_pairs, _n_fixed,
-                    kwarg_dict)
+            _fill = _fill_named_slots_before_kwargs(
+                gen, fname, fname_raw, _fixed_pairs, _n_fixed, kwarg_dict,
+                _slot_names)
             if _fill is not None:
                 _fixed_pairs = _fill.slot_pairs
                 kwarg_dict = _fill.left_kwargs
@@ -14872,7 +14750,7 @@ def _pack_kwargs_slot_call(gen, fname, fname_raw, arg_pairs, kwarg_dict,
         # the call had one argument too many and the wrong ones).
         _trailing_pairs = []
         _trailing_left = {}
-        if _star_slot >= 0 and _have_names:
+        if _star_slot >= 0 and _slot_names is not None:
             _tptypes = _callee_expected_params(gen, fname, fname_raw)
             _tdflt = {}
             for _td in _pdefs_for(gen, fname, fname_raw):
@@ -16325,11 +16203,7 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
         _over_sym = _sole_local_def_symbol(gen, fname_raw)
     # The arguments lowered early for the argument-typed choice below; reused by the
     # call's own argument lowering so no argument is lowered twice.
-    # An explicit flag and typed lists, not `None` + `is not None` + a tuple unpack: the
-    # erased None and the unpacked names are the compiled compiler's known failure shapes.
-    _has_pre: int = 0
-    _pre_args: list = []
-    _pre_kinds: list = []
+    _pre_args = None
     if _over_sym is None:
         _over_sym = _imported_overload_call_symbol(gen, fname_raw, node)
         # Several arity matches: the overload is the one whose parameter C types are
@@ -16340,10 +16214,7 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
         if (_over_sym is None and _imported_overload_set(gen, fname_raw) is not None
                 and not _call_has_double_star_spread(node)
                 and ginf._erasure_free_context(gen)):
-            _lcap = lower_call_arg_pairs(gen, node.args)
-            _pre_args = _lcap[0]
-            _pre_kinds = _lcap[1]
-            _has_pre = 1
+            _pre_args = lower_call_args(gen, node.args)
             _over_sym = _imported_overload_call_symbol(
                 gen, fname_raw, node, [_t for _t, _v in _pre_args])
     if _over_sym:
@@ -16578,14 +16449,10 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
             kwslot=_sb_kwslot, for_generator_start=False)
     if _spread_bound is not None:
         arg_pairs = _spread_bound
-        arg_kinds = _source_arg_kinds(node.args, arg_pairs)
-    elif _has_pre == 1:
+    elif _pre_args is not None:
         arg_pairs = _pre_args
-        arg_kinds = _pre_kinds
     else:
-        _lcap2 = lower_call_arg_pairs(gen, _args)
-        arg_pairs = _lcap2[0]
-        arg_kinds = _lcap2[1]
+        arg_pairs = lower_call_args(gen, _args)
     # CPython's own argument-binding errors, for the shapes whose arity is a
     # compile-time fact (funcs/29). AFTER the arguments are lowered, because
     # Python evaluates them before it binds. See
@@ -16689,10 +16556,7 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     # FunctionDef registration pass), so this never fires for struct
     # methods (a separate call-lowering path, out of scope here) or
     # unresolved/imported names with no recorded signature.
-    # Annotated `bool`: the later `= False` rebinds were boxed words (a boxed
-    # False is a nonzero word), so `not call_has_spread` read False for every
-    # call and `_pack_kwargs_slot_call` skipped its `*args`/`**kwargs` packing.
-    _call_has_spread: bool = _call_has_star_spread(node)
+    _call_has_spread = _call_has_star_spread(node)
     if _spread_bound is not None:
         _call_has_spread = False
     else:
@@ -16750,7 +16614,7 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     # `f(*iterable)` unpacking against a fixed-arity callee — shared with
     # _gen_stmt_ExprStmt's statement-level twin path (see that site).
     arg_pairs = gen._expand_sole_spread_into_fixed_slots(
-        node, fname, fname_raw, arg_pairs, expected_params, arg_kinds)
+        node, fname, fname_raw, arg_pairs, expected_params)
 
     if len(expected_params) > 0 and len(arg_pairs) < len(expected_params):
         _arm_r = _lnc_pad_args(gen, fname_raw, node, _call_has_spread, arg_pairs, expected_params, fname, kwarg_dict)
@@ -17103,8 +16967,7 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
             # of an `and`/`or` argument -- whose arg_pairs hold the joined
             # bool temp, never credited fresh -- cannot free a value the
             # rewrite selected as its result.
-            _bt0 = _as_str(arg_pairs[0][0])
-            _bv0 = _as_str(arg_pairs[0][1])
+            _bt0, _bv0 = arg_pairs[0]
             ginf.free_fresh_read_operand(
                 gen, node.args[0] if node.args else None, _bt0, _bv0)
             return _arm_r
@@ -17175,7 +17038,9 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
         gen._tuple_slot_types[t] = gen._return_slot_types[fname_raw]
     if fname_raw in getattr(gen, '_return_runtime_kinded', ()):
         # the callee returns a list that carries its own per-slot kinds
-        ginf.mark_runtime_kinded_container(gen, t)
+        gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
+        gen._word_mark_slot_kinds(t)
+        gen._word_mark_runtime_kinded(t)
     if fname_raw in gen._return_elem_types:
         # Annotated `-> tuple[...]` functions resolve to boxed int64_t (see
         # _mojo_type), so unlike the MojoList*-typed case above the elem
@@ -18773,11 +18638,7 @@ def _lower_subscript(gen, node: gimple_ctypes.SubscriptExpr) -> tuple[str, str]:
     # its obj with `d` made the key pointer arithmetic on the dict
     # (bug:gate-native-dumpfull-part12). The key then lowers below as an
     # ordinary expression, like `d[k]` or `d[s.upper()]`.
-    # Truthiness, not `obj is None`: an absent AST child is the erased word 0 in the
-    # self-hosted compiler, which `is None` never matches, so every plain slice
-    # `xs[2:4]` skipped this arm and was lowered as a scalar index (the
-    # `unknown expr NoneType` + `0 + 2` the compiled binary emitted for it).
-    if isinstance(node.index, gimple_ctypes.SliceExpr) and not node.index.obj:
+    if isinstance(node.index, gimple_ctypes.SliceExpr) and node.index.obj is None:
         node.index.obj = node.obj
         _walk_ast_invalidate(node.index)
         return gen._lower_slice(node.index)
@@ -19186,10 +19047,8 @@ def _slice_slot_kinds(gen, ov: str, node, t: str) -> None:
     # sentinel 0 (`_RuntimeKinded` lowers to it), so `list(src)` below would
     # fail on it. A runtime-kinded row has no static slots to slice.
     if gen._word_is_runtime_kinded(ov) or isinstance(src, ginf._RuntimeKinded):
-        # The slice keeps the source's runtime kinds row, and the caller has
-        # already marked `t` slot-kinded (see `_lower_slice`), so the helper's
-        # marks are the ones already true of this value.
-        ginf.mark_runtime_kinded_container(gen, t)
+        gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
+        gen._word_mark_runtime_kinded(t)
         return
     bounds = []
     for part in (node.start, node.stop, node.step):
@@ -19198,11 +19057,13 @@ def _slice_slot_kinds(gen, ov: str, node, t: str) -> None:
         elif isinstance(part, gimple_ctypes.IntLiteral):
             bounds.append(part.value)
         else:
-            ginf.mark_runtime_kinded_container(gen, t)
+            gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
+            gen._word_mark_runtime_kinded(t)
             return
     if bounds[2] == 0:
         # A zero step is a run-time error; the runtime reports it.
-        ginf.mark_runtime_kinded_container(gen, t)
+        gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
+        gen._word_mark_runtime_kinded(t)
         return
     gen._struct_slot_kinds[t] = list(src)[slice(*bounds)]
 

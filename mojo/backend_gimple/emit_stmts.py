@@ -1373,19 +1373,6 @@ def _note_global_store_types(gen, tname: str, vtype: str, v: str,
                 gen._nested_elem_types[tname] = gen._nested_elem_types[v]
     if v in gen._actual_types:
         gen._actual_types[tname] = gen._actual_types[v]
-    # ...and a TUPLE value's per-slot record. A module-level `t = ({...}, 3)`
-    # is lowered as a tuple temp `v`, and the global's field is then a boxed
-    # word; without this carry the name has no slot kinds, so `a, b = t`,
-    # `t[0]` and `f(*t)` read the dict slot as a plain word and print its
-    # ADDRESS (or pack it wrongly). The store REPLACES the global's value, so
-    # a store whose value carries no record must clear the name's old one
-    # rather than leave the previous tuple's slots describing this value.
-    # Same rule the read-back arm in `_lower_IdentExpr` follows.
-    for _tbl in (gen._tuple_slot_types, gen._tuple_slot_tagged):
-        if v in _tbl:
-            _tbl[tname] = _tbl[v]
-        else:
-            _tbl.pop(tname, None)
     # …and the container KIND itself, which the two arms above do not cover
     # because they are about the value's ELEMENT / VALUE type and a `|` result
     # may have neither: `_dict_union_val_type` propagates only an AGREEMENT
@@ -2006,15 +1993,6 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                 # of reading pointers as int64_t decimals.
                 et, ev = gen._tuple_elem_value(vtype, v, i)
                 gen._assign_target(tgt, et, ev)
-                # A module-scope target is a globals-struct field (declared as a
-                # boxed word whatever the slot holds), so the slot's kind has to
-                # be carried onto the NAME exactly as a plain store carries it
-                # (`_note_global_store_types`), or the read of the name prints
-                # the dict's address. Same scope test as `_gen_stmt_AssignStmt`'s
-                # module-scope arm.
-                if (isinstance(tgt, gimple_ctypes.IdentExpr) and gen._in_toplevel_gen
-                        and _as_str(tgt.name) in gen._global_var_types):
-                    _note_global_store_types(gen, _as_str(tgt.name), et, ev)
                 # Stage 5c: a slot that held a closure whose lifted body
                 # returns a scalar beside None (`_return_slot_tagged`) makes
                 # the unpacked NAME a tagged callable, so a later `pop_a()`
@@ -3367,7 +3345,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         if (getattr(node.target, 'attrs', None)
                 or (isinstance(node.target.index, gimple_ctypes.IntLiteral)
                     and getattr(node.target.index, 'raw', None) == '')):
-            _ptw = gmp._pointer_element_address_at(gen, node.target, ot, obj_v, idx_v, 1)
+            _ptw = gmp._pointer_element_address(gen, node.target, ot, obj_v, idx_v)
             if _ptw is not None and not gmp._elem_is_struct_ctype(_ptw[2]):
                 _ptw_sv = gen._new_temp(_ptw[2])
                 gen._safe_coerce_emit(vtype, _ptw[2], v, _ptw_sv)
@@ -4238,7 +4216,7 @@ def _gen_stmt_AugAssignStmt(gen, node):
         if (getattr(node.target, 'attrs', None)
                 or (isinstance(node.target.index, gimple_ctypes.IntLiteral)
                     and getattr(node.target.index, 'raw', None) == '')):
-            _ptw = gmp._pointer_element_address_at(gen, node.target, ot, obj_v, idx_v, 1)
+            _ptw = gmp._pointer_element_address(gen, node.target, ot, obj_v, idx_v)
             if _ptw is not None and not gmp._elem_is_struct_ctype(_ptw[2]):
                 _ptw_sv = gen._new_temp(_ptw[2])
                 gen._safe_coerce_emit(vtype, _ptw[2], v, _ptw_sv)
@@ -7459,18 +7437,7 @@ def _gen_stmt_ExprStmt(gen, node):
         # all, so without this its prototype was never recorded and the
         # call stayed an implicit declaration.
         ggc._ensure_libc_self_extern(gen, raw_name)
-        # The same argument lowering the value-consuming call path uses
-        # (`_lower_named_call` -> `lower_call_args`): a tuple-recorded or
-        # literal `*spread` expands to per-slot pairs here too. This used to
-        # be its own one-pair-per-argument loop, so a bare `f(*t)` handed the
-        # whole tuple to `_expand_sole_spread_into_fixed_slots`'s packing
-        # path, which read a dict slot back as an int word (`f(*({"k": 1}, 3))`
-        # printed `{'0<byte>': 3, ...} 0`, while `return f(*t)` was right).
-        # One expansion is the rule; the packing path only sees an argument
-        # list `lower_call_args` left unexpanded (its unknown-arity case).
-        _lcap = ggc.lower_call_arg_pairs(gen, node.value.args)
-        arg_pairs = _lcap[0]
-        arg_kinds = _lcap[1]
+        arg_pairs = [_lower_stmt_arg(gen, a) for a in node.value.args]
         # An imported name its home module defines more than once: name the overload
         # the call selects, by the argument C types just lowered (the same chooser
         # `_lower_named_call` uses).
@@ -7579,7 +7546,7 @@ def _gen_stmt_ExprStmt(gen, node):
         # `f(*iterable)` unpacking against a fixed-arity callee — shared
         # with _lower_named_call's identical expansion (see there).
         arg_pairs = gen._expand_sole_spread_into_fixed_slots(
-            node.value, fname, raw_name, arg_pairs, expected_params, arg_kinds)
+            node.value, fname, raw_name, arg_pairs, expected_params)
         if expected_params and len(arg_pairs) < len(expected_params):
             # BUG-2026-020: pad with the callee's DECLARED DEFAULTS first —
             # this statement-level twin previously only knew kwargs-then-0,

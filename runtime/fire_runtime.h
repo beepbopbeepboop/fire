@@ -1074,13 +1074,6 @@ int64_t     mojo_unbox_plain(int64_t v);
  * (`mojo_list_get_boxed`), except a None box stays the box so a destructured
  * None still reprs `None` instead of the integer 0. */
 int64_t     mojo_unbox_keep_none(int64_t v);
-/* `mojo_unbox_keep_none` for a word handed to a CALL: a None or bool box read
- * out of a kind-carrying container stays the box, because it is the only
- * spelling that reprs `None`/`True`/`False`; every other kind flattens as
- * `mojo_unbox_plain` says. A direct literal argument (`f(None, False)`) is
- * boxed by `box_word_value` and keeps its kind this way already, so a spread
- * element (`f(*(None, False))`) must reach the callee as the same box. */
-int64_t     mojo_unbox_keep_none_bool(int64_t v);
 /* A possibly-boxed operand of a binary operator (`x + 1` on a None received
  * by `x = yield`, or an ordering comparison on a may-be-none word): a None
  * box raises a catchable TypeError, as CPython does, instead of being

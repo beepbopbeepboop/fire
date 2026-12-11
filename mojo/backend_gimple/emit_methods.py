@@ -2846,29 +2846,12 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
     # `exp`'s range reduction kept k = 1.9426... unfloored and `exp(1.0)`
     # printed 1.4142135623738712 (measured). `__round__` is deliberately
     # NOT here: `pop.round` is ties-to-even (`nearbyint`), not C `round`.
-    # A NARROW float scalar (`__bf16` / `__fp16`: a `SIMD[bfloat16, N]` or
-    # `SIMD[float16, N]` erases to it) has no libm entry of its own. The libm
-    # call is made at `float` (both are exact subsets of `float`, so the
-    # rounded value is exact) and the result is narrowed back to `ot`. Calling
-    # `__builtin_floor` directly on a `__bf16` temp assigned a `double` into a
-    # narrow temp, and gcc rejected the call (`invalid conversion in gimple
-    # call`). Left unclaimed, the call instead elaborated the stdlib SIMD
-    # method for the narrow instance, whose body could not type its own
-    # `-> Self` return; `_ensure_generic_struct` now refuses that instance
-    # outright (`gimple_ctypes.ERASED_SCALAR_STRUCTS`).
-    _ff_narrow = ot in ('__bf16', '__fp16')
     if (method in ('__floor__', '__ceil__', '__trunc__')
             and len(node.args) == 0 and not node.kwargs
             and (gimple_ctypes.TypeLattice.is_double(ot)
-                 or gimple_ctypes.TypeLattice.is_c_float(ot)
-                 or _ff_narrow)):
+                 or gimple_ctypes.TypeLattice.is_c_float(ot))):
         _ff_sym = {'__floor__': 'floor', '__ceil__': 'ceil',
                    '__trunc__': 'trunc'}[method]
-        if _ff_narrow:
-            _ff_wide = gen._coerce_to_type(ot, 'float', ov_local)
-            _ff_res = gen._new_temp('float')
-            gen._emit_call('float', _ff_res, _ff_sym + 'f', [('float', _ff_wide)])
-            return ot, gen._coerce_to_type('float', ot, _ff_res)
         if gimple_ctypes.TypeLattice.is_c_float(ot):
             _ff_sym += 'f'
         _ff_raw = gen._new_temp(ot)
@@ -7134,15 +7117,10 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
 
     # Methods on any scalar numeric type (int32_t, uint8_t, etc.) —
     # lower comparison/arithmetic methods to direct C expressions.
-    # The narrow float scalars (`__fp16`, `__bf16`) are the erased C types of
-    # `SIMD[float16, N]` / `SIMD[bfloat16, N]`: a receiver of either is a scalar,
-    # not a struct. Left out, the call fell through to the struct-method path,
-    # which named a `__bf16` struct that does not exist (a weak "unavailable in
-    # compiled mode" stub at run time).
     _ALL_SCALARS = frozenset({
         'int', 'int64_t', 'int32_t', 'int16_t', 'int8_t',
         'unsigned int', 'uint64_t', 'uint32_t', 'uint16_t', 'uint8_t',
-        '_Bool', 'double', 'float', '__fp16', '__bf16',
+        '_Bool', 'double', 'float',
     })
     if ot in _ALL_SCALARS:
         # A Pointer[...] receiver is erased to one word: give its methods the
@@ -8661,7 +8639,9 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
                                     ('int64_t', gen._coerce_to_type(_ptr_elem, 'int64_t', av)),
                                     ('char', "'" + _row_kind + "'"),
                                     ('char', "'" + _prior + "'")])
-                    ginf.mark_runtime_kinded_container(gen, ov)
+                    gen._word_mark_slot_kinds(ov)
+                    gen._struct_slot_kinds[ov] = ginf._RuntimeKinded(['int', 'str'])
+                    gen._word_mark_runtime_kinded(ov)
                     ginf.note_field_slot_kinds(gen, ov)
                 else:
                     if (gimple_ctypes.TypeLattice.is_c_int(at) or gimple_ctypes.TypeLattice.is_bool(at)):
@@ -9269,15 +9249,7 @@ def _elem_is_struct_ctype(ctype: str) -> bool:
     return not gimple_ctypes.TypeLattice.is_void(ctype)
 
 
-def _pointer_element_address(gen, node, ot, ov) -> tuple:
-    """`_pointer_element_address_at` for the element designator with no explicit index word.
-    A separate fixed-arity function, not a `idx_val=None` default: the compiled compiler's
-    module-attribute call does not pad defaults, so a short call declared a second, conflicting
-    prototype."""
-    return _pointer_element_address_at(gen, node, ot, ov, 0, 0)
-
-
-def _pointer_element_address_at(gen, node, ot, ov, idx_val, has_idx: int) -> tuple:
+def _pointer_element_address(gen, node, ot, ov, idx_val=None):
     """`(ptr_ctype, addr, elem_ctype)` for the element designator `p[i]` /
     `p[unsafe_offset=i]` / `p[]` on a POINTER, else None.
 
@@ -9332,7 +9304,7 @@ def _pointer_element_address_at(gen, node, ot, ov, idx_val, has_idx: int) -> tup
     ptr_ct = f'{elem_ct} *'
     word = gen._ensure_local(ot, ov)
     base = gen._new_val(ptr_ct, f'({ptr_ct}){word}')
-    if has_idx == 1:
+    if idx_val is not None:
         iv = idx_val
     else:
         _, iv = gen.lower_expr(idx_expr)

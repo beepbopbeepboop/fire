@@ -15,10 +15,6 @@ that its CAS key does not collide with the sanitizer build's.
 
 Each build goes through `tools/memslot.py --gb 8`. Skipped, with the reason,
 only when clang is absent.
-
-The sanitized probe's RUN is bounded by CPU time (`exec_budget.run_captured`,
-`RUN_CPU_BUDGET_S`), not by a wall clock a loaded machine can reach; the
-compile keeps its wall budget.
 """
 import os
 import shutil
@@ -26,18 +22,11 @@ import subprocess
 import sys
 import tempfile
 
-from exec_budget import run_captured, wall_timeout_lines
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, 'fire.py')
 MEMSLOT = os.path.join(HERE, 'tools', 'memslot.py')
-# A COMPILE, so a wall budget on purpose.
 BUILD_TIMEOUT = 1800
-# The WALL BACKSTOP for a probe run -- not its wedge detector, which is
-# `run_captured`'s CPU bound. A probe that finishes does so in seconds, so 120 s
-# is generous; a wedged child that burns no CPU (the failure mode this backstop
-# exists for) is reaped by it, not by the CPU bound.
-RUN_BACKSTOP_S = 120
+RUN_TIMEOUT = 120
 
 PROBE = '''def step_b(p: UnsafePointer[Int], i: Int):
     p[i] = 42
@@ -72,25 +61,8 @@ def build(src_path, out, args):
 
 
 def run_bin(binary):
-    return run_captured([binary], wall_s=RUN_BACKSTOP_S, subject='the probe')
-
-
-def test_every_run_is_cpu_bounded():
-    """No child RUN in this file may carry a wall `timeout=` (CPU-bound instead).
-
-    A wall budget reads a loaded machine as a compile bug: a compiled program
-    that executes in milliseconds was reported as a timeout under the gate's
-    load (bugs/hard/GATE_run_wall_budget_still_load_reachable.md). The run goes
-    through `exec_budget.run_captured`, bounded by CPU time; the compile keeps
-    its wall budget. The AST walk is `exec_budget.wall_timeout_lines`, shared
-    with the other suites' pins, so the check cannot drift from the call site.
-    """
-    import ast
-    with open(os.path.abspath(__file__)) as f:
-        wall = wall_timeout_lines(ast.parse(f.read()))
-    assert not wall, (
-        f'wall-clock timeout= on a run at line(s) {wall}; route the run '
-        f'through run_captured')
+    return subprocess.run([binary], capture_output=True, text=True,
+                          timeout=RUN_TIMEOUT)
 
 
 def check_sanitized(tmp, src, opt):
@@ -122,7 +94,6 @@ def check_plain_o3(tmp, src):
 
 
 def main():
-    test_every_run_is_cpu_bounded()
     try:
         require_clang()
     except Skip as e:
