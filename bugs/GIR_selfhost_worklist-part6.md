@@ -27,3 +27,63 @@ and asserts verdict OK. It fails when `SELFHOST_OUT` is unset.
 
 - Find where the f-string parser stores the conversion character and where the literal-chunk
   path reads it. The drop is at the handoff between them.
+
+## Status (2026-12-10): planning round — measurement and plan, no fix landed
+
+### Measured
+
+- **The reference (python-hosted) compiled path is already correct.** `python3 fire.py --dump-full
+  10_fstring_conversions.py` (copy in a scratch dir) lowers every `!a` interpolation through
+  `mojo_repr_str_or_none(...)` then `mojo_ascii_escape(...)`, e.g. `text!a` at the `print` near
+  line 1213 of the `.ci`, and `'é'!a` near line 1231. `python3 fire.py run` prints `'\xe9'` for that
+  line, matching CPython. So the defect exists only in the SELF-HOSTED binary (`mojo_selfhost`), which
+  is what `CODEGEN`'s corpus runs.
+- **The non-literal path also handles `!a`.** `mojo/backend_gimple/cpp_core.py::_cpp_string_literal_expr`
+  and `emit_exprs.py::_lower_StringLiteral` both have a `!a` arm that calls `mojo_ascii_escape`
+  (runtime: `runtime/fire_runtime.c`, `mojo_ascii_escape`). The conversion is parsed by one
+  function, `mojo/middle/resolve_shared.py::_parse_fstring_parts`, for every consumer, so there is
+  no separate parser to reuse or duplicate. The fix must stay in the shared consumers.
+- **Likely mechanism (unconfirmed).** `emit_exprs.py` (~line 563) reads the parser's tuples with
+  `for kind, text, _spec, _conv in parts:`. `resolve_shared.py` (~lines 2277-2300) documents that
+  a tuple-unpack from an UNKNOWN iterable types each slot `int64_t` (the "storage default"). Under
+  the self-hosted build the `_conv` slot is therefore a boxed word, so `_conv == 'a'` (and
+  `== 'r'`) compares an address, the arm is skipped, and the value falls to `_stringify_value`
+  (plain `str`). The existing workaround in the same loop, `_as_str(_pv2)` on the lit path, shows
+  the established fix shape: `fire_compiler._as_str` (~line 5292) re-tags a boxed slot as `str`.
+  Note the same untyped slots `_spec` (`if _spec and not _conv`) and `_pc` are read the same way.
+
+### Decision needed
+
+- Confirm the mechanism on the self-hosted binary before choosing the fix. Two candidates, both
+  applied at the one consumer: (a) re-tag each slot read in the main `for` loop with `_as_str`
+  (the `_pv2` pattern) and compare `_conv`/`_spec` as re-tagged strings; or (b) give the loop
+  targets a typed source, e.g. index the tuple and annotate, so the slot is never unknown. (b)
+  is the root-cause fix if the mechanism holds; (a) is the established local idiom. Prefer (b) if
+  the self-hosted compiler can type an indexed tuple read, otherwise (a).
+
+### Implementation plan
+
+1. Confirm the mechanism: build the self-host binary once (`python3 tools/selfhost_probe.py build
+   <dir>` under memcap, ~15 min, 10 GB, integrator's job) and run `probe <dir>` on the corpus file.
+   Then `dump-full` the self-hosted output and grep for `mojo_ascii_escape` in the `main` body;
+   absence confirms that the `!a` arm is skipped.
+2. Fix at `mojo/backend_gimple/emit_exprs.py::_lower_StringLiteral`'s main loop (~line 563), the
+   same consumer `_fstring_sub_exprs` in `emit_infra.py` (~line 8621) reads. Apply the same change
+   to both loops and to the `cpp_core.py` loop (`for kind, part_text, spec, conv in parts`, line
+   1329, fed by `_parse_fstring_parts` at line 1312) only if the probe shows it too.
+3. Regression test `test_gir_selfhost_worklist_part6.py` (new): the Done-when test as written
+   above, plus a reference-path check that `dump-full` of `10_fstring_conversions.py` contains
+   `mojo_ascii_escape` for the `!a` interpolations (this passes now, so it guards the reference
+   path but cannot by itself show the self-host bug).
+
+### Done-when correction
+
+The Done-when command does not match the tool. `tools/selfhost_probe.py probe` takes the BUILD
+DIRECTORY, not the binary, and prints `identical` / `DIFFERENT` per program, never `OK`. Change the
+assertion to `identical` for `10_fstring_conversions`, and read `SELFHOST_OUT` as the directory
+holding `mojo_selfhost`.
+
+### Not verified here
+
+The self-hosted binary was not built in this round (light-worker rule: a 15-minute, 10 GB build).
+The mechanism above is inferred from source comments, not observed.
