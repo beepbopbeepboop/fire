@@ -1427,6 +1427,12 @@ class GimpleGen:
         # generator currently being translated is an ordinary free function.
         self._cpp_gen_self_struct: str | None = None
         self._cpp_gen_self_fields: dict | None = None
+        # True only while translating a unit whose FIRST parameter is a real
+        # @classmethod receiver named `cls` (`method_receiver_kind(fn) == 'cls'`).
+        # `cls.<attr>` / `cls.<method>(...)` are resolved by the classmethod
+        # class-attribute redirect ONLY under this flag; a body-local `cls`
+        # (`cls = type(cm)`) is an ordinary class-word local instead.
+        self._cpp_gen_cls_receiver: bool = False
         # The generator/async body's `declared` local-type map, threaded to
         # _cpp_expr (which takes no `declared` parameter) so a SubscriptExpr
         # can distinguish a char* string subscript (→ mojo_cstr_slice) from

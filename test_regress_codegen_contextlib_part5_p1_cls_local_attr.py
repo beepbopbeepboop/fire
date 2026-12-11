@@ -78,6 +78,41 @@ def test_local_named_cls_reads_compile():
           f'cpp_len={len(cpp_code or "")}')
 
 
+# The receiver half: a REAL @classmethod's `cls` still takes the classmethod
+# class-attribute redirect (a class-level attribute of the enclosing class),
+# and must not be routed through the run-time class-word lookup that a
+# body-local `cls` uses.
+SRC_RECEIVER = r'''async def tick():
+    pass
+
+class Reg:
+    TAG = 5
+
+    @classmethod
+    async def get(cls):
+        _tag = cls.TAG
+        await tick()
+        return 0
+
+def main():
+    pass
+'''
+
+
+def test_classmethod_receiver_cls_attr_keeps_class_redirect():
+    try:
+        _c, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(
+            SRC_RECEIVER, filename='cls_receiver_attr.mojo')
+    except Exception as e:
+        check('classmethod receiver `cls.<attr>` keeps class redirect', False,
+              f'exception: {e}')
+        return
+    check('classmethod receiver `cls.<attr>` keeps class redirect',
+          bool(cpp_code) and 'co_await' in cpp_code and
+          'mojo_classobj_tag(cls)' not in cpp_code,
+          f'cpp_len={len(cpp_code or "")}')
+
+
 def run_all():
     for name, fn in list(globals().items()):
         if name.startswith('test_') and callable(fn):

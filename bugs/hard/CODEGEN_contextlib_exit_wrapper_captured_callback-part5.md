@@ -1,4 +1,4 @@
-SPLIT: CODEGEN_contextlib_exit_wrapper_captured_callback-part5-part1, CODEGEN_contextlib_exit_wrapper_captured_callback-part5-part2, CODEGEN_contextlib_exit_wrapper_captured_callback-part5-part3, CODEGEN_contextlib_exit_wrapper_captured_callback-part5-part4, CODEGEN_contextlib_exit_wrapper_captured_callback-part5-part5, CODEGEN_contextlib_exit_wrapper_captured_callback-part5-part6, CODEGEN_contextlib_exit_wrapper_captured_callback-part5-part7
+SPLIT: (part1 landed: `cls`-local read), CODEGEN_contextlib_exit_wrapper_captured_callback-part5-part2, CODEGEN_contextlib_exit_wrapper_captured_callback-part5-part3, CODEGEN_contextlib_exit_wrapper_captured_callback-part5-part4, CODEGEN_contextlib_exit_wrapper_captured_callback-part5-part5, CODEGEN_contextlib_exit_wrapper_captured_callback-part5-part6, CODEGEN_contextlib_exit_wrapper_captured_callback-part5-part7
 # CODEGEN: CPython's Lib/contextlib.py compiles as one module on the cpp coroutine backend (contextlib exit-wrapper part5)
 
 ## Goal

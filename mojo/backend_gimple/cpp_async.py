@@ -1121,6 +1121,7 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
     # module never sees stale self-method context.
     gen._cpp_gen_self_struct = struct_name
     gen._cpp_gen_self_fields = self_fields
+    gen._cpp_gen_cls_receiver = method_receiver_kind(fn) == 'cls'
     gen._cpp_declared = declared
     # Names this unit declared with C++ `auto` (a self-recursive
     # generator's loop target): they have no ctype in `declared`, but a
@@ -3241,6 +3242,7 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
     gen._cpp_gen_self_struct = struct_name
     gen._cpp_gen_self_fields = (gen.struct_field_types.get(struct_name)
                                 if struct_name else None)
+    gen._cpp_gen_cls_receiver = method_receiver_kind(fn) == 'cls'
     gen._cpp_emit_kind = 'async'
     # See _cpp_expr's IdentExpr case / _cpp_stmt's AssignStmt/
     # AugAssignStmt cases: every read/write of a name in this set is
@@ -4609,6 +4611,7 @@ def _gen_cpp_async_generator_unit(gen, fn: gimple_ctypes.FunctionDef) -> tuple[s
     gen._cpp_kw_param_renames = {}
     gen._cpp_gen_self_struct = None
     gen._cpp_gen_self_fields = None
+    gen._cpp_gen_cls_receiver = method_receiver_kind(fn) == 'cls'
     gen._cpp_emit_kind = 'async_gen'
     # See _gen_cpp_generator_unit's identical pre-body-emission
     # tuple-slot arity pass for the full rationale — same stash, same

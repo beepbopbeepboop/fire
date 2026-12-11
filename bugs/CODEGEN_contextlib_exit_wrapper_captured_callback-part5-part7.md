@@ -5,9 +5,9 @@
 The whole of CPython's `Lib/contextlib.py` compiles through the cpp coroutine
 backend with no `cannot compile module` refusal, so the module is not dropped
 to the interpreter fallback. This is the original part5 acceptance, and it is
-the last part: the shape parts it depends on are
-`CODEGEN_contextlib_exit_wrapper_captured_callback-part5-part1` .. `-part6`,
-plus the sibling parts `-part2` (builtin `type(x)`) and `-part3` (attribute
+the last part: the shape parts it depends on are part5's `cls`-local read (part1, landed:
+a body-local `cls` is a class word, not the classmethod receiver), `-part2` ..
+`-part6`, plus the sibling parts `-part2` (builtin `type(x)`) and `-part3` (attribute
 assignment target), with part4 (`async def __aenter__` returning a self field)
 already landed.
 
