@@ -1,4 +1,4 @@
-SPLIT: GIR_selfhost_worklist-part4-part1-part1, GIR_selfhost_worklist-part4-part1-part2, GIR_selfhost_worklist-part4-part1-part3
+SPLIT: GIR_selfhost_worklist-part4-part1-part1 (landed: emit_infra/emit_methods writers routed through `mark_runtime_kinded_container`, doc deleted), GIR_selfhost_worklist-part4-part1-part2, GIR_selfhost_worklist-part4-part1-part3
 
 # GIR self-host worklist part 4, part 1: list-literal `_RuntimeKinded` tag must survive compilation (strings/17)
 

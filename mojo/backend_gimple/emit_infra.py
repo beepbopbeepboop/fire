@@ -343,9 +343,7 @@ def _reset_func(gen, body: list = None, params: list = None,
         _vpn = _as_str(_vp[0] if isinstance(_vp, (tuple, list)) else _vp)
         if _vpn.startswith('*') and not _vpn.startswith('**'):
             _vpb = _as_str(_vpn.lstrip('*'))
-            gen._struct_slot_kinds[_vpb] = _RuntimeKinded(['int', 'str'])
-            gen._word_mark_slot_kinds(_vpb)
-            gen._word_mark_runtime_kinded(_vpb)
+            mark_runtime_kinded_container(gen, _vpb)
     gen._cur_mixed_field_params = set(mixed_field_params or ())
     for _mfp in gen._cur_mixed_field_params:
         _mfps = _as_str(_mfp)
@@ -8570,9 +8568,7 @@ def _generator_to_list(gen, value: str) -> str:
         # string), so the list renders and iterates right.
         gen._void_call('mojo_list_append_word',
                        [('MojoList *', res), ('int64_t', val)])
-        gen._struct_slot_kinds[res] = _RuntimeKinded(['int', 'str'])
-        gen._word_mark_slot_kinds(res)
-        gen._word_mark_runtime_kinded(res)
+        mark_runtime_kinded_container(gen, res)
     elif (gimple_ctypes.TypeLattice.is_str(vct) or gimple_ctypes.TypeLattice.is_cstr(vct)):
         # Same rule as the double arm: the slot's kind travels with the value
         # (`_literal_needs_kinds`' argument one level up), so a generic repr

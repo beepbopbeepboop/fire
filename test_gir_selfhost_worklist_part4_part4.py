@@ -117,7 +117,13 @@ def test_every_runtime_kinded_writer_is_paired():
         with open(os.path.join(BACKEND, fname)) as fh:
             tree = ast.parse(fh.read(), filename=fname)
         sites, unpaired = _audit(tree)
-        assert sites, f"{fname}: the audit found no writers, the scan is broken"
+        if fname == 'emit_infra.py':
+            # the helper's own body is the one writer left here: seeing it
+            # proves the scan is alive on the file the writers moved into.
+            helper = _function_tree(tree, HELPER)
+            lo, hi = helper.lineno, helper.end_lineno
+            assert any(lo <= ln <= hi for ln, _ in sites), \
+                f"{fname}: the audit does not see the helper's writer, the scan is broken"
         seen += len(sites)
         problems += [f"{fname}:{ln} {key}" for ln, key in unpaired]
     for fname, func in FUNC_SCOPE:
@@ -133,6 +139,36 @@ def test_every_runtime_kinded_writer_is_paired():
         problems += [f"{fname}:{ln} {key} ({func})" for ln, key in unpaired]
     assert seen >= 10, f"audit saw only {seen} writers"
     assert not problems, "unpaired _RuntimeKinded writers:\n  " + "\n  ".join(problems)
+
+
+HELPER = 'mark_runtime_kinded_container'
+
+
+def _helper_calls(tree):
+    """Call sites of `mark_runtime_kinded_container(...)` (bare or `ginf.`-qualified)."""
+    n = 0
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            f = node.func
+            name = f.id if isinstance(f, ast.Name) else getattr(f, 'attr', None)
+            n += name == HELPER
+    return n
+
+
+def test_open_coded_writers_route_through_helper():
+    """The open-coded pairs in emit_infra.py / emit_methods.py are the helper's
+    job now: the only `_RuntimeKinded(...)` constructor left in those two files
+    is the helper's own body, and the three sites that used to open-code it
+    call `mark_runtime_kinded_container` instead. The scan must stay alive while
+    doing it, so the helper calls are counted, not inferred from a lowered floor."""
+    ctor_sites, helper_calls = 0, 0
+    for fname in ('emit_infra.py', 'emit_methods.py'):
+        with open(os.path.join(BACKEND, fname)) as fh:
+            tree = ast.parse(fh.read(), filename=fname)
+        ctor_sites += sum(1 for n in ast.walk(tree) if _is_runtime_kinded_ctor(n))
+        helper_calls += _helper_calls(tree)
+    assert ctor_sites == 1, f"expected only the helper's constructor, saw {ctor_sites}"
+    assert helper_calls == 3, f"expected 3 helper call sites, saw {helper_calls}"
 
 
 def _compiled_gen(name, flagged):
