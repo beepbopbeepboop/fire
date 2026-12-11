@@ -7573,7 +7573,13 @@ def _gen_stmt_ExprStmt(gen, node):
                     _pos += 1
                     continue
                 if _kwn_names is not None:
-                    _kwn_here = _as_str(_kwn_names[_pos])
+                    # LOOKUP name in the same same-module `str` view as the
+                    # dict keys above (`ggc._ggc_as_str`, the value twin's
+                    # emit_calls `_kwn_here` line): the imported `_as_str`
+                    # quick-types its result as an erased word in the
+                    # self-hosted binary, so `in kwarg_dict` missed and `b`
+                    # took its default for `my_func(5, b=20)` as a statement.
+                    _kwn_here = ggc._ggc_as_str(_kwn_names[_pos])
                     if _kwn_here in kwarg_dict:
                         arg_pairs.append(kwarg_dict[_kwn_here])
                         _pos += 1
