@@ -11086,17 +11086,31 @@ def _free_fresh_args_of_static_method_call(gen, struct_name, method: str, node, 
     dispatch helper, not a generator, an instance receiver, not `cls.`), so the
     body that ran is `_analysis_structs[struct][method]`. The table already
     excludes structs with bases, decorated methods, overloads and async or
-    generator methods, so a name it does not hold frees nothing."""
+    generator methods, so a name it does not hold frees nothing. A struct this
+    unit does not define but imports is read from its own definition instead
+    (see `ginf.imported_struct_method_table`)."""
     sn = _gmm_as_str(struct_name)
     if not sn:
         return
     row = (getattr(gen, '_analysis_structs', None) or {}).get(sn)
+    if row:
+        callee = row.get(_gmm_as_str(method))
+        if callee is None:
+            return
+        ginf.free_fresh_nonescaping_call_args(gen, callee, node, arg_pairs, row)
+        return
+    # Not one of this unit's own structs: an IMPORTED struct's method is the
+    # same static binding, and its table is read off the struct's own
+    # definition (`imported_struct_method_table`), with the callee judged in
+    # the imported module's scope rather than this unit's.
+    row = ginf.imported_struct_method_table(gen, sn)
     if not row:
         return
     callee = row.get(_gmm_as_str(method))
     if callee is None:
         return
-    ginf.free_fresh_nonescaping_call_args(gen, callee, node, arg_pairs, row)
+    ginf.free_fresh_nonescaping_call_args(gen, callee, node, arg_pairs, row,
+                                          callee_in_unit=False)
 
 
 def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,

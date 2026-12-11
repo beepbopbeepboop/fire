@@ -2742,7 +2742,28 @@ def free_fresh_render_temp(gen, val: str) -> None:
     free_fresh_container(gen, val, 'char *')
 
 
-def free_fresh_nonescaping_call_args(gen, callee, node, arg_pairs, methods=None) -> None:
+def imported_struct_method_table(gen, sn: str):
+    """The method table, `{method: FunctionDef}`, of a struct this unit IMPORTED
+    (so it is not in `gen._analysis_structs`, which is built from this unit's own
+    statements), or None when the table cannot be trusted.
+
+    `_struct_def_nodes` holds every StructDef the unit can read, the imported
+    ones included, but it is keyed by bare name and a later import overwrites an
+    earlier one. So the node is used only when it is the one `_struct_name_owner`
+    (first claim on the bare name) records: a second same-named class is emitted
+    under a qualified symbol this lookup cannot tell from the call, and it is
+    refused rather than guessed at. The table itself is the same
+    `struct_method_table` the unit's own structs get."""
+    sd = (getattr(gen, '_struct_def_nodes', None) or {}).get(sn)
+    if not isinstance(sd, StructDef):
+        return None
+    if (getattr(gen, '_struct_name_owner', None) or {}).get(sn) is not sd:
+        return None
+    return struct_method_table(sd)
+
+
+def free_fresh_nonescaping_call_args(gen, callee, node, arg_pairs, methods=None,
+                                     callee_in_unit: bool = True) -> None:
     """Free the fresh container/string arguments of a call to ONE local
     definition whose matching parameter provably does not escape the callee.
 
@@ -2790,15 +2811,24 @@ def free_fresh_nonescaping_call_args(gen, callee, node, arg_pairs, methods=None)
     for i in range(len(arg_pairs)):
         if _as_str(callee.params[i + offset][0]).startswith('*'):
             return
+    # The callee's body is resolved against THIS unit's function and struct
+    # tables only when the body is this unit's. An imported method's body
+    # belongs to its own module, whose module-level names this unit cannot see:
+    # a call that is not a builtin there is then an unresolved call, i.e. an
+    # escape, which is the conservative answer.
+    if callee_in_unit:
+        funcs, structs = gen._analysis_funcs, gen._analysis_structs
+    else:
+        funcs, structs = {}, None
     if methods is None:
         names = ownership_destruct._summarize_params(
-            callee, gen._analysis_funcs, {}, gen._nonescape_summary_memo, [], None).split('|')
+            callee, funcs, {}, gen._nonescape_summary_memo, [], None).split('|')
     else:
         # The summary memo is keyed by the callee's BARE name, so a method
         # `count` must not read or write the module function `count`'s entry:
         # a fresh memo per method summary.
         names = ownership_destruct._summarize_params(
-            callee, gen._analysis_funcs, methods, {}, [], gen._analysis_structs).split('|')
+            callee, funcs, methods, {}, [], structs).split('|')
     for i in range(len(arg_pairs)):
         if _as_str(callee.params[i + offset][0]) not in names:
             continue
