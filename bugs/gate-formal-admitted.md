@@ -23,6 +23,49 @@ is green. Then delete this doc in that commit and run
 
 ## Status
 
+**2026-12-11 (work/bug-gate-formal-admitted-2, round 6): planning only, no code
+change. Still red: 1 and 2. The file's run is PASS=27 FAIL=2 (re-measured on
+fc96dc6c0).**
+
+- **Failure 2 is 53 missing truth rows, not 88.** Measured from the failing
+  group's own list: `asyncio` 2 (`create_task`, `run`), `heap` 12,
+  `runtime_helpers` 8, `sqlite3` 21, `strings` 10. (`asyncio.sleep` and the
+  `types` rows are already in `TRUTH`.) The `types` family is the 33 rows
+  already landed; `subprocess.Popen` appears in the audit line only as an audited
+  contract, not as a missing row.
+- **Two of the 53 need a text decision before a probe can be written:**
+  `asyncio.create_task` (what the handle is: an opaque handle, or an int the
+  model keeps) and `asyncio.run` (return value: CPython returns the coroutine's
+  value, the text says "its exit status"). Both are recorded above; neither has
+  been decided, and this round did not decide them.
+- **The other 51 are probe-able now, in four groups** (one probe family per
+  group, same factory shape as `types`):
+  1. `heap` pointer arithmetic and count access (`_ptr_add`, `_int_ptr_add`,
+     `_ptr_to_int_ptr`, `_list_count_get/_set`): byte-level facts measured with
+     `ctypes` on CPython, and the text must name the byte/element unit.
+  2. `heap` libc allocation (`_malloc/_free/_calloc/_realloc/_memset/_memcpy_admitted`,
+     `_string_concat_admitted`): the text is currently only `libc malloc` etc.,
+     which states nothing a probe can measure. Each probe needs the text to say
+     the measured fact (e.g. zeroed for calloc), so these rows change contract
+     text. That changes the generated Lean, so the `emitted` group's
+     byte-identical check (168 proofs) has to be re-baselined in the same commit.
+     That is a design call; flagged, not made.
+  3. `runtime_helpers` `mojo_list_*` (8) and `strings` `_sb_*`/`_str_to_ptr`/
+     `qsort_strings*` (10): probes against CPython's list/`sort` behaviour and
+     the buffer-length facts, reading each contract's text first.
+  4. `sqlite3` (21): CPython's `sqlite3` module is the witness
+     (`changes()`, `total_changes`, `last_insert_rowid`, column types, errstr,
+     load-extension enablement). `_ptr_to_string` and `sqlite3_open/_close` need
+     a scratch file, so they go in `TRUTH_NEEDS_TMPDIR`.
+- **Failure 1 is still the controller's decision**, unchanged from round 5:
+  (a) a `_SUBPROCESS_VALUE_ABSENT` row per name (`CalledProcessError`,
+  `CompletedProcess`, `run`), all CPython-side reads; or (b) narrow the
+  value-read walk to the Mojo surface. Both are recorded in the round 5 entry
+  below. Nothing in this round changed `_spelled_surface`.
+- Round 6 landed nothing in code. Verified: `python3 test_formal_admitted.py`
+  (under `tools/memslot.py --gb 8`) exits 1 with the two FAILs above and the
+  other 27 groups PASS.
+
 **2026-12-11 (work/bug-gate-formal-admitted, round 5): failure 3 — fixed at the
 root. Still red: 1 and 2. The file's run is now PASS=27 FAIL=2.**
 
