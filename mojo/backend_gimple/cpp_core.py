@@ -12039,17 +12039,31 @@ def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
         _captures = api.get('captures') or []
         if not _params or _captures:
             return None
-        _star = api.get('star_slot')
-        _kwslot = api.get('kwargs_slot')
-        if _star is None and _kwslot is None:
-            for _i, _pn in enumerate(api.get('param_names') or []):
+        # Slots as plain ints with -1 for "absent": `_star = _i` from an `enumerate`
+        # target beside `api.get(...)` put a tagged loop word and a dict-get word
+        # in one name, which the self-host build refuses.
+        _star: int = -1
+        _kwslot: int = -1
+        _sv = api.get('star_slot')
+        if _sv is not None:
+            _star = _sv
+        _kv = api.get('kwargs_slot')
+        if _kv is not None:
+            _kwslot = _kv
+        if _star < 0 and _kwslot < 0:
+            _pnames = api.get('param_names') or []
+            for _k in range(len(_pnames)):
+                _pn = _pnames[_k]
                 if isinstance(_pn, str) and _pn.startswith('**'):
-                    _kwslot = _i
+                    _kwslot = _k
                 elif isinstance(_pn, str) and _pn.startswith('*'):
-                    _star = _i
+                    _star = _k
         _n_own = len(_params) - len(_captures)
-        _fixed_end = _star if _star is not None else (
-            _kwslot if _kwslot is not None else _n_own)
+        _fixed_end = _n_own
+        if _kwslot >= 0:
+            _fixed_end = _kwslot
+        if _star >= 0:
+            _fixed_end = _star
         if _fixed_end < 1:
             return None
         if _fixed_end - 1 > len(exc_words):
@@ -12060,11 +12074,11 @@ def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
                 f"but the protocol supplies {len(exc_words)}")
         _args = [_recv] + list(exc_words[:_fixed_end - 1])
         _last = _fixed_end - 1
-        if _star is not None:
+        if _star >= 0:
             _tail = exc_words[_fixed_end - 1:]
             _args.append(_cpp_async_star_word_list_expr(gen, _tail))
             _last = _star
-        if _kwslot is not None:
+        if _kwslot >= 0:
             _args.append(_cpp_async_kwargs_dict_expr(gen, [], []))
             _last = _kwslot
         if _n_own - 1 > _last:
