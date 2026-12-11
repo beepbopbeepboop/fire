@@ -2968,7 +2968,9 @@ CASES = [
     # `count + 1` (= 2 here) is checked at RUN time against the struct's count
     # word and stops with exit 1 before printing anything. Without the check it
     # would read the word past the array and print it with exit 0. The stop is
-    # arm64's (x86-64 has no mirror of this lowering yet), so it is a host row.
+    # lowered on BOTH backends (x86-64's mirror of the arm64 loader is
+    # `x86_64_codegen._emit_template_field`), and the row rides
+    # `both_arch_names` so each backend's stop is built and run.
     ("tstring_strings_out_of_range_stops_before_printing",
      "def main(n):\n"
      "    t = t\"n={n}\"\n"
@@ -27811,7 +27813,23 @@ def main():
                       # same two-backend strength rather than quietly drop to
                       # the host.
                       | {"comptime_binding_reading_a_variadic_parameter_"
-                         "answers_the_true_count"}) - {
+                         "answers_the_true_count"}
+                      # The answered t-string rows exercise the Template
+                      # loader both emitters now carry
+                      # (`_emit_template_field` on each). They were host rows
+                      # while only arm64 lowered the reads; the x86-64 mirror
+                      # exists — including `.format_spec` at offset 24 — so the
+                      # pin is on both machines, and the two `.format_spec`
+                      # rows are the ones that tell offset 24 from offset 8.
+                      | {"tstring_strings_index_builds_and_evaluates",
+                         "tstring_strings_last_chunk_builds_and_evaluates",
+                         "tstring_strings_index_on_literal_builds_and_evaluates",
+                         "tstring_strings_out_of_range_stops_before_printing",
+                         "tstring_interpolation_value_and_expression_"
+                         "build_and_evaluate",
+                         "tstring_format_spec_builds_and_evaluates",
+                         "tstring_format_spec_is_the_spec_not_the_"
+                         "expression"}) - {
         c[0] for c in PRINT_KWARG_CASES
         if isinstance(c[2], str) and c[2].startswith('refuse:')}
     selected = [c for c in everything
