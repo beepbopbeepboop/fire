@@ -41,9 +41,8 @@ def _fixture_record(stem="wide_expr"):
 
 class TestMeasureProofPeaksSchema(unittest.TestCase):
 
-    def test_stems_are_the_three_memory_ceiling_proofs_and_the_bridge_proof(self):
-        self.assertEqual(M.X86_STEMS, ("wide_expr", "wide_recv", "list_literal_index"))
-        self.assertEqual(M.STEMS, M.X86_STEMS + ("bigbody_proof",))
+    def test_stems_are_the_three_memory_ceiling_proofs(self):
+        self.assertEqual(M.STEMS, ("wide_expr", "wide_recv", "list_literal_index"))
 
     def test_dry_run_subprocess_exits_zero_with_m8192_per_stem(self):
         p = subprocess.run([sys.executable, HARNESS, "--dry-run"],

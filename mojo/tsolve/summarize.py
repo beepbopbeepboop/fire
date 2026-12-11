@@ -1,4 +1,4 @@
-"""The AST to `Program` pass of the whole-closure type solver (bugs/mid/GIR_type_solver.md, 2.3).
+"""The AST to `Program` pass of the whole-closure type solver (bugs/GIR_type_solver.md, 2.3).
 
 `summarize_closure(root_path, root_stmts, load)` walks the import closure of the
 root breadth-first, declares every module-level name, and then summarizes every
@@ -1747,7 +1747,7 @@ def _param_slot(fs: FnSummary, name: str) -> int:
 
 
 def summarize_closure(root_path: str, root_stmts: list, loader) -> Program:
-    """The summary of the import closure of `root_stmts` (bugs/mid/GIR_type_solver.md, 2.3).
+    """The summary of the import closure of `root_stmts` (bugs/GIR_type_solver.md, 2.3).
 
     `loader.resolve(ref, importer_path)` returns a ModuleFile, or None for a module that is
     not in the closure (an external one)."""

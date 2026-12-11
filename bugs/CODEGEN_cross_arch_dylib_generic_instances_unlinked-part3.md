@@ -23,3 +23,28 @@ Add case 2c to `test_dylib_generic_instances.py`: the two-module fixture from ca
     python3 test_dylib_generic_instances.py
 
 Skip case 2c with an explicit message (not a silent pass) when the host is not Darwin or the foreign-arch toolchain is missing, and say so in the test output.
+
+## Status (2026-12-10, planning round)
+
+Blocked on parts 1 and 2, which have NOT landed. Checked on `c6fc9eeeb`:
+
+- `monomorphize.instantiate` (`monomorphize.py:1366-1371`) has no `arch` parameter.
+- `elaborate.py` has no `arch` anywhere, so both `mm.instantiate` call sites pass none.
+- `test_monomorph_arch_key.py` and `test_elaborate_arch_plumb.py` do not exist.
+- The part1 and part2 worktrees (`work-9379`, `work-9380`) are still at `c6fc9eeeb`, so no commits have landed on their branches.
+
+Why this part must wait: today every instance object is compiled for the HOST toolchain (`monomorphize.py`'s `_OBJ_FLAGS` has no `-arch`). Deleting the `_inst_cross` gate now would feed host-arch Mach-O objects into a foreign-arch link, which fails the whole dylib link. That is a regression from the current clean "not linked" fallback. Do not remove the gate until part1 and part2 are merged.
+
+Measured while planning:
+
+- `nm -g -A -m` reads single-arch Mach-O objects of the OTHER arch on this Darwin host. Probe: `clang -arch arm64` and `clang -arch x86_64` each compiled a one-function object, and `nm -g -A -m` printed `external _f_inst` for both. So `_defined_symbols_by_object` needs no change; the `nm` question in the Approach is settled.
+- The host here is `x86_64` (`uname -m`), so case 2c uses `arm64` as the foreign arch.
+
+Implementation plan once parts 1 and 2 are on master:
+
+1. `build_stdlib_dylib.py` `build()` (~lines 2074-2146): delete `_inst_ok` and `_inst_cross`. Compute `_inst_defs = _defined_symbols_by_object(_inst_objs)` unconditionally when `_inst_objs` is non-empty. Change the clash loop's `if _inst_ok:` guard to nothing, so the loop always runs. Delete the `if _inst_cross:` print block (~2143-2146). Keep the `_inst_dropped` message exactly as is.
+2. Host path: the objects, the clash logic and the link line are unchanged, because `_inst_ok` was already True there.
+3. Test, `test_dylib_generic_instances.py` case 2c: reuse the two-module fixture from case 2b. Call `B.build(modules, out, arch=foreign)` where `foreign` is `arm64` if `B.normalize_arch(None) == 'x86_64'`, else `x86_64`. Assert `nm -gU out` defines the mangled instance and `nm -u out` does not list it. Skip with an explicit `SKIP case 2c: ...` line (not a silent pass) if `platform.system() != 'Darwin'` or the foreign `clang -arch` probe fails.
+4. Quick test: `python3 test_dylib_generic_instances.py` under `python3 tools/memslot.py --gb 8 --label x --`. This is the only heavy job; it compiles two small modules, so it is well under the 8 GB ceiling.
+
+Ordering: part1 and part2 land first, then this part, which is then a three-line deletion plus case 2c.

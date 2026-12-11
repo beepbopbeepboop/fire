@@ -1,5 +1,3 @@
-SPLIT: GPU_offload_validation_nvidia-ptx_emitter_not_in_build-part1, GPU_offload_validation_nvidia-ptx_emitter_not_in_build-part2, GPU_offload_validation_nvidia-ptx_emitter_not_in_build-part3, GPU_offload_validation_nvidia-ptx_emitter_not_in_build-part4
-
 # GPU offload validation NVIDIA: the PTX device kernel's launch ABI did not match the host launcher
 
 ## Status (2026-12-09)

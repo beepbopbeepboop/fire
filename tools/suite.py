@@ -1915,8 +1915,7 @@ test('rthdrscan', [PY, 'test_runtime_header_scan.py'], mem='tiny', cache=True,
             'runtime/fire_python.h',
             'formal/model', 'FORMAL.md', 'formal/build.py',
             'build_stdlib_dylib.py'],
-     desc='runtime header export scan sees every declaration',
-     disabled='bugs/gate-rthdrscan.md')
+     desc='runtime header export scan sees every declaration')
 # `mem='small'` (8 GB), down from `stage` (96) — the single biggest change in
 # the ratchet, and the reason it needed a measurement to be safe.
 # `test_selfhost.py` calls `fire.build_executable(fire.py)`, which is the
@@ -2133,8 +2132,7 @@ test('no-new-casts', [PY, 'test_no_new_container_casts.py'], cache=True,
 # (`.endswith(' *')`, `== 'int64_t'`, ...) may only fall.
 test('type-string-ratchet', [PY, 'test_type_string_ratchet.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_type_string_ratchet.py'],
-     desc='string-typed type tests in the gimple backend may only shrink (stage 4 ratchet)',
-     disabled='bugs/gate-type-string-ratchet.md')
+     desc='string-typed type tests in the gimple backend may only shrink (stage 4 ratchet)')
 # Every program in tools/pydiff_ok.txt must print what CPython prints (the
 # corpus is tools/pydiff_corpus; the finder is tools/pydiff.py). The list may
 # only grow, so a fix that lands is locked in and a regression is named.
@@ -2152,7 +2150,7 @@ test('tsolve', [PY, 'test_tsolve.py'], cache=True, mem='tiny',
          os.path.relpath(p, REPO)
          for p in glob.glob(os.path.join(REPO, 'mojo', 'tsolve', '*.py'))) + [
          'fire_compiler.py', 'ast_rewriter.py'],
-     desc='whole-closure type solver: join/from_annotation/ret_ctype rows, summaries, fixpoint (bugs/mid/GIR_type_solver.md, 4)')
+     desc='whole-closure type solver: join/from_annotation/ret_ctype rows, summaries, fixpoint (bugs/GIR_type_solver.md, 4)')
 test('module-global-attr-read', [PY, 'test_module_global_attr_read.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_module_global_attr_read.py', 'fire.py',
                              'imports.py'],
@@ -2176,14 +2174,14 @@ test('import-cycle-sigs', [PY, 'test_import_cycle_sigs.py'], cache=True, mem='ti
             'mojo/middle/resolve_shared.py', 'mojo/tsolve/__init__.py'] +
            sorted(os.path.relpath(p, REPO)
                   for p in glob.glob(os.path.join(REPO, 'mojo', 'tsolve', '*.py'))),
-     desc='an import-cycle back-edge gets the solver return type: output matches python, no conflicts (bugs/mid/GIR_type_solver.md, S1)')
+     desc='an import-cycle back-edge gets the solver return type: output matches python, no conflicts (bugs/GIR_type_solver.md, S1)')
 test('tsolve-report', [PY, 'tools/tsolve_report.py', 'fire.py', 'selfhost.ci'], cache=True, mem='tiny',
       extra=['tools/tsolve_report.py', 'fire.py', 'gimple_codegen.py',
              'mojo/tsolve/__init__.py', 'mojo/tsolve/solve.py',
              'mojo/tsolve/lower.py', 'mojo/tsolve/summary.py',
              'mojo/tsolve/summarize.py', 'mojo/tsolve/sty.py',
              'mojo/middle/funcs_shared.py'],
-      desc='S2 shadow report: solver vs backend return types over the self-host closure (bugs/mid/GIR_type_solver.md, S2)')
+      desc='S2 shadow report: solver vs backend return types over the self-host closure (bugs/GIR_type_solver.md, S2)')
 test('gimple-lint', [PY, 'test_gimple_lint.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + sorted(
          os.path.relpath(p, REPO)
@@ -2270,25 +2268,6 @@ test('cli-usage-text', [PY, 'test_cli_usage_text.py'], cache=True, mem='tiny',
 # deleted ceil-3 path verbatim in its own text, a second gain from birth. The
 # ceil-4 line now names the bug and its deleting commits instead of the path,
 # and the finding doc leaves with the fix, as a fixed bug's doc does.
-#
-# Turned back on again after the 688759c0fc gate went red on it (first bad
-# 8a7219b851, last good 6239255672): that red reproduces alone on master and is
-# not load, and its three gains are all the same merge artefact -- a class
-# directory move rewrote the citations in the tree it saw, and a branch cut
-# BEFORE the move landed afterwards still spelling the old path --
-#   * bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4.md cited the
-#     part-1 doc at the bugs/ root; the split moved that doc to bugs/mid/ and
-#     0373d4dfe moved it on to bugs/hard/, and the part-4 correction paragraph
-#     was written on a branch cut before those moves; and
-#   * test_gimple_string_nul_literal.py and test_gir_selfhost_worklist_part5.py
-#     cited the NUL-string worklist doc at the bugs/ root; that branch
-#     (7ef2d92f4) was cut before c286cb39d moved the doc into bugs/mid/ and
-#     landed after it, so the mover rewrote the part8 test it could see and
-#     never saw these two, which were not on master yet.
-# The three citations now name the class directory the docs live in (both docs
-# are open work, so they stay), the gate-doc-refs doc leaves with the fix, and
-# the round is pinned in
-# test_gate_doc_refs_688759c0_gains_are_retargeted.
 #
 # The key covers `**/*.md` and `**/*.py` because the walk's subject is every
 # `.md` and `.py` in the tree — `fire_compiler.py` alone is 24 of the citations,

@@ -1116,8 +1116,7 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 # emit_entry_points=False so imported module doesn't emit main/_gimple_main
                 temp_gen = gimple_codegen.GimpleGen(do_imports=True, emit_str_pool=False, emit_struct_defs=False,
                                      emit_entry_points=False, module_name=module_name,
-                                     relaxed_imports=True, gpu_target=gen._gpu_target,
-                                     arch=gen._target_arch)
+                                     relaxed_imports=True, gpu_target=gen._gpu_target)
                 # `_as_str(path)`: `path` is the raw `for path in
                 # mojo_paths:` loop variable — but more fundamentally,
                 # NOT the raw `path` at all, even `_as_str`-guarded:
@@ -4011,17 +4010,15 @@ def _format_percent_spec(gen, full_spec: str, conv: str, et: str, ev: str,
         # it as an int printed the pointer's low byte -- `"%c%c" % (72, "i")`
         # gave `Hx` where CPython gives `Hi` (strings/12). A width applies to
         # the character as text, so the spec's conversion becomes `s`.
-        # Any spec that is not the bare `%c` carries a width or precision --
-        # a static one (`%5c`, in the spec text) or a dynamic one (`%*c`, whose
-        # operand is in `width_ints`) -- and goes through sprintf, which
-        # applies it. Only the bare `%c` reaches the char_to_str / operand
-        # paths below, which have no width to apply. (They used to drop a
-        # static width: `"%5c" % 72` printed `H`, not `    H`.)
-        # Not a leak on the bare path: `mojo_char_to_str` answers a pointer
-        # into a static 256-entry table (fire_runtime.c), never a fresh block,
-        # so its result must NOT be freed here or anywhere.
+        # NOTE: a STATIC width (`%5c`, no `*`) reaches neither sprintf arm
+        # below -- `width_ints` only carries `*`/`.*` operands -- and the
+        # char_to_str/operand paths drop it (`"%5c" % 72` prints `H`, not
+        # `    H`); that correctness gap is filed separately, and it is not
+        # a leak: `mojo_char_to_str` answers a pointer into a static 256-entry
+        # table (fire_runtime.c), never a fresh block, so its result must NOT
+        # be freed here or anywhere.
         if gimple_ctypes.TypeLattice.is_cstr(et):
-            if full_spec != '%c':
+            if width_ints:
                 # The sprintf copies the character out of the operand into a
                 # buffer it mallocs: the operand is dead once it returns, and
                 # the buffer is the piece.
@@ -4032,10 +4029,10 @@ def _format_percent_spec(gen, full_spec: str, conv: str, et: str, ev: str,
                 return buf
             return ev
         nv = gen._to_int64(et, ev)
-        if full_spec != '%c':
-            # A width form (`%5c` or `%*c`): C takes the code as an `int`, so
-            # route it through sprintf rather than the `mojo_char_to_str` path
-            # below, which has no width to apply and takes a `char`.
+        if width_ints:
+            # `%*c`: C takes the code as an `int`, so route it through sprintf
+            # rather than the `mojo_char_to_str` path below (which has no width
+            # to apply and takes a `char`).
             args = list(width_ints)
             args.append(nv)
             buf = gen._sprintf_n(full_spec[:-1] + 'c', args)
@@ -5048,7 +5045,7 @@ def _elaborate_generic_call(gen, node: gimple_ctypes.CallExpr):
     try:
         module_src = gen._generic_source_text(source)
         import elaborate
-        el = elaborate.Elaborator(arch=gen._target_arch)
+        el = elaborate.Elaborator()
         # A generic being elaborated here MAY contain a nested async/
         # generator def (test_tracing.mojo's own real shape: `def
         # test_tracing[level, enabled](): async def test_tracing_add
@@ -5553,7 +5550,7 @@ def _ensure_generic_struct(gen, base_name: str, type_args: list) -> str | None:
     try:
         module_src = gen._generic_source_text(source)
         import elaborate
-        info = elaborate.Elaborator(arch=gen._target_arch).elaborate_generic_struct(module_src, base_name, type_args)
+        info = elaborate.Elaborator().elaborate_generic_struct(module_src, base_name, type_args)
     except Exception as e:
         # `None` here means "not a generic struct I can elaborate", and the
         # call site reads it as exactly that: it falls through to the plain
@@ -5640,7 +5637,7 @@ def _elaborate_generic_struct_call(gen, node: gimple_ctypes.CallExpr):
         try:
             module_src = gen._generic_source_text(source)
             import elaborate
-            info = elaborate.Elaborator(arch=gen._target_arch).elaborate_generic_struct_inferred(
+            info = elaborate.Elaborator().elaborate_generic_struct_inferred(
                 module_src, g, [ct for ct, _ in
                                 ([gen.lower_expr(a) for a in node.args]
                                  + [gen.lower_expr(k) for _, k in

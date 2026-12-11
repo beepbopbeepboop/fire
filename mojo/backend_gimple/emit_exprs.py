@@ -53,7 +53,6 @@ import mojo.backend_gimple.emit_methods as gmp
 import mojo.backend_gimple.emit_calls as ggc
 import mojo.backend_gimple.emit_infra as ginf
 import mojo.middle.infra_infer as ginf_mid
-from mojo.middle.loops_shared import enumerate_start_nodes
 from mojo.middle.module_shared import (
     builtin_module_constant, bare_global_read_plan, _gmi_host_const_literal)
 # `_BOXED_CONTAINER_CTYPES` now lives in `mojo.middle.types` next to
@@ -8055,16 +8054,6 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
     # box; see `valueinfo.FLAG_MAYBE_NONE`. Only the None question asks the
     # box -- the same word is a bare str pointer for every other reader.
     _maybe_none = gen._word_is_maybe_none(_other)
-    # A STRUCT-UNION word (`valueinfo.FLAG_STRUCT_UNION`, a callee whose
-    # returns mix unrelated struct pointers) is a raw pointer on its struct
-    # arms but the SHARED NONE BOX on its `None` arm -- `return None` from a
-    # word-returning callee emits `mojo_box_none()`, which is why the kind of
-    # this word is DYN. So the None question asks the box's kind like the
-    # MAYBE_NONE case; the plain word compare unboxed only the None LITERAL
-    # (to 0) and left the box pointer in place, answering "not None" and
-    # appending a spurious `None` element to the caller's node list
-    # (`gimple_parser_shaped_node_list_none_returns`).
-    _struct_union = gen._word_is_struct_union(_other)
     # An UNANNOTATED PARAMETER is a word of unknown kind by construction
     # (`_cur_untyped_params`), and a caller that passes `None` passes the
     # SHARED NONE BOX (every `None` argument lowering does: `collect(1,
@@ -8100,10 +8089,10 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
     # A float box answers 0 here, which is the right answer for a float.
     if (gimple_ctypes.TypeLattice.is_int_word(_other_t)
             and (gen._word_may_be_box(_other) or _mixed_none or _maybe_none
-                 or _none_default or _struct_union)
+                 or _none_default)
             and (not _ident or gen._word_is_tagged(_other)
                  or _for_tagged or _mixed_none or _maybe_none
-                 or _none_default or _struct_union)):
+                 or _none_default)):
         _is_none = gen._call_expr('int', 'mojo_word_is_none', [('int64_t', _other)])
         _cmp = '!= 0' if op in ('==', 'is') else '== 0'
         _t = gen._new_temp('_Bool')
@@ -13244,9 +13233,9 @@ def _lower_comprehension(gen, node: gimple_ctypes.Comprehension) -> tuple[str, s
                 gen._nested_elem_types[_inner_it_val] = gen._nested_elem_types[_old_val]
         _inner_it_type = _resolved
         _start_val = None
-        _start_nodes = enumerate_start_nodes(gen0.iterable)
-        if _start_nodes:
-            _, _start_raw = gen.lower_expr(_start_nodes[0])
+        _start_node = ginf.enumerate_start_node(gen0.iterable)
+        if _start_node is not None:
+            _, _start_raw = gen.lower_expr(_start_node)
             _start_val = gen._cast('int64_t', _start_raw)
         if not gimple_ctypes.TypeLattice.is_list(_inner_it_type):
             # A dict, set, string or word of unknown kind: the same
