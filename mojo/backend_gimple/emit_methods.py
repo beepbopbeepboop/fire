@@ -8639,9 +8639,7 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
                                     ('int64_t', gen._coerce_to_type(_ptr_elem, 'int64_t', av)),
                                     ('char', "'" + _row_kind + "'"),
                                     ('char', "'" + _prior + "'")])
-                    gen._word_mark_slot_kinds(ov)
-                    gen._struct_slot_kinds[ov] = ginf._RuntimeKinded(['int', 'str'])
-                    gen._word_mark_runtime_kinded(ov)
+                    ginf.mark_runtime_kinded_container(gen, ov)
                     ginf.note_field_slot_kinds(gen, ov)
                 else:
                     if (gimple_ctypes.TypeLattice.is_c_int(at) or gimple_ctypes.TypeLattice.is_bool(at)):
