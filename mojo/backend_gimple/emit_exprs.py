@@ -13053,6 +13053,7 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
                            [('MojoList *', t), ('int64_t', ev)])
             gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
             gen._word_mark_slot_kinds(t)
+            gen._word_mark_runtime_kinded(t)
             continue
         # A literal `None` element is the shared None box under its own slot
         # kind, so `(None, 1)` prints `(None, 1)` and a destructured slot reads
@@ -13063,6 +13064,7 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
                            [('MojoList *', t), ('int64_t', _nn)])
             gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
             gen._word_mark_slot_kinds(t)
+            gen._word_mark_runtime_kinded(t)
             continue
         # A WORD whose kind is not provable (not a box word, not a None): append
         # it under the kind the RUNTIME sees, exactly as the two arms above do.
@@ -13079,6 +13081,7 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
                            [('MojoList *', t), ('int64_t', ev)])
             gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
             gen._word_mark_slot_kinds(t)
+            gen._word_mark_runtime_kinded(t)
             continue
         use = gimple_ctypes.TypeLattice.list_suffix(et) if per_element else suf
         ev_cast = gen._cast_for_list(et, ev, use)
@@ -13181,7 +13184,7 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
     # A literal that CONTAINS a spread ends up heterogeneous at runtime (the
     # prefix plus the spread's tail), so its read-side access must also ask the
     # runtime rather than trust the single prefix accessor.
-    if _tkinds and (len(set(_tkinds)) > 1 or _has_spread):
+    if _tkinds and (len(set(_tkinds)) > 1 or 'n' in _tkinds or _has_spread):
         gen._word_mark_slot_kinds(t)
     return 'MojoList *', t
 
