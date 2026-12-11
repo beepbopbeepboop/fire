@@ -6,8 +6,11 @@ path an UNANNOTATED `gen` gives the call no receiver type, so the row-annotation
 the call a receiver type.
 
 Structural guard, no compile: parses `mojo/backend_gimple/emit_exprs.py` and requires the first
-parameter of `_lower_StringLiteral` to carry an annotation. Fails before the change (the
-parameter is bare `gen`). Runs in milliseconds.
+parameter of `_lower_StringLiteral` to carry an annotation naming the generator class
+(`gimple_codegen.GimpleGen`, the class in `gimple_codegen.py` that defines
+`_parse_fstring_parts`). Any annotation at all is not enough: e.g. `gen: int` would pass a
+bare presence check but gives `gen._parse_fstring_parts(val)` no usable receiver type on the
+self-hosted path. Fails before the change (the parameter is bare `gen`). Runs in milliseconds.
 
 Run: `python3 test_gir_selfhost_worklist_part6_part1.py` (exit 0 = PASS).
 """
@@ -35,7 +38,14 @@ def main() -> int:
         print('FAIL: `gen` in _lower_StringLiteral is unannotated; its '
               '_parse_fstring_parts call has no receiver type on the self-hosted path')
         return 1
-    print('PASS: gen is annotated as ' + ast.unparse(first.annotation))
+    annotation = ast.unparse(first.annotation)
+    if annotation not in ('gimple_codegen.GimpleGen', 'GimpleGen'):
+        print('FAIL: `gen` in _lower_StringLiteral is annotated as ' + annotation +
+              ', not the generator class (gimple_codegen.GimpleGen) that defines '
+              '_parse_fstring_parts; the call has no usable receiver type on the '
+              'self-hosted path')
+        return 1
+    print('PASS: gen is annotated as ' + annotation)
     return 0
 
 
