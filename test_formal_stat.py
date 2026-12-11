@@ -48,6 +48,7 @@ printed. This is also the group that would catch `_filemode_cls` growing a
 seventh parameter: SysV x86-64 passes six integer arguments in registers and
 refuses a seventh (`FORMAL_x86_64_argument_registers`).
 """
+import ast
 import argparse
 import os
 import platform
@@ -56,10 +57,14 @@ import subprocess
 import sys
 import tempfile
 
+# A RUN is bounded by CPU time (`run_captured` -> `exec_budget.run_program`), not
+# by a wall clock (`bugs/GATE_run_wall_budget_still_load_reachable.md`). A
+# COMPILE keeps its wall budget, `BUILD_TIMEOUT`.
+from exec_budget import run_captured, wall_timeout_lines
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
 BUILD_TIMEOUT = 900
-RUN_TIMEOUT = 300
 
 REC = "@@"
 
@@ -307,7 +312,7 @@ def run(out, arch):
     argv = [out]
     if arch == "x86_64" and sys.platform == "darwin":
         argv = ["arch", "-x86_64", out]        # Rosetta 2
-    r = subprocess.run(argv, capture_output=True, timeout=RUN_TIMEOUT, cwd=HERE)
+    r = run_captured(argv, cwd=HERE, text=False)
     return r.returncode, r.stdout.decode("latin-1"), \
         r.stderr.decode("utf-8", "replace")
 
@@ -319,6 +324,17 @@ class Failure(Exception):
 def check(cond, msg):
     if not cond:
         raise Failure(msg)
+
+
+def _wall_run_lines():
+    """Line numbers of every call in this file bounded by a wall `timeout=`.
+
+    Regression pin for `bugs/GATE_run_wall_budget_still_load_reachable.md`: every
+    run goes through `run_captured`, so this must stay empty. The shared walk is
+    `exec_budget.wall_timeout_lines`.
+    """
+    with open(os.path.abspath(__file__)) as f:
+        return wall_timeout_lines(ast.parse(f.read()))
 
 
 # ── the groups ──────────────────────────────────────────────────────────────
@@ -536,6 +552,11 @@ def main():
     ap.add_argument("-v", "--verbose", action="store_true")
     ap.add_argument("groups", nargs="*", help="subset: " + ", ".join(GROUPS))
     args = ap.parse_args()
+    wall = _wall_run_lines()
+    if wall:
+        print(f"FAIL run-budget pin: wall timeout= on a run at line(s) {wall}; "
+              f"route it through run_captured")
+        return 1
     if platform.machine() not in ("arm64", "aarch64"):
         print(f"SKIP: formal output is arm64-only, host is "
               f"{platform.machine()}")

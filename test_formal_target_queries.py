@@ -58,6 +58,7 @@ wrong answer no test could see the rot of.
 
 Run:  python3 test_formal_target_queries.py [-v] [case ...]
 """
+import ast
 import argparse
 import os
 import platform
@@ -66,13 +67,28 @@ import subprocess
 import sys
 import tempfile
 
+# A RUN is bounded by CPU time (`run_captured` -> `exec_budget.run_program`), not
+# by a wall clock (`bugs/GATE_run_wall_budget_still_load_reachable.md`). A
+# COMPILE keeps its wall budget, `BUILD_TIMEOUT`.
+from exec_budget import BudgetExceeded, run_captured, wall_timeout_lines
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
 BUILD_TIMEOUT = 600
-RUN_TIMEOUT = 60
 
 sys.path.insert(0, HERE)
 import formal.model as M  # noqa: E402
+
+
+def _wall_run_lines():
+    """Line numbers of every call in this file bounded by a wall `timeout=`.
+
+    Regression pin for `bugs/GATE_run_wall_budget_still_load_reachable.md`: every
+    run goes through `run_captured`, so this must stay empty. The shared walk is
+    `exec_budget.wall_timeout_lines`.
+    """
+    with open(os.path.abspath(__file__)) as f:
+        return wall_timeout_lines(ast.parse(f.read()))
 
 
 def query(field, ftype, rtype, indent=""):
@@ -623,8 +639,7 @@ def run_executed(name, source, want, tmpdir, verbose):
         return False, text.strip()[-300:]
     if not os.path.isfile(out):
         return False, "build reported success but wrote no binary"
-    run = subprocess.run([out], capture_output=True, text=True,
-                         timeout=RUN_TIMEOUT)
+    run = run_captured([out])
     if isinstance(want, str):
         if run.returncode != 0:
             return False, (f"exit status {run.returncode}, expected 0; stderr: "
@@ -662,6 +677,11 @@ def main() -> int:
     ap.add_argument("-v", "--verbose", action="store_true")
     ap.add_argument("cases", nargs="*", help="subset of case names")
     args = ap.parse_args()
+    wall = _wall_run_lines()
+    if wall:
+        print(f"FAIL run-budget pin: wall timeout= on a run at line(s) {wall}; "
+              f"route it through run_captured")
+        return 1
 
     if platform.machine() not in ("arm64", "aarch64"):
         print(f"SKIP: formal output is arm64-only, host is "
@@ -704,7 +724,7 @@ def main() -> int:
             try:
                 ok, detail = run_executed(name, source, want, tmpdir,
                                           args.verbose)
-            except subprocess.TimeoutExpired:
+            except (subprocess.TimeoutExpired, BudgetExceeded):
                 ok, detail = False, "timed out"
             checks.append((name, ok, detail))
         for name, source, needle in REFUSED:
@@ -713,7 +733,7 @@ def main() -> int:
             try:
                 ok, detail = run_refused(name, source, needle, tmpdir,
                                          args.verbose)
-            except subprocess.TimeoutExpired:
+            except (subprocess.TimeoutExpired, BudgetExceeded):
                 ok, detail = False, "timed out"
             checks.append((name, ok, detail))
 
