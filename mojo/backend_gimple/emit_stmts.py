@@ -4888,7 +4888,10 @@ def _gen_stmt_ReturnStmt(gen, node):
         # A list drained from a tagged-word generator carries its own per-slot
         # kinds at run time: record that THIS FUNCTION returns such a list, so
         # a call site marks its result runtime-kinded too (`ginf._RuntimeKinded`).
-        if isinstance(gen._struct_slot_kinds.get(v), ginf._RuntimeKinded):
+        # The flag is the form that survives self-hosting (the row is the
+        # sentinel 0 there); `isinstance` stays for rows no writer has paired.
+        if (gen._word_is_runtime_kinded(v)
+                or isinstance(gen._struct_slot_kinds.get(v), ginf._RuntimeKinded)):
             gen._return_runtime_kinded.add(gen.current_func_name)
         if v in gen._elem_types and not _is_empty_container_literal(node.value):
             gen._return_elem_types[gen.current_func_name] = gen._elem_types[v]

@@ -5697,6 +5697,7 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
             gen._void_call('mojo_chain_extend', [('MojoList *', _ch), ('int64_t', _cw)])
         gen._struct_slot_kinds[_ch] = ginf._RuntimeKinded(['int', 'str'])
         gen._word_mark_slot_kinds(_ch)
+        gen._word_mark_runtime_kinded(_ch)
         return 'MojoList *', _ch
     # `type.__new__(type, name, bases, ns)` is `type(name, bases, ns)` spelled through the
     # metaclass slot (what `EnumType.__new__` writes as `type.__new__(metacls, ..)`). Only the
@@ -5756,6 +5757,7 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
                               [('MojoList *', _nl), ('int64_t', gen._to_int64(_pt, _pv))])
         gen._struct_slot_kinds[_res] = ginf._RuntimeKinded(['int', 'str'])
         gen._word_mark_slot_kinds(_res)
+        gen._word_mark_runtime_kinded(_res)
         return 'MojoList *', _res
     _dev = _lower_device_launch(gen, node)
     if _dev:
@@ -9146,6 +9148,7 @@ def _build_per_element_list(gen, fn_expr, it_val: str, elem: str | None,
                                 ('int64_t', gen._cname(_vars[0]))])
                 gen._struct_slot_kinds[res] = ginf._RuntimeKinded(['int', 'str'])
                 gen._word_mark_slot_kinds(res)
+                gen._word_mark_runtime_kinded(res)
             else:
                 gen._void_call('mojo_list_append_int',
                                [('MojoList *', res), ('int64_t', gen._cname(_vars[0]))])
@@ -16630,6 +16633,7 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
         # the callee returns a list that carries its own per-slot kinds
         gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
         gen._word_mark_slot_kinds(t)
+        gen._word_mark_runtime_kinded(t)
     if fname_raw in gen._return_elem_types:
         # Annotated `-> tuple[...]` functions resolve to boxed int64_t (see
         # _mojo_type), so unlike the MojoList*-typed case above the elem
@@ -17856,7 +17860,10 @@ def _ls_list(gen, node: gimple_ctypes.SubscriptExpr, iv, ov) -> tuple[str, str]:
     # handed `ws[0]` after `ws.sort()` the int accessor for a double's bits
     # (CODEGEN_subscript_static_kinds_stale). The live-row arm below reads
     # the slot through the runtime.
-    _sk = (None if gen._word_has_slot_kinds(ov)
+    # The flag is asked before the row is read: a runtime-kinded row is the
+    # sentinel 0 in the compiled compiler, so the `isinstance` alone misses it.
+    _sk = (None if (gen._word_has_slot_kinds(ov)
+                    or gen._word_is_runtime_kinded(ov))
            else gen._struct_slot_kinds.get(ov))
     if isinstance(_sk, ginf._RuntimeKinded):
         _sk = None      # kinds only known at run time: the boxed read below
@@ -18524,8 +18531,12 @@ def _slice_slot_kinds(gen, ov: str, node, t: str) -> None:
     if src is None:
         gen._struct_slot_kinds.pop(t, None)
         return
-    if isinstance(src, ginf._RuntimeKinded):
-        gen._struct_slot_kinds[t] = src
+    # The flag is asked first: in the compiled compiler the row is the
+    # sentinel 0 (`_RuntimeKinded` lowers to it), so `list(src)` below would
+    # fail on it. A runtime-kinded row has no static slots to slice.
+    if gen._word_is_runtime_kinded(ov) or isinstance(src, ginf._RuntimeKinded):
+        gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
+        gen._word_mark_runtime_kinded(t)
         return
     bounds = []
     for part in (node.start, node.stop, node.step):
@@ -18535,10 +18546,12 @@ def _slice_slot_kinds(gen, ov: str, node, t: str) -> None:
             bounds.append(part.value)
         else:
             gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
+            gen._word_mark_runtime_kinded(t)
             return
     if bounds[2] == 0:
         # A zero step is a run-time error; the runtime reports it.
         gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
+        gen._word_mark_runtime_kinded(t)
         return
     gen._struct_slot_kinds[t] = list(src)[slice(*bounds)]
 
