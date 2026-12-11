@@ -1239,45 +1239,23 @@ def _object_toolchain(gcc, arch=None) -> tuple:
 
     The host answer is `(gcc, _OBJ_FLAGS, _CPP_FLAGS)` — exactly what every call
     used before this existed — so host CAS keys and argv do not move. A foreign
-    target goes through `build_stdlib_dylib._module_toolchain_for`, the same
-    seam `build()` uses for module objects, so an instance object and the
-    module objects around it are compiled by the same MEASURED driver for the
-    target arch:
+    target needs a driver that both accepts this tree's generated C (`-fgimple`)
+    and really emits that architecture, which is MEASURED by
+    `build_stdlib_dylib.gimple_driver_for`: on this host `gcc-mp-15` accepts
+    `-arch x86_64` and emits an arm64 object while `/usr/bin/gcc` rejects
+    `-fgimple`, so it refuses naming the target rather than publishing a host
+    object under a foreign key. `_target_extra_flags` keeps its own refusal
+    off Darwin (the foreign path cannot be built there at all).
 
-    * gimple path — the seam's module flags carry `-fgimple`, which is what
-      makes them the gimple path's flags by definition: the answer is
-      today's, this module's `_OBJ_FLAGS`/`_CPP_FLAGS` plus the target flags
-      under the driver `gimple_driver_for` measured for `arch`.
-    * clang fallback — no `-fgimple` in the seam's flags: on this host
-      `gcc-mp-15` accepts `-arch x86_64` and emits an arm64 object while
-      `/usr/bin/gcc` rejects `-fgimple`, so the seam measured Apple clang
-      instead. The C side takes `build_stdlib_dylib.clang_module_flags` —
-      the ONE clang flag definition — minus `-D__MOJO_STDLIB_MODE__`, the
-      one flag this module's tuples have never carried (an instance unit is
-      not a stdlib-mode unit; its host flags say so). The C++ side keeps
-      `_CPP_FLAGS` plus the target flags: C++ never carried `-fgimple`, and
-      its driver was already the measured `toolchain_for` one at the compile
-      site in `instantiate`.
-
-    Either way a wrong-arch object is never published under a foreign key:
-    the seam refuses naming the target when nothing can target it,
-    `_target_extra_flags` keeps its own refusal off Darwin, and
-    `_verify_object_target` reads the arch back out of every object before
-    publication. `build_stdlib_dylib` is imported INSIDE the function: it
-    imports `gimple_codegen`, which imports this module, so a module-level
-    import would be a cycle."""
+    `build_stdlib_dylib` is imported INSIDE the function: it imports
+    `gimple_codegen`, which imports this module, so a module-level import would
+    be a cycle."""
     extra = _target_extra_flags(arch)
     if not extra:
         return gcc, _OBJ_FLAGS, _CPP_FLAGS
     import build_stdlib_dylib as _bsd
-    driver, module_flags = _bsd._module_toolchain_for(
-        _instance_target(arch), gcc)
-    if '-fgimple' in module_flags:
-        return driver, _OBJ_FLAGS + extra, _CPP_FLAGS + extra
-    clang_flags = tuple(
-        f for f in _bsd.clang_module_flags(_instance_target(arch))
-        if f != '-D__MOJO_STDLIB_MODE__')
-    return driver, clang_flags, _CPP_FLAGS + extra
+    return (_bsd.gimple_driver_for(_instance_target(arch), gcc),
+            _OBJ_FLAGS + extra, _CPP_FLAGS + extra)
 
 
 def _verify_object_target(path: str, arch=None) -> None:
@@ -1536,15 +1514,13 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
     `arch` is the TARGET architecture the instance's objects are built for
     (`target_arch.normalize_arch` spelling; None means the host). The host arch
     and None produce exactly the flags and key they always did. A foreign arch
-    selects the driver `build_stdlib_dylib._module_toolchain_for` MEASURED
-    for that arch (`_object_toolchain`: the gimple driver where one can
-    target it, else the measured clang fallback with its flag set), adds the
-    target flags to every object compile this call makes (the unit's object,
-    its `.cpp.o`, and each sibling-module object it links), reads each emitted
-    object's arch back (`_verify_object_target`) before it can be published,
-    and is folded into the CAS key, so a foreign object never shares an entry
-    with the host's and a host object can never be served for a foreign
-    target.
+    selects a driver MEASURED to accept `-fgimple` and emit that arch
+    (`_object_toolchain`), adds the target flags to every object compile this
+    call makes (the unit's object, its `.cpp.o`, and each sibling-module object
+    it links), reads each emitted object's arch back (`_verify_object_target`)
+    before it can be published, and is folded into the CAS key, so a foreign
+    object never shares an entry with the host's and a host object can never be
+    served for a foreign target.
 
     `cpp_object_path` is non-None exactly when the instantiated template
     contains a nested `async def`/generator this codegen compiles to a real
@@ -1574,11 +1550,10 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
     silently_wrong.md's test_tracing.mojo analysis)."""
     gcc = gcc or find_gcc()
     # The target: `_object_toolchain` returns exactly `(gcc, _OBJ_FLAGS,
-    # _CPP_FLAGS)` for the host/None (so the key and argv are unchanged), and
-    # for a foreign arch the driver `_module_toolchain_for` measured (gimple
-    # where one targets it, else the clang fallback) plus the matching flag
-    # set. `_instance_target`/`_verify_object_target` read the target back
-    # out of the object before it can be published under the foreign key.
+    # _CPP_FLAGS)` for the host/None (so the key and argv are unchanged), and a
+    # driver MEASURED to emit `arch` plus the target flags for a foreign one.
+    # `_instance_target`/`_verify_object_target` read the target back out of the
+    # object before it can be published under the foreign key.
     gcc, _obj_flags, _cpp_flags = _object_toolchain(gcc, arch)
     # Check where clause constraints before instantiation
     try:
@@ -1841,26 +1816,21 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
         # elaborates a struct into a constructor call) turned it into a
         # silently different program. See that function's own comment.
         #
-        # ...and a gcc killed by a signal is RETRIED, because this one step is
-        # the only impure thing in `elaborate_generic_struct` and it is impure
-        # in a way that has produced a one-off: on an 18-worker sweep every
-        # worker spawns gcc for every instantiation it needs, and a `gcc -c`
-        # killed by the OS is not the same failure as a `gcc -c` that rejected
-        # the source. The build is CONTENT-KEYED and DETERMINISTIC
-        # (`cas.instantiation_key` covers the template source, the type args,
-        # the gcc and the flags), so a rejection repeats exactly and a retry
-        # cannot turn a red into a green; it can only catch a transient. The
-        # loop below therefore stops at once on a positive exit.
+        # …and it is RETRIED, because this one step is the only impure thing
+        # in `elaborate_generic_struct` and it is impure in a way that has
+        # produced a one-off: on an 18-worker sweep every worker spawns gcc for
+        # every instantiation it needs, and a `gcc -c` that loses its output
+        # file to the OS is not the same failure as a `gcc -c` that rejected
+        # the source. A retry is defensible here precisely because the build is
+        # CONTENT-KEYED and DETERMINISTIC (`cas.instantiation_key` covers the
+        # template source, the type args, the gcc and the flags): a second
+        # attempt either succeeds — which is the transient, caught — or fails
+        # with the SAME stderr, which is a real defect and still raised. So the
+        # retry cannot turn a red into a green; it can only catch a signal.
         #
-        # Only a transient is retried: a child killed by a signal (negative
-        # returncode on POSIX). A positive exit is gcc REJECTING the source,
-        # which is deterministic — the retry reproduces the same stderr, so
-        # it only tripled the diagnostics ("attempt 2 of 3 ... error: ...")
-        # without catching anything (three `error:` lines on stderr for one
-        # defect, each followed by a build that still exited 0). Such a
-        # rejection is raised on the first attempt.
         # Every failed attempt's stderr is kept and printed with the final
-        # exception, so a retried transient is still visible.
+        # exception, so "it worked on the third try" is visible to whoever
+        # reads the next occurrence rather than being silently smoothed over.
         _OBJ_ATTEMPTS = 3
         _cc = None
         _seen_err: list = []
@@ -1869,16 +1839,12 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
                                  capture_output=True, text=True)
             if _cc.returncode == 0:
                 break
-            _seen_err.append(f"attempt {_attempt + 1}: "
+            _seen_err.append(f"attempt {_attempt + 1} of {_OBJ_ATTEMPTS}: "
                              + (_cc.stderr or _cc.stdout or '<no output>')[-1200:])
-            if _cc.returncode > 0:
-                break
         if _cc.returncode != 0:
-            _tries = len(_seen_err)
             raise RuntimeError(
                 f"gcc -c failed for the monomorphized {mangled} "
-                f"(exit {_cc.returncode}, {_tries} attempt"
-                f"{'s' if _tries != 1 else ''}); generated C "
+                f"(exit {_cc.returncode}, {_OBJ_ATTEMPTS} attempts); generated C "
                 f"is at {cfile}\n" + '\n---\n'.join(_seen_err))
         # Inside the build closure: a wrong-arch object must never be returned
         # for publication under the foreign key.

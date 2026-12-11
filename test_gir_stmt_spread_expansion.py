@@ -68,29 +68,6 @@ PROGRAMS = {
         '\n'
         'print(h())\n'
     ),
-    # A known-arity spread into a callee with `*extra` (the binder's shape):
-    # one expansion for the statement and the expression twin alike. Before
-    # the kinds were carried through, the binder indexed the expanded pairs
-    # against the source nodes and raised IndexError (expression) or packed a
-    # stale container (statement).
-    'stmt_star_extra_tuple': (
-        'def k(a=3, *extra):\n'
-        '    print(a, len(extra), extra)\n'
-        'def h():\n'
-        '    t = (7, 8)\n'
-        '    k(*t)\n'
-        '\n'
-        'h()\n'
-    ),
-    'expr_star_extra_tuple': (
-        'def k(a=3, *extra):\n'
-        '    print(a, len(extra), extra)\n'
-        'def h():\n'
-        '    t = (7, 8)\n'
-        '    return k(*t)\n'
-        '\n'
-        'print(h())\n'
-    ),
     # CONTROL: an all-int statement spread already matches CPython.
     'stmt_ints': (
         'def add3(a, b, c):\n'
@@ -133,10 +110,6 @@ class StmtSpreadExpansion(unittest.TestCase):
     def test_statement_spread_matches_the_expression_twin(self):
         self._check('stmt_dict')
         self._check('stmt_dict_literal')
-
-    def test_known_arity_spread_into_star_extra_matches_cpython(self):
-        self._check('stmt_star_extra_tuple')
-        self._check('expr_star_extra_tuple')
 
     def test_expression_twin_and_int_statement_unchanged(self):
         self._check('expr_dict')

@@ -59,6 +59,7 @@ Invoked directly:
     python3 test_formal_argparse.py [-v]
 """
 import argparse
+import ast
 import concurrent.futures
 import json
 import os
@@ -75,7 +76,7 @@ import tempfile
 # left to be discovered: the seven builds this file makes per case are one
 # `formal/build.py` over a source with no import closure, and `exec_budget`'s
 # 600 is ~50x the observed worst `gcc -fgimple` it was derived from.
-from exec_budget import COMPILE_TIMEOUT_S, run_captured, wall_run_lines
+from exec_budget import COMPILE_TIMEOUT_S, run_captured, wall_timeout_lines
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
@@ -1154,7 +1155,8 @@ def test_every_run_is_cpu_bounded(tmp, _shared):
     goes through `run_captured` -> `exec_budget.run_program`. Reads this file's
     own AST, so it cannot drift from the call sites it pins.
     """
-    wall_runs = wall_run_lines(__file__)
+    with open(os.path.abspath(__file__)) as f:
+        wall_runs = wall_timeout_lines(ast.parse(f.read()))
     if wall_runs:
         raise TestFailure(
             f"wall-clock timeout= on a call at line(s) {wall_runs}; "

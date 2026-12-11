@@ -1,4 +1,4 @@
-SPLIT: GIR_selfhost_worklist-part4-part3-part2, GIR_selfhost_worklist-part4-part3-part3 (part 1 landed: the one shared `is_none_literal_expr` predicate in `mojo/middle/exprtypes.py`, pinned by `test_gir_selfhost_worklist_part4_part3_part1.py`; its doc is deleted)
+SPLIT: GIR_selfhost_worklist-part4-part3-part1, GIR_selfhost_worklist-part4-part3-part2, GIR_selfhost_worklist-part4-part3-part3
 # GIR self-host worklist part 4, part 3: `b`/`n` slot-kind bytes and the runtime kinds row (strings/19)
 
 Split from `GIR_selfhost_worklist-part4` (hard): containers holding `None`/`bool` take the

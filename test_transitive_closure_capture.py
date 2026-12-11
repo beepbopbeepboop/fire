@@ -64,7 +64,7 @@ os.environ.setdefault('MOJO_CORO', 'cpp')
 import gimple_codegen
 import fire
 from build_config import find_gcc, find_gxx
-from exec_budget import COMPILE_TIMEOUT_S, run_captured, wall_run_lines
+from exec_budget import COMPILE_TIMEOUT_S, run_captured, wall_timeout_lines
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUNTIME_DIR = os.path.join(HERE, 'runtime')
@@ -229,10 +229,12 @@ def test_every_run_is_cpu_bounded():
 
     No child run in this file may carry a wall `timeout=`: a wall budget reads
     a loaded machine as a compile bug. The run goes through `run_captured`
-    (CPU bound, wall backstop). The AST walk is `exec_budget.wall_run_lines`,
+    (CPU bound, wall backstop). The AST walk is `exec_budget.wall_timeout_lines`,
     shared with the other pins.
     """
-    wall = wall_run_lines(__file__)
+    import ast
+    with open(os.path.abspath(__file__)) as f:
+        wall = wall_timeout_lines(ast.parse(f.read()))
     check("every run in this file is CPU-bounded", not wall,
           detail=f"wall-clock timeout= at line(s) {wall}; route the run "
                  f"through run_captured")

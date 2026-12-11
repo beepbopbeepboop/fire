@@ -58,6 +58,7 @@ wrong answer no test could see the rot of.
 
 Run:  python3 test_formal_target_queries.py [-v] [case ...]
 """
+import ast
 import argparse
 import os
 import platform
@@ -69,7 +70,7 @@ import tempfile
 # A RUN is bounded by CPU time (`run_captured` -> `exec_budget.run_program`), not
 # by a wall clock (`bugs/hard/GATE_run_wall_budget_still_load_reachable.md`). A
 # COMPILE keeps its wall budget, `BUILD_TIMEOUT`.
-from exec_budget import BudgetExceeded, run_captured, wall_run_lines
+from exec_budget import BudgetExceeded, run_captured, wall_timeout_lines
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
@@ -84,9 +85,10 @@ def _wall_run_lines():
 
     Regression pin for `bugs/hard/GATE_run_wall_budget_still_load_reachable.md`: every
     run goes through `run_captured`, so this must stay empty. The shared walk is
-    `exec_budget.wall_run_lines`.
+    `exec_budget.wall_timeout_lines`.
     """
-    return wall_run_lines(__file__)
+    with open(os.path.abspath(__file__)) as f:
+        return wall_timeout_lines(ast.parse(f.read()))
 
 
 def query(field, ftype, rtype, indent=""):

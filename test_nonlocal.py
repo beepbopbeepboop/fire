@@ -49,12 +49,13 @@ without it (both verified with Mojo's own `{mut}` spelling in place of
     reaches `nonlocal working_dir` exactly that way, which is why its
     `subdir`-shaped case is exercised here through a direct call instead.
 """
+import ast
 import os
 import sys
 import tempfile
 
 import driver
-from exec_budget import run_captured, wall_run_lines
+from exec_budget import run_captured, wall_timeout_lines
 
 # `fire.py run` (the interpreter) is CPU-heavier than a compiled image: measured
 # 2026-12-11, the worst of the nine interpreted cases here is 0.19 s CPU (every
@@ -331,9 +332,10 @@ def check_every_run_is_cpu_bounded():
     No child run in this file may carry a wall `timeout=`: a wall budget reads
     a loaded machine as a compile bug. Every run goes through `run_captured`,
     which bounds it by CPU time. The AST walk is shared with the other pins
-    (`exec_budget.wall_run_lines`), so it cannot drift from the call sites.
+    (`exec_budget.wall_timeout_lines`), so it cannot drift from the call sites.
     """
-    wall = wall_run_lines(__file__)
+    with open(os.path.abspath(__file__)) as f:
+        wall = wall_timeout_lines(ast.parse(f.read()))
     check("every run is CPU-bounded (no wall timeout= on a run)", not wall,
           detail=f"wall timeout= at line(s) {wall}")
 

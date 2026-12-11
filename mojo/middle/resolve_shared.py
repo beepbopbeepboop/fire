@@ -40,18 +40,6 @@ from mojo.middle.types import _var_put, _var_setdefault
 import mojo.middle.comptime as comptime_eval
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
-# The one literal-`None` predicate lives in exprtypes; this module's
-# `_is_none_literal` name is kept for its importers (emit_methods, emit_resolve).
-from mojo.middle.exprtypes import is_none_literal_expr
-
-
-def _is_none_literal(e) -> bool:
-    """The literal-`None` predicate, a real definition rather than the renamed import
-    `from ... import is_none_literal_expr as _is_none_literal`: the self-hosted compiler
-    does not resolve a RENAMED import, so that name became the weak "unavailable in
-    compiled mode" stub returning 0 and every `gen._is_none_literal(...)` answered False
-    (`None in xs`, `xs.index(None)`, `d[None]`, ...)."""
-    return is_none_literal_expr(e)
 
 # Bound-name walk lives in the light mojo.middle.boundnames module (formal
 # imports that directly; this file re-exports so emit_resolve's
@@ -2225,9 +2213,7 @@ def _infer_local_var_types(gen, func: gimple_ctypes.FunctionDef) -> dict[str, st
         _saved_lif = getattr(gen, '_local_inference_func', None)
         gen._local_inference_func = _as_str(func.name)
         try:
-            # S6 (FIRE_TSOLVE_LOCALS=1, default off): a local boxed to `int64_t` takes the solver's pointer type.
-            from mojo.middle.funcs_shared import _solver_local_adoption
-            return _solver_local_adoption(gen, func, _infer_local_var_types_core(gen, func))
+            return _infer_local_var_types_core(gen, func)
         finally:
             gen._lambda_call_ret_types = _saved_lr
             gen._local_inference_func = _saved_lif
@@ -3507,6 +3493,15 @@ def _refine_generic_return_type(gen, info: dict, module_src: str, g: str,
                     # registration made here is seen by it.
                     gen._ensure_tuple_struct(ret_ann)
             break
+
+def _is_none_literal(el) -> bool:
+    """`None` is parsed as a bare `IdentExpr(name='None')`, not a
+    dedicated literal node (see `_lower_IdentExpr`'s/`_quick_type`'s own
+    `name == 'None'` checks — this file has no case that ever
+    constructs `NoneLiteral`, despite fire_compiler.py defining the
+    class). Centralized here so every None-in-a-literal check in this
+    file recognizes the same shape."""
+    return isinstance(el, gimple_ctypes.IdentExpr) and gimple_ctypes.TypeLattice.is_none_type(el.name)
 
 def _is_sys_stderr(expr) -> bool:
     """Structural check for `sys.stderr` — deliberately not lowered as a

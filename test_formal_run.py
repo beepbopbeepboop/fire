@@ -16,6 +16,7 @@ broken one differ in load-command details, and this is the test that notices.
     python3 test_formal_run.py [-v] [case ...]
 """
 import argparse
+import ast
 import glob
 import os
 import platform
@@ -24,7 +25,7 @@ import subprocess
 import sys
 import tempfile
 
-from exec_budget import BudgetExceeded, run_captured, wall_run_lines
+from exec_budget import BudgetExceeded, run_captured, wall_timeout_lines
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
@@ -19160,17 +19161,10 @@ COMPREHENSION_ELEMENT_CASES = [
      "    var r = [{y, y + 1} for y in [10, 20, 30]]\n"
      "    printf(\"%d %d %d\", r[0][0], r[1][0], r[2][0])\n"
      "    return 0\n",
-     # Step 14a: a set literal whose members are not all constants cannot be
-     # deduplicated at compile time, so it is REFUSED rather than lowered to a
-     # list blob. The needle is the ELEMENT refusal, not the comprehension one:
-     # `{y, y + 1}` is a flat display, which `e65eed221` materialises per
-     # iteration, so it never enters the comprehension's relocation context
-     # (`_compr_reloc`) that emits "needs runtime dedup"
-     # (`set_runtime_element_refusal_in_comprehension`). The element `y + 1` is
-     # a computed word of unknown kind, and `set_runtime_element_refusal` is
-     # what refuses it. That sentence is the true reason, so it is what is
-     # pinned; both backends must carry it.
-     "refuse:is a set element whose equality is not a word comparison", None),
+     # Step 14a: a set literal whose members are not all constants needs
+     # runtime dedup (`{y, y + 1}` is one element when y + 1 == y is possible
+     # to the model), so it is REFUSED rather than lowered to a list blob.
+     "refuse:needs runtime dedup", None),
     # …and the NESTED one, which is the reproducer. A nested comprehension's
     # result is a `[count][word…]` blob when the values it produces are words,
     # so a byte copy of it per outer iteration gives each outer element its own
@@ -27895,9 +27889,10 @@ def main():
     # executes in 0.15 s reached a 120 s wall budget while passing alone), so
     # every run goes through `run_captured` -> `exec_budget.run_program`, which
     # bounds it by CPU time; only the BUILD keeps `BUILD_TIMEOUT`. The walk is
-    # `exec_budget.wall_run_lines`, shared with the other pins, so it cannot
+    # `exec_budget.wall_timeout_lines`, shared with the other pins, so it cannot
     # drift from the call sites it pins.
-    wall = wall_run_lines(__file__)
+    with open(os.path.abspath(__file__)) as f:
+        wall = wall_timeout_lines(ast.parse(f.read()))
     if wall:
         failed += 1
         print(f"  FAIL  every_run_is_cpu_bounded: wall-clock timeout= at "

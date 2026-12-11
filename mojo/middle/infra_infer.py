@@ -9,7 +9,6 @@ from __future__ import annotations
 from __future__ import annotations
 from fire_compiler import _ann_absent
 import dataclasses
-import os
 import re
 from fire_compiler import IntLiteral, FloatLiteral, StringLiteral, TstringLiteral, BoolLiteral, EllipsisLiteral, NoneLiteral, IdentExpr, BinaryOp, CompareChain, UnaryOp, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, WalrusExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, VarDecl, AssignStmt, AugAssignStmt, MultiAssignStmt, ReturnStmt, RaiseStmt, BreakStmt, ContinueStmt, PassStmt, AssertStmt, ExprStmt, ImportStmt, FromImportStmt, IfStmt, WhileStmt, ForStmt, FunctionDef, TryStmt, WithStmt, ComptimeIfStmt, ComptimeForStmt, ComptimeVarStmt, GlobalStmt, NonlocalStmt, DelStmt, MatchStmt, StructDef, TraitDef, YieldExpr, YieldFromExpr, AwaitExpr, Parser, py_tokenize, _as_str, _as_set, _as_dict, _as_list, _as_int, _pair_key, _ptr_slot_in_range, _as_ident_node, _as_member_node, _as_callexpr_node, _as_funcdef_node, _as_lambda_node, _sms_key
 import regex_compile
@@ -66,12 +65,13 @@ def _type_of(gen, name: str) -> str:
 def _is_stdlib_source(gen) -> bool:
     """True when the module being compiled is a file under STDLIB_PATH (the
     same prefix test `closures.py` uses to tell a stdlib file from a user's)."""
+    import os as _os
     import module_loader as _ml
     _path = getattr(gen, '_current_filename', '') or ''
     if not _path:
         return False
-    _pfx = os.path.abspath(str(_ml.STDLIB_PATH)).rstrip('/') + '/'
-    return os.path.abspath(str(_path)).startswith(_pfx)
+    _pfx = _os.path.abspath(str(_ml.STDLIB_PATH)).rstrip('/') + '/'
+    return _os.path.abspath(str(_path)).startswith(_pfx)
 
 
 def _resolve_type(gen, ann: str | None) -> str:
@@ -399,13 +399,6 @@ def _has_bytes_destination_param_slice(nodes: list, param_name: str,
         elif isinstance(node, WithStmt) and _has_bytes_destination_param_slice(node.body, param_name, bytes_vars):
             return True
     return False
-
-
-def _is_parser_dataclass_struct(name: str) -> bool:
-    """`funcs_shared._is_parser_dataclass_name`, imported at the use site: funcs_shared
-    imports this tier at its own top level, so a module-level import here is a cycle."""
-    import mojo.middle.funcs_shared as _fs
-    return _fs._is_parser_dataclass_name(name)
 
 
 def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
@@ -1681,15 +1674,8 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
                             # list / dict keys / set / str / bytes decided at
                             # run time) and the committed signature is the
                             # kind-neutral word every caller hashes identically.
-                            # Direct attribute reads (both are declared in
-                            # GimpleGen.__init__): a `getattr(gen, 'do_imports', True)`
-                            # answers its DEFAULT in the self-hosted binary, which kept
-                            # the list guess for every iteration-only parameter of a
-                            # single-unit compile (`def f(values): for v in values:`
-                            # became `MojoList *` where the reference commits the
-                            # kind-neutral `int64_t` word).
-                            _imports_on: bool = gen.do_imports or gen.link_imports
-                            if _sub_only or not _imports_on:
+                            if _sub_only or not (getattr(gen, 'do_imports', True)
+                                                 or getattr(gen, 'link_imports', False)):
                                 # Keep the kind-neutral word (see the two
                                 # comments above for which evidence is enough).
                                 _fallback = None
@@ -1711,21 +1697,11 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
                             _anchor = _rebound_param_containers(gen, func).get(pname)
                         if not _anchor and _os_path_arg:
                             _anchor = 'char *'
-                        if _iter_list_guess and not _anchor:
+                        if _iter_list_guess and not _anchor and hasattr(gen, '_iter_list_guess'):
                             # The iteration-only list guess is the whole answer:
                             # record it for `_gmh_demote_unproven_iteration_lists`.
-                            # A `dict[str, list[str]]` read by membership then
-                            # index, written by `append`: the earlier
-                            # `hasattr(...)` gate plus `.setdefault(k, set()).add(v)`
-                            # recorded nothing in the self-hosted binary, so no
-                            # iteration-only parameter was ever demoted back to
-                            # the kind-neutral word and every one stayed
-                            # `MojoList *`. (`gen._iter_list_guess` is always
-                            # declared by GimpleGen's module setup.)
-                            _igk: str = _as_str(func.name)
-                            if _igk not in gen._iter_list_guess:
-                                gen._iter_list_guess[_igk] = []
-                            gen._iter_list_guess[_igk].append(_as_str(pname))
+                            gen._iter_list_guess.setdefault(
+                                _as_str(func.name), set()).add(_as_str(pname))
                         if _anchor or _fallback is not None:
                             inferred[pname] = _anchor or _fallback
 
@@ -1849,7 +1825,9 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
                             # that very struct (the self-host case, where the
                             # AST nodes ARE the program).
                             _sn_s = _as_str(sname)
-                            if (_is_parser_dataclass_struct(_sn_s)
+                            _sn_cls = getattr(gimple_ctypes, _sn_s, None)
+                            if (isinstance(_sn_cls, type)
+                                    and gimple_ctypes.dataclasses.is_dataclass(_sn_cls)
                                     and _sn_s not in getattr(gen, '_local_struct_names', ())):
                                 continue
                             matches.append(_sn_s)
@@ -2388,16 +2366,6 @@ def param_tagged_defaults(func, names: set[str]) -> dict:
         if _pk in _defs:
             out[_pn] = _defs[_pk]
     return out
-
-
-def record_none_defaults(gen, key: str, func, defaults: dict) -> None:
-    """Flag, in `gen._param_none_defaults`, each parameter of `func` (callee
-    `key`) among `defaults` whose declared default is the literal `None`."""
-    for _pn in defaults:
-        if gimple_exprtypes.is_none_literal_expr(
-                _as_dict(getattr(func, 'param_defaults', None) or {}).get(
-                    _as_str(_pn).lstrip('*'))):
-            gen._param_none_defaults[_as_str(key) + '\x1f' + _as_str(_pn)] = 1
 
 
 def param_default_none_names(gen, func, func_key: str = None) -> set:
@@ -5399,7 +5367,7 @@ def _build_analysis_structs(stmts: list) -> dict:
             out[s.name] = table
     return out
 
-def struct_method_table(s: StructDef):
+def struct_method_table(s):
     """The analysable method table of ONE `StructDef`, `{method name: FunctionDef}`,
     or None when the struct is not analysable at all: it has a base class (an
     inherited method is not in its own list) or defines `__new__` (which may
@@ -5409,23 +5377,14 @@ def struct_method_table(s: StructDef):
     on what a method table is."""
     if s.bases:
         return None
-    # Typed `dict[str, int]` and `in` + indexed read: `.get()` on an untyped
-    # dict answers a truthy box on a miss in the compiled compiler.
-    mcounts: dict[str, int] = {}
-    for _m0 in s.methods:
-        m = _as_funcdef_node(_m0)
-        _mn: str = _as_str(m.name)
-        if _mn in mcounts:
-            mcounts[_mn] = mcounts[_mn] + 1
-        else:
-            mcounts[_mn] = 1
+    mcounts = {}
+    for m in s.methods:
+        mcounts[m.name] = mcounts.get(m.name, 0) + 1
     if '__new__' in mcounts:
         return None
     table = {}
-    for _m1 in s.methods:
-        m = _as_funcdef_node(_m1)
-        _mn2: str = _as_str(m.name)
-        if (mcounts[_mn2] == 1 and m.params and not m.decorators
+    for m in s.methods:
+        if (mcounts.get(m.name) == 1 and m.params and not m.decorators
                 and not m.is_async and not m.is_generator):
             table[m.name] = m
     return table

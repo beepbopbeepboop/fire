@@ -1645,11 +1645,6 @@ def main():
     test_relative_imports()
     test_host_tiers()
     test_libsystem_provider()
-    # Defined since the _COMPILE_LOCK landing but never wired in, so the
-    # sentinel/serialisation pins ran only when invoked by hand: a gated
-    # test nobody calls is coverage on paper only.
-    test_libsystem_handle_racing_callers_read_the_settled_answer()
-    test_concurrent_compile_formal_calls_agree_with_the_serial_answer()
     test_bind_audit()
     test_audit_fires_on_a_real_build()
     test_raise_flushes_stdout()

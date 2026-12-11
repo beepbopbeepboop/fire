@@ -29,6 +29,7 @@ Cases: `minimal`, `main`/`main-shape`, `negative`, `tagged`.
 With no argument, runs `minimal`, `main-shape`, and `tagged` (the positive
 cases).
 """
+import ast
 import os
 import sys
 import tempfile
@@ -37,7 +38,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import driver
-from exec_budget import run_captured, wall_run_lines
+from exec_budget import run_captured, wall_timeout_lines
 
 SCRATCH = os.path.join(HERE, '.tmp')
 os.makedirs(SCRATCH, exist_ok=True)
@@ -254,9 +255,10 @@ def test_every_run_is_cpu_bounded():
 
     No child run in this file may carry a wall `timeout=`: every run goes
     through `run_captured` and is bounded by CPU time. The AST walk is shared
-    with the other pins (`exec_budget.wall_run_lines`).
+    with the other pins (`exec_budget.wall_timeout_lines`).
     """
-    wall = wall_run_lines(__file__)
+    with open(os.path.abspath(__file__)) as f:
+        wall = wall_timeout_lines(ast.parse(f.read()))
     assert not wall, f'wall timeout= at line(s) {wall}; route the run through run_captured'
 
 
