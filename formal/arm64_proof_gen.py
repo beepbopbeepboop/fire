@@ -8295,10 +8295,83 @@ def _arm_run_const(words: dict, run_pcs: list, reg: int):
     return None
 
 
+_FRAME_WORDS = (0, 8)     # entry-relative offsets of the words `{S}_mem_frame` states
+_MEM_WRITE_RE = re.compile(r"mem_write_u(\d+)")
+_TONAT_ADDR_RE = re.compile(r"\(((?:[^()]|\([^()]*\))*)\)\.toNat")
+
+
+def _run_write_intervals(words: dict, run_pcs: list):
+    """Entry-relative byte intervals `[lo, hi)` the run's memory writes touch.
+
+    Each step's model text (`_step_rhs`) is read for its `sp` update and its
+    `mem_write_u<N>` addresses.  A write's address is evaluated against the
+    running `sp` offset, the same `s.sp`-substitution `_reduced_sp_num` uses,
+    and the interval it covers is `[addr, addr + width)`.  A store through any
+    base other than `sp` is not a fixed offset, so the result is None: a fact
+    that the block leaves some word alone is only stated when every write the
+    block makes is placed.  So is a step this reader cannot model, and a write
+    to `sp` by any route other than an `sp := ...` update.
+
+    Returns a list of `(lo, hi)`, or None when the footprint is not decidable.
+    """
+    sp = 0
+    out = []
+    for pc in run_pcs:
+        w = words.get(pc)
+        if w is None:
+            return None
+        idx = _step_branch_index(w)
+        rhs = _step_rhs(w, idx)
+        if rhs is None:
+            return None
+        has_sp_update = re.search(r"sp := ([^,}]+)", rhs)
+        written = _regs_written(w, idx)
+        if written is None or (31 in written and not has_sp_update):
+            return None
+        if "mem_read_u" in rhs and "mem_write_u" in rhs:
+            return None
+        widths = [int(n) for n in _MEM_WRITE_RE.findall(rhs)]
+        addrs = _TONAT_ADDR_RE.findall(rhs) if widths else []
+        if widths and len(addrs) != len(widths):
+            return None
+        # A pair's two words share one width in every row this file emits; the
+        # widest is taken anyway, so a row that mixes widths is never narrower
+        # than what it writes.
+        width = max(widths) // 8 if widths else 0
+        for addr in addrs:
+            expr = re.sub(r"UInt64\.ofNat (\d+)", r"\1", addr).replace("s.sp", str(sp))
+            lo = _eval_arith_expr(expr)
+            if lo is None:
+                return None
+            out.append((lo, lo + width))
+        if has_sp_update:
+            expr = re.sub(r"UInt64\.ofNat (\d+)", r"\1",
+                          has_sp_update.group(1).strip()).replace("s.sp", str(sp))
+            val = _eval_arith_expr(expr)
+            if val is None:
+                return None
+            sp = val
+    return out
+
+
+def _frame_words_clear(words: dict, run_pcs: list):
+    """The `_FRAME_WORDS` the run leaves alone, or None when undecidable.
+
+    A word is clear when no write interval of the run overlaps `[off, off+8)`.
+    `_gen_block_walk_lemmas` states the memory conjunct only for clear words.
+    """
+    writes = _run_write_intervals(words, run_pcs)
+    if writes is None:
+        return None
+    return [off for off in _FRAME_WORDS
+            if not any(lo < off + 8 and off < hi for lo, hi in writes)]
+
+
 def _gen_block_walk_lemmas(S: str, cert_name: str, mid_name: str, exit_expr: str,
                            run_pcs: list, exit_pc: int, code_name: str,
                            is_ret: bool, svc_hyp: tuple | None,
-                           frame_defs: list | None) -> str:
+                           frame_defs: list | None,
+                           frame_words: list | None = None) -> str:
     """Emit one block's GENERIC advance and identity lemmas.
 
     `_gen_run_cert` proves the block's run certificate at an arbitrary entry
@@ -8334,6 +8407,10 @@ def _gen_block_walk_lemmas(S: str, cert_name: str, mid_name: str, exit_expr: str
     `{S}_mem_frame`, the block's frame fact `exit.sp = st.sp`; a block with a
     net `sp` shift (a prologue or epilogue) gets no such lemma, because the
     fact is false for it.
+
+    `frame_words` is `_frame_words_clear` of the run: the frame words the run
+    leaves alone, which are the only memory conjuncts `{S}_mem_frame` states.
+    None (the run's writes are not all placed) gets no lemma either.
     """
     m = len(run_pcs)
     pcs = ", ".join(str(pc) for pc in run_pcs)
@@ -8375,22 +8452,36 @@ def _gen_block_walk_lemmas(S: str, cert_name: str, mid_name: str, exit_expr: str
     # proof is the block's own defs unfolded and the same memory-frame
     # simp set the walk used at each arm.  Restricted to the two frame
     # offsets because they are the only reads the walk's carries make.
-    if frame_defs is not None:
+    # A frame word the block WRITES is not framed: `_frame_words_clear` says
+    # which of `sp`, `sp + 8` the run leaves alone, and the lemma states the
+    # memory conjunct for those only.  A block whose footprint cannot be read
+    # gets no lemma.  Before this, the conjuncts were stated for every block
+    # with net-zero `sp`, so a block that stores to its own `[sp]` (an epilogue
+    # that re-pushes its return word, say) was given a false theorem.
+    if frame_defs is not None and frame_words is not None:
         unfold = ", ".join(list(frame_defs) + ['arm64_reg', 'arm64_set_reg',
                                                'arm64_set_reg_reg_eq'])
-        A("/-- The block's frame: the run leaves `sp` and the two frame words "
-          "an epilogue restores (`sp`, `sp + 8`) unchanged. -/")
+        conj = [f"({exit_expr}).sp = st.sp"]
+        if 0 in frame_words:
+            conj.append(f"mem_read_u64 ({exit_expr}).mem st.sp.toNat = "
+                        f"mem_read_u64 st.mem st.sp.toNat")
+        if 8 in frame_words:
+            conj.append(f"mem_read_u64 ({exit_expr}).mem (st.sp + 8).toNat = "
+                        f"mem_read_u64 st.mem (st.sp + 8).toNat")
+        simp_tail = ("UInt64.toNat_sub, UInt64.toNat_add, "
+                     "mem_read_after_write_u64, mem_read_after_write_u64_ne, "
+                     "mem_read_two_writes_same")
+        A("/-- The block's frame: the run leaves `sp` unchanged, and each of "
+          "the two frame words an epilogue restores (`sp`, `sp + 8`) that the "
+          "run does not write. -/")
         A(f"theorem {S}_mem_frame (st : Arm64State){svc_binder} :")
-        A(f"    ({exit_expr}).sp = st.sp ∧")
-        A(f"    mem_read_u64 ({exit_expr}).mem st.sp.toNat = "
-          f"mem_read_u64 st.mem st.sp.toNat ∧")
-        A(f"    mem_read_u64 ({exit_expr}).mem (st.sp + 8).toNat = "
-          f"mem_read_u64 st.mem (st.sp + 8).toNat := by")
-        A(f"  simp only [{unfold}]")
-        A("  refine ⟨?_, ?_, ?_⟩ <;>")
-        A("    simp (disch := omega) [UInt64.toNat_sub, UInt64.toNat_add, "
-          "mem_read_after_write_u64, mem_read_after_write_u64_ne, "
-          "mem_read_two_writes_same]")
+        A("    " + " ∧\n    ".join(conj) + " := by")
+        if len(conj) == 1:
+            A(f"  simp (disch := omega) [{unfold}, {simp_tail}]")
+        else:
+            A(f"  simp only [{unfold}]")
+            A("  refine ⟨" + ", ".join("?_" for _ in conj) + "⟩ <;>")
+            A(f"    simp (disch := omega) [{simp_tail}]")
     return "\n".join(out)
 
 
@@ -12778,7 +12869,8 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         A(_gen_block_walk_lemmas(
             f"{name}_b{bi}", cert_name, mid_name, exit_expr, run_pcs, exit_pc,
             code_name, is_ret, _svc_hyp if _svc_assumed_for(run_pcs) else None,
-            def_names if _reduced_sp_num(run_pcs, words) == 0 else None))
+            def_names if _reduced_sp_num(run_pcs, words) == 0 else None,
+            _frame_words_clear(words, run_pcs)))
         # The block's register summaries, beside the advance/identity they
         # prepare: one `_sum_x{r}` per written register the walk reads (x0
         # today), generic in the entry state, proved from the block's own defs.
@@ -15760,11 +15852,6 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         """
         if not _walk_lane_ok():
             return None
-        if _none_br != "True":
-            return None
-            # the guard's trap-arm closure (`exact True.intro`) is only valid
-            # when the statement's none arm is True
-            return None
         _param = fn.params[0][0] if (fn is not None and fn.params) else None
         if _param is None or _param not in _var_regs:
             return None
@@ -15965,17 +16052,37 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                     return None
                 if run_info[cur][0] is None:
                     return None
-                tp, t_end = _arm_blocks(taken)
-                if tp is None or blocks[t_end]["kind"] != "bl":
-                    return None
+                # A DEAD taken edge: the guard's trap arm is not a path any
+                # run takes (the stack-floor / overflow guard whose trap no
+                # reachable state reaches), so there is no trap chain to
+                # close -- the walk continues on the fall arm alone, and the
+                # taken arm is closed by absurdity (`_emit_dead_arm`).
+                dead_taken = (g["start"], taken) in _dead_edges
+                if dead_taken:
+                    tp, t_end = [], None
+                else:
+                    # A LIVE trap arm closes with the reusable `none` closure
+                    # (`exact True.intro`), valid only where the statement's
+                    # none arm is True.  A live trap makes `_trap_stop`, which
+                    # makes `_none_br` True, so this refuses no reachable
+                    # shape -- it only keeps the closure honest.
+                    if _none_br != "True":
+                        return None
+                    tp, t_end = _arm_blocks(taken)
+                    if tp is None or blocks[t_end]["kind"] != "bl":
+                        return None
                 fp, f_end = _arm_blocks(fall)
                 if fp is None:
                     return None
                 if set(tp) & seen or set(fp) & seen or set(tp) & set(fp):
                     return None
-                seen |= set(tp) | set(fp) | {cur, t_end}
-                guards.append({"G": cur, "tp": tp + [t_end], "fp": fp,
-                               "nxt": f_end})
+                seen |= set(tp) | set(fp) | {cur}
+                if t_end is not None:
+                    seen.add(t_end)
+                guards.append({"G": cur,
+                               "tp": tp + [t_end] if t_end is not None else [],
+                               "fp": fp, "nxt": f_end,
+                               "dead_taken": dead_taken})
                 if blocks[f_end]["kind"] == "ret":
                     R_bi = f_end
                     break
@@ -16171,11 +16278,16 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             A(f"{IND}rw [hg_{bi}]")
             return _over(s_cur, tgt), fuel_1
 
-        def _emit_dead_arm(bi, condtxt, IND, hsids, defs):
-            """The dead trap edge's arm: the guard's condition is proved from
-            the block's own run and the case hypothesis contradicted."""
+        def _emit_dead_arm(bi, condtxt, IND, hsids, defs, dead_taken=False):
+            """The dead trap edge's arm: the case hypothesis is contradicted
+            by a fact the block's own run establishes.  A dead FALL edge (the
+            DFS's and the terminal walk's shape) proves the taken condition
+            and refutes the not-taken case; a dead TAKEN edge (`dead_taken`,
+            the nested walk's bigbody / seq2 guards) proves the negation and
+            refutes the taken case."""
             def_names = run_info[bi][4]
-            A(f"{IND}have hguard_{bi} : {condtxt} := by")
+            prop = f"¬ ({condtxt})" if dead_taken else condtxt
+            A(f"{IND}have hguard_{bi} : {prop} := by")
             A(f"{IND}  rw [hsid_{bi}]")
             _unfold = list(reversed(hsids)) + list(defs) + list(def_names) + [
                 'arm64_reg', 'arm64_set_reg', 'Arm64State.init',
@@ -16186,7 +16298,10 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             A(f"{IND}  try simp (disch := decide) [mem_read_after_write_u64, "
               f"mem_read_after_write_u64_ne, mem_read_two_writes_same]")
             A(f"{IND}  all_goals native_decide")
-            A(f"{IND}exact absurd hguard_{bi} hc_{bi}")
+            if dead_taken:
+                A(f"{IND}exact absurd hc_{bi} hguard_{bi}")
+            else:
+                A(f"{IND}exact absurd hguard_{bi} hc_{bi}")
 
         def _emit_chain_steps(chain, E, fuel_M, IND, hsids, defs):
             """One arm/fall/trap chain's steps: each block's advance (+ the
@@ -16319,7 +16434,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         case by case (the `eval_eq_mojo` bridge's shape, paid once per
         program, not once per leaf).
         """
-        wpf, _pfact, _advance, _hcbz, _edge, _emit_b_edge, _, \
+        wpf, _pfact, _advance, _hcbz, _edge, _emit_b_edge, _emit_dead_arm, \
             _emit_chain_steps = _walk_helpers()
         Cs = plan["C"]
         K = len(Cs)
@@ -16481,8 +16596,12 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             A(f"{IND}by_cases hc_{G} : {condtxt}")
             BIND = IND + "  "
             A(f"{IND}·")
-            E_T, f_T = _edge(G, s_G, taken, f_G, cbz_pc, BIND, True)
-            _trap_chain(g["tp"], E_T, f_T, BIND)
+            if g["dead_taken"]:
+                _emit_dead_arm(G, condtxt, BIND, hsids2, defs2,
+                               dead_taken=True)
+            else:
+                E_T, f_T = _edge(G, s_G, taken, f_G, cbz_pc, BIND, True)
+                _trap_chain(g["tp"], E_T, f_T, BIND)
             A(f"{IND}·")
             E_F, f_F = _edge(G, s_G, fall, f_G, cbz_pc, BIND, False)
             _fall_chain(g["fp"], E_F, f_F, BIND, k + 1, hsids2, defs2)

@@ -105,16 +105,46 @@ ROUND_2026_11_23 = [
     ('_gmp_publish_definer_pts', 'self'),
 ]
 
-ROUNDS = [ROUND_2026_11_21, ROUND_2026_11_21B, ROUND_2026_11_23]
+# 2026-12-10: the owning-unit / per-module class-attribute readers, which the
+# parent called from two sites (`_gmp_class_attr_reader_arms` twice), are one
+# reader emitter called once; the method-slot collection is its own pass. Then
+# the largest movable statements `extract_arm.py --phase` offered, moved whole.
+ROUND_2026_12_10 = [
+    ('_gmp_collect_method_reader_entries', 'self, all_struct_defs: list, method_entries: list'),
+    ('_gmp_emit_classattr_reader', 'self, parts: list[str], method_entries: list'),
+    ('_gmp_emit_class_registration', 'self, all_struct_defs: list, parts: list[str]'),
+    ('_gmp_emit_ss_coro_units', 'self, _ss_units: list, parts: list[str]'),
+    ('_gmp_emit_agen_word_prelude', 'self, _has_agen_word: bool, parts: list[str]'),
+    ('_gmp_emit_type_name_table_decl', 'self, parts: list[str]'),
+    ('_gmp_register_all_functions_sigs', 'self, all_functions: list'),
+    ('_gmp_collect_imported_names', 'self, stmts: list, _imported_names: set'),
+]
+
+# 2026-12-11: the module-level VarDecl scan (the `for stmt in
+# _gmi_collect_global_stmts(...)` loop, 223 lines, the last movable statement
+# after the closures below were lifted) moved whole with `--phase`. Its
+# free names are passed in; the loop binds nothing read afterwards.
+ROUND_2026_12_11 = [
+    ('_gmp_declare_module_globals', 'self, _declared_global_inits: dict, _declared_globals: dict, _phase17_mod: str, all_global_scan: list, current_mod_name: str, global_decls: list'),
+]
+
+ROUNDS = [ROUND_2026_11_21, ROUND_2026_11_21B, ROUND_2026_11_23, ROUND_2026_12_10, ROUND_2026_12_11]
 
 # The parent's own line span; it may only shrink as passes move out.  A pass
 # written inline here instead of extracted makes this fail.  Measured
-# 2026-11-23 (8674 at `8eba91535`).  The +5 that remains is not an inlined
+# 2026-12-11 at 8441, after four nested closures that captured only parent
+# locals were lifted to module level with their free variables passed in
+# (`_scan_body_for_local_field_access`, `_scan_scopes_for_local_field_access`,
+# `_scan_module_level_for_func_attrs`, `_gscan_declare_global`) and the
+# VarDecl scan moved to `_gmp_declare_module_globals`. `tools/c_oracle.py
+# check` is byte-identical (294 + 35 programs). The 2026-11-23 history below
+# is superseded by that figure.
+# Measured 2026-11-23 (8674 at `8eba91535`).  The +5 that remains is not an inlined
 # pass: the two `--phase` moves left one call line each, `2adea3531` wrapped
 # its `_gmh_record_param_box_names(..., stmts)` call over two lines in each of
 # this function's two call sites (+2), and the rest is call-site growth from
 # `4e2efdfee` and stage 5c (`ef2df0065`, `84dc1ba8e`, merged in `8f244354d`).
-PARENT_LINES = 8679
+PARENT_LINES = 8441
 
 
 def main() -> int:

@@ -12415,7 +12415,7 @@ def _rewrite_self_fields(fn, one_word: dict, structs_by_name: dict,
         sole = mapping.get(root)
         base_node = n
         call_base = None
-        if root == "…" or sole is None:
+        if root == "..." or sole is None:
             # Try to find a direct call as the base of the member chain
             cur = n
             # walk down to find the ultimate base
@@ -12430,14 +12430,19 @@ def _rewrite_self_fields(fn, one_word: dict, structs_by_name: dict,
             # base is now the ultimate base
             if isinstance(base, F.CallExpr):
                 call_base = base
+                # `_member_chain` spells a call base as `...`, so the `path`
+                # partitioned above is `...<fields>` and matches no field
+                # chain. The field path off a call is the member names in
+                # source order, which `members_rev` holds reversed.
+                path = ".".join(reversed(members_rev))
                 # Try host module rewrites first (e.g., os.stat().st_mode -> os.path.stat_mode() etc.)
                 rewritten = _rewrite_host_module_call_field_access(call_base, path, n,
                                                                   functions_by_name,
                                                                   module_functions)
                 if rewritten is not None:
                     return rewritten
-                # For call().field.subfield, path is "field.subfield" from member_chain_text
-                # and the call is the base
+                # For call().field.subfield, path is "field.subfield" and the
+                # call is the base
                 st = _call_returns_one_word_struct(
                     call_base, structs_by_name, functions_by_name, one_field,
                     module_functions)

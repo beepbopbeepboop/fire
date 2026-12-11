@@ -188,6 +188,15 @@ def main() -> int:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from mojo.backend_gimple import cpp_core as _C
     from mojo.ir.instr import ex_text as _ex, Instr as _Instr
+    import copy as _copy
+    import gimple_codegen as _G
+    # The `_cpp_*` containers a real GimpleGen seeds in __init__ (struct-tagged names,
+    # the narrowing table, the word-local sets, ...). Every fake generator below copies
+    # them from here rather than from a hand-kept list: an arm that reads a table
+    # GimpleGen grows must not crash on a fake that lacks it (that crash is what this
+    # file went red on, 2026-12-09, for `_cpp_struct_tagged_names`).
+    _CPP_TABLE_TEMPLATE = {k: v for k, v in vars(_G.GimpleGen()).items()
+                           if k.startswith('_cpp_') and isinstance(v, (dict, set, frozenset, list))}
     text_cases = [
         (_C._cpp_assign_line('x', '1', '  '), '  x = 1;'),
         (_C._cpp_assign_line(_ex('x'), _ex('y'), ''), 'x = y;'),
@@ -211,11 +220,10 @@ def main() -> int:
     class _StubGen:
         def __init__(self, decl):
             self._cpp_declared = decl
-            # The struct-tagged word tables every GimpleGen carries (set in GimpleGen.__init__
-            # and reset per unit by cpp_async). `_cpx_ident_expr` reads the first one before any
-            # arm under test runs, so every fake gets them here rather than arm by arm.
-            self._cpp_struct_tagged_names = {}
-            self._cpp_struct_narrow = {}
+            # Every fake starts with a copy of each `_cpp_*` container GimpleGen seeds
+            # (see _CPP_TABLE_TEMPLATE), so no arm under test meets a missing table.
+            for _k, _v in _CPP_TABLE_TEMPLATE.items():
+                setattr(self, _k, _copy.copy(_v))
         def _cpp_expr(self, n):
             return n.name if isinstance(n, _N.IdentExpr) else str(n.value)
         def _cpp_container_cast_prefix(self, name, boxed):
@@ -324,6 +332,11 @@ def main() -> int:
     text_cases.append((_tagged_answer,
         'refused: `p` holds an instance of one of several structs (Pt, Sz); it is read only through '
         '`match` class patterns and their attributes'))
+    # The fakes mirror the real generator's tables: every `_cpp_*` container GimpleGen
+    # seeds is present on a fake, and the two the crash was about are among them.
+    text_cases.append((str(set(_CPP_TABLE_TEMPLATE) <= set(vars(_StubGen({})))
+                           and {'_cpp_struct_tagged_names', '_cpp_struct_narrow'} <= set(_CPP_TABLE_TEMPLATE)),
+                       'True'))
     # The subscript arm, through a stub. Expected strings are HEAD's arm output.
     class _SGen(_StubGen):
         def __init__(self, decl, **kw):

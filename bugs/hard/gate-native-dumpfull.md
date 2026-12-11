@@ -1,4 +1,4 @@
-SPLIT (part1 landed: a keyed `sorted(<fresh list>, key=f)` now frees its display operand, design (1) for that consumer; its doc is deleted; part5 "a lone width piece returned as a value" needed no code change, see Status 2026-12-10k): gate-native-dumpfull-part2, gate-native-dumpfull-part3, gate-native-dumpfull-part4, gate-native-dumpfull-part6, gate-native-dumpfull-part7
+SPLIT: gate-native-dumpfull-part8, gate-native-dumpfull-part9, gate-native-dumpfull-part10, gate-native-dumpfull-part11, gate-native-dumpfull-part12, gate-native-dumpfull-part13, gate-native-dumpfull-part14, gate-native-dumpfull-part15
 
 # Gate: `native-dumpfull` is red because the native compiler's output differs from the reference's
 

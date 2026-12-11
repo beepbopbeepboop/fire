@@ -54,6 +54,22 @@ print(list("a\x00b".encode()))
 print(len(chr(0)))
 '''
 
+# Format and slice paths: a NUL-bearing str reaching `%`, an f-string, or a
+# slice must keep its NUL and its length (measured 2026-12-11: already correct
+# on the reference codegen; pinned so a regression is caught).
+FORMAT_PROGRAM = r'''
+s = "\x00"
+t = "a\x00b"
+print("[%s]" % s)
+print("[%s]" % t)
+print(f"[{s}]")
+print(f"[{t}]")
+print(len(f"{t}"))
+print(repr(t[0:2]))
+print(len(t[1:]))
+print(repr(t[1]))
+'''
+
 # Byte sinks: the write paths that take a str. Each must emit one NUL byte
 # per C0 80 pair, not stop at it or write the pair as two bytes.
 SINK_PROGRAM = r'''
@@ -108,7 +124,8 @@ def run_program(tmp: str, name: str, text: str) -> int:
 def main() -> int:
     tmp = tempfile.mkdtemp(dir=SCRATCH)
     try:
-        for name, text in (('literal', PROGRAM), ('sinks', SINK_PROGRAM)):
+        for name, text in (('literal', PROGRAM), ('format', FORMAT_PROGRAM),
+                           ('sinks', SINK_PROGRAM)):
             if run_program(tmp, name, text):
                 return 1
         print('PASS  a str holding a NUL keeps its length, repr, bytes and write-sink bytes on the compiled path')

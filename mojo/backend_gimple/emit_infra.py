@@ -3887,7 +3887,16 @@ def _emit_call(gen, ret_type: str, result_var: str, fname: str, arg_pairs: list[
     # If function takes *args, pack variadic args into a MojoList*
     # '...' = free function varargs (pack all args)
     # [type, '...'] = method varargs (keep leading non-varargs args, pack rest)
-    if param_types and param_types[-1] == '...':
+    # A `*args` tuple the spread binder already built (`_mark_prepacked_
+    # varargs`) IS the vararg pack: the binder answers the callee's complete
+    # argument list, so its tail pair passes through as the packed slot
+    # instead of being wrapped into a one-element list.
+    if (param_types and param_types[-1] == '...'
+            and len(arg_pairs) == len(param_types)
+            and ggc._is_prepacked_varargs(gen, arg_pairs[-1][1])):
+        arg_pairs = list(arg_pairs[:-1]) + [('MojoList *', _as_str(arg_pairs[-1][1]))]
+        param_types = list(param_types[:-1]) + ['MojoList *']
+    elif param_types and param_types[-1] == '...':
         # Find how many leading args to keep (everything before the '...')
         n_fixed = len(param_types) - 1
         fixed_pairs = arg_pairs[:n_fixed]
@@ -9108,6 +9117,23 @@ class _RuntimeKinded(list):
     (`mojo_repr_list_kinds` handed the value's own row) instead of a static kinds
     string. Two distinct entries, so every `len(set(kinds)) > 1` "this list is
     mixed" test classifies it as mixed."""
+
+
+def mark_runtime_kinded_container(gen, t: str) -> None:
+    """Record that the container word `t` carries its own per-slot kinds row
+    (filled at run time by `mojo_list_append_word`). The ONE writer of the
+    runtime-kinded tag: it sets the `_struct_slot_kinds` row AND both WordFacts
+    marks (`FLAG_SLOT_KINDS`, `FLAG_RUNTIME_KINDED`) on the same value.
+
+    The row alone is not the tag that survives self-hosting: the compiled
+    compiler lowers `_RuntimeKinded([...])` to a sentinel 0, so
+    `_list_repr_fn`'s isinstance answers False there, and only the
+    `FLAG_RUNTIME_KINDED` mark routes the repr to `mojo_repr_list_kinds`.
+    Every list/tuple/set/dict element append that stores a runtime-kinded
+    word goes through here so the two forms cannot drift apart."""
+    gen._struct_slot_kinds[t] = _RuntimeKinded(['int', 'str'])
+    gen._word_mark_slot_kinds(t)
+    gen._word_mark_runtime_kinded(t)
 
 
 def _struct_slot_kind_bytes(gen, rav: str) -> str | None:

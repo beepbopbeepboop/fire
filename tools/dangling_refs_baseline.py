@@ -84,7 +84,11 @@ BASELINE = {
     # rescue branch's only commit (6941eb4e8) edited the item doc master had
     # deleted (8d5b63bb1, DROPped by c274bbb3e); its land doc is pinned
     # absent in DROPPED_LAND_DOCS too. Measured: 3 (the three LAND- paths).
-    'test_bootstrap_stage2_dumps_skip.py': 3,
+    # 2026-12-11: +1 for the fourth DROP of the same shape — the expressions
+    # rescue branch's first two commits are net-zero (95eac62f3 DROPped them)
+    # and its third files a stale-pin doc 74dbd130f already fixed; its land
+    # doc is pinned absent in DROPPED_LAND_DOCS too. Measured: 4.
+    'test_bootstrap_stage2_dumps_skip.py': 4,
     'test_dataclasses_formal.py': 1,
     'test_doc_refs_ratchet_regress.py': 2,
     'test_dunder_repr_pinned.py': 1,

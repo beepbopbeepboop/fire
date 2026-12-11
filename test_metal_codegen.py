@@ -709,6 +709,47 @@ class TestLaunchArgTypes(unittest.TestCase):
         self.assertEqual(types[3][1], 'int32_t')
         self.assertEqual(types[3][3], 4)
 
+    def test_writable_mask_is_the_origin_not_the_c_type(self):
+        """`_mg_writable` must come from `LaunchArg.writable`.
+
+        `_mojo_type` maps `ImmutAnyOrigin` and `MutAnyOrigin` to the same
+        `float *`, so the emitted C type never carries `const`; a mask keyed
+        on `'const' in ctype` marked every buffer writable and the runtime
+        copied immutable buffers back. The three buffers here cover every
+        origin case: Immut (read-only), no origin (no promise made, so
+        writable) and Mut (writable) -- the correct mask is {0, 1, 1}, not
+        the {1, 1, 1} a C-type inference produces.
+        """
+        src = '''
+@gpu
+def k(a: UnsafePointer[Float32, ImmutAnyOrigin],
+      b: UnsafePointer[Float32],
+      c: UnsafePointer[Float32, MutAnyOrigin], n: Int):
+    tid = global_idx.x
+    if tid >= n:
+        return
+    c[tid] = a[tid] + b[tid]
+
+
+def run(n: Int):
+    k(n, n, n, n)
+'''
+        mod = parse(src)
+        types, count = dglue.launch_arg_types(mod[0].params)
+        c_text = dglue.emit_launch_wrappers({'k': (types, count)})
+        expected = [1 if a.writable else 0 for a in types if a.is_buffer]
+        self.assertEqual(expected, [0, 1, 1])
+        self.assertIn('static const uint8_t _mg_writable[] = {0, 1, 1};',
+                      c_text)
+        # The runtime indexes `_mg_writable` and `_mg_bufs` together, so a
+        # mask with a different number of entries than the packed-buffer
+        # table is a misdispatch rather than a cosmetic mismatch.
+        _mask = re.search(
+            r'static const uint8_t _mg_writable\[\] = \{([^}]*)\};', c_text)
+        self.assertIsNotNone(_mask)
+        self.assertEqual(len(_mask.group(1).split(',')),
+                         len([a for a in types if a.is_buffer]))
+
     def test_element_count_index_rejects_a_kernel_with_no_length(self):
         """A `float *` carries no length, so without one the host cannot copy
         results back. Silently copying back nothing would produce a program

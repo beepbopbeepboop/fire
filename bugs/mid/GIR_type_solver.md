@@ -800,11 +800,11 @@ S4-S6 unchanged.
     `ErasedMethodCrossModule` test, are now unblocked and are the next round's work.
   - The round-3 caveat NARROWS rather than disappears: a receiver whose type is GENUINELY dyn (a join
     of two different class pointers, so no constructor types it) still reaches the int-word container
-    arm by method name and aborts. Measured and filed as
-    `bugs/CODEGEN_dyn_word_method_dispatch_guesses_container.md` (`x = pick(True)` over
-    `Box`/`Bag`, then `x.add("z")` → exit 134 where python prints `Box.add`). Until that is fixed the
-    erased-method probes should still avoid `add`/`get`/`pop`/`count`/`copy` on a dyn receiver — but
-    NOT on an imported class constructor, which is now a typed struct pointer.
+    arm by method name and aborts (`x = pick(True)` over `Box`/`Bag`, then `x.add("z")` → exit 134
+    where python prints `Box.add`). FIXED 2026-12-11: a container-named method on a dyn word local now
+    splits on the run-time kind (`emit_methods._lmc_dyn_word_container_split`), pinned by
+    `test_import_class_name_collision.py` cases `dyn_join_method` and `dyn_join_set`. The
+    avoid-`add`/`get`/`pop` advice for dyn receivers no longer applies.
   - Corpus: `python3 tools/tsolve_report.py --corpus tools/pydiff_corpus` (under
     `memslot --gb 8`): **CONFLICT 0** (the gate), MATCH 295, ERASED 2, TOTAL SOLVER 573 —
     unchanged from the free-function entry above, so the constructor typing moved no corpus row.
@@ -919,7 +919,7 @@ S4-S6 unchanged.
        `_gmi_scan_imported_global_homes` side effect must be kept (the scan moves to the seeding pass).
   - Quick tests run for the landed deletion: `test_gimple_module_passes.py` is RED on HEAD and after, for reasons not in this
     change: `gen_module_impl` is 9465 lines at HEAD against its 8679 ratchet, `_gmp_class_attr_reader_arms` is called from two
-    sites, and 193 lines are movable (filed: `bugs/GIR_gen_module_impl_pass_ratchet_red.md`). Its failure count is unchanged
+    sites, and 193 lines are movable (the pass-ratchet red that was fixed 2026-12-11; see `git log -- test_gimple_module_passes.py`). Its failure count is unchanged
     by this edit. `test_tsolve.py` is not touched by the change.
 - 2026-12-10 (S3 `_gmp_infer_return_types` deletion: planning round. Measured. The planned seeding step cannot
   supply the four acceptance rows as written, the straight move of the late pass is not byte-identical, and the
@@ -982,7 +982,7 @@ S4-S6 unchanged.
     corpus measurement), the `tools/suite.py` `import-class-name-collision` dependency list.
   - **Not changed by the merge:** `test_gimple_module_passes.py` is RED on master with the same 3 failures (`gen_module_impl`
     9554/8679 lines), and RED on the merged tree with 9565/8679 and the same 3 failures. The branch removed one pinned row
-    (28 pinned against master's 29). `bugs/GIR_gen_module_impl_pass_ratchet_red.md` (added by the branch) records it.
+    (28 pinned against master's 29). The pass-ratchet red it references was fixed 2026-12-11 (`git log -- test_gimple_module_passes.py`).
   - **Still open, unchanged by this landing:** the S3 `_gmp_infer_return_types` deletion decision (A vs B, the
     "Decision needed" entry above). The merge does not take either option; it lands the branch's state as it stood.
   - **Not verified here:** the stdlib compile (`compile_stdlib.py`, `build_stdlib_dylib.py`) and `make check` on the merged

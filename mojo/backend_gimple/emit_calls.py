@@ -13677,6 +13677,31 @@ def _mark_varargs_pack(gen, lst: str) -> None:
     gen._rt_void('mojo_mark_as_tuple', [lst])
 
 
+def _mark_prepacked_varargs(gen, lst: str) -> None:
+    """Record that the `*args` list `lst` is already the callee's COMPLETE
+    vararg tuple, built by `_bind_spread_vararg_call`.
+
+    The binder's output is the callee's C argument list, not the call's
+    argument list, so `_emit_call`'s trailing-`'...'` packer cannot tell its
+    `MojoList *` pair from a positional value: with the call's `node.args`
+    misaligned it packed the tuple INTO a one-element list, and a spread
+    `k(*[])` against `def k(a=3, *extra)` saw `len(extra) == 1`. The packer
+    consults `_is_prepacked_varargs` and passes such a pair through. Keyed by
+    the temp's name: every pack temp is a fresh `_tN`, so the record cannot
+    alias another list."""
+    _tbl = getattr(gen, '_prepacked_varargs', None)
+    if _tbl is None:
+        _tbl = set()
+        gen._prepacked_varargs = _tbl
+    _tbl.add(_as_str(lst))
+
+
+def _is_prepacked_varargs(gen, lst) -> bool:
+    """True when `lst` was recorded by `_mark_prepacked_varargs`."""
+    _tbl = getattr(gen, '_prepacked_varargs', None)
+    return _tbl is not None and _as_str(lst) in _tbl
+
+
 def _pdefs_for(gen, k1, k2) -> list:
     """`gen._func_param_defaults[k1]`, else `[k2]`, else `[]`: the recorded `(name, default)` pairs of a callee.
 
@@ -14481,6 +14506,20 @@ def _bind_spread_vararg_call(gen, fname, fname_raw, node: CallExpr, arg_pairs: l
         _bb_in, _bb_kw, _bb_read = gen._new_bb(), gen._new_bb(), gen._new_bb()
         _bb_dflt, _bb_done = gen._new_bb(), gen._new_bb()
         _slot = gen._new_temp(_ptype if not gimple_ctypes.TypeLattice.is_voidp(_ptype) else 'int64_t')
+        # A bool-default word slot holds a BOX on every path: the default
+        # branch copies `_spread_default_value` (a box), and the element read
+        # takes the tagged form, so a `True` element stays `True` and an int
+        # element keeps its int kind. The slot is marked tagged, so
+        # `_box_param_call_args` leaves it as it is; an untagged slot was
+        # boxed AGAIN (the box of a box is nonzero), and `flag=False` with
+        # `*[]` printed True. `_slot` is one temp read on every branch, so
+        # the mark covers all of them, which is why the element read changes
+        # with it.
+        _boxed_slot = (_pn in _dflt_by_name
+                       and _is_bool_default(_dflt_by_name[_pn])
+                       and gimple_ctypes.TypeLattice.is_word(_ptype))
+        if _boxed_slot:
+            gen._word_mark_tagged(_slot)
         gen._cond_goto(f"{_idx64} < {_len64}", _bb_in, _bb_kw)
         gen._emit_label(_bb_in)
         _read_from = None
@@ -14488,6 +14527,8 @@ def _bind_spread_vararg_call(gen, fname, fname_raw, node: CallExpr, arg_pairs: l
             gen._rt_into(_slot, 'mojo_list_get_str', [_lst, _idx64])
         elif gimple_ctypes.TypeLattice.is_double(_ptype):
             gen._rt_into(_slot, 'mojo_list_get_double', [_lst, _idx64])
+        elif _boxed_slot:
+            gen._rt_into(_slot, 'mojo_list_get_boxed_tagged', [_lst, _idx64])
         else:
             _raw = gen._rt_call('int64_t', 'mojo_list_get_int', [_lst, _idx64])
             build.assign(gen, _slot,
@@ -14522,6 +14563,7 @@ def _bind_spread_vararg_call(gen, fname, fname_raw, node: CallExpr, arg_pairs: l
         _len2 = gen._rt_call('int64_t', 'mojo_list_len', [_lst])
         _start = gen._cast('int64_t', f"{_n_fixed}")
         _rest = gen._rt_call('MojoList *', 'mojo_list_slice', [_lst, _start, _len2])
+        _mark_prepacked_varargs(gen, _rest)
         _trailing.append(('MojoList *', _rest))
         # Keyword-only parameters between `*args` and `**kwargs`: a `**` mapping
         # supplies each one by name (when it has that key), else its recorded
@@ -15717,8 +15759,9 @@ def _choose_overload_symbol(gen, fname_raw: str, node, nodes, home):
 
 def _direct_call_binding_error(gen, fname_raw: str, node) -> tuple[str, str] | None:
     """CPython's own argument-BINDING errors at a call site, for a direct call
-    to a function THIS module defines: too many positional arguments, or a
-    keyword the function does not accept.
+    to a function THIS module defines: too many positional arguments, a
+    keyword the function does not accept, or a required parameter (positional
+    or keyword-only) the call supplies neither positionally nor by name.
 
     Without this both shapes silently succeeded. `make_box(w, *, h=1)` called
     `make_box(2, 3)` bound 3 to `h` positionally — the surplus-positional
@@ -15819,33 +15862,68 @@ def _direct_call_binding_message(gen, fname_raw: str, node: gimple_ctypes.CallEx
     #
     # The signature is read from the callee's own FunctionDef — `kwonly` and
     # `param_has_default` are the parser's declarations, so this cannot drift
-    # from what the binder does. Only a *required* keyword-only name can be
-    # "missing" here: a positional one is covered by the pad-with-0 convention
-    # (a call the compile cannot see the argument for), which is deliberately
-    # left alone, and a `**kwargs` callee accepts anything by name.
+    # from what the binder does. A `**kwargs` callee accepts anything by name,
+    # so the keyword-only check is skipped there. A REQUIRED positional parameter the call supplies neither positionally
+    # nor by keyword. This is the plain-call twin of the spread refusal in
+    # test_dict_spread_missing_required.py: `f()` against `def f(a)` used to
+    # bind the typed zero (`_lnc_pad_args`) and print `0`, exit 0, where CPython
+    # raises. Judged only for a callee whose definition this module resolves
+    # uniquely (`_fd`): an overload set or a generic is not the arity recorded
+    # in `_func_param_names`, so it keeps the pad. A `*args` callee is judged
+    # too, because the parameters BEFORE its pack are required regardless.
+    _given = set()
+    for _kn, _kv in _ckwargs:
+        _given.add(_as_str(_kn))
+    _fd = _root_function_def(gen, fname_raw)
+    _has_dflt = _binding_defaults(gen, fname_raw, _fd)
+    if _fd is not None:
+        _pmissing = []
+        _i = _nargs
+        while _i < _n_pos:
+            _pn = _as_str(_names[_i])
+            if _pn not in _given and _pn not in _has_dflt:
+                _pmissing.append("'%s'" % _pn)
+            _i += 1
+        if _pmissing:
+            return _missing_required_message(_as_str(fname_raw), 'positional', _pmissing)
     if _kwonly and not _has_kwargs:
-        _given = set()
-        for _kn, _kv in _ckwargs:
-            _given.add(_as_str(_kn))
-        _fd = _root_function_def(gen, fname_raw)
-        _has_dflt = getattr(_fd, 'param_has_default', None) if _fd is not None else None
-        if _has_dflt is None:
-            _has_dflt = {}
-            for _pn, _dv in _pdefs_for(gen, fname_raw, ''):
-                _has_dflt[_as_str(_pn)] = True
-        _missing = []
+        _kmissing = []
         for _kn in _kwonly:
             _kn = _as_str(_kn)
-            if _kn not in _given and not _has_dflt.get(_kn):
-                _missing.append("'%s'" % _kn)
-        if _missing:
-            if len(_missing) == 1:
-                return "%s() missing 1 required keyword-only argument: %s" % (
-                    _as_str(fname_raw), _missing[0])
-            return "%s() missing %d required keyword-only arguments: %s" % (
-                _as_str(fname_raw), len(_missing),
-                ', '.join(_missing[:-1]) + ' and ' + _missing[-1])
+            if _kn not in _given and _kn not in _has_dflt:
+                _kmissing.append("'%s'" % _kn)
+        if _kmissing:
+            return _missing_required_message(_as_str(fname_raw), 'keyword-only', _kmissing)
     return ''
+
+
+def _binding_defaults(gen, fname_raw: str, fd) -> dict:
+    """The names of a callee's parameters that carry a declared default, as a
+    `{name: True}` dict. Read from the parser's `param_has_default` on the
+    resolved definition, else from the recorded `(name, default)` pairs."""
+    _has = None
+    if fd is not None:
+        _has = getattr(fd, 'param_has_default', None)
+    if _has is None:
+        _has = {}
+        for _pn, _dv in _pdefs_for(gen, fname_raw, ''):
+            _has[_as_str(_pn)] = True
+    return _has
+
+
+def _missing_required_message(fname: str, kind: str, quoted: list) -> str:
+    """CPython's `missing N required <kind> argument(s): ...` text, for the
+    positional and the keyword-only refusals alike. `quoted` is the already
+    quoted name list; two names join with `and`, three or more with an Oxford
+    comma, as CPython does."""
+    if len(quoted) == 1:
+        return "%s() missing 1 required %s argument: %s" % (fname, kind, quoted[0])
+    if len(quoted) == 2:
+        _listed = quoted[0] + ' and ' + quoted[1]
+    else:
+        _listed = ', '.join(quoted[:-1]) + ', and ' + quoted[-1]
+    return "%s() missing %d required %s arguments: %s" % (
+        fname, len(quoted), kind, _listed)
 
 
 def _emit_binding_type_error(gen, msg: str) -> tuple[str, str]:

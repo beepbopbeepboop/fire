@@ -6164,6 +6164,19 @@ def _none_arith_guard(gen, op: str, val: str, other: str, none_is_left: int) -> 
     return _t
 
 
+def _none_guard_other_name(gen, other_node, numeric: str) -> str:
+    """The type name a None guard reports for its OTHER operand.
+
+    The guard's TypeError names both operands, and the other one is `numeric`
+    ("int" or "float") only when it is a number. A `None` LITERAL on that side
+    is a NoneType, and CPython says so: `None < None` is "'<' not supported
+    between instances of 'NoneType' and 'NoneType'", not "... 'int'". Decided
+    from the node's static None-ness rather than from its slot type, because a
+    None is held as the int64 word 0 and its C type is `int64_t`. A non-literal
+    other operand keeps `numeric`: nothing here can prove it is not a number."""
+    return 'NoneType' if gen._is_none_literal(other_node) else numeric
+
+
 def _kind_arith_operand(gen, ctype: str, val: str, op: str) -> bool:
     """Is `val` an operand whose runtime KIND decides `op`'s answer, besides
     the tagged generator words `_tagged_arith_select` was written for?
@@ -7539,9 +7552,11 @@ def _tagged_arith_select(gen, op: str, left_node, lt: str, lv: str,
     # its word (0), so each tagged operand is checked first and a None box
     # raises TypeError here, as CPython does for `None + 1`.
     if _tag_l:
-        lv = _none_arith_guard(gen, op, lv, 'int', 1)
+        lv = _none_arith_guard(gen, op, lv,
+                               _none_guard_other_name(gen, right_node, 'int'), 1)
     if _tag_r:
-        rv = _none_arith_guard(gen, op, rv, 'int', 0)
+        rv = _none_arith_guard(gen, op, rv,
+                               _none_guard_other_name(gen, left_node, 'int'), 0)
     # A str box (kind 'p') is not numeric: `x + x` concatenates and `x * n`
     # repeats, dispatched at run time because the same tagged name can hold an
     # int box on other iterations.
@@ -7604,9 +7619,11 @@ def _tagged_cmp_select(gen, op: str, left_node, lt: str, lv: str,
     if not gimple_ctypes.TypeLattice.is_int_word(lt) or not gimple_ctypes.TypeLattice.is_int_word(rt):
         return '', ''
     if _tag_l:
-        lv = _none_arith_guard(gen, op, lv, 'int', 1)
+        lv = _none_arith_guard(gen, op, lv,
+                               _none_guard_other_name(gen, right_node, 'int'), 1)
     if _tag_r:
-        rv = _none_arith_guard(gen, op, rv, 'int', 0)
+        rv = _none_arith_guard(gen, op, rv,
+                               _none_guard_other_name(gen, left_node, 'int'), 0)
     # Integer comparison answer
     _ilv = gen._rt_call('int64_t', 'mojo_box_int', [f"{lv}"]) if _tag_l else gen._new_val('int64_t', lv)
     _irv = gen._rt_call('int64_t', 'mojo_box_int', [f"{rv}"]) if _tag_r else gen._new_val('int64_t', rv)
@@ -8529,9 +8546,11 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     # `x + "!"` keeps its concatenation lowering.
     if op in ginf._FLOAT_PARAM_OPS:
         if gen._word_is_tagged(lv) and (gimple_ctypes.TypeLattice.is_int_word(rt) or gimple_ctypes.TypeLattice.is_double(rt) or gimple_ctypes.TypeLattice.is_c_float(rt)):
-            lv = _none_arith_guard(gen, op, lv, _numeric_type_name(rt), 1)
+            lv = _none_arith_guard(gen, op, lv,
+                                   _none_guard_other_name(gen, right_node, _numeric_type_name(rt)), 1)
         if gen._word_is_tagged(rv) and (gimple_ctypes.TypeLattice.is_int_word(lt) or gimple_ctypes.TypeLattice.is_double(lt) or gimple_ctypes.TypeLattice.is_c_float(lt)):
-            rv = _none_arith_guard(gen, op, rv, _numeric_type_name(lt), 0)
+            rv = _none_arith_guard(gen, op, rv,
+                                   _none_guard_other_name(gen, left_node, _numeric_type_name(lt)), 0)
     # A BOXED operand beside a str under `+` is a string concatenation, for any
     # boxed value and not only a tagged word: Python's `int + str` and
     # `double + str` are TypeErrors, so no valid program adds a boxed number to
@@ -11691,8 +11710,7 @@ def _lower_list_literal(gen, node: gimple_ctypes.ListExpr) -> tuple[str, str]:
         if gimple_ctypes.TypeLattice.is_word(et) and ginf.is_box_word_expr(gen, el, ev):
             gen._emit_call('void', '', 'mojo_list_append_word',
                            [('MojoList *', t), ('int64_t', ev)])
-            gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
-            gen._word_mark_slot_kinds(t)
+            ginf.mark_runtime_kinded_container(gen, t)
             continue
         # A WORD whose kind is not provable (not a box word, not a None): append
         # it under the kind the RUNTIME sees, exactly as the two arms above do.
@@ -11707,8 +11725,7 @@ def _lower_list_literal(gen, node: gimple_ctypes.ListExpr) -> tuple[str, str]:
                 and not _provably_int_word(gen, el, ev)):
             gen._emit_call('void', '', 'mojo_list_append_word',
                            [('MojoList *', t), ('int64_t', ev)])
-            gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
-            gen._word_mark_slot_kinds(t)
+            ginf.mark_runtime_kinded_container(gen, t)
             continue
         use = gimple_ctypes.TypeLattice.list_suffix(et) if per_element else suf
         ev_cast = gen._cast_for_list(et, ev, use)
@@ -12260,8 +12277,7 @@ def _append_container_word_element(gen, t: str, et: str, ev: str) -> None:
     the same as a word whose kind is not provable."""
     gen._emit_call('void', '', 'mojo_list_append_word',
                    [('MojoList *', t), ('int64_t', gen._to_int64(et, ev))])
-    gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
-    gen._word_mark_slot_kinds(t)
+    ginf.mark_runtime_kinded_container(gen, t)
 
 
 def _provably_int_word(gen, el, ev: str) -> bool:
@@ -13037,6 +13053,7 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
                            [('MojoList *', t), ('int64_t', ev)])
             gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
             gen._word_mark_slot_kinds(t)
+            gen._word_mark_runtime_kinded(t)
             continue
         # A literal `None` element is the shared None box under its own slot
         # kind, so `(None, 1)` prints `(None, 1)` and a destructured slot reads
@@ -13047,6 +13064,7 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
                            [('MojoList *', t), ('int64_t', _nn)])
             gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
             gen._word_mark_slot_kinds(t)
+            gen._word_mark_runtime_kinded(t)
             continue
         # A WORD whose kind is not provable (not a box word, not a None): append
         # it under the kind the RUNTIME sees, exactly as the two arms above do.
@@ -13063,6 +13081,7 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
                            [('MojoList *', t), ('int64_t', ev)])
             gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
             gen._word_mark_slot_kinds(t)
+            gen._word_mark_runtime_kinded(t)
             continue
         use = gimple_ctypes.TypeLattice.list_suffix(et) if per_element else suf
         ev_cast = gen._cast_for_list(et, ev, use)
@@ -13165,7 +13184,7 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
     # A literal that CONTAINS a spread ends up heterogeneous at runtime (the
     # prefix plus the spread's tail), so its read-side access must also ask the
     # runtime rather than trust the single prefix accessor.
-    if _tkinds and (len(set(_tkinds)) > 1 or _has_spread):
+    if _tkinds and (len(set(_tkinds)) > 1 or 'n' in _tkinds or _has_spread):
         gen._word_mark_slot_kinds(t)
     return 'MojoList *', t
 

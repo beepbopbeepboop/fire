@@ -5503,8 +5503,15 @@ int64_t mojo_dyn_call(int64_t fn, MojoList *args, MojoDict *kw)
 MojoList *mojo_args_extend_word(MojoList *dst, int64_t src)
 {
     MojoList *l = mojo_iter_word(src);
+    /* The element goes in as its TAGGED word, not through `mojo_box_word`:
+     * that answers a bool box's bare 0/1 and a None box's 0, so `*[True]`
+     * arrived at the callee as the integer 1 (printed `1`, not `True`).
+     * `mojo_list_append_word` classifies a tagged word by its box kind, so
+     * a bool stays a bool, a None stays None, and a str or double keeps its
+     * kind. An int slot is already the bare word, which it classifies the
+     * same way it always did. */
     for (int64_t i = 0; i < mojo_list_len(l); i++)
-        mojo_list_append_word(dst, mojo_box_word(mojo_list_get_boxed(l, i)));
+        mojo_list_append_word(dst, mojo_list_get_boxed(l, i));
     return dst;
 }
 MojoDict *mojo_kwargs_merge_word(MojoDict *dst, int64_t src)
@@ -8717,6 +8724,31 @@ MojoList *mojo_bytes_split_max(MojoBytes *b, MojoBytes *sep, int64_t maxsplit, i
         mojo_raise_value_error(detail);
     }
     int64_t sn = sep ? sep->len : 0;
+    if (sn == 0 && from_right) {
+        /* rsplit(None, maxsplit): the same whitespace pieces as the forward
+         * scan, but the bound keeps the RIGHTMOST ones (CPython's reverse
+         * split_whitespace). Trailing whitespace is never a piece; once the
+         * bound is spent, the unsplit remainder is the left part with its
+         * trailing whitespace stripped and its leading whitespace kept, so
+         * `b'  a  b  c '.rsplit(None, 2)` is [b'  a', b'b', b'c']. */
+        int64_t e = n, done = 0;
+        for (;;) {
+            while (e > 0 && mojo_bytes_isspace_byte(b->data[e - 1])) e--;
+            if (e == 0) break;
+            if (maxsplit != MOJO_SLICE_STOP_OMITTED && done >= maxsplit) {
+                mojo_bytes_list_push(l, b->data, e);
+                break;
+            }
+            int64_t s = e;
+            while (s > 0 && !mojo_bytes_isspace_byte(b->data[s - 1])) s--;
+            mojo_bytes_list_push(l, b->data + s, e - s);
+            done++;
+            e = s;
+        }
+        /* pushed back-to-front; reverse into source order */
+        mojo_list_reverse(l);
+        return l;
+    }
     if (sn == 0) {
         /* whitespace split, no empty pieces, no leading/trailing padding */
         int64_t i = 0;
@@ -8771,12 +8803,7 @@ MojoList *mojo_bytes_split_max(MojoBytes *b, MojoBytes *sep, int64_t maxsplit, i
     }
     mojo_bytes_list_push(l, b->data, stop);
     /* pushed back-to-front; reverse into source order */
-    int64_t m = mojo_list_len(l);
-    for (int64_t i = 0; i < m / 2; i++) {
-        int64_t x = mojo_list_get_int(l, i), y = mojo_list_get_int(l, m - 1 - i);
-        mojo_list_set_int(l, i, y);
-        mojo_list_set_int(l, m - 1 - i, x);
-    }
+    mojo_list_reverse(l);
     return l;
 }
 
