@@ -2320,6 +2320,29 @@ test('cli-usage-text', [PY, 'test_cli_usage_text.py'], cache=True, mem='tiny',
 # doc, the gate-doc-refs doc leaves with the fix, and the round is
 # pinned in test_gate_doc_refs_90778e01_gains_are_retargeted.
 #
+# Turned back on again after the ef23434fac gate went red on it (first bad
+# 166f77a7cc, last good 522eb2eed7, and it reproduces alone on master -- the
+# ratchet exits 1 naming four files, so it is not load). Three gains are the
+# stale-sibling-path shape: a bug doc filed citing a sibling that had already
+# been deleted or MOVED into `bugs/mid/`, written against a base cut before
+# that move and landed after it --
+#   * the bigbody-peak part-1 doc named the frame-carry shrink's doc, deleted
+#     with its fix (c7cb3e0c5), and named the ceiling-registration part at the
+#     `bugs/hard/` path after 28743f54d moved it to `bugs/mid/`;
+#   * the ret-block part-2 doc abbreviated part 1 and part 3 with a literal
+#     `...` in place of the common stem, which read as a citation of a file
+#     called `...-part2-part1-part3.md`; and
+#   * the wide_expr gap-branch doc's decision tree named the part-4 doc it
+#     says to FILE (never a path this tree resolves) by a full `bugs/` path.
+# The first two now name the live class directory (their docs are open work,
+# so a retarget rather than a delete is the fix), the deleted sibling names
+# its fix commit instead, and the planned part-4 filename became a stem in
+# prose. The fourth gain was the finding doc filed at 4facb3302 to report the
+# first three: it quoted every dangling path verbatim, so it was red from
+# birth and leaves with this fix, as a fixed bug's doc does. The gate doc
+# leaves with the fix and the round is pinned in
+# test_gate_doc_refs_2026_12_11_gains_are_retargeted.
+#
 # The key covers `**/*.md` and `**/*.py` because the walk's subject is every
 # `.md` and `.py` in the tree — `fire_compiler.py` alone is 24 of the citations,
 # and a key that cannot see a change there serves the last green run. Same
@@ -2329,8 +2352,7 @@ test('doc-refs', [PY, 'tools/dangling_doc_refs.py', '--ratchet'], cache=True,
      extra=['tools/dangling_doc_refs.py', 'tools/dangling_refs_baseline.py',
             'checked_run.py'],
      extraglob=['**/*.md', '**/*.py'],
-     desc='no file cites a deleted bug doc more than it used to',
-     disabled='bugs/gate-doc-refs.md')
+     desc='no file cites a deleted bug doc more than it used to')
 # Reads the CHECKABLE half of FORMAL.md, doc/ABI.md and OPUS.md (counts,
 # function names, limits, refusal messages, ABI signatures, tool flags) out of
 # the documents and compares them with the tree, both directions. Registered

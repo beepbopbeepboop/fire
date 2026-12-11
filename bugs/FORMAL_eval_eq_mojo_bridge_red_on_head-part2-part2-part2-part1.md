@@ -7,10 +7,11 @@ so nothing light remains to split off: this part is the one remaining measuremen
 and its record commit. It is filed at easy because its Done-when is a cheap,
 Lean-free test; the run itself is heavy (see Measurement).
 
-Depends on `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part1.md`
-(the frame-carry shrink changes the generated text; a peak measured before it
-lands is stale). The ceiling registration in `formal/lean.py::PROOF_MEMORY_MB` is
-`bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3.md`, not this part.
+Depends on the frame-carry shrink, whose own doc was deleted with the fix that
+landed it (`c7cb3e0c5`): the shrink changes the generated text, so a peak
+measured before that commit is stale. The ceiling registration in
+`formal/lean.py::PROOF_MEMORY_MB` is
+`bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3.md`, not this part.
 
 ## Goal
 

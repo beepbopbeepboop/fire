@@ -1,7 +1,8 @@
 # FORMAL: the `_ret_and_terminal` frame carry cites the named `{S}_ret_frame` lemma (part 2 of 2 of the ret-block frame carry)
 
 Part 2 of the split of `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2.md`
-(replanned 2026-12-11). Depends on part 1 (`...-part2-part1-part2-part1.md`), which declares the
+(replanned 2026-12-11). Depends on part 1
+(`bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2-part1.md`), which declares the
 `{S}_ret_frame` window lemma for the ret block. Without part 1 there is nothing to cite.
 
 ## Goal
@@ -50,7 +51,8 @@ Secondary, not the gate: the seq2 Lean check under the 8 GB memslot, after `proo
   `st.sp + 131144`.
 - The ret block's `qT0..qT6` make no memory writes, so `(qS6 E).x30` depends only on `E.sp` and
   the ten words of `E.mem`. That is why one window lemma (part 1) suffices here.
-- Leave `_emit_cont_arm`'s arm frame sites alone (part 3, `bugs/mid/...-part2-part1-part3.md`).
+- Leave `_emit_cont_arm`'s arm frame sites alone (part 3,
+  `bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3.md`).
 
 ## Status
 
