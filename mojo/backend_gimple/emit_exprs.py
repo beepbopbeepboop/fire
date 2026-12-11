@@ -8054,6 +8054,16 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
     # box; see `valueinfo.FLAG_MAYBE_NONE`. Only the None question asks the
     # box -- the same word is a bare str pointer for every other reader.
     _maybe_none = gen._word_is_maybe_none(_other)
+    # A STRUCT-UNION word (`valueinfo.FLAG_STRUCT_UNION`, a callee whose
+    # returns mix unrelated struct pointers) is a raw pointer on its struct
+    # arms but the SHARED NONE BOX on its `None` arm -- `return None` from a
+    # word-returning callee emits `mojo_box_none()`, which is why the kind of
+    # this word is DYN. So the None question asks the box's kind like the
+    # MAYBE_NONE case; the plain word compare unboxed only the None LITERAL
+    # (to 0) and left the box pointer in place, answering "not None" and
+    # appending a spurious `None` element to the caller's node list
+    # (`gimple_parser_shaped_node_list_none_returns`).
+    _struct_union = gen._word_is_struct_union(_other)
     # An UNANNOTATED PARAMETER is a word of unknown kind by construction
     # (`_cur_untyped_params`), and a caller that passes `None` passes the
     # SHARED NONE BOX (every `None` argument lowering does: `collect(1,
@@ -8089,10 +8099,10 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
     # A float box answers 0 here, which is the right answer for a float.
     if (gimple_ctypes.TypeLattice.is_int_word(_other_t)
             and (gen._word_may_be_box(_other) or _mixed_none or _maybe_none
-                 or _none_default)
+                 or _none_default or _struct_union)
             and (not _ident or gen._word_is_tagged(_other)
                  or _for_tagged or _mixed_none or _maybe_none
-                 or _none_default)):
+                 or _none_default or _struct_union)):
         _is_none = gen._call_expr('int', 'mojo_word_is_none', [('int64_t', _other)])
         _cmp = '!= 0' if op in ('==', 'is') else '== 0'
         _t = gen._new_temp('_Bool')

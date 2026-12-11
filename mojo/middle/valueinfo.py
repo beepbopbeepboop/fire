@@ -77,7 +77,11 @@ FLAG_STRUCT_UNION = 128   # a word holding a RAW struct pointer of one of
                           # several unrelated struct types (a function whose
                           # returns mix `Node *` and `Leaf *`): not an
                           # integer, not a box -- a consumer must dispatch on
-                          # the object's own type tag (`_mojo_dispatch_repr`)
+                          # the object's own type tag (`_mojo_dispatch_repr`).
+                          # Its `None` arm IS the shared box (`return None`
+                          # from a word-returning callee emits
+                          # `mojo_box_none()`), so the `is None`/`== None`
+                          # question asks the box's kind like MAYBE_NONE.
 FLAG_RUNTIME_KINDED = 256  # a container whose slot kinds are known only at
                           # run time: it carries its own kinds row (a list
                           # built by `mojo_list_append_word`). The compiled
