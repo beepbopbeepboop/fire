@@ -82,7 +82,7 @@ import tempfile
 
 # A RUN is bounded by CPU time (`run_captured` -> `exec_budget.run_program`), not
 # by a wall clock: a wall budget reads a loaded machine as a codegen defect
-# (`bugs/GATE_run_wall_budget_still_load_reachable.md`). A COMPILE keeps its wall
+# (`bugs/hard/GATE_run_wall_budget_still_load_reachable.md`). A COMPILE keeps its wall
 # budget, `BUILD_TIMEOUT`. Healthy images run in milliseconds, so the default CPU
 # budget (10 s, >100x that) is used.
 from exec_budget import run_captured, wall_timeout_lines
@@ -109,7 +109,7 @@ def check(cond, msg):
 def _wall_run_lines():
     """Line numbers of every call in this file bounded by a wall `timeout=`.
 
-    Regression pin for `bugs/GATE_run_wall_budget_still_load_reachable.md`: every
+    Regression pin for `bugs/hard/GATE_run_wall_budget_still_load_reachable.md`: every
     run goes through `run_captured`, so this must stay empty. The shared walk is
     `exec_budget.wall_timeout_lines`, so the pin cannot drift from the sites.
     """

@@ -58,7 +58,7 @@ import tempfile
 
 # A RUN (an image, or CPython on the reference) is bounded by CPU time
 # (`run_captured` -> `exec_budget.run_program`), not by a wall clock
-# (`bugs/GATE_run_wall_budget_still_load_reachable.md`). A COMPILE keeps its wall
+# (`bugs/hard/GATE_run_wall_budget_still_load_reachable.md`). A COMPILE keeps its wall
 # budget, `BUILD_TIMEOUT`.
 from exec_budget import BudgetExceeded, run_captured, wall_timeout_lines
 
@@ -2841,7 +2841,7 @@ def build(src, out, backend):
 def _wall_run_lines():
     """Line numbers of every call in this file bounded by a wall `timeout=`.
 
-    Regression pin for `bugs/GATE_run_wall_budget_still_load_reachable.md`: every
+    Regression pin for `bugs/hard/GATE_run_wall_budget_still_load_reachable.md`: every
     run (the image, and CPython on the reference) goes through `run_captured`, so
     this must stay empty. The shared walk is `exec_budget.wall_timeout_lines`.
     """
