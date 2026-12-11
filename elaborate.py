@@ -4320,7 +4320,7 @@ class Elaborator:
             # has never added the home module's imports to its unit, and this
             # does not change its import resolution.
             obj, _hit = mm.compile_fn(
-                renamed, gcc=self.gcc,
+                renamed, gcc=self.gcc, arch=self.arch,
                 prelude_text=_instance_comptime_text(module_src, renamed))
         except Exception:
             # The extracted single-function source can contain a bracketed call
