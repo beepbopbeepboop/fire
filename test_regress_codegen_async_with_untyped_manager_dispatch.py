@@ -19,6 +19,7 @@ Run:  python3 test_regress_codegen_async_with_untyped_manager_dispatch.py
 """
 import os
 import re
+import subprocess
 import sys
 
 os.environ.setdefault('MOJO_CORO', 'cpp')
@@ -124,15 +125,17 @@ def test_untyped_manager_run_matches_cpython():
     """Build and RUN the program; its stdout must equal CPython's. Sub's
     override must run for a Sub manager, Base's exit for a Base manager."""
     from test_gimple_async_runner import _build_async_program
-    from exec_budget import run_captured
+    from exec_budget import RUN_TIMEOUT_S
     name = 'untyped async-with: RUN matches CPython (runtime class decides __aexit__)'
     try:
-        want = run_captured([sys.executable, '-c', RUN_SRC + '\nmain()\n'])
+        want = subprocess.run([sys.executable, '-c', RUN_SRC + '\nmain()\n'],
+                              capture_output=True, text=True,
+                              timeout=RUN_TIMEOUT_S)
         if want.returncode != 0:
             check(name, False, f'CPython rejected the case: {want.stderr}')
             return
         exe = _build_async_program(RUN_SRC)
-        got = run_captured([exe], text=False)
+        got = subprocess.run([exe], capture_output=True, timeout=RUN_TIMEOUT_S)
         out = got.stdout.decode()
         check(name, out == want.stdout,
               f'expected {want.stdout!r}, got {out!r} '

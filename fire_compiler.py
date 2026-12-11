@@ -5606,14 +5606,6 @@ class Parser:
     # meaningful immediately after a bracket list, and `_parse_funcdef` reads
     # it only inside the `if LBRACKET` branch that just set it.
     _last_bracket_variadics: list
-    # True when the LAST `_parse_subscript_item` returned a bare slice (a fresh
-    # `SliceExpr(obj=None, ...)` still waiting for its object), False when it
-    # returned a plain index expression. The caller reads this instead of
-    # testing the untyped item with `isinstance(.., SliceExpr)` and
-    # `.obj is None`: in the self-hosted binary both tests answered wrong, so
-    # EVERY `x[a:b]` stayed a SubscriptExpr around a slice and lowered as
-    # "TODO: unknown expr NoneType" + a one-element read.
-    _sub_item_was_slice: bool
 
     def __init__(self, tokens: list[Token]):
         self._tok = tokens
@@ -5628,7 +5620,6 @@ class Parser:
         self._lazy_import_blockers = []
         # Empty until a bracket list is parsed; see the class-level note.
         self._last_bracket_variadics = []
-        self._sub_item_was_slice = False
         # Diagnostics recorded while parsing in recovery mode. Each entry is a
         # SyntaxError (or a string message) describing a recovered parse error.
         # `parse_module(recover=True)` collects errors here and continues; the
@@ -7684,7 +7675,6 @@ class Parser:
         strings and its `isinstance(only, SliceExpr)` folded to False: every
         `x[a:b]` the self-hosted binary parsed stayed a `SubscriptExpr` around
         a bare slice (the stage1-vs-stage2 `.ast` divergence)."""
-        self._sub_item_was_slice = False
         start = None
         if self._peek().kind != "COLON":
             # A FUNCTION TYPE in index position: `unsafe_bitcast[def(*a: *T)
@@ -7708,7 +7698,6 @@ class Parser:
                 if self._peek().kind == "ARROW":
                     self._advance(); self._parse_type_ann()
                 if self._peek().kind != "COLON":
-                    self._sub_item_was_slice = False  # a nested slice inside `start` set it
                     return start  # plain index, not a slice
             else:
                 start = self._parse_expr(0)
@@ -7717,7 +7706,6 @@ class Parser:
                 if self._peek().kind == "ARROW":
                     self._advance(); self._parse_type_ann()
                 if self._peek().kind != "COLON":
-                    self._sub_item_was_slice = False  # a nested slice inside `start` set it
                     return start  # plain index, not a slice
         # At a COLON → this element is a slice.
         self._advance()
@@ -7737,7 +7725,6 @@ class Parser:
             self._advance()
             if self._peek().kind not in ("RBRACKET", "COMMA"):
                 step = self._parse_expr(0)
-        self._sub_item_was_slice = True
         return SliceExpr(obj=None, start=start, stop=stop, step=step)
 
     def _parse_postfix(self):
@@ -7898,7 +7885,6 @@ class Parser:
                         # so this covers 1-D slicing (a[1:2]), generic params
                         # (List[T, n]), and multi-dim slicing (a[0:2, ::]).
                         items = [self._parse_subscript_item()]
-                        _first_item_is_slice: bool = self._sub_item_was_slice
                         # The name of each item (None when positional), kept
                         # because `compile_info[k, target=A100.target]` leads with
                         # a positional and so lands HERE: its keyword name must
@@ -7954,7 +7940,7 @@ class Parser:
                             # with the wrong bounds and object. `obj is None`
                             # distinguishes "still needs attaching" from
                             # "already a complete nested expression".
-                            if _first_item_is_slice:
+                            if isinstance(only, SliceExpr) and _as_slice_node(only).obj is None:
                                 _as_slice_node(only).obj = expr  # attach object to the bare slice
                                 expr = only
                             else:

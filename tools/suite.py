@@ -514,8 +514,6 @@ MEASURED_PEAK_GB = {
     'interp-tokenizer-oracle':     (0.1,  'measured'),   # 67 texts, ~1 s
     'modcache':                    (0.3,  'measured'),
     'stdlib-dylib':                (1, 'measured'),
-    'bootstrap-dylib-build':       (11.9, 'measured'),   # 2026-12-11, 26 min, -j6
-    'bootstrap-dylib-use':         (9.7, 'measured'),    # 2026-12-11, 12 min, -j6
     'bootstrap-stage1-dumps':      (0.1, 'measured'),    # per item, 3 ok items of 2-4 s
     'bootstrap-stage2-transitive': (30, 'measured'),    # the binary's whole-closure dump
     'bootstrap-stage3-dumps':      (0.7, 'measured'),    # from stage2-dumps
@@ -866,7 +864,6 @@ MEASURED_PEAK_GB = {
     'gir-builder':                            (0.06, 'measured'),  # 2026-12-10 first registration run: one small compile in a single python process (maxRSS 57.8 MB, memcap peak 0.0 GB)
     'pydiff-ratchet':                         (1.00, 'estimated'),  # ~3 min; 8 compiles at a time, each well under 1 GB (not yet measured)
     'doc-refs':                               (0.15, 'measured'),  # 1.4 s
-    'doc-refs-ratchet-regress':               (0.11, 'measured'),  # 2026-12-11 first registration measurement: procrun.tree_rss polled at 20 ms under memslot --gb 8, peak 0.108 GB over 2 procs; sequential ratchet walks plus one suite import
     'returned-frame-layout':                  (0.09, 'measured'),  # 0.8 s
     'formal-typed-flag':                      (0.08, 'measured'),  # 0.8 s
     'examples-parse':                         (0.09, 'measured'),  # 0.8 s
@@ -2066,8 +2063,7 @@ test('compiler-source-names-bound',
 test('runtimediff', [PY, 'test_runtime_diff.py'], mem='tiny', cache=True,
      extra=GIMPLE_SOURCES + ['fire_compiler.py', 'myinterpreter.py', 'fire.py',
                              'test_runtime_diff.py'],
-     desc='interpreter vs JIT: identical stdout and exit code',
-     disabled='bugs/gate-runtimediff.md')
+     desc='interpreter vs JIT: identical stdout and exit code')
 # The interpreter's OWN output, against a directly-imported one: it runs
 # `fire_compiler.py`'s `py_tokenize` twice, once imported and once reached
 # THROUGH `myinterpreter.py`'s `Interpreter` executing that file's own source,
@@ -2150,7 +2146,8 @@ test('pydiff-ratchet', [PY, 'test_pydiff_ratchet.py'], cache=True, mem='tiny',
                              'runtime/fire_runtime.c', 'test_gimple_runner.py'] + sorted(
          os.path.relpath(p, REPO)
          for p in glob.glob(os.path.join(REPO, 'tools', 'pydiff_corpus', '*', '*.py'))),
-     desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)')
+     desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)',
+     disabled='bugs/gate-pydiff-ratchet.md')
 test('tsolve', [PY, 'test_tsolve.py'], cache=True, mem='tiny',
      extra=['test_tsolve.py', 'tools/tsolve_report.py'] + sorted(
          os.path.relpath(p, REPO)
@@ -2372,16 +2369,6 @@ test('cli-usage-text', [PY, 'test_cli_usage_text.py'], cache=True, mem='tiny',
 # The gate doc leaves with the fix, and the round is pinned in
 # test_gate_doc_refs_2d2d8670_gains_are_retargeted.
 #
-# The fb6edb74 full gate went red on it again (the ledger's last good
-# 3b16dc0320, first bad 01623422e6, and it reproduces alone on master --
-# the ratchet exits 1 naming one file, so it is not load). The one gain
-# was the eval_eq frame-carry part-3 doc (now in bugs/hard/), citing
-# ret-block part 1 by the path of the doc that its fix 77621612a deleted,
-# ret-block part 2 at the bugs/ root after 4e87cbb1c moved that doc to
-# bugs/mid/, and part 2 abbreviated with a literal `...`. Part 1 now
-# names its fix commit and part 2 names bugs/mid/; the round is pinned
-# in test_gate_doc_refs_fb6edb74_gain_is_retargeted.
-#
 # The key covers `**/*.md` and `**/*.py` because the walk's subject is every
 # `.md` and `.py` in the tree — `fire_compiler.py` alone is 24 of the citations,
 # and a key that cannot see a change there serves the last green run. Same
@@ -2391,23 +2378,7 @@ test('doc-refs', [PY, 'tools/dangling_doc_refs.py', '--ratchet'], cache=True,
      extra=['tools/dangling_doc_refs.py', 'tools/dangling_refs_baseline.py',
             'checked_run.py'],
      extraglob=['**/*.md', '**/*.py'],
-     desc='no file cites a deleted bug doc more than it used to',
-     disabled='bugs/gate-doc-refs.md')
-# The ratchet's own regress pins. This file was named by no spec and sat in
-# no bucket (the estate check excused it only through the `*regress*` family
-# rule), so its pins ran only when someone ran the file by hand -- and two
-# of them went stale unnoticed that way. Registered next to `doc-refs` with
-# the same cache key as that job (its subject is the same tree walk, plus
-# `tools/suite.py`, which two of its pins import), and its own file named
-# in `extra` as every cached spec's must be.
-test('doc-refs-ratchet-regress', [PY, 'test_doc_refs_ratchet_regress.py'],
-     cache=True, mem='tiny',
-     extra=['test_doc_refs_ratchet_regress.py', 'tools/dangling_doc_refs.py',
-            'tools/dangling_refs_baseline.py', 'tools/suite.py',
-            'checked_run.py'],
-     extraglob=['**/*.md', '**/*.py'],
-     desc='the doc-refs ratchet regress pins pass in the gate, not by hand',
-     disabled='bugs/gate-doc-refs-ratchet-regress.md')
+     desc='no file cites a deleted bug doc more than it used to')
 # Reads the CHECKABLE half of FORMAL.md, doc/ABI.md and OPUS.md (counts,
 # function names, limits, refusal messages, ABI signatures, tool flags) out of
 # the documents and compares them with the tree, both directions. Registered
@@ -3106,8 +3077,7 @@ test('stdlib-dylib', [PY, 'tools/stdlib_dylib_ratchet.py'],
      disabled='bugs/gate-stdlib-dylib.md')
 test('runtimedylib', [PY, 'test_runtime_dylib.py'],
      deps=['preflight'], mem='tiny',
-     desc='the runtime dylib: export table, per-arch link, cross-arch checks',
-     disabled='bugs/gate-runtimedylib.md')
+     desc='the runtime dylib: export table, per-arch link, cross-arch checks')
 
 # test_sqlite3_runtime.py was deliberately left unregistered because an
 # earlier version of it hung the gate: `fire.py build` on
@@ -3165,7 +3135,8 @@ test('sqliteruntime', [PY, 'test_sqlite3_runtime.py'],
 # on a 96 GB budget), so the ratchet assigns 2.25 GB and the floor covers it.
 test('stdlib-syntax', [PY, 'compile_stdlib.py'], j=True, mem='tiny',
      timeout=7200,
-     desc='gcc -fsyntax-only on the generated GIMPLE, whole stdlib tree')
+     desc='gcc -fsyntax-only on the generated GIMPLE, whole stdlib tree',
+     disabled='bugs/gate-stdlib-syntax.md')
 
 # ── bootstrap: an ordered graph, not one recipe ─────────────────────────────
 # Every step below runs a compiler, or the compiler over a whole closure, so
@@ -3472,8 +3443,7 @@ test('formal-reproducible', [PY, 'test_formal_reproducible.py'],
             'formal/macho_linker.py', 'formal/arm64_codegen.py',
             'formal/x86_64_codegen.py', 'formal/imports.py', 'cas.py',
             'fire.py', 'fire_compiler.py'],
-     desc='the same input produces the same bytes, on both backends',
-     disabled='bugs/gate-formal-reproducible.md')
+     desc='the same input produces the same bytes, on both backends')
 # Module-global state. Its own file rather than more rows in `formal-run`
 # because it is the only formal test that runs each case THREE ways — the two
 # backends' images plus the Mojo interpreter — and that is the assertion: a
@@ -3638,8 +3608,7 @@ test('formal-sweep-truth', [PY, 'test_formal_sweep_truth.py'],
      disabled='bugs/gate-formal-sweep-truth.md')
 test('formal-link-accounting', [PY, 'test_formal_link_accounting.py'],
      deps=['preflight'], mem='tiny',
-     desc='every bound symbol is accounted for, on every container format',
-     disabled='bugs/gate-formal-link-accounting.md')
+     desc='every bound symbol is accounted for, on every container format')
 # Scaffold holes are ledgered in formal/proof_gaps.py and counted by
 # library_census; every sorry must live only in lib/Scaffold.lean.
 test('formal-proof-gaps', [PY, 'test_formal_proof_gaps.py'],
@@ -3653,8 +3622,7 @@ test('formal-once-bound-strings', [PY, 'test_formal_once_bound_strings.py'],
      desc='only once-bound string literals may be folded through a name')
 test('formal-str-trim-runtime', [PY, 'test_formal_str_trim_runtime.py'],
      deps=['preflight'], mem='tiny',
-     desc='strip()/rstrip() on an unfoldable receiver, arm64 and x86-64 vs CPython',
-     disabled='bugs/gate-formal-str-trim-runtime.md')
+     desc='strip()/rstrip() on an unfoldable receiver, arm64 and x86-64 vs CPython')
 test('lean-hne-chain', [PY, 'test_lean_hne_chain.py'],
      deps=['preflight'], mem='tiny',
      desc='arm64_step hne negation chain generator')
@@ -3725,16 +3693,12 @@ test('formal-x86-endtoend', [PY, 'formal/x86_64_endtoend_test.py'],
             '`mem_read_bytes`\'s `ite` chain, which is the subject of '
             '`FORMAL_x86_64_endtoend_chain_times_out_past_a_hundred_steps (deleted)` '
             'and not something a class change would fix.',
-     expect='3 of 68, each a filed bug and none a regression: wide_expr and '
-            'wide_recv are the per-process `-M 6144` ceiling cases in '
-            '`FORMAL_x86_endtoend_memory_ceiling` (the case this marker named '
-            'since 2026-10-05), and list_literal_index is killed at the '
-            '1500 s `PROOF_WALL_S` bound: its 2026-12-11 whole-file '
-            'measurement (post-`hcnt{k}` fix) elaborates past hval40/60/86 '
-            'and then exhausts the cumulative maxHeartbeats budget at step '
-            '89 of 98 (refused, ~4065 s, 4813 MB peak), so the stem fails '
-            'the corpus under the wall bound regardless of its -M ceiling -- '
-            'see `bugs/FORMAL_x86_endtoend_list_literal_index_heartbeat_timeout.md`. '
+     expect='3 of 68, each a filed bug and none a regression: three are the '
+            'per-process `-M 6144` ceiling in `FORMAL_x86_endtoend_memory_ceiling` '
+            '(wide_expr and wide_recv, the case this marker named since '
+            '2026-10-05, and list_literal_index, whose 2026-12-10 re-measure '
+            'ended in a Lean elaboration error at 4915 MB, not a memory ceiling: '
+            'see `FORMAL_x86_endtoend_list_literal_index_free_variables`). '
             'Measured 2026-11-19 with the imul ModRM, group3 walk, '
             'fork-state hval cite, prev_defs and maxRecDepth corrections landed: the '
             'other 65 prove or are reported by the harness itself and are not cases.',
@@ -3852,8 +3816,7 @@ test('formal-sys', [PY, 'test_formal_sys.py'], mem='tiny', deps=['preflight'],
      # in the plain sense: edit either and this file's answers change.
      extra=['test_formal_sys.py', 'test_formal_dylib.py', 'tools/formal_sweep.py',
             'formal'] + FORMAL_BUILD_INPUTS,
-     desc='sys: the module-call lowering, both backends, and a real string back',
-     disabled='bugs/gate-formal-sys.md')
+     desc='sys: the module-call lowering, both backends, and a real string back')
 # `len()` where the operand is a struct FRAME ADDRESS. It has to be
 # `h.__len__()`, not a count-word load, and the slot at offset 0 of a frame is
 # the struct's first field — so the wrong lowering produces a plausible number
@@ -3861,8 +3824,7 @@ test('formal-sys', [PY, 'test_formal_sys.py'], mem='tiny', deps=['preflight'],
 test('formal-frame-len', [PY, 'test_formal_frame_len.py'], mem='tiny',
      deps=['preflight'],
      extra=['test_formal_frame_len.py', 'formal'] + FORMAL_BUILD_INPUTS,
-     desc='len() on a frame address is the struct\'s own __len__',
-     disabled='bugs/gate-formal-frame-len.md')
+     desc='len() on a frame address is the struct\'s own __len__')
 # `time`, where a table of expected values would be a table of numbers that
 # were right when it was written: every case is a RELATION against this
 # process's own clock, and the one exact case (ns -> double) is checked against
@@ -4338,8 +4300,7 @@ test('formal-bracketed-method-field-set',
      deps=['preflight'],
      extra=['test_formal_bracketed_method_field_set.py', 'formal/model',
             'formal/build.py'] + FORMAL_BUILD_INPUTS,
-     desc='a struct\'s field set, and the one store census it is derived from',
-     disabled='bugs/gate-formal-bracketed-method-field-set.md')
+     desc='a struct\'s field set, and the one store census it is derived from')
 # Every case is DIFFERENTIAL and each `this` case has a `self` twin that has
 # to compute the same thing, which is what stops the file from passing for the
 # wrong reason (a build that stopped taking ANY receiver would satisfy "the
@@ -4349,8 +4310,7 @@ test('formal-receiver-spelling', [PY, 'test_formal_receiver_spelling.py'],
      mem='tiny', deps=['preflight'],
      extra=['test_formal_receiver_spelling.py', 'formal/model',
             'formal/build.py'] + FORMAL_BUILD_INPUTS,
-     desc='a receiver spelled `this`, diffed against a `self` twin and CPython',
-     disabled='bugs/gate-formal-receiver-spelling.md')
+     desc='a receiver spelled `this`, diffed against a `self` twin and CPython')
 # `formal/imports.py`'s `HOST_OWNED_BLOBS` is the one place this tree says what
 # the words of another module's pointer MEAN, and it is a declaration rather
 # than something derived — `str_alloc` also returns a `malloc`'d block and the
@@ -4651,8 +4611,7 @@ test('formal-host-import-shapes', [PY, 'test_formal_host_import_shapes.py'],
      extra=['test_formal_host_import_shapes.py', 'tools/formal_host_import_shapes.py',
             'tools/formal_host_import_wall.py',
             'formal/imports.py', 'tools/formal_sweep_causes.py'] + FORMAL_BUILD_INPUTS,
-     desc='the host-import shapes instrument: which shapes each reader maps to',
-     disabled='bugs/gate-formal-host-import-shapes.md')
+     desc='the host-import shapes instrument: which shapes each reader maps to')
 # The other file the same estate check named on the same day, registered on
 # the same reasoning rather than excused: seven assertions that a per-STRUCT
 # predicate (`struct_is_framed`, `struct_is_one_field`, `struct_field_names`) is
@@ -4748,8 +4707,7 @@ test('formal-shlex', [PY, 'test_formal_shlex.py'], mem='tiny',
      extra=['test_formal_shlex.py', 'test_formal_dylib.py',
             'formal/hostmods/shlex.mojo', 'formal/build.py', 'formal/model',
             'formal/imports.py'] + FORMAL_BUILD_INPUTS,
-     desc='shlex.quote against CPython, both backends, 5 groups',
-     disabled='bugs/gate-formal-shlex.md')
+     desc='shlex.quote against CPython, both backends, 5 groups')
 
 # ── not the compiler: the CPU reference the Metal path is checked against ───
 # `test_llm/` is a self-contained sub-project: a ~1M-parameter linear-attention
@@ -4826,28 +4784,6 @@ test('backtick-import-literals', [PY, 'test_backtick_import_literals.py'], mem='
      desc='registered by the estate audit (every test file runs)')
 test('bootstrap-hotspots', [PY, 'test_bootstrap_hotspots.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
-test('bootstrap-dylib-toy', [PY, 'test_bootstrap_dylib.py'], mem='tiny',
-     desc='tools/bootstrap_dylib.py on a toy closure: walk, verdicts, report, exit status')
-# The SECOND bootstrap (`make bootstrap-dylib`, bucket `bootstrap-dylib`; in neither
-# `check` nor `gate`): every module of fire.py's closure built as its own dylib, the
-# entry linked against them (stage A), then stage A used to build/dump the closure
-# again and every module compared with the python-driven reference. Two phases, the
-# second depending on the first because it reads build/bootstrap_dylib/stageA/mojo.
-test('bootstrap-dylib-build', [PY, 'tools/bootstrap_dylib.py', 'build'],
-     driver='mem', mem='module', timeout=7200,
-     memwhy='measured 11.9 GB peak (2026-12-11, memcap over the process tree, 6 parallel '
-            'module builds + the stage-A link of the whole closure, 26 min); `small` (8) '
-            'would RESOURCE. See ' + MEM_DEBT_DOC,
-     desc='bootstrap-dylib phase 1: 93 per-module dylibs + stage-A link (python-driven)')
-test('bootstrap-dylib-use', [PY, 'tools/bootstrap_dylib.py', 'use'],
-     driver='mem', mem='module', timeout=7200, deps=['bootstrap-dylib-build'],
-     memwhy='measured 9.7 GB peak (2026-12-11, 6 parallel dumps by the python reference '
-            'plus 6 by the stage-A binary); `small` (8) would RESOURCE. See ' + MEM_DEBT_DOC,
-     expect='93 of 93: the stage-A binary (python-driven dylib build) cannot yet dump or build: '
-            'every module reports ERROR against the reference (dyld-level crash after the .tok/.ast '
-            'dumps; stage-A `build` dies with AttributeError: modules). The per-module report '
-            'is the product; see build/bootstrap_dylib/report.json',
-     desc='bootstrap-dylib phase 2: stage A builds stage B; per-module ref/A/B comparison')
 test('compile-linked-result', [PY, 'test_compile_linked_result.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
 test('comptime-assert-diagnostic', [PY, 'test_comptime_assert_diagnostic.py'], mem='tiny',
@@ -4881,8 +4817,7 @@ test('module-loader-stdlib', [PY, 'test_module_loader_stdlib.py'], mem='tiny',
 test('mro', [PY, 'test_mro.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
 test('out-param-return-type-diagnostic', [PY, 'test_out_param_return_type_diagnostic.py'], mem='tiny',
-     desc='registered by the estate audit (every test file runs)',
-     disabled='bugs/gate-out-param-return-type-diagnostic.md')
+     desc='registered by the estate audit (every test file runs)')
 test('parser-param-for', [PY, 'test_parser_param_for.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
 test('python315-free-threaded-abi', [PY, 'test_python315_free_threaded_abi.py'], mem='tiny',
@@ -5522,7 +5457,7 @@ test('mojoc-implicit-default-conformance',
 
 BUCKETS = {
     # The everyday green gate — parallel, no exclusive members, minutes.
-    'check': ['ambiguous-import-diagnostic', 'attr-error-messages', 'backtick-import-literals', 'bootstrap-hotspots', 'bootstrap-dylib-toy', 'compile-linked-result', 'comptime-assert-diagnostic', 'comptime-dtype-diagnostic', 'constrained-diagnostic', 'defaulted-trait-method-conformance-diagnostic', 'dict-none-key', 'downcast-witness-diagnostic', 'floatliteral-special', 'foreign-callable-lambda-default', 'implicit-string-concat', 'import-missing-module-diagnostic', 'lexer-double-slash-operator', 'linked-list-link-symbols', 'linked-list-struct-element-step4', 'linked-list-struct-element-step4b', 'linked-list-struct-element-step4c', 'module-loader-stdlib', 'mro', 'out-param-return-type-diagnostic', 'parser-param-for', 'python315-free-threaded-abi', 'python315-frozendict', 'python315-sentinel', 'qualified-member-no-leak', 'reg-conditional-conformance-synthesis-diagnostic', 'reg-formal-ast-bridge-two-arg', 'selfhost-debug-flag', 'selfhost-moduleloader-method-symbols', 'sys-utf8-default-encoding', 'trait-requirement-evidence-diagnostic', 'tuple-enumerate-var-refinement', 'unpacking-in-comprehensions', 'where-clause-call-site-diagnostic', 'modular', 'enum-desugar', 'python3-absolute-imports', 'import-relative-signature', 'logging-shim', 'classattr-module-reader', 'classattr-comprehension', 'unpack-length-error', 'cpp-callable-c-signature', 'closure-return-extern', 'coroutine-decl-agreement', 'relative-compiled-module-global', 'imported-main-call', 'closure-symbol-identity', 'cpp-companion-word-slots', 'imported-generator-alias-binding', 'closure-capture-shadows-function', 'codegen-mixed-kind-local', 'linked-list-hash-step1', 'gimple', 'runner', 'modcache', 'selfhost', 'runtimediff',
+    'check': ['ambiguous-import-diagnostic', 'attr-error-messages', 'backtick-import-literals', 'bootstrap-hotspots', 'compile-linked-result', 'comptime-assert-diagnostic', 'comptime-dtype-diagnostic', 'constrained-diagnostic', 'defaulted-trait-method-conformance-diagnostic', 'dict-none-key', 'downcast-witness-diagnostic', 'floatliteral-special', 'foreign-callable-lambda-default', 'implicit-string-concat', 'import-missing-module-diagnostic', 'lexer-double-slash-operator', 'linked-list-link-symbols', 'linked-list-struct-element-step4', 'linked-list-struct-element-step4b', 'linked-list-struct-element-step4c', 'module-loader-stdlib', 'mro', 'out-param-return-type-diagnostic', 'parser-param-for', 'python315-free-threaded-abi', 'python315-frozendict', 'python315-sentinel', 'qualified-member-no-leak', 'reg-conditional-conformance-synthesis-diagnostic', 'reg-formal-ast-bridge-two-arg', 'selfhost-debug-flag', 'selfhost-moduleloader-method-symbols', 'sys-utf8-default-encoding', 'trait-requirement-evidence-diagnostic', 'tuple-enumerate-var-refinement', 'unpacking-in-comprehensions', 'where-clause-call-site-diagnostic', 'modular', 'enum-desugar', 'python3-absolute-imports', 'import-relative-signature', 'logging-shim', 'classattr-module-reader', 'classattr-comprehension', 'unpack-length-error', 'cpp-callable-c-signature', 'closure-return-extern', 'coroutine-decl-agreement', 'relative-compiled-module-global', 'imported-main-call', 'closure-symbol-identity', 'cpp-companion-word-slots', 'imported-generator-alias-binding', 'closure-capture-shadows-function', 'codegen-mixed-kind-local', 'linked-list-hash-step1', 'gimple', 'runner', 'modcache', 'selfhost', 'runtimediff',
 
               'reg-conditional-conformance-candidate-diagnostic',
               'interp-tokenizer-oracle',
@@ -5573,9 +5508,8 @@ BUCKETS = {
               # so it already runs in almost every gate — as a dependency
               # rather than as a counted test, which is why an estate failure
               # is a FAIL on a test the tally does not mention.
-'preflight', 'suite-self-test', 'doc-refs', 'doc-refs-ratchet-regress',
-               'formal-doc-truth', 'doc-refs-stale-verdicts',
-               'comprehension-parse-shape',
+'preflight', 'suite-self-test', 'doc-refs', 'formal-doc-truth',
+              'doc-refs-stale-verdicts', 'comprehension-parse-shape',
               # The four cheapest of the eight formal host-module suites, and
               # the only formal BUILD-AND-RUN coverage in the gate. 4-7 s and
               # 0.04-0.06 GB each, against the same two backends the proofs
@@ -5750,11 +5684,6 @@ BUCKETS = {
     # though it will touch it — and, since the classes were assigned from
     # measured peaks, what it touches is bounded by those measurements rather
     # than by the shape the workloads resemble.
-    # The second bootstrap: per-module dylibs built, then used. NOT in `check`
-    # or `gate` (the toy test is in `check`; the two heavy phases are ~25 min
-    # and ~hours). `make bootstrap-dylib`.
-    'bootstrap-dylib': ['bootstrap-dylib-toy', 'bootstrap-dylib-build', 'bootstrap-dylib-use'],
-
     'gate': ['check', 'coroutine', 'stdlib', 'native', 'bootstrap'],
 
     # The 3-stage self-hosting chain and its verification, as a dependency

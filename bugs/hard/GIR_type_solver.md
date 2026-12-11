@@ -358,10 +358,7 @@ until then each stage has its own acceptance, in order:
   The unit rows behind both live in `python3 test_tsolve.py`.
 - **S3:** the four `_gmp_infer_return_types*` passes are deleted, returns come
   from the solution, and `tools/c_oracle.py check` is identical.
-- **S4-S6:** as specified in §3, each with its own acceptance test. Their solver-side queries
-  (`Solution.param_ctype`, `field_ctype`, `local_ctype`) and shadow reports
-  (`tools/tsolve_report.py --params|--fields|--locals`) landed 2026-12-11; the backend ADOPTION
-  of each is not done (Status 2026-12-11, S4-S6).
+- **S4-S6:** as specified in §3, each with its own acceptance test.
 
 ## Status
 
@@ -1014,74 +1011,3 @@ S4-S6 unchanged.
     path (Measurement C), then for (B) the first pass's answer must be the solver's at the seed point, not a moved measurement.
     A worker that picks (B) should start by reading which pass 2b/multi-kind output `describe`'s param types depend on, because
     that is what a seed would have to reproduce.
-- 2026-12-11 (S4-S6 foundations: solver queries, shadow reports, measurements. The backend adoptions are NOT done.)
-  The S3 pattern is applied to the other three tables, in the same order (query, then shadow, then adopt), and
-  the first two are landed for all three:
-  - **Queries (`mojo/tsolve/__init__.py`, `lower.value_ctype`).** `Solution.param_count/param_names/param_claimable/
-    param_sty/param_ctype(gen, path, name, i)` (S4; `self` of a method is parameter 0), `field_names/field_sty/
-    field_ctype(gen, cls, field)` (S5), `local_names/local_sty/local_ctype(gen, path, name, local)` (S6; a method is
-    `Cls.m`). Every ctype goes through `lower.value_ctype`, which is `ret_ctype` except that `bot` and `none` are NOT
-    claimed (`''`: a stored value is never `void`, and a `none`-only value is a pointer or the word by the backend's
-    own rule). A parameter is claimable only when the function is decidable and the source does not state its type:
-    an annotation, `*args`/`**kw` and a classmethod's `cls` are `FnSummary.param_declared`; an annotated field is
-    pinned and `field_sty` answers None for it, and a field of an AMBIGUOUS class (two closure classes of one name)
-    answers None. `FnSummary.local_vars` (name -> TVar, filled by `_predeclare`) is the one new summarizer record.
-    Self-hosting style kept (typed reads, `in` before index, no tuple unpack, no `getattr`; `SelfHostable` passes).
-  - **Shadow reports (`tools/tsolve_report.py`).** `--params`, `--fields`, `--locals`, each as `<root.py> <dump.ci>` or
-    `--corpus <dir>` (C generated in process, no gcc, no artifact). They reuse the S2 matcher
-    (`match_solver_to_backend` gained an `agree=` argument; `signature_agrees`, `locals_agree`) and one per-value
-    classifier, `classify_param`: `match`, `refined` (backend boxed it to `int64_t` or erased a class to `char *`),
-    `erased` (solver `dyn`/`func`), `captured` (a closure-captured scalar the backend keeps as `T *`), `conflict`.
-    Unit rows: `test_tsolve.py::SolvedParameters`, `SolvedFields`, `SolvedLocals`, `ParameterAndLayoutReports`
-    (the parsers, the matcher agreement rules, the classifier, and a real file solved into signatures, layouts and
-    locals). `python3 test_tsolve.py` is the gate for them.
-  - **Measured on `tools/pydiff_corpus` (295 programs, 0 compile/solve errors, under `memslot --gb 8`, 0.1 GB, ~13 s each):**
-    - S4 parameters (`--params --corpus`): 284 functions have a claimed parameter. **MATCH 249, CONFLICT 0, REFINED 35,
-      ERASED 0**, no arity mismatch, none unmatched. The 35 REFINED rows are all `int64_t` in the backend where the solver names a type: mostly `MojoList *` and class pointers (`Node.__init__`, `same_cell`, `rebind`), a few `_Bool`, `char *` and one `double` (`flow/13:divide`). The first run is already at CONFLICT 0, which is the S2 gate for parameters.
-    - S5 fields (`--fields --corpus`): **MATCH 91, CONFLICT 0, REFINED 5** (the `next`/`head`/`left`/`right`/`root`
-      links of the linked-list and tree classes: the backend declares the class pointer `int64_t`), **ERASED 5**
-      (`Node.value`, `Box.value`, `Point.x`, `Pair.second`, `Light.state`: solver `dyn`, backend `char *`), MISSING 0.
-    - S6 locals (`--locals --corpus`): **MATCH 127, CONFLICT 4, REFINED 9, ERASED 8, CAPTURED 2, MISSING 3**. The 4
-      CONFLICT rows are one class, and it is a backend weakness, not a solver bug: a `for x in items` loop variable over an
-      UNTYPED parameter container (`min/none_print.py:find x`, `params/14:add_all n`, `params/22:evens_only x`,
-      `funcs/04:run_all v`) is declared `char *` by the backend where the solver proves `int` from the call sites. S6
-      cannot declare these locals unboxed until the element read of an erased container is told its element type, so the
-      report's gate for S6 is "CONFLICT is exactly this class", not zero.
-  - **Why no adoption landed (the decisions, with the readings).**
-    1. S4 is not "make `overload_suffix_for` read the solved list" as one edit. Both halves of a symbol (the definition
-       and every call site, cross-module included) already come from ONE function, `funcs_shared._param_ctype` through
-       `_signature_ctypes`, but its answer is the end of a chain of name-keyed registries
-       (`_inferred_param_types`, `_coro._CALLSITE_PARAM_KINDS`, `_param_container_types`, the default-literal rule,
-       `param_aug_rebinding_ctype`, `untyped_param_mixed_kinds`, the `_home_def_param_types` store, the published
-       `_PUBLISHED_DEF_PTS`). The solver answers by `(definer path, Cls.m)`, `_param_ctype` is handed a `FunctionDef`
-       and a bare name. The importer's node is a re-parse (`parse_module_file` is not cached), so node identity cannot
-       carry the key; the definer path has to come from the same place `_solver_adoption` gets it (`method_definer_ret`).
-    2. The adoption point is therefore the `refined` arm at the END of `_param_ctype`'s inference and BEFORE its two
-       late overrides (`param_aug_rebinding_ctype`, `untyped_param_mixed_kinds`: both box to `int64_t` on purpose and
-       must still win): for an unannotated parameter whose current answer is `int64_t` and whose solver claim is a
-       pointer/`_Bool`/`double`, return the solver's, with a ledger line like S3's (`adopted <fn>#<i> solver=<T>`), the
-       same decision function called by the definer, the importer's snapshot loop (`_imported_def_pts`) and the
-       published store, so no side can disagree (the lesson of `test_enum_desugar.py`'s imported-module case).
-    3. It is gated by the solver's presence, which exists only under `do_imports`/link mode (`gen._tsolve`), so the
-       oracle (`tools/c_oracle.py`, `do_imports=False`), `compile_stdlib.py` and `build_stdlib_dylib.py` do not exercise
-       it at all. Its real acceptance is therefore the in-process corpus run (`--params --corpus`: REFINED must fall
-       35 -> 0 with CONFLICT 0), `tools/pydiff.py` over the 35 rows' programs (stdout equal to CPython), and
-       `bootstrap-verify` for the self-host closure: the last is the owner's, so the adoption was not attempted
-       without a way to see the whole-closure effect.
-    4. `_PUBLISHED_DEF_PTS`/`_home_def_param_types` and the call-site evidence passes can be deleted only after the
-       adoption's own ledger shows `adopted` + `same` covering every unannotated parameter on the self-host closure
-       (`--params <fire.py> stage1/fire.ci` against a fresh dump), the S3 deletion rule.
-    5. S5: the same shape. The reader is `_gmp_register_struct_fields` (and the hand tables in
-       `_gmp_selfhost_ast_layouts`); the `refined`/`erased` rows above are the first adoptions (class-pointer links
-       and the `dyn` fields). A field's C type is read by EVERY access emitter and by the layout of every importer, so
-       the first field adoption must be the one class-pointer link the corpus shows (`Node.next`), checked with
-       `tools/pydiff.py classes/12_linked_list_nodes.py` and its tree/list siblings.
-    6. S6: `local_ctype` is the query the declaration emitter (`_declare_var`, first-declaration-wins, seeded from
-       `_infer_local_var_types`) would read. Its precondition is the CONFLICT class above (the element type of an
-       erased container), plus `captured`: a nonlocal scalar keeps its cell.
-  - Next step (executable without re-investigating): implement decision 2 for S4 behind `FIRE_TSOLVE_PARAMS=1`
-    (default off), run `--params --corpus` (expect REFINED 35 -> 0, CONFLICT 0), then `tools/pydiff.py` on the
-    35 programs, then turn it on by default and hand `bootstrap-verify` to the owner. Then S5's `Node.next` link, then S6.
-  - Verified this round: `python3 test_tsolve.py`, `compile_stdlib.py` FAILED line and `build_stdlib_dylib.py` skip
-    count (numbers in the commit message of the landing); the three corpus reports above. NOT run: `make gate`,
-    `bootstrap-verify`, the self-host closure reports (no `stage1/fire.ci` in this worktree).

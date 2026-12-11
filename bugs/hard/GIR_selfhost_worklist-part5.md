@@ -1,5 +1,3 @@
-SPLIT: GIR_selfhost_worklist-part5-part1, GIR_selfhost_worklist-part5-part2
-
 # GIR self-host worklist part 5: `repr("\x00")` prints `''`
 
 Split from `GIR_selfhost_worklist` (hard). A `'\x00'` string literal compiles to an empty C string,

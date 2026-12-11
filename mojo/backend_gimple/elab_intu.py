@@ -729,7 +729,7 @@ def _infer_fn_args(work, base, node):
     if not tmpl:
         return None
     try:
-        return elaborate.infer_type_args(tmpl, c_ctys, [])
+        return elaborate.infer_type_args(tmpl, c_ctys)
     except Exception as e:
         work.refuse(f'{base}(<literals>): {type(e).__name__}: {e}')
         return None
@@ -795,7 +795,7 @@ def _d2_ctor_args(work, base, node):
         if not tparams:
             work.refuse(f'{base}[...]: {base!r} is not generic in its home module')
             return None
-        targs = elaborate.bind_type_args(tmpl, [], False)
+        targs = elaborate.bind_type_args(tmpl, [])
         if targs is None:
             work.refuse(f'{base}[...]: a bracket parameter has no provable default')
             return None
@@ -822,13 +822,7 @@ def _d2_ctor_args(work, base, node):
 # the erased word, and the instance died on `int64_t _Bool * _t3 = _t4;`
 # ("non-trivial conversion in 'var_decl'") — compile_stdlib's one unexpected
 # failure.
-# The wider "never a real struct" set the in-TU route must decline too: the
-# word structs above plus the scalar-erased `SIMD`/`Scalar` builtins
-# (`gimple_ctypes.NEVER_MATERIALIZED_STRUCTS`). One table, shared with the
-# `.o` route (`emit_resolve._ensure_generic_struct` and its annotation
-# materializer), because a base one route materializes and the other erases is
-# a disagreement in the generated C.
-_NEVER_MATERIALIZED_STRUCTS = gimple_ctypes.NEVER_MATERIALIZED_STRUCTS
+_ERASED_WORD_STRUCTS = gimple_ctypes.ERASED_WORD_STRUCTS
 
 
 def _positional_bracket_ctor_args(work, base, node):
@@ -851,7 +845,7 @@ def _positional_bracket_ctor_args(work, base, node):
     # overloaded `__getitem__` is exactly what this branch looks for: pulling
     # `List[String]()` in-TU lowered its slice lambda's `-> T` as `int64_t`
     # (`invalid conversion in gimple call`, std/os/os.mojo).
-    if (base in _NEVER_MATERIALIZED_STRUCTS or base in _IN_TU_LIST_BASES
+    if (base in _ERASED_WORD_STRUCTS or base in _IN_TU_LIST_BASES
             or base in gimple_ctypes._TYPE_MAP):
         return None
     dups = _duplicated_method_names(work.gen, base)
@@ -3335,7 +3329,7 @@ def _collect_inner(work, rec, queue):
             for a in args:
                 try:
                     a_base = a.split('[')[0].strip()
-                    if a_base and a_base != base and a_base not in _IN_TU_LIST_BASES and a_base not in _NEVER_MATERIALIZED_STRUCTS:
+                    if a_base and a_base != base and a_base not in _IN_TU_LIST_BASES and a_base not in _ERASED_WORD_STRUCTS:
                         try:
                             _register_named(gen, gen._imported_generic_structs.get(base) or rec['src_path'], [a_base])
                         except Exception:
@@ -3566,7 +3560,7 @@ def _erased_pointee_struct(resolved):
         m = re.match(r'^(Optional|OptionalReg|Pointer|UnsafePointer)\s*\['
                      r'(.*)\]$', arg, re.S)
     m = re.match(r'^([A-Za-z_]\w*)\s*\[(.*)\]$', arg, re.S)
-    if not m or m.group(1) in _NEVER_MATERIALIZED_STRUCTS:
+    if not m or m.group(1) in _ERASED_WORD_STRUCTS:
         return None
     pargs = [a.strip() for a in
              gimple_exprtypes._split_top_level_commas(m.group(2))
@@ -3697,7 +3691,7 @@ def _eval_parametrized_aliases(work, mm, base, concrete):
             continue
         hm = re.match((r'\s*:\s*[^=\n]+=\s*' if bracketed else r'\s*:\s*[^=]+=\s*')
                       + r'([A-Za-z_]\w*)\s*\[', concrete[pend:])
-        if not hm or hm.group(1) in _NEVER_MATERIALIZED_STRUCTS:
+        if not hm or hm.group(1) in _ERASED_WORD_STRUCTS:
             continue
         abase = hm.group(1)
         astart = pend + hm.end()
@@ -3731,7 +3725,7 @@ def _eval_parametrized_aliases(work, mm, base, concrete):
                         'with no struct template')
             continue
         bound = _struct_bind_args(atmpl, written, origin_arg)
-        targs = (elaborate.bind_type_args(atmpl, bound, True)
+        targs = (elaborate.bind_type_args(atmpl, bound, full_prefix=True)
                  if bound else None)
         if targs is None or not all(
                 isinstance(v, str) and v for v in targs.values()):
@@ -3801,7 +3795,7 @@ def _comptime_alias_values(work, mm, module_src, base, targs, concrete):
         if bad:
             work.refuse(f'{base}: comptime alias {aname} {bad}')
             return None
-        if abase in _NEVER_MATERIALIZED_STRUCTS:
+        if abase in _ERASED_WORD_STRUCTS:
             # An erased-word base (`Optional[Pointer[Node[T], o]]`) is not a
             # struct this codegen builds: every other site reads it as the
             # tagged word. The alias therefore names its own spelling, which
@@ -3861,7 +3855,7 @@ def _eval_foreign_alias_mentions(work, mm, base, concrete):
     import elaborate
     out, i, nested = [], 0, []
     for m in _FOREIGN_ALIAS_MENTION_RE.finditer(concrete):
-        if m.start() < i or m.group(1) in _NEVER_MATERIALIZED_STRUCTS:
+        if m.start() < i or m.group(1) in _ERASED_WORD_STRUCTS:
             continue
         name = m.group(1)
         end = _balanced_end(concrete, m.end())
@@ -3879,7 +3873,7 @@ def _eval_foreign_alias_mentions(work, mm, base, concrete):
                    gimple_exprtypes._split_top_level_commas(
                        concrete[m.end():end - 1]) if a.strip()]
         bound = _struct_bind_args(atmpl, written, _ERASED_ORIGIN)
-        targs = elaborate.bind_type_args(atmpl, bound, False) if bound else None
+        targs = elaborate.bind_type_args(atmpl, bound) if bound else None
         if targs is None or not all(
                 isinstance(v, str) and v for v in targs.values()):
             continue
@@ -3985,7 +3979,7 @@ def _eval_comptime_type_aliases(work, mm, module_src, base, targs, concrete):
         if bad:
             work.refuse(f'{base}: comptime alias {aname} {bad}')
             return concrete, None
-        if abase in _NEVER_MATERIALIZED_STRUCTS:
+        if abase in _ERASED_WORD_STRUCTS:
             # An erased-word base (`Optional[Pointer[Node[T], o]]`) is not a
             # struct this codegen builds: every other site reads it as the
             # tagged word. The alias therefore names its own spelling, which
@@ -4246,7 +4240,7 @@ def _materialize(work, key):
         for a in args:
             try:
                 a_base = str(a).split('[')[0].strip()
-                if a_base and a_base not in _IN_TU_LIST_BASES and a_base not in _NEVER_MATERIALIZED_STRUCTS and a_base not in gimple_ctypes._TYPE_MAP:
+                if a_base and a_base not in _IN_TU_LIST_BASES and a_base not in _ERASED_WORD_STRUCTS and a_base not in gimple_ctypes._TYPE_MAP:
                     try:
                         if hasattr(work.gen, '_imported_generic_structs'):
                             # Try to register as generic if it is
@@ -4284,7 +4278,7 @@ def _materialize(work, key):
         mangled, concrete = base, tmpl
         targs = {}
     else:
-        targs = elaborate.bind_type_args(tmpl, list(args), False)
+        targs = elaborate.bind_type_args(tmpl, list(args))
         if targs is None:
             work.refuse(f'{base}[{", ".join(args)}]: a bracket parameter is unbound')
             return None

@@ -2360,15 +2360,8 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             _decl_t_before is not None
             and gimple_ctypes.TypeLattice.ends_in_star(str(_decl_t_before))
             and not (gimple_ctypes.TypeLattice.is_const_cstr(_decl_t_before) or gimple_ctypes.TypeLattice.is_cstr(_decl_t_before)))
-        # A COPY from a name that holds None on every read (`p = None; arg =
-        # p`) is the same store: `p` is None on every path, so its value is
-        # the None the NULL spelling stands for. Its box (`p` is box-holding,
-        # its one binding being None) must not reach a pointer slot, or the
-        # tagged-copy refusal below fires for a program CPython runs.
-        _none_copy = (isinstance(node.value, gimple_ctypes.IdentExpr)
-                      and _as_str(node.value.name) in ginf.pure_none_locals(gen))
         if (_unboxable_ptr and not _box_holding
-                and (gen._is_none_literal(node.value) or _none_copy)):
+                and gen._is_none_literal(node.value)):
             # A DIRECT `x = None` into a pointer-declared name is the NULL
             # spelling in that slot, not a tagged-generator claim on it:
             # `_lower_NoneLiteral`'s temp is bind-tagged (the word-destination
@@ -7542,8 +7535,7 @@ def _gen_stmt_ExprStmt(gen, node):
             fname, raw_name, arg_pairs, kwarg_dict, _call_has_spread,
             _kwarg_exprs)
         arg_pairs, kwarg_dict = gen._pack_vararg_trailing_params(
-            fname, raw_name, arg_pairs, kwarg_dict, _call_has_spread,
-            call_node=node.value)
+            fname, raw_name, arg_pairs, kwarg_dict, _call_has_spread)
 
         # General: pad missing args with kwargs when expected param count is
         # known — see _lower_call's identical logic (this is the

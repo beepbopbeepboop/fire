@@ -2467,25 +2467,11 @@ def dict_kind_join(a, b):
     """The join of two dict value kinds: an unknown (None) side joins to the other; equal kinds stay; two different
     kinds are 'mixed', because no single accessor reads both. Used by every writer of a dict's value type, so a
     literal and a later store cannot disagree about the same dict."""
-    # Truthiness for "unknown" and a typed text compare for "equal": self-hosted,
-    # an untyped `None` is the erased word 0 (`is None` is unreliable) and `a == b`
-    # between untyped strings compares ADDRESSES, so two equal container kinds
-    # (each a freshly built `'MojoList *'`) joined to 'mixed' -- and
-    # `{"a": (1, "x"), "b": (None, "y")}` was read through the boxed accessor.
-    if not a:
+    if a is None:
         return b
-    if not b:
-        return a
-    if _kind_text_eq(_as_str(a), _as_str(b)):
+    if b is None or a == b:
         return a
     return 'mixed'
-
-
-def _kind_text_eq(x: str, y: str) -> bool:
-    """Text equality of two dict value kinds; typed `str` parameters on purpose (see `dict_kind_join`)."""
-    if x == y:
-        return True
-    return False
 
 
 def _dict_literal_first_sample_ctype(gen, pairs) -> str:
@@ -2563,10 +2549,10 @@ def dict_literal_val_ctype(gen, pairs) -> str:
         if _is_dict_spread_pair(_pair[0]):
             continue
         _vk = dict_value_kind(gen, _pair[1])
-        if _vk and _kind_text_eq(_as_str(_vk), 'none'):
+        if _vk == 'none':
             saw_none = True
         kind = dict_kind_join(kind, _vk)
-    if kind and _kind_text_eq(_as_str(kind), 'mixed'):
+    if kind == 'mixed':
         # A `None` among the values is the BOX (the literal stores it with
         # `mojo_dict_set_none`), so reads must ask the slot's kind; that is
         # 'mixedbox' (see `emit_infra._DICT_VAL_MIXEDBOX_MARKER`). A mix with
@@ -2575,13 +2561,13 @@ def dict_literal_val_ctype(gen, pairs) -> str:
         return 'mixedbox' if saw_none else 'mixed'
     if TypeLattice.is_bool(kind):
         return 'int64_t'
-    if kind and _kind_text_eq(_as_str(kind), 'none'):
+    if kind == 'none':
         # Every value is `None`: the slot is kind 'n', so the read must take
         # the boxed accessor and `d[k] is None` must ask the kind. The
         # first-sample ctype below would claim an int domain.
         return 'mixedbox'
-    if kind:
-        return _as_str(kind)
+    if kind is not None:
+        return kind
     return _dict_literal_first_sample_ctype(gen, pairs)
 
 
@@ -2756,31 +2742,7 @@ def _is_concrete_type_arg(ann: str) -> bool:
         return False
     if re.fullmatch('[A-Z][0-9]?', base):
         return False
-    if _is_value_attribute_ref(base):
-        return False
     return True
-
-
-def _is_value_attribute_ref(base: str) -> bool:
-    """Whether a type-argument base is an ATTRIBUTE of a value in scope —
-    `exp.dtype` in `SIMD[exp.dtype, self.length]`, `self.length`, `x.y.z` —
-    rather than a type name.
-
-    A dotted name is a type when its LAST segment is a type name
-    (`std.x.Int`, `DType.float64`: the head is a module or a type, and the
-    tail is capitalised or a DType member). An attribute of a variable has a
-    lowercase head (`self`, `exp`: the parameter the call sits in) and a
-    lowercase tail (`dtype`, `length`). Before this check `exp.dtype` passed
-    as concrete, so a `__pow__` body mentioning `SIMD[exp.dtype, self.length]`
-    elaborated a bogus instance whose gcc errors were printed by a build that
-    still exited 0.
-    """
-    if '.' not in base:
-        return False
-    if re.fullmatch(r'[A-Za-z_]\w*(\.[A-Za-z_]\w*)+', base) is None:
-        return False
-    head, last = base.split('.', 1)[0], base.rsplit('.', 1)[1]
-    return head[0].islower() and last[0].islower()
 _BRACKET_HEAD_RE = re.compile('\\b(?:fn|def)\\s+(\\w+)\\s*\\[')
 
 def _matching_bracket(src: str, open_idx: int) -> int:

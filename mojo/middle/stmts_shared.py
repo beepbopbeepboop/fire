@@ -569,7 +569,7 @@ def _handler_exc_name(gen, h) -> str:
 
 def _handler_bind_name(gen, h) -> str:
     """The real local variable name this handler's body should bind the
-    caught exception to, or '' if it doesn't bind one at all. Usually
+    caught exception to, or None if it doesn't bind one at all. Usually
     just `h.name` (an explicit `except ... as e:`) — but Mojo's `except
     e:` idiom (a bare identifier, no `as`) parses the name into
     `h.exc_type` instead (fire_compiler.py has no symbol table at parse
@@ -582,11 +582,7 @@ def _handler_bind_name(gen, h) -> str:
         return h.name
     if isinstance(h.exc_type, str) and gen._handler_exc_name(h) is None:
         return h.exc_type
-    # '' (not None): `-> str` returning None self-hosts as a non-null garbage
-    # `char *`, so the caller's `if bind_name:` took the named-binding branch
-    # for a nameless handler and skipped the nameless-handler `mojo_exc_free`
-    # (params/08, funcs/20).
-    return ''
+    return None
 
 
 # ---------------------------------------------------------------------------

@@ -293,4 +293,3 @@ strings/38_escapes_len.py
 strings/39_char_count_dict.py
 strings/40_word_methods_mixed.py
 funcs/41_kwargs_statement_fixed_param.py
-funcs/42_print_file_stderr.py

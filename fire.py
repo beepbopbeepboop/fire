@@ -1489,12 +1489,10 @@ def build_executable(input_file: str, src: str, output: str = None,
         # whenever gimple_gen_coro lowered a generator this way. Compile +
         # link the small runtime (Layer 1 shim + Layer 2 + arch Layer 3).
         if '__mgco_' in c_code or '__mojo_coro_yield_i' in c_code:
-            import target_arch as _ta
-            # The file is chosen by the target arch AND the host's container:
-            # the aarch64 switch is Mach-O, so an ELF host takes the portable
-            # unit (target_arch.coro_ctx_source; same decision as the dylib
-            # build, which is why it is not spelled out here).
-            _arch_src = _ta.coro_ctx_source()
+            import platform as _plat
+            _arch_src = ('fire_coro_ctx_aarch64.S'
+                         if _plat.machine().lower() in ('arm64', 'aarch64')
+                         else 'fire_coro_ctx_generic.c')
             for _cs in ('fire_coro_gen.c', 'fire_coro.c', 'fire_async_sched.c', _arch_src):
                 _co = f"{basename}_{os.path.splitext(_cs)[0]}.o"
                 _cc = [_GCC_BIN, *cg_flags, '-I', runtime_dir, '-c', '-o', _co,

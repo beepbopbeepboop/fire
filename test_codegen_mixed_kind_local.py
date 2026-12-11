@@ -116,47 +116,6 @@ def main():
     f(2)
 main()
 """,
-    # A name bound to `None` and to a tuple DESTRUCTURE of a call, then copied
-    # into a container-declared name. `mixed_value_locals` used to skip the
-    # destructure's target (only `a, b = c, d` was visited), so the name looked
-    # None-only, was boxed, and the copy of the box into `arg` (a `MojoList *`)
-    # was refused: "a name bound to a container or pointer value ... cannot
-    # also hold a value of another C type". The destructure target is an
-    # unproven binding, so the name stays an ordinary slot.
-    'none_then_tuple_destructure_copied_to_container': """\
-def split(v: list) -> tuple:
-    return (v, 1)
-
-def f(x: list, y: list):
-    arg = x
-    p = None
-    p, k = split(y)
-    arg = p
-    print(len(arg))
-    print(k)
-
-def main():
-    f([1, 2], [3])
-main()
-""",
-    # A name bound ONLY to None, copied into a container-declared name. The
-    # None-only name `p` is box-holding (its one binding is None, so
-    # `mixed_value_locals` boxes it), and `arg = p` used to store that tagged
-    # box into `arg` (a `MojoList *`), which was refused. `p` is None on every
-    # path, so the copy is the NULL spelling a direct `arg = None` already is.
-    # `arg` is rebound before any read, so only the rebound list is observable.
-    'none_only_copy_into_container_name': """\
-def f(x: list, y: list):
-    arg = x
-    p = None
-    arg = p
-    arg = [1] + y
-    print(len(arg))
-
-def main():
-    f([1, 2], [3])
-main()
-""",
 }
 
 
