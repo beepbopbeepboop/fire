@@ -359,7 +359,7 @@ def main() -> Int:
 
 
 # The formal test files whose run sites are converted to `run_captured`
-# (GATE_run_wall_budget_still_load_reachable-part17). A child run in any of them
+# (run-budget part17, converted in 99cadb77a). A child run in any of them
 # bounded by a wall `timeout=` reads a loaded machine as a compile bug.
 _CONVERTED_FORMAL_FILES = (
     'test_formal_metamorph.py',
