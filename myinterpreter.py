@@ -2834,7 +2834,8 @@ class MojoFunction:
     """Represents a function defined in Mojo code."""
     def __init__(self, name, params, body, closure_scope, comptime_params=None, param_defaults=None,
                  is_generator=False, is_async=False, interpreter=None,
-                 comptime_param_defaults=None, param_types=None, return_type=None):
+                 comptime_param_defaults=None, param_types=None, return_type=None,
+                 kwonly=None):
         self.name = name
         self.params = params
         self.body = body
@@ -2868,6 +2869,14 @@ class MojoFunction:
         # with no annotation is untouched (`{}` / None).
         self.param_types = param_types or {}
         self.return_type = return_type
+        # Keyword-only parameter NAMES from a bare `*` separator
+        # (`def f(*, a)`): the parser records those in `FunctionDef.kwonly`,
+        # not in `params`, so `_invoke`'s `_seen_star` (which keys off a
+        # `*`-prefixed entry in `params`) never fires for the common
+        # spelling and a keyword-only parameter was bound positionally and
+        # reported as a missing POSITIONAL argument. Carried on the function
+        # record itself, from the one construction site per definition verb.
+        self.kwonly = kwonly or []
         if param_defaults:
             self._pd = param_defaults
         # Milestone 2 of INTERP_generator_yield_entirely_unimplemented:
@@ -3017,6 +3026,7 @@ class MojoFunction:
         _var_pos_name = ''
         _var_kw_name = ''
         _consumed_kw = []
+        _kwonly_names = self.kwonly or []
         for param in self.params:
             if param.startswith('**'):
                 _var_kw_name = param[2:]
@@ -3025,7 +3035,18 @@ class MojoFunction:
                 _var_pos_name = param[1:]  # '' for a bare `*` separator
                 _seen_star = True
                 continue
-            if (not _seen_star) and _pos_i < len(args):
+            # Keyword-only by declaration (`def f(*, a)` — the bare star is
+            # not itself in `params`, so `_seen_star` alone misses it) or by
+            # position after a `*args` pack. Plain loop, not `in`: this file
+            # is self-hosted and plain loops are what that compiler lowers
+            # reliably (see the leftover-binding note below).
+            _is_kwonly = _seen_star
+            if not _is_kwonly:
+                for _kon in _kwonly_names:
+                    if _kon == param:
+                        _is_kwonly = True
+                        break
+            if (not _is_kwonly) and _pos_i < len(args):
                 func_scope.define(param, args[_pos_i])
                 _pos_i += 1
             elif param in kwargs:
@@ -3064,12 +3085,24 @@ class MojoFunction:
                 # is what exposed `fire.py run` invoking `def main(n):` with no
                 # argument at all, which is `_main_entry_args` there.
                 if not _found:
-                    if _seen_star:
+                    if _is_kwonly and not _var_pos_name and _pos_i < len(args):
+                        # CPython orders the surplus first: `area(3, 4)`
+                        # against `def area(*, width, height=1)` is "takes 0
+                        # positional arguments but 2 were given", not
+                        # "missing ... 'width'" — the positional arguments
+                        # are the mistake the caller actually made. (The
+                        # surplus check after this loop would say the same,
+                        # but the missing raise here fires first.)
                         raise TypeError(
-                            f"{self.name}() missing required keyword-only "
+                            f"{self.name}() takes {_pos_i} positional argument"
+                            f"{'' if _pos_i == 1 else 's'} but {len(args)} were given")
+                    if _is_kwonly:
+                        raise TypeError(
+                            f"{self.name}() missing 1 required keyword-only "
                             f"argument: '{param}'")
                     raise TypeError(
-                        f"{self.name}() missing required argument: '{param}'")
+                        f"{self.name}() missing 1 required positional "
+                        f"argument: '{param}'")
         # Surplus positionals with no `*rest` to absorb them: CPython raises
         # here, and a keyword-only parameter is exactly what makes them
         # surplus (`def area(*, width, height=1)` called as `area(3, 4)`).
@@ -8234,7 +8267,8 @@ class Interpreter:
                              is_async=getattr(node, 'is_async', False), interpreter=self,
                              comptime_param_defaults=_cpd,
                              param_types=self._extract_param_types(node),
-                             return_type=getattr(node, 'return_type', None))
+                             return_type=getattr(node, 'return_type', None),
+                             kwonly=getattr(node, 'kwonly', None))
         spec = self._classify_params(node)
         _FUNC_DEF_LOCS[id(func)] = (self.filename, getattr(node, 'line', 0))
         if getattr(node, 'where_clause', None) is not None:
@@ -8426,7 +8460,8 @@ class Interpreter:
                                        is_async=getattr(m, 'is_async', False), interpreter=self,
                                        comptime_param_defaults=_cpd,
                                        param_types=self._extract_param_types(m),
-                                       return_type=getattr(m, 'return_type', None))
+                                       return_type=getattr(m, 'return_type', None),
+                                       kwonly=getattr(m, 'kwonly', None))
             spec = self._classify_params(m)
             if m.name in from_base:
                 from_base.discard(m.name)
@@ -8612,7 +8647,8 @@ class Interpreter:
                                            is_async=getattr(m, 'is_async', False), interpreter=self,
                                            comptime_param_defaults=_cpd,
                                            param_types=self._extract_param_types(m),
-                                           return_type=getattr(m, 'return_type', None))
+                                           return_type=getattr(m, 'return_type', None),
+                                           kwonly=getattr(m, 'kwonly', None))
                 spec = self._classify_params(m)
                 self._register_function(methods, m.name, method_func, spec)
         cls = MojoClass(node.name, [], methods, self)
