@@ -554,6 +554,14 @@ REFUSALS = [
         "def main() -> Int:",
         "    print(None < [1])",
         "    return 0")),
+    # The guard that refuses a None operand names BOTH operands, and the other
+    # one is a None literal here: CPython says NoneType for it, not int. The
+    # arithmetic wording of the same guard is pinned too, since it is one
+    # helper for both.
+    ("refuse-none-add-none", _p(
+        "def main() -> Int:",
+        "    print(None + None)",
+        "    return 0")),
 ]
 
 
