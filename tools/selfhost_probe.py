@@ -10,6 +10,7 @@ was found (the self-host closure notes). Typical use:
     python3 tools/memcap.py --limit-gb 30 -- python3 tools/selfhost_probe.py build <dir>
     python3 tools/memcap.py --limit-gb 24 -- python3 tools/selfhost_probe.py probe <dir> prog1.mojo
     python3 tools/memcap.py --limit-gb 24 -- python3 tools/selfhost_probe.py probe <dir> corpus pydiff:40
+    python3 tools/memcap.py --limit-gb 24 -- python3 tools/selfhost_probe.py chain <dir> digits:acc [--file prog.mojo]
     # a crash: ASLR matters, lldb must run with it ON
     lldb -b -o 'settings set target.disable-aslr false' \
          -o 'run --dump-full prog.mojo' -o 'bt 12' /tmp/shb/mojo_selfhost
@@ -33,9 +34,19 @@ Each probe's verdict is `identical` (both wrote the same `.ci`), `refused` (the
 reference declined to make a single `.ci` and the binary declined with the same
 sentence and exit code — agreement, not a divergence; see `classify`), or
 `DIFFERENT`. Only the last counts against the run.
+
+`chain <dir> <fn:param> [...] [--file <prog.mojo>]` (GIR self-host worklist part 9 part 1)
+runs ONE program through the reference and through `<dir>/mojo_selfhost` with
+`GMH_PARAM_CHAIN` set to the pairs, parses the `PARAM-CHAIN` stderr lines the compiler
+prints (`_gmh_trace_param_chain`), and prints the four steps of each pair from each side.
+For each pair it names the FIRST step, in chain order, whose value differs. Exit 0 only
+when every pair matches on all four steps. The default program is
+`tools/pydiff_corpus/funcs/32_recursion_accumulator.py`. It needs the binary built by
+`build` and does not build one itself; it refuses, naming the path, when it is absent.
 """
 import difflib
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -97,14 +108,15 @@ def _rss_gb(pid: int) -> float:
         return 0.0
 
 
-def run_bounded(cmd: list, cwd: str) -> tuple:
+def run_bounded(cmd: list, cwd: str, env: dict = None) -> tuple:
     """`(returncode, stderr, note)` for one run of `cmd`, stopped with SIGTERM if it passes
     MAX_SECONDS of wall clock or MAX_RSS_GB of resident memory (polled every 0.1 s). Output goes
-    to files, not pipes, so a chatty child cannot block on a full pipe while it is being watched."""
+    to files, not pipes, so a chatty child cannot block on a full pipe while it is being watched.
+    `env=None` inherits this process's environment."""
     import tempfile
     import time
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-        p = subprocess.Popen(cmd, cwd=cwd, stdout=out, stderr=err)
+        p = subprocess.Popen(cmd, cwd=cwd, stdout=out, stderr=err, env=env)
         start = time.time()
         note = ''
         while p.poll() is None:
@@ -176,8 +188,109 @@ def classify(ref_rc: int, ref_out: str, ref_has_ci: bool,
     return 'DIFFERENT'
 
 
+def run_reference(src: str, cwd: str, env: dict = None):
+    """`fire.py --dump-full` on the reference path, captured. The one reference runner: `probe`
+    compares its `.ci` and refusal, `chain` reads its `PARAM-CHAIN` stderr."""
+    return subprocess.run([sys.executable, os.path.join(ROOT, 'fire.py'), '--dump-full', src],
+                          cwd=cwd, env=env, capture_output=True, text=True)
+
+
+CHAIN_STEPS = ('container_obs', 'noncontainer_obs', 'container_types', 'inferred')
+# One `PARAM-CHAIN` line as `_gmh_trace_param_chain` prints it. Every step value is kept as the
+# raw repr text, so two sides are compared exactly as printed.
+CHAIN_LINE = re.compile(r'^PARAM-CHAIN (\S+) container_obs=(.*?) noncontainer_obs=(.*?)'
+                        r' container_types=(.*?) inferred=(.*)$')
+DEFAULT_CHAIN_PROGRAM = os.path.join(HERE, 'pydiff_corpus', 'funcs', '32_recursion_accumulator.py')
+
+
+def parse_param_chain(text: str) -> dict:
+    """`{'fn.param': {step: raw repr text}}` for every `PARAM-CHAIN` line in `text`; other lines
+    are ignored."""
+    rows = {}
+    for ln in text.splitlines():
+        m = CHAIN_LINE.match(ln)
+        if m:
+            rows[m.group(1)] = dict(zip(CHAIN_STEPS, m.groups()[1:]))
+    return rows
+
+
+def chain_key(pair: str) -> str:
+    """`digits:acc` -> `digits.acc`, the name the trace prints."""
+    fn, _, param = pair.partition(':')
+    return fn.strip() + '.' + param.strip()
+
+
+def chain_verdict(ref_row, got_row) -> tuple:
+    """`(ok, text)` for one pair: the first step, in CHAIN_STEPS order, whose raw value differs,
+    or a missing side. `ref_row` / `got_row` are the parsed rows, or None when that side printed
+    no line for the pair."""
+    missing = [name for name, row in (('reference', ref_row), ('self-hosted', got_row)) if row is None]
+    if missing:
+        return False, 'no PARAM-CHAIN line on the ' + ' or '.join(missing) + ' side'
+    for step in CHAIN_STEPS:
+        if ref_row[step] != got_row[step]:
+            return False, 'first differing step: ' + step
+    return True, 'all four steps identical'
+
+
+def chain_main(args: list) -> int:
+    """`chain <dir> <fn:param> [...] [--file <prog.mojo>]`. See the module docstring."""
+    program = DEFAULT_CHAIN_PROGRAM
+    if '--file' in args:
+        i = args.index('--file')
+        if i + 1 >= len(args):
+            print('chain: --file needs a path', file=sys.stderr)
+            return 2
+        program = args[i + 1]
+        del args[i:i + 2]
+    if len(args) < 2 or any(':' not in a for a in args[1:]):
+        print('usage: selfhost_probe.py chain <dir> <fn:param> [...] [--file <prog.mojo>]',
+              file=sys.stderr)
+        return 2
+    # Absolute: the binary runs with cwd=work, so a relative path would resolve twice.
+    out_dir, pairs = os.path.abspath(args[0]), args[1:]
+    exe = os.path.join(out_dir, 'mojo_selfhost')
+    if not os.path.isfile(exe):
+        print('chain: no self-hosted binary at ' + exe + ' (run `build` first)', file=sys.stderr)
+        return 2
+    if not os.path.isfile(program):
+        print('chain: no program at ' + program, file=sys.stderr)
+        return 2
+    spec = ','.join(pairs)
+    env = dict(os.environ, GMH_PARAM_CHAIN=spec)
+    work = os.path.join(out_dir, 'chain')
+    os.makedirs(work, exist_ok=True)
+    src = os.path.join(work, os.path.basename(program))
+    if os.path.abspath(program) != os.path.abspath(src):
+        shutil.copy(program, src)
+    ref = run_reference(src, work, env)
+    ref_rows = parse_param_chain(ref.stdout + ref.stderr)
+    rc, stderr, note = run_bounded([exe, '--dump-full', src], work, env)
+    got_rows = parse_param_chain(stderr)
+    print('program: ' + program)
+    print('reference rc=%d, self-hosted rc=%d%s' % (ref.returncode, rc, ' ' + note if note else ''))
+    bad = 0
+    for pair in pairs:
+        key = chain_key(pair)
+        ref_row, got_row = ref_rows.get(key), got_rows.get(key)
+        ok, text = chain_verdict(ref_row, got_row)
+        bad += 0 if ok else 1
+        print('\n%s' % pair)
+        print('  %-18s %-34s %s' % ('step', 'reference', 'self-hosted'))
+        for step in CHAIN_STEPS:
+            r = ref_row[step] if ref_row else '-'
+            g = got_row[step] if got_row else '-'
+            mark = '' if r == g else '   <-- differs'
+            print('  %-18s %-34s %s%s' % (step, r, g, mark))
+        print('  ' + text)
+    if bad:
+        print('\n%d pair(s) differ or are missing' % bad)
+    return 1 if bad else 0
+
+
 def probe(out_dir: str, files: list) -> int:
     files = expand(files)
+    out_dir = os.path.abspath(out_dir)   # the binary runs with cwd=work (see chain_main)
     exe = os.path.join(out_dir, 'mojo_selfhost')
     work = os.path.join(out_dir, 'probe')
     os.makedirs(work, exist_ok=True)
@@ -193,8 +306,7 @@ def probe(out_dir: str, files: list) -> int:
         # writes nothing this time.
         if os.path.exists(ref_path):
             os.unlink(ref_path)
-        ref_run = subprocess.run([sys.executable, os.path.join(ROOT, 'fire.py'), '--dump-full', src],
-                                 cwd=work, capture_output=True, text=True)
+        ref_run = run_reference(src, work)
         # The reference's own refusal is the answer the binary is compared
         # against (see classify), so its message has to be kept.
         ref_out = (ref_run.stdout or '') + (ref_run.stderr or '')
@@ -231,6 +343,8 @@ def main() -> int:
         return build(sys.argv[2])
     if len(sys.argv) >= 4 and sys.argv[1] == 'probe':
         return probe(sys.argv[2], [a for a in sys.argv[3:] if a != '-v'])
+    if len(sys.argv) >= 3 and sys.argv[1] == 'chain':
+        return chain_main(sys.argv[2:])
     print(__doc__)
     return 2
 
