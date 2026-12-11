@@ -356,6 +356,8 @@ def main() -> Int:
                   _run_captured_returns_the_subprocess_shape)
     _harness_case("budget_check_flags_wall_run_sites_and_passes_converted_ones",
                   _check_flags_wall_run_sites_and_passes_converted_ones)
+    _harness_case("budget_run_cpu_bounded_batch_has_no_wall_run_site",
+                  _converted_run_sites_carry_no_wall_budget)
 
 
 def _harness_case(name, fn):
@@ -517,6 +519,35 @@ def _run_captured_returns_the_subprocess_shape():
     assert b.returncode == 0, f'expected exit 0, got {b.returncode}'
     assert isinstance(b.stdout, bytes), f'text=False returned {type(b.stdout)}'
     assert b.stdout == 'h\u00e9llo\n'.encode(), b.stdout
+
+
+# The seven test files whose run sites were converted from wall-clock run
+# budgets to exec_budget.run_captured (GATE run-budget part11).
+# Every child run in them goes through `run_captured`, so none may keep a
+# RUN-budget wall `timeout=` (a compile keeps its wall budget and is exempt by
+# name). Same walk `exec_budget.py --census --run-budget` uses.
+_RUN_CPU_BOUNDED_BATCH = (
+    'test_regress_codegen_generator_frame.py',
+    'test_regress_gpu_offload_validation_modular_part1.py',
+    'test_regress_gpu_offload_validation_modular_part8.py',
+    'test_regress_list_extend_owned_kinds.py',
+    'test_regress_list_slot_store_kind.py',
+    'test_regression_ctor_temp_field_read_loses_element_type.py',
+    'test_arm64_emission.py',
+)
+
+
+def _converted_run_sites_carry_no_wall_budget():
+    import ast
+    from exec_budget import RUN_BUDGET_NAMES, wall_timeout_sites
+    found = []
+    for rel in _RUN_CPU_BOUNDED_BATCH:
+        with open(os.path.join(HERE, rel), encoding='utf-8') as f:
+            tree = ast.parse(f.read(), filename=rel)
+        for line, call, budget in wall_timeout_sites(tree):
+            if budget.split('.')[-1] in RUN_BUDGET_NAMES:
+                found.append(f'{rel}:{line}: {call}(timeout={budget})')
+    assert not found, 'run site(s) still on a wall budget: ' + '; '.join(found)
 
 
 def main():
