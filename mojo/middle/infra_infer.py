@@ -5338,7 +5338,7 @@ def _build_analysis_structs(stmts: list) -> dict:
             out[s.name] = table
     return out
 
-def struct_method_table(s):
+def struct_method_table(s: StructDef):
     """The analysable method table of ONE `StructDef`, `{method name: FunctionDef}`,
     or None when the struct is not analysable at all: it has a base class (an
     inherited method is not in its own list) or defines `__new__` (which may
@@ -5348,14 +5348,23 @@ def struct_method_table(s):
     on what a method table is."""
     if s.bases:
         return None
-    mcounts = {}
-    for m in s.methods:
-        mcounts[m.name] = mcounts.get(m.name, 0) + 1
+    # Typed `dict[str, int]` and `in` + indexed read: `.get()` on an untyped
+    # dict answers a truthy box on a miss in the compiled compiler.
+    mcounts: dict[str, int] = {}
+    for _m0 in s.methods:
+        m = _as_funcdef_node(_m0)
+        _mn: str = _as_str(m.name)
+        if _mn in mcounts:
+            mcounts[_mn] = mcounts[_mn] + 1
+        else:
+            mcounts[_mn] = 1
     if '__new__' in mcounts:
         return None
     table = {}
-    for m in s.methods:
-        if (mcounts.get(m.name) == 1 and m.params and not m.decorators
+    for _m1 in s.methods:
+        m = _as_funcdef_node(_m1)
+        _mn2: str = _as_str(m.name)
+        if (mcounts[_mn2] == 1 and m.params and not m.decorators
                 and not m.is_async and not m.is_generator):
             table[m.name] = m
     return table
