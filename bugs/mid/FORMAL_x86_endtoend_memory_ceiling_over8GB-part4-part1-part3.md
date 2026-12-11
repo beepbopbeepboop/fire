@@ -65,3 +65,25 @@ recorded gap and the filed next part, and the controller keeps this doc open.
     `peak - 6554` and the % reduction in the parent doc's Status and file
     `…-part4-part1-part4.md`.
   - Part 2's hoist is not needed unless part 1 shows the peak above 6554 MB.
+- 2026-12-11, worker bug-mid-formal-x86-endtoend-memory-ceili-3: BLOCKED, nothing
+  landed in code. Re-checked on HEAD:
+  - `python3 test_formal_lean_proof_memory_ceiling.py` → 11 tests, 2 FAIL:
+    `test_wide_expr_record_is_fresh` (wide_expr record still has no
+    `text_sha256`; ran_at 2026-12-10T11:57:13Z, peak 7987 MB, returncode 1,
+    wall 5642 s, from commit 110db3d1a) and `test_bigbody_proof` (no record for
+    `bigbody_proof` — the part 2-part2 measurement, not yet run).
+  - The fit/gap decision still cannot be made: the existing record measured the
+    pre-fingerprint text, so it does not say what the current emitter produces.
+  - Blocker: the fresh measurement is a heavy Lean run (about 1.5-2.5 h, alone,
+    under memslot). Light workers must not run it. No code change is made here
+    because the fit branch needs the measured peak.
+  - Exact next step, for the integrator / controller: (1)
+    `python3 tools/memslot.py --gb 8 --minutes 150 --label wide_expr -- python3 tools/measure_proof_peaks.py wide_expr`
+    (alone); the record must then carry `text_sha256`. (2) Rerun
+    `python3 test_formal_lean_proof_memory_ceiling.py`. Fit (peak <= 6554 MB):
+    enter `wide_expr` at `proof_ceiling_mb(peak)` in `PROOF_MEMORY_MB`, add the
+    `wide_expr`-in-table assertion, update the `formal-x86-endtoend` count if the
+    outcome changed. Gap: record `peak - 6554` and the % reduction in the parent
+    doc, file `…-part4-part1-part4.md`.
+  - Note: a stale record with returncode 1 cannot be used as a fit input even at
+    7987 MB; the fingerprint test exists to stop exactly that.
