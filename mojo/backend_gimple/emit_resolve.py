@@ -1101,6 +1101,10 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
             try:
                 with open(path, 'r') as f:
                     source = f.read()
+                # The compiler's own module_loader.py records its source
+                # directory here (see bake_build_source_dir); every other file
+                # comes back unchanged.
+                source = gimple_codegen.bake_build_source_dir(source, path)
                 # Any sys.path.insert(...) in THIS module's own source
                 # extends the search path for modules IT imports too.
                 gen._record_sys_path_inserts(source, gimple_ctypes.os.path.dirname(gimple_ctypes.os.path.abspath(path)))

@@ -355,6 +355,12 @@ def selfhost_fingerprint() -> str:
             h.update(b'\x1fversion:' + _v.version().encode())
         except Exception:
             pass
+        # The compiler's source directory is baked into module_loader's
+        # BUILD_SOURCE_DIR at build time (gimple_codegen.bake_build_source_dir),
+        # so two checkouts with identical source text build different binaries.
+        # The key must tell them apart, or one checkout's binary is served for
+        # the other.
+        h.update(b'\x1fbuild-source-dir:' + HERE.encode())
         _selfhost_fp_cache = h.hexdigest()
     return _selfhost_fp_cache
 
