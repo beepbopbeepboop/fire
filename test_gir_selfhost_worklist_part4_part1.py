@@ -109,6 +109,17 @@ def test_list_side_writers_use_the_helper():
         assert _calls_helper(fn), f'{name} never calls mark_runtime_kinded_container'
 
 
+def test_comprehension_append_uses_the_helper():
+    """A list comprehension appending a tagged word is a list producer too: its
+    runtime-kinded tag must go through the same helper, not an open-coded pair."""
+    path = os.path.join(HERE, 'mojo', 'backend_gimple', 'emit_resolve.py')
+    fn = _function_nodes(path).get('_gen_compr_append')
+    assert fn is not None, '_gen_compr_append not found in emit_resolve.py'
+    assert _runtime_kinded_writes(fn) == [], \
+        f'_gen_compr_append still writes the _RuntimeKinded row open-coded (lines {_runtime_kinded_writes(fn)})'
+    assert _calls_helper(fn), '_gen_compr_append never calls mark_runtime_kinded_container'
+
+
 def test_selfhost_probe_identical():
     """The bug doc's Done-when test. FAILS when SELFHOST_OUT is unset."""
     out = os.environ.get('SELFHOST_OUT')
@@ -127,7 +138,8 @@ def test_selfhost_probe_identical():
         'self-hosted .ci does not route any container through mojo_repr_list_kinds'
 
 
-PINS = [test_helper_sets_row_and_both_word_marks, test_list_side_writers_use_the_helper]
+PINS = [test_helper_sets_row_and_both_word_marks, test_list_side_writers_use_the_helper,
+        test_comprehension_append_uses_the_helper]
 
 
 def main() -> int:
