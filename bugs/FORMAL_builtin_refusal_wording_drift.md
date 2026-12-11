@@ -79,6 +79,56 @@ not this lane's `formal/x86_64_endtoend_test.py`.
    is run by hand. Register it or say why it is out; that is a coverage
    decision, not part of the wording fix.
 
+## Done when
+
+The doc is deleted (with a `dangling_doc_refs.py --ratchet` pass) in the commit
+where ALL of these hold:
+
+- `python3 test_formal_x86_64_parity.py` reports `PASS=90 FAIL=0`.
+- `python3 test_formal_builtins_conformance.py` reports `14 of 14 groups ok`.
+  Blocked today by `bugs/FORMAL_debug_prints_leak_into_build_stderr.md` (the
+  `DEBUG compile_formal:` prints contaminate the compared stderr in most
+  groups) and by the `setattr` chokepoint question below.
+- `check_emitter_builtin_agreement` in `test_formal_run.py` reports no failure
+  for `EMITTER_REFUSED_BY_NAME` (its `emitter-builtins` suffix loop is red for
+  an unrelated, already-filed reason: `bugs/FORMAL_emitter_builtin_suffix_check_red.md`).
+
+## Status (2026-12-10, worker bug-formal-builtin-refusal-wording-drift)
+
+Re-measured on `work/bug-formal-builtin-refusal-wording-drift` at `58ffd74ad`:
+
+- `test_formal_x86_64_parity.py`: **90/90** (the originally named failing case
+  `an_unlowered_callee_names_the_call` now passes).
+- `test_formal_builtins_conformance.py`: **2 of 14 groups ok** (`folds`,
+  `harvested`). Failing groups: range, len, minmax, sorted, zipenumerate,
+  foreignabi, cursors, runtimetype, namespace, textbuiltins, subscript,
+  hashoracle. Read from the first failure line of each:
+  - Most (range, len, minmax, sorted, zipenumerate, foreignabi, cursors,
+    runtimetype, namespace, and the `DEBUG` prefix on the rest) say `the two
+    backends refuse DIFFERENTLY` or `refused to build`, and the compared text
+    begins with `DEBUG compile_formal: ordered functions = ['main']`. That is
+    the debug-print bug, not this one.
+  - `setattr` (namespace group): refused at a different chokepoint. The build
+    says `setattr returns nothing — void setattr (int obj, int attr, int value)`
+    (`formal/model/builtins.py` ~2504, the typed-signature path), and that fires
+    before the pre-pass sentence `` `setattr(...)` is not lowered on this path ``
+    is reached. **Decision for the owner:** whether the pre-pass
+    (`not_lowered_builtin_refusal`) runs before the typed-signature refusal for
+    a call used as a value. That changes which refusal wins for every builtin
+    returning nothing, so it is a build-ordering decision, not a wording fix.
+  - `callable_of_a_builtin`: `'len' has no home: the module-level symbol table
+    is empty` (the wrong-chokepoint class, same as `setattr`).
+- **Canonical spelling is still open.** `is refused on this path` is the
+  dominant sentence across `formal/model/` (init.py, strings.py, types.py and
+  the emitters' `with no operand` arms), while the pre-pass alone says
+  `is not lowered on this path`. Picking one spelling is a tree-wide rename
+  touching both emitters and the census marks, so it is left to the owner.
+
+**Landed earlier (commit `58ffd74ad`, on this branch):** the root-cause fix
+(`emitter_answers` / `EMITTER_REFUSED_BY_NAME`, the pre-pass no longer defers
+`sorted`/`list`/`sum`/`enumerate` to the emitter), the regression check in
+`test_formal_run.py`, and `formal/model` added to `formal-x86-parity`'s `extra`.
+
 ## Status (2026-12-10, worker bug-formal-builtin-refusal-wording-drift-2)
 
 **Root cause corrected.** The "one-sided rename" framing above was wrong. Both
