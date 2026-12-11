@@ -15,13 +15,34 @@ test_gimple_tables_consumer_link.py` still prints `ValueError: bad header ''`
 Stdlib gate (`compile_stdlib.py`) not run here: the integrator owns it, and this
 change flips iteration-only params across the stdlib (expect `skip`/`U` movement).
 
-**Next step (symptom B, not yet root-caused):** under the word param, a csv
-reader row reaching `tuple(row)` in `read_table`'s `for row in
-_get_reader(lines, ...)` prints as pointer integers
-(`(525642776592, 525642776608)`). Start at `cpp_core.py::_cpf_word_iterable`
-(`_elem_ctype` from `_FOREIGN_CALLABLE_ITER_ELEM`) and the gimple twin
-`emit_loops.py::_gen_for_iter` word branch, which binds `_elem_put` only for the
-file arm. Repro: `.tmp/rt/rt.py` with `MOJO_CORO=cpp`.
+**Status 2026-12-10 (round 4): symptom B's ROOT CAUSE is fixed; the consumer
+is still red on a second, separate chain.** Landed: `runtime/fire_runtime.c::
+_list_append_described` now records a non-int slot (`mojo_list_append_str`,
+`_double`) on a list that has no kinds row. It used to drop the kind, so a csv
+row built by `csv.reader`'s runtime read as all-int: `tuple(row)` yielded from a
+compiled generator printed `(525642776592, 525642776608)` for `('a', 'b')`.
+Regression test `_regression_csv_row_tuple_through_generator`
+(test_gimple_generator_runner.py) FAILS on the pre-fix runtime (measured:
+`'(4386975504, 4386975520)\n...'`) and PASSES after. `test_ptr_registry.py`
+40/40. A C probe (`clang` of `runtime/fire_runtime.c` + a 6-line main) shows
+`row kinds=(none)` before, `pp` after.
+
+**Done-when 2 still fails** (`test_gimple_tables_consumer_link.py`: `bad header
+''`), and the cause is NOT in this bug. Measured chain, in a copy of
+`Tools/c-analyzer/c_common` (`.tmp/rt/ca`):
+
+- `c_common/strutil.py` has `parse_entries`, a generator whose body calls
+  builtin `open(filename)`. The compiled generator path refuses that call
+  (`a call to unresolved callee 'open(...)'`, `cpp_core.py::_cpp_call_expr`'s
+  final refusal), so `gen_module` takes `_gmp_refuse_or_stub_generators`.
+- That stub silently empties the SIBLING generator `_iter_significant_lines`:
+  `_check_s.py` (`for line in strutil._iter_significant_lines(open(...))`)
+  prints nothing and exits 0. Delete `parse_entries` from the copy and the same
+  program prints the three lines. So the header read sees `''` and raises.
+- Filed as `bugs/CODEGEN_generator_builtin_open_call_refused.md` (the refusal
+  and its stub fallback). Once `open(...)` lowers in a generator body the
+  consumer's remaining shapes (`with infile:`, `.read().splitlines()`,
+  `try/except FileNotFoundError`, `logger.debug(f'...')`) need the same check.
 
 ## Done when
 

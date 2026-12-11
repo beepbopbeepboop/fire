@@ -13270,28 +13270,6 @@ def _gmh_element_is_scalar(self, callee, e):
     return False
 
 
-# ── a container parameter that is ALSO passed a non-container refuses ──
-#
-# `_record_param_noncontainer` marks a parameter whose call sites disagree
-# with a container observation: `each([4, 5])` beside `each("de")`. The
-# container-kind contract then correctly declines to name a kind (its
-# `''` marker), but when the BODY also uses the parameter as a container
-# (`for x in xs` leaves `_infer_param_types`'s `MojoList *` guess in
-# place, and nothing overrides a guess the contract declined), the slot
-# is still lowered as that container: the str is cast to a list header
-# and the loop reads its bytes as a list. That is SIGSEGV on a program
-# CPython runs fine.
-#
-# No representation exists yet that serves both kinds (the `int64_t`
-# box cannot tell a `MojoList *` from a `char *`), so the honest move is
-# a compile-time refusal: `fire.py <file>` falls back to the interpreter
-# on any build failure, which gives the right answer, where the compiled
-# binary gave a crash. The representation is the open next step in
-# the per-kind clone pass (`_gmi_specialize_literal_kind_clones`).
-#
-# Narrow on purpose. A mixed parameter the body only PRINTS never
-# reaches a container guess, so it keeps the int64_t box that
-# `_param_noncontainer_obs` exists to choose, and is not refused.
 def _gmh_demote_unproven_iteration_lists(self):
     """An iteration-only parameter's `MojoList *` guess is not proof of a list.
 
@@ -13332,6 +13310,28 @@ def _gmh_demote_unproven_iteration_lists(self):
             _ig_inf[_ig_pk] = 'int64_t'
 
 
+# ── a container parameter that is ALSO passed a non-container refuses ──
+#
+# `_record_param_noncontainer` marks a parameter whose call sites disagree
+# with a container observation: `each([4, 5])` beside `each("de")`. The
+# container-kind contract then correctly declines to name a kind (its
+# `''` marker), but when the BODY also uses the parameter as a container
+# (`for x in xs` leaves `_infer_param_types`'s `MojoList *` guess in
+# place, and nothing overrides a guess the contract declined), the slot
+# is still lowered as that container: the str is cast to a list header
+# and the loop reads its bytes as a list. That is SIGSEGV on a program
+# CPython runs fine.
+#
+# No representation exists yet that serves both kinds (the `int64_t`
+# box cannot tell a `MojoList *` from a `char *`), so the honest move is
+# a compile-time refusal: `fire.py <file>` falls back to the interpreter
+# on any build failure, which gives the right answer, where the compiled
+# binary gave a crash. The representation is the open next step in
+# the per-kind clone pass (`_gmi_specialize_literal_kind_clones`).
+#
+# Narrow on purpose. A mixed parameter the body only PRINTS never
+# reaches a container guess, so it keeps the int64_t box that
+# `_param_noncontainer_obs` exists to choose, and is not refused.
 def _gmh_refuse_mixed_container_params(self):
     """A parameter passed a container at one call site and something else at another.
 
