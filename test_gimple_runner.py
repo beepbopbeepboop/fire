@@ -10715,6 +10715,32 @@ def main():
     print(b' a b '.rsplit(None, 5))
 """, "[b'a b', b'c']\n[b'  a', b'b', b'c']\n[b'  a']\n[]\n[b'a', b'b']\n")
 
+    # `maxsplit=0` means ZERO splits: the whole input comes back as one
+    # piece. The whitespace branch took the bound's "rest" only after
+    # pushing the first word, and both separator branches cut once before
+    # testing the bound, so all three split once at 0. A NEGATIVE maxsplit
+    # is unbounded, exactly like the omitted argument (the separator
+    # branches cut once and stopped for every negative value).
+    # Expected values from CPython 3.
+    test_gimple_stdout("gimple_bytes_split_maxsplit_zero_does_not_split", """\
+def main():
+    print(b'a b'.split(None, 0))
+    print(b'  a  b  '.split(None, 0))
+    print(b'   '.split(None, 0))
+    print(b'a,b'.split(b',', 0))
+    print(b'a,b'.rsplit(b',', 0))
+    print(b'a,b,c'.split(b',', 0))
+    print(b'a,b,c'.rsplit(b',', 0))
+    print(b''.split(b',', 0))
+    print(b''.rsplit(b',', 0))
+    print(b'a b c'.split(None, -1))
+    print(b'a,b,c'.split(b',', -1))
+    print(b'a,b,c'.rsplit(b',', -1))
+    print(b'a b c'.rsplit(None, -1))
+""", "[b'a b']\n[b'a  b  ']\n[]\n[b'a,b']\n[b'a,b']\n[b'a,b,c']\n"
+     "[b'a,b,c']\n[b'']\n[b'']\n[b'a', b'b', b'c']\n[b'a', b'b', b'c']\n"
+     "[b'a', b'b', b'c']\n[b'a', b'b', b'c']\n")
+
     # `index`/`rindex` RAISE when the subsection is absent; `find`/`rfind`
     # answer -1. All four were one function, so both halves were wrong:
     # `index` printed -1, and the byte-value form of `find` raised.
