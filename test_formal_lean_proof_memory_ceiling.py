@@ -334,6 +334,52 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
         rec["text_sha256"] = self._current_text_sha("wide_expr")
         self._check_record_fresh("wide_expr", rec)
 
+    def test_wide_expr_ceiling_matches_policy(self):
+        """Bug FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3.
+
+        `wide_expr`'s `-M` ceiling follows the same rule as
+        `test_bigbody_ceiling_matches_policy`, read off the same policy
+        (`proof_ceiling_mb`: peak * `CEILING_MARGIN`, ceil_to_512, floored at
+        `LEAN_MEMORY_MB`, never above `CEILING_MAX_MB`). The record must
+        describe the text the CURRENT emitter produces (`_check_record_fresh`)
+        before its peak may decide anything: a peak above the fit line
+        (> 6554 MB) keeps the stem out of `PROOF_MEMORY_MB`, where the
+        resolver falls back to `LEAN_MEMORY_MB`; a peak that fits requires
+        the entry at exactly the derived ceiling.
+
+        Branch-complete on purpose, so a later fit does not leave this
+        passing vacuously. RED until the fresh measurement of the split text
+        is committed: the committed record predates the `text_sha256` field
+        and measured the pre-split text, so the freshness check fails first
+        and no fit/gap verdict is ever guessed from a stale peak. It turns
+        green in EITHER branch once that record is committed.
+        """
+        record = self._record()
+        self.assertIn(
+            "wide_expr", record,
+            "formal/proof_memory_peaks.json has no wide_expr record; measure "
+            "it with `python3 tools/measure_proof_peaks.py wide_expr` (alone, "
+            "under memslot).")
+        rec = record["wide_expr"]
+        self._check_record_fresh("wide_expr", rec)
+        peak = rec["peak_rss_mb"]
+        ceiling = L.proof_ceiling_mb(peak)
+        if ceiling is None:
+            self.assertNotIn(
+                "wide_expr", L.PROOF_MEMORY_MB,
+                "wide_expr needs more than %d MB (peak %d MB); it must stay "
+                "out of the table" % (L.CEILING_MAX_MB, peak))
+            self.assertEqual(L.proof_memory_mb("wide_expr.lean"),
+                             L.LEAN_MEMORY_MB)
+        else:
+            self.assertEqual(
+                L.PROOF_MEMORY_MB.get("wide_expr"), ceiling,
+                "PROOF_MEMORY_MB['wide_expr'] is %r, expected %d (peak %d MB "
+                "* %.2f, ceil_to_512, floor %d)"
+                % (L.PROOF_MEMORY_MB.get("wide_expr"), ceiling, peak,
+                   L.CEILING_MARGIN, L.LEAN_MEMORY_MB))
+            self.assertEqual(L.proof_memory_mb("wide_expr.lean"), ceiling)
+
     def test_bigbody_record_is_fresh(self):
         """Bug FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part2.
 

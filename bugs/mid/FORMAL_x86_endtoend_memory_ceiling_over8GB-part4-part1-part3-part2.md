@@ -104,3 +104,59 @@ pointed to exactly once. On the fit branch it is closed inapplicable as above.
 - Exact next step: land the measurement part, rerun the precondition test
   above, compute `proof_ceiling_mb(peak)` from the fresh record, then take
   the gap or fit branch exactly as written here and in part 1.
+- 2026-12-11, worker bug-formal-x86-endtoend-memory-ceiling-o-3. The
+  precondition is checked first and is still NOT met, so this round is
+  PARTIAL: no gap is recorded, no branch is taken, `formal/lean.py` and
+  `formal/proof_memory_peaks.json` are untouched (no hand edit of the stale
+  peak), and this doc stays open.
+  - Precondition run:
+    `python3 tools/memslot.py --gb 8 --label fresh-check -- python3 -m unittest
+    test_formal_lean_proof_memory_ceiling.TestMemoryCeilingTableMatchesRecord.test_wide_expr_record_is_fresh`
+    -> 1 test, FAIL, 0.0 GB peak, in 0.001 s. It fails inside
+    `_check_record_fresh` at the missing `text_sha256`; the record is
+    `{peak_rss_mb: 7987, ran_at: 2026-12-10T11:57:13+00:00, wall_s: 5641.98,
+    returncode: 1}`, i.e. the pre-split text. `proof_ceiling_mb(7987)` is
+    `None`, but per this doc that is not a fit/gap verdict on the current
+    text.
+  - The heavy run has not started anywhere: `ps -eo pid,etime,rss,command |
+    grep -E "measure_proof_peaks|wide_expr"` printed nothing (no match) at the
+    time of this round.
+  - Landed as real partial progress (code, not just the doc):
+    `TestMemoryCeilingTableMatchesRecord.test_wide_expr_ceiling_matches_policy`
+    in `test_formal_lean_proof_memory_ceiling.py`, branch-complete exactly as
+    this doc specifies. It calls `_check_record_fresh` (no copy of the logic),
+    then asserts absence from `PROOF_MEMORY_MB` plus
+    `proof_memory_mb("wide_expr.lean") == LEAN_MEMORY_MB` when the derived
+    ceiling is `None`, and the table entry plus resolver agreement when it is
+    not. It is RED today for exactly the same precondition reason as
+    `test_wide_expr_record_is_fresh` (the same missing `text_sha256`), so it
+    adds no new failure class, and it goes green in EITHER branch the moment
+    the fresh record is committed: on a gap the current table is already
+    correct, on a fit it agrees with the entry part 3-part1 adds.
+  - Coverage of the touched area:
+    `python3 test_formal_lean_proof_memory_ceiling.py` -> 18 tests, 5
+    failures: this new test plus the four existing measurement reds
+    (`test_wide_expr_record_is_fresh`,
+    `test_list_literal_index_record_is_fresh`, `test_bigbody_record_is_fresh`,
+    `test_bigbody_ceiling_matches_policy`); the file was 17 tests / 4 failures
+    before this commit. The "13 tests, 3 failures" readings in the entries
+    above no longer describe the file (the two reds they did not list are
+    `test_list_literal_index_record_is_fresh` and
+    `test_bigbody_ceiling_matches_policy`).
+  - Next reduction (decision-tree step 1): the hoist in
+    `bugs/mid/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part2.md`
+    has NOT landed - its Status still says "Not started", and
+    `formal/x86_64_endtoend_test.py` still carries only
+    `CHAIN_BLOCK = {"wide_expr": 16}` (554be63ef) with no hoisted shared-simp
+    `have`. So the hoist is the next reduction if the fresh peak misses
+    6554 MB; nothing new was filed and no `...-part4.md` doc was created.
+  - Exact next step (integrator, alone on the box):
+    `python3 tools/memslot.py --gb 8 --minutes 150 --label wide-expr-split --
+    python3 tools/measure_proof_peaks.py wide_expr`, then commit the record
+    and rerun the Done-when command. If that is red on freshness again, the
+    record did not carry the fingerprint of the text it measured. Gap (peak >
+    6554 MB): no further code - the new test is already green-checkable;
+    record `peak_rss_mb`, `peak - 6554` MB and `(peak - 6554) / peak * 100`
+    to one decimal here and in the hard doc, and name the hoist as the next
+    reduction. Fit (peak <= 6554 MB): `...-part4-part1-part3-part1` owns the
+    table entry and its strict test; close this part inapplicable.
