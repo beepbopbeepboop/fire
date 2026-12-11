@@ -20,8 +20,8 @@ both sides refuse the same way counts as agreement.
 - The branch's verdict test, which is new on the branch and not on master:
   `git show work/bug-gir-selfhost-worklist-part3:test_selfhost_probe_verdict.py`.
   Copy it to the repo root as `test_selfhost_probe_verdict.py`.
-- Do NOT carry over the branch's `bugs/hard/GIR_selfhost_worklist.md` edit or its deletion of
-  `bugs/GIR_selfhost_worklist-part3.md`. Those belong to part2 and to the original worklist doc.
+- Do NOT carry over the branch's `bugs/hard/GIR_selfhost_worklist.md` edit or its deletion of the
+  params/41 refusal-half doc (the GIR self-host worklist part3 doc). Those belong to part2 and to the original worklist doc.
 
 ## Acceptance
 
