@@ -403,6 +403,37 @@ Next step, unchanged: the unclaimed 2-site files (`test_string_literal_lexing.py
 `tools/pydiff.py` are in claimed gate lanes (`selfhost`, `pydiff-ratchet`) and
 were left alone.
 
+### Twelfth round (2026-12-10): the two 2-site files (`test_string_literal_lexing.py`, `test_selfhost_cycle_sibling_call.py`)
+
+Landed:
+
+* `test_string_literal_lexing.py`: its arm64 image run and its CPython
+  cross-check now go through `exec_budget.run_captured` (CPU-bounded). The
+  build keeps `BUILD_TIMEOUT`. The local `RUN_TIMEOUT = 60` is gone.
+  `check_every_run_is_cpu_bounded` is a new check in `main`, using the shared
+  `wall_timeout_lines` walk. HEAD: `[1079, 1090]` (FAIL). This tree: `[]` (PASS).
+* `test_selfhost_cycle_sibling_call.py`: its CPython oracle and built image now
+  go through `run_captured`. Its gcc compiles keep `COMPILE_TIMEOUT_S`. Pin
+  `test_every_run_is_cpu_bounded`, run by `__main__` ahead of the test. HEAD:
+  `[152, 177]` (FAIL). This tree: `[]` (PASS).
+
+Measured (quick, `memslot --gb 8`): `python3 test_string_literal_lexing.py`
+PASS=116 FAIL=0, peak 0.2 GB. `python3 test_selfhost_cycle_sibling_call.py`
+PASS, peak 0.2 GB.
+
+Pre-existing, not changed here: `test_string_literal_lexing.py`'s `main` adds a
+hard-coded `+ N` to its PASS total. At HEAD it had six non-loop checks with
+`+ 7`; this round adds one check and bumps the constant to `+ 8`, so the offset
+is preserved, not corrected. Deriving the total from a counter would remove the
+hand-count.
+
+Census after this round: **322 run-budget sites in 152 files** (was 326 in 154).
+
+Next step: the 3-site and larger files in the census above, one suite at a
+time, each sized from its own worst healthy case. `test_gimple.py` (59 sites)
+is the largest; it is a whole-compiler suite, so its CPU budget needs its own
+measurement, not a copy of a smaller file's number.
+
 ## Done when
 
 The pin in `test_gimple_async_runner.py` generalises: a tree-wide version of
