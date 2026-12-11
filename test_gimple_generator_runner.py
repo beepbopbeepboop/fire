@@ -1821,6 +1821,49 @@ main()
             pass
 
 
+def _regression_csv_row_tuple_through_generator():
+    # CODEGEN_cpp_callable_default_open_arity, symptom B: a csv row that a
+    # compiled generator yields as `tuple(row)` printed its string slots as
+    # raw pointer integers, `(4339525964, 4339525966)` for `('a', 'b')`.
+    # `csv.reader`'s runtime appends each field with `mojo_list_append_str`,
+    # and that append dropped the 'p' kind on a list with no kinds row (an
+    # int slot is the only one an all-int list may hold unrecorded), so the
+    # row read as all-int and the word-typed consumer printed the pointers.
+    # Pinned on the cpp coroutine backend, with the reader passed as a
+    # callable parameter whose default is csv.reader (the read_table shape).
+    global _PASS, _FAIL
+    src = """\
+import csv
+
+def rows(lines, _get_reader=csv.reader):
+    for row in _get_reader(lines, delimiter='\\t'):
+        yield tuple(row)
+
+def main():
+    for r in rows(['a\\tb\\n', '1\\t2\\n']):
+        print(r)
+
+main()
+"""
+    try:
+        want = _cpython_stdout(src)
+        with coro.pinned('cpp'):
+            c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(src)
+            exe = _build_generator_program_from_code(c_code, cpp_code)
+        got = subprocess.run([exe], capture_output=True,
+                             timeout=RUN_TIMEOUT_S).stdout.decode()
+        if got == want:
+            print("PASS  cpp_csv_row_tuple_through_generator")
+            _PASS += 1
+        else:
+            print(f"FAIL  cpp_csv_row_tuple_through_generator: CPython "
+                  f"{want!r}, compiled {got!r}")
+            _FAIL += 1
+    except Exception as e:
+        print(f"FAIL  cpp_csv_row_tuple_through_generator: {e}")
+        _FAIL += 1
+
+
 def _regression_for_over_file_object():
     global _PASS, _FAIL
     # A compiled generator's `for line in <open file>` (fixed 2026-11-14; the
@@ -11663,6 +11706,7 @@ def main():
     _regression_with_tabled_open_in_generator()
     _regression_callable_open_default_arity()
     _regression_file_param_iteration()
+    _regression_csv_row_tuple_through_generator()
     _regression_for_over_file_object()
     _regression_raise_mixed_tuple_literal_in_generator()
     _regression_tables_module_qualified_tuple_for()

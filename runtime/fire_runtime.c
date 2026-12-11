@@ -5691,11 +5691,18 @@ static void _list_raw_push(MojoList *l, int64_t raw)
  * hot path stays allocation-free). A list that HAS a row must describe the
  * new slot too: otherwise the row falls behind the list, and the next kinded
  * append writes its byte past the row's terminator (see the regression test
- * in test_ptr_registry.py, kinds_table). */
+ * in test_ptr_registry.py, kinds_table).
+ *
+ * Only an INT slot may go in unrecorded: a str, double or other non-int slot
+ * on a fresh list has to create the row, or the list reads as all-int and
+ * every kind-driven reader (repr, print of a tuple yielded as a word, sort)
+ * prints its raw pointer or bits. `tuple(row)` of a csv row built this way
+ * printed `(4345178444, 4345178446)` for `('a', 'b')`
+ * (CODEGEN_cpp_callable_default_open_arity, symptom B). */
 static void _list_append_described(MojoList *l, int64_t raw, char kind)
 {
     _KindRow *r = _kinds_row((uint64_t)(uintptr_t)l);
-    if (r && r->kinds) {
+    if ((r && r->kinds) || kind != 'i') {
         _list_word_push(l, kind, raw, 'i');
         return;
     }
