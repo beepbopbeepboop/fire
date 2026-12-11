@@ -14669,10 +14669,32 @@ def _lnc_int(gen, arg_pairs: list) -> tuple[str, str] | None:
     return None
 
 
-def _lnc_minmax(gen, fname_raw: str, arg_pairs: list) -> tuple[str, str] | None:
+def _free_fresh_minmax_operand(gen, node, at: str, lp: str, av: str, ek) -> None:
+    """Release a fresh list operand once a plain min/max scan has answered.
+
+    `mojo_min` / `mojo_max` (and `_double`) answer an ELEMENT of the operand.
+    Only an operand whose elements are INT or DOUBLE values is released: the
+    answer is then a copy of a slot, so nothing references the operand once the
+    call has returned. A str or container element is a pointer into storage the
+    slots reference, and an owned-strings operand (`_owned_str_elem_vals`, a
+    split result) answers one of its own strings, which an owned-strings free
+    would dangle; both are left alone. `lp is av` means the scan read the
+    operand itself, not a list `_materialize_as_list` rebuilt from a set, dict or
+    generator: the rebuilt view is not the fresh value, as the other consumers
+    leave it. `ek` is the element type of the list the scan actually read."""
+    if lp != av or av in gen._owned_str_elem_vals:
+        return
+    if not (gimple_ctypes.TypeLattice.is_double(ek)
+            or gimple_ctypes.TypeLattice.is_int_word_or_bool(ek)):
+        return
+    ginf.free_fresh_read_operand(gen, node.args[0], at, av)
+
+
+def _lnc_minmax(gen, fname_raw: str, node, arg_pairs: list) -> tuple[str, str] | None:
     """`min(xs)` / `max(xs)` with one (non-key) argument: a single scalar folds to itself, and a container or generator is drained and scanned for its extreme element.
 
-    One arm of `_lower_named_call`, which tests the condition and calls this."""
+    One arm of `_lower_named_call`, which tests the condition and calls this.
+    `node` is the call; its one argument is the operand `arg_pairs[0]` lowers."""
     at, av = arg_pairs[0]
     # `MojoGenerator *` is in this list for the same reason the other
     # containers are: `max(x for x in xs)` / `max(some_generator())` is
@@ -14713,8 +14735,10 @@ def _lnc_minmax(gen, fname_raw: str, arg_pairs: list) -> tuple[str, str] | None:
             # answer; a homogeneous float list keeps the plain double call.
             if gen._word_has_slot_kinds(_as_str(av)) or gen._word_has_slot_kinds(_as_str(lp)):
                 return _lnc_minmax_word(gen, fname_raw, lp)
-            return 'double', gen._call_expr(
+            _dv = gen._call_expr(
                 'double', f"mojo_{fname_raw}_double", [('void *', lp)])
+            _free_fresh_minmax_operand(gen, node, at, lp, av, _ek)
+            return 'double', _dv
         # The element kind the call site knows (a tuple or str list): a tuple records no per-slot
         # kind, so the runtime cannot order it by content. 'l' tuples, 'p' strings.
         _kc = 'l' if (_ek and gimple_ctypes.TypeLattice.is_list(_ek)) else (
@@ -14744,8 +14768,10 @@ def _lnc_minmax(gen, fname_raw: str, arg_pairs: list) -> tuple[str, str] | None:
             # winning element itself. (The double arm above already routes
             # its slot-kinded lists here for the same reason.)
             return _lnc_minmax_word(gen, fname_raw, lp)
-        return 'int64_t', gen._call_expr(
+        _iv = gen._call_expr(
             'int64_t', f"mojo_{fname_raw}", [('void *', lp)])
+        _free_fresh_minmax_operand(gen, node, at, lp, av, _ek)
+        return 'int64_t', _iv
     if gimple_ctypes.TypeLattice.is_bytes(at):
         # Iterating `bytes` yields its INTEGERS, so `max(b'abc')` is the
         # largest byte value, 99. The `MojoList *` list above is not in
@@ -16409,7 +16435,7 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     if (fname_raw in ('min', 'max') and len(arg_pairs) == 1
             and not gen._locally_binds_name(fname_raw)
             and 'key' not in {k for k, _ in getattr(node, 'kwargs', []) or []}):
-        _arm_r = _lnc_minmax(gen, fname_raw, arg_pairs)
+        _arm_r = _lnc_minmax(gen, fname_raw, node, arg_pairs)
         if _arm_r:
             return _arm_r
 
