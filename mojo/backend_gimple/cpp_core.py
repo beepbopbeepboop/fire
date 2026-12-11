@@ -11715,7 +11715,10 @@ def _cpp_lower_posix_idioms(gen, node, handles=None):
         if handles:
             # a plain `it = scandir(x)` / `for entry in it:` (no `with`): the
             # same DirEntry handle uses as the `with` form
-            node = _cpp_dirent_rewrite(node, handles)
+            # Recurse on the rewritten tree (handles now set, so this block is
+            # skipped) instead of rebinding `node`: a parameter that holds two
+            # kinds of value in one function is refused by the self-host build.
+            return _cpp_lower_posix_idioms(gen, _cpp_dirent_rewrite(node, handles), handles)
     if isinstance(node, list):
         return [_cpp_lower_posix_idioms(gen, x, handles) for x in node]
     if isinstance(node, tuple):
