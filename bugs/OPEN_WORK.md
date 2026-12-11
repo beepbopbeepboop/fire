@@ -90,12 +90,6 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 | `bugs/hard/FORMAL_x86_endtoend_memory_ceiling.md` | **unclaimed** | three generated proofs exceed the per-process `-M 6144` memory ceiling |
 | `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling over 8GB: re-measure both stems and enter the fits in PROOF_MEMORY_MB |
 
-### `formal/model` — 1 document, 0 claimed
-
-| doc | claim | what it is (its own title) |
-|---|---|---|
-| `bugs/FORMAL_value_model_comprehension_container_elements_refused.md` | **unclaimed** | formal-value-model: a 3-element comprehension of container elements is refused for the frame budget |
-
 ### `formal/x86_64_endtoend_test` — 2 documents, 0 claimed
 
 | doc | claim | what it is (its own title) |
