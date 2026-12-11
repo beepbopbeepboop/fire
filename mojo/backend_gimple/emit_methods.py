@@ -10301,8 +10301,14 @@ def _lower_bytes_method(gen, ov: str, method: str, args: list, kwargs=None) -> t
         return 'int64_t', at
 
     if method in ('split', 'rsplit'):
+        # `split(None)` is the whitespace split, exactly like `split()`. A
+        # None sep lowers to the boxed None word, not a NULL, so it reached
+        # mojo_bytes_split_max as a non-NULL zero-length bytes and raised
+        # "empty separator" (an explicit b'' is the only spelling that may
+        # raise). Only the literal/flow-None spelling is handled here.
         sep = 'NULL'
-        if arg_pairs and not gimple_ctypes.TypeLattice.is_void(arg_pairs[0][0]):
+        if (arg_pairs and not gimple_ctypes.TypeLattice.is_void(arg_pairs[0][0])
+                and not is_none_needle(gen, args[0])):
             sep = _coerce_to_bytes(gen, *arg_pairs[0])
         maxsplit = 'MOJO_SLICE_STOP_OMITTED'
         for k, v in (kwargs or []):
