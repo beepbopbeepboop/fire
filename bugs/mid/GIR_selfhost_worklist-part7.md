@@ -113,3 +113,19 @@ Read-only check; no heavy run (self-host build is the integrator's).
   unset fails with the intended message.
 - Still open: step 1 (self-host build + probe, expect `identical` for funcs/26 and the print
   case). The doc stays open until that runs.
+
+### 2026-12-11 round (part7-5): read-only check of the landed code; still needs the heavy probe
+
+No code change; the self-host build and probe are the integrator's to run (a light worker may not build `mojo_selfhost`).
+
+- Item 4 is closed by reading: `_gen_print` (`emit_infra.py` ~13295) normalises each keyword name with
+  `ggc._ggc_as_str` before the `'file'`/`'end'`/`'sep'` comparisons, so the early `print` return in
+  `_gen_stmt_ExprStmt` (which runs before the kwarg-map normalisation) no longer leaves raw names.
+- Probe-output parsing checked against `tools/selfhost_probe.py` `probe()`: each line starts with the
+  name padded to 28 columns followed by a space, and carries `identical` or `DIFFERENT`. The test's
+  `startswith(name + ' ')` / `'identical' in lines[-1]` match that format.
+- Light checks: `env -u SELFHOST_OUT python3 test_gir_selfhost_worklist_part7.py` exits 1 with the
+  "SELFHOST_OUT is unset" message; `python3 fire.py run test_kwargs_stmt.py` exits 0.
+- Still open: step 1 above (build `mojo_selfhost`, run the probe and the test with `SELFHOST_OUT`, expect
+  `identical` for funcs/26). The doc stays open until that runs. The fail-before confirmation on master
+  also still needs that build.
