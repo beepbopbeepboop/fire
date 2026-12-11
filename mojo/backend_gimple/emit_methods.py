@@ -10943,11 +10943,17 @@ def _virt_dispatch_plan(gen, struct_name, method, overload_id):
     while stack:
         _c = stack.pop()
         for _ch in children.get(_c, ()):
-            if _ch in seen:
+            # Re-view the untyped child name as `str` before it is tested or
+            # stored: `sorted(sub)` below takes its element type from the
+            # list, and an untyped element sorts by POINTER in the compiled
+            # binary (mojo_sorted), so `Dog` came before `Cat` and the
+            # _mojo_virt_* case order flipped (classes/18, classes/20).
+            _chs = _gmm_as_str(_ch)
+            if _chs in seen:
                 continue
-            seen.add(_ch)
-            sub.append(_ch)
-            stack.append(_ch)
+            seen.add(_chs)
+            sub.append(_chs)
+            stack.append(_chs)
     cases = []
     for _c in sorted(sub):
         if _c not in (gen.struct_field_types or {}):
