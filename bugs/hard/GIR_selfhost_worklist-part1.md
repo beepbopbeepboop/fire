@@ -1,3 +1,5 @@
+SPLIT: GIR_selfhost_worklist-part1-part1, GIR_selfhost_worklist-part1-part2
+
 # GIR self-host worklist part 1: containers/34 segfaults the self-hosted compiler
 
 Split from `GIR_selfhost_worklist` (hard). Its open crash: `containers/34` segfaults in the
