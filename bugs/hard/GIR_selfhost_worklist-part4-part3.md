@@ -1,3 +1,4 @@
+SPLIT: GIR_selfhost_worklist-part4-part3-part1, GIR_selfhost_worklist-part4-part3-part2, GIR_selfhost_worklist-part4-part3-part3
 # GIR self-host worklist part 4, part 3: `b`/`n` slot-kind bytes and the runtime kinds row (strings/19)
 
 Split from `GIR_selfhost_worklist-part4` (hard): containers holding `None`/`bool` take the
