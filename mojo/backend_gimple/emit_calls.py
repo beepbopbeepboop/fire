@@ -16255,8 +16255,11 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
         _over_sym = _sole_local_def_symbol(gen, fname_raw)
     # The arguments lowered early for the argument-typed choice below; reused by the
     # call's own argument lowering so no argument is lowered twice.
-    _pre_args = None
-    _pre_kinds = None
+    # An explicit flag and typed lists, not `None` + `is not None` + a tuple unpack: the
+    # erased None and the unpacked names are the compiled compiler's known failure shapes.
+    _has_pre: int = 0
+    _pre_args: list = []
+    _pre_kinds: list = []
     if _over_sym is None:
         _over_sym = _imported_overload_call_symbol(gen, fname_raw, node)
         # Several arity matches: the overload is the one whose parameter C types are
@@ -16267,7 +16270,10 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
         if (_over_sym is None and _imported_overload_set(gen, fname_raw) is not None
                 and not _call_has_double_star_spread(node)
                 and ginf._erasure_free_context(gen)):
-            _pre_args, _pre_kinds = lower_call_arg_pairs(gen, node.args)
+            _lcap = lower_call_arg_pairs(gen, node.args)
+            _pre_args = _lcap[0]
+            _pre_kinds = _lcap[1]
+            _has_pre = 1
             _over_sym = _imported_overload_call_symbol(
                 gen, fname_raw, node, [_t for _t, _v in _pre_args])
     if _over_sym:
@@ -16503,11 +16509,13 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     if _spread_bound is not None:
         arg_pairs = _spread_bound
         arg_kinds = _source_arg_kinds(node.args, arg_pairs)
-    elif _pre_args is not None:
+    elif _has_pre == 1:
         arg_pairs = _pre_args
         arg_kinds = _pre_kinds
     else:
-        arg_pairs, arg_kinds = lower_call_arg_pairs(gen, _args)
+        _lcap2 = lower_call_arg_pairs(gen, _args)
+        arg_pairs = _lcap2[0]
+        arg_kinds = _lcap2[1]
     # CPython's own argument-binding errors, for the shapes whose arity is a
     # compile-time fact (funcs/29). AFTER the arguments are lowered, because
     # Python evaluates them before it binds. See

@@ -7446,7 +7446,9 @@ def _gen_stmt_ExprStmt(gen, node):
         # printed `{'0<byte>': 3, ...} 0`, while `return f(*t)` was right).
         # One expansion is the rule; the packing path only sees an argument
         # list `lower_call_args` left unexpanded (its unknown-arity case).
-        arg_pairs, arg_kinds = ggc.lower_call_arg_pairs(gen, node.value.args)
+        _lcap = ggc.lower_call_arg_pairs(gen, node.value.args)
+        arg_pairs = _lcap[0]
+        arg_kinds = _lcap[1]
         # An imported name its home module defines more than once: name the overload
         # the call selects, by the argument C types just lowered (the same chooser
         # `_lower_named_call` uses).
