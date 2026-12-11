@@ -71,3 +71,34 @@ Not yet done / why this is not closed:
   `python3 test_dylib_generic_instances.py` and require 2c to PASS (not SKIP). If the
   link fails, do not re-add the gate; use `nm -g -A -m` on each instance object to
   find which are host-built.
+
+### 2026-12-11 (round 2): toolchain probe, no change to the verdict
+
+Re-measured on this host (arm64 macOS, `uname -m` = arm64) to decide whether 2c
+can ever PASS here:
+
+- `/opt/local/bin/gcc-mp-15 -arch x86_64 -c`: warns `-arch` ignored, emits an
+  arm64 object, exit 0 (so `_driver_targets` correctly refuses it).
+- `/opt/local/bin/gcc-mp-15 -target x86_64-apple-darwin27`: `unrecognized
+  command-line option '-target'`. No target flag exists to reach x86_64.
+- `gcc -v`: `Target: aarch64-apple-darwin27`, configured with
+  `--disable-multilib` and no x86 backend. `-print-search-dirs` lists only
+  `aarch64-apple-darwin27` directories.
+- `/opt/local/bin` and `/opt/homebrew/bin` hold no other GCC that targets x86_64
+  (`aarch64-apple-darwin27-gcc-mp-15` is the same arm64-only build).
+- `/usr/bin/clang -arch x86_64` does emit an x86_64 object, but module C is
+  GCC-shaped (`-fgimple`, bare `...` decls), so clang cannot build the module
+  objects. The `clang` route is not a substitute.
+
+Verdict: case 2c cannot PASS on this host. It SKIPs with the reason above. The
+removed gate is not exercised end-to-end here. Nothing on this host can change
+that, so the doc stays open.
+
+Named quick test on this host (`python3 tools/memslot.py --gb 8 --label dylib-2c
+-- python3 test_dylib_generic_instances.py`): 17 passed, 0 failed, 1 SKIP (2c).
+
+Next step (unchanged, now with the measurements): on a machine with a
+GCC-family driver that targets x86_64 (for example a MacPorts/Homebrew gcc built
+with the x86 backend), run the same command and require `PASS 2c: ...` (not
+SKIP). If 2c's link fails, do not re-add the gate; run `nm -g -A -m` on each
+object in `inst_objs` to find which are host-built.

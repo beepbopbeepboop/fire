@@ -199,8 +199,8 @@ else:
         _probe_ok = False
         _probe_why = str(e)
     if not _probe_ok:
-        print('SKIP case 2c: no gimple driver here can target %s: %s'
-              % (_foreign, _probe_why))
+        # ArchError's text already names the arch and the driver; print it once.
+        print('SKIP case 2c: %s' % _probe_why)
     else:
         with tempfile.TemporaryDirectory(prefix='p9_poly_foreign_') as td:
             ppath = os.path.join(td, 'p9_poly.mojo')
