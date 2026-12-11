@@ -10574,6 +10574,29 @@ def main():
 main()
 """, "3.5\n")
 
+    # os.fwalk shape: `sys.audit(event, *args)` inside a generator body with
+    # keyword-only parameters. The cpp path refused every `sys.<member>()`
+    # but `exception()`, so the whole generator fell back to source
+    # interpretation ("Unsupported shape(s): g: sys.audit(...)"). This
+    # runtime installs no audit hooks: the event is a no-op, but its
+    # arguments are still evaluated, in order.
+    test_generator_stdout("generator_sys_audit_is_noop_and_evaluates_args", """\
+import sys
+
+def tag(x):
+    print("arg", x)
+    return x
+
+def g(top=".", *, follow=False, dir_fd=None):
+    sys.audit("os.fwalk", tag(top), follow, dir_fd)
+    yield top
+
+def main():
+    for v in g("x"):
+        print(v)
+main()
+""", "arg x\nx\n")
+
     # ---- Regression tests distilled from the 30 bugs/CODEGEN_generator_
     # function_Lib_*.md stdlib shapes that the doc/COROUTINE.html §5.5 A3
     # stack-switch cutover made compile (previously wholesale-refused by
