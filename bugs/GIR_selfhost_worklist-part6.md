@@ -121,3 +121,36 @@ The mechanism above is inferred from source comments, not observed.
    (a) to the `kind, text, _spec, _conv` loop only.
 3. Only after the probe reads `identical` (and the `10_fstring_conversions` corpus file is OK), `git rm`
    this doc in the same commit and run `python3 tools/dangling_doc_refs.py --ratchet`.
+
+## Status (2026-12-10, round 3): reference-path guard landed; self-host fix still not landed
+
+### Landed
+
+- `test_gir_selfhost_worklist_part6.py` gained an always-on `reference_guard()`: it runs
+  `fire.py --dump-full` on a copy of `10_fstring_conversions.py` in a scratch dir and requires
+  exactly 2 `mojo_ascii_escape (` calls (the two `!a` interpolations). It passes now (measured
+  2026-12-10: 2 calls, 1.9 s, 0.1 GB) and guards the reference path against regression. It cannot
+  show the self-hosted bug.
+- The Done-when self-host check is unchanged: it still fails when `SELFHOST_OUT` is unset (verified:
+  exit 1, message "SELFHOST_OUT is unset") and still needs a `mojo_selfhost` built by
+  `tools/selfhost_probe.py build`.
+
+### Not landed, and why
+
+- The candidate fix (b) (annotate `parts: list[tuple[str, str, str, str]]` at the
+  `gen._parse_fstring_parts(val)` call in `emit_exprs.py::_lower_StringLiteral`) is NOT applied.
+  Nothing on this tree shows that an annotated local types a `for` tuple target on the self-hosted
+  path (`resolve_shared.py` ~2270-2320 types unknown iterables as `int64_t`, and the annotation's
+  reach into that path is unverified). Landing it unobserved risks a wrong-but-exit-0 self-host
+  change, so it waits for the probe.
+
+### Next step (unchanged, now the only remaining work)
+
+1. Integrator: `python3 tools/memcap.py --limit-gb 30 -- python3 tools/selfhost_probe.py build <dir>`,
+   then `probe <dir> tools/pydiff_corpus/strings/10_fstring_conversions.py -v`. Expect `DIFFERENT`;
+   confirm the `!a` / `!r` interpolations lower as plain `str()` by grepping the self-hosted
+   `dump-full` for `mojo_ascii_escape` in `main`.
+2. Apply (b) at the call site in `_lower_StringLiteral`; re-probe. If still `DIFFERENT`, apply (a)
+   (`_as_str`-retag) to the `kind, text, _spec, _conv` loop in `emit_exprs.py` (~line 563).
+3. Only once the probe reads `identical`: `git rm` this doc in the same commit, run
+   `python3 tools/dangling_doc_refs.py --ratchet`, and register the test in `tools/suite.py`.

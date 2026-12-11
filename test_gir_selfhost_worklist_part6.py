@@ -12,14 +12,50 @@ Needs the self-hosted binary: `SELFHOST_OUT=<dir>` must hold `mojo_selfhost`, bu
 binary is missing; it does not skip. Run under tools/memslot.py --gb 8.
 """
 import os
+import re
+import shutil
 import subprocess
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROGRAM = os.path.join(HERE, 'tools', 'pydiff_corpus', 'strings', '10_fstring_conversions.py')
 
 
+def reference_guard() -> str:
+    """Always-on guard for the python-hosted reference path, which already honours `!a`.
+
+    Runs `fire.py --dump-full` on a copy of the corpus program in a scratch directory and
+    requires one `mojo_ascii_escape` call per `!a` interpolation (two in the corpus file).
+    This cannot show the self-hosted bug; it stops the reference path regressing while the
+    self-hosted fix is pending. Returns '' on success, else a failure message.
+    """
+    work = tempfile.mkdtemp(prefix='gir6_ref_', dir=os.environ.get('TMPDIR') or None)
+    try:
+        src = os.path.join(work, os.path.basename(PROGRAM))
+        shutil.copyfile(PROGRAM, src)
+        proc = subprocess.run(
+            [sys.executable, os.path.join(HERE, 'fire.py'), '--dump-full', src],
+            cwd=work, capture_output=True, text=True, timeout=600)
+        if proc.returncode != 0:
+            return 'reference dump-full exited %d:\n%s%s' % (proc.returncode, proc.stdout, proc.stderr)
+        ci = os.path.join(work, os.path.splitext(os.path.basename(PROGRAM))[0] + '.ci')
+        if not os.path.isfile(ci):
+            return 'reference dump-full wrote no .ci file:\n' + proc.stdout + proc.stderr
+        with open(ci, encoding='utf-8', errors='replace') as fh:
+            n = len(re.findall(r'\bmojo_ascii_escape\s*\(', fh.read()))
+        if n != 2:
+            return 'expected 2 mojo_ascii_escape calls (two !a interpolations), found %d' % n
+        return ''
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def main() -> int:
+    ref_err = reference_guard()
+    if ref_err:
+        print('FAIL: reference path: ' + ref_err)
+        return 1
     out_dir = os.environ.get('SELFHOST_OUT', '')
     if not out_dir:
         print('FAIL: SELFHOST_OUT is unset; point it at a directory holding a '
