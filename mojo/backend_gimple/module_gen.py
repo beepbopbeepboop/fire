@@ -12487,9 +12487,15 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
                 # functions'.
                 _mpn: list = []
                 _mfirst = True
+                # The `*args` pack's slot among those names (the names omit it),
+                # recorded like a free function's so `_box_param_call_args`
+                # re-indexes the names by C slot (see `_func_vararg_slot`).
+                _mstar_slot = -1
                 for _mp in (_pm_pb.params or []):
                     _mpname = _as_str(_mp[0])
                     if _mpname.startswith('*'):
+                        if _mstar_slot < 0 and not _mpname.startswith('**'):
+                            _mstar_slot = len(_mpn)
                         continue
                     if _mfirst and (_mpname == 'self' or _mpname == 'cls'):
                         _mfirst = False
@@ -12497,6 +12503,8 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
                     _mfirst = False
                     _mpn.append(_mpname)
                 self._method_param_names[_pbk] = _mpn
+                if _mstar_slot >= 0:
+                    self._func_vararg_slot[_pbk] = _mstar_slot
                 self._full_param_names[_pbk] = [
                     _as_str(_mp2[0]) for _mp2 in (_pm_pb.params or [])]
                 self._param_box_defaults[_pbk] = ginf.param_tagged_defaults(
@@ -21935,18 +21943,18 @@ def gen_module_impl(self, stmts: list):
                 # arguments than the callee's real signature ("too few
                 # arguments to function '_singlefileMailbox__lookup'").
                 # Mirrors the free-function registration at ~line 1351:
-                # `param_defaults` holds ONLY the params that have one,
-                # starting at the first defaulted position (BUG-2026-020's
-                # finding), so consumers index from
-                # `len(expected) - len(defaults)`. Vararg/`**kwargs`-taking
-                # methods are skipped — their flat positional model doesn't
-                # apply (same exclusion `_signature_ctypes`' branch above
-                # already makes).
-                if not (gimple_ctypes._params_have_vararg(m.params)):
-                    _m_dflts = getattr(m, 'param_defaults', None) or {}
-                    if _m_dflts:
-                        self._func_param_defaults.setdefault(method_full_name,
-                                                             param_default_pairs(_m_dflts))
+                # Consumers resolve each omitted slot's default BY PARAMETER
+                # NAME (`_lsmc_pad_defaults` and `_build_call_args_for_candidate`
+                # both take the name-keyed map), never by tail offset. So a
+                # method with a `*args`/`**kwargs` parameter records its defaults
+                # too: skipping it left `c.m()` against `def m(self, first=111,
+                # *extra, need=222, flag=False)` with no defaults at all, and
+                # every omitted slot padded with 0 (test_gir_selfhost_worklist_
+                # part8_part3.py).
+                _m_dflts = getattr(m, 'param_defaults', None) or {}
+                if _m_dflts:
+                    self._func_param_defaults.setdefault(method_full_name,
+                                                         param_default_pairs(_m_dflts))
 
     for s in all_structs_for_methods:
         if not isinstance(s, StructDef):
