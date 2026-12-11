@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """test_formal_elf_needed_roundtrip.py -- the ELF `DT_NEEDED` writer and reader agree.
 
-FORMAL ELF part 1 (bugs/FORMAL_elf_runtime_not_built-part4-part1-part1.md): an
-ELF image built with the runtime library among its dependencies must carry that
+FORMAL ELF part 1 (the ELF runtime library is not built into the image's
+`DT_NEEDED`): an ELF image built with the runtime library among its dependencies must carry that
 library's SONAME as a `DT_NEEDED`, read back from the FILE, in the order
 `formal/elf.py::elf_needed` gives. This pins the writer (`build_elf`,
 `build_elf_dylib`) and the reader (`formal/elf.py::dt_needed_names`) against
@@ -88,6 +88,16 @@ def test_no_externs_still_writes_the_deps():
                      image, deps, False)
 
 
+def test_executable_no_externs_still_writes_the_deps():
+    # An executable whose link line names a module library but whose code binds
+    # nothing through it: the loader still maps that library and runs its
+    # initializers (the module body), so the DT_NEEDED must be in the file.
+    deps = [RUNTIME]
+    image = elf.build_elf(CODE, deps=deps)
+    expect_roundtrip("ET_EXEC with deps and no externs reads back elf_needed(deps, False)",
+                     image, deps, False)
+
+
 def test_executable_no_deps_no_externs_has_no_needed():
     image = elf.build_elf(CODE)
     expect_roundtrip("ET_EXEC with nothing to bind reads back no DT_NEEDED",
@@ -100,6 +110,7 @@ def main():
                  test_shared_object_several_deps_keep_order,
                  test_explicit_libc_dep_is_not_duplicated,
                  test_no_externs_still_writes_the_deps,
+                 test_executable_no_externs_still_writes_the_deps,
                  test_executable_no_deps_no_externs_has_no_needed):
         try:
             case()
