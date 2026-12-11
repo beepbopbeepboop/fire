@@ -66,3 +66,44 @@ The `bigbody` Lean verdict is the integrator's heavy run and is not claimed here
 ## Status
 
 Planned 2026-12-10 (replan of the hard doc). No code change yet.
+
+Blocked 2026-12-10 (lane bug-formal-eval-eq-mojo-bridge-red-on-he-8), measured
+on `master` 5fe7445df, generation only:
+
+- `python3 test_formal_eval_eq_mojo_bridge.py TestBridgeSimpset`: 21 tests, 3
+  failures, the same three as part 1's Status (`seq2_cont_2` not emitted;
+  `bigbody` `hcond_5` duplicated; no `_cont_` chain). The walk still declines
+  both fixtures, so `_emit_nested_conts` never runs.
+- `bigbody` (`PROGRAMS["bigbody"]`): 5 077 252 bytes (the figure the acceptance
+  pins as the baseline; the 1 275 244 in the hard doc is stale), 22
+  `{S}_mem_frame` lemmas, **0** `*_cont_*` declarations, 22 inline
+  `simp (disch := omega) [UInt64.toNat_sub` occurrences, all of them inside the
+  `{S}_mem_frame` proofs. No inline frame simp sits in a cont today, because
+  there is no cont.
+- Parts 1 and 2 have no commits on their branches
+  (`work/bug-formal-eval-eq-mojo-bridge-red-on-he-6` and `-7` are at master).
+
+So the two sites this part edits (`_ret_and_terminal`'s `hfr_{R_bi}` and
+`_emit_cont_arm`'s `hfr`, `formal/arm64_proof_gen.py`, around L16387 and
+L16562 on this tree) are not present in any generated text. The pin cannot be
+red for the stated reason (the inline simp) until part 1 lands; a pin written
+now would fail only because no cont exists, which is part 1's failure. Not
+written, so the branch carries no new red.
+
+Next step, in order, once parts 1 and 2 are on master:
+
+1. Re-run `TestBridgeSimpset` and confirm the `seq2_cont_2` / `seq2_cont_1`
+   and `bigbody` `_cont_` declarations are present (part 1's Done when).
+2. Part 2's `{S}_ret_frame` lemma and its `hfr_{R_bi}` citation, so the ret
+   block's carry is named.
+3. This part: in `_emit_cont_arm`, compose the arm chain's frame facts from the
+   per-block `{S}_mem_frame` lemmas. The chain's blocks are the `hsid_<bi>`
+   visits in `_emit_chain_steps`; a block that is not net-zero in `sp` has no
+   `{S}_mem_frame`, so the composition must stop at such a block and fall back
+   to the part-2 window lemma or fail loudly, not emit an inline simp. Compose
+   with `Eq.trans` per visit, memoised per base state, reset per cont.
+4. Pin `TestBridgeSimpset.test_the_frame_carries_are_named_not_inline_simps`
+   after the citations exist, so it is green when written.
+5. Then the byte measurement: bigbody must not grow past the post-part-1
+   figure; record both numbers here. Per-block lemmas that no site cites must
+   be removed, not left (today 22 are uncited).
