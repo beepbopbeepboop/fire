@@ -201,3 +201,22 @@ Plan for the round that starts once part 2 is on master (exact sites):
 
 Status of this round: no code change. Blocked on part 2 (another lane; not on
 master).
+
+Re-measured 2026-12-11 on `master` 1fec4054e (generation only, `python3
+test_formal_eval_eq_mojo_bridge.py TestBridgeSimpset`, memslot 8 GB, peak 0.2 GB):
+21 tests, **21 of 21 green**. Part 1 is complete on this tree, so the
+`_cont_K` chain exists and the named part-1 test passes.
+
+Part 2 is still not on master. Its doc was split (`5ea809969`) into
+`bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2-part1.md` and
+`-part2.md`, both on master and unclaimed. Neither has landed, and the ret
+block's carry is still inline at `_ret_and_terminal`'s `have hfr_{R_bi}`
+(`formal/arm64_proof_gen.py` L16529, simp L16531-ish). That carry is exactly the
+window lemma this part's composition has to cite. Steps 1-5 above are blocked on
+it: a composition that stops before the ret block would leave the pin red, and
+the fallback of raising on a non-net-zero block would make `seq2` and `bigbody`
+fail to generate.
+
+This round lands no code. Next step is unchanged: once the part-2 sub-docs
+land and `{S}_ret_frame` (or the window lemma) is cited from `_ret_and_terminal`,
+start at step 2 with L16568 (the `_emit_cont_arm` carry) as the first site.
