@@ -5503,8 +5503,15 @@ int64_t mojo_dyn_call(int64_t fn, MojoList *args, MojoDict *kw)
 MojoList *mojo_args_extend_word(MojoList *dst, int64_t src)
 {
     MojoList *l = mojo_iter_word(src);
+    /* The element goes in as its TAGGED word, not through `mojo_box_word`:
+     * that answers a bool box's bare 0/1 and a None box's 0, so `*[True]`
+     * arrived at the callee as the integer 1 (printed `1`, not `True`).
+     * `mojo_list_append_word` classifies a tagged word by its box kind, so
+     * a bool stays a bool, a None stays None, and a str or double keeps its
+     * kind. An int slot is already the bare word, which it classifies the
+     * same way it always did. */
     for (int64_t i = 0; i < mojo_list_len(l); i++)
-        mojo_list_append_word(dst, mojo_box_word(mojo_list_get_boxed(l, i)));
+        mojo_list_append_word(dst, mojo_list_get_boxed(l, i));
     return dst;
 }
 MojoDict *mojo_kwargs_merge_word(MojoDict *dst, int64_t src)

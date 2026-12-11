@@ -13677,6 +13677,31 @@ def _mark_varargs_pack(gen, lst: str) -> None:
     gen._rt_void('mojo_mark_as_tuple', [lst])
 
 
+def _mark_prepacked_varargs(gen, lst: str) -> None:
+    """Record that the `*args` list `lst` is already the callee's COMPLETE
+    vararg tuple, built by `_bind_spread_vararg_call`.
+
+    The binder's output is the callee's C argument list, not the call's
+    argument list, so `_emit_call`'s trailing-`'...'` packer cannot tell its
+    `MojoList *` pair from a positional value: with the call's `node.args`
+    misaligned it packed the tuple INTO a one-element list, and a spread
+    `k(*[])` against `def k(a=3, *extra)` saw `len(extra) == 1`. The packer
+    consults `_is_prepacked_varargs` and passes such a pair through. Keyed by
+    the temp's name: every pack temp is a fresh `_tN`, so the record cannot
+    alias another list."""
+    _tbl = getattr(gen, '_prepacked_varargs', None)
+    if _tbl is None:
+        _tbl = set()
+        gen._prepacked_varargs = _tbl
+    _tbl.add(_as_str(lst))
+
+
+def _is_prepacked_varargs(gen, lst) -> bool:
+    """True when `lst` was recorded by `_mark_prepacked_varargs`."""
+    _tbl = getattr(gen, '_prepacked_varargs', None)
+    return _tbl is not None and _as_str(lst) in _tbl
+
+
 def _pdefs_for(gen, k1, k2) -> list:
     """`gen._func_param_defaults[k1]`, else `[k2]`, else `[]`: the recorded `(name, default)` pairs of a callee.
 
@@ -14481,6 +14506,20 @@ def _bind_spread_vararg_call(gen, fname, fname_raw, node: CallExpr, arg_pairs: l
         _bb_in, _bb_kw, _bb_read = gen._new_bb(), gen._new_bb(), gen._new_bb()
         _bb_dflt, _bb_done = gen._new_bb(), gen._new_bb()
         _slot = gen._new_temp(_ptype if not gimple_ctypes.TypeLattice.is_voidp(_ptype) else 'int64_t')
+        # A bool-default word slot holds a BOX on every path: the default
+        # branch copies `_spread_default_value` (a box), and the element read
+        # takes the tagged form, so a `True` element stays `True` and an int
+        # element keeps its int kind. The slot is marked tagged, so
+        # `_box_param_call_args` leaves it as it is; an untagged slot was
+        # boxed AGAIN (the box of a box is nonzero), and `flag=False` with
+        # `*[]` printed True. `_slot` is one temp read on every branch, so
+        # the mark covers all of them, which is why the element read changes
+        # with it.
+        _boxed_slot = (_pn in _dflt_by_name
+                       and _is_bool_default(_dflt_by_name[_pn])
+                       and gimple_ctypes.TypeLattice.is_word(_ptype))
+        if _boxed_slot:
+            gen._word_mark_tagged(_slot)
         gen._cond_goto(f"{_idx64} < {_len64}", _bb_in, _bb_kw)
         gen._emit_label(_bb_in)
         _read_from = None
@@ -14488,6 +14527,8 @@ def _bind_spread_vararg_call(gen, fname, fname_raw, node: CallExpr, arg_pairs: l
             gen._rt_into(_slot, 'mojo_list_get_str', [_lst, _idx64])
         elif gimple_ctypes.TypeLattice.is_double(_ptype):
             gen._rt_into(_slot, 'mojo_list_get_double', [_lst, _idx64])
+        elif _boxed_slot:
+            gen._rt_into(_slot, 'mojo_list_get_boxed_tagged', [_lst, _idx64])
         else:
             _raw = gen._rt_call('int64_t', 'mojo_list_get_int', [_lst, _idx64])
             build.assign(gen, _slot,
@@ -14522,6 +14563,7 @@ def _bind_spread_vararg_call(gen, fname, fname_raw, node: CallExpr, arg_pairs: l
         _len2 = gen._rt_call('int64_t', 'mojo_list_len', [_lst])
         _start = gen._cast('int64_t', f"{_n_fixed}")
         _rest = gen._rt_call('MojoList *', 'mojo_list_slice', [_lst, _start, _len2])
+        _mark_prepacked_varargs(gen, _rest)
         _trailing.append(('MojoList *', _rest))
         # Keyword-only parameters between `*args` and `**kwargs`: a `**` mapping
         # supplies each one by name (when it has that key), else its recorded
