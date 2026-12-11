@@ -68,12 +68,41 @@ Depends on: `-part5-part1` .. `-part5-part6`, plus the two siblings — the
 builtin `type(x)` shape and the attribute assignment target — which the
 second round below fixed (their docs are deleted with their named tests).
 
+## Status (2026-12-11, fourth round): aclose landed; module now refuses at `inner` (one named wall)
+
+Landed on this branch:
+
+- **`aclose` wall** (the `await self.<method>(...)` receiver wall; its doc was deleted in this commit):
+  the await arm's receiver typing did not pass the owning struct, so a bare
+  `self` typed None and `await self.__aexit__(...)` fell to an ambiguous
+  unqualified lookup (two classes define `__aexit__`). Fixed in
+  `cpp_core.py`'s method-await arm (`self_struct_ctype` from
+  `_cpp_gen_self_struct`). Test: `test_regress_codegen_contextlib_aclose_self_await.py`
+  (4/4; fails before). Note: the doc named `_AsyncGeneratorContextManager` as
+  the owner; the `aclose` at contextlib line 703 is `AsyncExitStack.aclose`.
+- **`async with` untyped manager** (new doc
+  `bugs/CODEGEN_async_with_manager_exit_dispatch_by_dict_order.md`): the
+  `async with` lowering picked `__aenter__`/`__aexit__` by dict order when the
+  manager's type was unknown, which compiled `inner` to a silently wrong exit
+  (`AbstractAsyncContextManager.__aexit__`). The `aclose` fix exposed it. Now it
+  is refused (same unique-or-refuse rule as an untyped receiver). Test:
+  `test_regress_codegen_async_with_untyped_manager_refuses.py` (fails before).
+
+Measured in the integration-equivalent tree (master + this branch's patch):
+`test_regress_codegen_contextlib_part5_module_compiles.py` now FAILS with a
+single named wall: `inner` — `async with self._recreate_cm():` on an untyped
+manager. That is the remaining done-when blocker for THIS parent. It is the
+new doc's job (true dispatch by runtime class), not a reason to weaken this
+test. `test_gimple_async_runner.py` 40/40 in the worktree.
+
+Done-when is NOT met. This doc stays open.
+
 ## Status (2026-12-11, third round): sys.exception() landed; one wall left
 
-The `sys.exception()` wall is lowered (see `CODEGEN_sys_exception_in_coroutine_invalid_cpp.md`).
+The `sys.exception()` wall is lowered (commit 7b812c422; its doc was deleted with that fix).
 Measured in the integration tree (master + branch commits + that patch), the module compile
 now refuses only `aclose`: `await self.__aexit__(None, None, None)`, a method-await whose
-receiver resolution misses. Filed as `bugs/CODEGEN_contextlib_aclose_self_method_await.md`.
+receiver resolution misses. Filed as the `aclose` self-method-await wall (since fixed, see the fourth-round Status above).
 This branch's own commit `94e3be295` is NOT on master yet; the module test needs it plus master.
 Done-when is still open until that doc lands.
 
@@ -128,7 +157,7 @@ sync helper `_fix_exception_context(new_exc, old_exc)` captures `frame_exc`.
 generic member-call fallback emits `(int64_t)0.exception()` (invalid C++), and
 the untyped result is what makes the capturing helper unregisterable. Both
 halves are measured, with the capture-typing proof, in
-`bugs/CODEGEN_sys_exception_in_coroutine_invalid_cpp.md` — which also carries
+the `sys.exception()` invalid-C++ doc (deleted with its fix, commit 7b812c422) — which also carries
 the exact next step (model `sys.exception()` as the current handler's word,
 `None`/0 outside a handler, and type the target `int64_t`).
 

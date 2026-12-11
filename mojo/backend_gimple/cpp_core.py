@@ -8603,9 +8603,17 @@ def _cpx_await_expr(gen, e) -> Ex:
     # (exprtypes._async_quick_eligible's MemberExpr arm).
     if (isinstance(target, gimple_ctypes.CallExpr)
             and isinstance(target.func, gimple_ctypes.MemberExpr)):
+        # `self` is declared as the coroutine's int64_t word, so the
+        # receiver's struct comes from the unit's own owning struct
+        # (`_cpp_gen_self_struct`, set by _gen_cpp_async_unit for a method).
+        # Without it a bare `self` types as None and two classes that each
+        # define the method make the unqualified lookup ambiguous (contextlib
+        # AsyncExitStack.aclose -> `await self.__aexit__(...)`).
         _m_recv_ct = gimple_exprtypes._infer_simple_expr_ctype(
             target.func.obj, gen._cpp_declared, getattr(gen, '_cpp_gen_self_fields', None),
-            gen._async_api, known_structs=frozenset(gen.struct_field_types.keys()))
+            gen._async_api, known_structs=frozenset(gen.struct_field_types.keys()),
+            self_struct_ctype=(f"{gen._cpp_gen_self_struct} *"
+                               if getattr(gen, '_cpp_gen_self_struct', None) else None))
         _m_api = gimple_exprtypes.resolve_async_method_api(
             getattr(gen, '_async_api', {}) or {}, target.func.member, _m_recv_ct)
         if _m_api is not None:
@@ -11986,17 +11994,18 @@ def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
     else:
         aenter_api = _find_async(["__aenter__"])
         aexit_api = _find_async(["__aexit__"])
-    # Also try scanning by method name in any registered async api.
+    # An untyped manager (no struct_name) resolves only when exactly one
+    # registered method unit carries the name -- the same rule
+    # exprtypes.resolve_async_method_api applies to an untyped receiver.
+    # Several owners is a refusal, never a pick: the previous first-in-dict-
+    # order scan dispatched contextlib's AsyncContextDecorator `async with`
+    # to AbstractAsyncContextManager.__aexit__ while the runtime manager is
+    # _AsyncGeneratorContextManager (silent wrong dispatch; see
+    # bugs/CODEGEN_async_with_manager_exit_dispatch_by_dict_order.md).
     if aenter_api is None:
-        for nm, api in async_api.items():
-            if nm.endswith('__aenter__') or nm == '__aenter__':
-                aenter_api = api
-                break
+        aenter_api = gimple_exprtypes.resolve_async_method_api(async_api, '__aenter__', None)
     if aexit_api is None:
-        for nm, api in async_api.items():
-            if nm.endswith('__aexit__') or nm == '__aexit__':
-                aexit_api = api
-                break
+        aexit_api = gimple_exprtypes.resolve_async_method_api(async_api, '__aexit__', None)
     if aenter_api is None or aexit_api is None:
         raise gimple_exprtypes._UnsupportedAsyncShape(
             "`async with` requires compiled async __aenter__/__aexit__ methods")
