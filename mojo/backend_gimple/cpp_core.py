@@ -54,6 +54,7 @@ import mojo.backend_gimple.emit_exprs as gex
 from mojo.middle.module_shared import (
     module_qualifier, builtin_module_constant, builtin_module_constant_names)
 from mojo.middle.funcs_shared import generator_home_spellings
+from mojo.middle.calls_shared import is_sys_audit_call
 
 # Sentinel for "this dict has no such key", so a caller can tell a key
 # that is ABSENT from one whose value happens to be falsy. Used by
@@ -5214,6 +5215,12 @@ def _cpx_call_member(gen, e) -> Ex:
     # own value and is left to the generic path.
     if (isinstance(e.func.obj, gimple_ctypes.IdentExpr) and e.func.obj.name == 'sys'
             and not (gen._cpp_declared and 'sys' in gen._cpp_declared)):
+        # `sys.audit(event, *args)`: the same no-op the ordinary path lowers
+        # (calls_shared.is_sys_audit_call owns the rule). Arguments are
+        # evaluated for their side effects, then the call yields 0.
+        if is_sys_audit_call(e.func, sys_bound=True) and not e.kwargs:
+            _parts = [f"(void)({gen._cpp_expr(x)})" for x in e.args]
+            return ex_text('(' + ', '.join(_parts + ['(int64_t)0']) + ')')
         if e.func.member == 'exception' and not e.args and not e.kwargs:
             return _cpp_sys_exception_word(gen)
         raise gimple_exprtypes._UnsupportedGeneratorShape(
