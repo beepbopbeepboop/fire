@@ -3,8 +3,9 @@
 Found 2026-12-11 while fixing the missing-required-argument-under-`**dict`
 defect for free-function calls (`test_dict_spread_missing_required.py`); the
 method-call path does not go through that binder at all, and misbinds even
-the present case. (The plain free-function call shape is the separate doc
-`CODEGEN_plain_call_missing_required_arg_silently_zero`.)
+the present case. (The plain free-function call shape — `f()` against `def f(a)` — was the
+separate bug the 2026-12-11 `_direct_call_binding_message` fix closed, pinned
+by `test_plain_call_missing_required.py`.)
 
 Repro (present case — the dict DOES carry `a`):
 

@@ -3100,9 +3100,51 @@ class MojoFunction:
                         raise TypeError(
                             f"{self.name}() missing 1 required keyword-only "
                             f"argument: '{param}'")
+                    # CPython names EVERY required positional the call left
+                    # out, not just the first one the binder reached: `f()`
+                    # against `def f(a, b)` is "missing 2 required positional
+                    # arguments: 'a' and 'b'". `param` is the first such
+                    # parameter (earlier ones would have raised already); the
+                    # rest are the later positional parameters before any
+                    # `*`, with no keyword and no default. Plain loops, per
+                    # the self-hosted note above.
+                    _miss_pos = [param]
+                    _past_param = False
+                    for _mp in self.params:
+                        if _mp == param:
+                            _past_param = True
+                            continue
+                        if not _past_param:
+                            continue
+                        if _mp.startswith('*'):
+                            break
+                        _mp_kw = False
+                        for _kon in _kwonly_names:
+                            if _kon == _mp:
+                                _mp_kw = True
+                                break
+                        if _mp_kw or _mp in kwargs:
+                            continue
+                        _mp_dflt = False
+                        if _pdl is not None:
+                            for _k, _v in _pdl:
+                                if _k == _mp:
+                                    _mp_dflt = True
+                                    break
+                        if not _mp_dflt:
+                            _miss_pos.append(_mp)
+                    if len(_miss_pos) == 1:
+                        raise TypeError(
+                            f"{self.name}() missing 1 required positional "
+                            f"argument: '{param}'")
+                    _quoted = [f"'{_n}'" for _n in _miss_pos]
+                    if len(_quoted) == 2:
+                        _listed = _quoted[0] + ' and ' + _quoted[1]
+                    else:
+                        _listed = ', '.join(_quoted[:-1]) + ', and ' + _quoted[-1]
                     raise TypeError(
-                        f"{self.name}() missing 1 required positional "
-                        f"argument: '{param}'")
+                        f"{self.name}() missing {len(_miss_pos)} required "
+                        f"positional arguments: {_listed}")
         # Surplus positionals with no `*rest` to absorb them: CPython raises
         # here, and a keyword-only parameter is exactly what makes them
         # surplus (`def area(*, width, height=1)` called as `area(3, 4)`).
