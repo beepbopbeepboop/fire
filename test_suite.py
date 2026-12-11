@@ -4739,6 +4739,12 @@ UNREGISTERED = {
     'test_match_class_pattern_kind.py': _STANDALONE_TEST_REASON,
     'test_match_class_pattern_positional.py': _STANDALONE_TEST_REASON,
     'test_path_word_runtime.py': _STANDALONE_TEST_REASON,
+    # The NVIDIA PTX end-to-end acceptance (GPU offload validation, part 4).
+    # Half 1 (sidecar/launcher agreement) runs anywhere in one in-process C
+    # generation; half 2 (build, run, reference output, dispatch count) skips
+    # with the missing facts named unless a CUDA toolkit and device exist.
+    # Run directly, through `tools/memslot.py --gb 8`.
+    'test_gpu_offload_validation_nvidia_ptx_endtoend.py': _STANDALONE_TEST_REASON,
     'test_perf_dumpfull_parallel.py': _STANDALONE_TEST_REASON,
     'test_perf_self_assign_scan.py': _STANDALONE_TEST_REASON,
     'test_runtime_alloc_census.py': _STANDALONE_TEST_REASON,
