@@ -2950,6 +2950,27 @@ def forwarded_param_names(gen, func, boxed_map: dict = None) -> set:
     return out - _bad
 
 
+def kwonly_param_names(fd) -> set:
+    """The KEYWORD-ONLY parameter names of a `FunctionDef` (or method node).
+
+    `def f(w, *, h=1)` AND every parameter after a `*args` (`def g(*parts,
+    sep=" ")`) are keyword-only in Python, while the parser's own `kwonly` list
+    records only the bare-star spelling. Free functions and methods both
+    register their set with this, so the two tables cannot disagree."""
+    _kw_set = set()
+    for _kn in (getattr(fd, 'kwonly', None) or []):
+        _kw_set.add(_as_str(_kn))
+    _after_star = False
+    for _kpn, _kpt in (fd.params or []):
+        _kpn_s = _as_str(_kpn)
+        if _kpn_s.startswith('*'):
+            _after_star = True
+            continue
+        if _after_star:
+            _kw_set.add(_kpn_s)
+    return _kw_set
+
+
 def param_boxed_names(gen, func, func_key: str = None,
                      include_forwarded: bool = True) -> set:
     """The parameter names of `func` that need the tagged word: an
