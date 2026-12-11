@@ -8943,8 +8943,11 @@ class Interpreter:
     def _resolve_from_import_name(self, mod, module, name):
         """Fetch one `from module import name` binding from `mod`."""
         _missing = object()
-        value = getattr(mod, name, _missing)
-        if value is _missing:
+        # One-element holder, not a rebound `value`: the host module object and the
+        # `_AutoStubValue` stub are different kinds of value, and the self-host
+        # build refuses one name holding both.
+        _vh = [getattr(mod, name, _missing)]
+        if _vh[0] is _missing:
             # `from package import submodule`: a submodule of a package is
             # not necessarily set as an attribute of the package until it
             # has been imported (e.g. Python 3.15's `profiling` exposes
@@ -8957,19 +8960,19 @@ class Interpreter:
             base = getattr(mod, '__name__', None) or (module if not module.startswith('.') else None)
             if base:
                 try:
-                    value = importlib.import_module(f"{base}.{name}")
+                    _vh[0] = importlib.import_module(f"{base}.{name}")
                 except Exception:
-                    value = _AutoStubValue(_AUTO_STUB_VALUE)
+                    _vh[0] = _AutoStubValue(_AUTO_STUB_VALUE)
             else:
-                value = _AutoStubValue(_AUTO_STUB_VALUE)
-        elif value is None:
+                _vh[0] = _AutoStubValue(_AUTO_STUB_VALUE)
+        elif _vh[0] is None:
             # Keep the historical fallback: `getattr(mod, name, None)`
             # previously collapsed "missing" and "present but None" into a
             # stub. Preserve that for present-but-None to avoid changing
             # unrelated behavior; the missing case above now resolves
             # package submodules before stubbing.
-            value = _AutoStubValue(_AUTO_STUB_VALUE)
-        return value
+            _vh[0] = _AutoStubValue(_AUTO_STUB_VALUE)
+        return _vh[0]
 
     def execute_FromImportStmt(self, node):
         """Execute `from mod import a, b as c` / `from mod import *`."""
