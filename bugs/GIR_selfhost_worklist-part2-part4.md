@@ -80,5 +80,5 @@ the integrator's, exactly as for `test_selfhost.py`.
 - The parent doc's note "keep the fix scoped to `lower_call_args`" predates this dispatch
   measurement; for the `**` family the scope is this binder plus the `_kwp` read it falls to.
 - Do not fix `**d` with an unknown key in the same change: CPython raises `TypeError` there and the
-  binder currently drops the key (both engines, measured), but that is a separate defect with its
-  own doc: `bugs/CODEGEN_dict_spread_unexpected_key_silently_dropped.md`.
+  binder currently drops the key (both engines, measured), but that is a separate defect: an unexpected
+  keyword silently dropped under `**d` (fixed 2026-12-10, `test_dict_spread_unexpected_key.py`).

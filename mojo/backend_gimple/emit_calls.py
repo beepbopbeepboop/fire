@@ -614,13 +614,21 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
         bound[kwslot] = ('MojoDict *', _kwdict)
         kw_pairs = {}
     else:
-        # No **kwargs slot: remaining spread keys / extra kwargs would be TypeError
-        # in Python. We can't easily detect unconsumed keys at compile time except
-        # by runtime check, but for correctness prefer to at least not miscompile;
-        # a conservative refusal would be safer, yet common case has all keys consumed.
-        # We'll leave _dvar possibly non-empty; ignore extras for now? Better refuse? 
-        # To avoid breaking, we only refuse if there were explicit extra kwargs (done above).
-        pass
+        # No **kwargs slot: every parameter has now been popped from _dvar, so a
+        # key still in it names no parameter. CPython raises TypeError here
+        # (`f(**{"a": 1, "zz": 2})`); the check is a runtime one because the
+        # keys are only known when the dict is. Explicit extra keywords were
+        # already refused at compile time above.
+        _left = gen._rt_call('int64_t', 'mojo_dict_len', [f"{_dvar}"])
+        _has_left = gen._cmp(_left, '!=', gen._new_val('int64_t', '0'))
+        _bb_u = gen._new_bb()
+        _bb_done = gen._new_bb()
+        gen._cond_goto(_has_left, _bb_u, _bb_done)
+        gen._emit_label(_bb_u)
+        _fname_lit = gen._intern_string(gimple_ctypes._c_escape(fname_raw))
+        gen._emit_call('void', '', 'mojo_raise_unexpected_keyword',
+                       [('char *', _fname_lit), ('MojoDict *', _dvar)])
+        gen._emit_label(_bb_done)
 
     # Any still-unbound slots: use default/null.
     for _i in range(nparams):

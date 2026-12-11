@@ -3081,6 +3081,25 @@ class MojoFunction:
             raise TypeError(
                 f"{self.name}() takes {_pos_i} positional argument"
                 f"{'' if _pos_i == 1 else 's'} but {len(args)} were given")
+        # Every keyword must bind exactly once. A keyword that names a
+        # parameter a positional already filled is CPython's "multiple values"
+        # error (it used to fall through into `**kw` or vanish); a keyword
+        # that names no parameter is "unexpected" unless there is a `**kw`
+        # slot to collect it. Both used to be dropped without a word, so
+        # `f(a=1, zz=2)` ran as `f(a=1)`. Same wording as the compiled path.
+        for _kk in kwargs:
+            if _kk in _consumed_kw:
+                continue
+            _named = False
+            for _pn in self.params:
+                if _pn == _kk and not _pn.startswith('*'):
+                    _named = True
+            if _named:
+                raise TypeError(
+                    f"{self.name}() got multiple values for argument '{_kk}'")
+            if not _var_kw_name:
+                raise TypeError(
+                    f"{self.name}() got an unexpected keyword argument '{_kk}'")
         # Leftover positionals -> `*rest`; leftover keywords -> `**kw`. Built
         # with plain loops rather than a slice/comprehension: this file is
         # itself self-hosted, and plain loops are what that compiler lowers
