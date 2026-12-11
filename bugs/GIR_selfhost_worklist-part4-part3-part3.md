@@ -160,3 +160,47 @@ Branches after the reading:
 Next worker, starting from master (not from this branch): run the build and the three-literal
 probe above under the integrator's budget, record the three strings here before and after,
 and apply the branch that matches. Part 2 is the reference-path test to land with it.
+
+## Status (2026-12-11, worker bug-gir-selfhost-worklist-part4-part3-pa-5) — planning round, master read
+
+No code changed. Still no measurement: the build is ~10 GB, over the 8 GB light-worker cap,
+and this branch cannot be rebuilt usefully because it lacks part 1 (rebasing is not allowed
+for a worker). Two new readings from master (`8e6c69040`) narrow the next round:
+
+- **The `None` arm is already boxing-safe on master.** `is_none_literal_expr`
+  (`mojo/middle/exprtypes.py:1013`) tests `isinstance(e, NoneLiteral) or (isinstance(e, IdentExpr)
+  and TypeLattice.is_none_type(_as_str(e.name)))`. The leading hypothesis (unwrapped `e.name`)
+  describes the pre-part-1 code, so `[None]` -> `'i'` on master would need a cause other than
+  the name test: most likely the `'n'` arm is fine and the wrong byte comes from the
+  `_literal_slot_kinds` loop or the `et` path, which the measurement must confirm.
+- **The bool arm has two unguarded spots.** In `is_python_bool_expr` (`exprtypes.py` ~1075+):
+  (a) `isinstance(node, BoolLiteral)` is a bare node-class test, the only arm of the predicate
+  for a `[True]` literal, and it is the one that would fail if boxed literals are not the
+  `BoolLiteral` class in the compiled compiler; (b) `node.name in getattr(gen, '_bool_valued', ())`
+  uses the raw name while the adjacent `bool_param_in_scope` / `bool_default_param_in_scope` /
+  `_imported_global_bool` lines use `_as_str(node.name)`. (b) is not on the `[True]` literal path,
+  but it is the same boxed-name defect class and should be fixed in the same predicate if the
+  measurement shows boxed names reach it.
+
+### Decision table (unchanged from pa-4, plus the two spots above)
+
+Read `mojo_list_set_kinds` for `[None]`, `[True]`, `[1, "two", None, True]` on a master build:
+
+1. `[None]` = `n` and `[True]` = `b`, composite wrong: fault is slot order in the
+   `_literal_slot_kinds` loop. Fix there; no predicate change.
+2. `[None]` = `i`: the `'n'` arm answered False. Re-measure with `[None]` alone and read the
+   `el` node class in lldb (`SELFHOST_PROBE_DEBUG=1` build). Fix the detection, not the table.
+3. `[True]` = `i`: `is_python_bool_expr` answered False. If `type(el)` is not `BoolLiteral` in the
+   compiled compiler, the fix is a name/shape check on the boxing-safe helper, in `exprtypes.py`.
+   Also apply the `_as_str` fix to the `_bool_valued` line (b) above when the same boxed node is
+   reached.
+4. Tables (`_LITERAL_SLOT_KIND_LONG`, `_STRUCT_KIND_BYTE`): only if the runtime row cannot carry
+   the shape. Not on the list-literal path.
+
+### Precondition for the next round
+
+Start from master, not from `work/bug-gir-selfhost-worklist-part4-part3-pa-*` (both lack part 1 and
+part 2's pin). The Done-when test needs `SELFHOST_OUT`, so it cannot be this worker's quick test;
+the controller should either accept it as the integrator's self-host check, or re-split the detection
+change into a reference-path test (boxed-name `IdentExpr('None')` and `BoolLiteral` through
+`_list_literal_slot_kind` and `is_python_bool_expr`) that runs without a build.
