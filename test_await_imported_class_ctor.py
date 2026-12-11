@@ -1,9 +1,10 @@
 """Constructing an IMPORTED stdlib class inside a compiled coroutine body
 (MOJO_CORO=cpp), and awaiting its async methods across the module boundary.
 
-The residual of bugs/hard/CODEGEN_contextlib_exit_wrapper_captured_callback.md
-(resolved by the contextlib host shim in runtime/host_shims/contextlib.mojo,
-registered in module_loader.py's `_HOST_SHIM_SOURCES`): a coroutine that does
+The residual of the contextlib exit-wrapper bug (a coroutine awaiting a
+CAPTURED callable, resolved by the contextlib host shim in
+runtime/host_shims/contextlib.mojo, registered in module_loader.py's
+`_HOST_SHIM_SOURCES`): a coroutine that does
 `AsyncExitStack()` with `AsyncExitStack` imported from `contextlib` used to be
 refused with
 

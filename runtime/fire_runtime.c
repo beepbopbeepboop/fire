@@ -27735,6 +27735,37 @@ int64_t mojo_getattr_default(void *obj, char *attr, int64_t dflt)
     int64_t r = _getattr_any_lookup(obj, attr, &found);
     return found ? r : dflt;
 }
+/* Struct reflection across modules, WRITE side. Every translation unit
+ * registers its own `_mojo_try_setattr` (the tag table over THAT unit's
+ * structs) exactly as it registers `_mojo_dispatch_getattr` for reads;
+ * `mojo_setattr_any` asks them in turn and, when no unit knows the object's
+ * runtime type, falls back to `mojo_setattr`'s per-object dynamic-attribute
+ * table. The in-unit `_mojo_dispatch_setattr` the ordinary GIMPLE path calls
+ * is the same dispatch for a caller in the same translation unit; this is the
+ * entry point for the companion `.cpp` unit, which cannot see that `static`.
+ * Without it, an `obj.attr = val` in a compiled coroutine had no lowering at
+ * all (the whole coroutine was refused), and routing it to bare
+ * `mojo_setattr` would have put the `__DATA` side table record beside the
+ * real C field, silently losing the write for any receiver laid out as a
+ * registered struct. */
+static int (** _setattr_dispatchers)(void *, char *, int64_t) = 0;
+static int _n_setattr_dispatchers = 0, _cap_setattr_dispatchers = 0;
+void mojo_register_setattr_dispatch(int (*fn)(void *, char *, int64_t))
+{
+    for (int i = 0; i < _n_setattr_dispatchers; i++) if (_setattr_dispatchers[i] == fn) return;
+    if (_n_setattr_dispatchers == _cap_setattr_dispatchers) {
+        _cap_setattr_dispatchers = _cap_setattr_dispatchers ? _cap_setattr_dispatchers * 2 : 64;
+        _setattr_dispatchers = (int (**)(void *, char *, int64_t))realloc(
+            (void *)_setattr_dispatchers, (size_t)_cap_setattr_dispatchers * sizeof *_setattr_dispatchers);
+    }
+    _setattr_dispatchers[_n_setattr_dispatchers++] = fn;
+}
+void mojo_setattr_any(void *obj, char *attr, int64_t val)
+{
+    for (int i = 0; i < _n_setattr_dispatchers; i++)
+        if (_setattr_dispatchers[i](obj, attr, val)) return;
+    mojo_setattr(obj, attr, val);
+}
 
 /* ── Instances of compiled classes inside the GENERIC comparison paths ─────
  *

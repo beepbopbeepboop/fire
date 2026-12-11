@@ -3554,8 +3554,15 @@ def _emit_reflection_dispatch(self, parts):
         tag_cases_get = "\n".join(
             f'  if (_tag == {_struct_type_id(sn)}) return _mojo_getattr_{sn}(({sn} *)obj, attr);'
             for sn in _getattr_emitted)
+        # The WRITE cases say "handled" (return 1) rather than returning
+        # void: `_mojo_try_setattr` below is registered with the runtime
+        # (`mojo_register_setattr_dispatch`) so a companion `.cpp` unit's
+        # `obj.attr = val` can ask THIS unit's tag table through
+        # `mojo_setattr_any`, and a chain of units needs to know when one of
+        # them answered. The in-unit `_mojo_dispatch_setattr` wrapper keeps
+        # the void shape every ordinary GIMPLE call site already uses.
         tag_cases_set = "\n".join(
-            f'  if (_tag == {_struct_type_id(sn)}) {{ _mojo_setattr_{sn}(({sn} *)obj, attr, val); return; }}'
+            f'  if (_tag == {_struct_type_id(sn)}) {{ _mojo_setattr_{sn}(({sn} *)obj, attr, val); return 1; }}'
             for sn in _getattr_emitted)
         tag_cases_fields = "\n".join(
             f'  if (_tag == {_struct_type_id(sn)}) return _mojo_fieldnames_{sn}();'
@@ -3589,10 +3596,14 @@ def _emit_reflection_dispatch(self, parts):
             + f"{tag_cases_get}\n"
             + ("  return mojo_obj_getattr(obj, attr);\n"
                "}\n"
-               "static void _mojo_dispatch_setattr (void *obj, char *attr, int64_t val) {\n"
+               "static int _mojo_try_setattr (void *obj, char *attr, int64_t val) {\n"
                "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n")
             + f"{tag_cases_set}\n"
-            + ("  mojo_setattr(obj, attr, val);\n"
+            + ("  return 0;\n"
+               "}\n"
+               "static void _mojo_dispatch_setattr (void *obj, char *attr, int64_t val) {\n"
+               "  if (_mojo_try_setattr(obj, attr, val)) return;\n"
+               "  mojo_setattr(obj, attr, val);\n"
                "}\n"
                "static MojoList * _mojo_dispatch_fields (void *obj) {\n"
                "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n")
@@ -3603,6 +3614,7 @@ def _emit_reflection_dispatch(self, parts):
             + (f"void {_gr_sym} (void) __attribute__((constructor, used));\n"
                f"void {_gr_sym} (void) {{\n"
                "  mojo_register_getattr_dispatch(_mojo_dispatch_getattr);\n"
+               "  mojo_register_setattr_dispatch(_mojo_try_setattr);\n"
                "}\n")
             + ("static int _mojo_dispatch_is_dataclass (void *obj) {\n"
                "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n")

@@ -1825,6 +1825,13 @@ void        mojo_dict_set_int(MojoDict *d, char *key, int64_t v);
 int64_t mojo_gen_call_with(void *start, MojoList *pre, MojoList *a, MojoDict *kw);
 /* run-time class attributes (see the definitions): a class is its type tag */
 void    mojo_register_getattr_dispatch(int64_t (*fn)(void *, char *));
+/* The WRITE side of the same cross-module struct reflection: `fn(obj, attr,
+ * val)` returns 1 when it knew the object's runtime type and stored the field
+ * (or its dynamic attribute), 0 when it did not. */
+void    mojo_register_setattr_dispatch(int (*fn)(void *, char *, int64_t));
+/* `obj.attr = val` on a word whose class no single unit names: every module's
+ * registered setter in turn, then `mojo_setattr`'s per-object table. */
+void    mojo_setattr_any(void *obj, char *attr, int64_t val);
 /* struct repr across modules: `fn(word)` is the struct's repr text, or NULL for a word whose type tag it does not know */
 void    mojo_register_struct_repr(char *(*fn)(int64_t));
 /* struct str across modules: the `str()` twin of the above, asked by `_mojo_dispatch_str` */
