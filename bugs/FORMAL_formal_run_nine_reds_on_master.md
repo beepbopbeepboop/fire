@@ -37,7 +37,9 @@ by any one worker's branch.
    `field_refuse_a_store_through_a_call_result`. The needles are about a
    `CallExpr` callee; the actual sentence is the struct-declaration one
    ("constructor whose declaration THIS IMAGE can see"), the same refusal
-   family as `bugs/FORMAL_value_model_call_result_field_access_refused.md`.
+   family as the `make(41).n` field read off a call result (fixed in
+   `formal/build.py::_rewrite_self_fields`, which read the call's field path
+   as `...n` and never matched it).
 
 ## Next step
 

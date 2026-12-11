@@ -100,7 +100,6 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/FORMAL_value_model_call_result_field_access_refused.md` | **unclaimed** | formal-value-model: `make(41).n` refused as a constructor whose declaration the image cannot see |
 | `bugs/FORMAL_value_model_comprehension_container_elements_refused.md` | **unclaimed** | formal-value-model: a 3-element comprehension of container elements is refused for the frame budget |
 
 ### `formal/x86_64_endtoend_test` — 2 documents, 0 claimed
