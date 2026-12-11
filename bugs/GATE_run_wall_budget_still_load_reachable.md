@@ -378,6 +378,31 @@ Next step, unchanged: the tree-wide pin still waits on the claimed `gimple*` /
 `formal-os` / `formal-admitted` / `formal-optional` files. The largest unclaimed
 rows left are the 2s and 1s in the `--census --run-budget` list.
 
+### Eleventh round (2026-12-10): `test_star_reexport_resolution.py` (suite `reg-star-reexport-resolution`)
+
+Landed:
+
+* `test_star_reexport_resolution.py`: its 2 run sites (the CPython oracle in
+  `_cpython_stdout`, and the built image in `_build_and_run`) now go through
+  `exec_budget.run_captured` at the default `RUN_CPU_BUDGET_S`. Its gcc
+  compiles and link keep `COMPILE_TIMEOUT_S`. The `RUN_TIMEOUT_S` import is
+  gone.
+* Pin `test_every_run_is_cpu_bounded`, run by `__main__` ahead of the test and
+  collected by pytest. HEAD's file: `wall_timeout_lines` returns `[49, 74]`
+  (FAIL). This tree: `[]` (PASS).
+
+Measured (quick, `memslot --gb 8`): `python3 test_star_reexport_resolution.py`
+PASS, peak 0.3 GB. The fixture is a two-module star re-export and the image
+runs in milliseconds, so the 10 CPU-second bound is well over 100x its healthy
+cost, as the other converted suites' sizing argues.
+
+Census after this round: **326 run-budget sites in 154 files** (was 328 in 155).
+
+Next step, unchanged: the unclaimed 2-site files (`test_string_literal_lexing.py`,
+`test_selfhost_cycle_sibling_call.py`), then the 1s. `test_selfhost.py` and
+`tools/pydiff.py` are in claimed gate lanes (`selfhost`, `pydiff-ratchet`) and
+were left alone.
+
 ## Done when
 
 The pin in `test_gimple_async_runner.py` generalises: a tree-wide version of
