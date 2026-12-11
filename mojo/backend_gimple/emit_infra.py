@@ -9659,7 +9659,7 @@ def _apply_fstring_spec(gen, part_val: str, spec: str) -> str:
                            [('char *', part_val), ('int64_t', str(width)), ('char *', f'"{fill}"')])
 
 
-def _subst_in_value(gen, v, mapping: dict):
+def _subst_in_value(gen, v, mapping: dict) -> int:
     # One-element holder: the result is a list, a tuple, a node, or `v` itself, which no
     # single C type holds; reading it back from the holder makes the return an untyped word.
     _h = [v]

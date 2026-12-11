@@ -9247,7 +9247,7 @@ def _elem_is_struct_ctype(ctype: str) -> bool:
     return not gimple_ctypes.TypeLattice.is_void(ctype)
 
 
-def _pointer_element_address(gen, node, ot, ov):
+def _pointer_element_address(gen, node, ot, ov) -> tuple:
     """`_pointer_element_address_at` for the element designator with no explicit index word.
     A separate fixed-arity function, not a `idx_val=None` default: the compiled compiler's
     module-attribute call does not pad defaults, so a short call declared a second, conflicting
@@ -9255,7 +9255,7 @@ def _pointer_element_address(gen, node, ot, ov):
     return _pointer_element_address_at(gen, node, ot, ov, 0, 0)
 
 
-def _pointer_element_address_at(gen, node, ot, ov, idx_val, has_idx: int):
+def _pointer_element_address_at(gen, node, ot, ov, idx_val, has_idx: int) -> tuple:
     """`(ptr_ctype, addr, elem_ctype)` for the element designator `p[i]` /
     `p[unsafe_offset=i]` / `p[]` on a POINTER, else None.
 
