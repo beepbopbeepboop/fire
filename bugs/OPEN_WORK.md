@@ -56,7 +56,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 | `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head.md` | **unclaimed** | `test_formal_eval_eq_mojo_bridge.py` is red on head (5 failures) |
 | `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md` | **unclaimed** | FORMAL_eval_eq_mojo_bridge_red_on_head-part2: Compositional universal walk over the block sequence in `_gen_universal_e2e_cfg` |
 | `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1.md` | **unclaimed** | nested-walk frame carries are inline frame-step simps; name them per block (part 1 of 3) |
-| `bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2.md` | **unclaimed** | the ret block's x30 frame carry is a named window lemma, not an inline simp (part 2 of 3 of the frame-carry split) |
+| `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2.md` | **unclaimed** | the ret block's x30 frame carry is a named window lemma, not an inline simp (part 2 of 3 of the frame-carry split) |
 | `bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3.md` | **unclaimed** | the nested-merge arm frame carries are named, and the unused `_mem_frame` lemmas are cited or removed (part 3 of 3 of the frame-carry split) |
 
 ### `formal/bridge_proof` — 2 documents, 0 claimed

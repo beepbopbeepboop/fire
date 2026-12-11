@@ -59,3 +59,4 @@ deleted in the same commit, as for any bug.
 | `FORMAL_x86_endtoend_list_literal_index_free_variables-part1.md` | see doc | workers |
 | `GIR_selfhost_worklist-part4-part3.md` | see doc | workers |
 | `FORMAL_elf_runtime_not_built-part4-part2.md` | see doc | workers |
+| `FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2.md` | see doc | workers |
