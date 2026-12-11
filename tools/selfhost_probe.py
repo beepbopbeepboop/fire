@@ -28,6 +28,11 @@ the verdict say which run was the runaway.
 
 Program sets: `corpus` is tools/selfhost_programs/*.mojo (small programs, one defect class each);
 `pydiff:N` is the first N programs of tools/pydiff_ok.txt.
+
+Each probe's verdict is `identical` (both wrote the same `.ci`), `refused` (the
+reference declined to make a single `.ci` and the binary declined with the same
+sentence and exit code — agreement, not a divergence; see `classify`), or
+`DIFFERENT`. Only the last counts against the run.
 """
 import difflib
 import os
@@ -140,6 +145,37 @@ def expand(files: list) -> list:
     return out
 
 
+REFUSAL = 'cannot compile this program to a single .ci'
+
+
+def classify(ref_rc: int, ref_out: str, ref_has_ci: bool,
+             got_rc: int, got_out: str, got_has_ci: bool, diff: list) -> str:
+    """One probe's verdict: 'identical', 'refused', or 'DIFFERENT'.
+
+    'refused' is the second honest answer, not a divergence. Some programs in
+    the durable sets are ones the REFERENCE declines to turn into a single
+    `.ci`: a generator whose definitions live in the companion `.cpp` the
+    one-string entry point cannot return makes it exit 1 saying "cannot
+    compile this program to a single .ci: ...". The binary answering the same
+    way — exit 1, that same sentence, no artifact — is the binary being RIGHT.
+    It used to be reported as DIFFERENT because the only test was `rc == 0`,
+    and that is how `params/41` was triaged as a self-host crash and filed as
+    a worklist bug whose subject refuses exactly like the reference.
+
+    Agreement has to be semantic, because a crash can look like a non-zero
+    exit: the runtime's signal handler prints `BACKTRACE signal=` and exits
+    `128 + sig`, so a crash is excluded on its exit code AND on that line.
+    Anything either side wrote to a `.ci` is an artifact, not a refusal.
+    """
+    if not diff and ref_rc == 0 and got_rc == 0:
+        return 'identical'
+    if (ref_rc == 1 and got_rc == 1 and not ref_has_ci and not got_has_ci
+            and REFUSAL in ref_out and REFUSAL in got_out
+            and 'BACKTRACE signal=' not in got_out):
+        return 'refused'
+    return 'DIFFERENT'
+
+
 def probe(out_dir: str, files: list) -> int:
     files = expand(files)
     exe = os.path.join(out_dir, 'mojo_selfhost')
@@ -151,14 +187,24 @@ def probe(out_dir: str, files: list) -> int:
         src = os.path.join(work, name + '.mojo')
         if os.path.abspath(f) != os.path.abspath(src):    # already in the work dir: re-probe in place
             shutil.copy(f, src)
-        subprocess.run([sys.executable, os.path.join(ROOT, 'fire.py'), '--dump-full', src],
-                       cwd=work, capture_output=True, text=True)
         ref_path = os.path.join(work, name + '.ci')
-        ref = open(ref_path, encoding='utf8', errors='replace').read() if os.path.exists(ref_path) else ''
+        # A re-probe in this work dir would otherwise credit a stale `.ci`
+        # (left by the previous binary run) to a reference that refuses and
+        # writes nothing this time.
         if os.path.exists(ref_path):
+            os.unlink(ref_path)
+        ref_run = subprocess.run([sys.executable, os.path.join(ROOT, 'fire.py'), '--dump-full', src],
+                                 cwd=work, capture_output=True, text=True)
+        # The reference's own refusal is the answer the binary is compared
+        # against (see classify), so its message has to be kept.
+        ref_out = (ref_run.stdout or '') + (ref_run.stderr or '')
+        ref_has_ci = os.path.exists(ref_path)
+        ref = open(ref_path, encoding='utf8', errors='replace').read() if ref_has_ci else ''
+        if ref_has_ci:
             os.replace(ref_path, os.path.join(work, name + '.ref'))
         rc, stderr, note = run_bounded([exe, '--dump-full', src], work)
-        got_b = open(ref_path, 'rb').read() if os.path.exists(ref_path) else b''
+        got_has_ci = os.path.exists(ref_path)
+        got_b = open(ref_path, 'rb').read() if got_has_ci else b''
         try:
             got_b.decode()
             utf8 = 'utf8-ok'
@@ -167,8 +213,9 @@ def probe(out_dir: str, files: list) -> int:
         got = got_b.decode('utf8', errors='replace')
         diff = list(difflib.unified_diff(ref.split('\n'), got.split('\n'), 'ref', 'self',
                                          lineterm='', n=0))
-        verdict = 'identical' if not diff and rc == 0 else 'DIFFERENT'
-        if verdict != 'identical' or utf8 != 'utf8-ok':
+        verdict = classify(ref_run.returncode, ref_out, ref_has_ci,
+                           rc, stderr, got_has_ci, diff)
+        if verdict == 'DIFFERENT' or utf8 != 'utf8-ok':
             bad += 1
         print('%-28s rc=%-4d %s %s (%d diff lines)%s' % (name, rc, utf8, verdict, len(diff),
                                                    ' ' + note if note else ''))
