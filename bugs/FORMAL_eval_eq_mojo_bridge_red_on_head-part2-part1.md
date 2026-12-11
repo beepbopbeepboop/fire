@@ -228,3 +228,52 @@ Either way the sites to change are `_ret_and_terminal` `hfr_{R_bi}` and
 (`test_the_frame_carries_are_named_not_inline_simps`, to be added together
 with step 2 so it is green when committed), byte acceptance, and the bigbody
 Lean verdict.
+
+### 2026-12-10 -- third planning round (no generator change; corrects the read window)
+
+Step 2 was not started. Reading the generated seq2 text (`TestTheNestedMergeWalkTypechecks`
+fixture, generation only, 0.1 GB) shows the frame the carries need is wider than the
+`sp`/`sp+8` pair that `{S}_mem_frame` states, and the ret block is not net-zero.
+
+**Measured ret-block shape (`seq2_b12`, the block the carry reads).**
+- `seq2_b12_qT0` is `{ qS0 with sp := sp + UInt64.ofNat 131072 }`: the block opens
+  with a `+0x20000` sp move before any load.
+- `qT1` loads x21 at `qS1.sp`, x22 at `+8`, then `sp := +16`; `qT2` loads x19 and x20
+  at `qS2.sp` and `+8`, then `sp := +16`; `qT3` loads x29 at `qS3.sp` and **x30 at
+  `qS3.sp + 8` = `E.sp + 131112`**, then `sp := +16`.
+- Net sp shift of the block is `+131120`, not zero, so `_reduced_sp_num == 0` is False
+  and `seq2_b12_mem_frame` is correctly NOT emitted. The landed gate is right.
+
+**What that changes.** The carry `hfr_{R_bi}` is
+`(seq2_b12_qS4 E).x30 = (seq2_b12_qS4 st).x30`. Its two sides read the frame words at
+`E.sp + 131072 + {0, 8, 16, 24, 32, 40}`, not at `E.sp + {0, 8}`. The landed
+`{S}_mem_frame` states only `sp` and the `st.sp`/`st.sp + 8` reads, so it does NOT cover
+the address the carry reads (`st.sp + 131112`). Its shape is wrong for the two sites, and
+step 2 cannot simply cite it. The x30 address is also a SUM of the `+0x20000` and three
+`+16` steps, so a rewrite that matches `st.sp + c` syntactically will not fire on the
+unnormalised goal.
+
+**Corrected design for the next round.**
+1. Replace the frame statement with a WINDOW over the ret block's read offsets:
+   `{S}_mem_frame (st s' : Arm64State) (h : s' = <exit>)` concluding `s'.sp = st.sp`
+   and the mem-read equality at each read offset the ret block makes (the carry needs
+   `131072 + {0..40}`). Taking `s'` as a variable with `h` avoids repeating the exit term
+   per conjunct, which also keeps the byte cost of the lemmas down.
+2. Chain composition: at each `_advance`, emit the cumulative fact for the block against
+   its predecessor (the base is `st` or `s_<k>`; `{ s_k with pc := .. }` shares its sp and
+   mem), e.g. `have hc_<bi> := {S}_mem_frame (<prev>) s_<bi> hsid_<bi>`, combined with the
+   predecessor's cumulative fact by `Eq.trans`. Keep a per-body memo like `wpf`, keyed by
+   the base state name, and reset per theorem (the cont lemmas share one
+   `_walk_helpers()` bundle).
+3. The site rewrite: `simp only [ret defs, arm64_reg, arm64_set_reg, arm64_set_reg_reg_eq]`
+   over E, then normalise the address sums (`u64_ofNat_add` is used by the terminal's simp
+   set, so it is available), then rewrite with the cumulative window fact. Fall back to the
+   old inline simp only where no cumulative fact exists, and count those.
+4. Verify: seq2 Lean (`TestTheNestedMergeWalkTypechecks`, 8 GB) must still pass. Then
+   generate `bigbody` and count inline frame-step simps (target 0) and bytes. The lemmas
+   may cost more than the 11 sites they replace, so measure before deciding how to meet
+   the byte acceptance.
+
+**Why not done this round.** Step 1 changes the statement the landed lemma already
+carries, and step 3 needs the address normalisation found in Lean (several 85 s seq2
+runs). That is the next round's work, not a quick fix.
