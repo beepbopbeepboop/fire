@@ -5719,11 +5719,18 @@ static void _list_raw_push(MojoList *l, int64_t raw)
  * hot path stays allocation-free). A list that HAS a row must describe the
  * new slot too: otherwise the row falls behind the list, and the next kinded
  * append writes its byte past the row's terminator (see the regression test
- * in test_ptr_registry.py, kinds_table). */
+ * in test_ptr_registry.py, kinds_table).
+ *
+ * Only an INT slot may go in unrecorded: a str, double or other non-int slot
+ * on a fresh list has to create the row, or the list reads as all-int and
+ * every kind-driven reader (repr, print of a tuple yielded as a word, sort)
+ * prints its raw pointer or bits. `tuple(row)` of a csv row built this way
+ * printed `(4345178444, 4345178446)` for `('a', 'b')`
+ * (CODEGEN_cpp_callable_default_open_arity, symptom B). */
 static void _list_append_described(MojoList *l, int64_t raw, char kind)
 {
     _KindRow *r = _kinds_row((uint64_t)(uintptr_t)l);
-    if (r && r->kinds) {
+    if ((r && r->kinds) || kind != 'i') {
         _list_word_push(l, kind, raw, 'i');
         return;
     }
@@ -16229,21 +16236,61 @@ int64_t mojo_open_file_ex(char *path, char *mode, char *newline) {
 #endif
 }
 
-/* The builtin `open` as a dynamic-call WORD, i.e. the default of a parameter
- * spelled `_open=open` (Tools/c-analyzer's `read_table`). A compiled
- * generator that takes `_open=open` gets its signature registered so calls by
- * value can bind the other defaults by name (`csv.reader` for `_get_reader`,
- * the tab for `sep`); `_cpp_sig_default_word` refuses to spell a default it
- * does not know, and refusing ONE default used to drop the WHOLE signature,
- * so `_get_reader` arrived as 0 and `read_table` jumped to address 0.
- * `mojo_dyn_call` passes plain functions integer words, so the three
- * positional/keyword values arrive as (path, mode, newline). */
-int64_t mojo_open_default(int64_t path, int64_t mode, int64_t newline)
+/* The builtin `open` as a callable VALUE: the default of a parameter spelled
+ * `_open=open` (Tools/c-analyzer's `read_table`) or `opener=open`, and what a
+ * generator's signature registers for it (`_cpp_sig_default_word`).
+ *
+ * A variadic callable, like csv.reader's (`mojo_csv_reader_vf`), NOT a
+ * fixed-arity C function. A call through a function value reaches it with the
+ * arguments the call site actually wrote (`mojo_fnptr_call_N` and
+ * `mojo_dyn_call` dispatch on the vararg registry, see `mojo_vararg_call_N`),
+ * so `opener(a)` binds only `file` and `_open(p, newline='')` binds `newline`
+ * by its Python name. A fixed three-argument entry point read whatever the
+ * caller left in the `mode` and `newline` registers: `opener(a)` opened the
+ * file with mode `''`. Binding is by Python's own `open()` signature here,
+ * `(file, mode='r', newline=None)`: `file` is the fixed leading parameter,
+ * `mode` may be positional or keyword, `newline` keyword only (the only way
+ * to pass it), and anything else is a TypeError rather than a dropped argument.
+ * The defaults are `mojo_open_file_ex`'s: a NULL mode is "r", a NULL newline
+ * is "not provided". */
+int64_t mojo_open_vf(int64_t path, MojoList *packed, MojoDict *kw)
 {
-    return mojo_open_file_ex((char *)(intptr_t)path,
-                             mode ? (char *)(intptr_t)mode : NULL,
-                             newline ? (char *)(intptr_t)newline : NULL);
+    int64_t np = packed ? mojo_list_len(packed) : 0;
+    int has_mode_kw = kw && mojo_dict_contains(kw, (char *)"mode");
+    int has_nl_kw = kw && mojo_dict_contains(kw, (char *)"newline");
+    int64_t n_kw = kw ? mojo_dict_len(kw) : 0;
+    if (np > 1) {
+        mojo_raise_type_error((char *)"open() takes at most 2 positional arguments (file, mode)");
+        return 0;
+    }
+    if (n_kw > (int64_t)has_mode_kw + has_nl_kw) {
+        mojo_raise_type_error((char *)"open() got an unexpected keyword argument (expected 'mode' or 'newline')");
+        return 0;
+    }
+    if (np == 1 && has_mode_kw) {
+        mojo_raise_type_error((char *)"open() got multiple values for argument 'mode'");
+        return 0;
+    }
+    char *mode = np == 1 ? (char *)(intptr_t)mojo_list_get_int(packed, 0)
+               : has_mode_kw ? (char *)(intptr_t)mojo_dict_get_int(kw, (char *)"mode")
+               : NULL;
+    char *newline = has_nl_kw ? (char *)(intptr_t)mojo_dict_get_int(kw, (char *)"newline") : NULL;
+    return mojo_open_file_ex((char *)(intptr_t)path, mode, newline);
 }
+
+/* The word `open` is registered under: a data symbol holding the vararg
+ * callable, as `mojo_csv_reader_w` is for csv.reader. */
+static MojoVarargFn *_open_vfn = 0;
+void *mojo_open_w = 0;
+#ifndef NO_CONSTRUCTORS
+__attribute__((constructor)) static void _mojo_open_init(void)
+{
+    if (!_open_vfn) {
+        _open_vfn = mojo_vararg_fn_new((void *)mojo_open_vf, 0, 1, 1, 0);
+    }
+    mojo_open_w = (void *)_open_vfn;
+}
+#endif
 
 /* ── REPL and utility functions ──────────────────────────────────────*/
 

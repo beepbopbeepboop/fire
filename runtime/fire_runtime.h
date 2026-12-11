@@ -2934,8 +2934,10 @@ MojoList *mojo_py_tokenize(char *source);
 int64_t mojo_open_file(char *path);  /* opens a file, returns handle as int64_t */
 /* open() with optional mode/newline; newline==NULL means "not provided". */
 int64_t mojo_open_file_ex(char *path, char *mode, char *newline);
-/* The builtin `open` as a dynamic-call word (a `_f=open` parameter default). */
-int64_t mojo_open_default(int64_t path, int64_t mode, int64_t newline);
+/* The builtin `open` as a callable VALUE (a `_f=open` parameter default): a
+ * variadic callable bound by open()'s Python signature, word `mojo_open_w`. */
+int64_t   mojo_open_vf(int64_t path, MojoList *packed, MojoDict *kw);
+extern void *mojo_open_w;
 
 /* Wrappers for C library functions that take pointer-to-pointer args.
    Generated GIMPLE code passes int64_t/void* opaque values; these wrappers

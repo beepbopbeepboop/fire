@@ -43,6 +43,7 @@ import mojo.middle.types as gimple_ctypes
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
 import mojo.middle.coro as coro_mod
+from mojo.middle.rt_sigs import RT_SIGS as _RT_SIGS
 from mojo.ir.instr import Ex, Instr, ex_bin, ex_cat, ex_text, ex_var, render_lines
 from mojo.ir.types import Type, type_named
 from mojo.middle.exprtypes import _walk_ast_invalidate
@@ -1015,6 +1016,27 @@ def _cpp_receiver_ctype(gen, e):
             and not e.args and e.func.member == 'copy'):
         rc = _cpp_receiver_ctype(gen, e.func.obj)
         return rc if (gimple_ctypes.TypeLattice.is_dict(rc) or gimple_ctypes.TypeLattice.is_list(rc)) else None
+    # A string-valued call used as a receiver: `infile.read()` (lowered to
+    # `int_read`, a char* on the file word), `s.strip()`/`.lower()`/... and
+    # `.replace(...)` on a char*, and a runtime helper whose declared return
+    # is `char *` (`string_strip(s)`). Its value is a char*, so a method
+    # chained off it (`infile.read().splitlines()`, `s.strip().replace(..)`,
+    # ftplib-style) dispatches through the char* family below instead of the
+    # generic member-call fallback, which is invalid C++ on a raw char*.
+    if isinstance(e, gimple_ctypes.CallExpr):
+        if isinstance(e.func, gimple_ctypes.MemberExpr):
+            _m = e.func.member
+            if _m == 'read' and not e.args:
+                if gimple_ctypes.TypeLattice.is_int_word(_cpp_receiver_ctype(gen, e.func.obj)):
+                    return 'char *'
+            elif _m in ('strip', 'lstrip', 'rstrip', 'lower', 'upper', 'replace'):
+                if gimple_ctypes.TypeLattice.is_cstr(_cpp_receiver_ctype(gen, e.func.obj)):
+                    return 'char *'
+        elif (isinstance(e.func, gimple_ctypes.IdentExpr)
+                and (declared is None or e.func.name not in declared)):
+            _rs = _RT_SIGS.get(e.func.name)
+            if _rs is not None and _rs[0] == 'char *':
+                return 'char *'
     # `next(<tracked generator local>)` as a receiver (`next(lines).strip()`,
     # c_common/tables.py's read_table): the call's value IS that generator's
     # promise value, so its static ctype is the api's value_ctype — letting
@@ -5735,6 +5757,58 @@ def _cpp_nested_helper_call_args(gen, fname, e, args) -> list:
     return out
 
 
+def _cpp_builtin_open_call_ex(gen, e, args) -> Ex:
+    """A direct builtin `open(file[, mode][, newline=...])` call in a compiled
+    generator/coroutine body, lowered to the runtime entry the `with open(...)`
+    form and the `open` callable word already use: `mojo_open_file_ex(path,
+    mode, newline)`, with a NULL mode ("r") and a NULL newline ("not
+    provided") exactly as `mojo_open_file_ex` defines them.
+
+    Binds `open`'s own signature for the arguments it takes here: `file` and
+    `mode` positionally or by keyword, `newline` by keyword. Any other
+    argument is refused honestly (the generator falls back to source
+    interpretation) rather than dropped. `args` are the already-lowered
+    positional arguments, as `_cpx_call_ident` computed them."""
+    _kw = {}
+    for _k, _v in (e.kwargs or []):
+        if _k in _kw:
+            raise gimple_exprtypes._UnsupportedGeneratorShape(
+                f"open() got a repeated keyword argument {_k!r} in a compiled "
+                "generator/coroutine body")
+        _kw[_k] = _v
+    _extra = set(_kw) - {'mode', 'newline'}
+    if _extra or len(args) > 2:
+        raise gimple_exprtypes._UnsupportedGeneratorShape(
+            "open() with an argument beyond (file, mode, newline=) is not "
+            "supported in a compiled generator/coroutine body")
+    if len(args) == 2 and 'mode' in _kw:
+        raise gimple_exprtypes._UnsupportedGeneratorShape(
+            "open() got multiple values for argument 'mode' in a compiled "
+            "generator/coroutine body")
+    if not args:
+        raise gimple_exprtypes._UnsupportedGeneratorShape(
+            "open() without a file argument in a compiled generator/coroutine body")
+
+    def _char_ptr(a: Ex) -> Ex:
+        # a `char *` or a word holding one: the word form is what a callable
+        # parameter or a file handle carries, so go through intptr_t as the
+        # runtime's other word-taking entries do.
+        return _cpp_cast_ex('char *', _cpp_cast_ex('intptr_t', _paren_ex(a)))
+
+    _path = _char_ptr(args[0])
+    if len(args) == 2:
+        _mode = _char_ptr(args[1])
+    elif 'mode' in _kw:
+        _mode = _char_ptr(_cpp_call_arg_expr(gen, _kw['mode']))
+    else:
+        _mode = ex_text('(char *)0')
+    if 'newline' in _kw:
+        _nl = _char_ptr(_cpp_call_arg_expr(gen, _kw['newline']))
+    else:
+        _nl = ex_text('(char *)0')
+    return _cpp_call_ex('mojo_open_file_ex', [_path, _mode, _nl])
+
+
 def _cpx_call_ident(gen, e) -> Ex:
     """The IdentExpr-callee arm of _cpx_call_expr (extracted, unchanged body).
 
@@ -7110,6 +7184,13 @@ def _cpx_call_ident(gen, e) -> Ex:
     # `extern "C"` declaration in gen_module. As safe as the
     # ordinary path calling the same name — the signature is the
     # curated one, not one inferred from lowered argument values.
+    # The builtin `open(...)` as a direct call (`infile = open(filename)` in
+    # Tools/c-analyzer's `parse_entries`). Unlike the `with open(...)` form
+    # (`_cpp_with_stmt`) and the `open` callable word, nothing else lowered
+    # this call, so it fell to the honest refusal below and took the whole
+    # generator (and, through the module stub, its siblings) with it.
+    if fname == 'open' and not gen._locally_binds_name('open'):
+        return _cpp_builtin_open_call_ex(gen, e, args)
     _libc_sig = gen._LIBC_SIGS.get(fname)
     if _libc_sig is not None:
         _lsr = getattr(gen, '_cpp_libc_sig_refs', None)
@@ -10451,6 +10532,17 @@ def _cps_assign_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
             # holds it is a word too, never a guessed string.
             ctype = 'int64_t'
             gen._cpp_word_locals.add(name)
+        elif (isinstance(s.value, gimple_ctypes.CallExpr)
+                and isinstance(s.value.func, gimple_ctypes.IdentExpr)
+                and s.value.func.name == 'open'
+                and not gen._locally_binds_name('open')):
+            # `infile = open(filename)`: the local holds a FILE handle word
+            # (`_cpp_builtin_open_call_ex`). Iterating it is a `for` over a
+            # word local, so it takes the runtime's word dispatch
+            # (`mojo_iter_word` -> `mojo_file_lines`) rather than the list
+            # arm, which would walk the FILE* as a MojoList.
+            ctype = 'int64_t'
+            gen._cpp_word_locals.add(name)
         elif _cpp_exc_ctor_value(gen, s.value):
             # `e = ValueError('boom')` — `_cpp_expr` lowers the RHS to
             # the exception's MESSAGE (see its exception-constructor
@@ -12725,6 +12817,25 @@ def _cpf_word_iterable(gen, s: 'ForStmt', declared: dict, indent: str) -> list[I
     _wi = gen._cpp_fresh_name("_mg_witer")
     declared[_wi] = 'MojoList *'
     gen._cpp_word_iter_locals.add(_wi)
+    # Carry a known element type from the WORD value the loop iterates onto the
+    # materialized-list temp: an iteration-only parameter demoted to the word
+    # keeps the element type a caller proved (`_param_list_elem_types` ->
+    # `_cpp_list_local_elem_types`), and the inner `for` over `_wi` reads each
+    # element with it. Without the copy the temp has no element type, so a
+    # string-list word read every element as the int64_t box and a chained
+    # use on the loop variable (`e.strip().replace(...).split()`) found no
+    # string evidence and lowered to 0.
+    _src_elem = (getattr(gen, '_cpp_list_local_elem_types', {}).get(_as_str(s.iterable.name))
+                 if isinstance(s.iterable, gimple_ctypes.IdentExpr) else None)
+    if _src_elem:
+        gen._cpp_list_local_elem_types[_wi] = _src_elem
+    # ...and a KIND-MIXED source (its call sites disagree on the element type,
+    # `_param_elem_mixed`) keeps that answer: the inner loop must read each
+    # slot by its runtime kind (`mojo_list_get_boxed`), not by the single
+    # accessor the mixed designation's `int64_t` placeholder would pick.
+    if (isinstance(s.iterable, gimple_ctypes.IdentExpr)
+            and _as_str(s.iterable.name) in getattr(gen, '_cpp_mixed_list_params', ())):
+        gen._cpp_mixed_list_params.add(_wi)
     try:
         _call_txt = _cpp_dyn_call_expr(gen, s.iterable)
         if _call_txt is None:

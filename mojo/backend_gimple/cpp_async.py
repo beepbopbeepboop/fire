@@ -38,7 +38,7 @@ import mlir
 # "unavailable in compiled mode" stub returning 0.
 from fire_compiler import for_target_names
 import mojo.middle.types as gimple_ctypes
-from mojo.middle.calls_shared import _variadic_param_shape
+from mojo.middle.calls_shared import _variadic_param_shape, _RUNTIME_CALLABLE_VALUES
 import mojo.ir.build as build
 from mojo.middle.types import _FOREIGN_CALLABLES
 import mojo.middle.solvers as gimple_solvers
@@ -1326,15 +1326,37 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
     # next()/for consumption. Same registry the AssignStmt/list-literal
     # tracking below already populates for LOCAL lists; params just had no
     # seeding site before.
-    for _mxn in gen._cpp_mixed_list_params:
-        gen._cpp_list_local_elem_types[_mxn] = 'int64_t'
     _pl_elem_hints = getattr(gen, '_param_list_elem_types', None) or {}
     _fn_elem_hints = _pl_elem_hints.get(fn.name) or {}
-    if _fn_elem_hints:
-        for _spn, _sct in param_ctypes:
-            if (gimple_ctypes.TypeLattice.is_list(_sct) and _fn_elem_hints.get(_spn)
-                    and _spn not in gen._cpp_mixed_list_params):
-                gen._cpp_list_local_elem_types[_spn] = _fn_elem_hints[_spn]
+    for _spn, _sct in param_ctypes:
+        if _spn in gen._cpp_mixed_list_params:
+            # A KIND-MIXED parameter (its call sites disagree on the element
+            # type) reads each slot by the runtime kind, which this registry
+            # spells as the int64_t placeholder. ONLY a real list takes it: a
+            # WORD parameter is the iteration-only demotion (see module_gen.
+            # _gmh_demote_unproven_iteration_lists), its value may be a FILE
+            # whose lines are strings, and the cpp body model has no
+            # str-method lowering for a boxed element (a chained
+            # `e.strip().replace(...)` on one lowers to 0). With no
+            # placeholder the word loop falls through to the element hint
+            # below or to the body's own string evidence
+            # (`_cpp_body_str_evidence`), which is right for both a list of
+            # strings and a file.
+            if gimple_ctypes.TypeLattice.is_list(_sct):
+                gen._cpp_list_local_elem_types[_spn] = 'int64_t'
+            continue
+        # A WORD parameter counts too: an iteration-only parameter is demoted
+        # to the kind-neutral word when no call site proves one container kind
+        # (see module_gen's _gmh_demote_unproven_iteration_lists), and the
+        # element type a caller's literal or local proved is still the element
+        # type its list elements are read with. The word loop itself copies
+        # this entry onto its materialized-list temp — see
+        # cpp_core._cpf_word_iterable — so `for e in param:` keeps reading `e`
+        # as `char *` instead of the int64_t box.
+        if ((gimple_ctypes.TypeLattice.is_list(_sct)
+             or gimple_ctypes.TypeLattice.is_word(_sct))
+                and _fn_elem_hints.get(_spn)):
+            gen._cpp_list_local_elem_types[_spn] = _fn_elem_hints[_spn]
     # Nested non-capturing sync helper `def`s referenced as callees inside
     # this generator's body (summarize_stats.py's `calc_*` helpers,
     # importlib/metadata's `quoted_marker`/`url_req_space`/`make_condition`).
@@ -2015,19 +2037,16 @@ def _cpp_sig_default_word(gen, dv, is_double: bool = False,
     return None
 
 
-_RUNTIME_CALLABLE_WORDS = {
-    'os.walk': 'mojo_os_walk_w',
-    'glob.glob': 'mojo_glob_w',
-    'glob.iglob': 'mojo_glob_w',
-    'csv.reader': 'mojo_csv_reader_w',
-}
+#: `module.attr` callables as function VALUES: the same table calls_shared
+#: keeps for every other lowering, not a second copy of it.
+_RUNTIME_CALLABLE_WORDS = _RUNTIME_CALLABLE_VALUES
 
-#: Builtins that can be a parameter DEFAULT and have a runtime entry point
-#: taking the arguments `mojo_dyn_call` passes a plain function (integer
-#: words). `open` is the real one: `_open=open` in Tools/c-analyzer's
-#: `read_table`.
+#: Builtins that can be a parameter DEFAULT and have a runtime callable VALUE.
+#: `open` is the real one: `_open=open` in Tools/c-analyzer's `read_table`,
+#: and `opener=open`. Its word is a variadic callable (`mojo_open_w`), so a
+#: call through the value binds `open`'s arguments by its own signature.
 _BUILTIN_DEFAULT_WORDS = {
-    'open': 'mojo_open_default',
+    'open': 'mojo_open_w',
 }
 
 

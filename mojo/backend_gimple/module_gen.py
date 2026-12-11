@@ -13401,6 +13401,81 @@ def _gmh_element_is_scalar(self, callee, e):
     return False
 
 
+def _gmh_demote_unproven_iteration_lists(self):
+    """An iteration-only parameter's `MojoList *` guess is not proof of a list.
+
+    `_infer_param_types` types a parameter that is ONLY iterated (`for line in
+    infile:`, no subscript, no method call, no return or rebound container) as
+    `MojoList *` under `do_imports`/`link_imports`, and records it in
+    `self._iter_list_guess`. Nothing in the body says a list: the caller may
+    hand the parameter a file object, a string or a dict. A MojoList read of a
+    FILE* finds a garbage length, so the loop body runs zero times and the
+    output is silently empty (CODEGEN_cpp_callable_default_open_arity; the
+    c-analyzer consumer's `read_table` then raised `bad header ''`).
+
+    A call site that passes a CONTAINER is not proof either, and this is the
+    cross-module half of the same defect: a definer compiled on its own (or as
+    an imported module) sees only ITS OWN module's call sites, and an
+    iteration-only parameter is routinely called from more than one module
+    with different kinds. `Tools/c-analyzer`'s `_iter_significant_lines(lines)`
+    is the measured case: `strutil.parse_entries` passes it
+    `infile.read().splitlines()` (a list, which recorded a `MojoList *`
+    observation inside the definer's own module) while `c_common/tables.py`'s
+    `read_table` passes it a FILE word from another module. Keeping the list
+    guess because the in-module call site proves a container compiled the
+    parameter `MojoList *` and the file read as a list again (`bad header ''`).
+    The signature is a whole-program contract; evidence that cannot see every
+    caller is not proof of one kind.
+
+    So the guess stands only for the genuinely MIXED case the compile-time
+    refusal needs: a proven scalar (`_param_numeric_obs`) AND a container
+    (`_param_container_obs`) both reach the parameter. Then keeping
+    `MojoList *` is what makes `_gmh_refuse_mixed_container_params` refuse
+    `test_codegen_container_param_unknown_arg`'s `each(n)` beside
+    `each([4, 5])` instead of silently reading the int as a list. Every other
+    iteration-only parameter becomes the kind-neutral word, which the loop
+    lowers to the runtime dispatch (`mojo_file_lines` / list / dict / set / str
+    decided at run time).
+
+    Retracting the resolved container CONTRACT for each demoted slot is half
+    the fix, not a tidy-up: `_gmh_reconcile_param_container_kinds` (in the
+    contract loop, again at the end of `gen_module_impl`) and
+    `funcs_shared.param_binding_ctype` re-promote an `int64_t` slot from
+    `_param_container_types`, so a demotion that left that table alone was
+    silently undone and the signature stayed `MojoList *`. The kind table for
+    `==`/`!=` is retracted beside it for the same reason: an iteration-only
+    slot has no comparison use, and a stale list kind there would compare a
+    word as a list.
+
+    Runs after the contract loop has resolved the container observations (it
+    reads `_param_container_types`) and before any signature or generator unit
+    is emitted. Iterates sorted names so the result does not depend on dict
+    order.
+    """
+    for _ig_callee in sorted(self._iter_list_guess.keys()):
+        _ig_ck = _as_str(_ig_callee)
+        _ig_inf = self._inferred_param_types.get(_ig_ck)
+        if not _ig_inf:
+            continue
+        _ig_cobs = self._param_container_obs.get(_ig_ck) or {}
+        _ig_nobs = self._param_numeric_obs.get(_ig_ck) or set()
+        for _ig_pname in sorted(self._iter_list_guess[_ig_callee]):
+            _ig_pk = _as_str(_ig_pname)
+            if not gimple_ctypes.TypeLattice.is_list(_as_str(_ig_inf.get(_ig_pk))):
+                continue
+            if _ig_pk in _ig_nobs and _ig_cobs.get(_ig_pk):
+                # Proven scalar beside a proven container: keep the guess so
+                # the mixed-evidence refusal still fires.
+                continue
+            _ig_inf[_ig_pk] = 'int64_t'
+            _ig_ct = self._param_container_types.get(_ig_ck)
+            if _ig_ct is not None and _ig_pk in _ig_ct:
+                _ig_ct.pop(_ig_pk, None)
+            _ig_kinds = self._container_param_kinds.get(_ig_ck)
+            if _ig_kinds is not None and _ig_pk in _ig_kinds:
+                _ig_kinds.pop(_ig_pk, None)
+
+
 # ── a container parameter that is ALSO passed a non-container refuses ──
 #
 # `_record_param_noncontainer` marks a parameter whose call sites disagree
@@ -21179,6 +21254,11 @@ def gen_module_impl(self, stmts: list):
                     self._elaborated_externs.append(bare_decl)
 
     self._inferred_param_types: dict[str, dict[str, str]] = {}  # func_name -> {param_name -> type}
+    # func_name -> {param_name}: parameters whose inferred type is the
+    # iteration-only `MojoList *` guess (`infra_infer._infer_param_types`).
+    # Settled by `_gmh_demote_unproven_iteration_lists` once the call sites
+    # are observed.
+    self._iter_list_guess: dict[str, set] = {}
     # Function name -> parameter name -> container kind ('list'/'dict'/'set'),
     # for parameters every unambiguous literal CALL SITE agrees is a
     # container. Read only by the `==` / `!=` lowering, which cannot see
@@ -23086,6 +23166,13 @@ def gen_module_impl(self, stmts: list):
           if not _fk_changed:
             break
     _propagate_forwarded_container_kinds()
+
+    # The iteration-only `MojoList *` guess is settled HERE, after the contract
+    # rounds have resolved `_param_container_types` (the demotion retracts that
+    # contract for each demoted slot, so it has to run when the table is
+    # populated), and before `_gmh_refuse_mixed_container_params` reads the
+    # guesses the mixed case keeps.
+    _gmh_demote_unproven_iteration_lists(self)
 
     _gmh_refuse_mixed_container_params(self)
 

@@ -1637,6 +1637,7 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
                                 or pname in getattr(func, '_ptr_forwarded', ())):
                             _os_path_arg = True
                         _fallback = 'MojoList *'
+                        _iter_list_guess = False
                         # SUBSCRIPT-ONLY evidence (`return s[-1]`,
                         # `sorted(xs, key=lambda w: w[-1:])`) pins no kind
                         # either: the same source shape is a list element read
@@ -1678,6 +1679,11 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
                                 # Keep the kind-neutral word (see the two
                                 # comments above for which evidence is enough).
                                 _fallback = None
+                            elif is_iterated and not _has_method_use:
+                                # The list guess is KEPT here, on iteration-only
+                                # evidence under `do_imports`/`link_imports`. It
+                                # is not proof of a list (see the record below).
+                                _iter_list_guess = True
                         # Three statements, not one `a.get(k) or b.get(k) or (x if c else
                         # None)` chain: a `.get` with no default on an unnamed value domain is
                         # the boxed read (a miss is the None BOX), while the ternary's `None`
@@ -1691,6 +1697,11 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
                             _anchor = _rebound_param_containers(gen, func).get(pname)
                         if not _anchor and _os_path_arg:
                             _anchor = 'char *'
+                        if _iter_list_guess and not _anchor and hasattr(gen, '_iter_list_guess'):
+                            # The iteration-only list guess is the whole answer:
+                            # record it for `_gmh_demote_unproven_iteration_lists`.
+                            gen._iter_list_guess.setdefault(
+                                _as_str(func.name), set()).add(_as_str(pname))
                         if _anchor or _fallback is not None:
                             inferred[pname] = _anchor or _fallback
 
