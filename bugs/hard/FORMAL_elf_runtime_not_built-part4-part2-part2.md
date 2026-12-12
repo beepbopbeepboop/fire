@@ -1,3 +1,5 @@
+SPLIT: FORMAL_elf_runtime_not_built-part4-part2-part2-part1, FORMAL_elf_runtime_not_built-part4-part2-part2-part2
+
 # FORMAL ELF: a word-shaped mojo_* helper ELF image runs and exits with the interpreter's value (Linux runner only)
 
 Part 2 of the replan of bugs/hard/FORMAL_elf_runtime_not_built-part4-part2.md (see its SPLIT line).
