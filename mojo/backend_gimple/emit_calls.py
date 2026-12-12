@@ -17455,8 +17455,13 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
             # of an `and`/`or` argument -- whose arg_pairs hold the joined
             # bool temp, never credited fresh -- cannot free a value the
             # rewrite selected as its result.
-            _bt0 = _as_str(arg_pairs[0][0])
-            _bv0 = _as_str(arg_pairs[0][1])
+            # Two-step index: `arg_pairs[0][0]` on the untyped list reads the
+            # pair as a boxed value, so the compiled compiler handed
+            # `free_fresh_read_operand` garbage type/value strings and never
+            # freed the operand (params/33).
+            _ap0: list = arg_pairs[0]
+            _bt0 = _as_str(_ap0[0])
+            _bv0 = _as_str(_ap0[1])
             ginf.free_fresh_read_operand(
                 gen, node.args[0] if node.args else None, _bt0, _bv0)
             return _arm_r
