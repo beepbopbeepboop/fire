@@ -13717,18 +13717,15 @@ def _gmh_demote_unproven_iteration_lists(self):
     is emitted. Iterates sorted names so the result does not depend on dict
     order.
     """
-    print('PARDBG demote entry', len(self._iter_list_guess))
     for _ig_callee in sorted(self._iter_list_guess.keys()):
         _ig_ck = _as_str(_ig_callee)
         _ig_inf = self._inferred_param_types.get(_ig_ck)
-        print('PARDBG callee', _ig_ck, len(_ig_inf) if _ig_inf else -1)
         if not _ig_inf:
             continue
         # A list of names (duplicates are harmless: the second visit finds the
         # slot already demoted); the result does not depend on visit order.
         for _ig_pname in self._iter_list_guess[_ig_callee]:
             _ig_pk = _as_str(_ig_pname)
-            print('PARDBG param', _ig_pk, _as_str(_ig_inf.get(_ig_pk)))
             if not gimple_ctypes.TypeLattice.is_list(_as_str(_ig_inf.get(_ig_pk))):
                 continue
             # Membership then index, never `.get(k) or {}`: a `.get` miss is a
@@ -13738,13 +13735,11 @@ def _gmh_demote_unproven_iteration_lists(self):
             _ig_has_cont: bool = (_ig_ck in self._param_container_obs
                                   and _ig_pk in self._param_container_obs[_ig_ck]
                                   and len(self._param_container_obs[_ig_ck][_ig_pk]) > 0)
-            print('PARDBG flags', _ig_has_num, _ig_has_cont)
             if _ig_has_num and _ig_has_cont:
                 # Proven scalar beside a proven container: keep the guess so
                 # the mixed-evidence refusal still fires.
                 continue
             _ig_inf[_ig_pk] = 'int64_t'
-            print('PARDBG demoted', _ig_ck, _ig_pk, _as_str(self._inferred_param_types[_ig_ck][_ig_pk]))
             if _ig_ck in self._param_container_types and _ig_pk in self._param_container_types[_ig_ck]:
                 self._param_container_types[_ig_ck].pop(_ig_pk, None)
             if _ig_ck in self._container_param_kinds and _ig_pk in self._container_param_kinds[_ig_ck]:

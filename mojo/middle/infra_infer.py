@@ -1719,7 +1719,6 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
                             if _igk not in gen._iter_list_guess:
                                 gen._iter_list_guess[_igk] = []
                             gen._iter_list_guess[_igk].append(_as_str(pname))
-                            print('PARDBG record', _igk, _as_str(pname), len(gen._iter_list_guess[_igk]))
                         if _anchor or _fallback is not None:
                             inferred[pname] = _anchor or _fallback
 
