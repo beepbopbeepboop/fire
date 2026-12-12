@@ -2358,7 +2358,6 @@ STALE_PER_CHILD_BUDGETS = {
     # not a leftover.
     'test_elaboration_recursion_diagnostic.py': 1,
     'test_formal_admitted_two_args.py': 1,
-    'test_formal_dylib.py': 2,
     'test_formal_fstring_printf_regress.py': 1,
     'test_formal_proof_breadth.py': 6,  # +1 with the bulk merge of the formal-worker branches
     'test_formal_specs.py': 1,  # +1 on 2026-10-05: work/formal36-contracts-language's
@@ -2370,7 +2369,7 @@ STALE_PER_CHILD_BUDGETS = {
     'test_imported_decorator_regression.py': 2,
     'test_interp_list_ctor.py': 1,
     'test_metal_codegen.py': 9,
-    'test_module_globals_compiled.py': 3,
+    'test_module_globals_compiled.py': 10,  # 2026-12-11: 5 pairs of python ref (120 s) + exe run (60 s)
     'test_ptr_registry.py': 2,
     'test_python315_frozendict.py': 1,
     'test_python315_sentinel.py': 1,
@@ -2437,6 +2436,50 @@ STALE_PER_CHILD_BUDGETS = {
     'test_trait_requirements_diagnostic.py': 1,
     'test_where_alias_diagnostic.py': 1,
     'test_where_clause_diagnostic.py': 1,
+    # 2026-12-11 regeneration from the walk (the census had drifted from it:
+    # test_no_stale_per_child_budget_is_left_as_a_literal was red on HEAD).
+    # Each row below was present in the tree but absent from the census; the
+    # reason is the kind of child it bounds. COMPILE = a `fire.py build` /
+    # `gcc` / `subprocess` of the compiler; RUN = an executable the case built
+    # itself or a reference interpreter run (a candidate for `run_captured`,
+    # which the run-budget campaign converts file by file).
+    'test_build_link_failure_is_not_success.py': 3,      # COMPILE x2 (1800 s), RUN x1 (120 s)
+    'test_codegen_async_with_return_runs_aexit.py': 1,   # RUN (30 s)
+    'test_codegen_toplevel_caller_scope.py': 3,          # RUN ref 120 s, COMPILE 600 s, RUN 60 s
+    'test_const_int_magnitude_bound.py': 1,              # COMPILE (600 s)
+    'test_dataclass_value_eq_set_membership.py': 3,      # COMPILE 600 s, RUN 120 s, RUN ref 120 s
+    'test_formal_x86_64_extern_pair_tiles_and_runs.py': 1,  # codesign of the produced image (60 s)
+    'test_gimple_none_literal_unboxed_positions.py': 3,  # RUN ref 120 s, COMPILE 600 s, RUN 60 s
+    'test_gimple_string_escape_utf8.py': 4,              # RUN ref 120 s, interp 300 s, COMPILE 900 s, RUN 60 s
+    'test_gimple_string_nul_literal.py': 3,              # RUN ref 120 s, COMPILE 600 s, RUN 60 s
+    'test_gir_selfhost_worklist_part10.py': 1,           # --dump-full of the built binary (120 s)
+    'test_gir_selfhost_worklist_part2_part1_part1.py': 2,  # fire.py run 300 s, python ref 60 s
+    'test_gir_selfhost_worklist_part2_part2.py': 3,      # selfhost probe 900 s, fire.py run 300 s, python ref 60 s
+    'test_gir_selfhost_worklist_part2_part3.py': 3,      # probe 900 s, oracle 120 s, fire.py run 600 s
+    'test_gir_selfhost_worklist_part4.py': 1,            # selfhost probe (900 s)
+    'test_gir_selfhost_worklist_part5.py': 1,            # subprocess run (1200 s)
+    'test_gir_selfhost_worklist_part6.py': 2,            # two subprocess runs (600 s each)
+    'test_gir_selfhost_worklist_part7_part2_part1.py': 1,  # pydiff of one program (600 s)
+    'test_gir_selfhost_worklist_part8_part1.py': 1,      # RUN of the built exe (30 s)
+    'test_gir_selfhost_worklist_part8_part2.py': 1,      # RUN of the built exe (30 s)
+    'test_gir_selfhost_worklist_part8_part3.py': 1,      # RUN of the built exe (30 s)
+    'test_gir_selfhost_worklist_part9.py': 1,            # selfhost probe (900 s)
+    'test_gir_selfhost_worklist_part9_part2.py': 1,      # subprocess run (600 s)
+    'test_gir_selfhost_worklist_part9_part3.py': 1,      # subprocess run (600 s)
+    'test_gir_spread_fixed_default_star_extra.py': 1,    # RUN of the built exe (30 s)
+    'test_gpu_offload_validation_nvidia_part3.py': 3,    # COMPILE 900 s, RUN 60 s x2
+    'test_gpu_offload_validation_part3b.py': 1,          # subprocess (120 s)
+    'test_gpu_offload_validation_part3c.py': 3,          # subprocess x3 (120 s)
+    'test_import_guarded_absent_module.py': 1,           # RUN of the built exe (30 s)
+    'test_import_missing_module_diagnostic.py': 2,       # COMPILE 900 s, RUN 30 s
+    'test_nested_generator_bool_capture.py': 3,          # COMPILE 400 s, python ref 30 s, RUN 30 s
+    'test_nested_generator_str_capture.py': 3,           # COMPILE 400 s, python ref 30 s, RUN 30 s
+    'test_nonlocal_optional_none.py': 3,                 # RUN ref 120 s, COMPILE 600 s, RUN 60 s
+    'test_regress_cross_module_vararg_call.py': 1,       # subprocess (30 s)
+    'test_runtime_gc.py': 1,                             # RUN of the built exe (120 s)
+    'test_self_assign_in_init.py': 2,                    # COMPILE 900 s, RUN 60 s
+    'test_self_call_in_method.py': 2,                    # COMPILE 900 s, RUN 60 s
+    'test_tstring_gimple.py': 2,                         # COMPILE 600 s, RUN 120 s
 }
 
 #: Files where a per-child literal is the SUBJECT rather than residue, with the

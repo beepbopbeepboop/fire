@@ -178,7 +178,7 @@ def test_unknown_sanitizer_is_refused_by_name():
         out = os.path.join(tmp, 'never')
         p = subprocess.run([sys.executable, FIRE, 'build', '-o', out,
                             '--sanitize', 'thread', src],
-                           capture_output=True, text=True, timeout=120)
+                           capture_output=True, text=True, timeout=BUILD_TIMEOUT)
         assert p.returncode == 2, (p.returncode, p.stdout, p.stderr)
         assert "unknown --sanitize 'thread'" in p.stderr, p.stderr
         assert 'Error reading' not in p.stderr, p.stderr
@@ -191,7 +191,7 @@ def test_missing_sanitizer_value_is_an_error():
         out = os.path.join(tmp, 'never')
         p = subprocess.run([sys.executable, FIRE, 'build', '-o', out,
                             '--sanitize', '--Werror', src],
-                           capture_output=True, text=True, timeout=120)
+                           capture_output=True, text=True, timeout=BUILD_TIMEOUT)
         assert p.returncode == 2, (p.returncode, p.stdout, p.stderr)
         assert '--sanitize needs a value' in p.stderr, p.stderr
         assert not os.path.exists(out)
@@ -241,7 +241,7 @@ def test_sanitize_and_emit_are_refused_together():
         p = subprocess.run([sys.executable, FIRE, 'build', '--emit', 'asm',
                             '--target-accelerator', 'nvidia:sm_90',
                             '--sanitize', 'address', src],
-                           capture_output=True, text=True, timeout=120)
+                           capture_output=True, text=True, timeout=BUILD_TIMEOUT)
         assert p.returncode == 2, (p.returncode, p.stdout, p.stderr)
         assert '--sanitize address cannot be combined with --emit asm' \
             in p.stderr, p.stderr
@@ -254,7 +254,7 @@ def test_sanitize_without_a_file_does_not_enter_the_repl():
     dropping into a REPL that silently ignores the flag."""
     for argv in (['--sanitize', 'address'], ['--jit', '--sanitize', 'address']):
         p = subprocess.run([sys.executable, FIRE] + argv, input='',
-                           capture_output=True, text=True, timeout=120)
+                           capture_output=True, text=True, timeout=BUILD_TIMEOUT)
         assert p.returncode == 2, (argv, p.returncode, p.stdout, p.stderr)
         assert '--sanitize address applies to a compiled build' in p.stderr, \
             (argv, p.stderr)
