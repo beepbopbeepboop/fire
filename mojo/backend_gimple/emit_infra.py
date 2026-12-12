@@ -272,6 +272,13 @@ def _reset_func(gen, body: list = None, params: list = None,
             gimple_lambdareduce.reducible_lambdas(gen)
     gen.bb_counter   = 2
     gen.temp_counter = 0
+    # `_literal_arg_nodes` is keyed by temp NAME (`_t20`), and the counter above
+    # restarts every function, so an entry left by an earlier function's
+    # `f(False)` answered for a later function's unrelated `_t20` -- measured:
+    # `self._is_kw("for")` packed its string literal as `mojo_box_from_bool`,
+    # and the compiled compiler then never recognised a list comprehension
+    # (`Expected RBRACKET got KW('for')`). Reset with the counter.
+    gen._literal_arg_nodes = {}
     gen._function_ended = False
     # The TEMP tables are reset HERE rather than left to the feature-level
     # resets because `temp_counter` is: temp names repeat across functions, so
