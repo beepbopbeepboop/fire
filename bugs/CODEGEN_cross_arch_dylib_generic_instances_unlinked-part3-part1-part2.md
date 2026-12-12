@@ -93,3 +93,68 @@ remains for this doc is the case-2c evidence itself.
 - Do not run the gate or the stdlib compile; the integrator does. The narrow
   verification is the quick test above plus the registered tests for any file the seam
   touches outside the foreign path.
+
+## Status
+
+2026-12-12 — the seam has landed on this branch; case 2c passes on the tree
+combined with part 1, and this doc is deleted by whoever lands the merge (see
+the remaining step). What landed:
+
+- `build_stdlib_dylib._module_toolchain_for(arch, gcc)` — tries
+  `gimple_driver_for` FIRST through the module global (case 2d's mock still
+  intercepts it; its contract and cases 8/9a/9b unchanged), and on `ArchError`
+  falls back to measured Apple clang (`_driver_targets` probe, no `-fgimple`)
+  with `clang_module_flags(arch)`. Off Darwin (`arch_flags` empty) the fallback
+  is not attempted and today's refusal propagates unchanged; when clang also
+  cannot target the arch the refusal names the arch and both measurements.
+  Host path returns exactly `(find_gcc(), _OBJ_FLAGS + arch_flags(host))` —
+  measured identical driver, flags and `toolchain_fingerprint`, so host CAS
+  keys and the stdlib currency key do not move.
+- `build()` wires the seam at the old `module_gcc` site (`opt_flag` still folds
+  into `objflags` after the seam on both paths; on the clang path those flags
+  are what `cas.module_key` hashes, so no new key input was needed), and
+  `stdlib_dylib_currency_key` now fingerprints the seam's (driver, flags) —
+  the toolchain the modules were really compiled with — instead of always
+  `find_gcc()`/`_OBJ_FLAGS`.
+- `monomorphize._object_toolchain` goes through the same seam: gimple path
+  (seam flags carry `-fgimple`) keeps today's `_OBJ_FLAGS`/`_CPP_FLAGS` + target
+  flags; clang path takes `B.clang_module_flags` minus `-D__MOJO_STDLIB_MODE__`
+  (the one flag instance tuples never carried) for the C side and keeps
+  `_CPP_FLAGS + extra` for the C++ side (whose driver was already the measured
+  `toolchain_for` one). Instance CAS keys fold the returned driver+flags, and
+  `_verify_object_target` is untouched.
+- `build_stdlib_dylib.clang_module_flags` is defined here identically to part
+  1's landed definition (same text, same site after `_OBJ_FLAGS`) so this
+  branch is self-consistent before the merge; the merge with part 1's branch
+  is an identical-addition on that one helper.
+- Tests: case 2c's probe now probes the seam (`_module_toolchain_for(_foreign,
+  B.find_gcc())`, the exact call `build` makes) instead of `gimple_driver_for`;
+  case 5's comment block describes the new defines-through-the-fallback
+  behaviour (assertion unchanged); new case 2e pins seam selection (host
+  identity, gimple-as-is under mock, measured clang fallback under mock,
+  refusal naming arch + clang measurement) — it fails before this change
+  (no seam) and passes after, on this branch alone.
+
+Measured evidence:
+
+- This branch alone (part 1 not yet merged): `test_dylib_generic_instances.py`
+  29 passed, 2 failed — the failures are exactly case 2c's "DEFINES" check and
+  case 5, both from clang rejecting the still-single-spelled `(...)`
+  declarations (`ISO C requires a named parameter before '...'`, part 1's
+  emission work), not from the seam: the seam selected `/usr/bin/clang` with
+  the clang flags and every module compile then failed on that spelling.
+  Cases 2d, 2e, 8, 9a, 9b and all host cases pass.
+- Combined tree (part 1's branch `work/bug-codegen-cross-arch-dylib-generic-ins`
+  exported to scratch with this branch's three touched files copied over —
+  the post-merge contents): `test_dylib_generic_instances.py` prints
+  `PASS 2c: ...` (not SKIP), case 5 takes the defines branch, **31 passed,
+  0 failed**; `test_monomorph_arch_key.py` **21 passed, 0 failed** (foreign
+  object really built for x86_64; lying-driver read-back still catches);
+  part 1's `test_foreign_module_c_clang.py` **13 passed, 0 failed**.
+
+Remaining step (merge order matters): land part 1's branch first (or both
+together), then this one — on either branch alone the foreign build cannot
+work: without part 1 the emitted C is not clang-compilable, without this part
+nothing compiles it with clang. Once both are on master, the named quick test
+above passes in-tree; delete this doc in that landing commit and run
+`python3 tools/dangling_doc_refs.py --ratchet`.

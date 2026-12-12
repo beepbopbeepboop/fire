@@ -186,6 +186,13 @@ with tempfile.TemporaryDirectory(prefix='p9_poly_instance_') as td:
 # arch (monomorphize.instantiate takes `arch`), so they must link for every arch.
 # The mangled name does not depend on the arch, so it is read from a host-arch
 # compile of the caller, as in 2b.
+#
+# The probe is the SEAM `build()` actually uses (`_module_toolchain_for`, with
+# the same explicit `find_gcc()` driver `build` passes), not
+# `gimple_driver_for` directly: on a host with no foreign gimple driver the
+# seam's measured clang fallback is what builds the foreign module and
+# instance objects, so probing only the gimple driver would SKIP the case on
+# exactly the hosts where the fallback is the mechanism under test.
 if platform.system() != 'Darwin':
     print('SKIP case 2c: foreign-arch link is a Darwin question '
           '(platform is %s)' % platform.system())
@@ -195,7 +202,7 @@ else:
     _probe_ok = True
     _probe_why = ''
     try:
-        B.gimple_driver_for(_foreign)
+        B._module_toolchain_for(_foreign, B.find_gcc())
     except B.ArchError as e:
         _probe_ok = False
         _probe_why = str(e)
@@ -311,6 +318,64 @@ else:
                 check('2d: the link argv carries the %s arch flags' % _foreign,
                       all(f in argv for f in B.arch_flags(_foreign)))
 
+# 2e. The seam's SELECTION, pinned without a foreign toolchain: gimple first
+# (through the patchable `B.gimple_driver_for` global, which is what lets 2d's
+# mock intercept it), the measured clang fallback on its ArchError, and a
+# refusal naming the arch and both measurements when neither can target it.
+# The host answer is pinned too: seam flags for the host arch are exactly
+# `_OBJ_FLAGS + arch_flags(host)` under the explicit configured driver, so
+# the host path (driver, flags, CAS keys) cannot move under the seam.
+if platform.system() != 'Darwin':
+    print('SKIP case 2e: the clang fallback is a Darwin question '
+          '(platform is %s)' % platform.system())
+else:
+    from unittest import mock as _mock
+    _host = B.normalize_arch(None)
+    _foreign = 'x86_64' if _host == 'arm64' else 'arm64'
+    _host_driver = B.find_gcc()
+
+    def _no_gimple(arch, gcc=None):
+        raise B.ArchError('no gimple driver here can target %s (measured)'
+                          % arch)
+
+    _drv, _fl = B._module_toolchain_for(_host, _host_driver)
+    check('2e: the host-arch seam is the configured driver with _OBJ_FLAGS '
+          'plus the host arch flags',
+          _drv == _host_driver
+          and _fl == B._OBJ_FLAGS + B.arch_flags(_host))
+
+    with _mock.patch.object(B, 'gimple_driver_for',
+                            lambda arch, gcc=None: _host_driver):
+        _drv, _fl = B._module_toolchain_for(_foreign, _host_driver)
+        check('2e: a gimple driver for the foreign arch is used as-is',
+              _drv == _host_driver and '-fgimple' in _fl
+              and all(f in _fl for f in B.arch_flags(_foreign)))
+
+    if shutil.which('clang'):
+        with _mock.patch.object(B, 'gimple_driver_for', _no_gimple):
+            _drv, _fl = B._module_toolchain_for(_foreign, _host_driver)
+            check('2e: a gimple refusal falls back to the measured clang '
+                  'driver with the clang flag set',
+                  'clang' in os.path.basename(_drv)
+                  and '-fgimple' not in _fl and '-D__GIMPLE=' in _fl
+                  and '-std=gnu17' in _fl
+                  and '-D__MOJO_STDLIB_MODE__' in _fl
+                  and all(f in _fl for f in B.arch_flags(_foreign)))
+            with _mock.patch.object(B, '_driver_targets',
+                                    lambda *a, **k: (False, 'measured no')):
+                try:
+                    B._module_toolchain_for(_foreign, _host_driver)
+                except B.ArchError as e:
+                    check('2e: when clang cannot target the arch either, the '
+                          'refusal names the arch and the clang measurement',
+                          _foreign in str(e) and 'clang' in str(e))
+                else:
+                    check('2e: when clang cannot target the arch either, the '
+                          'refusal names the arch and the clang measurement',
+                          False)
+    else:
+        print('SKIP case 2e clang half: no clang on PATH to measure against')
+
 # 4. Overload selection is PROVABLE, and an ambiguous request is declined: two
 #    same-name generic templates whose erased signatures differ must never be
 #    resolved by source order (a wrong body under the caller's symbol is a
@@ -346,11 +411,17 @@ check('a name nothing declares is declined',
 #    foreign arch (its runtime objects are correct) while defining none of
 #    its modules. Measured on master before the fix: `build(...,
 #    arch='x86_64')` returned success and `nm -g -U` listed no foreign_add.
-#    The fix refuses up front when the gimple driver cannot target the
-#    arch (`gimple_driver_for`, measured — clang can target the arch but
-#    cannot compile a module's generated C); on a machine whose GCC can, the
-#    same build must instead really define the module. Either outcome is
-#    pinned here; the silent third one is the bug.
+#    The first fix refused up front when the gimple driver cannot target
+#    the arch (`gimple_driver_for`, measured — at the time clang could
+#    target the arch but could not compile a module's generated C). The
+#    seam (`_module_toolchain_for`) now takes the measured clang fallback
+#    on that refusal, and the emitted C is clang-compilable (part 1's
+#    dual spelling plus `clang_module_flags`), so on a Darwin host the
+#    foreign build DEFINES the module — through a foreign gimple GCC where
+#    one exists, through clang where it does not. It still refuses, naming
+#    the arch, where neither can target it (and off Darwin). Either outcome
+#    is pinned here; the silent third one — success with the module object
+#    dropped — is the bug.
 if platform.system() == 'Darwin' and B.normalize_arch(None) in ('arm64', 'x86_64'):
     foreign_arch = 'x86_64' if B.normalize_arch(None) == 'arm64' else 'arm64'
     with tempfile.TemporaryDirectory(prefix='p9_foreign_') as td:
