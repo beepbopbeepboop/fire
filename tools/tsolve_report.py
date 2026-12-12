@@ -582,7 +582,7 @@ def params_corpus_report(corpus_dir: str, verbose: bool) -> int:
 # ── S5: class layouts ──────────────────────────────────────────────────────
 
 _STRUCT_PAT = re.compile(r'^typedef struct (\w+) \{\n(.*?)^\} (\w+);', re.MULTILINE | re.DOTALL)
-_FIELD_PAT = re.compile(r'^\s*(\w+(?:\s*\*)?)\s+(\w+)\s*;\s*$')
+_FIELD_PAT = re.compile(r'^\s*((?:struct\s+)?\w+(?:\s*\*)?)\s+(\w+)\s*;\s*$')
 
 
 def parse_backend_layouts_text(content: str) -> dict:

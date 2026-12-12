@@ -2225,7 +2225,9 @@ def _infer_local_var_types(gen, func: gimple_ctypes.FunctionDef) -> dict[str, st
         _saved_lif = getattr(gen, '_local_inference_func', None)
         gen._local_inference_func = _as_str(func.name)
         try:
-            return _infer_local_var_types_core(gen, func)
+            # S6 (FIRE_TSOLVE_LOCALS=1, default off): a local boxed to `int64_t` takes the solver's pointer type.
+            from mojo.middle.funcs_shared import _solver_local_adoption
+            return _solver_local_adoption(gen, func, _infer_local_var_types_core(gen, func))
         finally:
             gen._lambda_call_ret_types = _saved_lr
             gen._local_inference_func = _saved_lif

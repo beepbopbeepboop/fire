@@ -10661,6 +10661,53 @@ def _gmp_register_struct_fields(self, stmts: list, _xf_own_ctor_params: dict, al
                             _walk_ast_invalidate(s)
 
 
+def _infer_method_locals(self, struct_name: str, m) -> dict:
+    """`_infer_local_var_types(m)` for a method of struct `struct_name`: the solver keys a method
+    `Cls.m` (S4-S6), and these pre-passes run while `_current_struct_name` is not yet set."""
+    self._tsolve_param_struct = struct_name
+    try:
+        return self._infer_local_var_types(m)
+    finally:
+        self._tsolve_param_struct = ''
+
+
+def _gmp_adopt_solver_fields(self, all_struct_defs: list) -> None:
+    """S5 (FIRE_TSOLVE_FIELDS=1, default off; bugs/hard/GIR_type_solver.md): a field the backend
+    declared the boxed word `int64_t` takes the solver's pointer type. Runs once, after every
+    field pass of `_gmp_register_struct_fields`, so it sees the final measured type. Skipped for
+    a deliberately boxed field (`struct_boxed_fields`), a bool field, an array field, an
+    annotated field, and a class whose C name is not its source name (a collision loser: the
+    solver keys by the bare name)."""
+    if not funcs_shared._tsolve_fields_enabled():
+        return
+    for s in all_struct_defs:
+        s = _as_structdef_node(s)
+        if not isinstance(s, StructDef):
+            continue
+        cname = _as_str(s.name)
+        if self._struct_name_owner.get(cname) is not s:
+            continue
+        table = self.struct_field_types.get(cname)
+        if not table:
+            continue
+        boxed = self.struct_boxed_fields.get(cname) or set()
+        bools = self.struct_bool_fields.get(cname) or set()
+        arrays = self._array_field_sizes.get(cname) or {}
+        for fname in list(table.keys()):
+            if fname in boxed or fname in bools or fname in arrays:
+                continue
+            if (cname + '.' + fname) in self._field_annotations:
+                continue
+            adopted = funcs_shared._solver_field_adoption(self, cname, fname, _as_str(table[fname]))
+            if adopted != table[fname]:
+                table[fname] = adopted
+
+
+def _copy_text(s: str) -> str:
+    """A fresh heap copy of `s` (never the argument itself)."""
+    return s + ''
+
+
 def _gmp_order_struct_fields_base_first(self, all_struct_defs: list) -> None:
     """Give every struct that HAS bases a base-prefix (MRO) field layout,
     and complete its field set with the bases' fields.
@@ -10716,17 +10763,18 @@ def _gmp_order_struct_fields_base_first(self, all_struct_defs: list) -> None:
                 if f in seen:
                     continue
                 seen.add(f)
-                # `+ ''` copies: `list(table.keys())` hands back the dict's OWN key
+                # Copies (`_copy_text`): `list(table.keys())` hands back the dict's OWN key
                 # strings, and the in-place reorder below deletes them (`del table[...]`),
                 # which left `desired` holding freed memory self-hosted -- a derived class's
                 # own field (`self.lives = lives` beside `super().__init__`) vanished from
-                # its layout (min/inherit, classes/19).
-                desired.append(f)
+                # its layout (min/inherit, classes/19). The copy goes through a `str`-typed
+                # helper: an untyped `f + ''` is word arithmetic there.
+                desired.append(_copy_text(_as_str(f)))
                 source[f] = b
         for f in list(table.keys()):
             if f not in seen:
                 seen.add(f)
-                desired.append(f)
+                desired.append(_copy_text(_as_str(f)))
         # A base field the derived never mentions has no slot of its own:
         # mint it from the base that supplies it, same shape the read-mint
         # pass uses (registry entry + VarDecl + presence tracking).
@@ -21915,6 +21963,7 @@ def gen_module_impl(self, stmts: list):
     self._xf_own_ctor_params = _xf_own_ctor_params
     _gmp_register_struct_fields(self, stmts, _xf_own_ctor_params, all_struct_defs, imported_stmts)
     _gmp_order_struct_fields_base_first(self, all_struct_defs)
+    _gmp_adopt_solver_fields(self, all_struct_defs)
 
     _struct_by_name = {st.name: st for st in all_struct_defs
                         if isinstance(st, StructDef)
@@ -22180,7 +22229,7 @@ def gen_module_impl(self, stmts: list):
                         # value must not fall to the int64_t default.
                         # COMPILE_FAIL_zipfile___init__.
                         try:
-                            for _vn, _vt in self._infer_local_var_types(m).items():
+                            for _vn, _vt in _infer_method_locals(self, _as_str(s.name), m).items():
                                 if gimple_ctypes._seedable_local_ctype(_vt):
                                     _var_setdefault(self, _vn, _vt)
                         except Exception:
@@ -22406,7 +22455,7 @@ def gen_module_impl(self, stmts: list):
                     # Pass-2b site above; see
                     # `gimple_ctypes._seedable_local_ctype`.
                     try:
-                        for _vn, _vt in self._infer_local_var_types(m).items():
+                        for _vn, _vt in _infer_method_locals(self, _as_str(s.name), m).items():
                             if gimple_ctypes._seedable_local_ctype(_vt):
                                 _var_setdefault(self, _vn, _vt)
                     except Exception:
@@ -22834,7 +22883,7 @@ def gen_module_impl(self, stmts: list):
         if isinstance(s, StructDef):
             for m in s.methods:
                 key = f"{_as_str(s.name)}_{_as_str(m.name)}"
-                self._inferred_var_types[key] = self._infer_local_var_types(m)
+                self._inferred_var_types[key] = _infer_method_locals(self, _as_str(s.name), m)
                 # Same key, for the sibling table the ASSIGNMENT SITE reads
                 # mid-body under `current_func_name` — see
                 # `ginf.alias_multi_kind_locals`, imported here rather than at
@@ -26052,7 +26101,7 @@ def gen_module_impl(self, stmts: list):
         if isinstance(s, StructDef):
             for m in s.methods:
                 key = f"{_as_str(s.name)}_{_as_str(m.name)}"
-                self._inferred_var_types[key] = self._infer_local_var_types(m)
+                self._inferred_var_types[key] = _infer_method_locals(self, _as_str(s.name), m)
                 # Same key, for the sibling table the ASSIGNMENT SITE reads
                 # mid-body under `current_func_name` — see
                 # `ginf.alias_multi_kind_locals`, imported here rather than at
