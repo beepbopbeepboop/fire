@@ -219,3 +219,83 @@ stay and nothing is deleted.
 2. The value-side read measurement, only if the probe still differs on funcs/26.
 3. The one-commit closure (step 3 of the 2026-12-11 entry) once all three verdicts are
    `identical`.
+
+## Status (2026-12-12, third round): the value-side link is MEASURED at the reference level — the dict read-source record did not survive `x = d[k]` binding; fixed and pinned
+
+Round output: a real partial fix — the 2026-12-11 entry's step-2 measurement ("measure
+`out = _tbl[_a]`'s getter and the consumer's truthiness test"), done where it can be done
+without the integrator's binary, plus the defect it measured, fixed. The closure
+precondition is unchanged — no `identical` verdict exists for funcs/26, funcs/41 or
+funcs/42 — so the three docs stay and nothing is deleted.
+
+### Measured (reference-compiled vs CPython, this worktree, 2026-12-12)
+
+- The getter half of the value-side hypothesis is confirmed: every recorded-domain dict
+  read goes through `mojo_dict_subscript_boxed` (`_ls_dict` has NO bool arm, and
+  `_join_dict_store` folds a bool store to `'int64_t'`, so a bool dict is "known" and
+  still boxes), and `_dict_slot_boxed` answers a kind-1/3/4 slot (double, bool, None)
+  with a BOX — `mojo_box_from_bool` / `mojo_box_none`, a non-zero address — while int and
+  str slots answer the raw word (fire_runtime.c).
+- The consumer half at the flag table's OWN reader shape (`out: bool = default` /
+  `out = _tbl[_a]` / `return out`, `-> bool`) is SAFE in the reference lowering: the
+  `_Bool` return slot converts through `mojo_truthy_word(out) != 0`, which recurses into
+  the box payload (measured: the annotated function shape prints the CPython answer; the
+  caller's `_has_vararg: bool` local is a clean `_Bool`). So the hypothesis is NOT
+  confirmed at that exact site in the reference — whether the binary's own compiled
+  resolution of `-> bool` differs is still the probe's to decide.
+- The consumer half at the BINDING shape is broken, and it is the mechanism the
+  value-side note describes: the read-source record (`_record_dict_read_src`, the
+  (dict, key) pair the None-identity / `==`-double / `not` / truthiness consumers
+  re-read through the tagged twin) was keyed by the subscript's TEMP and did not travel
+  with `x = <read>`. Measured wrong: `x = booltbl["kwonly"]; if x:` printed truthy for
+  a stored False (the box's address != 0), `not x` printed false, `x == 0` printed
+  false, `n = d["n"]; if n is None:` printed falsy for a stored None, and the
+  tuple-unpack binding (`a, b = d["f"], d["t"]`, via `_assign_target`) was the same
+  gap. The direct shapes (`if d[k]:`, `if d[k] is None:`) were correct — the record sat
+  on the temp, which IS the operand there — and the repr of the same read was always
+  correct, because the SIBLING record (`_dict_slot_reads`) already propagated to the
+  assigned name in `_gen_stmt_AssignStmt`; that is why the gap hid behind a correct
+  `print(x)`.
+
+### Landed (this branch, commit 3fd69c13e)
+
+- `mojo/middle/stmts_shared.py`: `_note_dict_read_src(gen, name, val)` — ONE
+  implementation of the propagate-or-clear rule for the read-source record, next to
+  `_note_rtobj_binding`'s own propagate-or-clear. A binding that is NOT a recorded read
+  CLEARS the record, so a stale one can never re-read an entry the name has moved off.
+  Called from both statement-level binding sites: `_assign_target` (the unpack binding,
+  next to its `_dsr` block) and `_gen_stmt_AssignStmt` (emit_stmts.py, next to its
+  `_dsr` block, via the explicit stmts_shared import). The four consumers
+  (`_lbt_boxed_none_compare`, the `==` double twin, the `not` arm, `_ensure_bool_cond`'s
+  truthiness arm) now see the record on the bound name and the stored value's kind
+  decides, not the box's address.
+- Pin: `test_dict_read_source_propagation.py` — three programs (bool class with rebind /
+  chain / True-read / direct guards, None class with a function-local-dict variant,
+  tuple-unpack binding). Measured: fails on the pre-fix source naming the wrong answers
+  (`subscript-bool: truthy`, `not-bool: false`, `eq-zero: false`, `chain: truthy`,
+  `none-identity: no`, `local-bool: truthy`, `unpack-a: truthy`), passes after (peak
+  0.2 GB under `tools/memslot.py --gb 8`). Not registered in `tools/suite.py`, like
+  the other area pins.
+- Verified: `test_dict_slot_read_regression.py` 7/7 (incl. the compiler's own
+  fire_compiler.py lowering); the chain's own pin `test_gir_selfhost_worklist_part7_part3.py`
+  all PASS; `tools/pydiff.py` on funcs/26, funcs/41, funcs/42, containers/18 and
+  containers/36 → `5 programs: OK 5`; own-source lowering smoke (emit_stmts.py,
+  stmts_shared.py, module_gen.py, emit_calls.py all lower to C, peak 1.0 GB);
+  `python3 fire.py run test_kwargs_stmt.py` exit 0.
+
+### Not claimed / still open
+
+1. The compiled-path proof — the probe (step 1 of the 2026-12-11 entry: build, then both
+   probe tests; funcs/26, funcs/41 and funcs/42 each `identical`). This round's fix rides
+   along in the same binary. It closes the value-side CLASS at the reference level;
+   whether funcs/26's binary divergence had any value-side component beyond the key fix
+   (a458335c9, landed) is the probe's to decide.
+2. The binary's OWN compiled `_callee_has_vararg` resolution (the bootstrap's `-> bool`
+   handling for the compiler's own source) — only the probe's binary answers it; the
+   reference lowering is measured safe (the return conversion unboxes).
+3. Binding shapes other than statement-level: for-loop targets, function parameters,
+   augassign — different mechanisms (iteration values / callee-side words, not entry
+   reads); no measurement pins one. `.get()` reads record nothing at all (measured
+   correct: `mojo_dict_get_or_tagged` answers the miss and the hit by kind).
+4. The one-commit closure (step 3 of the 2026-12-11 entry) once all three verdicts are
+   `identical`.
