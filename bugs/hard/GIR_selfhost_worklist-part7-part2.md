@@ -1,3 +1,4 @@
+SPLIT: GIR_selfhost_worklist-part7-part2-part1, GIR_selfhost_worklist-part7-part2-part2
 # GIR self-host worklist part 7 part 2: statement-level `print(..., file=sys.stderr)` has no corpus case
 
 Split from `bugs/hard/GIR_selfhost_worklist-part7.md` (hard). Part 7's item 4 (round part7-4)
