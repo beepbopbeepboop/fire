@@ -17,7 +17,7 @@ and remove the two `STALE_PER_CHILD_BUDGETS` rows in `test_suite.py` whose files
 
 ## Method
 
-As in `part23-part3`: `subprocess.run(..., timeout=...)` becomes `exec_budget.run_captured(...)`
+As in the landed part23-part3 conversion (the four regression pins; `test_budget_regression_pin.py` pins them): `subprocess.run(..., timeout=...)` becomes `exec_budget.run_captured(...)`
 with a `CompletedProcess` return. For the two files with numeric rows, the literal goes
 away with the call, so their rows in `STALE_PER_CHILD_BUDGETS` (`test_suite.py`) are dropped
 in the same commit. Compile budgets stay as they are. Do not move any test's verdict.
