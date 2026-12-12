@@ -175,9 +175,21 @@ def copy_needs_cast(dst: str, src: str) -> bool:
     class or width ("non-trivial conversion"), and between an integer and a
     pointer.  A `_Bool` into an integer needs the cast here (unlike a call
     argument, a copy IS verified).  Nothing is ever cast to `_Bool`; see
-    `arg_needs_repr_cast`."""
+    `arg_needs_repr_cast`.
+
+    Same-width signedness is NOT exempt here, unlike at a call argument:
+    `arg_needs_repr_cast`'s "same register, same bits" reasoning holds where
+    GCC does not type-check arguments, but a copy IS a `var_decl` conversion
+    and GCC rejects `int64_t_dst = uint64_t_src;` outright ("non-trivial
+    conversion in 'var_decl'", measured on `LinkedList[UInt64]`'s
+    `maybe_pop` return through the Optional ctor's int64_t word temp -- the
+    build died at linked_list.mojo's `deinit_with` line). The explicit cast
+    is bit-preserving, so every scalar-to-scalar copy between different
+    declared spellings takes it."""
     if dst == src:
         return False
-    if arg_needs_repr_cast(dst, src) or arg_needs_word_cast(dst, src):
+    if _SCALAR_CLASS.get(dst) == _CLASS_BOOL:
+        return False
+    if dst in _SCALAR_CLASS and src in _SCALAR_CLASS:
         return True
-    return _SCALAR_CLASS.get(dst) == _CLASS_INT and _SCALAR_CLASS.get(src) == _CLASS_BOOL
+    return arg_needs_word_cast(dst, src)

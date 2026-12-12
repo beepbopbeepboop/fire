@@ -5738,6 +5738,21 @@ def _register_generic_struct(gen, base_name, info, type_args=None):
     if not info:
         return None
     name = info['name']
+    # Whether THIS call is the one that registers the instance. A name already
+    # in `struct_field_types` at entry was registered either by an earlier
+    # object-route call in this TU (which already appended the object below)
+    # or by the in-TU route (`_register_generic_structs_named` / a spliced
+    # elaborated struct), whose bodies THIS TU emits itself. In the latter
+    # case appending `info['object']` links a second, strong definition of
+    # every method the TU already defines -- measured: `Node[String]` nested
+    # in an in-TU-elaborated `LinkedList[String]` elaborated once through
+    # `monomorphize.instantiate` as well, and `fire.py build` died with five
+    # `duplicate symbol '_Node_1_T_6_String_*'` errors (inst `.o` vs client
+    # `.o`). (`Node[Int]` linked only because the two routes spell the type
+    # argument differently -- `T_3_Int` in-TU vs `T_5_Int64` in the object --
+    # so the duplicate definitions never shared a name.) The appends below
+    # therefore happen only on the registering call.
+    _already_registered = name in gen.struct_field_types
     # Which family this base belongs to, needed BOTH inside the registration
     # block below (the narrowed refusal) and after it (the erased-instance
     # record), so it is computed once here rather than only on the first
@@ -5896,22 +5911,23 @@ def _register_generic_struct(gen, base_name, info, type_args=None):
             _ei = {}
             gen._erased_struct_instances = _ei
         _ei.setdefault((_as_str(base_name), tuple(str(a) for a in type_args)), name)
-    if info['object'] not in gen._link_objects:
-        gen._link_objects.append(info['object'])
-    # The objects this instance's own methods call (a struct method that
-    # materialized another generic struct): its `.o` only declares them. Without
-    # this the Span instance materialized for a `Span *` parameter never reached
-    # the top-level link line — measured as 0 Span symbols defined with three
-    # undefined.
-    for _nobj in info.get('nested_objects') or ():
-        if _nobj and _nobj not in gen._link_objects:
-            gen._link_objects.append(_nobj)
-            if str(_nobj).endswith('.cpp.o'):
-                gen._link_needs_cxx = True
-    cpp_obj = info.get('cpp_object')
-    if cpp_obj is not None and cpp_obj not in gen._link_objects:
-        gen._link_objects.append(cpp_obj)
-        gen._link_needs_cxx = True
+    if not _already_registered:
+        if info['object'] not in gen._link_objects:
+            gen._link_objects.append(info['object'])
+        # The objects this instance's own methods call (a struct method that
+        # materialized another generic struct): its `.o` only declares them.
+        # Without this the Span instance materialized for a `Span *` parameter
+        # never reached the top-level link line — measured as 0 Span symbols
+        # defined with three undefined.
+        for _nobj in info.get('nested_objects') or ():
+            if _nobj and _nobj not in gen._link_objects:
+                gen._link_objects.append(_nobj)
+                if str(_nobj).endswith('.cpp.o'):
+                    gen._link_needs_cxx = True
+        cpp_obj = info.get('cpp_object')
+        if cpp_obj is not None and cpp_obj not in gen._link_objects:
+            gen._link_objects.append(cpp_obj)
+            gen._link_needs_cxx = True
     return name
 
 

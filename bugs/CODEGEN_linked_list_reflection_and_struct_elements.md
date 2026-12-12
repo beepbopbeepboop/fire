@@ -6,6 +6,54 @@ materialized structs and real calls (pin `test_generic_struct_local_linked_list.
 
 ## Status
 
+### 2026-12-12 partial fix (link-mode builds for non-Int element types)
+
+**Link mode (`fire.py build`) now builds `LinkedList[T]` for String,
+Float64, Float32, Bool, Int8, UInt64 and Int32 (and Int as before), and the
+hashes print the same real-Mojo values the single-TU oracle pins.** Two
+defects, both verified pre-existing by rebuilding on the clean tree:
+
+1. **Duplicate `Node[T]` symbols.** A nested struct elaborated in the client
+   TU (`Node[String]` inside an in-TU `LinkedList[String]`) had its bodies
+   defined there, yet `_register_generic_struct`
+   (`mojo/backend_gimple/emit_resolve.py`) unconditionally appended the
+   `monomorphize.instantiate` object for the same instance to the link line --
+   five `duplicate symbol '_Node_1_T_6_String_*'` errors (inst `.o` vs client
+   `.o`). (`Node[Int]` linked only because the two routes spell the type
+   argument differently: `T_3_Int` in-TU vs `T_5_Int64` in the object.) Fix:
+   the object appends happen only when that call performed the registration
+   (`name not in gen.struct_field_types` at entry).
+2. **UInt64 `var_decl` conversion.** `maybe_pop` returns
+   `Optional[UInt64](...)` through an `int64_t` word temp; the copy
+   `uint64_t -> int64_t` was emitted bare because `copy_needs_cast`
+   (`mojo/middle/rt_call.py`) reused the call-argument rule ("same width,
+   different signedness = same bits"), but a copy IS verified: GCC rejects
+   `int64_t_dst = uint64_t_src;` with "non-trivial conversion in 'var_decl'"
+   (build died at linked_list.mojo's `deinit_with` line). Fix: every
+   scalar-to-scalar copy between different declared spellings takes the
+   bit-preserving cast.
+
+**Pin:** `test_linked_list_link_mode_builds.py` (registered as
+`linked-list-link-mode-builds`, `mem='tiny'`, measured peak 0.4 GB) builds
+one combined program through `driver.compile_program` and checks len+hash
+for seven element types. Fails on the clean tree (duplicate symbols /
+`var_decl` error), passes with the fix. Stdlib before/after (stash):
+`compile_stdlib.py` FAILED 0 (0 unexpected) and `build_stdlib_dylib.py`
+skip 0 both ways; `test_gimple.py` failure set identical (485 passed,
+11 pre-existing failures) before/after.
+
+**Observed, not fixed here:** iteration (`for x in l`) in link mode prints
+`mojo_unsupported_iter` and runs zero times for every element type including
+Int (stash-verified pre-existing on this master); `maybe_pop`'s `Optional`
+value in link mode prints an `check_bounds: unavailable in compiled mode`
+notice and `0.0` for a `Float64(1.5)` element (observed with this fix;
+attribution not yet isolated). Both are separate defects.
+
+**Remaining:** true `Some[Hasher]` monomorphization (custom `HasherType`
+still cannot be honoured), Item 2 (`std.format` reflection stubs), the two
+link-mode defects above, and the separately-broken interpreter path
+(`fire.py run` prints zeros for this program shape).
+
 ### 2026-12-12 partial fix (decision B runtime replication landed)
 
 **Decision B is now implemented as a runtime replication, not as true
@@ -53,7 +101,7 @@ still cannot be honoured -- the hasher travels as a heap word replicated in
 the runtime), Item 2 (`std.format` reflection stubs:
 `int64_t._write_self_to()`, `int64_t.params()`, `int64_t.fields()`; needs the
 same `Some[Trait]` instantiation for `Some[Writer]`), and the link-mode
-failures above. The `_lc_hash` int/str arms (`hash(42)` identity,
+failures above (fixed in the entry above this one). The `_lc_hash` int/str arms (`hash(42)` identity,
 `mojo_hash_str`) are deliberately unchanged -- that is the Python-model
 builtin lane; decision B's scope is hasher-protocol folding only, so bare
 `hash(42)` still differs from Mojo.
