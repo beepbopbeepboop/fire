@@ -3922,7 +3922,6 @@ class GimpleGen:
         # module_gen's `_mojo_type_name_word`).
         self._type_tag_words: dict = {}
         self._param_value_obs: dict = {}
-        self._param_none_defaults: dict[str, int] = {}
         self._early_def_pts_used: dict[str, list] = {}
         # _pair_key(sanitized home-module qualifier, fn name) -> return ctype —
         # the RETURN-type twin of the store just added, and written for the same
@@ -5601,8 +5600,8 @@ class GimpleGen:
     def _pack_kwargs_slot_call(self, fname, fname_raw, arg_pairs, kwarg_dict: dict, call_has_spread: bool = False, kwarg_exprs=None):
         return ggc._pack_kwargs_slot_call(self, fname, fname_raw, arg_pairs, kwarg_dict, call_has_spread, kwarg_exprs)
 
-    def _pack_vararg_trailing_params(self, fname, fname_raw, arg_pairs, kwarg_dict: dict, call_has_spread: bool = False, call_node=None):
-        return ggc._pack_vararg_trailing_params(self, fname, fname_raw, arg_pairs, kwarg_dict, call_has_spread, call_node=call_node)
+    def _pack_vararg_trailing_params(self, fname, fname_raw, arg_pairs, kwarg_dict: dict, call_has_spread: bool = False):
+        return ggc._pack_vararg_trailing_params(self, fname, fname_raw, arg_pairs, kwarg_dict, call_has_spread)
 
     def _expand_sole_spread_into_fixed_slots(self, node: CallExpr, fname, fname_raw, arg_pairs, expected_params, arg_kinds):
         return ggc._expand_sole_spread_into_fixed_slots(self, node, fname, fname_raw, arg_pairs, expected_params, arg_kinds)
@@ -6168,13 +6167,7 @@ class GimpleGen:
     # ---- nested-AST accessors (keep attribute traffic on GimpleGen itself
     # so the self-host closure types these reads/writes in the monolith-era
     # context; see refactor/batch3-wip notes) ----
-    # Annotated (-> list) because the unannotated body inference measures
-    # `int64_t` at the frozen-sig pass (fn is a boxed param there, and
-    # `_known_field_type('body')` abstains on the LambdaExpr dissenter)
-    # while the definition side emits `MojoList *` — the mismatch errored
-    # at the cpp_async.py call site. The annotation is the contract both
-    # sides read.
-    def _get_fn_body(self, fn) -> list:
+    def _get_fn_body(self, fn):
         return fn.body
     def _set_fn_body(self, fn, body) -> None:
         fn.body = body

@@ -5248,16 +5248,7 @@ def _lower_binary(gen, node: gimple_ctypes.BinaryOp) -> tuple[str, str]:
     if node.op in ('+', '-', '*', '//', '%', '**'):
         _folded = _const_int_fold_text(gen, node)
         if _folded != '':
-            # INT64_MIN must not be spelled with its decimal magnitude:
-            # `-9223372036854775808LL` is an UNSIGNED constant in C (gcc:
-            # "integer constant is so large that it is unsigned"), which
-            # silently flips comparisons against it. Same spelling as
-            # fire_compiler._signed_int64_c_literal's INT64_MIN arm; the
-            # folded text is range-checked int64, so this is the only
-            # magnitude that needs it.
-            _lit = ('(-0x7FFFFFFFFFFFFFFFLL - 1)'
-                    if _folded == '-9223372036854775808' else f'{_folded}LL')
-            _ft = gen._new_val('int64_t', _lit)
+            _ft = gen._new_val('int64_t', f"{_folded}LL")
             gen._word_mark_int_word(_ft)
             # NOTE: deliberately NOT recorded in `_fw_temps` — a folded
             # constant is a value, not a contract (see `_fw_evidenced_operand`'s
@@ -8261,43 +8252,6 @@ def _lbt_int_float_cmp(gen, op: str, lt: str, lv: str, rt: str, rv: str) -> tupl
     return '_Bool', _t
 
 
-def _lower_list_repeat(gen, left_node, lv: str, rv: str) -> tuple[str, str]:
-    """List repetition (`[0] * n`, `xs[0:2] * 3`): the MojoList * * int arm
-    of _lower_binary_tail, moved out of that giant function (GIR stage 6).
-
-    `_lower_binary_tail` tests the condition and calls this."""
-    cnt = gen._cast('int64_t', f"{rv}")
-    # Freshness is decided BEFORE the repeat is emitted, on the operand the
-    # repeat actually reads (`lv`). `mojo_list_repeat` copies the operand's
-    # ELEMENTS into a new list and keeps neither its shell nor its slot
-    # buffer, so a fresh operand (`xs[0:2] * 3`) is dead once it returns and
-    # its shell is freed right after the call. An operand that OWNS its
-    # element strings (`s.split(",") * 3`) is never freed here: the result
-    # shares those strings, and the owned-strings free would release them.
-    _free_op = gen._is_fresh_container_operand(left_node, lv) and lv not in gen._owned_str_elem_vals
-    t = gen._call_expr('MojoList *', 'mojo_list_repeat', [('MojoList *', lv), ('int64_t', cnt)])
-    if _free_op:
-        gen._free_fresh_container(lv, 'MojoList *')
-    # The repeat copies the source's ELEMENTS, so the result's element
-    # type is the source's — but the result is a FRESH temp, and every
-    # consumer keys element type off the value name. Without this copy
-    # `[0.0] * n` produced an untyped list: a field assigned that
-    # recorded no element type (emit_stmts' self.<f> = <list>
-    # propagation keys on `_elem_types[v]`), so a later
-    # `for g in self.field:` bound `g` as int64_t and read the doubles'
-    # raw IEEE-754 bits as integers — silently wrong, exit 0 (real:
-    # g*g in an accumulator over such a field). It is also what makes
-    # `mojo_list_get_double` vs `mojo_list_get_int` pick correctly on
-    # every later subscript/iteration of the repeated list.
-    if lv in gen._elem_types:
-        _elem_put(gen, t, gen._elem_types[lv])
-    if lv in gen._nested_elem_types:
-        gen._nested_elem_types[t] = gen._nested_elem_types[lv]
-    if lv in gen._dict_val_types:
-        gen._dict_val_types[t] = gen._dict_val_types[lv]
-    return 'MojoList *', t
-
-
 def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
                         right_node, rt: str, rv: str) -> tuple[str, str]:
     """The rest of BinaryOp lowering once both operands are already
@@ -9064,7 +9018,36 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
 
     # MojoList * * int → list repetition (e.g., [0] * n)
     if op == '*' and gimple_ctypes.TypeLattice.is_list(lt) and (gimple_ctypes.TypeLattice.is_int_word(rt) or gimple_ctypes.TypeLattice.is_uword(rt)):
-        return _lower_list_repeat(gen, left_node, lv, rv)
+        cnt = gen._cast('int64_t', f"{rv}")
+        # Freshness is decided BEFORE the repeat is emitted, on the operand the
+        # repeat actually reads (`lv`). `mojo_list_repeat` copies the operand's
+        # ELEMENTS into a new list and keeps neither its shell nor its slot
+        # buffer, so a fresh operand (`xs[0:2] * 3`) is dead once it returns and
+        # its shell is freed right after the call. An operand that OWNS its
+        # element strings (`s.split(",") * 3`) is never freed here: the result
+        # shares those strings, and the owned-strings free would release them.
+        _free_op = gen._is_fresh_container_operand(left_node, lv) and lv not in gen._owned_str_elem_vals
+        t = gen._call_expr('MojoList *', 'mojo_list_repeat', [('MojoList *', lv), ('int64_t', cnt)])
+        if _free_op:
+            gen._free_fresh_container(lv, 'MojoList *')
+        # The repeat copies the source's ELEMENTS, so the result's element
+        # type is the source's — but the result is a FRESH temp, and every
+        # consumer keys element type off the value name. Without this copy
+        # `[0.0] * n` produced an untyped list: a field assigned that
+        # recorded no element type (emit_stmts' self.<f> = <list>
+        # propagation keys on `_elem_types[v]`), so a later
+        # `for g in self.field:` bound `g` as int64_t and read the doubles'
+        # raw IEEE-754 bits as integers — silently wrong, exit 0 (real:
+        # g*g in an accumulator over such a field). It is also what makes
+        # `mojo_list_get_double` vs `mojo_list_get_int` pick correctly on
+        # every later subscript/iteration of the repeated list.
+        if lv in gen._elem_types:
+            _elem_put(gen, t, gen._elem_types[lv])
+        if lv in gen._nested_elem_types:
+            gen._nested_elem_types[t] = gen._nested_elem_types[lv]
+        if lv in gen._dict_val_types:
+            gen._dict_val_types[t] = gen._dict_val_types[lv]
+        return 'MojoList *', t
 
     # MojoBytes + MojoBytes → concat ; MojoBytes * int → repeat
     if op == '+' and gimple_ctypes.TypeLattice.is_bytes(lt) and gimple_ctypes.TypeLattice.is_bytes(rt):

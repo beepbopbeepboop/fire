@@ -22,7 +22,6 @@ the kinds string does not cover).
 
 Run:  python3 test_gimple_list_repr_precedence.py
 """
-import ast
 import os
 import re
 import sys
@@ -37,9 +36,6 @@ from mojo.backend_gimple import emit_infra
 CORPUS = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                       'tools', 'pydiff_corpus', 'containers',
                       '07_list_append_extend.py')
-STRINGS20 = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                         'tools', 'pydiff_corpus', 'strings',
-                         '20_tuple_repr.py')
 
 
 def _gen(rav, elem, nested, have_kinds):
@@ -194,192 +190,6 @@ def test_returned_tuple_none_routes_to_kinds():
         f"(g) returned (None,) routes to {got}, not mojo_repr_list_kinds")
 
 
-def _gimple_main_body(c_src):
-    """The C the codegen emitted for the module's mojo `main` (renamed
-    `_gimple_main`), brace-balanced, or None if there is no main."""
-    m = re.search(r'\b_gimple_main\s*\([^)]*\)\s*\{', c_src)
-    if not m:
-        return None
-    depth = 0
-    for i in range(m.end() - 1, len(c_src)):
-        ch = c_src[i]
-        if ch == '{':
-            depth += 1
-        elif ch == '}':
-            depth -= 1
-            if depth == 0:
-                return c_src[m.end() - 1:i + 1]
-    return None
-
-
-def _list_repr_calls_by_source_line(body):
-    """Map corpus source line -> the list/tuple-repr helper(s) that line's
-    print calls, read off the emitted C. The codegen emits a `#line N`
-    directive before every statement, so each repr call site is attributed
-    to the source line of the last directive before it. This is the
-    print -> call-site mapping the emitted C records (the bug doc's first
-    step), read rather than counted; the lines run in print order."""
-    marks = [(m.start(), int(m.group(1)))
-             for m in re.finditer(r'#line\s+(\d+)', body)]
-    by_line = {}
-    for cm in re.finditer(r'\b(\w*mojo_repr_list\w*)\s*\(', body):
-        ln = None
-        for mpos, mln in marks:
-            if mpos < cm.start():
-                ln = mln
-            else:
-                break
-        if ln is not None:
-            by_line.setdefault(ln, []).append(cm.group(1))
-    return by_line
-
-
-def test_strings20_tuple_reprs_route_to_kinds():
-    """(h) Corpus-level routing pin on `strings/20_tuple_repr.py`: the three
-    `repr`/`str` call sites the tuple-kinded fixes address —
-    `repr((None,))`, `str(make_pair(3, "x"))` and `repr((True, 2.5))` —
-    route through `mojo_repr_list_kinds` in `main`'s emitted C, not the
-    generic `_mojo_repr_list` walker.
-
-    (e)-(g) pin the same routing on synthetic programs; this pins it on the
-    corpus file through the real compile. Each call site is found by the
-    source line its print emits under (the codegen's per-statement `#line`
-    directive) — the print -> call-site mapping read off the emitted C, in
-    print order — so the case states which print it is checking. RED if any
-    of the three routes through `_mojo_repr_list` (or anything but the
-    kinds helper)."""
-    src = open(STRINGS20).read()
-    c_src, _gen = G._run_pipeline(src, do_imports=False, filename='',
-                                  auto_gpu=False)
-    body = _gimple_main_body(c_src)
-    assert body is not None, "(h) no _gimple_main in the emitted C"
-    by_line = _list_repr_calls_by_source_line(body)
-    for text in ('print(repr((None,)))',
-                 'print(str(make_pair(3, "x")))',
-                 'print(repr((True, 2.5)))'):
-        lineno = next((n for n, line in enumerate(src.splitlines(), 1)
-                       if line.strip() == text), None)
-        assert lineno is not None, f"(h) corpus line for {text!r} not found"
-        calls = by_line.get(lineno, [])
-        assert len(calls) == 1, (
-            f"(h) {text} (corpus line {lineno}): expected exactly one "
-            f"list-repr call site, got {calls}")
-        assert calls[0] == 'mojo_repr_list_kinds', (
-            f"(h) {text} (corpus line {lineno}) routes to {calls[0]}, not "
-            "mojo_repr_list_kinds")
-
-
-STRINGS_CORPUS = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                              'tools', 'pydiff_corpus', 'strings')
-NONE_BOOL_CORPUS = ('17_str_repr_bool_none.py', '19_repr_containers.py',
-                    '20_tuple_repr.py')
-
-
-def _holds_none_or_bool(node):
-    """True if a list/tuple/dict display holds a `None` or `bool` literal
-    anywhere in its (nested) elements."""
-    if isinstance(node, ast.Constant):
-        return node.value is None or isinstance(node.value, bool)
-    if isinstance(node, (ast.List, ast.Tuple)):
-        return any(_holds_none_or_bool(e) for e in node.elts)
-    if isinstance(node, ast.Dict):
-        return any(_holds_none_or_bool(e)
-                   for e in list(node.keys) + list(node.values) if e is not None)
-    return False
-
-
-def _none_bool_container_prints(src):
-    """Source lines of each `print(...)` in `main` whose argument, after
-    unwrapping `str(...)`/`repr(...)`, is a LIST or TUPLE display holding
-    `None` or `bool`. Dict displays are left out: a dict's repr is the
-    per-TU `_mojo_repr_dict` helper, not a list helper, so the
-    `mojo_repr_list_kinds` assertion cannot apply to it."""
-    lines = []
-    for fn in ast.parse(src).body:
-        if not (isinstance(fn, ast.FunctionDef) and fn.name == 'main'):
-            continue
-        for node in ast.walk(fn):
-            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                    and node.func.id == 'print' and len(node.args) == 1):
-                continue
-            arg = node.args[0]
-            while (isinstance(arg, ast.Call) and isinstance(arg.func, ast.Name)
-                   and arg.func.id in ('str', 'repr') and len(arg.args) == 1):
-                arg = arg.args[0]
-            if isinstance(arg, (ast.List, ast.Tuple)) and _holds_none_or_bool(arg):
-                lines.append(node.lineno)
-    return sorted(lines)
-
-
-def _main_value_routes(c_src):
-    """{source line: helper} for each VALUE printed in `_gimple_main`.
-
-    The codegen tags each statement with a `#line N` marker, so the print's
-    source line is the marker in force at its `mojo_print (<value>);`. The
-    helper is the call that produced `<value>`. Separator prints (a string
-    literal `_slit...`) are skipped. A line with more than one value print
-    maps to a list, and the caller treats that as ambiguous."""
-    m = re.search(r'^int64_t _gimple_main \(void\)\n\{\n(.*?)^\}',
-                  c_src, re.S | re.M)
-    assert m, "no _gimple_main in the emitted C"
-    producer, routes, cur = {}, {}, None
-    for raw in m.group(1).splitlines():
-        line = raw.strip()
-        mark = re.match(r'#line (\d+)$', line)
-        if mark:
-            cur = int(mark.group(1))
-            continue
-        assign = re.match(r'(_t\d+) = (.*);$', line)
-        if assign:
-            producer[assign.group(1)] = assign.group(2)
-        pr = re.match(r'mojo_print \((\w+)\);$', line)
-        if pr and not producer.get(pr.group(1), '_slit').startswith('_slit'):
-            routes.setdefault(cur, []).append(producer[pr.group(1)])
-    return routes
-
-
-def _wrong_routes(c_src, want_lines):
-    """[(line, detail)] for each container print in `want_lines` whose value
-    is not produced by `mojo_repr_list_kinds (`."""
-    routes = _main_value_routes(c_src)
-    bad = []
-    for line in want_lines:
-        calls = routes.get(line, [])
-        if len(calls) != 1:
-            bad.append((line, f"{len(calls)} value prints on this line"))
-        elif not calls[0].startswith('mojo_repr_list_kinds ('):
-            bad.append((line, calls[0]))
-    return bad
-
-
-def test_corpus_none_bool_containers_route_to_kinds():
-    """(i) Every list/tuple `print`/`str`/`repr` in `main` of the three
-    none/bool corpus programs (strings/17, 19, 20) whose container holds a
-    `None` or `bool` routes through `mojo_repr_list_kinds`, not
-    `_mojo_repr_list`. The routing is read from the emitted C of the
-    reference path. Also a negative control: a planted wrong route is
-    reported, so a green run means the check can see a red one."""
-    total = 0
-    for name in NONE_BOOL_CORPUS:
-        path = os.path.join(STRINGS_CORPUS, name)
-        src = open(path).read()
-        c_src, _gen = G._run_pipeline(src, do_imports=False, filename='',
-                                      auto_gpu=False)
-        want = _none_bool_container_prints(src)
-        assert want, f"(i) {name}: no none/bool container print found in main"
-        total += len(want)
-        bad = _wrong_routes(c_src, want)
-        assert not bad, (
-            f"(i) {name}: container print(s) not routed through "
-            f"mojo_repr_list_kinds: " + "; ".join(
-                f"line {ln} ({d})" for ln, d in bad))
-    planted = ('int64_t _gimple_main (void)\n{\n#line 4\n'
-               '  _t1 = _mojo_repr_list (_t0);\n  mojo_print (_t1);\n}\n')
-    assert _wrong_routes(planted, [4]), (
-        "(i) negative control: a planted _mojo_repr_list route was not reported")
-    assert total >= 4, f"(i) only {total} container prints scanned"
-
-
 if __name__ == '__main__':
     test_recorded_kinds_beat_nested_elem_guess()
     test_static_nested_branch_survives_without_kinds()
@@ -388,6 +198,4 @@ if __name__ == '__main__':
     test_tuple_none_literal_carries_runtime_kinded_mark()
     test_tuple_none_literal_routes_to_kinds_helper_without_isinstance()
     test_returned_tuple_none_routes_to_kinds()
-    test_strings20_tuple_reprs_route_to_kinds()
-    test_corpus_none_bool_containers_route_to_kinds()
     print("PASS: list repr precedence")

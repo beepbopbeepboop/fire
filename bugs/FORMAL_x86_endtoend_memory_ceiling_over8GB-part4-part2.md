@@ -58,9 +58,7 @@ measurement is committed.
   holds a fresh `list_literal_index` record: peak 4915 MB, returncode 1, wall 4683.7 s,
   `ran_at` 2026-12-10T07:14:18Z. That number is NOT a cost. Lean refused the proof
   partway through (`Expected type must not contain free variables`, line 2879), so the
-  peak is how far it got. See the free-variables bug it named (fixed
-  2026-12-10 by the `hcnt{k}` shift-count fix, commit 28050468c; its doc
-  was deleted with the fix).
+  peak is how far it got. See `bugs/hard/FORMAL_x86_endtoend_list_literal_index_free_variables.md`.
   Not landed, for three reasons:
   - Its `PROOF_MEMORY_MB["list_literal_index"] = 6144` entry would bless the refused
     peak, which the free-variables doc says must not be entered.
@@ -78,15 +76,3 @@ measurement is committed.
   generated proof elaborates, re-run `python3 tools/measure_proof_peaks.py list_literal_index`
   alone under the memslot wrapper. Then take the freshness test from the archived ref,
   and enter the stem in `PROOF_MEMORY_MB` only if `proof_ceiling_mb(peak)` is not `None`.
-- 2026-12-11, part-2 round: the free-variables fix landed (28050468c) and its
-  doc was deleted with it; the fresh whole-file measurement is now landed in
-  the tree (refused -- heartbeat timeout at step 89 of 98, peak 4813 MB,
-  ran_at 2026-12-11T21:00:38Z,
-  `bugs/FORMAL_x86_endtoend_list_literal_index_heartbeat_timeout.md`), and the
-  part-2 decision removed the refused-peak entry from `PROOF_MEMORY_MB`: a
-  refused record cannot back a ceiling regardless of whether its peak "fits",
-  so the stem's resolver value is now `LEAN_MEMORY_MB`. The 2026-12-10
-  entry's next step still stands, with the blocker renamed: the generated
-  proof does not elaborate yet (heartbeat timeout), and when it does,
-  re-measure and enter the stem only if the record shows `returncode` 0 AND
-  `proof_ceiling_mb(peak)` is not `None`.

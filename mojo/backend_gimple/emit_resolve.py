@@ -4871,7 +4871,7 @@ def _param_struct_paths(gen, source, module_src, fn_name, arg_count) -> dict:
     out: dict = {}
     for _m in re.finditer(r'\b([A-Z]\w*)\s*\[', tmpl):
         base = _m.group(1)
-        if base in out or base in gimple_ctypes.NEVER_MATERIALIZED_STRUCTS:
+        if base in out or base in gimple_ctypes.ERASED_WORD_STRUCTS:
             continue
         src = None
         # The callee module's own file first (a struct declared beside the
@@ -5073,17 +5073,6 @@ def _elaborate_generic_call(gen, node: gimple_ctypes.CallExpr):
             idx = node.func.index
             elems = idx.elements if isinstance(idx, gimple_ctypes.TupleExpr) else [idx]
             type_args = [gen._type_expr_to_ann(e) for e in elems]
-            # The bracket arguments supplied BY NAME (`address_space=.SHARED`):
-            # the parser keeps them parallel to the elements (`kw_names` on
-            # the subscript), and flattening the elements to annotation text
-            # alone loses which slot each named value belongs to — the
-            # elaborator then bound `.SHARED` positionally to `alignment`
-            # (2026-12-11, the `unsafe_stack_allocation` recursion). Thread
-            # the names through so binding is by name.
-            _kw_names = list(getattr(node.func, 'kw_names', None) or [])
-            _kw_names = (_kw_names + [None] * len(elems))[:len(elems)]
-            if not any(_kw_names):
-                _kw_names = None
             # Only instantiate for CONCRETE type args. Inside a still-generic
             # body the args are unbound type parameters (U, Self.T, *Ts,
             # Self.Types[i]); "instantiating" those just substitutes symbol for
@@ -5175,12 +5164,8 @@ def _elaborate_generic_call(gen, node: gimple_ctypes.CallExpr):
                      for a, (ct, _) in zip(node.args, arg_pairs)])
                 if type_args is None:
                     return None
-                # The completion REWROTE the list (deduced prefix filled):
-                # the supplied names no longer align with it positionally.
-                _kw_names = None
             info = el.elaborate_generic_call(
                 module_src, g, type_args, arg_count=len(arg_pairs),
-                kw_names=_kw_names,
                 origin_module=elaborate.declaring_module_name(gen, module_src),
                 generic_paths=_generic_paths_with_module(gen, source, module_src),
                 generic_struct_paths=_param_struct_paths(
@@ -5440,15 +5425,13 @@ def _materialize_generic_struct_mentions(gen, ann: str) -> str:
             _base = _m.group(1)
             if _base not in gen._imported_generic_structs:
                 continue
-            # A base this codegen models as an ERASED value everywhere
-            # (`Pointer`, `Optional`, and the scalar-erased `SIMD`/`Scalar`
-            # builtins) is never materialized as a real struct here: every
-            # other site reads the erased form, so a struct would disagree
-            # with them. `gimple_ctypes.NEVER_MATERIALIZED_STRUCTS` is the one
+            # A base this codegen models as an ERASED WOULD-BE word everywhere
+            # (`Pointer`, `Optional`, ...) is never materialized as a real
+            # struct here: every other site reads the word, so a struct would
+            # disagree with them. `gimple_ctypes.ERASED_WORD_STRUCTS` is the one
             # table, shared with `elab_intu`'s in-TU route (which has always
-            # declined these) and with `_ensure_generic_struct`, because the
-            # routes must decline the same bases.
-            if _base in gimple_ctypes.NEVER_MATERIALIZED_STRUCTS:
+            # declined these) — the two routes must decline the same bases.
+            if _base in gimple_ctypes.ERASED_WORD_STRUCTS:
                 continue
             _close = gimple_exprtypes._matching_bracket(_out, _m.end() - 1)
             if _close is None:
@@ -5532,25 +5515,6 @@ def _ensure_generic_struct(gen, base_name: str, type_args: list) -> str | None:
     _known = _intu.get((base_name, tuple(type_args)))
     if _known:
         return _known
-    # The scalar-erased builtin type constructors are never structs: every
-    # route that reads `SIMD[dtype, N]` / `Scalar[dtype]` reads ONE C scalar
-    # of the element dtype (`gimple_ctypes._DTYPE_CTYPE`), so an instance built
-    # here would disagree with the annotation resolver, the constructor arm
-    # and the method arms alike. It cannot even compile: EVERY dtype's
-    # instance resolves its `-> Self` returns to `int64_t`, so `__floor__`'s
-    # `__builtin_floor` result lands in an integer and gcc reports "invalid
-    # conversion in gimple call" (`gimple_ctypes.ERASED_SCALAR_STRUCTS`).
-    # Decline BEFORE the elaborator: attempting it is exactly the gcc failure
-    # whose stderr made a stdlib dylib skip std/simd.mojo and failed the
-    # casesgen build drivers. `_elaborate_generic_struct_call` then returns
-    # None and `_lower_call` takes the scalar constructor arm.
-    #
-    # Deliberately the SCALAR half of `NEVER_MATERIALIZED_STRUCTS`: the
-    # pointer/optional family already declines in the annotation and in-TU
-    # routes, and its remaining ctor-path behaviour is left exactly as it was
-    # (a separate question, not this refusal's).
-    if base_name in gimple_ctypes.ERASED_SCALAR_STRUCTS:
-        return None
     # A struct whose signature came from a precompiled `.mojoc` artifact has
     # no source template to elaborate, but its stored bracket-parameter bound
     # is still a constraint the instantiation must satisfy. Check it here,
@@ -6244,9 +6208,8 @@ def _compr_cstr_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
     for the real-world impact this had (fire_compiler.py's own
     `any(c in (...) for c in prefix)` silently evaluating empty/False
     for every self-hosted-compiled program). Mirrors _compr_str_loop's
-    identical index-loop shape, codepoint-indexed throughout: the bound
-    and the element must count the same unit, or a multi-byte character
-    yields a phantom element and splits into its bytes."""
+    identical index-loop shape, just over mojo_strlen/_mojo_at_char
+    instead of mojo_str_len/mojo_str_char_at."""
     _iv = _as_str(it_val)   # see _compr_list_loop
     # A comprehension over a str yields 1-char STRINGS, same rule as
     # _gen_for_cstr (see its comment for why `char` was wrong and what it
@@ -6256,15 +6219,12 @@ def _compr_cstr_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
     # CODES, and `sorted(set("hello world"))` came back as
     # [32, 100, 101, ...] instead of [' ', 'd', 'e', ...].
     saved_target = ginf._compr_bind_target(gen, _as_str(gen0.target), 'char *')
-    # Bound and index are both CODEPOINTS (see _gen_for_cstr): a byte bound
-    # with a byte index is what made `[c for c in "a\x00é"]` split the NUL
-    # pair and the `é` into their bytes.
-    len64 = gen._rt_call('int64_t', 'mojo_str_codepoint_len', [_iv])
+    len64 = gen._rt_call('int64_t', 'mojo_strlen', [_iv])
     idx64 = gen._new_val('int64_t', '(int64_t)0')
     bb_cond = gen._new_bb(); bb_body = gen._new_bb()
     bb_post = gen._new_bb(); bb_after = gen._new_bb()
     gen._loop_head(idx64, len64, bb_cond, bb_body, bb_post, bb_after, False)
-    # `mojo_char_at_str_cp`, for _gen_for_cstr's reason in full: gimple rejects a
+    # `mojo_char_at_str`, for _gen_for_cstr's reason in full: gimple rejects a
     # `char` argument ("invalid argument to gimple call"), so the slice stood
     # in for `mojo_char_to_str` and allocated a two-byte buffer per character
     # of every character comprehension. It reaches the same shared immortal table
@@ -6275,7 +6235,7 @@ def _compr_cstr_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
     # runtime and never through `_mojo_at_char`, so requesting that one emits a
     # `static` definition with no call site (master's note beside
     # `_gen_for_cstr` says the same).
-    gen._rt_into(gen._cname(gen0.target), 'mojo_char_at_str_cp', [_iv, idx64])
+    gen._rt_into(gen._cname(gen0.target), 'mojo_char_at_str', [_iv, idx64])
     gen._gen_compr_append(node, gen0, res, res_type, bb_post)
     gen._loop_tail(idx64, bb_cond, bb_post, bb_after, False)
     ginf._restore_binding(gen, _as_str(gen0.target), saved_target)

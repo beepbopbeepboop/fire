@@ -2385,16 +2385,6 @@ def param_tagged_defaults(func, names: set[str]) -> dict:
     return out
 
 
-def record_none_defaults(gen, key: str, func, defaults: dict) -> None:
-    """Flag, in `gen._param_none_defaults`, each parameter of `func` (callee
-    `key`) among `defaults` whose declared default is the literal `None`."""
-    for _pn in defaults:
-        if gimple_exprtypes.is_none_literal_expr(
-                _as_dict(getattr(func, 'param_defaults', None) or {}).get(
-                    _as_str(_pn).lstrip('*'))):
-            gen._param_none_defaults[_as_str(key) + '\x1f' + _as_str(_pn)] = 1
-
-
 def param_default_none_names(gen, func, func_key: str = None) -> set:
     """The UNANNOTATED parameters of `func` that must hold the TAGGED word.
 

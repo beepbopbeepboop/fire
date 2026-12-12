@@ -6099,56 +6099,54 @@ def _gmi_decorator_pass(self, stmts: list, outer_defs: dict, at_module: bool) ->
         if isinstance(_gi_s, AssignStmt) and isinstance(_gi_s.target, IdentExpr):
             _gi_names.add(_as_str(_gi_s.target.name))
     self._gmi_instance_names = _gi_names
+    _rb_scope = dict(outer_defs)
+    _rb_defs = _gmi_scope_defs(stmts)
+    _rb_scope.update({_rs.name: _rs for _rs in _rb_defs})
     try:
-        _rb_scope = dict(outer_defs)
-        _rb_defs = _gmi_scope_defs(stmts)
-        _rb_scope.update({_rs.name: _rs for _rs in _rb_defs})
-        try:
-            _gmi_refuse_scalar_decorator_rebind(self, _rb_defs, _rb_scope)
-        except Exception:
-            raise
-        if at_module:
-            # A module global is bound by a top-level statement, and the global
-            # function-value machinery does not carry an assignment made inside a
-            # module-level `if`/`for`/`with`/`try` block, so a decorated def there
-            # is refused rather than rebound. The conditional-def promotion now
-            # keeps the block for its other statements (`_gmh_drop_defs`, which
-            # stops a plain `z = 5` after a promoted def from vanishing), but a
-            # decorator is still not proven safe there: its BODY may need things
-            # the compiled path does not model (functools.wraps' `wrapper.__doc__ =
-            # wrapped.__doc__` is a runtime AttributeError on a function value), so
-            # the refusal stays until that is decided. A decorated CLASS in such a
-            # block is refused for the same reason (and the promotion pass lifts
-            # FunctionDefs only).
-            for _rb_s in stmts or []:
-                if isinstance(_rb_s, FunctionDef) or isinstance(_rb_s, StructDef):
-                    continue
-                for _rb_d in _gmi_scope_defs([_rb_s]):
-                    if isinstance(_rb_d, (FunctionDef, StructDef)):
-                        for _rb_dec in _rb_d.decorators or []:
-                            if _gmi_is_rebindable(self, _rb_dec, _rb_scope, _rb_d.name):
-                                # An ATTRIBUTE-ONLY identity decorator (`functools.wraps`'s
-                                # shape: hand the same callable back, having written only
-                                # attributes on it) is rebindable here: the rebinding
-                                # statement stays in the block (`_gmh_drop_defs`, which
-                                # stopped the block being replaced by the promoted defs),
-                                # the value remains the same callable, so no call site can
-                                # see a different function. Every other decorator keeps the
-                                # refusal — signal.py's block-decorated `_wraps` wrappers
-                                # are this shape, and were measured working (including the
-                                # `__doc__` copy) before the refusal was lifted for them.
-                                if (isinstance(_rb_d, FunctionDef)
-                                        and _gmi_decorator_is_attr_identity(self, _rb_dec, _rb_scope)):
-                                    continue
-                                raise RuntimeError(
-                                    f"decorator {_gmi_decorator_head(_rb_dec)!r} on {_rb_d.name!r} is inside a "
-                                    f"module-level block, which the compiled path cannot rebind yet; it would "
-                                    f"silently call the undecorated function (see "
-                                    f"COMPILE_FAIL_decorator_application_dropped)")
-        _gi_out = _gmi_rebind_block(self, stmts, _rb_scope, at_module)
-        return _gi_out
-    finally:
-        self._gmi_instance_names = _gi_saved
+        _gmi_refuse_scalar_decorator_rebind(self, _rb_defs, _rb_scope)
+    except Exception:
+        raise
+    if at_module:
+        # A module global is bound by a top-level statement, and the global
+        # function-value machinery does not carry an assignment made inside a
+        # module-level `if`/`for`/`with`/`try` block, so a decorated def there
+        # is refused rather than rebound. The conditional-def promotion now
+        # keeps the block for its other statements (`_gmh_drop_defs`, which
+        # stops a plain `z = 5` after a promoted def from vanishing), but a
+        # decorator is still not proven safe there: its BODY may need things
+        # the compiled path does not model (functools.wraps' `wrapper.__doc__ =
+        # wrapped.__doc__` is a runtime AttributeError on a function value), so
+        # the refusal stays until that is decided. A decorated CLASS in such a
+        # block is refused for the same reason (and the promotion pass lifts
+        # FunctionDefs only).
+        for _rb_s in stmts or []:
+            if isinstance(_rb_s, FunctionDef) or isinstance(_rb_s, StructDef):
+                continue
+            for _rb_d in _gmi_scope_defs([_rb_s]):
+                if isinstance(_rb_d, (FunctionDef, StructDef)):
+                    for _rb_dec in _rb_d.decorators or []:
+                        if _gmi_is_rebindable(self, _rb_dec, _rb_scope, _rb_d.name):
+                            # An ATTRIBUTE-ONLY identity decorator (`functools.wraps`'s
+                            # shape: hand the same callable back, having written only
+                            # attributes on it) is rebindable here: the rebinding
+                            # statement stays in the block (`_gmh_drop_defs`, which
+                            # stopped the block being replaced by the promoted defs),
+                            # the value remains the same callable, so no call site can
+                            # see a different function. Every other decorator keeps the
+                            # refusal — signal.py's block-decorated `_wraps` wrappers
+                            # are this shape, and were measured working (including the
+                            # `__doc__` copy) before the refusal was lifted for them.
+                            if (isinstance(_rb_d, FunctionDef)
+                                    and _gmi_decorator_is_attr_identity(self, _rb_dec, _rb_scope)):
+                                continue
+                            raise RuntimeError(
+                                f"decorator {_gmi_decorator_head(_rb_dec)!r} on {_rb_d.name!r} is inside a "
+                                f"module-level block, which the compiled path cannot rebind yet; it would "
+                                f"silently call the undecorated function (see "
+                                f"COMPILE_FAIL_decorator_application_dropped)")
+    _gi_out = _gmi_rebind_block(self, stmts, _rb_scope, at_module)
+    self._gmi_instance_names = _gi_saved
+    return _gi_out
 
 
 def _gmi_is_rebindable(gen, dec, scope: dict, def_name: str) -> bool:
@@ -6329,16 +6327,7 @@ def _gmi_rebind_stmt(self, s, scope: dict, at_module: bool) -> list:
         _rb_head.name = s.name + '__undecorated'
         _rb_head.decorators = _rb_kept
     # A nested function body is a scope of its own, rebound against this one.
-    # Its PARAMETERS are instance names of that body: `@h.deco` with `h` a
-    # parameter names a method call on an object nothing in the body assigns,
-    # so `_gmi_decorator_pass` would not otherwise see `h` as one. Added for
-    # this body only, and restored whatever happens inside it.
-    _rb_saved_instances = self._gmi_instance_names
-    self._gmi_instance_names = set(_rb_saved_instances) | {_as_str(_rb_p[0]) for _rb_p in s.params}
-    try:
-        _rb_body = _gmi_decorator_pass(self, s.body, scope, False)
-    finally:
-        self._gmi_instance_names = _rb_saved_instances
+    _rb_body = _gmi_decorator_pass(self, s.body, scope, False)
     if _rb_body is not s.body:
         if _rb_head is s:
             _rb_head = copy.copy(s)
@@ -12594,12 +12583,6 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
     # `{parameter: default expression}`, the node `box_word_value` boxes. See
     # `infra_infer.param_default_none_names` and `param_tagged_defaults`.
     self._param_box_defaults: dict[str, dict] = {}
-    # `<callee>\x1f<param>` -> 1 for each tagged default that is the literal
-    # `None`. `_param_box_defaults` carries the default's AST node as a dict
-    # VALUE, and the self-hosted compiler reads that node back as a non-node
-    # word (isinstance IdentExpr/NoneLiteral both False), so an omitted `= None`
-    # argument was never re-boxed. A flat flag table has no node to lose.
-    self._param_none_defaults: dict[str, int] = {}
     # The tagged-word flag is TRANSITIVE through forwarding
     # (`infra_infer.forwarded_param_names`): a parameter merely passed on to a
     # callee parameter that needs the box must keep its own box, or the None
@@ -12639,8 +12622,6 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
             self, _fs_pb)
         self._param_box_defaults[_fk_pb] = ginf.param_tagged_defaults(
             _fs_pb, ginf.param_default_none_names(self, _fs_pb, _fk_pb))
-        ginf.record_none_defaults(self, _fk_pb, _fs_pb,
-                                  self._param_box_defaults[_fk_pb])
     for s in all_structs_for_methods:
         if isinstance(s, StructDef):
             _sd_pb = _as_structdef_node(s)
@@ -12683,8 +12664,6 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
                 self._func_kwonly[_pbk] = ginf.kwonly_param_names(_pm_pb)
                 self._param_box_defaults[_pbk] = ginf.param_tagged_defaults(
                     _pm_pb, ginf.param_default_none_names(self, _pm_pb, _pbk))
-                ginf.record_none_defaults(self, _pbk, _pm_pb,
-                                          self._param_box_defaults[_pbk])
     # The DECLARATION half of the same rule, applied to the table every
     # signature reader consults. `funcs_shared._param_ctype` overrides a
     # flagged parameter to the tagged word for its OWN readers, but the
@@ -23755,82 +23734,6 @@ def gen_module_impl(self, stmts: list):
             return _gmi_as_str(_e), None
         return None, None
 
-    # ── the SLOTS of a `*` spread, for the walk below ──
-    #
-    # `f(*({"k": 1}, 3))` hands the callee's parameters its SLOTS, one per
-    # slot -- exactly what `lower_call_arg_pairs` expands at emission time
-    # (`emit_calls.py`'s tuple-slot arm) -- but the per-argument walk below
-    # used to see the whole `*` node as ONE argument. A spread therefore
-    # contributed no evidence for ANY parameter, and an unannotated parameter
-    # kept the int64_t box: `print(f(*({"k": 1}, 3)))` printed the dict's
-    # ADDRESS where CPython, the direct call `f({"k": 1}, 3)` and an annotated
-    # parameter all print the dict (the dict-slot-through-a-spread defect of
-    # the GIR self-host worklist part 2/3 split, fixed here; pinned by
-    # `test_gir_tuple_spread_dict_slot.py`). The slot nodes are the element
-    # list of the spread's operand when its arity is a compile-time fact: a
-    # tuple/list LITERAL, or a name whose one binder in the caller's scope is
-    # one (`t = ({"k": 1}, 3);
-    # f(*t)` -- the single-binder census `literal_bindings.unique_literal_value`
-    # exists for). A call result, a generator, an unknown or non-literal name
-    # answers None: the spread keeps contributing nothing, which is today's
-    # answer and the honest one when the slots are not statically known.
-    #
-    # The slots are then observed by the SAME per-argument body as a written
-    # argument -- `_static_arg_container`, `_note_arg_kind`, the non-container
-    # and scalar observers each see every slot exactly as they see the direct
-    # call's argument -- so the evidence discipline (only decidable shapes
-    # vote, unanimity resolves, a scalar observation vetoes) is the direct
-    # call's discipline by construction, not a second copy of it.
-    _spread_mod_index = _gmi_binding_index(stmts)
-    # caller name -> the FunctionDef whose scope a call in that body sits in:
-    # free functions by name, methods as the `Struct.method` key
-    # `_caller_bodies` gives them. `<toplevel>` and anything unlisted have no
-    # scope of their own (a module-level call's enclosure is the module).
-    _caller_fd_by_name: dict = {}
-    for _sfd_n in _fn_by_name:
-        _caller_fd_by_name[_sfd_n] = _fn_by_name[_sfd_n]
-    for _sfs in all_structs_for_methods:
-        if isinstance(_sfs, StructDef):
-            for _sfm in _sfs.methods:
-                if isinstance(_sfm, FunctionDef):
-                    _caller_fd_by_name[
-                        f"{_as_str(_sfs.name)}.{_as_str(_sfm.name)}"] = _sfm
-    _caller_scope_cache: dict = {}
-
-    def _caller_scope_index(caller_name):
-        """`scope_index` of the FunctionDef `caller_name` names, memoized per
-        caller; {} when the caller has no FunctionDef of its own (the
-        module-scope entry). The empty census makes `unique_literal_value`
-        fall back to the module-wide one, which is the conservative direction
-        (an extra binder answers None, never a wrong node). No default
-        arguments: the self-host rule `_static_arg_container` documents."""
-        if caller_name in _caller_scope_cache:
-            return _caller_scope_cache[caller_name]
-        _cfd = None
-        if caller_name in _caller_fd_by_name:
-            _cfd = _caller_fd_by_name[caller_name]
-        if _cfd is not None:
-            _cix = _gmi_scope_index(_cfd)
-        else:
-            _cix = {}
-        _caller_scope_cache[caller_name] = _cix
-        return _cix
-
-    def _spread_slot_nodes(a, caller_name):
-        """The element nodes a `*` spread hands the callee's parameters, or
-        None when its arity is not a compile-time fact (see the block above).
-        """
-        if not (isinstance(a, UnaryOp) and _as_str(a.op) == '*'):
-            return None
-        _sop = a.operand
-        if isinstance(_sop, IdentExpr):
-            _sop = _gmi_unique_literal_value(
-                _as_str(_sop.name), _caller_scope_index(caller_name),
-                _spread_mod_index)
-        if isinstance(_sop, (TupleExpr, ListExpr)):
-            return list(_sop.elements)
-        return None
-
     for caller_name, body in _caller_bodies:
         elem, nested, dval = self._scan_container_elems(body)
         calls = []
@@ -23857,69 +23760,35 @@ def gen_module_impl(self, stmts: list):
             pnames = _free_params.get(callee)
             if not pnames:
                 continue
-            # A `*` spread of statically-known slots enters the walk as its
-            # SLOTS, one per parameter they land on (see `_spread_slot_nodes`);
-            # a plain argument is its own single slot. An unresolvable spread
-            # is one slot of its own -- the unknown-arity single pair the
-            # emission path passes -- so it keeps consuming one parameter and
-            # contributing nothing, exactly as before. The parameter cursor,
-            # not the argument index, is what a slot lands on: `f(1, *t)`
-            # puts `t`'s slots on the parameters after the first, which the
-            # old `enumerate` index could not express.
-            #
-            # The work list carries the parameter NAME beside each argument
-            # (a string read back through `_as_str`, the `_binding_slots`
-            # pattern) rather than an index: this file is in the self-host
-            # closure, and an int read back out of an append-built list has
-            # no precedent here -- a string does.
-            _eff_pnames: list = []
-            _eff_args: list = []
-            _pi = 0
-            for _ai in range(len(call.args)):
-                _aa = call.args[_ai]
-                if _pi >= len(pnames):
+            for i, a in enumerate(call.args):
+                if i >= len(pnames):
                     break
-                _aa_slots = _spread_slot_nodes(_aa, caller_name)
-                if _aa_slots is None:
-                    _aa_slots = [_aa]
-                for _asi in range(len(_aa_slots)):
-                    if _pi >= len(pnames):
-                        break
-                    _eff_pnames.append(pnames[_pi])
-                    _eff_args.append(_aa_slots[_asi])
-                    _pi += 1
-            # Indexed, not a tuple-unpacking `for` target: the form this
-            # file's notes warn is not lowered correctly when it is
-            # self-compiled (see `_gmh_resolve_param_containers`).
-            for _ei in range(len(_eff_args)):
-                pname = _as_str(_eff_pnames[_ei])
-                a = _eff_args[_ei]
                 _static_arg_int[0] = False
                 _fe, _fne = _static_arg_elems(a, elem, nested)
                 if _fe is not None:
-                    _gmh_record_param_elem(self, callee, pname, _fe, _fne)
+                    _gmh_record_param_elem(self, callee, pnames[i], _fe, _fne)
                 elif _static_arg_int[0]:
                     # An int list records no contract (it is the default) but
                     # it IS a call site; see `_param_int_elem_obs`.
                     self._param_int_elem_obs.setdefault(callee, set()).add(
-                        _as_str(pname))
+                        _as_str(pnames[i]))
 
                 _dv = _gmh_static_arg_dict_val(self, a, dval, caller_name)
                 if _dv is not None:
-                    _gmh_record_param_dict_val(self, callee, pname, _dv)
+                    _gmh_record_param_dict_val(self, callee, pnames[i], _dv)
 
                 _pc = _static_arg_container(a, caller_name)
                 if _pc is not None:
-                    _record_param_container(callee, pname, _pc)
+                    _record_param_container(callee, pnames[i], _pc)
 
                 st = _gmh_arg_scalar_type(self, caller_name, a)
                 if _pc is None and not _unpack_from_container_slot(a, caller_name):
-                    _note_arg_kind(callee, pname, a, caller_name, st)
+                    _note_arg_kind(callee, pnames[i], a, caller_name, st)
                 if (_pc is None
                         and not _unpack_from_container_slot(a, caller_name)
                         and (_gmh_is_noncontainer_arg(self, a, caller_name, st)
                              or _unpack_from_scalar_slot(a, caller_name))):
-                    _gmh_record_param_noncontainer(self, callee, pname)
+                    _gmh_record_param_noncontainer(self, callee, pnames[i])
                 if not st:
                     # An int/bool/None literal contributes NOTHING above, and
                     # that silence is the bug this records against: `f(1)`
@@ -23986,7 +23855,7 @@ def gen_module_impl(self, stmts: list):
                         st = 'void *'
                 if st:
                     # Split the chained `_scalar_obs.setdefault(callee, {})
-                    # .setdefault(pname, set()).add(st)` into typed
+                    # .setdefault(pnames[i], set()).add(st)` into typed
                     # locals: the chained form's INTERMEDIATE results have
                     # no static type on the self-hosted path, so `.add(st)`
                     # lowered as `mojo_set_add_int` on the inner DICT
@@ -23996,7 +23865,7 @@ def gen_module_impl(self, stmts: list):
                     # container-kind preservation (`_lower_dict_method`'s
                     # "Preserve a container/pointer default's static type").
                     _so_inner = _scalar_obs.setdefault(callee, {})
-                    _so_set = _so_inner.setdefault(pname, set())
+                    _so_set = _so_inner.setdefault(pnames[i], set())
                     _so_set.add(_gmi_as_str(st))
                 spt = _gmh_arg_struct_ptr_type(self, caller_name, a)
                 # Only a DERIVED argument (a field read, a subscript) vetoes.
@@ -24023,7 +23892,7 @@ def gen_module_impl(self, stmts: list):
                     # Same "split the chained setdefault so the intermediate
                     # result has a static type" reason as the block above.
                     _sp_inner = _struct_obs.setdefault(callee, {})
-                    _sp_set = _sp_inner.setdefault(pname, set())
+                    _sp_set = _sp_inner.setdefault(pnames[i], set())
                     _sp_set.add(_gmi_as_str(spt))
             # Keyword arguments name the parameter directly, so the element
             # contract reads them the same way — `show(data=[1.5, 2.5])` is

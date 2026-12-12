@@ -9,59 +9,16 @@ from test_suite import (test_no_stale_per_child_budget_is_left_as_a_literal,
 # If anyone reverts the exec_budget conversions this fails.
 test_no_stale_per_child_budget_is_left_as_a_literal()
 
-# GATE run-budget part7 and the formal-admitted / value-model / os-backing batch
-# (8 run sites across these three files): the test_formal files converted to
-# run_captured must stay free of wall-clock run budgets. Their census is
-# `exec_budget --check`; before each conversion it exited 1 naming its run sites
-# (part7: 14; the three-file batch: 8).
+# GATE run-budget part7: the seven test_formal files converted to run_captured
+# must stay free of wall-clock run budgets. Their census is `exec_budget --check`;
+# before the conversion it exited 1 naming all 14 run sites.
 import subprocess
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _PART7 = ['test_formal_globals.py', 'test_formal_libc_symbol.py',
           'test_formal_method_param_field.py', 'test_formal_module_attr.py',
           'test_formal_receiver_spelling.py', 'test_formal_specialization.py',
           'test_formal_specialized_method_call.py']
-_PART23_PART5 = ['test_formal_admitted.py', 'test_formal_value_model.py',
-                 'test_formal_os_backing.py']
 _p = subprocess.run([sys.executable, os.path.join(_HERE, 'exec_budget.py'),
-                     '--check', *_PART7, *_PART23_PART5], cwd=_HERE,
-                    capture_output=True, text=True)
+                     '--check', *_PART7], cwd=_HERE, capture_output=True, text=True)
 assert _p.returncode == 0, 'exec_budget --check regressed:\n' + _p.stdout + _p.stderr
-
-# GATE run-budget part23-part3: the four regression pins converted to
-# run_captured (CPU-bounded runs). Before the conversion their census exited 1
-# naming all 8 run sites (2 per file, each `subprocess.run(timeout=RUN_TIMEOUT_S)`).
-_PART23_3 = ['test_regress_codegen_async_with_untyped_manager_dispatch.py',
-             'test_regress_codegen_contextlib_part3_attr_assign.py',
-             'test_regress_codegen_contextlib_part5_p2_callable_local_call.py',
-             'test_regress_codegen_coro_untyped_param_method_call.py']
-_p = subprocess.run([sys.executable, os.path.join(_HERE, 'exec_budget.py'),
-                     '--check', *_PART23_3], cwd=_HERE, capture_output=True, text=True)
-assert _p.returncode == 0, 'exec_budget --check regressed:\n' + _p.stdout + _p.stderr
-
-# GATE run-budget part23-part4: the four files below had their run sites
-# converted to exec_budget.run_captured (a wall-clock RUN_TIMEOUT_S was the
-# bound before). Their census is `exec_budget --check`; before the conversion
-# it exited 1 naming 5 run sites.
-_PART23_4 = ['test_regress_coroutine_field_list_pop.py',
-             'test_codegen_contextlib_aexit_asyncgen.py',
-             'test_gimple_class_import_cross_module.py',
-             'test_gimple_module_global_pending_owner.py']
-_q = subprocess.run([sys.executable, os.path.join(_HERE, 'exec_budget.py'),
-                     '--check', *_PART23_4], cwd=_HERE, capture_output=True, text=True)
-assert _q.returncode == 0, 'exec_budget --check regressed (part23-part4):\n' + _q.stdout + _q.stderr
-# GATE run-budget part12-part2: test_async_void_return.py and
-# test_async_with_lock_guard.py run their children through run_captured. The
-# lock-guard run sits in the `_build_and_run` helper, whose budget arrived as a
-# parameter named `timeout`, which `--check` cannot see by name. So the pin is
-# the AST walk itself: a file may pass NO wall `timeout=` to any call except a
-# compile or link budget (COMPILE_TIMEOUT_S et al.), whatever the value's name.
-# Before the conversion this found the helper's `timeout=timeout` run and the
-# `timeout=RUN_TIMEOUT_S` caller.
-import exec_budget
-_PART12_2 = ['test_async_void_return.py', 'test_async_with_lock_guard.py']
-for _f in _PART12_2:
-    _sites = exec_budget.wall_timeout_sites(exec_budget._parse_file(os.path.join(_HERE, _f)))
-    assert not _sites, f'{_f} still bounds a run by a wall clock: {_sites}'
-print('PASS budget_regression_pin part12-part2')
 print('PASS budget_regression_pin')
-print('PASS budget_regression_pin part23-part4')
