@@ -20,7 +20,12 @@ a `GLOB_DAT` slot resolves a FUNCTION symbol exactly as it resolves `printf`,
 so the per-symbol work an ELF dylib shares with this executable is the whole of
 the extern machinery and not a second analysis of it.
 
-Layout, all after a single PT_LOAD that starts at the code:
+Layout. The FIRST PT_LOAD starts at file offset 0 and at `vaddr - text_file_offset`
+(a page boundary), so it maps the ELF header and the program headers as well as
+the body, and the code at file offset `text_file_offset` lands at `vaddr`. Both
+numbers are page multiples, which is the congruence a loadable segment must
+have (Linux's `elf_map` derives its mmap offset from the pair and refuses a
+non-page-multiple), and `AT_PHDR` — `load_bias + e_phoff` — points inside it:
 
     ET_EXEC   .text | [.interp] | .dynstr | .dynsym | .dynamic | .got |
               .rela.dyn | [.globals]
@@ -35,14 +40,16 @@ are instructions to a loader that never runs. A shared object never carries
 one: the loader maps it as a dependency, it does not execute it.
 
 `.rela.dyn` sits BEFORE `.globals`, and `.globals` is last. The first PT_LOAD
-covers everything up to the globals' own PT_LOAD, so the loader can read the
-relocations through it: with the relocations after the globals, the first
-PT_LOAD (sized as "everything but the globals") covered the globals' bytes and
-left the relocation table outside every segment, and the file's tail held
-non-zero bytes (`test_formal_x86_64_dylib.py`'s tail check, measured 2026-11-11).
+covers the whole body, so the loader can read the relocations through it: with
+the relocations after the globals, the first PT_LOAD (sized as "everything but
+the globals") covered the globals' bytes and left the relocation table outside
+every segment, and the file's tail held non-zero bytes
+(`test_formal_x86_64_dylib.py`'s tail check, measured 2026-11-11). The globals'
+own PT_LOAD maps a page-aligned file offset at the page-aligned `GLOBALS_VM`,
+with zero padding between `.rela.dyn` and the blob.
 
-with a second PT_DYNAMIC program header when there is anything dynamic at all.
-The shared object adds `.hash` (a 2-bucket `DT_HASH` chain), the exported
+A dynamic image carries a PT_DYNAMIC program header. The shared object adds
+`.hash` (a 2-bucket `DT_HASH` chain), the exported
 `STB_GLOBAL`/`STT_FUNC` entries its `.dynsym` needs to be found by name, and a
 `DT_SONAME` carrying its own install name — the three things an `ET_EXEC` does
 not have, and the three this file's `build_elf_dylib` writes.
