@@ -1,9 +1,9 @@
-# Land: should finished branch fix-rescue-orchestration-kills-log-refused-flood land?
+# Land: should finished branch bug-land-gate-run-wall-budget-still-load-3 land?
 
-**Branch:** `work/fix-rescue-orchestration-kills-log-refused-flood` (task `fix-rescue-orchestration-kills-log-refused-flood`; its tip is also saved as `refs/archive/work/fix-rescue-orchestration-kills-log-refused-flood`, so dropping it loses nothing).
-**Age:** last commit 2026-11-15, first unlanded commit 2026-11-15; 2 commit(s) ahead of master, 7062 behind it; task started 2026-12-11 20:43:23
-**Original work:** You are RESCUING work a dead attempt left behind: branch work/bug-orchestration-kills-log-refused-floo carries 2 commit(s) master does not (its worktree was /Users/mrs/net/chatgpt/claude/work-6615). I
-**Original claims:** bug:ORCHESTRATION_kills_log_refused_flood
+**Branch:** `work/bug-land-gate-run-wall-budget-still-load-3` (task `bug-land-gate-run-wall-budget-still-load-3`; its tip is also saved as `refs/archive/work/bug-land-gate-run-wall-budget-still-load-3`, so dropping it loses nothing).
+**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 2 commit(s) ahead of master, 10 behind it; task started 2026-12-11 19:29:21
+**Original work:** Fix the bug in bugs/LAND-gate-run-wall-budget-still-load-reac-7.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test,
+**Original claims:** bug:LAND-gate-run-wall-budget-still-load-reac-7
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,5 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-11 20:44:04: worker says nothing, not DONE, and no bug doc is left to continue it on (last commit 2026-11-15, first unlanded commit 2026-11-15; 2 commit(s) ahead of master, 7062 behind it; task started 2026-12-11 20:43:23)
-  Branch: work/fix-rescue-orchestration-kills-log-refused-flood
+- 2026-12-11 19:49:11: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 2 commit(s) ahead of master, 10 behind it; task started 2026-12-11 19:29:21)
+  Branch: work/bug-land-gate-run-wall-budget-still-load-3
+  Conflicting files: bugs/hard/GATE_run_wall_budget_still_load_reachable-part23.md
