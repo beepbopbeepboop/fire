@@ -89,7 +89,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 |---|---|---|
 | `bugs/FORMAL_elf_runtime_not_built-part4-part2-part2-part1.md` | **unclaimed** | FORMAL ELF: a literal-returning word-shaped helper ELF image runs and exits with the interpreter's value (Linux runner) |
 | `bugs/hard/FORMAL_elf_runtime_not_built-part4-part2-part2.md` | **unclaimed** | FORMAL ELF: a word-shaped mojo_* helper ELF image runs and exits with the interpreter's value (Linux runner only) |
-| `bugs/mid/FORMAL_elf_runtime_not_built-part4-part1-part3.md` | **unclaimed** | FORMAL ELF: a word-shaped runtime call builds and binds as an ELF image (Linux runner only) |
+| `bugs/hard/FORMAL_elf_runtime_not_built-part4-part1-part3.md` | **unclaimed** | FORMAL ELF: a word-shaped runtime call builds and binds as an ELF image (Linux runner only) |
 
 ### `formal/lean` — 16 documents, 0 claimed
 
