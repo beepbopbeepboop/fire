@@ -8162,6 +8162,31 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
         _t = gen._new_temp('_Bool')
         build.assign(gen, f'{_t}', f'{_is_none} {_cmp}')
         return '_Bool', _t
+    # A POINTER-shaped operand (`TreeNode *`, `char *`, a container): None in
+    # its own representation is the NULL pointer, so the plain word compare
+    # below (`ptr == mojo_box_word(mojo_box_none())`, i.e. `== 0`) is right
+    # for a value produced AS a pointer. But the same slot can be FED from a
+    # word field that stores the shared None BOX punned into the pointer
+    # (`self.left = None` on an `int64_t` field, passed on as `(TreeNode *)`
+    # by the recursive call): the box address is non-zero, the word compare
+    # answers "not None", and the caller dereferences the box
+    # (`classes/13_binary_tree_inorder` crashed in `BinaryTree__walk` on the
+    # box). Ask BOTH conventions -- NULL or the kind-'n' box -- whose union
+    # is safe exactly because the operand is pointer-shaped: a real object
+    # pointer is neither 0 nor a registered box, a str box punned into a
+    # `char *` slot has payload bits, and an int/bool/double box answers
+    # False from `mojo_word_is_none`. (The int-word gate above must NOT take
+    # the `== 0` half: a bare int 0 there is the integer 0, not None.)
+    if (gimple_ctypes.TypeLattice.ends_in_star(_other_t)
+            or gimple_ctypes.TypeLattice.is_cstr(_other_t)):
+        _pw = gen._cast('int64_t', _other)
+        _pis_none = gen._call_expr('int', 'mojo_word_is_none', [('int64_t', _pw)])
+        _zero = gen._new_val('int64_t', '0')
+        _pzero = gen._binop('_Bool', _pw, '==', _zero)
+        _psum = gen._binop('int', _pis_none, '+', _pzero)
+        _pt = gen._binop('_Bool', _psum,
+                         '!=' if op in ('==', 'is') else '==', '0')
+        return '_Bool', _pt
     return None
 
 

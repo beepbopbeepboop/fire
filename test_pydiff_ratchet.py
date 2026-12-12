@@ -9,6 +9,16 @@ tools/pydiff_ok.txt must keep printing exactly what CPython prints.
 The list may only grow. A program that stops matching CPython is a
 regression, whoever's change it was; fix the change, or if the program itself
 was wrong, remove its line in the same commit and say why.
+
+Before any corpus program runs, `_budget_pin` checks the run budgets in
+`tools/pydiff.py` structurally (the `test_selfhost_run_budget_pin.py`
+pattern): both runs in `one()` -- the CPython oracle and the compiled image
+-- go through `exec_budget.run_captured` (CPU-bounded), and the only wall
+`timeout=` left in the file is the `--one` wrapper's composite
+`ONE_TIMEOUT_S`. A wall-clock run bound reads a loaded gate machine as a
+compiler failure (this file's own 2026-11-21 incident, and the red gate at
+`6dbfea49f4` this ratchet was disabled for), so a wall run budget creeping
+back fails here in milliseconds instead of after a 295-program run.
 """
 import os
 import sys
@@ -42,6 +52,55 @@ NO_CRASH = [
 ]
 
 
+def _budget_pin() -> list:
+    """Structural failures in tools/pydiff.py's run budgets ([] = pinned).
+
+    All structural, no child process: `exec_budget.py --check` clean (no
+    wall run site), every wall `timeout=` that remains is the `--one`
+    wrapper's `ONE_TIMEOUT_S` (it bounds a compile+run child, composed
+    above both inner budgets), and `one()` holds exactly two
+    `run_captured` calls -- the CPython oracle and the compiled image."""
+    import ast
+    sys.path.insert(0, HERE)
+    from exec_budget import check_files, wall_timeout_lines
+    subject = os.path.join(HERE, 'tools', 'pydiff.py')
+    fails = []
+    if check_files([subject]) != 0:
+        fails.append('exec_budget.py --check is red on tools/pydiff.py '
+                     '(a wall-clock run bound is back)')
+    with open(subject, encoding='utf-8') as f:
+        tree = ast.parse(f.read(), filename=subject)
+    wall = set(wall_timeout_lines(tree))
+    wrapper = 0
+    for n in ast.walk(tree):
+        if not (isinstance(n, ast.Call) and n.keywords):
+            continue
+        for k in n.keywords:
+            if k.arg == 'timeout' and ast.unparse(k.value) == 'ONE_TIMEOUT_S':
+                wrapper += 1
+                wall.discard(n.lineno)
+    if wall:
+        fails.append(f'line(s) {sorted(wall)} pass a wall timeout= that is '
+                     f'not the ONE_TIMEOUT_S wrapper; runs go through '
+                     f'run_captured (CPU-bounded)')
+    if wrapper != 1:
+        fails.append(f'{wrapper} timeout=ONE_TIMEOUT_S site(s) in '
+                     f'tools/pydiff.py, want exactly 1 (the --one wrapper '
+                     f'in run_child)')
+    fn = next((n for n in ast.walk(tree)
+               if isinstance(n, ast.FunctionDef) and n.name == 'one'), None)
+    if fn is None:
+        fails.append('no function one() in tools/pydiff.py')
+    else:
+        nruns = sum(1 for n in ast.walk(fn) if isinstance(n, ast.Call)
+                    and ast.unparse(n.func) == 'run_captured')
+        if nruns != 2:
+            fails.append(f'one() holds {nruns} run_captured call(s), want '
+                         f'exactly 2 (the CPython oracle and the compiled '
+                         f'image)')
+    return fails
+
+
 def corpus_files() -> list:
     out = []
     for root, _dirs, names in os.walk(CORPUS):
@@ -66,6 +125,12 @@ def run_all(rels: list) -> dict:
 
 
 def main(argv: list) -> int:
+    pin_fails = _budget_pin()
+    if pin_fails:
+        for f in pin_fails:
+            print('  FAIL  pydiff run budget: ' + f)
+        print('1 failure(s)')
+        return 1
     update = '--update' in argv
     want = listed()
     missing = [r for r in want if not os.path.exists(os.path.join(CORPUS, r))]

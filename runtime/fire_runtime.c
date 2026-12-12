@@ -8750,6 +8750,21 @@ MojoBytes *mojo_bytes_sep_or_none(MojoBytes *coerced, int64_t raw)
     return mojo_word_is_none(raw) ? NULL : coerced;
 }
 
+/* The str twin of `mojo_bytes_sep_or_none`: the separator argument of
+ * `str.split`/`rsplit` when its static type is a machine word. The word may
+ * hold the None box (a `None` literal or an untyped parameter), which is the
+ * absent separator -- NULL to `mojo_str_split*` means the whitespace split,
+ * while the box pointer cast to `char *` split on the box header's magic
+ * bytes (`"a b".split(None, 2)` returned the unsplit string). A str box
+ * unboxes to its string; any other word (a plain `char *` already in the
+ * slot) passes through as `coerced`. */
+char *mojo_str_sep_or_none(char *coerced, int64_t raw)
+{
+    if (mojo_word_is_none(raw)) return NULL;
+    if (mojo_is_boxed(raw)) return (char *)(intptr_t)mojo_box_word(raw);
+    return coerced;
+}
+
 MojoList *mojo_bytes_split_max(MojoBytes *b, MojoBytes *sep, int64_t maxsplit, int from_right)
 {
     MojoList *l = mojo_list_new();

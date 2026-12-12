@@ -28,8 +28,10 @@ day 60 of the 240 theme programs matched). Run `python3 tools/pydiff.py
 tools/pydiff_corpus` to see how many match now; the count of OK is the
 progress meter for the CODEGEN_* docs that cite this tool.
 
-This is a finder, not a gate: it is not registered in tools/suite.py. A
-program it finds becomes a bug doc in bugs/ and, once fixed, a case in
+This is a finder that is also a gate in one pinned respect:
+`test_pydiff_ratchet.py` (the `pydiff-ratchet` suite job) runs every program
+in `tools/pydiff_ok.txt` through `run_child` and fails on any verdict but OK.
+A program it finds becomes a bug doc in bugs/ and, once fixed, a case in
 test_gimple_runner.py.
 """
 import json
@@ -49,16 +51,30 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # milliseconds were reported TIMEOUT ("the compiled program did not finish")
 # while the gate's whole-closure jobs had the box thrashing. Same programs,
 # same tree, alone: 111/111 OK. A literal is exactly how that happens.
+#
+# The two RUNS below (the CPython oracle and the compiled image) are bounded
+# by `exec_budget.run_captured` -- a CPU wedge bound with a wall backstop --
+# not by a wall `timeout=`: a 120 s WALL budget on a run is reachable by a
+# starved child in the full gate (the 2026-12-09 incident recorded in
+# `exec_budget.py`, and this file's own 2026-11-21 one above), while no load
+# inflates a millisecond program's CPU time. The compile keeps
+# `COMPILE_TIMEOUT_S`, which is a compile budget.
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
-from exec_budget import COMPILE_TIMEOUT_S, RUN_TIMEOUT_S  # noqa: E402
+from exec_budget import (  # noqa: E402
+    COMPILE_TIMEOUT_S,
+    RUN_WALL_BACKSTOP_S,
+    BudgetExceeded,
+    run_captured,
+)
 
 # `--one` is a second child that compiles and then runs, so its wall must
 # exceed both inner budgets or this wrapper is killed first and the inner
 # budget's own verdict never gets to speak (the same layering rule as
-# test_gimple_runner's two-child probe). The extra allowance covers CPython
-# start-up and the child's teardown after a kill.
-ONE_TIMEOUT_S = COMPILE_TIMEOUT_S + RUN_TIMEOUT_S + 120
+# test_gimple_runner's two-child probe). The inner walls are the compile
+# budget plus the two runs' wall backstops; the extra allowance covers
+# CPython start-up and the child's teardown after a kill.
+ONE_TIMEOUT_S = COMPILE_TIMEOUT_S + 2 * RUN_WALL_BACKSTOP_S + 120
 
 BAD = ('WRONG', 'CRASH', 'GCC', 'ERROR', 'TIMEOUT')
 
@@ -66,8 +82,11 @@ BAD = ('WRONG', 'CRASH', 'GCC', 'ERROR', 'TIMEOUT')
 def one(path: str) -> dict:
     """Compile and run one program in THIS process's child; return its verdict."""
     src = open(path).read()
-    py = subprocess.run([sys.executable, path], capture_output=True, text=True,
-                        timeout=RUN_TIMEOUT_S, cwd=tempfile.gettempdir())
+    try:
+        py = run_captured([sys.executable, path], cwd=tempfile.gettempdir(),
+                          subject='CPython')
+    except BudgetExceeded as e:
+        return {'verdict': 'TIMEOUT', 'detail': 'CPython oracle: ' + str(e)}
     if py.returncode != 0:
         return {'verdict': 'PYFAIL', 'detail': py.stderr[-600:]}
     sys.path.insert(0, HERE)
@@ -87,10 +106,9 @@ def one(path: str) -> dict:
     except Exception as e:
         return {'verdict': 'ERROR', 'detail': type(e).__name__ + ': ' + str(e)[:600]}
     try:
-        got = subprocess.run([exe], capture_output=True, text=True,
-                             timeout=RUN_TIMEOUT_S, errors='replace')
-    except subprocess.TimeoutExpired:
-        return {'verdict': 'TIMEOUT', 'detail': 'the compiled program did not finish'}
+        got = run_captured([exe], subject='the compiled program')
+    except BudgetExceeded as e:
+        return {'verdict': 'TIMEOUT', 'detail': str(e)}
     finally:
         try:
             os.unlink(exe)
@@ -144,8 +162,8 @@ def main(argv: list) -> int:
     if len(argv) == 2 and argv[0] == '--one':
         try:
             res = one(argv[1])
-        except subprocess.TimeoutExpired:
-            res = {'verdict': 'TIMEOUT', 'detail': 'CPython or gcc did not finish'}
+        except (subprocess.TimeoutExpired, BudgetExceeded) as e:
+            res = {'verdict': 'TIMEOUT', 'detail': 'CPython or gcc did not finish: ' + str(e)}
         print('PYDIFF ' + json.dumps(res))
         return 0
     jobs, out_dir, show, paths = 8, None, False, []
