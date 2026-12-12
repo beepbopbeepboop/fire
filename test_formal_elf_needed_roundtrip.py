@@ -32,6 +32,16 @@ and ld.so — the only agent that reads `DT_NEEDED`, `DT_RUNPATH` and the GOT
 relocations — never runs. `build_elf` writes the segment exactly when the
 image is dynamic; `_layout` derives it so `compute_got_addrs` sizes for the
 same bytes.
+
+The `PT_LOAD` case pins the property all of that rests on: a loadable
+segment's `p_offset` and `p_vaddr` must be congruent modulo the page size,
+or Linux's loader refuses the mapping (its mmap offset is
+`p_offset - (p_vaddr mod page)`), and the ELF/program headers must be
+inside a segment because `AT_PHDR` is `load_bias + e_phoff`. The writer
+used to start the first segment at file offset 288 with `p_vaddr`
+0x400000, so the image could not be executed on Linux at all. Both numbers
+are page multiples now, the code still lands at `vaddr`, and the headers
+are in the first segment.
 """
 
 import struct
@@ -293,6 +303,78 @@ def test_got_addrs_agree_when_runpaths_present():
           f'image {offsets!r}, compute_got_addrs {[got[s] for s in syms]!r}')
 
 
+def test_load_segments_are_congruent():
+    """Every PT_LOAD's p_offset and p_vaddr agree modulo the page size.
+
+    The ELF spec requires `p_vaddr ≡ p_offset (mod p_align)` for every
+    loadable segment, and Linux's loader enforces it: `elf_map` derives the
+    mmap offset as `p_offset - (p_vaddr mod page)` and `vm_mmap` refuses an
+    offset that is not a page multiple. The writer used to start the first
+    PT_LOAD's file offset just past the headers (`p_offset=288`,
+    `p_vaddr=0x400000`), so on Linux the first mapping was refused and the
+    image could not be executed at all. Both numbers are page multiples now,
+    the headers are inside the first segment (which is where `AT_PHDR`
+    points), and the code still lands at `vaddr` in memory — read back from
+    the FILE, for every image shape the backend emits.
+    """
+    from formal.model import GlobalDataImage
+    code = b"\x90" * 16 + b"\xc3"
+    gimg = GlobalDataImage(blob=b"\x00" * 64, fixups=[],
+                           init_flag_offset=0)
+    entry = elf.DYLIB_BASE + 0x1000
+    shapes = [
+        ("ET_EXEC static", elf.build_elf(code)),
+        ("ET_EXEC dynamic", elf.build_elf(code, external_syms=["mojo_strlen"],
+                                          deps=[RUNTIME], runpaths=[CAS_DIR])),
+        ("ET_EXEC with globals", elf.build_elf(
+            code, external_syms=["mojo_strlen"], deps=[RUNTIME],
+            runpaths=[CAS_DIR], globals_image=gimg)),
+        ("ET_DYN dynamic", elf.build_elf_dylib(
+            code, base_addr=elf.DYLIB_BASE,
+            exports=[{"symbol": "mojo_api", "entry": entry}],
+            soname="libmodule.so", external_syms=["mojo_strlen"],
+            deps=[RUNTIME], runpaths=[CAS_DIR])),
+        ("ET_DYN with globals", elf.build_elf_dylib(
+            code, base_addr=elf.DYLIB_BASE,
+            exports=[{"symbol": "mojo_api", "entry": entry}],
+            soname="libmodule.so", external_syms=["mojo_strlen"],
+            deps=[RUNTIME], runpaths=[CAS_DIR], globals_image=gimg)),
+    ]
+    page = 0x1000
+    for what, image in shapes:
+        head = elf._read_header(image)
+        loads = [p for p in elf._program_headers(image, head)
+                 if p[0] == elf.PT_LOAD]
+        check(bool(loads), f"{what}: the image has a PT_LOAD")
+        for _t, _f, p_offset, p_vaddr, p_filesz, _m in loads:
+            check(p_offset % page == p_vaddr % page,
+                  f"{what}: PT_LOAD p_offset {p_offset:#x} and p_vaddr "
+                  f"{p_vaddr:#x} are congruent modulo {page:#x}, so the "
+                  f"loader's mmap offset is a page multiple",
+                  f"{p_offset % page:#x} vs {p_vaddr % page:#x}")
+            check((p_offset - p_vaddr % page) % page == 0,
+                  f"{what}: the loader's own mmap offset "
+                  f"`p_offset - (p_vaddr mod page)` is page-aligned",
+                  hex(p_offset - p_vaddr % page))
+        # The headers are mapped by a loadable segment: `AT_PHDR` is
+        # `load_bias + e_phoff`, and the kernel reports it to the program.
+        e_phoff, = struct.unpack_from("<Q", image, 32)
+        e_phentsize, e_phnum = struct.unpack_from("<HH", image, 54)
+        hdr_end = e_phoff + e_phnum * e_phentsize
+        check(any(p_offset <= e_phoff and hdr_end <= p_offset + p_filesz
+                  for _t, _f, p_offset, _v, p_filesz, _m in loads),
+              f"{what}: the ELF and program headers are inside a PT_LOAD, "
+              f"which is where AT_PHDR points",
+              f"headers end at {hdr_end:#x}, loads "
+              f"{[(hex(p[2]), hex(p[2] + p[4])) for p in loads]}")
+        base = (elf.DYLIB_BASE if what.startswith("ET_DYN")
+                else elf.DEFAULT_BASE)
+        check(elf._at_vaddr(image, head, base, len(code)) == code,
+              f"{what}: the code reads back at its own virtual address "
+              f"{base:#x}, so mapping file offset 0 at p_vaddr moved nothing",
+              elf._at_vaddr(image, head, base, len(code)).hex())
+
+
 def main():
     for case in (test_executable_with_runtime_extern,
                  test_shared_object_with_runtime_extern,
@@ -308,7 +390,8 @@ def main():
                  test_got_addrs_agree_when_runpaths_present,
                  test_executable_dynamic_carries_interp,
                  test_static_executable_and_shared_object_have_no_interp,
-                 test_got_addrs_agree_when_interp_present):
+                 test_got_addrs_agree_when_interp_present,
+                 test_load_segments_are_congruent):
         try:
             case()
         except Exception:

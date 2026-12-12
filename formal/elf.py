@@ -162,6 +162,19 @@ _SHNDX_ABS = 0xFFF1
 # `_dynamic_for` reports it as `DT_INIT_ARRAYSZ` and those two have to be the
 # same number for a loader to call the right number of initializers.
 _PTRSZ = 8
+# The granularity at which a PT_LOAD's file offset and virtual address must
+# AGREE, and the `p_align` every PT_LOAD here names. The ELF spec requires
+# `p_vaddr ≡ p_offset (mod p_align)` for a loadable segment, and the Linux
+# loader enforces it in the only way that matters: `elf_map` derives the mmap
+# offset as `p_offset - (p_vaddr mod page)` and hands it to `vm_mmap`, which
+# refuses an unaligned offset. Both are page multiples here, so the two are
+# congruent by construction rather than by the caller's care.
+_PAGE_SIZE = 0x1000
+
+
+def _page_align(n: int) -> int:
+    """`n` rounded UP to the next `_PAGE_SIZE` multiple."""
+    return (n + _PAGE_SIZE - 1) // _PAGE_SIZE * _PAGE_SIZE
 
 
 def _ident() -> bytes:
@@ -366,7 +379,14 @@ def _layout(code_size: int, external_syms: list[str], needed: list[str],
         phnum += 1
     if dynamic:
         phnum += 1
-    text_file_offset = _EHDR_SIZE + _PHDR_SIZE * phnum
+    # The body starts after the headers, ON A PAGE BOUNDARY. The first PT_LOAD
+    # covers the ELF and program headers as well as the body (see `_assemble`),
+    # and a PT_LOAD's `p_vaddr` and `p_offset` have to be congruent modulo the
+    # page size: with p_offset 0 that means the header size is rounded up to a
+    # page. The code therefore starts at `text_file_offset` in the FILE and at
+    # `vaddr` in memory, and every address the codegen computed off `vaddr`
+    # (`compute_got_addrs` included) is unchanged.
+    text_file_offset = _page_align(_EHDR_SIZE + _PHDR_SIZE * phnum)
 
     exports = list(exports or [])
     # `.dynstr` order: the undefined symbols, then the `DT_NEEDED` names, then
@@ -437,19 +457,15 @@ def _layout(code_size: int, external_syms: list[str], needed: list[str],
     # GLOBALS_VM, so `globals_off` (a file offset) and `GLOBALS_VM` (an address)
     # are deliberately different numbers — see GLOBALS_VM's note.
     #
-    # The offset follows the SAME convention as the code segment's, which is
-    # `text_file_offset` — "the next byte after the headers" — rather than
-    # page-aligning it. Page-aligning only THIS segment would make the two
-    # disagree about how a PT_LOAD's offset relates to its address, which is a
-    # stranger image than either convention alone. Making both congruent with
-    # p_align is a change to the existing `_layout` arithmetic and to every ELF
-    # image the tree already builds; it is not this change's, and it is recorded
-    # as an observation in `FORMAL_elf_globals_segment` rather than
-    # half-applied here.
+    # The offset is PAGE-ALIGNED for the same reason `text_file_offset` is: the
+    # segment that maps it declares `p_offset = text_file_offset +
+    # globals_off` at the page-aligned `GLOBALS_VM`, and a non-congruent pair
+    # is an mmap offset the loader refuses. `_assemble` writes the padding
+    # between `.rela.dyn` and the blob, and nothing addresses those bytes.
     rela_off = off
     off += rela_size
-    globals_off = off
-    off += globals_size
+    globals_off = _page_align(off) if globals_size else off
+    off = globals_off + globals_size
     return {
         "phnum": phnum,
         "text_file_offset": text_file_offset,
@@ -605,10 +621,13 @@ def build_elf(code: bytes, entry: int = DEFAULT_BASE,
     """Build an x86-64 ET_EXEC image around `code`.
 
     `entry` is the process entry (the startup stub's address), which is `vaddr`
-    here because the code is the first thing in the image. PT_LOAD maps the
-    code at `vaddr` by starting its file offset at the end of the headers, so
-    every address the codegen computed off `vaddr` is the address the loader
-    gives it.
+    here because the code is the first thing in the image's BODY. The first
+    PT_LOAD starts at file offset 0 and at `vaddr - text_file_offset`, so the
+    code at file offset `text_file_offset` lands at `vaddr`, every address the
+    codegen computed off `vaddr` is the address the loader gives it, and the
+    segment's `p_offset`/`p_vaddr` pair is congruent modulo the page size (both
+    are multiples of it) with the headers inside the segment, which is where
+    the kernel's `AT_PHDR` points.
 
     A DYNAMIC image (externs or deps to bind) also carries a PT_INTERP
     naming `DEFAULT_INTERP`: that segment is the only thing that makes the
@@ -672,12 +691,12 @@ def _assemble(lay: dict, code: bytes, dynstr_data: bytes, dynsym_data: bytes,
     """
     phnum = lay["phnum"]
     text_file_offset = lay["text_file_offset"]
-    code_align = 0x1000
+    code_align = _PAGE_SIZE
     vaddr = lay["vaddr"]
     dynamic = lay["dynamic_size"] > 0
 
     total_size = text_file_offset + lay["body_size"]
-    total_size_padded = (total_size + code_align - 1) // code_align * code_align
+    total_size_padded = _page_align(total_size)
 
     buf = bytearray()
 
@@ -699,30 +718,37 @@ def _assemble(lay: dict, code: bytes, dynstr_data: bytes, dynsym_data: bytes,
         0, 0, 0,            # e_shentsize, e_shnum, e_shstrndx
     ))
 
-    # PT_LOAD covering code + the dynamic sections. p_offset is the end of the
-    # headers so the code lands exactly at vaddr.
+    # PT_LOAD covering the ELF header, the program headers and the whole body.
     #
-    # Its p_filesz stops where the globals' own PT_LOAD begins, so no byte is
-    # claimed by two program headers — a byte claimed twice is a mapping the
-    # loader resolves by refusing to load. It runs to the END of the body rather
-    # than stopping before `.rela.dyn`, which is what it used to do: the loader
-    # reads its relocations THROUGH this mapping, so an image whose `DT_RELA`
-    # names bytes no segment covers cannot be loaded at all. Measured here as
-    # the image's own reader refusing to translate the `DT_RELA` address —
-    # `no PT_LOAD segment maps the virtual address 0x4001e3` — which is the
-    # failure in the only language a reader can use. Every byte of the image is
-    # now claimed by exactly one segment, which is the same property
+    # Its `p_offset` is 0 and its `p_vaddr` is `vaddr - text_file_offset`, so
+    # the code at FILE offset `text_file_offset` lands at exactly `vaddr` in
+    # memory — every address the codegen computed off `vaddr` is unchanged —
+    # while the two numbers stay CONGRUENT modulo the page size (both are page
+    # multiples), which a loadable segment must be. `AT_PHDR` is
+    # `load_bias + e_phoff`, so the kernel's own report of where the program
+    # headers are is an address inside this segment as well.
+    #
+    # Its p_filesz runs to the END of the body rather than stopping before
+    # `.rela.dyn`, which is what it used to do: the loader reads its
+    # relocations THROUGH this mapping, so an image whose `DT_RELA` names bytes
+    # no segment covers cannot be loaded at all. Measured here as the image's
+    # own reader refusing to translate the `DT_RELA` address — `no PT_LOAD
+    # segment maps the virtual address 0x4001e3` — which is the failure in the
+    # only language a reader can use. Every byte of the image is now claimed by
+    # exactly one segment, which is the same property
     # `test_formal_x86_64_dylib.py` asserts of the Mach-O library.
     p_flags = PF_R | PF_X
     if dynamic:
         p_flags |= PF_W        # the loader writes the .got slots
-    # The first PT_LOAD covers the entire body (code + all read-only data + rela).
-    # The second PT_LOAD (if globals present) maps just the globals for write access.
-    # They overlap; that's fine — the loader maps both, and the globals region is
-    # writable in the second mapping while read-only in the first.
-    code_and_dyn_size = lay["body_size"]
+    # The first PT_LOAD covers the headers and the entire body (code + all
+    # read-only data + rela). The second PT_LOAD (if globals present) maps just
+    # the globals for write access. They overlap in FILE bytes beyond the
+    # globals' offset; that's fine — the loader maps both, and the globals
+    # region is writable in the second mapping while read-only in the first.
+    code_and_dyn_size = text_file_offset + lay["body_size"]
+    first_vaddr = vaddr - text_file_offset
     buf.extend(struct.pack("<IIQQQQQQ",
-        PT_LOAD, p_flags, text_file_offset, vaddr, vaddr,
+        PT_LOAD, p_flags, 0, first_vaddr, first_vaddr,
         code_and_dyn_size, code_and_dyn_size, code_align,
     ))
 
@@ -767,6 +793,7 @@ def _assemble(lay: dict, code: bytes, dynstr_data: bytes, dynsym_data: bytes,
             lay["dynamic_size"], lay["dynamic_size"], 8,
         ))
 
+    buf.extend(b"\x00" * (text_file_offset - len(buf)))  # header page padding
     buf.extend(code)                       # .text
     buf.extend(interp)                     # .interp (dynamic executables)
     buf.extend(dynstr_data)                # .dynstr
@@ -790,6 +817,13 @@ def _assemble(lay: dict, code: bytes, dynstr_data: bytes, dynsym_data: bytes,
                          f"layout reserved {lay['rela_size']}, so DT_RELA and "
                          f"DT_RELASZ would name the wrong bytes")
     buf.extend(rela_data)                  # .rela.dyn, inside the first PT_LOAD
+    # Zero padding between `.rela.dyn` and the globals, so the globals segment
+    # starts at the page-aligned offset `_layout` reserved for it (its
+    # p_vaddr is the page-aligned GLOBALS_VM; a PT_LOAD's two numbers must be
+    # congruent). Nothing addresses these bytes.
+    pad = lay["globals_off"] - (lay["rela_off"] + lay["rela_size"])
+    if pad:
+        buf.extend(b"\x00" * pad)
     buf.extend(gblob)                      # .globals, the module-global slots, last
 
     buf.extend(b"\x00" * (total_size_padded - total_size))
