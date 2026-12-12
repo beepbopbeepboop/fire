@@ -190,38 +190,46 @@ class TestBridgeSimpset(unittest.TestCase):
                                   f"{name}: proof generation raised "
                                   f"{self.errors[name]}")
 
-    def test_every_sp_preserving_block_declares_a_frame_lemma(self):
-        """Each block that keeps `sp` gets ONE `{S}_mem_frame`, beside its
-        `_adv`/`_eq`, stated generic in the entry state.
+    def test_no_mem_frame_is_emitted_uncited(self):
+        """A `{S}_mem_frame` is declared only if some other declaration cites it.
 
-        This is the named frame fact the nested walk's carries are to cite in
-        place of their inline `simp (disch := omega)`.  The lemma exists only
-        for the sp-preserving blocks: a prologue/epilogue or pre/post-index
-        block moves `sp`, so `exit.sp = st.sp` is false for it and it gets
-        none.  Generation only; the Lean verdict for these lemmas is
-        `TestTheNestedMergeWalkTypechecks`.
+        The per-block frame lemma used to be declared for every net-zero block
+        whether or not a carry used it: 22 uncited theorems on `bigbody`, which
+        is what pushed the bridge proof to its byte ceiling.  A carry that needs
+        a frame fact now cites a named lemma, so an unreferenced `_mem_frame`
+        is dead weight and this pins that none is emitted.
+
+        Also pinned here: `bigbody`'s generated text stays within the ceiling
+        the replan fixed (1 149 819 bytes, the master figure), and `ifonly`,
+        `elif3` and `condassign` still generate.  Generation only; the Lean
+        verdict is `TestTheNestedMergeWalkTypechecks`.
         """
         text = _read(self.proofs["bigbody"])
-        adv = set(re.findall(r"^theorem (\w+)_adv \(", text, re.M))
-        frames = re.findall(r"^theorem (\w+)_mem_frame \(st : Arm64State\)",
-                            text, re.M)
-        self.assertTrue(frames, "no `_mem_frame` lemma was emitted")
-        self.assertEqual(len(frames), len(set(frames)),
-                         "a block declared its `_mem_frame` twice")
+        frames = re.findall(r"^theorem (\w+)_mem_frame \(", text, re.M)
         for base in frames:
             with self.subTest(block=base):
-                self.assertIn(base, adv,
-                              f"{base}_mem_frame has no matching `_adv`")
-                body = _theorem_block(text, f"{base}_mem_frame")
-                self.assertIn(".sp = st.sp", body)
-                self.assertIn(f"mem_read_u64 ((", body)
+                decl = _theorem_block(text, f"{base}_mem_frame")
+                rest = text.replace(decl, "")
+                self.assertIsNotNone(
+                    re.search(rf"\b{base}_mem_frame\b", rest),
+                    f"{base}_mem_frame is declared but no other declaration "
+                    "cites it")
+        size = len(text.encode())
+        self.assertLessEqual(
+            size, 1149819,
+            f"bigbody generates {size} bytes, over the 1 149 819 ceiling")
+        for name in ("ifonly", "elif3", "condassign"):
+            with self.subTest(program=name):
+                self.assertIsNone(self.errors[name])
+                self.assertTrue(self.proofs[name],
+                                f"{name} did not generate a proof")
 
     def test_the_ret_block_declares_a_window_frame_lemma(self):
         """The ret block declares ONE `{S}_ret_frame` window lemma.
 
         The ret block is not net-zero in `sp` (its `qT0` moves
         `sp := sp + 131072`, then each pair load is followed by `sp := +16`),
-        so `{S}_mem_frame` cannot state its frame.  What the ret block's
+        so no per-block frame fact can state its frame.  What the ret block's
         frame carry needs is the window it actually reads: the exit `sp`
         at the block's own `sp` steps in order (the `131072` `qT0` move
         plus one `+16` per pair load -- five pairs in `bigbody`), and each
@@ -229,7 +237,7 @@ class TestBridgeSimpset(unittest.TestCase):
         `st.sp + 131072 + {0, 8, ..., 72}` (x30 is the last, at +131144).
         The lemma is generic in the entry state, declared once beside the
         block's `_adv`/`_eq` -- before the `_cont_` chain that will cite
-        it -- and stated in the exit expression, like `_mem_frame`.
+        it -- and stated in the exit expression.
         Generation only; the Lean verdict for the lemma text is
         `TestTheNestedMergeWalkTypechecks`.
         """

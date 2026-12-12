@@ -8320,7 +8320,7 @@ def _arm_run_const(words: dict, run_pcs: list, reg: int):
     return None
 
 
-_FRAME_WORDS = (0, 8)     # entry-relative offsets of the words `{S}_mem_frame` states
+_FRAME_WORDS = (0, 8)     # entry-relative offsets of the frame words (`sp`, `sp + 8`)
 _MEM_WRITE_RE = re.compile(r"mem_write_u(\d+)")
 _TONAT_ADDR_RE = re.compile(r"\(((?:[^()]|\([^()]*\))*)\)\.toNat")
 
@@ -8379,17 +8379,24 @@ def _run_write_intervals(words: dict, run_pcs: list):
     return out
 
 
-def _frame_words_clear(words: dict, run_pcs: list):
-    """The `_FRAME_WORDS` the run leaves alone, or None when undecidable.
+def _clear_frame_words(writes: list):
+    """The `_FRAME_WORDS` no write interval touches.
 
-    A word is clear when no write interval of the run overlaps `[off, off+8)`.
-    `_gen_block_walk_lemmas` states the memory conjunct only for clear words.
+    A word is clear when no interval in `writes` overlaps `[off, off+8)`.  The
+    shared core of `_frame_words_clear` (one run) and the nested walk's
+    `_arm_frame_term` (the union of an arm's runs): a frame fact may state a
+    word unchanged only when it is clear here.
     """
+    return [off for off in _FRAME_WORDS
+            if not any(lo < off + 8 and off < hi for lo, hi in writes)]
+
+
+def _frame_words_clear(words: dict, run_pcs: list):
+    """The `_FRAME_WORDS` the run leaves alone, or None when undecidable."""
     writes = _run_write_intervals(words, run_pcs)
     if writes is None:
         return None
-    return [off for off in _FRAME_WORDS
-            if not any(lo < off + 8 and off < hi for lo, hi in writes)]
+    return _clear_frame_words(writes)
 
 
 _MEM_READ_RE = re.compile(r"mem_read_u64 s\.mem (.+?)\.toNat")
@@ -8462,8 +8469,6 @@ def _ret_window(words: dict, run_pcs: list):
 def _gen_block_walk_lemmas(S: str, cert_name: str, mid_name: str, exit_expr: str,
                            run_pcs: list, exit_pc: int, code_name: str,
                            is_ret: bool, svc_hyp: tuple | None,
-                           frame_defs: list | None,
-                           frame_words: list | None = None,
                            ret_frame: tuple | None = None) -> str:
     """Emit one block's GENERIC advance and identity lemmas.
 
@@ -8495,23 +8500,19 @@ def _gen_block_walk_lemmas(S: str, cert_name: str, mid_name: str, exit_expr: str
     block defs are unfolded, so the cost is the one `rec1_glue_gen`/`_mid`
     instantiation the visit used to pay, now paid once.
 
-    `frame_defs` is the block's def list when the run's net `sp` change is
-    zero (see `_reduced_sp_num`), and None otherwise.  It enables
-    `{S}_mem_frame`, the block's frame fact `exit.sp = st.sp`; a block with a
-    net `sp` shift (a prologue or epilogue) gets no such lemma, because the
-    fact is false for it.
-
-    `frame_words` is `_frame_words_clear` of the run: the frame words the run
-    leaves alone, which are the only memory conjuncts `{S}_mem_frame` states.
-    None (the run's writes are not all placed) gets no lemma either.
+    No `{S}_mem_frame` is declared here.  The per-block frame fact it used to
+    state (`exit.sp = st.sp`, plus the clear frame words) was declared for
+    every net-zero block but cited by no carry, so it was 22 uncited theorems
+    on `bigbody` alone; a carry that needs a frame fact cites a named lemma
+    (`{S}_ret_frame` here, `{S}_arm<k>_frame` in the nested walk) instead.
 
     `ret_frame` is a ret block's `_ret_window` paired with the block's def
     list, or None for a block that is not a ret block (or whose window is
-    not decidable).  A ret block moves `sp`, so `{S}_mem_frame`'s
-    `exit.sp = st.sp` is false for it; it gets `{S}_ret_frame` instead: the
-    exit `sp` at its net shift, and the memory word at every offset the
-    block reads preserved from the entry state.  Declared here, beside
-    `_adv`/`_eq`, so the continuation chain below can cite it.
+    not decidable).  A ret block moves `sp`, so it is not net-zero and gets
+    `{S}_ret_frame` instead: the exit `sp` at its net shift, and the memory
+    word at every offset the block reads preserved from the entry state.
+    Declared here, beside `_adv`/`_eq`, so the continuation chain below can
+    cite it.
     """
     m = len(run_pcs)
     pcs = ", ".join(str(pc) for pc in run_pcs)
@@ -8545,54 +8546,16 @@ def _gen_block_walk_lemmas(S: str, cert_name: str, mid_name: str, exit_expr: str
     A(f"    s' = ({exit_expr}) := by")
     A(f"  have hcert := {cert_name} st hpc{hjump_arg}{svc_arg}")
     A("  exact (Option.some.inj (hcert.symm.trans h)).symm")
-    # The block's frame: what the run leaves of the entry state's stack
-    # pointer and of the two words an epilogue restores from it (`sp`: x29,
-    # `sp + 8`: x30).  Stated once per block, generic in `st`, so a chain
-    # of blocks composes these facts instead of each arm re-deriving them
-    # with an inline `simp (disch := omega)` over the unfolded chain.  The
-    # proof is the block's own defs unfolded and the same memory-frame
-    # simp set the walk used at each arm.  Restricted to the two frame
-    # offsets because they are the only reads the walk's carries make.
-    # A frame word the block WRITES is not framed: `_frame_words_clear` says
-    # which of `sp`, `sp + 8` the run leaves alone, and the lemma states the
-    # memory conjunct for those only.  A block whose footprint cannot be read
-    # gets no lemma.  Before this, the conjuncts were stated for every block
-    # with net-zero `sp`, so a block that stores to its own `[sp]` (an epilogue
-    # that re-pushes its return word, say) was given a false theorem.
-    if frame_defs is not None and frame_words is not None:
-        unfold = ", ".join(list(frame_defs) + ['arm64_reg', 'arm64_set_reg',
-                                               'arm64_set_reg_reg_eq'])
-        conj = [f"({exit_expr}).sp = st.sp"]
-        if 0 in frame_words:
-            conj.append(f"mem_read_u64 ({exit_expr}).mem st.sp.toNat = "
-                        f"mem_read_u64 st.mem st.sp.toNat")
-        if 8 in frame_words:
-            conj.append(f"mem_read_u64 ({exit_expr}).mem (st.sp + 8).toNat = "
-                        f"mem_read_u64 st.mem (st.sp + 8).toNat")
-        simp_tail = ("UInt64.toNat_sub, UInt64.toNat_add, "
-                     "mem_read_after_write_u64, mem_read_after_write_u64_ne, "
-                     "mem_read_two_writes_same")
-        A("/-- The block's frame: the run leaves `sp` unchanged, and each of "
-          "the two frame words an epilogue restores (`sp`, `sp + 8`) that the "
-          "run does not write. -/")
-        A(f"theorem {S}_mem_frame (st : Arm64State){svc_binder} :")
-        A("    " + " ∧\n    ".join(conj) + " := by")
-        if len(conj) == 1:
-            A(f"  simp (disch := omega) [{unfold}, {simp_tail}]")
-        else:
-            A(f"  simp only [{unfold}]")
-            A("  refine ⟨" + ", ".join("?_" for _ in conj) + "⟩ <;>")
-            A(f"    simp (disch := omega) [{simp_tail}]")
-    # The ret block's window: the same frame shape, stated at the offsets
-    # the block actually reads.  `qT0` sets `sp := sp + <base>` and each
-    # pair load then steps `sp`, so the exit state sits at `st.sp` plus the
-    # block's own `sp` steps in order (the form the unfolded exit `sp`
-    # normalises to, which is what the frame simp closes), and its memory
-    # at each read offset is the entry state's -- the block writes none of
-    # the words it reads (`_ret_window` declines otherwise).  Stated in the
-    # exit expression like `{S}_mem_frame`, generic in `st`, with the same
-    # proof the walk's inline frame carry uses: the block's defs unfolded,
-    # then the frame simp set.  One per ret block; nothing cites it yet.
+    # The ret block's window: the frame fact at the offsets the block actually
+    # reads.  `qT0` sets `sp := sp + <base>` and each pair load then steps
+    # `sp`, so the exit state sits at `st.sp` plus the block's own `sp` steps
+    # in order (the form the unfolded exit `sp` normalises to, which is what
+    # the frame simp closes), and its memory at each read offset is the entry
+    # state's -- the block writes none of the words it reads (`_ret_window`
+    # declines otherwise).  Stated in the exit expression, generic in `st`,
+    # with the proof the walk's inline frame carry uses: the block's defs
+    # unfolded, then the frame simp set.  One per ret block; nothing cites
+    # it yet.
     if ret_frame is not None:
         ret_defs, sp_deltas, base, offsets = ret_frame
         unfold = ", ".join(list(ret_defs) + ['arm64_reg', 'arm64_set_reg',
@@ -8627,8 +8590,8 @@ def _gen_arm_frame_lemma(S: str, index: int, exit_term: str,
     block defs that term unfolds through.  The lemma states the frame fact the
     continuation's `have hfr` proves inline: the exit `sp` is the entry `sp`,
     and each `_FRAME_WORDS` word the arm leaves alone reads as it did at entry
-    (the words `{S_R}_qS{m_R - 1}`'s epilogue loads its x30 from).  Proved as
-    `{S}_mem_frame` is: the defs unfolded, then the memory-frame simp set.
+    (the words `{S_R}_qS{m_R - 1}`'s epilogue loads its x30 from).  Proved the
+    walk's way: the defs unfolded, then the memory-frame simp set.
     """
     unfold = ", ".join(list(def_names) + ['arm64_reg', 'arm64_set_reg',
                                           'arm64_set_reg_reg_eq'])
@@ -13041,8 +13004,6 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         A(_gen_block_walk_lemmas(
             f"{name}_b{bi}", cert_name, mid_name, exit_expr, run_pcs, exit_pc,
             code_name, is_ret, _svc_hyp if _svc_assumed_for(run_pcs) else None,
-            def_names if _reduced_sp_num(run_pcs, words) == 0 else None,
-            _frame_words_clear(words, run_pcs),
             ret_frame=(def_names, *_ret_win) if _ret_win else None))
         # The block's register summaries, beside the advance/identity they
         # prepare: one `_sum_x{r}` per written register the walk reads (x0
@@ -16852,9 +16813,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                     closed = _over(closed, tgt)
                 elif kind == "b":
                     closed = _over(closed, blocks[bi]["targets"][0])
-            clear = [off for off in _FRAME_WORDS
-                     if not any(lo < off + 8 and off < hi
-                                for lo, hi in writes)]
+            clear = _clear_frame_words(writes)
             if clear != list(_FRAME_WORDS):
                 raise ValueError(
                     f"{name}: an arm of block {C_bi} writes a frame word "
