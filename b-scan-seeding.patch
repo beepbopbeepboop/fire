@@ -1,0 +1,62 @@
+diff --git a/mojo/middle/resolve_shared.py b/mojo/middle/resolve_shared.py
+index 8cb69a270..e5d30fc5a 100644
+--- a/mojo/middle/resolve_shared.py
++++ b/mojo/middle/resolve_shared.py
+@@ -1891,9 +1891,21 @@ def _infer_return_elem_type(gen, body, func_def=None,
+     # return type (imported externs + Pass-2a inferred), and the fixed
+     # return types of leaf helpers exported by gimple_ctypes.
+     if func_def is not None:
++        # Use-site import (see the note at the `_ospath_part_ctype` import
++        # above): funcs_shared owns the self-host param rule.
++        from mojo.middle.funcs_shared import _selfhost_gen_self_param_ctype
+         for pname, ptype in (func_def.params or []):
+-            _var_put(gen, pname, gimple_ctypes._mojo_type(ptype)
+-                                    if ptype else 'int64_t')
++            if ptype:
++                _var_put(gen, pname, gimple_ctypes._mojo_type(ptype))
++            else:
++                # An unannotated extracted-helper `gen`/`self` first param
++                # is `GimpleGen *` in this compiler's own compile (the same
++                # rule `_param_ctype` applies at emission); seeding the
++                # blanket word here made the scan read every `gen.<m>()`
++                # receiver as int64_t, so `_quick_type` answered int64_t
++                # for results the emitter typed as pointers.
++                _hc = _selfhost_gen_self_param_ctype(gen, pname, ptype, func_def)
++                _var_put(gen, pname, _hc if _hc else 'int64_t')
+     if _base_var_types is None:
+         for k, v in gen.func_return_types.items():
+             _var_setdefault(gen, k, v)
+@@ -2296,7 +2308,13 @@ def _infer_local_var_types_core(gen, func: gimple_ctypes.FunctionDef) -> dict[st
+     _scratch_lvt: dict = _scan_scratch_dict(gen)
+     _scratch_lvt.update(_as_dict(_saved_var_types))
+     gen.var_types = _scratch_lvt
++    # Use-site import (see the note at the `_ospath_part_ctype` import
++    # above): funcs_shared owns the self-host param rule.
++    from mojo.middle.funcs_shared import _selfhost_gen_self_param_ctype
+     for pname, ptype in (func.params or []):
++        _hc = None
++        if not ptype:
++            _hc = _selfhost_gen_self_param_ctype(gen, pname, ptype, func)
+         if pname not in gen.var_types:
+             if ptype:
+                 _var_put(gen, pname, gimple_ctypes._mojo_type(ptype))
+@@ -2305,8 +2323,17 @@ def _infer_local_var_types_core(gen, func: gimple_ctypes.FunctionDef) -> dict[st
+                 # matching the compiler's own param typing. Seeding them here
+                 # (rather than leaving them to `_quick_type`'s unknown fallback)
+                 # is what lets a confident-scalar test (`q = n + 0`) tell a
+-                # real int parameter from an unresolved name.
+-                _var_put(gen, pname, 'int64_t')
++                # real int parameter from an unresolved name. The one
++                # exception is the self-host bootstrap's `gen`/`self` first
++                # param (`GimpleGen *`, `_hc` above) — the blanket word made
++                # the scan read `gen.<m>()` receivers as int64_t.
++                _var_put(gen, pname, _hc if _hc else 'int64_t')
++        elif _hc is not None and gimple_ctypes.TypeLattice.is_word(
++                gen.var_types.get(pname, '')):
++            # An ambient word for the same name (an outer function's
++            # seeding, copied into the scratch dict above) must not outvote
++            # the bootstrap rule for THIS function's own first param.
++            _var_put(gen, pname, _hc)
+     def collect_assigned_types(nodes: list):
+         """Recursively scan statements and collect types assigned to variables."""
+         for node in nodes:

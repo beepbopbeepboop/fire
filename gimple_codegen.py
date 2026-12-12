@@ -6168,7 +6168,13 @@ class GimpleGen:
     # ---- nested-AST accessors (keep attribute traffic on GimpleGen itself
     # so the self-host closure types these reads/writes in the monolith-era
     # context; see refactor/batch3-wip notes) ----
-    def _get_fn_body(self, fn):
+    # Annotated (-> list) because the unannotated body inference measures
+    # `int64_t` at the frozen-sig pass (fn is a boxed param there, and
+    # `_known_field_type('body')` abstains on the LambdaExpr dissenter)
+    # while the definition side emits `MojoList *` — the mismatch errored
+    # at the cpp_async.py call site. The annotation is the contract both
+    # sides read.
+    def _get_fn_body(self, fn) -> list:
         return fn.body
     def _set_fn_body(self, fn, body) -> None:
         fn.body = body

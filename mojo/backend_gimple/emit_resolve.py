@@ -5073,6 +5073,17 @@ def _elaborate_generic_call(gen, node: gimple_ctypes.CallExpr):
             idx = node.func.index
             elems = idx.elements if isinstance(idx, gimple_ctypes.TupleExpr) else [idx]
             type_args = [gen._type_expr_to_ann(e) for e in elems]
+            # The bracket arguments supplied BY NAME (`address_space=.SHARED`):
+            # the parser keeps them parallel to the elements (`kw_names` on
+            # the subscript), and flattening the elements to annotation text
+            # alone loses which slot each named value belongs to — the
+            # elaborator then bound `.SHARED` positionally to `alignment`
+            # (2026-12-11, the `unsafe_stack_allocation` recursion). Thread
+            # the names through so binding is by name.
+            _kw_names = list(getattr(node.func, 'kw_names', None) or [])
+            _kw_names = (_kw_names + [None] * len(elems))[:len(elems)]
+            if not any(_kw_names):
+                _kw_names = None
             # Only instantiate for CONCRETE type args. Inside a still-generic
             # body the args are unbound type parameters (U, Self.T, *Ts,
             # Self.Types[i]); "instantiating" those just substitutes symbol for
@@ -5164,8 +5175,12 @@ def _elaborate_generic_call(gen, node: gimple_ctypes.CallExpr):
                      for a, (ct, _) in zip(node.args, arg_pairs)])
                 if type_args is None:
                     return None
+                # The completion REWROTE the list (deduced prefix filled):
+                # the supplied names no longer align with it positionally.
+                _kw_names = None
             info = el.elaborate_generic_call(
                 module_src, g, type_args, arg_count=len(arg_pairs),
+                kw_names=_kw_names,
                 origin_module=elaborate.declaring_module_name(gen, module_src),
                 generic_paths=_generic_paths_with_module(gen, source, module_src),
                 generic_struct_paths=_param_struct_paths(

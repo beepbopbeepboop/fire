@@ -700,7 +700,94 @@ def _deduce_prefix_from_rest(template_src: str, params, supplied, k: int):
     return [deduced[p] for p in params[:k]] + list(supplied)
 
 
-def bind_type_args(template_src: str, type_args, full_prefix: bool = False) -> dict:
+_BRACKETED_TYPE_RE = re.compile(r'^[A-Za-z_][\w.]*\s*\[')
+
+
+def _named_bracket_bindings(template_src, params, supplied, names,
+                            full_prefix: bool = False):
+    """`{param: arg}` for a bracket call that supplied some arguments BY NAME
+    (`unsafe_stack_allocation[4, Float32, address_space=.SHARED]()`), or None
+    when the supplied names/positions cannot bind this parameter list.
+
+    The parser keeps the names (`SubscriptExpr.kw_names`, parallel to the
+    bracket elements); the callers that flatten elements to annotation text
+    used to drop them, so `bind_type_args` zipped values POSITIONALLY onto
+    the parameter list and `.SHARED` bound `alignment` while `address_space`
+    took its `GENERIC` default — the misbinding that sent the elaborator
+    down the `Scalar[dtype]` overload forever (measured 2026-12-11:
+    `test/collections/compile_fail/span_address_space_copy_ops.mojo`, 129
+    levels of `Scalar[Scalar[...]]`). Binding here is the ordinary rule: a
+    named argument binds its parameter, a positional one the next unbound
+    parameter in declaration order. A short bracket under a `//` separator
+    seeds the deduced prefix exactly as `bind_type_args`'s positional path
+    guesses it (`_deduce_prefix_from_rest` over the positional values), and
+    falls back to taken-as-written when the deduction cannot be read."""
+    bound = {}
+    pos = 0
+    k = deduced_param_count(template_src)
+    if k and not full_prefix and len(supplied) < len(params):
+        _pos_vals = [_a for _a, _kw in zip(supplied, names) if not _kw]
+        _ded = _deduce_prefix_from_rest(template_src, params, _pos_vals, k)
+        if _ded is not None:
+            for _i in range(k):
+                bound[params[_i]] = _ded[_i]
+            pos = k
+    for _arg, _kw in zip(supplied, names):
+        if _kw:
+            if _kw not in params or _kw in bound:
+                return None
+            bound[_kw] = _arg
+        else:
+            while pos < len(params) and params[pos] in bound:
+                pos += 1
+            if pos >= len(params):
+                return None
+            bound[params[pos]] = _arg
+            pos += 1
+    return bound
+
+
+def _bracket_candidate_binds(template_src, type_args, kw_names=None) -> bool:
+    """Whether this candidate template can bind the supplied bracket
+    arguments at all — the overload-selection test `elaborate_generic_call`
+    applies when several same-named generics share a value arity.
+
+    Two refusals, both measured shapes rather than taste: a supplied NAME
+    the candidate does not declare (the binding simulation returns None),
+    and a bracketed TYPE APPLICATION (`Scalar[Float32]`, `Array[Int, 4]`)
+    bound to a `dtype: DType` parameter. A DType argument is spelled as a
+    dtype VALUE (`Float32`, `DType.float32`, `.float32` — `_dtype_spelling_name`'s
+    vocabulary, none of them bracketed); a bracketed application is a type,
+    so it can only be the `type: AnyType` overload's argument. Selecting the
+    DType overload for it re-elaborates `Scalar[dtype]` with
+    `dtype := Scalar[dtype]` at every level until the depth guard raises
+    (the `unsafe_stack_allocation` recursion above). A variadic candidate
+    keeps the old answer (True when every supplied name is declared): the
+    pack tail's binding is positional by construction and no measured call
+    turns on discriminating it here."""
+    params = type_param_names(template_src)
+    if not params:
+        return not type_args
+    supplied = list(type_args or ())
+    names = list(kw_names or ())
+    names = names + [None] * (len(supplied) - len(names))
+    if any(p.startswith('*') for p in params):
+        for _kw in names:
+            if _kw and _kw not in params:
+                return False
+        return True
+    bound = _named_bracket_bindings(template_src, params, supplied, names)
+    if bound is None:
+        return False
+    bounds = parse_bounds(template_src)
+    for _pn, _av in bound.items():
+        if bounds.get(_pn) == 'DType' and _BRACKETED_TYPE_RE.match(str(_av).strip()):
+            return False
+    return True
+
+
+def bind_type_args(template_src: str, type_args, full_prefix: bool = False,
+                   kw_names=None) -> dict:
     """{param: concrete} for a template's bracket parameters, filling any the
     caller did not supply from their DEFAULT (`type_param_defaults`). None when
     a parameter is missing and has no provable default, or when the template has
@@ -750,6 +837,27 @@ def bind_type_args(template_src: str, type_args, full_prefix: bool = False) -> d
     if not params:
         return None
     supplied = list(type_args or ())
+    if kw_names is not None and any(kw_names) \
+            and not any(p.startswith('*') for p in params):
+        # Arguments supplied BY NAME (`address_space=.SHARED`): bind by name
+        # (`_named_bracket_bindings`), never by the positional zip below,
+        # which would put the named value in the slot its POSITION implies
+        # (`alignment`) and leave its own parameter to the default. Only
+        # provable defaults (`_default_type_arg`) may fill the rest, exactly
+        # as the positional path decides; an unprovable one declines.
+        _names = list(kw_names) + [None] * (len(supplied) - len(kw_names))
+        _bound = _named_bracket_bindings(template_src, params, supplied,
+                                         _names, full_prefix)
+        if _bound is None:
+            return None
+        _defaults = type_param_defaults(template_src)
+        for _p in params:
+            if _p not in _bound:
+                _dv = _default_type_arg(_defaults.get(_p, ''))
+                if _dv is None:
+                    return None
+                _bound[_p] = _dv
+        return {_p: _bound[_p] for _p in params}
     if not any(p.startswith('*') for p in params):
         if len(supplied) > len(params):
             supplied = supplied[:len(params)]
@@ -4076,7 +4184,8 @@ class Elaborator:
     def elaborate_generic_call(self, module_src: str, fn_name: str, type_args, arg_count: int | None = None,
                                arg_ctypes=None, origin_module: str | None = None,
                                generic_paths: dict | None = None,
-                               generic_struct_paths: dict | None = None) -> dict:
+                               generic_struct_paths: dict | None = None,
+                               kw_names=None) -> dict:
         """Instantiate `fn_name` for `type_args` (a list of concrete type strings)
         via the CAS. Returns a dict {symbol, object, ret, params, nested_objects}
         or None.
@@ -4105,8 +4214,38 @@ class Elaborator:
                                  arg_ctypes=arg_ctypes)
         if tmpl is None:
             return None
+        # Same-value-arity overloads are told apart by their BRACKET
+        # arguments, never by `extract_fn_source`'s fall-back-to-first:
+        # `unsafe_stack_allocation`'s `dtype: DType` overload tail-calls the
+        # `type: AnyType` one with `Scalar[dtype]`, and re-selecting the
+        # DType overload for that bracketed type argument recurses one
+        # `Scalar[...]` wrap per level until the depth guard raises
+        # (measured 2026-12-11). When the chosen candidate cannot bind the
+        # supplied bracket arguments (`_bracket_candidate_binds`: an
+        # undeclared supplied name, or a bracketed type application bound
+        # to a DType parameter) and a same-arity sibling can, the sibling
+        # is the call's meaning. No sibling binds -> the chosen candidate
+        # stands and `bind_type_args` declines exactly as before.
+        if type_args and not _bracket_candidate_binds(tmpl, type_args, kw_names):
+            _eff_argc = arg_count if arg_count is not None else len(type_args)
+            for _cand in extract_fn_sources(module_src, fn_name):
+                _cand_arity = None
+                try:
+                    for _s in Parser(py_tokenize(textwrap.dedent(_cand))).parse_module():
+                        if isinstance(_s, FunctionDef) and _s.name == fn_name:
+                            _cand_arity = len([1 for _pn, _pt in _s.params
+                                               if _pn != 'self'
+                                               and not _pn.startswith('*')])
+                        break
+                except Exception:
+                    _cand_arity = None
+                if _cand_arity is not None and _cand_arity != _eff_argc:
+                    continue
+                if _bracket_candidate_binds(_cand, type_args, kw_names):
+                    tmpl = _cand
+                    break
         params = type_param_names(tmpl)
-        targs = bind_type_args(tmpl, type_args)
+        targs = bind_type_args(tmpl, type_args, kw_names=kw_names)
         if targs is None:
             return None
         # A variadic type-pack param (`*Ts`) collapses to a single bound type
