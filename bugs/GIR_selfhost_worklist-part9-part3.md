@@ -102,3 +102,110 @@ Done when: the `probe` verdict is `identical` on the binary, both
 `test_gir_selfhost_worklist_part9.py` stays until part 2 also lands.
 
 Not established by this round: any self-host value. Nothing about the binary is claimed here.
+
+## Status (2026-12-11, worker part9-part3-2): step-by-step audit of the literal path; no compiler change; the binary probe is the only remaining step
+
+This round landed the audit below and re-ran the existing tests. It changed no compiler
+code, on the same principle the parent doc's fifth round applied: a change to the chain
+without the probe result is a guess the gate cannot tell apart from a real fix. The audit
+finds no step of THIS program's chain that can differ on the binary, so the expected
+verdict is `identical` and the remaining measurement is confirmatory, not exploratory.
+
+### Re-verified on this branch (no binary needed)
+
+- `fire.py --dump-full tools/pydiff_corpus/params/21_early_returns.py` emits
+  `int64_t first_negative_815e8f (MojoList * items)` — prototype (`.ci` line ~1053) and
+  definition (~1157) agree. The reference is correct and unchanged.
+- `GMH_PARAM_CHAIN=first_negative:items` prints the same line the Status above records:
+  `container_obs=['MojoList *'] noncontainer_obs=[] container_types='MojoList *'
+  inferred='MojoList *'`.
+- Tests, each under `tools/memslot.py --gb 8`: `test_gir_selfhost_worklist_part9_part3.py`
+  2/2 OK; `test_gir_selfhost_worklist_part9_part1.py` 7/7 OK — the step-5 fix `42900519d`
+  is an ancestor of this branch's merge-base and intact; `test_gir_selfhost_worklist_part9_first_negative.py`
+  fails with `SELFHOST_OUT` unset and names the variable (its designed behavior; the
+  integrator runs it with the binary). `python3 tools/dangling_doc_refs.py --ratchet`: clean.
+
+### Step-by-step audit of the chain this program actually exercises
+
+params/21's three `first_negative` call sites are all list literals in `main()`, so the
+chain takes the LITERAL path at every step. Each step checked against the self-host rules
+this file documents and the runtime's actual `.get`/`in` semantics (reading only, no build):
+
+1. **Collection** — `_static_arg_container` (module_gen.py ~23231), call loop ~24147-24190.
+   The `ListExpr`/`TupleExpr` arm returns `'MojoList *'` before touching any state — no
+   `_fn_by_name` capture, no `.get`. The caller loop `for caller_name, body in
+   _caller_bodies:` is a plain multi-target unpack over a real list of `(name, body)`
+   tuples — the one shape `mojo/middle/closures.py` ~536-549 records as "confirmed safe"
+   (the broken shapes are a two-name target over `.items()`, a comprehension, or a `zip`
+   pair — the fixes at ~13386-13389 and ~12795-12797). `_free_params.get(callee)` HITS for
+   every callee this program records (`first_negative` is a program function). Builtins
+   (`print`/`range`/`len`) miss it: on the reference the miss is `None` and the loop
+   `continue`s; on the binary the miss is the truthy None box, so the loop runs on — but
+   `_record_param_container` (~23208) records only the three container ctypes
+   (`'MojoDict *'/'MojoList *'/'MojoSet *'`) and rejects everything else, and a builtin
+   argument's `_static_arg_container` answer is `None` (a non-literal, non-Ident argument)
+   or, for the IdentExpr arm reading a one-arg `.get` miss as the box (~23301-23303), a
+   non-ctype word that is not one of the three. Either way nothing is recorded for a
+   builtin on either path, so the only container evidence for `first_negative.items` is the
+   three literals in `main()`, collected identically on both paths.
+2. **Non-container recording** — `_gmh_is_noncontainer_arg` (~13320). A ListExpr argument
+   gets the scalar walk's `void *` (the function's own docstring says so), which is
+   neither `is_word` nor `is_c_int`/`is_cpp_bool`, so it returns False BEFORE the
+   `_confident_scalar_locals` read. `noncontainer_obs` stays empty on both paths — the
+   reference line confirms. (The parent doc's fifth-round claim that
+   `_confident_scalar_locals` is "WRITTEN nowhere in mojo/" is stale —
+   `mojo/middle/resolve_shared.py` ~2812-2815 writes it per function, since `82884f350`
+   2026-11-18 — but it changes nothing here: a literal argument never reaches that read.)
+3. **Resolve** — `_gmh_resolve_param_containers` (~13376): already membership-based
+   (the ~13393-13397 fix); the unanimous set `{'MojoList *'}` resolves with the empty
+   `_ncm`.
+4. **Reconcile** — `_gmh_reconcile_param_container_kinds` (~12736): the second loop writes
+   `_inferred_param_types['first_negative']['items'] = 'MojoList *'` through the membership
+   form (~12828-12835). The `_pbns`/`_mkns` guards (~12775-12776, ~12815-12816) read a
+   one-arg `.get(_fn)` miss — the shared None box on the binary, truthy — then test
+   `_pname in _pbns`. That `in` lowers through the ordinary membership dispatch
+   (`mojo_in_dispatch_int`/`_str`, runtime/fire_runtime.c ~13405/~13469): the None box is
+   not 0, not a lazy range, not a registered dict/list/set, so every arm falls through to
+   `return 0` — False — and the guard does not skip. (The tagged-word arm that would raise
+   TypeError instead, `mojo_word_contains`, is only reached for a float/pointer-mixed or
+   kind-mixed-yield container, not a `.get` result; and there is no try/except around the
+   three reconcile call sites, so anything raised there would be visible, not a silent
+   drop.) The evidence is written on both paths.
+5. **Signature** — `funcs_shared._param_ctype` (~750): part 1's fix (`42900519d`, an
+   ancestor of this branch) consults `_callsite_container_ctype` — the unanimous
+   `_param_container_types` answer — at the bare-default point (~792-793), so the signature
+   no longer depends on step 4 having run first. If the binary's steps 1-4 match the
+   reference, the binary's signature is `MojoList *` with or without step 4's write.
+
+### What this means for the integrator's measurement
+
+No binary-divergence shape is identified anywhere on the literal path this program
+exercises. Both candidates the parent doc's rounds left open are dead for THIS program:
+the `.get(k, ())` rewrite (fifth round's own conclusion — a registered empty list cannot
+answer `in` True), and the `_confident_scalar_locals` box (a literal argument never reaches
+it). The expected reading is therefore: the binary's four chain fields match the reference
+line above, and — with part 1's step-5 fix in the build — the probe reports `identical`.
+This program may never have diverged on the binary at all: the parent measured `digits`
+there but never this one, and `digits`' forwarding call (`digits(n // 10, acc)`) reaches
+the `IdentExpr` arm and the non-container recorder, which this program's literal call sites
+never touch.
+
+The measurement that remains is confirmatory, and it is the one step this part cannot do
+(the build is the integrator's, ~15 min / 10 GB):
+
+1. `python3 tools/selfhost_probe.py build <dir>` (master's `chain` subcommand, `13d39d381`,
+   is what this part's acceptance uses; it is not on this branch but is on master).
+2. `python3 tools/selfhost_probe.py chain <dir> first_negative:items --file
+   tools/pydiff_corpus/params/21_early_returns.py` — compare field by field with the
+   reference line above. If a field differs, the decision tree in the Status above applies
+   at that step; the audit above names the exact functions and the runtime arms each step
+   rests on.
+3. `python3 tools/selfhost_probe.py probe <dir> tools/pydiff_corpus/params/21_early_returns.py`
+   and `SELFHOST_OUT=<dir> python3 -m unittest test_gir_selfhost_worklist_part9_first_negative`
+   — both must report `identical`. Then `git rm` this doc and run
+   `python3 tools/dangling_doc_refs.py --ratchet` in that same commit.
+
+If the probe reports DIFFERENT while all four chain fields match, the defect is not in the
+chain: step 5 is already fixed (`42900519d`), so it is in the emitted signature/prototype
+itself — diff the `.ci` (`probe ... -v`) and file the new step. The parent
+`test_gir_selfhost_worklist_part9.py` stays until part 2 (`funcs/32`, `digits`) also lands.
