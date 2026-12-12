@@ -1,3 +1,5 @@
+SPLIT: FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2-part2-part1, FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2-part2-part2
+
 # FORMAL: the `_ret_and_terminal` frame carry cites a declared chain window lemma (part 2 of 2 of the ret-block frame carry)
 
 Part 2 of the split of `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2.md`
