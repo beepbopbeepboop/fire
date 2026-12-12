@@ -457,6 +457,7 @@ def pick_candidates(only=None, allow_dirty=(), quiet=False, ignore_verdict=(), p
     """Tasks whose worker has exited with commits, a clean tree and a DONE verdict: only a finished bug is integrated."""
     cands = []
     say = (lambda *_: None) if quiet else print
+    dropped = C.dropped_branches() if stuck_out is not None else {}   # only the LAND-doc filing consults it
     for name, t in sorted(C.load().items(), key=lambda kv: kv[1]["slot"]):
         if only and name not in only:
             continue
@@ -477,9 +478,14 @@ def pick_candidates(only=None, allow_dirty=(), quiet=False, ignore_verdict=(), p
         if (stuck_out is not None and st in ("exited-ok", "exited-err") and C.verdict(t) != "DONE" and C.ahead(t)
                 and not C.doc_exists_for(t.get("claims") or [])):
             # not DONE, so nothing lands it, and its doc is gone, so continue_partial has no doc to continue it on:
-            # without a LAND doc these commits would sit for ever
-            stuck_out.append((name, "worker says %s, not DONE, and no bug doc is left to continue it on"
-                              % (C.verdict(t) or "nothing"), ""))
+            # without a LAND doc these commits would sit for ever. Unless the land worker already DROPped this tip:
+            # that LAND doc was deleted on purpose, and filing it again would re-ask a decided question.
+            tip = C.git("rev-parse", "--verify", "-q", t["branch"], cwd=C.MAIN, check=False)
+            if dropped.get(t["branch"]) == tip:
+                say("skip %s: its LAND doc was DROPped at this tip" % name)
+            else:
+                stuck_out.append((name, "worker says %s, not DONE, and no bug doc is left to continue it on"
+                                  % (C.verdict(t) or "nothing"), ""))
             continue
         if C.verdict(t) != "DONE" and name not in ignore_verdict:
             say("skip %s: worker says %s, not DONE (the swarm continues it)" % (name, C.verdict(t) or "nothing")); continue
