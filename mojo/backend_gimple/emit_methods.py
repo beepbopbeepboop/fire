@@ -2302,11 +2302,11 @@ def _lower_float_bit_accessor(gen, ov_local, ot, method):
     shape at 16 bits: `_to_bits_signed` sign-extends from the 16-bit pattern."""
     if gimple_ctypes.TypeLattice.is_double(ot):
         bits = f'mojo_double_to_bits ({ov_local})'
-    elif ot == '__fp16':
+    elif gimple_ctypes.TypeLattice.is_fp16(ot):
         bits = f'mojo_half_to_bits ({ov_local})'
         if method == '_to_bits_signed':
             bits = f'(int64_t)(int16_t)({bits})'
-    elif ot == '__bf16':
+    elif gimple_ctypes.TypeLattice.is_bf16(ot):
         bits = f'mojo_bfloat16_to_bits ({ov_local})'
         if method == '_to_bits_signed':
             bits = f'(int64_t)(int16_t)({bits})'
@@ -2445,7 +2445,7 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
     if gimple_ctypes.TypeLattice.is_int_word(ot) and method in _RE_DYN_METHODS:
         return _lower_re_dynamic_call(gen, node, ov_local, method)
     if ((gimple_ctypes.TypeLattice.is_double(ot) or gimple_ctypes.TypeLattice.is_c_float(ot)
-         or ot in ('__fp16', '__bf16')) and not node.args
+         or gimple_ctypes.TypeLattice.is_narrow_float(ot)) and not node.args
             and method in _FLOAT_BIT_ACCESSORS):
         return _lower_float_bit_accessor(gen, ov_local, ot, method)
     if node.args:
