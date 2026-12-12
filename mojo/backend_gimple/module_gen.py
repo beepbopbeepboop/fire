@@ -14736,8 +14736,12 @@ def _gmh_reconcile_param_container_kinds(self):
     """
     # Process functions with usage-derived parameter types
     for _rn in list(getattr(self, '_inferred_var_types', None) or {}):
-        _rp = self._inferred_param_types.get(_rn)
-        if not _rp:
+        # Membership, then indexing -- never `.get(_rn)` + truthiness, the
+        # miss-spelling hazard `_gmh_resolve_param_containers` spells out
+        # for the contract's other readers.
+        if _rn in self._inferred_param_types and self._inferred_param_types[_rn]:
+            _rp = self._inferred_param_types[_rn]
+        else:
             _rp = {}
             self._inferred_param_types[_rn] = _rp
         # Same deliberate-word exemption as the unanimous-container arm
@@ -15836,17 +15840,29 @@ def _gmh_refuse_mixed_container_params(self):
     list header: SIGSEGV)."""
     for _mc_callee, _mc_pm in list(self._param_container_obs.items()):
         _mc_ck = _as_str(_mc_callee)
-        _mc_nc = self._param_noncontainer_obs.get(_mc_ck) or set()
-        _mc_str = self._param_str_obs.get(_mc_ck) or set()
-        _mc_num = self._param_numeric_obs.get(_mc_ck) or set()
-        _mc_inf = self._inferred_param_types.get(_mc_ck) or {}
+        # Membership, then indexing -- never `.get(...) or set()/{}`, the
+        # miss-spelling hazard `_gmh_resolve_param_containers` spells out
+        # for the contract's other readers.
+        _mc_nc: set = set()
+        if _mc_ck in self._param_noncontainer_obs:
+            _mc_nc = self._param_noncontainer_obs[_mc_ck]
+        _mc_str: set = set()
+        if _mc_ck in self._param_str_obs:
+            _mc_str = self._param_str_obs[_mc_ck]
+        _mc_num: set = set()
+        if _mc_ck in self._param_numeric_obs:
+            _mc_num = self._param_numeric_obs[_mc_ck]
+        _mc_inf: dict = {}
+        if _mc_ck in self._inferred_param_types:
+            _mc_inf = _as_dict(self._inferred_param_types[_mc_ck])
         for _mc_pname, _mc_types in list(self._param_container_obs[_mc_ck].items()):
             _mc_pk = _as_str(_mc_pname)
             if not _mc_types or (_mc_pk not in _mc_nc and _mc_pk not in _mc_str):
                 continue
-            if not (gimple_ctypes.TypeLattice.is_list(_as_str(_mc_inf.get(_mc_pk)))
-                    or gimple_ctypes.TypeLattice.is_dict(_as_str(_mc_inf.get(_mc_pk)))
-                    or gimple_ctypes.TypeLattice.is_set(_as_str(_mc_inf.get(_mc_pk)))):
+            _mc_inf_ct = _as_str(_mc_inf[_mc_pk]) if _mc_pk in _mc_inf else ''
+            if not (gimple_ctypes.TypeLattice.is_list(_mc_inf_ct)
+                    or gimple_ctypes.TypeLattice.is_dict(_mc_inf_ct)
+                    or gimple_ctypes.TypeLattice.is_set(_mc_inf_ct)):
                 continue
             if _mc_pk in _mc_num:
                 raise RuntimeError(
@@ -15858,11 +15874,12 @@ def _gmh_refuse_mixed_container_params(self):
                     "arguments)")
             # Only strings beside the container(s): the word dispatch answers both.
             self._inferred_param_types[_mc_ck][_mc_pk] = 'int64_t'
-            _mc_kinds = self._container_param_kinds.get(_mc_ck)
-            if _mc_kinds is not None and _mc_pk in _mc_kinds:
-                _mc_kinds.pop(_mc_pk, None)
-            _mc_ct = self._param_container_types.get(_mc_ck)
-            if _mc_ct is not None:
+            if _mc_ck in self._container_param_kinds:
+                _mc_kinds = self._container_param_kinds[_mc_ck]
+                if _mc_pk in _mc_kinds:
+                    _mc_kinds.pop(_mc_pk, None)
+            if _mc_ck in self._param_container_types:
+                _mc_ct = self._param_container_types[_mc_ck]
                 _mc_ct[_mc_pk] = ''
 
 
