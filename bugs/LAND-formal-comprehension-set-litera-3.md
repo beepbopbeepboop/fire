@@ -2,7 +2,7 @@
 
 **Branch:** `work/bug-land-formal-comprehension-set-litera-3` (task `bug-land-formal-comprehension-set-litera-3`; its tip is also saved as `refs/archive/work/bug-land-formal-comprehension-set-litera-3`, so dropping it loses nothing).
 **Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 25 behind it; task started 2026-12-11 14:53:53
-**Original work:** Fix the bug in LAND-formal-comprehension-set-litera-2 (deleted) at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or r
+**Original work:** Fix the bug in bugs/LAND-formal-comprehension-set-litera-2.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or r
 **Original claims:** bug:LAND-formal-comprehension-set-litera-2
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:

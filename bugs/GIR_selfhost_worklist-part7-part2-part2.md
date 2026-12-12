@@ -1,8 +1,8 @@
 # GIR self-host worklist part 7 part 2 part 2: pin the `file=sys.stderr` arm with a structural guard and the self-hosted probe test
 
-Split from `bugs/hard/GIR_selfhost_worklist-part7-part2.md` (hard). Depends on the
-part 2 part 1 corpus work (the `print(..., file=sys.stderr)` program, landed as
-`tools/pydiff_corpus/funcs/42_print_file_stderr.py` with its `tools/pydiff_ok.txt` line). This part
+Split from `bugs/hard/GIR_selfhost_worklist-part7-part2.md` (hard). Depends on
+`bugs/GIR_selfhost_worklist-part7-part2-part1.md`, which lands
+`tools/pydiff_corpus/funcs/42_print_file_stderr.py` and its `tools/pydiff_ok.txt` line. This part
 adds the test that pins the normalisation in `_gen_print` and wires the self-hosted probe for funcs/42.
 
 ## Goal
@@ -48,3 +48,17 @@ half reporting FAIL when `SELFHOST_OUT` is unset. File under test: `test_gir_sel
 - Part 2 of the parent did not record a `.ci` diff against the reference in the parent doc. The
   measured `mojo_print_stderr` / `mojo_print` split is from `python3 fire.py --dump-full` on the
   candidate program (28,022-line `.ci`). Re-measure it only with the integrator's binary, not here.
+
+## Status (2026-12-11)
+
+Landed: `test_gir_selfhost_worklist_part7_part2.py` (the structural guard and the
+`SELFHOST_OUT` probe half, as specified above). Verified: the structural `_gen_print`
+check PASSES on the current `emit_infra.py` and FAILS when the normalisation is reverted
+to `_as_str(kw_name)`; with `SELFHOST_OUT` unset the probe half prints the FAIL naming the
+variable; the test exits 1 overall.
+
+Still missing, so this doc stays open: `tools/pydiff_corpus/funcs/42_print_file_stderr.py`
+and its `tools/pydiff_ok.txt` line, which are part 1's artifacts
+(`bugs/GIR_selfhost_worklist-part7-part2-part1.md`, claimed by another worker). The
+structural half therefore FAILS on this branch until part 1 lands. The `identical`
+verdict for funcs/42 is for the integrator to run and record here.

@@ -770,24 +770,6 @@ class TypeLattice:
         return _elem_name(t) == '__fp16'
 
     @classmethod
-    def is_bf16(cls, t: str) -> bool:
-        """`t` is exactly `__bf16`, the bfloat16 C spelling. A sibling width
-        of `__fp16` with its own runtime converter (`is_narrow_float` is the
-        pair question, this is the one-spelling question)."""
-        if not t:
-            return False
-        return _elem_name(t) == '__bf16'
-
-    @classmethod
-    def is_narrow_float(cls, t: str) -> bool:
-        """`t` is one of the narrow float C spellings, `__bf16` or `__fp16`.
-        They have no libm entry of their own, so a call on one is made at
-        `float` and narrowed back (see `emit_methods`' `__floor__` arm)."""
-        if not t:
-            return False
-        return _elem_name(t) in ('__bf16', '__fp16')
-
-    @classmethod
     def is_none_type(cls, t: str) -> bool:
         """`t` is exactly `None` — the Mojo `None` TYPE annotation as it
         reaches the backend's string vocabulary. Distinct from the absent
@@ -1239,27 +1221,6 @@ _SCALAR_INT_TYPES =frozenset({'int', 'char', '_Bool', 'int8_t', 'int16_t', 'int3
 # instance TU and the instance died on `int64_t _Bool * _t3 = _t4;`.
 ERASED_WORD_STRUCTS = frozenset(('Optional', 'OptionalReg', 'Pointer',
                                  'UnsafePointer'))
-# The SCALAR-erased builtin type constructors. `SIMD[dtype, N]` and
-# `Scalar[dtype]` are one C scalar of the element dtype (`_DTYPE_CTYPE`),
-# whatever N — the answer `_mojo_type` gives their annotation, the `SIMD`/
-# `Scalar` arm of `_lcx_generic_ctor` gives their constructor, and the scalar
-# method arms give their receiver. The stdlib's `struct SIMD` is therefore
-# never a real struct here: EVERY dtype's instance fails gcc (`-> Self`
-# resolves to `int64_t`, so `__floor__`'s `__builtin_floor` result is assigned
-# to an integer — "invalid conversion in gimple call"), which is why building
-# the instance is not a capability gap to fall back from but a miscompile to
-# refuse (it was the std/simd.mojo dylib skip).
-ERASED_SCALAR_STRUCTS = frozenset(('SIMD', 'Scalar'))
-# Every base this codegen never represents as a real struct: the members of
-# both erased families above. ONE table for the decision, read by the
-# annotation materializer (`emit_resolve._materialize_generic_struct_mentions`
-# and `_param_struct_paths`) and by the in-TU route (`elab_intu`), because the
-# routes must decline the same bases — a materialized instance disagrees with
-# every annotation and call site that reads the erased value. The `.o` route's
-# elaboration entry (`emit_resolve._ensure_generic_struct`) refuses the scalar
-# half here and leaves the word-struct family's remaining ctor-path behaviour
-# alone (see there).
-NEVER_MATERIALIZED_STRUCTS = ERASED_WORD_STRUCTS | ERASED_SCALAR_STRUCTS
 # The FAT-POINTER structs this codegen erases to one `Span *` C type: std's
 # `Span` and the stdlib's own aliases of it with the origin mutability fixed
 # (`ImmSpan`/`MutSpan`, and `StringSlice`). Their fields are `_data`/`_len`
@@ -1279,7 +1240,7 @@ _SIGNED_INT_TRUE_DIV_TYPES = frozenset({'int', 'char', '_Bool', 'int8_t', 'int16
 # if so which" (abs, min, max) should not each re-spell the two sets.
 # `float` is a real C float here and `double` is this compiler's default
 # for a Python float, so both are in it.
-_SCALAR_FLOAT_TYPES = frozenset({'float', 'double', '__fp16', '__bf16'})
+_SCALAR_FLOAT_TYPES = frozenset({'float', 'double', '__fp16'})
 _CONTAINER_KIND_TYPES = frozenset({'MojoDict *', 'MojoList *', 'MojoSet *', 'MojoBytes *'})
 # The Mojo container types a module-level global is DECLARED with. Every one of
 # them is stored in the `_<mod>_globals` struct as a boxed `int64_t`, which is
@@ -2201,7 +2162,6 @@ _DTYPE_CTYPE = {
     'index': 'int64_t', 'uindex': 'uint64_t',
     'float16': '__fp16',
     'float32': 'float', 'float64': 'double',
-    'bfloat16': '__bf16',
 }
 
 #: Every C type above is a scalar-erased dtype value: a `SIMD[dtype, N]` of
@@ -2283,76 +2243,6 @@ def _simd_dtype_ctype(inner: str) -> str | None:
     return _dtype_token_ctype(parts[0].strip())
 
 
-def _mlir_bracket_pieces(inner: str) -> list | None:
-    """Split the argument list of a `__mlir_type[...]` bracket into
-    `('lit', text)` pieces (a backtick-quoted MLIR fragment) and
-    `('expr', text)` pieces (a Mojo expression interpolated between them).
-    None when the list is malformed."""
-    out = []
-    i, n = 0, len(inner)
-    while i < n:
-        c = inner[i]
-        if c in ' \t\n,':
-            i += 1
-            continue
-        if c == '`':
-            j = inner.find('`', i + 1)
-            if j < 0:
-                return None
-            out.append(('lit', inner[i + 1:j]))
-            i = j + 1
-            continue
-        j, depth = i, 0
-        while j < n:
-            ch = inner[j]
-            if ch in '([{':
-                depth += 1
-            elif ch in ')]}':
-                depth -= 1
-            elif ch == ',' and depth == 0:
-                break
-            j += 1
-        out.append(('expr', inner[i:j].strip()))
-        i = j
-    return out
-
-
-def _mlir_bracket_type_ctype(ann: str) -> str | None:
-    """The C type of a `__mlir_type[`...`]` bracket spelling — the form a
-    stdlib struct alias takes when it names an MLIR type from Mojo values:
-
-        comptime _mlir_type = __mlir_type[`!kgen.simd<`, Self.length._mlir_value,
-                                          `, `, Self.dtype._mlir_value, `>`]
-
-    `resolve_struct_aliases` folds a TYPE alias by substituting the instance's
-    type arguments into its text, so the field's annotation keeps this bracket
-    spelling and not the dotted `__mlir_type.<name>` form `_mojo_type` already
-    maps. Without this, the bracket spelling fell through to the `int64_t`
-    default and every float-returning intrinsic on the value (`__floor__`,
-    `__ceil__`, `__round__`) was typed as an integer (gcc: "invalid conversion
-    in gimple call").
-
-    A `!kgen.simd<N, D>` is scalar-erased exactly as `SIMD[D, N]` is (one C
-    scalar whatever N), so its C type is the scalar C type of the element
-    dtype D. Returns None for any other MLIR spelling, or a dtype with no C
-    type here (the caller keeps its conservative fallback).
-    """
-    body = ann.strip()
-    if not (body.startswith('__mlir_type[') and body.endswith(']')):
-        return None
-    pieces = _mlir_bracket_pieces(body[len('__mlir_type['):-1])
-    if pieces is None:
-        return None
-    spelling = ''.join(v if k == 'lit' else '{}' for k, v in pieces)
-    exprs = [v for k, v in pieces if k == 'expr']
-    if spelling != '!kgen.simd<{}, {}>' or len(exprs) != 2:
-        return None
-    dtype = exprs[1]
-    if dtype.endswith('._mlir_value'):
-        dtype = dtype[:-len('._mlir_value')]
-    return _dtype_token_ctype(dtype)
-
-
 def _mojo_type(ann: str | type | None) -> str:
     if not ann:
         return 'int64_t'
@@ -2360,10 +2250,6 @@ def _mojo_type(ann: str | type | None) -> str:
         ann = ann.__name__
     if isinstance(ann, str) and ann.startswith('__mlir_type.'):
         c = mlir.type_to_c(ann[len('__mlir_type.'):])
-        if c is not None:
-            return c
-    if isinstance(ann, str) and ann.startswith('__mlir_type['):
-        c = _mlir_bracket_type_ctype(ann)
         if c is not None:
             return c
     if ' | ' in ann:
@@ -3295,18 +3181,13 @@ def _c_escape(s: str) -> str:
             # 0x1b, not 0x01 followed by `b`. So the two-digit form is
             # re-spelled as a three-digit octal escape, which C stops after
             # by definition.
-            #
-            # The value is a CODE POINT (U+00HH), not a byte: CPython stores
-            # `"\xe9"` as the two UTF-8 bytes `c3 a9`, and C would store the
-            # single raw byte 0xE9 for it. So the code point is UTF-8 encoded
-            # and each byte goes out as an octal escape, which is what keeps
-            # `"\xc0\x80"` (U+00C0 U+0080, four bytes) distinct from the NUL
-            # spelling `C0 80` above.
             if (i + 3 < n and s[i + 2] in '0123456789abcdefABCDEF'
                     and s[i + 3] in '0123456789abcdefABCDEF'):
                 _xv = int(s[i + 2:i + 4], 16)
-                for _b in chr(_xv).encode('utf-8'):
-                    out.append('\\%03o' % _b)
+                out.append('\\')
+                out.append(str(_xv // 64))
+                out.append(str((_xv // 8) % 8))
+                out.append(str(_xv % 8))
                 i += 4
                 continue
             if i + 2 < n and s[i + 2] in '0123456789abcdefABCDEF':

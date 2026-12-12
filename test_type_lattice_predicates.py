@@ -39,7 +39,7 @@ PROBES = [
     None, '', 'unknown', 'void', 'None',
     'int', 'int8_t', 'int16_t', 'int32_t', 'int64_t',
     'uint8_t', 'uint16_t', 'uint32_t', 'uint64_t', 'unsigned int',
-    'char', 'bool', '_Bool', 'long', 'double', 'float', '__fp16', '__bf16',
+    'char', 'bool', '_Bool', 'long', 'double', 'float', '__fp16',
     'short', 'unsigned short',
     'char *', 'void *', 'int *', 'Span *', 'long *', 'int64_t *',
     'const char *',
@@ -72,7 +72,7 @@ ANSWER_KEY = {
     'is_char': {'char'},
     'is_bool': {'_Bool'},
     'is_double': {'double'},
-    'is_float': {'double', 'float', '__fp16', '__bf16'},
+    'is_float': {'double', 'float', '__fp16'},
     'is_cstr': {'char *'},
     'is_str': {'MojoStr *'},
     'is_span': {'Span *'},
@@ -120,8 +120,6 @@ ANSWER_KEY = {
     'is_ushort': {'unsigned short'},
     'is_unsigned_int': {'unsigned int'},
     'is_fp16': {'__fp16'},
-    'is_bf16': {'__bf16'},
-    'is_narrow_float': {'__bf16', '__fp16'},
     'is_none_type': {'None'},
     'ends_with_star': {'char *', 'void *', 'int *', 'Span *', 'long *',
                        'int64_t *', 'const char *',
@@ -209,7 +207,7 @@ def _lit_none(*spellings):
 # literal per predicate (each is the tuple the answer key names, applied to
 # every probe, so a spelling `type_named` canonicalises cannot slip through).
 LEGACY = {
-    'is_float': _lit('__fp16', '__bf16', 'float', 'double'),
+    'is_float': _lit('__fp16', 'float', 'double'),
     'is_signed': _lit(*_S),
     'is_unsigned': _lit('uint8_t', 'uint16_t', 'uint32_t', 'unsigned int', 'uint64_t'),
     'is_int': _lit(*_I),
@@ -331,7 +329,7 @@ def check_type_inputs():
         'is_struct_fmt', 'is_siter_bytes', 'is_module_loader', 'is_word_ptr',
         'is_tstr_template', 'is_tstr_interpolation',
         'is_const_cstr', 'is_short', 'is_ushort', 'is_unsigned_int',
-        'is_fp16', 'is_bf16', 'is_narrow_float', 'is_none_type', 'is_c_int', 'is_i8', 'is_i16', 'is_i32',
+        'is_fp16', 'is_none_type', 'is_c_int', 'is_i8', 'is_i16', 'is_i32',
         'is_u16', 'is_u32', 'is_c_float',
     )
     for name in _tail:

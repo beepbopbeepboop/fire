@@ -1,4 +1,4 @@
-SPLIT: FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3-part1 (part1 landed 2026-12-11: the per-arm frame lemmas, doc deleted), FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3-part2, FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3-part3 (part3 landed 2026-12-11 by LAND task bug-land-formal-eval-eq-mojo-bridge-red: the uncited `{S}_mem_frame` emission removed, doc deleted)
+SPLIT: FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3-part1, FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3-part2, FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3-part3
 
 # FORMAL: the nested-merge arm frame carries are named, and the unused `_mem_frame` lemmas are cited or removed (part 3 of 3 of the frame-carry split)
 
@@ -212,7 +212,7 @@ test_formal_eval_eq_mojo_bridge.py TestBridgeSimpset`, memslot 8 GB, peak 0.2 GB
 Part 2 is still not on master. Its doc was split (`5ea809969`) into
 part 1 (the named `{S}_ret_frame` window lemma for the ret block, landed
 by `77621612a`, which deleted its doc with the fix) and
-`bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2-part2.md`,
+`bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2-part2.md`,
 both on master and unclaimed at this measurement. Neither had landed at
 this measurement, and the ret block's carry was still inline at
 `_ret_and_terminal`'s `have hfr_{R_bi}`
@@ -334,7 +334,7 @@ branch cannot take the change.
 - Master is at `ba286ea18` (187 commits ahead). It has `77621612a` (the
   `{S}_ret_frame` window lemma, `_gen_block_walk_lemmas`, `arm64_proof_gen.py`
   L8613). The citation in `_ret_and_terminal` is not on master, and the part-2
-  citation doc `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2-part2.md`
+  citation doc `bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2-part2.md`
   is on master and unclaimed by any worker.
 
 ### Option (a) is not sound as written
@@ -374,105 +374,9 @@ citation, and a pin written now would be red for the wrong reason.
 Next step, in order, for whoever holds this doc:
 
 1. Land part-2's citation on master
-   (`bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2-part2.md`).
+   (`bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2-part2.md`).
 2. Decide (b) or (c) above. Recommended: (c).
 3. Implement (c) in `_emit_cont_arm` (master L16782, carry `have hfr` L16818), with
    the pin `TestBridgeSimpset.test_the_frame_carries_are_named_not_inline_simps`
    measured red first (3 `seq2` sites, 6 `bigbody` cont sites on master).
 4. Record the post-change `bigbody` bytes against 1 149 819 in this Status.
-
-## Status update (2026-12-11, part 1 of 3 landed: per-arm frame lemmas)
-
-Option (c) is implemented as the recommendation, in the generator, for the
-nested walk only (`formal/arm64_proof_gen.py`, `_emit_nested_conts`):
-
-- `_arm_frame_term` composes an arm's run as ONE closed term in the cont's `st`
-  (the split block's exit, its branch edge, then the arm chain's exits), so the
-  lemma needs no local `s_<bi>` in scope. It raises when a block is not
-  net-zero in `sp`, when a write is undecidable, or when an arm writes a
-  `_FRAME_WORDS` word.
-- `_gen_arm_frame_lemma` emits `{S_R}_arm<k>_frame (st : Arm64State)`: the exit
-  `sp` is `st.sp`, and each `_FRAME_WORDS` word reads as at entry. `k` is 1-based
-  in text order, cont_K-1 first, arm T before arm F. Declared immediately before
-  the `_cont_` that holds its arm.
-- The `have hfr` inline simp in `_emit_cont_arm` is UNCHANGED (part 2 cites the
-  lemma and removes it).
-
-Measured (generation only; `TestBridgeSimpset`, 23 tests green):
-
-- Arm lemmas: `seq2` 2 (`seq2_b12_arm1..2_frame`), `bigbody` 10 (`bigbody_b40_arm1..10_frame`).
-  The old note above says "3 seq2 sites, 6 bigbody"; that count predates the
-  current walk. These are the counts on this tree.
-- `ifonly`, `condassign`, `elif3`: byte-identical before and after (`cmp`).
-- `bigbody` bytes: **1 149 819 -> 1 162 980** (+13 161). Part 3 must remove at
-  least 13 161 bytes to get back under the ceiling of 1 149 819.
-- Red before the change, green after: the new test fails with `[] != [1, 2]`
-  (seq2) and `[] != [1..10]` (bigbody) on the pre-change generator.
-
-Deviations from the doc, owner may overrule:
-
-- The lemma's memory conjuncts are the `_FRAME_WORDS` words `(0, 8)`, not the
-  `_ret_window` read offsets. The x30 fact the cont carries reads `qS6`'s
-  epilogue frame words at `st.sp` and `st.sp + 8`, so those are what the lemma
-  must state. The ret window is cont_K's concern.
-- The new test checks the correspondence and the declaration order (the k-th
-  `have hfr` has the k-th arm lemma, declared earlier), not a textual citation,
-  because part 1 is required to leave the inline `have hfr` in place.
-
-Not done here: the lemma proofs are NOT checked by Lean (generation-only test,
-and a Lean run of `bigbody` is a heavy job). Part 2 is the first place a Lean
-verdict on them can come from.
-
-## Status update (2026-12-11, part 3 of 3 landed: uncited `{S}_mem_frame` emission removed)
-
-Landed by LAND task `bug-land-formal-eval-eq-mojo-bridge-red`, which assessed
-stranded branch `work/bug-formal-eval-eq-mojo-bridge-red-on-he-12` (`b2e9a9728`,
-"stop emitting the uncited `{S}_mem_frame` lemmas") against master `70c4c3f04`
-and landed it adapted. Decision: **LAND**. Assessment, measured generation-only
-(memslot 8 GB, peak 0.2 GB):
-
-- The branch's own test (`test_no_mem_frame_is_emitted_uncited`) is red on
-  master: 22 uncited `{S}_mem_frame` on `bigbody` (plus `seq2` 6, `elif3` 2,
-  `condassign` 1, all uncited) and `bigbody` at 1 162 980 bytes, over the
-  1 149 819 ceiling. Part 1 (above) landed after the branch was cut and grew
-  `bigbody` by 13 161; it did not remove the uncited lemmas.
-- Nothing cites a `{S}_mem_frame` in generated text (measured: uncited ==
-  emitted on every fixture), and the part-1 arm lemmas cite none (standalone
-  simp proofs), so removing the emission is still correct against today's
-  master. Part 2 (citing the arm lemmas from the carries) is a separate,
-  still-open lane and is untouched here.
-
-The change (the branch's, plus coherence for part 1 having landed since):
-
-- `_gen_block_walk_lemmas` no longer declares `{S}_mem_frame`; its
-  `frame_defs`/`frame_words` parameters and the sole production callsite's
-  arguments are gone. The ret comment still says nothing cites `{S}_ret_frame`
-  yet, because that is still true (the branch's wording claimed otherwise).
-- `_frame_words_clear` is kept (its tests stay) but now shares its core with
-  `_arm_frame_term`: the clear-words computation is `_clear_frame_words(writes)`,
-  called by both, instead of inlined a second time in the arm term. The
-  `_gen_arm_frame_lemma` and ret-test docstrings no longer reference the
-  removed lemma.
-- `TestBridgeSimpset.test_every_sp_preserving_block_declares_a_frame_lemma`
-  is replaced by `test_no_mem_frame_is_emitted_uncited` (every emitted
-  `_mem_frame` cited elsewhere, `bigbody` <= 1 149 819 bytes, `ifonly`/`elif3`/
-  `condassign` generate); `test_formal_call_proof_gen.py`'s frame class pins
-  the same rule at the helper level. The subdoc
-  `FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3-part3.md` is deleted
-  with this change (its Done-when passes).
-
-Measured after (generation only):
-
-- `bigbody`: **1 162 980 -> 1 142 691** bytes (−20 289, the branch's exact
-  delta; 7 128 under the 1 149 819 ceiling, which was not raised).
-  `_mem_frame` 22 -> 0, `_ret_frame` 1 -> 1, `_arm<k>_frame` 10 -> 10.
-- `seq2` `_mem_frame` 6 -> 0 (`_arm<k>_frame` 2 unchanged); `ifonly` bytes
-  identical (237 960); `elif3` 376 782 -> 374 944; `condassign` 246 422 ->
-  245 575. All still generate.
-- Red before, green after: the new pin fails 23 ways on the pre-change
-  generator (22 uncited + ceiling), passes after. `TestBridgeSimpset` 23/23
-  and `TestFrameClaimsOnlyWordsTheRunLeavesAlone` 4/4 green.
-
-Still open from this split: part 2 (cite `{S}_arm<k>_frame` / the ret window
-from the carries and remove the inline `have hfr` simps). The inline carries
-are unchanged by this part. Lean verdicts remain the integrator's heavy run.

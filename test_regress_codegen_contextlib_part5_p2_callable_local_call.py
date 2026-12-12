@@ -29,6 +29,7 @@ local is bound to has to be the real list pop, not a stub.
 Run:  python3 test_regress_codegen_contextlib_part5_p2_callable_local_call.py
 """
 import os
+import subprocess
 import sys
 
 os.environ.setdefault('MOJO_CORO', 'cpp')
@@ -150,17 +151,19 @@ def test_all_three_spellings_run():
     with CPython: the local must hold the callable the pop returned, and the
     call must dispatch through `mojo_dyn_call`."""
     from test_gimple_async_runner import _build_async_program
-    from exec_budget import run_captured
+    from exec_budget import RUN_TIMEOUT_S
     name = 'all three spellings run (stdout equals CPython)'
     try:
         # The compiled path treats a top-level `def main()` as the program
         # ENTRYPOINT, so `RUN_SRC` does not call it; CPython needs the call.
-        want = run_captured([sys.executable, '-c', RUN_SRC + '\nmain()\n'])
+        want = subprocess.run([sys.executable, '-c', RUN_SRC + '\nmain()\n'],
+                              capture_output=True, text=True,
+                              timeout=RUN_TIMEOUT_S)
         if want.returncode != 0:
             check(name, False, f'CPython rejected the case: {want.stderr}')
             return
         exe = _build_async_program(RUN_SRC)
-        got = run_captured([exe], text=False)
+        got = subprocess.run([exe], capture_output=True, timeout=RUN_TIMEOUT_S)
         out = got.stdout.decode()
         check(name, out == want.stdout,
               f'expected {want.stdout!r}, got {out!r} '

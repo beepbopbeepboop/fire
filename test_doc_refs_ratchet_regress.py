@@ -920,12 +920,15 @@ def test_gate_doc_refs_e2263d592_gain_is_retargeted():
     assert result.returncode == 0, \
         f'ratchet red after the e2263d592 gain was retargeted:\n' \
         f'{result.stdout}{result.stderr}'
-    # The formal/elf part-4 doc this pin used to read was itself deleted by
-    # its own fix (bdca866cf), so there is no citation left to inspect: pin
-    # that it stays gone, which is the state its fix put it in.
-    assert not os.path.exists(os.path.join(
-            HERE, 'bugs', 'FORMAL_elf_runtime_not_built-part4-part1-part3.md')), \
-        'the formal/elf part-4 doc is back in the queue after its fix bdca866cf'
+    with open(os.path.join(
+            HERE, 'bugs', 'FORMAL_elf_runtime_not_built-part4-part1-part3.md'),
+            encoding='utf-8') as f:
+        text = f.read()
+    deleted = 'bugs/FORMAL_elf_exe_deps_dropped_without_externs' + '.md'
+    assert deleted not in text, \
+        'the formal/elf part-4 doc cites the deleted no-externs doc by path again'
+    assert 'e2263d592' in text, \
+        'the formal/elf part-4 doc no longer names the no-externs fix commit e2263d592'
     assert not os.path.exists(os.path.join(
         HERE, 'bugs', 'DOCREFS_elf_runtime_not_built_deleted_citation' + '.md')), \
         'the finding doc for this ratchet red is back in the queue'
@@ -957,18 +960,22 @@ def test_gate_doc_refs_2d2d8670_gains_are_retargeted():
     assert result.returncode == 0, \
         f'ratchet red after the 2d2d8670 gains were retargeted:\n' \
         f'{result.stdout}{result.stderr}'
-    # The eval_eq part-2 doc this pin used to read was deleted by its own fix
-    # (331c37a1e), so its pointer to the x86 part-1 doc has no file left to
-    # live in. The x86 doc itself still lives in bugs/hard/, which is what the
-    # retarget pointed at; pin that, and that the part-2 doc stays gone.
+    with open(os.path.join(
+            HERE, 'bugs',
+            'FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3-part2.md'),
+            encoding='utf-8') as f:
+        text = f.read()
     x86_part = ('bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB'
                 '-part4-part1' + '.md')
     assert os.path.exists(os.path.join(HERE, x86_part)), \
         f'{x86_part} is not where the x86 part-1 doc lives'
-    assert not os.path.exists(os.path.join(
-            HERE, 'bugs',
-            'FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3-part2.md')), \
-        'the eval_eq part-2 doc is back in the queue after its fix 331c37a1e'
+    assert x86_part in text, \
+        'the eval_eq part-2 doc lost its pointer to the x86 part-1 doc at ' \
+        'its current bugs/hard/ path'
+    assert 'bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1' \
+        + '.md' not in text, \
+        'the eval_eq part-2 doc cites the x86 part-1 doc at the bugs/ ' \
+        'root again'
     with open(os.path.join(
             HERE, 'test_gir_selfhost_worklist_part4_part3_part1.py'),
             encoding='utf-8') as f:

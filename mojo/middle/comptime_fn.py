@@ -645,12 +645,7 @@ _ALIAS_HEAD = re.compile(r'^    comptime ([A-Za-z_]\w*) = ', re.M)
 #: closes at the end of the text (`Pointer[Self.T, ...]`, `Span[...]`). The
 #: capital initial is the same convention `elaborate._default_type_arg` proves
 #: a type name by; a lowercase head (`f[T]()`) is a call, not a type.
-# A type mention is a capitalised type name (`Pointer[...]`) or the MLIR type
-# bracket `__mlir_type[`...`]`, which names an MLIR type from Mojo values
-# (`comptime _mlir_type = __mlir_type[`!kgen.simd<`, Self.length._mlir_value,
-# ...]`): its field annotation `Self._mlir_type` has to fold to this text too,
-# or the field keeps the bare alias and erases to int64_t.
-_TYPE_MENTION_HEAD = re.compile(r'^(__mlir_type|[A-Z]\w*)\s*\[')
+_TYPE_MENTION_HEAD = re.compile(r'^([A-Z]\w*)\s*\[')
 
 _SELF_MEMBER = re.compile(r'\bSelf\.([A-Za-z_]\w*)')
 
