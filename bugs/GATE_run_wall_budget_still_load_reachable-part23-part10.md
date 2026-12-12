@@ -3,9 +3,9 @@
 Part of `GATE_run_wall_budget_still_load_reachable-part23` (hard, replanned 2026-12-11).
 Depends on `part23-part2` through `part23-part9`: every run site must already be converted
 before this part can make the pin pass. This is the one part that adds a `tools/suite.py` registration.
-Also depends on `bugs/TEST_stale_per_child_budget_census_drift.md` being fixed first: the
-`budgets:` section of `test_suite.py` is red on HEAD, so the Done-when below cannot pass until
-the census is reconciled. Do that reconciliation first, in its own commit, or this part stays red.
+Also depends on the residue census (`STALE_PER_CHILD_BUDGETS` in `test_suite.py`) matching the
+AST walk: the `budgets:` section was red on HEAD (census drift, reconciled 2026-12-11), so the
+Done-when below cannot pass unless that reconciliation is still in place.
 
 ## Goal
 
