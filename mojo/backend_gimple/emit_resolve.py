@@ -4871,7 +4871,7 @@ def _param_struct_paths(gen, source, module_src, fn_name, arg_count) -> dict:
     out: dict = {}
     for _m in re.finditer(r'\b([A-Z]\w*)\s*\[', tmpl):
         base = _m.group(1)
-        if base in out or base in gimple_ctypes.ERASED_WORD_STRUCTS:
+        if base in out or base in gimple_ctypes.NEVER_MATERIALIZED_STRUCTS:
             continue
         src = None
         # The callee module's own file first (a struct declared beside the
@@ -5425,13 +5425,15 @@ def _materialize_generic_struct_mentions(gen, ann: str) -> str:
             _base = _m.group(1)
             if _base not in gen._imported_generic_structs:
                 continue
-            # A base this codegen models as an ERASED WOULD-BE word everywhere
-            # (`Pointer`, `Optional`, ...) is never materialized as a real
-            # struct here: every other site reads the word, so a struct would
-            # disagree with them. `gimple_ctypes.ERASED_WORD_STRUCTS` is the one
+            # A base this codegen models as an ERASED value everywhere
+            # (`Pointer`, `Optional`, and the scalar-erased `SIMD`/`Scalar`
+            # builtins) is never materialized as a real struct here: every
+            # other site reads the erased form, so a struct would disagree
+            # with them. `gimple_ctypes.NEVER_MATERIALIZED_STRUCTS` is the one
             # table, shared with `elab_intu`'s in-TU route (which has always
-            # declined these) — the two routes must decline the same bases.
-            if _base in gimple_ctypes.ERASED_WORD_STRUCTS:
+            # declined these) and with `_ensure_generic_struct`, because the
+            # routes must decline the same bases.
+            if _base in gimple_ctypes.NEVER_MATERIALIZED_STRUCTS:
                 continue
             _close = gimple_exprtypes._matching_bracket(_out, _m.end() - 1)
             if _close is None:
@@ -5515,6 +5517,25 @@ def _ensure_generic_struct(gen, base_name: str, type_args: list) -> str | None:
     _known = _intu.get((base_name, tuple(type_args)))
     if _known:
         return _known
+    # The scalar-erased builtin type constructors are never structs: every
+    # route that reads `SIMD[dtype, N]` / `Scalar[dtype]` reads ONE C scalar
+    # of the element dtype (`gimple_ctypes._DTYPE_CTYPE`), so an instance built
+    # here would disagree with the annotation resolver, the constructor arm
+    # and the method arms alike. It cannot even compile: EVERY dtype's
+    # instance resolves its `-> Self` returns to `int64_t`, so `__floor__`'s
+    # `__builtin_floor` result lands in an integer and gcc reports "invalid
+    # conversion in gimple call" (`gimple_ctypes.ERASED_SCALAR_STRUCTS`).
+    # Decline BEFORE the elaborator: attempting it is exactly the gcc failure
+    # whose stderr made a stdlib dylib skip std/simd.mojo and failed the
+    # casesgen build drivers. `_elaborate_generic_struct_call` then returns
+    # None and `_lower_call` takes the scalar constructor arm.
+    #
+    # Deliberately the SCALAR half of `NEVER_MATERIALIZED_STRUCTS`: the
+    # pointer/optional family already declines in the annotation and in-TU
+    # routes, and its remaining ctor-path behaviour is left exactly as it was
+    # (a separate question, not this refusal's).
+    if base_name in gimple_ctypes.ERASED_SCALAR_STRUCTS:
+        return None
     # A struct whose signature came from a precompiled `.mojoc` artifact has
     # no source template to elaborate, but its stored bracket-parameter bound
     # is still a constraint the instantiation must satisfy. Check it here,

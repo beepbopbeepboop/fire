@@ -177,6 +177,7 @@ U16: Type = _mk('int', 'uint16_t', 16, False)
 U32: Type = _mk('int', 'uint32_t', 32, False)
 U64: Type = _mk('int', 'uint64_t', 64, False)
 F16: Type = _mk('float', '__fp16', 16, True)
+BF16: Type = _mk('float', '__bf16', 16, True)     # bfloat16: same 16 bits, its own class
 F32: Type = _mk('float', 'float', 32, True)
 F64: Type = _mk('float', 'double', 64, True)
 F128: Type = _mk('float', 'long double', 128, True)
@@ -234,7 +235,7 @@ BASE_TYPES: dict[str, Type] = {
     'unsigned long long int': U64, 'long unsigned int': U64,
     'uint64_t': U64, 'size_t': U64, 'uintptr_t': U64, 'uintmax_t': U64,
     'float': F32, 'double': F64, 'long double': F128,
-    '__fp16': F16, '_Float16': F16,
+    '__fp16': F16, '_Float16': F16, '__bf16': BF16,
     'pid_t': INT, 'mode_t': U16, 'uid_t': U32, 'gid_t': U32, 'socklen_t': U32,
 }
 
@@ -243,13 +244,13 @@ BASE_TYPES: dict[str, Type] = {
 RANKED_SPELLINGS: dict[str, bool] = {
     'int8_t': True, 'int16_t': True, 'int32_t': True, 'int': True, 'int64_t': True,
     'uint8_t': True, 'uint16_t': True, 'uint32_t': True, 'unsigned int': True,
-    'uint64_t': True, '__fp16': True, 'float': True, 'double': True,
+    'uint64_t': True, '__fp16': True, '__bf16': True, 'float': True, 'double': True,
 }
 
 BASE_WORDS: dict[str, bool] = {
     'void': True, '_Bool': True, 'bool': True, 'char': True, 'short': True,
     'int': True, 'long': True, 'signed': True, 'unsigned': True,
-    'float': True, 'double': True, '__fp16': True, '_Float16': True,
+    'float': True, 'double': True, '__fp16': True, '_Float16': True, '__bf16': True,
 }
 
 
@@ -298,6 +299,7 @@ U16.ranked = True
 U32.ranked = True
 U64.ranked = True
 F16.ranked = True
+BF16.ranked = True
 F32.ranked = True
 F64.ranked = True
 

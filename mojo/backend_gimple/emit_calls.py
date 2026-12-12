@@ -2851,9 +2851,17 @@ _PY_BUILTIN_NAMES = frozenset(n for n in dir(_py_builtins) if not n.startswith('
 # Deliberately NOT `int64_t`: that is also the erased word for any value this
 # backend has no struct type for (a `Coord[...]`, a tuple), so `c.cast[.uint32]()`
 # on one would be read as an integer conversion and break it (test_coord).
+#
+# `__bf16` belongs here exactly as `__fp16` does: it is the scalar C type
+# `SIMD[DType.bfloat16, N]` erases to (`types._DTYPE_CTYPE`). Left out, the
+# `SIMD[DType.bfloat16, 2](1.5)` constructor fell through to the struct
+# constructor, which elaborated the stdlib SIMD struct for that instance;
+# its methods' `-> Self` returns resolve to `int64_t` and every float
+# intrinsic on them mis-typed (gcc: `invalid conversion in gimple call`, and
+# the module skipped with exit 0). See the bug doc named in the regression.
 _CAST_SCALAR_CTYPES = frozenset({
     '_Bool', 'int8_t', 'int16_t', 'int32_t', 'uint8_t', 'uint16_t',
-    'uint32_t', 'uint64_t', 'float', 'double', '__fp16'})
+    'uint32_t', 'uint64_t', 'float', 'double', '__fp16', '__bf16'})
 
 #: The C types a `bitcast[...]` / `SIMD[...](from_bits=)` target may name: the
 #: real float scalars. An integer target stays the int64_t word (the bits are

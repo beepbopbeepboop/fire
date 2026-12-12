@@ -2742,7 +2742,31 @@ def _is_concrete_type_arg(ann: str) -> bool:
         return False
     if re.fullmatch('[A-Z][0-9]?', base):
         return False
+    if _is_value_attribute_ref(base):
+        return False
     return True
+
+
+def _is_value_attribute_ref(base: str) -> bool:
+    """Whether a type-argument base is an ATTRIBUTE of a value in scope —
+    `exp.dtype` in `SIMD[exp.dtype, self.length]`, `self.length`, `x.y.z` —
+    rather than a type name.
+
+    A dotted name is a type when its LAST segment is a type name
+    (`std.x.Int`, `DType.float64`: the head is a module or a type, and the
+    tail is capitalised or a DType member). An attribute of a variable has a
+    lowercase head (`self`, `exp`: the parameter the call sits in) and a
+    lowercase tail (`dtype`, `length`). Before this check `exp.dtype` passed
+    as concrete, so a `__pow__` body mentioning `SIMD[exp.dtype, self.length]`
+    elaborated a bogus instance whose gcc errors were printed by a build that
+    still exited 0.
+    """
+    if '.' not in base:
+        return False
+    if re.fullmatch(r'[A-Za-z_]\w*(\.[A-Za-z_]\w*)+', base) is None:
+        return False
+    head, last = base.split('.', 1)[0], base.rsplit('.', 1)[1]
+    return head[0].islower() and last[0].islower()
 _BRACKET_HEAD_RE = re.compile('\\b(?:fn|def)\\s+(\\w+)\\s*\\[')
 
 def _matching_bracket(src: str, open_idx: int) -> int:
