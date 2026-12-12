@@ -2360,8 +2360,15 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             _decl_t_before is not None
             and gimple_ctypes.TypeLattice.ends_in_star(str(_decl_t_before))
             and not (gimple_ctypes.TypeLattice.is_const_cstr(_decl_t_before) or gimple_ctypes.TypeLattice.is_cstr(_decl_t_before)))
+        # A COPY from a name that holds None on every read (`p = None; arg =
+        # p`) is the same store: `p` is None on every path, so its value is
+        # the None the NULL spelling stands for. Its box (`p` is box-holding,
+        # its one binding being None) must not reach a pointer slot, or the
+        # tagged-copy refusal below fires for a program CPython runs.
+        _none_copy = (isinstance(node.value, gimple_ctypes.IdentExpr)
+                      and _as_str(node.value.name) in ginf.pure_none_locals(gen))
         if (_unboxable_ptr and not _box_holding
-                and gen._is_none_literal(node.value)):
+                and (gen._is_none_literal(node.value) or _none_copy)):
             # A DIRECT `x = None` into a pointer-declared name is the NULL
             # spelling in that slot, not a tagged-generator claim on it:
             # `_lower_NoneLiteral`'s temp is bind-tagged (the word-destination

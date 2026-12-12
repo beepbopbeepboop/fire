@@ -69,7 +69,8 @@ Measured on the reference compiler, at 0960086de:
   records each such target as an unproven binding. Regression case:
   `none_then_tuple_destructure_copied_to_container` in `test_codegen_mixed_kind_local.py`. The blocker
   doc is deleted. A separate, still-refused shape (a None-only copy into a container name with no
-  destructure) is filed as `bugs/CODEGEN_none_only_copy_into_container_refused.md`.
+  destructure) is fixed by the `none_only_copy_into_container_name` case in the same test file: a
+  copy from a name every binding of which is None stores the NULL word a pointer slot holds for None.
 
 Runtime half (integrator, not yet measured): the binary's rejected word, its kind, and its element
 index. This is still the part that picks part 3's fix.
