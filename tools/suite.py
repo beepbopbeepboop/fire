@@ -2908,14 +2908,22 @@ test('coro-nested-capture', [PY, 'test_coro_nested_async_capture.py'], cache=Tru
           '(was 0/9, unregistered, naming the pre-rename mojo_*.c runtime files)')
 # Two pure-Python pins the estate check reported as run by nothing (bug:
 # SUITE_estate_two_test_files_unregistered). Neither compiles anything.
-# The stage2-dumps pin reads the registry and asserts the `bootstrap-stage2-cc`
-# producer is still disabled by its doc, so its cache key names both.
+# This is the fanout's REGISTERED pin, so it carries what the gate must notice:
+# the fanout is disabled under its parent doc (not by a disabled producer any
+# more — 54a69ed1c lifted that marker), and the per-item docs filed by the
+# c0182fd365 cascade stay deleted. It also runs `fire.py --dump fire_main.py`
+# (the job measured 1.7 s at 0.2 GB end to end, 0.7 s on a cache replay) so a
+# per-file dump regression is a red in `check` rather than another per-item
+# gate doc; `**/*.py` is that dump's input closure (the reference path imports
+# the compiler modules by name, and naming them by hand is the drift
+# `checked_run.py` documents) and the doc glob makes re-filing a per-item doc
+# a cache MISS instead of a replayed PASS over it.
 test('bootstrap-stage2-dumps-t-print', [PY, 'test_bootstrap_stage2_dumps_t_print.py'],
-     mem='tiny',
-     extra=['test_bootstrap_stage2_dumps_t_print.py', 'tools/suite.py',
-            'bugs/mid/gate-bootstrap-stage2-cc.md'],
-     desc='bootstrap-stage2-dumps fanout skips behind disabled bootstrap-stage2-cc '
-          '(pinned against the registry and its doc)')
+     cache=True, mem='tiny',
+     extra=['test_bootstrap_stage2_dumps_t_print.py', 'tools/suite.py'],
+     extraglob=['**/*.py', 'bugs/gate-bootstrap-stage2-dumps*.md'],
+     desc='bootstrap-stage2-dumps: fanout disabled under its parent doc, per-item '
+          'docs gone, fire_main.py dumps through the reference path')
 # The GIR stage-4 type-lattice predicates over mojo/middle/types.py; the GIR W1
 # tail (landed 2026-11-22) checks its rewrites against this file.
 test('type-lattice-predicates', [PY, 'test_type_lattice_predicates.py'], cache=True,
