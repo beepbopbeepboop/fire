@@ -29,6 +29,6 @@ named, and the estate check passes for it.
    and add it to the bucket it belongs in.
 3. Rerun `python3 test_suite.py` and require the estate line to drop that file.
 
-Note: this is separate from `bugs/GATE_run_wall_budget_residue_census_fp16_test.md`,
-which is about the file's `600` timeout literal. That doc's fix changes the
-same file, so coordinate with it before editing (`python3 tools/control.py claims`).
+Note: this is separate from the run-budget residue-census bug about the
+file's `600` timeout literal (fixed: the timeout now spells
+`COMPILE_TIMEOUT_S` and that bug's doc was DELETED with the fix).

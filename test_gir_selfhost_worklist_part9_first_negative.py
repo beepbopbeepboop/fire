@@ -15,6 +15,9 @@ import sys
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+from exec_budget import COMPILE_TIMEOUT_S  # noqa: E402
 PROGRAM = os.path.join('tools', 'pydiff_corpus', 'params', '21_early_returns.py')
 ENV_VAR = 'SELFHOST_OUT'
 
@@ -29,7 +32,8 @@ class FirstNegativeSelfhost(unittest.TestCase):
         proc = subprocess.run(
             [sys.executable, os.path.join(HERE, 'tools', 'selfhost_probe.py'),
              'probe', out_dir, PROGRAM],
-            cwd=HERE, capture_output=True, text=True, timeout=1800)
+            cwd=HERE, capture_output=True, text=True,
+            timeout=COMPILE_TIMEOUT_S)
         report = proc.stdout + proc.stderr
         self.assertEqual(proc.returncode, 0, report)
         self.assertIn(' identical ', report, report)
