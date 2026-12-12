@@ -2,7 +2,7 @@
 
 Part 2 of 2 of the split of `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3.md`
 (the registration of `bigbody_proof`). Depends on
-`bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3-part1.md`
+`FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3-part1` (deleted)
 (the `bigbody_proof` record must exist in `formal/proof_memory_peaks.json`).
 
 ## Goal
@@ -37,8 +37,8 @@ firing there is misread as "the checker ran out", not a verdict.
 4. Run the Done-when test and the boundary test (both must pass).
 5. Commit. Then delete the parent and its part docs, because the work is done:
    `git rm bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3.md`,
-   `git rm bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3-part1.md`,
-   and this doc. Then run `python3 tools/dangling_doc_refs.py --ratchet` and fix
+   the part-1 doc `FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3-part1`
+   (already deleted), and this doc. Then run `python3 tools/dangling_doc_refs.py --ratchet` and fix
    any citation it names (rewrite it to name the bug, or delete the sentence).
    Include the deletions and the ratchet fixes in the same commit.
 
@@ -89,15 +89,16 @@ Measured on this branch's base `4e87cbb1c`:
   Snapshot only: the fingerprint at measurement time is the one that counts,
   and it will move again when the remaining frame-carry parts land.
 - Part 1's prerequisites are NOT landed, verified in code, not just in docs:
-  1. `bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2-part2.md`
+  1. `FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2-part2` (deleted)
      (the ret block's `hfr_{R_bi}` cites `{S}_ret_frame`): the lemma is
      declared (`formal/arm64_proof_gen.py` near L8613) but `_ret_and_terminal`
      (near L16642) still proves `hfr_{R_bi}` with the inline
      `simp (disch := omega) [UInt64.toNat_sub, ...]` and does not cite it.
-  2. `bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3.md`
-     (the arm frame carries): doc still present and claimed by another worker
-     (`bug-mid-formal-eval-eq-mojo-bridge-red-o-3` in `control.py claims`,
-     2026-12-11) — outside this lane's claim; not touched.
+  2. `FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3` (deleted)
+     (the arm frame carries): the doc was claimed by another worker at
+     measurement time (`bug-mid-formal-eval-eq-mojo-bridge-red-o-3`,
+     2026-12-11) and has since landed (deleted) — outside this lane's claim;
+     not touched from here.
   Part 1's own doc states the rule: if either prerequisite is not landed,
   STOP and do not measure. A peak measured now would carry a fingerprint the
   remaining emitter changes invalidate on arrival.
@@ -122,7 +123,7 @@ Exact next steps (in order, for the integrator or a heavy lane):
    `TestMemoryCeilingTableMatchesRecord.test_table_matches_the_measured_peaks`.
 4. Delete the parent
    `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3.md`,
-   part 1 `bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3-part1.md`,
+   part 1 `FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3-part1` (deleted),
    and this doc in that commit; run
    `python3 tools/dangling_doc_refs.py --ratchet` and fix every citation it
    names, in the same commit.

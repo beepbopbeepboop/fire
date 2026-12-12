@@ -171,7 +171,7 @@ def test_context_switch_unit_follows_the_host_container():
     __TEXT,__text`, `@PAGE`/`@PAGEOFF`, Apple's leading-underscore C names), so
     an ELF assembler rejects it. A Linux arm64 host therefore could not build
     the runtime dylib at all — Stage A (the runtime build) of the formal ELF
-    bind, `bugs/FORMAL_elf_runtime_not_built-part4-part1-part3.md`, whose
+    bind, `FORMAL_elf_runtime_not_built-part4-part1-part3` (deleted), whose
     Done-when run is explicitly a Linux run on either architecture.
 
     The host is SIMULATED here: this suite runs on Darwin, the Linux arm of the
