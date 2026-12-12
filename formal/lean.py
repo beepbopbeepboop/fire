@@ -379,13 +379,21 @@ LEAN_MEMORY_MB = 6144          # one generated proof
 LIBRARY_MEMORY_MB = 12288      # one lib/*.olean build
 LEAN_HEARTBEATS = 200000
 #: Per-proof ceiling overrides: example stem -> `-M` in MB.
-#: Starts empty in part 1; part 3 fills the three memory-ceiling stems.
 #: `proof_memory_mb()` consults it; everything else keeps `LEAN_MEMORY_MB`.
-#: Only `wide_recv` fits under 8192 MB (peak 6349 MB → ceil_to_512 = 8192 MB).
-#: The other two stems exceed the ceiling and are filed as a separate bug.
+#: Policy (2026-12-11, the part-2 decision): an entry is derived from a
+#: record of a run that elaborated the file (`returncode` 0), at exactly
+#: `proof_ceiling_mb(peak_rss_mb)` -- pinned by
+#: `test_formal_lean_proof_memory_ceiling.py`. A refused run's peak is how
+#: far Lean got before it died, not what the proof costs, so a refused
+#: record backs no entry: `list_literal_index`'s 6656 -- derived from a
+#: refused record's peak -- was removed with that rule, and its fresh
+#: record is refused too (heartbeat timeout at step 89 of 98,
+#: `bugs/FORMAL_x86_endtoend_list_literal_index_heartbeat_timeout.md`).
+#: `wide_recv`'s 8192 predates the rule (its record is refused too); it is
+#: left as-is -- re-deriving it is a behavior change for that stem, owned
+#: by its own measurement line, and flagged in the heartbeat doc's Status.
 PROOF_MEMORY_MB: dict[str, int] = {
     "wide_recv": 8192,
-    "list_literal_index": 6656,
 }
 #: The memory-ceiling policy (part 3, bug FORMAL_x86_endtoend_memory_ceiling-part3):
 #: a proof's `-M` ceiling is `ceil_to_512(peak_rss_mb * CEILING_MARGIN)`, floored

@@ -41,7 +41,6 @@ deleted in the same commit, as for any bug.
 | `GIR_selfhost_worklist-part1.md` | see doc | workers |
 | `gate-native-dumpfull.md` | see doc | workers |
 | `FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1.md` | see doc | workers |
-| `FORMAL_x86_endtoend_list_literal_index_free_variables.md` | see doc | workers |
 | `LAND-gir-selfhost-worklist-part3.md` | see doc | workers |
 | `GIR_selfhost_worklist-part10.md` | see doc | workers |
 | `FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1.md` | see doc | workers |
@@ -55,7 +54,6 @@ deleted in the same commit, as for any bug.
 | `GATE_run_wall_budget_still_load_reachable.md` | see doc | workers |
 | `GIR_type_solver.md` | see doc | workers |
 | `FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part2.md` | see doc | workers |
-| `FORMAL_x86_endtoend_list_literal_index_free_variables-part1.md` | see doc | workers |
 | `GIR_selfhost_worklist-part4-part3.md` | see doc | workers |
 | `FORMAL_elf_runtime_not_built-part4-part2.md` | see doc | workers |
 | `FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2.md` | see doc | workers |

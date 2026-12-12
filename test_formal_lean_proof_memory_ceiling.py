@@ -155,11 +155,14 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
 
     Loads `formal/proof_memory_peaks.json`; if the file is absent the test
     FAILS with a message naming part 2 (it must not skip, since a skip would
-    hide the missing measurement). For each stem in the record, asserts
-    `PROOF_MEMORY_MB[stem] == ceil_to_512(peak_rss_mb * CEILING_MARGIN)` when
-    the peak fits under `CEILING_MAX_MB`, and that the stem is absent from the
-    table otherwise. Asserts `proof_memory_mb` returns the table value for each
-    stem in the table and `LEAN_MEMORY_MB` for a stem that is not.
+    hide the missing measurement). For each stem in the record WHOSE RUN
+    ELABORATED (`returncode` 0 -- a refused run's peak is how far Lean got
+    before it died, not what the proof costs, so it backs no entry; see
+    `_pinning_records`), asserts `PROOF_MEMORY_MB[stem] ==
+    ceil_to_512(peak_rss_mb * CEILING_MARGIN)` when the peak fits under
+    `CEILING_MAX_MB`, and that the stem is absent from the table otherwise.
+    Asserts `proof_memory_mb` returns the table value for each stem in the
+    table and `LEAN_MEMORY_MB` for a stem that is not.
 
     Touches no Lean: the table and resolver are pure Python.
     """
@@ -175,6 +178,21 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
         with open(path) as f:
             return json.load(f)
 
+    def _pinning_records(self, record):
+        """[(stem, rec)] -- the records that PIN the table, sorted.
+
+        A record pins `PROOF_MEMORY_MB` only when its run elaborated the
+        file (`returncode` 0): a refused run's peak is how far Lean got
+        before it died, not what the proof costs, so a refused record
+        backs no entry -- the part-2 decision (2026-12-11): a refused
+        record cannot back a ceiling. Such records neither require nor
+        forbid an entry; the stem's entry is decided when a clean record
+        lands (`proof_ceiling_mb` of its peak). Both table-vs-record tests
+        read this one filter, so the policy cannot drift between them.
+        """
+        return sorted((stem, rec) for stem, rec in record.items()
+                      if rec.get("returncode") == 0)
+
     def test_ceil_to_512_rounds_up(self):
         """The ceil_to_512 rule: round up to the next whole 512 MB step."""
         self.assertEqual(L.ceil_to_512(5000), 5120)
@@ -188,7 +206,7 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
     def test_table_matches_the_measured_peaks(self):
         record = self._record()
         self.assertTrue(record, "the peaks record is empty")
-        for stem, rec in sorted(record.items()):
+        for stem, rec in self._pinning_records(record):
             peak = rec["peak_rss_mb"]
             ceiling = L.proof_ceiling_mb(peak)
             if ceiling is None:
@@ -486,6 +504,47 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
             with self.subTest(label), self.assertRaises(AssertionError):
                 self._check_verdict_acceptable("list_literal_index", rec)
 
+    def test_refused_record_keeps_list_literal_index_out_of_the_table(self):
+        """The part-2 decision (2026-12-11): a refused record cannot back a
+        ceiling -- pinned on the real record, and RED before the decision
+        landed (the table carried `6656`, derived from the refused 2026-12-10
+        record's 5018 MB peak, which the parent doc's rule forbade: a refused
+        run's peak is how far Lean got before it died, not what the proof
+        costs).
+
+        The stem's records are ALL refused: the stale 2026-12-10 one (pre-fix
+        text) and the fresh 2026-12-11 one (heartbeat timeout at step 89 of
+        98 --
+        `bugs/FORMAL_x86_endtoend_list_literal_index_heartbeat_timeout.md`),
+        so no record backs an entry, the table carries none for the stem, and
+        the resolver falls back to `LEAN_MEMORY_MB`.
+
+        If a future record shows `returncode` 0 this test fails BY DESIGN:
+        the entry decision re-opens exactly as the part-2 acceptance says --
+        a clean peak gives the entry at `proof_ceiling_mb(peak)` when that is
+        not `None` -- and `test_table_matches_the_measured_peaks`, which
+        exempts refused records only, then pins it.
+        """
+        record = self._record()
+        rec = record["list_literal_index"]
+        self.assertNotEqual(
+            rec.get("returncode"), 0,
+            "the list_literal_index record now shows a clean elaboration: "
+            "the part-2 entry decision re-opens -- enter the stem at "
+            "proof_ceiling_mb(peak) when that is not None, and rework this "
+            "test around the clean branch")
+        self.assertNotIn(
+            "list_literal_index", L.PROOF_MEMORY_MB,
+            "a refused record cannot back a ceiling: its peak is how far "
+            "Lean got before it died, not what the proof costs. The 6656 "
+            "entry derived from a refused record's peak was removed with "
+            "the part-2 decision (2026-12-11); do not re-enter it from a "
+            "refused peak")
+        self.assertEqual(L.proof_memory_mb("list_literal_index.lean"),
+                         L.LEAN_MEMORY_MB,
+                         "with no entry the stem falls back to the corpus "
+                         "default")
+
     def test_bigbody_ceiling_matches_policy(self):
         """Bug FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3.
 
@@ -540,7 +599,7 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
 
     def test_resolver_reads_the_table(self):
         record = self._record()
-        for stem, rec in sorted(record.items()):
+        for stem, rec in self._pinning_records(record):
             peak = rec["peak_rss_mb"]
             ceiling = L.proof_ceiling_mb(peak)
             if ceiling is None:

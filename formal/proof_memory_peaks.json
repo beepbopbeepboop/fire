@@ -1,12 +1,14 @@
 {
   "list_literal_index": {
+    "error": "/Users/mrs/net/chatgpt/claude/work-10049/.tmp/measure-list_literal_index-d9dd759s/list_literal_index.lean:5102:4: error: (deterministic) timeout at `\u00abtactic execution\u00bb`, maximum number of heartbeats (20000000) has been reached",
     "lean_version": "Lean (version 4.32.2, arm64-apple-darwin24.6.0, commit f3b06c705e6c85f5314019d5d3baab0fec5b580c, Release)",
     "mem_limit_mb": 8192,
-    "peak_rss_mb": 5018,
-    "ran_at": "2026-12-10T13:17:45+00:00",
+    "peak_rss_mb": 4813,
+    "ran_at": "2026-12-11T21:00:38+00:00",
     "returncode": 1,
     "stem": "list_literal_index",
-    "wall_s": 4718.16
+    "text_sha256": "410241d0dc58b65f1204f0fd174fa0ef519ac0d83a44f261bc7fc41d6922c11c",
+    "wall_s": 4064.99
   },
   "wide_expr": {
     "lean_version": "Lean (version 4.32.2, arm64-apple-darwin24.6.0, commit f3b06c705e6c85f5314019d5d3baab0fec5b580c, Release)",
