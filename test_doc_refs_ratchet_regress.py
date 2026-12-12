@@ -13,6 +13,7 @@ gate-formal-host-import-shapes.md that went away with its fix) put the
 file over its 0 ratchet baseline. A closed round doc stays out of the
 queue, so the round's close deletes it.
 """
+import glob
 import subprocess, sys, os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'tools'))
 import dangling_refs_baseline  # noqa: E402 — after the sys.path line
@@ -601,6 +602,59 @@ def test_land_pep750_tstring_proof_mod_decision_is_recorded():
             f'delete all three decision docs) is recorded -- a re-file ' \
             f'needs its own decision commit'
 
+
+
+def test_land_fix_replan_formal_eval_eq_mojo_decision_is_recorded():
+    """The LAND doc for the finished
+    `fix-proof-bug-land-fix-replan-formal-eval-eq-mojo` branch asked whether
+    that branch should land. Its content is a replan, not a fix: the
+    `bigbody_proof` record measurement was filed twice (the part2-part2-part2
+    chain's duplicate and the part2-part2-part3 chain's part 1), so the branch
+    consolidates it into ONE part doc, deletes the duplicate, retargets both
+    SPLIT lines at the consolidated part, and regenerates the index. Nothing
+    on master had solved that differently (no `bigbody_proof` record in
+    `formal/proof_memory_peaks.json`, no `PROOF_MEMORY_MB` entry, and the
+    `a7eb7126b..master` diff over `formal/` and `tools/measure_proof_peaks.py`
+    is empty), so the LAND round recorded ADAPT and landed the consolidation.
+    The measurement itself is the integrator's heavy run and stays open in the
+    consolidated doc. A resurrection of either deleted doc, or a SPLIT line
+    pointing back at the retired duplicate, is noticed here. The stems are
+    assembled below so this file does not itself become a citation of any
+    deleted doc."""
+    result = subprocess.run(
+        [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
+        capture_output=True, text=True, cwd=HERE)
+    assert result.returncode == 0, \
+        f'ratchet red after the bigbody measurement consolidation landed:\n' \
+        f'{result.stdout}{result.stderr}'
+
+    stable = 'FORMAL_eval_eq_mojo_bridge_red_on_head'
+    retired = stable + '-part2-part2-part2-part1-part1'
+    consolidated = stable + '-part2-part2-part3-part1-part1'
+    land = 'LAND-fix-replan-formal-eval-eq-mojo'
+    bugs = os.path.join(HERE, 'bugs')
+
+    assert not os.path.exists(os.path.join(bugs, land + '.md')), \
+        'the bigbody measurement LAND doc is back; its decision (ADAPT: land ' \
+        'the consolidation, retire the duplicate, delete the LAND doc) is ' \
+        'recorded -- a re-file needs its own decision commit'
+    assert not glob.glob(os.path.join(bugs, '**', retired + '.md'), recursive=True), \
+        'the retired bigbody measurement duplicate is back; the job is filed ' \
+        'once, as the consolidated part, and everything still true in the ' \
+        'duplicate was carried into it'
+    with open(os.path.join(bugs, 'OPEN_WORK.md'), encoding='utf-8') as f:
+        index = f.read()
+    assert retired not in index, \
+        'bugs/OPEN_WORK.md still offers the retired bigbody measurement ' \
+        'duplicate as work; regenerate it with formal_doc_index.py --write'
+    chain = stable + '-part2-part2-part2-part1'
+    chain_path = os.path.join(bugs, 'hard', chain + '.md')
+    if os.path.exists(chain_path):
+        with open(chain_path, encoding='utf-8') as f:
+            header = f.readline().strip()
+        assert header.startswith('SPLIT: ') and consolidated in header, \
+            f'{chain} no longer SPLITs into the consolidated part ' \
+            f'(header: {header!r})'
 
 
 def test_gate_doc_refs_688759c0_gains_are_retargeted():
@@ -1343,6 +1397,7 @@ if __name__ == '__main__':
     test_gate_doc_refs_bb5c5b23_and_2361498_gains_are_retargeted()
     test_gate_doc_refs_2026_12_10_gains_are_retargeted()
     test_land_pep750_tstring_proof_mod_decision_is_recorded()
+    test_land_fix_replan_formal_eval_eq_mojo_decision_is_recorded()
     test_gate_doc_refs_90778e01_gains_are_retargeted()
     test_gate_doc_refs_2026_12_11_gains_are_retargeted()
     test_gate_doc_refs_e2263d592_gain_is_retargeted()

@@ -1,3 +1,5 @@
+SPLIT: FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3-part1-part1
+
 # FORMAL: measure the `bigbody_proof` peak and commit its record to `formal/proof_memory_peaks.json`
 
 Part 1 of 2 of the split of `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3.md`
