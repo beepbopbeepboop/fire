@@ -1674,8 +1674,15 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
                             # list / dict keys / set / str / bytes decided at
                             # run time) and the committed signature is the
                             # kind-neutral word every caller hashes identically.
-                            if _sub_only or not (getattr(gen, 'do_imports', True)
-                                                 or getattr(gen, 'link_imports', False)):
+                            # Direct attribute reads (both are declared in
+                            # GimpleGen.__init__): a `getattr(gen, 'do_imports', True)`
+                            # answers its DEFAULT in the self-hosted binary, which kept
+                            # the list guess for every iteration-only parameter of a
+                            # single-unit compile (`def f(values): for v in values:`
+                            # became `MojoList *` where the reference commits the
+                            # kind-neutral `int64_t` word).
+                            _imports_on: bool = gen.do_imports or gen.link_imports
+                            if _sub_only or not _imports_on:
                                 # Keep the kind-neutral word (see the two
                                 # comments above for which evidence is enough).
                                 _fallback = None
@@ -1697,11 +1704,21 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
                             _anchor = _rebound_param_containers(gen, func).get(pname)
                         if not _anchor and _os_path_arg:
                             _anchor = 'char *'
-                        if _iter_list_guess and not _anchor and hasattr(gen, '_iter_list_guess'):
+                        if _iter_list_guess and not _anchor:
                             # The iteration-only list guess is the whole answer:
                             # record it for `_gmh_demote_unproven_iteration_lists`.
-                            gen._iter_list_guess.setdefault(
-                                _as_str(func.name), set()).add(_as_str(pname))
+                            # A `dict[str, list[str]]` read by membership then
+                            # index, written by `append`: the earlier
+                            # `hasattr(...)` gate plus `.setdefault(k, set()).add(v)`
+                            # recorded nothing in the self-hosted binary, so no
+                            # iteration-only parameter was ever demoted back to
+                            # the kind-neutral word and every one stayed
+                            # `MojoList *`. (`gen._iter_list_guess` is always
+                            # declared by GimpleGen's module setup.)
+                            _igk: str = _as_str(func.name)
+                            if _igk not in gen._iter_list_guess:
+                                gen._iter_list_guess[_igk] = []
+                            gen._iter_list_guess[_igk].append(_as_str(pname))
                         if _anchor or _fallback is not None:
                             inferred[pname] = _anchor or _fallback
 

@@ -49,10 +49,17 @@ import mojo.middle.solvers as gimple_solvers
 import mojo.middle.coro as coro_mod
 from mojo.middle.valueinfo import WordFacts
 import mojo.middle.exprtypes as gimple_exprtypes
-# `is_none_literal_node` is the public name emit_stmts reads; it is the shared
-# predicate under a second name, not a second definition.
+# `is_none_literal_node` is the public name emit_stmts reads; it delegates to the
+# shared predicate rather than being a module-level ALIAS of it
+# (`is_none_literal_node = is_none_literal_expr`): the self-hosted compiler does
+# not lower a `ginf.<alias>(...)` call to the aliased function, it becomes the
+# weak "unavailable in compiled mode" stub returning 0, so the compiled binary
+# never took the literal-`None` field-store branches (`self.s = None` into a
+# mixed field was boxed once instead of via box_word_value, and into a
+# refs-only field stored the None box instead of the NULL word `0`).
 from mojo.middle.exprtypes import is_none_literal_expr
-is_none_literal_node = is_none_literal_expr
+def is_none_literal_node(e) -> bool:
+    return is_none_literal_expr(e)
 import mojo.middle.float8_dtype as _float8_dtype
 import gimple_codegen
 import mojo.ir.build as build
@@ -3269,8 +3276,17 @@ def _elem_of(gen, name: str) -> str:
     # result to a spelling (`_declared_as_other`) then saw a retype of every
     # loop over a container whose element type was recorded
     # (classes/14: a second `for it in items` minted `_shadow1_it`).
+    # An unrecorded name is decided by the dict membership test, NOT by the
+    # `None` that `_elem_stored` answers for it: self-hosted, that `None` is
+    # the erased word 0 and `v is None` is unreliable, so it fell through to
+    # `_elem_name(0)` == '' and `for x in <untyped list param>` declared
+    # ` x;` (no C type at all). Truthiness covers the other "nothing usable"
+    # answers (erased slot, out-of-range pointer); no recorded spelling is
+    # the empty string, so the default loses nothing.
+    if name not in gen._elem_types:
+        return 'int64_t'
     v = gimple_ctypes._elem_stored(gen, name)
-    if v is None:
+    if not v:
         return 'int64_t'
     return _elem_name(v)
 
@@ -9058,7 +9074,8 @@ def _list_repr_fn(gen, rav: str) -> str:
     # that is the case this precedence rule was added for (fe4c23239), and
     # `_elem_stored` answers None (not the `_elem_of` 'int64_t' default) for an
     # untyped source, so the two cases separate on the element type alone.
-    if gen._word_has_slot_kinds(rav) and gimple_ctypes._elem_stored(gen, rav) is not None:
+    # Truthiness, not `is not None`: self-hosted, the None answer is the erased word 0.
+    if gen._word_has_slot_kinds(rav) and gimple_ctypes._elem_stored(gen, rav):
         return 'mojo_repr_list_kinds'
     # A list drained from a tagged-word generator carries its own per-slot kinds.
     # The WordFacts flag is the form that survives self-hosting: the compiled
@@ -12952,6 +12969,7 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
     _dflt_boxed = set(_dflt_map or ())
     if _dflt_boxed:
         _names = set(_names or ()) | _dflt_boxed
+    print('DBG entry ' + str(callee) + ' names=' + str(1 if _names else 0) + ' dflt=' + str(1 if _dflt_map else 0) + ' boxeddflt=' + str(1 if _dflt_boxed else 0))
     if not _names:
         return arg_pairs
     _pnames = (pnames if pnames is not None
@@ -13046,6 +13064,7 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
                 and not gimple_ctypes.TypeLattice.is_word(slot_ctypes[_i])):
             out.append((_at, _av))
             continue
+        print('DBG slot ' + str(callee) + ' i=' + str(_i) + ' pn=' + str(_pn) + ' inNames=' + str(1 if (_pn is not None and _pn in _names) else 0) + ' omitted=' + str(1 if _i not in _by_slot else 0) + ' inDm=' + str(1 if (_pn is not None and _pn in (_dflt_map or {})) else 0))
         if _pn is None or _pn not in _names:
             out.append((_at, _av))
             continue
@@ -13066,7 +13085,9 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
             _has_pdef = _pn in _dm
             _pdef = _dm[_pn] if _has_pdef else None
             if _has_pdef:
+                print('DBG pdef ' + str(callee) + ' isIdent=' + str(1 if isinstance(_pdef, gimple_ctypes.IdentExpr) else 0) + ' isNoneLit=' + str(1 if isinstance(_pdef, gimple_ctypes.NoneLiteral) else 0) + ' isNode=' + str(1 if is_none_literal_node(_pdef) else 0))
                 _bv, _bt = box_word_value(gen, _pdef, _at, _av)
+                print('DBG boxed ' + str(callee) + ' same=' + str(1 if _as_str(_bv) == _as_str(_av) else 0) + ' bv=' + str(_bv) + ' av=' + str(_av))
                 out.append((_bt, _bv))
                 gen._tagged_call_arg_vals.add(_as_str(_bv))
                 continue
