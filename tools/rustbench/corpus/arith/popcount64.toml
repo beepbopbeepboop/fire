@@ -1,0 +1,8 @@
+id = "arith/popcount64"
+equiv = "MODE-DECLARED"
+op = "u64 count_ones vs fire SWAR popcount"
+sizes = [1024]
+seed = 12648430
+ops_per_rep = "size"
+[mode]
+note = "gap G6: int.bit_count missing in compiled fire (AttributeError measured); SWAR spelling until it lands"

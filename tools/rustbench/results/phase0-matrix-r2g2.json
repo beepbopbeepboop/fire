@@ -1,0 +1,395 @@
+{
+ "env": {
+  "date": "2026-12-12T14:08:32-0800",
+  "git_commit": "ee623e389",
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25) (Homebrew)",
+  "gcc": "gcc-mp-15 (MacPorts gcc15 15.3.0_0+stdlib_flag) 15.3.0",
+  "python": "3.15.2",
+  "machine": "arm64",
+  "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+  "loadavg_at_start": [
+   21.40966796875,
+   22.3330078125,
+   16.79931640625
+  ],
+  "rust_profiles": {
+   "debug": [
+    "-C",
+    "opt-level=0",
+    "-C",
+    "debug-assertions=on",
+    "-C",
+    "overflow-checks=on"
+   ],
+   "R2": [
+    "-C",
+    "opt-level=2",
+    "-C",
+    "codegen-units=1"
+   ],
+   "R3": [
+    "-C",
+    "opt-level=3",
+    "-C",
+    "codegen-units=1",
+    "-C",
+    "overflow-checks=off"
+   ],
+   "best": [
+    "-C",
+    "opt-level=3",
+    "-C",
+    "codegen-units=1",
+    "-C",
+    "lto=fat",
+    "-C",
+    "panic=abort",
+    "-C",
+    "target-cpu=native",
+    "-C",
+    "overflow-checks=off"
+   ]
+  },
+  "fire_profiles": {
+   "debug": "-O0",
+   "G2": "-O2",
+   "G3": "-O3",
+   "Gs": "-Os"
+  },
+  "ghz_calibration_est": 2.591608,
+  "ghz_assumption": "LCG dependent mul-add chain, assumed 4 cycles/iter; cycles_est only"
+ },
+ "headline": "R2:G2",
+ "rows": [
+  {
+   "id": "arith/f64_sqrt_sum",
+   "size": 1024,
+   "equiv": "EXACT",
+   "op": "f64 sqrt + sequential sum",
+   "checksums": {
+    "rust-R2": 64190139341,
+    "fire-G2": 64190139341
+   },
+   "build_s": {
+    "rust-R2": 0.36,
+    "fire-G2": 0.91
+   },
+   "errors": {},
+   "correct_headline": true,
+   "fire_timing": {
+    "method": "runner-process",
+    "reps": 16384,
+    "baseline_s": 0.04479674994945526
+   },
+   "stats": {
+    "rust-R2": {
+     "ns_per_op_median": 0.91950537109375,
+     "spread_pct_p90_p10": 9.037541944415386,
+     "procs": [
+      0.86800380859375,
+      0.853565234375,
+      0.91950537109375,
+      0.94737421875,
+      0.93666591796875
+     ],
+     "cycles_est_per_op": 2.382997475769531
+    },
+    "fire-G2": {
+     "ns_per_op_median": 12.535927240708844,
+     "spread_pct_p90_p10": 17.868223564523934,
+     "procs": [
+      12.535927240708844,
+      11.207158381876248,
+      13.44710588713216,
+      14.472981285651443,
+      12.500445067953336
+     ]
+    }
+   },
+   "rust_allocs_per_rep": {
+    "R2": [
+     5.086263020833333e-06,
+     0.0007595486111111111
+    ]
+   },
+   "ratio_fire_over_rust": 13.63333769959101,
+   "verdict": "LOSE-BIG",
+   "cycles_est_delta_per_op": 30.105211848669434
+  },
+  {
+   "id": "arith/i64_add_wrap",
+   "size": 1024,
+   "equiv": "MODE-DECLARED",
+   "op": "masked62 wrapping mul-add-xor in loop",
+   "checksums": {
+    "rust-R2": 2666443232447292928,
+    "fire-G2": 2666443232447292928
+   },
+   "build_s": {
+    "rust-R2": 0.36,
+    "fire-G2": 0.9
+   },
+   "errors": {},
+   "correct_headline": true,
+   "fire_timing": {
+    "method": "runner-process",
+    "reps": 2048,
+    "baseline_s": 0.026345666963607073
+   },
+   "stats": {
+    "rust-R2": {
+     "ns_per_op_median": 1.68194560546875,
+     "spread_pct_p90_p10": 26.321289118123353,
+     "procs": [
+      1.24954306640625,
+      1.91848720703125,
+      1.38257197265625,
+      1.68194560546875,
+      1.69225283203125
+     ],
+     "cycles_est_per_op": 4.358943686697656
+    },
+    "fire-G2": {
+     "ns_per_op_median": 87.57694536232208,
+     "spread_pct_p90_p10": 13.701764706537833,
+     "procs": [
+      156.7876334318541,
+      90.5243949800294,
+      82.97663933731769,
+      87.57694536232208,
+      78.52480798931083
+     ]
+    }
+   },
+   "rust_allocs_per_rep": {
+    "R2": [
+     5.086263020833333e-06,
+     0.0007595486111111111
+    ]
+   },
+   "ratio_fire_over_rust": 52.068833306838606,
+   "verdict": "LOSE-BIG",
+   "cycles_est_delta_per_op": 222.60616852985913
+  },
+  {
+   "id": "arith/popcount64",
+   "size": 1024,
+   "equiv": "MODE-DECLARED",
+   "op": "u64 count_ones vs fire SWAR popcount",
+   "checksums": {
+    "rust-R2": 32643,
+    "fire-G2": 32643
+   },
+   "build_s": {
+    "rust-R2": 0.3,
+    "fire-G2": 0.88
+   },
+   "errors": {},
+   "correct_headline": true,
+   "fire_timing": {
+    "method": "runner-process",
+    "reps": 64,
+    "baseline_s": 0.04865454090759158
+   },
+   "stats": {
+    "rust-R2": {
+     "ns_per_op_median": 0.18222568359375,
+     "spread_pct_p90_p10": 23.877875080855166,
+     "procs": [
+      0.210330078125,
+      0.13917001953125,
+      0.1509744140625,
+      0.18222568359375,
+      0.182681640625
+     ],
+     "cycles_est_per_op": 0.4722575394070312
+    },
+    "fire-G2": {
+     "ns_per_op_median": 5099.503205485689,
+     "spread_pct_p90_p10": 24.82809429396531,
+     "procs": [
+      4915.920271741925,
+      4642.634721108152,
+      5099.503205485689,
+      5908.7441854899225,
+      6214.614870714286
+     ]
+    }
+   },
+   "rust_allocs_per_rep": {
+    "R2": [
+     6.357828776041666e-07,
+     9.494357638888889e-05
+    ]
+   },
+   "ratio_fire_over_rust": 27984.546990941253,
+   "verdict": "LOSE-BIG",
+   "cycles_est_delta_per_op": 13215.441045822949
+  },
+  {
+   "id": "data/index_sum",
+   "size": 1024,
+   "equiv": "EXACT",
+   "op": "indexed sum over Vec/list (bounds-checked both sides)",
+   "checksums": {
+    "rust-R2": 5389381507738536741,
+    "fire-G2": 5389381507738536741
+   },
+   "build_s": {
+    "rust-R2": 0.39,
+    "fire-G2": 0.94
+   },
+   "errors": {},
+   "correct_headline": true,
+   "fire_timing": {
+    "method": "runner-process",
+    "reps": 512,
+    "baseline_s": 0.05015729204751551
+   },
+   "stats": {
+    "rust-R2": {
+     "ns_per_op_median": 0.11005,
+     "spread_pct_p90_p10": 4.939161176737849,
+     "procs": [
+      0.108748828125,
+      0.10762783203125,
+      0.11306337890625,
+      0.11420341796875,
+      0.11005
+     ],
+     "cycles_est_per_op": 0.2852064604
+    },
+    "fire-G2": {
+     "ns_per_op_median": 546.0394207901231,
+     "spread_pct_p90_p10": 6.779579089549237,
+     "procs": [
+      527.4074057481926,
+      546.0394207901231,
+      564.4265801407755,
+      585.9894751658601,
+      533.6312445258784
+     ]
+    }
+   },
+   "rust_allocs_per_rep": {
+    "R2": [
+     6.357828776041666e-07,
+     9.494357638888889e-05
+    ]
+   },
+   "ratio_fire_over_rust": 4961.739398365499,
+   "verdict": "LOSE-BIG",
+   "cycles_est_delta_per_op": 1414.8349247746494
+  },
+  {
+   "id": "data/sort_i64",
+   "size": 4096,
+   "equiv": "MODE-DECLARED",
+   "op": "sort i64 (rust sort_unstable vs python sorted)",
+   "checksums": {
+    "rust-R2": 6369668461790022921,
+    "fire-G2": 6369668461790022921
+   },
+   "build_s": {
+    "rust-R2": 0.48,
+    "fire-G2": 0.9
+   },
+   "errors": {},
+   "correct_headline": true,
+   "fire_timing": {
+    "method": "runner-process",
+    "reps": 4,
+    "baseline_s": 0.194915457861498
+   },
+   "stats": {
+    "rust-R2": {
+     "ns_per_op_median": 8.646701806640625,
+     "spread_pct_p90_p10": 11.350283528277897,
+     "procs": [
+      7.8273068603515625,
+      8.156776416015624,
+      9.09116865234375,
+      8.80873203125,
+      8.646701806640625
+     ],
+     "cycles_est_per_op": 22.408861575704297
+    },
+    "fire-G2": {
+     "ns_per_op_median": 14283.808425830102,
+     "spread_pct_p90_p10": 27.11094002452277,
+     "procs": [
+      11462.86017217335,
+      14283.808425830102,
+      14736.686779315278,
+      14770.856267887211,
+      10864.212043770749
+     ]
+    }
+   },
+   "rust_allocs_per_rep": {
+    "R2": [
+     1.0001627604166667,
+     32768.024305555555
+    ]
+   },
+   "ratio_fire_over_rust": 1651.937206260566,
+   "verdict": "LOSE-BIG",
+   "cycles_est_delta_per_op": 36995.623325272994
+  },
+  {
+   "id": "data/vec_push",
+   "size": 1024,
+   "equiv": "EXACT",
+   "op": "Vec.push amortised from empty + sum",
+   "checksums": {
+    "rust-R2": 523776,
+    "fire-G2": 523776
+   },
+   "build_s": {
+    "rust-R2": 0.3,
+    "fire-G2": 0.83
+   },
+   "errors": {},
+   "correct_headline": true,
+   "fire_timing": {
+    "method": "runner-process",
+    "reps": 4096,
+    "baseline_s": 0.026984249940142035
+   },
+   "stats": {
+    "rust-R2": {
+     "ns_per_op_median": 1.1747603515625,
+     "spread_pct_p90_p10": 3.4410774936976076,
+     "procs": [
+      1.1824568359375,
+      1.17211474609375,
+      1.1826765625,
+      1.142032421875,
+      1.1747603515625
+     ],
+     "cycles_est_per_op": 3.0445183251921875
+    },
+    "fire-G2": {
+     "ns_per_op_median": 53.01414923719605,
+     "spread_pct_p90_p10": 9.059885887324905,
+     "procs": [
+      50.47648171663255,
+      53.01414923719605,
+      56.13582326757793,
+      55.27950314165864,
+      50.87870363906788
+     ]
+    }
+   },
+   "rust_allocs_per_rep": {
+    "R2": [
+     9.000005086263021,
+     16352.000759548611
+    ]
+   },
+   "ratio_fire_over_rust": 45.12762893868875,
+   "verdict": "LOSE-BIG",
+   "cycles_est_delta_per_op": 134.347374951119
+  }
+ ]
+}

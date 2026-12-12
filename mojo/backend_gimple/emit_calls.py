@@ -17858,17 +17858,6 @@ def _lower_varargs_pack(gen, pack_args: list) -> tuple:
                                                      ('int64_t', _nw)])
             gen._word_mark_slot_kinds(lst)
             continue
-        if (gimple_ctypes.TypeLattice.is_double(atype)
-                or gimple_ctypes.TypeLattice.is_c_float(atype)):
-            # A float element packed as an int64 word truncates (1.5 -> 1,
-            # measured: LinkedList[Float64](1.5) hashed as the lane 1).
-            # The slot holds the double's bit pattern
-            # (`mojo_list_append_double`/`mojo_list_get_double`); a float32
-            # widens exactly and the consumer's double->float coercion
-            # narrows it back.
-            _dv = gen._coerce_to_type(atype, 'double', aval)
-            gen._rt_void('mojo_list_append_double', [lst, f"{_dv}"])
-            continue
         aval = gen._coerce_to_type(atype, 'int64_t', aval)
         gen._rt_void('mojo_list_append_int', [lst, f"{aval}"])
     _mark_varargs_pack(gen, lst)

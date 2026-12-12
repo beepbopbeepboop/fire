@@ -2605,50 +2605,13 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
     # LinkedList/List `__hash__`): fold the value into the hasher. The hasher
     # is the word `mojo_hasher_new` made; the stdlib's `mut hasher` is that
     # same word, so nothing needs to be returned. Returns no value (`None`).
-    # The hasher word replicates Mojo's default `AHasher[0]` bit-for-bit
-    # (runtime/fire_runtime.c), matching each scalar `__hash__`'s
-    # `hasher._update_with_simd(self)`: one 64-bit lane, the value's bits
-    # ZERO-extended from its own width (measured against tools/mojo:
-    # Int8(-1) hashes as 255, not as a sign-extended -1). Truncating to the
-    # receiver's width and zero-extending gives that canonical lane
-    # whatever extension the word model stored. Float lanes go through the
-    # runtime's bit folds (-0.0 hashes as 0.0, as SIMD.__hash__ does).
-    # A String element arrives retagged `int64_t` (its `char *` word) --
-    # `_resolve_member_expr_type` cannot name the field type -- so the
-    # bytes arm keys on the receiver VARIABLE's declared type, the one
-    # place the `char *` survives.
-    if (method == '__hash__'
+    if (method == '__hash__' and gimple_ctypes.TypeLattice.is_int_word(ot)
             and len(node.args) == 1 and not getattr(node, 'kwargs', None)):
-        _hash_ut = {
-            'int8_t': 'uint8_t', 'int16_t': 'uint16_t',
-            'int32_t': 'uint32_t', 'int': 'uint32_t',
-            'unsigned int': 'unsigned int', '_Bool': '_Bool',
-            'uint8_t': 'uint8_t', 'uint16_t': 'uint16_t',
-            'uint32_t': 'uint32_t', 'uint64_t': 'uint64_t',
-            'int64_t': 'uint64_t',
-        }.get(ot)
-        _recv_vt = _as_str((getattr(gen, 'var_types', None) or {}).get(ov, ot))
-        if (gimple_ctypes.TypeLattice.is_double(ot)
-                or gimple_ctypes.TypeLattice.is_c_float(ot)
-                or _hash_ut is not None
-                or gimple_ctypes.TypeLattice.is_cstr(_recv_vt)):
-            _ht, _hv = gen.lower_expr(node.args[0])
-            _hw = gen._cast('int64_t', _hv)
-            if gimple_ctypes.TypeLattice.is_double(ot):
-                gen._emit_call('void', '', 'mojo_hasher_update_double',
-                               [('int64_t', _hw), ('double', ov_local)])
-            elif gimple_ctypes.TypeLattice.is_c_float(ot):
-                gen._emit_call('void', '', 'mojo_hasher_update_float',
-                               [('int64_t', _hw), ('float', ov_local)])
-            elif gimple_ctypes.TypeLattice.is_cstr(_recv_vt):
-                gen._emit_call('void', '', 'mojo_hasher_update_bytes',
-                               [('int64_t', _hw), ('char *', ov)])
-            else:
-                _ut_v = gen._cast(_hash_ut, ov_local)
-                _uv = gen._cast('uint64_t', _ut_v)
-                gen._emit_call('void', '', 'mojo_hasher_update_int',
-                               [('int64_t', _hw), ('int64_t', _uv)])
-            return 'int64_t', gen._new_val('int64_t', '0')
+        _ht, _hv = gen.lower_expr(node.args[0])
+        _hw = gen._cast('int64_t', _hv)
+        gen._emit_call('void', '', 'mojo_hasher_update_int',
+                       [('int64_t', _hw), ('int64_t', ov_local)])
+        return 'int64_t', gen._new_val('int64_t', '0')
     if (method == '__hash__' and gimple_ctypes.TypeLattice.is_int_word(ot)
             and not node.args and not getattr(node, 'kwargs', None)):
         # mojo_pyobject_hash returns `int64_t` — same raw-GIMPLE
@@ -6800,8 +6763,7 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
               and not (gimple_ctypes.TypeLattice.is_list(ot)
                        or gimple_ctypes.TypeLattice.is_dict(ot)
                        or gimple_ctypes.TypeLattice.is_set(ot)
-                       or gimple_ctypes.TypeLattice.is_bytes(ot)
-                       or gimple_ctypes.TypeLattice.is_cstr(ot))
+                       or gimple_ctypes.TypeLattice.is_bytes(ot))
               and gimple_exprtypes._struct_name_of(ot) not in gen.struct_field_types):
             # Member expression on an unknown struct — we can't resolve
             # the field type, so treat the receiver as an opaque int64_t
@@ -6814,12 +6776,6 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
             # answered the str stub (`TODO: char*.pop`, 0) and removed
             # nothing. That is the no-op fire.py's own `build`/`run`/
             # `--dump-full` argv stripping hit in the self-hosted binary.
-            # A `char *` receiver is likewise already resolved (a String
-            # field read through a ref-accessor call, e.g.
-            # `curr[].value.__hash__(hasher)`): degrading it to the opaque
-            # word folded the POINTER into hashers and stubbed every
-            # string method, so it keeps its type and reaches the string
-            # dispatch below.
             ov_local = gen._ensure_local(ot, ov)
             ip = gen._new_temp('int64_t')
             gen._cast_into(ip, 'int64_t', ov_local)
@@ -9929,15 +9885,6 @@ def _lower_str_method(gen, ov: str, method: str, args: list, kwargs=None) -> tup
         cstr_ov = ov
     if method == '__len__':
         return 'int64_t', gen._rt_call('int64_t', 'mojo_str_codepoint_len', [f"{cstr_ov}"])
-    if method == '__hash__' and len(args) == 1 and not kwargs:
-        # Mojo's `String.__hash__(mut hasher)` (via StringSlice): fold the
-        # bytes into the hasher word, which replicates the default
-        # AHasher (runtime/fire_runtime.c). The no-argument Python form
-        # keeps its existing dispatch. `arg_vals[0]` was lowered above.
-        gen._emit_call('void', '', 'mojo_hasher_update_bytes',
-                       [('int64_t', gen._cast('int64_t', arg_vals[0])),
-                        ('char *', cstr_ov)])
-        return 'int64_t', gen._new_val('int64_t', '0')
     if method == 'hex':
         # `str` has NO `hex` in Python — `'abc'.hex()` is an AttributeError.
         # This compiler had a `mojo_hex` for it (an INTEGER formatter, used

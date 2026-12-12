@@ -1,0 +1,321 @@
+{
+ "env": {
+  "date": "2026-12-12T14:00:32-0800",
+  "git_commit": "ee623e389",
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25) (Homebrew)",
+  "gcc": "gcc-mp-15 (MacPorts gcc15 15.3.0_0+stdlib_flag) 15.3.0",
+  "python": "3.15.2",
+  "machine": "arm64",
+  "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+  "loadavg_at_start": [
+   8.8759765625,
+   9.7890625,
+   11.34814453125
+  ],
+  "rust_profiles": {
+   "debug": [
+    "-C",
+    "opt-level=0",
+    "-C",
+    "debug-assertions=on",
+    "-C",
+    "overflow-checks=on"
+   ],
+   "R2": [
+    "-C",
+    "opt-level=2",
+    "-C",
+    "codegen-units=1"
+   ],
+   "R3": [
+    "-C",
+    "opt-level=3",
+    "-C",
+    "codegen-units=1",
+    "-C",
+    "overflow-checks=off"
+   ],
+   "best": [
+    "-C",
+    "opt-level=3",
+    "-C",
+    "codegen-units=1",
+    "-C",
+    "lto=fat",
+    "-C",
+    "panic=abort",
+    "-C",
+    "target-cpu=native",
+    "-C",
+    "overflow-checks=off"
+   ]
+  },
+  "fire_profiles": {
+   "debug": "-O0",
+   "G2": "-O2",
+   "G3": "-O3",
+   "Gs": "-Os"
+  },
+  "ghz_calibration_est": 2.775732,
+  "ghz_assumption": "LCG dependent mul-add chain, assumed 4 cycles/iter; cycles_est only"
+ },
+ "headline": "R3:G3",
+ "rows": [
+  {
+   "id": "arith/f64_sqrt_sum",
+   "size": 1024,
+   "equiv": "EXACT",
+   "op": "f64 sqrt + sequential sum",
+   "checksums": {
+    "rust-R3": 64190139341,
+    "fire-G3": 64190139341
+   },
+   "build_s": {
+    "rust-R3": 0.0,
+    "fire-G3": 0.91
+   },
+   "errors": {},
+   "correct_headline": true,
+   "fire_timing": {
+    "method": "runner-process",
+    "reps": 16384,
+    "baseline_s": 0.0470033751334995
+   },
+   "stats": {
+    "rust-R3": {
+     "ns_per_op_median": 0.866704296875,
+     "spread_pct_p90_p10": 1.4831011694354015,
+     "procs": [
+      0.87019423828125,
+      0.86852783203125,
+      0.8638892578125,
+      0.85567373046875,
+      0.866704296875
+     ],
+     "cycles_est_per_op": 2.4057388513734375
+    },
+    "fire-G3": {
+     "ns_per_op_median": 14.006073301153776,
+     "spread_pct_p90_p10": 11.666131830660754,
+     "procs": [
+      14.36831055523502,
+      14.006073301153776,
+      12.998357404314653,
+      14.066398129619628,
+      12.43243115400805
+     ]
+    }
+   },
+   "rust_allocs_per_rep": {
+    "R3": [
+     5.086263020833333e-06,
+     0.0007595486111111111
+    ]
+   },
+   "ratio_fire_over_rust": 16.160152143763742,
+   "verdict": "LOSE-BIG",
+   "cycles_est_delta_per_op": 36.471367004984735
+  },
+  {
+   "id": "arith/i64_add_wrap",
+   "size": 1024,
+   "equiv": "MODE-DECLARED",
+   "op": "i64 wrapping mul-add in loop",
+   "checksums": {
+    "rust-R3": 11889815269302068736,
+    "fire-G3": 511652080544
+   },
+   "build_s": {
+    "rust-R3": 0.41,
+    "fire-G3": 0.83
+   },
+   "errors": {},
+   "correct_headline": false,
+   "verdict": "BLOCKED"
+  },
+  {
+   "id": "arith/popcount64",
+   "size": 1024,
+   "equiv": "EXACT",
+   "op": "u64 count_ones / int.bit_count",
+   "checksums": {
+    "rust-R3": 32643,
+    "fire-G3": null
+   },
+   "build_s": {
+    "rust-R3": 0.38,
+    "fire-G3": 0.84
+   },
+   "errors": {
+    "fire-G3": "exit 1: Unhandled exception: AttributeError: bit_count\n0   libmojostdlib.arm64.dylib           0x0000000105709660 mojo_raise + 768\n1   libmojostdlib.arm64.dylib           0x000000010570f158 mojo_raise_attribute_error + 108\n2   libmojostdlib.arm64.dylib           0x000000010573a688 mojo_obj_getattr + 860\n3   bin                                 0x0000000104908bec run_batch_2dbb98 + 840\n4   bin                                 0x00000001049092b0 _rb_main + 432\n5   bin                                 0x00000001049093a8 main + 36\n6   dyld                                0x00000001806acd7c start + 6652\n"
+   },
+   "correct_headline": false,
+   "verdict": "BLOCKED"
+  },
+  {
+   "id": "data/index_sum",
+   "size": 1024,
+   "equiv": "EXACT",
+   "op": "indexed sum over Vec/list (bounds-checked both sides)",
+   "checksums": {
+    "rust-R3": 5389381507738536741,
+    "fire-G3": 5389381507738536741
+   },
+   "build_s": {
+    "rust-R3": 0.33,
+    "fire-G3": 0.86
+   },
+   "errors": {},
+   "correct_headline": true,
+   "fire_timing": {
+    "method": "runner-process",
+    "reps": 512,
+    "baseline_s": 0.04708199994638562
+   },
+   "stats": {
+    "rust-R3": {
+     "ns_per_op_median": 0.10324912109375,
+     "spread_pct_p90_p10": 26.318607055333977,
+     "procs": [
+      0.07619775390625,
+      0.09081181640625,
+      0.10380673828125,
+      0.10324912109375,
+      0.103371484375
+     ],
+     "cycles_est_per_op": 0.28659188939179686
+    },
+    "fire-G3": {
+     "ns_per_op_median": 497.81163591333666,
+     "spread_pct_p90_p10": 17.62132968033267,
+     "procs": [
+      419.80338094660397,
+      516.1851257540206,
+      494.4536686757317,
+      497.81163591333666,
+      507.5244104979504
+     ]
+    }
+   },
+   "rust_allocs_per_rep": {
+    "R3": [
+     6.357828776041666e-07,
+     9.494357638888889e-05
+    ]
+   },
+   "ratio_fire_over_rust": 4821.461244801539,
+   "verdict": "LOSE-BIG",
+   "cycles_est_delta_per_op": 1381.5050958876059
+  },
+  {
+   "id": "data/sort_i64",
+   "size": 4096,
+   "equiv": "MODE-DECLARED",
+   "op": "sort i64 (rust sort_unstable vs python sorted)",
+   "checksums": {
+    "rust-R3": 6369668461790022921,
+    "fire-G3": 6369668461790022921
+   },
+   "build_s": {
+    "rust-R3": 0.41,
+    "fire-G3": 0.89
+   },
+   "errors": {},
+   "correct_headline": true,
+   "fire_timing": {
+    "method": "runner-process",
+    "reps": 8,
+    "baseline_s": 0.1713779999408871
+   },
+   "stats": {
+    "rust-R3": {
+     "ns_per_op_median": 7.66465068359375,
+     "spread_pct_p90_p10": 19.254252441864715,
+     "procs": [
+      6.2779834228515625,
+      7.557034497070313,
+      7.66465068359375,
+      7.772107958984375,
+      7.753754614257812
+     ],
+     "cycles_est_per_op": 21.275016171273048
+    },
+    "fire-G3": {
+     "ns_per_op_median": 11885.80957744989,
+     "spread_pct_p90_p10": 16.208818146757366,
+     "procs": [
+      10230.864226912217,
+      12558.898930592477,
+      11885.80957744989,
+      11874.148043489186,
+      12157.41348659094
+     ]
+    }
+   },
+   "rust_allocs_per_rep": {
+    "R3": [
+     1.0001627604166667,
+     32768.024305555555
+    ]
+   },
+   "ratio_fire_over_rust": 1550.7307597059273,
+   "verdict": "LOSE-BIG",
+   "cycles_est_delta_per_op": 32970.54697386287
+  },
+  {
+   "id": "data/vec_push",
+   "size": 1024,
+   "equiv": "EXACT",
+   "op": "Vec.push amortised from empty + sum",
+   "checksums": {
+    "rust-R3": 523776,
+    "fire-G3": 523776
+   },
+   "build_s": {
+    "rust-R3": 0.33,
+    "fire-G3": 0.86
+   },
+   "errors": {},
+   "correct_headline": true,
+   "fire_timing": {
+    "method": "runner-process",
+    "reps": 4096,
+    "baseline_s": 0.024577041855081916
+   },
+   "stats": {
+    "rust-R3": {
+     "ns_per_op_median": 0.934273046875,
+     "spread_pct_p90_p10": 27.392610564948765,
+     "procs": [
+      0.934273046875,
+      0.75954140625,
+      0.9243171875,
+      1.01546318359375,
+      1.03127958984375
+     ],
+     "cycles_est_per_op": 2.5932915929484377
+    },
+    "fire-G3": {
+     "ns_per_op_median": 46.61395147653735,
+     "spread_pct_p90_p10": 19.007551589394616,
+     "procs": [
+      40.24367522559302,
+      41.02421807816725,
+      46.61395147653735,
+      49.103846100351234,
+      50.15796400442696
+     ]
+    }
+   },
+   "rust_allocs_per_rep": {
+    "R3": [
+     9.000005086263021,
+     16352.000759548611
+    ]
+   },
+   "ratio_fire_over_rust": 49.893285086681956,
+   "verdict": "LOSE-BIG",
+   "cycles_est_delta_per_op": 126.79454516692354
+  }
+ ]
+}
