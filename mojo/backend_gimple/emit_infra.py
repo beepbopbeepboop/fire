@@ -12653,8 +12653,8 @@ Order matters and is the same one `_repr_boxed_container` uses: the live
     # `__len__` (`mojo_len_word`'s struct-word arm), not `mojo_list_len` over
     # a struct pointer — which read the object's first field as a list length
     # (classes/23's `for obj in [b, Word("xy"), Empty()]: total += len(obj)`
-    # summed a header word). Every other unrecognised value keeps exactly the
-    # list-length fallback it had.
+    # summed a header word). Every other unrecognised value asks the runtime
+    # by kind below (the final arm).
     _its = gen._call_expr('int', 'mojo_is_struct_instance', [('int64_t', _it64)])
     bb_ins = gen._new_bb(); bb_not_ins = gen._new_bb()
     gen._cond_goto(_its, bb_ins, bb_not_ins)
@@ -12662,8 +12662,16 @@ Order matters and is the same one `_repr_boxed_container` uses: the live
     gen._rt_into(_res, 'mojo_len_word', [_it64])
     gen._goto(bb_after)
     gen._emit_label(bb_not_ins)
-    _lp2 = gen._coerce_to_type('int64_t', 'MojoList *', _it64)
-    gen._rt_into(_res, 'mojo_list_len', [_lp2])
+    # Every other unrecognised word: the runtime's kind-aware answer, the
+    # same call the dyn-word arm of `_lower_builtin_len` makes. The old
+    # final `mojo_list_len` read a list header out of whatever the word
+    # addressed -- a SIGSEGV on an unregistered int, a garbage length on a
+    # type handle (`len(type(5))`), a boxed container's payload missed --
+    # where CPython raises `object of type 'int' has no len()`. No kind
+    # this chain recognises reaches the arm (each returned above), and
+    # `mojo_len_word` re-asks the same registries plus the box and range
+    # kinds, then raises CPython's TypeError for the rest.
+    gen._rt_into(_res, 'mojo_len_word', [_it64])
     gen._emit_label(bb_after)
     return _res
 

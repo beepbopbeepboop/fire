@@ -7690,15 +7690,37 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         # safe's own type); the old 'int' boxed the 64-bit tag into a 32-bit
         # temp, a hard gcc "invalid conversion in gimple call" error.
         av64 = gen._cast('int64_t', f"{av}")
-        if gen._rt_classes_made:
-            # a run-time class's metaclass / an instance's class, else the struct tag
-            return 'int64_t', gen._call_expr('int64_t', 'mojo_type_of', [('int64_t', av64)])
-        _tn_tag = gen._rt_call('int64_t', 'mojo_read_type_tag_safe', [f"{av64}"])
-        # `type(x).__name__` reads only the TAG, and a tag cannot tell a string
-        # word from an integer one — the word can, so carry it across (see
-        # `_lme_name_member`'s tag path).
-        gen._type_tag_words[_as_str(_tn_tag)] = av64
-        return 'int64_t', _tn_tag
+        # The answer is a WORD of builtin kind's type: a registered type
+        # handle, one per kind (the `type()` half of the runtime-kinded
+        # len/type bug -- the tag this arm used to answer printed `0` for
+        # every non-struct value, where CPython prints `<class 'int'>`). A
+        # kind the compiler knows EXACTLY -- a literal shape, a C type that
+        # names one Python type (`_type_obj_static_name`), a recorded bool --
+        # asks for that kind's handle directly. Everything else (the shared
+        # loop variable of an untyped `for`, a parameter, a call result) is
+        # a word whose kind is a runtime fact, and `mojo_type_of` answers
+        # it by the word's own kind: a run-time class's metaclass, an
+        # instance's class, a builtin handle, else the struct tag
+        # `type(node).__name__` dispatches on.
+        _stn = ('bool'
+                if gimple_exprtypes.is_python_bool_expr(gen, node.args[0])
+                else gex._type_obj_static_name(gen, node.args[0]))
+        if _stn:
+            # `_rt_call` takes argument TEXT, and a `_slit_` pool name is not
+            # a legal GIMPLE operand — load it into a `char *` temp first
+            # (the same spelling `_type_obj_compare_runtime` uses for the
+            # builtin's name).
+            _lit = gen._new_val('char *', gen._intern_string(_stn))
+            _th = gen._rt_call('int64_t', 'mojo_builtin_type_handle', [f"{_lit}"])
+            gen._type_tag_words[_as_str(_th)] = av64
+            return 'int64_t', _th
+        _tn = gen._call_expr('int64_t', 'mojo_type_of', [('int64_t', av64)])
+        # `type(x).__name__` and `type(x) == T` read the WORD behind the
+        # answer, not the answer itself — a tag or a handle cannot tell a
+        # string word from an integer one, the word can, so carry it across
+        # (see `_lme_name_member`'s tag path and `_type_obj_compare_runtime`).
+        gen._type_tag_words[_as_str(_tn)] = av64
+        return 'int64_t', _tn
     if fname_raw == 'setattr' and len(node.args) >= 3:
         pairs = [gen.lower_expr(a) for a in node.args[:3]]
         return gen._void_call('_mojo_dispatch_setattr', pairs)
@@ -8116,14 +8138,20 @@ def _lower_builtin_len(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
             _msym = _gef._struct_method_csym(gen, _sn, '__len__', '')
             return 'int64_t', gen._call_expr(
                 'int64_t', _msym, [(at, av)])
-    if gimple_ctypes.TypeLattice.is_int_word(at) and isinstance(node.args[0], gimple_ctypes.IdentExpr) \
-            and _as_str(node.args[0].name) in ginf.mixed_value_locals(gen):
+    if gimple_ctypes.TypeLattice.is_int_word(at) and (
+            (isinstance(node.args[0], gimple_ctypes.IdentExpr)
+             and _as_str(node.args[0].name) in ginf.mixed_value_locals(gen))
+            or _is_dyn_word_operand(gen, node.args[0], av)):
         # A container/scalar name (`mixed_value_locals`) is a box-holding word
         # whose kind changes with each store, so the static `_actual_types`
         # arms below would answer for the store that happened to be seen last
         # (`x = [1, 2]; len(x); x = 5; len(x)` read a list header out of the
-        # int 5). The runtime answers by kind: a list/dict/set/bytes/str its
-        # length, anything else (an int) a TypeError, as CPython raises.
+        # int 5). A word of unknown kind (`_dyn_word_locals`: the shared loop
+        # variable of an untyped `for`'s list/dict dispatch) has no static kind
+        # at all, and the `_len_of_boxed` chain below is a generated if-else
+        # over the registries — the runtime answers the same question in one
+        # call: a list/dict/set/bytes/str its length, anything else (an int) a
+        # TypeError, as CPython raises.
         return 'int64_t', gen._call_expr('int64_t', 'mojo_len_word',
                                         [('int64_t', gen._ensure_local('int64_t', av))])
     if gimple_ctypes.TypeLattice.is_int_word(at):
@@ -8173,10 +8201,12 @@ def _lower_builtin_len(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         # asked the length question, and it is the SAME chain
         # `emit_infra._repr_boxed_container` already walks for the repr side, so
         # `len` and `print` cannot disagree about what a boxed word holds. Its
-        # last arm is this very `mojo_list_len`, so an input none of the
-        # registries recognise keeps exactly the answer it had — which is what
-        # makes it a strict improvement rather than a change of behaviour for
-        # everything else. Its `_ensure_local` fetch is what makes it compile
+        # last arm asks the runtime by kind (`mojo_len_word`, the same call the
+        # dyn-word arm above makes): the `mojo_list_len` it used to keep ended
+        # in a list-header read over whatever the word addressed — a SIGSEGV on
+        # an unregistered int, a garbage length on a type handle — where
+        # CPython raises a TypeError naming the kind. Its
+        # `_ensure_local` fetch is what makes it compile
         # under `-fgimple` when the slot is declared as some other scalar
         # (`mojo/middle/coro.py`'s `int pininfo`); `_new_val` casts literals
         # only and emits a non-trivial conversion gcc rejects outright.

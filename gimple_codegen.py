@@ -4275,6 +4275,7 @@ class GimpleGen:
         'mojo_is_classword':   ('int', ['int64_t']),
         'mojo_issubclass_rtclass': ('int', ['int64_t', 'int64_t']),
         'mojo_type_of':        ('int64_t', ['int64_t']),
+        'mojo_builtin_type_handle': ('int64_t', ['char *']),
         'mojo_classobj_setattr': ('void', ['int64_t', 'char *', 'int64_t']),
         'mojo_type_fill_from_dict': ('void', ['int64_t', 'MojoDict *']),
         'mojo_chain_extend':   ('void', ['MojoList *', 'int64_t']),

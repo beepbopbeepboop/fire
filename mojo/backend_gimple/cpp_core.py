@@ -6822,13 +6822,16 @@ def _cpx_call_ident(gen, e) -> Ex:
         # (non-coroutine) path's one-argument `type` arm gives (see
         # emit_calls.py's `fname_raw == 'type' and len(node.args) == 1`
         # case): the runtime's word is either a run-time class, an instance
-        # of one, or a plain word/struct pointer, and `mojo_type_of` is the
-        # accessor written for exactly that question (a class answers its
-        # metaclass, an instance its class handle, anything else its leading
-        # struct type tag). `mojo_read_type_tag_safe` is the older
-        # struct-tag-only answer, kept for the case where no run-time class
-        # exists at all — the same gate the plain path uses, so the two
-        # paths cannot disagree about which word `type(x)` produces.
+        # of one, a word of builtin kind, or a plain word/struct pointer,
+        # and `mojo_type_of` is the accessor written for exactly that
+        # question (a class answers its metaclass, an instance its class
+        # handle, a builtin-kind word its builtin type handle -- what
+        # `print(type(x))` spells `<class 'int'>` -- anything else its
+        # leading struct type tag). The plain path dropped its
+        # `_rt_classes_made` gate with the builtin-handle landing (the tag
+        # it used to answer printed `0` for every non-struct value), and
+        # this path keeps the same accessor ungated so the two cannot
+        # disagree about which word `type(x)` produces.
         #
         # No new representation: the result is an int64_t class word, which
         # is what a `cls` local already holds elsewhere in this emitter
@@ -6838,9 +6841,7 @@ def _cpx_call_ident(gen, e) -> Ex:
         # `AsyncExitStack.enter_async_context` does `cls = type(cm)` and
         # then reads `cls.__aenter__`/`cls.__aexit__`.
         _type_arg_w = _cpp_cast_ex('int64_t', _paren_ex(args[0]))
-        if getattr(gen, '_rt_classes_made', False):
-            return _cpp_call_ex('mojo_type_of', [_type_arg_w])
-        return _cpp_call_ex('mojo_read_type_tag_safe', [_type_arg_w])
+        return _cpp_call_ex('mojo_type_of', [_type_arg_w])
     if fname == 'range' and not gen._locally_binds_name('range'):
         # range(stop) / range(start, stop) / range(start, stop,
         # step) → the runtime's range object (iterated by the

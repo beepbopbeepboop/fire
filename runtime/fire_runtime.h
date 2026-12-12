@@ -1910,6 +1910,13 @@ int     mojo_isinstance_type(int64_t w);
 int     mojo_is_classword(int64_t w);
 int     mojo_issubclass_rtclass(int64_t a, int64_t b);
 int64_t mojo_type_of(int64_t w);
+/* The builtin type HANDLE for a builtin kind name ("int", "str", "list",
+ * "tuple", "dict", "set", "bytes", "float", "bool", "NoneType", "type"),
+ * 0 when there is no such kind. The word `type(x)` answers for a word of
+ * builtin kind (see `mojo_type_of`); the codegen asks for a kind it knows
+ * statically. A handle prints as CPython's `<class 'NAME'>` and compares
+ * by identity -- one handle per kind. */
+int64_t mojo_builtin_type_handle(char *name);
 int64_t mojo_classobj_tag(int64_t w);
 void    mojo_classobj_setattr(int64_t cls, char *name, int64_t word);
 void    mojo_type_fill_from_dict(int64_t cls, MojoDict *ns);

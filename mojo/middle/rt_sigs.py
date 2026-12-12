@@ -129,6 +129,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_bswap': ['int64_t', 'int64_t', 'int64_t'],
     'mojo_builtin_list_append': ['int64_t', 'void *', 'int64_t'],
     'mojo_builtin_list_extend': ['int64_t', 'void *', 'int64_t'],
+    'mojo_builtin_type_handle': ['int64_t', 'char *'],
     'mojo_bytearray_append': ['void', 'MojoBytes *', 'int64_t'],
     'mojo_bytearray_copy': ['MojoBytes *', 'MojoBytes *'],
     'mojo_bytearray_delitem': ['void', 'MojoBytes *', 'int64_t'],

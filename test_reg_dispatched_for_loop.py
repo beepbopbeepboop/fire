@@ -60,6 +60,27 @@ CASES = [
     ('str_list_len',
      "o = Owner(['xx', 'y'])\n    for i in o.read():\n        print(len(i), i)\n",
      '2 xx\n1 y\n'),
+    # `type(x) == T` on a runtime-kinded word answers by the word's kind.
+    ('int_list_type_is',
+     "o = Owner([10, 20])\n    for i in o.read():\n        print(type(i) == int, type(i) == str)\n",
+     'True False\nTrue False\n'),
+    ('str_list_type_is',
+     "o = Owner(['xx', 'y'])\n    for i in o.read():\n        print(type(i) == str, type(i) == int)\n",
+     'True False\nTrue False\n'),
+    # `print(type(x))` on a runtime-kinded word: CPython's `<class 'int'>`,
+    # not the struct tag `0` the tag-only lowering used to answer (the bug
+    # doc's Done-when probe 2).
+    ('int_list_type_print',
+     "o = Owner([10, 20])\n    for i in o.read():\n        print(type(i))\n",
+     "<class 'int'>\n<class 'int'>\n"),
+    ('str_list_type_print',
+     "o = Owner(['xx', 'y'])\n    for i in o.read():\n        print(type(i))\n",
+     "<class 'str'>\n<class 'str'>\n"),
+    # The dict arm's keys answer the same way (probe 3's `type(k)` half; its
+    # `len(k)` half raises and is pinned in RAISE_CASES).
+    ('int_keyed_dict_type_print',
+     "o = Owner({1: 'x', 3: 'y'})\n    for k in o.read():\n        print(type(k))\n",
+     "<class 'int'>\n<class 'int'>\n"),
     ('list_of_lists_len',
      "o = Owner([[1, 2], [3]])\n    for row in o.read():\n        print(len(row))\n",
      '2\n1\n'),
@@ -95,6 +116,16 @@ RAISE_CASES = [
     ('str_keyed_dict_floordiv',
      "o = Owner({'a': 1, 'b': 2})\n    t = 0\n    for k in o.read():\n        t = t + k // 2\n    print(t)\n",
      "TypeError: unsupported operand type(s) for //: 'str' and 'int'"),
+    # `len` of an int word is a TypeError with CPython's exact text (the
+    # message names the word's kind); it used to SIGSEGV inside
+    # mojo_list_len on the int, and the first fix's message omitted the
+    # kind ("object has no len()").
+    ('int_list_len',
+     "o = Owner([10, 20])\n    for i in o.read():\n        print(len(i))\n",
+     "object of type 'int' has no len()"),
+    ('int_keyed_dict_len',
+     "o = Owner({1: 'x', 3: 'y'})\n    for k in o.read():\n        print(len(k), type(k))\n",
+     "object of type 'int' has no len()"),
 ]
 
 
