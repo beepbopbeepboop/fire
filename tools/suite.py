@@ -946,6 +946,11 @@ MEASURED_PEAK_GB = {
     # early red into a build of the analyzer closure plus a run of the
     # compiled analyzer.
     'reg-analyzer-build':                     (8, 'measured'),
+    # `runtime-fp16-param-x86-64`, 2026-12-12 first registration measurement:
+    # one run alone under `tools/memslot.py --gb 8`, 2.1 s over 2 cases,
+    # memcap peak 0.1 GB across the tree — `tiny` by 27x over the ratchet's
+    # 1.5x need. Darwin-only (skips elsewhere), so the reading is this host's.
+    'runtime-fp16-param-x86-64':              (0.1, 'measured'),
 }
 
 # How much room above a measured peak a class must leave. 1.5x, and the reason
@@ -2773,6 +2778,39 @@ test('x86-containers', [PY, 'test_x86_64_containers.py'], mem='tiny',
             "rule GENERAL and deleted that doc, so this names the commit rather "
             "than the path",
      desc='`with ... as` is refused by the read-before-store rule')
+# The `__fp16`-in-parameter-position pin, registered 2026-12-12: the file was
+# in NO bucket and no spec until this entry, so the estate check named it as
+# run by nothing — the same hole `coro-paramflow-cycle` above describes. It is
+# the only regression pin for dbf65dd72's `mojo_fp16_param_t` alias in
+# `runtime/fire_runtime.h`: when `mojo_half_to_bits(__fp16 v)` was declared,
+# every cold x86_64 `fire_runtime.c` build died in clang ("parameters cannot
+# have __fp16 type"), taking the x86 gate jobs with it, and the pin that
+# proves the alias spelling still compiles ran only when someone typed the
+# file's name.
+#
+# Measured one run alone under `tools/memslot.py --gb 8` (2026-12-12, arm64,
+# python 3.14): 2.1 s, memcap peak 0.1 GB across the tree — `tiny` from the
+# measurement, recorded in MEASURED_PEAK_GB. Darwin-only: it skips where
+# there is no `-arch x86_64` clang, rather than guessing a triple.
+#
+# `extra` is the test's real input set — the `.c` it cross-compiles, the
+# header its caller snippet includes, the local `.h`/`.inc` files those pull
+# in, and `exec_budget.py` for the `COMPILE_TIMEOUT_S` its clang calls run
+# under. Without them a recorded PASS would replay across the very `runtime/`
+# edit this pin exists to catch.
+#
+# Buckets below: `x86`, because it is an x86_64 clang cross-compile of the
+# runtime every x86_64 link builds; and `check`, because at 2.1 s with no
+# Lean and no compiler build it is the everyday-loop shape, and the failure
+# it catches arrives disguised as an innocent `runtime/` edit — the loop
+# that edit runs in is where it should be named.
+test('runtime-fp16-param-x86-64', [PY, 'test_runtime_fp16_param_x86_64.py'],
+     cache=True, mem='tiny', deps=['preflight'],
+     extra=['test_runtime_fp16_param_x86_64.py', 'exec_budget.py',
+            RUNTIME_SRC, RUNTIME_HDR, 'runtime/fire_alloc_census.h',
+            'runtime/fire_gc.inc', 'runtime/fire_re_engine.inc'],
+     desc='`fire_runtime.c` still compiles for x86_64 clang, and a plain '
+          '`__fp16` local still passes to `mojo_half_to_bits`')
 test('mutable-async-capture', [PY, 'test_mutable_async_capture.py'], mem='tiny',
      deps=['preflight'],
      desc='async capture of a mutable binding')
@@ -6060,7 +6098,13 @@ BUCKETS = {
             # no exemption until 2026-10-06 — the same hole `x86-decode` and the
             # two examples jobs above had. It is the only two-architecture
             # differential over this construct corpus.
-            'formal-x86-parity'],
+            'formal-x86-parity',
+            # `runtime-fp16-param-x86-64`: the cold x86_64 `fire_runtime.c`
+            # compile that died on `mojo_half_to_bits(__fp16 v)` (dbf65dd72's
+            # `mojo_fp16_param_t` alias is the fix) — the only pin for it, in
+            # no bucket until 2026-12-12. One clang cross-compile on Darwin,
+            # skips elsewhere; in `check` too (see its registration).
+            'runtime-fp16-param-x86-64'],
     # The compiled-path async/await and coroutine cluster. It was once ten
     # `expect=`-marked suites registered in NO bucket, so the gate walked past
     # ~69 declared failing cases and reported nothing, and no `expect=` anti-rot
@@ -6157,6 +6201,9 @@ BUCKETS['check'].append('trait-comptime-member-conformance-diagnostic')
 BUCKETS['check'].append('compiler-source-names-bound')
 BUCKETS['check'].append('toplevel-var-global-shadow')
 BUCKETS['check'].append('int64-native-arith')
+# The fp16-parameter pin; its registration above says why `check` (2.1 s, no
+# Lean, no build) as well as `x86`.
+BUCKETS['check'].append('runtime-fp16-param-x86-64')
 
 # A name that is both a bucket and a test would make `suite.py <name>` mean
 # whichever one won the lookup, silently. There is no good reason to want one,
