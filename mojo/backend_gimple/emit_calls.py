@@ -13814,16 +13814,18 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
     # CALLER-SIDE binder: its fixed slots are filled from the packed
     # positionals and the REMAINDER is its vararg tuple, while a `**spread`
     # supplies keywords by name. The plain slot expansion below cannot
-    # express either (it bails on a `MojoList *`/`MojoDict *` parameter), so
-    # `configure("g", *[9, 8], **{"x": 1})` passed the whole list as the
-    # first fixed slot (params/30).
+    # express either, so `configure("g", *[9, 8], **{"x": 1})` passed the
+    # whole list as the first fixed slot (params/30).
+    #
+    # A `MojoList *`/`MojoDict *` fixed parameter is NOT a reason to decline
+    # the expansion: its slot is read as the element word and cast to the
+    # parameter's pointer type, exactly like any other word-sized slot. A
+    # decline here left the whole container as slot 0 while the spread
+    # evidence (`_spread_slot_nodes`) had typed that slot `MojoDict *`, so
+    # `f(*t)` with `t = [{"k": 1}, 3]` printed a garbage dict.
     _bound_x = _bind_star_callee_spread(gen, node, fname, fname_raw, arg_pairs, expected_params, arg_kinds)
     if _bound_x is not None:
         return _bound_x
-    for _ep in expected_params:
-        _eps = _as_str(_ep)
-        if gimple_ctypes.TypeLattice.is_list(_eps) or gimple_ctypes.TypeLattice.is_dict(_eps):
-            return arg_pairs
     if not _has_star:
         return arg_pairs
     # Pack every argument in source order into one list. A spread contributes
