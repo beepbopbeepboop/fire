@@ -3,7 +3,7 @@ import sys, os, subprocess, tempfile
 sys.path.insert(0, '.')
 import gimple_codegen
 from build_config import find_gcc
-from exec_budget import COMPILE_TIMEOUT_S, run_captured, wall_timeout_lines
+from exec_budget import COMPILE_TIMEOUT_S, run_captured, wall_run_lines
 GCC = find_gcc()
 _PROJECT_DIR = '.'
 _RUNTIME_INC = os.path.join(_PROJECT_DIR, 'runtime')
@@ -80,12 +80,10 @@ def test_every_run_is_cpu_bounded():
 
     No child run in this file may carry a wall `timeout=`: a wall budget reads
     a loaded machine as a compile bug. The run goes through `run_captured`
-    (CPU bound, wall backstop); `exec_budget.wall_timeout_lines` is the shared
+    (CPU bound, wall backstop); `exec_budget.wall_run_lines` is the shared
     AST walk, so the check cannot drift from the call sites it pins.
     """
-    import ast
-    with open(os.path.abspath(__file__)) as f:
-        wall = wall_timeout_lines(ast.parse(f.read()))
+    wall = wall_run_lines(__file__)
     assert not wall, (f"wall-clock timeout= at line(s) {wall}; route the run "
                       f"through run_captured")
 

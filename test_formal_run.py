@@ -16,7 +16,6 @@ broken one differ in load-command details, and this is the test that notices.
     python3 test_formal_run.py [-v] [case ...]
 """
 import argparse
-import ast
 import glob
 import os
 import platform
@@ -25,7 +24,7 @@ import subprocess
 import sys
 import tempfile
 
-from exec_budget import BudgetExceeded, run_captured, wall_timeout_lines
+from exec_budget import BudgetExceeded, run_captured, wall_run_lines
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
@@ -27896,10 +27895,9 @@ def main():
     # executes in 0.15 s reached a 120 s wall budget while passing alone), so
     # every run goes through `run_captured` -> `exec_budget.run_program`, which
     # bounds it by CPU time; only the BUILD keeps `BUILD_TIMEOUT`. The walk is
-    # `exec_budget.wall_timeout_lines`, shared with the other pins, so it cannot
+    # `exec_budget.wall_run_lines`, shared with the other pins, so it cannot
     # drift from the call sites it pins.
-    with open(os.path.abspath(__file__)) as f:
-        wall = wall_timeout_lines(ast.parse(f.read()))
+    wall = wall_run_lines(__file__)
     if wall:
         failed += 1
         print(f"  FAIL  every_run_is_cpu_bounded: wall-clock timeout= at "

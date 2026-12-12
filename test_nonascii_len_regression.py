@@ -5,8 +5,8 @@ and MojoStr* byte lengths (MojoStr.len), giving 2 for "é" instead of 1.
 After the fix, len(s) counts UTF-8 code points (mojo_str_codepoint_len).
 """
 
-import ast, sys, os, subprocess, tempfile
-from exec_budget import COMPILE_TIMEOUT_S, run_captured, wall_timeout_lines
+import sys, os, subprocess, tempfile
+from exec_budget import COMPILE_TIMEOUT_S, run_captured, wall_run_lines
 HERE = os.path.dirname(__file__)
 _FIRE = os.path.join(os.path.dirname(HERE), 'fire.py')
 # `fire.py run` is the interpreter: measured 2026-12-11 at 0.18 s CPU for this
@@ -65,10 +65,9 @@ def check_every_run_is_cpu_bounded():
     No child run in this file may carry a wall `timeout=`; every run goes
     through `run_captured` and is bounded by CPU time. Compiles keep their
     compile budget (`COMPILE_TIMEOUT_S`). The AST walk is shared with the other
-    pins (`exec_budget.wall_timeout_lines`).
+    pins (`exec_budget.wall_run_lines`).
     """
-    with open(os.path.abspath(__file__)) as f:
-        wall = wall_timeout_lines(ast.parse(f.read()))
+    wall = wall_run_lines(__file__)
     return not wall
 
 

@@ -12,7 +12,6 @@ import shutil
 import tempfile
 import subprocess
 import platform
-import ast
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUNTIME = os.path.join(HERE, 'runtime')
@@ -26,7 +25,7 @@ import comptime
 import build_stdlib_dylib as bsd
 from gimple_codegen import compile_to_gimple_linked
 from exec_budget import (COMPILE_TIMEOUT_S, SWEEP_TIMEOUT_S,
-                         BudgetExceeded, run_captured, wall_timeout_lines)
+                         BudgetExceeded, run_captured, wall_run_lines)
 
 GCC = find_gcc()
 _PASS = 0
@@ -2587,11 +2586,10 @@ def test_every_run_is_cpu_bounded():
     compiler bug. Every run goes through `run_captured` ->
     `exec_budget.run_program`, which bounds it by CPU time. The COMPILE calls
     stay on `COMPILE_TIMEOUT_S`/`SWEEP_TIMEOUT_S`, which is what those budgets
-    are about. The AST walk is `exec_budget.wall_timeout_lines`, shared with the
+    are about. The AST walk is `exec_budget.wall_run_lines`, shared with the
     other pins, so it cannot drift from the call sites it pins.
     """
-    with open(os.path.abspath(__file__)) as f:
-        wall = wall_timeout_lines(ast.parse(f.read()))
+    wall = wall_run_lines(__file__)
     check("every child run in this file is bounded by CPU, not by a wall clock",
           not wall, f"wall-clock timeout= at line(s) {wall}; route the run "
                     f"through run_captured / exec_budget.run_program")
