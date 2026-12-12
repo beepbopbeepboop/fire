@@ -16632,6 +16632,37 @@ def _lnc_boxed_word_ret(gen, t: str) -> tuple[str, str] | None:
     return None
 
 
+def _lnc_bool_call(gen, node: gimple_ctypes.CallExpr, arg_pairs: list) -> tuple[str, str] | None:
+    """`bool(x)` with one argument answers Python truthiness: `bool(None)` is False rather than the integer 0 a None literal lowers to, every other value is the container-length or truthiness read `_lnc_bool` gives, and the fresh operand behind that read is freed so `bool(<fresh>)` keeps only the bool.
+
+    One arm of `_lower_named_call`, which tests the condition and calls this."""
+    # `bool(None)` is False, not the integer 0 the literal lowers to
+    # (stage 5c; `strings/17_str_repr_bool_none`). A None-valued NAME is
+    # covered by `_lnc_bool`'s mixed-box arm.
+    if node.args and gen._is_none_literal(node.args[0]):
+        return '_Bool', gen._new_val('_Bool', '0')
+    _arm_r = _lnc_bool(gen, arg_pairs)
+    if _arm_r:
+        # `bool(<fresh>)` keeps only the bool: `_lnc_bool` just emitted
+        # the container-len / string-truthiness read (or the dyn-word
+        # test), behind which a fresh operand temp is freed. Judged on
+        # the ORIGINAL argument node, so the `_truthy_operand` rewrite
+        # of an `and`/`or` argument -- whose arg_pairs hold the joined
+        # bool temp, never credited fresh -- cannot free a value the
+        # rewrite selected as its result.
+        # Two-step index: `arg_pairs[0][0]` on the untyped list reads the
+        # pair as a boxed value, so the compiled compiler handed
+        # `free_fresh_read_operand` garbage type/value strings and never
+        # freed the operand (params/33).
+        _ap0: list = arg_pairs[0]
+        _bt0 = _as_str(_ap0[0])
+        _bv0 = _as_str(_ap0[1])
+        ginf.free_fresh_read_operand(
+            gen, node.args[0] if node.args else None, _bt0, _bv0)
+        return _arm_r
+    return None
+
+
 def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     """Final dispatch for user-defined and C stdlib functions."""
     # `_locally_binds_name` gate: BUILTIN_VALUE_MAP's entries (open,
@@ -17441,29 +17472,8 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     # _CONTAINER_LEN_FN, but a bool() CALL was the one path that never
     # used it). Mirror that here so both paths agree.
     if gimple_ctypes.TypeLattice.is_cpp_bool(fname_raw) and len(arg_pairs) == 1:
-        # `bool(None)` is False, not the integer 0 the literal lowers to
-        # (stage 5c; `strings/17_str_repr_bool_none`). A None-valued NAME is
-        # covered by `_lnc_bool`'s mixed-box arm.
-        if node.args and gen._is_none_literal(node.args[0]):
-            return '_Bool', gen._new_val('_Bool', '0')
-        _arm_r = _lnc_bool(gen, arg_pairs)
-        if _arm_r:
-            # `bool(<fresh>)` keeps only the bool: `_lnc_bool` just emitted
-            # the container-len / string-truthiness read (or the dyn-word
-            # test), behind which a fresh operand temp is freed. Judged on
-            # the ORIGINAL argument node, so the `_truthy_operand` rewrite
-            # of an `and`/`or` argument -- whose arg_pairs hold the joined
-            # bool temp, never credited fresh -- cannot free a value the
-            # rewrite selected as its result.
-            # Two-step index: `arg_pairs[0][0]` on the untyped list reads the
-            # pair as a boxed value, so the compiled compiler handed
-            # `free_fresh_read_operand` garbage type/value strings and never
-            # freed the operand (params/33).
-            _ap0: list = arg_pairs[0]
-            _bt0 = _as_str(_ap0[0])
-            _bv0 = _as_str(_ap0[1])
-            ginf.free_fresh_read_operand(
-                gen, node.args[0] if node.args else None, _bt0, _bv0)
+        _arm_r = _lnc_bool_call(gen, node, arg_pairs)
+        if _arm_r is not None:
             return _arm_r
 
     if gimple_ctypes.TypeLattice.is_void(ret_type):
