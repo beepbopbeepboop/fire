@@ -2141,8 +2141,7 @@ test('linkmode', [PY, 'test_link_mode.py'], cache=True, mem='tiny',
      disabled='bugs/gate-linkmode.md')
 test('no-new-casts', [PY, 'test_no_new_container_casts.py'], cache=True,
      mem='tiny', extra=GIMPLE_SOURCES + ['test_no_new_container_casts.py'],
-     desc='grow-only allowlist on ad-hoc container casts (text scan)',
-     disabled='bugs/gate-no-new-casts.md')
+     desc='grow-only allowlist on ad-hoc container casts (text scan)')
 # The typed-IR checker over real emitted code (the GIR plan). GCC verifies only
 # `__GIMPLE`-tagged functions and never a call's arguments, and a mismatched
 # argument is passed unconverted (an `int` for an `int64_t` parameter arrives

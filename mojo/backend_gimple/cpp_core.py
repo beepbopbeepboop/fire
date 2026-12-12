@@ -1197,7 +1197,8 @@ def _cpp_re_dynamic_call_ex(gen, e):
         # mirror that rather than dropping the evaluation.
         lines.append(_cpp_opaque(f"(void)({gen._cpp_expr(_kv)});"))
     call = _cpp_call_ex('mojo_re_call',
-                        [recv, f'"{method}"', '_re_args', '(MojoDict *)0'])
+                        [recv, f'"{method}"', '_re_args',
+                         gen._container_null('MojoDict')])
     lam = Ex('lambda')
     if method in ('groups', 'findall', 'finditer', 'span'):
         lam.text = 'MojoList *'
@@ -1251,7 +1252,8 @@ def _cpp_re_module_call_ex(gen, e):
              if flags_node is not None else '0')
     if gimple_ctypes.TypeLattice.is_bytes(pat_ct):
         handle = _cpp_call_ex('mojo_re_compile_bytes', [
-            f"(MojoBytes *)(intptr_t)({gen._cpp_expr(pat)})", flags])
+            f"{gen._cpp_container_cast_prefix('MojoBytes', True)}({gen._cpp_expr(pat)})",
+            flags])
     else:
         handle = _cpp_call_ex('mojo_re_compile', [
             f"(char *)(intptr_t)({gen._cpp_expr(pat)})", flags])
@@ -1273,7 +1275,7 @@ def _cpp_re_module_call_ex(gen, e):
                                                                ['_re_h',
                                                                 f'"{method}"',
                                                                 '_re_args',
-                                                                '(MojoDict *)0']))))),
+                                                                gen._container_null('MojoDict')]))))),
         ]
         return lam
     mode = {'match': 0, 'search': 1, 'fullmatch': 2}[method]
@@ -1281,7 +1283,7 @@ def _cpp_re_module_call_ex(gen, e):
     if gimple_ctypes.TypeLattice.is_bytes(subj_ct):
         return _cpp_call_ex('mojo_re_exec_bytes', [
             handle,
-            f"(MojoBytes *)(intptr_t)({gen._cpp_expr(subj)})",
+            f"{gen._cpp_container_cast_prefix('MojoBytes', True)}({gen._cpp_expr(subj)})",
             '0', '-1', str(mode)])
     return _cpp_call_ex('mojo_re_exec', [
         handle,
