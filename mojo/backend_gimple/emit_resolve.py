@@ -3095,20 +3095,11 @@ def _binop_operands(gen, ctype: str, a: str, op: str, b: str) -> list:
         if at is not None and bt is not None:
             ats: str = _as_str(at)
             bts: str = _as_str(bt)
-            if ats != bts:
-                ac = rt_call._SCALAR_CLASS.get(ats)
-                bc = rt_call._SCALAR_CLASS.get(bts)
-                if ac is not None and bc is not None:
-                    a_up = (gimple_ctypes.TypeLattice.is_c_float(bc) and not gimple_ctypes.TypeLattice.is_c_float(ac)) or (
-                        ac == bc and rt_call._SCALAR_BITS[ats] < rt_call._SCALAR_BITS[bts]) or (
-                        gimple_ctypes.TypeLattice.is_cpp_bool(ac) and gimple_ctypes.TypeLattice.is_c_int(bc))
-                    b_up = (gimple_ctypes.TypeLattice.is_c_float(ac) and not gimple_ctypes.TypeLattice.is_c_float(bc)) or (
-                        ac == bc and rt_call._SCALAR_BITS[bts] < rt_call._SCALAR_BITS[ats]) or (
-                        gimple_ctypes.TypeLattice.is_cpp_bool(bc) and gimple_ctypes.TypeLattice.is_c_int(ac))
-                    if a_up:
-                        a = gen._cast(bts, a)
-                    elif b_up:
-                        b = gen._cast(ats, b)
+            _side: int = rt_call.compare_widen_side(ats, bts)
+            if _side == 1:
+                a = gen._cast(bts, a)
+            elif _side == 2:
+                b = gen._cast(ats, b)
     elif ctype != '':
         a = _widen_operand(gen, ctype, a)
         b = _widen_operand(gen, ctype, b)

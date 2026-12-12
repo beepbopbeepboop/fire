@@ -10703,6 +10703,11 @@ def _gmp_adopt_solver_fields(self, all_struct_defs: list) -> None:
                 table[fname] = adopted
 
 
+def _copy_text(s: str) -> str:
+    """A fresh heap copy of `s` (never the argument itself)."""
+    return s + ''
+
+
 def _gmp_order_struct_fields_base_first(self, all_struct_defs: list) -> None:
     """Give every struct that HAS bases a base-prefix (MRO) field layout,
     and complete its field set with the bases' fields.
@@ -10758,17 +10763,18 @@ def _gmp_order_struct_fields_base_first(self, all_struct_defs: list) -> None:
                 if f in seen:
                     continue
                 seen.add(f)
-                # `+ ''` copies: `list(table.keys())` hands back the dict's OWN key
+                # Copies (`_copy_text`): `list(table.keys())` hands back the dict's OWN key
                 # strings, and the in-place reorder below deletes them (`del table[...]`),
                 # which left `desired` holding freed memory self-hosted -- a derived class's
                 # own field (`self.lives = lives` beside `super().__init__`) vanished from
-                # its layout (min/inherit, classes/19).
-                desired.append(f)
+                # its layout (min/inherit, classes/19). The copy goes through a `str`-typed
+                # helper: an untyped `f + ''` is word arithmetic there.
+                desired.append(_copy_text(_as_str(f)))
                 source[f] = b
         for f in list(table.keys()):
             if f not in seen:
                 seen.add(f)
-                desired.append(f)
+                desired.append(_copy_text(_as_str(f)))
         # A base field the derived never mentions has no slot of its own:
         # mint it from the base that supplies it, same shape the read-mint
         # pass uses (registry entry + VarDecl + presence tracking).

@@ -1947,30 +1947,100 @@ def const_int_op(op: str, left: int, right: int):
     have paid for the expensive level. Every result this returns is within the
     bound, and every operand it is given is too, so nesting cannot compound
     past it."""
+    st: list = [0]
+    v: int = _cio(op, left, right, st, 0)
+    if st[0] == 0:
+        return None
+    return v
+
+
+_INT64_LIM = 9223372036854775807
+
+
+def _mul_within(a: int, b: int) -> bool:
+    """Is |a * b| <= 2**63, decided without forming the product (a compiled int is
+    64 bits wide: the product of two large operands wraps, or arrives as a bignum
+    box whose word is an address)?"""
+    if a == 0 or b == 0:
+        return True
+    if a == -_INT64_LIM - 1:
+        return b == 1 or b == -1
+    if b == -_INT64_LIM - 1:
+        return a == 1 or a == -1
+    ma: int = a
+    if ma < 0:
+        ma = -ma
+    mb: int = b
+    if mb < 0:
+        mb = -mb
+    q: int = _INT64_LIM // mb
+    if ma <= q:
+        return True
+    return ma == q + 1 and _INT64_LIM % mb == mb - 1
+
+
+def _pow_within(base: int, exp: int) -> bool:
+    """Is |base ** exp| <= 2**63 (exp >= 0), by stepwise multiplication that stops at the
+    first step past the bound, so it is exact and at most 64 steps for |base| >= 2."""
+    if base == 0 or base == 1 or base == -1 or exp == 0:
+        return True
+    if base == -_INT64_LIM - 1:
+        return exp == 1
+    m: int = base
+    if m < 0:
+        m = -m
+    r: int = 1
+    i: int = 0
+    while i < exp:
+        q: int = _INT64_LIM // m
+        if r > q:
+            return r == q + 1 and _INT64_LIM % m == m - 1 and i == exp - 1
+        r = r * m
+        i += 1
+    return True
+
+
+def _cio(op: str, left: int, right: int, st: list, strict: int) -> int:
+    """`const_int_op` with its answer split in two: the value, and `st[0]` = 1 when
+    there is one (0 when the fold is declined). The caller reads the flag, never the
+    value, because a declined fold and a folded 0 are the same word compiled.
+
+    `strict` = 1 also declines a result (`*`, `**`) past 2**63, which a compiled int
+    cannot hold: the gimple fold is the only user. Unbounded (0) everywhere else."""
+    st[0] = 0
     if op == '*':
         if _bit_length(left) + _bit_length(right) > CONST_INT_MAX_BITS:
-            return None
+            return 0
+        if strict == 1 and not _mul_within(left, right):
+            return 0
+        st[0] = 1
         return left * right
     if op == '**':
         if right < 0:
-            return None
+            return 0
         if abs(left) <= 1:
             # 0, 1 and -1 stay that size whatever the exponent.
+            st[0] = 1
             return left ** right
         # |left| <= 2**c with c = (|left| - 1).bit_length(), so
         # |left ** right| <= 2**(c * right) and has at most c * right + 1 bits.
         if _bit_length(abs(left) - 1) * right + 1 > CONST_INT_MAX_BITS:
-            return None
+            return 0
+        if strict == 1 and not _pow_within(left, right):
+            return 0
+        st[0] = 1
         return left ** right
     if op == '<<':
         if right < 0:
-            return None
+            return 0
         if left == 0:
+            st[0] = 1
             return 0
         if _bit_length(left) + right > CONST_INT_MAX_BITS:
-            return None
+            return 0
+        st[0] = 1
         return left << right
-    return None
+    return 0
 
 
 def eval_const_int(node, bindings: dict, call_hook=None, conforms_to_pred=None):
@@ -1981,65 +2051,144 @@ def eval_const_int(node, bindings: dict, call_hook=None, conforms_to_pred=None):
     hook backed by elaborate.py + comptime.py (compiled-and-run the imported
     function); a backend with no such machinery (the arm64 path) omits it and
     simply does not fold calls."""
-    if isinstance(node, IntLiteral):  return node.value
-    if isinstance(node, BoolLiteral): return int(node.value)
+    st: list = [0]
+    v: int = _eci(node, bindings, call_hook, conforms_to_pred, st, 0, 0)
+    if st[0] == 0:
+        return None
+    return v
+
+
+def eval_const_int_flagged(node, bindings: dict, call_hook, conforms_to_pred, strict: int) -> list:
+    """`eval_const_int` as `[ok, value]`: `ok` is 1 when the expression folds, and then
+    `value` is its value (0 otherwise).
+
+    For the compiled compiler, where the declined answer (`None`) and a folded 0 are the
+    same word, so `eval_const_int(...) is None` declined every `0 * -5`, `x - x` and
+    `-(2 ** 63) % -1`. `strict` = 1 also declines a `*` / `**` result a 64-bit int cannot
+    hold (see `_cio`)."""
+    st: list = [0]
+    v: int = _eci(node, bindings, call_hook, conforms_to_pred, st, strict, 1)
+    if st[0] == 0:
+        return [0, 0]
+    return [1, v]
+
+
+def _cmp_link(op: str, left: int, right: int) -> int:
+    """One integer comparison link: 1 / 0 for true / false, -1 for an operator this
+    folder does not answer (`in`, `is`, ...)."""
+    if op == '==':
+        return 1 if left == right else 0
+    if op == '!=':
+        return 1 if left != right else 0
+    if op == '<':
+        return 1 if left < right else 0
+    if op == '<=':
+        return 1 if left <= right else 0
+    if op == '>':
+        return 1 if left > right else 0
+    if op == '>=':
+        return 1 if left >= right else 0
+    return -1
+
+
+def _eci(node, bindings: dict, call_hook, conforms_to_pred, st: list, strict: int, hk: int) -> int:
+    """The body of `eval_const_int`: returns the folded value and sets `st[0]` to 1, or
+    sets `st[0]` to 0 (and returns 0) when the expression is not a compile-time int.
+
+    The flag is carried beside the value, and every recursive step tests the FLAG, never
+    `value is None`: compiled, an int 0 is the word None is, so the old `l is None or
+    r is None` guard declined every expression with a zero operand or result."""
+    st[0] = 0
+    if isinstance(node, IntLiteral):
+        st[0] = 1
+        return node.value
+    if isinstance(node, BoolLiteral):
+        st[0] = 1
+        return int(node.value)
     if isinstance(node, IdentExpr):
         v = bindings.get(node.name)
         if isinstance(v, (int, bool)) and not isinstance(v, str):
+            st[0] = 1
             return int(v)
-        return None
+        return 0
     if isinstance(node, UnaryOp) and node.op in FOLD_UNARY_OPS:
-        v = eval_const_int(node.operand, bindings, call_hook, conforms_to_pred)
-        return None if v is None else fold_unary_sign(node.op, v)
+        uv: int = _eci(node.operand, bindings, call_hook, conforms_to_pred, st, strict, hk)
+        if st[0] == 0:
+            return 0
+        st[0] = 1
+        return fold_unary_sign(node.op, uv)
     if isinstance(node, BinaryOp):
         op = node.op
-        l = eval_const_int(node.left, bindings, call_hook, conforms_to_pred)
+        l: int = _eci(node.left, bindings, call_hook, conforms_to_pred, st, strict, hk)
+        if st[0] == 0:
+            return 0
         # Short-circuit and/or: required for comptime diagnostics and to
         # match eval_const's semantics (False and <unknown> is provably false).
         if op == 'and':
-            if l is None: return None
-            if not l: return l
-            return eval_const_int(node.right, bindings, call_hook, conforms_to_pred)
+            if not l:
+                st[0] = 1
+                return l
+            return _eci(node.right, bindings, call_hook, conforms_to_pred, st, strict, hk)
         if op == 'or':
-            if l is None: return None
-            if l: return l
-            return eval_const_int(node.right, bindings, call_hook, conforms_to_pred)
-        r = eval_const_int(node.right, bindings, call_hook, conforms_to_pred)
-        if l is None or r is None: return None
+            if l:
+                st[0] = 1
+                return l
+            return _eci(node.right, bindings, call_hook, conforms_to_pred, st, strict, hk)
+        r: int = _eci(node.right, bindings, call_hook, conforms_to_pred, st, strict, hk)
+        if st[0] == 0:
+            return 0
+        st[0] = 1
         if op == '+': return l + r
         if op == '-': return l - r
-        if op == '*': return const_int_op('*', l, r)
-        if op == '//': return l // r if r else None
-        if op == '%': return l % r if r else None
+        if op == '*': return _cio('*', l, r, st, strict)
+        if op == '//':
+            if r == 0:
+                st[0] = 0
+                return 0
+            return l // r
+        if op == '%':
+            if r == 0:
+                st[0] = 0
+                return 0
+            return l % r
         if op == '**':
-            # `const_int_op` declines a NEGATIVE exponent: `l ** r` is a FLOAT
+            # `_cio` declines a NEGATIVE exponent: `l ** r` is a FLOAT
             # there (`2 ** -1` is 0.5), and this function's contract is an
             # int. Returning the float folded the whole expression to 0 at the
             # int64_t coercion (flow/19's `2 ** -1` printed 0 instead of 0.5);
             # declining instead lets the ordinary lowering emit the real-valued
             # `pow`, which is what Python's `**` with a negative exponent IS.
             # It also declines a value past CONST_INT_MAX_BITS.
-            return const_int_op('**', l, r)
-        if op == '==': return int(l == r)
-        if op == '!=': return int(l != r)
-        if op == '<': return int(l < r)
-        if op == '<=': return int(l <= r)
-        if op == '>': return int(l > r)
-        if op == '>=': return int(l >= r)
-        return None
+            return _cio('**', l, r, st, strict)
+        lk: int = _cmp_link(op, l, r)
+        if lk >= 0:
+            return lk
+        st[0] = 0
+        return 0
     if isinstance(node, CompareChain):
         # Same short-circuit chained-comparison semantics as
         # myinterpreter.py's eval_CompareChain / _lower_compare_chain, just
         # over compile-time constants instead of runtime values.
-        left = eval_const_int(node.operands[0], bindings, call_hook, conforms_to_pred)
-        if left is None: return None
-        for op, operand in zip(node.ops, node.operands[1:]):
-            right = eval_const_int(operand, bindings, call_hook, conforms_to_pred)
-            if right is None: return None
-            link = compare_op(op, left, right)
-            if link is None: return None
-            if not link: return 0
-            left = right
+        cleft: int = _eci(node.operands[0], bindings, call_hook, conforms_to_pred, st, strict, hk)
+        if st[0] == 0:
+            return 0
+        cops = node.ops
+        cands = node.operands
+        for ci in range(len(cops)):
+            if ci + 1 >= len(cands):
+                break
+            cright: int = _eci(cands[ci + 1], bindings, call_hook, conforms_to_pred, st, strict, hk)
+            if st[0] == 0:
+                return 0
+            link: int = _cmp_link(cops[ci], cleft, cright)
+            if link < 0:
+                st[0] = 0
+                return 0
+            if link == 0:
+                st[0] = 1
+                return 0
+            cleft = cright
+        st[0] = 1
         return 1
     # `len(x)` of a comptime-known list/tuple/string/dict
     # (DIAGNOSTICS_missing_validation_modular).
@@ -2048,17 +2197,20 @@ def eval_const_int(node, bindings: dict, call_hook=None, conforms_to_pred=None):
             and not node.kwargs):
         _lv = eval_const(node.args[0], bindings)
         if isinstance(_lv, (list, tuple, str, dict)):
+            st[0] = 1
             return len(_lv)
-        return None
+        return 0
     # Subscript/slice yielding an int (e.g. `range(a[0])` with comptime `a`).
     if ((SubscriptExpr is not None and isinstance(node, SubscriptExpr))
             or (SliceExpr is not None and isinstance(node, SliceExpr))):
         _sv = eval_const(node, bindings)
         if isinstance(_sv, (int, bool)) and not isinstance(_sv, str):
+            st[0] = 1
             return int(_sv)
-        return None
+        return 0
     _ctv = _eval_compilation_target_pred(node)
     if _ctv is not None:
+        st[0] = 1
         return int(_ctv)
     # `bit_width_of[T]()` — the same fold as `eval_const`'s arm (see there);
     # this evaluator is the one a `comptime if bit_width_of[dtype]() <= 32`
@@ -2067,20 +2219,42 @@ def eval_const_int(node, bindings: dict, call_hook=None, conforms_to_pred=None):
             and isinstance(node.func, SubscriptExpr)
             and isinstance(node.func.obj, IdentExpr)
             and node.func.obj.name == 'bit_width_of'):
-        return _bit_width_of_index(node.func.index, bindings)
+        _bw = _bit_width_of_index(node.func.index, bindings)
+        if _bw is None:
+            return 0
+        st[0] = 1
+        return _bw
     if call_hook is not None and isinstance(node, CallExpr) and isinstance(
             node.func, IdentExpr):
-        argvals = [eval_const_int(a, bindings, call_hook, conforms_to_pred) for a in node.args]
+        argvals: list = []
+        for _ai in range(len(node.args)):
+            _av: int = _eci(node.args[_ai], bindings, call_hook, conforms_to_pred, st, strict, hk)
+            if st[0] == 0:
+                return 0
+            argvals.append(_av)
         # A zero-arg call reaches the hook: `argvals` is an empty list, and
         # the old `argvals and ...` gate read that as "cannot answer" even
         # though every (zero) argument folded. That left the stdlib's
         # zero-arg target queries (`is_nvidia_gpu()`, ...) permanently
         # CONST_UNKNOWN, so a `comptime if` over them emitted every arm, the
-        # GPU ones included, as live code on a CPU build. `all([])` is True:
-        # there is nothing left to fold.
-        if all(v is not None for v in argvals):
-            return call_hook(node.func.name, argvals)
-    return None
+        # GPU ones included, as live code on a CPU build. Every (zero)
+        # argument folded, so there is nothing left to fold.
+        if hk == 1:
+            # The flagged hook answers `[ok, value]`: its `None` (a call it cannot fold)
+            # and a folded 0 are one word compiled, so `value is None` cannot be asked.
+            _hr: list = call_hook(node.func.name, argvals)
+            if _hr[0] == 0:
+                st[0] = 0
+                return 0
+            st[0] = 1
+            return _hr[1]
+        _hv = call_hook(node.func.name, argvals)
+        if _hv is None:
+            st[0] = 0
+            return 0
+        st[0] = 1
+        return _hv
+    return 0
 
 
 def eval_const_bool(node, bindings: dict, call_hook=None, platform: str = None, conforms_to_pred=None):

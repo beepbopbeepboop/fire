@@ -1863,12 +1863,16 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         # source to leave unhandled here (falls through unchanged,
         # same honest-if-unsupported posture as before this fix for
         # that narrower shape).
-        _star_idx = None
-        for _si, _t in enumerate(targets):
+        # `-1`, not `None`: an index-0 star (`*init, last = xs`) is the word 0,
+        # and `0 is not None` is false self-hosted (None and 0 share bits), so
+        # the starred target was lowered as a plain 2-target unpack.
+        _star_idx: int = -1
+        for _si in range(len(targets)):
+            _t = targets[_si]
             if isinstance(_t, gimple_ctypes.UnaryOp) and _t.op == '*':
                 _star_idx = _si
                 break
-        if _star_idx is not None:
+        if _star_idx >= 0:
             vtype, v = gen.lower_expr(node.value)
             # A starred unpack of a NAMEDTUPLE would materialize the struct
             # pointer as a list and fail at RUN time ("TypeError: object is not
