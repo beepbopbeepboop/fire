@@ -34,9 +34,8 @@ os.makedirs(SCRATCH, exist_ok=True)
 # A cold build compiles the stdlib SIMD closure from nothing: budget is wall time.
 BUILD_TIMEOUT = 600
 
-# The results are read back through `Float32(...)`: this test is about the
-# floor/ceil/trunc lowering, not `print()` of a bfloat16 lane (that is pinned by
-# test_bf16_scalar_print.py).
+# The results are read back through `Float32(...)`: printing a bfloat16 scalar
+# directly shows its bit pattern (a separate, pre-existing gap, see the bug doc).
 SOURCE = '''\
 def main():
     var x = SIMD[DType.bfloat16, 2](1.5)
