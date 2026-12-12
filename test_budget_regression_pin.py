@@ -96,6 +96,30 @@ else:
     raise AssertionError('a sleeping child was not wall-killed as a TIMEOUT')
 _ok = _run_bounded([sys.executable, '-c', 'print(7)'], text=False)
 assert _ok.returncode == 0 and _ok.stdout == b'7\n', _ok
+
+# A bounded-memory stress program is the ONE shape whose run is not
+# milliseconds: the 10 s default applies to snippets, but two of them burn
+# nearly that much CPU on the healthy path (measured on the merged tree,
+# 2026-12-11, under the test's own MallocScribble=1: 8.9 s and 11.4 s --
+# the second straddles the default, so the whole-file run killed it as a
+# wedge). Each carries a cpu_s sized at 100x its measurement. This pin reads
+# the call, not the program, so dropping the sizing (back to the default that
+# fails the run) is caught here.
+import ast as _ast
+_SIZED = {}
+for _node in _ast.walk(exec_budget._parse_file(
+        os.path.join(_HERE, 'test_gimple_runner.py'))):
+    if (isinstance(_node, _ast.Call) and isinstance(_node.func, _ast.Name)
+            and _node.func.id == 'test_gimple_bounded_memory' and _node.args
+            and isinstance(_node.args[0], _ast.Constant)):
+        for _kw in _node.keywords:
+            if _kw.arg == 'cpu_s':
+                _SIZED[_node.args[0].value] = _ast.literal_eval(_kw.value)
+for _name, _want in (
+        ('gimple_solver_callee_summaries_iteration_sibling_loops', 900),
+        ('gimple_char_scan_allocates_nothing_per_character', 1200)):
+    assert _SIZED.get(_name) == _want, (
+        f'{_name} lost its measured cpu_s={_want} (found {_SIZED.get(_name)!r})')
 print('PASS budget_regression_pin')
 print('PASS budget_regression_pin part23-part4')
 print('PASS budget_regression_pin part23-part7')

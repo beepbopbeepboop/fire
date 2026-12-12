@@ -1,9 +1,9 @@
-# Land: should finished branch fix-rescue-formal-x86-endtoend-list-literal-index-free-varia land?
+# Land: should finished branch bug-land-gate-run-wall-budget-still-load-2 land?
 
-**Branch:** `work/fix-rescue-formal-x86-endtoend-list-literal-index-free-varia` (task `fix-rescue-formal-x86-endtoend-list-literal-index-free-varia`; its tip is also saved as `refs/archive/work/fix-rescue-formal-x86-endtoend-list-literal-index-free-varia`, so dropping it loses nothing).
-**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 880 behind it; task started 2026-12-11 20:03:07
-**Original work:** You are RESCUING work a dead attempt left behind: branch work/bug-mid-formal-x86-endtoend-list-literal carries 1 commit(s) master does not (its worktree was /Users/mrs/net/chatgpt/claude/work-9874). I
-**Original claims:** bug:FORMAL_x86_endtoend_list_literal_index_free_variables-part1
+**Branch:** `work/bug-land-gate-run-wall-budget-still-load-2` (task `bug-land-gate-run-wall-budget-still-load-2`; its tip is also saved as `refs/archive/work/bug-land-gate-run-wall-budget-still-load-2`, so dropping it loses nothing).
+**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 2 commit(s) ahead of master, 20 behind it; task started 2026-12-11 20:43:03
+**Original work:** Fix the part23-part7 GATE run-budget bug (test_gimple_runner.py's eleven run sites through `exec_budget.run_captured`; landed as e29beb856) at its ROOT CAUSE. Read that fix's state first; it may already be on master (then the branch's work is done and this doc records which outcome applies, rep
+**Original claims:** bug:LAND-gate-run-wall-budget-still-load
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,5 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-11 20:04:02: worker says nothing, not DONE, and no bug doc is left to continue it on (last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 880 behind it; task started 2026-12-11 20:03:07)
-  Branch: work/fix-rescue-formal-x86-endtoend-list-literal-index-free-varia
+- 2026-12-11 21:20:13: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 2 commit(s) ahead of master, 20 behind it; task started 2026-12-11 20:43:03)
+  Branch: work/bug-land-gate-run-wall-budget-still-load-2
+  Conflicting files: bugs/hard/GATE_run_wall_budget_still_load_reachable-part23.md

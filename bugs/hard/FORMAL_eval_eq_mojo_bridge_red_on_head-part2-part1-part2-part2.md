@@ -93,7 +93,7 @@ work.** Lean rejects `seq2_proof.lean` in the guard chain's dead-taken arm
 `¬(arm64_matches_condition 6 s_8.nzcv = true)` over the opaque entry state, and
 the proof ends in `all_goals native_decide`). It reproduces on `3622fc18f` and
 on `86b0bf2f4`, and `TestBridgeSimpset` is green beside it, so it is unrelated
-to this part: `bugs/FORMAL_nested_walk_dead_taken_guard_native_decide_free_vars.md`.
+to this part: the seq2 nested-walk dead-guard bug, `bugs/mid/FORMAL_seq2_nested_walk_guard_native_decide_free_variables.md`.
 Until that is fixed this check is blocked-on rather than a witness for any part
 of the frame-carry family; the generation-only pin above is what this part can
 prove in the meantime.
@@ -193,7 +193,7 @@ of `3622fc18f` (current `master`); the byte figures are this tree's, and
   chain's `hguard_8` (`Expected type must not contain free variables`;
   `all_goals native_decide` on a goal over the opaque entry state). Reproduced
   on `3622fc18f` and `86b0bf2f4`; `TestBridgeSimpset` 21/21 green beside it.
-  Filed as `bugs/FORMAL_nested_walk_dead_taken_guard_native_decide_free_vars.md`.
+  Filed as the seq2 nested-walk dead-guard bug, `bugs/mid/FORMAL_seq2_nested_walk_guard_native_decide_free_variables.md`.
   The kernel evidence below for the design was obtained with a standalone
   harness over the same generated defs (`formal/lean.py`'s launcher, the
   `_mem_frame`/`win_frame`/carry lemmas copied verbatim out of the `seq2`
@@ -259,6 +259,6 @@ citation proves nothing (`X = X`), so the Done-when pin it replaces was vacuous.
 Adopted here, with line numbers re-pointed to `e1ab3685e` (`_emit_nested_conts`
 L16592, `_ret_and_terminal` L16654, `hfr` L16672, `_gen_universal_e2e_cfg` call
 site L13041). The blocker that stops this part is filed as
-`bugs/FORMAL_nested_walk_dead_taken_guard_native_decide_free_vars.md`. Still
+the seq2 nested-walk dead-guard bug, `bugs/mid/FORMAL_seq2_nested_walk_guard_native_decide_free_variables.md`. Still
 open: the `{S}_win_frame` emitter (plan step 1-3) and the seq2 Lean check, which
 is red on master until that blocker is fixed.

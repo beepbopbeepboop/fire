@@ -90,7 +90,7 @@ built (`python3 tools/suite.py -j1 prooflib`):
     python3 tools/memslot.py --gb 8 --label seq2 -- python3 test_formal_eval_eq_mojo_bridge.py TestTheNestedMergeWalkTypechecks
 
 (about 85 s, ~4 GB). It is BLOCKED-ON by
-`bugs/FORMAL_nested_walk_dead_taken_guard_native_decide_free_vars.md` — red on `master`
+the seq2 nested-walk dead-guard bug, `bugs/mid/FORMAL_seq2_nested_walk_guard_native_decide_free_variables.md` — red on `master`
 before any frame-carry work (measured; reproduced on `3622fc18f` and `86b0bf2f4`;
 `TestBridgeSimpset` green beside it), so it is not a witness for any part of the frame-carry
 family until that is fixed. If it fails because of this part, fix the statement or the

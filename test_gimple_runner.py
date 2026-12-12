@@ -7749,7 +7749,13 @@ def main():
     for r in range(200000):
         total += scan(line)
     print(total)
-""", "4800000\n", 60)
+""", "4800000\n", 60,
+        # Measured 2026-12-11 on the merged tree, with the test's own
+        # MallocScribble=1 environment: this binary burns 11.4 s of CPU on the
+        # healthy path, i.e. just over the 10 s default, which reported it as a
+        # wedge (BudgetExceeded) instead of the PASS it is. 100x that is the
+        # convention for a binary over 0.1 s, so the wedge bound is 1200 s.
+        cpu_s=1200)
 
     # A `with` whose teardown is OBSERVABLE, over both spellings and on both
     # exits. Compiling and RUNNING is the point: the bug this covers emitted
