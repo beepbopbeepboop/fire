@@ -1,3 +1,5 @@
+SPLIT: FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1-part1-part1
+
 # FORMAL x86 endtoend memory ceiling: record the peak of the split wide_expr text (integrator run)
 
 Part 1 of `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1.md`
