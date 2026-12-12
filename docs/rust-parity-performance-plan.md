@@ -510,6 +510,26 @@ keeps "gcc's fault" from becoming an excuse category.
 - **G4 Niche/layout optimisation** — does `Optional[T]` avoid a tag word
   for pointer payloads today? `data/` rows answer; fix is a layout +
   solver change, priced before/after.
+- **G6 `int.bit_count` missing in compiled mode** (measured 2026-12-12:
+  `AttributeError: bit_count` from a compiled binary; the interpreter
+  delegates to the host and answers). Rust `count_ones` is one
+  instruction-class op. Fix belongs in codegen/runtime method tables.
+- **G7 ~~No wrapping fixed-width loop accumulator spelling~~ — FIXED
+  2026-12-12**: whole-function fw census (`_fw_annotated_locals` in
+  `mojo/backend_gimple/emit_exprs.py`): an `Int64`-annotated (or
+  int-cast-seeded) local whose EVERY store is fw-preserving wraps
+  natively, loop-carried included; shifts on such locals take the
+  native shift arm. Canary `arith/i64_add_wrap` re-measured at
+  PARITY (ratio 1.002, `tools/rustbench/results/phase1-canary.json`).
+  A constant is still a value, not a contract (`Int64(2**62) <<
+  Int64(2)` stays a bignum shift; flow/20 unannotated loops stay
+  unbounded).
+- **G8 No compiled-mode wall clock** (measured 2026-12-12):
+  `time.perf_counter_ns`/`monotonic_ns`/`time_ns` return 0 with an
+  "unavailable in compiled mode" warning in compiled binaries, so
+  in-program timing is impossible today; rustbench times the Fire
+  side from the runner instead. A `time.monotonic_ns` lowering to
+  `clock_gettime`/`mach_absolute_time` closes it.
 - **G5 Hash determinism/perf** — dict hashing cost vs Rust fixed-seed
   `SipHash` (declared mode) and vs `FxHash`-style (labelled variant):
   algorithm choice is *our* runtime decision, benchmarked honestly

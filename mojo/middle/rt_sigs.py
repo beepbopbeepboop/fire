@@ -484,6 +484,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_floordiv_word': ['int64_t', 'int64_t', 'int64_t'],
     'mojo_fmt_float': ['char *', 'double', 'char *'],
     'mojo_fmt_int': ['char *', 'int64_t', 'char *'],
+    'mojo_percent_int_word': ['char *', 'char *', 'int64_t', 'int64_t', 'int64_t'],
     'mojo_fmt_str': ['char *', 'char *', 'char *'],
     'mojo_fnmatch_filter': ['MojoList *', 'MojoList *', 'int64_t'],
     'mojo_fnptr_call_0': ['int64_t', 'void *'],

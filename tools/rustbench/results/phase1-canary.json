@@ -1,0 +1,120 @@
+{
+ "env": {
+  "date": "2026-12-12T14:47:47-0800",
+  "git_commit": "2bae3adae",
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25) (Homebrew)",
+  "gcc": "gcc-mp-15 (MacPorts gcc15 15.3.0_0+stdlib_flag) 15.3.0",
+  "python": "3.15.2",
+  "machine": "arm64",
+  "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+  "loadavg_at_start": [
+   30.21435546875,
+   27.55615234375,
+   26.0498046875
+  ],
+  "rust_profiles": {
+   "debug": [
+    "-C",
+    "opt-level=0",
+    "-C",
+    "debug-assertions=on",
+    "-C",
+    "overflow-checks=on"
+   ],
+   "R2": [
+    "-C",
+    "opt-level=2",
+    "-C",
+    "codegen-units=1"
+   ],
+   "R3": [
+    "-C",
+    "opt-level=3",
+    "-C",
+    "codegen-units=1",
+    "-C",
+    "overflow-checks=off"
+   ],
+   "best": [
+    "-C",
+    "opt-level=3",
+    "-C",
+    "codegen-units=1",
+    "-C",
+    "lto=fat",
+    "-C",
+    "panic=abort",
+    "-C",
+    "target-cpu=native",
+    "-C",
+    "overflow-checks=off"
+   ]
+  },
+  "fire_profiles": {
+   "debug": "-O0",
+   "G2": "-O2",
+   "G3": "-O3",
+   "Gs": "-Os"
+  },
+  "ghz_calibration_est": 2.784072,
+  "ghz_assumption": "LCG dependent mul-add chain, assumed 4 cycles/iter; cycles_est only"
+ },
+ "headline": "R3:G3",
+ "rows": [
+  {
+   "id": "arith/i64_add_wrap",
+   "size": 1024,
+   "equiv": "EXACT",
+   "op": "i64 wrapping mul-add-xor in loop",
+   "checksums": {
+    "rust-R3": 11889815269302068736,
+    "fire-G3": 11889815269302068736
+   },
+   "build_s": {
+    "rust-R3": 0.0,
+    "fire-G3": 1.07
+   },
+   "errors": {},
+   "correct_headline": true,
+   "fire_timing": {
+    "method": "runner-process",
+    "reps": 524288,
+    "baseline_s": 0.026301000034436584
+   },
+   "stats": {
+    "rust-R3": {
+     "ns_per_op_median": 0.83743564453125,
+     "spread_pct_p90_p10": 7.785672896273168,
+     "procs": [
+      0.81027861328125,
+      0.81225234375,
+      0.87547861328125,
+      0.9189322265625,
+      0.83743564453125
+     ],
+     "cycles_est_per_op": 2.331481129741406
+    },
+    "fire-G3": {
+     "ns_per_op_median": 0.8390454255859103,
+     "spread_pct_p90_p10": 4.224977052068176,
+     "procs": [
+      0.8070532532197805,
+      0.8374822007758964,
+      0.8390454255859103,
+      0.842502729907213,
+      0.9790272451244697
+     ]
+    }
+   },
+   "rust_allocs_per_rep": {
+    "R3": [
+     2.5431315104166665e-06,
+     0.00037977430555555556
+    ]
+   },
+   "ratio_fire_over_rust": 1.0019222743445098,
+   "verdict": "PARITY",
+   "cycles_est_delta_per_op": 0.00448174636041039
+  }
+ ]
+}

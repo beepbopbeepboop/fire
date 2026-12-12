@@ -1192,6 +1192,221 @@ main()
      "argparse.ArgumentParser: module 'argparse' is not compiled into "
      "this binary\n",
      [], []),
+    # --- annotated loop-carried locals (CODEGEN_int64_loop_accumulator) --
+    # A `var acc: Int64` accumulator whose EVERY store is fw-preserving is
+    # fw at every read (the whole-function census, evidence source 8):
+    # the loop wraps native instead of boxing through the helpers. The
+    # answer is the i64 wrap of (3^100 - 1) / 2.
+    ("annotated_loop_accumulator_wraps", '''\
+def f(n: Int64) -> Int64:
+    var acc: Int64 = 0
+    var i: Int64 = 0
+    while i < n:
+        acc = acc * 3 + 1
+        i = i + 1
+    return acc
+
+def main():
+    print(f(100))
+''',
+     '-1492311422768772632\n', ['acc *'], ['mojo_mul_word', 'mojo_add_words']),
+    # The cast spelling of the same loop: annotated declaration, and every
+    # operand an `Int64(...)` cast (a cast of a fitting constant is
+    # arithmetic evidence; the census supplies the contract side).
+    ("annotated_loop_accumulator_cast_spelling", '''\
+def f(n: Int64) -> Int64:
+    var acc: Int64 = Int64(0)
+    var i: Int64 = Int64(0)
+    while i < n:
+        acc = acc * Int64(3) + Int64(1)
+        i = i + Int64(1)
+    return acc
+
+def main():
+    print(f(100))
+''',
+     '-1492311422768772632\n', [], ['mojo_mul_word', 'mojo_add_words']),
+    # The Python-style annotation spelling (`acc: Int64 = 0`, an annotated
+    # AssignStmt rather than a `var` declaration) seeds the same census.
+    ("annotated_assign_loop_accumulator_wraps", '''\
+def f(n: Int64) -> Int64:
+    acc: Int64 = 0
+    i: Int64 = 0
+    while i < n:
+        acc = acc * 3 + 1
+        i = i + 1
+    return acc
+
+def main():
+    print(f(100))
+''',
+     '-1492311422768772632\n', [], ['mojo_mul_word', 'mojo_add_words']),
+    # SOUNDNESS: an annotated local with ONE unproven store (a call result
+    # the census cannot prove plain) is disqualified for the whole
+    # function -- the loop after it keeps the helper and answers the
+    # bignum exactly instead of wrapping a box pointer.
+    ("annotated_local_unproven_store_disqualified", '''\
+def big() -> Int64:
+    return 2 ** 100
+
+def f(c: Bool) -> Int64:
+    var acc: Int64 = 1
+    if c:
+        acc = big()
+    return acc + 1
+
+def main():
+    print(f(True))
+    print(f(False))
+''',
+     '1267650600228229401496703205377\n2\n', ['mojo_add_words'], []),
+    # SOUNDNESS: the bug doc's plain-locals probe shape is only covered
+    # with an annotation or a cast seed -- an unannotated `acc = Int64(0)`
+    # IS cast-seeded (the cast is the boundary), so this loops wraps.
+    ("cast_seeded_loop_accumulator_wraps", '''\
+def f(n: Int64) -> Int64:
+    acc = Int64(0)
+    i = Int64(0)
+    while i < n:
+        acc = acc * 3 + 1
+        i = i + 1
+    return acc
+
+def main():
+    print(f(100))
+''',
+     '-1492311422768772632\n', [], ['mojo_mul_word', 'mojo_add_words']),
+    # `"%d" % word` of a may-be-box operand must render the VALUE, not the
+    # 'I' box pointer: the plain path sprintf'd the word through %lld,
+    # so any %-formatted integer past int64 printed a heap address (the
+    # rustbench harness checksum shape -- a masked recurrence over
+    # 2**63 -- was wrong and nondeterministic while print() of the same
+    # value was exact). `mojo_percent_int_word` reads the limb vector;
+    # width/precision/zero-pad/hex follow Python %-spec semantics here.
+    ("percent_format_bigint", '''\
+def main():
+    x = 2 ** 100
+    print("%d" % (x,))
+    print("%d" % (11889815269302068736,))
+    print("%05d" % (x,))
+    print("%x" % (x,))
+    print("%X" % (x,))
+    print("%o" % (x,))
+    print("%+d" % (x,))
+    print("%5d" % (42,))
+    print("%-12d|" % (x,))
+    print("%*d" % (12, x))
+    print("%d" % (42,))
+''',
+     '1267650600228229401496703205376\n'
+     '11889815269302068736\n'
+     '1267650600228229401496703205376\n'
+     '10000000000000000000000000\n'
+     '10000000000000000000000000\n'
+     '2000000000000000000000000000000000\n'
+     '+1267650600228229401496703205376\n'
+     '   42\n'
+     '1267650600228229401496703205376|\n'
+     '1267650600228229401496703205376\n'
+     '42\n',
+     ['mojo_percent_int_word'], []),
+    # Census + shift arm: a loop-carried `acc = acc << 1` on an annotated
+    # local wraps natively (2^65 mod 2^64 == 0) -- the shift arm's
+    # contract-side gate (allow_const=False) admits the census name, and
+    # the store re-asserts provenance. No `mojo_shl_word` helper.
+    ("census_shift_loop_wraps", '''\
+def f(n: Int64) -> Int64:
+    var acc: Int64 = 1
+    var i: Int64 = 0
+    while i < n:
+        acc = acc << 1
+        i = i + 1
+    return acc
+
+def main():
+    print(f(65))
+''',
+     '0\n', [], ['mojo_shl_word']),
+    # The AugAssign spelling (`acc <<= 1`) wraps the same way.
+    ("census_shift_aug_loop_wraps", '''\
+def f(n: Int64) -> Int64:
+    var acc: Int64 = 1
+    var i: Int64 = 0
+    while i < n:
+        acc <<= 1
+        i = i + 1
+    return acc
+
+def main():
+    print(f(65))
+''',
+     '0\n', [], ['mojo_shl_word']),
+    # SOUNDNESS (negative-evidence audit, 2026-12-12): an aug-assign of an
+    # unproven value (`acc += big()`) disqualifies the census name for the
+    # whole function -- the multiply after it keeps the helper and answers
+    # the exact bignum 3*(2^100+1)+1, never a wrapped box.
+    ("annotated_local_augassign_unproven_disqualified", '''\
+def big() -> Int64:
+    return 2 ** 100
+
+def f(c: Bool) -> Int64:
+    var acc: Int64 = 1
+    if c:
+        acc += big()
+    return acc * 3 + 1
+
+def main():
+    print(f(True))
+    print(f(False))
+''',
+     '3802951800684688204490109616132\n4\n', ['mojo_mul_word'], []),
+    # SOUNDNESS: a `for`-loop target binding the census name is an
+    # unproven store -- disqualified, bignum answered exactly.
+    ("annotated_local_for_target_disqualified", '''\
+def f() -> Int64:
+    var acc: Int64 = 1
+    for acc in [2 ** 100]:
+        pass
+    return acc * 3 + 1
+
+def main():
+    print(f())
+''',
+     '3802951800684688204490109616129\n', ['mojo_mul_word'], []),
+    # SOUNDNESS: a tuple-unpack rebinding the census name disqualifies it.
+    ("annotated_local_unpack_disqualified", '''\
+def f() -> Int64:
+    var acc: Int64 = 1
+    acc, z = (2 ** 100, 5)
+    return acc * 3 + 1
+
+def main():
+    print(f())
+''',
+     '3802951800684688204490109616129\n', ['mojo_mul_word'], []),
+    # SOUNDNESS: a nested def's `nonlocal` store of an unproven value
+    # disqualifies the enclosing census name (the walk descends into
+    # nested bodies) -- bignum answered exactly when the call runs.
+    ("annotated_local_nonlocal_store_disqualified", '''\
+def big() -> Int64:
+    return 2 ** 100
+
+def f(c: Bool) -> Int64:
+    var acc: Int64 = 1
+
+    def g():
+        nonlocal acc
+        acc = big()
+
+    if c:
+        g()
+    return acc * 3 + 1
+
+def main():
+    print(f(True))
+    print(f(False))
+''',
+     '3802951800684688204490109616129\n4\n', ['mojo_mul_word'], []),
 ]
 
 

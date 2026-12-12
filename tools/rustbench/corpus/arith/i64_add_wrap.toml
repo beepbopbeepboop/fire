@@ -1,0 +1,9 @@
+id = "arith/i64_add_wrap"
+equiv = "EXACT"
+op = "i64 wrapping mul-add-xor in loop"
+sizes = [1024]
+seed = 12648430
+ops_per_rep = "size"
+[mode]
+overflow = "wrap (rust wrapping_* == fire Int64 annotated locals, native C wrap)"
+note = "scalar canary; census fix landed 2026-12-12 (was MODE-DECLARED masked62)"

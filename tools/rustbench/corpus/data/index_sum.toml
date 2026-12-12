@@ -1,0 +1,8 @@
+id = "data/index_sum"
+equiv = "EXACT"
+op = "indexed sum over Vec/list (bounds-checked both sides)"
+sizes = [1024]
+seed = 12648430
+ops_per_rep = "size"
+[mode]
+note = "values are full u64; fire holds them as unbounded ints, mask to u64 in checksum"

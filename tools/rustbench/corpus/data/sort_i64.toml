@@ -1,0 +1,8 @@
+id = "data/sort_i64"
+equiv = "MODE-DECLARED"
+op = "sort i64 (rust sort_unstable vs python sorted)"
+sizes = [4096]
+seed = 12648430
+ops_per_rep = "size"
+[mode]
+note = "clone/copy inside timed region both sides (declared); stable-vs-unstable unobservable: checksum is position-weighted over sorted values, ties identical values"

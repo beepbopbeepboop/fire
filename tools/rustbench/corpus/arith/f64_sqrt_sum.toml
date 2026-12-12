@@ -1,0 +1,8 @@
+id = "arith/f64_sqrt_sum"
+equiv = "EXACT"
+op = "f64 sqrt + sequential sum"
+sizes = [1024]
+seed = 12648430
+ops_per_rep = "size"
+[mode]
+note = "inputs masked to 53 bits; sequential sum so IEEE bits match; checksum = trunc(sum)"
