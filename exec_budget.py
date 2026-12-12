@@ -316,7 +316,7 @@ RunResult = collections.namedtuple('RunResult', 'rc stdout stderr')
 def run_program(argv, *, cpu_s: float = RUN_CPU_BUDGET_S,
                 wall_s: float = RUN_WALL_BACKSTOP_S, cwd=None, env=None,
                 pass_fds=(), on_start=None, subject: str = 'the program',
-                input=None):
+                input=None, new_session: bool = True):
     """Run one child program under a CPU wedge bound and a wall backstop.
 
     Raises `BudgetExceeded` naming the bound it hit; returns a `RunResult`
@@ -324,6 +324,15 @@ def run_program(argv, *, cpu_s: float = RUN_CPU_BUDGET_S,
     killed on a breach, so a program that spawns a helper cannot leave it
     running (the kill is `tools.procrun.kill_group`, the tree kill the suite
     uses everywhere).
+
+    `new_session=False` is for the ONE shape that has to OBSERVE the
+    inheritance the default deliberately breaks: `test_formal_os.py`'s
+    `getpgid` case asserts that an image started as a child of the test reports
+    the TEST's process group, which a child in its own session can never do.
+    Such a child stays in the caller's group, so a breach kills its tree by
+    pid (`procrun.kill_tree`, the walk `kill_group` is itself built on) instead
+    of with `killpg`: a group kill aimed at a child that shares our group would
+    signal this process and everything next to it.
 
     `pass_fds` is forwarded to `Popen`: a child that reads a socket the parent
     created must be handed that fd, and the fd number is what the program's
@@ -360,12 +369,22 @@ def run_program(argv, *, cpu_s: float = RUN_CPU_BUDGET_S,
             [str(a) for a in argv], cwd=cwd, env=env,
             stdin=stdin_fd, stdout=out, stderr=err,
             pass_fds=tuple(pass_fds),
-            start_new_session=True, preexec_fn=_cpu_budget(cpu_s))
+            start_new_session=new_session, preexec_fn=_cpu_budget(cpu_s))
+
+        def stop():
+            """Kill the child's whole tree, the way the process group it lives
+            in allows: `killpg` when it leads one, a pid walk when it does not
+            (`new_session=False` puts it in OURS, where `killpg` is suicide)."""
+            if new_session:
+                procrun.kill_group(proc)
+            else:
+                procrun.kill_tree(proc.pid)
+
         if on_start:
             try:
                 on_start(proc.pid)
             except BaseException:
-                procrun.kill_group(proc)
+                stop()
                 proc.wait()
                 raise
         try:
@@ -373,7 +392,7 @@ def run_program(argv, *, cpu_s: float = RUN_CPU_BUDGET_S,
             # The rlimit fires INSIDE the child, so a wedge can arrive here as
             # a clean exit carrying a signal status and no exception at all.
             if rc is not None and rc < 0 and -rc == signal.SIGXCPU:
-                procrun.kill_group(proc)   # anything the wedge started
+                stop()   # anything the wedge started
                 out.seek(0)
                 err.seek(0)
                 stderr = err.read()
@@ -386,7 +405,7 @@ def run_program(argv, *, cpu_s: float = RUN_CPU_BUDGET_S,
                        else ''),
                     rc=rc, stdout=out.read(), stderr=stderr)
         except subprocess.TimeoutExpired:
-            procrun.kill_group(proc)
+            stop()
             out.seek(0)
             err.seek(0)
             raise BudgetExceeded(
@@ -409,7 +428,8 @@ def _stderr_tail(stderr, limit: int = 300) -> str:
 
 def run_captured(argv, *, env=None, cwd=None, cpu_s: float = RUN_CPU_BUDGET_S,
                  wall_s: float = RUN_WALL_BACKSTOP_S, subject=None,
-                 text: bool = True, input=None):
+                 text: bool = True, input=None, on_start=None,
+                 new_session: bool = True):
     """`subprocess.run(..., capture_output=True, text=True)` under the CPU bound.
 
     The shape a test file's run sites read is a `subprocess.CompletedProcess`,
@@ -420,14 +440,18 @@ def run_captured(argv, *, env=None, cwd=None, cpu_s: float = RUN_CPU_BUDGET_S,
     (to prove a refusal's bytes are valid UTF-8, say) cannot be handed text
     that was decoded with replacement characters, because the replacement is
     exactly what it is checking for. `input` is the child's stdin, as
-    `run_program` takes it. A `BudgetExceeded` (a wedge, or a wall
-    backstop) propagates to the caller rather than being reported as an exit
-    status.
+    `run_program` takes it. `on_start` and `new_session` are `run_program`'s
+    too: the first is how a caller that has to name the child (`getpid`, say)
+    gets its pid without a second spawn, the second is for the one case that
+    has to observe process-group inheritance. A `BudgetExceeded` (a wedge, or
+    a wall backstop) propagates to the caller rather than being reported as an
+    exit status.
     """
     if subject is None:
         subject = os.path.basename(str(argv[0]))
     res = run_program(argv, env=env, cwd=cwd, cpu_s=cpu_s, wall_s=wall_s,
-                      subject=subject, input=input)
+                      subject=subject, input=input, on_start=on_start,
+                      new_session=new_session)
     out, err = res.stdout, res.stderr
     if text:
         out = out.decode('utf-8', 'replace')

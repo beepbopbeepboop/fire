@@ -74,10 +74,18 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from exec_budget import BudgetExceeded, run_captured  # noqa: E402
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
+# `BUILD_TIMEOUT` is this file's COMPILE budget and keeps its wall clock. The
+# CPython oracle and both backend images go through `run_captured` ->
+# `exec_budget.run_program`, bounded by CPU time (`RUN_CPU_BUDGET_S`). The wall
+# budget it replaces was `RUN_TIMEOUT = 60`, and a loaded machine reaches a wall
+# bound with a healthy child, which inside a test file reads as a defect in the
+# receiver-position rules rather than in the harness.
 BUILD_TIMEOUT = 180
-RUN_TIMEOUT = 60
 BACKENDS = ("arm64", "x86_64")
 
 # ── the differential cases ──────────────────────────────────────────────────
@@ -1248,8 +1256,7 @@ def run_cpython(source, tmpdir):
     path = os.path.join(tmpdir, "oracle.py")
     with open(path, "w") as f:
         f.write(source)
-    return subprocess.run([sys.executable, path], capture_output=True, text=True,
-                          timeout=RUN_TIMEOUT)
+    return run_captured([sys.executable, path])
 
 
 def run_diff_case(case, tmpdir, verbose):
@@ -1285,8 +1292,7 @@ def run_diff_case(case, tmpdir, verbose):
                            f"{text.strip()[-300:]}")
         if not os.path.isfile(out):
             return False, f"--backend={backend} built but wrote no binary"
-        run = subprocess.run([out], capture_output=True, text=True,
-                             timeout=RUN_TIMEOUT)
+        run = run_captured([out])
         if run.returncode != want.returncode:
             return False, (f"--backend={backend} exit status {run.returncode}, "
                            f"CPython {want.returncode}")
@@ -1490,7 +1496,7 @@ def main():
             runner = next(r for _g, n, r in runners if name in n)
             try:
                 ok, detail = runner(case, tmpdir, args.verbose)
-            except subprocess.TimeoutExpired:
+            except (subprocess.TimeoutExpired, BudgetExceeded):
                 ok, detail = False, "timed out"
             except Exception as e:  # unexpected: report, do not mask
                 ok, detail = False, f"{type(e).__name__}: {e}"
