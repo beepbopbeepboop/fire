@@ -2467,11 +2467,25 @@ def dict_kind_join(a, b):
     """The join of two dict value kinds: an unknown (None) side joins to the other; equal kinds stay; two different
     kinds are 'mixed', because no single accessor reads both. Used by every writer of a dict's value type, so a
     literal and a later store cannot disagree about the same dict."""
-    if a is None:
+    # Truthiness for "unknown" and a typed text compare for "equal": self-hosted,
+    # an untyped `None` is the erased word 0 (`is None` is unreliable) and `a == b`
+    # between untyped strings compares ADDRESSES, so two equal container kinds
+    # (each a freshly built `'MojoList *'`) joined to 'mixed' -- and
+    # `{"a": (1, "x"), "b": (None, "y")}` was read through the boxed accessor.
+    if not a:
         return b
-    if b is None or a == b:
+    if not b:
+        return a
+    if _kind_text_eq(_as_str(a), _as_str(b)):
         return a
     return 'mixed'
+
+
+def _kind_text_eq(x: str, y: str) -> bool:
+    """Text equality of two dict value kinds; typed `str` parameters on purpose (see `dict_kind_join`)."""
+    if x == y:
+        return True
+    return False
 
 
 def _dict_literal_first_sample_ctype(gen, pairs) -> str:
@@ -2549,10 +2563,10 @@ def dict_literal_val_ctype(gen, pairs) -> str:
         if _is_dict_spread_pair(_pair[0]):
             continue
         _vk = dict_value_kind(gen, _pair[1])
-        if _vk == 'none':
+        if _vk and _kind_text_eq(_as_str(_vk), 'none'):
             saw_none = True
         kind = dict_kind_join(kind, _vk)
-    if kind == 'mixed':
+    if kind and _kind_text_eq(_as_str(kind), 'mixed'):
         # A `None` among the values is the BOX (the literal stores it with
         # `mojo_dict_set_none`), so reads must ask the slot's kind; that is
         # 'mixedbox' (see `emit_infra._DICT_VAL_MIXEDBOX_MARKER`). A mix with
@@ -2561,13 +2575,13 @@ def dict_literal_val_ctype(gen, pairs) -> str:
         return 'mixedbox' if saw_none else 'mixed'
     if TypeLattice.is_bool(kind):
         return 'int64_t'
-    if kind == 'none':
+    if kind and _kind_text_eq(_as_str(kind), 'none'):
         # Every value is `None`: the slot is kind 'n', so the read must take
         # the boxed accessor and `d[k] is None` must ask the kind. The
         # first-sample ctype below would claim an int domain.
         return 'mixedbox'
-    if kind is not None:
-        return kind
+    if kind:
+        return _as_str(kind)
     return _dict_literal_first_sample_ctype(gen, pairs)
 
 

@@ -11542,6 +11542,10 @@ def _gmp_selfhost_ast_layouts(self, _is_selfhost_file: bool) -> None:
             # is not derived from the dataclass, so a field the parser writes
             # and `_parse_funcdef` reads needs BOTH.
             '_last_bracket_variadics': 'MojoList *',
+            # `_sub_item_was_slice`: whether the last subscript item parsed was a
+            # bare slice (the postfix-subscript parser reads it; needs a row like the
+            # fields above).
+            '_sub_item_was_slice': 'int',
             # `Parser.errors` — the recovered-diagnostics list
             # (`parse_module(recover=True)` appends to it). Same
             # dataclass-field-without-a-row shape as `_lazy_import_blockers`:
@@ -13708,23 +13712,28 @@ def _gmh_demote_unproven_iteration_lists(self):
         _ig_inf = self._inferred_param_types.get(_ig_ck)
         if not _ig_inf:
             continue
-        _ig_cobs = self._param_container_obs.get(_ig_ck) or {}
-        _ig_nobs = self._param_numeric_obs.get(_ig_ck) or set()
-        for _ig_pname in sorted(self._iter_list_guess[_ig_callee]):
+        # A list of names (duplicates are harmless: the second visit finds the
+        # slot already demoted); the result does not depend on visit order.
+        for _ig_pname in self._iter_list_guess[_ig_callee]:
             _ig_pk = _as_str(_ig_pname)
             if not gimple_ctypes.TypeLattice.is_list(_as_str(_ig_inf.get(_ig_pk))):
                 continue
-            if _ig_pk in _ig_nobs and _ig_cobs.get(_ig_pk):
+            # Membership then index, never `.get(k) or {}`: a `.get` miss is a
+            # truthy box in the self-hosted binary.
+            _ig_has_num: bool = (_ig_ck in self._param_numeric_obs
+                                 and _ig_pk in self._param_numeric_obs[_ig_ck])
+            _ig_has_cont: bool = (_ig_ck in self._param_container_obs
+                                  and _ig_pk in self._param_container_obs[_ig_ck]
+                                  and len(self._param_container_obs[_ig_ck][_ig_pk]) > 0)
+            if _ig_has_num and _ig_has_cont:
                 # Proven scalar beside a proven container: keep the guess so
                 # the mixed-evidence refusal still fires.
                 continue
             _ig_inf[_ig_pk] = 'int64_t'
-            _ig_ct = self._param_container_types.get(_ig_ck)
-            if _ig_ct is not None and _ig_pk in _ig_ct:
-                _ig_ct.pop(_ig_pk, None)
-            _ig_kinds = self._container_param_kinds.get(_ig_ck)
-            if _ig_kinds is not None and _ig_pk in _ig_kinds:
-                _ig_kinds.pop(_ig_pk, None)
+            if _ig_ck in self._param_container_types and _ig_pk in self._param_container_types[_ig_ck]:
+                self._param_container_types[_ig_ck].pop(_ig_pk, None)
+            if _ig_ck in self._container_param_kinds and _ig_pk in self._container_param_kinds[_ig_ck]:
+                self._container_param_kinds[_ig_ck].pop(_ig_pk, None)
 
 
 # ── a container parameter that is ALSO passed a non-container refuses ──
@@ -22451,7 +22460,7 @@ def gen_module_impl(self, stmts: list):
     # iteration-only `MojoList *` guess (`infra_infer._infer_param_types`).
     # Settled by `_gmh_demote_unproven_iteration_lists` once the call sites
     # are observed.
-    self._iter_list_guess: dict[str, set] = {}
+    self._iter_list_guess: dict[str, list[str]] = {}
     # Function name -> parameter name -> container kind ('list'/'dict'/'set'),
     # for parameters every unambiguous literal CALL SITE agrees is a
     # container. Read only by the `==` / `!=` lowering, which cannot see
