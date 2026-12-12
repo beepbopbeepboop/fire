@@ -6,8 +6,8 @@ Found 2026-12-11 by replanning `GATE_run_wall_budget_still_load_reachable-part23
 
     python3 test_budget_regression_pin.py ; echo rc=$?
 
-printed the `FAIL budgets: ...` lines of `test_suite.py`'s residue census (census drift
-from the AST walk, reconciled 2026-12-11), then `PASS budget_regression_pin`
+printed the `FAIL budgets: ...` lines of `test_suite.py`'s residue census (see
+`TEST_stale_per_child_budget_census_drift.md`), then `PASS budget_regression_pin`
 and `rc=0`.
 
 ## Expected

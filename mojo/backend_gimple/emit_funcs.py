@@ -65,7 +65,7 @@ from mojo.middle.funcs_shared import (
     _SELFHOST_EXTRA_FIELD_CACHE, _as_dict, _as_funcdef_node, _as_str, _as_structdef_node, _find_generic_source,
     _find_imported_struct, _find_symbol_home_module, _from_import_name_is_submodule, _resolved_export_entry, _imported_field_ctype, _local_sibling_module_exports, _module_attr_module, _note_struct_attr_alias, _note_struct_import_alias, _note_vararg_trailing_param_types, _pair_key,
     _home_signature_ctypes, _param_ctype, _parsed_import, _published_def_pts, _reexported_defining_qualifier, _resolve_import_module_qualifier, _resolve_reexported_closure_func, _resolve_test_relative_module, _ris_base,
-    _parser_node_class_names, _ris_collect, _scan_from_imports_flat, _selfhost_begin_compile, _selfhost_extracted_fn_index, _selfhost_files_key, _selfhost_gen_self_param_ctype, _selfhost_parsed_source, _sgfs_resolve_ann, _signature_ctypes,
+    _ris_collect, _scan_from_imports_flat, _selfhost_begin_compile, _selfhost_extracted_fn_index, _selfhost_files_key, _selfhost_gen_self_param_ctype, _selfhost_parsed_source, _sgfs_resolve_ann, _signature_ctypes,
     _struct_method_overload_ids, _struct_method_qualifier
 )
 from mojo.middle.types import _body_builds_struct_tuple
@@ -2164,84 +2164,27 @@ def _sgfs_param_ct(gen, _inf_cache: dict, _ann, _pn, _tgt_fn, _tgt_pn, _pos, _se
     return 'int64_t'
 
 
-def _sgfs_inferred_ret(gen, _fn):
-    """`gen._infer_return_type(_fn.body, _fn)` with this compiler's own
-    AST-node class names PRESENT (presence only, `{}` fields) in
-    `struct_field_types` for the duration, restored after.
-
-    The frozen pass runs against the near-empty root gen — by design (see
-    `_selfhost_gimplegen_frozen_sigs`) — but return inference's
-    isinstance-pin arm (`if isinstance(s, StructDef): return s`) answers
-    `int64_t` for a struct name nothing has registered yet, where the
-    definition-side inference that emits the prototype, run later with the
-    full registry, answers `StructDef *`; every caller reading the frozen
-    table then declared the result `int64_t` (the `-Wint-conversion`
-    errors at `gen._find_imported_struct(...)` call sites). Presence is
-    the whole condition that arm tests (measured: a bare
-    `'StructDef': {}` entry flips that inference to `StructDef *`), and
-    presence-only seeding cannot engage the field-shape-matching
-    inference this pass avoids — there are no fields to match — so the
-    near-empty-registry design of the pass is otherwise untouched. Every
-    name seeded is a real Python class this compiler always has: the
-    same rule `_sgfs_resolve_ann` applies.
-
-    What presence cannot fix is a bare field-read return (`return
-    fn.body`): the receiver parameter is untyped here and
-    `_known_field_type` abstains on the one dissenting field annotation
-    (`LambdaExpr.body: object`) — measured `int64_t` with parsed field
-    maps and param seeding alike. That shape is closed at the source
-    instead: the method carries a return annotation, which both sides
-    honor (see `GimpleGen._get_fn_body`)."""
-    _seeded = []
-    _sft = gen.struct_field_types
-    for _nm0 in _parser_node_class_names():
-        _nm = _as_str(_nm0)
-        if _nm not in _sft:
-            _sft[_nm] = {}
-            _seeded.append(_nm)
-    _r = None
-    try:
-        _r = gen._infer_return_type(_fn.body, _fn)
-    except Exception:
-        _r = None
-    finally:
-        for _nm in _seeded:
-            del _sft[_nm]
-    return _r or None
-
-
 def _sgfs_ret_ct(gen, _m, _tgt_fn):
     """Hoisted out of `_selfhost_gimplegen_frozen_sigs` — see
-    `_sgfs_fn_delegate_target`'s docstring.
-
-    The METHOD's own annotation is authoritative (the definition side
-    honors it the same way). A delegate TARGET's annotation is only a
-    proxy, and a lossy one: a bare `-> tuple` resolves to `int64_t`, which
-    must not outvote the body inference the definition side measures from —
-    that pairing is exactly what declared `GimpleGen__closure_value`'s
-    result `int64_t` at every caller while the definition emitted
-    `MojoList *` (a hard -Wint-conversion error under `gcc -fgimple`).
-    So: a non-word annotation wins; a word annotation (or none) yields to
-    a non-word body inference; otherwise the annotation/word stands."""
+    `_sgfs_fn_delegate_target`'s docstring."""
     if getattr(_m, 'return_type', None) is not None:
         return _sgfs_resolve_ann(gen, _m.return_type)
-    _ann_c = None
-    if _tgt_fn is not None and getattr(_tgt_fn, 'return_type', None) is not None:
-        _ann_c = _sgfs_resolve_ann(gen, _tgt_fn.return_type)
-        if _ann_c and not gimple_ctypes.TypeLattice.is_word(_ann_c):
-            return _ann_c
-    _body_c = _sgfs_inferred_ret(gen, _tgt_fn) if _tgt_fn is not None else None
-    if _body_c is None or gimple_ctypes.TypeLattice.is_word(_body_c):
-        _m_body = _sgfs_inferred_ret(gen, _m)
-        if _m_body is not None and not gimple_ctypes.TypeLattice.is_word(_m_body):
-            _body_c = _m_body
-        elif _body_c is None:
-            _body_c = _m_body
-    if _body_c and not gimple_ctypes.TypeLattice.is_word(_body_c):
-        return _body_c
-    if _ann_c:
-        return _ann_c
-    return _body_c or 'int64_t'
+    if _tgt_fn is not None:
+        if getattr(_tgt_fn, 'return_type', None) is not None:
+            return _sgfs_resolve_ann(gen, _tgt_fn.return_type)
+        try:
+            _r = gen._infer_return_type(_tgt_fn.body, _tgt_fn)
+            if _r:
+                return _r
+        except Exception:
+            pass
+    try:
+        _r = gen._infer_return_type(_m.body, _m)
+        if _r:
+            return _r
+    except Exception:
+        pass
+    return 'int64_t'
 
 
 def _selfhost_gimplegen_frozen_sigs(gen, gg_cls) -> dict:

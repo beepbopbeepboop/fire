@@ -1,4 +1,4 @@
-SPLIT: GATE_run_wall_budget_still_load_reachable-part23-part1, GATE_run_wall_budget_still_load_reachable-part23-part2, GATE_run_wall_budget_still_load_reachable-part23-part5, GATE_run_wall_budget_still_load_reachable-part23-part7, GATE_run_wall_budget_still_load_reachable-part23-part8, GATE_run_wall_budget_still_load_reachable-part23-part9, GATE_run_wall_budget_still_load_reachable-part23-part10
+SPLIT: GATE_run_wall_budget_still_load_reachable-part23-part1, GATE_run_wall_budget_still_load_reachable-part23-part2, GATE_run_wall_budget_still_load_reachable-part23-part5, GATE_run_wall_budget_still_load_reachable-part23-part6, GATE_run_wall_budget_still_load_reachable-part23-part8, GATE_run_wall_budget_still_load_reachable-part23-part9, GATE_run_wall_budget_still_load_reachable-part23-part10
 
 # GATE run-budget part23: the claimed-lane files and the tree-wide pin
 

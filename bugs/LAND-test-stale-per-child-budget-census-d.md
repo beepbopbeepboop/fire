@@ -1,9 +1,9 @@
-# Land: should finished branch bug-gir-selfhost-worklist-part7-part2-pa land?
+# Land: should finished branch bug-test-stale-per-child-budget-census-d land?
 
-**Branch:** `work/bug-gir-selfhost-worklist-part7-part2-pa` (task `bug-gir-selfhost-worklist-part7-part2-pa`; its tip is also saved as `refs/archive/work/bug-gir-selfhost-worklist-part7-part2-pa`, so dropping it loses nothing).
-**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 3 commit(s) ahead of master, 165 behind it; task started 2026-12-11 18:56:19
-**Original work:** An earlier attempt left 1 commit(s) on branch work/bug-gir-selfhost-worklist-part7-part2-pa-3, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. Fix the bug in bugs
-**Original claims:** bug:GIR_selfhost_worklist-part7-part2-part2
+**Branch:** `work/bug-test-stale-per-child-budget-census-d` (task `bug-test-stale-per-child-budget-census-d`; its tip is also saved as `refs/archive/work/bug-test-stale-per-child-budget-census-d`, so dropping it loses nothing).
+**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 21 behind it; task started 2026-12-11 19:13:17
+**Original work:** Fix the bug in bugs/TEST_stale_per_child_budget_census_drift.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or
+**Original claims:** bug:TEST_stale_per_child_budget_census_drift
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-11 19:49:10: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 3 commit(s) ahead of master, 165 behind it; task started 2026-12-11 18:56:19)
-  Branch: work/bug-gir-selfhost-worklist-part7-part2-pa
+- 2026-12-11 19:32:11: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 21 behind it; task started 2026-12-11 19:13:17)
+  Branch: work/bug-test-stale-per-child-budget-census-d
   Conflicting files: see `git merge master`

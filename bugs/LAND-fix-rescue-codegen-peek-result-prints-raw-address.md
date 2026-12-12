@@ -1,9 +1,9 @@
-# Land: should finished branch fix-rescue-suite-gimplegenerators land?
+# Land: should finished branch fix-rescue-codegen-peek-result-prints-raw-address land?
 
-**Branch:** `work/fix-rescue-suite-gimplegenerators` (task `fix-rescue-suite-gimplegenerators`; its tip is also saved as `refs/archive/work/fix-rescue-suite-gimplegenerators`, so dropping it loses nothing).
-**Age:** last commit 2026-11-15, first unlanded commit 2026-11-15; 2 commit(s) ahead of master, 7574 behind it; task started 2026-12-11 20:43:25
-**Original work:** You are RESCUING work a dead attempt left behind: branch work/bug-suite-gimplegenerators-2723 carries 2 commit(s) master does not (its worktree was /Users/mrs/net/chatgpt/claude/work-5082). Its origin
-**Original claims:** bug:SUITE_gimplegenerators
+**Branch:** `work/fix-rescue-codegen-peek-result-prints-raw-address` (task `fix-rescue-codegen-peek-result-prints-raw-address`; its tip is also saved as `refs/archive/work/fix-rescue-codegen-peek-result-prints-raw-address`, so dropping it loses nothing).
+**Age:** last commit 2026-11-15, first unlanded commit 2026-11-15; 2 commit(s) ahead of master, 5499 behind it; task started 2026-12-11 18:56:23
+**Original work:** You are RESCUING work a dead attempt left behind: branch work/bug-codegen-peek-result-prints-raw-addre-241 carries 2 commit(s) master does not (its worktree was /Users/mrs/net/chatgpt/claude/work-6628
+**Original claims:** bug:CODEGEN_peek_result_prints_raw_address
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,5 +31,5 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-11 20:44:05: worker says nothing, not DONE, and no bug doc is left to continue it on (last commit 2026-11-15, first unlanded commit 2026-11-15; 2 commit(s) ahead of master, 7574 behind it; task started 2026-12-11 20:43:25)
-  Branch: work/fix-rescue-suite-gimplegenerators
+- 2026-12-11 19:13:59: worker says NEEDS-INFO, not DONE, and no bug doc is left to continue it on (last commit 2026-11-15, first unlanded commit 2026-11-15; 2 commit(s) ahead of master, 5499 behind it; task started 2026-12-11 18:56:23)
+  Branch: work/fix-rescue-codegen-peek-result-prints-raw-address

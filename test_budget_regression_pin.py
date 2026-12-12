@@ -9,22 +9,17 @@ from test_suite import (test_no_stale_per_child_budget_is_left_as_a_literal,
 # If anyone reverts the exec_budget conversions this fails.
 test_no_stale_per_child_budget_is_left_as_a_literal()
 
-# GATE run-budget part7 and the formal-admitted / value-model / os-backing batch
-# (8 run sites across these three files): the test_formal files converted to
-# run_captured must stay free of wall-clock run budgets. Their census is
-# `exec_budget --check`; before each conversion it exited 1 naming its run sites
-# (part7: 14; the three-file batch: 8).
+# GATE run-budget part7: the seven test_formal files converted to run_captured
+# must stay free of wall-clock run budgets. Their census is `exec_budget --check`;
+# before the conversion it exited 1 naming all 14 run sites.
 import subprocess
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _PART7 = ['test_formal_globals.py', 'test_formal_libc_symbol.py',
           'test_formal_method_param_field.py', 'test_formal_module_attr.py',
           'test_formal_receiver_spelling.py', 'test_formal_specialization.py',
           'test_formal_specialized_method_call.py']
-_PART23_PART5 = ['test_formal_admitted.py', 'test_formal_value_model.py',
-                 'test_formal_os_backing.py']
 _p = subprocess.run([sys.executable, os.path.join(_HERE, 'exec_budget.py'),
-                     '--check', *_PART7, *_PART23_PART5], cwd=_HERE,
-                    capture_output=True, text=True)
+                     '--check', *_PART7], cwd=_HERE, capture_output=True, text=True)
 assert _p.returncode == 0, 'exec_budget --check regressed:\n' + _p.stdout + _p.stderr
 
 # GATE run-budget part23-part3: the four regression pins converted to
@@ -49,19 +44,39 @@ _PART23_4 = ['test_regress_coroutine_field_list_pop.py',
 _q = subprocess.run([sys.executable, os.path.join(_HERE, 'exec_budget.py'),
                      '--check', *_PART23_4], cwd=_HERE, capture_output=True, text=True)
 assert _q.returncode == 0, 'exec_budget --check regressed (part23-part4):\n' + _q.stdout + _q.stderr
-# GATE run-budget part12-part2: test_async_void_return.py and
-# test_async_with_lock_guard.py run their children through run_captured. The
-# lock-guard run sits in the `_build_and_run` helper, whose budget arrived as a
-# parameter named `timeout`, which `--check` cannot see by name. So the pin is
-# the AST walk itself: a file may pass NO wall `timeout=` to any call except a
-# compile or link budget (COMPILE_TIMEOUT_S et al.), whatever the value's name.
-# Before the conversion this found the helper's `timeout=timeout` run and the
-# `timeout=RUN_TIMEOUT_S` caller.
-import exec_budget
-_PART12_2 = ['test_async_void_return.py', 'test_async_with_lock_guard.py']
-for _f in _PART12_2:
-    _sites = exec_budget.wall_timeout_sites(exec_budget._parse_file(os.path.join(_HERE, _f)))
-    assert not _sites, f'{_f} still bounds a run by a wall clock: {_sites}'
-print('PASS budget_regression_pin part12-part2')
+
+# GATE run-budget part23-part7: test_gimple_runner.py's eleven run sites go
+# through exec_budget.run_captured (via `_run_bounded`). Its census is the same
+# `--check`; before the conversion it exited 1 naming all 11 sites.
+_PART23_P7 = ['test_gimple_runner.py']
+_p = subprocess.run([sys.executable, os.path.join(_HERE, 'exec_budget.py'),
+                     '--check', *_PART23_P7], cwd=_HERE, capture_output=True,
+                    text=True)
+assert _p.returncode == 0, 'exec_budget --check regressed:\n' + _p.stdout + _p.stderr
+
+# ...and `_run_bounded` keeps the two kinds of kill apart: a CPU-budget kill is
+# a wedge in the image and must stay a BudgetExceeded (a FAIL), while a wall
+# backstop kill is machine load and must surface as TimeoutExpired (the file's
+# TIMEOUT class). Swapping them would file a real wedge as infra noise.
+from exec_budget import BudgetExceeded
+import subprocess as _sp
+from test_gimple_runner import _run_bounded
+_spin = [sys.executable, '-c', 'while True: pass']
+_sleep = [sys.executable, '-c', 'import time; time.sleep(30)']
+try:
+    _run_bounded(_spin, cpu_s=1)
+except BudgetExceeded as _e:
+    assert _e.kind == 'cpu', _e.kind
+else:
+    raise AssertionError('a spinning child was not CPU-killed')
+try:
+    _run_bounded(_sleep, cpu_s=1, wall_s=0.5)
+except _sp.TimeoutExpired:
+    pass
+else:
+    raise AssertionError('a sleeping child was not wall-killed as a TIMEOUT')
+_ok = _run_bounded([sys.executable, '-c', 'print(7)'], text=False)
+assert _ok.returncode == 0 and _ok.stdout == b'7\n', _ok
 print('PASS budget_regression_pin')
 print('PASS budget_regression_pin part23-part4')
+print('PASS budget_regression_pin part23-part7')

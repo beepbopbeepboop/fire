@@ -1,9 +1,9 @@
-# Land: should finished branch fix-gate-formal-receiver-spelling land?
+# Land: should finished branch bug-formal-elf-runtime-elf-select-part2 land?
 
-**Branch:** `work/fix-gate-formal-receiver-spelling` (task `fix-gate-formal-receiver-spelling`; its tip is also saved as `refs/archive/work/fix-gate-formal-receiver-spelling`, so dropping it loses nothing).
-**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 15 behind it; task started 2026-12-11 21:04:55
-**Original work:** The full gate (6ecdfabe) is red on master in job `formal-receiver-spelling`. Last working commit: 02ba526ceb. First not working: a1fcbd1a1f. Read the failing output in /Users/mrs/net/chatgpt/claude/wo
-**Original claims:** gate:formal-receiver-spelling
+**Branch:** `work/bug-formal-elf-runtime-elf-select-part2` (task `bug-formal-elf-runtime-elf-select-part2`; its tip is also saved as `refs/archive/work/bug-formal-elf-runtime-elf-select-part2`, so dropping it loses nothing).
+**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 22 behind it; task started 2026-12-11 18:39:03
+**Original work:** Fix the bug in bugs/FORMAL_elf_runtime_elf_select-part2.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or repo
+**Original claims:** bug:FORMAL_elf_runtime_elf_select-part2
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,9 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-11 21:41:18: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 15 behind it; task started 2026-12-11 21:04:55)
-  Branch: work/fix-gate-formal-receiver-spelling
-  Conflicting files: mojo/backend_gimple/emit_methods.py
-- 2026-12-11 22:02:01: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 1 behind it; task started 2026-12-11 21:50:01)
-  Branch: work/bug-land-formal-receiver-spelling
-  Conflicting files: runtime/fire_runtime.c, runtime/fire_runtime.h
+- 2026-12-11 18:59:04: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 22 behind it; task started 2026-12-11 18:39:03)
+  Branch: work/bug-formal-elf-runtime-elf-select-part2
+  Conflicting files: bugs/OPEN_WORK.md
