@@ -3,17 +3,17 @@ def setup(size, seed):
 
 
 def run_batch(n, reps):
-    # Explicit 62-bit mask spelling. Full 64-bit wrapping needs the
-    # masked form to stay plain-word (bugs/..._rebound_to_guessed_
-    # int64_local.md at >=2^63 intermediates, and G7 no native
-    # wrapping accumulator spelling).
-    acc = 0
-    r = 0
+    # Wrapping i64 spelling: the compiler's whole-function census
+    # (CODEGEN_int64_loop_accumulator, fixed) proves every store of these
+    # annotated locals fw-preserving, so each op is native C; overflow
+    # wraps exactly like the Rust wrapping_* ops.
+    var acc: Int64 = 0
+    var r: Int64 = 0
     while r < reps:
-        i = 0
+        var i: Int64 = 0
         while i < n:
             x = i * 3 + 1
-            acc = ((acc + x) ^ (acc * 2)) & 4611686018427387903
+            acc = (acc + x) ^ (acc * 2)
             i = i + 1
         r = r + 1
     return acc

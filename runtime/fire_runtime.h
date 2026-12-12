@@ -3129,6 +3129,7 @@ char *mojo_str_ljust(char *s, int64_t width, char *fill);
 char *mojo_str_zfill(char *s, int64_t width);
 /* f"{x:spec}" for an int / float / str value: Python's format-spec mini-language. */
 char *mojo_fmt_int(int64_t v, char *spec);
+char *mojo_percent_int_word(const char *spec, int64_t dyn1, int64_t dyn2, int64_t word);
 char *mojo_fmt_float(double v, char *spec);
 char *mojo_fmt_str(char *s, char *spec);
 char *mojo_str_strip_chars(char *str, char *chars);

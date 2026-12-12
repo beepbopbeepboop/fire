@@ -100,9 +100,12 @@ any external publication.
    rustc ~0.3s. Compile-time parity is its own gap family.
 3. **Correctness gaps found by the corpus** (all measured, all filed):
    G6 `int.bit_count` missing compiled; G7 no wrapping `Int64`
-   accumulator spelling (`bugs/CODEGEN_int64_loop_accumulator_unbounded.md`);
-   G8 no compiled-mode wall clock; plus the nondeterministic
-   double-box bug (`bugs/CODEGEN_word_op_result_rebound_to_guessed_int64_local.md`).
+   accumulator spelling (FIXED 2026-12-12 by the whole-function fw
+   census; canary at parity, see plan §10);
+   G8 no compiled-mode wall clock; plus the "double-box" nondeterminism
+   (re-diagnosed 2026-12-12: the computation was correct — its `%d`
+   rendering sprintf'd an 'I' box pointer through `%lld`; fixed by
+   routing may-be-box `%d` operands through `mojo_percent_int_word`).
 4. **Next targets by Δcycles:** `sort_i64` (boxed bignum compare per
    comparison), `index_sum` (subscript + bignum add per element),
    `i64_add_wrap` canary (every op a runtime call), `vec_push`

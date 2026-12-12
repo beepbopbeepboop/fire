@@ -6833,6 +6833,13 @@ def _fw_evidenced_operand(gen, node, ctype: str, val: str,
       6. a call to a callee `record_fw_return_fns` registered: its
          `-> <fixed-width dtype>` annotation holds because every return in
          its own body is fw by construction (`_fw_return_call_evidenced`);
+      8. a local the whole-function census proved (`_fw_annotated_locals`):
+          an annotated (or int-cast-seeded) declaration whose EVERY store
+          in the function is fw-preserving under the census hypothesis
+          (`_fwg_plain_value`/`_fwg_walk` in local mode) -- the loop-carried
+          accumulator `var acc: Int64 = 0; while ...: acc = acc * 3 + 1`
+          (CODEGEN_int64_loop_accumulator_unbounded). Annotation/cast is
+          the contract seed; a constant alone never seeds (flow/20);
       7. a read of an fw-ANNOTATED struct field no store has demoted
          (`_fw_field_read_evidenced`, BUG CODEGEN_fw_provenance_struct_fields):
          the annotation is the field's contract — the same argument source 2
@@ -6858,6 +6865,20 @@ def _fw_evidenced_operand(gen, node, ctype: str, val: str,
     if allow_const:
         if _const_int_fold_text(gen, node) != '':
             return True
+        # An integer scalar cast of a fitting constant (`Int64(3)`) is a
+        # plain int64 VALUE on the same terms: arithmetic evidence, not
+        # contract evidence (`allow_const=False` still declines it, and
+        # the cast recorder still records no `_fw_temps` for it, so
+        # `var x = Int64(8)` followed by a reassigning loop cannot seed
+        # provenance through this arm -- the local census below is the
+        # only path, and it requires every store to be fw-preserving).
+        # Without it `acc * Int64(3)` kept the helper even with `acc`
+        # census-proven, because the cast operand carried no evidence.
+        if (isinstance(node, CallExpr) and isinstance(node.func, IdentExpr)
+                and _as_str(node.func.name) in _FWG_INT_CAST_NAMES
+                and len(node.args or []) == 1 and not node.kwargs
+                and _const_int_fold_text(gen, node.args[0]) != ''):
+            return True
     # Positive evidence 3: an fw-evidenced operation's temp.
     if val in gen._fw_temps:
         return True
@@ -6870,6 +6891,13 @@ def _fw_evidenced_operand(gen, node, ctype: str, val: str,
         _n = _as_str(node.name)
         # Positive evidence 4: a store-proven fw local.
         if _n in gen._fw_locals and _n in gen.var_types:
+            return True
+        # Positive evidence 8: a census-proven annotated local
+        # (`_fw_annotated_locals`): the annotation/cast seed plus every
+        # store fw-preserving, decided from the whole-function AST before
+        # lowering -- the dynamic `_fw_locals` discard at a loop store
+        # cannot see the next iteration's read, the census can.
+        if _fw_census_local(gen, _n):
             return True
         # Positive evidence 5: a module global the whole-module scan
         # proved fw (CODEGEN_fw_provenance_module_globals). `_fw_global_read`
@@ -6956,6 +6984,11 @@ def _fw_fixed_width_evidence(gen, node, ctype: str, val: str) -> bool:
     if isinstance(node, gimple_ctypes.IdentExpr):
         _n = _as_str(node.name)
         if _n in gen._fw_locals and _n in gen.var_types:
+            return True
+        # A census-proven annotated local is contract evidence exactly as
+        # a store-proven one is (the annotation seeded it; see
+        # `_fw_annotated_locals`).
+        if _fw_census_local(gen, _n):
             return True
         # A scan-proven fw module global is contract evidence exactly as
         # an fw local is (the annotation seeded it; see `_fw_global_read`).
@@ -7056,6 +7089,12 @@ def _fw_store_evidence(gen, node, v) -> bool:
     if isinstance(node, gimple_ctypes.IdentExpr):
         _n = _as_str(node.name)
         if _n in gen._fw_locals and _n in gen.var_types:
+            return True
+        # A read of a census-proven annotated local likewise (same guard
+        # as the global arm below: a dyn/box-marked read temp must not
+        # re-assert).
+        if (_fw_census_local(gen, _n) and not gen._word_may_be_box(v)
+                and not gen._word_is_dyn(v)):
             return True
         # A read of a scan-proven fw global IS a proven plain word (the
         # window temp the read minted, guarded by the same negative facts
@@ -7221,7 +7260,8 @@ def _comptime_bindings_fold(node, bindings):
     return _comptime_eval.eval_const_int(node, bindings)
 
 
-def _fwg_walk(node, gen, cand, params, bindings, bad, depth) -> None:
+def _fwg_walk(node, gen, cand, params, bindings, bad, depth,
+              local_mode: bool = False) -> None:
     """Decide whether every write of bare `cand` reachable from `node` is
     fw-preserving; set `bad[0]` at the first that is not. Generic descent
     (the exhaustiveness lesson of `_write_dest`: a hand-listed traversal
@@ -7235,7 +7275,7 @@ def _fwg_walk(node, gen, cand, params, bindings, bad, depth) -> None:
         return
     if isinstance(node, (list, tuple)):
         for _item in node:
-            _fwg_walk(_item, gen, cand, params, bindings, bad, depth + 1)
+            _fwg_walk(_item, gen, cand, params, bindings, bad, depth + 1, local_mode)
         return
     if isinstance(node, FunctionDef):
         _new_params = set()
@@ -7246,9 +7286,9 @@ def _fwg_walk(node, gen, cand, params, bindings, bad, depth) -> None:
                 _new_params.add(_pn)
         # Defaults evaluate in the ENCLOSING scope; the body in the new one.
         for _dv in (getattr(node, 'param_defaults', None) or {}).values():
-            _fwg_walk(_dv, gen, cand, params, bindings, bad, depth + 1)
+            _fwg_walk(_dv, gen, cand, params, bindings, bad, depth + 1, local_mode)
         _fwg_walk(node.body or [], gen, cand, _new_params, bindings, bad,
-                  depth + 1)
+                  depth + 1, local_mode)
         return
     if isinstance(node, LambdaExpr):
         _new_params = set()
@@ -7258,8 +7298,8 @@ def _fwg_walk(node, gen, cand, params, bindings, bad, depth) -> None:
             if _pt in _FW_INT_DTYPE_ANN:
                 _new_params.add(_as_str(_pr[0]))
             if len(_pr) > 1 and _pr[1] is not None:
-                _fwg_walk(_pr[1], gen, cand, params, bindings, bad, depth + 1)
-        _fwg_walk(node.body, gen, cand, _new_params, bindings, bad, depth + 1)
+                _fwg_walk(_pr[1], gen, cand, params, bindings, bad, depth + 1, local_mode)
+        _fwg_walk(node.body, gen, cand, _new_params, bindings, bad, depth + 1, local_mode)
         return
     # --- write sites -------------------------------------------------------
     if isinstance(node, AssignStmt):
@@ -7267,7 +7307,12 @@ def _fwg_walk(node, gen, cand, params, bindings, bad, depth) -> None:
         _fwg_target_names(node.target, _tnames)
         if cand in _tnames and not (
                 len(_tnames) == 1
-                and _fwg_plain_value(gen, node.value, cand, params, bindings)):
+                and (_fwg_plain_value(gen, node.value, cand, params, bindings)
+                     or (local_mode
+                         and _as_str(getattr(node, 'type_ann', '') or '')
+                         in _FW_INT_DTYPE_ANN
+                         and _fwl_plain_nc(gen, node.value, cand, params,
+                                           bindings)))):
             bad[0] = True
             return
     elif isinstance(node, AugAssignStmt):
@@ -7286,8 +7331,8 @@ def _fwg_walk(node, gen, cand, params, bindings, bad, depth) -> None:
             bad[0] = True
             return
     elif isinstance(node, VarDecl):
-        if _as_str(node.name) == cand and not _fwg_plain_value(
-                gen, node.value, cand, params, bindings):
+        if _as_str(node.name) == cand and not _fwl_vardecl_plain(
+                gen, node, cand, params, bindings, local_mode):
             bad[0] = True
             return
     elif isinstance(node, WalrusExpr):
@@ -7358,7 +7403,7 @@ def _fwg_walk(node, gen, cand, params, bindings, bad, depth) -> None:
                 bad[0] = True
                 return
     for _child in _fwg_children(node):
-        _fwg_walk(_child, gen, cand, params, bindings, bad, depth + 1)
+        _fwg_walk(_child, gen, cand, params, bindings, bad, depth + 1, local_mode)
         if bad[0]:
             return
 
@@ -7434,6 +7479,193 @@ def _fw_scan_module_globals(gen, stmts, mod) -> None:
         _fwg_walk(stmts, gen, _cand, _empty_params, _bindings, _bad, 0)
         if not _bad[0]:
             _fwg.add((_as_str(mod), _cand))
+
+
+def _fwl_is_int_cast(node) -> bool:
+    """Is `node` an integer scalar cast call (`Int64(x)`, `Int(x)`, ...)?
+    The fixed-width BOUNDARY spelling the local census accepts as a
+    contract seed alongside an annotation."""
+    return (isinstance(node, CallExpr) and isinstance(node.func, IdentExpr)
+            and _as_str(node.func.name) in _FWG_INT_CAST_NAMES
+            and len(node.args or []) == 1 and not node.kwargs)
+
+
+def _fwl_plain_nc(gen, node, cand, params, bindings) -> bool:
+    """`_fwg_plain_value` WITHOUT the contract conjunct: proven to evaluate
+    to a plain int64 word (never a box), by value alone. Used only for an
+    ANNOTATED (or cast-seeded) declaration's initializer in the local
+    census, where the annotation/cast itself supplies the contract the
+    conjunct would otherwise demand -- `var acc: Int64 = 5 + 3` is a plain
+    store whatever `_fwg_contract` says about constants."""
+    _cv = _comptime_bindings_fold(node, bindings)
+    if _cv is not None:
+        return (isinstance(_cv, int) and not isinstance(_cv, bool)
+                and -0x8000000000000000 <= _cv <= 0x7FFFFFFFFFFFFFFF)
+    if isinstance(node, IdentExpr):
+        _n = _as_str(node.name)
+        return _n == cand or _n in params
+    if isinstance(node, BinaryOp) and node.op in _FWG_PLAIN_BINOPS:
+        return (_fwl_plain_nc(gen, node.left, cand, params, bindings)
+                and _fwl_plain_nc(gen, node.right, cand, params, bindings))
+    if isinstance(node, UnaryOp) and node.op in ('-', '~', '+'):
+        return _fwl_plain_nc(gen, node.operand, cand, params, bindings)
+    if isinstance(node, CastExpr):
+        return (_as_str(node.ctype) in _FWG_PLAIN_CTYPE
+                and _fwl_plain_nc(gen, node.value, cand, params, bindings))
+    if _fwl_is_int_cast(node):
+        return _fwl_plain_nc(gen, node.args[0], cand, params, bindings)
+    return False
+
+
+def _fwl_vardecl_plain(gen, node, cand, params, bindings,
+                       local_mode: bool) -> bool:
+    """The VarDecl write check `_fwg_walk` applies for `cand`, in local
+    mode: a valueless declaration binds no value (no store); an
+    fw-annotated or int-cast-seeded declaration's initializer need only
+    be plain by value (`_fwl_plain_nc`) -- the annotation/cast is the
+    contract. Everywhere else (and in global mode) exactly
+    `_fwg_plain_value`."""
+    if not local_mode:
+        return _fwg_plain_value(gen, node.value, cand, params, bindings)
+    if node.value is None:
+        return True
+    if (_as_str(node.type_ann) in _FW_INT_DTYPE_ANN
+            or _fwl_is_int_cast(node.value)):
+        return (_fwg_plain_value(gen, node.value, cand, params, bindings)
+                or _fwl_plain_nc(gen, node.value, cand, params, bindings))
+    return _fwg_plain_value(gen, node.value, cand, params, bindings)
+
+
+def _fwl_collect(node, decls, comptimes, depth) -> None:
+    """Collect this function's OWN-scope declarations (never descending
+    into a nested FuncDef/Lambda body -- those declarations belong to
+    that function when it is lowered) into `decls[name] = [vardecl_count,
+    fw_ann_count, cast_seed]`, and its ComptimeVarStmt nodes, in source
+    order, into `comptimes`."""
+    if node is None or depth > 200:
+        return
+    if isinstance(node, (list, tuple)):
+        for _item in node:
+            _fwl_collect(_item, decls, comptimes, depth + 1)
+        return
+    if isinstance(node, (FunctionDef, LambdaExpr)):
+        return
+    if isinstance(node, VarDecl):
+        _nm = _as_str(node.name)
+        _rec = decls.get(_nm)
+        if _rec is None:
+            _rec = [0, 0, False]
+            decls[_nm] = _rec
+        _rec[0] = _rec[0] + 1
+        if _as_str(node.type_ann) in _FW_INT_DTYPE_ANN:
+            _rec[1] = _rec[1] + 1
+        if _fwl_is_int_cast(node.value):
+            _rec[2] = True
+    elif isinstance(node, AssignStmt):
+        if isinstance(node.target, IdentExpr):
+            _nm = _as_str(node.target.name)
+            _rec = decls.get(_nm)
+            if _rec is None:
+                _rec = [0, 0, False]
+                decls[_nm] = _rec
+            if _as_str(getattr(node, 'type_ann', '') or '') in _FW_INT_DTYPE_ANN:
+                _rec[1] = _rec[1] + 1
+            if _fwl_is_int_cast(node.value):
+                _rec[2] = True
+    elif isinstance(node, ComptimeVarStmt):
+        comptimes.append((_as_str(node.target), node.value))
+    for _child in _fwg_children(node):
+        _fwl_collect(_child, decls, comptimes, depth + 1)
+
+
+def _fw_annotated_locals(gen) -> set:
+    """The current function's census-proven fw locals
+    (CODEGEN_int64_loop_accumulator_unbounded): names seeded by an
+    fw-dtype annotation (`var acc: Int64 = ...`, `acc: Int64 = ...`) or
+    by an integer-cast seed store (`acc = Int64(0)`), whose EVERY store
+    anywhere in the function -- loop bodies included, nested defs
+    included -- is fw-preserving under the census hypothesis. Computed
+    once per function (cached on gen keyed by `current_func_name`, the
+    `_fw_single_store_names` pattern) and consulted by
+    `_fw_evidenced_operand`/`_fw_fixed_width_evidence` as evidence
+    source 8.
+
+    Why a census and not the lowering-order `_fw_locals`: `_fw_locals`
+    is set at each store as lowering reaches it, so a loop-carried
+    accumulator's FIRST store (`acc = 0` / `acc = Int64(0)`, a constant
+    or a cast of one) discards the annotation seed before the loop
+    body's reads are lowered -- and no lowering-order state can be
+    sound in a loop anyway (a demoting store textually AFTER a read
+    still executes BEFORE that read's next iteration). The census
+    answers from the whole-function AST, the `_fwg_walk` used for
+    module globals in local mode, to a fixpoint over the qualified set
+    (a store may read another qualified local). Soundness boundary is
+    the annotation/cast seed: an unannotated `x = 1` loop (flow/20,
+    unbounded by rule) is never a candidate -- the seed is a contract,
+    never a value. A name with mixed-annotation `var` redeclarations
+    (a shadow the census cannot attribute) is disqualified outright."""
+    _fname = _as_str(getattr(gen, 'current_func_name', '') or '')
+    _cache = getattr(gen, '_fw_local_census', None)
+    if _cache is None:
+        _cache = {}
+        gen._fw_local_census = _cache
+    if _fname in _cache:
+        return _cache[_fname]
+    _body = gen._cur_func_body or []
+    _params_fw: set = set()
+    _ann_map = getattr(gen, '_cur_param_decl_ann', None) or {}
+    for _pn, _pa in _ann_map.items():
+        if _as_str(_pa) in _FW_INT_DTYPE_ANN:
+            _params_fw.add(_as_str(_pn))
+    _decls: dict = {}
+    _comptimes: list = []
+    _fwl_collect(_body, _decls, _comptimes, 0)
+    _bindings: dict = {}
+    _cv_all = getattr(gen, '_comptime_vals', None) or {}
+    for _bn, _bv in _cv_all.items():
+        if isinstance(_bv, int) and not isinstance(_bv, bool):
+            _bindings[_as_str(_bn)] = _bv
+    for _cn, _cv_node in _comptimes:
+        _folded = _comptime_bindings_fold(_cv_node, _bindings)
+        if (_folded is not None and isinstance(_folded, int)
+                and not isinstance(_folded, bool)):
+            _bindings[_cn] = _folded
+    _candidates = []
+    for _nm, _rec in _decls.items():
+        if _nm in _params_fw:
+            continue
+        if _rec[1] == 0 and not _rec[2]:
+            continue
+        # Shadow ambiguity: several `var` declarations of one name are
+        # only attributable when every one is fw-annotated; a mixed or
+        # unannotated redeclaration disqualifies the name outright.
+        if _rec[0] > 1 and _rec[1] < _rec[0]:
+            continue
+        _candidates.append(_nm)
+    _qualified: set = set()
+    _changed = True
+    while _changed:
+        _changed = False
+        for _nm in _candidates:
+            if _nm in _qualified:
+                continue
+            _bad = [False]
+            _fwg_walk(_body, gen, _nm, _params_fw | _qualified, _bindings,
+                      _bad, 0, True)
+            if not _bad[0]:
+                _qualified.add(_nm)
+                _changed = True
+    _cache[_fname] = _qualified
+    return _qualified
+
+
+def _fw_census_local(gen, name) -> bool:
+    """Is this bare name a census-proven annotated local of the current
+    function (`_fw_annotated_locals`), still bound as a local
+    (`var_types` membership, so a block-shadow restore or an unbound
+    name can never fire -- the same gate `_fw_locals` carries)?"""
+    _n = _as_str(name)
+    return _n in _fw_annotated_locals(gen) and _n in gen.var_types
 
 
 def _fw_lit_divmod(gen, op, left_node, lt, lv, right_node, rt, rv):

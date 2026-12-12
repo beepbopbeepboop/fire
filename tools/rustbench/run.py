@@ -187,7 +187,13 @@ def run_fire_once(binp, size, seed, reps, timeout=300):
 def calibrate_fire(binp, size, seed):
     """Runner-driven calibration (compiled clocks unavailable, SS6.1 note):
     baseline = median wall at reps=0 (startup+setup); double reps until
-    (wall-baseline) >= 0.2s. Returns (reps, baseline_s, err)."""
+    (wall-baseline) >= 0.2s. Returns (reps, baseline_s, err).
+
+    Exhaustion is an ERROR, never a silently huge reps: the pre-sink
+    harness calibrated to 2^31 at ~0s because gcc had deleted the dead
+    timed loop (phase1-canary bogus WIN). A live loop at 1024 ops/rep
+    needs at most a few million reps for 0.2s; hitting the cap means
+    the timed work is not happening (dead loop / closed form)."""
     bases = []
     for _ in range(3):
         wall, res, err = run_fire_once(binp, size, seed, 0)
@@ -203,7 +209,9 @@ def calibrate_fire(binp, size, seed):
         if wall - baseline >= 0.2:
             return reps, baseline, ""
         reps *= 2
-    return reps, baseline, ""
+    return 0, baseline, (
+        f"calibration exhausted at reps>={reps} with wall-baseline<0.2s "
+        "(timed loop dead/closed-formed? harness sink missing?)")
 
 
 def spread_pct(values):
@@ -342,8 +350,17 @@ def main():
                             continue
                         wall, res, err = run_fire_once(b, size, seed, fire_reps)
                         if res:
-                            samples[(side, prof)].append(
-                                (wall - fire_base) * 1e9 / fire_reps / ops_per_rep(man, size))
+                            ns_op = (wall - fire_base) * 1e9 / fire_reps / ops_per_rep(man, size)
+                            if ns_op <= 0:
+                                # wall <= baseline: the timed work did not
+                                # happen (dead loop) -- never let it score
+                                # as a WIN.
+                                errs[(side, prof)] = (
+                                    f"non-positive timed delta wall={wall:.3f}s "
+                                    f"baseline={fire_base:.3f}s reps={fire_reps} "
+                                    "(dead timed loop?)")
+                                continue
+                            samples[(side, prof)].append(ns_op)
                         elif err:
                             errs[(side, prof)] = err
                         continue

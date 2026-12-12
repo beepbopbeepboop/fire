@@ -17021,6 +17021,159 @@ char *mojo_fmt_int(int64_t v, char *spec) {
     return r;
 }
 
+/* Magnitude digits of a BigInt in `base` (8 or 16), no sign. The limbs are
+ * base-1e9 digits, so repeated division by the small base walks them out
+ * most-significant-last; the collected digits are reversed into place. */
+static char *_bi_digits_base(const MojoBigInt *a, unsigned base, int upper)
+{
+    if (a->n == 0) return strdup("0");
+    int64_t n = a->n;
+    int64_t *w = (int64_t *)malloc((size_t)n * sizeof(int64_t));
+    if (!w) return strdup("0");
+    for (int64_t i = 0; i < n; i++) w[i] = a->d[i];
+    size_t cap = (size_t)n * 30 + 2;
+    char *rev = (char *)malloc(cap);
+    if (!rev) { free(w); return strdup("0"); }
+    size_t olen = 0;
+    while (n > 0) {
+        uint64_t rem = 0;
+        for (int64_t i = n - 1; i >= 0; i--) {
+            uint64_t cur = rem * 1000000000ULL + (uint64_t)w[i];
+            w[i] = (int64_t)(cur / base);
+            rem = cur % base;
+        }
+        rev[olen++] = (char)(rem < 10 ? '0' + rem
+                                     : (upper ? 'A' : 'a') + (rem - 10));
+        while (n > 0 && w[n - 1] == 0) n--;
+    }
+    free(w);
+    char *out = (char *)malloc(olen + 1);
+    if (!out) { free(rev); return strdup("0"); }
+    for (size_t i = 0; i < olen; i++) out[i] = rev[olen - 1 - i];
+    out[olen] = '\0';
+    free(rev);
+    return out;
+}
+
+/* One Python %-format integer conversion (`%d`, `%05x`, `%*d`, ...) of a
+ * word that MAY be an 'I' box (an unbounded int). The codegen's plain path
+ * sprintfs the word through `%lld`, which for an 'I' box prints the box
+ * POINTER (the rustbench harness checksum bug: a masked recurrence whose
+ * value exceeded int64 printed a heap address). This helper takes the raw
+ * word: a plain word (or a 'd' box, truncated as the plain path always
+ * did) goes through the same sprintf spelling; an 'I' box is rendered
+ * from its limb vector with Python's %-spec semantics (precision is a
+ * minimum digit count, '#' prefixes are `0x`/`0o`, `0` pads after the
+ * sign once precision is absent). `dyn1`/`dyn2` are the `*` width /
+ * `.*` precision operands in order (0 when the spec has none). */
+char *mojo_percent_int_word(const char *spec, int64_t dyn1, int64_t dyn2,
+                            int64_t word)
+{
+    const char *p = spec && spec[0] == '%' ? spec + 1 : (spec ? spec : "");
+    int left = 0, plus = 0, space = 0, zero = 0, alt = 0;
+    while (*p == '-' || *p == '+' || *p == ' ' || *p == '0' || *p == '#') {
+        if (*p == '-') left = 1;
+        else if (*p == '+') plus = 1;
+        else if (*p == ' ') space = 1;
+        else if (*p == '0') zero = 1;
+        else if (*p == '#') alt = 1;
+        p++;
+    }
+    int64_t ndyn = 0;
+    int64_t width = -1;
+    int width_given = 0;
+    if (*p == '*') { width = ndyn == 0 ? dyn1 : dyn2; ndyn++; p++; width_given = 1; }
+    else if (*p >= '0' && *p <= '9') {
+        width = 0;
+        width_given = 1;
+        while (*p >= '0' && *p <= '9') width = width * 10 + (*p++ - '0');
+    }
+    int64_t prec = -1;
+    if (*p == '.') {
+        p++;
+        if (*p == '*') { prec = ndyn == 0 ? dyn1 : dyn2; ndyn++; p++; }
+        else {
+            prec = 0;
+            while (*p >= '0' && *p <= '9') prec = prec * 10 + (*p++ - '0');
+        }
+    }
+    char conv = *p ? *p : 'd';
+    if (width_given && width < 0) { /* a negative '*' width left-justifies */
+        left = 1;
+        width = -width;
+    }
+    int is_big = mojo_is_boxed(word)
+        && ((MojoBox *)(intptr_t)word)->kind == 'I';
+    if (!is_big) {
+        int64_t v;
+        MojoBox *bx = mojo_is_boxed(word) ? (MojoBox *)(intptr_t)word : NULL;
+        if (bx && bx->kind == 'd') v = (int64_t)mojo_box_double(word);
+        else v = mojo_box_int(word);
+        char cspec[64];
+        int o = 0;
+        cspec[o++] = '%';
+        if (left) cspec[o++] = '-';
+        if (plus) cspec[o++] = '+';
+        if (space) cspec[o++] = ' ';
+        if (zero) cspec[o++] = '0';
+        if (alt) cspec[o++] = '#';
+        if (width_given) o += snprintf(cspec + o, sizeof cspec - (size_t)o,
+                                      "%lld", (long long)width);
+        if (prec >= 0) {
+            cspec[o++] = '.';
+            o += snprintf(cspec + o, sizeof cspec - (size_t)o,
+                          "%lld", (long long)prec);
+        }
+        cspec[o++] = 'l'; cspec[o++] = 'l'; cspec[o++] = conv; cspec[o] = '\0';
+        int need = snprintf(NULL, 0, cspec, (long long)v);
+        if (need < 0) return strdup("");
+        char *buf = (char *)malloc((size_t)need + 1);
+        if (!buf) return strdup("");
+        snprintf(buf, (size_t)need + 1, cspec, (long long)v);
+        return buf;
+    }
+    MojoBigInt *a = (MojoBigInt *)(intptr_t)((MojoBox *)(intptr_t)word)->bits;
+    int neg = a->sign < 0 && a->n != 0;
+    char *digits = NULL;
+    if (conv == 'o') digits = _bi_digits_base(a, 8, 0);
+    else if (conv == 'x' || conv == 'X')
+        digits = _bi_digits_base(a, 16, conv == 'X');
+    else {
+        char *full = _bi_str(a);
+        digits = full && full[0] == '-' ? strdup(full + 1) : full;
+        if (digits != full) free(full);
+    }
+    if (!digits) digits = strdup("0");
+    int64_t dlen = (int64_t)strlen(digits);
+    if (prec == 0 && a->n == 0) { free(digits); digits = strdup(""); dlen = 0; }
+    int64_t zeros = prec > dlen ? prec - dlen : 0;
+    const char *sign = neg ? "-" : plus ? "+" : space ? " " : "";
+    const char *prefix = "";
+    if (alt && !(prec == 0 && a->n == 0)) {
+        if (conv == 'o') prefix = "0o";
+        else if (conv == 'x') prefix = "0x";
+        else if (conv == 'X') prefix = "0X";
+    }
+    int64_t total = (int64_t)strlen(sign) + (int64_t)strlen(prefix)
+                  + zeros + dlen;
+    int64_t pad = width > total ? width - total : 0;
+    int zero_pad = zero && !left && prec < 0;
+    int64_t zpad = zero_pad ? pad : 0;
+    int64_t spad = zero_pad ? 0 : pad;
+    char *out = (char *)malloc((size_t)(total + pad) + 1);
+    if (!out) { free(digits); return strdup(""); }
+    int64_t o = 0;
+    if (!left) { memset(out + o, ' ', (size_t)spad); o += spad; }
+    memcpy(out + o, sign, strlen(sign)); o += (int64_t)strlen(sign);
+    memcpy(out + o, prefix, strlen(prefix)); o += (int64_t)strlen(prefix);
+    memset(out + o, '0', (size_t)(zeros + zpad)); o += zeros + zpad;
+    memcpy(out + o, digits, (size_t)dlen); o += dlen;
+    if (left) { memset(out + o, ' ', (size_t)spad); o += spad; }
+    out[o] = '\0';
+    free(digits);
+    return out;
+}
+
 /* `s.zfill(width)`: pad on the left with '0' to `width`, after a leading sign. */
 char *mojo_str_zfill(char *s, int64_t width) {
     if (!s) s = (char *)"";

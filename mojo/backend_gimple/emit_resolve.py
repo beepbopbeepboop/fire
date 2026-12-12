@@ -4038,6 +4038,21 @@ def _format_percent_spec(gen, full_spec: str, conv: str, et: str, ev: str,
         return gen._call_expr('char *', 'mojo_char_to_str', [('char', cv)])
     if conv in 'diouxX':
         nv = gen._to_int64(et, ev)
+        # A may-be-box operand (`"%d" % (run_batch(...) & MASK)` -- the
+        # rustbench harness checksum): sprintf-ing the word through %lld
+        # prints the 'I' BOX POINTER when the value exceeds int64 (the
+        # word helpers answer a box there), so a possibly-boxed operand
+        # renders through `mojo_percent_int_word`, which reads the limb
+        # vector itself. Proven-plain operands keep the sprintf fast path.
+        if gen._word_may_be_box(ev) or gen._word_is_dyn(ev):
+            _spec_t = gen._new_val('char *', gen._intern_string(full_spec))
+            _dyn1 = width_ints[0] if len(width_ints) > 0 else '0LL'
+            _dyn2 = width_ints[1] if len(width_ints) > 1 else '0LL'
+            buf = gen._call_expr('char *', 'mojo_percent_int_word',
+                                 [('char *', _spec_t), ('int64_t', _dyn1),
+                                  ('int64_t', _dyn2), ('int64_t', nv)])
+            ginf.note_fresh_result(gen, buf)
+            return buf
         # Insert a 64-bit length modifier: Python %-specs never carry one
         # (Python ints have no fixed width), but this codebase's Int is a
         # 64-bit int64_t -- sprintf-ing that through a bare "%d" is

@@ -19,11 +19,17 @@ def _rb_main():
     _inp = setup(_size, _seed)
     # Correctness checksum from ONE rep: reps-independent (see bench_post.rs).
     _checksum = run_batch(_inp, 1) & 18446744073709551615
+    # SINK (black_box mirror): the timed call's result MUST be consumed,
+    # or gcc deletes the whole loop as dead code and calibration runs to
+    # 2^31 at ~0s (the bogus phase1-canary WIN, 2026-12-12). Printing it
+    # makes the dependency un-elidable. One extra %d per process: cost
+    # is inside the reps=0 baseline the runner subtracts.
+    _sink = 0
     if _reps > 0:
-        run_batch(_inp, _reps)
+        _sink = run_batch(_inp, _reps)
     print(
-        "RESULT checksum=%d ns_per_rep=-1.0000 reps=%d allocs_total=-1 bytes_total=-1"
-        % (_checksum, _reps)
+        "RESULT checksum=%d ns_per_rep=-1.0000 reps=%d sink=%d allocs_total=-1 bytes_total=-1"
+        % (_checksum, _reps, _sink)
     )
 
 

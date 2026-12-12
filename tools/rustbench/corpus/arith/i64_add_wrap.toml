@@ -1,9 +1,9 @@
 id = "arith/i64_add_wrap"
-equiv = "MODE-DECLARED"
-op = "masked62 wrapping mul-add-xor in loop"
+equiv = "EXACT"
+op = "i64 wrapping mul-add-xor in loop"
 sizes = [1024]
 seed = 12648430
 ops_per_rep = "size"
 [mode]
-overflow = "wrap masked to 62 bits both sides (fire: explicit &2^62-1 spelling)"
-note = "scalar canary; G7 no native wrapping accumulator; full-2^64 form hits the double-box bug doc"
+overflow = "wrap (rust wrapping_* == fire Int64 annotated locals, native C wrap)"
+note = "scalar canary; census fix landed 2026-12-12 (was MODE-DECLARED masked62)"

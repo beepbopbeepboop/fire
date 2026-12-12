@@ -1,6 +1,7 @@
 # `suite.py --apply-peaks` writes "a full `gate`" into MEASURED_RUN for ANY log
 
-**Job:** none (tooling), hit while fixing `bugs/gate-type-string-ratchet.md`.
+**Job:** none (tooling), hit while fixing the gate type-string-ratchet
+(commit 90d612826).
 **Symptom:** a one-job run rewrites the whole table's provenance sentence as
 "a full `gate`, <date>, master <sha>" — a claim about a run that never happened.
 
