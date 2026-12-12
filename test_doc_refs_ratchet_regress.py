@@ -1199,6 +1199,95 @@ def test_gate_doc_refs_02ba526c_gains_are_retargeted():
         'its fix'
 
 
+def test_gate_doc_refs_1742f2d0_gains_are_retargeted():
+    """The 1742f2d0db gate filing (ledger: doc-refs last good d688f4bd33,
+    first bad 8d83cab2cd, seen red at 1742f2d0db -- and the SAME run filed
+    the regress-side half, whose job and doc are this file's registration
+    and filing doc): the ratchet was red on master, alone, for two gains,
+    each a citation in a file landed by the commit that deleted the cited
+    doc --
+      * the dangling-refs colon-fanout finding doc's own regex example
+        quoted a fictional LAND doc by its `bugs/` path as the control
+        citation, so the finding doc dangled from birth; 6b27e6d77 dropped
+        the `bugs/` prefix from the sample, so the example no longer cites
+        a doc that never existed; and
+      * the formal-receiver-spelling registration pin quoted its gate
+        doc's path in the very commit (4e47eab3f) that deleted that doc
+        and re-enabled its job; the pin now names that commit instead.
+    6b27e6d77 retargeted both gains and re-enabled `doc-refs`, its filing
+    doc leaving with the fix; this round retires the regress-side filing
+    doc and re-enables this file's job, so both jobs are enabled again
+    (pinned below). The red reproduced alone on master (`--ratchet` exited
+    1 naming both files), so it was not load. This pin asserts the citing
+    texts themselves, not only a green ratchet, so raising a baseline
+    ceiling cannot mask a reintroduced citation. The deleted stems are
+    assembled below so this file does not itself become a citation."""
+    result = subprocess.run(
+        [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
+        capture_output=True, text=True, cwd=HERE)
+    assert result.returncode == 0, \
+        f'ratchet red after the 1742f2d0 gains were retargeted:\n' \
+        f'{result.stdout}{result.stderr}'
+    # Both filing docs leave with the fix, and both jobs come back enabled:
+    # a marker on a job whose doc is gone is refused at registry load, and a
+    # marker left on a green job is the half-retirement this file exists to
+    # catch.
+    sys.path.insert(0, os.path.join(HERE, 'tools'))
+    import suite  # noqa: E402 — after the sys.path line
+    for job in ('doc-refs', 'doc-refs-ratchet-regress'):
+        spec = suite.REGISTRY[job]
+        assert not spec.disabled, \
+            f'{job} is switched off again (disabled={spec.disabled!r}); its ' \
+            f'1742f2d0 filing doc left with the fix, so the marker cannot ' \
+            f'come back'
+        assert not spec.expect, \
+            f'{job} is marked known-failing again (expect={spec.expect!r})'
+    for stem in ('gate-doc-refs', 'gate-doc-refs-ratchet-regress'):
+        assert not os.path.exists(
+            os.path.join(HERE, 'bugs', stem + '.md')), \
+            f'the {stem} filing doc is back in the queue after its fix'
+    # The colon-fanout finding doc: still open (its tool hole is unfixed),
+    # so the fix is a retargeted example, not a deletion. Its subject --
+    # the fanout gate doc of the bootstrap-stage2 dumps item -- stays
+    # named, assembled here so this pin does not itself cite it should
+    # the colon hole be fixed while that doc is gone.
+    colon_doc = os.path.join(
+        HERE, 'bugs', 'DOCS_dangling_refs_blind_to_colon_fanout_item_docs.md')
+    assert os.path.exists(colon_doc), \
+        'the colon-fanout finding doc is gone; its tool hole is still ' \
+        'open, so the citation should have been retargeted, not the doc ' \
+        'deleted'
+    with open(colon_doc, encoding='utf-8') as f:
+        colon_text = f.read()
+    fictional = 'LAND-' + 'x'
+    assert 'bugs/' + fictional + '.md' not in colon_text, \
+        'the colon-fanout doc example cites the fictional LAND doc by its ' \
+        'bugs/ path again; that citation dangled from birth, and 6b27e6d77 ' \
+        'dropped the prefix for exactly this'
+    assert 'gate-bootstrap-stage2-dumps:fire_main.py' + '.md' in colon_text, \
+        'the colon-fanout doc lost its subject citation; demonstrating the ' \
+        'hole is the point of the doc'
+    # The formal-receiver-spelling registration pin: its gate doc left
+    # with the job's re-enable (4e47eab3f), so the pin text names that
+    # commit instead of the path.
+    receiver_gate_deleted = 'gate-formal-receiver-spelling'
+    assert not os.path.exists(os.path.join(
+        HERE, 'bugs', receiver_gate_deleted + '.md')), \
+        'the deleted receiver-spelling gate doc is back; it left with ' \
+        'the job re-enable'
+    with open(os.path.join(
+            HERE, 'test_suite_formal_receiver_spelling_regression.py'),
+              encoding='utf-8') as f:
+        receiver_text = f.read()
+    assert 'bugs/' + receiver_gate_deleted + '.md' not in receiver_text, \
+        'the receiver-spelling pin cites its deleted gate doc by path again'
+    assert receiver_gate_deleted + '.md' not in receiver_text, \
+        'the receiver-spelling pin cites its deleted gate doc again'
+    assert '4e47eab3f' in receiver_text, \
+        'the receiver-spelling pin no longer names the gate-doc delete / ' \
+        're-enable commit 4e47eab3f'
+
+
 if __name__ == '__main__':
     test_doc_is_deleted()
     test_ratchet_does_not_gain_after_doc_removal()
@@ -1226,4 +1315,5 @@ if __name__ == '__main__':
     test_gate_doc_refs_2d2d8670_gains_are_retargeted()
     test_gate_doc_refs_fb6edb74_gain_is_retargeted()
     test_gate_doc_refs_02ba526c_gains_are_retargeted()
+    test_gate_doc_refs_1742f2d0_gains_are_retargeted()
     print('regression: PASS')
