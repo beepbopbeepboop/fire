@@ -1,3 +1,5 @@
+SPLIT: FORMAL_elf_runtime_elf_select-part1, FORMAL_elf_runtime_elf_select-part2, FORMAL_elf_runtime_elf_select-part3
+
 # FORMAL ELF: the runtime-library selection for an ELF ask is pinned (host-independent)
 
 Part 2 of the replan of bugs/hard/FORMAL_elf_runtime_not_built-part4-part1.md (see its SPLIT line).
