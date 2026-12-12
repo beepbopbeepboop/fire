@@ -66,6 +66,17 @@ _PART23_P7 = ['test_gimple_runner.py']
 # 61 run sites.
 _PART8 = ['test_gimple.py']
 
+# GATE run-budget part23-part9: the last batch, and the five files it holds are
+# the ones a claimed lane had been sitting on. Five carried a wall-clock run
+# budget (`timeout=RUN_TIMEOUT[_S]`, 31 sites: 7, 3, 3, 2 and 16); before the
+# conversion `--check` exited 1 naming all 31. `tools/pydiff.py` is here too:
+# its two sites were already converted by the pydiff-ratchet lane, and this pin
+# is what keeps them converted. The sixth file of the batch is checked, not
+# merely assumed, for exactly that reason.
+_PART23_PART9 = ['test_formal_os.py', 'test_formal_optional.py',
+                 'test_formal_time.py', 'test_formal_receiver_position.py',
+                 'test_gimple_generator_runner.py', 'tools/pydiff.py']
+
 
 def earned_status(budget_check):
     """Run one check and return the exit status it earns: 1 if it recorded any
@@ -178,12 +189,14 @@ def main(budget_check=test_no_stale_per_child_budget_is_left_as_a_literal,
         status |= _sized_status()
         status |= exec_budget_status(_PART23_P7)
         status |= exec_budget_status(_PART8, 'test_gimple.py')
+        status |= exec_budget_status(_PART23_PART9, 'part23-part9')
     if status:
         print('FAIL budget_regression_pin')
         return 1
     print('PASS budget_regression_pin')
     print('PASS budget_regression_pin part23-part4')
     print('PASS budget_regression_pin part23-part7')
+    print('PASS budget_regression_pin part23-part9')
     print('PASS budget_regression_pin part8')
     return 0
 
