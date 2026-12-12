@@ -2,8 +2,9 @@
 """Regression pin: `formal-receiver-spelling` stays ENABLED, with the runtime
 in its cache key.
 
-The gate job was disabled (`disabled='bugs/gate-formal-receiver-spelling.md'`)
-when its x86_64 rows went red at `a1fcbd1a1f`: a formal image links a per-arch
+The gate job was disabled (its `disabled=` marker named a gate doc for the
+job, removed by the re-enabling commit 4e47eab3f) when its x86_64 rows went red
+at `a1fcbd1a1f`: a formal image links a per-arch
 `fire_runtime.o` (via `formal/link.py`), and clang/x86_64 could not compile
 `mojo_half_to_bits(__fp16)` at all ("parameters cannot have __fp16 type").
 Master fixed that root cause in `dbf65dd72` (`mojo_fp16_param_t`, pinned by

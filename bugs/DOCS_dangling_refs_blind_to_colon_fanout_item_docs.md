@@ -8,12 +8,12 @@ Not a gate job: the `doc-refs` check runs green while the hole is open.
     python3 - <<'EOF'
     import re
     REF = re.compile(r'bugs/((?:hard/|consolidated/)?[A-Za-z0-9_][A-Za-z0-9_./+-]*\.md)')
-    print(REF.findall("see bugs/gate-bootstrap-stage2-dumps:fire_main.py.md and bugs/LAND-x.md"))
+    print(REF.findall("see bugs/gate-bootstrap-stage2-dumps:fire_main.py.md and LAND-x.md"))
     EOF
 
 ## What I saw
 
-    ['LAND-x.md']
+    []
 
 The `bugs/gate-bootstrap-stage2-dumps:fire_main.py.md` citation is not extracted
 at all. The same is true of the whole spelling family the gate ledger generates
