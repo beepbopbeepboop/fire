@@ -107,6 +107,126 @@ class Solution:
         return _lower.ret_ctype(gen, _ret_var(self.prog, fs))
 
 
+    # ── S4: parameters ──────────────────────────────────────────────────
+
+    def param_count(self, path: str, name: str) -> int:
+        """The number of parameters (`self` included) of `name` in module `path`, or -1
+        when the closure does not define it."""
+        fs = self.prog.fns.get(func_key(path, name))
+        if fs is None:
+            return -1
+        return len(fs.params)
+
+    def param_names(self, path: str, name: str) -> list:
+        """The parameter names of `name` in module `path` ([] when it is not defined)."""
+        fs = self.prog.fns.get(func_key(path, name))
+        if fs is None:
+            return []
+        return fs.param_names
+
+    def param_claimable(self, path: str, name: str, i: int) -> bool:
+        """True when the solver may answer parameter `i`: the function is a decidable
+        definition of the closure and the parameter's type is not stated by the source
+        (an annotation, `*args`, `cls`: the backend reads those from the declaration)."""
+        fs = self.prog.fns.get(func_key(path, name))
+        if fs is None or not fs.decidable:
+            return False
+        if i < 0 or i >= len(fs.params):
+            return False
+        return not fs.param_declared[i]
+
+    def param_sty(self, path: str, name: str, i: int):
+        """The solved STy of parameter `i` (call-site and default flows joined), or None
+        when `param_claimable` is False or nothing reached it (`bot`)."""
+        if not self.param_claimable(path, name, i):
+            return None
+        fs = self.prog.fns[func_key(path, name)]
+        t = self.prog.vars[fs.params[i]]
+        if _sty._kind_of(t) == 'bot':
+            return None
+        return t
+
+    def param_ctype(self, gen, path: str, name: str, i: int) -> str:
+        """The C type of parameter `i` (the half of an overload suffix `overload_suffix_for`
+        hashes), or '' when the solver claims nothing (`param_sty` has no answer, or the
+        value is `none`: see `lower.value_ctype`)."""
+        t = self.param_sty(path, name, i)
+        if t is None:
+            return ''
+        return _lower.value_ctype(gen, t)
+
+    # ── S5: class layouts ───────────────────────────────────────────────
+
+    def field_sty(self, cls: str, field: str):
+        """The solved STy of field `field` of closure class `cls` (a base's field counts), or
+        None when the class is unknown or ambiguous (two classes of one name), the field is
+        unknown, or its type is stated by an annotation (the backend reads that one from the
+        declaration), or nothing was ever stored to it."""
+        if not self.prog.class_is_unique(cls):
+            return None
+        cs = self.prog.classes[cls]
+        var = self.prog.find_field_var_in(cs, field)
+        if var is None:
+            return None
+        v: int = var
+        if self.prog.pinned[v] or v in self.prog.kind_pinned:
+            return None
+        t = self.prog.vars[v]
+        if _sty._kind_of(t) == 'bot':
+            return None
+        return t
+
+    def field_ctype(self, gen, cls: str, field: str) -> str:
+        """The C type of a field of a closure class, or '' when `field_sty` has no answer."""
+        t = self.field_sty(cls, field)
+        if t is None:
+            return ''
+        return _lower.value_ctype(gen, t)
+
+    def field_names(self, cls: str) -> list:
+        """The fields of closure class `cls` (own, not bases'), in declaration order."""
+        if not self.prog.class_is_unique(cls):
+            return []
+        cs = self.prog.classes[cls]
+        out = []
+        for f in cs.fields:
+            out.append(f)
+        return out
+
+    # ── S6: locals ──────────────────────────────────────────────────────
+
+    def local_sty(self, path: str, name: str, local: str):
+        """The solved STy of local `local` in function `name` of module `path` (a method is
+        `Cls.m`), or None when the function is not a decidable definition of the closure, binds
+        no such local, or nothing reached it. A parameter is not a local: use `param_sty`."""
+        fs = self.prog.fns.get(func_key(path, name))
+        if fs is None or not fs.decidable:
+            return None
+        if local not in fs.local_vars:
+            return None
+        t = self.prog.vars[fs.local_vars[local]]
+        if _sty._kind_of(t) == 'bot':
+            return None
+        return t
+
+    def local_ctype(self, gen, path: str, name: str, local: str) -> str:
+        """The C type of a local, or '' when `local_sty` has no answer (see `lower.value_ctype`)."""
+        t = self.local_sty(path, name, local)
+        if t is None:
+            return ''
+        return _lower.value_ctype(gen, t)
+
+    def local_names(self, path: str, name: str) -> list:
+        """The locals `name` binds, in first-binding order ([] when it is not defined)."""
+        fs = self.prog.fns.get(func_key(path, name))
+        if fs is None:
+            return []
+        out = []
+        for n in fs.local_vars:
+            out.append(n)
+        return out
+
+
 def _ret_var(prog: Program, fs: FnSummary) -> _sty.STy:
     return prog.vars[fs.ret]
 

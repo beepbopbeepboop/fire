@@ -1499,5 +1499,166 @@ def main():
     return 0 if result.wasSuccessful() else 1
 
 
+class _FakeGen:
+    def _resolve_type(self, name):
+        return name + ' *'
+
+
+class SolvedParameters(unittest.TestCase):
+    """S4: the solver answers every unannotated parameter from call-site and default flows."""
+
+    def _sol(self, files):
+        return _solve(files)
+
+    def test_call_site_types_reach_parameters(self):
+        sol = self._sol({'main': 'def f(a, b, c):\n    return a\nf("x", 1, [1.5])\n'})
+        p = '/t/main.py'
+        self.assertEqual([sol.param_sty(p, 'f', i).key for i in range(3)], ['str', 'int', 'list[float]'])
+        g = _FakeGen()
+        self.assertEqual([sol.param_ctype(g, p, 'f', i) for i in range(3)],
+                         ['char *', 'int64_t', 'MojoList *'])
+
+    def test_call_sites_in_another_module_join(self):
+        sol = self._sol({'main': 'import b\ndef f(a):\n    return a\nf(1)\nb.go()\n',
+                         'b': 'import main\ndef go():\n    main.f(2.5)\n'})
+        self.assertEqual(sol.param_sty('/t/main.py', 'f', 0).key, 'float')   # int joined with float
+
+    def test_unlike_kinds_are_the_boxed_word(self):
+        sol = self._sol({'main': 'def f(a):\n    return a\nf("x")\nf([1])\n'})
+        self.assertEqual(sol.param_sty('/t/main.py', 'f', 0).key, 'dyn')
+        self.assertEqual(sol.param_ctype(_FakeGen(), '/t/main.py', 'f', 0), 'int64_t')
+
+    def test_a_default_flows(self):
+        sol = self._sol({'main': 'def f(a, s="d"):\n    return s\nf(1)\n'})
+        self.assertEqual(sol.param_sty('/t/main.py', 'f', 1).key, 'str')
+
+    def test_no_evidence_is_no_claim(self):
+        sol = self._sol({'main': 'def f(a):\n    return a\n'})
+        self.assertIsNone(sol.param_sty('/t/main.py', 'f', 0))
+        self.assertEqual(sol.param_ctype(_FakeGen(), '/t/main.py', 'f', 0), '')
+
+    def test_only_none_is_no_claim(self):
+        sol = self._sol({'main': 'def f(a):\n    return 1\nf(None)\n'})
+        self.assertEqual(sol.param_sty('/t/main.py', 'f', 0).key, 'none')
+        self.assertEqual(sol.param_ctype(_FakeGen(), '/t/main.py', 'f', 0), '')
+
+    def test_declared_parameters_are_not_claimed(self):
+        sol = self._sol({'main': 'def f(a: int, *rest, **kw):\n    return a\nf(1, "x")\n'})
+        p = '/t/main.py'
+        for i in range(3):
+            self.assertFalse(sol.param_claimable(p, 'f', i))
+            self.assertIsNone(sol.param_sty(p, 'f', i))
+            self.assertEqual(sol.param_ctype(_FakeGen(), p, 'f', i), '')
+
+    def test_a_method_has_self_then_its_arguments(self):
+        src = ('class C:\n    def m(self, x):\n        return x\n'
+               'C().m("s")\n')
+        sol = self._sol({'main': src})
+        p = '/t/main.py'
+        self.assertEqual(sol.param_names(p, 'C.m'), ['self', 'x'])
+        self.assertEqual(sol.param_count(p, 'C.m'), 2)
+        self.assertEqual(sol.param_ctype(_FakeGen(), p, 'C.m', 0), 'C *')
+        self.assertEqual(sol.param_ctype(_FakeGen(), p, 'C.m', 1), 'char *')
+
+    def test_unknown_function_and_index(self):
+        sol = self._sol({'main': 'def f(a):\n    return a\n'})
+        self.assertEqual(sol.param_count('/t/main.py', 'nope'), -1)
+        self.assertEqual(sol.param_ctype(_FakeGen(), '/t/main.py', 'nope', 0), '')
+        self.assertEqual(sol.param_ctype(_FakeGen(), '/t/main.py', 'f', 5), '')
+
+    def test_solving_twice_gives_the_same_parameters(self):
+        files = {'main': 'def f(a, b):\n    return a\nf(1, "x")\nf(2.0, "y")\n'}
+        a, b = self._sol(files), self._sol(files)
+        self.assertEqual([t.key for t in a.prog.vars], [t.key for t in b.prog.vars])
+
+
+class SolvedFields(unittest.TestCase):
+    """S5: field types come from `ClassSummary.fields`."""
+
+    SRC = ('class Base:\n    def __init__(self, n):\n        self.n = n\n        self.name = "b"\n'
+           'class Kid(Base):\n    def __init__(self):\n        Base.__init__(self, 3)\n'
+           '        self.items = []\n        self.items.append(1.5)\n        self.nothing = None\n'
+           '        self.other = Base(1)\n'
+           'class Typed:\n    x: int\n    def __init__(self):\n        self.y = 2\n'
+           'Kid()\nTyped()\n')
+
+    def test_stores_decide_field_types(self):
+        sol = _solve({'main': self.SRC})
+        self.assertEqual(sol.field_sty('Kid', 'items').key, 'list[float]')
+        self.assertEqual(sol.field_sty('Kid', 'other').key, 'struct:Base')
+        g = _FakeGen()
+        self.assertEqual(sol.field_ctype(g, 'Kid', 'items'), 'MojoList *')
+        self.assertEqual(sol.field_ctype(g, 'Kid', 'other'), 'Base *')
+        self.assertEqual(sol.field_ctype(g, 'Typed', 'y'), 'int64_t')
+
+    def test_a_field_reaches_through_a_base(self):
+        sol = _solve({'main': self.SRC})
+        self.assertEqual(sol.field_sty('Kid', 'name').key, 'str')
+        self.assertEqual(sol.field_ctype(_FakeGen(), 'Kid', 'name'), 'char *')
+        self.assertEqual(sol.field_sty('Kid', 'n').key, 'int')   # Base.__init__(self, 3) and Base(1)
+
+    def test_only_none_is_no_claim_and_annotations_are_not_claimed(self):
+        sol = _solve({'main': self.SRC})
+        self.assertEqual(sol.field_sty('Kid', 'nothing').key, 'none')
+        self.assertEqual(sol.field_ctype(_FakeGen(), 'Kid', 'nothing'), '')
+        self.assertIsNone(sol.field_sty('Typed', 'x'))
+        self.assertEqual(sol.field_ctype(_FakeGen(), 'Typed', 'x'), '')
+
+    def test_unknown_class_or_field_and_ambiguous_class(self):
+        sol = _solve({'main': self.SRC})
+        self.assertIsNone(sol.field_sty('Nope', 'x'))
+        self.assertIsNone(sol.field_sty('Kid', 'nope'))
+        sol = _solve({'main': 'import b\nclass K:\n    def __init__(self):\n        self.v = 1\nb.mk()\n',
+                      'b': 'class K:\n    def __init__(self):\n        self.v = "s"\ndef mk():\n    return K()\n'})
+        self.assertIsNone(sol.field_sty('K', 'v'))
+
+    def test_field_names_in_declaration_order(self):
+        sol = _solve({'main': self.SRC})
+        self.assertEqual(sol.field_names('Kid'), ['items', 'nothing', 'other'])
+        self.assertEqual(sol.field_names('Nope'), [])
+
+
+class SolvedLocals(unittest.TestCase):
+    """S6: `local_sty(fn, name)` answers a local from the flows that reach it."""
+
+    SRC = ('def f(p):\n    a = 1\n    s = "x" + p\n    xs = [a, 2]\n    d = {"k": 1.5}\n'
+           '    for i in xs:\n        a = i\n    m = None\n    m = s\n    mixed = 1\n    mixed = "s"\n'
+           '    t: float = 1\n    return a\nf("y")\n'
+           'class C:\n    def go(self):\n        loc = self\n        return loc\nC().go()\n')
+
+    def test_scalar_and_container_locals(self):
+        sol = _solve({'main': self.SRC})
+        p = '/t/main.py'
+        self.assertEqual(sol.local_sty(p, 'f', 'a').key, 'int')
+        self.assertEqual(sol.local_sty(p, 'f', 's').key, 'str')
+        self.assertEqual(sol.local_sty(p, 'f', 'xs').key, 'list[int]')
+        self.assertEqual(sol.local_sty(p, 'f', 'd').key, 'dict[str, float]')
+        self.assertEqual(sol.local_sty(p, 'f', 'i').key, 'int')
+        self.assertEqual(sol.local_sty(p, 'f', 'm').key, 'str')        # none joined with a pointer
+        self.assertEqual(sol.local_sty(p, 'f', 'mixed').key, 'dyn')    # only dyn stays boxed
+        g = _FakeGen()
+        self.assertEqual(sol.local_ctype(g, p, 'f', 'a'), 'int64_t')
+        self.assertEqual(sol.local_ctype(g, p, 'f', 'd'), 'MojoDict *')
+        self.assertEqual(sol.local_ctype(g, p, 'f', 'mixed'), 'int64_t')
+
+    def test_an_annotated_local_answers_its_annotation(self):
+        sol = _solve({'main': self.SRC})
+        self.assertEqual(sol.local_sty('/t/main.py', 'f', 't').key, 'float')
+
+    def test_parameters_are_not_locals(self):
+        sol = _solve({'main': self.SRC})
+        self.assertIsNone(sol.local_sty('/t/main.py', 'f', 'p'))
+        self.assertEqual(sol.local_names('/t/main.py', 'f'),
+                         ['a', 's', 'xs', 'd', 'i', 'm', 'mixed', 't'])
+
+    def test_a_method_local_and_unknowns(self):
+        sol = _solve({'main': self.SRC})
+        p = '/t/main.py'
+        self.assertEqual(sol.local_ctype(_FakeGen(), p, 'C.go', 'loc'), 'C *')
+        self.assertIsNone(sol.local_sty(p, 'nope', 'x'))
+        self.assertIsNone(sol.local_sty(p, 'f', 'nope'))
+        self.assertEqual(sol.local_ctype(_FakeGen(), p, 'f', 'nope'), '')
+
+
 if __name__ == '__main__':
     sys.exit(main())
