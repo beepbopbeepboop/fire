@@ -63,5 +63,39 @@ for _f in _PART12_2:
     _sites = exec_budget.wall_timeout_sites(exec_budget._parse_file(os.path.join(_HERE, _f)))
     assert not _sites, f'{_f} still bounds a run by a wall clock: {_sites}'
 print('PASS budget_regression_pin part12-part2')
+
+# GATE run-budget part23-part7: test_gimple_runner.py's eleven run sites go
+# through exec_budget.run_captured (via `_run_bounded`). Its census is the same
+# `--check`; before the conversion it exited 1 naming all 11 sites.
+_PART23_P7 = ['test_gimple_runner.py']
+_p = subprocess.run([sys.executable, os.path.join(_HERE, 'exec_budget.py'),
+                     '--check', *_PART23_P7], cwd=_HERE, capture_output=True,
+                    text=True)
+assert _p.returncode == 0, 'exec_budget --check regressed:\n' + _p.stdout + _p.stderr
+
+# ...and `_run_bounded` keeps the two kinds of kill apart: a CPU-budget kill is
+# a wedge in the image and must stay a BudgetExceeded (a FAIL), while a wall
+# backstop kill is machine load and must surface as TimeoutExpired (the file's
+# TIMEOUT class). Swapping them would file a real wedge as infra noise.
+from exec_budget import BudgetExceeded
+import subprocess as _sp
+from test_gimple_runner import _run_bounded
+_spin = [sys.executable, '-c', 'while True: pass']
+_sleep = [sys.executable, '-c', 'import time; time.sleep(30)']
+try:
+    _run_bounded(_spin, cpu_s=1)
+except BudgetExceeded as _e:
+    assert _e.kind == 'cpu', _e.kind
+else:
+    raise AssertionError('a spinning child was not CPU-killed')
+try:
+    _run_bounded(_sleep, cpu_s=1, wall_s=0.5)
+except _sp.TimeoutExpired:
+    pass
+else:
+    raise AssertionError('a sleeping child was not wall-killed as a TIMEOUT')
+_ok = _run_bounded([sys.executable, '-c', 'print(7)'], text=False)
+assert _ok.returncode == 0 and _ok.stdout == b'7\n', _ok
 print('PASS budget_regression_pin')
 print('PASS budget_regression_pin part23-part4')
+print('PASS budget_regression_pin part23-part7')

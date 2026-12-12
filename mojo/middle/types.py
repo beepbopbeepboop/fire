@@ -770,15 +770,6 @@ class TypeLattice:
         return _elem_name(t) == '__fp16'
 
     @classmethod
-    def is_bf16(cls, t: str) -> bool:
-        """`t` is exactly `__bf16`, the bfloat16 C spelling. A sibling width
-        of `__fp16` with its own runtime converter (`is_narrow_float` is the
-        pair question, this is the one-spelling question)."""
-        if not t:
-            return False
-        return _elem_name(t) == '__bf16'
-
-    @classmethod
     def is_narrow_float(cls, t: str) -> bool:
         """`t` is one of the narrow float C spellings, `__bf16` or `__fp16`.
         They have no libm entry of their own, so a call on one is made at

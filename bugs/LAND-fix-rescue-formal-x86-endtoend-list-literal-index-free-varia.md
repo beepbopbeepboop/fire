@@ -1,9 +1,9 @@
-# Land: should finished branch bug-land-gate-run-wall-budget-still-load-5 land?
+# Land: should finished branch fix-rescue-formal-x86-endtoend-list-literal-index-free-varia land?
 
-**Branch:** `work/bug-land-gate-run-wall-budget-still-load-5` (task `bug-land-gate-run-wall-budget-still-load-5`; its tip is also saved as `refs/archive/work/bug-land-gate-run-wall-budget-still-load-5`, so dropping it loses nothing).
-**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 28 behind it; task started 2026-12-11 20:02:32
-**Original work:** Fix the bug in bugs/LAND-gate-run-wall-budget-still-load-4.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or r
-**Original claims:** bug:LAND-gate-run-wall-budget-still-load-4
+**Branch:** `work/fix-rescue-formal-x86-endtoend-list-literal-index-free-varia` (task `fix-rescue-formal-x86-endtoend-list-literal-index-free-varia`; its tip is also saved as `refs/archive/work/fix-rescue-formal-x86-endtoend-list-literal-index-free-varia`, so dropping it loses nothing).
+**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 880 behind it; task started 2026-12-11 20:03:07
+**Original work:** You are RESCUING work a dead attempt left behind: branch work/bug-mid-formal-x86-endtoend-list-literal carries 1 commit(s) master does not (its worktree was /Users/mrs/net/chatgpt/claude/work-9874). I
+**Original claims:** bug:FORMAL_x86_endtoend_list_literal_index_free_variables-part1
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,5 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-11 20:56:27: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 28 behind it; task started 2026-12-11 20:02:32)
-  Branch: work/bug-land-gate-run-wall-budget-still-load-5
-  Conflicting files: test_budget_regression_pin.py
+- 2026-12-11 20:04:02: worker says nothing, not DONE, and no bug doc is left to continue it on (last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 880 behind it; task started 2026-12-11 20:03:07)
+  Branch: work/fix-rescue-formal-x86-endtoend-list-literal-index-free-varia

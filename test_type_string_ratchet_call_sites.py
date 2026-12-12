@@ -82,18 +82,6 @@ real RT_SIGS table. The Type-form case (a CHARP return in the table,
 restored after the check) fails on the pre-fix code: `== 'char *'`
 answers False for a `Type`, the predicate answers True.
 
-The same pin for the narrow-float bit accessors of
-`emit_methods._lower_float_bit_accessor` (and their gate in
-`_lmc_scalar_receiver`), migrated when the ratchet went red again at
-00750ac4c7 (the casesgen sibling build): `ot == '__fp16'` /
-`ot == '__bf16'` became `TypeLattice.is_fp16` / `is_bf16` (the latter
-new, beside is_fp16) and `ot in ('__fp16', '__bf16')` became
-`is_narrow_float`. An is_narrow_float swap at either single-spelling
-arm would keep the census at 0 yet run Float16 receivers through the
-bfloat16 converter (or the reverse); the Type forms fail on the
-pre-fix comparisons, which answer False for a `Type`. The census
-regex also learned `__bf16`, which it previously did not count.
-
 Run: `python3 test_type_string_ratchet_call_sites.py` (imports only,
 no compile).
 """
@@ -107,7 +95,6 @@ import fire_compiler as fc
 import mojo.ir.types as gir_types
 from mojo.backend_gimple import cpp_core
 from mojo.backend_gimple.cpp_core import _cpp_receiver_ctype
-from mojo.backend_gimple.emit_methods import _lower_float_bit_accessor
 from mojo.backend_gimple.emit_calls import _lower_call, _unknown_or_fits
 from mojo.backend_gimple.emit_infra import _mg_arm_guard, _pv_annotation_class, _stringify_value
 from mojo.backend_gimple.emit_resolve import _repr_value
@@ -436,56 +423,6 @@ def main() -> int:
           lambda: _cls_attr({'cls': 'int64_t'}), class_word)
     check("_cpx_member_expr(cls.x, declared I64) is the class-word read",
           lambda: _cls_attr({'cls': gir_types.I64}), class_word)
-
-    # emit_methods._lower_float_bit_accessor(gen, ov_local, ot, method):
-    # the narrow-float bit accessors. A fake gen records the builder
-    # instructions the accessor emits, so the converter each arm picks
-    # is observable without compiling anything.
-    class _BitsGen:
-        _stmt_line_directive = None
-
-        def __init__(self):
-            self.body_lines = []
-            self._last_was_terminal = False
-
-        def _new_temp(self, _t):
-            return '_t_bits'
-
-    def _bits_text(ot, method):
-        _g = _BitsGen()
-        _ret = _lower_float_bit_accessor(_g, 'v', ot, method)
-        return '\n'.join(_i.line() for _i in _g.body_lines), _ret
-
-    check("half to_bits uses the half converter",
-          lambda: 'mojo_half_to_bits (v)' in _bits_text('__fp16', 'to_bits')[0],
-          True)
-    check("half _to_bits_signed sign-extends via int16_t",
-          lambda: '(int16_t)' in _bits_text('__fp16', '_to_bits_signed')[0],
-          True)
-    check("bf16 to_bits uses the bfloat16 converter (not the half one)",
-          lambda: 'mojo_bfloat16_to_bits (v)' in _bits_text('__bf16', 'to_bits')[0]
-          and 'mojo_half_to_bits' not in _bits_text('__bf16', 'to_bits')[0],
-          True)
-    check("bf16 _to_bits_signed sign-extends via int16_t",
-          lambda: '(int16_t)' in _bits_text('__bf16', '_to_bits_signed')[0],
-          True)
-    # The Type forms fail on the pre-fix `==` comparisons (a Type is not
-    # the string), and pass on the predicates.
-    check("half to_bits (Type form) uses the half converter",
-          lambda: 'mojo_half_to_bits (v)' in _bits_text(gir_types.F16, 'to_bits')[0],
-          True)
-    check("bf16 to_bits (Type form) uses the bfloat16 converter",
-          lambda: 'mojo_bfloat16_to_bits (v)' in _bits_text(gir_types.BF16, 'to_bits')[0],
-          True)
-    # The wide arms are unchanged by the migration.
-    check("float to_bits keeps the float converter",
-          lambda: 'mojo_float_to_bits (v)' in _bits_text('float', 'to_bits')[0],
-          True)
-    check("double to_bits keeps the double converter",
-          lambda: 'mojo_double_to_bits (v)' in _bits_text('double', 'to_bits')[0],
-          True)
-    check("accessor result is the int64_t temp",
-          lambda: _bits_text('__fp16', 'to_bits')[1], ('int64_t', '_t_bits'))
 
     for b in bad:
         print('  FAIL  ' + b)

@@ -228,18 +228,3 @@ once under the integrator's memory budget, record the goal, then write the
 per-fact bound lemmas and the bitvector unfolding of `arm64_adds_flags` for
 guard 36 as a candidate in `_emit_dead_arm`. Judge it only by
 `TestBridgeTypechecks` (no kernel `excessive memory`, guards 24–36 closed).
-
-### Status 2026-12-11 (fifth round): duplicate doc removed
-
-A top-level duplicate doc filed the
-same failure (same `seq2_cont_2` `hguard_8` site, same test) and was deleted as
-a duplicate of this doc. Verified at HEAD (`ProofLib` restored via
-`python3 tools/suite.py -j1 prooflib`, then
-`python3 tools/memslot.py --gb 8 --label seq2 -- python3 test_formal_eval_eq_mojo_bridge.py -v TestTheNestedMergeWalkTypechecks`):
-both tests OK, peak 4.1 GB, 96 s. The seq2 half of this doc is closed; the
-open part is still `bigbody` guards 24-36 as described above. Carried over
-from the deleted duplicate (reviewer, 2026-12-11):
-`TestTheNestedMergeWalkTypechecks` is still not registered in
-`tools/suite.py` (no `eval_eq_mojo_bridge` / `NestedMergeWalk` entry), so
-registering it — or marking it `expect=` pointing at this doc — remains part
-of closing this doc.

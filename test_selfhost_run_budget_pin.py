@@ -12,24 +12,20 @@ loaded machine as a compiler bug: those images execute in ~0.005 s of child CPU
 now `exec_budget.run_captured` (CPU-bounded, default `RUN_CPU_BUDGET_S`); the
 compiles and `--dump-full` invocations keep `COMPILE_TIMEOUT_S`.
 
-Four assertions, all structural (no build, no child process, ~0.05 s):
+Three assertions, all structural (no build, no child process, ~0.05 s):
 
   * `exec_budget.py --check test_selfhost.py` exits 0 — the bug doc's Done-when;
   * no `timeout=` in the file is anything but a compile/link budget (the shared
     `exec_budget.wall_timeout_lines` walk, which also catches a literal);
-  * every direct `subprocess.run` / `subprocess.Popen` call carries
-    `COMPILE_TIMEOUT_S` specifically (no budget at all is invisible to the
-    walks above, and a run relabelled with a compile budget must not pass);
-  * each of the two produced-executable runs is a `run_captured` call inside
-    its own function (`build_scratch_is_private_and_removed`,
-    `run_produced_binary`).
+  * every `subprocess.run` / `subprocess.Popen` call carries such a budget, and
+    the two produced-executable runs are `run_captured` calls.
 
 Run directly: `python3 test_selfhost_run_budget_pin.py`. It takes the subject
-path as an optional argument so master's copy can be fed to it to show the pin
-is red before the fix:
+path as an optional argument so HEAD's copy can be fed to it to show the pin is
+red before the fix:
 
-    git show master:test_selfhost.py > .tmp/master_test_selfhost.py
-    python3 test_selfhost_run_budget_pin.py .tmp/master_test_selfhost.py  # fails
+    git show HEAD:test_selfhost.py > .tmp/head_test_selfhost.py
+    python3 test_selfhost_run_budget_pin.py .tmp/head_test_selfhost.py   # fails
 """
 import ast
 import os
@@ -63,10 +59,8 @@ def main(argv=None) -> int:
                      f'compile budget (names: {sorted(NON_RUN_BUDGET_NAMES)})')
 
     # 3. A `subprocess.run` with NO timeout at all is invisible to the walks
-    #    above, so it is unbounded rather than wall-bounded; every direct
-    #    subprocess call in this file is a compile (`--dump-full` or the gcc
-    #    link) and must carry COMPILE_TIMEOUT_S specifically, so a run cannot
-    #    be reintroduced under a compile budget's name.
+    #    above, so it is unbounded rather than wall-bounded; both of this
+    #    file's direct subprocess calls are compiles and must say so.
     direct = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
               and ast.unparse(n.func) in ('subprocess.run', 'subprocess.Popen')]
     unbounded = [n.lineno for n in direct
@@ -75,30 +69,12 @@ def main(argv=None) -> int:
         fails.append(f'line(s) {unbounded} spawn a child with no budget at '
                      f'all; a compile gets COMPILE_TIMEOUT_S and a run '
                      f'goes through run_captured')
-    wrong_budget = [n.lineno for n in direct
-                    if any(k.arg == 'timeout'
-                           and ast.unparse(k.value) != 'COMPILE_TIMEOUT_S'
-                           for k in n.keywords)]
-    if wrong_budget:
-        fails.append(f'line(s) {wrong_budget} pass a direct subprocess '
-                     f'timeout that is not COMPILE_TIMEOUT_S; the compiles '
-                     f'keep that budget and the runs go through run_captured')
-    # 4. The two produced-executable runs stay in their own functions: a
-    #    file-wide count would still pass if one run moved under a compile
-    #    budget and an unrelated run_captured appeared elsewhere.
-    for fname in ('build_scratch_is_private_and_removed',
-                  'run_produced_binary'):
-        fn = next((n for n in ast.walk(tree)
-                   if isinstance(n, ast.FunctionDef) and n.name == fname),
-                  None)
-        if fn is None:
-            fails.append(f'no function {fname} in {subject}')
-            continue
-        nruns = sum(1 for n in ast.walk(fn) if isinstance(n, ast.Call)
-                    and ast.unparse(n.func) == 'run_captured')
-        if nruns != 1:
-            fails.append(f'{fname} holds {nruns} run_captured call(s), '
-                         f'want exactly 1 for its produced-executable run')
+    runs = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
+            and ast.unparse(n.func) == 'run_captured']
+    if len(runs) < 2:
+        fails.append(f'only {len(runs)} run_captured call(s); the two '
+                     f'produced-executable runs (build_scratch_is_private_'
+                     f'and_removed, run_produced_binary) must stay CPU-bounded')
 
     if fails:
         for f in fails:

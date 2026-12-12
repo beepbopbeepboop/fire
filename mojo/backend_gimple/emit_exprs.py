@@ -5248,16 +5248,7 @@ def _lower_binary(gen, node: gimple_ctypes.BinaryOp) -> tuple[str, str]:
     if node.op in ('+', '-', '*', '//', '%', '**'):
         _folded = _const_int_fold_text(gen, node)
         if _folded != '':
-            # INT64_MIN must not be spelled with its decimal magnitude:
-            # `-9223372036854775808LL` is an UNSIGNED constant in C (gcc:
-            # "integer constant is so large that it is unsigned"), which
-            # silently flips comparisons against it. Same spelling as
-            # fire_compiler._signed_int64_c_literal's INT64_MIN arm; the
-            # folded text is range-checked int64, so this is the only
-            # magnitude that needs it.
-            _lit = ('(-0x7FFFFFFFFFFFFFFFLL - 1)'
-                    if _folded == '-9223372036854775808' else f'{_folded}LL')
-            _ft = gen._new_val('int64_t', _lit)
+            _ft = gen._new_val('int64_t', f"{_folded}LL")
             gen._word_mark_int_word(_ft)
             # NOTE: deliberately NOT recorded in `_fw_temps` — a folded
             # constant is a value, not a contract (see `_fw_evidenced_operand`'s

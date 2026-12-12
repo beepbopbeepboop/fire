@@ -1,9 +1,9 @@
-# Land: should finished branch fix-gate-formal-receiver-spelling land?
+# Land: should finished branch bug-formal-eval-eq-mojo-bridge-red-on-he-8 land?
 
-**Branch:** `work/fix-gate-formal-receiver-spelling` (task `fix-gate-formal-receiver-spelling`; its tip is also saved as `refs/archive/work/fix-gate-formal-receiver-spelling`, so dropping it loses nothing).
-**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 15 behind it; task started 2026-12-11 21:04:55
-**Original work:** The full gate (6ecdfabe) is red on master in job `formal-receiver-spelling`. Last working commit: 02ba526ceb. First not working: a1fcbd1a1f. Read the failing output in /Users/mrs/net/chatgpt/claude/wo
-**Original claims:** gate:formal-receiver-spelling
+**Branch:** `work/bug-formal-eval-eq-mojo-bridge-red-on-he-8` (task `bug-formal-eval-eq-mojo-bridge-red-on-he-8`; its tip is also saved as `refs/archive/work/bug-formal-eval-eq-mojo-bridge-red-on-he-8`, so dropping it loses nothing).
+**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 176 behind it; task started 2026-12-11 19:13:19
+**Original work:** An earlier attempt left 1 commit(s) on branch work/bug-formal-eval-eq-mojo-bridge-red-on-he-4, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. Fix the bug in bugs
+**Original claims:** bug:FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3-part2
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,9 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-11 21:41:18: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 15 behind it; task started 2026-12-11 21:04:55)
-  Branch: work/fix-gate-formal-receiver-spelling
-  Conflicting files: mojo/backend_gimple/emit_methods.py
-- 2026-12-11 22:02:01: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 1 behind it; task started 2026-12-11 21:50:01)
-  Branch: work/bug-land-formal-receiver-spelling
-  Conflicting files: runtime/fire_runtime.c, runtime/fire_runtime.h
+- 2026-12-11 20:06:12: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 176 behind it; task started 2026-12-11 19:13:19)
+  Branch: work/bug-formal-eval-eq-mojo-bridge-red-on-he-8
+  Conflicting files: test_formal_eval_eq_mojo_bridge.py
