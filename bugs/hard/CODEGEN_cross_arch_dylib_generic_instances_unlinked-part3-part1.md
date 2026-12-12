@@ -1,4 +1,4 @@
-SPLIT: CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3-part1-part1
+SPLIT: the foreign-arch link-line check that needs no foreign toolchain (test case 2d in test_dylib_generic_instances.py) has landed; what remains open is the end-to-end case 2c, below.
 
 # CODEGEN: remove the host-only gate on generic-instance objects in build_stdlib_dylib (cross-arch dylib part3, part1)
 
@@ -104,3 +104,18 @@ GCC-family driver that targets x86_64 (for example a MacPorts/Homebrew gcc built
 with the x86 backend), run the same command and require `PASS 2c: ...` (not
 SKIP). If 2c's link fails, do not re-add the gate; run `nm -g -A -m` on each
 object in `inst_objs` to find which are host-built.
+
+### 2026-12-11 (round 3): case 2d landed, 2c still open
+
+Case 2d (`test_dylib_generic_instances.py`) covers the removed gate's decision
+without a foreign toolchain: `build(..., arch=<foreign>)` with the foreign driver
+probe replaced by the host driver, the arch check no-op'd, and the final link
+stubbed. It asserts the caller's foreign-arch instance object (the one whose
+`nm -gU` defines the instance symbol) is on the captured `_dylink` argv, and that
+the argv carries `arch_flags(<foreign>)`. Runs on every Darwin host; PASS on this
+host. The stub suppresses only the final dylib CAS publish, so no placeholder can
+reach the shared link-key cache.
+
+Still open: case 2c, the end-to-end foreign link with a real x86_64-capable GCC.
+It still SKIPs on this host (see round 2). Next step unchanged: run it on a
+machine with such a driver and require `PASS 2c`.
