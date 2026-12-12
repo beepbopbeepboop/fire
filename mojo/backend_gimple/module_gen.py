@@ -1132,14 +1132,18 @@ def _text_eq(x: str, y: str) -> bool:
     return False
 
 
-def _kind_seen(kinds: list, k: str) -> bool:
+def _kind_seen(kinds: list[str], k: str) -> bool:
+    """Is the text `k` in `kinds`? `kinds` is `list[str]` on purpose: untyped, the compiled
+    compiler read each slot as a boxed int (`mojo_box_int` of the raw `char *`), so
+    `_as_str` handed `_text_eq` a BOX pointer, the test was never true, and `strcmp` read
+    the box's bytes -- a heap-layout-dependent crash in `_returns_kinds_valued`."""
     for _i in range(len(kinds)):
         if _text_eq(_as_str(kinds[_i]), k):
             return True
     return False
 
 
-def _kind_add(kinds: list, k: str) -> None:
+def _kind_add(kinds: list[str], k: str) -> None:
     if not _kind_seen(kinds, k):
         kinds.append(k)
 
@@ -1204,7 +1208,7 @@ wrong-static-answer failure the whole table exists to avoid.
     `_lower_list_literal`'s: a tuple literal is a list literal that prints
     with parentheses, and its per-slot kinds are recorded the same way."""
     if isinstance(node, (gimple_ctypes.ListExpr, gimple_ctypes.TupleExpr)):
-        _kinds: list = []
+        _kinds: list[str] = []
         _saw_typed = False
         for _el in (node.elements or []):
             if isinstance(_el, gimple_ctypes.UnaryOp) and _el.op == '*':

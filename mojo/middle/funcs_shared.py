@@ -3609,6 +3609,22 @@ def _parser_node_class_names() -> dict:
     _PARSER_NODE_CLASSES['names'] = _names
     return _names
 
+def _is_parser_dataclass_name(name: str) -> bool:
+    """Is `name` one of the `@dataclass` node classes `gimple_ctypes` binds?
+
+    The by-name form of `isinstance(getattr(gimple_ctypes, name, None), type) and
+    dataclasses.is_dataclass(...)`, which the self-hosted compiler answers False for
+    EVERY name (its module getattr has no class to hand back), so `_infer_param_types`'
+    struct-evidence match kept all 58 AST layouts and `lambda it: it.name` (a field
+    every node has) matched no single struct (funcs/13). `Parser` and `TypeLattice`
+    are bound there too but are not dataclasses."""
+    if name == 'Parser':
+        return False
+    if name == 'TypeLattice':
+        return False
+    return name in _parser_node_class_names()
+
+
 # --- dependency _ris_base (from gimple_gen_funcs.py) ---
 def _ris_base(ann) -> str:
     """Hoisted out of `_register_imported_structs` — see `_ris_collect`'s

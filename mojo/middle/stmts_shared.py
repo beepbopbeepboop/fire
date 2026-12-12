@@ -567,6 +567,14 @@ def _handler_exc_name(gen, h) -> str:
         return h.exc_type
     return None
 
+def _handler_name_text(x) -> str:
+    """`x` (an `ExceptHandler.name`) as text, '' for an absent name. The `isinstance`
+    is the only None test that holds on the compiled path (see `_handler_bind_name`)."""
+    if isinstance(x, str):
+        return x
+    return ''
+
+
 def _handler_bind_name(gen, h) -> str:
     """The real local variable name this handler's body should bind the
     caught exception to, or '' if it doesn't bind one at all. Usually
@@ -578,8 +586,13 @@ def _handler_bind_name(gen, h) -> str:
     `h.name` is empty but `h.exc_type` is a string _handler_exc_name
     does NOT recognize as a real exception type, THAT string is the
     intended bind name instead."""
-    if h.name:
-        return h.name
+    # `_handler_name_text`, not `if h.name:`: a nameless handler stores None in the
+    # `str` field, which the self-hosted compiler holds as the None BOX behind a
+    # non-null `char *` -- truthy, so every nameless handler took the named-binding
+    # branch and lost its `mojo_exc_free` (flow/14, 15, 18, funcs/20, min/try_except).
+    _nm: str = _handler_name_text(h.name)
+    if _nm:
+        return _nm
     if isinstance(h.exc_type, str) and gen._handler_exc_name(h) is None:
         return h.exc_type
     # '' (not None): `-> str` returning None self-hosts as a non-null garbage

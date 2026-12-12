@@ -401,6 +401,13 @@ def _has_bytes_destination_param_slice(nodes: list, param_name: str,
     return False
 
 
+def _is_parser_dataclass_struct(name: str) -> bool:
+    """`funcs_shared._is_parser_dataclass_name`, imported at the use site: funcs_shared
+    imports this tier at its own top level, so a module-level import here is a cycle."""
+    import mojo.middle.funcs_shared as _fs
+    return _fs._is_parser_dataclass_name(name)
+
+
 def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
                        owner_struct: str | None = None) -> dict[str, str]:
     """Infer parameter types from member accesses and function calls in function body.
@@ -1842,9 +1849,7 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
                             # that very struct (the self-host case, where the
                             # AST nodes ARE the program).
                             _sn_s = _as_str(sname)
-                            _sn_cls = getattr(gimple_ctypes, _sn_s, None)
-                            if (isinstance(_sn_cls, type)
-                                    and gimple_ctypes.dataclasses.is_dataclass(_sn_cls)
+                            if (_is_parser_dataclass_struct(_sn_s)
                                     and _sn_s not in getattr(gen, '_local_struct_names', ())):
                                 continue
                             matches.append(_sn_s)

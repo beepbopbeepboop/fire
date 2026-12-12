@@ -99,6 +99,24 @@ def arg_needs_repr_cast(param: str, declared: str) -> bool:
     return _SCALAR_BITS[param] != _SCALAR_BITS[declared]
 
 
+def bool_into_int_needs_cast(want: str, declared: str) -> bool:
+    """Is a variable declared `declared` (a `_Bool`) an operand of arithmetic
+    whose result type is `want` (an integer scalar), so that it needs its own
+    widening cast?  The class-string form of
+    `TypeLattice.is_c_int(class(want)) and is_cpp_bool(class(declared))`, which
+    answered False in the self-hosted compiler (`is_cpp_bool` reaches
+    `Type.is_cpp_bool` through an untyped receiver) and dropped the
+    `(int)_t` casts of `(a == b) + c`.  Membership + indexed read, not `.get`:
+    a miss there is a truthy box in the compiled compiler."""
+    if want not in _SCALAR_CLASS:
+        return False
+    if declared not in _SCALAR_CLASS:
+        return False
+    wc: str = _SCALAR_CLASS[want]
+    dc: str = _SCALAR_CLASS[declared]
+    return wc == _CLASS_INT and dc == _CLASS_BOOL
+
+
 def arg_needs_word_cast(param: str, declared: str) -> bool:
     """Is this a pointer parameter handed a variable DECLARED `int64_t` (a
     pointer travelling as a word), or an `int64_t` parameter handed a declared
