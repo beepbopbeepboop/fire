@@ -1,4 +1,6 @@
-SPLIT: CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3-part1-part1, CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3-part1-part2
+SPLIT: CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3-part1-part2
+(The other half, the emitted-C clang compatibility that part 2 builds on, landed
+as `a9334fe05` and its doc left the queue with that fix.)
 
 # CODEGEN: remove the host-only gate on generic-instance objects in build_stdlib_dylib (cross-arch dylib part3, part1)
 

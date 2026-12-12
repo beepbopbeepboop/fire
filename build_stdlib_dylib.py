@@ -535,6 +535,37 @@ def stdlib_modules() -> list:
 _OBJ_FLAGS = ('-fgimple', '-fPIC', '-D__MOJO_STDLIB_MODE__', f'-I{RUNTIME}')
 
 
+def clang_module_flags(arch: str = '') -> tuple:
+    """The flags that compile one emitted module's C with Apple clang.
+
+    clang is the only driver on this host that targets a FOREIGN Darwin arch,
+    and it needs a different flag set from `_OBJ_FLAGS` in three ways:
+
+    * no `-fgimple` — clang rejects it as an unknown argument, and
+      `-D__GIMPLE=` erases the tag instead. Nothing in the tree branches on
+      the tag (`grep -rn 'ifdef __GIMPLE'` is empty) and the tagged bodies
+      (`_alloc_*`) are plain C once it is gone.
+    * `-std=gnu17` — LOAD-BEARING, not cosmetic. The emitted C spells each
+      bare-variadic declaration/definition `#if defined(__clang__)`/`#else`
+      (clang rejects `(...)`), and the `()` spelling this selects is the
+      *unprototyped* declaration of C17 and earlier. Under C23 `()` means ZERO
+      parameters, so the calls those declarations exist for would fail. Pinning
+      the standard keeps a future clang from changing what the clang branch
+      means; see `module_gen.dual_spell_variadic_decls`.
+    * the emitted C must spell each bare-variadic declaration with that
+      `#if defined(__clang__)`/`#else` block, which
+      `module_gen.dual_spell_variadic_decls` does for every module; nothing
+      here asks clang to accept the gcc spelling.
+
+    `arch` is the target to build for (`None`/`''` = the host); `arch_flags`
+    supplies the `-arch` pair. ONE definition, because the foreign module
+    driver seam and `test_foreign_module_c_clang.py` must agree byte for byte
+    on what "compile with clang" means.
+    """
+    return (('-std=gnu17', '-fPIC', '-D__MOJO_STDLIB_MODE__', '-D__GIMPLE=',
+             f'-I{RUNTIME}') + arch_flags(arch))
+
+
 class _DylibGeneratedCppError(RuntimeError):
     """`compile_module_to_c` produced a C++20 coroutine translation unit it has
     no way to hand to the dylib link. Named so a caller that DOES know how to

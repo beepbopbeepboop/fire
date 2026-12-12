@@ -1,7 +1,9 @@
 # CODEGEN: a foreign-arch dylib build must define its generic-instance objects end-to-end — case 2c PASSes on this host
 
 Part 2 of the replan of bugs/hard/CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3-part1.md (see its SPLIT line).
-Depends on part 1 (`...-part3-part1-part1`, the emitted-C clang compatibility) and on
+Depends on part 1 (`a9334fe05`, the emitted-C clang compatibility: every module's C
+now spells its bare-variadic declarations/definitions for both gcc and clang, and
+`build_stdlib_dylib.clang_module_flags(arch)` is the one clang flag set) and on
 the runtime fp16-parameter fix (`dbf65dd72`, `mojo_fp16_param_t`: the runtime header
 must compile under clang x86_64 — every module C includes it, and `build()` compiles
 the runtime units for the TARGET arch).
