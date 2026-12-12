@@ -2873,6 +2873,17 @@ int64_t mojo_float_to_bits(float v) {
     return (int64_t)w;
 }
 
+/* The 16-bit pattern of a narrow float. Both `__fp16` (as `_Float16`, GCC >= 12)
+ * and `__bf16` are two bytes, so the low half of the word is the whole value. */
+static int64_t mojo_narrow_float_bits16(const void *p) {
+    uint16_t w;
+    memcpy(&w, p, sizeof(w));
+    return (int64_t)w;
+}
+
+int64_t mojo_half_to_bits(__fp16 v) { return mojo_narrow_float_bits16(&v); }
+int64_t mojo_bfloat16_to_bits(__bf16 v) { return mojo_narrow_float_bits16(&v); }
+
 /* The box read as a double. A value that is NOT a box — or a box of a kind
  * that is not a double's — comes back as its own numeric value, not 0: the
  * codegen marks a whole READ SITE as possibly boxed (the runtime decides per

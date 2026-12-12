@@ -2296,9 +2296,20 @@ def _lower_float_bit_accessor(gen, ov_local, ot, method):
     result is an integer and `(x.to_bits() & mask).eq(...)` is an integer
     expression. For a 32-bit float `_to_bits_signed` is the SIGNED reading of
     the 32-bit pattern (sign-extended); `to_bits` is the unsigned one
-    (zero-extended). A double's 64-bit pattern is the same word either way."""
+    (zero-extended). A double's 64-bit pattern is the same word either way.
+
+    The narrow scalars (`__fp16` = Float16, `__bf16` = BFloat16) are the same
+    shape at 16 bits: `_to_bits_signed` sign-extends from the 16-bit pattern."""
     if gimple_ctypes.TypeLattice.is_double(ot):
         bits = f'mojo_double_to_bits ({ov_local})'
+    elif ot == '__fp16':
+        bits = f'mojo_half_to_bits ({ov_local})'
+        if method == '_to_bits_signed':
+            bits = f'(int64_t)(int16_t)({bits})'
+    elif ot == '__bf16':
+        bits = f'mojo_bfloat16_to_bits ({ov_local})'
+        if method == '_to_bits_signed':
+            bits = f'(int64_t)(int16_t)({bits})'
     else:
         bits = f'mojo_float_to_bits ({ov_local})'
         if method == '_to_bits_signed':
@@ -2433,7 +2444,8 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
                                 f'not compiled')
     if gimple_ctypes.TypeLattice.is_int_word(ot) and method in _RE_DYN_METHODS:
         return _lower_re_dynamic_call(gen, node, ov_local, method)
-    if ((gimple_ctypes.TypeLattice.is_double(ot) or gimple_ctypes.TypeLattice.is_c_float(ot)) and not node.args
+    if ((gimple_ctypes.TypeLattice.is_double(ot) or gimple_ctypes.TypeLattice.is_c_float(ot)
+         or ot in ('__fp16', '__bf16')) and not node.args
             and method in _FLOAT_BIT_ACCESSORS):
         return _lower_float_bit_accessor(gen, ov_local, ot, method)
     if node.args:

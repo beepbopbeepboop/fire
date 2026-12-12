@@ -50,6 +50,18 @@ def float_from_bits(b: Int64) -> SIMD[Float32, 1]:
 def round_trip(x: SIMD[Float32, 1]) -> SIMD[Float32, 1]:
     return bitcast[Float32, 1](x.to_bits())
 
+def half_bits_of(x: SIMD[Float16, 1]) -> Int64:
+    return x.to_bits()
+
+def half_signed_bits_of(x: SIMD[Float16, 1]) -> Int64:
+    return x._to_bits_signed()
+
+def bf16_bits_of(x: SIMD[DType.bfloat16, 1]) -> Int64:
+    return x.to_bits()
+
+def bf16_signed_bits_of(x: SIMD[DType.bfloat16, 1]) -> Int64:
+    return x._to_bits_signed()
+
 def main():
     print(bits_of(1.5))
     print(bits_of(-1.5))
@@ -59,6 +71,10 @@ def main():
     print(dbits_of(double_of(4609434218613702656)))
     print(bits_of(float_from_bits(2139095040)))
     print(bits_of(round_trip(0.1)))
+    print(half_bits_of(-1.5))
+    print(half_signed_bits_of(-1.5))
+    print(bf16_bits_of(-1.5))
+    print(bf16_signed_bits_of(-1.5))
 '''
 
 
@@ -75,6 +91,12 @@ def _expected():
         str(struct.unpack('<Q', struct.pack('<d', 1.5))[0]),
         str(u32(float('inf'))),
         str(u32(0.1)),
+        # Narrow floats: the 16-bit IEEE patterns of -1.5 (binary16 0xBE00,
+        # bfloat16 0xBFC0), unsigned and sign-extended from 16 bits.
+        str(0xBE00),
+        str(0xBE00 - (1 << 16)),
+        str(0xBFC0),
+        str(0xBFC0 - (1 << 16)),
     ]
 
 
