@@ -2618,8 +2618,7 @@ test('examples-parse', [PY, 'test_examples_parse.py'], cache=True, mem='tiny',
 # `transitive-closure-capture`), which the runner now CHECKS against the run.
 test('x86-examples', [PY, 'test_x86_64_examples.py'], mem='tiny',
      deps=['preflight'],
-     desc='the x86-64 examples build, run and agree with the source',
-     disabled='bugs/gate-x86-examples.md')
+     desc='the x86-64 examples build, run and agree with the source')
 test('argv-list-pop', [PY, 'test_argv_list_pop.py'], mem='tiny', cache=True,
      extra=['test_argv_list_pop.py', 'gimple_codegen.py'] + GIMPLE_SOURCES,
      desc='sys.argv.pop(i) and dict.pop(k, None) lower to real operations, not a no-op or a NULL in GIMPLE')
