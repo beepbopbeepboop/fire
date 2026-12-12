@@ -61,7 +61,7 @@ FIRE = os.path.join(HERE, "fire.py")
 # module's docstring. `child_exit_reason` is `_how_it_died`'s whole subject.
 from exec_budget import (BUILD_TIMEOUT, RUN_CPU_BUDGET_S,   # noqa: E402
                          BudgetExceeded, child_exit_reason, run_captured,
-                         wall_run_lines)
+                         wall_timeout_lines)
 
 #: The CPU bound a built image runs under (`exec_budget.run_program`). A
 #: module name rather than the constant itself so the hang probe below can
@@ -1416,10 +1416,12 @@ def test_every_run_is_cpu_bounded(_tmpdir=None):
     No child run in this file may carry a wall `timeout=`: a wall budget reads
     a loaded machine as a compile bug. Image runs go through `run_captured`
     (CPU bound, wall backstop). Compile budgets (`BUILD_TIMEOUT`) are exempt by
-    name. The AST walk is `exec_budget.wall_run_lines`, shared with the
+    name. The AST walk is `exec_budget.wall_timeout_lines`, shared with the
     other pins.
     """
-    wall = wall_run_lines(__file__)
+    import ast
+    with open(os.path.abspath(__file__)) as f:
+        wall = wall_timeout_lines(ast.parse(f.read()))
     check(not wall, "every run in this file is CPU-bounded",
           detail=f"wall-clock timeout= at line(s) {wall}; route the run "
                  f"through run_captured")

@@ -135,7 +135,7 @@ def _module_candidate_paths_from(gen, module_name: str, _importer) -> list:
     priority order; does not check existence — callers do that.
     """
     # Get the directory where gimple_codegen.py is located
-    script_dir = os.path.dirname(os.path.abspath(__file__))
+    script_dir = gimple_ctypes.os.path.dirname(gimple_ctypes.os.path.abspath(__file__))
 
     # Look for module relative to the IMPORTING FILE's own directory and
     # the CWD first; only fall back to script_dir (this repo's own
@@ -172,7 +172,7 @@ def _module_candidate_paths_from(gen, module_name: str, _importer) -> list:
     extensions = ['.py', '.mojo']
     importer_dir = None
     if _importer:
-        importer_dir = os.path.dirname(os.path.abspath(_importer))
+        importer_dir = gimple_ctypes.os.path.dirname(gimple_ctypes.os.path.abspath(_importer))
     # RELATIVE imports (`from . import sibling` / `from ..pkg import mod`):
     # the parser keeps the leading dots in `module_name` (find_imports'
     # synthesized per-name candidates too: `from . import strutil` yields
@@ -209,21 +209,21 @@ def _module_candidate_paths_from(gen, module_name: str, _importer) -> list:
             return []
         _base_dir = importer_dir
         for _ in range(max(0, _rel_level - 1)):
-            _base_dir = os.path.dirname(_base_dir)
+            _base_dir = gimple_ctypes.os.path.dirname(_base_dir)
         rel_mojo_paths = []
         for _suffix, _is_pkg_self in _rel_candidates:
             _parts = _suffix.split('.')
             _flat = '/'.join(_parts)
             for ext in extensions:
-                rel_mojo_paths.append(os.path.join(_base_dir, f"{_flat}{ext}"))
-            rel_mojo_paths.append(os.path.join(
+                rel_mojo_paths.append(gimple_ctypes.os.path.join(_base_dir, f"{_flat}{ext}"))
+            rel_mojo_paths.append(gimple_ctypes.os.path.join(
                 _base_dir, _flat, f"__init__.py"))
-            rel_mojo_paths.append(os.path.join(
+            rel_mojo_paths.append(gimple_ctypes.os.path.join(
                 _base_dir, _flat, f"__init__.mojo"))
             # A precompiled signature artifact stands in for a package whose
             # sources are gone (`fire.py precompile <pkg> -o <pkg>.mojoc`),
             # so it is tried only after every real source spelling.
-            rel_mojo_paths.append(os.path.join(
+            rel_mojo_paths.append(gimple_ctypes.os.path.join(
                 _base_dir, f"{_flat}.mojoc"))
         return rel_mojo_paths
     # Explicit `sys.path.insert(...)` directories win outright — the user
@@ -260,22 +260,22 @@ def _module_candidate_paths_from(gen, module_name: str, _importer) -> list:
     _entry_dir = getattr(gen, '_entry_dir', '') or ''
     _importer_packaged = False
     if importer_dir:
-        _importer_packaged = os.path.exists(
-            os.path.join(importer_dir, '__init__.py'))
+        _importer_packaged = gimple_ctypes.os.path.exists(
+            gimple_ctypes.os.path.join(importer_dir, '__init__.py'))
     _skip_importer_scope = bool(
         importer_dir) and _importer_packaged and (
             not _entry_dir
-            or os.path.abspath(importer_dir)
-            != os.path.abspath(_entry_dir))
+            or gimple_ctypes.os.path.abspath(importer_dir)
+            != gimple_ctypes.os.path.abspath(_entry_dir))
     if importer_dir:
         if not _skip_importer_scope:
             search_dirs.append(importer_dir)
-        _anc = os.path.dirname(importer_dir)
+        _anc = gimple_ctypes.os.path.dirname(importer_dir)
         for _ in range(6):
             if not _anc or _anc == '/':   # os.path.sep — opaque on the compiled path
                 break
             search_dirs.append(_anc)
-            _parent = os.path.dirname(_anc)
+            _parent = gimple_ctypes.os.path.dirname(_anc)
             if _parent == _anc:
                 break
             _anc = _parent
@@ -308,7 +308,7 @@ def _module_candidate_paths_from(gen, module_name: str, _importer) -> list:
             continue
         _seen_dirs.append(d)
         for ext in extensions:
-            mojo_paths.append(os.path.join(d, f"{module_name}{ext}"))
+            mojo_paths.append(gimple_ctypes.os.path.join(d, f"{module_name}{ext}"))
             if '.' not in module_name:
                 # BARE-package form: `from ctypes import cdll` names the PACKAGE
                 # directory's own __init__ source when no sibling `ctypes.py`
@@ -318,13 +318,13 @@ def _module_candidate_paths_from(gen, module_name: str, _importer) -> list:
                 # bare import of a real package (ctypes/, json/, ...) resolved
                 # to nothing on the compiled path even though the identical
                 # import worked interpreted.
-                mojo_paths.append(os.path.join(
+                mojo_paths.append(gimple_ctypes.os.path.join(
                     d, module_name, f"__init__{ext}"))
         # Precompiled signature artifact for a package whose sources are
         # gone. LAST in this directory, after every real source spelling
         # (flat `.py`/`.mojo` and the package `__init__`): a stale `.mojoc`
         # beside live sources must never shadow them.
-        mojo_paths.append(os.path.join(d, f"{module_name}.mojoc"))
+        mojo_paths.append(gimple_ctypes.os.path.join(d, f"{module_name}.mojoc"))
         # A dotted module `pkg.sub` may be served by the package-level
         # precompiled artifact `pkg.mojoc` (the package was precompiled as a
         # whole and its sources deleted), with no per-submodule artifact or
@@ -332,7 +332,7 @@ def _module_candidate_paths_from(gen, module_name: str, _importer) -> list:
         # submodule candidates so a real `pkg/sub` source still wins.
         if '.' in module_name:
             _top_pkg = module_name.split('.', 1)[0]
-            mojo_paths.append(os.path.join(d, f"{_top_pkg}.mojoc"))
+            mojo_paths.append(gimple_ctypes.os.path.join(d, f"{_top_pkg}.mojoc"))
     # A DOTTED module_name (e.g. `import pkg.helper as m`, module_name ==
     # "pkg.helper") names a package-relative path, not a literal
     # filename with dots in it — the loop above only ever tried the
@@ -359,12 +359,12 @@ def _module_candidate_paths_from(gen, module_name: str, _importer) -> list:
         # marker in the compiled backend, so `.sep` raised
         # `AttributeError: sep`. Every supported target uses `/`.
         _rel_flat = '/'.join(_dotted_parts)
-        _rel_pkg = os.path.join(_rel_flat, '__init__')
+        _rel_pkg = gimple_ctypes.os.path.join(_rel_flat, '__init__')
         for d in _seen_dirs:
-            mojo_paths.append(os.path.join(d, f"{_rel_flat}.py"))
-            mojo_paths.append(os.path.join(d, f"{_rel_flat}.mojo"))
-            mojo_paths.append(os.path.join(d, f"{_rel_pkg}.py"))
-            mojo_paths.append(os.path.join(d, f"{_rel_pkg}.mojo"))
+            mojo_paths.append(gimple_ctypes.os.path.join(d, f"{_rel_flat}.py"))
+            mojo_paths.append(gimple_ctypes.os.path.join(d, f"{_rel_flat}.mojo"))
+            mojo_paths.append(gimple_ctypes.os.path.join(d, f"{_rel_pkg}.py"))
+            mojo_paths.append(gimple_ctypes.os.path.join(d, f"{_rel_pkg}.mojo"))
         # `from tkinter import commondialog` inside tkinter/filedialog.py
         # itself: module_name is "tkinter.commondialog", but the
         # IMPORTING file's own directory (in search_dirs) already IS
@@ -379,12 +379,12 @@ def _module_candidate_paths_from(gen, module_name: str, _importer) -> list:
         if len(_dotted_parts) > 1:
             _suffix_parts = _dotted_parts[1:]
             _rel_suffix_flat = '/'.join(_suffix_parts)
-            _rel_suffix_pkg = os.path.join(_rel_suffix_flat, '__init__')
+            _rel_suffix_pkg = gimple_ctypes.os.path.join(_rel_suffix_flat, '__init__')
             for d in _seen_dirs:
-                if os.path.basename(os.path.normpath(d)) == _dotted_parts[0]:
+                if gimple_ctypes.os.path.basename(gimple_ctypes.os.path.normpath(d)) == _dotted_parts[0]:
                     for ext in extensions:
-                        mojo_paths.append(os.path.join(d, f"{_rel_suffix_flat}{ext}"))
-                        mojo_paths.append(os.path.join(d, f"{_rel_suffix_pkg}{ext}"))
+                        mojo_paths.append(gimple_ctypes.os.path.join(d, f"{_rel_suffix_flat}{ext}"))
+                        mojo_paths.append(gimple_ctypes.os.path.join(d, f"{_rel_suffix_pkg}{ext}"))
 
     # Cross the import/module boundary into the real stdlib: resolve std.* modules
     # to their .mojo source under STDLIB_PATH so we walk into (and compile) the
@@ -393,7 +393,7 @@ def _module_candidate_paths_from(gen, module_name: str, _importer) -> list:
         try:
             from module_loader import ModuleLoader
             stdlib_file = ModuleLoader().resolve_module_path(module_name)
-            if stdlib_file and os.path.exists(stdlib_file):
+            if stdlib_file and gimple_ctypes.os.path.exists(stdlib_file):
                 mojo_paths.append(stdlib_file)
         except Exception as e:
             gimple_ctypes._debug_note(f'stdlib path resolution failed for {module_name!r}', e)
@@ -415,7 +415,7 @@ def _module_candidate_paths_from(gen, module_name: str, _importer) -> list:
     try:
         from module_loader import host_shim_source as _host_shim_source_cand
         _shim_path = _host_shim_source_cand(module_name)
-        if _shim_path and os.path.exists(_shim_path):
+        if _shim_path and gimple_ctypes.os.path.exists(_shim_path):
             mojo_paths.append(_shim_path)
     except Exception as e:
         gimple_ctypes._debug_note(f'host shim resolution failed for {module_name!r}', e)
@@ -432,7 +432,7 @@ def _submodule_source_path(gen, module_name: str) -> str | None:
     (`PKG/NAME.py` or `PKG/NAME/__init__.py`) as opposed to an ordinary
     symbol defined inside PKG's own source."""
     for p in gen._module_candidate_paths(module_name):
-        if os.path.exists(p):
+        if gimple_ctypes.os.path.exists(p):
             return p
     return None
 
@@ -823,7 +823,7 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
         return (None, [])
     mojo_paths = gen._module_candidate_paths(module_name)
     for path in mojo_paths:
-        if os.path.exists(path):
+        if gimple_ctypes.os.path.exists(path):
             if isinstance(path, str) and path.endswith('.mojoc'):
                 # A precompiled signature artifact: read the signatures, no
                 # statements to inline (there is no code in the artifact).
@@ -844,7 +844,7 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                         continue
                 _load_mojoc_signatures(gen, path, module_name=module_name)
                 return (None, [])
-            _abspath = os.path.abspath(path)
+            _abspath = gimple_ctypes.os.path.abspath(path)
             # `_ap_key`: a fresh `_as_str`-typed local for the two
             # `_compiling_file_paths` set ops. `_abspath` derives from the
             # `for path in mojo_paths` loop var (int64_t on the self-hosted
@@ -1107,7 +1107,7 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 source = gimple_codegen.bake_build_source_dir(source, path)
                 # Any sys.path.insert(...) in THIS module's own source
                 # extends the search path for modules IT imports too.
-                gen._record_sys_path_inserts(source, os.path.dirname(os.path.abspath(path)))
+                gen._record_sys_path_inserts(source, gimple_ctypes.os.path.dirname(gimple_ctypes.os.path.abspath(path)))
 
                 # Compile the module to get both code and type info
                 stmts = parse_module_source(source, path)
@@ -1268,7 +1268,6 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 temp_gen._emitted_sym_sigs = gen._emitted_sym_sigs
                 # The type solver's state, shared by reference (see GimpleGen.__init__).
                 temp_gen._tsolve = gen._tsolve
-                temp_gen._tsolve_on = gen._tsolve_on
                 temp_gen._qualifier_paths = gen._qualifier_paths
                 temp_gen._analyzed_paths = gen._analyzed_paths
                 temp_gen._tsolve_frozen = gen._tsolve_frozen
@@ -1359,7 +1358,6 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 # `stmts_none=1 nsigs=0` in 34 of 35.
                 if hasattr(gen, '_selfhost_gimplegen_stmts'):
                     temp_gen._selfhost_gimplegen_stmts = gen._selfhost_gimplegen_stmts
-                temp_gen._selfhost_gimplegen_loaded = gen._selfhost_gimplegen_loaded
                 if hasattr(gen, '_selfhost_gimplegen_extra_fields'):
                     temp_gen._selfhost_gimplegen_extra_fields = gen._selfhost_gimplegen_extra_fields
                 if hasattr(gen, '_selfhost_gimplegen_registered'):
@@ -2464,13 +2462,13 @@ def _register_link_imports(gen, stmts: list) -> list:
                             # __init__.mojo re-exports from sibling files
                             # like os.mojo, dict.mojo, etc.).
                             if not _found and source.endswith('__init__.mojo'):
-                                _pkg_dir = os.path.dirname(source)
-                                if os.path.isdir(_pkg_dir):
-                                    for _sf in sorted(os.listdir(_pkg_dir)):
+                                _pkg_dir = gimple_ctypes.os.path.dirname(source)
+                                if gimple_ctypes.os.path.isdir(_pkg_dir):
+                                    for _sf in sorted(gimple_ctypes.os.listdir(_pkg_dir)):
                                         if (not _sf.endswith('.mojo')
                                                 or _sf == '__init__.mojo'):
                                             continue
-                                        _sibling = os.path.join(_pkg_dir, _sf)
+                                        _sibling = gimple_ctypes.os.path.join(_pkg_dir, _sf)
                                         try:
                                             _smsrc = open(_sibling).read()
                                         except Exception:
@@ -3071,7 +3069,7 @@ def _widen_operand(gen, want: str, v: str) -> str:
         return v
     if rt_call.arg_needs_repr_cast(want, dts):
         return gen._cast(want, v)
-    if rt_call.bool_into_int_needs_cast(want, dts):
+    if gimple_ctypes.TypeLattice.is_c_int(rt_call._SCALAR_CLASS.get(want)) and gimple_ctypes.TypeLattice.is_cpp_bool(rt_call._SCALAR_CLASS.get(dts)):
         return gen._cast(want, v)
     return v
 
@@ -3095,11 +3093,20 @@ def _binop_operands(gen, ctype: str, a: str, op: str, b: str) -> list:
         if at is not None and bt is not None:
             ats: str = _as_str(at)
             bts: str = _as_str(bt)
-            _side: int = rt_call.compare_widen_side(ats, bts)
-            if _side == 1:
-                a = gen._cast(bts, a)
-            elif _side == 2:
-                b = gen._cast(ats, b)
+            if ats != bts:
+                ac = rt_call._SCALAR_CLASS.get(ats)
+                bc = rt_call._SCALAR_CLASS.get(bts)
+                if ac is not None and bc is not None:
+                    a_up = (gimple_ctypes.TypeLattice.is_c_float(bc) and not gimple_ctypes.TypeLattice.is_c_float(ac)) or (
+                        ac == bc and rt_call._SCALAR_BITS[ats] < rt_call._SCALAR_BITS[bts]) or (
+                        gimple_ctypes.TypeLattice.is_cpp_bool(ac) and gimple_ctypes.TypeLattice.is_c_int(bc))
+                    b_up = (gimple_ctypes.TypeLattice.is_c_float(ac) and not gimple_ctypes.TypeLattice.is_c_float(bc)) or (
+                        ac == bc and rt_call._SCALAR_BITS[bts] < rt_call._SCALAR_BITS[ats]) or (
+                        gimple_ctypes.TypeLattice.is_cpp_bool(bc) and gimple_ctypes.TypeLattice.is_c_int(ac))
+                    if a_up:
+                        a = gen._cast(bts, a)
+                    elif b_up:
+                        b = gen._cast(ats, b)
     elif ctype != '':
         a = _widen_operand(gen, ctype, a)
         b = _widen_operand(gen, ctype, b)

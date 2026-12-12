@@ -2,62 +2,6 @@ SPLIT: CODEGEN_python_stdlib_closure_compilation-part1, the part 2 guarded `exce
 
 # CODEGEN: no Python stdlib module is compiled into a linked binary
 
-**Status 2026-12-12: open — partial fix landed (the `gettext._tokenize`
-dynamic-`re` wall); the umbrella closure project remains.** What landed:
-
-- **Run-time `re` in C++ generator bodies** (`mojo/backend_gimple/cpp_core.py`,
-  mirroring the plain path's `emit_methods._lower_re_dynamic_call` /
-  `_lower_re_module_call`): pattern-receiver methods and module-`re` calls
-  (`compile`/`match`/`search`/`fullmatch`/`findall`/`finditer`/`escape`)
-  lower to `mojo_re_compile`/`mojo_re_call`/`mojo_re_exec` instead of the
-  scalar `0` stub; `finditer`/`findall` drive an indexed loop over the
-  returned `MojoList *`; match-attribute reads go through `mojo_re_getattr`;
-  `re.<FLAG>` literals fold to their values. `cpp_async.py` no longer claims
-  `re.finditer`/`findall` loops as delegatable generator calls.
-- **`global NAME` writes in coroutine bodies** land on the module-globals
-  field (`_<mod>_globals.<name>`) the bare-name read arm already resolves
-  to — Lib/gettext's lazy `global _token_pattern; _token_pattern =
-  re.compile(...)` idiom now compiles and reads back across calls.
-- **Match attributes in the runtime** (`runtime/fire_runtime.c`):
-  `mojo_re_getattr` answers `lastgroup`/`lastindex`/`pos`/`endpos`/`re`.
-  A new presence-flag form, `mojo_re_getattr_ex`, separates "answered the
-  word 0" (`pos == 0`, a pattern's `flags`/`groups == 0`) from "absent" —
-  `mojo_obj_getattr`'s old nonzero test read those as `AttributeError`;
-  present-but-None `lastgroup`/`lastindex` return the shared None box.
-- **VERBOSE in the runtime regex engine** (`runtime/fire_re_engine.inc`,
-  new `FRE_X` = flag 64): layout whitespace and `#` comments are skipped
-  outside character sets; `(?x)`/`(?-x:...)` inline groups work. The engine
-  documented itself "(?x)-less" — Lib/gettext's plural-form pattern
-  (`re.VERBOSE|re.DOTALL`) matched nothing at all before this.
-- **Yield-kind typing** (`mojo/middle/exprtypes.py`): non-struct
-  `m.group(...)` types as `char *`, `lastgroup`/`lastindex` reads type as
-  `char *`/`int64_t`; body-bound locals take their assignment RHS type in
-  the yield-kind scan; a module-global-map miss now falls through to the
-  member arms instead of returning None (it preempted `mo.lastgroup`).
-
-Verified: per-module `gettext.py` compiles with real lowering (lazy global
-pattern with flags `64 | 16`, finditer loop, `mo.group(kind)`, both
-`co_yield`s); 8 new oracle cases `cpp_generator_re_*` in
-`test_gimple_generator_runner.py` (35/35 with their neighbours in
-`run_mixed_yield_kind_tests`); `test_runtime_re.py` extended (VERBOSE
-engine rows, 58/58; program layer now prints `lastgroup`/`lastindex`/
-`pos`/`endpos` and a VERBOSE search) PASS; `stdlib-syntax` PASS;
-`stdlib-dylib` ratchet PASS (0 modules skipped, dylib loads).
-
-Still refused (pre-existing, not `re`-specific): a method call on an
-untyped parameter whose call sites disagree on the receiver type
-(`yield mo.group(0)` with `mo` an untyped param) — the call-site typing
-gate, unchanged by this round.
-
-Remaining: the rest of the 158-refusal families (measured 2026-12-05; not
-re-measured this round — the full inline closure build exceeds 50 min and
-surfaces the separate C++ companion family, e.g.
-`mojo_class_getattr(...).get(val)` on an `int64_t` receiver in enum
-generators, `mojo_getattr_any(f, "_waiters").remove(...)` in
-asyncio/concurrent). Next round: re-measure with the commands below and
-work the next family (`random`, 19 lines, is the largest single-module
-cluster).
-
 **Status 2026-12-05: open, not started — a feature project, not a defect in
 any one module.**
 

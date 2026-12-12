@@ -1,4 +1,4 @@
-/* fire_gc.inc -- the conservative mark-sweep collector (on by default; -DMOJO_NO_GC removes it).
+/* fire_gc.inc -- the opt-in conservative mark-sweep collector (-DMOJO_GC).
    Included once, by fire_runtime.c, after fire_alloc_census.h has redirected
    malloc/calloc/realloc/free to the mojo_gc_* wrappers defined here.
 

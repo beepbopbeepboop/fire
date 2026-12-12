@@ -16,7 +16,7 @@ Delete part 7 and its two parts in one commit once funcs/26, funcs/41 and funcs/
 
 - The three probe verdicts are `identical` and are named in the closing commit message (the
   commands are parts 1 and 2's Done-when lines; do not re-run them without the integrator's binary).
-- `bugs/hard/GIR_selfhost_worklist-part7.md`, `bugs/mid/GIR_selfhost_worklist-part7-part1.md` and
+- `bugs/hard/GIR_selfhost_worklist-part7.md`, `bugs/GIR_selfhost_worklist-part7-part1.md` and
   `bugs/hard/GIR_selfhost_worklist-part7-part2.md` are `git rm`'d in that same commit — a fully fixed
   bug's doc is deleted, per `CLAUDE.md` `## Bug docs`, not left with a Status history.
 - `bugs/hard/README.md`'s row `` | `GIR_selfhost_worklist-part7.md` | see doc | workers | `` is

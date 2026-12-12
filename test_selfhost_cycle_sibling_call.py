@@ -51,6 +51,7 @@ location-dependence is the same class of flake `test_link_mode.py`'s
 
 Run: python3 test_selfhost_cycle_sibling_call.py
 """
+import ast
 import os
 import subprocess
 import sys
@@ -63,7 +64,7 @@ from build_config import find_gcc
 # A RUN is bounded by CPU time, not a wall clock, so a loaded gate cannot fail
 # it as a compiler bug: see `exec_budget.py`'s section "the RUN bound that load
 # cannot reach" and `bugs/hard/GATE_run_wall_budget_still_load_reachable.md`.
-from exec_budget import COMPILE_TIMEOUT_S, run_captured, wall_run_lines
+from exec_budget import COMPILE_TIMEOUT_S, run_captured, wall_timeout_lines
 
 RUNTIME_DIR = os.path.join(HERE, 'runtime')
 RUNTIME_C = os.path.join(RUNTIME_DIR, 'fire_runtime.c')
@@ -189,7 +190,8 @@ def test_every_run_is_cpu_bounded():
     loaded gate reads as a compiler bug. The shared AST walk over this file must
     find no wall `timeout=` on a call (the compile budgets are exempt).
     """
-    wall = wall_run_lines(__file__)
+    with open(os.path.abspath(__file__)) as f:
+        wall = wall_timeout_lines(ast.parse(f.read()))
     assert not wall, f'wall-clock timeout= on a run at line(s) {wall}'
 
 

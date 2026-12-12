@@ -1,5 +1,3 @@
-SPLIT: FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part3-part1, FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part3-part2, FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part3-part3
-
 # FORMAL x86 endtoend memory ceiling: reconcile the formal-x86-endtoend expect= count after wide_expr enters PROOF_MEMORY_MB
 
 Part 3 of `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3.md`

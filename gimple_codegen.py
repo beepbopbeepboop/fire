@@ -2697,14 +2697,6 @@ class GimpleGen:
         # `self.struct_field_types`, grown monotonically during
         # compilation — the same time-dependent-filter trap as Phase 2).
         self._param_usage_scan_cache: dict = {}
-        # func_name -> [param_name]: iteration-only `MojoList *` guesses recorded
-        # by `infra_infer._infer_param_types`. Declared HERE as well as in
-        # `gen_module_impl` (which resets it per module): the frozen GimpleGen
-        # signature pass runs `_infer_param_types` on the root gen BEFORE any
-        # module is generated. CPython answered the missing attribute with an
-        # AttributeError that `_sgfs_inferred` swallowed (an empty inference for
-        # that function); the self-hosted binary dereferenced a NULL dict.
-        self._iter_list_guess: dict[str, list[str]] = {}
         # Self-hosting bootstrap: `gen_module_impl` and its Pass-1.x helpers
         # now live in `gimple_module_gen.py` as MODULE functions taking
         # `self`, so the `class GimpleGen` field-type scan never sees their
@@ -3668,10 +3660,6 @@ class GimpleGen:
         # gimple_module_gen.py mis-fire and drop the ~1400-line GimpleGen
         # method-extern block from stage2's fire.ci under MOJO_NO_SHIM=1).
         self._selfhost_gimplegen_stmts = None
-        # Whether `_selfhost_gimplegen_stmts` holds a class: an untyped None is erased word 0
-        # self-hosted, so `_selfhost_gimplegen_stmts is not None` misfires there (an absent
-        # compiler source dir then registered a null StructDef and `s.methods` raised).
-        self._selfhost_gimplegen_loaded: bool = False
         # Bare `dict = {}` left the value ctype unresolved self-hosted, so
         # `gen._selfhost_gimplegen_extra_fields[k]` read back the raw
         # MojoDict-value pointer bits reinterpreted as int64_t (e.g. printed
@@ -4006,13 +3994,6 @@ class GimpleGen:
         # `_tsolve_frozen` is the early answers (pair key -> ctype); the ledger lists
         # every decision. Shared by reference with every sub-generator.
         self._tsolve = None
-        # S4: the definer's file while an importer resolves that definer's signature ('' otherwise).
-        self._tsolve_param_path: str = ''
-        # S4: the class whose method `_signature_ctypes` is typing ('' for a free function).
-        self._tsolve_param_struct: str = ''
-        # Whether `_tsolve` holds a solution: an untyped None is erased word 0 in the
-        # self-hosted binary, so `_tsolve is None` cannot be trusted there.
-        self._tsolve_on: bool = False
         self._qualifier_paths: dict = {}
         self._analyzed_paths: set = set()
         self._tsolve_frozen: dict = {}
@@ -4283,7 +4264,6 @@ class GimpleGen:
         'mojo_is_classword':   ('int', ['int64_t']),
         'mojo_issubclass_rtclass': ('int', ['int64_t', 'int64_t']),
         'mojo_type_of':        ('int64_t', ['int64_t']),
-        'mojo_builtin_type_handle': ('int64_t', ['char *']),
         'mojo_classobj_setattr': ('void', ['int64_t', 'char *', 'int64_t']),
         'mojo_type_fill_from_dict': ('void', ['int64_t', 'MojoDict *']),
         'mojo_chain_extend':   ('void', ['MojoList *', 'int64_t']),
@@ -4291,7 +4271,6 @@ class GimpleGen:
         'mojo_re_exec_bytes':  ('int64_t', ['int64_t', 'MojoBytes *', 'int64_t', 'int64_t', 'int64_t']),
         'mojo_re_call':        ('int64_t', ['int64_t', 'char *', 'MojoList *', 'MojoDict *']),
         'mojo_re_getattr':     ('int64_t', ['int64_t', 'char *']),
-        'mojo_re_getattr_ex':  ('int', ['int64_t', 'char *', 'int64_t *']),
         'mojo_is_re_pattern':  ('int', ['int64_t']),
         'mojo_is_re_match':    ('int', ['int64_t']),
         'mojo_getitem_word':   ('int64_t', ['int64_t', 'int64_t']),
@@ -5420,12 +5399,6 @@ class GimpleGen:
             self._mg_tu_depth.pop()
         if _outermost:
             _code = gmg.finish_translation_unit(self, _code, self._mg_introspection_emitted)
-            # gcc takes the header's bare-variadic `(...)` declarations and
-            # rejects `()`; clang, the only driver here that targets a foreign
-            # Darwin arch, is the reverse. One unit-level pass gives each
-            # declaration both spellings after the passes that PARSE those
-            # declarations have run (see the helper's own docstring).
-            _code = gmg.dual_spell_variadic_decls(_code)
         return _code
 
     # ---- function-extraction delegates (bodies live in gimple_gen_methods.py) ----
@@ -7201,7 +7174,6 @@ def _selfhost_register_gimplegen(gen):
     if _cls is None:
         return
     gen._selfhost_gimplegen_stmts = _cls
-    gen._selfhost_gimplegen_loaded = True
     gen._selfhost_gimplegen_extra_fields = \
         gfn._selfhost_gimplegen_field_types(_cls, gen._selfhost_src_dir or None)
     gen._selfhost_gimplegen_sigs = gfn._selfhost_gimplegen_frozen_sigs(gen, _cls)
@@ -7843,7 +7815,6 @@ def _run_pipeline(mojo_src: str, *, do_imports: bool = False, filename: str = ""
     gen._source_text = mojo_src
     if do_imports or link_mode:
         gen._tsolve = _solve_import_closure(gen, filename, stmts)
-        gen._tsolve_on = True
     code = gen.gen_module(stmts)
     _write_tsolve_ledger(gen)
     if do_imports or link_mode:

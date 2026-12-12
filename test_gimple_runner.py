@@ -7749,13 +7749,7 @@ def main():
     for r in range(200000):
         total += scan(line)
     print(total)
-""", "4800000\n", 60,
-        # Measured 2026-12-11 on the merged tree, with the test's own
-        # MallocScribble=1 environment: this binary burns 11.4 s of CPU on the
-        # healthy path, i.e. just over the 10 s default, which reported it as a
-        # wedge (BudgetExceeded) instead of the PASS it is. 100x that is the
-        # convention for a binary over 0.1 s, so the wedge bound is 1200 s.
-        cpu_s=1200)
+""", "4800000\n", 60)
 
     # A `with` whose teardown is OBSERVABLE, over both spellings and on both
     # exits. Compiling and RUNNING is the point: the bug this covers emitted
@@ -15284,12 +15278,11 @@ main()
         the comparison this file's other helpers skip because their fixtures
         have no imports to run twice.
 
-        `timeout` is the COMPILE budget, spent on the `gcc -fgimple` below
-        (the CPython reference run is a run, bounded by `_run_bounded`'s CPU
-        budget, not by this). A package fixture that compiles several
-        modules is the slowest `gcc -fgimple` this job does, which is why
-        the old `60` was the literal that made a healthy case a compiler
-        bug."""
+        `timeout` is the COMPILE budget, and it is spent twice over: on the
+        CPython reference run here and on the `gcc -fgimple` below. A package
+        fixture that compiles several modules is the slowest `gcc -fgimple`
+        this job does, which is why the old `60` was the literal that made a
+        healthy case a compiler bug."""
         with tempfile.TemporaryDirectory() as wd:
             for rel, src in files.items():
                 path = os.path.join(wd, pkg_name, rel)
@@ -15301,13 +15294,11 @@ main()
                                        do_imports=True, filename=entry)
             # CPython, on the very same files, from the package's parent so
             # the relative import resolves the same way it must for the
-            # compiled path (`python3 -m <pkg>.<entry>`). A RUN, so it goes
-            # through `_run_bounded` (CPU-bounded) like every other run in
-            # this file; `timeout` below is the gcc COMPILE budget only.
-            cp = _run_bounded(
+            # compiled path (`python3 -m <pkg>.<entry>`).
+            cp = subprocess.run(
                 [sys.executable, '-m', pkg_name + '.' +
                  entry_relpath[:-len('.py')].replace('/', '.')],
-                cwd=wd, text=True)
+                cwd=wd, capture_output=True, text=True, timeout=timeout)
             cpython_stdout = cp.stdout
         with tempfile.NamedTemporaryFile(mode='w', suffix='.c', delete=False) as f:
             f.write(c_code)
@@ -15980,10 +15971,9 @@ main()
                                        filename=ep)
             # CPython's own answer for the identical program text, so the
             # expectation is never a hardcoded string this repo chose. Taken
-            # INSIDE the `with`, while the source files still exist. A RUN,
-            # so `_run_bounded` (CPU-bounded); `timeout` is the gcc COMPILE
-            # budget below only.
-            cp = _run_bounded([sys.executable, ep], text=True, cwd=wd)
+            # INSIDE the `with`, while the source files still exist.
+            cp = subprocess.run([sys.executable, ep], capture_output=True,
+                                text=True, timeout=timeout, cwd=wd)
             cp_out = cp.stdout
         with tempfile.NamedTemporaryFile(mode='w', suffix='.c',
                                          delete=False) as f:
@@ -16346,18 +16336,15 @@ main()
     # cwd, which would make `libmod` a plain sibling and prove nothing. So this
     # one gets its own helper, and the only difference from the shared one is
     # the nested layout and the interpreter's `PYTHONPATH`.
-    def _compile_cpython_checkout_and_run(root, entry_relpath,
-                                          timeout=COMPILE_TIMEOUT_S):
+    def _compile_cpython_checkout_and_run(root, entry_relpath, timeout=120):
         entry = os.path.join(root, entry_relpath)
         from gimple_codegen import compile_to_gimple
         c_code = compile_to_gimple(open(entry).read(), do_imports=True,
                                    filename=entry)
         cp_env = dict(os.environ)
         cp_env['PYTHONPATH'] = os.path.join(root, 'Lib')
-        # The CPython reference run is a RUN (CPU-bounded, `_run_bounded`);
-        # `timeout` is now only the gcc COMPILE budget below, which is why
-        # its default is COMPILE_TIMEOUT_S and not a literal.
-        cp = _run_bounded([sys.executable, entry], text=True, env=cp_env)
+        cp = subprocess.run([sys.executable, entry], capture_output=True,
+                            text=True, timeout=timeout, env=cp_env)
         with tempfile.NamedTemporaryFile(mode='w', suffix='.c',
                                          delete=False) as f:
             f.write(c_code)

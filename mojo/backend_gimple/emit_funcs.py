@@ -64,7 +64,7 @@ from mojo.middle.funcs_shared import *  # noqa: F401,F403
 from mojo.middle.funcs_shared import (
     _SELFHOST_EXTRA_FIELD_CACHE, _as_dict, _as_funcdef_node, _as_str, _as_structdef_node, _find_generic_source,
     _find_imported_struct, _find_symbol_home_module, _from_import_name_is_submodule, _resolved_export_entry, _imported_field_ctype, _local_sibling_module_exports, _module_attr_module, _note_struct_attr_alias, _note_struct_import_alias, _note_vararg_trailing_param_types, _pair_key,
-    _home_signature_ctypes, _param_ctype, _solver_param_adoption, _parsed_import, _published_def_pts, _reexported_defining_qualifier, _resolve_import_module_qualifier, _resolve_reexported_closure_func, _resolve_test_relative_module, _ris_base,
+    _home_signature_ctypes, _param_ctype, _parsed_import, _published_def_pts, _reexported_defining_qualifier, _resolve_import_module_qualifier, _resolve_reexported_closure_func, _resolve_test_relative_module, _ris_base,
     _parser_node_class_names, _ris_collect, _scan_from_imports_flat, _selfhost_begin_compile, _selfhost_extracted_fn_index, _selfhost_files_key, _selfhost_gen_self_param_ctype, _selfhost_parsed_source, _sgfs_resolve_ann, _signature_ctypes,
     _struct_method_overload_ids, _struct_method_qualifier
 )
@@ -1773,12 +1773,12 @@ def _selfhost_scan_gimplegen_extra_fields(_src_dir=None) -> dict[str, str]:
     File discovery goes through `gimple_codegen._selfhost_impl_py_files`
     (os.listdir-based): confirmed by hand that `glob.glob` silently returns
     0 matches self-hosted regardless of directory correctness."""
-    _files: list[str] = []
+    _files: list = []
     for _cand_dir in (_src_dir, gimple_codegen._SELFHOST_DIR, '.', '..'):
         if _cand_dir is None:
             continue
-        _cand_files: list[str] = _selfhost_impl_py_files(_cand_dir)
-        _cand_files = [f for f in _cand_files if os.path.isfile(f)]
+        _cand_files = _selfhost_impl_py_files(_cand_dir)
+        _cand_files = [f for f in _cand_files if gimple_ctypes.os.path.isfile(f)]
         if _cand_files:
             _files = _cand_files
             break
@@ -2117,13 +2117,7 @@ def _sgfs_fn_delegate_target(_m, _idx: dict):
             and isinstance(_body[0].value, CallExpr)
             and isinstance(_body[0].value.func, MemberExpr)
             and isinstance(_body[0].value.func.obj, IdentExpr)):
-        # `in` + index, not `.get()`: on the self-hosted path a `.get()` miss
-        # answers a truthy box rather than None, which then read `.params`
-        # off a non-node (AttributeError: params). `_as_str` makes the key a
-        # real `char *` so the lookup is by content.
-        _mem = _as_str(_body[0].value.func.member)
-        if _mem in _idx:
-            return _idx[_mem]
+        return _idx.get(_body[0].value.func.member)
     return None
 
 
@@ -2146,23 +2140,14 @@ def _sgfs_param_ct(gen, _inf_cache: dict, _ann, _pn, _tgt_fn, _tgt_pn, _pos, _se
     `_sgfs_fn_delegate_target`'s docstring."""
     if not _ann_absent(_ann):
         return _sgfs_resolve_ann(gen, _ann)
-    if _tgt_fn is not None and _pos < len(_as_funcdef_node(_tgt_fn).params):
-        _ta = _as_funcdef_node(_tgt_fn).params[_pos][1]
+    if _tgt_fn is not None and _pos < len(_tgt_fn.params):
+        _ta = _tgt_fn.params[_pos][1]
         if not _ann_absent(_ta):
             return _sgfs_resolve_ann(gen, _ta)
-    # `in` + index rather than `.get()` (a self-hosted `.get()` miss answers
-    # a truthy box, not None); '' stands for "no evidence" (a C type is
-    # never the empty string).
-    _ct: str = ''
-    if _tgt_fn is not None:
-        _it: dict = _sgfs_inferred(gen, _inf_cache, _tgt_fn)
-        if _as_str(_tgt_pn) in _it:
-            _ct = _as_str(_it[_as_str(_tgt_pn)])
-    if not _ct:
-        _is: dict = _sgfs_inferred(gen, _inf_cache, _self_fn)
-        if _as_str(_pn) in _is:
-            _ct = _as_str(_is[_as_str(_pn)])
-    if _ct:
+    _ct = _sgfs_inferred(gen, _inf_cache, _tgt_fn).get(_tgt_pn) if _tgt_fn is not None else None
+    if _ct is None:
+        _ct = _sgfs_inferred(gen, _inf_cache, _self_fn).get(_pn)
+    if _ct is not None:
         return _ct
     # A parameter's own default VALUE is type evidence (mirrors
     # gimple_module_gen.py's method-param pass): `sentinel='...'` is
@@ -2309,9 +2294,8 @@ def _selfhost_gimplegen_frozen_sigs(gen, gg_cls) -> dict:
                 _pcs.append('GimpleGen *')
             else:
                 # delegate forwards self as its own arg 0, so target pos == _i
-                _tgt_pn = _pn
-                if _tgt is not None and _i < len(_as_funcdef_node(_tgt).params):
-                    _tgt_pn = _as_str(_as_funcdef_node(_tgt).params[_i][0])
+                _tgt_pn = (_tgt.params[_i][0]
+                           if _tgt is not None and _i < len(_tgt.params) else _pn)
                 _pcs.append(_sgfs_param_ct(gen, _inf_cache, _pt, _pn, _tgt, _tgt_pn, _i, _m))
         if _has_star:
             continue   # variadic — leave to the normal passes
@@ -2843,14 +2827,11 @@ def _solver_erased_word(gen, solver_name: str, measured: str, path=None) -> bool
     the module-level call-site set all reach the same answer."""
     if not _is_boxable_ctype(measured):
         return False
-    sol = gen._tsolve
-    sol_on: bool = gen._tsolve_on
-    if not sol_on or not (path or gen._current_filename):
+    sol = getattr(gen, '_tsolve', None)
+    if sol is None or not (path or gen._current_filename):
         return False
-    # `_ret_kind_or_empty` is `ret_sty`'s kind as a typed string ('' = no answer): the compiled
-    # binary cannot test an STy for None.
-    rk: str = sol._ret_kind_or_empty(os.path.abspath(path or gen._current_filename), solver_name)
-    return rk == 'dyn'
+    t = sol.ret_sty(os.path.abspath(path or gen._current_filename), solver_name)
+    return t is not None and t.kind == 'dyn'
 
 
 def _mark_erased_body(gen, body) -> None:
@@ -2915,11 +2896,10 @@ def method_definer_ret(gen, struct_name: str, node, path=None) -> tuple[str | No
     imported module (an importer asks on the definer's behalf). The solver's row is checked
     first: the backend's inference of a body is not free (and is side-effecting), so it
     runs only for a method the solver knows."""
-    sol = gen._tsolve
-    sol_on: bool = gen._tsolve_on
+    sol = getattr(gen, '_tsolve', None)
     where = path or gen._current_filename
     key = f"{_as_str(struct_name)}.{_as_str(node.name)}"
-    if not sol_on or not where or not sol.knows(os.path.abspath(where), key):
+    if sol is None or not where or not sol.knows(os.path.abspath(where), key):
         return None, None
     body = node.body if method_erasable(node.name) else None
     return _solver_adoption(gen, key, method_measured_ret(gen, node), body=body, path=path)
@@ -2974,10 +2954,9 @@ def _solver_adoption(gen, solver_name: str, measured: str, body=None,
     and the importer's view of it cannot disagree. A refined answer the importer did not
     also adopt is exactly how a call site typed `int64_t` met a definer that returned
     `char *` (`test_enum_desugar.py`'s imported-module case)."""
-    sol = gen._tsolve
-    sol_on: bool = gen._tsolve_on
+    sol = getattr(gen, '_tsolve', None)
     where = path or gen._current_filename
-    if not sol_on or not where:
+    if sol is None or not where:
         return measured, None
     apath = os.path.abspath(where)
     if not sol.knows(apath, solver_name) or sol.is_annotated(apath, solver_name):
@@ -3122,9 +3101,8 @@ def _definer_name(gen, qualifier: str, sym: str):
     A mangled symbol is `<qualifier>_<name>_<6 hex digits>`, and the solver's
     table tells us which `name` is a real definition in the qualifier's module,
     so a symbol that is not a mangled name of a closure definition gives None."""
-    sol = gen._tsolve
-    sol_on: bool = gen._tsolve_on
-    if not sol_on:
+    sol = getattr(gen, '_tsolve', None)
+    if sol is None:
         return None
     path = gen._qualifier_paths.get(qualifier)
     if not path:
@@ -3151,9 +3129,8 @@ def _early_return_decision(gen, qualifier: str, bare_name: str):
     A module reading its OWN functions before its own return passes run is not a
     back-edge (its passes are about to answer), so it is not decided here.
     Deciding it would freeze every program's functions, not just cyclic ones."""
-    sol = gen._tsolve
-    sol_on: bool = gen._tsolve_on
-    if not sol_on:
+    sol = getattr(gen, '_tsolve', None)
+    if sol is None:
         return None
     path = gen._qualifier_paths.get(qualifier)
     if not path or path in gen._analyzed_paths:
@@ -3255,9 +3232,8 @@ def _shadow_check(gen, bare_name: str, measured: str) -> None:
     was not frozen, record when the solver's lowered return differs from the backend's
     measured one. This is the S2 shadow report, measured over the whole closure by the
     same acceptance run (the GIR type solver precision fix, 4.5)."""
-    sol = gen._tsolve
-    sol_on: bool = gen._tsolve_on
-    if not sol_on or not measured or not gen._current_filename:
+    sol = getattr(gen, '_tsolve', None)
+    if sol is None or not measured or not gen._current_filename:
         return
     path = os.path.abspath(gen._current_filename)
     if not sol.knows(path, bare_name):
@@ -6031,7 +6007,7 @@ def _materialize_imported_struct(gen, module: str, nm: str, local: str) -> bool:
         # any imported module has compiled) fall through to the shared
         # import-qualifier resolver rather than the file's basename — see
         # the comment at that branch for the measured c-analyzer symbols.
-        _imp_abs = os.path.abspath(_imp_path)
+        _imp_abs = gimple_ctypes.os.path.abspath(_imp_path)
         _iq = getattr(gen, '_inline_module_qualifiers', None)
         _home = None
         if _iq:
@@ -7001,8 +6977,6 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
                     f"{struct_name}_{node.name}", {}).get(pname)
                 if (gimple_ctypes.TypeLattice.is_cstr(_refined) or gimple_ctypes.TypeLattice.is_double(_refined)):
                     ctype = _refined
-                # S4 (FIRE_TSOLVE_PARAMS=1): the same solver decision the signature made.
-                ctype = _solver_param_adoption(gen, pname, node, ctype, struct_name)
             else:
                 ctype = gen._param_ctype(pname, ptype, node)
             _var_put(gen, bare, ctype)

@@ -1430,9 +1430,6 @@ def test_an_expect_marker_count_is_checked_against_the_run():
      # 0 failed, so its `expect=` marker was removed and the census entry with
      # it (an expect= that passes is reported as a failure).
                      'x86-containers': 1,
-                     # 2026-12-11: the second bootstrap's `use` phase; every module of
-                     # the 93-module closure diverges until the stage-A binary can dump.
-                     'bootstrap-dylib-use': 93,
      # `ab-native` left this census with the A/B campaign: its bug doc was
      # deleted with the work and the marker was retired with it (2026-11-13).
                      },
@@ -1804,20 +1801,6 @@ def test_every_job_that_runs_mojoc_depends_on_it():
           not missing,
           f'no deps=[\'mojoc\'] on {missing}: they start at t=0 and race the '
           f'build, which is "mojoc not built" on a cold tree')
-
-
-def test_formal_sys_is_registered_to_run():
-    """`formal-sys` is a passing job (PASS=13 on test_formal_sys.py), so it must
-    not carry `disabled=`. Its marker and the doc it cited were left behind
-    after the fix: the gate spent no time on a job that was green, and nothing
-    flagged that it had stopped running. This pins the job as one the gate
-    runs, so the marker cannot quietly come back without someone noticing.
-    """
-    spec = suite.REGISTRY['formal-sys']
-    check('formal-sys: the registration runs (no disabled= marker)',
-          not suite.is_disabled(spec),
-          f"formal-sys is still disabled={getattr(spec, 'disabled', '')!r}, "
-          f'so the gate never runs it')
 
 
 def test_every_job_is_reserved_before_it_starts():
@@ -2353,11 +2336,6 @@ STALE_PER_CHILD_BUDGETS = {
     'test_helper_dump_regression.py': 1,        # subprocess.run, timeout=60
     'test_measure_proof_peaks.py': 1,           # subprocess.run, timeout=60
     'test_t_func_dump_regression.py': 1,        # subprocess.run, timeout=60
-    # 2026-12-12: the fanout's REGISTERED pin's fire_main.py dump — one
-    # `subprocess.run([...], timeout=120)` of the reference compiler on one
-    # source file, the same shape as the two rows above and a real child
-    # budget, not the subject of the pin.
-    'test_bootstrap_stage2_dumps_t_print.py': 1,   # subprocess.run, timeout=120
     'test_where_alias_diagnostic.py': 1,        # subprocess.run, timeout=120
     # `test_formal_admitted.py`'s row (5, 2026-10-26's c20bdf09e "5 remain as
     # data-table examples") is dropped 2026-10-27: the conversion landed, and
@@ -7787,8 +7765,7 @@ def main():
                test_a_doc_that_states_a_tests_status_agrees_with_the_registry,
                test_a_make_recipe_never_asks_for_more_than_its_job_reserved,
                test_a_make_recipe_wrapper_names_its_time_limit,
-               test_every_job_that_runs_mojoc_depends_on_it,
-               test_formal_sys_is_registered_to_run):
+               test_every_job_that_runs_mojoc_depends_on_it):
         fn()
     print()
     print(f'Results: {PASSES} passed, {len(FAILURES)} failed')

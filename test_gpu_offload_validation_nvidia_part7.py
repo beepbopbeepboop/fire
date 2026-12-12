@@ -26,7 +26,7 @@ import subprocess
 import sys
 import tempfile
 
-from exec_budget import run_captured, wall_run_lines
+from exec_budget import run_captured, wall_timeout_lines
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, 'fire.py')
@@ -82,10 +82,12 @@ def test_every_run_is_cpu_bounded():
     that executes in milliseconds was reported as a timeout under the gate's
     load (bugs/hard/GATE_run_wall_budget_still_load_reachable.md). The run goes
     through `exec_budget.run_captured`, bounded by CPU time; the compile keeps
-    its wall budget. The AST walk is `exec_budget.wall_run_lines`, shared
+    its wall budget. The AST walk is `exec_budget.wall_timeout_lines`, shared
     with the other suites' pins, so the check cannot drift from the call site.
     """
-    wall = wall_run_lines(__file__)
+    import ast
+    with open(os.path.abspath(__file__)) as f:
+        wall = wall_timeout_lines(ast.parse(f.read()))
     assert not wall, (
         f'wall-clock timeout= on a run at line(s) {wall}; route the run '
         f'through run_captured')

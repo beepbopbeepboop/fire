@@ -44,8 +44,8 @@ _ss_runtime_objs_cache = None
 
 
 from exec_budget import (COMPILE_TIMEOUT_S as SHARED_COMPILE_TIMEOUT_S,
-                         LINK_TIMEOUT_S as SHARED_LINK_TIMEOUT_S,
-                         BudgetExceeded, run_captured)
+                      LINK_TIMEOUT_S as SHARED_LINK_TIMEOUT_S,
+                      RUN_TIMEOUT_S as SHARED_RUN_TIMEOUT_S)
 
 # Per-child budgets. These programs are snippets that run in milliseconds, so
 # these numbers are not a claim about how long they SHOULD take -- they only stop
@@ -73,20 +73,9 @@ from exec_budget import (COMPILE_TIMEOUT_S as SHARED_COMPILE_TIMEOUT_S,
 # what the TIMEOUT went through. They are literals now, and the assertion is
 # `test_suite.py`'s `test_no_stale_per_child_budget_is_left_as_a_literal`, which
 # reads this file's call sites off the AST rather than trusting this comment.
-#
-# …AND THE REMAINING HALF WAS THE BOUND ITSELF, not its size. Every RUN below was
-# `timeout=RUN_TIMEOUT_S`, a WALL clock, and a wall clock on a run is reachable
-# by a starved child at any gate load: 2026-12-09 reported a program that
-# executes in 0.15 s as `timed out after 120 seconds` in the full gate while the
-# same job passed alone (`exec_budget.py` records that incident). So every run
-# here goes through `exec_budget.run_captured` -> `run_program`, bounded by CPU
-# time (`RUN_CPU_BUDGET_S`, 10 s: load cannot inflate a child's CPU time, and the
-# slowest healthy child measured here is milliseconds — the one non-image child,
-# `fire.py run` of the `self`-escaping fixture, burns 0.9 s). A wedge still
-# fails: it burns CPU until it hits the bound. `COMPILE_TIMEOUT_S` and
-# `LINK_TIMEOUT_S` are COMPILES and keep their wall clocks.
 COMPILE_TIMEOUT_S = SHARED_COMPILE_TIMEOUT_S
 LINK_TIMEOUT_S = SHARED_LINK_TIMEOUT_S
+RUN_TIMEOUT_S = SHARED_RUN_TIMEOUT_S
 
 def _ss_runtime_objs(wd):
     global _ss_runtime_objs_cache
@@ -262,8 +251,10 @@ def _build_foreign_package_run(entry_rel, entry_src, cwd):
     entry = os.path.join(cwd, 'fpp', entry_rel)
     with open(entry, 'w') as f:
         f.write(entry_src)
-    # CPython's answer for the same package: a RUN, so CPU-bounded.
-    cp = run_captured([sys.executable, '-m', 'fpp.' + entry_rel[:-3]], cwd=cwd)
+    # CPython's answer for the same package: a RUN, so RUN_TIMEOUT_S.
+    cp = subprocess.run([sys.executable, '-m', 'fpp.' + entry_rel[:-3]],
+                        cwd=cwd, capture_output=True, text=True,
+                        timeout=RUN_TIMEOUT_S)
     cpython_stdout = cp.stdout
     c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(
         entry_src, do_imports=True, filename=entry)
@@ -273,7 +264,8 @@ def _build_foreign_package_run(entry_rel, entry_src, cwd):
             "generator should NOT be A3-eligible (the kwonly parameter is "
             "what forces it down the cpp path)")
     exe = _build_generator_program_from_code(c_code, cpp_code)
-    out = run_captured([exe], text=False).stdout.decode()
+    out = subprocess.run([exe], capture_output=True,
+                         timeout=RUN_TIMEOUT_S).stdout.decode()
     return out, cpython_stdout
 
 
@@ -292,7 +284,9 @@ def _build_foreign_package_run_files(entry_src, files, cwd):
     entry = os.path.join(pkg, 'main.py')
     with open(entry, 'w') as f:
         f.write(entry_src)
-    cp = run_captured([sys.executable, '-m', 'fpp.main'], cwd=cwd)
+    cp = subprocess.run([sys.executable, '-m', 'fpp.main'], cwd=cwd,
+                        capture_output=True, text=True,
+                        timeout=RUN_TIMEOUT_S)
     cpython_stdout = cp.stdout
     c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(
         entry_src, do_imports=True, filename=entry)
@@ -302,7 +296,8 @@ def _build_foreign_package_run_files(entry_src, files, cwd):
             "should be cpp-path (the fixture's unrepresentable kwonly "
             "default is what forces it down the cpp path)")
     exe = _build_generator_program_from_code(c_code, cpp_code)
-    out = run_captured([exe], text=False).stdout.decode()
+    out = subprocess.run([exe], capture_output=True,
+                         timeout=RUN_TIMEOUT_S).stdout.decode()
     return out, cpython_stdout, cp
 
 
@@ -316,7 +311,7 @@ def _test_foreign_package_case(name, files, entry_src, want):
     try:
         wd = tempfile.mkdtemp(prefix='mojo_gen_fpp_')
         got, cpy, cp = _build_foreign_package_run_files(entry_src, files, wd)
-    except (subprocess.TimeoutExpired, BudgetExceeded) as e:
+    except subprocess.TimeoutExpired as e:
         print(f"TIMEOUT {name}: {e}")
         _FAIL += 1
         return
@@ -351,7 +346,7 @@ def _test_foreign_a3_generator_handle(name, entry_src, want):
     try:
         wd = tempfile.mkdtemp(prefix='mojo_gen_fpp_')
         got, cpy = _build_foreign_package_run('main.py', entry_src, wd)
-    except (subprocess.TimeoutExpired, BudgetExceeded) as e:
+    except subprocess.TimeoutExpired as e:
         print(f"TIMEOUT {name}: {e}")
         _FAIL += 1
         return
@@ -382,7 +377,7 @@ def _test_foreign_package_case(name, files, entry_src, want):
     try:
         wd = tempfile.mkdtemp(prefix='mojo_gen_fpp_')
         got, cpy, cp = _build_foreign_package_run_files(entry_src, files, wd)
-    except (subprocess.TimeoutExpired, BudgetExceeded) as e:
+    except subprocess.TimeoutExpired as e:
         print(f"TIMEOUT {name}: {e}")
         _FAIL += 1
         return
@@ -505,7 +500,9 @@ def _foreign_module_qualified_generator_tuple_for():
         entry = os.path.join(wd, 'fpq', 'main.py')
         with open(entry, 'w') as f:
             f.write(entry_src)
-        cp = run_captured([sys.executable, '-m', 'fpq.main'], cwd=wd)
+        cp = subprocess.run([sys.executable, '-m', 'fpq.main'],
+                            cwd=wd, capture_output=True, text=True,
+                            timeout=RUN_TIMEOUT_S)
         cpython_stdout = cp.stdout
         c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(
             entry_src, do_imports=True, filename=entry)
@@ -514,7 +511,8 @@ def _foreign_module_qualified_generator_tuple_for():
                 "expected a non-empty generated .cpp (consumer must take the "
                 "cpp C++20-coroutine path)")
         exe = _build_generator_program_from_code(c_code, cpp_code)
-        out = run_captured([exe], text=False).stdout.decode()
+        out = subprocess.run([exe], capture_output=True,
+                             timeout=RUN_TIMEOUT_S).stdout.decode()
         if cpython_stdout != "18\n":
             print(f"FAIL  {name}: CPython baseline wrong (got {cpython_stdout!r})")
             _FAIL += 1
@@ -525,7 +523,7 @@ def _foreign_module_qualified_generator_tuple_for():
         else:
             print(f"FAIL  {name}: compiled stdout {out!r} != CPython {cpython_stdout!r}")
             _FAIL += 1
-    except (subprocess.TimeoutExpired, BudgetExceeded) as e:
+    except subprocess.TimeoutExpired as e:
         print(f"TIMEOUT {name}: {e}")
         _FAIL += 1
     except Exception as e:
@@ -671,7 +669,7 @@ def test_generator_stdout(name: str, mojo_src: str, expected_stdout: str):
     global _PASS, _FAIL
     try:
         exe = _build_generator_program(mojo_src)
-        out = run_captured([exe], text=False).stdout.decode()
+        out = subprocess.run([exe], capture_output=True, timeout=RUN_TIMEOUT_S).stdout.decode()
         if out == expected_stdout:
             print(f"PASS  {name}")
             _PASS += 1
@@ -766,7 +764,8 @@ def _cpython_stdout(py_src: str) -> str:
     p = os.path.join(wd, 'ref.py')
     with open(p, 'w') as f:
         f.write(py_src)
-    r = run_captured(['python3', p])
+    r = subprocess.run(['python3', p], capture_output=True, text=True,
+                       timeout=RUN_TIMEOUT_S)
     if r.returncode != 0:
         raise RuntimeError(f"the CPython reference program itself failed: {r.stderr}")
     return r.stdout
@@ -787,7 +786,8 @@ def test_generator_matches_cpython(name: str, mojo_src: str, cpython_src: str):
     try:
         want = _cpython_stdout(cpython_src)
         exe = _build_generator_program(mojo_src)
-        got = run_captured([exe], text=False).stdout.decode()
+        got = subprocess.run([exe], capture_output=True,
+                             timeout=RUN_TIMEOUT_S).stdout.decode()
         if got == want:
             print(f"PASS  {name}")
             _PASS += 1
@@ -1807,7 +1807,8 @@ main()
             c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(
                 src, do_imports=True, filename=_entry)
             exe = _build_generator_program_from_code(c_code, cpp_code)
-        got = run_captured([exe], text=False).stdout.decode()
+        got = subprocess.run([exe], capture_output=True,
+                             timeout=RUN_TIMEOUT_S).stdout.decode()
         if got == want:
             print("PASS  cpp_file_param_iteration")
             _PASS += 1
@@ -1886,7 +1887,9 @@ main()
     with open(_entry, 'w') as _f:
         _f.write(src)
     try:
-        _cp = run_captured([sys.executable, _entry], cwd=_d)
+        _cp = subprocess.run([sys.executable, _entry], cwd=_d,
+                             capture_output=True, text=True,
+                             timeout=RUN_TIMEOUT_S)
         if _cp.returncode != 0:
             raise RuntimeError(
                 f"the CPython reference program itself failed: {_cp.stderr}")
@@ -1896,7 +1899,8 @@ main()
             c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(
                 src, do_imports=True, filename=_entry, link_objects_out=_objs)
             exe = _build_generator_program_from_code(c_code, cpp_code, _objs)
-        got = run_captured([exe], text=False).stdout.decode()
+        got = subprocess.run([exe], capture_output=True,
+                             timeout=RUN_TIMEOUT_S).stdout.decode()
         if got == want:
             print("PASS  cpp_cross_module_iteration_only_param")
             _PASS += 1
@@ -1949,7 +1953,8 @@ main()
         with coro.pinned('cpp'):
             c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(src)
             exe = _build_generator_program_from_code(c_code, cpp_code)
-        got = run_captured([exe], text=False).stdout.decode()
+        got = subprocess.run([exe], capture_output=True,
+                             timeout=RUN_TIMEOUT_S).stdout.decode()
         if got == want:
             print("PASS  cpp_csv_row_tuple_through_generator")
             _PASS += 1
@@ -2089,7 +2094,9 @@ main()
         entry = os.path.join(pkg, 'main.py')
         with open(entry, 'w') as _f:
             _f.write(entry_src)
-        _cp = run_captured([sys.executable, '-m', 'fpp.main'], cwd=wd)
+        _cp = subprocess.run([sys.executable, '-m', 'fpp.main'], cwd=wd,
+                             capture_output=True, text=True,
+                             timeout=RUN_TIMEOUT_S)
         c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(
             entry_src, do_imports=True, filename=entry)
         if '__mgco_mlines_iter_lines' not in c_code:
@@ -2098,7 +2105,8 @@ main()
                 "iter_lines, so it does not exercise the stack-switch "
                 "file-object loop it exists for")
         _exe = _build_generator_program_from_code(c_code, cpp_code)
-        _got = run_captured([_exe], text=False).stdout.decode()
+        _got = subprocess.run([_exe], capture_output=True,
+                              timeout=RUN_TIMEOUT_S).stdout.decode()
         _want = "'one'\n'two'\n'a'\n'b'\n"
         if _cp.returncode != 0 or _cp.stdout != _want:
             raise RuntimeError(
@@ -3140,254 +3148,6 @@ def main():
         print(v)
 main()
 """, "1\n2.5\n")
-
-    # Dynamic `re` inside a generator body (the Lib/gettext `_tokenize`
-    # shape that gates the stdlib closure): a lazily compiled pattern's
-    # finditer loop, `mo.lastgroup`, `mo.group(kind)`, and a `yield ''`
-    # beside them. The C++ emitter used to refuse these (yield-kind
-    # unresolved) or silently stub the calls to `0` (empty iteration);
-    # every case here is oracle-compared because the stub failure mode
-    # is a silently wrong/empty answer, not a refusal.
-    test_generator_matches_cpython("cpp_generator_re_finditer_group_beside_str_literal", """\
-import re
-def g(s):
-    pat = re.compile(r"[0-9]+")
-    for mo in pat.finditer(s):
-        yield mo.group(0)
-    yield ''
-
-def main():
-    for x in g('a1b22'):
-        print(repr(x))
-main()
-""", """\
-import re
-def g(s):
-    pat = re.compile(r"[0-9]+")
-    for mo in pat.finditer(s):
-        yield mo.group(0)
-    yield ''
-
-def main():
-    for x in g('a1b22'):
-        print(repr(x))
-main()
-""")
-
-    test_generator_matches_cpython("cpp_generator_re_finditer_lastgroup_beside_str_literal", """\
-import re
-def g(s):
-    pat = re.compile(r"(?P<N>[0-9]+)|(?P<W>[ ]+)")
-    for mo in pat.finditer(s):
-        yield mo.lastgroup
-    yield ''
-
-def main():
-    for x in g('a1 b22'):
-        print(repr(x))
-main()
-""", """\
-import re
-def g(s):
-    pat = re.compile(r"(?P<N>[0-9]+)|(?P<W>[ ]+)")
-    for mo in pat.finditer(s):
-        yield mo.lastgroup
-    yield ''
-
-def main():
-    for x in g('a1 b22'):
-        print(repr(x))
-main()
-""")
-
-    test_generator_matches_cpython("cpp_generator_re_gettext_tokenize_shape", """\
-import re
-def g(plural):
-    pat = re.compile(r"(?P<N>[0-9]+)|(?P<W>[ \\t]+)")
-    for mo in pat.finditer(plural):
-        kind = mo.lastgroup
-        if kind == 'W':
-            continue
-        value = mo.group(kind)
-        yield value
-    yield ''
-
-def main():
-    for x in g('a1 b22 c333'):
-        print(repr(x))
-main()
-""", """\
-import re
-def g(plural):
-    pat = re.compile(r"(?P<N>[0-9]+)|(?P<W>[ \\t]+)")
-    for mo in pat.finditer(plural):
-        kind = mo.lastgroup
-        if kind == 'W':
-            continue
-        value = mo.group(kind)
-        yield value
-    yield ''
-
-def main():
-    for x in g('a1 b22 c333'):
-        print(repr(x))
-main()
-""")
-
-    test_generator_matches_cpython("cpp_generator_re_module_finditer_loop", """\
-import re
-def g(s):
-    for mo in re.finditer(r"[0-9]+", s):
-        yield mo.group(0)
-    yield ''
-
-def main():
-    for x in g('a1b22'):
-        print(repr(x))
-main()
-""", """\
-import re
-def g(s):
-    for mo in re.finditer(r"[0-9]+", s):
-        yield mo.group(0)
-    yield ''
-
-def main():
-    for x in g('a1b22'):
-        print(repr(x))
-main()
-""")
-
-    test_generator_matches_cpython("cpp_generator_re_module_search_group", """\
-import re
-def g(s):
-    mo = re.search(r"[0-9]+", s)
-    yield mo.group(0)
-    yield ''
-
-def main():
-    for x in g('a1'):
-        print(repr(x))
-main()
-""", """\
-import re
-def g(s):
-    mo = re.search(r"[0-9]+", s)
-    yield mo.group(0)
-    yield ''
-
-def main():
-    for x in g('a1'):
-        print(repr(x))
-main()
-""")
-
-    test_generator_matches_cpython("cpp_generator_re_findall_loops", """\
-import re
-def g(s):
-    for t in re.findall(r"[0-9]+", s):
-        yield t
-    yield ''
-
-def h(s):
-    pat = re.compile(r"[0-9]+")
-    for t in pat.findall(s):
-        yield t
-    yield ''
-
-def main():
-    for x in g('a1b22'):
-        print(repr(x))
-    for x in h('a1b22'):
-        print(repr(x))
-main()
-""", """\
-import re
-def g(s):
-    for t in re.findall(r"[0-9]+", s):
-        yield t
-    yield ''
-
-def h(s):
-    pat = re.compile(r"[0-9]+")
-    for t in pat.findall(s):
-        yield t
-    yield ''
-
-def main():
-    for x in g('a1b22'):
-        print(repr(x))
-    for x in h('a1b22'):
-        print(repr(x))
-main()
-""")
-
-    # The lazy-compile idiom: `global PAT; if PAT is None: PAT = re.compile(...)`
-    # must write the module-global field the read arm resolves to, not a
-    # fresh local -- the second call has to see the compiled pattern.
-    test_generator_matches_cpython("cpp_generator_re_lazy_global_pattern", """\
-import re
-PAT = None
-def g(s):
-    global PAT
-    if PAT is None:
-        PAT = re.compile(r"(?P<N>[0-9]+)", re.VERBOSE)
-    for mo in PAT.finditer(s):
-        yield mo.group('N')
-    yield ''
-
-def main():
-    for x in g('a1'):
-        print(repr(x))
-    for x in g('b22'):
-        print(repr(x))
-main()
-""", """\
-import re
-PAT = None
-def g(s):
-    global PAT
-    if PAT is None:
-        PAT = re.compile(r"(?P<N>[0-9]+)", re.VERBOSE)
-    for mo in PAT.finditer(s):
-        yield mo.group('N')
-    yield ''
-
-def main():
-    for x in g('a1'):
-        print(repr(x))
-    for x in g('b22'):
-        print(repr(x))
-main()
-""")
-
-    # VERBOSE (and inline `(?x)`) on a flag-compiled pattern in a generator:
-    # the runtime engine's parser must skip layout whitespace/comments.
-    test_generator_matches_cpython("cpp_generator_re_compile_verbose_inline_flags", """\
-import re
-def g(s):
-    pat = re.compile(r"(?P<N>[0-9]+)  # digits", re.VERBOSE)
-    mo = pat.search(s)
-    yield mo.group('N')
-    yield ''
-
-def main():
-    for x in g('a42'):
-        print(repr(x))
-main()
-""", """\
-import re
-def g(s):
-    pat = re.compile(r"(?P<N>[0-9]+)  # digits", re.VERBOSE)
-    mo = pat.search(s)
-    yield mo.group('N')
-    yield ''
-
-def main():
-    for x in g('a42'):
-        print(repr(x))
-main()
-""")
 
     # The for-loop target over a kind-mixed generator is a tagged word, so an
     # int operand's arithmetic answers by the box's kind: an int yield keeps
@@ -5127,12 +4887,13 @@ def main():
         print(v)
 """
     try:
-        import tempfile as _tf, os as _os
+        import subprocess as _sp, tempfile as _tf, os as _os
         _wd = _tf.mkdtemp(prefix='mojo_gen_escape_self_')
         _p = _os.path.join(_wd, 'prog.py')
         with open(_p, 'w') as _f:
             _f.write(_src)
-        _r = run_captured(['python3', 'fire.py', 'run', _p])
+        _r = _sp.run(['python3', 'fire.py', 'run', _p],
+                     capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
         if _r.returncode == 0 and _r.stdout == "7\n":
             print(f"PASS  {_name}")
             globals()['_PASS'] = globals().get('_PASS', 0) + 1

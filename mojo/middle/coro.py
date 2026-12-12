@@ -1677,26 +1677,18 @@ class _ParamFlow:
         elif isinstance(n, N.IdentExpr):
             self.refs[n.name] = self.refs.get(n.name, 0) + 1
 
-    def _has_plain(self, fname: str) -> bool:
-        # An explicit flag: `_plain`'s `None` is an erased word self-hosted, so
-        # `_plain(..) is None` cannot be trusted there.
-        return len(self.defs.get(fname) or []) == 1
-
     def _plain(self, fname: str):
         """The one plain module-level def named `fname`, or None (absent,
         duplicated, or a generator/async def)."""
         ds = self.defs.get(fname) or []
         return ds[0] if len(ds) == 1 else None
 
-    def _sites_of(self, fname: str) -> list:
-        """Every call of `fname`, or [] when `fname` is also referenced
-        other than as the func of a call (passed as a value, rebound). Typed
-        `list`: an untyped None is an erased word self-hosted, and callers test
-        truthiness only."""
-        calls: list = self.sites[fname] if fname in self.sites else []
-        nrefs: int = self.refs[fname] if fname in self.refs else 0
-        if nrefs != len(calls):
-            return []
+    def _sites_of(self, fname: str):
+        """Every call of `fname`, or None when `fname` is also referenced
+        other than as the func of a call (passed as a value, rebound)."""
+        calls = self.sites.get(fname, [])
+        if self.refs.get(fname, 0) != len(calls):
+            return None
         return calls
 
     @staticmethod
@@ -1707,12 +1699,12 @@ class _ParamFlow:
                     return True
         return False
 
-    def source_ok(self, fd: N.FunctionDef, pidx: int, visiting: set) -> bool:
+    def source_ok(self, fd, pidx: int, visiting: set) -> bool:
         """True when parameter `pidx` of plain def `fd` is the tagged generator
         at every call site of `fd`, and is consumed boxed inside `fd`."""
         return self.sources_ok(fd, pidx, visiting, consumed=True) == 'fed'
 
-    def boxed_consumer_ok(self, fd: N.FunctionDef, pidx: int, visiting: set) -> bool:
+    def boxed_consumer_ok(self, fd, pidx: int, visiting: set) -> bool:
         """True when `fd`'s parameter `pidx` is never fed a non-generator value
         and is consumed boxed. Unlike `source_ok` this does not require a real
         `g(...)` to reach it: inside `use_ok`, a pass-through whose only way
@@ -1723,7 +1715,7 @@ class _ParamFlow:
         `use(g())` -> `inner(it)` (test_gimple_generator_runner.py)."""
         return self.sources_ok(fd, pidx, visiting, consumed=True) is not False
 
-    def sources_ok(self, fd: N.FunctionDef, pidx: int, visiting: set, consumed: bool):
+    def sources_ok(self, fd, pidx: int, visiting: set, consumed: bool):
         """The source half of `source_ok`: the tagged generator at every call
         site of `fd`. With `consumed` it also requires the boxed-consumer check
         in `fd`'s body (`use_ok`). The per-kind split asks the source half alone:
@@ -1748,7 +1740,7 @@ class _ParamFlow:
         finally:
             visiting.discard(key)
 
-    def _sources_ok(self, fd: N.FunctionDef, pidx: int, visiting: set, consumed: bool):
+    def _sources_ok(self, fd, pidx: int, visiting: set, consumed: bool):
         if (fd.comptime_params or fd.kwonly or pidx >= len(fd.params)
                 or fd.params[pidx][0].startswith('*')):
             return False
@@ -1793,7 +1785,7 @@ class _ParamFlow:
         q = [i for i, p in enumerate(caller.params) if p[0] == aname]
         return len(q) == 1 and self.sources_ok(caller, q[0], visiting, consumed)
 
-    def use_ok(self, fd: N.FunctionDef, pname: str, visiting: set) -> bool:
+    def use_ok(self, fd, pname: str, visiting: set) -> bool:
         if self._rebinds(fd, pname):
             return False
         ok_ids = set()
@@ -1815,12 +1807,9 @@ class _ParamFlow:
                 ok_ids.add(id(n.args[0]))
             elif isinstance(n, N.CallExpr) and isinstance(n.func, N.IdentExpr) \
                     and n.func.name != pname:
-                # Typed view (not the untyped `_plain` word): `h.params` below
-                # went through `_mojo_dispatch_getattr` and raised
-                # AttributeError self-hosted (funcs/22_gen_with_args).
-                if not self._has_plain(n.func.name):
+                h = self._plain(n.func.name)
+                if h is None:
                     continue
-                h: N.FunctionDef = N._as_funcdef_node(self._plain(n.func.name))
                 for q, a in enumerate(n.args):
                     if _is_name(a, pname) and q < len(h.params) \
                             and self.boxed_consumer_ok(h, q, visiting):
@@ -1835,9 +1824,9 @@ class _ParamFlow:
         AND reach a boxed-consumer parameter of their callee. Empty when none."""
         if not isinstance(call.func, N.IdentExpr):
             return []
-        if call.kwargs or not self._has_plain(call.func.name):
+        h = self._plain(call.func.name)
+        if h is None or call.kwargs:
             return []
-        h: N.FunctionDef = N._as_funcdef_node(self._plain(call.func.name))
         out = []
         for i, a in enumerate(call.args):
             if (isinstance(a, N.CallExpr) and isinstance(a.func, N.IdentExpr)
@@ -2064,16 +2053,14 @@ def _mixed_generator_callee(stmts: list, g: str):
     flow = _ParamFlow(g, stmts)
     for fd in stmts:
         if (not isinstance(fd, N.FunctionDef) or fd.comptime_params or fd.kwonly
-                or not flow._has_plain(fd.name)):
+                or flow._plain(fd.name) is not fd):
             continue
-        sites: list = flow._sites_of(fd.name)
+        sites = flow._sites_of(fd.name)
         if not sites or any(
                 c.kwargs or any(isinstance(a, N.UnaryOp) and a.op in ('*', '**')
                                 for a in c.args) for c in sites):
             continue
-        params: list = fd.params
-        for pidx in range(len(params)):
-            pname: str = params[pidx][0]
+        for pidx, (pname, _t) in enumerate(fd.params):
             if pname.startswith('*') or any(pidx >= len(c.args) for c in sites):
                 continue
             gen = [c for c in sites

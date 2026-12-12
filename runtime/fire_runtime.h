@@ -51,25 +51,6 @@ typedef float __fp16;
 #endif
 #endif
 
-/* The signature spelling of Float16. Clang accepts `__fp16` in value
- * positions (locals, casts) on every target, but on non-ARM targets it
- * rejects it in parameter and return position ("parameters cannot have
- * __fp16 type") — measured on x86_64 and riscv64 clang, Apple and Linux
- * triples alike. There `_Float16` is the same IEEE binary16 type and is
- * accepted, provided it exists (`__FLT16_MANT_DIG__`). A typedef of
- * `__fp16` does NOT evade the check — clang tracks the underlying type
- * through the alias — so on those targets the alias must name `_Float16`
- * directly. Everywhere else it names `__fp16`, which there is the real
- * keyword (ARM/AArch64) or already the `_Float16`/`float` fallback above.
- * Function signatures that carry a Float16 by value spell the parameter
- * `mojo_fp16_param_t`; locals and casts keep `__fp16`. */
-#if defined(__clang__) && !defined(__aarch64__) && !defined(__arm__) \
-    && defined(__FLT16_MANT_DIG__)
-typedef _Float16 mojo_fp16_param_t;
-#else
-typedef __fp16 mojo_fp16_param_t;
-#endif
-
 static inline uint8_t mojo_uint8_from_int64(int64_t v) { return (uint8_t)v; }
 static inline uint16_t mojo_uint16_from_int64(int64_t v) { return (uint16_t)v; }
 static inline uint32_t mojo_uint32_from_int64(int64_t v) { return (uint32_t)v; }
@@ -871,7 +852,6 @@ char   *mojo_repr_word(int64_t v);       /* repr() of a word of unknown kind (st
 int64_t mojo_re_m_start(int64_t m, int64_t g);
 int64_t mojo_re_m_end(int64_t m, int64_t g);
 int64_t mojo_re_getattr(int64_t obj, char *name);
-int     mojo_re_getattr_ex(int64_t obj, char *name, int64_t *out);  /* 1 = answered (value may be 0) */
 int64_t mojo_listiter_new(MojoList *l);   /* iter(<list>) that escapes into a call: a {list, position} iterator word */
 int     mojo_is_listiter(int64_t v);
 int64_t mojo_next_word(int64_t w, int has_default, int64_t dflt);   /* next(x[, d]) on a word: a noted generator handle */
@@ -1181,7 +1161,7 @@ int64_t mojo_float_to_bits(float v);
  * way: its 16-bit IEEE-754 pattern, zero-extended. `x.to_bits()` /
  * `x._to_bits_signed()` on a width-1 Float16 / BFloat16 scalar lower through
  * these. */
-int64_t mojo_half_to_bits(mojo_fp16_param_t v);
+int64_t mojo_half_to_bits(__fp16 v);
 int64_t mojo_bfloat16_to_bits(__bf16 v);
 
 int64_t mojo_list_len(MojoList *l);
@@ -1367,9 +1347,6 @@ int64_t mojo_pyobject_hash(int64_t box);
    `mojo_hasher_finish` reads the result. */
 int64_t mojo_hasher_new(void);
 void mojo_hasher_update_int(int64_t hasher, int64_t value);
-void mojo_hasher_update_double(int64_t hasher, double value);
-void mojo_hasher_update_float(int64_t hasher, float value);
-void mojo_hasher_update_bytes(int64_t hasher, const char *data);
 int64_t mojo_hasher_finish(int64_t hasher);
 char *mojo_pyobject_str(int64_t box);
 double mojo_pyobject_box_as_double(int64_t box);
@@ -1913,13 +1890,6 @@ int     mojo_isinstance_type(int64_t w);
 int     mojo_is_classword(int64_t w);
 int     mojo_issubclass_rtclass(int64_t a, int64_t b);
 int64_t mojo_type_of(int64_t w);
-/* The builtin type HANDLE for a builtin kind name ("int", "str", "list",
- * "tuple", "dict", "set", "bytes", "float", "bool", "NoneType", "type"),
- * 0 when there is no such kind. The word `type(x)` answers for a word of
- * builtin kind (see `mojo_type_of`); the codegen asks for a kind it knows
- * statically. A handle prints as CPython's `<class 'NAME'>` and compares
- * by identity -- one handle per kind. */
-int64_t mojo_builtin_type_handle(char *name);
 int64_t mojo_classobj_tag(int64_t w);
 void    mojo_classobj_setattr(int64_t cls, char *name, int64_t word);
 void    mojo_type_fill_from_dict(int64_t cls, MojoDict *ns);
@@ -3136,7 +3106,6 @@ char *mojo_fmt_float(double v, char *spec);
 char *mojo_fmt_str(char *s, char *spec);
 char *mojo_str_strip_chars(char *str, char *chars);
 MojoList *mojo_str_split_n(char *s, char *sep, int64_t maxsplit);
-char *mojo_str_sep_or_none(char *coerced, int64_t raw);   /* split/rsplit sep from a word: the None box is NULL (whitespace split) */
 char *mojo_str_replace_n(char *s, char *old, char *neu, int64_t count);
 char *mojo_str_center(char *s, int64_t width, char *fill);
 char *mojo_str_expandtabs(char *str, int tabsize);

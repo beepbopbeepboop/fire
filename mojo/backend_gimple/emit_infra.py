@@ -1620,8 +1620,8 @@ def _record_sys_path_inserts(gen, source: str, base_dir: str = None) -> None:
         return
     source = _head
     for p in gimple_codegen._SYS_PATH_INSERT_RE.findall(source):
-        if base_dir and not os.path.isabs(p):
-            p = os.path.join(base_dir, p)
+        if base_dir and not gimple_ctypes.os.path.isabs(p):
+            p = gimple_ctypes.os.path.join(base_dir, p)
         if p not in gen._extra_search_paths:
             gen._extra_search_paths.append(p)
     # The os.path.dirname(__file__) shape: `__file__` at compile time IS
@@ -1630,7 +1630,7 @@ def _record_sys_path_inserts(gen, source: str, base_dir: str = None) -> None:
     # at all (bare `os.path.dirname(__file__)`) means base_dir unchanged.
     if base_dir:
         for rel in gimple_codegen._SYS_PATH_INSERT_DIRNAME_RE.findall(source):
-            p = os.path.normpath(os.path.join(base_dir, rel)) if rel else base_dir
+            p = gimple_ctypes.os.path.normpath(gimple_ctypes.os.path.join(base_dir, rel)) if rel else base_dir
             if p not in gen._extra_search_paths:
                 gen._extra_search_paths.append(p)
 
@@ -1680,8 +1680,8 @@ def _compile_link_inline_cpp_unit(gen, cpp_code: str):
 
         def _build_fn():
             wd = tempfile.mkdtemp(prefix='mojo_linkmod_cpp_')
-            cf = os.path.join(wd, 'link_inline_module.cpp')
-            of = os.path.join(wd, 'link_inline_module.o')
+            cf = gimple_ctypes.os.path.join(wd, 'link_inline_module.cpp')
+            of = gimple_ctypes.os.path.join(wd, 'link_inline_module.o')
             with open(cf, 'w') as f:
                 f.write(cpp_code)
             # Not `check=True`: that raises a CalledProcessError whose str() is
@@ -1874,7 +1874,7 @@ def _emit_stdlib_import_externs(gen, stmts: list) -> None:
             _qual = gen._reexported_defining_qualifier(mod, name, 'fn')
             if not _qual:
                 _imp_path = _mlmod._module_loader.resolve_module_path(mod)
-                if _imp_path and os.path.exists(_imp_path):
+                if _imp_path and gimple_ctypes.os.path.exists(_imp_path):
                     _qual = _mlmod.module_name_for_path(_imp_path)
             if _qual:
                 # _own_imported_func_home (per-instance, see its own
@@ -2174,7 +2174,7 @@ def _emit_imported_global_accessors(gen, stmts: list) -> None:
         # straight to the local-sibling path (which the fallback below
         # would reach anyway).
         _is_py_sibling = ('.' not in mod and not mod.startswith('std')
-                          and os.path.isfile(os.path.join(
+                          and gimple_ctypes.os.path.isfile(gimple_ctypes.os.path.join(
                               gimple_codegen._SELFHOST_DIR, mod + '.py')))
         import module_loader as _mlmod
         # A genuine non-mojo-stdlib Python import (e.g. `dataclasses`,
@@ -2192,7 +2192,7 @@ def _emit_imported_global_accessors(gen, stmts: list) -> None:
                 exports = gimple_ctypes.load_module(mod)
                 qual = None
                 _imp_path = _mlmod._module_loader.resolve_module_path(mod)
-                if _imp_path and os.path.exists(_imp_path):
+                if _imp_path and gimple_ctypes.os.path.exists(_imp_path):
                     qual = _mlmod.module_name_for_path(_imp_path)
             except Exception:
                 exports, qual = gen._local_sibling_module_exports(mod)
@@ -2238,7 +2238,7 @@ def _emit_imported_global_accessors(gen, stmts: list) -> None:
             # symptom is UNCHANGED with this fix applied, so its root
             # cause is deeper still (see the tracking doc).
             _cand = _sd + '/' + mod.split('.')[-1] + '.py'
-            if os.path.isfile(_cand):
+            if gimple_ctypes.os.path.isfile(_cand):
                 exports = _mlmod2._module_loader.load_module_from_path(_cand)
                 qual = _mlmod2.module_name_for_path(_cand)
         return exports, qual
@@ -7698,10 +7698,7 @@ def body_may_fall_off(body) -> bool:
     real path, where the extra `return` is unreachable."""
     if not body:
         return True
-    # `body[len(body) - 1]`, not `body[-1]`: negative indexing of an untyped list is the
-    # established self-hosted trap, and it made every body look able to fall off its end
-    # (or never) -- `only_some` in params/32 lost its `return None` epilogue.
-    s = body[len(body) - 1]
+    s = body[-1]
     if isinstance(s, (gimple_ctypes.ReturnStmt, gimple_ctypes.RaiseStmt,
                       gimple_ctypes.ContinueStmt, gimple_ctypes.BreakStmt)):
         return False
@@ -7710,10 +7707,8 @@ def body_may_fall_off(body) -> bool:
             return True
         if body_may_fall_off(s.then_body) or body_may_fall_off(s.else_body):
             return True
-        _elifs = getattr(s, 'elifs', None) or []
-        for _ei in range(len(_elifs)):
-            _pair = _elifs[_ei]
-            if body_may_fall_off(_pair[1]):
+        for _c, _eb in (getattr(s, 'elifs', None) or ()):
+            if body_may_fall_off(_eb):
                 return True
         return False
     if isinstance(s, gimple_ctypes.TryStmt):
@@ -9148,17 +9143,14 @@ def _list_repr_fn(gen, rav: str) -> str:
     # Presence test then indexed read, never `.get(rav)`: an untyped `.get()`
     # miss in the compiled compiler is the truthy None box, which this
     # decision would go on to treat as a recorded value.
-    # `nested: object`: `_nested_elem_types` is declared `dict[str, str]` yet holds a
-    # `[first, second]` pair list for enumerate/zip results, so a local inferred from
-    # the read was a `str` and `isinstance(nested, list)` was statically False in the
-    # compiled compiler (the pairs printed through `_mojo_repr_list`).
-    nested: object = None
     if rav in gen._nested_elem_types:
         nested = gen._nested_elem_types[rav]
-    if isinstance(nested, list) and len(nested) == 2 and gimple_ctypes.TypeLattice.is_word(_as_str(nested[0])):
-        if gimple_ctypes.TypeLattice.is_double(_as_str(nested[1])):
+    else:
+        nested = None
+    if isinstance(nested, list) and len(nested) == 2 and gimple_ctypes.TypeLattice.is_word(nested[0]):
+        if gimple_ctypes.TypeLattice.is_double(nested[1]):
             return 'mojo_repr_list_pairs_d'
-        if (gimple_ctypes.TypeLattice.is_str(_as_str(nested[1])) or gimple_ctypes.TypeLattice.is_cstr(_as_str(nested[1]))):
+        if (gimple_ctypes.TypeLattice.is_str(nested[1]) or gimple_ctypes.TypeLattice.is_cstr(nested[1])):
             return 'mojo_repr_list_pairs_s'
         return 'mojo_repr_list_pairs'
     # A list of int-holding LISTS (a nested list literal): the inner 0 of
@@ -9166,7 +9158,7 @@ def _list_repr_fn(gen, rav: str) -> str:
     # sentinel heuristic. The nested entry here is the inner list's ELEMENT
     # type (a bare 'int64_t'), not a per-slot pair spec, so it is a
     # different shape from the enumerate/zip pairs handled above.
-    if gimple_ctypes.TypeLattice.is_list(gimple_ctypes._elem_stored(gen, rav)) and gimple_ctypes.TypeLattice.is_word(_as_str(nested)):
+    if gimple_ctypes.TypeLattice.is_list(gimple_ctypes._elem_stored(gen, rav)) and gimple_ctypes.TypeLattice.is_word(nested):
         return 'mojo_repr_list_intlists'
     # A list of inner lists/tuples whose slots are NOT all one kind —
     # `[(1.5, 2)]`, `[('a', 0, 1) for i in range(2)]` — goes before the
@@ -12653,8 +12645,8 @@ Order matters and is the same one `_repr_boxed_container` uses: the live
     # `__len__` (`mojo_len_word`'s struct-word arm), not `mojo_list_len` over
     # a struct pointer — which read the object's first field as a list length
     # (classes/23's `for obj in [b, Word("xy"), Empty()]: total += len(obj)`
-    # summed a header word). Every other unrecognised value asks the runtime
-    # by kind below (the final arm).
+    # summed a header word). Every other unrecognised value keeps exactly the
+    # list-length fallback it had.
     _its = gen._call_expr('int', 'mojo_is_struct_instance', [('int64_t', _it64)])
     bb_ins = gen._new_bb(); bb_not_ins = gen._new_bb()
     gen._cond_goto(_its, bb_ins, bb_not_ins)
@@ -12662,16 +12654,8 @@ Order matters and is the same one `_repr_boxed_container` uses: the live
     gen._rt_into(_res, 'mojo_len_word', [_it64])
     gen._goto(bb_after)
     gen._emit_label(bb_not_ins)
-    # Every other unrecognised word: the runtime's kind-aware answer, the
-    # same call the dyn-word arm of `_lower_builtin_len` makes. The old
-    # final `mojo_list_len` read a list header out of whatever the word
-    # addressed -- a SIGSEGV on an unregistered int, a garbage length on a
-    # type handle (`len(type(5))`), a boxed container's payload missed --
-    # where CPython raises `object of type 'int' has no len()`. No kind
-    # this chain recognises reaches the arm (each returned above), and
-    # `mojo_len_word` re-asks the same registries plus the box and range
-    # kinds, then raises CPython's TypeError for the rest.
-    gen._rt_into(_res, 'mojo_len_word', [_it64])
+    _lp2 = gen._coerce_to_type('int64_t', 'MojoList *', _it64)
+    gen._rt_into(_res, 'mojo_list_len', [_lp2])
     gen._emit_label(bb_after)
     return _res
 
@@ -14213,69 +14197,50 @@ def _defining_module_of(gen, module: str, name: str) -> str:
     return home if home else module
 
 
-def _comptime_call_probe(gen, name: str, argvals: list) -> list:
-    """Fold a call to an *imported* function at compile time (elaborate.py extracts
-    the source, comptime.evaluate runs it as cached machine code): `[1, value]`, or
-    `[0, 0]` when the call is not foldable.
-
-    The answer is a flagged pair, not an int-or-None, because compiled `None` and a
-    folded 0 are the same word."""
-    if not argvals and _is_gpu_target_query_false(name):
-        _imported_from = (gen.imported_symbols.get(name) or {}).get('module')
-        if _imported_from is not None and _defining_module_of(gen, _imported_from, name) == _GPU_TARGET_QUERY_MODULE:
-            return [1, 0]
-    cache = getattr(gen, '_comptime_call_hook_cache', None)
-    if cache is None:
-        cache = {}
-        gen._comptime_call_hook_cache = cache
-    key = (name, tuple(argvals))
-    if key in cache:
-        return cache[key]
-    src_path = gen._imported_fn_sources.get(name)
-    if not src_path:
-        return [0, 0]
-    try:
-        # importlib (NOT a bare `import` statement): gen_module's
-        # find_imports AST-walk collects every ImportStmt at any
-        # nesting depth and would inline elaborate.py/comptime.py
-        # into the self-host closure — compiler-core sources that
-        # were never GIMPLE-clean. import_module is invisible to
-        # that walk while resolving identically at runtime.
-        import importlib as _importlib
-        _elab = _importlib.import_module('elaborate')
-        _comptime = _importlib.import_module('comptime')
-        module_src = open(src_path).read()
-        fn_src = _elab.extract_fn_source(module_src, name)
-        if fn_src:
-            value = int(_comptime.evaluate(fn_src, name, argvals))
-            cache[key] = [1, value]
-            return cache[key]
-    except Exception:
-        gimple_ctypes._debug_note('comptime evaluation failed', name)
-    cache[key] = [0, 0]
-    return cache[key]
-
-
 def _comptime_call_hook(gen):
-    """The call hook for comptime_eval.eval_const_int: `value`, or None when the call
-    does not fold (see `_comptime_call_probe`).
+    """Build the call hook for comptime_eval.eval_const_int: fold a call to
+    an *imported* function by running it at compile time as cached machine
+    code (elaborate.py extracts the source, comptime.evaluate runs it).
 
     The hook is the one genuinely backend-specific piece of comptime folding,
     which is why it is a parameter of the shared evaluator rather than part
     of it — a backend with no import elaborator (the formal arm64 path) omits
     it and simply does not fold calls."""
     def hook(name, argvals):
-        r = _comptime_call_probe(gen, name, argvals)
-        if r[0] == 0:
+        if not argvals and _is_gpu_target_query_false(name):
+            _imported_from = (gen.imported_symbols.get(name) or {}).get('module')
+            if _imported_from is not None and _defining_module_of(gen, _imported_from, name) == _GPU_TARGET_QUERY_MODULE:
+                return 0
+        cache = getattr(gen, '_comptime_call_hook_cache', None)
+        if cache is None:
+            cache = {}
+            gen._comptime_call_hook_cache = cache
+        key = (name, tuple(argvals))
+        if key in cache:
+            return cache[key]
+        src_path = gen._imported_fn_sources.get(name)
+        if not src_path:
             return None
-        return r[1]
-    return hook
-
-
-def _comptime_call_hook_flagged(gen):
-    """The same hook answering `[ok, value]`, for `eval_const_int_flagged`."""
-    def hook(name, argvals):
-        return _comptime_call_probe(gen, name, argvals)
+        try:
+            # importlib (NOT a bare `import` statement): gen_module's
+            # find_imports AST-walk collects every ImportStmt at any
+            # nesting depth and would inline elaborate.py/comptime.py
+            # into the self-host closure — compiler-core sources that
+            # were never GIMPLE-clean. import_module is invisible to
+            # that walk while resolving identically at runtime.
+            import importlib as _importlib
+            _elab = _importlib.import_module('elaborate')
+            _comptime = _importlib.import_module('comptime')
+            module_src = open(src_path).read()
+            fn_src = _elab.extract_fn_source(module_src, name)
+            if fn_src:
+                value = int(_comptime.evaluate(fn_src, name, argvals))
+                cache[key] = value
+                return value
+        except Exception:
+            gimple_ctypes._debug_note('comptime evaluation failed', name)
+        cache[key] = None
+        return None
     return hook
 
 
@@ -14462,16 +14427,6 @@ def _eval_const_int(gen, node) -> int | None:
     return comptime_eval.eval_const_int(node, gen._comptime_vals,
                                           _comptime_call_hook(gen),
                                           conforms_to_pred=_conforms_to_pred(gen))
-
-
-def _eval_const_int_flagged(gen, node) -> list:
-    """`_eval_const_int` as `[ok, value]`, with the same unbounded folding.
-
-    `ok` is 1 when the expression folds. Compiled, a declined fold (None) and a folded
-    0 are the same word, so a caller that must tell them apart reads the flag."""
-    return comptime_eval.eval_const_int_flagged(node, gen._comptime_vals,
-                                                _comptime_call_hook_flagged(gen),
-                                                _conforms_to_pred(gen), 0)
 
 
 def _eval_const_bool_state(gen, node) -> int:
