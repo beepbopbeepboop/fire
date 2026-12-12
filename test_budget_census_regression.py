@@ -6,17 +6,31 @@ import ast, os
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 def test_formal_link_accounting_census_matches_walk():
+    """The subject's budget shape, read with the shared census walker.
+
+    Stale since 002feda40 (2026-12-11): the run site moved to `run_captured`
+    (no `timeout=` kwarg) and the three compile sites now spell their budget by
+    name (`timeout=COMPILE_TIMEOUT_S`), so the int-literal count this test used
+    to pin (4) is legitimately 0. The subject's budget shape is now: three
+    `COMPILE_TIMEOUT_S` compile sites, zero run-budget sites, and no wall
+    `timeout=` that is not exempt by name. Walks with `exempt=frozenset()` so
+    every `timeout=` is seen, and matches the budget by name, the same rule
+    `test_formal_link_accounting.py::test_every_run_is_cpu_bounded` and
+    `exec_budget.py --census` apply.
+    """
+    import ast
+    from exec_budget import RUN_BUDGET_NAMES, wall_timeout_sites
     path = os.path.join(HERE, 'test_formal_link_accounting.py')
-    tree = ast.parse(open(path).read(), filename=path)
-    n = 0
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call):
-            for kw in node.keywords:
-                if kw.arg == 'timeout' and isinstance(kw.value, ast.Constant) \
-                        and isinstance(kw.value.value, int):
-                    n += 1
-    # Census row after fix: 4 (three compile-time 600s + one run 120s)
-    assert n == 4, f'walk found {n} timeout literals, expected 4 (census 4)'
+    with open(path, encoding='utf-8') as f:
+        tree = ast.parse(f.read(), filename=path)
+    sites = wall_timeout_sites(tree, exempt=frozenset())
+    budgets = [budget.split('.')[-1] for _line, _call, budget in sites]
+    runs = [s for s, b in zip(sites, budgets) if b in RUN_BUDGET_NAMES]
+    compiles = [b for b in budgets if b == 'COMPILE_TIMEOUT_S']
+    assert not runs, f'run-budget wall timeouts, expected none: {runs}'
+    assert len(compiles) == len(budgets) == 3, (
+        f'expected three COMPILE_TIMEOUT_S compile sites and nothing else, '
+        f'walk found {sites}')
 
 
 def test_wall_run_lines_flags_only_wall_run_budgets():
