@@ -32,7 +32,7 @@ import argparse
 import os
 import sys
 import tempfile
-from exec_budget import BudgetExceeded, run_captured, wall_timeout_lines
+from exec_budget import BudgetExceeded, run_captured, wall_run_lines
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -547,12 +547,10 @@ def test_every_run_is_cpu_bounded() -> bool:
 
     No child run in this file may carry a wall `timeout=`: a wall budget reads
     a loaded machine as a compile bug. Every run goes through `run_captured`
-    (CPU bound, wall backstop); `exec_budget.wall_timeout_lines` is the shared
+    (CPU bound, wall backstop); `exec_budget.wall_run_lines` is the shared
     AST walk, so the check cannot drift from the call sites it pins.
     """
-    import ast
-    with open(os.path.abspath(__file__)) as f:
-        wall = wall_timeout_lines(ast.parse(f.read()))
+    wall = wall_run_lines(__file__)
     if wall:
         print(f"FAIL  test_every_run_is_cpu_bounded: wall-clock timeout= at "
               f"line(s) {wall}; route the run through run_captured")

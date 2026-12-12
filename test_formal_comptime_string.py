@@ -59,7 +59,6 @@ guess the refusal exists to prevent, and it would print an address as text.
 Run:  python3 test_formal_comptime_string.py [-v] [case ...]
 """
 import argparse
-import ast
 import os
 import platform
 import re
@@ -67,7 +66,7 @@ import subprocess
 import sys
 import tempfile
 
-from exec_budget import BudgetExceeded, run_captured, wall_timeout_lines
+from exec_budget import BudgetExceeded, run_captured, wall_run_lines
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
@@ -354,8 +353,7 @@ def every_run_is_cpu_bounded():
     compile keeps its wall budget (`BUILD_TIMEOUT`), which is exempt. Reads this
     file's own AST, so it cannot drift from the call sites it pins.
     """
-    with open(os.path.abspath(__file__)) as f:
-        wall = wall_timeout_lines(ast.parse(f.read()))
+    wall = wall_run_lines(__file__)
     if wall:
         print(f"FAIL  every_run_is_cpu_bounded: wall-clock timeout= at line(s) "
               f"{wall}; route the run through exec_budget.run_captured")
