@@ -1318,6 +1318,7 @@ class TestTheNestedMergeWalkTypechecks(unittest.TestCase):
         cls.tmp = tempfile.mkdtemp(prefix="bridge-nested-")
         p, err = _generate(cls.tmp, cls.SRC, "seq2")
         cls.err = err
+        cls.proof = p
         cls.result = None
         if p is not None:
             cls.result = check_proof_cached(p, repo_root=HERE)
@@ -1332,6 +1333,21 @@ class TestTheNestedMergeWalkTypechecks(unittest.TestCase):
         ok, detail, _cached, n = self.result
         self.assertTrue(ok, f"Lean rejected the nested-merge walk: {detail}")
         self.assertEqual(n, 0, f"the proof admits {n} `sorry`")
+
+    def test_the_dead_guard_arm_closes_on_the_path_facts(self):
+        """The dead stack-floor guard's closer rewrites with the carried
+        `hv_k` its block reads, then splits the remaining `if`s, and has no
+        bare `native_decide` ahead of the split: that bare closer refuses the
+        free entry state (`Expected type must not contain free variables`),
+        which is the failure the Lean check above would report.  A text pin,
+        so the regression shows without the Lean run."""
+        self.assertIsNone(self.err, f"the fixture did not generate: {self.err}")
+        text = _read(self.proof)
+        start = text.index("have hguard_8 : ¬")
+        arm = text[start:text.index("exact absurd hc_8", start)]
+        self.assertIn("try simp only [hv_1, hv_2]", arm)
+        self.assertIn("(repeat' split) <;>", arm)
+        self.assertNotIn("all_goals native_decide", arm)
 
 
 # One program per side of `_eval_eq_conds_tactic`'s split.  `constcond` is a
