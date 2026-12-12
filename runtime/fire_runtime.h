@@ -1367,9 +1367,6 @@ int64_t mojo_pyobject_hash(int64_t box);
    `mojo_hasher_finish` reads the result. */
 int64_t mojo_hasher_new(void);
 void mojo_hasher_update_int(int64_t hasher, int64_t value);
-void mojo_hasher_update_double(int64_t hasher, double value);
-void mojo_hasher_update_float(int64_t hasher, float value);
-void mojo_hasher_update_bytes(int64_t hasher, const char *data);
 int64_t mojo_hasher_finish(int64_t hasher);
 char *mojo_pyobject_str(int64_t box);
 double mojo_pyobject_box_as_double(int64_t box);
