@@ -3684,8 +3684,7 @@ test('formal-once-bound-strings', [PY, 'test_formal_once_bound_strings.py'],
      desc='only once-bound string literals may be folded through a name')
 test('formal-str-trim-runtime', [PY, 'test_formal_str_trim_runtime.py'],
      deps=['preflight'], mem='tiny',
-     desc='strip()/rstrip() on an unfoldable receiver, arm64 and x86-64 vs CPython',
-     disabled='bugs/gate-formal-str-trim-runtime.md')
+     desc='strip()/rstrip() on an unfoldable receiver, arm64 and x86-64 vs CPython')
 test('lean-hne-chain', [PY, 'test_lean_hne_chain.py'],
      deps=['preflight'], mem='tiny',
      desc='arm64_step hne negation chain generator')
