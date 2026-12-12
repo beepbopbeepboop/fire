@@ -80,3 +80,13 @@ loads, which is all a light worker can show without the heavy run.
   prose rule above exactly once and quote the verdict in the commit message. If it
   records FIT-UNCHANGED or GAP, close this part inapplicable per Acceptance and let
   part 3 record the outcome.
+- 2026-12-12 (worker bug-formal-x86-endtoend-memory-ceiling-o-6): precondition checked.
+  Part 1 (`bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part3-part1.md`)
+  is NOT-READY on this tree: its Status still records no FIT-CHANGED / FIT-UNCHANGED /
+  GAP entry, `PROOF_MEMORY_MB` (`formal/lean.py`) has no `wide_expr` entry, and the
+  only part-1 commit on master is the replan `119e040ba`. No post-entry verdict exists.
+  Per Acceptance this part closes inapplicable: `tools/suite.py` is unchanged, and no
+  count is guessed. The `formal-x86-endtoend` marker still reads "3 of 68" (now at
+  `tools/suite.py:3776`; the `:3728` line cited above is stale). Part 3 owns the
+  outcome once part 1 records one. Reopen this part when part 1 records FIT-CHANGED
+  with a quoted verdict.
