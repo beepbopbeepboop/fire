@@ -3994,6 +3994,10 @@ class GimpleGen:
         # `_tsolve_frozen` is the early answers (pair key -> ctype); the ledger lists
         # every decision. Shared by reference with every sub-generator.
         self._tsolve = None
+        # S4: the definer's file while an importer resolves that definer's signature ('' otherwise).
+        self._tsolve_param_path: str = ''
+        # S4: the class whose method `_signature_ctypes` is typing ('' for a free function).
+        self._tsolve_param_struct: str = ''
         self._qualifier_paths: dict = {}
         self._analyzed_paths: set = set()
         self._tsolve_frozen: dict = {}

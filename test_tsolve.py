@@ -1763,5 +1763,110 @@ class ParameterAndLayoutReports(unittest.TestCase):
         self.assertEqual(by_name['f'], 'a=int64_t;s=char *')
 
 
+class AdoptParameters(unittest.TestCase):
+    """S4: behind FIRE_TSOLVE_PARAMS=1 (default off) an unannotated parameter the backend boxed to
+    the word takes the solver's pointer/_Bool/double (`funcs_shared._solver_param_adoption`)."""
+
+    class _Sol:
+        def __init__(self, names, answer):
+            self.names, self.answer = names, answer
+        def knows(self, path, name):
+            return name == 'f'
+        def param_names(self, path, name):
+            return self.names
+        def param_ctype(self, gen, path, name, i):
+            return self.answer
+
+    class _Gen:
+        def __init__(self, sol):
+            self._tsolve = sol
+            self._current_filename = '/tmp/m.py'
+            self._current_struct_name = ''
+            self._tsolve_logged = {}
+            self._tsolve_ledger = []
+
+    class _Fn:
+        name = 'f'
+        params = [('a', None), ('b', None)]
+
+    def _adopt(self, answer, measured='int64_t', pname='b', flag='1', names=('a', 'b')):
+        from mojo.middle import funcs_shared
+        gen = self._Gen(self._Sol(list(names), answer))
+        old = os.environ.get('FIRE_TSOLVE_PARAMS')
+        os.environ['FIRE_TSOLVE_PARAMS'] = flag
+        try:
+            got = funcs_shared._solver_param_adoption(gen, pname, self._Fn, measured)
+        finally:
+            if old is None:
+                del os.environ['FIRE_TSOLVE_PARAMS']
+            else:
+                os.environ['FIRE_TSOLVE_PARAMS'] = old
+        return got, gen._tsolve_ledger
+
+    def test_refines_boxed_word_and_logs_once(self):
+        for want in ('char *', 'MojoList *', '_Bool', 'double'):
+            got, ledger = self._adopt(want)
+            self.assertEqual(got, want)
+            self.assertEqual(ledger, ['adopted f#1 solver=' + want + ' measured=int64_t'])
+
+    def test_flag_off_is_the_measured_type(self):
+        self.assertEqual(self._adopt('char *', flag='0')[0], 'int64_t')
+        self.assertEqual(self._adopt('char *', flag='')[0], 'int64_t')
+
+    def test_only_a_boxed_word_is_refined(self):
+        self.assertEqual(self._adopt('char *', measured='MojoList *')[0], 'MojoList *')
+        self.assertEqual(self._adopt('int64_t')[0], 'int64_t')
+        self.assertEqual(self._adopt('')[0], 'int64_t')
+
+    def test_other_function_keeps_measured(self):
+        self.assertEqual(self._adopt('char *', pname='zz')[0], 'int64_t')
+        self.assertEqual(self._adopt('char *', names=('a',))[0], 'int64_t')
+        self.assertEqual(self._adopt('char *', names=('x', 'y'))[0], 'int64_t')
+
+    SOURCE = ('def find(items, target):\n'
+              '    for item in items:\n'
+              '        if item == target:\n'
+              '            return item\n'
+              '    return None\n'
+              'def main():\n'
+              '    print(find([1, 2, 3], 2))\n'
+              'main()\n')
+
+    def _generate(self, flag):
+        import gimple_codegen
+        import tempfile
+        old = os.environ.get('FIRE_TSOLVE_PARAMS')
+        if flag:
+            os.environ['FIRE_TSOLVE_PARAMS'] = '1'
+        else:
+            os.environ.pop('FIRE_TSOLVE_PARAMS', None)
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                src = os.path.join(d, 'main.py')
+                with open(src, 'w') as f:
+                    f.write(self.SOURCE)
+                return gimple_codegen.compile_to_gimple_cached(self.SOURCE, do_imports=True, filename=src)
+        finally:
+            if old is None:
+                os.environ.pop('FIRE_TSOLVE_PARAMS', None)
+            else:
+                os.environ['FIRE_TSOLVE_PARAMS'] = old
+
+    @staticmethod
+    def _find_params(code):
+        import re
+        m = re.search(r'^[A-Za-z_][\w \*]*\bfind_\w+ \(([^)]*)\)\s*\n\{', code, re.M)
+        return m.group(1) if m else None
+
+    def test_flag_changes_an_unannotated_parameter_ctype(self):
+        off = self._find_params(self._generate(False))
+        on = self._find_params(self._generate(True))
+        self.assertIsNotNone(off)
+        self.assertIsNotNone(on)
+        self.assertNotEqual(off, on, 'FIRE_TSOLVE_PARAMS=1 left `find`\'s signature unchanged: ' + off)
+        self.assertIn('MojoList *', on)
+        self.assertIn('int64_t', off.split(',')[0])
+
+
 if __name__ == '__main__':
     sys.exit(main())

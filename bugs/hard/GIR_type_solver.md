@@ -361,7 +361,7 @@ until then each stage has its own acceptance, in order:
 - **S4-S6:** as specified in §3, each with its own acceptance test. Their solver-side queries
   (`Solution.param_ctype`, `field_ctype`, `local_ctype`) and shadow reports
   (`tools/tsolve_report.py --params|--fields|--locals`) landed 2026-12-11; the backend ADOPTION
-  of each is not done (Status 2026-12-11, S4-S6).
+  of S4 exists behind `FIRE_TSOLVE_PARAMS=1`, default off (Status 2026-12-12); S5 and S6 are not adopted (Status 2026-12-11, S4-S6).
 
 ## Status
 
@@ -446,7 +446,7 @@ until then each stage has its own acceptance, in order:
     word, which changes every caller and so needs the whole-closure `bootstrap-verify` byte-identity run, not yet done on this
     change); then deleting `_gmp_infer_return_types*` once the closure's `adopted` + `same` covers every unannotated function.
     `tools/tsolve_report.py` against a fresh `stage1/fire.ci` gives the new REFINED count (it should drop toward 0).
-  - S4-S6 not started.
+  - S4-S6 not started (S4 adoption: see Status 2026-12-12).
 
 - 2026-12-08 (S2, second corpus): the report now covers the pydiff corpus — the S3 gate's second corpus — as
   `python3 tools/tsolve_report.py --corpus tools/pydiff_corpus`: each program's C translation unit is generated
@@ -1085,3 +1085,36 @@ S4-S6 unchanged.
   - Verified this round: `python3 test_tsolve.py`, `compile_stdlib.py` FAILED line and `build_stdlib_dylib.py` skip
     count (numbers in the commit message of the landing); the three corpus reports above. NOT run: `make gate`,
     `bootstrap-verify`, the self-host closure reports (no `stage1/fire.ci` in this worktree).
+
+### 2026-12-12 (S4 adoption landed behind `FIRE_TSOLVE_PARAMS=1`, default OFF)
+- **What landed.** `funcs_shared._solver_param_adoption(gen, pname, node, measured, struct_name)`: for an UNANNOTATED
+  parameter whose backend answer is the boxed word `int64_t`, take `Solution.param_ctype` when it is a pointer, `_Bool` or
+  `double` (the `refined` arm; the solver never overrides a concrete backend type). Guards: the flag is exactly `1`, a solver
+  exists (`gen._tsolve`: link mode / `do_imports`), the solver knows the function by `(definer path, key)` (`Cls.m` for a method,
+  else the bare name), and the parameter has the same name at the same index and the same arity in the solver's summary and in
+  the node. One ledger line per parameter: `adopted <key>#<i> solver=<ctype> measured=int64_t`.
+  Call sites of the decision, all BEFORE the two late overrides (`param_aug_rebinding_ctype`, `untyped_param_mixed_kinds`), which
+  still win: `_param_ctype`; `_signature_ctypes`' `_msig_ct` table arm (it bypasses `_param_ctype`); the method-body seeding in
+  `emit_funcs._gen_struct_method`. The class of a method reaches `_param_ctype` through `gen._tsolve_param_struct`, set by
+  `_signature_ctypes`, `module_gen._gmp_register_method_sigs` and the module-level seeding loop; the DEFINER's file reaches it
+  for an importer's snapshot (`_home_signature_ctypes`) through `gen._tsolve_param_path`, because the importer's node is a re-parse.
+  `cas.compile_key`/`stdlib_compile_key` fold in `tsp:1` when the flag is on (absent when off: every existing key is unchanged), so
+  a flagged compile is never served from an unflagged cache line.
+- **Measured (`tools/tsolve_report.py --params --corpus tools/pydiff_corpus`, 296 programs, 0 errors):** flag off MATCH 250,
+  REFINED 35, CONFLICT 0; flag on MATCH 278, REFINED 7, CONFLICT 0. The 7 left are all METHOD parameters
+  (`Record.__init__ #5`, `Printer.render #3`, `Printer.count_calls #1`, `Node.__init__ #2` x2, `Pair.__init__ #1`,
+  `QueryBuilder.from_table #1`): the table is adopted (`func_param_types` holds `char *`), then `_gen_struct_method` declares the
+  parameter `int64_t` because `_param_box_names` (stage 5c: a call site passes `None`/a bool, or a mixed field store) marks it
+  boxed. That is the backend's deliberate box, and the solver (which joins `None` into the pointer type) cannot see it, so these 7
+  are NOT a defect of the adoption; closing them needs the solver to say "may be `None`" (a nullable bit on `STy`), not another hook.
+- **Tests.** `test_tsolve.py::AdoptParameters`: the decision on a fake solver (refines each of `char *`/`MojoList *`/`_Bool`/`double`,
+  one ledger line, flag off or empty keeps the measured type, only an `int64_t` measured is refined, a different function/arity/name
+  keeps it) and an end-to-end case that generates C for a small program twice and requires `find(items, target)`'s
+  first parameter to change from `int64_t` to `MojoList *` with the flag and not without.
+- **Checked.** Flag OFF: generated C for all 296 corpus programs is byte-identical to the previous tip (sha256 of each `compile_to_gimple(do_imports=True)` output, tree root normalized). Flag ON: `FIRE_TSOLVE_PARAMS=1 python3 tools/pydiff.py` over the 28 programs behind the 35 REFINED rows: OK 28/28 (stdout and exit code equal to CPython). `compile_stdlib.py` FAILED 0 (0 expected, 0 unexpected); `build_stdlib_dylib.py` 0 `skip` lines; `python3 test_tsolve.py` 201 tests OK. The stdlib steps do not exercise the flag (no solver in `do_imports=False`).
+- **Not done (what remains of S4).** (1) `bootstrap-verify` for the self-host
+  closure (the owner's); only then flip the default on. (2) The importer side of a METHOD of another module is NOT wired and NOT measured: `_home_signature_ctypes`
+  names the definer's file for free functions only, and the corpus is single-file, so a cross-module class's method signature is
+  typed by the importer through paths that do not set `_tsolve_param_struct`; under the flag the definer may adopt where the
+  importer does not (a `char *` vs `int64_t` prototype mismatch would be the symptom). Needs a two-module test before the default flips. (3) Deleting
+  `_PUBLISHED_DEF_PTS`, `_home_def_param_types` and the call-site evidence passes (decision 4 above). S5 and S6 untouched.

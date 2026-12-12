@@ -9491,7 +9491,9 @@ def _gmp_register_method_sigs(self, all_structs_for_methods: list) -> None:
                             # leaves this slot stale).
                             ctypes.append(f"{s.name} *")
                         else:
+                            self._tsolve_param_struct = _as_str(s.name)   # S4: the solver keys a method `Cls.m`
                             ctypes.append(self._param_ctype(pn, pt, m))
+                            self._tsolve_param_struct = ''
                     if mangled not in self.func_param_types:
                         self.func_param_types[mangled] = ctypes
 
@@ -22043,8 +22045,10 @@ def gen_module_impl(self, stmts: list):
                                 _var_put(self, pname, self._inferred_param_types[
                                     _mangled_key][pname])
                             else:
+                                self._tsolve_param_struct = _as_str(s.name)   # S4
                                 _var_put(self, pname, self._param_ctype(
                                     pname, ptype, m))
+                                self._tsolve_param_struct = ''
                         # Seed inferred LOCAL var types (see
                         # `gimple_ctypes._seedable_local_ctype` for the rule
                         # and for why the three call sites share it):

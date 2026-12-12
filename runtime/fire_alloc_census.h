@@ -79,18 +79,17 @@ void  mojo_census_free(void *p);
 
 #endif /* MOJO_ALLOC_CENSUS */
 
-/* ── MOJO_GC: the opt-in conservative collector (runtime/fire_gc.inc) ─────────
+/* ── MOJO_GC: the conservative collector (runtime/fire_gc.inc) ─────────
    The same redirect hook, a different owner: with -DMOJO_GC every malloc /
    calloc / realloc / free / strdup / strndup made from a C translation unit
    that includes this header goes through the collector's block table, so the
    runtime owns the set of live allocations and can free the unreachable ones.
-   Built in, but OFF at run time unless the environment says MOJO_GC=1 (see
-   fire_gc.inc): the flag alone changes only WHICH allocator wrapper runs, not
-   whether anything is ever freed. Mutually exclusive with MOJO_ALLOC_CENSUS
+   ON by default at run time (MOJO_GC=0 in the environment turns collection
+   off; the wrappers then only record blocks and never free). Mutually exclusive with MOJO_ALLOC_CENSUS
    (both own the same four names). The argument-parenthesising rule above
-   applies unchanged. A C++ unit still calls libc directly: the async runtime
-   therefore disables the collector (`mojo_gc_disable_forever`) rather than let
-   a C++ container hold the only reference to a block it cannot see. */
+   applies unchanged. A C++ unit still calls libc directly, so a C++ container
+   must not hold the only reference to a block (`mojo_gc_disable_forever` exists
+   for a program that cannot avoid it; nothing calls it today). */
 /* On by default; -DMOJO_NO_GC (or the census) opts a translation unit out. */
 #if !defined(MOJO_GC) && !defined(MOJO_NO_GC) && !defined(MOJO_ALLOC_CENSUS)
 #define MOJO_GC 1

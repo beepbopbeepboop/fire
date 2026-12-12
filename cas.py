@@ -699,6 +699,15 @@ def formal_fingerprint() -> str:
 
 # ── Compile-to-GIMPLE keys ─────────────────────────────────────────────
 
+def _tsolve_params_key() -> tuple:
+    """FIRE_TSOLVE_PARAMS=1 (S4, bugs/hard/GIR_type_solver.md) changes the generated C, so it
+    is part of every compile key it can reach. Absent from the key when off, so every existing
+    entry stays valid."""
+    if os.environ.get('FIRE_TSOLVE_PARAMS', '') == '1':
+        return ('tsp:1',)
+    return ()
+
+
 def compile_key(source: str, do_imports: bool, filename: str = "",
                 deps_digest: str = "", auto_gpu: bool = True, gpu_target: str = "metal") -> str:
     """Key (`compile/<hash>`) for caching compile_to_gimple output (.ci).
@@ -729,6 +738,7 @@ def compile_key(source: str, do_imports: bool, filename: str = "",
         filename, deps_digest, 'gpu' if auto_gpu else 'nogpu',
         'gt:' + gpu_target,
         'minel:' + os.environ.get('MOJO_OFFLOAD_MIN_ELEMENTS', ''),
+        *_tsolve_params_key(),
     )
 
 
@@ -752,6 +762,7 @@ def stdlib_compile_key(source: str, path: str, module_name: str,
     return 'stdlib-compile/' + _hash(
         'mojo-stdlib-compile-v1', ABI_VERSION, compiler_fingerprint(),
         stdlib_fingerprint(), source, path, module_name, extra,
+        *_tsolve_params_key(),
     )
 
 
