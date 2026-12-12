@@ -5131,11 +5131,11 @@ test('closure-capture-shadows-function', [PY, 'test_closure_capture_shadows_func
 test('codegen-mixed-kind-local', [PY, 'test_codegen_mixed_kind_local.py'],
      cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_codegen_mixed_kind_local.py',
-                             'test_gimple_runner.py'],
+                             'test_gimple_runner.py', 'exec_budget.py',
+                             'tools/procrun.py'],
      desc='a local bound to a container and to a tagged word (a mixed-kind '
           'generator yield, or a mixed-return call beside None) is '
-          'box-holding, not refused',
-     disabled='bugs/gate-codegen-mixed-kind-local.md')
+          'box-holding, not refused')
 test('linked-list-hash-step1', [PY, 'test_linked_list_hash_step1.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
 
