@@ -12772,8 +12772,15 @@ def _gmh_reconcile_param_container_kinds(self):
         # the `int64_t` definition / `MojoList *` declaration split this
         # function exists to close. The guard reads the recorded set,
         # never the table value, so it holds after the record passes.
-        _pbns = (getattr(self, '_param_box_names', None) or {}).get(_rn)
-        _mkns = (getattr(self, '_mixed_kind_params', None) or {}).get(_rn)
+        _pbn_map: dict = getattr(self, '_param_box_names', None) or {}
+        _mkn_map: dict = getattr(self, '_mixed_kind_params', None) or {}
+        # Membership, then indexing -- never `.get(...)` + truthiness. Both
+        # maps are LOCALS over `getattr(...) or {}`, so their one-arg `.get()`
+        # miss has no single spelling across the two paths (see
+        # `_gmh_resolve_param_containers`), and the `in` test below must not
+        # be handed that miss.
+        _pbns = _pbn_map[_rn] if _rn in _pbn_map else None
+        _mkns = _mkn_map[_rn] if _rn in _mkn_map else None
         for _rpn in list(_rp.keys()):
             if _pbns and _rpn in _pbns:
                 continue
@@ -12812,23 +12819,27 @@ def _gmh_reconcile_param_container_kinds(self):
         # disproves — the same declaration/definition split this function
         # exists to close. The guard reads the recorded set, never the table
         # value, so it holds for a slot the refiners below retyped.
-        # Membership, not `.get()`: a one-arg miss is the truthy None box on
-        # the self-hosted path, so `if _pbns` never declines and the `in`
-        # test then runs on a box.
-        _pbns_map = getattr(self, '_param_box_names', None) or {}
-        _mkns_map = getattr(self, '_mixed_kind_params', None) or {}
+        # Membership, not `.get()` + truthiness: both maps are LOCALS over
+        # `getattr(...) or {}` (unlike the typed fields this function reads
+        # elsewhere), so their one-arg `.get()` miss has no single spelling
+        # across the two paths -- a NULL of the inferred value type, or the
+        # shared None box where the value type is unknown (see
+        # `_gmh_resolve_param_containers`). Asking the key's presence is the
+        # one form the `in` test below can trust.
+        _pbns_map: dict = getattr(self, '_param_box_names', None) or {}
+        _mkns_map: dict = getattr(self, '_mixed_kind_params', None) or {}
         _pbns = _pbns_map[_fn] if _fn in _pbns_map else None
         _mkns = _mkns_map[_fn] if _fn in _mkns_map else None
         for _pname in _pmap:
             _ctype = _pmap[_pname]
             if not (gimple_ctypes.TypeLattice.is_set(_ctype) or gimple_ctypes.TypeLattice.is_dict(_ctype) or gimple_ctypes.TypeLattice.is_list(_ctype)):
                 continue
-            if _pbns is not None and _pname in _pbns:
+            if _pbns and _pname in _pbns:
                 continue
             # Ditto the mixed-evidence exemption: this map is a container guess,
             # and a slot the call sites proved kind-neutral must not be promoted
             # back to a container the other callers cannot use.
-            if _mkns is not None and _pname in _mkns:
+            if _mkns and _pname in _mkns:
                 continue
             # Membership, then indexing -- never `.get(...)` + a `None` test
             # (see the note above). An absent slot is the unresolved default.
@@ -13372,9 +13383,18 @@ def _gmh_is_noncontainer_arg(self, a, caller_name, st):
         # takes `over.get(fname_raw)`. Both modules fell out of the compiler's
         # own closure (`# ERROR: compiling imported module`), which is what
         # `bootstrap-stage1-transitive` rejects.
-        _conf = (getattr(self, '_confident_scalar_locals', None) or {}).get(
-            _as_str(caller_name), ())
-        return _as_str(a.name) in _conf
+        _csl: dict = getattr(self, '_confident_scalar_locals', None) or {}
+        _cn: str = _as_str(caller_name)
+        # Membership, then index -- and return from the hit arm, so no local
+        # ever holds the fallback. That matters on the compiled path: a
+        # `_conf = ()` fallback types the local `MojoList *`, and the `in`
+        # below then lowers to `mojo_list_contains_str` against a slot that is
+        # really a SET (`mojo_set_contains` is the correct arm). Reading the
+        # indexed word directly keeps the membership dispatch (`mojo_in_
+        # dispatch_str`, the same lowering the old `.get(..., ())` produced).
+        if _cn in _csl:
+            return _as_str(a.name) in _csl[_cn]
+        return False
     return (gimple_ctypes.TypeLattice.is_c_int(_st) or gimple_ctypes.TypeLattice.is_cpp_bool(_st))
 
 
@@ -23284,14 +23304,24 @@ def gen_module_impl(self, stmts: list):
             # it: a call on the INTERMEDIATE result of an `or` has no static
             # type on the self-hosted path, the same trap the three sibling
             # `_record_*` blocks in this pass document.
-            _vts = getattr(self, '_inferred_var_types', None) or {}
-            _own = _vts.get(_as_str(caller_name))
-            _t = _own.get(_n) if _own is not None else None
+            _vts: dict = getattr(self, '_inferred_var_types', None) or {}
+            _cn: str = _as_str(caller_name)
+            _t = None
+            # Membership, then indexing -- neither table below is a typed
+            # FIELD, so a one-arg `.get()` miss has no single representation
+            # across the two paths (a NULL of the inferred value type, or the
+            # shared None box where the value type is unknown; an `is not
+            # None` test answers True for the box and the following `.get`
+            # then runs ON it). See `_gmh_resolve_param_containers`.
+            if _cn in _vts:
+                _own: dict = _as_dict(_vts[_cn])
+                if _n in _own:
+                    _t = _own[_n]
             if _t is not None:
                 # `_gmi_as_str` BEFORE the membership test, and that ordering is
-                # load-bearing rather than tidy. A `.get(...)` chain lowers to
-                # `mojo_dict_get_int`, so the value's static type here is the
-                # `int64_t` box -- and `box in <tuple of str>` then lowers to
+                # load-bearing rather than tidy. A subscript of an untyped
+                # table (like the `.get(...)` it replaces) lowers to an
+                # `int64_t` box, and `box in <tuple of str>` then lowers to
                 # `mojo_list_contains_int`, which compares the boxed POINTER
                 # numerically and answers "no" for every real container ctype.
                 # Verified in the generated C of this very function, for both
@@ -23303,11 +23333,19 @@ def gen_module_impl(self, stmts: list):
                 _ts = _gmi_as_str(_t)
                 if _ts in _PARAM_CONTAINER_CTYPES:
                     return _ts
-            _fwd = self._param_container_types.get(_as_str(caller_name), {})
-            # Membership, not `.get()`: a one-arg miss is the truthy None box
-            # on the self-hosted path, so the truthiness test never declines.
+            _fwd: dict = {}
+            if _cn in self._param_container_types:
+                _fwd = _as_dict(self._param_container_types[_cn])
+            # Membership, not `.get()` + truthiness: `_fwd` is a local whose
+            # value type this compile does not record, so a `.get` miss has no
+            # single spelling across the two paths (see the note above). The
+            # truthiness test itself is kept: the `''` disagreement marker is
+            # stored in this table, and it must keep answering None (an empty
+            # ctype is not evidence) exactly as the `.get` form did.
             if _n in _fwd:
-                return _gmi_as_str(_fwd[_n])
+                _fwd_ct = _gmi_as_str(_fwd[_n])
+                if _fwd_ct:
+                    return _fwd_ct
             return None
         return None
 
@@ -24160,9 +24198,18 @@ def gen_module_impl(self, stmts: list):
                 if not isinstance(call.func, IdentExpr):
                     continue
                 callee = _as_str(call.func.name)
-                # Membership, not `.get()`: a miss on the self-hosted path is
-                # the shared None box, which is truthy, so `if not pnames`
-                # never skips a builtin and `len(pnames)` then raises.
+                # Membership, not `.get()` + truthiness. `_free_params` is a
+                # local dict of parameter-name LISTS, and the two paths need
+                # not spell a one-arg `.get()` miss the same way: with the
+                # value type inferred it lowers to `mojo_dict_get_int` and a
+                # miss is a NULL pointer, and with it unknown the same miss
+                # is the shared None box. `if not pnames` then asks two
+                # different questions (a list length, a word's truthiness).
+                # Membership asks the dict one question, whose answer is the
+                # same on both paths, and the index is only taken on a hit.
+                # A callee that is not a program function -- `print`,
+                # `range`, `len` -- simply has no parameter list here, so
+                # skipping it is the contract's own answer, not a guess.
                 if callee not in _free_params:
                     continue
                 pnames = _free_params[callee]

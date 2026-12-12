@@ -212,6 +212,17 @@ itself — diff the `.ci` (`probe ... -v`) and file the new step. The parent
 
 ## Status (2026-12-11, worker part9-part3-3): root-cause fix for `_free_params.get()` crash on builtins
 
+> **Corrected by the round below (2026-12-11, worker part9-part3-2).** The
+> `.get()`-miss mechanism asserted here ("the shared None box is truthy, so
+> `if not pnames` never declines and `len(pnames)` raises") is not what the
+> compiled path does for these loops: when `_free_params`'s value type is
+> inferred, `.get` lowers to `mojo_dict_get_int` and the miss is a NULL
+> `MojoList *` (`mojo_list_len(NULL) == 0`), and when it is unknown the miss
+> is a box read whose `if not` goes through `mojo_truthy_word` (kind 'n' → 0).
+> The code change below is still a correct hardening; its premise and its
+> regression test were not. Read the newest Status section for the measured
+> account and what actually remains.
+
 This round found and fixed a root-cause bug the previous audit missed. The audit correctly
 analyzed that `_record_param_container` filters non-container types, but it did not consider
 that `len(pnames)` would crash on self-host when `pnames` is the truthy None box from a
@@ -286,3 +297,93 @@ The confirmatory binary measurement remains:
 If the probe reports `identical`, delete this doc (`git rm`) and run
 `python3 tools/dangling_doc_refs.py --ratchet` in that commit. The parent
 `test_gir_selfhost_worklist_part9.py` stays until part 2 (`funcs/32`, `digits`) also lands.
+
+## Status (2026-12-11, worker part9-part3-2): chain reads by membership, measured; the `len()` crash premise corrected; binary probe still the proof
+
+This round completed the `.get()`-removal on the readers the chain's own steps use
+(1, 2, 4 and 5) and corrected the previous round's diagnosis with a measurement
+rather than a reading. No claim about the binary is made here; the Done-when test
+still needs `SELFHOST_OUT`.
+
+### The previous round's crash is disproved by the generated C
+
+`fire.py --dump-full` on a 40-line replica of the two shapes shows what a one-arg
+`.get()` miss actually lowers to:
+
+- `_free_params` is a LOCAL dict whose stores are lists, so its value type is
+  inferred. `_free_params.get(callee)` lowers to
+  `_t41 = mojo_dict_get_int (_free_params, callee); pnames = (MojoList *)_t41;`
+  and `if not pnames:` to `mojo_list_len (pnames) != 0`. A miss is NULL, and
+  `mojo_list_len(NULL)` is 0 (`runtime/fire_runtime.c`), so the loop skips. No
+  `len()` on a None box, no crash.
+- the same pattern on a dict PARAMETER (value type unknown) lowers `.get` to
+  `mojo_dict_get_boxed` and `if not pnames:` to `mojo_truthy_word (pnames)`, which
+  answers 0 for a kind-'n' box. The guard skips there too.
+
+So the old `if not pnames:` was not the defect, and
+`test_gir_selfhost_worklist_part9_part3_regression.py`'s old premise (a truthy
+box that makes `not` false and `len` raise) was wrong. It has been replaced.
+
+### The real hazard this chain has, and what landed
+
+What has no single spelling across the two paths is a `.get()` miss followed by
+`is None` (or by a second `.get`), on a table built as `getattr(...) or {}`:
+with the value type inferred the miss is a NULL, with it unknown it is the shared
+None box, and `x is None` answers False for the box, so the next line calls
+`.get` ON it. That is the class `_gmh_resolve_param_containers`,
+`_gmh_trace_lookup` and `_inferred_param_entry` already remove. Landed now, one
+spelling per table, `key in table` then index:
+
+- `mojo/middle/funcs_shared.py::_callsite_container_ctype` (step 5, the answer
+  `_param_ctype` reads at the signature default) -- was `_pct.get(f)` +
+  `_xcf is None` + `_xcf.get(p)`. Now membership on both levels.
+- `module_gen._static_arg_container`'s `IdentExpr` arm (step 1): `_vts` / `_own`
+  / `_fwd` looked up by membership; the value that comes back is unchanged
+  (`_gmi_as_str` / its own truthiness rule, as before), only the lookup changed.
+- `module_gen._gmh_is_noncontainer_arg` (step 2): `_confident_scalar_locals`
+  looked up by membership and the hit arm returns directly. Deliberately NOT a
+  `_conf = ()` fallback: that types the local `MojoList *`, and the `in` then
+  lowers to `mojo_list_contains_str` against a slot that is really a SET. The
+  hit form produces the dynamic `mojo_in_dispatch_str` (both checked in the
+  generated C).
+- `module_gen._gmh_reconcile_param_container_kinds` (step 4): BOTH guard loops
+  (`_rn` loop, `_fn` loop) look their maps up by membership. The previous round
+  fixed only the second.
+- the five `_free_params` loops keep the membership form from `c6f4eb54c`, now
+  with an accurate comment (no crash claim).
+- the five `_free_params` loops keep the membership form from `c6f4eb54c`, now
+  with an accurate comment (no crash claim).
+
+### Verified here (reference path only)
+
+- `test_gir_selfhost_worklist_part9_part3_regression.py` rewritten: it drives the
+  real `_callsite_container_ctype` and `_gmh_is_noncontainer_arg` with tables
+  whose `.get()` REFUSES to run, so a reader that goes back to `.get()` fails.
+  11/11 OK after; 8/11 FAIL against `master`'s versions of the two source files
+  (written in from `git show master:...`, then the working copies restored) -- so
+  the regression test does fail before this branch's change.
+- `test_gir_selfhost_worklist_part9_part1.py` 7/7, `_part2.py` 3/3,
+  `_part3.py` 2/2, each under `tools/memslot.py --gb 8`.
+- `test_gir_selfhost_worklist_part9_first_negative.py` still fails with
+  `SELFHOST_OUT` unset and names the variable (its designed behaviour).
+- Reference output unchanged: `GMH_PARAM_CHAIN` on params/21 is
+  `container_obs=['MojoList *'] noncontainer_obs=[] container_types='MojoList *'
+  inferred='MojoList *'`, and the `.ci` still carries
+  `int64_t first_negative_815e8f (MojoList * items)` in the prototype and the
+  definition. funcs/32 still shows `digits.acc` with `noncontainer_obs=['n']` and
+  `MojoList * digits_2f7ad9 (int64_t n, MojoList * acc)`.
+
+### Remaining step (integrator; unchanged, and the only proof)
+
+1. `python3 tools/selfhost_probe.py build <dir>` (master's `13d39d381` `chain`
+   subcommand is not on this branch; `probe` is).
+2. `SELFHOST_OUT=<dir> python3 -m unittest test_gir_selfhost_worklist_part9_first_negative`
+   -- must report `identical`.
+3. `python3 tools/selfhost_probe.py chain <dir> first_negative:items --file
+   tools/pydiff_corpus/params/21_early_returns.py` -- compare with the reference
+   line above. If a field differs, the decision tree in the first Status applies.
+
+If the probe reports `identical`, delete this doc (`git rm`) and run
+`python3 tools/dangling_doc_refs.py --ratchet` in that commit. The parent
+`test_gir_selfhost_worklist_part9.py` stays until part 2 (`funcs/32`, `digits`)
+also lands.

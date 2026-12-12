@@ -1,114 +1,139 @@
 #!/usr/bin/env python3
-"""Regression test for GIR self-host worklist part 9 part 3: the `_free_params.get()`
-pattern must not crash on self-host when processing builtins.
+"""Regression test for GIR self-host worklist part 9 part 3: the parameter-container
+contract must read its tables by MEMBERSHIP, never by `.get()` plus a truthiness or
+`None` test.
 
-The bug: in `mojo/backend_gimple/module_gen.py`, several call-site loops used:
-    pnames = _free_params.get(callee)
-    if not pnames:
-        continue
-    for i, a in enumerate(call.args):
-        if i >= len(pnames):  # <-- crashes on self-host for builtins
+Why this is a real defect on the self-hosted path: the backend records a dict's value
+type from its stores, and a one-arg `dict.get(k)` miss is then lowered to that type's
+absent value (a NULL `MojoList *`, a 0 word). Where the value type is NOT recorded --
+every table built as `getattr(self, '_x', None) or {}`, i.e. every table the container
+contract passes around as a local -- the same miss lowers to the shared None box. A
+guard written `if not x:` or `if x is None:` then asks two different questions on the
+two paths, and the next `.get()` in a chain runs on that miss word. "Is the key
+present, then index" is the one spelling whose answer is the same on both paths; the
+module already follows it in `_gmh_resolve_param_containers`, `_gmh_trace_lookup` and
+`_inferred_param_entry`.
 
-On the reference path (CPython), `_free_params.get('print')` returns None for a
-builtin miss, `if not None` is True, and the loop skips. On the self-hosted
-binary, a one-arg `.get()` miss returns the shared None box, which is truthy,
-so `if not pnames` is False and the code proceeds to `len(pnames)`. `len()` on
-a None box raises TypeError in the Mojo runtime (`mojo_len_word` raises for
-kind 'n'), crashing compilation before `first_negative` evidence can be
-collected if a builtin call is processed first.
+These tests drive the real functions with a table whose `.get()` REFUSES to run, so a
+reader that goes back to `.get()` fails here rather than only on a self-host build.
 
-The fix: use membership test (`callee in _free_params`) instead of `.get()` +
-truthiness, consistent with other fixes in the same file (lines ~13393, ~12828).
-
-This test verifies the fix by checking the source no longer contains the
-problematic pattern, and demonstrates the pattern failure with a simulated
-self-host dict.
+Run: python3 tools/memslot.py --gb 8 --label gir9p3reg -- python3 -m unittest \\
+         test_gir_selfhost_worklist_part9_part3_regression
 """
 import os
-import re
+import sys
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-MODULE_GEN = os.path.join(HERE, 'mojo', 'backend_gimple', 'module_gen.py')
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+from mojo.middle import funcs_shared  # noqa: E402
+from mojo.backend_gimple import module_gen  # noqa: E402
 
 
-class _TruthyMiss:
-    """Simulates the self-host None box: truthy, but len() raises."""
-    def __bool__(self):
-        return True
-    
-    def __len__(self):
-        raise TypeError("object has no len()")
+class _Table(dict):
+    """A parameter table that refuses `.get()`.
+
+    `.get()` on an untyped table is exactly the self-host hazard: its miss is not
+    necessarily Python's `None`, and a reader cannot tell which word it got. The
+    contract's readers must ask `key in table` and index a hit instead.
+    """
+
+    def get(self, *args, **kwargs):
+        raise AssertionError(
+            'the parameter-container chain must not use .get() on an untyped '
+            'table: test `key in table` and index a hit instead (see '
+            'funcs_shared._callsite_container_ctype)')
 
 
-class _SelfhostSimDict(dict):
-    """Dict whose .get() returns a truthy miss object (like self-host None box)."""
-    def get(self, key, default=None):
-        # Simulate self-host: one-arg .get() miss returns truthy box
-        if key not in self:
-            return _TruthyMiss()
-        return super().get(key, default)
+class _Gen:
+    def __init__(self, tables):
+        self._param_container_types = tables
 
 
-class FreeParamsGetPattern(unittest.TestCase):
-    def test_old_pattern_crashes_on_truthy_miss(self):
-        """The old `.get()` + `if not` + `len()` pattern crashes on self-host."""
-        free_params = _SelfhostSimDict({'first_negative': ['items']})
-        
-        # Simulate processing a builtin call (miss)
-        callee = 'print'
-        args = ['hello']  # one arg
-        
-        # Old pattern:
-        pnames = free_params.get(callee)
-        # On self-host sim, pnames is _TruthyMiss (truthy), so this is False:
-        self.assertFalse(not pnames, "truthy miss should make 'not pnames' False")
-        
-        # This would crash on self-host (len on box):
-        with self.assertRaises(TypeError):
-            for i, a in enumerate(args):
-                if i >= len(pnames):
-                    break
+class _Owner:
+    def __init__(self, confident):
+        self._confident_scalar_locals = confident
 
-    def test_new_pattern_skips_builtin_correctly(self):
-        """The new membership pattern correctly skips builtins."""
-        free_params = _SelfhostSimDict({'first_negative': ['items']})
-        
-        callee = 'print'
-        # New pattern: membership test first
-        if callee not in free_params:
-            # Correctly skips, no len() call on miss
-            skipped = True
-        else:
-            skipped = False
-            pnames = free_params[callee]
-        
-        self.assertTrue(skipped, "builtin should be skipped via membership")
 
-    def test_source_no_longer_has_get_pattern(self):
-        """Verify module_gen.py no longer uses `.get()` + `if not` for _free_params."""
-        with open(MODULE_GEN, encoding='utf-8') as f:
-            src = f.read()
-        
-        # The bad pattern: pnames = _free_params.get(...) followed by if not pnames:
-        # We check for the specific lines that were fixed.
-        # Pattern: _free_params.get( followed by optional whitespace/newlines and if not
-        bad_pattern = re.compile(
-            r'_free_params\.get\([^)]+\)\s*\n\s*if not \w+pnames',
-            re.MULTILINE
-        )
-        matches = bad_pattern.findall(src)
+class _Arg:
+    def __init__(self, name):
+        self.name = name
+
+
+class CallsiteContainerCtype(unittest.TestCase):
+    """`funcs_shared._callsite_container_ctype` -- step 5 of the chain, the answer
+    `_param_ctype` and `param_binding_ctype` both read at the signature default."""
+
+    def test_unanimous_container_is_returned(self):
+        gen = _Gen(_Table({'digits': {'acc': 'MojoList *'}}))
         self.assertEqual(
-            len(matches), 0,
-            f"Found {len(matches)} instances of the bad .get() pattern in module_gen.py; "
-            "they should use membership tests instead. Matches: {matches}")
-        
-        # Verify the good pattern exists (membership tests)
-        good_pattern = re.compile(r'if \w+ not in _free_params:', re.MULTILINE)
-        good_matches = good_pattern.findall(src)
-        self.assertGreaterEqual(
-            len(good_matches), 4,
-            f"Expected at least 4 membership tests for _free_params, found {len(good_matches)}")
+            funcs_shared._callsite_container_ctype(gen, 'digits', 'acc'),
+            'MojoList *')
+
+    def test_dict_and_set_kinds_are_returned_unchanged(self):
+        gen = _Gen(_Table({'f': {'d': 'MojoDict *', 's': 'MojoSet *'}}))
+        self.assertEqual(funcs_shared._callsite_container_ctype(gen, 'f', 'd'),
+                         'MojoDict *')
+        self.assertEqual(funcs_shared._callsite_container_ctype(gen, 'f', 's'),
+                         'MojoSet *')
+
+    def test_missing_callee_is_absent_evidence(self):
+        gen = _Gen(_Table({'other': {'items': 'MojoList *'}}))
+        self.assertIsNone(
+            funcs_shared._callsite_container_ctype(gen, 'digits', 'acc'))
+
+    def test_missing_param_is_absent_evidence(self):
+        gen = _Gen(_Table({'digits': {'acc': 'MojoList *'}}))
+        self.assertIsNone(
+            funcs_shared._callsite_container_ctype(gen, 'digits', 'n'))
+
+    def test_disagreement_marker_is_not_a_container(self):
+        # `''` is what `_gmh_resolve_param_containers` records for call sites
+        # that disagree; it is not a container kind and must answer `None`.
+        gen = _Gen(_Table({'f': {'x': ''}}))
+        self.assertIsNone(funcs_shared._callsite_container_ctype(gen, 'f', 'x'))
+
+    def test_absent_table_attribute_is_absent_evidence(self):
+        class _Bare:
+            pass
+
+        self.assertIsNone(
+            funcs_shared._callsite_container_ctype(_Bare(), 'digits', 'acc'))
+
+
+class NoncontainerArg(unittest.TestCase):
+    """`module_gen._gmh_is_noncontainer_arg` -- step 2 of the chain. A list
+    argument (the shape params/21 and funcs/32 both pass) is never counted."""
+
+    def test_container_typed_argument_is_never_a_noncontainer(self):
+        owner = _Owner(_Table({'digits': {'acc'}}))
+        # A `ListExpr` reaches this function with the scalar walk's `void *`.
+        self.assertFalse(module_gen._gmh_is_noncontainer_arg(
+            owner, _Arg('acc'), 'digits', 'void *'))
+
+    def test_a_proven_scalar_argument_is_a_noncontainer(self):
+        owner = _Owner(_Table({'digits': {'acc'}}))
+        self.assertTrue(module_gen._gmh_is_noncontainer_arg(
+            owner, _Arg('acc'), 'digits', 'int64_t'))
+
+    def test_a_name_not_proved_scalar_is_not_a_noncontainer(self):
+        owner = _Owner(_Table({'digits': {'n'}}))
+        self.assertFalse(module_gen._gmh_is_noncontainer_arg(
+            owner, _Arg('acc'), 'digits', 'int64_t'))
+
+    def test_a_caller_with_no_entry_is_not_a_noncontainer(self):
+        owner = _Owner(_Table({'other': {'acc'}}))
+        self.assertFalse(module_gen._gmh_is_noncontainer_arg(
+            owner, _Arg('acc'), 'digits', 'int64_t'))
+
+    def test_an_absent_proof_table_is_not_a_noncontainer(self):
+        class _Bare:
+            pass
+
+        self.assertFalse(module_gen._gmh_is_noncontainer_arg(
+            _Bare(), _Arg('acc'), 'digits', 'int64_t'))
 
 
 if __name__ == '__main__':
