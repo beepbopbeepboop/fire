@@ -51,7 +51,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3-part2.md` | `bug-formal-eval-eq-mojo-bridge-red-on-he-8` | the cont arm and ret block carries cite named lemmas, not inline simps (part 2 of 3 of the frame-carry replan) |
+| `bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3-part2.md` | `bug-formal-eval-eq-mojo-bridge-red-on-he-8` | the cont arm and ret block carries cite named lemmas, not inline simps (part 2 of 3 of the frame-carry replan) |
 | `bugs/FORMAL_nested_walk_dead_taken_guard_native_decide_free_vars.md` | **unclaimed** | the nested walk's dead-taken guard proof `native_decide`s a goal with free variables (seq2 kernel witness red on master) |
 | `bugs/hard/FORMAL_PEP750_tstring_proof_model.md` | **unclaimed** | PEP 750 t-strings — proof model lacks Template/Interpolation types |
 | `bugs/hard/FORMAL_arm64_instruction_coverage.md` | **unclaimed** | the scalar-FP step-table entries (70-79) had no right-hand side, so every block containing one was refused with a message that did not name it |

@@ -157,7 +157,7 @@ seq2 and bigbody declare 0 `_win_frame` lemmas), green after. Also run the whole
   (`bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3.md`; easy parts
   `-part3-part2.md`, `-part3-part3.md`) composes the same `win_frame`s for the arm carries.
 - Family coordination:
-  `bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3-part2.md` lists the ret
+  `bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3-part2.md` lists the ret
   carry site in its Goal but its Notes defer that site to this split. If it lands first, the
   ret sites stay inline and its pin stays red until part 2 lands; if part 2 lands first, that
   doc's ret bullet is already done. Do not weaken either pin.

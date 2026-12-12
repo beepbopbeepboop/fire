@@ -62,7 +62,7 @@ native_decide`) are unchanged; the hit and the terminal value flow are untouched
   the pin is not weakened to match.
 - The arm carries are NOT this part: `_emit_cont_arm`'s inline simps (seq2_cont_1 ×2,
   bigbody cont_5..cont_1 ×2 each) stay inline; part 3
-  (`bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3-part2.md`) composes the
+  (`bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3-part2.md`) composes the
   same `win_frame`s for them.
 
 ## Done when
@@ -123,7 +123,7 @@ composition; do not weaken the pin.
   memory conjuncts' retirement is part3-part3's, not this part's.
 - Record the bigbody byte figure before/after in this doc's Status (plan step 5).
 - Family coordination: part3-part2
-  (`bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3-part2.md`) lists the ret
+  (`bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3-part2.md`) lists the ret
   carry site in its Goal but defers it to this split (its Notes: "Until it lands, the pin
   stays red on the ret-block sites"). If part3-part2 lands first, the ret sites stay inline
   and its pin stays red until this part lands; if this part lands first, that doc's ret
