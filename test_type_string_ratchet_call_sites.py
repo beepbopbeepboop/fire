@@ -94,6 +94,15 @@ bfloat16 converter (or the reverse); the Type forms fail on the
 pre-fix comparisons, which answer False for a `Type`. The census
 regex also learned `__bf16`, which it previously did not count.
 
+The same pin for the coroutine path's module-global write
+(`cpp_core._cpp_global_assign_lines`), migrated when the ratchet went red
+again at ed87ab9ba1 (the coroutine global-write arm landed with
+`ftype not in ('double', 'float', 'long double')`): the tuple became
+`TypeLattice.is_float`, the one spelling of "a float-valued C scalar".
+A `is_numeric` swap would launder an `int64_t` field's value through
+`intptr_t`; an `is_double` swap would leave `float` there; the Type forms
+fail on the pre-fix membership test, which answers False for a `Type`.
+
 Run: `python3 test_type_string_ratchet_call_sites.py` (imports only,
 no compile).
 """
@@ -106,7 +115,7 @@ sys.path.insert(0, HERE)
 import fire_compiler as fc
 import mojo.ir.types as gir_types
 from mojo.backend_gimple import cpp_core
-from mojo.backend_gimple.cpp_core import _cpp_receiver_ctype
+from mojo.backend_gimple.cpp_core import _cpp_global_assign_lines, _cpp_receiver_ctype
 from mojo.backend_gimple.emit_methods import _lower_float_bit_accessor, _lmc_scalar_receiver
 from mojo.backend_gimple.emit_calls import _lower_call, _unknown_or_fits
 from mojo.backend_gimple.emit_infra import _mg_arm_guard, _pv_annotation_class, _stringify_value
@@ -524,6 +533,52 @@ def main() -> int:
         check("_lmc_scalar_receiver(%r).to_bits takes no accessor arm" % _ot,
               lambda g=_g, n=_node, t=_ot: _lmc_scalar_receiver(
                   g, n, n.func, 'to_bits', t, 'x'), (_ot, 'x'))
+
+    # cpp_core._cpp_global_assign_lines: `name = value` inside a coroutine
+    # body writes the module-globals field, with the `(T)(intptr_t)` leg
+    # only for a NON-float field (a float has no integer word to launder
+    # the value through). A fake gen answers the field's ctype, so which
+    # arm the site picks for each spelling is observable without a compile.
+    class _GlobalAssignGen:
+        module_name = 'm'
+        _current_module_ctx = None
+
+        def __init__(self, field_ctype):
+            self._field_ctype = field_ctype
+            self._cpp_module_global_refs = set()
+
+        def _cpp_expr(self, _node):
+            return 'VAL'
+
+        def _module_global_field_type(self, _mod, _name):
+            return self._field_ctype, 'mt'
+
+    def _global_write(field_ctype):
+        s = fc.AssignStmt(target=fc.IdentExpr(name='g'),
+                          value=fc.IntLiteral(value=1))
+        return _cpp_global_assign_lines(
+            _GlobalAssignGen(field_ctype), s, 'g', '  ')[0].show()
+
+    # A float field takes the value directly -- for `double` (what the
+    # module-global scan freezes today) AND for `float`, which an
+    # own-overlay conclusion can carry (`_own_overlay_global_ctype`'s
+    # rule 2 names `float` explicitly). An `is_double` swap at this site
+    # would leave `float` on the intptr_t leg.
+    check("_cpp_global_assign_lines('double') stores directly",
+          lambda: _global_write('double'), '_m_globals.g = VAL;')
+    check("_cpp_global_assign_lines('float') stores directly",
+          lambda: _global_write('float'), '_m_globals.g = VAL;')
+    # The stage-4 bridge: a Type-form float takes the same arm (the old
+    # membership test answers False for a `Type`).
+    check("_cpp_global_assign_lines(Type(F64)) stores directly",
+          lambda: _global_write(gir_types.F64), '_m_globals.g = VAL;')
+    # A non-float field keeps the laundering leg. An `is_numeric` (or
+    # `is_word_value`) swap would drop it for the word, and the pointer
+    # and bool cases would likewise lose their conversion.
+    for _ct in ('int64_t', 'int', 'char *', '_Bool', 'MojoList *'):
+        check("_cpp_global_assign_lines(%r) goes through intptr_t" % _ct,
+              lambda t=_ct: _global_write(t),
+              '_m_globals.g = (%s)(intptr_t)(VAL);' % _ct)
 
     for b in bad:
         print('  FAIL  ' + b)
