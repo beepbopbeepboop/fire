@@ -4729,29 +4729,6 @@ def _lc_pointer_ctor_to_kwarg(gen, node: gimple_ctypes.CallExpr) -> tuple[str, s
             _pe = gmp._pointer_element_address(gen, _to_expr, _ot_e, _ov_e)
             if _pe is not None:
                 return _pe[0], _pe[1]
-        # `Pointer(to=addr[].value)` / `Pointer(to=recv.field)`: the
-        # `to=` argument designates a FIELD lvalue through a struct
-        # pointer, so its address is `&recv->field` (recv lowered once,
-        # to the pointee pointer `-- _mojo_at_<T>` for the `[]` deref).
-        # The generic arm below loaded the field VALUE into a temp and
-        # then, finding no addressable local, answered the honest NULL:
-        # LinkedList.append's `Pointer(to=addr[].value)` + `unsafe_write`
-        # wrote the element through address 0 (measured: `_t9 = (int64_t
-        # *)0; *_t10 = value`). Declines unless the receiver lowers to a
-        # known struct pointer carrying the named field.
-        if isinstance(_to_expr, gimple_ctypes.MemberExpr):
-            _ot_e, _ov_e = gen.lower_expr(_to_expr.obj)
-            _sn_e = (gimple_exprtypes._struct_name_of(_ot_e)
-                     if isinstance(_ot_e, str)
-                     and gimple_ctypes.TypeLattice.ends_in_star(_ot_e)
-                     else '')
-            _ft_e = (gen.struct_field_types.get(_sn_e, {}).get(
-                        _as_str(_to_expr.member)) if _sn_e else None)
-            if _ft_e:
-                _ptr_e = f'{_ft_e} *'
-                return _ptr_e, gen._new_val(
-                    _ptr_e,
-                    f'&{_ov_e}->{gimple_ctypes._safe_field(_as_str(_to_expr.member))}')
         # A name this closure CAPTURES BY VALUE lives in its environment, not in a C
         # local of this function: its address is the address of the env field. The
         # bare name here is `&base` with no `base` in scope (a nested def's
@@ -17857,17 +17834,6 @@ def _lower_varargs_pack(gen, pack_args: list) -> tuple:
             gen._void_call('mojo_list_append_word', [('MojoList *', lst),
                                                      ('int64_t', _nw)])
             gen._word_mark_slot_kinds(lst)
-            continue
-        if (gimple_ctypes.TypeLattice.is_double(atype)
-                or gimple_ctypes.TypeLattice.is_c_float(atype)):
-            # A float element packed as an int64 word truncates (1.5 -> 1,
-            # measured: LinkedList[Float64](1.5) hashed as the lane 1).
-            # The slot holds the double's bit pattern
-            # (`mojo_list_append_double`/`mojo_list_get_double`); a float32
-            # widens exactly and the consumer's double->float coercion
-            # narrows it back.
-            _dv = gen._coerce_to_type(atype, 'double', aval)
-            gen._rt_void('mojo_list_append_double', [lst, f"{_dv}"])
             continue
         aval = gen._coerce_to_type(atype, 'int64_t', aval)
         gen._rt_void('mojo_list_append_int', [lst, f"{aval}"])

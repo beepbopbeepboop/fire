@@ -2605,50 +2605,13 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
     # LinkedList/List `__hash__`): fold the value into the hasher. The hasher
     # is the word `mojo_hasher_new` made; the stdlib's `mut hasher` is that
     # same word, so nothing needs to be returned. Returns no value (`None`).
-    # The hasher word replicates Mojo's default `AHasher[0]` bit-for-bit
-    # (runtime/fire_runtime.c), matching each scalar `__hash__`'s
-    # `hasher._update_with_simd(self)`: one 64-bit lane, the value's bits
-    # ZERO-extended from its own width (measured against tools/mojo:
-    # Int8(-1) hashes as 255, not as a sign-extended -1). Truncating to the
-    # receiver's width and zero-extending gives that canonical lane
-    # whatever extension the word model stored. Float lanes go through the
-    # runtime's bit folds (-0.0 hashes as 0.0, as SIMD.__hash__ does).
-    # A String element arrives retagged `int64_t` (its `char *` word) --
-    # `_resolve_member_expr_type` cannot name the field type -- so the
-    # bytes arm keys on the receiver VARIABLE's declared type, the one
-    # place the `char *` survives.
-    if (method == '__hash__'
+    if (method == '__hash__' and gimple_ctypes.TypeLattice.is_int_word(ot)
             and len(node.args) == 1 and not getattr(node, 'kwargs', None)):
-        _hash_ut = {
-            'int8_t': 'uint8_t', 'int16_t': 'uint16_t',
-            'int32_t': 'uint32_t', 'int': 'uint32_t',
-            'unsigned int': 'unsigned int', '_Bool': '_Bool',
-            'uint8_t': 'uint8_t', 'uint16_t': 'uint16_t',
-            'uint32_t': 'uint32_t', 'uint64_t': 'uint64_t',
-            'int64_t': 'uint64_t',
-        }.get(ot)
-        _recv_vt = _as_str((getattr(gen, 'var_types', None) or {}).get(ov, ot))
-        if (gimple_ctypes.TypeLattice.is_double(ot)
-                or gimple_ctypes.TypeLattice.is_c_float(ot)
-                or _hash_ut is not None
-                or gimple_ctypes.TypeLattice.is_cstr(_recv_vt)):
-            _ht, _hv = gen.lower_expr(node.args[0])
-            _hw = gen._cast('int64_t', _hv)
-            if gimple_ctypes.TypeLattice.is_double(ot):
-                gen._emit_call('void', '', 'mojo_hasher_update_double',
-                               [('int64_t', _hw), ('double', ov_local)])
-            elif gimple_ctypes.TypeLattice.is_c_float(ot):
-                gen._emit_call('void', '', 'mojo_hasher_update_float',
-                               [('int64_t', _hw), ('float', ov_local)])
-            elif gimple_ctypes.TypeLattice.is_cstr(_recv_vt):
-                gen._emit_call('void', '', 'mojo_hasher_update_bytes',
-                               [('int64_t', _hw), ('char *', ov)])
-            else:
-                _ut_v = gen._cast(_hash_ut, ov_local)
-                _uv = gen._cast('uint64_t', _ut_v)
-                gen._emit_call('void', '', 'mojo_hasher_update_int',
-                               [('int64_t', _hw), ('int64_t', _uv)])
-            return 'int64_t', gen._new_val('int64_t', '0')
+        _ht, _hv = gen.lower_expr(node.args[0])
+        _hw = gen._cast('int64_t', _hv)
+        gen._emit_call('void', '', 'mojo_hasher_update_int',
+                       [('int64_t', _hw), ('int64_t', ov_local)])
+        return 'int64_t', gen._new_val('int64_t', '0')
     if (method == '__hash__' and gimple_ctypes.TypeLattice.is_int_word(ot)
             and not node.args and not getattr(node, 'kwargs', None)):
         # mojo_pyobject_hash returns `int64_t` — same raw-GIMPLE
@@ -5735,68 +5698,6 @@ def _erased_span_local_receiver(gen, node):
     return (_gmm_as_str(cname) + ' *', tp)
 
 
-def _lower_variadic_consume_elements(gen, node):
-    """`recv^.consume_elements(handler)` on a variadic receiver collapsed
-    to `MojoList *`, lowered as the method's own body shape:
-    `for i in range(len(recv)): handler(i, recv[i])`.
-
-    `VariadicList.consume_elements` is an ordinary method on the real
-    struct, but a `var *args` parameter never materializes that struct:
-    it is typed `MojoList *` from the start, so method dispatch found no
-    candidate and the call stubbed to a silent 0 -- the loop vanished and
-    every variadic container `__init__` (LinkedList, List, Deque) built
-    an EMPTY list from its elements (measured: the variadic
-    `LinkedList.__init__` body ended in `_t6 = 0;` with the handler never
-    called). Declines (None) unless the receiver is statically
-    `MojoList *` and the handler is a local nested def with a registered
-    lifted signature; the caller then takes the old path unchanged. The
-    element fetch suffix follows the handler's declared element ctype
-    (the same `list_suffix` choice a subscript read makes), with a
-    coercion from the fetched word when the two differ."""
-    _handler = node.args[0]
-    _fname = _as_str(_handler.name)
-    _env_var = _as_str(gen._closure_envs.get(_fname, ''))
-    _ci_by_func = gen._all_closures.get(gen.current_func_name, {})
-    _ci = _ci_by_func.get(_fname) if _ci_by_func else None
-    if _ci is None:
-        return None
-    if _as_str(gen._quick_type(node.func.obj)) != 'MojoList *':
-        return None
-    _lifted = _as_str(_ci.lifted_name)
-    _params = gen.func_param_types.get(_lifted, [])
-    _has_env = len(_env_var) > 0
-    _elt_idx = 2 if _has_env else 1
-    if len(_params) <= _elt_idx:
-        return None
-    _elt_t = _as_str(_params[_elt_idx])
-    _ot, _ov = gen.lower_expr(node.func.obj)
-    _lv = gen._ensure_local(_ot, _ov)
-    _len = gen._rt_call('int64_t', 'mojo_list_len', [_lv])
-    _idx = gen._new_val('int64_t', '(int64_t)0')
-    bb_cond = gen._new_bb(); bb_body = gen._new_bb(); bb_after = gen._new_bb()
-    gen._loop_head(_idx, _len, bb_cond, bb_body, '', bb_after, False)
-    _suf = gimple_ctypes.TypeLattice.list_suffix(_elt_t)
-    if _suf == 'str':
-        _raw_t = 'char *'
-    elif _suf == 'double':
-        _raw_t = 'double'
-    else:
-        _raw_t = 'int64_t'
-    _raw = gen._rt_call(_raw_t, 'mojo_list_get_' + _suf, [_lv, _idx])
-    _elt = _raw
-    if _raw_t != _elt_t:
-        _elt = gen._new_temp(_elt_t)
-        gen._safe_coerce_emit(_raw_t, _elt_t, _raw, _elt)
-    _pairs = []
-    if _has_env:
-        _pairs.append((_as_str(_params[0]), _env_var))
-    _pairs.append(('int64_t', _idx))
-    _pairs.append((_elt_t, _elt))
-    gen._void_call(gimple_ctypes._safe_name(_lifted), _pairs)
-    gen._loop_tail(_idx, bb_cond, '', bb_after, False)
-    return 'int64_t', gen._new_val('int64_t', '(int64_t)0')
-
-
 def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = False) -> tuple[str, str]:
     """Lower obj.method(args) — handles module calls, raw C pointers (UnsafePointer) and structs."""
     func = node.func  # MemberExpr
@@ -5815,21 +5716,6 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
                          and isinstance(node.args[0], gimple_ctypes.FloatLiteral))
         if gimple_ctypes.TypeLattice.is_int_word(_sp_ot) and not _sp_float_get:
             return _lmc_dyn_word_container_split(gen, node, func.member, _sp_ot, _sp_ov)
-
-    # `recv^.consume_elements(handler)` on a variadic receiver collapsed
-    # to `MojoList *` (every container's `__init__` variadic arm):
-    # `_lower_variadic_consume_elements` lowers the method's own loop
-    # shape; it declines (None) for any other receiver/handler shape and
-    # the call then takes the old path.
-    if (isinstance(func, gimple_ctypes.MemberExpr)
-            and _as_str(func.member) == 'consume_elements'
-            and len(node.args) == 1
-            and not getattr(node, 'kwargs', None)
-            and getattr(func, 'index', None) is None
-            and isinstance(node.args[0], gimple_ctypes.IdentExpr)):
-        _ce = _lower_variadic_consume_elements(gen, node)
-        if _ce is not None:
-            return _ce
 
     # `Exception.__init__(self, msg)` written inside a user exception class's
     # own `__init__`. There is no Exception struct here (it is a builtin with
@@ -6800,8 +6686,7 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
               and not (gimple_ctypes.TypeLattice.is_list(ot)
                        or gimple_ctypes.TypeLattice.is_dict(ot)
                        or gimple_ctypes.TypeLattice.is_set(ot)
-                       or gimple_ctypes.TypeLattice.is_bytes(ot)
-                       or gimple_ctypes.TypeLattice.is_cstr(ot))
+                       or gimple_ctypes.TypeLattice.is_bytes(ot))
               and gimple_exprtypes._struct_name_of(ot) not in gen.struct_field_types):
             # Member expression on an unknown struct — we can't resolve
             # the field type, so treat the receiver as an opaque int64_t
@@ -6814,12 +6699,6 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
             # answered the str stub (`TODO: char*.pop`, 0) and removed
             # nothing. That is the no-op fire.py's own `build`/`run`/
             # `--dump-full` argv stripping hit in the self-hosted binary.
-            # A `char *` receiver is likewise already resolved (a String
-            # field read through a ref-accessor call, e.g.
-            # `curr[].value.__hash__(hasher)`): degrading it to the opaque
-            # word folded the POINTER into hashers and stubbed every
-            # string method, so it keeps its type and reaches the string
-            # dispatch below.
             ov_local = gen._ensure_local(ot, ov)
             ip = gen._new_temp('int64_t')
             gen._cast_into(ip, 'int64_t', ov_local)
@@ -9929,15 +9808,6 @@ def _lower_str_method(gen, ov: str, method: str, args: list, kwargs=None) -> tup
         cstr_ov = ov
     if method == '__len__':
         return 'int64_t', gen._rt_call('int64_t', 'mojo_str_codepoint_len', [f"{cstr_ov}"])
-    if method == '__hash__' and len(args) == 1 and not kwargs:
-        # Mojo's `String.__hash__(mut hasher)` (via StringSlice): fold the
-        # bytes into the hasher word, which replicates the default
-        # AHasher (runtime/fire_runtime.c). The no-argument Python form
-        # keeps its existing dispatch. `arg_vals[0]` was lowered above.
-        gen._emit_call('void', '', 'mojo_hasher_update_bytes',
-                       [('int64_t', gen._cast('int64_t', arg_vals[0])),
-                        ('char *', cstr_ov)])
-        return 'int64_t', gen._new_val('int64_t', '0')
     if method == 'hex':
         # `str` has NO `hex` in Python — `'abc'.hex()` is an AttributeError.
         # This compiler had a `mojo_hex` for it (an INTEGER formatter, used

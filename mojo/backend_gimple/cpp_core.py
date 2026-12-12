@@ -1197,7 +1197,8 @@ def _cpp_re_dynamic_call_ex(gen, e):
         # mirror that rather than dropping the evaluation.
         lines.append(_cpp_opaque(f"(void)({gen._cpp_expr(_kv)});"))
     call = _cpp_call_ex('mojo_re_call',
-                        [recv, f'"{method}"', '_re_args', '(MojoDict *)0'])
+                        [recv, f'"{method}"', '_re_args',
+                         gen._container_null('MojoDict')])
     lam = Ex('lambda')
     if method in ('groups', 'findall', 'finditer', 'span'):
         lam.text = 'MojoList *'
@@ -1251,7 +1252,8 @@ def _cpp_re_module_call_ex(gen, e):
              if flags_node is not None else '0')
     if gimple_ctypes.TypeLattice.is_bytes(pat_ct):
         handle = _cpp_call_ex('mojo_re_compile_bytes', [
-            f"(MojoBytes *)(intptr_t)({gen._cpp_expr(pat)})", flags])
+            f"{gen._cpp_container_cast_prefix('MojoBytes', True)}({gen._cpp_expr(pat)})",
+            flags])
     else:
         handle = _cpp_call_ex('mojo_re_compile', [
             f"(char *)(intptr_t)({gen._cpp_expr(pat)})", flags])
@@ -1273,7 +1275,7 @@ def _cpp_re_module_call_ex(gen, e):
                                                                ['_re_h',
                                                                 f'"{method}"',
                                                                 '_re_args',
-                                                                '(MojoDict *)0']))))),
+                                                                gen._container_null('MojoDict')]))))),
         ]
         return lam
     mode = {'match': 0, 'search': 1, 'fullmatch': 2}[method]
@@ -1281,7 +1283,7 @@ def _cpp_re_module_call_ex(gen, e):
     if gimple_ctypes.TypeLattice.is_bytes(subj_ct):
         return _cpp_call_ex('mojo_re_exec_bytes', [
             handle,
-            f"(MojoBytes *)(intptr_t)({gen._cpp_expr(subj)})",
+            f"{gen._cpp_container_cast_prefix('MojoBytes', True)}({gen._cpp_expr(subj)})",
             '0', '-1', str(mode)])
     return _cpp_call_ex('mojo_re_exec', [
         handle,
@@ -1337,11 +1339,7 @@ def _cpp_global_assign_lines(gen, s, name, indent: str) -> list:
             found = None
     if found is not None:
         ftype = found[0]
-    # A float field stores the value directly: routing it through the
-    # `(intptr_t)` leg below would convert it to an integer, losing the
-    # fraction. Every other field type is a word or a pointer, which that
-    # leg is exactly for.
-    if ftype and not gimple_ctypes.TypeLattice.is_float(ftype):
+    if ftype and ftype not in ('double', 'float', 'long double'):
         rhs = f"({ftype})(intptr_t)({val})"
     else:
         rhs = f"{val}"
@@ -12209,33 +12207,6 @@ def _cps_comptime_var_stmt() -> list[Instr]:
     return []
 
 
-def _cps_global_stmt(gen, s: object, declared: dict) -> list[Instr]:
-    """`GlobalStmt` in `_cpp_stmt`: the unit's `global` declarations are recorded for `_cps_assign_stmt` (a write to a declared name targets the module-globals field, not a fresh local); the statement itself emits nothing.
-
-    One arm of `_cpp_stmt_dispatch`, which tests the condition and calls this."""
-    # Recorded for `_cps_assign_stmt`: a write to a `global` name in
-    # this unit targets the module globals field, not a fresh local
-    # (see `_cpp_declared_global_names`). The statement itself emits
-    # nothing.
-    _cpp_declared_global_names(gen, declared).update(
-        gimple_ctypes._as_str(_n) for _n in (s.names or []))
-    return []
-
-
-def _cps_break_continue_stmt(gen, s: object, indent: str) -> list[Instr]:
-    """`BreakStmt` / `ContinueStmt` in `_cpp_stmt`: lower the loop jump; refuse a jump that would leave a `try:` whose `finally:` contains `await` (an awaiting finally is emitted on `return` only, see `_cps_return_through_finally`).
-
-    One arm of `_cpp_stmt_dispatch`, which tests the condition and calls this."""
-    # A jump out of a `try:` whose awaiting `finally:` the jump would have to run is not lowered: the
-    # finally copies are only emitted on `return` (see `_cps_return_through_finally`), not on loop jumps.
-    marks = getattr(gen, '_cpp_loop_region_marks', None) or []
-    if marks and any(r['kind'] == 'await' for r in _finally_regions(gen)[marks[-1]:]):
-        raise gimple_exprtypes._UnsupportedGeneratorShape(
-            "`break`/`continue` leaving a `try:` whose `finally:` contains `await` is not supported "
-            "(the awaiting finally would have to run on the jump)")
-    return [_cpp_ir_line(indent, 'break' if isinstance(s, BreakStmt) else 'continue')]
-
-
 def _cpp_stmt_dispatch(gen, s: object, declared: dict, indent: str) -> list[Instr]:
     # Direct class names, not `gimple_ctypes.X`: a module-alias attribute in `isinstance` never matches in
     # the compiled compiler, so every statement fell through to the refusal ("unsupported statement in
@@ -12258,7 +12229,14 @@ def _cpp_stmt_dispatch(gen, s: object, declared: dict, indent: str) -> list[Inst
     if isinstance(s, IfStmt):
         return _cps_if_stmt(gen, s, declared, indent)
     if isinstance(s, (BreakStmt, ContinueStmt)):
-        return _cps_break_continue_stmt(gen, s, indent)
+        # A jump out of a `try:` whose awaiting `finally:` the jump would have to run is not lowered: the
+        # finally copies are only emitted on `return` (see `_cps_return_through_finally`), not on loop jumps.
+        marks = getattr(gen, '_cpp_loop_region_marks', None) or []
+        if marks and any(r['kind'] == 'await' for r in _finally_regions(gen)[marks[-1]:]):
+            raise gimple_exprtypes._UnsupportedGeneratorShape(
+                "`break`/`continue` leaving a `try:` whose `finally:` contains `await` is not supported "
+                "(the awaiting finally would have to run on the jump)")
+        return [_cpp_ir_line(indent, 'break' if isinstance(s, BreakStmt) else 'continue')]
     if isinstance(s, ReturnStmt):
         return _cps_return_stmt(gen, s, indent)
     if isinstance(s, TryStmt):
@@ -12278,7 +12256,13 @@ def _cpp_stmt_dispatch(gen, s: object, declared: dict, indent: str) -> list[Inst
     if isinstance(s, ComptimeVarStmt):
         return _cps_comptime_var_stmt()
     if isinstance(s, GlobalStmt):
-        return _cps_global_stmt(gen, s, declared)
+        # Recorded for `_cps_assign_stmt`: a write to a `global` name in
+        # this unit targets the module globals field, not a fresh local
+        # (see `_cpp_declared_global_names`). The statement itself emits
+        # nothing.
+        _cpp_declared_global_names(gen, declared).update(
+            gimple_ctypes._as_str(_n) for _n in (s.names or []))
+        return []
     if isinstance(s, NonlocalStmt):
         return []  # nonlocal declarations are compile-time-only in generators
     if isinstance(s, (ImportStmt, FromImportStmt)):
