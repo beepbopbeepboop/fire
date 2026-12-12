@@ -1244,27 +1244,19 @@ def test_gate_doc_refs_1742f2d0_gains_are_retargeted():
         assert not os.path.exists(
             os.path.join(HERE, 'bugs', stem + '.md')), \
             f'the {stem} filing doc is back in the queue after its fix'
-    # The colon-fanout finding doc: still open (its tool hole is unfixed),
-    # so the fix is a retargeted example, not a deletion. Its subject --
-    # the fanout gate doc of the bootstrap-stage2 dumps item -- stays
-    # named, assembled here so this pin does not itself cite it should
-    # the colon hole be fixed while that doc is gone.
-    colon_doc = os.path.join(
-        HERE, 'bugs', 'DOCS_dangling_refs_blind_to_colon_fanout_item_docs.md')
-    assert os.path.exists(colon_doc), \
-        'the colon-fanout finding doc is gone; its tool hole is still ' \
-        'open, so the citation should have been retargeted, not the doc ' \
-        'deleted'
-    with open(colon_doc, encoding='utf-8') as f:
-        colon_text = f.read()
-    fictional = 'LAND-' + 'x'
-    assert 'bugs/' + fictional + '.md' not in colon_text, \
-        'the colon-fanout doc example cites the fictional LAND doc by its ' \
-        'bugs/ path again; that citation dangled from birth, and 6b27e6d77 ' \
-        'dropped the prefix for exactly this'
-    assert 'gate-bootstrap-stage2-dumps:fire_main.py' + '.md' in colon_text, \
-        'the colon-fanout doc lost its subject citation; demonstrating the ' \
-        'hole is the point of the doc'
+    # The colon-fanout finding doc LEFT WITH ITS FIX: REF's character class
+    # now carries the `:` of the fanout-item spelling, so the census counts
+    # the per-item pins and the ledger carries their raised ceilings. Its
+    # deletion is pinned here the way every fixed doc's is, and its stem is
+    # assembled so this pin does not itself cite the deleted doc by bare
+    # stem. (The retargeted LAND-x example and the subject citation this pin
+    # used to check inside the doc left with it.)
+    colon_stem = 'DOCS_dangling_refs_blind_to_colon_' + 'fanout_item_docs'
+    colon_doc = os.path.join(HERE, 'bugs', colon_stem + '.md')
+    assert not os.path.exists(colon_doc), \
+        'the colon-fanout finding doc is back in the queue after its fix; ' \
+        'the hole it reported (REF could not see the `:` of a fanout-item ' \
+        'citation) is closed, so the doc leaves with the fix'
     # The formal-receiver-spelling registration pin: its gate doc left
     # with the job's re-enable (4e47eab3f), so the pin text names that
     # commit instead of the path.
