@@ -2441,14 +2441,21 @@ test('doc-refs', [PY, 'tools/dangling_doc_refs.py', '--ratchet'], cache=True,
 # with the fix. This commit retires the regress-side filing doc and re-
 # enables the job, the ratchet being green on master; the round is pinned in
 # test_gate_doc_refs_1742f2d0_gains_are_retargeted.
+# The 20a05f2bf9 full gate re-filed this job's side (53801aae2 re-added the
+# disabled= marker and the doc) on a red that was a move artefact, not a
+# regression: 07630bd1f moved the eval_eq bigbody-peak part-1 doc from
+# bugs/mid/ to bugs/hard/ and updated only the derived index and the README,
+# so the 02ba526c pin's read of it raised FileNotFoundError (the gate
+# transcript names exactly that line). The pin now follows the doc to
+# bugs/hard/; this commit takes the marker off and the filing doc leaves
+# with the job green -- the two-state contract the doc itself states.
 test('doc-refs-ratchet-regress', [PY, 'test_doc_refs_ratchet_regress.py'],
      cache=True, mem='tiny',
      extra=['test_doc_refs_ratchet_regress.py', 'tools/dangling_doc_refs.py',
             'tools/dangling_refs_baseline.py', 'tools/suite.py',
             'checked_run.py'],
      extraglob=['**/*.md', '**/*.py'],
-     desc='the doc-refs ratchet regress pins pass in the gate, not by hand',
-     disabled='bugs/gate-doc-refs-ratchet-regress.md')
+     desc='the doc-refs ratchet regress pins pass in the gate, not by hand')
 # Reads the CHECKABLE half of FORMAL.md, doc/ABI.md and OPUS.md (counts,
 # function names, limits, refusal messages, ABI signatures, tool flags) out of
 # the documents and compares them with the tree, both directions. Registered
