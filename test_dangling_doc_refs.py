@@ -221,6 +221,65 @@ class FixtureExemptFileIsNotACiter(unittest.TestCase):
                       'still be counted')
 
 
+class FanoutColonCitationIsSeen(unittest.TestCase):
+    """The fanout-item spelling `bugs/<fanout>:<file>.md` must be extracted.
+
+    Regression for the colon-fanout finding doc (deleted with its fix): REF's
+    character class excluded `:`, so a citation of a per-item gate doc — the
+    spelling the gate ledger auto-files for a fanout's items, and the one
+    `tools/suite.py`'s `_split` keys on — was invisible to the census and the
+    ratchet. A file could cite a deleted per-item doc with no census row, no
+    ceiling and no `--ratchet` failure, which is the surviving-citation failure
+    mode the BARE half exists to end.
+
+    The corpus is assembled stem-and-suffix at runtime because this file is
+    scanned by the same walk and a literal fanout path here would be counted
+    as a citation of a doc that does not exist — the pattern
+    `FixtureExemptFileIsNotACiter` uses for the same reason.
+    """
+
+    # The real spelling family, assembled so this file never carries the
+    # literal: a gate fanout parent and one of its items.
+    _FANOUT = 'gate-bootstrap-stage2-dumps'
+    _ITEM = 'fire_main.py'
+
+    def _colon_ref(self):
+        return 'bugs/' + self._FANOUT + ':' + self._ITEM + '.md'
+
+    def test_ref_extracts_the_colon_fanout_spelling(self):
+        line = 'see ' + self._colon_ref() + ' and nothing else'
+        self.assertEqual(d.REF.findall(line),
+                         [self._FANOUT + ':' + self._ITEM + '.md'])
+
+    def test_find_counts_a_citation_of_a_deleted_fanout_item_doc(self):
+        # A doc that EXISTS in the planted tree: its citation must NOT be
+        # reported, so the test cannot pass by reporting everything.
+        live = 'gate-live-control.md'
+        with tempfile.TemporaryDirectory() as td:
+            os.makedirs(os.path.join(td, 'bugs'))
+            with open(os.path.join(td, 'bugs', live), 'w') as f:
+                f.write('# a live control doc\n')
+            for rel, text in (('citer.py', 'see ' + self._colon_ref()),
+                              ('control.py', 'see ' + 'bugs/' + live)):
+                with open(os.path.join(td, rel), 'w') as f:
+                    f.write(text + '\n')
+            # Force the filesystem fallback (as the candidates test above
+            # does): the temp root is not the tracked tree, so `git
+            # ls-files` there must not decide what gets scanned.
+            proc = subprocess.CompletedProcess(['git', 'ls-files', '-z'],
+                                               128, '', '')
+            with mock.patch.object(d, 'ROOT', td), \
+                    mock.patch('subprocess.run', return_value=proc):
+                _have, _by_doc, by_file = d.find()
+        self.assertIn((self._FANOUT + ':' + self._ITEM + '.md', 1),
+                      by_file.get('citer.py', []),
+                      'the fanout-item citation was not extracted; the census '
+                      'cannot see per-item gate docs because the `:` is '
+                      'outside REF\'s character class')
+        self.assertNotIn(live, by_file.get('control.py', []),
+                         'a citation of a doc that exists was reported')
+
+
 # The hard-bug index is hand-maintained prose, so nothing but these two checks
 # ever compares it with the directory it indexes. Both were false at once on
 # 2026-10-29: nine of the names it cited were deleted docs, and three live docs
