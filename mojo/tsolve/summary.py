@@ -125,7 +125,7 @@ class ClassSummary:
         self.name: str = name
         self.path: str = path
         self.bases: list = bases        # base class names, as written
-        self.fields: dict = {}          # field name -> TVar
+        self.fields: dict[str, int] = {}          # field name -> TVar (typed: an untyped dict stores/reads BOXED ints, and the compiled solver then indexed `vars` with a box)
         self.methods: dict = {}         # method name -> FnSummary
         self.unique: bool = True        # False: another class of this name exists
 
@@ -151,8 +151,8 @@ class Program:
         self.flows: list = []
         self.fns: dict = {}            # FuncKey -> FnSummary
         self.classes: dict = {}        # class name -> ClassSummary (first definition)
-        self.field_index: dict = {}    # field name -> [TVar] over every class
-        self.loose: dict = {}          # field name -> TVar, for a field no class declares (4.2f)
+        self.field_index: dict[str, list[int]] = {}    # field name -> [TVar] over every class
+        self.loose: dict[str, int] = {}          # field name -> TVar, for a field no class declares (4.2f)
         self.kind_pinned: dict = {}    # TVar -> container kind of a bare annotation (4.2g)
         self.discarded: int = -1       # TVar every method term's result joins into (-1 until first use)
 
@@ -213,26 +213,28 @@ class Program:
         cs: ClassSummary = self.classes[name]
         return cs.unique
 
-    def find_field_var_in(self, cs0, name: str, depth: int = 0):
-        """The TVar of field `name` on class `cs0` or a base, else None."""
+    def find_field_var_in(self, cs0, name: str, depth: int = 0) -> int:
+        """The TVar of field `name` on class `cs0` or a base, else -1 (not None: an
+        untyped None is the word 0 in the compiled compiler, which is also TVar 0, and
+        `is None` against it was never true)."""
         # Typed views: `cs0` arrives as an erased word in the compiled compiler, where
         # `cs0.fields` is a dynamic getattr that misses, and an untyped `.get()` miss on
         # `self.classes` is a truthy None box, so bases are looked up by membership.
         cs: ClassSummary = cs0
-        fields: dict = cs.fields
+        fields: dict[str, int] = cs.fields
         if name in fields:
             return fields[name]
         if depth > 16:
-            return None
+            return -1
         bases: list = cs.bases
         for b0 in bases:
             b: str = b0
             if b in self.classes:
                 bc: ClassSummary = self.classes[b]
-                v = self.find_field_var_in(bc, name, depth + 1)
-                if v is not None:
+                v: int = self.find_field_var_in(bc, name, depth + 1)
+                if v >= 0:
                     return v
-        return None
+        return -1
 
     def has_method_in(self, cs0, name: str, depth: int = 0) -> bool:
         """Whether method `name` is defined on class `cs0` or a base. Callers test this

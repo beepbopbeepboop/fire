@@ -2697,6 +2697,14 @@ class GimpleGen:
         # `self.struct_field_types`, grown monotonically during
         # compilation — the same time-dependent-filter trap as Phase 2).
         self._param_usage_scan_cache: dict = {}
+        # func_name -> [param_name]: iteration-only `MojoList *` guesses recorded
+        # by `infra_infer._infer_param_types`. Declared HERE as well as in
+        # `gen_module_impl` (which resets it per module): the frozen GimpleGen
+        # signature pass runs `_infer_param_types` on the root gen BEFORE any
+        # module is generated. CPython answered the missing attribute with an
+        # AttributeError that `_sgfs_inferred` swallowed (an empty inference for
+        # that function); the self-hosted binary dereferenced a NULL dict.
+        self._iter_list_guess: dict[str, list[str]] = {}
         # Self-hosting bootstrap: `gen_module_impl` and its Pass-1.x helpers
         # now live in `gimple_module_gen.py` as MODULE functions taking
         # `self`, so the `class GimpleGen` field-type scan never sees their
