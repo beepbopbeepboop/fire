@@ -237,4 +237,9 @@ a duplicate of this doc. Verified at HEAD (`ProofLib` restored via
 `python3 tools/suite.py -j1 prooflib`, then
 `python3 tools/memslot.py --gb 8 --label seq2 -- python3 test_formal_eval_eq_mojo_bridge.py -v TestTheNestedMergeWalkTypechecks`):
 both tests OK, peak 4.1 GB, 96 s. The seq2 half of this doc is closed; the
-open part is still `bigbody` guards 24-36 as described above.
+open part is still `bigbody` guards 24-36 as described above. Carried over
+from the deleted duplicate (reviewer, 2026-12-11):
+`TestTheNestedMergeWalkTypechecks` is still not registered in
+`tools/suite.py` (no `eval_eq_mojo_bridge` / `NestedMergeWalk` entry), so
+registering it — or marking it `expect=` pointing at this doc — remains part
+of closing this doc.
