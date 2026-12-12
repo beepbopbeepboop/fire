@@ -4961,8 +4961,7 @@ test('gate-files', [PY, 'tools/test_gate_files.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
 test('dylib-generic-instances', [PY, 'test_dylib_generic_instances.py'],
      mem='tiny',
-     desc='dylib generic instances (estate backlog, 2026-11-17)',
-     disabled='bugs/gate-dylib-generic-instances.md')
+     desc='dylib generic instances (estate backlog, 2026-11-17)')
 test('import-overload-choice', [PY, 'test_import_overload_choice.py'],
      mem='tiny',
      desc='imported plain overload + generic registration (estate backlog, 2026-11-17)')
