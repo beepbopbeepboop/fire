@@ -12812,18 +12812,23 @@ def _gmh_reconcile_param_container_kinds(self):
         # disproves — the same declaration/definition split this function
         # exists to close. The guard reads the recorded set, never the table
         # value, so it holds for a slot the refiners below retyped.
-        _pbns = (getattr(self, '_param_box_names', None) or {}).get(_fn)
-        _mkns = (getattr(self, '_mixed_kind_params', None) or {}).get(_fn)
+        # Membership, not `.get()`: a one-arg miss is the truthy None box on
+        # the self-hosted path, so `if _pbns` never declines and the `in`
+        # test then runs on a box.
+        _pbns_map = getattr(self, '_param_box_names', None) or {}
+        _mkns_map = getattr(self, '_mixed_kind_params', None) or {}
+        _pbns = _pbns_map[_fn] if _fn in _pbns_map else None
+        _mkns = _mkns_map[_fn] if _fn in _mkns_map else None
         for _pname in _pmap:
             _ctype = _pmap[_pname]
             if not (gimple_ctypes.TypeLattice.is_set(_ctype) or gimple_ctypes.TypeLattice.is_dict(_ctype) or gimple_ctypes.TypeLattice.is_list(_ctype)):
                 continue
-            if _pbns and _pname in _pbns:
+            if _pbns is not None and _pname in _pbns:
                 continue
             # Ditto the mixed-evidence exemption: this map is a container guess,
             # and a slot the call sites proved kind-neutral must not be promoted
             # back to a container the other callers cannot use.
-            if _mkns and _pname in _mkns:
+            if _mkns is not None and _pname in _mkns:
                 continue
             # Membership, then indexing -- never `.get(...)` + a `None` test
             # (see the note above). An absent slot is the unresolved default.
@@ -23299,7 +23304,9 @@ def gen_module_impl(self, stmts: list):
                 if _ts in _PARAM_CONTAINER_CTYPES:
                     return _ts
             _fwd = self._param_container_types.get(_as_str(caller_name), {})
-            if _fwd.get(_n):
+            # Membership, not `.get()`: a one-arg miss is the truthy None box
+            # on the self-hosted path, so the truthiness test never declines.
+            if _n in _fwd:
                 return _gmi_as_str(_fwd[_n])
             return None
         return None
@@ -23748,9 +23755,10 @@ def gen_module_impl(self, stmts: list):
                         callee = member_name
             if callee is None:
                 continue
-            pnames = _free_params.get(callee)
-            if not pnames:
+            # Membership, not `.get()`: see the note at the contract loop below.
+            if callee not in _free_params:
                 continue
+            pnames = _free_params[callee]
             for i, a in enumerate(call.args):
                 if i >= len(pnames):
                     break
@@ -24152,9 +24160,12 @@ def gen_module_impl(self, stmts: list):
                 if not isinstance(call.func, IdentExpr):
                     continue
                 callee = _as_str(call.func.name)
-                pnames = _free_params.get(callee)
-                if not pnames:
+                # Membership, not `.get()`: a miss on the self-hosted path is
+                # the shared None box, which is truthy, so `if not pnames`
+                # never skips a builtin and `len(pnames)` then raises.
+                if callee not in _free_params:
                     continue
+                pnames = _free_params[callee]
                 for i, a in enumerate(call.args):
                     if i >= len(pnames):
                         break
@@ -24253,9 +24264,10 @@ def gen_module_impl(self, stmts: list):
                 if not isinstance(_fk_call.func, IdentExpr):
                     continue
                 _fk_callee = _as_str(_fk_call.func.name)
-                _fk_pnames = _free_params.get(_fk_callee)
-                if not _fk_pnames:
+                # Membership, not `.get()`: see the note at the contract loop.
+                if _fk_callee not in _free_params:
                     continue
+                _fk_pnames = _free_params[_fk_callee]
                 _fk_args = _fk_call.args or []
                 # Arity must equal the declared param count, or positional
                 # alignment is not trustworthy (an optional, a defaulted param, a
@@ -24273,8 +24285,12 @@ def gen_module_impl(self, stmts: list):
                     if not isinstance(_fk_a, gimple_ctypes.IdentExpr):
                         continue
                     _fk_an = _as_str(_fk_a.name)
-                    _fk_caller_pnames = _free_params.get(_as_str(_fk_caller))
-                    if not _fk_caller_pnames or _fk_an not in _fk_caller_pnames:
+                    _fk_caller_name = _as_str(_fk_caller)
+                    # Membership, not `.get()`: see the note at the contract loop.
+                    if _fk_caller_name not in _free_params:
+                        continue
+                    _fk_caller_pnames = _free_params[_fk_caller_name]
+                    if _fk_an not in _fk_caller_pnames:
                         continue
                     _fk_pn = _as_str(_fk_pnames[_fk_i])
                     # An ANNOTATED parameter is left alone: `_param_ctype` gives
@@ -25837,9 +25853,10 @@ def gen_module_impl(self, stmts: list):
                 if not isinstance(_call.func, IdentExpr):
                     continue
                 _callee = _call.func.name
-                _pnames = _free_params.get(_callee)
-                if not _pnames:
+                # Membership, not `.get()`: see the note at the contract loop.
+                if _callee not in _free_params:
                     continue
+                _pnames = _free_params[_callee]
                 for _i, _a in enumerate(_call.args):
                     if _i >= len(_pnames):
                         break

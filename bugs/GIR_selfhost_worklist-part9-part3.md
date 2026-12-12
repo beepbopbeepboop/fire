@@ -209,3 +209,80 @@ If the probe reports DIFFERENT while all four chain fields match, the defect is 
 chain: step 5 is already fixed (`42900519d`), so it is in the emitted signature/prototype
 itself — diff the `.ci` (`probe ... -v`) and file the new step. The parent
 `test_gir_selfhost_worklist_part9.py` stays until part 2 (`funcs/32`, `digits`) also lands.
+
+## Status (2026-12-11, worker part9-part3-3): root-cause fix for `_free_params.get()` crash on builtins
+
+This round found and fixed a root-cause bug the previous audit missed. The audit correctly
+analyzed that `_record_param_container` filters non-container types, but it did not consider
+that `len(pnames)` would crash on self-host when `pnames` is the truthy None box from a
+`.get()` miss on a builtin.
+
+### The bug
+
+In `mojo/backend_gimple/module_gen.py`, five call-site loops used the pattern:
+```python
+pnames = _free_params.get(callee)
+if not pnames:
+    continue
+for i, a in enumerate(call.args):
+    if i >= len(pnames):  # crashes here on self-host for builtins
+```
+
+On the reference path, `_free_params.get('print')` returns `None`, `if not None` is True,
+and the loop skips. On the self-hosted binary, a one-arg `.get()` miss returns the shared
+None box (kind 'n'), which is truthy. So `if not pnames` is False, the code proceeds, and
+`len(pnames)` calls `mojo_len_word` which raises TypeError for None boxes ("object has no
+len()"). This crash occurs when processing builtin calls like `print(...)` in `main()`,
+potentially before the `first_negative` calls are processed, preventing container evidence
+from ever being collected.
+
+The loops affected:
+- Line ~23751: element-type recording loop
+- Line ~24155: container-evidence collection loop (the one for `first_negative.items`)
+- Line ~24260: struct-forwarder loop  
+- Line ~24281: caller-param forwarding check
+- Line ~25849: generator-observation loop
+
+### The fix
+
+Changed all five locations to use membership tests instead of `.get()` + truthiness,
+consistent with other fixes in the same file (lines ~13393, ~12828):
+```python
+if callee not in _free_params:
+    continue
+pnames = _free_params[callee]
+```
+
+Also fixed two related `.get()` patterns in the chain:
+- `_static_arg_container` IdentExpr arm (~23301): `_fwd.get(_n)` → `_n in _fwd`
+- `_gmh_reconcile_param_container_kinds` guards (~12815): `.get(_fn)` → membership test
+
+### Verification (reference path, no binary needed)
+
+- New regression test `test_gir_selfhost_worklist_part9_part3_regression.py` (3/3 OK):
+  demonstrates the old pattern crashes with simulated self-host box, verifies the new
+  pattern works, and checks the source no longer contains the bad pattern.
+- Existing tests still pass:
+  - `test_gir_selfhost_worklist_part9_part3.py` 2/2 OK (chain pins for digits/first_negative)
+  - `test_gir_selfhost_worklist_part9_part2.py` 3/3 OK (reference output pins)
+  - `test_gir_selfhost_worklist_part9_part1.py` 7/7 OK (step-5 fix intact)
+  All run under `tools/memslot.py --gb 8`.
+
+### Remaining step (integrator)
+
+The fix addresses the root cause identified by code inspection: the `.get()` miss + `len()`
+crash on builtins. The previous audit's conclusion that the literal path is safe assumed
+the loops complete; this fix ensures they do complete on self-host by skipping builtins
+correctly via membership.
+
+The confirmatory binary measurement remains:
+1. `python3 tools/selfhost_probe.py build <dir>`
+2. `SELFHOST_OUT=<dir> python3 -m unittest test_gir_selfhost_worklist_part9_first_negative`
+   — must report `identical`
+3. `python3 tools/selfhost_probe.py chain <dir> first_negative:items --file
+   tools/pydiff_corpus/params/21_early_returns.py` — compare with reference line:
+   `container_obs=['MojoList *'] noncontainer_obs=[] container_types='MojoList *' inferred='MojoList *'`
+
+If the probe reports `identical`, delete this doc (`git rm`) and run
+`python3 tools/dangling_doc_refs.py --ratchet` in that commit. The parent
+`test_gir_selfhost_worklist_part9.py` stays until part 2 (`funcs/32`, `digits`) also lands.
