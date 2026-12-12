@@ -14492,26 +14492,39 @@ def dual_spell_variadic_decls(code: str) -> str:
         return code
     out = []
     for line in code.split('\n'):
-        i = line.find('(...);')
-        if i >= 0:
-            end = i + len('(...);')
-        else:
-            # A definition: `{ret} {name} (...) {body}` — the exact shape the
-            # three weak-stub emitters produce (emit_calls/emit_stmts/
-            # emit_exprs), body and all on the one line.
-            i = line.find('(...) {')
-            if i < 0:
-                out.append(line)
-                continue
-            end = i + len('(...) {')
-        decl = line[:end]
-        rest = line[end:]
-        out.append('#if defined(__clang__)')
-        out.append(decl.replace('(...)', '()') + rest)
-        out.append('#else')
-        out.append(decl + rest)
-        out.append('#endif')
+        out.extend(_dual_spell_variadic_line(line))
     return '\n'.join(out)
+
+
+def _dual_spell_variadic_line(line: str) -> list[str]:
+    """One line of `dual_spell_variadic_decls`: itself, or the 5-line block.
+
+    A `str`-annotated function rather than the loop body inline, for the reason
+    `_text_after_last`'s docstring records: the loop variable over
+    `code.split('\\n')` has no preserved element type on the self-hosted path,
+    so `str.find`/`str.replace` on it directly would lower to the declared-but-
+    unimplemented extern instead of `mojo_str_find`/`mojo_str_replace`. At this
+    boundary the parameter is a `char *`, exactly as `_is_extern_decl(stmt)` is
+    the boundary for the same scan one level up.
+    """
+    i = line.find('(...);')
+    if i >= 0:
+        end = i + len('(...);')
+    else:
+        # A definition: `{ret} {name} (...) {body}` — the exact shape the three
+        # weak-stub emitters produce (emit_calls/emit_stmts/emit_exprs), body
+        # and all on the one line.
+        i = line.find('(...) {')
+        if i < 0:
+            return [line]
+        end = i + len('(...) {')
+    decl = line[:end]
+    rest = line[end:]
+    return ['#if defined(__clang__)',
+            decl.replace('(...)', '()') + rest,
+            '#else',
+            decl + rest,
+            '#endif']
 
 
 def _gmh_sn_def_name(_si, _sn):
