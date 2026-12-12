@@ -2856,7 +2856,7 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
     # method for the narrow instance, whose body could not type its own
     # `-> Self` return; `_ensure_generic_struct` now refuses that instance
     # outright (`gimple_ctypes.ERASED_SCALAR_STRUCTS`).
-    _ff_narrow = ot in ('__bf16', '__fp16')
+    _ff_narrow = gimple_ctypes.TypeLattice.is_narrow_float(ot)
     if (method in ('__floor__', '__ceil__', '__trunc__')
             and len(node.args) == 0 and not node.kwargs
             and (gimple_ctypes.TypeLattice.is_double(ot)
