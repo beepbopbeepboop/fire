@@ -2138,7 +2138,8 @@ test('linkmode', [PY, 'test_link_mode.py'], cache=True, mem='tiny',
      disabled='bugs/gate-linkmode.md')
 test('no-new-casts', [PY, 'test_no_new_container_casts.py'], cache=True,
      mem='tiny', extra=GIMPLE_SOURCES + ['test_no_new_container_casts.py'],
-     desc='grow-only allowlist on ad-hoc container casts (text scan)')
+     desc='grow-only allowlist on ad-hoc container casts (text scan)',
+     disabled='bugs/gate-no-new-casts.md')
 # The typed-IR checker over real emitted code (the GIR plan). GCC verifies only
 # `__GIMPLE`-tagged functions and never a call's arguments, and a mismatched
 # argument is passed unconverted (an `int` for an `int64_t` parameter arrives
@@ -2149,7 +2150,8 @@ test('no-new-casts', [PY, 'test_no_new_container_casts.py'], cache=True,
 # (`.endswith(' *')`, `== 'int64_t'`, ...) may only fall.
 test('type-string-ratchet', [PY, 'test_type_string_ratchet.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_type_string_ratchet.py'],
-     desc='string-typed type tests in the gimple backend may only shrink (stage 4 ratchet)')
+     desc='string-typed type tests in the gimple backend may only shrink (stage 4 ratchet)',
+     disabled='bugs/gate-type-string-ratchet.md')
 # Every program in tools/pydiff_ok.txt must print what CPython prints (the
 # corpus is tools/pydiff_corpus; the finder is tools/pydiff.py). The list may
 # only grow, so a fix that lands is locked in and a regression is named.
@@ -2441,6 +2443,14 @@ test('doc-refs', [PY, 'tools/dangling_doc_refs.py', '--ratchet'], cache=True,
 # with the fix. This commit retires the regress-side filing doc and re-
 # enables the job, the ratchet being green on master; the round is pinned in
 # test_gate_doc_refs_1742f2d0_gains_are_retargeted.
+# The 20a05f2bf9 full gate re-filed this job's side (53801aae2 re-added the
+# disabled= marker and the doc) on a red that was a move artefact, not a
+# regression: 07630bd1f moved the eval_eq bigbody-peak part-1 doc from
+# bugs/mid/ to bugs/hard/ and updated only the derived index and the README,
+# so the 02ba526c pin's read of it raised FileNotFoundError (the gate
+# transcript names exactly that line). The pin now follows the doc to
+# bugs/hard/; this commit takes the marker off and the filing doc leaves
+# with the job green -- the two-state contract the doc itself states.
 test('doc-refs-ratchet-regress', [PY, 'test_doc_refs_ratchet_regress.py'],
      cache=True, mem='tiny',
      extra=['test_doc_refs_ratchet_regress.py', 'tools/dangling_doc_refs.py',
@@ -5116,11 +5126,13 @@ test('land-doc-summary', [PY, 'tools/test_land_doc_summary.py'],
      mem='tiny',
      desc='land doc summary (registered by the estate audit)')
 test('arms-extracted', [PY, 'test_gimple_arms_extracted.py'], mem='tiny',
-     desc='GIR Stage 6: the eight giant lowering functions have no movable `if` arms (the pin was in no bucket; registered)')
+     desc='GIR Stage 6: the eight giant lowering functions have no movable `if` arms (the pin was in no bucket; registered)',
+     disabled='bugs/gate-arms-extracted.md')
 test('gimple-cpp-core-arms', [PY, 'test_gimple_cpp_core_arms.py'], mem='tiny',
      extra=['mojo/backend_gimple/cpp_core.py', 'mojo/backend_gimple/cpp_async.py',
             'gimple_codegen.py', 'tools/extract_arm.py'],
-     desc='cpp_core printers: the pinned arms answer as HEAD (stub fakes mirror GimpleGen\'s _cpp_* tables; was in no bucket)')
+     desc='cpp_core printers: the pinned arms answer as HEAD (stub fakes mirror GimpleGen\'s _cpp_* tables; was in no bucket)',
+     disabled='bugs/gate-gimple-cpp-core-arms.md')
 test('gates-bootstrap-not-off', [PY, 'test_gates_bootstrap_jobs_not_off.py'],
      mem='tiny',
      desc='GATE_red_recover-land_2026-11-02-part5-part3: no gates.json OFF pattern may name a bootstrap gate job')

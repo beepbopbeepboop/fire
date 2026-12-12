@@ -579,7 +579,7 @@ class _Summarizer:
             # (`mojo_list_get_int` on a MojoDict: the self-hosted compiler
             # crashed on the first program that defines a class).
             cs: ClassSummary = cs0
-            fields: dict = cs.fields
+            fields: dict[str, int] = cs.fields
             for name in fields:
                 self.prog.field_index.setdefault(name, []).append(fields[name])
 
@@ -1303,14 +1303,15 @@ class _Summarizer:
             # `scope.cls` is the class of a method and '' elsewhere; the `cs` of a plain
             # function is a None passed through an untyped tuple slot, which the compiled
             # compiler carries as a non-null word that `is not None` cannot see through.
-            v = self.prog.find_field_var_in(scope.cs, node.member)
-            if v is None:
+            v: int = self.prog.find_field_var_in(scope.cs, node.member)
+            if v < 0:
                 return None
             return [v]
-        found = self.prog.field_index.get(node.member)
-        if not found:
+        mname: str = node.member
+        if mname not in self.prog.field_index or not self.prog.field_index[mname]:
             # No class declares this field: the store goes to the loose variable of its name.
-            return [self.prog.loose_var(node.member)]
+            return [self.prog.loose_var(mname)]
+        found: list[int] = self.prog.field_index[mname]
         return list(found)
 
     # ── expressions ─────────────────────────────────────────────────────

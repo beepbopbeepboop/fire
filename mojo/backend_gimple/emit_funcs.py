@@ -1773,11 +1773,11 @@ def _selfhost_scan_gimplegen_extra_fields(_src_dir=None) -> dict[str, str]:
     File discovery goes through `gimple_codegen._selfhost_impl_py_files`
     (os.listdir-based): confirmed by hand that `glob.glob` silently returns
     0 matches self-hosted regardless of directory correctness."""
-    _files: list = []
+    _files: list[str] = []
     for _cand_dir in (_src_dir, gimple_codegen._SELFHOST_DIR, '.', '..'):
         if _cand_dir is None:
             continue
-        _cand_files = _selfhost_impl_py_files(_cand_dir)
+        _cand_files: list[str] = _selfhost_impl_py_files(_cand_dir)
         _cand_files = [f for f in _cand_files if os.path.isfile(f)]
         if _cand_files:
             _files = _cand_files
@@ -2117,7 +2117,13 @@ def _sgfs_fn_delegate_target(_m, _idx: dict):
             and isinstance(_body[0].value, CallExpr)
             and isinstance(_body[0].value.func, MemberExpr)
             and isinstance(_body[0].value.func.obj, IdentExpr)):
-        return _idx.get(_body[0].value.func.member)
+        # `in` + index, not `.get()`: on the self-hosted path a `.get()` miss
+        # answers a truthy box rather than None, which then read `.params`
+        # off a non-node (AttributeError: params). `_as_str` makes the key a
+        # real `char *` so the lookup is by content.
+        _mem = _as_str(_body[0].value.func.member)
+        if _mem in _idx:
+            return _idx[_mem]
     return None
 
 
@@ -2140,14 +2146,23 @@ def _sgfs_param_ct(gen, _inf_cache: dict, _ann, _pn, _tgt_fn, _tgt_pn, _pos, _se
     `_sgfs_fn_delegate_target`'s docstring."""
     if not _ann_absent(_ann):
         return _sgfs_resolve_ann(gen, _ann)
-    if _tgt_fn is not None and _pos < len(_tgt_fn.params):
-        _ta = _tgt_fn.params[_pos][1]
+    if _tgt_fn is not None and _pos < len(_as_funcdef_node(_tgt_fn).params):
+        _ta = _as_funcdef_node(_tgt_fn).params[_pos][1]
         if not _ann_absent(_ta):
             return _sgfs_resolve_ann(gen, _ta)
-    _ct = _sgfs_inferred(gen, _inf_cache, _tgt_fn).get(_tgt_pn) if _tgt_fn is not None else None
-    if _ct is None:
-        _ct = _sgfs_inferred(gen, _inf_cache, _self_fn).get(_pn)
-    if _ct is not None:
+    # `in` + index rather than `.get()` (a self-hosted `.get()` miss answers
+    # a truthy box, not None); '' stands for "no evidence" (a C type is
+    # never the empty string).
+    _ct: str = ''
+    if _tgt_fn is not None:
+        _it: dict = _sgfs_inferred(gen, _inf_cache, _tgt_fn)
+        if _as_str(_tgt_pn) in _it:
+            _ct = _as_str(_it[_as_str(_tgt_pn)])
+    if not _ct:
+        _is: dict = _sgfs_inferred(gen, _inf_cache, _self_fn)
+        if _as_str(_pn) in _is:
+            _ct = _as_str(_is[_as_str(_pn)])
+    if _ct:
         return _ct
     # A parameter's own default VALUE is type evidence (mirrors
     # gimple_module_gen.py's method-param pass): `sentinel='...'` is
@@ -2294,8 +2309,9 @@ def _selfhost_gimplegen_frozen_sigs(gen, gg_cls) -> dict:
                 _pcs.append('GimpleGen *')
             else:
                 # delegate forwards self as its own arg 0, so target pos == _i
-                _tgt_pn = (_tgt.params[_i][0]
-                           if _tgt is not None and _i < len(_tgt.params) else _pn)
+                _tgt_pn = _pn
+                if _tgt is not None and _i < len(_as_funcdef_node(_tgt).params):
+                    _tgt_pn = _as_str(_as_funcdef_node(_tgt).params[_i][0])
                 _pcs.append(_sgfs_param_ct(gen, _inf_cache, _pt, _pn, _tgt, _tgt_pn, _i, _m))
         if _has_star:
             continue   # variadic — leave to the normal passes

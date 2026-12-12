@@ -220,8 +220,8 @@ class _Solver:
             cs: ClassSummary = self.prog.classes[recv.name]
             if not cs.unique:
                 return sty.DYN
-            v = self.prog.find_field_var_in(cs, t.name)
-            if v is None:
+            v: int = self.prog.find_field_var_in(cs, t.name)
+            if v < 0:
                 # No class declares it, but a store to it may exist (4.2f).
                 if t.name in self.prog.loose:
                     return self.read(self.prog.loose[t.name])
@@ -233,7 +233,10 @@ class _Solver:
             # whose field type is not yet known (`bot`) makes the join wait: the
             # reader may be reading that class, and answering with the resolved
             # classes alone would drop it (the `ev` join rule).
-            found = self.prog.field_index.get(t.name)
+            fname: str = t.name
+            if fname not in self.prog.field_index:
+                return sty.DYN
+            found: list[int] = self.prog.field_index[fname]
             if not found:
                 return sty.DYN
             out = sty.BOT
