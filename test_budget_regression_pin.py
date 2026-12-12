@@ -44,5 +44,19 @@ _PART23_4 = ['test_regress_coroutine_field_list_pop.py',
 _q = subprocess.run([sys.executable, os.path.join(_HERE, 'exec_budget.py'),
                      '--check', *_PART23_4], cwd=_HERE, capture_output=True, text=True)
 assert _q.returncode == 0, 'exec_budget --check regressed (part23-part4):\n' + _q.stdout + _q.stderr
+# GATE run-budget part12-part2: test_async_void_return.py and
+# test_async_with_lock_guard.py run their children through run_captured. The
+# lock-guard run sits in the `_build_and_run` helper, whose budget arrived as a
+# parameter named `timeout`, which `--check` cannot see by name. So the pin is
+# the AST walk itself: a file may pass NO wall `timeout=` to any call except a
+# compile or link budget (COMPILE_TIMEOUT_S et al.), whatever the value's name.
+# Before the conversion this found the helper's `timeout=timeout` run and the
+# `timeout=RUN_TIMEOUT_S` caller.
+import exec_budget
+_PART12_2 = ['test_async_void_return.py', 'test_async_with_lock_guard.py']
+for _f in _PART12_2:
+    _sites = exec_budget.wall_timeout_sites(exec_budget._parse_file(os.path.join(_HERE, _f)))
+    assert not _sites, f'{_f} still bounds a run by a wall clock: {_sites}'
+print('PASS budget_regression_pin part12-part2')
 print('PASS budget_regression_pin')
 print('PASS budget_regression_pin part23-part4')

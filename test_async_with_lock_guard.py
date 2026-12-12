@@ -45,7 +45,7 @@ os.environ.setdefault('MOJO_CORO', 'cpp')
 import gimple_codegen
 import fire
 from build_config import find_gcc, find_gxx
-from exec_budget import COMPILE_TIMEOUT_S, RUN_TIMEOUT_S
+from exec_budget import COMPILE_TIMEOUT_S, run_captured
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUNTIME_DIR = os.path.join(HERE, 'runtime')
@@ -68,7 +68,7 @@ def check(name, cond, detail=""):
         _FAIL += 1
 
 
-def _build_and_run(mojo_src: str, timeout: int = RUN_TIMEOUT_S) -> str:
+def _build_and_run(mojo_src: str) -> str:
     """Mirrors test_transitive_closure_capture.py's/test_taskgroup.py's
     identical harness shape: real gcc -fgimple / g++ -std=c++20 compile,
     real link via fire.py's link_executable(cxx=True), real run, real
@@ -122,7 +122,7 @@ def _build_and_run(mojo_src: str, timeout: int = RUN_TIMEOUT_S) -> str:
         raise RuntimeError(f"link_executable(cxx=True) failed: {r.stderr}")
 
     os.chmod(exe, 0o755)
-    r = subprocess.run([exe], capture_output=True, text=True, timeout=timeout)
+    r = run_captured([exe])
     if r.returncode != 0:
         raise RuntimeError(f"program exited {r.returncode}, stderr={r.stderr}")
     return r.stdout
@@ -190,7 +190,7 @@ def test_with_lock_stress() raises:
 def main() raises:
     test_with_lock_stress()
 """
-    out = _build_and_run(src, timeout=RUN_TIMEOUT_S)
+    out = _build_and_run(src)
     check("test_locks.mojo-shaped with-lock-guarded 10,000-task stress "
           "test -> 10000", out == "10000\n", detail=repr(out))
 
