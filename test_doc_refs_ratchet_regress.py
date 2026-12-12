@@ -1278,6 +1278,47 @@ def test_gate_doc_refs_1742f2d0_gains_are_retargeted():
         're-enable commit 4e47eab3f'
 
 
+def test_docs_ratchet_two_files_red_is_retired():
+    """The worker-filed DOCS_ratchet_red_on_master_two_files report -- the
+    ratchet red on master for two citations that predated the branch that
+    filed it: the colon-fanout finding doc's own regex example quoting a
+    fictional LAND doc, and the formal-receiver-spelling registration pin
+    quoting its deleted gate doc -- recorded the same two gains the gate
+    filed at 1742f2d0db. Both fixes are on master: REF's character class
+    now carries the `:` of the fanout-item spelling and the finding doc
+    left with it (a6eddfe5c), and the registration pin names its retarget
+    commits instead of the deleted doc path (6b27e6d77; the text-level
+    facts are pinned by test_gate_doc_refs_1742f2d0_gains_are_retargeted
+    above). The report's causes are fixed, so the report leaves the queue
+    with this pin -- one doc per bug: the gate-side filing already left
+    with the fix, and a second doc for the same two gains is what let this
+    one sit in the queue after the fix. What this pin adds over the
+    canonical one: it carries no registration check, so it runs while the
+    gate-doc-refs-ratchet-regress ledger doc is open and that job is
+    switched off, and it pins that the green is the retarget and not a
+    banked ceiling -- the receiver-spelling pin was over its 0 baseline at
+    the filing and now carries no baseline entry at all, which is the
+    warning the report itself carried (do NOT --write-baseline the two
+    rows without the reasoning). The stems are assembled below so this
+    file does not itself become a citation of a doc that no longer
+    exists."""
+    result = subprocess.run(
+        [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
+        capture_output=True, text=True, cwd=HERE)
+    assert result.returncode == 0, \
+        f'ratchet red after the two-files report was retired:\n' \
+        f'{result.stdout}{result.stderr}'
+    two_files = 'DOCS_ratchet_red_on_master_' + 'two_files'
+    assert not os.path.exists(os.path.join(HERE, 'bugs', two_files + '.md')), \
+        'the two-files ratchet-red report is back in the queue; its two ' \
+        'causes are fixed on master, so a re-file takes a new name'
+    assert dangling_refs_baseline.BASELINE.get(
+        'test_suite_formal_receiver_spelling_regression.py', 0) == 0, \
+        'a baseline entry was banked for the receiver-spelling pin; the ' \
+        'report warned against banking its two rows instead of ' \
+        'retargeting them'
+
+
 if __name__ == '__main__':
     test_doc_is_deleted()
     test_ratchet_does_not_gain_after_doc_removal()
@@ -1306,4 +1347,5 @@ if __name__ == '__main__':
     test_gate_doc_refs_fb6edb74_gain_is_retargeted()
     test_gate_doc_refs_02ba526c_gains_are_retargeted()
     test_gate_doc_refs_1742f2d0_gains_are_retargeted()
+    test_docs_ratchet_two_files_red_is_retired()
     print('regression: PASS')
