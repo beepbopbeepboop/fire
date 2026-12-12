@@ -2881,7 +2881,7 @@ static int64_t mojo_narrow_float_bits16(const void *p) {
     return (int64_t)w;
 }
 
-int64_t mojo_half_to_bits(__fp16 v) { return mojo_narrow_float_bits16(&v); }
+int64_t mojo_half_to_bits(mojo_fp16_param_t v) { return mojo_narrow_float_bits16(&v); }
 int64_t mojo_bfloat16_to_bits(__bf16 v) { return mojo_narrow_float_bits16(&v); }
 
 /* The box read as a double. A value that is NOT a box — or a box of a kind

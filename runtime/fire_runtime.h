@@ -51,6 +51,25 @@ typedef float __fp16;
 #endif
 #endif
 
+/* The signature spelling of Float16. Clang accepts `__fp16` in value
+ * positions (locals, casts) on every target, but on non-ARM targets it
+ * rejects it in parameter and return position ("parameters cannot have
+ * __fp16 type") — measured on x86_64 and riscv64 clang, Apple and Linux
+ * triples alike. There `_Float16` is the same IEEE binary16 type and is
+ * accepted, provided it exists (`__FLT16_MANT_DIG__`). A typedef of
+ * `__fp16` does NOT evade the check — clang tracks the underlying type
+ * through the alias — so on those targets the alias must name `_Float16`
+ * directly. Everywhere else it names `__fp16`, which there is the real
+ * keyword (ARM/AArch64) or already the `_Float16`/`float` fallback above.
+ * Function signatures that carry a Float16 by value spell the parameter
+ * `mojo_fp16_param_t`; locals and casts keep `__fp16`. */
+#if defined(__clang__) && !defined(__aarch64__) && !defined(__arm__) \
+    && defined(__FLT16_MANT_DIG__)
+typedef _Float16 mojo_fp16_param_t;
+#else
+typedef __fp16 mojo_fp16_param_t;
+#endif
+
 static inline uint8_t mojo_uint8_from_int64(int64_t v) { return (uint8_t)v; }
 static inline uint16_t mojo_uint16_from_int64(int64_t v) { return (uint16_t)v; }
 static inline uint32_t mojo_uint32_from_int64(int64_t v) { return (uint32_t)v; }
@@ -1161,7 +1180,7 @@ int64_t mojo_float_to_bits(float v);
  * way: its 16-bit IEEE-754 pattern, zero-extended. `x.to_bits()` /
  * `x._to_bits_signed()` on a width-1 Float16 / BFloat16 scalar lower through
  * these. */
-int64_t mojo_half_to_bits(__fp16 v);
+int64_t mojo_half_to_bits(mojo_fp16_param_t v);
 int64_t mojo_bfloat16_to_bits(__bf16 v);
 
 int64_t mojo_list_len(MojoList *l);
