@@ -15,7 +15,7 @@ import fire_compiler
 import mojo.middle.infra_infer
 import platform
 from build_config import find_gcc
-from exec_budget import COMPILE_TIMEOUT_S, RUN_TIMEOUT_S
+from exec_budget import COMPILE_TIMEOUT_S, run_captured
 
 # This file's 51 per-child budgets were 60, 120, 300 and 30 seconds, spelled at
 # the call site, and every one of them is now a named constant — a quarter of the
@@ -26,9 +26,14 @@ from exec_budget import COMPILE_TIMEOUT_S, RUN_TIMEOUT_S
 #   | was | count | argv | constant |
 #   |---|---|---|---|
 #   | 300 | 17 | `[GCC, '-fgimple', …]` — a compile of the generated C plus `fire_runtime.c` | `COMPILE_TIMEOUT_S` |
-#   | 60 | 16 | `[sys.executable, entry]` — the CPython ORACLE, i.e. a reference run of the case's own source | `RUN_TIMEOUT_S` |
-#   | 30 | 17 | `[exe]` — the executable those two produced | `RUN_TIMEOUT_S` |
-#   | 120 | 1 | `[sys.executable, fire.py, 'run', entry]` — this project's own interpreter | `RUN_TIMEOUT_S` |
+#   | 60 | 16 | `[sys.executable, entry]` — the CPython ORACLE, i.e. a reference run of the case's own source | `run_captured` |
+#   | 30 | 17 | `[exe]` — the executable those two produced | `run_captured` |
+#   | 120 | 1 | `[sys.executable, fire.py, 'run', entry]` — this project's own interpreter | `run_captured` |
+#
+# GATE run-budget part8: the run rows are no longer wall budgets at all. Every
+# child RUN goes through `exec_budget.run_captured`, bounded by its own CPU time
+# (see `exec_budget`'s docstring), because a wall clock on a 0.1 s program is a
+# claim about the machine's load. The compile rows stay `COMPILE_TIMEOUT_S`.
 #
 # Every substitution is a WIDENING (30/60/120 -> 120 and 300 -> 600), which is
 # the direction `exec_budget`'s docstring asks for: the old numbers were sized
@@ -317,8 +322,7 @@ def program_stdout(mojo_src: str):
         if cc.returncode != 0:
             errs = [ln for ln in cc.stderr.splitlines() if ' error:' in ln]
             return None, c_src, 'gcc -fgimple failed:\n' + '\n'.join(errs[:6])
-        run = subprocess.run([exe], capture_output=True, text=True,
-                             timeout=RUN_TIMEOUT_S)
+        run = run_captured([exe])
         if run.returncode != 0:
             return None, c_src, (f'the compiled program exited '
                                  f'{run.returncode} printing {run.stdout!r}')
@@ -358,8 +362,7 @@ def program_stdout_linked(mojo_src: str):
             errs = [ln for ln in cc.stderr.splitlines()
                     if 'undefined' in ln or ' error:' in ln]
             return None, c_src, 'link failed:\n' + '\n'.join(errs[:8])
-        run = subprocess.run([exe], capture_output=True, text=True,
-                             timeout=RUN_TIMEOUT_S)
+        run = run_captured([exe])
         if run.returncode != 0:
             return None, c_src, (f'the compiled program exited '
                                  f'{run.returncode} printing {run.stdout!r}')
@@ -372,8 +375,7 @@ def cpython_stdout(mojo_src: str):
         entry = os.path.join(td, 'oracle_case.py')
         with open(entry, 'w') as fh:
             fh.write(mojo_src)
-        py = subprocess.run([sys.executable, entry], capture_output=True,
-                            text=True, cwd=td, timeout=RUN_TIMEOUT_S)
+        py = run_captured([sys.executable, entry], cwd=td)
     if py.returncode != 0:
         return None
     return py.stdout
@@ -1204,8 +1206,7 @@ def main():
                 problems.append('link failed: ' +
                                 '; '.join(cc.stderr.splitlines()[:6]))
             else:
-                run = subprocess.run([exe], capture_output=True, text=True,
-                                     timeout=RUN_TIMEOUT_S)
+                run = run_captured([exe])
                 if run.returncode != 0 or run.stdout != '1\n':
                     problems.append(
                         f'printed {run.stdout!r} (exit {run.returncode}), '
@@ -1270,8 +1271,7 @@ def upto[T](seed: T) -> Int:
                 problems.append('the instance did not link: '
                                 + cc.stderr[-400:])
             else:
-                run = subprocess.run([exe], capture_output=True, text=True,
-                                     timeout=RUN_TIMEOUT_S)
+                run = run_captured([exe])
                 if run.stdout != '3\n':
                     problems.append(f'the instance printed {run.stdout!r}; '
                                     f'want "3\\n" (the constant erased to 0)')
@@ -1341,8 +1341,7 @@ def upto[T](seed: T) -> Int:
                 problems.append('the instance did not link: '
                                 + cc.stderr[-400:])
             else:
-                run = subprocess.run([exe], capture_output=True, text=True,
-                                     timeout=RUN_TIMEOUT_S)
+                run = run_captured([exe])
                 if run.stdout != '4\n':
                     problems.append(f'the instance printed {run.stdout!r}; '
                                     f'want "4\\n" (LIMIT2 erased to 0)')
@@ -1404,8 +1403,7 @@ def pick(x: Int32) -> Int64:
                 problems.append('the overload instance did not link: '
                                 + cc.stderr[-400:])
             else:
-                run = subprocess.run([exe], capture_output=True, text=True,
-                                     timeout=RUN_TIMEOUT_S)
+                run = run_captured([exe])
                 if run.stdout != '5\n':
                     problems.append(f'the overload instance printed '
                                     f'{run.stdout!r}; want "5\\n" (BIAS '
@@ -3412,9 +3410,8 @@ def test_inlined_def_only_module_registers_no_toplevel_without_a_body():
             with open(os.path.join(td, rel), 'w') as fh:
                 fh.write(body)
         entry = os.path.join(td, 'main.py')
-        py = subprocess.run([sys.executable, entry], capture_output=True,
-                            text=True, cwd=td, timeout=RUN_TIMEOUT_S,
-                            env=dict(os.environ, PYTHONPATH=td))
+        py = run_captured([sys.executable, entry], cwd=td,
+                          env=dict(os.environ, PYTHONPATH=td))
         if py.returncode != 0 or not py.stdout:
             print(f"FAIL  {name}: CPython on the same program exited "
                   f"{py.returncode} printing {py.stdout!r} "
@@ -3449,8 +3446,7 @@ def test_inlined_def_only_module_registers_no_toplevel_without_a_body():
                   f"{cc.stderr[:1200]}")
             _FAIL += 1
             return
-        run = subprocess.run([exe], capture_output=True, text=True,
-                             timeout=RUN_TIMEOUT_S)
+        run = run_captured([exe])
         if run.stdout != want:
             print(f"FAIL  {name}: printed {run.stdout!r}, CPython "
                   f"printed {want!r}")
@@ -11018,7 +11014,7 @@ def main():
             exe = os.path.join(d, 'flagged')
             b = _sp.run([sys.executable, os.path.join(_PROJECT_DIR, 'fire.py'), 'build',
                          '-o', exe, sp], capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
-            got = (_sp.run([exe], capture_output=True, text=True, timeout=RUN_TIMEOUT_S).stdout
+            got = (run_captured([exe]).stdout
                    if b.returncode == 0 and os.path.exists(exe) else None)
         if got != want or want != 'a\na\n':
             print(f"FAIL  {name}: got {got!r}, want {want!r}")
@@ -11395,8 +11391,7 @@ main()
             with open(entry, 'w') as fh:
                 fh.write(preamble)
                 fh.write(src)
-            py = subprocess.run([sys.executable, entry], capture_output=True,
-                                text=True, cwd=td, timeout=RUN_TIMEOUT_S)
+            py = run_captured([sys.executable, entry], cwd=td)
         if py.returncode != 0:
             return None
         return py.stdout
@@ -11424,8 +11419,7 @@ main()
                 capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
             if cc.returncode != 0:
                 return ('BUILD-FAILED', cc.stderr)
-            run = subprocess.run([exe], capture_output=True, text=True,
-                                 timeout=RUN_TIMEOUT_S)
+            run = run_captured([exe])
         return run.stdout
 
     def test_callable_return_type_survives_its_carrier():
@@ -12523,10 +12517,8 @@ def scale(k):
                 # PYTHONPATH=td: running a script puts the SCRIPT'S directory
                 # on sys.path, and the dotted case's package is a sibling of
                 # it, exactly as the `p/p_main` tests note.
-                py = subprocess.run(
-                    [sys.executable, entry], capture_output=True, text=True,
-                    cwd=td, timeout=RUN_TIMEOUT_S,
-                    env=dict(os.environ, PYTHONPATH=td))
+                py = run_captured([sys.executable, entry], cwd=td,
+                                  env=dict(os.environ, PYTHONPATH=td))
                 if py.returncode != 0 or not py.stdout:
                     print(f"FAIL  {name} [{label}]: CPython on the same "
                           f"program exited {py.returncode} printing "
@@ -12550,8 +12542,7 @@ def scale(k):
                           f"{cc.stderr[:1200]}")
                     _FAIL += 1
                     return
-                run = subprocess.run([exe], capture_output=True, text=True,
-                                     timeout=RUN_TIMEOUT_S, cwd=td)
+                run = run_captured([exe], cwd=td)
                 if run.stdout != py.stdout:
                     print(f"FAIL  {name} [{label}]: compiled printed "
                           f"{run.stdout!r}, CPython printed {py.stdout!r} — "
@@ -12791,8 +12782,7 @@ print("%r" % p)
             entry = os.path.join(td, 'repr_case.py')
             with open(entry, 'w') as fh:
                 fh.write(src)
-            py = subprocess.run([sys.executable, entry], capture_output=True,
-                                text=True, cwd=td, timeout=RUN_TIMEOUT_S)
+            py = run_captured([sys.executable, entry], cwd=td)
             if py.returncode != 0 or not py.stdout:
                 print(f"FAIL  {name}: CPython on the same program exited "
                       f"{py.returncode} printing {py.stdout!r} "
@@ -12820,8 +12810,7 @@ print("%r" % p)
                           f"{cc.stderr[:800]}")
                     _FAIL += 1
                     return
-                run = subprocess.run([exe], capture_output=True, text=True,
-                                     timeout=RUN_TIMEOUT_S)
+                run = run_captured([exe])
                 results.append((mode, run.stdout))
             bad = [m for m, out in results if out != want]
             if bad:
@@ -12984,9 +12973,8 @@ print(str(a))
             # CPython would fail with ModuleNotFoundError and the test
             # would report "the test program itself is wrong" for a
             # harness mistake.
-            py = subprocess.run([sys.executable, entry], capture_output=True,
-                                text=True, cwd=td, timeout=RUN_TIMEOUT_S,
-                                env=dict(os.environ, PYTHONPATH=td))
+            py = run_captured([sys.executable, entry], cwd=td,
+                              env=dict(os.environ, PYTHONPATH=td))
             if py.returncode != 0 or not py.stdout:
                 print(f"FAIL  {name}: CPython on the same program exited "
                       f"{py.returncode} printing {py.stdout!r} "
@@ -13013,8 +13001,7 @@ print(str(a))
                           f"{cc.stderr[:1200]}")
                     _FAIL += 1
                     return
-                run = subprocess.run([exe], capture_output=True, text=True,
-                                     timeout=RUN_TIMEOUT_S)
+                run = run_captured([exe])
                 if run.stdout != want:
                     print(f"FAIL  {name} [{mode}]: printed {run.stdout!r}, "
                           f"CPython printed {want!r}")
@@ -13075,9 +13062,8 @@ print(str(a))
                 with open(fp, 'w') as fh:
                     fh.write(body)
             entry = os.path.join(td, 'p', 'main.py')
-            py = subprocess.run([sys.executable, entry], capture_output=True,
-                                text=True, cwd=td, timeout=RUN_TIMEOUT_S,
-                                env=dict(os.environ, PYTHONPATH=td))
+            py = run_captured([sys.executable, entry], cwd=td,
+                              env=dict(os.environ, PYTHONPATH=td))
             if py.returncode != 0 or not py.stdout:
                 print(f"FAIL  {name}: CPython on the same program exited "
                       f"{py.returncode} printing {py.stdout!r} "
@@ -13104,8 +13090,7 @@ print(str(a))
                           f"{cc.stderr[:1200]}")
                     _FAIL += 1
                     return
-                run = subprocess.run([exe], capture_output=True, text=True,
-                                     timeout=RUN_TIMEOUT_S)
+                run = run_captured([exe])
                 if run.stdout != want:
                     print(f"FAIL  {name} [{mode}]: printed {run.stdout!r}, "
                           f"CPython printed {want!r}")
@@ -13270,9 +13255,8 @@ print(str(a))
                 with open(fp, 'w') as fh:
                     fh.write(body)
             entry = os.path.join(td, 'q', 'main.py')
-            py = subprocess.run([sys.executable, entry], capture_output=True,
-                                text=True, cwd=td, timeout=RUN_TIMEOUT_S,
-                                env=dict(os.environ, PYTHONPATH=td))
+            py = run_captured([sys.executable, entry], cwd=td,
+                              env=dict(os.environ, PYTHONPATH=td))
             if py.returncode != 0 or not py.stdout:
                 return (f"{label}: CPython on the same program exited "
                         f"{py.returncode} printing {py.stdout!r} "
@@ -13295,8 +13279,7 @@ print(str(a))
                 if cc.returncode != 0:
                     return (f"{label} [{mode}]: gcc -fgimple failed:\n"
                             f"{cc.stderr[:1200]}")
-                run = subprocess.run([exe], capture_output=True, text=True,
-                                     timeout=RUN_TIMEOUT_S)
+                run = run_captured([exe])
                 if run.stdout != want:
                     return (f"{label} [{mode}]: printed {run.stdout!r}, "
                             f"CPython printed {want!r}")
@@ -15016,8 +14999,7 @@ outer([10, 20, 30])
             entry = os.path.join(td, 'cursor_advance.py')
             with open(entry, 'w') as fh:
                 fh.write(src)
-            py = subprocess.run([sys.executable, entry], capture_output=True,
-                                text=True, cwd=td, timeout=RUN_TIMEOUT_S)
+            py = run_captured([sys.executable, entry], cwd=td)
             if py.returncode != 0 or not py.stdout:
                 print(f"FAIL  {name}: CPython on the same program exited "
                       f"{py.returncode} printing {py.stdout!r} "
@@ -15053,8 +15035,7 @@ outer([10, 20, 30])
                           + "\n".join(errs[:6]))
                     _FAIL += 1
                     return
-                run = subprocess.run([exe], capture_output=True, text=True,
-                                     timeout=RUN_TIMEOUT_S)
+                run = run_captured([exe])
                 results.append((mode, run.stdout))
             bad = [m for m, out in results if out != want]
             if bad:
@@ -15130,8 +15111,7 @@ print([y for y in [(1,), (2,)]])
             entry = os.path.join(td, 'paren_target.py')
             with open(entry, 'w') as fh:
                 fh.write(src)
-            py = subprocess.run([sys.executable, entry], capture_output=True,
-                                text=True, cwd=td, timeout=RUN_TIMEOUT_S)
+            py = run_captured([sys.executable, entry], cwd=td)
             if py.returncode != 0 or not py.stdout:
                 print(f"FAIL  {name}: CPython on the same program exited "
                       f"{py.returncode} printing {py.stdout!r} "
@@ -15143,9 +15123,9 @@ print([y for y in [(1,), (2,)]])
             # The interpreter is the third engine: it had the OPPOSITE wrong
             # answer (`for (a,) in` bound the whole item), so a compiled-only
             # comparison could not have caught the bug.
-            it = subprocess.run([sys.executable, os.path.join(_PROJECT_DIR, 'fire.py'),
-                                 'run', entry], capture_output=True, text=True,
-                                cwd=td, timeout=RUN_TIMEOUT_S)
+            it = run_captured([sys.executable, os.path.join(_PROJECT_DIR, 'fire.py'),
+                                'run', entry],
+                              cwd=td)
             if it.returncode != 0 or it.stdout != want:
                 print(f"FAIL  {name} [interp]: exit {it.returncode}, printed "
                       f"{it.stdout!r}, CPython printed {want!r} "
@@ -15179,8 +15159,7 @@ print([y for y in [(1,), (2,)]])
                           + "\n".join(errs[:6]))
                     _FAIL += 1
                     return
-                run = subprocess.run([exe], capture_output=True, text=True,
-                                     timeout=RUN_TIMEOUT_S)
+                run = run_captured([exe])
                 results.append((mode, run.stdout))
             bad = [m for m, out in results if out != want]
             if bad:
@@ -15262,8 +15241,7 @@ print(resumes_after_next([7, 8, 9]))
             entry = os.path.join(td, 'cursor_once.py')
             with open(entry, 'w') as fh:
                 fh.write(src)
-            py = subprocess.run([sys.executable, entry], capture_output=True,
-                                text=True, cwd=td, timeout=RUN_TIMEOUT_S)
+            py = run_captured([sys.executable, entry], cwd=td)
             if py.returncode != 0 or not py.stdout:
                 print(f"FAIL  {name}: CPython on the same program exited "
                       f"{py.returncode} printing {py.stdout!r} "
@@ -15299,8 +15277,7 @@ print(resumes_after_next([7, 8, 9]))
                           + "\n".join(errs[:6]))
                     _FAIL += 1
                     return
-                run = subprocess.run([exe], capture_output=True, text=True,
-                                     timeout=RUN_TIMEOUT_S)
+                run = run_captured([exe])
                 results.append((mode, run.stdout))
             bad = [m for m, out in results if out != want]
             if bad:
@@ -15360,8 +15337,7 @@ print(one([3, 9, 2]), two(3, 9), three(1, 7, 4), R().read1(3))
             entry = os.path.join(td, 'scalar_arity.py')
             with open(entry, 'w') as fh:
                 fh.write(src)
-            py = subprocess.run([sys.executable, entry], capture_output=True,
-                                text=True, cwd=td, timeout=RUN_TIMEOUT_S)
+            py = run_captured([sys.executable, entry], cwd=td)
             if py.returncode != 0 or not py.stdout:
                 print(f"FAIL  {name}: CPython on the same program exited "
                       f"{py.returncode} printing {py.stdout!r} "
@@ -15397,8 +15373,7 @@ print(one([3, 9, 2]), two(3, 9), three(1, 7, 4), R().read1(3))
                           + "\n".join(errs[:6]))
                     _FAIL += 1
                     return
-                run = subprocess.run([exe], capture_output=True, text=True,
-                                     timeout=RUN_TIMEOUT_S)
+                run = run_captured([exe])
                 results.append((mode, run.stdout))
             bad = [m for m, out in results if out != want]
             if bad:
@@ -15471,8 +15446,7 @@ relay('hi')
             entry = os.path.join(td, 'forwarded.py')
             with open(entry, 'w') as fh:
                 fh.write(src)
-            py = subprocess.run([sys.executable, entry], capture_output=True,
-                                text=True, cwd=td, timeout=RUN_TIMEOUT_S)
+            py = run_captured([sys.executable, entry], cwd=td)
             if py.returncode != 0 or not py.stdout:
                 print(f"FAIL  {name}: CPython on the same program exited "
                       f"{py.returncode} printing {py.stdout!r} "
@@ -15508,8 +15482,7 @@ relay('hi')
                           + "\n".join(errs[:6]))
                     _FAIL += 1
                     return
-                run = subprocess.run([exe], capture_output=True, text=True,
-                                     timeout=RUN_TIMEOUT_S)
+                run = run_captured([exe])
                 results.append((mode, run.stdout))
             bad = [m for m, out in results if out != want]
             if bad:
@@ -15602,8 +15575,7 @@ relay_s({7})
             entry = os.path.join(td, 'forwarded_container.py')
             with open(entry, 'w') as fh:
                 fh.write(src)
-            py = subprocess.run([sys.executable, entry], capture_output=True,
-                                text=True, cwd=td, timeout=RUN_TIMEOUT_S)
+            py = run_captured([sys.executable, entry], cwd=td)
             if py.returncode != 0 or not py.stdout:
                 print(f"FAIL  {name}: CPython on the same program exited "
                       f"{py.returncode} printing {py.stdout!r} "
@@ -15639,8 +15611,7 @@ relay_s({7})
                           + "\n".join(errs[:6]))
                     _FAIL += 1
                     return
-                run = subprocess.run([exe], capture_output=True, text=True,
-                                     timeout=RUN_TIMEOUT_S)
+                run = run_captured([exe])
                 results.append((mode, run.stdout))
             bad = [m for m, out in results if out != want]
             if bad:
@@ -15692,8 +15663,7 @@ C().sort()
             entry = os.path.join(td, 'list_sort.py')
             with open(entry, 'w') as fh:
                 fh.write(src)
-            py = subprocess.run([sys.executable, entry], capture_output=True,
-                                text=True, cwd=td, timeout=RUN_TIMEOUT_S)
+            py = run_captured([sys.executable, entry], cwd=td)
             if py.returncode != 0 or not py.stdout:
                 print(f"FAIL  {name}: CPython on the same program exited "
                       f"{py.returncode} printing {py.stdout!r} "
@@ -15729,8 +15699,7 @@ C().sort()
                           + "\n".join(errs[:6]))
                     _FAIL += 1
                     return
-                run = subprocess.run([exe], capture_output=True, text=True,
-                                     timeout=RUN_TIMEOUT_S)
+                run = run_captured([exe])
                 results.append((mode, run.stdout))
             bad = [m for m, out in results if out != want]
             if bad:
@@ -16017,8 +15986,7 @@ inside()
             entry = os.path.join(td, 'modlevel.py')
             with open(entry, 'w') as fh:
                 fh.write(src)
-            py = subprocess.run([sys.executable, entry], capture_output=True,
-                                text=True, cwd=td, timeout=RUN_TIMEOUT_S)
+            py = run_captured([sys.executable, entry], cwd=td)
             if py.returncode != 0 or not py.stdout:
                 print(f"FAIL  {name}: CPython on the same program exited "
                       f"{py.returncode} printing {py.stdout!r} "
@@ -16054,8 +16022,7 @@ inside()
                           + "\n".join(errs[:6]))
                     _FAIL += 1
                     return
-                run = subprocess.run([exe], capture_output=True, text=True,
-                                     timeout=RUN_TIMEOUT_S)
+                run = run_captured([exe])
                 results.append((mode, run.stdout))
             bad = [m for m, out in results if out != want]
             if bad:
@@ -16141,8 +16108,7 @@ print({'p': 1} | {'q': 2})
             entry = os.path.join(td, 'dict_union.py')
             with open(entry, 'w') as fh:
                 fh.write(src)
-            py = subprocess.run([sys.executable, entry], capture_output=True,
-                                text=True, cwd=td, timeout=RUN_TIMEOUT_S)
+            py = run_captured([sys.executable, entry], cwd=td)
             if py.returncode != 0 or not py.stdout:
                 print(f"FAIL  {name}: CPython on the same program exited "
                       f"{py.returncode} printing {py.stdout!r} "
@@ -16178,8 +16144,7 @@ print({'p': 1} | {'q': 2})
                           + "\n".join(errs[:6]))
                     _FAIL += 1
                     return
-                run = subprocess.run([exe], capture_output=True, text=True,
-                                     timeout=RUN_TIMEOUT_S)
+                run = run_captured([exe])
                 results.append((mode, run.stdout))
             bad = [m for m, out in results if out != want]
             if bad:
@@ -16263,8 +16228,7 @@ print(sorted(e({'k': 1}).items()))
             entry = os.path.join(td, 'dict_spread.py')
             with open(entry, 'w') as fh:
                 fh.write(src)
-            py = subprocess.run([sys.executable, entry], capture_output=True,
-                                text=True, cwd=td, timeout=RUN_TIMEOUT_S)
+            py = run_captured([sys.executable, entry], cwd=td)
             if py.returncode != 0 or not py.stdout:
                 print(f"FAIL  {name}: CPython on the same program exited "
                       f"{py.returncode} printing {py.stdout!r} "
@@ -16300,8 +16264,7 @@ print(sorted(e({'k': 1}).items()))
                           + "\n".join(errs[:6]))
                     _FAIL += 1
                     return
-                run = subprocess.run([exe], capture_output=True, text=True,
-                                     timeout=RUN_TIMEOUT_S)
+                run = run_captured([exe])
                 results.append((mode, run.stdout, run.stderr))
             bad = [m for m, out, _e in results if out != want]
             if bad:
@@ -16413,8 +16376,7 @@ strings(['a', 'b'])
             entry = os.path.join(td, 'next_ahead.py')
             with open(entry, 'w') as fh:
                 fh.write(src)
-            py = subprocess.run([sys.executable, entry], capture_output=True,
-                                text=True, cwd=td, timeout=RUN_TIMEOUT_S)
+            py = run_captured([sys.executable, entry], cwd=td)
             if py.returncode != 0 or not py.stdout:
                 print(f"FAIL  {name}: CPython on the same program exited "
                       f"{py.returncode} printing {py.stdout!r} "
@@ -16450,8 +16412,7 @@ strings(['a', 'b'])
                           + "\n".join(errs[:6]))
                     _FAIL += 1
                     return
-                run = subprocess.run([exe], capture_output=True, text=True,
-                                     timeout=RUN_TIMEOUT_S)
+                run = run_captured([exe])
                 results.append((mode, run.stdout))
             bad = [m for m, out in results if out != want]
             if bad:
@@ -16550,8 +16511,7 @@ report()
             entry = os.path.join(td, 'cur_len.py')
             with open(entry, 'w') as fh:
                 fh.write(cpython_src)
-            py = subprocess.run([sys.executable, entry], capture_output=True,
-                                text=True, cwd=td, timeout=RUN_TIMEOUT_S)
+            py = run_captured([sys.executable, entry], cwd=td)
             if py.returncode != 0 or not py.stdout:
                 print(f"FAIL  {name}: CPython on the same program exited "
                       f"{py.returncode} printing {py.stdout!r} "
@@ -16590,8 +16550,7 @@ report()
                               f"failed:\n" + "\n".join(errs[:6]))
                         _FAIL += 1
                         return
-                    run = subprocess.run([exe], capture_output=True,
-                                         text=True, timeout=RUN_TIMEOUT_S)
+                    run = run_captured([exe])
                     results.append((f'{tag}/{mode}', run.stdout, want))
             bad = [t for t, out, want in results if out != want]
             if bad:
@@ -16680,8 +16639,7 @@ walk_span()
                           + "\n".join(errs[:6]))
                     _FAIL += 1
                     return
-                run = subprocess.run([exe], capture_output=True, text=True,
-                                     timeout=RUN_TIMEOUT_S)
+                run = run_captured([exe])
                 results.append((mode, run.stdout))
             bad = [m for m, out in results if out != want]
             if bad:
@@ -16802,9 +16760,8 @@ walk_span()
             # OWN directory on sys.path, and this program imports `p` as a
             # sibling of it — see the same note in
             # `aliased_and_reexported_imports_resolve_to_the_defining_module`.
-            py = subprocess.run([sys.executable, entry], capture_output=True,
-                                text=True, cwd=td, timeout=RUN_TIMEOUT_S,
-                                env=dict(os.environ, PYTHONPATH=td))
+            py = run_captured([sys.executable, entry], cwd=td,
+                              env=dict(os.environ, PYTHONPATH=td))
             if py.returncode != 0 or not py.stdout:
                 print(f"FAIL  {name}: CPython on the same program exited "
                       f"{py.returncode} printing {py.stdout!r} "
@@ -16827,8 +16784,7 @@ walk_span()
                       f"{cc.stderr[:1200]}")
                 _FAIL += 1
                 return
-            run = subprocess.run([exe], capture_output=True, text=True,
-                                 timeout=RUN_TIMEOUT_S)
+            run = run_captured([exe])
             if run.stdout != py.stdout:
                 print(f"FAIL  {name}: printed {run.stdout!r}, CPython "
                       f"printed {py.stdout!r}")
@@ -17096,9 +17052,7 @@ print(run('x/y.txt'))
                 entry = os.path.join(td, f'rb_{i}.py')
                 with open(entry, 'w') as fh:
                     fh.write(src)
-                py = subprocess.run([sys.executable, entry],
-                                    capture_output=True, text=True, cwd=td,
-                                    timeout=RUN_TIMEOUT_S)
+                py = run_captured([sys.executable, entry], cwd=td)
                 if py.returncode != 0 or not py.stdout:
                     print(f"FAIL  {name}: shape {i}: CPython exited "
                           f"{py.returncode} printing {py.stdout!r} — the test "
@@ -17128,8 +17082,7 @@ print(run('x/y.txt'))
                           + "\n".join(errs[:4]))
                     _FAIL += 1
                     return
-                run = subprocess.run([exe], capture_output=True, text=True,
-                                     timeout=RUN_TIMEOUT_S)
+                run = run_captured([exe])
                 if run.stdout != py.stdout or run.returncode != 0:
                     print(f"FAIL  {name}: shape {i}: compiled printed "
                           f"{run.stdout!r} (exit {run.returncode}), CPython "
@@ -17595,8 +17548,7 @@ main()
             entry = os.path.join(td, 'regex_tables.py')
             with open(entry, 'w') as fh:
                 fh.write(src)
-            py = subprocess.run([sys.executable, entry], capture_output=True,
-                                text=True, timeout=RUN_TIMEOUT_S)
+            py = run_captured([sys.executable, entry])
             c_file = os.path.join(td, 'regex_tables.ci')
             with open(c_file, 'w') as fh:
                 fh.write(c_src)
@@ -17611,8 +17563,7 @@ main()
                       + "\n".join(errs[:6]))
                 _FAIL += 1
                 return
-            run = subprocess.run([exe], capture_output=True, text=True,
-                                 timeout=RUN_TIMEOUT_S)
+            run = run_captured([exe])
         if run.returncode != 0 or run.stdout != py.stdout:
             print(f"FAIL  {name}: compiled printed {run.stdout!r} "
                   f"(exit {run.returncode}), CPython printed {py.stdout!r}")
@@ -17763,8 +17714,7 @@ main()
             entry = os.path.join(td, 'regex_method_scan.py')
             with open(entry, 'w') as fh:
                 fh.write(src)
-            py = subprocess.run([sys.executable, entry], capture_output=True,
-                                text=True, timeout=RUN_TIMEOUT_S)
+            py = run_captured([sys.executable, entry])
             c_file = os.path.join(td, 'regex_method_scan.ci')
             with open(c_file, 'w') as fh:
                 fh.write(c_src)
@@ -17779,8 +17729,7 @@ main()
                       + "\n".join(errs[:6]))
                 _FAIL += 1
                 return
-            run = subprocess.run([exe], capture_output=True, text=True,
-                                 timeout=RUN_TIMEOUT_S)
+            run = run_captured([exe])
         if run.returncode != 0 or run.stdout != py.stdout:
             print(f"FAIL  {name}: compiled printed {run.stdout!r} "
                   f"(exit {run.returncode}), CPython printed {py.stdout!r}")
@@ -17850,8 +17799,7 @@ main()
             entry = os.path.join(td, 'named_cb_re_sub.py')
             with open(entry, 'w') as fh:
                 fh.write(src)
-            py = subprocess.run([sys.executable, entry], capture_output=True,
-                                text=True, timeout=RUN_TIMEOUT_S)
+            py = run_captured([sys.executable, entry])
             c_file = os.path.join(td, 'named_cb_re_sub.ci')
             with open(c_file, 'w') as fh:
                 fh.write(c_src)
@@ -17866,8 +17814,7 @@ main()
                       + "\n".join(errs[:6]))
                 _FAIL += 1
                 return
-            run = subprocess.run([exe], capture_output=True, text=True,
-                                 timeout=RUN_TIMEOUT_S)
+            run = run_captured([exe])
         if run.returncode != 0 or run.stdout != py.stdout:
             print(f"FAIL  {name}: compiled printed {run.stdout!r} "
                   f"(exit {run.returncode}), CPython printed {py.stdout!r}")
@@ -18157,8 +18104,7 @@ def main():
                       + "\n".join(errs[:6]))
                 _FAIL += 1
                 return
-            run = subprocess.run([exe], capture_output=True, text=True,
-                                 timeout=RUN_TIMEOUT_S)
+            run = run_captured([exe])
         want = '2\n1 2\n4 7 7\n0\n2 2\n3 3\n'
         if run.returncode != 0 or run.stdout != want:
             print(f"FAIL  {name}: printed {run.stdout!r} "
@@ -18225,8 +18171,7 @@ main()
             entry = os.path.join(td, 'spread.py')
             with open(entry, 'w') as fh:
                 fh.write(src)
-            py = subprocess.run([sys.executable, entry], capture_output=True,
-                                text=True, cwd=td, timeout=RUN_TIMEOUT_S)
+            py = run_captured([sys.executable, entry], cwd=td)
             if py.returncode != 0:
                 print(f"FAIL  {name}: CPython reference failed: {py.stderr[:300]}")
                 _FAIL += 1
@@ -18260,8 +18205,7 @@ main()
                 print(f"FAIL  {name}: gcc failed:\n" + "\n".join(errs[:8]))
                 _FAIL += 1
                 return
-            run = subprocess.run([exe], capture_output=True, text=True,
-                                 cwd=td, timeout=RUN_TIMEOUT_S)
+            run = run_captured([exe], cwd=td)
         if run.returncode != 0 or run.stdout != py.stdout:
             print(f"FAIL  {name}: compiled printed {run.stdout!r} "
                   f"(exit {run.returncode}), CPython printed {py.stdout!r}")
