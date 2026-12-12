@@ -392,9 +392,9 @@ Measured on the merged tree (no self-hosted binary):
   `test_dict_spread_method_call.py`: every `fire run` row passes and every compiled-engine
   value/message is correct (the method-call rows exercise the merged `kwonly=`/`star_slot=`
   path); their `fire --jit` rows are red ONLY from the pre-existing `DBG` print leak on
-  master -- filed as
-  `bugs/CODEGEN_dbg_entry_print_pollutes_compiler_stdout.md` (the merge does not touch
-  emit_infra.py; the prints postdate those tests).
+  master (the `DBG entry` / `PARDBG` instrumentation that wrote into the compiler's
+  stdout; fixed by removing it, with `test_compiler_debug_prints.py` pinning that;
+  the merge does not touch emit_infra.py; the prints postdate those tests).
 - The interpreter duplicate-key arm: `add3(**{"a": 1, "b": 2}, **{"b": 3, "c": 4})` raises
   a catchable TypeError under `fire.py run` (message carries no callee-name prefix -- the
   same known difference the compiled side has).
