@@ -17,7 +17,7 @@
         check-formal-x86-model check-formal-x86-endtoend check-formal-imports \
         check-formal-sweep check-orchestrator check-suite check-list check-plan \
         wholeprogram-help \
-        clean clean-bootstrap stdlib bootstrap preflight suite-help \
+        clean clean-bootstrap stdlib bootstrap bootstrap-dylib preflight suite-help \
         stage1 stage2 stage3 verify validate-all dump-all-stage1 \
         dump-all-stage2 dump-all-stage3
 
@@ -373,6 +373,11 @@ check-suite:          ; $(call suite,suite-self-test)
 # and 192 GB when it ran away — three more times with no ceiling at all.
 bootstrap:
 	@$(SUITE) $(SUITE_J) bootstrap
+
+# The second bootstrap: per-module dylibs, then used (tools/bootstrap_dylib.py).
+# Not part of `check`/`gate`.
+bootstrap-dylib:
+	@$(SUITE) $(SUITE_J) bootstrap-dylib
 
 stage1:
 	@$(SUITE) $(SUITE_J) bootstrap-clean \
