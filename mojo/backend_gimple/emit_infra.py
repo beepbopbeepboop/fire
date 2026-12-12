@@ -1620,8 +1620,8 @@ def _record_sys_path_inserts(gen, source: str, base_dir: str = None) -> None:
         return
     source = _head
     for p in gimple_codegen._SYS_PATH_INSERT_RE.findall(source):
-        if base_dir and not gimple_ctypes.os.path.isabs(p):
-            p = gimple_ctypes.os.path.join(base_dir, p)
+        if base_dir and not os.path.isabs(p):
+            p = os.path.join(base_dir, p)
         if p not in gen._extra_search_paths:
             gen._extra_search_paths.append(p)
     # The os.path.dirname(__file__) shape: `__file__` at compile time IS
@@ -1630,7 +1630,7 @@ def _record_sys_path_inserts(gen, source: str, base_dir: str = None) -> None:
     # at all (bare `os.path.dirname(__file__)`) means base_dir unchanged.
     if base_dir:
         for rel in gimple_codegen._SYS_PATH_INSERT_DIRNAME_RE.findall(source):
-            p = gimple_ctypes.os.path.normpath(gimple_ctypes.os.path.join(base_dir, rel)) if rel else base_dir
+            p = os.path.normpath(os.path.join(base_dir, rel)) if rel else base_dir
             if p not in gen._extra_search_paths:
                 gen._extra_search_paths.append(p)
 
@@ -1680,8 +1680,8 @@ def _compile_link_inline_cpp_unit(gen, cpp_code: str):
 
         def _build_fn():
             wd = tempfile.mkdtemp(prefix='mojo_linkmod_cpp_')
-            cf = gimple_ctypes.os.path.join(wd, 'link_inline_module.cpp')
-            of = gimple_ctypes.os.path.join(wd, 'link_inline_module.o')
+            cf = os.path.join(wd, 'link_inline_module.cpp')
+            of = os.path.join(wd, 'link_inline_module.o')
             with open(cf, 'w') as f:
                 f.write(cpp_code)
             # Not `check=True`: that raises a CalledProcessError whose str() is
@@ -1874,7 +1874,7 @@ def _emit_stdlib_import_externs(gen, stmts: list) -> None:
             _qual = gen._reexported_defining_qualifier(mod, name, 'fn')
             if not _qual:
                 _imp_path = _mlmod._module_loader.resolve_module_path(mod)
-                if _imp_path and gimple_ctypes.os.path.exists(_imp_path):
+                if _imp_path and os.path.exists(_imp_path):
                     _qual = _mlmod.module_name_for_path(_imp_path)
             if _qual:
                 # _own_imported_func_home (per-instance, see its own
@@ -2174,7 +2174,7 @@ def _emit_imported_global_accessors(gen, stmts: list) -> None:
         # straight to the local-sibling path (which the fallback below
         # would reach anyway).
         _is_py_sibling = ('.' not in mod and not mod.startswith('std')
-                          and gimple_ctypes.os.path.isfile(gimple_ctypes.os.path.join(
+                          and os.path.isfile(os.path.join(
                               gimple_codegen._SELFHOST_DIR, mod + '.py')))
         import module_loader as _mlmod
         # A genuine non-mojo-stdlib Python import (e.g. `dataclasses`,
@@ -2192,7 +2192,7 @@ def _emit_imported_global_accessors(gen, stmts: list) -> None:
                 exports = gimple_ctypes.load_module(mod)
                 qual = None
                 _imp_path = _mlmod._module_loader.resolve_module_path(mod)
-                if _imp_path and gimple_ctypes.os.path.exists(_imp_path):
+                if _imp_path and os.path.exists(_imp_path):
                     qual = _mlmod.module_name_for_path(_imp_path)
             except Exception:
                 exports, qual = gen._local_sibling_module_exports(mod)
@@ -2238,7 +2238,7 @@ def _emit_imported_global_accessors(gen, stmts: list) -> None:
             # symptom is UNCHANGED with this fix applied, so its root
             # cause is deeper still (see the tracking doc).
             _cand = _sd + '/' + mod.split('.')[-1] + '.py'
-            if gimple_ctypes.os.path.isfile(_cand):
+            if os.path.isfile(_cand):
                 exports = _mlmod2._module_loader.load_module_from_path(_cand)
                 qual = _mlmod2.module_name_for_path(_cand)
         return exports, qual
@@ -14205,50 +14205,69 @@ def _defining_module_of(gen, module: str, name: str) -> str:
     return home if home else module
 
 
+def _comptime_call_probe(gen, name: str, argvals: list) -> list:
+    """Fold a call to an *imported* function at compile time (elaborate.py extracts
+    the source, comptime.evaluate runs it as cached machine code): `[1, value]`, or
+    `[0, 0]` when the call is not foldable.
+
+    The answer is a flagged pair, not an int-or-None, because compiled `None` and a
+    folded 0 are the same word."""
+    if not argvals and _is_gpu_target_query_false(name):
+        _imported_from = (gen.imported_symbols.get(name) or {}).get('module')
+        if _imported_from is not None and _defining_module_of(gen, _imported_from, name) == _GPU_TARGET_QUERY_MODULE:
+            return [1, 0]
+    cache = getattr(gen, '_comptime_call_hook_cache', None)
+    if cache is None:
+        cache = {}
+        gen._comptime_call_hook_cache = cache
+    key = (name, tuple(argvals))
+    if key in cache:
+        return cache[key]
+    src_path = gen._imported_fn_sources.get(name)
+    if not src_path:
+        return [0, 0]
+    try:
+        # importlib (NOT a bare `import` statement): gen_module's
+        # find_imports AST-walk collects every ImportStmt at any
+        # nesting depth and would inline elaborate.py/comptime.py
+        # into the self-host closure — compiler-core sources that
+        # were never GIMPLE-clean. import_module is invisible to
+        # that walk while resolving identically at runtime.
+        import importlib as _importlib
+        _elab = _importlib.import_module('elaborate')
+        _comptime = _importlib.import_module('comptime')
+        module_src = open(src_path).read()
+        fn_src = _elab.extract_fn_source(module_src, name)
+        if fn_src:
+            value = int(_comptime.evaluate(fn_src, name, argvals))
+            cache[key] = [1, value]
+            return cache[key]
+    except Exception:
+        gimple_ctypes._debug_note('comptime evaluation failed', name)
+    cache[key] = [0, 0]
+    return cache[key]
+
+
 def _comptime_call_hook(gen):
-    """Build the call hook for comptime_eval.eval_const_int: fold a call to
-    an *imported* function by running it at compile time as cached machine
-    code (elaborate.py extracts the source, comptime.evaluate runs it).
+    """The call hook for comptime_eval.eval_const_int: `value`, or None when the call
+    does not fold (see `_comptime_call_probe`).
 
     The hook is the one genuinely backend-specific piece of comptime folding,
     which is why it is a parameter of the shared evaluator rather than part
     of it — a backend with no import elaborator (the formal arm64 path) omits
     it and simply does not fold calls."""
     def hook(name, argvals):
-        if not argvals and _is_gpu_target_query_false(name):
-            _imported_from = (gen.imported_symbols.get(name) or {}).get('module')
-            if _imported_from is not None and _defining_module_of(gen, _imported_from, name) == _GPU_TARGET_QUERY_MODULE:
-                return 0
-        cache = getattr(gen, '_comptime_call_hook_cache', None)
-        if cache is None:
-            cache = {}
-            gen._comptime_call_hook_cache = cache
-        key = (name, tuple(argvals))
-        if key in cache:
-            return cache[key]
-        src_path = gen._imported_fn_sources.get(name)
-        if not src_path:
+        r = _comptime_call_probe(gen, name, argvals)
+        if r[0] == 0:
             return None
-        try:
-            # importlib (NOT a bare `import` statement): gen_module's
-            # find_imports AST-walk collects every ImportStmt at any
-            # nesting depth and would inline elaborate.py/comptime.py
-            # into the self-host closure — compiler-core sources that
-            # were never GIMPLE-clean. import_module is invisible to
-            # that walk while resolving identically at runtime.
-            import importlib as _importlib
-            _elab = _importlib.import_module('elaborate')
-            _comptime = _importlib.import_module('comptime')
-            module_src = open(src_path).read()
-            fn_src = _elab.extract_fn_source(module_src, name)
-            if fn_src:
-                value = int(_comptime.evaluate(fn_src, name, argvals))
-                cache[key] = value
-                return value
-        except Exception:
-            gimple_ctypes._debug_note('comptime evaluation failed', name)
-        cache[key] = None
-        return None
+        return r[1]
+    return hook
+
+
+def _comptime_call_hook_flagged(gen):
+    """The same hook answering `[ok, value]`, for `eval_const_int_flagged`."""
+    def hook(name, argvals):
+        return _comptime_call_probe(gen, name, argvals)
     return hook
 
 
@@ -14435,6 +14454,16 @@ def _eval_const_int(gen, node) -> int | None:
     return comptime_eval.eval_const_int(node, gen._comptime_vals,
                                           _comptime_call_hook(gen),
                                           conforms_to_pred=_conforms_to_pred(gen))
+
+
+def _eval_const_int_flagged(gen, node) -> list:
+    """`_eval_const_int` as `[ok, value]`, with the same unbounded folding.
+
+    `ok` is 1 when the expression folds. Compiled, a declined fold (None) and a folded
+    0 are the same word, so a caller that must tell them apart reads the flag."""
+    return comptime_eval.eval_const_int_flagged(node, gen._comptime_vals,
+                                                _comptime_call_hook_flagged(gen),
+                                                _conforms_to_pred(gen), 0)
 
 
 def _eval_const_bool_state(gen, node) -> int:

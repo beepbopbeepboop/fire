@@ -15,7 +15,7 @@ lambdas, no `re`, no tuple unpacking, no `getattr`, no generators.
 from __future__ import annotations
 
 from mojo.tsolve import sty
-from mojo.tsolve.summary import FILE_KIND, Flow, Program, Term
+from mojo.tsolve.summary import FILE_KIND, ClassSummary, Flow, FnSummary, Program, Term
 
 # How many flow evaluations a solve may take per flow before it is a bug.
 # The lattice is finite (`sty.cap`), so a correct fixpoint is far below this.
@@ -215,8 +215,10 @@ class _Solver:
         if recv.kind == 'bot' or recv.kind == 'none':
             return sty.BOT
         if recv.kind == 'struct':
-            cs = self.prog.classes.get(recv.name)
-            if cs is None or not cs.unique:
+            if recv.name not in self.prog.classes:
+                return sty.DYN
+            cs: ClassSummary = self.prog.classes[recv.name]
+            if not cs.unique:
                 return sty.DYN
             v = self.prog.find_field_var_in(cs, t.name)
             if v is None:
@@ -250,12 +252,14 @@ class _Solver:
         if recv.kind == 'struct' and recv.name == FILE_KIND:
             return builtin_method(recv, t.name, t, self)
         if recv.kind == 'struct':
-            cs = self.prog.classes.get(recv.name)
-            if cs is None or not cs.unique:
+            if recv.name not in self.prog.classes:
                 return sty.DYN
-            fs = self.prog.find_method_in(cs, t.name)
-            if fs is None:
+            cs: ClassSummary = self.prog.classes[recv.name]
+            if not cs.unique:
                 return sty.DYN
+            if not self.prog.has_method_in(cs, t.name):
+                return sty.DYN
+            fs: FnSummary = self.prog.find_method_in(cs, t.name)
             # The key is the CALL SITE (the term object), not the flow being evaluated: every
             # method term is also the src of a sink flow (`Program.discarded_var`), so the same
             # term can be evaluated more than once, and its arguments must flow to the resolved

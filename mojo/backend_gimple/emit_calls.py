@@ -7424,18 +7424,26 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # `9.0` where CPython prints `9` (flow/24). A genuinely runtime exponent
     # still takes the double path, since its sign is a runtime fact this
     # static dispatch cannot branch on.
-    _pow_exp_const = None
+    # `_pow_exp_ok` / `_pow_exp_const`: the fold's own flag and value, never `None` for "no
+    # fold" (compiled, None and a folded 0 are one word, and a declined `pow(2, 0.5)` exponent
+    # read as a non-negative constant and lowered through `mojo_ipow`).
+    _pow_exp_ok: bool = False
+    _pow_exp_const: int = 0
     if fname_raw == 'pow' and len(node.args) == 2:
         if isinstance(node.args[1], gimple_ctypes.IntLiteral):
+            _pow_exp_ok = True
             _pow_exp_const = node.args[1].value
         else:
             try:
-                from mojo.middle.comptime import eval_const_int as _pow_ev_int
-                _pow_exp_const = _pow_ev_int(node.args[1], {})
+                from mojo.middle.comptime import eval_const_int_flagged as _pow_ev_int
+                _pow_fr = _pow_ev_int(node.args[1], {}, None, None, 0)
+                if _pow_fr[0] == 1:
+                    _pow_exp_ok = True
+                    _pow_exp_const = _pow_fr[1]
             except Exception:
-                _pow_exp_const = None
+                _pow_exp_ok = False
     if (fname_raw == 'pow' and len(node.args) == 2
-            and _pow_exp_const is not None and _pow_exp_const >= 0):
+            and _pow_exp_ok and _pow_exp_const >= 0):
         _pb, _pv = gen.lower_expr(node.args[0])
         if gimple_ctypes.TypeLattice.is_int_word(_pb):
             _pe = gen.lower_expr(node.args[1])
@@ -9684,21 +9692,31 @@ def _build_sort_keys(gen, av: str, elem: str, key_expr) -> str:
     # is saved and restored around the call because `_tuple_slot_types` is
     # keyed by value name, and a parameter name is not unique across the
     # functions one compile emits.
-    _elem_slots = gen._tuple_slot_types.get(av)
-    if _elem_slots is None:
+    # Presence tests then indexed reads, with a flag, not `.get(av)` + `is None`: a
+    # miss on the self-hosted path is a truthy box (so the prepass fallback never ran
+    # and the lambda's tuple parameter read an untyped slot: `key=lambda p: p[0]`
+    # over `[("bob", 3), ...]` keyed the sort on the string ADDRESSES).
+    _elem_slots: list = []
+    _have_slots: bool = False
+    if av in gen._tuple_slot_types:
+        _elem_slots = gen._tuple_slot_types[av]
+        _have_slots = True
+    elif av in gen._prepass_local_tuple_slots:
         # A named local bound to a list literal of same-shape tuples (see
         # resolve_shared._list_literal_tuple_slots): its slot types are the
         # static record the lambda's tuple parameter reads through.
-        _elem_slots = gen._prepass_local_tuple_slots.get(av)
+        _elem_slots = gen._prepass_local_tuple_slots[av]
+        _have_slots = True
     _slot_param = ''
     _slot_had = False
-    _slot_old = None
-    if (_elem_slots is not None
+    _slot_old: list = []
+    if (_have_slots
             and isinstance(key_expr, gimple_ctypes.LambdaExpr)
             and len(key_expr.params) > 0):
         _slot_param = _as_str(key_expr.params[0][0])
         _slot_had = _slot_param in gen._tuple_slot_types
-        _slot_old = gen._tuple_slot_types.get(_slot_param)
+        if _slot_had:
+            _slot_old = gen._tuple_slot_types[_slot_param]
         gen._tuple_slot_types[_slot_param] = _elem_slots
     _saved_param_types = _bind_callable_element_param(gen, key_expr, _kelem_t)
     try:
@@ -9892,13 +9910,14 @@ def _lower_builtin_sorted_keyed(gen, node, arg0, key_expr, reverse: bool, has_ke
 _LIST_CTYPES = ('MojoList *',)
 
 
-def _free_keyed_sort_result(gen, srt: str, packed_lst) -> None:
+def _free_keyed_sort_result(gen, srt: str, packed_lst: str) -> None:
     """Release what a keyed min/max is finished with, once its winner is read.
 
     `srt` is the sorted COPY `mojo_sorted_by_keys` made; the winner was read
     out of it, and nothing else references it. `packed_lst` is the packed
     argument list of the multi-argument form (`min(a, b, key=f)`), which the
-    sort read as its operand and nothing else holds; None otherwise.
+    sort read as its operand and nothing else holds; '' otherwise (a text test, not
+    `is not None`: None is the word 0 self-hosted, so the old test freed `0`).
 
     Only the SHELLS are freed (`mojo_list_free`, never an owned-strings free):
     the copy and the packed list hold the element words of the operand and the
@@ -9907,7 +9926,7 @@ def _free_keyed_sort_result(gen, srt: str, packed_lst) -> None:
     whatever the element type; the owned-strings question belongs to the
     OPERAND, and `_free_fresh_minmax_operand` guards that one."""
     gen._void_call('mojo_list_free', [('MojoList *', srt)])
-    if packed_lst is not None:
+    if packed_lst != '':
         gen._void_call('mojo_list_free', [('MojoList *', packed_lst)])
 
 
@@ -9935,8 +9954,14 @@ def _lower_minmax_keyed(gen, fname_raw: str, node, arg_pairs: list) -> tuple:
     # kinded read keeps each argument's own type (a str argument stays a
     # string, a tuple stays a list).
     _packed_args = len(arg_pairs) > 1
-    _packed_lst = None
+    _packed_lst: str = ''
     _elem = None
+    # Declared `str` up front and assigned singly below, not `_src_at, _src_av = at, av`:
+    # a tuple assignment of two untyped values boxes both names self-hosted, so the
+    # operand-release test saw a garbage type and released `0` (`mojo_list_free (0)`
+    # after `max([], key=len, default=...)`, funcs/18).
+    _src_at: str = ''
+    _src_av: str = ''
     if _packed_args:
         _lst = gen._rt_call('MojoList *', 'mojo_list_new', [])
         _kbytes: list = []
@@ -9952,7 +9977,8 @@ def _lower_minmax_keyed(gen, fname_raw: str, node, arg_pairs: list) -> tuple:
         at, av = _resolve_container_kind(gen, at, av)
         # The operand as the caller handed it over, before `_materialize_as_list`
         # may rebuild it: only this value can be the fresh display temp.
-        _src_at, _src_av = at, av
+        _src_at = at
+        _src_av = av
         if at not in _LIST_CTYPES:
             av = gen._materialize_as_list(at, av)
         _elem = gen._elem_of(av)
@@ -10017,11 +10043,11 @@ def _lower_minmax_keyed(gen, fname_raw: str, node, arg_pairs: list) -> tuple:
     if gimple_ctypes.TypeLattice.is_float(elem):
         _dv = gen._call_expr('double', 'mojo_list_get_double',
                              [('MojoList *', srt), ('int64_t', zero)])
-        _free_keyed_sort_result(gen, srt, None)
+        _free_keyed_sort_result(gen, srt, '')
         return 'double', _dv
     w = gen._call_expr('int64_t', 'mojo_list_get_int',
                        [('MojoList *', srt), ('int64_t', zero)])
-    _free_keyed_sort_result(gen, srt, None)
+    _free_keyed_sort_result(gen, srt, '')
     if gimple_ctypes.TypeLattice.is_cstr(elem):
         return 'char *', gen._cast('char *', w)
     return 'int64_t', w
@@ -12092,6 +12118,87 @@ def _seed_captured_append_kinds(gen, lam_node) -> None:
             _elem_put(gen, _cap, 'double')
 
 
+def _read_add(names: list, nm: str) -> None:
+    """`names.append(nm)` unless it is already there (content compare)."""
+    for _x in names:
+        if _as_str(_x) == nm:
+            return
+    names.append(nm)
+
+
+def _lambda_env_final(read: list, env_fields: list, ci_caps: list, gen_caps) -> list:
+    """The `(name, ctype)` fields a lifted lambda's env struct needs: every name its
+    body reads through `_env->` plus both seeding sources, sorted by name, each ctype
+    taken from the LAST source that names it (`gen._captures` over `ci.captures` over
+    the up-front fields) and degraded to `int64_t` unless it is a number/char/pointer.
+
+    Plain loops over `str` views: the set/dict comprehensions this replaces unpacked
+    `(n, c)` pairs in their targets, which boxes both slots self-hosted."""
+    names: list = []
+    ctypes: list = []
+    for _i in range(len(env_fields)):
+        names.append(_as_str(env_fields[_i][0]))
+        ctypes.append(_as_str(env_fields[_i][1]))
+    for _i in range(len(ci_caps)):
+        names.append(_as_str(ci_caps[_i][0]))
+        ctypes.append(_as_str(ci_caps[_i][1]))
+    for _gk in gen_caps:
+        names.append(_as_str(_gk))
+        ctypes.append(_as_str(gen_caps[_gk]))
+    wanted: list = []
+    for _x in read:
+        _read_add(wanted, _as_str(_x))
+    for _n in names:
+        _read_add(wanted, _as_str(_n))
+    wanted = sorted(wanted)
+    out: list = []
+    for _w in wanted:
+        _wn: str = _as_str(_w)
+        _ct: str = ''
+        _j: int = len(names) - 1
+        while _j >= 0:
+            if _as_str(names[_j]) == _wn:
+                _ct = _as_str(ctypes[_j])
+                break
+            _j -= 1
+        if not (gimple_ctypes.TypeLattice.is_number_scalar(_ct)
+                or gimple_ctypes.TypeLattice.is_char(_ct)
+                or gimple_ctypes.TypeLattice.ends_in_star(_ct)):
+            _ct = 'int64_t'
+        out.append((_wn, _ct))
+    return out
+
+
+def _append_env_fields(out: list, seen: list, src: list) -> None:
+    for _fi in range(len(src)):
+        _fld = src[_fi]
+        _fn: str = _as_str(_fld[0])
+        _fc: str = _as_str(_fld[1])
+        _dup: bool = False
+        for _sn in seen:
+            if _as_str(_sn) == _fn:
+                _dup = True
+                break
+        if not _dup:
+            seen.append(_fn)
+            out.append((_fn, _fc))
+
+
+def _lambda_env_fields(captures: list, implicit: list) -> list:
+    """The lambda env's `(name, ctype)` fields: the default-argument captures first,
+    then the implicit ones, each name once (first wins).
+
+    Index walks over `str` views, not `[(pn, ct) for pn, ct in captures]` with a
+    `_seen.add(n)` filter: a two-element comprehension-target unpack boxes both
+    slots self-hosted, and a set of boxed names never matched, so the env came out
+    empty and a `lambda i=i: ...` lost its captured `i` (funcs/09)."""
+    out: list = []
+    seen: list = []
+    _append_env_fields(out, seen, captures)
+    _append_env_fields(out, seen, implicit)
+    return out
+
+
 def _lower_LambdaExpr(gen, node) -> tuple:
     """Lift a lambda expression to a top-level C function.
 
@@ -12417,9 +12524,7 @@ def _lower_LambdaExpr(gen, node) -> tuple:
     # `_env->d` against a struct without one. So the env covers both, and the
     # materialization site fills both (a default's value is its own default
     # expression, evaluated where the lambda is referenced).
-    _env_fields = [(pn, ct) for pn, ct in captures] + _capture_types
-    _seen_f = set()
-    _env_fields = [(n, c) for n, c in _env_fields if not (n in _seen_f or _seen_f.add(n))]
+    _env_fields = _lambda_env_fields(captures, _capture_types)
     _env_struct = f'{lifted_name}_env' if _env_fields else ''
 
     ci = gimple_solvers.ClosureInfo(
@@ -12544,7 +12649,7 @@ def _lower_LambdaExpr(gen, node) -> tuple:
         # A plain scan, not `import re as _re; _re.findall(...)`: the compiled
         # compiler lowers no call through a function-local regex alias, so it
         # raised `re.findall: module 're' is not compiled into this binary`.
-        _read = set()
+        _read: list = []
         _bc = _as_str(body_code) if body_code else ''
         _bcn = len(_bc)
         _k = _bc.find('_env->')
@@ -12555,31 +12660,15 @@ def _lower_LambdaExpr(gen, node) -> tuple:
                 while _e < _bcn and gimple_ctypes._c_ident_char(_bc[_e]):
                     _e += 1
             if _e > _s:
-                _read.add(_bc[_s:_e])
+                _read_add(_read, _bc[_s:_e])
             _k = _bc.find('_env->', _e)
-        _final = []
-        _seen_c = set()
         # …unioned with the two seeding sources, because not every lifted
         # lambda's body lands in `body_code`: the C++ emitters (async units,
         # for/zip-longest) emit theirs into their own text, and for those the
         # body scan sees nothing while `gen._captures`/`ci.captures` do.
-        for _src in (getattr(gen, '_captures', None) or {},
-                     getattr(ci, 'captures', None) or []):
-            # `gen._captures` is a dict, `ci.captures` a list of pairs.
-            _read |= set(_src.keys()) if isinstance(_src, dict) else {n for n, _c in _src}
-        _known = {n: c for n, c in _env_fields}
-        _known.update({n: c for n, c in (getattr(ci, 'captures', None) or [])})
-        _known.update(dict(getattr(gen, '_captures', None) or {}))
-        for _cn in sorted(_read):
-            if _cn in _seen_c:
-                continue
-            _seen_c.add(_cn)
-            _ct = _known.get(_cn)
-            if not (gimple_ctypes.TypeLattice.is_number_scalar(_ct)
-                    or gimple_ctypes.TypeLattice.is_char(_ct)
-                    or gimple_ctypes.TypeLattice.ends_in_star(_ct or '')):
-                _ct = 'int64_t'
-            _final.append((_cn, _ct))
+        _final = _lambda_env_final(_read, _env_fields,
+                                   getattr(ci, 'captures', None) or [],
+                                   getattr(gen, '_captures', None) or {})
         # Dedupe the typedef as a BLOCK, keyed by its closing line — never
         # per line. The per-line form silently DROPPED a field whose
         # declaration text an EARLIER lambda in the same enclosing function
@@ -12606,9 +12695,10 @@ def _lower_LambdaExpr(gen, node) -> tuple:
         # all-or-nothing keeps a struct's fields contiguous (appending a
         # late field line after another struct's `};` would not compile
         # either).
-        _env_typedef = ([f'typedef struct {_env_struct} {{']
-                        + [f'  {_ct} {_cn};' for _cn, _ct in _final]
-                        + [f'}} {_env_struct};'])
+        _env_typedef: list = [f'typedef struct {_env_struct} {{']
+        for _fi in range(len(_final)):
+            _env_typedef.append(f'  {_as_str(_final[_fi][1])} {_as_str(_final[_fi][0])};')
+        _env_typedef.append(f'}} {_env_struct};')
         if _env_typedef[-1] not in gen._elaborated_externs:
             for _line in _env_typedef:
                 gen._elaborated_externs.append(_line)
@@ -16635,6 +16725,37 @@ def _lnc_boxed_word_ret(gen, t: str) -> tuple[str, str] | None:
     return None
 
 
+def _lnc_bool_call(gen, node: gimple_ctypes.CallExpr, arg_pairs: list) -> tuple[str, str] | None:
+    """`bool(x)` with one argument answers Python truthiness: `bool(None)` is False rather than the integer 0 a None literal lowers to, every other value is the container-length or truthiness read `_lnc_bool` gives, and the fresh operand behind that read is freed so `bool(<fresh>)` keeps only the bool.
+
+    One arm of `_lower_named_call`, which tests the condition and calls this."""
+    # `bool(None)` is False, not the integer 0 the literal lowers to
+    # (stage 5c; `strings/17_str_repr_bool_none`). A None-valued NAME is
+    # covered by `_lnc_bool`'s mixed-box arm.
+    if node.args and gen._is_none_literal(node.args[0]):
+        return '_Bool', gen._new_val('_Bool', '0')
+    _arm_r = _lnc_bool(gen, arg_pairs)
+    if _arm_r:
+        # `bool(<fresh>)` keeps only the bool: `_lnc_bool` just emitted
+        # the container-len / string-truthiness read (or the dyn-word
+        # test), behind which a fresh operand temp is freed. Judged on
+        # the ORIGINAL argument node, so the `_truthy_operand` rewrite
+        # of an `and`/`or` argument -- whose arg_pairs hold the joined
+        # bool temp, never credited fresh -- cannot free a value the
+        # rewrite selected as its result.
+        # Two-step index: `arg_pairs[0][0]` on the untyped list reads the
+        # pair as a boxed value, so the compiled compiler handed
+        # `free_fresh_read_operand` garbage type/value strings and never
+        # freed the operand (params/33).
+        _ap0: list = arg_pairs[0]
+        _bt0 = _as_str(_ap0[0])
+        _bv0 = _as_str(_ap0[1])
+        ginf.free_fresh_read_operand(
+            gen, node.args[0] if node.args else None, _bt0, _bv0)
+        return _arm_r
+    return None
+
+
 def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     """Final dispatch for user-defined and C stdlib functions."""
     # `_locally_binds_name` gate: BUILTIN_VALUE_MAP's entries (open,
@@ -17444,29 +17565,8 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     # _CONTAINER_LEN_FN, but a bool() CALL was the one path that never
     # used it). Mirror that here so both paths agree.
     if gimple_ctypes.TypeLattice.is_cpp_bool(fname_raw) and len(arg_pairs) == 1:
-        # `bool(None)` is False, not the integer 0 the literal lowers to
-        # (stage 5c; `strings/17_str_repr_bool_none`). A None-valued NAME is
-        # covered by `_lnc_bool`'s mixed-box arm.
-        if node.args and gen._is_none_literal(node.args[0]):
-            return '_Bool', gen._new_val('_Bool', '0')
-        _arm_r = _lnc_bool(gen, arg_pairs)
-        if _arm_r:
-            # `bool(<fresh>)` keeps only the bool: `_lnc_bool` just emitted
-            # the container-len / string-truthiness read (or the dyn-word
-            # test), behind which a fresh operand temp is freed. Judged on
-            # the ORIGINAL argument node, so the `_truthy_operand` rewrite
-            # of an `and`/`or` argument -- whose arg_pairs hold the joined
-            # bool temp, never credited fresh -- cannot free a value the
-            # rewrite selected as its result.
-            # Two-step index: `arg_pairs[0][0]` on the untyped list reads the
-            # pair as a boxed value, so the compiled compiler handed
-            # `free_fresh_read_operand` garbage type/value strings and never
-            # freed the operand (params/33).
-            _ap0: list = arg_pairs[0]
-            _bt0 = _as_str(_ap0[0])
-            _bv0 = _as_str(_ap0[1])
-            ginf.free_fresh_read_operand(
-                gen, node.args[0] if node.args else None, _bt0, _bv0)
+        _arm_r = _lnc_bool_call(gen, node, arg_pairs)
+        if _arm_r is not None:
             return _arm_r
 
     if gimple_ctypes.TypeLattice.is_void(ret_type):

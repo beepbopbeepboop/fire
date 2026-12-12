@@ -34,6 +34,7 @@ import mojo.middle.coro as _coro
 import mojo.middle.types as gimple_ctypes
 from mojo.middle.module_parse import parse_module_file, parse_module_source
 from mojo.tsolve.summarize import ModuleFile
+from mojo.tsolve.sty import _str_eq
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
 # NOT `from mojo.middle.module_shared import module_qualifier` here:
@@ -336,9 +337,14 @@ def _signature_ctypes(gen, params, node, self_struct=None, sentinel='...') -> li
                 _msig_ct = _inferred_param_entry(
                     gen, f"{_as_str(self_struct)}_{_as_str(node.name)}", pn)
             if _msig_ct:
-                out.append(_msig_ct)
+                # S4: this table answer bypasses `_param_ctype`, so the solver is asked here too.
+                out.append(_solver_param_adoption(gen, pn, node, _msig_ct, _as_str(self_struct)))
             else:
+                # S4: name the class of a method for `_solver_param_adoption` (the solver keys a
+                # method `Cls.m`; `_current_struct_name` is only set while a body is emitted).
+                gen._tsolve_param_struct = _as_str(self_struct)
                 out.append(gen._param_ctype(pn, pt, node))
+                gen._tsolve_param_struct = ''
     return out
 
 
@@ -389,12 +395,27 @@ def _callsite_container_ctype(gen, func_name, pname):
     `param_binding_ctype` (the reconcile pass). Unanimity is the contract's
     job, not this function's: disagreeing call sites are recorded as `''`,
     which is not a container kind and so answers `None` here.
+
+    Membership, then indexing -- never `.get(...)` and a `None` test. `_pct`
+    is a LOCAL built by `getattr(...) or {}`, so the compile has no recorded
+    value type for it, and the two paths do not agree on what a one-arg
+    `.get()` miss IS: an inferred container domain misses to that type's
+    absent value (a NULL `MojoList *`), an unknown domain misses to the
+    shared None box. `_xcf is None` then answers False for the box and the
+    next statement calls `.get` ON the box. "Is the key present, then index"
+    is the one spelling whose answer is the same on both paths -- the rule
+    `_inferred_param_entry` above and `_gmh_resolve_param_containers` in
+    module_gen already follow.
     """
-    _pct = getattr(gen, '_param_container_types', None) or {}
-    _xcf = _pct.get(func_name)
-    if _xcf is None:
+    _pct: dict = getattr(gen, '_param_container_types', None) or {}
+    _fn_key: str = _as_str(func_name)
+    if _fn_key not in _pct:
         return None
-    _xc = _xcf.get(pname)
+    _xcf: dict = _as_dict(_pct[_fn_key])
+    _p_key: str = _as_str(pname)
+    if _p_key not in _xcf:
+        return None
+    _xc = _xcf[_p_key]
     if (gimple_ctypes.TypeLattice.is_set(_xc) or gimple_ctypes.TypeLattice.is_dict(_xc) or gimple_ctypes.TypeLattice.is_list(_xc)):
         return _xc
     return None
@@ -747,6 +768,182 @@ def _default_literal_param_ctype(ctype, pname: str, ptype, defaults) -> str:
     return ctype
 
 
+def _tsolve_flag(name: str) -> bool:
+    """Whether the environment variable `name` is exactly `1` (the S4-S6 adoption switches)."""
+    return _str_eq(_as_str(os.environ.get(name, '')), '1')
+
+
+def _tsolve_params_enabled() -> bool:
+    """FIRE_TSOLVE_PARAMS=1 turns on S4, the solver's answer for an unannotated parameter."""
+    return _tsolve_flag('FIRE_TSOLVE_PARAMS')
+
+
+def _tsolve_fields_enabled() -> bool:
+    """FIRE_TSOLVE_FIELDS=1 turns on S5, the solver's answer for an unannotated class field."""
+    return _tsolve_flag('FIRE_TSOLVE_FIELDS')
+
+
+def _tsolve_locals_enabled() -> bool:
+    """FIRE_TSOLVE_LOCALS=1 turns on S6, the solver's answer for an unannotated local."""
+    return _tsolve_flag('FIRE_TSOLVE_LOCALS')
+
+
+def _tsolve_where(gen) -> str:
+    """The absolute path of the file whose definitions are being compiled, as the solver keys
+    them: the definer's file an importer snapshot names (`_tsolve_param_path`), else
+    `_current_filename`; '' when neither is known."""
+    where = ''
+    if getattr(gen, '_tsolve_param_path', ''):
+        where = _as_str(gen._tsolve_param_path)
+    elif getattr(gen, '_current_filename', ''):
+        where = _as_str(gen._current_filename)
+    if not where:
+        return ''
+    return os.path.abspath(where)
+
+
+def _solver_param_key(gen, path: str, node, struct_name: str = '') -> str:
+    """The solver's key for `node` in module `path`: `Cls.m` for a method being compiled
+    (`_current_struct_name`), else the bare name of a free function; '' when the closure does
+    not define it. Both are checked, so a free function compiled while a struct name is still
+    set answers by its own key."""
+    sol = gen._tsolve
+    name = _as_str(node.name)
+    sname = ''
+    if struct_name:
+        sname = _as_str(struct_name)
+    elif getattr(gen, '_tsolve_param_struct', ''):
+        sname = _as_str(gen._tsolve_param_struct)
+    elif getattr(gen, '_current_struct_name', ''):
+        sname = _as_str(gen._current_struct_name)
+    if sname and sol.knows(path, sname + '.' + name):
+        return sname + '.' + name
+    if sol.knows(path, name):
+        return name
+    return ''
+
+
+def _solver_param_adoption(gen, pname: str, node, measured: str, struct_name: str = '') -> str:
+    """The S4 decision for one unannotated parameter: the solver's ctype when it REFINES the
+    backend's boxed word `measured` (`int64_t`) into a pointer, `_Bool` or `double`, else
+    `measured`. Off unless FIRE_TSOLVE_PARAMS=1 and a solver exists (link mode / do_imports).
+
+    The solver answers by `(definer path, key)`. The definer's own compile reads the path from
+    `_current_filename`; an importer's snapshot of the definer's signature
+    (`_home_signature_ctypes`) sets `_tsolve_param_path` to the definer's file, because the
+    importer's node is a re-parse and the importer's `_current_filename` is not the definer's.
+    The parameter must sit at the same index under the same name in the solver's summary and in
+    `node`, or the solver is not talking about this function and `measured` stands.
+    `struct_name` is the class of a method when the caller knows it (`_signature_ctypes`'
+    `self_struct`); otherwise `_current_struct_name` stands in. One ledger
+    line per parameter (`adopted <key>#<i> solver=<ctype>`)."""
+    if not _tsolve_params_enabled():
+        return measured
+    sol = getattr(gen, '_tsolve', None)
+    if not sol or not _str_eq(measured, 'int64_t'):
+        return measured
+    apath = _tsolve_where(gen)
+    if not apath:
+        return measured
+    key = _solver_param_key(gen, apath, node, struct_name)
+    if not key:
+        return measured
+    names = sol.param_names(apath, key)
+    plist = _as_list(getattr(node, 'params', None) or [])
+    if len(names) != len(plist):
+        return measured
+    idx = -1
+    for i in range(len(plist)):
+        if _str_eq(_as_str(plist[i][0]), pname):
+            idx = i
+            break
+    if idx < 0 or not _str_eq(_as_str(names[idx]), pname):
+        return measured
+    solver = _as_str(sol.param_ctype(gen, apath, key, idx))
+    if not solver or _str_eq(solver, measured):
+        return measured
+    if not (gimple_ctypes.TypeLattice.is_bool(solver) or gimple_ctypes.TypeLattice.ends_in_star(solver)
+            or _str_eq(solver, 'double')):
+        return measured
+    _lk = 'adopted-param:' + apath + ':' + key + '#' + str(idx)
+    if _lk not in gen._tsolve_logged:
+        gen._tsolve_logged[_lk] = True
+        gen._tsolve_ledger.append('adopted ' + key + '#' + str(idx) + ' solver=' + solver + ' measured=' + measured)
+    return solver
+
+
+def _solver_field_adoption(gen, cname: str, fname: str, measured: str) -> str:
+    """The S5 decision for one unannotated field of closure class `cname`: the solver's pointer
+    ctype when the backend declared the field the boxed word `measured` (`int64_t`), else
+    `measured`. Off unless FIRE_TSOLVE_FIELDS=1 and a solver exists. Only a pointer refines a
+    field: a `_Bool`/`double` field has side tables (`struct_bool_fields`, the print path) the
+    solver does not own, and an annotated field is pinned in the solver. One ledger line per
+    field (`adopted-field Cls.f solver=<ctype> measured=int64_t`)."""
+    if not _tsolve_fields_enabled():
+        return measured
+    sol = getattr(gen, '_tsolve', None)
+    if not sol or not _str_eq(measured, 'int64_t'):
+        return measured
+    solver = _as_str(sol.field_ctype(gen, cname, fname))
+    if not solver or not gimple_ctypes.TypeLattice.ends_in_star(solver):
+        return measured
+    _lk = 'adopted-field:' + cname + '.' + fname
+    if _lk not in gen._tsolve_logged:
+        gen._tsolve_logged[_lk] = True
+        gen._tsolve_ledger.append('adopted-field ' + cname + '.' + fname + ' solver=' + solver + ' measured=' + measured)
+    return solver
+
+
+def _solver_local_adoption(gen, func: gimple_ctypes.FunctionDef, types: dict) -> dict:
+    """The S6 decision for the unannotated locals of `func`: `types` (the backend's inferred
+    local ctypes) with every local it boxed to `int64_t` replaced by the solver's pointer ctype
+    (`MojoList *`, `char *`, a class pointer). Off unless FIRE_TSOLVE_LOCALS=1 and a solver
+    exists. The solver answers by `(definer path, key)`; the function must have the same
+    parameter names in the same order as the solver's summary, and a method (`self` first) is
+    only claimed when its class is known, so a free function of the same name is never read
+    for it. A parameter is never a local, and a `_Bool`/`double` local keeps the backend's
+    answer (its truthiness and print paths read side tables the solver does not own). One
+    ledger line per local (`adopted-local <key>:<name> solver=<ctype> measured=int64_t`)."""
+    if not _tsolve_locals_enabled():
+        return types
+    sol = getattr(gen, '_tsolve', None)
+    if not sol:
+        return types
+    apath = _tsolve_where(gen)
+    if not apath:
+        return types
+    key = _solver_param_key(gen, apath, func)
+    if not key:
+        return types
+    names = sol.param_names(apath, key)
+    plist = _as_list(getattr(func, 'params', None) or [])
+    if len(names) != len(plist):
+        return types
+    pnames: list = []
+    for i in range(len(plist)):
+        if not _str_eq(_as_str(names[i]), _as_str(plist[i][0])):
+            return types
+        pnames.append(_as_str(plist[i][0]))
+    if len(pnames) > 0 and _str_eq(pnames[0], 'self') and not ('.' in key):
+        return types
+    out: dict = dict(types)
+    for lname in sol.local_names(apath, key):
+        ln = _as_str(lname)
+        if ln in pnames or ln not in out:
+            continue
+        if not _str_eq(_as_str(out[ln]), 'int64_t'):
+            continue
+        solver = _as_str(sol.local_ctype(gen, apath, key, ln))
+        if not solver or not gimple_ctypes.TypeLattice.ends_in_star(solver):
+            continue
+        out[ln] = solver
+        _lk = 'adopted-local:' + apath + ':' + key + ':' + ln
+        if _lk not in gen._tsolve_logged:
+            gen._tsolve_logged[_lk] = True
+            gen._tsolve_ledger.append('adopted-local ' + key + ':' + ln + ' solver=' + solver + ' measured=int64_t')
+    return out
+
+
 def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
                  is_self: bool = False) -> str:
     """Resolve parameter C type, applying argument convention qualifiers."""
@@ -845,6 +1042,12 @@ def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
         # None). Box it the same generic way every other
         # no-runtime-representation type already is throughout this file.
         ctype = 'int64_t'
+    # S4 (bugs/hard/GIR_type_solver.md), behind FIRE_TSOLVE_PARAMS=1 (default off): an
+    # UNANNOTATED parameter the backend boxed to the word takes the solver's pointer/_Bool/double.
+    # Deliberately BEFORE the two late overrides below (the augmented-assignment rebinding and
+    # the mixed-kind box): those box to `int64_t` on purpose and must still win.
+    if _ann_absent(ptype):
+        ctype = _solver_param_adoption(gen, pname, node, ctype)
     # A body that REBINDS the parameter with an augmented assignment
     # (`x /= 2`, `x += 0.5`) changes the value's kind, and the parameter is
     # one C variable for its whole life, so the SLOT must take that kind.
@@ -2757,7 +2960,11 @@ def _home_signature_ctypes(gen, module: str, fs) -> list:
     (the tag spelling of the definer's `Name *`; `overload_suffix_for` hashes
     them alike, and an importer has no `Name` typedef to spell).
     """
+    # S4: the solver answers by the DEFINER's file, so name it while the importer resolves the
+    # definer's own FunctionDef (see `_solver_param_adoption`).
+    gen._tsolve_param_path = _as_str(gen._parsed_import(module)[0] or '')
     pts = gen._signature_ctypes(fs.params, fs)
+    gen._tsolve_param_path = ''
     return _upgrade_home_struct_params(gen, module, fs.params, pts)
 
 
@@ -3512,6 +3719,22 @@ def _parser_node_class_names() -> dict:
                     _names[_nm] = True
     _PARSER_NODE_CLASSES['names'] = _names
     return _names
+
+def _is_parser_dataclass_name(name: str) -> bool:
+    """Is `name` one of the `@dataclass` node classes `gimple_ctypes` binds?
+
+    The by-name form of `isinstance(getattr(gimple_ctypes, name, None), type) and
+    dataclasses.is_dataclass(...)`, which the self-hosted compiler answers False for
+    EVERY name (its module getattr has no class to hand back), so `_infer_param_types`'
+    struct-evidence match kept all 58 AST layouts and `lambda it: it.name` (a field
+    every node has) matched no single struct (funcs/13). `Parser` and `TypeLattice`
+    are bound there too but are not dataclasses."""
+    if name == 'Parser':
+        return False
+    if name == 'TypeLattice':
+        return False
+    return name in _parser_node_class_names()
+
 
 # --- dependency _ris_base (from gimple_gen_funcs.py) ---
 def _ris_base(ann) -> str:

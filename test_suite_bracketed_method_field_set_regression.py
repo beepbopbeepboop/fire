@@ -2,8 +2,9 @@
 """Regression pin: `formal-bracketed-method-field-set` stays ENABLED, with the
 runtime in its cache key.
 
-The gate job was disabled (`disabled='bugs/gate-formal-bracketed-method-field-set.md'`)
-when its two x86_64 rows went red: a formal image links a per-arch
+The gate job was disabled (a `disabled=` marker on its gate doc — that doc left the
+queue when cd0d35ba3 re-enabled the job after master fixed the root cause) when its two
+x86_64 rows went red: a formal image links a per-arch
 `fire_runtime.o` (via `formal/link.py`), and clang/x86_64 could not compile
 `mojo_half_to_bits(__fp16)` at all. Master fixed that root cause in
 `dbf65dd72` (`mojo_fp16_param_t`, pinned by
@@ -20,9 +21,9 @@ behavioral test can see (the test file passes standalone on master too):
     the job instead of replaying a recorded PASS;
   * the job is listed in the `check` and `proofs` buckets.
 
-Without the landing commit both of the first two assertions fail: on master
-the spec's `disabled` is `'bugs/gate-formal-bracketed-method-field-set.md'`
-and its `extra` names neither runtime file.
+Without the landing commit both of the first two assertions fail: the pre-fix spec
+carried a `disabled=` marker (its gate doc has since left the queue with the fix)
+and its `extra` named neither runtime file.
 
 Run: python3 test_suite_bracketed_method_field_set_regression.py
 """

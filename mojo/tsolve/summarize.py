@@ -665,8 +665,8 @@ class _Summarizer:
             bases.append(b)
         cs = ClassSummary(name, mod.path, bases)
         self.class_list.append(cs)
-        prev = self.prog.classes.get(name)
-        if prev is not None:
+        if name in self.prog.classes:
+            prev: ClassSummary = self.prog.classes[name]
             prev.unique = False
             cs.unique = False
         else:
@@ -741,9 +741,9 @@ class _Summarizer:
 
     def _resolve_wildcards(self, mod: _Mod) -> None:
         for path in mod.wildcards:
-            target = self.mods.get(path)
-            if target is None:
+            if path not in self.mods:
                 continue
+            target: _Mod = self.mods[path]
             for name in target.names:
                 if name.startswith('_') or name in mod.names:
                     continue
@@ -770,9 +770,9 @@ class _Summarizer:
             if not isinstance(st, N.ImportStmt):
                 continue
             target_path = mod.imports.get(st.module, '')
-            target = self.mods.get(target_path)
-            if target is None:
+            if target_path not in self.mods:
                 continue
+            target: _Mod = self.mods[target_path]
             alias = st.alias if st.alias else st.module
             for tst in target.stmts:
                 if isinstance(tst, N.StructDef) and tst.name in self.class_names:
@@ -783,12 +783,12 @@ class _Summarizer:
 
     def resolve_name(self, path: str, name: str, depth: int = 0) -> _Binding:
         """What `name` means at the top level of module `path` (following imports)."""
-        mod = self.mods.get(path)
-        if mod is None or depth > 32:
+        if path not in self.mods or depth > 32:
             return None
-        b = _bind(mod.names.get(name))
-        if b is None:
+        mod: _Mod = self.mods[path]
+        if name not in mod.names:
             return None
+        b: _Binding = _bind(mod.names[name])
         if b.kind == 'alias':
             if not b.src_mod:
                 return None
@@ -1655,8 +1655,9 @@ class _Summarizer:
                     return const_term(sty.DYN)
             cname = self._class_name(scope, func.obj)
             if cname != '' and self.prog.class_is_unique(cname):
-                fs = self.prog.find_method_in(self.prog.classes[cname], func.member)
-                if fs is not None and fs.deco != '':
+                if self.prog.has_method_in(self.prog.classes[cname], func.member) and \
+                        self.prog.find_method_in(self.prog.classes[cname], func.member).deco != '':
+                    fs: FnSummary = self.prog.find_method_in(self.prog.classes[cname], func.member)
                     # `C.m(...)`: a static or class method, called without an instance.
                     self._feed(fs, self.prog.receiver_offset(fs), args + kwvals,
                                [''] * len(args) + names)
@@ -1680,9 +1681,9 @@ class _Summarizer:
         return const_term(sty.DYN)
 
     def _static_call(self, key: str, args: list, names: list, kwvals: list) -> Term:
-        fs = self.prog.fns.get(key)
-        if fs is None:
+        if key not in self.prog.fns:
             return const_term(sty.DYN)
+        fs: FnSummary = self.prog.fns[key]
         if fs.is_cast and len(args) == 1 and len(kwvals) == 0:
             # A cast helper hands its argument back with the type it names (4.2h).
             return Term('cast', fs.cast_ty, -1, '', [args[0]], [])
@@ -1690,11 +1691,13 @@ class _Summarizer:
         return Term('call', None, fs.ret, key, [], [])
 
     def _construct(self, cname: str, args: list, names: list, kwvals: list) -> Term:
-        cs = self.prog.classes.get(cname)
-        if cs is None or not cs.unique:
+        if cname not in self.prog.classes:
             return const_term(sty.DYN)
-        init = cs.methods.get('__init__')
-        if init is not None:
+        cs: ClassSummary = self.prog.classes[cname]
+        if not cs.unique:
+            return const_term(sty.DYN)
+        if '__init__' in cs.methods:
+            init: FnSummary = cs.methods['__init__']
             self._feed(init, 1, args + kwvals, [''] * len(args) + names)
         return const_term(sty.struct_of(cname))
 

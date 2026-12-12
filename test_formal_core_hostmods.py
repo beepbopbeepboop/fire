@@ -64,7 +64,6 @@ Run:  python3 test_formal_core_hostmods.py [-v] [group]
 """
 
 import argparse
-import ast
 import builtins
 import enum
 import operator
@@ -83,7 +82,7 @@ sys.path.insert(0, HERE)
 from formal import model as M  # noqa: E402
 from test_formal_json import Failure, check  # noqa: E402
 import test_formal_json as J  # noqa: E402
-from exec_budget import run_captured, wall_timeout_lines  # noqa: E402
+from exec_budget import run_captured, wall_run_lines  # noqa: E402
 
 TEMP = None
 
@@ -1416,8 +1415,7 @@ def group_run_cpu_bounded(tmpdir, verbose):
     Reads this file's own AST, so it cannot drift from the call sites it pins.
     Compile budgets (`BUILD_TIMEOUT`) are exempt; a compile is wall on purpose.
     """
-    with open(os.path.abspath(__file__)) as f:
-        wall_runs = wall_timeout_lines(ast.parse(f.read()))
+    wall_runs = wall_run_lines(__file__)
     if wall_runs:
         return False, (f"wall-clock timeout= on a call at line(s) {wall_runs}; "
                        "route the run through exec_budget.run_captured")

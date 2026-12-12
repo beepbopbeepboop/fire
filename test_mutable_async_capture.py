@@ -40,7 +40,7 @@ os.environ.setdefault('MOJO_CORO', 'cpp')
 import gimple_codegen
 import fire
 from build_config import find_gcc, find_gxx
-from exec_budget import COMPILE_TIMEOUT_S, run_captured, wall_timeout_lines
+from exec_budget import COMPILE_TIMEOUT_S, run_captured, wall_run_lines
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUNTIME_DIR = os.path.join(HERE, 'runtime')
@@ -131,12 +131,10 @@ def test_every_run_is_cpu_bounded():
     load (bugs/hard/GATE_run_wall_budget_still_load_reachable.md). The built
     program is RUN through `exec_budget.run_captured`, bounded by CPU time; the
     gcc/g++ compiles keep their wall budgets. The AST walk is
-    `exec_budget.wall_timeout_lines`, shared with the other suites' pins, so it
+    `exec_budget.wall_run_lines`, shared with the other suites' pins, so it
     cannot drift from the call sites.
     """
-    import ast
-    with open(os.path.abspath(__file__)) as f:
-        wall = wall_timeout_lines(ast.parse(f.read()))
+    wall = wall_run_lines(__file__)
     check('every run is CPU-bounded', not wall,
           f'wall timeout= at line(s) {wall}; route the run through run_captured')
 

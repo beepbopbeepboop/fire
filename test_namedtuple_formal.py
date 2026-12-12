@@ -48,13 +48,12 @@ is doing no work it has not earned.
 Run:  python3 test_namedtuple_formal.py [-v] [case ...]
 """
 import argparse
-import ast
 import os
 import subprocess
 import sys
 import tempfile
 
-from exec_budget import BudgetExceeded, run_captured, wall_timeout_lines
+from exec_budget import BudgetExceeded, run_captured, wall_run_lines
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
@@ -571,8 +570,7 @@ def main(argv):
     # Regression pin for bugs/hard/GATE_run_wall_budget_still_load_reachable.md:
     # no run in this file carries a wall timeout=, so a loaded machine cannot
     # fail a run. Compiles keep BUILD_TIMEOUT (exempt by name in the walk).
-    with open(os.path.abspath(__file__)) as f:
-        wall = wall_timeout_lines(ast.parse(f.read()))
+    wall = wall_run_lines(__file__)
     check(not wall, "every run is CPU-bounded (no wall timeout= on a run)",
           f"wall timeout= at line(s) {wall}")
 

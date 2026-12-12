@@ -2768,6 +2768,32 @@ static int64_t _int_slot_word(int64_t v)
     return v;
 }
 
+/* The zero int as a TAGGED word: the same one-shared-box rule as
+ * `mojo_box_none` (see it below) and for the same reason. A 'v' box always
+ * carries bits 0 and kind 'v', is never mutated after creation, and may
+ * escape into a local, so ONE cell serves every list's every zero slot.
+ *
+ * The box cache on the list's kinds row is freed with the list, but the boxes
+ * themselves are immortal -- they are registered as box words (`_reg_box`), so
+ * a box handed out can never dangle. A per-(list, slot) zero box therefore
+ * leaked 32 B for every list that was read through this entry point and then
+ * destroyed: 200k iterations of `for x in a: t += x` over a six-int list
+ * starting at 0 held 6.4 MB of dead boxes plus the GC table that tracked them
+ * (gimplerunner gimple_solver_callee_summaries_iteration_sibling_loops). */
+static int64_t _box_zero_word(void)
+{
+    static int64_t zero_word;
+    if (zero_word) return zero_word;
+    MojoBox *bx = (MojoBox *)malloc(sizeof(MojoBox));
+    if (!bx) return 0;
+    bx->magic = MOJO_BOX_MAGIC;
+    bx->bits = 0;
+    bx->kind = 'v';
+    _pr_add(&_reg_box, (uint64_t)(uintptr_t)bx);
+    zero_word = (int64_t)(uintptr_t)bx;
+    return zero_word;
+}
+
 /* `mojo_list_get_boxed` for a CODEGEN consumer: every slot comes back as a
  * tagged word, including an int slot, which the plain read leaves bare. The
  * codegen marks exactly these results "may be a box", so every consumer of
@@ -2799,7 +2825,7 @@ int64_t mojo_list_get_boxed_tagged(MojoList *l, int64_t i)
          * a list of lambdas stores a function pointer in an int slot, and
          * boxing it handed `mojo_fnptr_call_N` the box (SIGBUS,
          * funcs/07_lambda_in_list). */
-        if (v == 0) return _slot_box_cached(l, idx, 'v');
+        if (v == 0) return _box_zero_word();
         return v;
     }
     return mojo_list_get_boxed(l, i);

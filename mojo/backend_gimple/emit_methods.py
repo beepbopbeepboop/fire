@@ -4407,7 +4407,7 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
             elif 'filename' in kwarg_map:
                 fn_type, fn_val = gen.lower_expr(kwarg_map['filename'])
                 filename_val = fn_val
-            # Bare `os.environ.get`, NOT `gimple_ctypes.os.environ`: the
+            # Bare `os.environ.get`, NOT `os.environ`: the
             # ast_rewriter `os.environ.get(...)` -> `mojo_c_getenv(...)`
             # rule only matches `obj=IdentExpr('os')`, so the qualified
             # form stayed a real attr access on the opaque `os` module
@@ -4701,7 +4701,7 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
                         if isinstance(_mgc_info, dict) else None) or module_name
         _mgc_path = None
         for _mgc_cand in gen._module_candidate_paths(_mgc_sub_ref):
-            if gimple_ctypes.os.path.exists(_mgc_cand):
+            if os.path.exists(_mgc_cand):
                 _mgc_path = _mgc_cand
                 break
         if _mgc_path:
@@ -4732,7 +4732,7 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
                 _mgc_home_ref = _as_str(_mgc_home[0]) if _mgc_home else ''
                 if _mgc_home_ref and _mgc_home_ref != _mgc_sub_ref:
                     for _mgc_cand in gen._module_candidate_paths(_mgc_home_ref):
-                        if gimple_ctypes.os.path.exists(_mgc_cand):
+                        if os.path.exists(_mgc_cand):
                             try:
                                 _mgc_def_src = open(_mgc_cand).read()
                             except Exception:
@@ -4914,7 +4914,7 @@ def _lmc_dotted_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, 
 
     # Self-hosting bootstrap, ONE LEVEL DEEPER than the plain
     # `gimple_ctypes.<module>.<method>(...)` strip just below:
-    # `gimple_ctypes.os.path.dirname(source)` (a real shape in this
+    # `os.path.dirname(source)` (a real shape in this
     # compiler's own `_register_link_imports` — `os` reached through
     # the `gimple_ctypes` hub, then `.path.dirname(...)` on top of
     # that) has `inner_obj` itself be a MemberExpr (`gimple_ctypes.
@@ -4924,7 +4924,7 @@ def _lmc_dotted_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, 
     # calls" block too (which itself requires a BARE `os` IdentExpr
     # receiver), landing in the generic dynamic-dispatch fallback: an
     # opaque `int`-typed stub (always `0`) standing in for `os.path.
-    # dirname`'s real `char *` result. `_pkg_dir = gimple_ctypes.os.
+    # dirname`'s real `char *` result. `_pkg_dir = os.
     # path.dirname(source)` then declared its local as plain `int`
     # (4 bytes) from that stub's type, and every later use of
     # `_pkg_dir` as a path (`os.path.isdir(_pkg_dir)`, `os.listdir

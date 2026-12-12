@@ -1205,6 +1205,7 @@ class AdoptRefinement(unittest.TestCase):
     class _Gen:
         def __init__(self, sol):
             self._tsolve = sol
+            self._tsolve_on = True
             self._current_filename = '/tmp/m.py'
             self._tsolve_logged = {}
             self._tsolve_ledger = []
@@ -1344,11 +1345,14 @@ class ErasedAdoption(unittest.TestCase):
                 return False
             def ret_sty(self, path, name):
                 return _Ty()
+            def _ret_kind_or_empty(self, path, name):
+                return _Ty.kind
             def ret_ctype(self, gen, path, name):
                 return 'int64_t'
 
         class _Gen:
             _tsolve = _Sol()
+            _tsolve_on = True
             _current_filename = '/tmp/m.py'
             _tsolve_logged = {}
             _tsolve_ledger = []
@@ -1761,6 +1765,274 @@ class ParameterAndLayoutReports(unittest.TestCase):
             got = self.r.build_solver_locals(path)
         by_name = {k[1]: v for k, v in got.items()}
         self.assertEqual(by_name['f'], 'a=int64_t;s=char *')
+
+
+class AdoptParameters(unittest.TestCase):
+    """S4: behind FIRE_TSOLVE_PARAMS=1 (default off) an unannotated parameter the backend boxed to
+    the word takes the solver's pointer/_Bool/double (`funcs_shared._solver_param_adoption`)."""
+
+    class _Sol:
+        def __init__(self, names, answer):
+            self.names, self.answer = names, answer
+        def knows(self, path, name):
+            return name == 'f'
+        def param_names(self, path, name):
+            return self.names
+        def param_ctype(self, gen, path, name, i):
+            return self.answer
+
+    class _Gen:
+        def __init__(self, sol):
+            self._tsolve = sol
+            self._current_filename = '/tmp/m.py'
+            self._current_struct_name = ''
+            self._tsolve_logged = {}
+            self._tsolve_ledger = []
+
+    class _Fn:
+        name = 'f'
+        params = [('a', None), ('b', None)]
+
+    def _adopt(self, answer, measured='int64_t', pname='b', flag='1', names=('a', 'b')):
+        from mojo.middle import funcs_shared
+        gen = self._Gen(self._Sol(list(names), answer))
+        old = os.environ.get('FIRE_TSOLVE_PARAMS')
+        os.environ['FIRE_TSOLVE_PARAMS'] = flag
+        try:
+            got = funcs_shared._solver_param_adoption(gen, pname, self._Fn, measured)
+        finally:
+            if old is None:
+                del os.environ['FIRE_TSOLVE_PARAMS']
+            else:
+                os.environ['FIRE_TSOLVE_PARAMS'] = old
+        return got, gen._tsolve_ledger
+
+    def test_refines_boxed_word_and_logs_once(self):
+        for want in ('char *', 'MojoList *', '_Bool', 'double'):
+            got, ledger = self._adopt(want)
+            self.assertEqual(got, want)
+            self.assertEqual(ledger, ['adopted f#1 solver=' + want + ' measured=int64_t'])
+
+    def test_flag_off_is_the_measured_type(self):
+        self.assertEqual(self._adopt('char *', flag='0')[0], 'int64_t')
+        self.assertEqual(self._adopt('char *', flag='')[0], 'int64_t')
+
+    def test_only_a_boxed_word_is_refined(self):
+        self.assertEqual(self._adopt('char *', measured='MojoList *')[0], 'MojoList *')
+        self.assertEqual(self._adopt('int64_t')[0], 'int64_t')
+        self.assertEqual(self._adopt('')[0], 'int64_t')
+
+    def test_other_function_keeps_measured(self):
+        self.assertEqual(self._adopt('char *', pname='zz')[0], 'int64_t')
+        self.assertEqual(self._adopt('char *', names=('a',))[0], 'int64_t')
+        self.assertEqual(self._adopt('char *', names=('x', 'y'))[0], 'int64_t')
+
+    SOURCE = ('def find(items, target):\n'
+              '    for item in items:\n'
+              '        if item == target:\n'
+              '            return item\n'
+              '    return None\n'
+              'def main():\n'
+              '    print(find([1, 2, 3], 2))\n'
+              'main()\n')
+
+    def _generate(self, flag):
+        import gimple_codegen
+        import tempfile
+        old = os.environ.get('FIRE_TSOLVE_PARAMS')
+        if flag:
+            os.environ['FIRE_TSOLVE_PARAMS'] = '1'
+        else:
+            os.environ.pop('FIRE_TSOLVE_PARAMS', None)
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                src = os.path.join(d, 'main.py')
+                with open(src, 'w') as f:
+                    f.write(self.SOURCE)
+                return gimple_codegen.compile_to_gimple_cached(self.SOURCE, do_imports=True, filename=src)
+        finally:
+            if old is None:
+                os.environ.pop('FIRE_TSOLVE_PARAMS', None)
+            else:
+                os.environ['FIRE_TSOLVE_PARAMS'] = old
+
+    @staticmethod
+    def _find_params(code):
+        import re
+        m = re.search(r'^[A-Za-z_][\w \*]*\bfind_\w+ \(([^)]*)\)\s*\n\{', code, re.M)
+        return m.group(1) if m else None
+
+    def test_flag_changes_an_unannotated_parameter_ctype(self):
+        off = self._find_params(self._generate(False))
+        on = self._find_params(self._generate(True))
+        self.assertIsNotNone(off)
+        self.assertIsNotNone(on)
+        self.assertNotEqual(off, on, 'FIRE_TSOLVE_PARAMS=1 left `find`\'s signature unchanged: ' + off)
+        self.assertIn('MojoList *', on)
+        self.assertIn('int64_t', off.split(',')[0])
+
+
+def _with_flag(name, value, fn):
+    """Run `fn()` with environment variable `name` set to `value` ('' unsets it)."""
+    old = os.environ.get(name)
+    if value:
+        os.environ[name] = value
+    else:
+        os.environ.pop(name, None)
+    try:
+        return fn()
+    finally:
+        if old is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = old
+
+
+class AdoptFieldsAndLocals(unittest.TestCase):
+    """S5/S6: behind FIRE_TSOLVE_FIELDS=1 / FIRE_TSOLVE_LOCALS=1 (default off) a field or a local
+    the backend boxed to the word takes the solver's pointer type
+    (`funcs_shared._solver_field_adoption`, `_solver_local_adoption`)."""
+
+    class _Sol:
+        def __init__(self, answer):
+            self.answer = answer
+        def field_ctype(self, gen, cls, field):
+            return self.answer if (cls, field) == ('Node', 'next') else ''
+        def knows(self, path, name):
+            return name == 'f'
+        def param_names(self, path, name):
+            return ['a']
+        def local_names(self, path, name):
+            return ['a', 'x', 'y']
+        def local_ctype(self, gen, path, name, local):
+            return {'x': self.answer, 'y': 'double', 'a': 'MojoList *'}[local]
+
+    class _Gen:
+        def __init__(self, sol):
+            self._tsolve = sol
+            self._current_filename = '/tmp/m.py'
+            self._current_struct_name = ''
+            self._tsolve_logged = {}
+            self._tsolve_ledger = []
+
+    class _Fn:
+        name = 'f'
+        params = [('a', None)]
+
+    def _field(self, answer, measured='int64_t', flag='1', field='next'):
+        from mojo.middle import funcs_shared
+        gen = self._Gen(self._Sol(answer))
+        got = _with_flag('FIRE_TSOLVE_FIELDS', flag,
+                         lambda: funcs_shared._solver_field_adoption(gen, 'Node', field, measured))
+        return got, gen._tsolve_ledger
+
+    def _locals(self, types, answer='Node *', flag='1'):
+        from mojo.middle import funcs_shared
+        gen = self._Gen(self._Sol(answer))
+        got = _with_flag('FIRE_TSOLVE_LOCALS', flag,
+                         lambda: funcs_shared._solver_local_adoption(gen, self._Fn, types))
+        return got, gen._tsolve_ledger
+
+    def test_field_refined_to_a_pointer_and_logged_once(self):
+        got, ledger = self._field('Node *')
+        self.assertEqual(got, 'Node *')
+        self.assertEqual(ledger, ['adopted-field Node.next solver=Node * measured=int64_t'])
+
+    def test_field_flag_off_or_not_boxed_or_not_a_pointer_keeps_measured(self):
+        self.assertEqual(self._field('Node *', flag='0')[0], 'int64_t')
+        self.assertEqual(self._field('Node *', flag='')[0], 'int64_t')
+        self.assertEqual(self._field('Node *', measured='char *')[0], 'char *')
+        self.assertEqual(self._field('double')[0], 'int64_t')
+        self.assertEqual(self._field('_Bool')[0], 'int64_t')
+        self.assertEqual(self._field('Node *', field='other')[0], 'int64_t')
+
+    def test_local_refined_only_when_boxed_and_a_pointer(self):
+        got, ledger = self._locals({'a': 'int64_t', 'x': 'int64_t', 'y': 'int64_t', 'z': 'int64_t'})
+        # `a` is a parameter (never a local), `y`'s answer is a double (not adopted), `z` is unknown to the solver.
+        self.assertEqual(got, {'a': 'int64_t', 'x': 'Node *', 'y': 'int64_t', 'z': 'int64_t'})
+        self.assertEqual(ledger, ['adopted-local f:x solver=Node * measured=int64_t'])
+
+    def test_local_keeps_a_concrete_backend_type_and_flag_off(self):
+        got, _ = self._locals({'x': 'char *'})
+        self.assertEqual(got, {'x': 'char *'})
+        got, ledger = self._locals({'x': 'int64_t'}, flag='')
+        self.assertEqual(got, {'x': 'int64_t'})
+        self.assertEqual(ledger, [])
+
+    def test_local_of_a_function_with_other_parameters_is_not_read(self):
+        class _Other:
+            name = 'f'
+            params = [('q', None)]
+        from mojo.middle import funcs_shared
+        gen = self._Gen(self._Sol('Node *'))
+        got = _with_flag('FIRE_TSOLVE_LOCALS', '1',
+                         lambda: funcs_shared._solver_local_adoption(gen, _Other, {'x': 'int64_t'}))
+        self.assertEqual(got, {'x': 'int64_t'})
+
+    SOURCE = ('class Node:\n'
+              '    def __init__(self, v):\n'
+              '        self.v = v\n'
+              '        self.next = None\n'
+              '    def link(self, other):\n'
+              '        self.next = other\n'
+              'def total(n):\n'
+              '    s = 0\n'
+              '    cur = n\n'
+              '    while cur:\n'
+              '        s = s + cur.v\n'
+              '        cur = cur.next\n'
+              '    return s\n'
+              'a = Node(1)\n'
+              'a.link(Node(2))\n'
+              'print(total(a))\n')
+
+    def _generate(self, fields, locals_):
+        import gimple_codegen
+        import tempfile
+
+        def run():
+            with tempfile.TemporaryDirectory() as d:
+                src = os.path.join(d, 'main.py')
+                with open(src, 'w') as f:
+                    f.write(self.SOURCE)
+                return gimple_codegen.compile_to_gimple_cached(
+                    self.SOURCE, do_imports=True, filename=src).replace(d, '<TMP>')
+        return _with_flag('FIRE_TSOLVE_FIELDS', fields, lambda: _with_flag('FIRE_TSOLVE_LOCALS', locals_, run))
+
+    @staticmethod
+    def _field_line(code):
+        import re
+        m = re.search(r'^typedef struct Node \{\n(.*?)^\} Node;', code, re.M | re.S)
+        return m.group(1) if m else ''
+
+    @staticmethod
+    def _local_decl(code):
+        import re
+        m = re.search(r'^[^\n]*\btotal_\w+ \([^)]*\)\s*\n\{\n(.*?)\n\n', code, re.M | re.S)
+        return m.group(1) if m else ''
+
+    def test_field_flag_changes_a_field_ctype_and_default_is_byte_identical(self):
+        base = self._generate('', '')
+        self.assertEqual(base, self._generate('0', '0'))
+        self.assertEqual(base, self._generate('', ''))
+        on = self._generate('1', '')
+        self.assertIn('int64_t next;', self._field_line(base))
+        self.assertIn('Node * next;', self._field_line(on).replace('Node *next;', 'Node * next;'))
+
+    def test_local_flag_changes_a_local_ctype_and_default_is_byte_identical(self):
+        base = self._generate('', '')
+        on = self._generate('', '1')
+        self.assertNotEqual(base, on)
+        self.assertRegex(self._local_decl(on), r'Node \*\s*cur;')
+        self.assertNotRegex(self._local_decl(base), r'Node \*\s*cur;')
+
+    def test_flags_are_part_of_the_compile_key(self):
+        import cas
+        keys = set()
+        for f, l in (('', ''), ('1', ''), ('', '1'), ('1', '1')):
+            keys.add(_with_flag('FIRE_TSOLVE_FIELDS', f, lambda: _with_flag(
+                'FIRE_TSOLVE_LOCALS', l, lambda: cas._tsolve_params_key())))
+        self.assertEqual(len(keys), 4)
 
 
 if __name__ == '__main__':

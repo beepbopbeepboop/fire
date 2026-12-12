@@ -152,6 +152,18 @@ def _theorem_block(text, name):
     return m.group(0) if m else ""
 
 
+def _declarations(text):
+    """`[(name, text)]` for every line-start `theorem` the file declares, in
+    order; each entry runs to the next declaration (or EOF)."""
+    starts = [(m.start(), m.group(1))
+              for m in re.finditer(r"^theorem (\S+)", text, re.M)]
+    out = []
+    for i, (pos, nm) in enumerate(starts):
+        end = starts[i + 1][0] if i + 1 < len(starts) else len(text)
+        out.append((nm, text[pos:end]))
+    return out
+
+
 def _lemmas(text, name):
     """`{theorem name: text}` for every `theorem {name}_*` the file declares.
 
@@ -272,17 +284,19 @@ class TestBridgeSimpset(unittest.TestCase):
         """Each cont arm that carries the x30 fact declares its own frame lemma.
 
         A nested-walk arm closes `have hfr : ({S_R}_qS{m_R - 1} (exit)).x30 =
-        ({S_R}_qS{m_R - 1} st).x30` inline, over its own local states.  Every
-        such arm gets ONE `{S}_arm<k>_frame (st : Arm64State)`, declared before
-        the `_cont_` theorem that holds the arm, generic in the entry state:
-        its exit `sp` is the entry `sp`, and each frame word the arm leaves
-        alone reads as at entry.  The numbering is the text order, so the k-th
-        `have hfr` (cont by cont, arm T before arm F) belongs to `_arm<k>`.
+        ({S_R}_qS{m_R - 1} st).x30` by citing its frame lemma.  Every such
+        arm gets ONE `{S}_arm<k>_frame (st : Arm64State)`, declared before the
+        `_cont_` theorem that holds the arm, generic in the entry state: its
+        exit `sp` is the entry `sp`, each frame word the arm leaves alone
+        reads as at entry, and the last conjunct IS the carried x30 fact (the
+        epilogue's load over the arm's exit equals the load over `st`), in the
+        goal's own projection form -- that conjunct is what part 2's carry
+        cites.  The numbering is the text order, so the k-th `have hfr` (cont
+        by cont, arm T before arm F) belongs to `_arm<k>`.
 
-        This part only declares the lemmas; the `have hfr` text is still the
-        inline one (the next part cites the lemma), so this checks the
-        correspondence and the declaration order, not a citation.  Generation
-        only.
+        This pin checks the correspondence and the declaration order; the
+        citation itself is pinned by
+        `test_the_frame_carries_are_named_not_inline_simps`.  Generation only.
         """
         proof, err = _generate(self.tmp, SEQ2_SRC, "seq2")
         self.assertIsNone(err, f"the seq2 fixture did not generate: {err}")
@@ -326,6 +340,203 @@ class TestBridgeSimpset(unittest.TestCase):
                             self.assertEqual(body.count("mem_read_u64 ("), 2,
                                              "the frame lemma must state "
                                              "the two frame words")
+
+    def test_the_ret_block_frame_carry_is_named(self):
+        """The ret carry cites the chain's window lemma; no inline frame simp.
+
+        `_ret_and_terminal` proves the ret block's x30 frame -- the return
+        address read out of the epilogue's stack window -- against a guard
+        chain that pushed its own frame below `st.sp`.  That proof used to be
+        an inline `simp (disch := omega) [UInt64.toNat_sub, ...]` over every
+        block def of the chain; it is now one `rw` per visited block of a
+        declared `{S}_b{bi}_win_frame`, which states the cited window word at
+        that block's exit state and at the entry state.  Generation only; the
+        Lean verdict is `TestTheNestedMergeWalkTypechecks`.
+        """
+        proof, err = _generate(self.tmp, SEQ2_SRC, "seq2")
+        self.assertIsNone(err, f"the seq2 fixture did not generate: {err}")
+        text = _read(proof)
+        ret = re.search(r"^theorem (seq2_b\d+)_ret_frame ", text, re.M)
+        self.assertIsNotNone(ret, "seq2 declares no ret frame lemma, so the "
+                                  "ret block cannot be named")
+        bi = ret.group(1).split("_b")[1]
+        lemmas = _lemmas(text, "seq2")
+        carries = [n for n, t in lemmas.items()
+                   if re.search(rf"^\s+have hfr_{bi} :", t, re.M)]
+        self.assertEqual(
+            len(carries), 1,
+            f"the ret block's frame carry (`hfr_{bi}`) is not declared exactly "
+            f"once ({carries}): it is the ret site this pins")
+        cont = carries[0]
+        self.assertRegex(cont, r"^seq2_cont_\d+$",
+                         "the ret block's carry is not in a `_cont_` lemma")
+        body = lemmas[cont]
+        lines = body.split("\n")
+        i = next(k for k, ln in enumerate(lines) if f"have hfr_{bi} " in ln)
+        ind = len(lines[i]) - len(lines[i].lstrip())
+        carry_lines = []
+        for ln in lines[i + 1:]:
+            if not ln.strip() or len(ln) - len(ln.lstrip()) <= ind:
+                break
+            carry_lines.append(ln)
+        carry = "\n".join(carry_lines)
+        self.assertNotIn(
+            "simp (disch := omega) [UInt64.toNat_sub", carry,
+            "the ret block's frame carry is still the inline frame simp: it "
+            "must be a citation of the chain's window lemma")
+        cited = [n for m in re.finditer(r"rw \[([^\]]*)\]", carry)
+                 for n in re.findall(r"(\w+_win_frame)", m.group(1))]
+        self.assertTrue(
+            cited, f"the ret frame carry cites no `*_win_frame` lemma:\n{carry}")
+        for lemma in cited:
+            self.assertIn(f"theorem {lemma} ", text,
+                          f"the carry cites `{lemma}`, which is not declared")
+            self.assertLess(
+                text.index(f"theorem {lemma} "), text.index(f"theorem {cont} "),
+                f"`{lemma}` is declared after `{cont}`, which cites it")
+
+    def test_the_chain_blocks_declare_win_frame_lemmas(self):
+        """Each guard-chain block declares the ret window's cited word.
+
+        The ret block's epilogue reads its return address out of a stack
+        window far above `st.sp`; every guard-chain block between the merge
+        entry and the ret must be shown to leave that word alone, or the
+        carry cannot step over the chain.  Each chain block declares ONE
+        `{S}_b{bi}_win_frame`, generic in the entry state, stating exactly
+        one word: the exit state's `sp` on the left and the entry `sp` on the
+        right, through the same `sp`-relative spelling (the defs' own chain,
+        `st.sp + UInt64.ofNat ...`, not a summed numeral -- `rw` matches the
+        spelling, not a normalised address).
+
+        Only the cited word is stated: a window lemma for a word nothing
+        reads is the uncited weight a `{S}_mem_frame` used to be, and this
+        pins that the declared set IS the cited set.  The chain is the
+        measured one -- seq2's b8, bigbody's b20, b24, b28, b32, b36 -- and
+        the ret block (seq2 b12, bigbody b40) declares none.  Generation
+        only.
+        """
+        chains = {"seq2": ["b8"],
+                  "bigbody": ["b20", "b24", "b28", "b32", "b36"]}
+        rets = {"seq2": "b12", "bigbody": "b40"}
+        seq2, err = _generate(self.tmp, SEQ2_SRC, "seq2")
+        self.assertIsNone(err, f"the seq2 fixture did not generate: {err}")
+        fixtures = {"seq2": seq2, "bigbody": self.proofs["bigbody"]}
+        for name, chain in chains.items():
+            with self.subTest(program=name):
+                text = _read(fixtures[name])
+                lemmas = _lemmas(text, name)
+                conts = [t for t in lemmas
+                         if re.fullmatch(rf"{name}_cont_\d+", t)]
+                cited = set()
+                for c in conts:
+                    for m in re.finditer(r"rw \[([^\]]*)\]", lemmas[c]):
+                        cited |= {n for n in re.findall(
+                            rf"({name}_b\d+_win_frame)", m.group(1))}
+                declared = {t for t in lemmas if t.endswith("_win_frame")}
+                self.assertEqual(
+                    declared, cited,
+                    f"{name}: declared window lemmas {sorted(declared)} are not "
+                    f"the ones the `_cont_` chain cites {sorted(cited)}")
+                self.assertEqual(
+                    declared, {f"{name}_{b}_win_frame" for b in chain},
+                    f"{name}: the guard chain's window lemmas are "
+                    f"{sorted(declared)}, not the measured chain {chain}")
+                self.assertNotIn(f"{name}_{rets[name]}_win_frame", text,
+                                 "the ret block declares a window lemma: it is "
+                                 "the window's reader, not a block that must "
+                                 "leave it alone")
+                for lemma in sorted(declared):
+                    body = lemmas[lemma]
+                    self.assertIn("(st : Arm64State)", body)
+                    self.assertLess(
+                        text.index(f"theorem {lemma} "),
+                        text.index(f"theorem {name}_cont_"),
+                        f"{lemma} is declared after the `_cont_` chain")
+                    self.assertEqual(
+                        body.count("mem_read_u64"), 2,
+                        f"{lemma} states more than the one cited window word")
+                    flat = " ".join(body.split())
+                    head, sep, tail = flat.partition(
+                        " = mem_read_u64 st.mem (st.sp")
+                    self.assertTrue(
+                        sep, f"{lemma} is not stated against the entry "
+                             f"state's memory")
+                    suffix = tail.split(").toNat", 1)[0]
+                    self.assertTrue(
+                        suffix == "" or suffix.startswith((" + ", " - ")),
+                        f"{lemma}: the entry address `{suffix}` is not an "
+                        f"`sp`-relative suffix")
+                    self.assertIn(
+                        f").sp{suffix}).toNat", head,
+                        f"{lemma}: the exit address is not the same "
+                        f"`sp` suffix as the entry address")
+
+    def test_the_frame_carries_are_named_not_inline_simps(self):
+        """The nested walk's frame carries cite a declared lemma; none inlines
+        the frame simp.
+
+        A frame carry is a `have hfr` (a cont arm's x30 fact) or `have
+        hfr_<bi>` (the ret block's), in a `_cont_` declaration.  The inline
+        `simp (disch := omega) [UInt64.toNat_sub, ...]` that proves it must not
+        appear in any `*_cont_*` declaration or in the universal theorem: the
+        frame fact is a declared lemma -- an `{S}_arm<k>_frame` for an arm
+        carry, the ret block's `{S}_b<bi>_win_frame` window lemmas for the ret
+        carry -- and each carry's proof must name one.  The lemma proofs that
+        STATE the frame facts keep their simp -- they are not checked here.
+        Generation only (seconds).
+        """
+        inline = "simp (disch := omega) [UInt64.toNat_sub, UInt64.toNat_add"
+        carry = re.compile(r"^(\s*)have hfr(?:_\w+)? :")
+        # The `seq2` fixture is the nested-walk class's own source.
+        cases = {"seq2": TestTheNestedMergeWalkTypechecks.SRC,
+                 "bigbody": PROGRAMS["bigbody"]}
+        tmp = tempfile.mkdtemp(prefix="bridge-carry-")
+        try:
+            for name, src in cases.items():
+                with self.subTest(program=name):
+                    proof, err = _generate(tmp, src, name)
+                    self.assertIsNone(err, f"{name}: generation raised {err}")
+                    text = _read(proof)
+                    declared = set(re.findall(
+                        rf"^theorem ({re.escape(name)}_b\d+_(?:arm\d+_frame|"
+                        rf"ret_frame|win_frame))\b", text, re.M))
+                    self.assertTrue(
+                        declared,
+                        f"{name}: no declared frame lemma "
+                        "(`_arm<k>_frame` / `_ret_frame`) to cite")
+                    decls = _declarations(text)
+                    checked = [(n, b) for n, b in decls
+                               if "_cont_" in n
+                               or n == f"{name}_compiles_correctly_universal"]
+                    self.assertTrue(
+                        any("_cont_" in n for n, _ in checked),
+                        f"{name}: no `_cont_` declaration was emitted")
+                    for dname, body in checked:
+                        self.assertNotIn(
+                            inline, body,
+                            f"{name}: `{dname}` inlines a frame simp; the "
+                            "frame carry must cite the named lemma")
+                        lines = body.split("\n")
+                        for i, line in enumerate(lines):
+                            m = carry.match(line)
+                            if not m:
+                                continue
+                            ind = len(m.group(1))
+                            proof_lines = []
+                            for nxt in lines[i + 1:]:
+                                if nxt.strip() and \
+                                        len(nxt) - len(nxt.lstrip()) <= ind:
+                                    break
+                                proof_lines.append(nxt)
+                            cited = set(re.findall(r"\b\w+", "\n".join(
+                                proof_lines))) & declared
+                            self.assertTrue(
+                                cited,
+                                f"{name}: `{dname}` has a frame carry "
+                                f"({line.strip()[:60]}) that cites no "
+                                "declared frame lemma")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
     def test_skey_is_in_the_bridge_simpset(self):
         for name, p in sorted(self.proofs.items()):

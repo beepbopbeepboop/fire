@@ -66,6 +66,17 @@ _PART23_P7 = ['test_gimple_runner.py']
 # 61 run sites.
 _PART8 = ['test_gimple.py']
 
+# GATE run-budget part23-part9: the last batch, and the five files it holds are
+# the ones a claimed lane had been sitting on. Five carried a wall-clock run
+# budget (`timeout=RUN_TIMEOUT[_S]`, 31 sites: 7, 3, 3, 2 and 16); before the
+# conversion `--check` exited 1 naming all 31. `tools/pydiff.py` is here too:
+# its two sites were already converted by the pydiff-ratchet lane, and this pin
+# is what keeps them converted. The sixth file of the batch is checked, not
+# merely assumed, for exactly that reason.
+_PART23_PART9 = ['test_formal_os.py', 'test_formal_optional.py',
+                 'test_formal_time.py', 'test_formal_receiver_position.py',
+                 'test_gimple_generator_runner.py', 'tools/pydiff.py']
+
 
 def earned_status(budget_check):
     """Run one check and return the exit status it earns: 1 if it recorded any
@@ -100,6 +111,83 @@ def _part12_2_status():
             status = 1
     if not status:
         print('PASS budget_regression_pin part12-part2')
+    return status
+
+
+def _named_timeout_param_status():
+    # The named-timeout-parameter census bug: a CPython
+    # reference run threaded through a helper as `timeout=<parameter>` was
+    # invisible to `--census --run-budget` / `--check`, which classified a
+    # site only by its budget NAME (`RUN_TIMEOUT_S` et al.). The parameter
+    # carries no category, so the classifier now also counts a
+    # `timeout=<enclosing-function-parameter>` on a call whose argv starts
+    # with `sys.executable` -- the shape of a CPython run of a test program.
+    # Resolving the parameter's default instead would re-blind the exact
+    # site that was found (`timeout=COMPILE_TIMEOUT_S` spent on a CPython
+    # run), so case 2 pins that the default does not decide it.
+    # The negative controls are the shapes that must NOT be newly flagged:
+    # a gcc compile threaded the same way (the argv is the compiler, not
+    # Python), a compiler invoked through Python under its named compile
+    # budget, a wait with no argv at all, and a module-constant budget on a
+    # compiler child (`tools/pydiff.py`'s ONE_TIMEOUT_S) -- only a PARAMETER
+    # is indeterminate; a named constant is a budget spelled at the site.
+    import ast
+    import exec_budget
+    cases = [
+        ('param on a sys.executable run',
+         'import subprocess, sys\n'
+         'def run_it(ep, timeout):\n'
+         '    return subprocess.run([sys.executable, ep], timeout=timeout)\n',
+         ['timeout']),
+        ('param defaulting to a compile budget, still a run',
+         'import subprocess, sys\n'
+         'def run_it(ep, timeout=COMPILE_TIMEOUT_S):\n'
+         '    return subprocess.run([sys.executable, ep], timeout=timeout)\n',
+         ['timeout']),
+        ('param on a tuple-argv sys.executable run',
+         'import subprocess, sys\n'
+         'def run_it(ep, timeout):\n'
+         '    return subprocess.run((sys.executable, ep), timeout=timeout)\n',
+         ['timeout']),
+        ('param of a lambda on a sys.executable run',
+         'import subprocess, sys\n'
+         'run_it = lambda ep, timeout: subprocess.run(\n'
+         '    [sys.executable, ep], timeout=timeout)\n',
+         ['timeout']),
+        ('param on a gcc compile',
+         'import subprocess\n'
+         'def build(timeout):\n'
+         '    return subprocess.run([find_gcc(), "-fgimple"], timeout=timeout)\n',
+         []),
+        ('named compile budget on a python-invoked compiler',
+         'import subprocess, sys\n'
+         'subprocess.run([sys.executable, FIRE], timeout=BUILD_TIMEOUT)\n',
+         []),
+        ('named run budget still counts',
+         'import subprocess\n'
+         'subprocess.run([exe], timeout=RUN_TIMEOUT_S)\n',
+         ['RUN_TIMEOUT_S']),
+        ('param on a wait with no argv',
+         'def wait(lock, timeout):\n'
+         '    return lock.acquire(timeout=timeout)\n',
+         []),
+        ('module-constant budget on a sys.executable compiler child',
+         'import subprocess, sys\n'
+         'def run_child(path):\n'
+         '    return subprocess.run([sys.executable, path],\n'
+         '                          timeout=ONE_TIMEOUT_S)\n',
+         []),
+    ]
+    status = 0
+    for label, source, want in cases:
+        got = [budget for _line, _call, budget
+               in exec_budget.run_budget_sites(ast.parse(source))]
+        if got != want:
+            print(f'FAIL  named-timeout-param [{label}]: '
+                  f'run_budget_sites budgets {got!r}, want {want!r}')
+            status = 1
+    if not status:
+        print('PASS budget_regression_pin named-timeout-param')
     return status
 
 
@@ -174,16 +262,19 @@ def main(budget_check=test_no_stale_per_child_budget_is_left_as_a_literal,
         status |= exec_budget_status(_PART23_3)
         status |= exec_budget_status(_PART23_4, 'part23-part4')
         status |= _part12_2_status()
+        status |= _named_timeout_param_status()
         status |= _run_bounded_status()
         status |= _sized_status()
         status |= exec_budget_status(_PART23_P7)
         status |= exec_budget_status(_PART8, 'test_gimple.py')
+        status |= exec_budget_status(_PART23_PART9, 'part23-part9')
     if status:
         print('FAIL budget_regression_pin')
         return 1
     print('PASS budget_regression_pin')
     print('PASS budget_regression_pin part23-part4')
     print('PASS budget_regression_pin part23-part7')
+    print('PASS budget_regression_pin part23-part9')
     print('PASS budget_regression_pin part8')
     return 0
 

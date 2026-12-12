@@ -6290,16 +6290,31 @@ def _eval_const_int_fold(gen, node):
     return ginf._eval_const_int(gen, node)
 
 
+def _const_int_fold_flagged(gen, node) -> list:
+    """`_eval_const_int_fold` as `[ok, value]` (see `ginf._eval_const_int_flagged`)."""
+    _prop = getattr(gen, '_comptime_propagated', None)
+    if _prop is not None:
+        for _nm in gimple_exprtypes._used_idents_deep(node):
+            if _as_str(_nm) in _prop:
+                return [0, 0]
+    return ginf._eval_const_int_flagged(gen, node)
+
+
 def _const_int_fold_text(gen, node) -> str:
     """The decimal text of `node` folded to an int64 constant, or '' when it is not one.
 
     The text, not the number, is what callers test: the fold answers "not a constant" with None,
     and the self-hosted binary hands that back as a boxed None for which `is not None` and
     `isinstance(_, int)` are both true, so a caller formatted it as the literal `NoneLL`
-    (`return x + 1` compiled to `return None`)."""
-    _v = _eval_const_int_fold(gen, node)
-    if _v is None or isinstance(_v, bool):
+    (`return x + 1` compiled to `return None`).
+
+    The answer comes from `_const_int_fold_flagged`'s `ok` flag, never from `value is None`:
+    compiled, a folded 0 and a declined fold are the same word, so the old test refused every
+    fold that came out ZERO (`0 * -5`, `-(2 ** 63) % -1`)."""
+    _fr = _const_int_fold_flagged(gen, node)
+    if _fr[0] == 0:
         return ''
+    _v: int = _fr[1]
     _t = f"{_v}"
     _digits = _t[1:] if _t.startswith('-') else _t
     if _digits == '' or not _digits.isdigit():

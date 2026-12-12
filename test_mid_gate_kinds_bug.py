@@ -13,7 +13,7 @@ import sys
 import tempfile
 
 from exec_budget import (COMPILE_TIMEOUT_S, BudgetExceeded, run_captured,
-                         wall_timeout_lines)
+                         wall_run_lines)
 
 HERE = os.path.dirname(os.path.abspath(__file__))  # repo root
 RUNTIME = os.path.join(HERE, 'runtime')
@@ -80,11 +80,9 @@ def check_every_run_is_cpu_bounded() -> bool:
     No child run in this file may carry a wall `timeout=`: every run goes
     through `run_captured` and is bounded by CPU time. Compiles keep their
     compile budget (`COMPILE_TIMEOUT_S`). The AST walk is shared with the other
-    pins (`exec_budget.wall_timeout_lines`).
+    pins (`exec_budget.wall_run_lines`).
     """
-    import ast
-    with open(os.path.abspath(__file__)) as f:
-        wall = wall_timeout_lines(ast.parse(f.read()))
+    wall = wall_run_lines(__file__)
     if wall:
         print(f"FAIL every run is CPU-bounded: wall timeout= at line(s) {wall}")
         return False

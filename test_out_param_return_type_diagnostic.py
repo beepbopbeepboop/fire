@@ -411,7 +411,11 @@ class ParityBuildFailureIsClassifiedByLayer(unittest.TestCase):
         # The control: the classification must not relabel every failure. A
         # source the other backend BUILDS is a backend-specific failure and
         # keeps the original message; the build failure here is synthetic, but
-        # the second build is real.
+        # the second build is real. That real build is why this case reddened at
+        # the 6ecdfabe gate: the x86_64 `fire_runtime.c` did not compile there
+        # at all (`__fp16` in parameter position, fixed in dbf65dd72), so the
+        # "both backends refused" sentence was the runtime's red and not this
+        # classification going wrong.
         import test_formal_x86_64_parity as parity
         with tempfile.TemporaryDirectory() as tmpdir:
             src = self._write(tmpdir, 'good',
