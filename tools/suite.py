@@ -672,7 +672,13 @@ MEASURED_PEAK_GB = {
     # Lean. It was in `test_suite.py`'s UNREGISTERED under the reason for the
     # per-construct suites that build and run for MINUTES, which is not a
     # measurement of this file.
-    'formal-bracketed-method-field-set': (0.05, 'measured'),  # 3.7 s, 26 rows
+    # Peak re-measured 2026-12-11 to 0.2 GB under memslot (27/27 PASS;
+    # memcap tree total, the same instrument/reading the wall-budget round
+    # recorded for this file) — this row does NOT take its run from
+    # MEASURED_RUN above, whose "rows outside that run keep their earlier
+    # provenance" covers it. 0.05 was the registration-day `/usr/bin/time -l`
+    # reading at the top of this comment.
+    'formal-bracketed-method-field-set': (0.2, 'measured'),  # 27 cases
     # …and `formal-reproducible`, measured on the day it was registered under
     # `python3 tools/memslot.py --gb 8 -- python3 test_formal_reproducible.py`:
     # 3.9 s, `PASS=7 FAIL=0`, memcap `peak 0.1 GB`. Twelve formal builds across
@@ -4333,13 +4339,22 @@ test('formal-read-before-store', [PY, 'test_formal_read_before_store.py'],
 # with and without eight padding functions, asserting every per-struct ask COUNT
 # is unchanged, so a derivation that started being asked per function again
 # fails rather than merely getting slower.
+# `RUNTIME_SRC`/`RUNTIME_HDR` are in the key because the last two rows build a
+# FORMAL image, and a formal image links a per-arch `fire_runtime.o` compiled
+# from them (`formal/link.py`'s `get_runtime_object_path`): the x86_64 rows
+# were red at the 6ecdfabe gate because the runtime could not compile for
+# x86_64 at all (`mojo_half_to_bits(__fp16)`), fixed on master by dbf65dd72's
+# `mojo_fp16_param_t` alias — an edit under `runtime/` that broke it again
+# must re-run this job rather than replay a recorded PASS. Re-enabled
+# 2026-12-11 (ADAPT of work/fix-proof-fix-gate-formal-bracketed-method-field-set:
+# the branch's own runtime guard is superseded by dbf65dd72; this job's
+# re-enable and cache key are the parts still wanted).
 test('formal-bracketed-method-field-set',
      [PY, 'test_formal_bracketed_method_field_set.py'], mem='tiny',
      deps=['preflight'],
      extra=['test_formal_bracketed_method_field_set.py', 'formal/model',
-            'formal/build.py'] + FORMAL_BUILD_INPUTS,
-     desc='a struct\'s field set, and the one store census it is derived from',
-     disabled='bugs/gate-formal-bracketed-method-field-set.md')
+            'formal/build.py', RUNTIME_SRC, RUNTIME_HDR] + FORMAL_BUILD_INPUTS,
+     desc='a struct\'s field set, and the one store census it is derived from')
 # Every case is DIFFERENTIAL and each `this` case has a `self` twin that has
 # to compute the same thing, which is what stops the file from passing for the
 # wrong reason (a build that stopped taking ANY receiver would satisfy "the
