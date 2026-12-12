@@ -34,6 +34,7 @@ import mojo.middle.coro as _coro
 import mojo.middle.types as gimple_ctypes
 from mojo.middle.module_parse import parse_module_file, parse_module_source
 from mojo.tsolve.summarize import ModuleFile
+from mojo.tsolve.sty import _str_eq
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
 # NOT `from mojo.middle.module_shared import module_qualifier` here:
@@ -336,9 +337,14 @@ def _signature_ctypes(gen, params, node, self_struct=None, sentinel='...') -> li
                 _msig_ct = _inferred_param_entry(
                     gen, f"{_as_str(self_struct)}_{_as_str(node.name)}", pn)
             if _msig_ct:
-                out.append(_msig_ct)
+                # S4: this table answer bypasses `_param_ctype`, so the solver is asked here too.
+                out.append(_solver_param_adoption(gen, pn, node, _msig_ct, _as_str(self_struct)))
             else:
+                # S4: name the class of a method for `_solver_param_adoption` (the solver keys a
+                # method `Cls.m`; `_current_struct_name` is only set while a body is emitted).
+                gen._tsolve_param_struct = _as_str(self_struct)
                 out.append(gen._param_ctype(pn, pt, node))
+                gen._tsolve_param_struct = ''
     return out
 
 
@@ -747,6 +753,86 @@ def _default_literal_param_ctype(ctype, pname: str, ptype, defaults) -> str:
     return ctype
 
 
+def _tsolve_params_enabled() -> bool:
+    """FIRE_TSOLVE_PARAMS=1 turns on S4, the solver's answer for an unannotated parameter."""
+    return _str_eq(_as_str(os.environ.get('FIRE_TSOLVE_PARAMS', '')), '1')
+
+
+def _solver_param_key(gen, path: str, node, struct_name: str = '') -> str:
+    """The solver's key for `node` in module `path`: `Cls.m` for a method being compiled
+    (`_current_struct_name`), else the bare name of a free function; '' when the closure does
+    not define it. Both are checked, so a free function compiled while a struct name is still
+    set answers by its own key."""
+    sol = gen._tsolve
+    name = _as_str(node.name)
+    sname = ''
+    if struct_name:
+        sname = _as_str(struct_name)
+    elif getattr(gen, '_tsolve_param_struct', ''):
+        sname = _as_str(gen._tsolve_param_struct)
+    elif getattr(gen, '_current_struct_name', ''):
+        sname = _as_str(gen._current_struct_name)
+    if sname and sol.knows(path, sname + '.' + name):
+        return sname + '.' + name
+    if sol.knows(path, name):
+        return name
+    return ''
+
+
+def _solver_param_adoption(gen, pname: str, node, measured: str, struct_name: str = '') -> str:
+    """The S4 decision for one unannotated parameter: the solver's ctype when it REFINES the
+    backend's boxed word `measured` (`int64_t`) into a pointer, `_Bool` or `double`, else
+    `measured`. Off unless FIRE_TSOLVE_PARAMS=1 and a solver exists (link mode / do_imports).
+
+    The solver answers by `(definer path, key)`. The definer's own compile reads the path from
+    `_current_filename`; an importer's snapshot of the definer's signature
+    (`_home_signature_ctypes`) sets `_tsolve_param_path` to the definer's file, because the
+    importer's node is a re-parse and the importer's `_current_filename` is not the definer's.
+    The parameter must sit at the same index under the same name in the solver's summary and in
+    `node`, or the solver is not talking about this function and `measured` stands.
+    `struct_name` is the class of a method when the caller knows it (`_signature_ctypes`'
+    `self_struct`); otherwise `_current_struct_name` stands in. One ledger
+    line per parameter (`adopted <key>#<i> solver=<ctype>`)."""
+    if not _tsolve_params_enabled():
+        return measured
+    sol = getattr(gen, '_tsolve', None)
+    if not sol or not _str_eq(measured, 'int64_t'):
+        return measured
+    where = ''
+    if getattr(gen, '_tsolve_param_path', ''):
+        where = _as_str(gen._tsolve_param_path)
+    elif getattr(gen, '_current_filename', ''):
+        where = _as_str(gen._current_filename)
+    if not where:
+        return measured
+    apath = os.path.abspath(where)
+    key = _solver_param_key(gen, apath, node, struct_name)
+    if not key:
+        return measured
+    names = sol.param_names(apath, key)
+    plist = _as_list(getattr(node, 'params', None) or [])
+    if len(names) != len(plist):
+        return measured
+    idx = -1
+    for i in range(len(plist)):
+        if _str_eq(_as_str(plist[i][0]), pname):
+            idx = i
+            break
+    if idx < 0 or not _str_eq(_as_str(names[idx]), pname):
+        return measured
+    solver = _as_str(sol.param_ctype(gen, apath, key, idx))
+    if not solver or _str_eq(solver, measured):
+        return measured
+    if not (gimple_ctypes.TypeLattice.is_bool(solver) or gimple_ctypes.TypeLattice.ends_in_star(solver)
+            or _str_eq(solver, 'double')):
+        return measured
+    _lk = 'adopted-param:' + apath + ':' + key + '#' + str(idx)
+    if _lk not in gen._tsolve_logged:
+        gen._tsolve_logged[_lk] = True
+        gen._tsolve_ledger.append('adopted ' + key + '#' + str(idx) + ' solver=' + solver + ' measured=' + measured)
+    return solver
+
+
 def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
                  is_self: bool = False) -> str:
     """Resolve parameter C type, applying argument convention qualifiers."""
@@ -845,6 +931,12 @@ def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
         # None). Box it the same generic way every other
         # no-runtime-representation type already is throughout this file.
         ctype = 'int64_t'
+    # S4 (bugs/hard/GIR_type_solver.md), behind FIRE_TSOLVE_PARAMS=1 (default off): an
+    # UNANNOTATED parameter the backend boxed to the word takes the solver's pointer/_Bool/double.
+    # Deliberately BEFORE the two late overrides below (the augmented-assignment rebinding and
+    # the mixed-kind box): those box to `int64_t` on purpose and must still win.
+    if _ann_absent(ptype):
+        ctype = _solver_param_adoption(gen, pname, node, ctype)
     # A body that REBINDS the parameter with an augmented assignment
     # (`x /= 2`, `x += 0.5`) changes the value's kind, and the parameter is
     # one C variable for its whole life, so the SLOT must take that kind.
@@ -2757,7 +2849,11 @@ def _home_signature_ctypes(gen, module: str, fs) -> list:
     (the tag spelling of the definer's `Name *`; `overload_suffix_for` hashes
     them alike, and an importer has no `Name` typedef to spell).
     """
+    # S4: the solver answers by the DEFINER's file, so name it while the importer resolves the
+    # definer's own FunctionDef (see `_solver_param_adoption`).
+    gen._tsolve_param_path = _as_str(gen._parsed_import(module)[0] or '')
     pts = gen._signature_ctypes(fs.params, fs)
+    gen._tsolve_param_path = ''
     return _upgrade_home_struct_params(gen, module, fs.params, pts)
 
 
