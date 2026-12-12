@@ -23,5 +23,8 @@ There are about 40 such files; `grep -rln` for those three names finds them.
 
 `test -z "$(grep -rln 'wall_timeout_lines(ast.parse' --include=*.py . | grep -v -e '^./exec_budget.py$' -e '^./.tmp/')"`
 exits 0 (no file other than the helper walks its own source for a wall timeout).
-Do NOT use `test_budget_regression_pin.py` as the test: it exits 0 even when the budget
-checks fail (`bugs/TEST_budget_regression_pin_passes_over_failures.md`).
+Do NOT use `test_budget_regression_pin.py` as the test to prove this: it runs the whole
+budget census, so an unrelated census red fails it too. (It now exits non-zero on a
+red census, as `test_budget_regression_pin_selftest.py` pins; before the
+bug-test-budget-regression-pin-passes-ov fix it printed PASS and exited 0 on a red
+census.)
