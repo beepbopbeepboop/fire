@@ -1,8 +1,9 @@
 # FORMAL: the cont arm and ret block carries cite named lemmas, not inline simps (part 2 of 3 of the frame-carry replan)
 
 Part 2 of 3 of the replan of `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3.md`
-(replanned 2026-12-11). Depends on `bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3-part1.md`
-(the `{S}_arm<k>_frame` lemmas this part cites). Part 3 follows in `-part3.md`.
+(replanned 2026-12-11). Depends on part 1 (landed 2026-12-11: the `{S}_arm<k>_frame` lemmas this part cites,
+`formal/arm64_proof_gen.py::_arm_frame_term` / `_gen_arm_frame_lemma`, pinned by
+`TestBridgeSimpset.test_every_cont_arm_declares_an_arm_frame_lemma`). Part 3 follows in `-part3.md`.
 
 ## Goal
 
