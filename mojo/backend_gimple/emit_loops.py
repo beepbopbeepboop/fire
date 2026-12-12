@@ -2280,8 +2280,8 @@ def _gen_for_zip(gen, node):
 
 def _gen_for_enumerate_str(gen, node, s_val: str, start_val: str | None) -> None:
     """`for i, c in enumerate(s)` where `s` is a plain `char *` string —
-    iterate characters via mojo_strlen/_mojo_at_char (mirrors _gen_for_cstr),
-    NOT the list accessors _gen_for_enumerate otherwise uses (which
+    iterate characters by codepoint, bounded by mojo_str_codepoint_len and read
+    with mojo_char_at_str_cp (mirrors _gen_for_cstr), NOT the list accessors _gen_for_enumerate otherwise uses (which
     reinterpret the char* as a MojoList* and segfault). Value slot is `char`."""
     target = node.target
     if isinstance(target, str) and target.startswith('(') and target.endswith(')'):
@@ -2310,7 +2310,7 @@ def _gen_for_enumerate_str(gen, node, s_val: str, start_val: str | None) -> None
     cidx_var = gen._cname(idx_var)
     cval_var = gen._cname(val_var)
 
-    len_t = gen._rt_call('int64_t', 'mojo_strlen', [s_val])
+    len_t = gen._rt_call('int64_t', 'mojo_str_codepoint_len', [s_val])
     idx_t = gen._new_temp('int64_t')
     gen._cast_into(idx_t, 'int64_t', '0')
 
@@ -2322,15 +2322,13 @@ def _gen_for_enumerate_str(gen, node, s_val: str, start_val: str | None) -> None
         gen._copy(f"{cidx_var}", disp_idx)
     else:
         gen._copy(f"{cidx_var}", idx_t)
-    # `mojo_char_at_str(s, i)` rather than a `char`-taking helper: gimple
+    # `mojo_char_at_str_cp(s, i)` rather than a `char`-taking helper: gimple
     # rejects a `char` argument outright, so `mojo_char_to_str(s[i])` is not
-    # available — see _gen_for_cstr for the whole of it. It shares
-    # mojo_char_to_str's immortal table, where the `mojo_cstr_slice` this
-    # replaced allocated one string per character and freed none of them. The
-    # `_mojo_at_char` helper this used to ask for is not requested any more:
-    # nothing here needs a pointer INTO the string, and asking for it emitted
-    # a `static` definition no call site used.
-    gen._rt_into(cval_var, 'mojo_char_at_str', [s_val, idx_t])
+    # available — see _gen_for_cstr for the whole of it. Codepoint-indexed, to
+    # match the codepoint bound above. The `_mojo_at_char` helper this used to
+    # ask for is not requested any more: nothing here needs a pointer INTO the
+    # string, and asking for it emitted a `static` definition no call site used.
+    gen._rt_into(cval_var, 'mojo_char_at_str_cp', [s_val, idx_t])
     if star_src:
         # Iterating a `str` yields 1-char STRINGS, so the starred list's
         # element type is `char *` (see the declaration above). Mirrors
@@ -3422,8 +3420,8 @@ def _gen_for_cstr(gen, var: str, it_val: str, body: list):
     f/t-string in a self-hosted-compiled dump was computed against the
     literal's real (longer) length instead of the short placeholder's,
     permanently diverging from the interpreted stage1 dump's columns.
-    Mirrors _gen_for_str's identical index-loop shape, just over
-    mojo_strlen/_mojo_at_char instead of mojo_str_len/mojo_str_char_at.
+    Mirrors _gen_for_str's identical index-loop shape: codepoint bound
+    (mojo_str_codepoint_len) and codepoint element (mojo_char_at_str_cp).
     """
     # The target is a ONE-CHARACTER STRING, not a character code. Python
     # iterates a str into strs, so `for c in s` binds `c` to `'a'`, and
@@ -3440,7 +3438,11 @@ def _gen_for_cstr(gen, var: str, it_val: str, body: list):
     # target against 1-char STRING literals and so could never match a
     # code.
     gen._declare_var(var, 'char *', force=(not gimple_ctypes.TypeLattice.is_cstr(gimple_ctypes._var_of(gen, var, 'char *'))))
-    len_t = gen._rt_call('int64_t', 'mojo_strlen', [it_val])
+    # The bound is the CODEPOINT count, the same unit `mojo_char_at_str_cp`
+    # indexes in. `mojo_strlen` is a byte count: on any multi-byte character
+    # (`é`, or the NUL's C0 80 pair) it ran the loop past the last character
+    # and bound `''` as a phantom element (GIR self-host worklist part 5 part 2).
+    len_t = gen._rt_call('int64_t', 'mojo_str_codepoint_len', [it_val])
     idx_t = gen._new_temp('int64_t')
     gen._cast_into(idx_t, 'int64_t', '0')
 
