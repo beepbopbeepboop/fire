@@ -13,7 +13,8 @@ Two halves:
      requires every `kw_name = ...` assignment inside it to be `ggc._ggc_as_str(...)` and to come
      before the first `'file'` comparison. Also requires the corpus program
      `funcs/42_print_file_stderr.py` to be registered in `tools/pydiff_ok.txt` (the program itself
-     lands with part 1: bugs/GIR_selfhost_worklist-part7-part2-part1.md).
+     landed with part 1: `tools/pydiff_corpus/funcs/42_print_file_stderr.py` and its
+     `tools/pydiff_ok.txt` line).
   2. Self-hosted probe (needs the built binary): with `SELFHOST_OUT=<dir>`, runs
      `tools/selfhost_probe.py probe <dir>` on funcs/42 and requires verdict `identical`. With
      `SELFHOST_OUT` unset the probe half FAILS, naming the variable: an unset variable must not
