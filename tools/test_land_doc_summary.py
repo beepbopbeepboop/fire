@@ -140,5 +140,38 @@ class LandDocSummarySanitized(unittest.TestCase):
             self.assertEqual([r for r, *_ in bare], [], "bare regressions: %r" % (bare,))
 
 
+class LandDocJudgesExistenceOnMaster(unittest.TestCase):
+    """The citation is judged against the tree the doc is COMMITTED to (control.MAIN, master), not
+    the tree the integrator runs in (dangling_doc_refs.ROOT, the integ worktree). The integ tree is
+    reset to master only at its own pace, so it can still hold a doc that master deleted minutes
+    earlier. 2026-12-11: the litera-2 land doc was deleted on master at 14:57 by its own land commit
+    (c55dd0ace); the integ tree still had it at 15:28, so sanitize left the citation alone in the
+    litera-3 land doc, which then landed on master and red the doc-refs ratchet (the
+    `doc-refs-ratchet-regress` job). The sanitize must answer for master."""
+
+    def test_citation_of_doc_deleted_on_master_is_rewritten_even_if_integ_still_has_it(self):
+        with tempfile.TemporaryDirectory() as master, tempfile.TemporaryDirectory() as integ:
+            # master: the GONE doc is absent, as it is after its deleting land commit
+            os.makedirs(os.path.join(master, "bugs"))
+            open(os.path.join(master, "bugs", "OPEN_doc" + ".md"), "w").write("# open\n")
+            open(os.path.join(master, "NOTE_keep" + ".md"), "w").write("# note\n")
+            # integ: a stale tree that still carries the GONE doc under its prefixed name
+            os.makedirs(os.path.join(integ, "bugs"))
+            open(os.path.join(integ, "bugs", "GONE_doc_2026_11_17" + ".md"), "w").write("# stale\n")
+            open(os.path.join(integ, "bugs", "OPEN_doc" + ".md"), "w").write("# open\n")
+            open(os.path.join(integ, "NOTE_keep" + ".md"), "w").write("# note\n")
+            with mock.patch.object(C, "MAIN", master), mock.patch.object(DDR, "ROOT", integ), \
+                 mock.patch.object(I, "commit_doc"), \
+                 mock.patch.object(I, "branch_age", return_value="stub"):
+                p = I.land_doc("bug-x", {"branch": "work/bug-x", "summary": _summary(),
+                                         "claims": ["bug:X"]}, "conflicts with master")
+            body = open(p).read()
+            self.assertNotIn(GONE_PREFIXED, body,
+                             "the citation of a doc master has deleted survived because the "
+                             "integ tree still had it")
+            self.assertIn("GONE_doc_2026_11_17 (deleted)", body)
+            self.assertIn(LIVE_PREFIXED, body)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -553,7 +553,7 @@ def land_doc(name, t, reason, detail=""):
     # LAND doc's 0 ratchet ceiling makes doc-refs red on arrival. A citation that resolves is
     # left alone, so a conflicting file that still exists keeps its path.
     import dangling_doc_refs as DDR  # lazy: see the summary sanitize below
-    entry = "- %s: %s (%s)%s\n" % (stamp, reason, branch_age(t), ("\n  " + DDR.sanitize_text(detail.strip()).replace("\n", "\n  ")) if detail.strip() else "")
+    entry = "- %s: %s (%s)%s\n" % (stamp, reason, branch_age(t), ("\n  " + DDR.sanitize_text(detail.strip(), root=C.MAIN).replace("\n", "\n  ")) if detail.strip() else "")
     if os.path.exists(p):
         with open(p) as f:
             body = f.read()
@@ -567,7 +567,7 @@ def land_doc(name, t, reason, detail=""):
         # from the doc's first commit (a brand-new file has a 0 ceiling in the doc-refs ratchet). Sanitize it:
         # a citation of a doc this tree no longer has becomes the bare stem plus "(deleted)", in both ratchet
         # classes, and a citation that resolves is left alone.
-        summary = DDR.sanitize_text((t.get("summary") or "")[:300])
+        summary = DDR.sanitize_text((t.get("summary") or "")[:300], root=C.MAIN)
         claims = ", ".join(t.get("claims") or []) or "(none)"
         with open(p, "w") as f:
             f.write(
