@@ -22508,28 +22508,6 @@ def gen_module_impl(self, stmts: list):
                     if _as_str(_sms_old.get('overload_id', '')) != _oid:
                         _sms_keep.append(_sms_old)
                 _sms_list[:] = _sms_keep
-                # `ref[self.<field>]` return accessors (Node.next/prev):
-                # the parser strips the `ref[...]` prefix from
-                # `return_type`/`ret_ann` (only `return_origin` survives,
-                # holding just "self"), so the referenced field is only
-                # recoverable from the body: a ref-returning method whose
-                # single top-level return is `return self.<field>`.
-                # Recorded here so an assignment through the accessor
-                # (`addr[].next() = x`, emit_stmts' CallExpr-target arm)
-                # can find the field the store belongs to.
-                _ref_field = ''
-                if _as_str(getattr(m, 'return_origin', '') or ''):
-                    _ret_count = 0
-                    for _rst in (m.body or []):
-                        if isinstance(_rst, ReturnStmt):
-                            _ret_count += 1
-                            _rv = _rst.value
-                            if (isinstance(_rv, MemberExpr)
-                                    and isinstance(_rv.obj, IdentExpr)
-                                    and _as_str(_rv.obj.name) == 'self'):
-                                _ref_field = _as_str(_rv.member)
-                    if _ret_count != 1:
-                        _ref_field = ''
                 _sms_list.append({
                     'overload_id': _oid,
                     'param_names': _rp_names,
@@ -22539,7 +22517,6 @@ def gen_module_impl(self, stmts: list):
                     'max_arity': max_arity,
                     'ret_type': _ret_type,
                     'ret_ann': m.return_type,
-                    'ref_field': _ref_field,
                     'self_owned': _pconv.get('self') == 'owned',
                     'has_varargs': _star_idx >= 0,
                     'pre_star_count': _star_idx if _star_idx >= 0 else None,

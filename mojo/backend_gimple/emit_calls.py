@@ -4729,29 +4729,6 @@ def _lc_pointer_ctor_to_kwarg(gen, node: gimple_ctypes.CallExpr) -> tuple[str, s
             _pe = gmp._pointer_element_address(gen, _to_expr, _ot_e, _ov_e)
             if _pe is not None:
                 return _pe[0], _pe[1]
-        # `Pointer(to=addr[].value)` / `Pointer(to=recv.field)`: the
-        # `to=` argument designates a FIELD lvalue through a struct
-        # pointer, so its address is `&recv->field` (recv lowered once,
-        # to the pointee pointer `-- _mojo_at_<T>` for the `[]` deref).
-        # The generic arm below loaded the field VALUE into a temp and
-        # then, finding no addressable local, answered the honest NULL:
-        # LinkedList.append's `Pointer(to=addr[].value)` + `unsafe_write`
-        # wrote the element through address 0 (measured: `_t9 = (int64_t
-        # *)0; *_t10 = value`). Declines unless the receiver lowers to a
-        # known struct pointer carrying the named field.
-        if isinstance(_to_expr, gimple_ctypes.MemberExpr):
-            _ot_e, _ov_e = gen.lower_expr(_to_expr.obj)
-            _sn_e = (gimple_exprtypes._struct_name_of(_ot_e)
-                     if isinstance(_ot_e, str)
-                     and gimple_ctypes.TypeLattice.ends_in_star(_ot_e)
-                     else '')
-            _ft_e = (gen.struct_field_types.get(_sn_e, {}).get(
-                        _as_str(_to_expr.member)) if _sn_e else None)
-            if _ft_e:
-                _ptr_e = f'{_ft_e} *'
-                return _ptr_e, gen._new_val(
-                    _ptr_e,
-                    f'&{_ov_e}->{gimple_ctypes._safe_field(_as_str(_to_expr.member))}')
         # A name this closure CAPTURES BY VALUE lives in its environment, not in a C
         # local of this function: its address is the address of the env field. The
         # bare name here is `&base` with no `base` in scope (a nested def's
@@ -5989,6 +5966,53 @@ def _lc_repr_arm(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # is released behind that read.
     ginf.free_fresh_read_operand(gen, node.args[0], rat, rav)
     return 'char *', rtext
+
+
+def _lc_type_arm(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
+    """The type(x) call arm: a kind the compiler knows exactly asks for
+    that kind's registered handle; any other word's kind is a runtime fact
+    `mojo_type_of` answers.
+
+    One arm of `_lower_call`, which tests the condition and calls this."""
+    _, av = gen.lower_expr(node.args[0])
+    # Read the struct's real leading __mojo_type_id field (see
+    # mojo_read_type_tag_safe) instead of mojo_type()'s always-0 stub —
+    # `type(node).__name__` needs it to dispatch (see the __name__
+    # member-expr handling above). int64_t return (mojo_read_type_tag_
+    # safe's own type); the old 'int' boxed the 64-bit tag into a 32-bit
+    # temp, a hard gcc "invalid conversion in gimple call" error.
+    av64 = gen._cast('int64_t', f"{av}")
+    # The answer is a WORD of builtin kind's type: a registered type
+    # handle, one per kind (the `type()` half of the runtime-kinded
+    # len/type bug -- the tag this arm used to answer printed `0` for
+    # every non-struct value, where CPython prints `<class 'int'>`). A
+    # kind the compiler knows EXACTLY -- a literal shape, a C type that
+    # names one Python type (`_type_obj_static_name`), a recorded bool --
+    # asks for that kind's handle directly. Everything else (the shared
+    # loop variable of an untyped `for`, a parameter, a call result) is
+    # a word whose kind is a runtime fact, and `mojo_type_of` answers
+    # it by the word's own kind: a run-time class's metaclass, an
+    # instance's class, a builtin handle, else the struct tag
+    # `type(node).__name__` dispatches on.
+    _stn = ('bool'
+            if gimple_exprtypes.is_python_bool_expr(gen, node.args[0])
+            else gex._type_obj_static_name(gen, node.args[0]))
+    if _stn:
+        # `_rt_call` takes argument TEXT, and a `_slit_` pool name is not
+        # a legal GIMPLE operand — load it into a `char *` temp first
+        # (the same spelling `_type_obj_compare_runtime` uses for the
+        # builtin's name).
+        _lit = gen._new_val('char *', gen._intern_string(_stn))
+        _th = gen._rt_call('int64_t', 'mojo_builtin_type_handle', [f"{_lit}"])
+        gen._type_tag_words[_as_str(_th)] = av64
+        return 'int64_t', _th
+    _tn = gen._call_expr('int64_t', 'mojo_type_of', [('int64_t', av64)])
+    # `type(x).__name__` and `type(x) == T` read the WORD behind the
+    # answer, not the answer itself — a tag or a handle cannot tell a
+    # string word from an integer one, the word can, so carry it across
+    # (see `_lme_name_member`'s tag path and `_type_obj_compare_runtime`).
+    gen._type_tag_words[_as_str(_tn)] = av64
+    return 'int64_t', _tn
 
 
 def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
@@ -7705,45 +7729,7 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
             'a module-level `Name = namedtuple("Name", [literal fields])` '
             '(bug:COMPILE_FAIL_collections___init__)')
     if fname_raw == 'type'    and len(node.args) == 1:
-        _, av = gen.lower_expr(node.args[0])
-        # Read the struct's real leading __mojo_type_id field (see
-        # mojo_read_type_tag_safe) instead of mojo_type()'s always-0 stub —
-        # `type(node).__name__` needs it to dispatch (see the __name__
-        # member-expr handling above). int64_t return (mojo_read_type_tag_
-        # safe's own type); the old 'int' boxed the 64-bit tag into a 32-bit
-        # temp, a hard gcc "invalid conversion in gimple call" error.
-        av64 = gen._cast('int64_t', f"{av}")
-        # The answer is a WORD of builtin kind's type: a registered type
-        # handle, one per kind (the `type()` half of the runtime-kinded
-        # len/type bug -- the tag this arm used to answer printed `0` for
-        # every non-struct value, where CPython prints `<class 'int'>`). A
-        # kind the compiler knows EXACTLY -- a literal shape, a C type that
-        # names one Python type (`_type_obj_static_name`), a recorded bool --
-        # asks for that kind's handle directly. Everything else (the shared
-        # loop variable of an untyped `for`, a parameter, a call result) is
-        # a word whose kind is a runtime fact, and `mojo_type_of` answers
-        # it by the word's own kind: a run-time class's metaclass, an
-        # instance's class, a builtin handle, else the struct tag
-        # `type(node).__name__` dispatches on.
-        _stn = ('bool'
-                if gimple_exprtypes.is_python_bool_expr(gen, node.args[0])
-                else gex._type_obj_static_name(gen, node.args[0]))
-        if _stn:
-            # `_rt_call` takes argument TEXT, and a `_slit_` pool name is not
-            # a legal GIMPLE operand — load it into a `char *` temp first
-            # (the same spelling `_type_obj_compare_runtime` uses for the
-            # builtin's name).
-            _lit = gen._new_val('char *', gen._intern_string(_stn))
-            _th = gen._rt_call('int64_t', 'mojo_builtin_type_handle', [f"{_lit}"])
-            gen._type_tag_words[_as_str(_th)] = av64
-            return 'int64_t', _th
-        _tn = gen._call_expr('int64_t', 'mojo_type_of', [('int64_t', av64)])
-        # `type(x).__name__` and `type(x) == T` read the WORD behind the
-        # answer, not the answer itself — a tag or a handle cannot tell a
-        # string word from an integer one, the word can, so carry it across
-        # (see `_lme_name_member`'s tag path and `_type_obj_compare_runtime`).
-        gen._type_tag_words[_as_str(_tn)] = av64
-        return 'int64_t', _tn
+        return _lc_type_arm(gen, node)
     if fname_raw == 'setattr' and len(node.args) >= 3:
         pairs = [gen.lower_expr(a) for a in node.args[:3]]
         return gen._void_call('_mojo_dispatch_setattr', pairs)
@@ -17857,17 +17843,6 @@ def _lower_varargs_pack(gen, pack_args: list) -> tuple:
             gen._void_call('mojo_list_append_word', [('MojoList *', lst),
                                                      ('int64_t', _nw)])
             gen._word_mark_slot_kinds(lst)
-            continue
-        if (gimple_ctypes.TypeLattice.is_double(atype)
-                or gimple_ctypes.TypeLattice.is_c_float(atype)):
-            # A float element packed as an int64 word truncates (1.5 -> 1,
-            # measured: LinkedList[Float64](1.5) hashed as the lane 1).
-            # The slot holds the double's bit pattern
-            # (`mojo_list_append_double`/`mojo_list_get_double`); a float32
-            # widens exactly and the consumer's double->float coercion
-            # narrows it back.
-            _dv = gen._coerce_to_type(atype, 'double', aval)
-            gen._rt_void('mojo_list_append_double', [lst, f"{_dv}"])
             continue
         aval = gen._coerce_to_type(atype, 'int64_t', aval)
         gen._rt_void('mojo_list_append_int', [lst, f"{aval}"])

@@ -3774,27 +3774,13 @@ _PTR_FIELD_HEAD_RE = re.compile(
 
 def _comptime_alias_values(work, mm, module_src, base, targs, concrete):
     """The value of every `comptime <alias> = <Base>[...]` type alias of the
-    spliced struct `concrete` (`base` at `targs`): `(aliases, paired,
-    erased_ptr)` where `aliases` maps alias name -> the text its
-    `Self.<alias>` mentions become, `paired` lists `(alias, ('struct',
-    name, args))` for the instantiations it names, and `erased_ptr` names
-    the aliases whose value is a mangled pointee struct because the alias
-    was an erased-word `Optional[Pointer[...]]` / `Pointer[...]` (see the
-    `_NEVER_MATERIALIZED_STRUCTS` branch). A zero-argument CALL of such an
-    alias (`Self._PointerType()`) is the empty optional -- a NULL pointer
-    in the collapsed `Pointee *` representation -- NOT a pointee
-    construction: rewriting it to the pointee name made `Node.__init__`'s
-    `prev.value() if prev else Self._PointerType()` allocate a Node and
-    call `Node.__init__` on it, recursing until SIGBUS (measured:
-    codegen-linked-list e2e). Callers spelling the alias in call position
-    must substitute `0` there (the NULL word of the collapsed
-    representation; a `None` literal would lower to the boxed-None word,
-    which every `ptr != 0` truth test reads as present). None on refusal
-    (already recorded)."""
+    spliced struct `concrete` (`base` at `targs`): `(aliases, paired)` where
+    `aliases` maps alias name -> the text its `Self.<alias>` mentions become
+    and `paired` lists `(alias, ('struct', name, args))` for the instantiations
+    it names. None on refusal (already recorded on `work`)."""
     import elaborate
     aliases = {}
     paired = []
-    erased_ptr = set()
     for m in _COMPTIME_ALIAS_HEAD_RE.finditer(concrete):
         aname, abase = m.group(1), m.group(2)
         i = m.end()
@@ -3841,7 +3827,6 @@ def _comptime_alias_values(work, mm, module_src, base, targs, concrete):
                 # `Optional[Pointer[Self, o]]` (a node's own link): the
                 # pointee is the struct being spliced; nothing to enqueue.
                 aliases[aname] = mm.mangle(base, targs)
-                erased_ptr.add(aname)
                 continue
             if pointee is not None:
                 pbase, pargs = pointee
@@ -3858,7 +3843,6 @@ def _comptime_alias_values(work, mm, module_src, base, targs, concrete):
                 if pn and len(pn) == len(pargs):
                     aliases[aname] = mm.mangle(pbase, dict(zip(pn, pargs)))
                     paired.append((aname, ('struct', pbase, tuple(pargs))))
-                    erased_ptr.add(aname)
                     continue
             aliases[aname] = f'{abase}[{", ".join(resolved)}]'
             continue
@@ -3871,7 +3855,7 @@ def _comptime_alias_values(work, mm, module_src, base, targs, concrete):
             return None
         aliases[aname] = mm.mangle(abase, dict(zip(pnames, resolved)))
         paired.append((aname, ('struct', abase, tuple(resolved))))
-    return aliases, paired, erased_ptr
+    return aliases, paired
 
 
 # `Other[args]._Alias` — a mention of ANOTHER generic struct's private comptime
@@ -3925,19 +3909,8 @@ def _eval_foreign_alias_mentions(work, mm, base, concrete):
         if got is None or aname not in got[0]:
             continue
         out.append(concrete[i:m.start()])
-        j = end + am.end()
-        if aname in got[2]:
-            # `Other[args]._NodePointer()` -- a zero-argument call of an
-            # erased-pointer alias is the empty optional (NULL), not a
-            # pointee construction (see `_comptime_alias_values`).
-            cm = re.match(r'\s*\(\s*\)', concrete[j:])
-            if cm:
-                out.append('0')
-                i = j + cm.end()
-                nested.extend(k for a, k in got[1] if a == aname)
-                continue
         out.append(got[0][aname])
-        i = j
+        i = end + am.end()
         nested.extend(k for a, k in got[1] if a == aname)
     out.append(concrete[i:])
     return ''.join(out), nested or None
@@ -3992,7 +3965,6 @@ def _eval_comptime_type_aliases(work, mm, module_src, base, targs, concrete):
         return concrete, None
     aliases = {}
     paired = []
-    erased_ptr = set()
     for m in heads:
         aname, abase = m.group(1), m.group(2)
         i = m.end()
@@ -4039,7 +4011,6 @@ def _eval_comptime_type_aliases(work, mm, module_src, base, targs, concrete):
                 # `Optional[Pointer[Self, o]]` (a node's own link): the
                 # pointee is the struct being spliced; nothing to enqueue.
                 aliases[aname] = mm.mangle(base, targs)
-                erased_ptr.add(aname)
                 continue
             if pointee is not None:
                 pbase, pargs = pointee
@@ -4056,7 +4027,6 @@ def _eval_comptime_type_aliases(work, mm, module_src, base, targs, concrete):
                 if pn and len(pn) == len(pargs):
                     aliases[aname] = mm.mangle(pbase, dict(zip(pn, pargs)))
                     paired.append((aname, ('struct', pbase, tuple(pargs))))
-                    erased_ptr.add(aname)
                     continue
             aliases[aname] = f'{abase}[{", ".join(resolved)}]'
             continue
@@ -4073,19 +4043,6 @@ def _eval_comptime_type_aliases(work, mm, module_src, base, targs, concrete):
             if re.search(r'Self\.' + re.escape(n) + r'\b', concrete)]
     if not used:
         return concrete, None
-    # A zero-argument call of an erased-pointer alias is the empty
-    # optional (NULL in the collapsed `Pointee *` representation), NOT a
-    # pointee construction: `Self._PointerType()` in `Node.__init__` must
-    # not become `Node_...()` (alloc + recursive `__init__` -- measured
-    # SIGBUS, codegen-linked-list e2e). Substitute `0` at call sites
-    # FIRST, then the mangled pointee name at type mentions. The
-    # replacement is `0`, not `None`: fields of these aliases are typed
-    # `Pointee *` and every presence test is `ptr != 0`, while a `None`
-    # literal lowers to the boxed-None heap word (non-NULL, present).
-    for n in used:
-        if n in erased_ptr:
-            concrete = re.sub(r'Self\.' + re.escape(n) + r'\s*\(\s*\)',
-                              '0', concrete)
     for n in used:
         concrete = re.sub(r'Self\.' + re.escape(n) + r'\b',
                           lambda _m, _a=aliases[n]: _a, concrete)
