@@ -282,7 +282,25 @@ def _callee_has_vararg(gen, primary, secondary, default: bool) -> bool:
     (funcs/26's statement `describe(...)` calls emitted two arguments, the
     first an empty tuple cast to `MojoDict *`). The comparison unboxes by
     slot kind; a miniature of this exact read shape is WRONG under the
-    reference compiler in the plain form and OK in the `== True` form."""
+    reference compiler in the plain form and OK in the `== True` form.
+
+    The two key conversions go through the SAME-MODULE `_ggc_as_str`, not the
+    imported `_as_str`: the imported one's `-> str` return type does not
+    resolve at a module-level call site in this file, so its result
+    quick-types as int64_t and the `in` probe leaves the str domain for the
+    runtime-discriminating `mojo_dict_contains_kw` twin, which classifies the
+    key word by its registry/heap status instead of by name — the hazard
+    `_ggc_as_str`'s own docstring records, and the one-view invariant
+    254d330b8 (the `kwarg_dict` build) and c7f6f7b64 (the padding-loop
+    lookup) landed for their sites. Measured 2026-12-11 (mojoc75, a build
+    carrying both of those fixes): the self-hosted binary's `.ci` for
+    funcs/26_kwargs_sorted_items is DIFFERENT — every literal-keyword call to
+    a `def describe(**kwargs)`-only callee took `_pack_kwargs_slot_call`'s
+    `_has_vararg` arm and passed an extra `(MojoDict *)`-cast empty
+    `mojo_list_new()` ahead of the packed dict, because the probe fell back to
+    the call site's `default=True` where the reference (a real `str` key,
+    probing `mojo_dict_contains`) reads the recorded `False`. The spread-path
+    calls, which never consult this flag, matched — pinpointing the branch."""
     _tbl: dict = gen._func_kwargs_has_vararg
     # Same-module `str` view for both candidate names: the imported
     # `_as_str`'s `-> str` does not resolve at a call site in this file
