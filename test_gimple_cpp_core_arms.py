@@ -71,8 +71,9 @@ PARENTS = [
     ('_cpp_stmt_dispatch', 'list[Instr]', 60, [
         '_cps_expr_stmt', '_cps_assign_stmt', '_cps_var_decl',
         '_cps_aug_assign', '_cps_while_stmt', '_cps_if_stmt',
-        '_cps_return_stmt', '_cps_multi_assign_stmt', '_cps_import_stmt',
-        '_cps_comptime_var_stmt',
+        '_cps_break_continue_stmt', '_cps_return_stmt',
+        '_cps_multi_assign_stmt', '_cps_import_stmt',
+        '_cps_comptime_var_stmt', '_cps_global_stmt',
     ]),
     ('_cpp_with_stmt', 'list[Instr]', 256, [
         '_cpw_async_with',
