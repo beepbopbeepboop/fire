@@ -26650,26 +26650,129 @@ int mojo_pyobject_is_container(int64_t box) {
  * calls agree within a run while differing from any small int hash —
  * test_hash asserts 42's hash != "hello"'s, never a specific value.
  * 0/None answers 0: the stub answer, no measured test hashes it. */
-/* Hasher state: FNV-1a over the 64-bit words folded in, so equal values hash
-   equal within a run and the order of the elements matters. */
-typedef struct { uint64_t state; } MojoHasher;
+/* Hasher state: Mojo's default `AHasher[SIMD[.uint64, 4](0)]` (std/hashlib/
+   _ahash.mojo), replicated bit-for-bit so `hash()` of a struct whose
+   `__hash__` folds through this word agrees with real Mojo. The compiler
+   cannot materialize `Some[Hasher]` arguments yet (the hasher travels as
+   this heap word), so the default hasher lives here: `mojo_hasher_new`
+   seeds the zero key's pi-constant state, `mojo_hasher_update_int` is
+   `AHasher._update`, `_update_with_simd`'s single-lane path (what every
+   scalar element's `__hash__` calls), `mojo_hasher_update_bytes` is
+   `AHasher.update(span)`, and `mojo_hasher_finish` is `finish`. Verified
+   against `tools/mojo` (Mojo 1.3.0.dev): hash(LinkedList[Int](1,2,3)) =
+   15835895694046543931, hash(LinkedList[Int](42)) = hash(42) =
+   6298619649789039366, empty list = 3490686451900604568 (the untouched
+   seed state). A CUSTOM `HasherType` still cannot be honoured -- that
+   needs `Some[Hasher]` monomorphization (decision B's remainder). */
+typedef struct {
+    uint64_t buffer;
+    uint64_t pad;
+    uint64_t extra_lo;
+    uint64_t extra_hi;
+} MojoHasher;
+
+#define MOJO_AHASH_MULTIPLE 6364136223846793005ULL
+
+static uint64_t mojo_ahash_folded_multiply(uint64_t lhs, uint64_t rhs) {
+    __uint128_t m = (__uint128_t)lhs * (__uint128_t)rhs;
+    return (uint64_t)m ^ (uint64_t)(m >> 64);
+}
+
+static uint64_t mojo_ahash_rotl(uint64_t x, unsigned r) {
+    r &= 63u;
+    return (x << r) | (x >> ((64u - r) & 63u));
+}
+
+static void mojo_hasher_update_u64(MojoHasher *hs, uint64_t new_data) {
+    hs->buffer = mojo_ahash_folded_multiply(new_data ^ hs->buffer,
+                                             MOJO_AHASH_MULTIPLE);
+}
+
+static void mojo_hasher_large_update(MojoHasher *hs, uint64_t lo, uint64_t hi) {
+    uint64_t combined =
+        mojo_ahash_folded_multiply(lo ^ hs->extra_lo, hi ^ hs->extra_hi);
+    hs->buffer = mojo_ahash_rotl((hs->buffer + hs->pad) ^ combined, 23u);
+}
 
 int64_t mojo_hasher_new(void) {
     MojoHasher *hs = (MojoHasher *)malloc(sizeof(MojoHasher));
-    hs->state = 1469598103934665603ULL;
+    hs->buffer = 0x243F6A8885A308D3ULL;
+    hs->pad = 0x13198A2E03707344ULL;
+    hs->extra_lo = 0xA4093822299F31D0ULL;
+    hs->extra_hi = 0x082EFA98EC4E6C89ULL;
     return (int64_t)(intptr_t)hs;
 }
 
 void mojo_hasher_update_int(int64_t hasher, int64_t value) {
     MojoHasher *hs = (MojoHasher *)(intptr_t)hasher;
     if (!hs) return;
-    hs->state ^= (uint64_t)value;
-    hs->state *= 1099511628211ULL;
+    mojo_hasher_update_u64(hs, (uint64_t)value);
+}
+
+void mojo_hasher_update_double(int64_t hasher, double value) {
+    MojoHasher *hs = (MojoHasher *)(intptr_t)hasher;
+    if (!hs) return;
+    uint64_t bits;
+    memcpy(&bits, &value, sizeof(bits));
+    if (bits == 0x8000000000000000ULL) bits = 0;
+    mojo_hasher_update_u64(hs, bits);
+}
+
+void mojo_hasher_update_float(int64_t hasher, float value) {
+    MojoHasher *hs = (MojoHasher *)(intptr_t)hasher;
+    if (!hs) return;
+    uint32_t bits;
+    memcpy(&bits, &value, sizeof(bits));
+    if (bits == 0x80000000u) bits = 0;
+    mojo_hasher_update_u64(hs, (uint64_t)bits);
+}
+
+static uint64_t mojo_ahash_load64(const char *p) {
+    uint64_t v;
+    memcpy(&v, p, sizeof(v));
+    return v;
+}
+
+void mojo_hasher_update_bytes(int64_t hasher, const char *data) {
+    MojoHasher *hs = (MojoHasher *)(intptr_t)hasher;
+    if (!hs || !data) return;
+    uint64_t length = (uint64_t)strlen(data);
+    hs->buffer = (hs->buffer + length) * MOJO_AHASH_MULTIPLE;
+    if (length > 16) {
+        mojo_hasher_large_update(hs, mojo_ahash_load64(data + length - 16),
+                                 mojo_ahash_load64(data + length - 8));
+        uint64_t offset = 0;
+        while (length - offset > 16) {
+            mojo_hasher_large_update(hs, mojo_ahash_load64(data + offset),
+                                     mojo_ahash_load64(data + offset + 8));
+            offset += 16;
+        }
+    } else if (length > 8) {
+        mojo_hasher_large_update(hs, mojo_ahash_load64(data),
+                                 mojo_ahash_load64(data + length - 8));
+    } else if (length >= 4) {
+        uint32_t a, b;
+        memcpy(&a, data, sizeof(a));
+        memcpy(&b, data + length - 4, sizeof(b));
+        mojo_hasher_large_update(hs, (uint64_t)a, (uint64_t)b);
+    } else if (length >= 2) {
+        uint16_t a;
+        memcpy(&a, data, sizeof(a));
+        mojo_hasher_large_update(hs, (uint64_t)a,
+                                 (uint64_t)(unsigned char)data[length - 1]);
+    } else if (length == 1) {
+        uint64_t a = (uint64_t)(unsigned char)data[0];
+        mojo_hasher_large_update(hs, a, a);
+    } else {
+        mojo_hasher_large_update(hs, 0, 0);
+    }
 }
 
 int64_t mojo_hasher_finish(int64_t hasher) {
     MojoHasher *hs = (MojoHasher *)(intptr_t)hasher;
-    return hs ? (int64_t)(hs->state >> 1) : 0;
+    if (!hs) return 0;
+    uint64_t folded = mojo_ahash_folded_multiply(hs->buffer, hs->pad);
+    return (int64_t)mojo_ahash_rotl(folded, (unsigned)(hs->buffer & 63u));
 }
 
 int64_t mojo_pyobject_hash(int64_t box) {
