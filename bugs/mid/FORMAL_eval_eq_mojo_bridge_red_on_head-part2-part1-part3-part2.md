@@ -46,12 +46,11 @@ cont carries (per the original doc's Status). Green after. Also run the whole
 
 ## Notes
 
-- Dependency that is NOT in this part: the ret carry's citation needs part 2 of the
-  original split, `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2.md`.
-  That doc's SPLIT line names two parts (`...-part2-part1-part2-part1`, `...-part2`)
-  that are not on disk, so no easy part currently carries the ret citation. Until it
-  lands, the pin stays red on the ret-block sites. Stop at `CONTROL-STATUS: PARTIAL`
-  with the arm-carry part landed and committed, and record that the ret sites are the
-  remaining red. Do not weaken the pin.
+- Dependency that is NOT in this part: the ret carry's citation. It LANDED
+  2026-12-12 (its doc deleted with the fix): `_ret_and_terminal` rewrites the
+  chain's `hsid_` facts and cites one declared `{S}_win_frame` per visited chain
+  block (`_gen_win_frame`, the ONE word the epilogue restores x30 from), so the
+  ret sites are no longer inline and the pin's ret half is already green. This
+  part is the ARM half. Do not weaken the pin.
 - The `{S}_mem_frame` lemmas are not cited by this part. Leave their emission alone;
   part 3 decides them.

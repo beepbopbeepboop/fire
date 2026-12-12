@@ -869,20 +869,15 @@ def test_gate_doc_refs_2026_12_11_gains_are_retargeted():
     assert ceiling_part in text, \
         'the peak-record doc lost its pointer to the ceiling-registration ' \
         'part at its current bugs/hard/ path'
-    # The ret-block part-2 doc: expand the literal `...` abbreviation.
-    # 4e87cbb1c moved it from the bugs/ root to bugs/mid/, and 2fefeee31
-    # moved it on to bugs/hard/; the pin follows the doc there.
-    with open(os.path.join(
-            HERE, 'bugs', 'hard', bridge + '-part2-part1-part2-part2' + '.md'),
-            encoding='utf-8') as f:
-        text = f.read()
-    assert '...-part2-part1-part3' not in text, \
-        'the ret-block part-2 doc abbreviates the part-3 name with a ' \
-        'literal `...` again; the finder reads that as a deleted doc'
-    # Part 3 has since moved on to bugs/hard/ (c70b2ded2), and that same
-    # commit retargeted this pointer; the pin follows the doc there.
-    assert 'bugs/hard/' + bridge + '-part2-part1-part3' + '.md' in text, \
-        'the ret-block part-2 doc lost its pointer to part 3 in bugs/hard/'
+    # The ret-block part-2 doc LANDED and was deleted with its fix
+    # (2026-12-12: the ret carry cites the chain blocks' `{S}_win_frame`
+    # lemmas). The two assertions that used to read it -- no literal `...`
+    # abbreviation, and a pointer to part 3 -- cannot see a doc that is
+    # gone; what is pinned instead is that it stays gone, so a resurrected
+    # copy cannot bring the abbreviation back unnoticed.
+    ret_part2 = 'bugs/hard/' + bridge + '-part2-part1-part2-part2' + '.md'
+    assert not os.path.exists(os.path.join(HERE, ret_part2)), \
+        f'{ret_part2} is back after its fix landed and deleted it'
     # The wide_expr gap-branch doc: the planned part 4 is a stem in prose,
     # never a `bugs/` path, because the file does not exist yet. It too
     # moved from the bugs/ root to bugs/mid/; the pin follows it there.
@@ -1027,24 +1022,22 @@ def test_gate_doc_refs_fb6edb74_gain_is_retargeted():
     assert '77621612a' in text, \
         'the frame-carry part-3 doc no longer names the ret-block ' \
         'part-1 fix commit 77621612a'
-    # The ret-block part-2 doc moved on to bugs/hard/ (2fefeee31, after
-    # 4e87cbb1c had moved it from the bugs/ root to bugs/mid/), and the
-    # part-3 doc's pointers followed it; the pin follows the doc there and
-    # keeps both retired spellings pinned as absent.
-    live_part2 = 'bugs/hard/' + bridge + '-part2-part1-part2-part2' + '.md'
-    assert os.path.exists(os.path.join(HERE, live_part2)), \
-        f'{live_part2} is not where the ret-block part-2 doc lives'
-    assert live_part2 in text, \
-        'the frame-carry part-3 doc lost its pointer to the ret-block ' \
-        'part-2 doc at its live bugs/hard/ path'
-    mid_part2 = 'bugs/mid/' + bridge + '-part2-part1-part2-part2' + '.md'
-    assert mid_part2 not in text, \
-        'the frame-carry part-3 doc cites the ret-block part-2 doc in ' \
-        'bugs/mid/ again, where it no longer lives'
-    root_part2 = 'bugs/' + bridge + '-part2-part1-part2-part2' + '.md'
-    assert root_part2 not in text, \
-        'the frame-carry part-3 doc cites the ret-block part-2 doc at ' \
-        'the bugs/ root again, where it no longer lives'
+    # The ret-block part-2 doc LANDED and was deleted with its fix
+    # (2026-12-12). The part-3 doc used to point at it; now that the fix is
+    # in `_ret_and_terminal`/`_gen_win_frame`, the pointer names the fix and
+    # every spelling of the deleted path stays out of the text.
+    ret_part2_mid = 'bugs/mid/' + bridge + '-part2-part1-part2-part2' + '.md'
+    ret_part2_hard = 'bugs/hard/' + bridge + '-part2-part1-part2-part2' + '.md'
+    ret_part2_root = 'bugs/' + bridge + '-part2-part1-part2-part2' + '.md'
+    assert not os.path.exists(os.path.join(HERE, ret_part2_hard)), \
+        f'{ret_part2_hard} is back after its fix landed and deleted it'
+    for stale in (ret_part2_mid, ret_part2_hard, ret_part2_root):
+        assert stale not in text, \
+            f'the frame-carry part-3 doc cites {stale} again; that doc ' \
+            f'left with its fix'
+    assert '_gen_win_frame' in text, \
+        'the frame-carry part-3 doc no longer names the landed window ' \
+        'emitter `_gen_win_frame`'
     assert '..._part2-part1-part2-part2' not in text, \
         'the frame-carry part-3 doc abbreviates the ret-block part-2 ' \
         'name with a literal `...` again; the finder reads that as a ' \
@@ -1142,15 +1135,20 @@ def test_gate_doc_refs_02ba526c_gains_are_retargeted():
                            bridge + '-part2-part2-part3-part1' + '.md'),
               encoding='utf-8') as f:
         text = f.read()
+    # The prerequisite sub-part 2 LANDED and was deleted with its fix
+    # (2026-12-12: the chain blocks' `{S}_win_frame` lemmas, cited from
+    # `_ret_and_terminal`), so the peak-record doc names the landed fix and
+    # neither retired spelling of the path comes back.
     sub2 = bridge + '-part2-part1-part2-part2'
-    assert os.path.exists(os.path.join(HERE, 'bugs', 'hard', sub2 + '.md')), \
-        f'bugs/hard/{sub2}.md is not where the prerequisite sub-part 2 lives'
-    assert 'bugs/mid/' + sub2 + '.md' not in text, \
-        'the peak-record doc cites its prerequisite sub-part 2 in bugs/mid/ ' \
-        'again, where it no longer lives'
-    assert 'bugs/hard/' + sub2 + '.md' in text, \
-        'the peak-record doc lost its pointer to the sub-part 2 doc in ' \
-        'bugs/hard/'
+    assert not os.path.exists(os.path.join(HERE, 'bugs', 'hard', sub2 + '.md')), \
+        f'bugs/hard/{sub2}.md is back after its fix landed and deleted it'
+    for stale in ('bugs/mid/' + sub2 + '.md', 'bugs/hard/' + sub2 + '.md'):
+        assert stale not in text, \
+            f'the peak-record doc cites {stale} again; that doc left with ' \
+            f'its fix'
+    assert '{S}_win_frame' in text, \
+        'the peak-record doc no longer names the landed `{S}_win_frame` ' \
+        'lemmas it waits on'
     sib2 = bridge + '-part2-part2-part3-part2'
     assert os.path.exists(os.path.join(HERE, 'bugs', 'mid', sib2 + '.md')), \
         f'bugs/mid/{sib2}.md is not where the sibling part 2 lives'
