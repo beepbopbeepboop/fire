@@ -2424,14 +2424,25 @@ test('doc-refs', [PY, 'tools/dangling_doc_refs.py', '--ratchet'], cache=True,
 # in `extra` as every cached spec's must be. Re-enabled 2026-12-12 with its
 # filing doc, the 02ba526ceb gate run's regress-side half; the round is
 # pinned in test_gate_doc_refs_02ba526c_gains_are_retargeted.
+# The 1742f2d0db full gate went red on both jobs again (ledger: last good
+# d688f4bd33, first bad 8d83cab2cd; the ratchet reproduced alone on master,
+# exiting 1 naming two files, so it was not load), and the ledger re-filed
+# this job's side with the gate-doc-refs-ratchet-regress doc. The two gains
+# -- each a citation in a file landed by the commit that deleted the cited
+# doc, the colon-fanout finding doc's regex example quoting a fictional LAND
+# doc by path, and the formal-receiver-spelling registration pin quoting
+# its gate doc's path after 4e47eab3f deleted it -- were retargeted by
+# 6b27e6d77, which re-enabled doc-refs and deleted the gate-doc-refs doc
+# with the fix. This commit retires the regress-side filing doc and re-
+# enables the job, the ratchet being green on master; the round is pinned in
+# test_gate_doc_refs_1742f2d0_gains_are_retargeted.
 test('doc-refs-ratchet-regress', [PY, 'test_doc_refs_ratchet_regress.py'],
      cache=True, mem='tiny',
      extra=['test_doc_refs_ratchet_regress.py', 'tools/dangling_doc_refs.py',
             'tools/dangling_refs_baseline.py', 'tools/suite.py',
             'checked_run.py'],
      extraglob=['**/*.md', '**/*.py'],
-     desc='the doc-refs ratchet regress pins pass in the gate, not by hand',
-     disabled='bugs/gate-doc-refs-ratchet-regress.md')
+     desc='the doc-refs ratchet regress pins pass in the gate, not by hand')
 # Reads the CHECKABLE half of FORMAL.md, doc/ABI.md and OPUS.md (counts,
 # function names, limits, refusal messages, ABI signatures, tool flags) out of
 # the documents and compares them with the tree, both directions. Registered
