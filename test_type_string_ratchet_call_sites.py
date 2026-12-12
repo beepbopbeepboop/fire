@@ -107,7 +107,7 @@ import fire_compiler as fc
 import mojo.ir.types as gir_types
 from mojo.backend_gimple import cpp_core
 from mojo.backend_gimple.cpp_core import _cpp_receiver_ctype
-from mojo.backend_gimple.emit_methods import _lower_float_bit_accessor
+from mojo.backend_gimple.emit_methods import _lower_float_bit_accessor, _lmc_scalar_receiver
 from mojo.backend_gimple.emit_calls import _lower_call, _unknown_or_fits
 from mojo.backend_gimple.emit_infra import _mg_arm_guard, _pv_annotation_class, _stringify_value
 from mojo.backend_gimple.emit_resolve import _repr_value
@@ -437,55 +437,93 @@ def main() -> int:
     check("_cpx_member_expr(cls.x, declared I64) is the class-word read",
           lambda: _cls_attr({'cls': gir_types.I64}), class_word)
 
-    # emit_methods._lower_float_bit_accessor(gen, ov_local, ot, method):
-    # the narrow-float bit accessors. A fake gen records the builder
-    # instructions the accessor emits, so the converter each arm picks
-    # is observable without compiling anything.
-    class _BitsGen:
-        _stmt_line_directive = None
-
-        def __init__(self):
+    # emit_methods._lower_float_bit_accessor and the _lmc_scalar_receiver
+    # gate: the narrow-float bit accessors. A fake gen records the builder
+    # instructions the lowering emits, so the converter each arm picks —
+    # and whether the gate takes the accessor arm at all — is observable
+    # without compiling anything.
+    class _BitsAccessGen:
+        def __init__(self, var_types=None):
+            self.var_types = var_types or {}
+            self._module_alias_names = ()
+            self._stmt_line_directive = ''
             self.body_lines = []
             self._last_was_terminal = False
+            self.temps = 0
 
         def _new_temp(self, _t):
-            return '_t_bits'
+            self.temps += 1
+            return '_t%d' % self.temps
 
-    def _bits_text(ot, method):
-        _g = _BitsGen()
-        _ret = _lower_float_bit_accessor(_g, 'v', ot, method)
-        return '\n'.join(_i.line() for _i in _g.body_lines), _ret
+        def _ensure_local(self, _t, v):
+            return v
 
-    check("half to_bits uses the half converter",
-          lambda: 'mojo_half_to_bits (v)' in _bits_text('__fp16', 'to_bits')[0],
-          True)
-    check("half _to_bits_signed sign-extends via int16_t",
-          lambda: '(int16_t)' in _bits_text('__fp16', '_to_bits_signed')[0],
-          True)
-    check("bf16 to_bits uses the bfloat16 converter (not the half one)",
-          lambda: 'mojo_bfloat16_to_bits (v)' in _bits_text('__bf16', 'to_bits')[0]
-          and 'mojo_half_to_bits' not in _bits_text('__bf16', 'to_bits')[0],
-          True)
-    check("bf16 _to_bits_signed sign-extends via int16_t",
-          lambda: '(int16_t)' in _bits_text('__bf16', '_to_bits_signed')[0],
-          True)
+        def _stub_result(self, ctype, value, _note):
+            return ctype, value
+
+        def emitted(self):
+            return '\n'.join(i.line() for i in self.body_lines)
+
+    def _bit_call(method):
+        return fc.CallExpr(func=fc.MemberExpr(obj=fc.IdentExpr(name='x'),
+                                             member=method),
+                           args=[], kwargs=[])
+
+    # `_lower_float_bit_accessor(gen, ov_local, ot, method)`: one runtime
+    # reinterpret per spelling, and the signed read sign-extends from 16 bits.
+    for _ot, _sym in (('__fp16', 'mojo_half_to_bits'),
+                      ('__bf16', 'mojo_bfloat16_to_bits'),
+                      ('float', 'mojo_float_to_bits'),
+                      ('double', 'mojo_double_to_bits')):
+        _g = _BitsAccessGen()
+        check("_lower_float_bit_accessor(%r) returns the int64_t word" % _ot,
+              lambda g=_g, t=_ot: _lower_float_bit_accessor(g, 'x', t, 'to_bits')[0],
+              'int64_t')
+        check("_lower_float_bit_accessor(%r) calls %s" % (_ot, _sym),
+              lambda g=_g, s=_sym: s in g.emitted(), True)
+    _g = _BitsAccessGen()
+    _lower_float_bit_accessor(_g, 'x', '__fp16', '_to_bits_signed')
+    check("the signed __fp16 read sign-extends from 16 bits",
+          lambda: '(int16_t)(mojo_half_to_bits (x))' in _g.emitted(), True)
+    _g = _BitsAccessGen()
+    _lower_float_bit_accessor(_g, 'x', '__bf16', '_to_bits_signed')
+    check("the signed __bf16 read sign-extends from 16 bits (not the half converter)",
+          lambda: '(int16_t)(mojo_bfloat16_to_bits (x))' in _g.emitted()
+          and 'mojo_half_to_bits' not in _g.emitted(), True)
     # The Type forms fail on the pre-fix `==` comparisons (a Type is not
     # the string), and pass on the predicates.
+    def _acc_emitted(ot):
+        _g = _BitsAccessGen()
+        _lower_float_bit_accessor(_g, 'x', ot, 'to_bits')
+        return _g.emitted()
+
     check("half to_bits (Type form) uses the half converter",
-          lambda: 'mojo_half_to_bits (v)' in _bits_text(gir_types.F16, 'to_bits')[0],
-          True)
+          lambda: 'mojo_half_to_bits (x)' in _acc_emitted(gir_types.F16), True)
     check("bf16 to_bits (Type form) uses the bfloat16 converter",
-          lambda: 'mojo_bfloat16_to_bits (v)' in _bits_text(gir_types.BF16, 'to_bits')[0],
-          True)
-    # The wide arms are unchanged by the migration.
-    check("float to_bits keeps the float converter",
-          lambda: 'mojo_float_to_bits (v)' in _bits_text('float', 'to_bits')[0],
-          True)
-    check("double to_bits keeps the double converter",
-          lambda: 'mojo_double_to_bits (v)' in _bits_text('double', 'to_bits')[0],
-          True)
-    check("accessor result is the int64_t temp",
-          lambda: _bits_text('__fp16', 'to_bits')[1], ('int64_t', '_t_bits'))
+          lambda: 'mojo_bfloat16_to_bits (x)' in _acc_emitted(gir_types.BF16), True)
+
+    # `_lmc_scalar_receiver`: the accessor gate must take all four float
+    # spellings (the two narrow ones through `is_narrow_float`) and none of
+    # the integer spellings. An `is_fp16` swap at the gate leaves `__bf16`
+    # on the identity stub; an `is_float` swap would also answer for a
+    # spelling `_lower_float_bit_accessor` has no arm for.
+    for _ot, _sym in (('__fp16', 'mojo_half_to_bits'),
+                      ('__bf16', 'mojo_bfloat16_to_bits'),
+                      ('float', 'mojo_float_to_bits'),
+                      ('double', 'mojo_double_to_bits')):
+        _node = _bit_call('to_bits')
+        _g = _BitsAccessGen({'x': _ot})
+        check("_lmc_scalar_receiver(%r).to_bits takes the accessor arm" % _ot,
+              lambda g=_g, n=_node, t=_ot: _lmc_scalar_receiver(
+                  g, n, n.func, 'to_bits', t, 'x')[0], 'int64_t')
+        check("_lmc_scalar_receiver(%r).to_bits calls %s" % (_ot, _sym),
+              lambda g=_g, s=_sym: s in g.emitted(), True)
+    for _ot in ('int64_t', 'int', 'uint8_t'):
+        _node = _bit_call('to_bits')
+        _g = _BitsAccessGen({'x': _ot})
+        check("_lmc_scalar_receiver(%r).to_bits takes no accessor arm" % _ot,
+              lambda g=_g, n=_node, t=_ot: _lmc_scalar_receiver(
+                  g, n, n.func, 'to_bits', t, 'x'), (_ot, 'x'))
 
     for b in bad:
         print('  FAIL  ' + b)

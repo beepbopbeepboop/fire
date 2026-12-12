@@ -782,10 +782,10 @@ class TypeLattice:
     def is_narrow_float(cls, t: str) -> bool:
         """`t` is one of the narrow float C spellings, `__bf16` or `__fp16`.
         They have no libm entry of their own, so a call on one is made at
-        `float` and narrowed back (see `emit_methods`' `__floor__` arm)."""
-        if not t:
-            return False
-        return _elem_name(t) in ('__bf16', '__fp16')
+        `float` and narrowed back (see `emit_methods`' `__floor__` arm).
+        Composed from the two single-spelling predicates so the pair has
+        one definition alongside them."""
+        return cls.is_fp16(t) or cls.is_bf16(t)
 
     @classmethod
     def is_none_type(cls, t: str) -> bool:
