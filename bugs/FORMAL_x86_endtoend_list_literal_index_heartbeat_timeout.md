@@ -22,45 +22,35 @@ names is not the free-variables one.
 
 ## Status (2026-12-11)
 
-Why the record was not landed at first: committing it made
+Why the record was not landed: committing it makes
 `test_formal_lean_proof_memory_ceiling.py::TestMemoryCeilingTableMatchesRecord::test_table_matches_the_measured_peaks`
-red on master. `formal/lean.py` still held `"list_literal_index": 6656`,
+red on master. `formal/lean.py` still holds `"list_literal_index": 6656`,
 which is `proof_ceiling_mb(5018)` from the stale 2026-12-10 record. The
-new peak 4813 gives `6144`, so the test failed with `6656 != 6144`.
+new peak 4813 gives `6144`, so the test fails with `6656 != 6144`.
 Removing the entry instead gives a `KeyError` in the same test, since
 the record still names the stem.
 
-Resolved the same day by the part-2 round -- the decision this Status
-deferred to the part-2 doc's branch 2 (a refused record cannot back a
-ceiling; that doc is deleted with its fix): the entry is DROPPED, not
-kept and tracked from the refused peak. Landed together in one commit:
-the record from `d3174d47c` (verbatim harness output, its
-`text_sha256` re-verified against the current emitter before landing);
-the policy change -- `returncode != 0` records are exempt from
-`test_table_matches_the_measured_peaks` and
-`test_resolver_reads_the_table` through one `_pinning_records` filter,
-because a refused run's peak is how far Lean got before it died, not
-what the proof costs; and the `6656` entry removal, with the resolver
-falling back to `LEAN_MEMORY_MB` for the stem. On that landing
-`test_list_literal_index_record_is_fresh` and
-`test_table_matches_the_measured_peaks` (the part-2 Done-when) both
-pass, and the new pin
-`test_refused_record_keeps_list_literal_index_out_of_the_table` is red
-before the entry removal and green after. The `formal-x86-endtoend`
-`expect=` prose now describes this verdict; the checked count stays
-`3 of 68` -- the stem still fails the corpus, killed at the 1500 s wall
-bound as the paragraph in `## What this is` says.
+Resolving that needs a policy decision, and it is not one this round
+can make. The parent doc and `bugs/mid/FORMAL_x86_endtoend_list_literal_index_free_variables-part2.md`
+say a refused record cannot back a ceiling, so the entry should go. The
+test currently treats every record's peak as ceiling-backing. A test
+change that exempts refused records would also cover `wide_recv`
+(`returncode` 1, peak 6349, table 8192, no `text_sha256`), which is a
+different stem with its own docs. Owner's call: (a) exempt
+`returncode != 0` records from `test_table_matches_the_measured_peaks`
+and drop the stem's entry, or (b) keep the entry and let the table track
+the refused peak. Until then the record stays on the branch.
 
-The exemption does cover `wide_recv` (`returncode` 1, peak 6349, table
-8192, no `text_sha256`): its entry stays -- dropping it is a behavior
-change for that stem, not this decision's to make -- but the
-table-match test no longer pins it against its refused record. Flagged
-here for wide_recv's own measurement line and the owner.
+Next step once that is decided: land the record from `d3174d47c`
+together with the policy change and the table edit, then run
+`test_list_literal_index_record_is_fresh` and
+`test_table_matches_the_measured_peaks`.
 
 The 4813 MB peak is how far Lean got before the heartbeat abort at step
-89, not the cost of elaborating the file, and is NOT entered in
-`formal/lean.py::PROOF_MEMORY_MB` (the part-2 branch-2 decision: a
-refused record cannot back a ceiling).
+89, not the cost of elaborating the file, and must not be entered in
+`formal/lean.py::PROOF_MEMORY_MB` as if it were (that decision is
+`bugs/mid/FORMAL_x86_endtoend_list_literal_index_free_variables-part2.md`'s,
+branch 2: a refused record cannot back a ceiling).
 
 ## What this is
 
@@ -97,11 +87,10 @@ The corpus verdict is unchanged in kind: `formal-x86-endtoend` runs this
 stem under the 1500 s `PROOF_WALL_S` bound, which kills it at 1500 s —
 before either the heartbeat abort at ~4065 s wall or elaboration — so
 the stem still counts as the one `list_literal_index` failure inside the
-marker's checked `3 of 68` (`tools/suite.py`, `formal-x86-endtoend`
-registration). That marker's prose described the pre-fix error
-(4915 MB free-variables); it was updated with the part-2 landing
-(2026-12-11), the checked count unchanged since the stem still fails
-the corpus.
+marker’s checked `3 of 68` (`tools/suite.py`, `formal-x86-endtoend`
+registration). That marker’s prose still describes the pre-fix error
+(4915 MB free-variables); updating it is part 2’s, above, since this
+part records the measurement only.
 
 ## Next step
 
@@ -201,8 +190,5 @@ The doc's `## Done when` needs a full `measure_proof_peaks.py
 list_literal_index` run (about 4065 s wall at the last measurement). That is
 not a quick test, so this round does not satisfy it and does not delete the
 doc. The separate policy question (exempting refused records from
-`test_table_matches_the_measured_peaks`, or keeping the entry) was
-resolved 2026-12-11 by the part-2 round -- refused records are exempt
-and the entry is dropped; see the Status above. The doc's own Done-when
-still stands: it needs a `returncode` 0 record, which the heartbeat fix
-above must produce.
+`test_table_matches_the_measured_peaks`, or keeping the entry) is still the
+owner's, as the Status above says.

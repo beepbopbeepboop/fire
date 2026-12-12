@@ -1,4 +1,4 @@
-SPLIT: FORMAL_elf_runtime_elf_select-part1, FORMAL_elf_runtime_elf_select-part2 and FORMAL_elf_runtime_elf_select-part3, all landed and pinned by test_formal_runtime_elf_select_1.py, test_formal_runtime_elf_select_2.py and test_formal_runtime_elf_select_3.py respectively (each passes on the current tree and needed no code change)
+SPLIT: FORMAL_elf_runtime_elf_select-part1, FORMAL_elf_runtime_elf_select-part2, FORMAL_elf_runtime_elf_select-part3
 
 # FORMAL ELF: the runtime-library selection for an ELF ask is pinned (host-independent)
 

@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Pin for the GATE run-budget conversion of test_selfhost.py's run sites
-(a wall-clock run bound reads a loaded machine as a compiler failure).
+"""Pin for GATE_run_wall_budget_still_load_reachable-part23-part6.
 
 `test_selfhost.py` has two child RUNS — `build_scratch_is_private_and_removed`
 running each same-basename build's executable, and `run_produced_binary`

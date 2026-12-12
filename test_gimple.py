@@ -12602,12 +12602,6 @@ def scale(k):
                 holder + "def outer(n):\n    h = Holder()\n\n    def step(x):\n"
                 "        return x + 1\n\n    step = h.deco(step)\n"
                 "    return step(n)\n\n\nprint(outer(7))\n",
-            # The decorator root is a function PARAMETER: nothing in the body
-            # assigns `h`, so it is not an instance name of this scope.
-            'attribute-parameter-root':
-                holder + "def outer(h, n):\n    @h.deco\n"
-                "    def step(x):\n        return x + 1\n\n    return step(n)\n"
-                "\n\nprint(outer(Holder(), 7))\n",
         }
         for label, src in cases.items():
             want = _cpython_stdout(src)

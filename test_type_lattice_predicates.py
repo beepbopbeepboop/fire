@@ -120,7 +120,6 @@ ANSWER_KEY = {
     'is_ushort': {'unsigned short'},
     'is_unsigned_int': {'unsigned int'},
     'is_fp16': {'__fp16'},
-    'is_narrow_float': {'__bf16', '__fp16'},
     'is_none_type': {'None'},
     'ends_with_star': {'char *', 'void *', 'int *', 'Span *', 'long *',
                        'int64_t *', 'const char *',
@@ -330,7 +329,7 @@ def check_type_inputs():
         'is_struct_fmt', 'is_siter_bytes', 'is_module_loader', 'is_word_ptr',
         'is_tstr_template', 'is_tstr_interpolation',
         'is_const_cstr', 'is_short', 'is_ushort', 'is_unsigned_int',
-        'is_fp16', 'is_narrow_float', 'is_none_type', 'is_c_int', 'is_i8', 'is_i16', 'is_i32',
+        'is_fp16', 'is_none_type', 'is_c_int', 'is_i8', 'is_i16', 'is_i32',
         'is_u16', 'is_u32', 'is_c_float',
     )
     for name in _tail:

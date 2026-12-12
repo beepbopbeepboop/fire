@@ -6099,56 +6099,54 @@ def _gmi_decorator_pass(self, stmts: list, outer_defs: dict, at_module: bool) ->
         if isinstance(_gi_s, AssignStmt) and isinstance(_gi_s.target, IdentExpr):
             _gi_names.add(_as_str(_gi_s.target.name))
     self._gmi_instance_names = _gi_names
+    _rb_scope = dict(outer_defs)
+    _rb_defs = _gmi_scope_defs(stmts)
+    _rb_scope.update({_rs.name: _rs for _rs in _rb_defs})
     try:
-        _rb_scope = dict(outer_defs)
-        _rb_defs = _gmi_scope_defs(stmts)
-        _rb_scope.update({_rs.name: _rs for _rs in _rb_defs})
-        try:
-            _gmi_refuse_scalar_decorator_rebind(self, _rb_defs, _rb_scope)
-        except Exception:
-            raise
-        if at_module:
-            # A module global is bound by a top-level statement, and the global
-            # function-value machinery does not carry an assignment made inside a
-            # module-level `if`/`for`/`with`/`try` block, so a decorated def there
-            # is refused rather than rebound. The conditional-def promotion now
-            # keeps the block for its other statements (`_gmh_drop_defs`, which
-            # stops a plain `z = 5` after a promoted def from vanishing), but a
-            # decorator is still not proven safe there: its BODY may need things
-            # the compiled path does not model (functools.wraps' `wrapper.__doc__ =
-            # wrapped.__doc__` is a runtime AttributeError on a function value), so
-            # the refusal stays until that is decided. A decorated CLASS in such a
-            # block is refused for the same reason (and the promotion pass lifts
-            # FunctionDefs only).
-            for _rb_s in stmts or []:
-                if isinstance(_rb_s, FunctionDef) or isinstance(_rb_s, StructDef):
-                    continue
-                for _rb_d in _gmi_scope_defs([_rb_s]):
-                    if isinstance(_rb_d, (FunctionDef, StructDef)):
-                        for _rb_dec in _rb_d.decorators or []:
-                            if _gmi_is_rebindable(self, _rb_dec, _rb_scope, _rb_d.name):
-                                # An ATTRIBUTE-ONLY identity decorator (`functools.wraps`'s
-                                # shape: hand the same callable back, having written only
-                                # attributes on it) is rebindable here: the rebinding
-                                # statement stays in the block (`_gmh_drop_defs`, which
-                                # stopped the block being replaced by the promoted defs),
-                                # the value remains the same callable, so no call site can
-                                # see a different function. Every other decorator keeps the
-                                # refusal — signal.py's block-decorated `_wraps` wrappers
-                                # are this shape, and were measured working (including the
-                                # `__doc__` copy) before the refusal was lifted for them.
-                                if (isinstance(_rb_d, FunctionDef)
-                                        and _gmi_decorator_is_attr_identity(self, _rb_dec, _rb_scope)):
-                                    continue
-                                raise RuntimeError(
-                                    f"decorator {_gmi_decorator_head(_rb_dec)!r} on {_rb_d.name!r} is inside a "
-                                    f"module-level block, which the compiled path cannot rebind yet; it would "
-                                    f"silently call the undecorated function (see "
-                                    f"COMPILE_FAIL_decorator_application_dropped)")
-        _gi_out = _gmi_rebind_block(self, stmts, _rb_scope, at_module)
-        return _gi_out
-    finally:
-        self._gmi_instance_names = _gi_saved
+        _gmi_refuse_scalar_decorator_rebind(self, _rb_defs, _rb_scope)
+    except Exception:
+        raise
+    if at_module:
+        # A module global is bound by a top-level statement, and the global
+        # function-value machinery does not carry an assignment made inside a
+        # module-level `if`/`for`/`with`/`try` block, so a decorated def there
+        # is refused rather than rebound. The conditional-def promotion now
+        # keeps the block for its other statements (`_gmh_drop_defs`, which
+        # stops a plain `z = 5` after a promoted def from vanishing), but a
+        # decorator is still not proven safe there: its BODY may need things
+        # the compiled path does not model (functools.wraps' `wrapper.__doc__ =
+        # wrapped.__doc__` is a runtime AttributeError on a function value), so
+        # the refusal stays until that is decided. A decorated CLASS in such a
+        # block is refused for the same reason (and the promotion pass lifts
+        # FunctionDefs only).
+        for _rb_s in stmts or []:
+            if isinstance(_rb_s, FunctionDef) or isinstance(_rb_s, StructDef):
+                continue
+            for _rb_d in _gmi_scope_defs([_rb_s]):
+                if isinstance(_rb_d, (FunctionDef, StructDef)):
+                    for _rb_dec in _rb_d.decorators or []:
+                        if _gmi_is_rebindable(self, _rb_dec, _rb_scope, _rb_d.name):
+                            # An ATTRIBUTE-ONLY identity decorator (`functools.wraps`'s
+                            # shape: hand the same callable back, having written only
+                            # attributes on it) is rebindable here: the rebinding
+                            # statement stays in the block (`_gmh_drop_defs`, which
+                            # stopped the block being replaced by the promoted defs),
+                            # the value remains the same callable, so no call site can
+                            # see a different function. Every other decorator keeps the
+                            # refusal — signal.py's block-decorated `_wraps` wrappers
+                            # are this shape, and were measured working (including the
+                            # `__doc__` copy) before the refusal was lifted for them.
+                            if (isinstance(_rb_d, FunctionDef)
+                                    and _gmi_decorator_is_attr_identity(self, _rb_dec, _rb_scope)):
+                                continue
+                            raise RuntimeError(
+                                f"decorator {_gmi_decorator_head(_rb_dec)!r} on {_rb_d.name!r} is inside a "
+                                f"module-level block, which the compiled path cannot rebind yet; it would "
+                                f"silently call the undecorated function (see "
+                                f"COMPILE_FAIL_decorator_application_dropped)")
+    _gi_out = _gmi_rebind_block(self, stmts, _rb_scope, at_module)
+    self._gmi_instance_names = _gi_saved
+    return _gi_out
 
 
 def _gmi_is_rebindable(gen, dec, scope: dict, def_name: str) -> bool:
@@ -6329,16 +6327,7 @@ def _gmi_rebind_stmt(self, s, scope: dict, at_module: bool) -> list:
         _rb_head.name = s.name + '__undecorated'
         _rb_head.decorators = _rb_kept
     # A nested function body is a scope of its own, rebound against this one.
-    # Its PARAMETERS are instance names of that body: `@h.deco` with `h` a
-    # parameter names a method call on an object nothing in the body assigns,
-    # so `_gmi_decorator_pass` would not otherwise see `h` as one. Added for
-    # this body only, and restored whatever happens inside it.
-    _rb_saved_instances = self._gmi_instance_names
-    self._gmi_instance_names = set(_rb_saved_instances) | {_as_str(_rb_p[0]) for _rb_p in s.params}
-    try:
-        _rb_body = _gmi_decorator_pass(self, s.body, scope, False)
-    finally:
-        self._gmi_instance_names = _rb_saved_instances
+    _rb_body = _gmi_decorator_pass(self, s.body, scope, False)
     if _rb_body is not s.body:
         if _rb_head is s:
             _rb_head = copy.copy(s)
@@ -12594,12 +12583,6 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
     # `{parameter: default expression}`, the node `box_word_value` boxes. See
     # `infra_infer.param_default_none_names` and `param_tagged_defaults`.
     self._param_box_defaults: dict[str, dict] = {}
-    # `<callee>\x1f<param>` -> 1 for each tagged default that is the literal
-    # `None`. `_param_box_defaults` carries the default's AST node as a dict
-    # VALUE, and the self-hosted compiler reads that node back as a non-node
-    # word (isinstance IdentExpr/NoneLiteral both False), so an omitted `= None`
-    # argument was never re-boxed. A flat flag table has no node to lose.
-    self._param_none_defaults: dict[str, int] = {}
     # The tagged-word flag is TRANSITIVE through forwarding
     # (`infra_infer.forwarded_param_names`): a parameter merely passed on to a
     # callee parameter that needs the box must keep its own box, or the None
@@ -12639,8 +12622,6 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
             self, _fs_pb)
         self._param_box_defaults[_fk_pb] = ginf.param_tagged_defaults(
             _fs_pb, ginf.param_default_none_names(self, _fs_pb, _fk_pb))
-        ginf.record_none_defaults(self, _fk_pb, _fs_pb,
-                                  self._param_box_defaults[_fk_pb])
     for s in all_structs_for_methods:
         if isinstance(s, StructDef):
             _sd_pb = _as_structdef_node(s)
@@ -12683,8 +12664,6 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
                 self._func_kwonly[_pbk] = ginf.kwonly_param_names(_pm_pb)
                 self._param_box_defaults[_pbk] = ginf.param_tagged_defaults(
                     _pm_pb, ginf.param_default_none_names(self, _pm_pb, _pbk))
-                ginf.record_none_defaults(self, _pbk, _pm_pb,
-                                          self._param_box_defaults[_pbk])
     # The DECLARATION half of the same rule, applied to the table every
     # signature reader consults. `funcs_shared._param_ctype` overrides a
     # flagged parameter to the tagged word for its OWN readers, but the

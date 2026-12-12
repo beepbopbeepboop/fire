@@ -11337,14 +11337,7 @@ class Interpreter:
             if isinstance(arg, N.UnaryOp) and arg.op == '*':
                 args.extend(self.eval_expr(arg.operand))
             elif isinstance(arg, N.UnaryOp) and arg.op == '**':
-                _spread = self.eval_expr(arg.operand)
-                # CPython merges `f(**a, **b)` left to right and refuses a key
-                # both spreads carry; `update` alone kept the last value.
-                for _sk in _spread:
-                    if _sk in kwargs:
-                        raise TypeError(
-                            f"got multiple values for keyword argument '{_sk}'")
-                kwargs.update(_spread)
+                kwargs.update(self.eval_expr(arg.operand))
             else:
                 args.append(self.eval_expr(arg))
 

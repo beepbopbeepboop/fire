@@ -45,10 +45,10 @@ sys.path.insert(0, HERE)
 
 from build_config import find_gcc                       # noqa: E402
 from gimple_codegen import compile_to_gimple            # noqa: E402
-from exec_budget import run_captured                    # noqa: E402
 
 RUNTIME = os.path.join(HERE, 'runtime')
 COMPILE_TIMEOUT_S = 180
+RUN_TIMEOUT_S = 30
 
 CLS = (
     'class C:\n'
@@ -154,7 +154,8 @@ def build_and_run(name, files, entry, work):
         capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
     if link.returncode != 0:
         return c_src, None, link.stderr
-    run = run_captured([exe])
+    run = subprocess.run([exe], capture_output=True, text=True,
+                         timeout=RUN_TIMEOUT_S)
     return c_src, run.stdout, ''
 
 

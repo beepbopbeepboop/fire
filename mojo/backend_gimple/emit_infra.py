@@ -1040,9 +1040,6 @@ def _reset_func(gen, body: list = None, params: list = None,
     # `None` at every read (a membership needle). Per function, for the same
     # reason.
     gen._none_only_names = None
-    # Lazily filled by `pure_none_locals`: the locals every binding of which is
-    # the literal None (a sound copy-source fact). Per function, same reason.
-    gen._pure_none_names = None
     # Lazily filled by `emit_exprs.refs_only_locals`: the locals whose every
     # binding is provably None or a reference (stage 5c rule 1), so the bare
     # 0 word in the slot IS None and print/str spell it None. Per function,
@@ -1258,7 +1255,6 @@ class FuncState:
         self.fs_tagged_opt_read: object = None
         self.fs_none_bound_names: object = None
         self.fs_none_only_names: object = None
-        self.fs_pure_none_names: object = None
         self.fs_refs_only_names: object = None
         self.fs_flow_none_state: object = None
         self.fs_dict_val_types: dict = {}
@@ -1390,7 +1386,6 @@ def save_func_state(gen) -> FuncState:
     st.fs_tagged_opt_read = gen._tagged_opt_read
     st.fs_none_bound_names = gen._none_bound_names
     st.fs_none_only_names = gen._none_only_names
-    st.fs_pure_none_names = gen._pure_none_names
     st.fs_refs_only_names = gen._refs_only_names
     st.fs_flow_none_state = dict(gen._flow_none_state or {})
     st.fs_dict_val_types = gen._dict_val_types
@@ -1532,7 +1527,6 @@ def restore_func_state(gen, st: FuncState) -> None:
     gen._tagged_opt_read = st.fs_tagged_opt_read
     gen._none_bound_names = st.fs_none_bound_names
     gen._none_only_names = st.fs_none_only_names
-    gen._pure_none_names = st.fs_pure_none_names
     gen._refs_only_names = st.fs_refs_only_names
     gen._flow_none_state = dict(st.fs_flow_none_state or {})
     gen._dict_val_types = st.fs_dict_val_types
@@ -5982,47 +5976,6 @@ def mixed_scalar_locals(gen) -> set:
         mixed = set()
     gen._mixed_scalar_locals = mixed
     return mixed
-
-
-def pure_none_locals(gen) -> set:
-    """The locals of the function being lowered that are None on EVERY
-    binding: each binding is the literal `None`, and no other binding of the
-    name exists anywhere in the function (a parameter, a `for`/`with`/walrus
-    target, a tuple destructure, an annotated declaration, a `global`, a
-    nested def of the same name, or a module global of that name).
-
-    Sound and flow-insensitive, which is what a COPY needs: `arg = p` where
-    `p` is in this set stores None on every path, so the copy may be the NULL
-    word a pointer slot holds for None (`emit_stmts`' None arm). That is not
-    the same question as `emit_exprs.none_only_locals`, which answers a
-    membership needle and is deliberately lenient about conditional bindings.
-    Every binding form is enumerated by `emit_exprs._names_bound_by`, the same
-    walk that function uses. Cached per function (`_reset_func` clears it)."""
-    from mojo.backend_gimple import emit_exprs as _gex_pn
-    cached = gen._pure_none_names
-    if cached is not None:
-        return cached
-    out: set = set()
-    body = gen._cur_func_body
-    if body is not None:
-        nones: set = set()
-        other: set = set(cur_func_param_set(gen))
-        other |= set(getattr(gen, '_global_var_types', None) or {})
-        for n in gimple_exprtypes._walk_ast(body):
-            if (isinstance(n, gimple_ctypes.AssignStmt)
-                    and isinstance(n.target, gimple_ctypes.IdentExpr)
-                    and _gex_pn._is_none_literal(n.value)):
-                nones.add(_as_str(n.target.name))
-            elif (isinstance(n, gimple_ctypes.VarDecl)
-                    and n.value is not None
-                    and _gex_pn._is_none_literal(n.value)
-                    and getattr(n, 'type_ann', None) is None):
-                nones.add(_as_str(n.name))
-            else:
-                other |= _gex_pn._names_bound_by(n)
-        out = nones - other
-    gen._pure_none_names = out
-    return out
 
 
 def mixed_value_locals(gen) -> set:
@@ -13016,6 +12969,7 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
     _dflt_boxed = set(_dflt_map or ())
     if _dflt_boxed:
         _names = set(_names or ()) | _dflt_boxed
+    print('DBG entry ' + str(callee) + ' names=' + str(1 if _names else 0) + ' dflt=' + str(1 if _dflt_map else 0) + ' boxeddflt=' + str(1 if _dflt_boxed else 0))
     if not _names:
         return arg_pairs
     _pnames = (pnames if pnames is not None
@@ -13110,6 +13064,7 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
                 and not gimple_ctypes.TypeLattice.is_word(slot_ctypes[_i])):
             out.append((_at, _av))
             continue
+        print('DBG slot ' + str(callee) + ' i=' + str(_i) + ' pn=' + str(_pn) + ' inNames=' + str(1 if (_pn is not None and _pn in _names) else 0) + ' omitted=' + str(1 if _i not in _by_slot else 0) + ' inDm=' + str(1 if (_pn is not None and _pn in (_dflt_map or {})) else 0))
         if _pn is None or _pn not in _names:
             out.append((_at, _av))
             continue
@@ -13130,11 +13085,9 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
             _has_pdef = _pn in _dm
             _pdef = _dm[_pn] if _has_pdef else None
             if _has_pdef:
-                if (_as_str(callee) + '\x1f' + _pn) in _as_dict(gen._param_none_defaults):
-                    _bv = gen._call_expr('int64_t', 'mojo_box_none', [])
-                    _bt = 'int64_t'
-                else:
-                    _bv, _bt = box_word_value(gen, _pdef, _at, _av)
+                print('DBG pdef ' + str(callee) + ' isIdent=' + str(1 if isinstance(_pdef, gimple_ctypes.IdentExpr) else 0) + ' isNoneLit=' + str(1 if isinstance(_pdef, gimple_ctypes.NoneLiteral) else 0) + ' isNode=' + str(1 if is_none_literal_node(_pdef) else 0))
+                _bv, _bt = box_word_value(gen, _pdef, _at, _av)
+                print('DBG boxed ' + str(callee) + ' same=' + str(1 if _as_str(_bv) == _as_str(_av) else 0) + ' bv=' + str(_bv) + ' av=' + str(_av))
                 out.append((_bt, _bv))
                 gen._tagged_call_arg_vals.add(_as_str(_bv))
                 continue
