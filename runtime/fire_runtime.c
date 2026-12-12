@@ -19070,7 +19070,7 @@ static int _mojo_builtin_method_attr(void *obj, char *attr, int64_t *out) {
 int64_t mojo_obj_getattr(void *obj, char *attr) {
     { int64_t _bw; if (_mojo_builtin_method_attr(obj, attr, &_bw)) return _bw; }
     { int64_t _cw; if (mojo_classobj_lookup(obj, attr, &_cw)) return _cw; }
-    { int64_t _rw = mojo_re_getattr((int64_t)(intptr_t)obj, attr); if (_rw) return _rw; }
+    { int64_t _rw; if (mojo_re_getattr_ex((int64_t)(intptr_t)obj, attr, &_rw)) return _rw; }
     if (_mojo_dynattr_objects) {
         char key[32];
         _mojo_dynattr_key(obj, key, sizeof key);
@@ -27203,8 +27203,14 @@ static int64_t _re_bt_end(void *self, MojoList *a) { return _re_bound_thunk(self
 static int64_t _re_bt_span(void *self, MojoList *a) { return _re_bound_thunk(self, a, "span"); }
 
 /* The attribute `name` of a pattern / match word, or 0 when the word is neither. */
-int64_t mojo_re_getattr(int64_t obj, char *name)
+/* `*present` is set exactly where an attribute IS answered -- including
+ * answers whose VALUE is the word 0 (`Match.pos` at 0, a pattern's
+ * `flags`/`groups` at 0). The old nonzero-word test in `mojo_obj_getattr`
+ * read those as "absent" and fell through to AttributeError; the
+ * presence flag is what separates "answered 0" from "not ours". */
+static int64_t _mojo_re_getattr_impl(int64_t obj, char *name, int *present)
 {
+    *present = 0;
     void *fn = 0;
     if (mojo_is_re_pattern(obj)) {
         if (!strcmp(name, "match")) fn = (void *)_re_bt_match;
@@ -27214,18 +27220,60 @@ int64_t mojo_re_getattr(int64_t obj, char *name)
         else if (!strcmp(name, "sub")) fn = (void *)_re_bt_sub;
         else if (!strcmp(name, "split")) fn = (void *)_re_bt_split;
         else if (!strcmp(name, "finditer")) fn = (void *)_re_bt_finditer;
-        else if (!strcmp(name, "pattern")) return (int64_t)(intptr_t)((MojoRePat *)(intptr_t)obj)->pattern;
-        else if (!strcmp(name, "flags")) return ((MojoRePat *)(intptr_t)obj)->flags;
-        else if (!strcmp(name, "groups")) return ((MojoRePat *)(intptr_t)obj)->pg->ngroups;
+        else if (!strcmp(name, "pattern")) { *present = 1; return (int64_t)(intptr_t)((MojoRePat *)(intptr_t)obj)->pattern; }
+        else if (!strcmp(name, "flags")) { *present = 1; return ((MojoRePat *)(intptr_t)obj)->flags; }
+        else if (!strcmp(name, "groups")) { *present = 1; return ((MojoRePat *)(intptr_t)obj)->pg->ngroups; }
     } else if (mojo_is_re_match(obj)) {
+        MojoReMatch *m = (MojoReMatch *)(intptr_t)obj;
         if (!strcmp(name, "group")) fn = (void *)_re_bt_group;
         else if (!strcmp(name, "groups")) fn = (void *)_re_bt_groups;
         else if (!strcmp(name, "start")) fn = (void *)_re_bt_start;
         else if (!strcmp(name, "end")) fn = (void *)_re_bt_end;
         else if (!strcmp(name, "span")) fn = (void *)_re_bt_span;
+        /* The scalar attributes a match carries as data, not methods:
+         * CPython's Match.lastgroup/.lastindex/.pos/.endpos/.re. The two
+         * group-tracking attributes are None when no NAMED group
+         * participated; a present-but-None attribute returns the shared
+         * None box (the value itself is the None object), and `*present`
+         * marks it answered regardless of the word. `lastgroup` is what
+         * Lib/gettext.py's `_tokenize` switches
+         * on (`kind = mo.lastgroup`), reached through a pattern compiled
+         * at run time inside the function, so the compile-time-pattern
+         * loop in emit_loops.py never sees it. */
+        else if (!strcmp(name, "lastgroup") || !strcmp(name, "lastindex")) {
+            int last = 0;
+            for (int i = m->re->pg->ngroups; i >= 1; i--)
+                if (m->caps[2 * i] >= 0 && m->re->pg->gnames[i]) { last = i; break; }
+            *present = 1;
+            if (!strcmp(name, "lastgroup"))
+                return last ? (int64_t)(intptr_t)m->re->pg->gnames[last] : mojo_box_none();
+            return last ? (int64_t)last : mojo_box_none();
+        }
+        else if (!strcmp(name, "pos")) { *present = 1; return m->pos; }
+        else if (!strcmp(name, "endpos")) { *present = 1; return m->endpos; }
+        else if (!strcmp(name, "re")) { *present = 1; return (int64_t)(intptr_t)m->re; }
     }
     if (!fn) return 0;
+    *present = 1;
     return (int64_t)(intptr_t)mojo_vararg_fn_new(fn, (void *)(intptr_t)obj, 0, 0, 1);
+}
+
+/* The word-only spelling (0 == absent) for callers that only ever ask
+ * about attributes whose answers are never the word 0 -- the C++
+ * generator emitter's `lastgroup` reads. Generic attribute dispatch
+ * (`mojo_obj_getattr`) must use the _ex form below. */
+int64_t mojo_re_getattr(int64_t obj, char *name)
+{
+    int present;
+    return _mojo_re_getattr_impl(obj, name, &present);
+}
+
+int mojo_re_getattr_ex(int64_t obj, char *name, int64_t *out)
+{
+    int present;
+    int64_t v = _mojo_re_getattr_impl(obj, name, &present);
+    if (present) *out = v;
+    return present;
 }
 
 /* `re.escape` read as a function VALUE: the word-ABI wrapper. */

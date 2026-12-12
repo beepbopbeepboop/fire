@@ -4271,6 +4271,7 @@ class GimpleGen:
         'mojo_re_exec_bytes':  ('int64_t', ['int64_t', 'MojoBytes *', 'int64_t', 'int64_t', 'int64_t']),
         'mojo_re_call':        ('int64_t', ['int64_t', 'char *', 'MojoList *', 'MojoDict *']),
         'mojo_re_getattr':     ('int64_t', ['int64_t', 'char *']),
+        'mojo_re_getattr_ex':  ('int', ['int64_t', 'char *', 'int64_t *']),
         'mojo_is_re_pattern':  ('int', ['int64_t']),
         'mojo_is_re_match':    ('int', ['int64_t']),
         'mojo_getitem_word':   ('int64_t', ['int64_t', 'int64_t']),

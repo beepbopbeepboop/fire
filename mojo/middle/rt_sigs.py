@@ -905,6 +905,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_re_exec': ['int64_t', 'int64_t', 'char *', 'int64_t', 'int64_t', 'int64_t'],
     'mojo_re_exec_bytes': ['int64_t', 'int64_t', 'MojoBytes *', 'int64_t', 'int64_t', 'int64_t'],
     'mojo_re_getattr': ['int64_t', 'int64_t', 'char *'],
+    'mojo_re_getattr_ex': ['int', 'int64_t', 'char *', 'int64_t *'],
     'mojo_re_m_end': ['int64_t', 'int64_t', 'int64_t'],
     'mojo_re_m_group': ['int64_t', 'int64_t', 'int64_t'],
     'mojo_re_m_start': ['int64_t', 'int64_t', 'int64_t'],

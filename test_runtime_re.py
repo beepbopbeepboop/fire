@@ -35,6 +35,15 @@ ENGINE_CASES = [
     (1, 0, r'a\.b', 'a.b'), (1, 0, r'[.]', 'a.b'), (1, 0, r'(?i)abc', 'xABC'),
     (1, 0, r'a{,2}', 'aaa'), (1, 0, r'a{x', 'a{x'), (2, 0, r'(?s:.*\.py)\Z', 'abc.py'),
     (2, 0, r'(?s:a(?>.*?b)c.*)\Z', 'axxbcyy'),
+    # VERBOSE (flag 64): layout whitespace and #-comments are insignificant
+    # outside sets; escaped space/class content stay literal. Lib/gettext's
+    # lazily compiled plural pattern (VERBOSE|DOTALL = 80) is this shape.
+    (1, 64, r'a b c', 'xabc'), (1, 0, r'a b c', 'xabc'),
+    (1, 64, 'a b # comment\n c', 'xabc'), (1, 64, r'a\ b', 'xa b'),
+    (1, 64, r'[a ]+', 'xaa a'), (1, 64, r'a *', 'xaaa'),
+    (1, 64, r'(?P<N>[0-9]+)  # digits\n (?P<W>[ ]+)', 'a1 b22'),
+    (1, 64, r'(?x)a b', 'xab'), (1, 64, r'a(?-x: )b', 'xa b'),
+    (1, 80, "\n (?P<N>[0-9]+) # n\n | (?P<W>[ \t]+)", 'a1 b22'),
 ]
 
 
@@ -95,6 +104,18 @@ def main():
     named = re.compile(r'(?P<k>\w+)=(?P<v>\w+)').match("key=val")
     print(named.group('k'), named.group('v'))
     print(re.compile(r'(?s:a.*)\Z').match("a\nb") is not None)
+    # Match attributes on a run-time (dynamic) pattern: lastgroup/lastindex
+    # are a group NAME/index or None (word 0 in the tagged model -- the
+    # present-but-None answer must still read as the attribute, never fall
+    # through to AttributeError), pos/endpos the search window. Lib/gettext's
+    # tokenizer reads lastgroup on every token.
+    lg = re.compile(r'(?P<k>\w+)-(?P<v>\w+)').search(" bypass x-y z")
+    print(lg.lastgroup, lg.lastindex, lg.group('k'), lg.pos, lg.endpos)
+    plain = re.compile(r'\w+').search("abc")
+    print(plain.lastgroup, plain.lastindex, plain.pos, plain.endpos)
+    # VERBOSE at the program level (the engine table above pins it alone):
+    # comment and layout whitespace in a flag-compiled pattern are skipped.
+    print(re.compile(r'(?P<N>[0-9]+)  # digits', re.VERBOSE).search("a42").group('N'))
 
 main()
 '''

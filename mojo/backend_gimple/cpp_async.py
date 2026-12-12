@@ -239,6 +239,22 @@ def _cpp_iterable_is_delegatable_generator_call(gen, iterable) -> bool:
     iterable lowering."""
     if not isinstance(iterable, gimple_ctypes.CallExpr):
         return False
+    # `for mo in re.finditer(p, s):` / `for mo in pat.finditer(s):` is a
+    # run-time regex LIST (match words), lowered by `_cpp_re_dynamic_
+    # call_ex`/`_cpp_re_module_call_ex` plus the indexed-loop arm --
+    # never a delegatable generator call. Checked first because the
+    # module-alias fallback below otherwise claims EVERY
+    # `<module>.<method>(...)` whose receiver is a bound module name
+    # (`re` included), and the delegate then refuses it as an
+    # untranslated `<module>.<gen>` -- the whole generator refused for
+    # a shape the loop arm handles directly. A foreign module's own
+    # generator named `finditer` is unaffected: that receiver is
+    # canonical-module-bound to a module other than `re` (or a struct/
+    # typed receiver), so `_cpp_re_list_iterable_ok` is False there.
+    if (isinstance(iterable.func, gimple_ctypes.MemberExpr)
+            and iterable.func.member in ('finditer', 'findall')
+            and gcc_._cpp_re_list_iterable_ok(gen, iterable)):
+        return False
     if isinstance(iterable.func, gimple_ctypes.IdentExpr):
         name = iterable.func.name
         return (name in gen._all_generator_names

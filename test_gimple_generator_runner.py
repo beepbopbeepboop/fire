@@ -3149,6 +3149,254 @@ def main():
 main()
 """, "1\n2.5\n")
 
+    # Dynamic `re` inside a generator body (the Lib/gettext `_tokenize`
+    # shape that gates the stdlib closure): a lazily compiled pattern's
+    # finditer loop, `mo.lastgroup`, `mo.group(kind)`, and a `yield ''`
+    # beside them. The C++ emitter used to refuse these (yield-kind
+    # unresolved) or silently stub the calls to `0` (empty iteration);
+    # every case here is oracle-compared because the stub failure mode
+    # is a silently wrong/empty answer, not a refusal.
+    test_generator_matches_cpython("cpp_generator_re_finditer_group_beside_str_literal", """\
+import re
+def g(s):
+    pat = re.compile(r"[0-9]+")
+    for mo in pat.finditer(s):
+        yield mo.group(0)
+    yield ''
+
+def main():
+    for x in g('a1b22'):
+        print(repr(x))
+main()
+""", """\
+import re
+def g(s):
+    pat = re.compile(r"[0-9]+")
+    for mo in pat.finditer(s):
+        yield mo.group(0)
+    yield ''
+
+def main():
+    for x in g('a1b22'):
+        print(repr(x))
+main()
+""")
+
+    test_generator_matches_cpython("cpp_generator_re_finditer_lastgroup_beside_str_literal", """\
+import re
+def g(s):
+    pat = re.compile(r"(?P<N>[0-9]+)|(?P<W>[ ]+)")
+    for mo in pat.finditer(s):
+        yield mo.lastgroup
+    yield ''
+
+def main():
+    for x in g('a1 b22'):
+        print(repr(x))
+main()
+""", """\
+import re
+def g(s):
+    pat = re.compile(r"(?P<N>[0-9]+)|(?P<W>[ ]+)")
+    for mo in pat.finditer(s):
+        yield mo.lastgroup
+    yield ''
+
+def main():
+    for x in g('a1 b22'):
+        print(repr(x))
+main()
+""")
+
+    test_generator_matches_cpython("cpp_generator_re_gettext_tokenize_shape", """\
+import re
+def g(plural):
+    pat = re.compile(r"(?P<N>[0-9]+)|(?P<W>[ \\t]+)")
+    for mo in pat.finditer(plural):
+        kind = mo.lastgroup
+        if kind == 'W':
+            continue
+        value = mo.group(kind)
+        yield value
+    yield ''
+
+def main():
+    for x in g('a1 b22 c333'):
+        print(repr(x))
+main()
+""", """\
+import re
+def g(plural):
+    pat = re.compile(r"(?P<N>[0-9]+)|(?P<W>[ \\t]+)")
+    for mo in pat.finditer(plural):
+        kind = mo.lastgroup
+        if kind == 'W':
+            continue
+        value = mo.group(kind)
+        yield value
+    yield ''
+
+def main():
+    for x in g('a1 b22 c333'):
+        print(repr(x))
+main()
+""")
+
+    test_generator_matches_cpython("cpp_generator_re_module_finditer_loop", """\
+import re
+def g(s):
+    for mo in re.finditer(r"[0-9]+", s):
+        yield mo.group(0)
+    yield ''
+
+def main():
+    for x in g('a1b22'):
+        print(repr(x))
+main()
+""", """\
+import re
+def g(s):
+    for mo in re.finditer(r"[0-9]+", s):
+        yield mo.group(0)
+    yield ''
+
+def main():
+    for x in g('a1b22'):
+        print(repr(x))
+main()
+""")
+
+    test_generator_matches_cpython("cpp_generator_re_module_search_group", """\
+import re
+def g(s):
+    mo = re.search(r"[0-9]+", s)
+    yield mo.group(0)
+    yield ''
+
+def main():
+    for x in g('a1'):
+        print(repr(x))
+main()
+""", """\
+import re
+def g(s):
+    mo = re.search(r"[0-9]+", s)
+    yield mo.group(0)
+    yield ''
+
+def main():
+    for x in g('a1'):
+        print(repr(x))
+main()
+""")
+
+    test_generator_matches_cpython("cpp_generator_re_findall_loops", """\
+import re
+def g(s):
+    for t in re.findall(r"[0-9]+", s):
+        yield t
+    yield ''
+
+def h(s):
+    pat = re.compile(r"[0-9]+")
+    for t in pat.findall(s):
+        yield t
+    yield ''
+
+def main():
+    for x in g('a1b22'):
+        print(repr(x))
+    for x in h('a1b22'):
+        print(repr(x))
+main()
+""", """\
+import re
+def g(s):
+    for t in re.findall(r"[0-9]+", s):
+        yield t
+    yield ''
+
+def h(s):
+    pat = re.compile(r"[0-9]+")
+    for t in pat.findall(s):
+        yield t
+    yield ''
+
+def main():
+    for x in g('a1b22'):
+        print(repr(x))
+    for x in h('a1b22'):
+        print(repr(x))
+main()
+""")
+
+    # The lazy-compile idiom: `global PAT; if PAT is None: PAT = re.compile(...)`
+    # must write the module-global field the read arm resolves to, not a
+    # fresh local -- the second call has to see the compiled pattern.
+    test_generator_matches_cpython("cpp_generator_re_lazy_global_pattern", """\
+import re
+PAT = None
+def g(s):
+    global PAT
+    if PAT is None:
+        PAT = re.compile(r"(?P<N>[0-9]+)", re.VERBOSE)
+    for mo in PAT.finditer(s):
+        yield mo.group('N')
+    yield ''
+
+def main():
+    for x in g('a1'):
+        print(repr(x))
+    for x in g('b22'):
+        print(repr(x))
+main()
+""", """\
+import re
+PAT = None
+def g(s):
+    global PAT
+    if PAT is None:
+        PAT = re.compile(r"(?P<N>[0-9]+)", re.VERBOSE)
+    for mo in PAT.finditer(s):
+        yield mo.group('N')
+    yield ''
+
+def main():
+    for x in g('a1'):
+        print(repr(x))
+    for x in g('b22'):
+        print(repr(x))
+main()
+""")
+
+    # VERBOSE (and inline `(?x)`) on a flag-compiled pattern in a generator:
+    # the runtime engine's parser must skip layout whitespace/comments.
+    test_generator_matches_cpython("cpp_generator_re_compile_verbose_inline_flags", """\
+import re
+def g(s):
+    pat = re.compile(r"(?P<N>[0-9]+)  # digits", re.VERBOSE)
+    mo = pat.search(s)
+    yield mo.group('N')
+    yield ''
+
+def main():
+    for x in g('a42'):
+        print(repr(x))
+main()
+""", """\
+import re
+def g(s):
+    pat = re.compile(r"(?P<N>[0-9]+)  # digits", re.VERBOSE)
+    mo = pat.search(s)
+    yield mo.group('N')
+    yield ''
+
+def main():
+    for x in g('a42'):
+        print(repr(x))
+main()
+""")
+
     # The for-loop target over a kind-mixed generator is a tagged word, so an
     # int operand's arithmetic answers by the box's kind: an int yield keeps
     # its integer answer (`x * 2` printed `2.0` before the target was tagged),
