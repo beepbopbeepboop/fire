@@ -2,7 +2,7 @@
 
 **Branch:** `work/bug-land-gate-run-wall-budget-still-load-2` (task `bug-land-gate-run-wall-budget-still-load-2`; its tip is also saved as `refs/archive/work/bug-land-gate-run-wall-budget-still-load-2`, so dropping it loses nothing).
 **Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 2 commit(s) ahead of master, 20 behind it; task started 2026-12-11 20:43:03
-**Original work:** Fix the bug in bugs/LAND-gate-run-wall-budget-still-load.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or rep
+**Original work:** Fix the part23-part7 GATE run-budget bug (test_gimple_runner.py's eleven run sites through `exec_budget.run_captured`; landed as e29beb856) at its ROOT CAUSE. Read that fix's state first; it may already be on master (then the branch's work is done and this doc records which outcome applies, rep
 **Original claims:** bug:LAND-gate-run-wall-budget-still-load
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
