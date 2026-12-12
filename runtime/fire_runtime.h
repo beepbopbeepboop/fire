@@ -1157,6 +1157,13 @@ int64_t mojo_double_to_bits(double v);
 float   mojo_float_from_bits(int64_t bits);
 int64_t mojo_float_to_bits(float v);
 
+/* A NARROW float (`__fp16` = Float16, `__bf16` = BFloat16) travels the same
+ * way: its 16-bit IEEE-754 pattern, zero-extended. `x.to_bits()` /
+ * `x._to_bits_signed()` on a width-1 Float16 / BFloat16 scalar lower through
+ * these. */
+int64_t mojo_half_to_bits(__fp16 v);
+int64_t mojo_bfloat16_to_bits(__bf16 v);
+
 int64_t mojo_list_len(MojoList *l);
 
 int mojo_list_contains_int(MojoList *l, int64_t v);
