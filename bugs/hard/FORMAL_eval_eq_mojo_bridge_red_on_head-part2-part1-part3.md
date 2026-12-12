@@ -1,3 +1,5 @@
+SPLIT: FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3-part1, FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3-part2, FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3-part3
+
 # FORMAL: the nested-merge arm frame carries are named, and the unused `_mem_frame` lemmas are cited or removed (part 3 of 3 of the frame-carry split)
 
 Part of the split of `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1.md`
