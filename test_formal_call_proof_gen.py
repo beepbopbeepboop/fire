@@ -5997,16 +5997,18 @@ class TestLean(unittest.TestCase):
 
 
 class TestFrameClaimsOnlyWordsTheRunLeavesAlone(unittest.TestCase):
-    """`{S}_mem_frame` may state a frame word unchanged only if the block does
-    not write it.
+    """A frame fact may state a frame word unchanged only if the block does
+    not write it (`_frame_words_clear`, the footprint half a named frame lemma
+    such as `{S}_arm<k>_frame` needs).
 
     The measured case is `two_prints`: block b3 has net-zero `sp` (so the lemma
     used to be emitted) and its last step is `str x1, [sp]`, so
     `mem_read_u64 exit.mem sp = mem_read_u64 st.mem sp` is FALSE and Lean
     refused it (`TestLean`, the `two_prints` subtest).  The gate was net `sp`
     alone.  This pins the Lean-free half: the footprint says which frame words
-    a run writes, and the lemma states the memory conjunct for the others only.
-    Words are the real encodings (`sub sp,#64`, `add sp,#64`, `str x1,[sp]`, ...).
+    a run writes, and a frame lemma states the memory conjunct for the others
+    only.  Words are the real encodings (`sub sp,#64`, `add sp,#64`,
+    `str x1,[sp]`, ...).
     """
 
     SUB_SP_64 = 0xD10103FF
@@ -6034,25 +6036,20 @@ class TestFrameClaimsOnlyWordsTheRunLeavesAlone(unittest.TestCase):
         words = self._words(self.STR_X1_X2)
         self.assertIsNone(G._frame_words_clear(words, sorted(words)))
 
-    def test_the_lemma_states_only_the_clear_words(self):
+    def test_the_walk_lemmas_declare_no_uncited_frame_lemma(self):
+        """The block's walk lemmas declare no `{S}_mem_frame` for either a block
+        that writes a frame word or one whose footprint is undecidable: no
+        carry cites it, so it is not emitted (see `TestBridgeSimpset` in
+        `test_formal_eval_eq_mojo_bridge.py`)."""
         import formal.arm64_proof_gen as G
-        words = self._words(self.SUB_SP_64, self.ADD_SP_64, self.STR_X1_SP)
-        pcs = sorted(words)
-        text = G._gen_block_walk_lemmas(
-            "t_b0", "c", "m", "(st)", pcs, 0x2000, "code", False, None,
-            ["d0"], G._frame_words_clear(words, pcs))
-        self.assertIn("(st.sp + 8).toNat", text)
-        self.assertNotIn("mem_read_u64 st.mem st.sp.toNat", text)
-        self.assertIn(".sp = st.sp", text)
-
-    def test_no_lemma_when_the_footprint_is_undecidable(self):
-        import formal.arm64_proof_gen as G
-        words = self._words(self.STR_X1_X2)
-        pcs = sorted(words)
-        text = G._gen_block_walk_lemmas(
-            "t_b0", "c", "m", "(st)", pcs, 0x2000, "code", False, None,
-            ["d0"], G._frame_words_clear(words, pcs))
-        self.assertNotIn("_mem_frame", text)
+        for words in (self._words(self.SUB_SP_64, self.ADD_SP_64, self.STR_X1_SP),
+                      self._words(self.STR_X1_X2)):
+            pcs = sorted(words)
+            with self.subTest(words=[hex(w) for w in words.values()]):
+                text = G._gen_block_walk_lemmas(
+                    "t_b0", "c", "m", "(st)", pcs, 0x2000, "code", False, None)
+                self.assertNotIn("_mem_frame", text)
+                self.assertIn("theorem t_b0_adv", text)
 
 
 class TestTheComposedStateIsUnfoldedNotReduced(unittest.TestCase):
