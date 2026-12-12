@@ -371,5 +371,31 @@ class GateDocOfGreenJobIsDeleted(unittest.TestCase):
             'has passed, so it is stale')
 
 
+class UnmergedPathIsCandidateOnce(unittest.TestCase):
+    """An unmerged path is listed by `git ls-files` once per index stage.
+
+    A conflict resolved in the working tree but not yet `git add`ed is in the
+    UNMERGED state, and `git ls-files -z` reports that path up to three times
+    (base, ours, theirs). `candidates()` used to return that list as-is, so
+    the walk scanned the file three times and its citation count tripled: a
+    phantom ratchet GAIN on content that had not changed. A file is one
+    citer however the index describes it, so the list must be unique.
+    """
+
+    def _git_candidates(self, stdout):
+        proc = subprocess.CompletedProcess(['git', 'ls-files', '-z'],
+                                           0, stdout, '')
+        with mock.patch('subprocess.run', return_value=proc):
+            return d.candidates()
+
+    def test_unmerged_path_appears_once(self):
+        stdout = 'tools/a.py\0tools/c.py\0tools/b.py\0tools/b.py\0tools/b.py\0'
+        got = self._git_candidates(stdout)
+        self.assertEqual(len(got), len(set(got)),
+                         f'candidates() lists a path more than once: {got}')
+        self.assertIn('tools/b.py', got)
+        self.assertIn('tools/a.py', got)
+
+
 if __name__ == '__main__':
     unittest.main()

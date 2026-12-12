@@ -1101,37 +1101,40 @@ def test_gate_doc_refs_02ba526c_gains_are_retargeted():
     assert not os.path.exists(os.path.join(HERE, 'bugs', fp16_deleted + '.md')), \
         f'the deleted {fp16_deleted} doc is back; its fix deleted it, so a ' \
         f'citation of it by path cannot be restored'
-    # Both halves of this replan left the queue with their own fixes:
-    # part 1 (the clang compatibility of the emitted module C) as
-    # `a9334fe05`, and part 2 (the measured clang-fallback seam that makes
-    # a foreign-arch dylib build define its generic-instance objects
-    # end-to-end — case 2c PASSes on a Darwin host) as `26427f0be` +
-    # `b179b19c0`. Neither doc can come back, and the parent doc names
-    # both fixes' commits, never the deleted paths. (Part 2's old
-    # citations of the fp16 runtime doc — `dbf65dd72` — and of the dylib
-    # gate doc, whose job `b08331bf9` re-enabled, went with the part 2
-    # doc itself.)
+    # Part 1 of this replan left the queue with its own fix (a9334fe05): the
+    # clang compatibility of the emitted module C. Its doc cannot come back,
+    # and part 2 names the commit that landed it.
     part1_deleted = 'CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3-part1-part1'
     assert not os.path.exists(os.path.join(HERE, 'bugs', part1_deleted + '.md')), \
         f'the deleted {part1_deleted} doc is back; its fix deleted it'
-    part2_deleted = 'CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3-part1-part2'
-    assert not os.path.exists(os.path.join(HERE, 'bugs', part2_deleted + '.md')), \
-        f'the deleted {part2_deleted} doc is back; its fix deleted it'
-    parent_rel = 'bugs/hard/CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3-part1.md'
-    with open(os.path.join(HERE, parent_rel), encoding='utf-8') as f:
+    rel = 'bugs/CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3-part1-part2.md'
+    with open(os.path.join(HERE, rel), encoding='utf-8') as f:
         text = f.read()
+    assert 'bugs/' + fp16_deleted + '.md' not in text, \
+        f'{rel} cites the deleted fp16 runtime doc by path again'
+    assert fp16_deleted + '.md' not in text, \
+        f'{rel} cites the deleted fp16 runtime doc again'
+    assert 'dbf65dd72' in text, \
+        f'{rel} no longer names the fp16 runtime fix commit dbf65dd72'
     assert part1_deleted not in text, \
-        f'{parent_rel} cites the deleted part 1 doc again'
-    assert part2_deleted not in text, \
-        f'{parent_rel} cites the deleted part 2 doc again'
+        f'{rel} cites the deleted part 1 doc again'
     assert 'a9334fe05' in text, \
-        f'{parent_rel} no longer names the part 1 fix commit a9334fe05'
-    assert '26427f0be' in text and 'b179b19c0' in text, \
-        f'{parent_rel} no longer names the part 2 fix commits'
+        f'{rel} no longer names the part 1 fix commit a9334fe05'
+    # Part 2's citation of the dylib gate doc: it left the queue with the
+    # job's re-enable (b08331bf9); the text names that commit instead.
     dylib_gate_deleted = 'gate-dylib-generic-instances'
     assert not os.path.exists(os.path.join(HERE, 'bugs', dylib_gate_deleted + '.md')), \
         f'the deleted {dylib_gate_deleted} doc is back; it left with the ' \
         f'job re-enable'
+    rel = 'bugs/CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3-part1-part2.md'
+    with open(os.path.join(HERE, rel), encoding='utf-8') as f:
+        text = f.read()
+    assert 'bugs/' + dylib_gate_deleted + '.md' not in text, \
+        f'{rel} cites the deleted dylib gate doc by path again'
+    assert dylib_gate_deleted + '.md' not in text, \
+        f'{rel} cites the deleted dylib gate doc again'
+    assert 'b08331bf9' in text, \
+        f'{rel} no longer names the dylib job re-enable commit b08331bf9'
     # The eval_eq bigbody-peak part-1 doc's two stale paths: the siblings
     # moved to bugs/mid/ and bugs/hard/; the citations name the current
     # directories, and the docs are still there (their work is open, so the

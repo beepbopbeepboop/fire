@@ -194,7 +194,11 @@ def candidates():
                             capture_output=True, text=True, timeout=60,
                             errors='replace')
         if ls.returncode == 0 and ls.stdout:
-            names = [n for n in ls.stdout.split('\0') if n.endswith(SUFFIXES)]
+            # `set`: an UNMERGED path (a conflict resolved but not yet
+            # `git add`ed) is listed once per index stage, and a file is one
+            # citer however the index describes it — see the regression test
+            # `UnmergedPathIsCandidateOnce`.
+            names = {n for n in ls.stdout.split('\0') if n.endswith(SUFFIXES)}
             return [n.replace(os.sep, '/') for n in sorted(names)
                     if n.replace(os.sep, '/') != SELF_PATH
                     and n.replace(os.sep, '/') not in FIXTURE_EXEMPTS
