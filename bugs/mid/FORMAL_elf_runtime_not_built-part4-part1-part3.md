@@ -101,3 +101,43 @@ A darwin run that prints SKIP does not close this part.
       deps with no externs), not this test.
   - No decision is needed from anyone: any Linux runner (arm64 or x86_64 -- the ask
     follows the host) running the command above closes or localizes this part.
+- 2026-12-11 (darwin/arm64 worker, round 2; a Stage A blocker that made the Done-when command
+  unreachable on an arm64 Linux runner is fixed; the Linux run is STILL the only thing that closes
+  this part):
+  - Found by reading the Stage A path, and measured host-independently: `runtime_units`
+    (`build_stdlib_dylib.py:459`) gave every host's arm64 build `fire_coro_ctx_aarch64.S`, but
+    that file is Mach-O from its first directive to its last (`.section __TEXT,__text`,
+    `@PAGE`/`@PAGEOFF`, Apple's leading-underscore C names). An ELF assembler rejects it at
+    once -- measured with the tree's clang:
+    `clang -target aarch64-linux-gnu -c runtime/fire_coro_ctx_aarch64.S` stops at
+    `.section __TEXT,...` with `error: expected string`. So on a Linux **arm64** host Stage A
+    (`runtime_dylib`) could not build the runtime at all, before any manifest, bind or
+    `DT_NEEDED` question was reached. The guide above says "any Linux runner (arm64 or x86_64)";
+    only x86_64 was actually reachable.
+  - Fixed: the choice now has one home, `target_arch.coro_ctx_source(arch)` (target_arch.py),
+    which answers both axes that are in play -- the TARGET architecture (x86_64 never gets
+    aarch64 assembly) and the HOST's container (a non-Darwin host takes the portable
+    `fire_coro_ctx_generic.c` `<ucontext.h>` unit, the fallback `doc/COROUTINE.html` names for
+    other platforms). `build_stdlib_dylib.runtime_units` splices its answer into the unit list,
+    so the runtime dylib and `build()` share one decision, and `fire.py`'s compiled-coroutine
+    path -- a second copy of the same `platform.machine()` selection -- asks the same function
+    instead of spelling it out. On Darwin the unit list is byte-for-byte the old one, so nothing
+    on this host changes.
+  - Proof: `test_context_switch_unit_follows_the_host_container` added to the registered
+    `test_runtime_dylib.py` (`runtimedylib` bucket; same file that already pins
+    `runtime_units`). It simulates the Linux host by patching `platform.system` -- part1-part2's
+    seam-injection pattern for the unreachable-on-darwin branches -- and asserts through
+    `runtime_units` itself: 2 checks FAIL against the pre-fix arch-only selection (Linux/arm64
+    was handed the Mach-O assembly), all pass after; Darwin/arm64 still gets the hand-written
+    switch and Darwin/x86_64 the portable one. The last check measures the reason rather than
+    restating it: an ELF assembler rejects the `.S`. Run:
+    `python3 tools/memslot.py --gb 8 --label runtimedylib -- python3 test_runtime_dylib.py`
+    -> `151 passed, 0 failed, 151 checks`, exit 0.
+  - Still missing, exactly as before: the Linux run of the Done-when command (`5/5`). Nothing on
+    the manifest (B), selection/audit (C) or `DT_NEEDED` (D) path was changed, and no decision is
+    needed; an arm64 Linux runner is now as usable as an x86_64 one.
+  - Residual, deliberately not touched here: the same three-line selection is copy-pasted in
+    ~12 test/tool helpers (they choose by `platform.machine()`), so a Linux arm64 host running
+    THOSE files would still pick the Mach-O unit. They are not on this part's path, and the suite
+    that runs them asserts Mach-O artifacts throughout (it is a Darwin suite), so fixing them
+    would be an unrelated sweep; the production selectors are the ones fixed above.
