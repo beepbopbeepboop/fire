@@ -2497,7 +2497,7 @@ test('nonlocal', [PY, 'test_nonlocal.py'], cache=True, mem='tiny',
 # not `'mem'`: they invoke gcc directly on a snippet-sized translation unit,
 # the same `small`-workload shape `test_gimple.py` is, and a cap on a job
 # that never loads the whole closure buys nothing (see the MEMCLASS note).
-# `gimplerunner` is red on the tree (2026-11-11): 20 cases fail, a mix of wrong output,
+# `gimplerunner` was red on the tree (2026-11-11): 20 cases fail, a mix of wrong output,
 # RSS over the 40 MB limit, compile-time refusals, and one CPython-side mismatch. The 20 are listed
 # in the (now retired) gimplerunner-21 inventory; the 21st,
 # `gimple_nested_class_var_attr_from_str_param`,
@@ -2510,12 +2510,22 @@ test('nonlocal', [PY, 'test_nonlocal.py'], cache=True, mem='tiny',
 # 2026-11-16: re-measured at 628 passed / 0 failed -- that last case passes, so
 # the `expect=` marker is REMOVED (an expect= that passes is reported as a
 # failure) and the gimplerunner-21 inventory doc is retired with it.
+# 2026-12-12: the 2026-12-08 gate-ledger red is closed. The two failing cases
+# were `gimple_boxed_mut_nested_def_passed_as_value` (the parser minted a
+# phantom parameter from the `raises` clause inside a `def(...)` type
+# annotation; see `_skip_raised_exception_types` in fire_compiler.py) and
+# `gimple_solver_callee_summaries_iteration_sibling_loops` (a callee that only
+# sums an iterated list was summarised as RETAINING it, so the caller never
+# freed a fresh list argument, and each destroyed list's zero-slot box was
+# allocated instead of shared; see `_name_uses_consumed` in
+# ownership_destruct.py and `_box_zero_word` in runtime/fire_runtime.c).
+# 790 passed / 0 failed, so this registration's `disabled=` marker is removed
+# and the gate-ledger doc that filed the red is retired together.
 test('gimplerunner', [PY, 'test_gimple_runner.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_gimple_runner.py', 'build_config.py',
                              'exec_budget.py',      # imported: must be in the key
                              RUNTIME_SRC, RUNTIME_HDR, 'gimple_codegen.py'],
-     desc='compile-and-execute: plain programs, structs, closures, stdlib calls',
-     disabled='bugs/gate-gimplerunner.md')
+     desc='compile-and-execute: plain programs, structs, closures, stdlib calls')
 test('gimplegenerators', [PY, 'test_gimple_generator_runner.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_gimple_generator_runner.py',
                              'exec_budget.py',      # imported: must be in the key
