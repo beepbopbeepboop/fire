@@ -32,7 +32,6 @@ notice.
 
 Run:  python3 test_comptime_parity.py
 """
-import ast
 import os
 import subprocess
 import sys
@@ -48,7 +47,7 @@ import textwrap
 # section "the RUN bound that load cannot reach" and
 # `bugs/hard/GATE_run_wall_budget_still_load_reachable.md`. `run_captured` is the
 # CPU-bounded `subprocess.run`.
-from exec_budget import COMPILE_TIMEOUT_S, run_captured, wall_timeout_lines
+from exec_budget import COMPILE_TIMEOUT_S, run_captured, wall_run_lines
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PY = sys.executable
@@ -101,11 +100,10 @@ def _wall_run_lines():
     RUN_TIMEOUT_S, and a wall budget reads a loaded machine as a compiler bug
     (2026-12-09: a `runner` case that executes in 0.15 s reached a 120 s wall
     budget while passing alone). Every run now goes through `run_captured`, so
-    this must stay empty; `exec_budget.wall_timeout_lines` is the shared walk,
+    this must stay empty; `exec_budget.wall_run_lines` is the shared walk,
     so the pin cannot drift from the call sites it pins.
     """
-    with open(os.path.abspath(__file__)) as f:
-        return wall_timeout_lines(ast.parse(f.read()))
+    return wall_run_lines(__file__)
 
 
 def _refused_as_comptime(stderr: str) -> bool:
