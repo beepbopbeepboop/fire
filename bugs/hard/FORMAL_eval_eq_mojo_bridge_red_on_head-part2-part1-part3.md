@@ -210,9 +210,12 @@ test_formal_eval_eq_mojo_bridge.py TestBridgeSimpset`, memslot 8 GB, peak 0.2 GB
 `_cont_K` chain exists and the named part-1 test passes.
 
 Part 2 is still not on master. Its doc was split (`5ea809969`) into
-`bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2-part1.md` and
-`-part2.md`, both on master and unclaimed. Neither has landed, and the ret
-block's carry is still inline at `_ret_and_terminal`'s `have hfr_{R_bi}`
+part 1 (the named `{S}_ret_frame` window lemma for the ret block, landed
+by `77621612a`, which deleted its doc with the fix) and
+`bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2-part2.md`,
+both on master and unclaimed at this measurement. Neither had landed at
+this measurement, and the ret block's carry was still inline at
+`_ret_and_terminal`'s `have hfr_{R_bi}`
 (`formal/arm64_proof_gen.py` L16529, simp L16531-ish). That carry is exactly the
 window lemma this part's composition has to cite. Steps 1-5 above are blocked on
 it: a composition that stops before the ret block would leave the pin red, and
@@ -331,7 +334,7 @@ branch cannot take the change.
 - Master is at `ba286ea18` (187 commits ahead). It has `77621612a` (the
   `{S}_ret_frame` window lemma, `_gen_block_walk_lemmas`, `arm64_proof_gen.py`
   L8613). The citation in `_ret_and_terminal` is not on master, and the part-2
-  citation doc `bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2-part2.md`
+  citation doc `bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2-part2.md`
   is on master and unclaimed by any worker.
 
 ### Option (a) is not sound as written
@@ -370,7 +373,8 @@ citation, and a pin written now would be red for the wrong reason.
 
 Next step, in order, for whoever holds this doc:
 
-1. Land part-2's citation on master (`bugs/FORMAL_..._part2-part1-part2-part2.md`).
+1. Land part-2's citation on master
+   (`bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2-part2.md`).
 2. Decide (b) or (c) above. Recommended: (c).
 3. Implement (c) in `_emit_cont_arm` (master L16782, carry `have hfr` L16818), with
    the pin `TestBridgeSimpset.test_the_frame_carries_are_named_not_inline_simps`

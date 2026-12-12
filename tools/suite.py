@@ -2370,6 +2370,16 @@ test('cli-usage-text', [PY, 'test_cli_usage_text.py'], cache=True, mem='tiny',
 # The gate doc leaves with the fix, and the round is pinned in
 # test_gate_doc_refs_2d2d8670_gains_are_retargeted.
 #
+# The fb6edb74 full gate went red on it again (the ledger's last good
+# 3b16dc0320, first bad 01623422e6, and it reproduces alone on master --
+# the ratchet exits 1 naming one file, so it is not load). The one gain
+# was the eval_eq frame-carry part-3 doc (now in bugs/hard/), citing
+# ret-block part 1 by the path of the doc that its fix 77621612a deleted,
+# ret-block part 2 at the bugs/ root after 4e87cbb1c moved that doc to
+# bugs/mid/, and part 2 abbreviated with a literal `...`. Part 1 now
+# names its fix commit and part 2 names bugs/mid/; the round is pinned
+# in test_gate_doc_refs_fb6edb74_gain_is_retargeted.
+#
 # The key covers `**/*.md` and `**/*.py` because the walk's subject is every
 # `.md` and `.py` in the tree — `fire_compiler.py` alone is 24 of the citations,
 # and a key that cannot see a change there serves the last green run. Same
