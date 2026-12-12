@@ -146,7 +146,61 @@ def test_builtin_type_handle_type_errors_name_the_kind():
     assert not failures, "\n".join(failures)
 
 
+# A builtin NAME used as a VALUE is the constructor's address, which is the
+# kind's handle: every renderer of a function word spells it CPython's
+# `<class 'NAME'>`. (The handle registry is filled on first use, so the
+# print below is the first thing that asks it -- no `type(x)` precedes it.)
+BUILTIN_VALUE_CASES = [
+    ('print_int', "print(int)\n", "<class 'int'>\n"),
+    ('print_type', "print(type)\n", "<class 'type'>\n"),
+    ('print_str', "print(str)\n", "<class 'str'>\n"),
+    ('print_alias', "T = int\nprint(T)\n", "<class 'int'>\n"),
+    ('str_of_int', "print(str(int))\n", "<class 'int'>\n"),
+    ('percent_int', "print('%s' % (int,))\n", "<class 'int'>\n"),
+    ('fstring_int', "print(f'{int}')\n", "<class 'int'>\n"),
+]
+
+# Function values that are NOT builtin kinds keep their `<function NAME at
+# 0x...>` spelling; the address is the run's own, so the check is the shape.
+FUNCTION_VALUE_CASES = [
+    ('print_len', "print(len)\n", "<function len at "),
+    ('print_user_def', "def step():\n    return 1\nprint(step)\n",
+     "<function step at "),
+    ('str_user_def', "def step():\n    return 1\nprint(str(step))\n",
+     "<function step at "),
+]
+
+
+def test_builtin_name_values_spell_their_handle():
+    failures = []
+    for name, src, want in BUILTIN_VALUE_CASES:
+        try:
+            got = _run(src)
+        except AssertionError as e:
+            failures.append(f"{name}: {e}")
+            continue
+        if got != want:
+            failures.append(f"{name}: expected {want!r}, got {got!r}")
+    assert not failures, "\n".join(failures)
+
+
+def test_function_values_keep_function_spelling():
+    failures = []
+    for name, src, prefix in FUNCTION_VALUE_CASES:
+        try:
+            got = _run(src)
+        except AssertionError as e:
+            failures.append(f"{name}: {e}")
+            continue
+        if not (got.startswith(prefix) and got.endswith(">\n")
+                and " at 0x" in got):
+            failures.append(f"{name}: expected {prefix}0x...>, got {got!r}")
+    assert not failures, "\n".join(failures)
+
+
 if __name__ == '__main__':
     test_builtin_type_handles_match_cpython()
     test_builtin_type_handle_type_errors_name_the_kind()
+    test_builtin_name_values_spell_their_handle()
+    test_function_values_keep_function_spelling()
     print("PASS test_reg_builtin_type_handles")

@@ -1777,12 +1777,15 @@ static void _builtin_types_init(void)
     }
 }
 
-/* 1 when `w` is a registered builtin type handle. A pure query: the
- * registry is filled by the producer (`mojo_builtin_type_handle`), and
- * nothing can ask about a handle that was never made. */
+/* 1 when `w` is a registered builtin type handle. The registry is filled
+ * on first use (`_builtin_types_init` is idempotent), so the question is
+ * answered whichever producer ran first: a program that only ever PRINTS a
+ * builtin name (`print(int)`, never a `type(x)`) asks the registry before
+ * anything has made a handle, and must get the full registry's answer. */
 static int mojo_is_builtin_type(int64_t w)
 {
     if ((uint64_t)w <= 65536) return 0;
+    _builtin_types_init();
     return _pr_has(&_reg_builtin_type, (uint64_t)w);
 }
 
@@ -26083,23 +26086,30 @@ char *mojo_double_key_str(double v) {
     return mojo_str_from_double(v);
 }
 
-/* `printf`-a pointer through a caller-supplied format, for the ONE place a
- * pointer needs `%p` spelled in a literal the code generator owns:
- * `print(f)` on a function object, where CPython prints
- * `<function f at 0x...>`. `sprintf` itself is not a GIMPLE-callable
- * builtin here (the generated code reaches it through the non-GIMPLE
- * prelude), and inlining the format+argument pair at the call site would
- * put a `%p` conversion in generated code -- which is what
- * `TypeLattice.printf_fmt` exists to avoid, since it cannot know a value is
- * a pointer from its C type alone. So the format stays a literal and the
- * conversion happens here.
+/* The text of a FUNCTION-VALUE word `fp` (a `void *` the codegen knows is a
+ * callable, named `fname` in the source): the one spelling every renderer
+ * of a function word asks, `print` / `str()` / `%s` / f-string alike.
  *
- * strdup'd because the result is handed straight to `mojo_print`, which
- * treats its argument as its own; the pooled `_int_str_block` families are
- * for transient numeric formatting and are released by their own callers. */
-char *mojo_sprintf_ptr(const char *fmt, void *p) {
-    char tmp[128];
-    int n = snprintf(tmp, sizeof tmp, fmt, p);
+ * A builtin name used as a value (`print(int)`, `T = int`) lowers to the
+ * constructor's own address, and that address IS the builtin type's handle
+ * (`_builtin_types_init`), so the same word is CPython's `<class 'int'>`
+ * when the registry says so, and `<function NAME at 0x...>` otherwise. The
+ * codegen knows the NAME and not the kind, because a `print` of a name is
+ * decided at compile time while the handle question is a fact about the
+ * word; the runtime answers it here, once, for every renderer.
+ *
+ * `snprintf` is not a GIMPLE-callable builtin (the generated code reaches
+ * it through the non-GIMPLE prelude), and a `%p` conversion inlined at the
+ * call site is what `TypeLattice.printf_fmt` exists to keep out of the
+ * generated code, so the format stays here.
+ *
+ * Fresh malloc'd block: the result is handed straight to `mojo_print`, which
+ * treats its argument as its own. */
+char *mojo_func_value_repr(void *fp, const char *fname) {
+    int64_t w = (int64_t)(intptr_t)fp;
+    if (mojo_is_builtin_type(w)) return mojo_builtin_type_repr(w);
+    char tmp[256];
+    int n = snprintf(tmp, sizeof tmp, "<function %s at %p>", fname ? fname : "", fp);
     if (n < 0) n = 0;
     if ((size_t)n >= sizeof tmp) n = (int)sizeof tmp - 1;
     char *out = (char *)malloc((size_t)n + 1);
