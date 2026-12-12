@@ -1337,7 +1337,11 @@ def _cpp_global_assign_lines(gen, s, name, indent: str) -> list:
             found = None
     if found is not None:
         ftype = found[0]
-    if ftype and ftype not in ('double', 'float', 'long double'):
+    # A float field stores the value directly: routing it through the
+    # `(intptr_t)` leg below would convert it to an integer, losing the
+    # fraction. Every other field type is a word or a pointer, which that
+    # leg is exactly for.
+    if ftype and not gimple_ctypes.TypeLattice.is_float(ftype):
         rhs = f"({ftype})(intptr_t)({val})"
     else:
         rhs = f"{val}"
