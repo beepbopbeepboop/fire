@@ -9,6 +9,7 @@ from __future__ import annotations
 from __future__ import annotations
 from fire_compiler import _ann_absent
 import dataclasses
+import os
 import re
 from fire_compiler import IntLiteral, FloatLiteral, StringLiteral, TstringLiteral, BoolLiteral, EllipsisLiteral, NoneLiteral, IdentExpr, BinaryOp, CompareChain, UnaryOp, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, WalrusExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, VarDecl, AssignStmt, AugAssignStmt, MultiAssignStmt, ReturnStmt, RaiseStmt, BreakStmt, ContinueStmt, PassStmt, AssertStmt, ExprStmt, ImportStmt, FromImportStmt, IfStmt, WhileStmt, ForStmt, FunctionDef, TryStmt, WithStmt, ComptimeIfStmt, ComptimeForStmt, ComptimeVarStmt, GlobalStmt, NonlocalStmt, DelStmt, MatchStmt, StructDef, TraitDef, YieldExpr, YieldFromExpr, AwaitExpr, Parser, py_tokenize, _as_str, _as_set, _as_dict, _as_list, _as_int, _pair_key, _ptr_slot_in_range, _as_ident_node, _as_member_node, _as_callexpr_node, _as_funcdef_node, _as_lambda_node, _sms_key
 import regex_compile
@@ -65,13 +66,12 @@ def _type_of(gen, name: str) -> str:
 def _is_stdlib_source(gen) -> bool:
     """True when the module being compiled is a file under STDLIB_PATH (the
     same prefix test `closures.py` uses to tell a stdlib file from a user's)."""
-    import os as _os
     import module_loader as _ml
     _path = getattr(gen, '_current_filename', '') or ''
     if not _path:
         return False
-    _pfx = _os.path.abspath(str(_ml.STDLIB_PATH)).rstrip('/') + '/'
-    return _os.path.abspath(str(_path)).startswith(_pfx)
+    _pfx = os.path.abspath(str(_ml.STDLIB_PATH)).rstrip('/') + '/'
+    return os.path.abspath(str(_path)).startswith(_pfx)
 
 
 def _resolve_type(gen, ann: str | None) -> str:

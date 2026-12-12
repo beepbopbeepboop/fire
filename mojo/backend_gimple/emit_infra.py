@@ -1620,8 +1620,8 @@ def _record_sys_path_inserts(gen, source: str, base_dir: str = None) -> None:
         return
     source = _head
     for p in gimple_codegen._SYS_PATH_INSERT_RE.findall(source):
-        if base_dir and not gimple_ctypes.os.path.isabs(p):
-            p = gimple_ctypes.os.path.join(base_dir, p)
+        if base_dir and not os.path.isabs(p):
+            p = os.path.join(base_dir, p)
         if p not in gen._extra_search_paths:
             gen._extra_search_paths.append(p)
     # The os.path.dirname(__file__) shape: `__file__` at compile time IS
@@ -1630,7 +1630,7 @@ def _record_sys_path_inserts(gen, source: str, base_dir: str = None) -> None:
     # at all (bare `os.path.dirname(__file__)`) means base_dir unchanged.
     if base_dir:
         for rel in gimple_codegen._SYS_PATH_INSERT_DIRNAME_RE.findall(source):
-            p = gimple_ctypes.os.path.normpath(gimple_ctypes.os.path.join(base_dir, rel)) if rel else base_dir
+            p = os.path.normpath(os.path.join(base_dir, rel)) if rel else base_dir
             if p not in gen._extra_search_paths:
                 gen._extra_search_paths.append(p)
 
@@ -1680,8 +1680,8 @@ def _compile_link_inline_cpp_unit(gen, cpp_code: str):
 
         def _build_fn():
             wd = tempfile.mkdtemp(prefix='mojo_linkmod_cpp_')
-            cf = gimple_ctypes.os.path.join(wd, 'link_inline_module.cpp')
-            of = gimple_ctypes.os.path.join(wd, 'link_inline_module.o')
+            cf = os.path.join(wd, 'link_inline_module.cpp')
+            of = os.path.join(wd, 'link_inline_module.o')
             with open(cf, 'w') as f:
                 f.write(cpp_code)
             # Not `check=True`: that raises a CalledProcessError whose str() is
@@ -1874,7 +1874,7 @@ def _emit_stdlib_import_externs(gen, stmts: list) -> None:
             _qual = gen._reexported_defining_qualifier(mod, name, 'fn')
             if not _qual:
                 _imp_path = _mlmod._module_loader.resolve_module_path(mod)
-                if _imp_path and gimple_ctypes.os.path.exists(_imp_path):
+                if _imp_path and os.path.exists(_imp_path):
                     _qual = _mlmod.module_name_for_path(_imp_path)
             if _qual:
                 # _own_imported_func_home (per-instance, see its own
@@ -2174,7 +2174,7 @@ def _emit_imported_global_accessors(gen, stmts: list) -> None:
         # straight to the local-sibling path (which the fallback below
         # would reach anyway).
         _is_py_sibling = ('.' not in mod and not mod.startswith('std')
-                          and gimple_ctypes.os.path.isfile(gimple_ctypes.os.path.join(
+                          and os.path.isfile(os.path.join(
                               gimple_codegen._SELFHOST_DIR, mod + '.py')))
         import module_loader as _mlmod
         # A genuine non-mojo-stdlib Python import (e.g. `dataclasses`,
@@ -2192,7 +2192,7 @@ def _emit_imported_global_accessors(gen, stmts: list) -> None:
                 exports = gimple_ctypes.load_module(mod)
                 qual = None
                 _imp_path = _mlmod._module_loader.resolve_module_path(mod)
-                if _imp_path and gimple_ctypes.os.path.exists(_imp_path):
+                if _imp_path and os.path.exists(_imp_path):
                     qual = _mlmod.module_name_for_path(_imp_path)
             except Exception:
                 exports, qual = gen._local_sibling_module_exports(mod)
@@ -2238,7 +2238,7 @@ def _emit_imported_global_accessors(gen, stmts: list) -> None:
             # symptom is UNCHANGED with this fix applied, so its root
             # cause is deeper still (see the tracking doc).
             _cand = _sd + '/' + mod.split('.')[-1] + '.py'
-            if gimple_ctypes.os.path.isfile(_cand):
+            if os.path.isfile(_cand):
                 exports = _mlmod2._module_loader.load_module_from_path(_cand)
                 qual = _mlmod2.module_name_for_path(_cand)
         return exports, qual

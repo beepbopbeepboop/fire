@@ -1778,7 +1778,7 @@ def _selfhost_scan_gimplegen_extra_fields(_src_dir=None) -> dict[str, str]:
         if _cand_dir is None:
             continue
         _cand_files = _selfhost_impl_py_files(_cand_dir)
-        _cand_files = [f for f in _cand_files if gimple_ctypes.os.path.isfile(f)]
+        _cand_files = [f for f in _cand_files if os.path.isfile(f)]
         if _cand_files:
             _files = _cand_files
             break
@@ -2827,11 +2827,14 @@ def _solver_erased_word(gen, solver_name: str, measured: str, path=None) -> bool
     the module-level call-site set all reach the same answer."""
     if not _is_boxable_ctype(measured):
         return False
-    sol = getattr(gen, '_tsolve', None)
-    if sol is None or not (path or gen._current_filename):
+    sol = gen._tsolve
+    sol_on: bool = gen._tsolve_on
+    if not sol_on or not (path or gen._current_filename):
         return False
-    t = sol.ret_sty(os.path.abspath(path or gen._current_filename), solver_name)
-    return t is not None and t.kind == 'dyn'
+    # `_ret_kind_or_empty` is `ret_sty`'s kind as a typed string ('' = no answer): the compiled
+    # binary cannot test an STy for None.
+    rk: str = sol._ret_kind_or_empty(os.path.abspath(path or gen._current_filename), solver_name)
+    return rk == 'dyn'
 
 
 def _mark_erased_body(gen, body) -> None:
@@ -2896,10 +2899,11 @@ def method_definer_ret(gen, struct_name: str, node, path=None) -> tuple[str | No
     imported module (an importer asks on the definer's behalf). The solver's row is checked
     first: the backend's inference of a body is not free (and is side-effecting), so it
     runs only for a method the solver knows."""
-    sol = getattr(gen, '_tsolve', None)
+    sol = gen._tsolve
+    sol_on: bool = gen._tsolve_on
     where = path or gen._current_filename
     key = f"{_as_str(struct_name)}.{_as_str(node.name)}"
-    if sol is None or not where or not sol.knows(os.path.abspath(where), key):
+    if not sol_on or not where or not sol.knows(os.path.abspath(where), key):
         return None, None
     body = node.body if method_erasable(node.name) else None
     return _solver_adoption(gen, key, method_measured_ret(gen, node), body=body, path=path)
@@ -2954,9 +2958,10 @@ def _solver_adoption(gen, solver_name: str, measured: str, body=None,
     and the importer's view of it cannot disagree. A refined answer the importer did not
     also adopt is exactly how a call site typed `int64_t` met a definer that returned
     `char *` (`test_enum_desugar.py`'s imported-module case)."""
-    sol = getattr(gen, '_tsolve', None)
+    sol = gen._tsolve
+    sol_on: bool = gen._tsolve_on
     where = path or gen._current_filename
-    if sol is None or not where:
+    if not sol_on or not where:
         return measured, None
     apath = os.path.abspath(where)
     if not sol.knows(apath, solver_name) or sol.is_annotated(apath, solver_name):
@@ -3101,8 +3106,9 @@ def _definer_name(gen, qualifier: str, sym: str):
     A mangled symbol is `<qualifier>_<name>_<6 hex digits>`, and the solver's
     table tells us which `name` is a real definition in the qualifier's module,
     so a symbol that is not a mangled name of a closure definition gives None."""
-    sol = getattr(gen, '_tsolve', None)
-    if sol is None:
+    sol = gen._tsolve
+    sol_on: bool = gen._tsolve_on
+    if not sol_on:
         return None
     path = gen._qualifier_paths.get(qualifier)
     if not path:
@@ -3129,8 +3135,9 @@ def _early_return_decision(gen, qualifier: str, bare_name: str):
     A module reading its OWN functions before its own return passes run is not a
     back-edge (its passes are about to answer), so it is not decided here.
     Deciding it would freeze every program's functions, not just cyclic ones."""
-    sol = getattr(gen, '_tsolve', None)
-    if sol is None:
+    sol = gen._tsolve
+    sol_on: bool = gen._tsolve_on
+    if not sol_on:
         return None
     path = gen._qualifier_paths.get(qualifier)
     if not path or path in gen._analyzed_paths:
@@ -3232,8 +3239,9 @@ def _shadow_check(gen, bare_name: str, measured: str) -> None:
     was not frozen, record when the solver's lowered return differs from the backend's
     measured one. This is the S2 shadow report, measured over the whole closure by the
     same acceptance run (the GIR type solver precision fix, 4.5)."""
-    sol = getattr(gen, '_tsolve', None)
-    if sol is None or not measured or not gen._current_filename:
+    sol = gen._tsolve
+    sol_on: bool = gen._tsolve_on
+    if not sol_on or not measured or not gen._current_filename:
         return
     path = os.path.abspath(gen._current_filename)
     if not sol.knows(path, bare_name):
@@ -6007,7 +6015,7 @@ def _materialize_imported_struct(gen, module: str, nm: str, local: str) -> bool:
         # any imported module has compiled) fall through to the shared
         # import-qualifier resolver rather than the file's basename — see
         # the comment at that branch for the measured c-analyzer symbols.
-        _imp_abs = gimple_ctypes.os.path.abspath(_imp_path)
+        _imp_abs = os.path.abspath(_imp_path)
         _iq = getattr(gen, '_inline_module_qualifiers', None)
         _home = None
         if _iq:

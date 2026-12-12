@@ -1688,12 +1688,15 @@ class _ParamFlow:
         ds = self.defs.get(fname) or []
         return ds[0] if len(ds) == 1 else None
 
-    def _sites_of(self, fname: str):
-        """Every call of `fname`, or None when `fname` is also referenced
-        other than as the func of a call (passed as a value, rebound)."""
-        calls = self.sites.get(fname, [])
-        if self.refs.get(fname, 0) != len(calls):
-            return None
+    def _sites_of(self, fname: str) -> list:
+        """Every call of `fname`, or [] when `fname` is also referenced
+        other than as the func of a call (passed as a value, rebound). Typed
+        `list`: an untyped None is an erased word self-hosted, and callers test
+        truthiness only."""
+        calls: list = self.sites[fname] if fname in self.sites else []
+        nrefs: int = self.refs[fname] if fname in self.refs else 0
+        if nrefs != len(calls):
+            return []
         return calls
 
     @staticmethod
@@ -2061,14 +2064,16 @@ def _mixed_generator_callee(stmts: list, g: str):
     flow = _ParamFlow(g, stmts)
     for fd in stmts:
         if (not isinstance(fd, N.FunctionDef) or fd.comptime_params or fd.kwonly
-                or flow._plain(fd.name) is not fd):
+                or not flow._has_plain(fd.name)):
             continue
-        sites = flow._sites_of(fd.name)
+        sites: list = flow._sites_of(fd.name)
         if not sites or any(
                 c.kwargs or any(isinstance(a, N.UnaryOp) and a.op in ('*', '**')
                                 for a in c.args) for c in sites):
             continue
-        for pidx, (pname, _t) in enumerate(fd.params):
+        params: list = fd.params
+        for pidx in range(len(params)):
+            pname: str = params[pidx][0]
             if pname.startswith('*') or any(pidx >= len(c.args) for c in sites):
                 continue
             gen = [c for c in sites
