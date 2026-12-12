@@ -4378,12 +4378,22 @@ test('formal-bracketed-method-field-set',
 # wrong reason (a build that stopped taking ANY receiver would satisfy "the
 # `this` case prints 31" if the two spellings were not compared). It builds
 # and runs on both backends, so `FORMAL_BUILD_INPUTS` is in its key.
+# `RUNTIME_SRC`/`RUNTIME_HDR` are in the key for the same reason as the job
+# above: every case builds a FORMAL image, and a formal image links a
+# per-arch `fire_runtime.o` compiled from them (`formal/link.py`'s
+# `get_runtime_object_path`) — the x86_64 rows were red at the 6ecdfabe gate
+# because the runtime could not compile for x86_64 at all
+# (`mojo_half_to_bits(__fp16)`), fixed on master by dbf65dd72's
+# `mojo_fp16_param_t` alias, so an edit under `runtime/` that broke it again
+# must re-run this job rather than replay a recorded PASS. Re-enabled
+# 2026-12-12: the root cause is fixed on master (pinned by
+# `test_runtime_fp16_param_x86_64.py`), the job's cases pass on both
+# backends, and the registration here was the only thing still red.
 test('formal-receiver-spelling', [PY, 'test_formal_receiver_spelling.py'],
      mem='tiny', deps=['preflight'],
      extra=['test_formal_receiver_spelling.py', 'formal/model',
-            'formal/build.py'] + FORMAL_BUILD_INPUTS,
-     desc='a receiver spelled `this`, diffed against a `self` twin and CPython',
-     disabled='bugs/gate-formal-receiver-spelling.md')
+            'formal/build.py', RUNTIME_SRC, RUNTIME_HDR] + FORMAL_BUILD_INPUTS,
+     desc='a receiver spelled `this`, diffed against a `self` twin and CPython')
 # `formal/imports.py`'s `HOST_OWNED_BLOBS` is the one place this tree says what
 # the words of another module's pointer MEAN, and it is a declaration rather
 # than something derived — `str_alloc` also returns a `malloc`'d block and the
