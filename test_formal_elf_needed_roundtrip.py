@@ -12,8 +12,29 @@ that disagrees with the link line fails here on any host, with no toolchain:
     python3 test_formal_elf_needed_roundtrip.py
 
 It needs no Linux toolchain and does not skip. Its last line is `N/N checks passed`.
+
+The `DT_RUNPATH` cases below pin the other half of that instruction. A
+`DT_NEEDED` naming a bare soname (`libmojostdlib.x86_64.<digest>.so`, in the
+CAS) is only half a load instruction: the loader must also be told which
+directory to search, and no system directory holds these libraries. The
+Mach-O emitter writes that search path as `LC_RPATH`
+(`macho_linker.rpath_entries`); the ELF emitter wrote nothing, so a Linux
+image naming the runtime built, audited clean, carried the right `DT_NEEDED`
+— and died in `ld.so` at launch with "cannot open shared object file".
+`build_elf`/`build_elf_dylib` now take `runpaths` and write one `DT_RUNPATH`
+per directory, read back here with `elf.dt_runpath_names`, and
+`compute_got_addrs` takes the same list so the patched call sites and the
+written image agree on the layout.
+
+The `PT_INTERP` cases pin the third member of that load instruction set: a
+dynamic executable must NAME its loader, or the kernel treats it as static
+and ld.so — the only agent that reads `DT_NEEDED`, `DT_RUNPATH` and the GOT
+relocations — never runs. `build_elf` writes the segment exactly when the
+image is dynamic; `_layout` derives it so `compute_got_addrs` sizes for the
+same bytes.
 """
 
+import struct
 import sys
 import traceback
 
@@ -21,6 +42,10 @@ from formal import elf
 
 RUNTIME = "libmojostdlib.so"
 CODE = b"\xc3"  # `ret`: the bytes are irrelevant here, only the dynamic section is
+# A CAS-shaped directory: the point is that it is NOT a system directory, so
+# only a DT_RUNPATH naming it can make the loader find the file.
+CAS_DIR = "/home/user/.gmojo/cas/rtdylib/x86_64/deadbeef"
+OTHER_DIR = "/home/user/.gmojo/cas/formal-imports/x86_64/cafe"
 
 RESULTS = []
 
@@ -104,6 +129,170 @@ def test_executable_no_deps_no_externs_has_no_needed():
                      image, [], False)
 
 
+def expect_runpath_roundtrip(what, image, runpaths):
+    """The DT_RUNPATH read back from `image` equals the deduped `runpaths`."""
+    want = []
+    for p in runpaths or []:
+        if p and p not in want:
+            want.append(p)
+    got = elf.dt_runpath_names(image)
+    check(got == want, what, f'read back {got!r}, runpaths give {want!r}')
+
+
+def test_executable_runpath_roundtrip():
+    image = elf.build_elf(CODE, external_syms=["mojo_strlen"], deps=[RUNTIME],
+                          runpaths=[CAS_DIR])
+    expect_runpath_roundtrip("ET_EXEC: the runtime's directory reads back as "
+                             "a DT_RUNPATH, so ld.so can find the DT_NEEDED",
+                             image, [CAS_DIR])
+    expect_roundtrip("ET_EXEC with runpaths: DT_NEEDED is unchanged",
+                     image, [RUNTIME], True)
+
+
+def test_shared_object_runpath_roundtrip():
+    entry = elf.DYLIB_BASE + 0x1000
+    image = elf.build_elf_dylib(
+        CODE, base_addr=elf.DYLIB_BASE,
+        exports=[{"symbol": "mojo_api", "entry": entry}],
+        soname="libmodule.so", external_syms=["mojo_strlen"], deps=[RUNTIME],
+        runpaths=[CAS_DIR, OTHER_DIR])
+    expect_runpath_roundtrip("ET_DYN: both dependency directories read back "
+                             "as DT_RUNPATH entries, in order",
+                             image, [CAS_DIR, OTHER_DIR])
+
+
+def test_no_runpaths_reads_back_empty():
+    image = elf.build_elf(CODE, external_syms=["mojo_strlen"], deps=[RUNTIME])
+    expect_runpath_roundtrip("ET_EXEC built without runpaths carries no "
+                             "DT_RUNPATH (the pre-fix image)", image, [])
+    entry = elf.DYLIB_BASE + 0x1000
+    image = elf.build_elf_dylib(
+        CODE, base_addr=elf.DYLIB_BASE,
+        exports=[{"symbol": "mojo_api", "entry": entry}],
+        soname="libmodule.so", external_syms=["mojo_strlen"], deps=[RUNTIME])
+    expect_runpath_roundtrip("ET_DYN built without runpaths carries no "
+                             "DT_RUNPATH", image, [])
+
+
+def test_duplicate_runpath_dirs_collapse():
+    image = elf.build_elf(CODE, external_syms=["mojo_strlen"], deps=[RUNTIME],
+                          runpaths=[CAS_DIR, CAS_DIR, OTHER_DIR, ""])
+    expect_runpath_roundtrip("duplicate and empty runpath dirs collapse to "
+                             "one entry each, in order",
+                             image, [CAS_DIR, OTHER_DIR])
+
+
+def test_executable_dynamic_carries_interp():
+    """A dynamic ET_EXEC names its loader in PT_INTERP, or ld.so never runs.
+
+    `DT_NEEDED`/`DT_RUNPATH` are instructions to the dynamic loader, and the
+    kernel only invokes that loader when a `PT_INTERP` segment names it: an
+    ET_EXEC without one is a STATIC executable to the kernel, which maps the
+    segments and jumps straight to the startup stub with every GOT slot still
+    zero — the stub's first extern call (`getrlimit`, then the runtime helper)
+    branches through a null slot. The Mach-O image needs no equivalent because
+    dyld is the kernel's chosen interpreter there. Read back from the file:
+    exactly one PT_INTERP, carrying the NUL-terminated loader path.
+    """
+    image = elf.build_elf(CODE, external_syms=["mojo_strlen"], deps=[RUNTIME],
+                          runpaths=[CAS_DIR])
+    got = elf.elf_interp_name(image)
+    check(got == elf.DEFAULT_INTERP,
+          "ET_EXEC with externs and deps names the dynamic loader in PT_INTERP, "
+          "so the kernel hands it to ld.so, which fills the GOT and opens "
+          "the DT_NEEDED libraries",
+          repr(got))
+    head = elf._read_header(image)
+    segs = [p for p in elf._program_headers(image, head)
+            if p[0] == elf.PT_INTERP]
+    check(len(segs) == 1, "exactly one PT_INTERP segment", repr(segs))
+    if segs:
+        raw = image[segs[0][2]:segs[0][2] + segs[0][4]]
+        check(raw == elf.DEFAULT_INTERP.encode() + b"\0",
+              "the PT_INTERP bytes are the loader path, NUL-terminated",
+              repr(raw))
+
+
+def test_static_executable_and_shared_object_have_no_interp():
+    """No PT_INTERP where no loader is needed: static exec, and any dylib.
+
+    A static ET_EXEC (nothing to bind, no dependency) runs without ld.so by
+    definition, and an ET_DYN shared object is mapped BY a loader as someone
+    else's dependency — a PT_INTERP in a library is meaningless. Writing one
+    in either would claim a loader where the format has none.
+    """
+    image = elf.build_elf(CODE)
+    check(elf.elf_interp_name(image) == "",
+          "a static ET_EXEC (no externs, no deps) carries no PT_INTERP",
+          repr(elf.elf_interp_name(image)))
+    entry = elf.DYLIB_BASE + 0x1000
+    image = elf.build_elf_dylib(
+        CODE, base_addr=elf.DYLIB_BASE,
+        exports=[{"symbol": "mojo_api", "entry": entry}],
+        soname="libmodule.so", external_syms=["mojo_strlen"], deps=[RUNTIME],
+        runpaths=[CAS_DIR])
+    check(elf.elf_interp_name(image) == "",
+          "an ET_DYN shared object carries no PT_INTERP even when dynamic",
+          repr(elf.elf_interp_name(image)))
+
+
+def test_got_addrs_agree_when_interp_present():
+    """`compute_got_addrs` knows about the PT_INTERP bytes `build_elf` writes.
+
+    The interp string lengthens the body before `.dynstr`, which moves
+    `.got`; a `compute_got_addrs` that did not size for it would patch call
+    sites through slots a different distance away than the image declares.
+    Read the `r_offset`s back out of the image's own `.rela.dyn` and compare
+    with what the patcher was handed (the runpath twin of this case is
+    `test_got_addrs_agree_when_runpaths_present`).
+    """
+    syms = ["mojo_strlen", "printf"]
+    code = b"\x90" * 32
+    needed = elf.elf_needed([RUNTIME], True)
+    got = elf.compute_got_addrs(len(code), syms, needed=needed)
+    image = elf.build_elf(code, external_syms=syms, deps=[RUNTIME])
+    head = elf._read_header(image)
+    dyn = elf._dyn_entries(image, head)
+    rela = elf._at_vaddr(image, head, elf.dyn_tag(dyn, elf.DT_RELA),
+                         elf.dyn_tag(dyn, elf.DT_RELASZ))
+    offsets = [struct.unpack_from("<Q", rela, i * elf._RELASZ)[0]
+               for i in range(len(syms))]
+    check(offsets == [got[s] for s in syms],
+          "the .rela.dyn r_offsets in the image are the GOT slots "
+          "compute_got_addrs computed for a dynamic executable (PT_INTERP "
+          "bytes included in both layouts)",
+          f'image {offsets!r}, compute_got_addrs {[got[s] for s in syms]!r}')
+
+
+def test_got_addrs_agree_when_runpaths_present():
+    """`compute_got_addrs` with runpaths patches the slots `build_elf` writes.
+
+    The runpaths lengthen both `.dynstr` and `.dynamic`, which moves `.got`;
+    a `compute_got_addrs` that did not know about them would patch call sites
+    through slots a different distance away than the image declares. Read the
+    `r_offset`s back out of the image's own `.rela.dyn` (through `DT_RELA`)
+    and compare them, in order, with what the patcher was handed.
+    """
+    syms = ["mojo_strlen", "printf"]
+    code = b"\x90" * 32
+    needed = elf.elf_needed([RUNTIME], True)
+    got = elf.compute_got_addrs(len(code), syms, needed=needed,
+                                runpaths=[CAS_DIR])
+    image = elf.build_elf(code, external_syms=syms, deps=[RUNTIME],
+                          runpaths=[CAS_DIR])
+    head = elf._read_header(image)
+    dyn = elf._dyn_entries(image, head)
+    rela = elf._at_vaddr(image, head, elf.dyn_tag(dyn, elf.DT_RELA),
+                         elf.dyn_tag(dyn, elf.DT_RELASZ))
+    offsets = [struct.unpack_from("<Q", rela, i * elf._RELASZ)[0]
+               for i in range(len(syms))]
+    check(offsets == [got[s] for s in syms],
+          "the .rela.dyn r_offsets in the image are the GOT slots "
+          "compute_got_addrs(runpaths=...) computed, so the patched call "
+          "sites branch through the slots the loader fills",
+          f'image {offsets!r}, compute_got_addrs {[got[s] for s in syms]!r}')
+
+
 def main():
     for case in (test_executable_with_runtime_extern,
                  test_shared_object_with_runtime_extern,
@@ -111,7 +300,15 @@ def main():
                  test_explicit_libc_dep_is_not_duplicated,
                  test_no_externs_still_writes_the_deps,
                  test_executable_no_externs_still_writes_the_deps,
-                 test_executable_no_deps_no_externs_has_no_needed):
+                 test_executable_no_deps_no_externs_has_no_needed,
+                 test_executable_runpath_roundtrip,
+                 test_shared_object_runpath_roundtrip,
+                 test_no_runpaths_reads_back_empty,
+                 test_duplicate_runpath_dirs_collapse,
+                 test_got_addrs_agree_when_runpaths_present,
+                 test_executable_dynamic_carries_interp,
+                 test_static_executable_and_shared_object_have_no_interp,
+                 test_got_addrs_agree_when_interp_present):
         try:
             case()
         except Exception:
