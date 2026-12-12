@@ -18,7 +18,7 @@ import sys
 
 os.environ.setdefault('MOJO_CORO', 'cpp')
 
-from exec_budget import run_captured, wall_timeout_lines
+from exec_budget import run_captured, wall_run_lines
 from test_regress_codegen_async_with_aenter_boxed import _build_async_program
 
 _PASS = 0
@@ -139,11 +139,9 @@ def test_every_run_is_cpu_bounded():
     that executes in ~0.02 s CPU was reported as a timeout under the gate's load
     (bugs/hard/GATE_run_wall_budget_still_load_reachable.md). Every run goes
     through `exec_budget.run_captured`, bounded by CPU time. The AST walk is
-    `exec_budget.wall_timeout_lines`, shared with the other pins.
+    `exec_budget.wall_run_lines`, shared with the other pins.
     """
-    import ast
-    with open(os.path.abspath(__file__)) as f:
-        wall = wall_timeout_lines(ast.parse(f.read()))
+    wall = wall_run_lines(__file__)
     check('every run is CPU-bounded', not wall,
           f'wall timeout= at line(s) {wall}; route the run through run_captured')
 
