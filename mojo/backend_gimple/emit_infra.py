@@ -9527,6 +9527,16 @@ def _stringify_value(gen, et: str, ev: str, enode=None) -> str:
     # the integer word the literal lowers to.
     if enode is not None and gen._is_none_literal(enode):
         return gen._new_val('char *', gen._intern_string('None'))
+    # A FUNCTION-VALUE word (a `def`, a lambda, or a builtin name used as a
+    # value: `str(int)`, `'%s' % (int,)`, `f'{int}'`): the same spelling
+    # `print` gives it, `<function NAME at 0x...>` or `<class 'NAME'>` for a
+    # builtin type handle. Without this arm the word fell through to the
+    # char* / int arms and printed the function's own code bytes as text.
+    _ev_name = gen._func_value_names.get(_as_str(ev))
+    if _ev_name is not None:
+        return gen._call_expr('char *', 'mojo_func_value_repr',
+                              [('void *', ev),
+                               ('char *', gen._new_val('char *', gen._intern_string(_ev_name)))])
     # A PEP 750 Template / Interpolation is not a word this dispatch knows:
     # casting the pointer to int64_t printed its address. Its `str()` is the
     # runtime `Template(...)` / `Interpolation(...)` repr, the same spelling
@@ -13291,7 +13301,7 @@ _OWNED_REPR_FNS = frozenset({
     '_mojo_generic_elem_repr', '_mojo_dispatch_str',
     # the scalar formatters that malloc unconditionally
     'mojo_str_from_int', 'mojo_repr_int', 'mojo_repr_str', 'mojo_repr_str_or_none', 'mojo_repr_boxed',
-    'mojo_bytes_repr', 'mojo_memoryview_repr', 'mojo_sprintf_ptr', 'mojo_repr_float',
+    'mojo_bytes_repr', 'mojo_memoryview_repr', 'mojo_func_value_repr', 'mojo_repr_float',
 })
 
 
@@ -14066,16 +14076,16 @@ def _gen_print(gen, args: list, kwargs: list = None):
             # 64-bit target, which is where the decimal address
             # (`print(step)` -> 74387272) came from. CPython prints
             # `<function step at 0x...>`: the NAME is the part that was
-            # missing, and the address was never wrong.
+            # missing, and the address was never wrong. A builtin name used
+            # as a value is the same word with a handle's identity, which the
+            # runtime spells `<class 'int'>` (`mojo_func_value_repr`).
             _fname = gen._func_value_names[aval]
-            _lit = gen._intern_string(
-                f'<function {_fname} at %p>')
-            _ft = gen._new_val('char *', _lit)
+            _ft = gen._new_val('char *', gen._intern_string(_fname))
             _fp = gen._new_temp('void *')
             _fs = gen._new_temp('char *')
             gen._cast_into(_fp, 'void *', f"{aval}")
             build.assign(gen, f'{_fp}', f'(void *)(intptr_t)(int64_t){_fp}')
-            gen._rt_into(_fs, 'mojo_sprintf_ptr', [_ft, _fp])
+            gen._rt_into(_fs, 'mojo_func_value_repr', [_fp, _ft])
             gen._rt_void(print_fn, [_fs])
         else:
             _opt_ptr_niche_emit = False

@@ -2770,11 +2770,10 @@ char *mojo_str_cat_free(char *a, char *b);
  * lowering's declaration uses it so the first value is never a static literal. */
 char *mojo_str_own(char *s);
 char *mojo_str_from_int(int64_t v);
-/* `printf` a pointer through a caller-owned format — the `<function f at
- * 0x...>` spelling `print(f)` needs, because a function value is a `void *`
- * and `TypeLattice.printf_fmt` has no format for one. See
- * mojo_sprintf_ptr's own comment in fire_runtime.c. */
-char *mojo_sprintf_ptr(const char *fmt, void *p);
+/* The text of a function-value word: `<function NAME at 0x...>`, or CPython's
+ * `<class 'NAME'>` when the word is a builtin type handle (`print(int)`).
+ * See mojo_func_value_repr's own comment in fire_runtime.c. */
+char *mojo_func_value_repr(void *fp, const char *fname);
 /* str(float) for a float dict key — see mojo_str_from_double's own comment in
  * fire_runtime.c for why the key has to be materialized as text at all. */
 char *mojo_str_from_double(double v);
