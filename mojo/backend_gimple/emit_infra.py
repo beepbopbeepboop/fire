@@ -13016,7 +13016,6 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
     _dflt_boxed = set(_dflt_map or ())
     if _dflt_boxed:
         _names = set(_names or ()) | _dflt_boxed
-    print('DBG entry ' + str(callee) + ' names=' + str(1 if _names else 0) + ' dflt=' + str(1 if _dflt_map else 0) + ' boxeddflt=' + str(1 if _dflt_boxed else 0))
     if not _names:
         return arg_pairs
     _pnames = (pnames if pnames is not None
@@ -13111,7 +13110,6 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
                 and not gimple_ctypes.TypeLattice.is_word(slot_ctypes[_i])):
             out.append((_at, _av))
             continue
-        print('DBG slot ' + str(callee) + ' i=' + str(_i) + ' pn=' + str(_pn) + ' inNames=' + str(1 if (_pn is not None and _pn in _names) else 0) + ' omitted=' + str(1 if _i not in _by_slot else 0) + ' inDm=' + str(1 if (_pn is not None and _pn in (_dflt_map or {})) else 0))
         if _pn is None or _pn not in _names:
             out.append((_at, _av))
             continue
@@ -13132,9 +13130,11 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
             _has_pdef = _pn in _dm
             _pdef = _dm[_pn] if _has_pdef else None
             if _has_pdef:
-                print('DBG pdef ' + str(callee) + ' isIdent=' + str(1 if isinstance(_pdef, gimple_ctypes.IdentExpr) else 0) + ' isNoneLit=' + str(1 if isinstance(_pdef, gimple_ctypes.NoneLiteral) else 0) + ' isNode=' + str(1 if is_none_literal_node(_pdef) else 0))
-                _bv, _bt = box_word_value(gen, _pdef, _at, _av)
-                print('DBG boxed ' + str(callee) + ' same=' + str(1 if _as_str(_bv) == _as_str(_av) else 0) + ' bv=' + str(_bv) + ' av=' + str(_av))
+                if (_as_str(callee) + '\x1f' + _pn) in _as_dict(gen._param_none_defaults):
+                    _bv = gen._call_expr('int64_t', 'mojo_box_none', [])
+                    _bt = 'int64_t'
+                else:
+                    _bv, _bt = box_word_value(gen, _pdef, _at, _av)
                 out.append((_bt, _bv))
                 gen._tagged_call_arg_vals.add(_as_str(_bv))
                 continue
