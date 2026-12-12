@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Regression for bugs/CODEGEN_casesgen_sibling_build_error_line_flaky.md.
+"""Regression: the `__mlir_type[...]` bracket spelling of a `!kgen.simd<
+N, D>` alias resolves to the element dtype's scalar C type.
 
 A stdlib struct alias that names an MLIR type from Mojo values,
 

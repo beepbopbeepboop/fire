@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regression for bugs/CODEGEN_casesgen_sibling_build_error_line_flaky.md.
+"""Regression: scalar-erased `SIMD[DType.bfloat16, 2]` floor/ceil/trunc.
 
 `SIMD[DType.bfloat16, 2].__floor__()` (and `__ceil__` / `__trunc__`) is a
 method call on a scalar-erased narrow float (`__bf16`). Before the fix it

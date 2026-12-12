@@ -2746,7 +2746,7 @@ def _is_value_attribute_ref(base: str) -> bool:
     lowercase tail (`dtype`, `length`). Before this check `exp.dtype` passed
     as concrete, so a `__pow__` body mentioning `SIMD[exp.dtype, self.length]`
     elaborated a bogus instance whose gcc errors were printed by a build that
-    still exited 0 (bugs/CODEGEN_casesgen_sibling_build_error_line_flaky.md).
+    still exited 0.
     """
     if '.' not in base:
         return False

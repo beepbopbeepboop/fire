@@ -1221,6 +1221,27 @@ _SCALAR_INT_TYPES =frozenset({'int', 'char', '_Bool', 'int8_t', 'int16_t', 'int3
 # instance TU and the instance died on `int64_t _Bool * _t3 = _t4;`.
 ERASED_WORD_STRUCTS = frozenset(('Optional', 'OptionalReg', 'Pointer',
                                  'UnsafePointer'))
+# The SCALAR-erased builtin type constructors. `SIMD[dtype, N]` and
+# `Scalar[dtype]` are one C scalar of the element dtype (`_DTYPE_CTYPE`),
+# whatever N — the answer `_mojo_type` gives their annotation, the `SIMD`/
+# `Scalar` arm of `_lcx_generic_ctor` gives their constructor, and the scalar
+# method arms give their receiver. The stdlib's `struct SIMD` is therefore
+# never a real struct here: EVERY dtype's instance fails gcc (`-> Self`
+# resolves to `int64_t`, so `__floor__`'s `__builtin_floor` result is assigned
+# to an integer — "invalid conversion in gimple call"), which is why building
+# the instance is not a capability gap to fall back from but a miscompile to
+# refuse (it was the std/simd.mojo dylib skip).
+ERASED_SCALAR_STRUCTS = frozenset(('SIMD', 'Scalar'))
+# Every base this codegen never represents as a real struct: the members of
+# both erased families above. ONE table for the decision, read by the
+# annotation materializer (`emit_resolve._materialize_generic_struct_mentions`
+# and `_param_struct_paths`) and by the in-TU route (`elab_intu`), because the
+# routes must decline the same bases — a materialized instance disagrees with
+# every annotation and call site that reads the erased value. The `.o` route's
+# elaboration entry (`emit_resolve._ensure_generic_struct`) refuses the scalar
+# half here and leaves the word-struct family's remaining ctor-path behaviour
+# alone (see there).
+NEVER_MATERIALIZED_STRUCTS = ERASED_WORD_STRUCTS | ERASED_SCALAR_STRUCTS
 # The FAT-POINTER structs this codegen erases to one `Span *` C type: std's
 # `Span` and the stdlib's own aliases of it with the origin mutability fixed
 # (`ImmSpan`/`MutSpan`, and `StringSlice`). Their fields are `_data`/`_len`
@@ -2291,7 +2312,7 @@ def _mlir_bracket_type_ctype(ann: str) -> str | None:
     maps. Without this, the bracket spelling fell through to the `int64_t`
     default and every float-returning intrinsic on the value (`__floor__`,
     `__ceil__`, `__round__`) was typed as an integer (gcc: "invalid conversion
-    in gimple call"; bugs/CODEGEN_casesgen_sibling_build_error_line_flaky.md).
+    in gimple call").
 
     A `!kgen.simd<N, D>` is scalar-erased exactly as `SIMD[D, N]` is (one C
     scalar whatever N), so its C type is the scalar C type of the element

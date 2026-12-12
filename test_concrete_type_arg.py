@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Regression for bugs/CODEGEN_casesgen_sibling_build_error_line_flaky.md.
+"""Regression: a value attribute (`exp.dtype`, `self.length`) is not a
+concrete type argument, so `SIMD[exp.dtype, self.length]` in an isolated
+generic body does not elaborate a bogus SIMD instance.
 
 `exprtypes._is_concrete_type_arg` decides whether a generic-struct mention's
 type arguments may be elaborated. It accepted `exp.dtype` and `self.length`

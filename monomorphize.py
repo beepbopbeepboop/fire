@@ -1831,8 +1831,9 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
         # returncode on POSIX). A positive exit is gcc REJECTING the source,
         # which is deterministic — the retry reproduces the same stderr, so
         # it only tripled the diagnostics ("attempt 2 of 3 ... error: ...")
-        # without catching anything (bugs/CODEGEN_casesgen_sibling_build_error_
-        # line_flaky.md). Such a rejection is raised on the first attempt.
+        # without catching anything (three `error:` lines on stderr for one
+        # defect, each followed by a build that still exited 0). Such a
+        # rejection is raised on the first attempt.
         # Every failed attempt's stderr is kept and printed with the final
         # exception, so a retried transient is still visible.
         _OBJ_ATTEMPTS = 3

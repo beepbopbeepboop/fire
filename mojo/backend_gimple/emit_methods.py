@@ -2854,7 +2854,8 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
     # narrow temp, and gcc rejected the call (`invalid conversion in gimple
     # call`). Left unclaimed, the call instead elaborated the stdlib SIMD
     # method for the narrow instance, whose body could not type its own
-    # `-> Self` return (bugs/CODEGEN_casesgen_sibling_build_error_line_flaky.md).
+    # `-> Self` return; `_ensure_generic_struct` now refuses that instance
+    # outright (`gimple_ctypes.ERASED_SCALAR_STRUCTS`).
     _ff_narrow = ot in ('__bf16', '__fp16')
     if (method in ('__floor__', '__ceil__', '__trunc__')
             and len(node.args) == 0 and not node.kwargs

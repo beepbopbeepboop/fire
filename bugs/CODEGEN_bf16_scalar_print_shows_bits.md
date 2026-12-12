@@ -38,5 +38,5 @@ before changing anything.
    `GMOJO_HOME` must print `1.5` on the first line. Pin it next to
    `test_simd_narrow_float_floor_build.py`.
 
-Found while fixing `CODEGEN_casesgen_sibling_build_error_line_flaky.md` (round 4):
+Found while fixing the stdlib `SIMD`-struct-elaboration defect (round 4):
 scalar-erasing `SIMD[DType.bfloat16, N]` made this path reachable.
