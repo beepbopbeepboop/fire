@@ -8321,13 +8321,6 @@ def _arm_run_const(words: dict, run_pcs: list, reg: int):
 
 
 _FRAME_WORDS = (0, 8)     # entry-relative offsets of the frame words (`sp`, `sp + 8`)
-
-# The projection that reaches an `{S}_arm<k>_frame` lemma's x30 conjunct --
-# the last one, after `.sp` and one per `_FRAME_WORDS` word.  The carry site
-# cites the lemma through it, so it is computed from the word list, never
-# spelled: a widened `_FRAME_WORDS` moves it with the lemma's shape.
-_ARM_FRAME_X30_PROJ = ".2" * (len(_FRAME_WORDS) + 1)
-
 _MEM_WRITE_RE = re.compile(r"mem_write_u(\d+)")
 _TONAT_ADDR_RE = re.compile(r"\(((?:[^()]|\([^()]*\))*)\)\.toNat")
 
@@ -8386,18 +8379,15 @@ def _run_write_intervals(words: dict, run_pcs: list):
     return out
 
 
-def _clear_frame_words(offsets: list, writes: list):
-    """The `offsets` no write interval touches.
+def _clear_frame_words(writes: list):
+    """The `_FRAME_WORDS` no write interval touches.
 
     A word is clear when no interval in `writes` overlaps `[off, off+8)`.  The
     shared core of `_frame_words_clear` (one run) and the nested walk's
     `_arm_frame_term` (the union of an arm's runs): a frame fact may state a
-    word unchanged only when it is clear here.  `_arm_frame_term` asks about
-    two offset sets -- the `_FRAME_WORDS` and the ret block's read window
-    (`_ret_window`), because the arm lemma's x30 conjunct reads a window word
-    at the arm's exit.
+    word unchanged only when it is clear here.
     """
-    return [off for off in offsets
+    return [off for off in _FRAME_WORDS
             if not any(lo < off + 8 and off < hi for lo, hi in writes)]
 
 
@@ -8406,7 +8396,7 @@ def _frame_words_clear(words: dict, run_pcs: list):
     writes = _run_write_intervals(words, run_pcs)
     if writes is None:
         return None
-    return _clear_frame_words(_FRAME_WORDS, writes)
+    return _clear_frame_words(writes)
 
 
 _MEM_READ_RE = re.compile(r"mem_read_u64 s\.mem (.+?)\.toNat")
@@ -8737,43 +8727,30 @@ def _gen_win_frame(S: str, exit_expr: str, def_names: list, suffix: str) -> str:
 
 
 def _gen_arm_frame_lemma(S: str, index: int, exit_term: str,
-                         def_names: list, ret_defs: list,
-                         pre_exit: str) -> str:
+                         def_names: list) -> str:
     """One cont arm's frame lemma `{S}_arm{index}_frame`, generic in `st`.
 
     `exit_term` is the arm's exit state written as a closed term in `st`
-    (the chain's blocks composed, see `_arm_frame_term`), `def_names` the
-    block defs that term unfolds through, `ret_defs` the ret block's defs
-    (the x30 conjunct states the epilogue over `exit_term`, so its proof
-    unfolds through them too), and `pre_exit` the ret block's pre-RET state
-    function (`{S}_qS{m_R - 1}`) the carry's goal is spelled with.
-
-    The lemma states the frame facts the continuation's `have hfr` carry
-    cites, as one declaration: the exit `sp` is the entry `sp`; each
-    `_FRAME_WORDS` word the arm leaves alone reads as it did at entry; and
-    the carried x30 fact itself -- `({pre_exit} exit).x30 = ({pre_exit}
-    st).x30`, the epilogue's load over the arm's exit equal to the load over
-    the entry state.  The x30 conjunct is stated in the goal's own
-    projection form, with no read address spelled out: the carry site's
-    proof is the `hsid_` rewrites plus this conjunct (the address
-    normalisation then happens in the lemma's proof, where the frame simp
-    lives -- `_emit_cont_arm`'s carry must not re-inline it).  Proved the
+    (the chain's blocks composed, see `_arm_frame_term`), and `def_names` the
+    block defs that term unfolds through.  The lemma states the frame fact the
+    continuation's `have hfr` proves inline: the exit `sp` is the entry `sp`,
+    and each `_FRAME_WORDS` word the arm leaves alone reads as it did at entry
+    (the words `{S_R}_qS{m_R - 1}`'s epilogue loads its x30 from).  Proved the
     walk's way: the defs unfolded, then the memory-frame simp set.
     """
-    unfold = ", ".join(list(def_names) + list(ret_defs) +
-                       ['arm64_reg', 'arm64_set_reg', 'arm64_set_reg_reg_eq'])
+    unfold = ", ".join(list(def_names) + ['arm64_reg', 'arm64_set_reg',
+                                          'arm64_set_reg_reg_eq'])
     conj = [f"({exit_term}).sp = st.sp"]
     for off in _FRAME_WORDS:
         addr = "st.sp" if off == 0 else f"st.sp + {off}"
         conj.append(f"mem_read_u64 ({exit_term}).mem ({addr}).toNat = "
                     f"mem_read_u64 st.mem ({addr}).toNat")
-    conj.append(f"({pre_exit} ({exit_term})).x30 = ({pre_exit} st).x30")
     simp_tail = ("UInt64.toNat_sub, UInt64.toNat_add, "
                  "mem_read_after_write_u64, mem_read_after_write_u64_ne, "
                  "mem_read_two_writes_same")
     out = [f"/-- The frame of cont arm {index}: the arm's exit `sp` is the "
-           f"entry `sp`, the frame words it leaves alone are the entry's, "
-           f"and the epilogue's x30 load over it is the entry's. -/",
+           f"entry `sp`, and the frame words it leaves alone are the "
+           f"entry's. -/",
            f"theorem {S}_arm{index}_frame (st : Arm64State) :",
            "    " + " ∧\n    ".join(conj) + " := by",
            f"  simp only [{unfold}]",
@@ -16767,18 +16744,6 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             run_last_pc, run_pcs_R = run_info[R_bi]
         S_R = f"{name}_b{R_bi}"
         ret_defs = list(def_names_R)
-        # The ret block's read window, entry-sp relative (`_ret_window`'s
-        # offsets): the arm frame lemma's x30 conjunct reads one of its words
-        # at the arm's exit, so an arm that writes ANY window word has no
-        # frame lemma to cite (the conjunct would be false).  An undecidable
-        # window admits no clear check -- raise rather than emit an unchecked
-        # lemma; the generator never falls back to an inline simp.
-        _win = _ret_window(words, run_pcs_R)
-        if _win is None:
-            raise ValueError(
-                f"{name}: the ret block's read window is not decidable; the "
-                "cont arm frame lemmas cannot state the epilogue's x30 carry")
-        _win_offsets = _win[2]
 
         def _src_of(bi):
             return _cbz_src_map[blocks[bi]["start"]]
@@ -17072,11 +17037,9 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             unfolds through.
 
             Raises when a block is not net-zero in `sp` (the arm's `.sp` fact
-            is false for it), when its footprint is undecidable, when the arm
-            writes a `_FRAME_WORDS` word, or when it writes any word of the
-            ret block's read window (the x30 conjunct reads one at the arm's
-            exit): then no frame fact holds, and the continuation's `have hfr`
-            carry has no lemma to cite.
+            is false for it), when its footprint is undecidable, or when the
+            arm writes a `_FRAME_WORDS` word: then no frame fact holds, and
+            the continuation's inline `have hfr` could not be proved either.
             """
             closed = "st"
             defs = []
@@ -17101,19 +17064,12 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                     closed = _over(closed, tgt)
                 elif kind == "b":
                     closed = _over(closed, blocks[bi]["targets"][0])
-            clear = _clear_frame_words(_FRAME_WORDS, writes)
+            clear = _clear_frame_words(writes)
             if clear != list(_FRAME_WORDS):
                 raise ValueError(
                     f"{name}: an arm of block {C_bi} writes a frame word "
                     f"({[o for o in _FRAME_WORDS if o not in clear]}); its "
                     f"arm has no frame lemma")
-            win_clear = _clear_frame_words(_win_offsets, writes)
-            if len(win_clear) != len(_win_offsets):
-                raise ValueError(
-                    f"{name}: an arm of block {C_bi} writes the epilogue's "
-                    f"read window "
-                    f"({[o for o in _win_offsets if o not in win_clear]}); "
-                    f"its arm has no frame lemma")
             return closed, defs
 
         def _emit_arm_frames(C_bi, arm_chains):
@@ -17125,16 +17081,13 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                 arm_count[0] += 1
                 term, dn = _arm_frame_term(C_bi, tgt, chain)
                 A(_gen_arm_frame_lemma(S_R, arm_count[0], term,
-                                       list(dict.fromkeys(dn)), ret_defs,
-                                       f"{S_R}_qS{m_R - 1}"))
+                                       list(dict.fromkeys(dn))))
                 A("")
 
         def _emit_cont_arm(j, chain, E, fuel_M, BIND, hsids, defs, C_bi,
-                           src, arm_k):
+                           src):
             """One arm of cont_j's split: the arm chain's advances, then
-            cont_{j+1}'s hypotheses at the arm's state and the citation.
-            `arm_k` is this arm's frame-lemma number (the text order
-            `_emit_arm_frames` declared the lemmas in)."""
+            cont_{j+1}'s hypotheses at the arm's state and the citation."""
             IND = BIND
             E, fuel_M, h, d, hpc_proof = _emit_chain(chain, E, fuel_M, IND,
                                                      hsids, defs)
@@ -17156,23 +17109,23 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                 A(f"{IND}have hx_{P}_c : ({E}).x{P} = n := by")
                 A(f"{IND}  simp only [{', '.join(_unf)}]")
                 A(f"{IND}  exact hx_{P}")
-            # The carried x30 fact, through the arm's chain: a CITATION of
-            # the arm's frame lemma.  The `hsid_` rewrites (innermost first)
-            # turn the context state into the lemma's closed arm term; the
-            # only difference left is the pc layer the branch edge adds over
-            # the split block's exit, a record-update collapse -- one bounded
-            # defeq walk, not the unfolded-chain check that recurses through
-            # every mem_write layer the condition block left (measured: it
-            # hits maxRecDepth at 100000).  The lemma's x30 conjunct IS the
-            # goal; the frame simp that used to live here lives in the
-            # lemma's proof now, and the site must not re-inline it.
+            # The carried x30 fact, through the arm's chain: the epilogue
+            # over the arm state reads the same frame word as over `st` --
+            # the arm writes no mem and no sp, and a condition block's
+            # scratch writes sit at different addresses (omega discharges
+            # the disequalities over the opaque sp).  Proved as a FRAME
+            # step first, because `exact`-ing the hypothesis against the
+            # unfolded chain is a defeq check that recurses through every
+            # mem_write layer the condition block left (measured: it hits
+            # maxRecDepth at 100000).
             A(f"{IND}have hx30_c : ({S_R}_qS{m_R - 1} ({E})).x30 = "
               f"UInt64.ofNat {exit_pc} := by")
             A(f"{IND}  have hfr : ({S_R}_qS{m_R - 1} ({E})).x30 = "
               f"({S_R}_qS{m_R - 1} st).x30 := by")
-            A(f"{IND}    rw [{', '.join(reversed(h))}]")
-            A(f"{IND}    exact ({S_R}_arm{arm_k}_frame st)"
-              f"{_ARM_FRAME_X30_PROJ}")
+            A(f"{IND}    simp only [{', '.join(_unf)}]")
+            A(f"{IND}    simp (disch := omega) [UInt64.toNat_sub, "
+              f"UInt64.toNat_add, mem_read_after_write_u64, "
+              f"mem_read_after_write_u64_ne, mem_read_two_writes_same]")
             A(f"{IND}  rw [hfr]")
             A(f"{IND}  exact hx30")
             for k in range(1, j + 1):
@@ -17191,9 +17144,6 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
 
         def _emit_cont_mid(j):
             _emit_arm_frames(Cs[j], (arms[j][0], arms[j][1]))
-            # the taken arm's lemma number (`_emit_arm_frames` declared T
-            # first, then F; `arm_count` is now past both)
-            _k_taken = arm_count[0] - 1
             A("")
             A(f"/-- The merge at block {Cs[j - 1]}'s shared continuation: "
               f"the split at block {Cs[j]}, its two arms, and the citation "
@@ -17232,7 +17182,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
               f"hcond_{C_bi}.mp hc_{C_bi}")
             E_T, f_T = _edge(C_bi, s_cur, taken, f_cur, cbz_pc, BIND, True)
             _emit_cont_arm(j, arms[j][0], E_T, f_T, BIND, hsids2, defs2,
-                           C_bi, src, _k_taken)
+                           C_bi, src)
             A(f"{IND}·")
             A(f"{BIND}have hsrc_{C_bi} : ({src}) := by")
             A(f"{BIND}  by_cases h : ({src})")
@@ -17241,7 +17191,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
               f"(by simp)")
             E_F, f_F = _edge(C_bi, s_cur, fall, f_cur, cbz_pc, BIND, False)
             _emit_cont_arm(j, arms[j][1], E_F, f_F, BIND, hsids2, defs2,
-                           C_bi, src, _k_taken + 1)
+                           C_bi, src)
 
         # emission order: deepest-first, so every citation resolves
         _emit_cont_K()

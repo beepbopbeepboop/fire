@@ -152,18 +152,6 @@ def _theorem_block(text, name):
     return m.group(0) if m else ""
 
 
-def _declarations(text):
-    """`[(name, text)]` for every line-start `theorem` the file declares, in
-    order; each entry runs to the next declaration (or EOF)."""
-    starts = [(m.start(), m.group(1))
-              for m in re.finditer(r"^theorem (\S+)", text, re.M)]
-    out = []
-    for i, (pos, nm) in enumerate(starts):
-        end = starts[i + 1][0] if i + 1 < len(starts) else len(text)
-        out.append((nm, text[pos:end]))
-    return out
-
-
 def _lemmas(text, name):
     """`{theorem name: text}` for every `theorem {name}_*` the file declares.
 
@@ -284,19 +272,17 @@ class TestBridgeSimpset(unittest.TestCase):
         """Each cont arm that carries the x30 fact declares its own frame lemma.
 
         A nested-walk arm closes `have hfr : ({S_R}_qS{m_R - 1} (exit)).x30 =
-        ({S_R}_qS{m_R - 1} st).x30` by citing its frame lemma.  Every such
-        arm gets ONE `{S}_arm<k>_frame (st : Arm64State)`, declared before the
-        `_cont_` theorem that holds the arm, generic in the entry state: its
-        exit `sp` is the entry `sp`, each frame word the arm leaves alone
-        reads as at entry, and the last conjunct IS the carried x30 fact (the
-        epilogue's load over the arm's exit equals the load over `st`), in the
-        goal's own projection form -- that conjunct is what part 2's carry
-        cites.  The numbering is the text order, so the k-th `have hfr` (cont
-        by cont, arm T before arm F) belongs to `_arm<k>`.
+        ({S_R}_qS{m_R - 1} st).x30` inline, over its own local states.  Every
+        such arm gets ONE `{S}_arm<k>_frame (st : Arm64State)`, declared before
+        the `_cont_` theorem that holds the arm, generic in the entry state:
+        its exit `sp` is the entry `sp`, and each frame word the arm leaves
+        alone reads as at entry.  The numbering is the text order, so the k-th
+        `have hfr` (cont by cont, arm T before arm F) belongs to `_arm<k>`.
 
-        This pin checks the correspondence and the declaration order; the
-        citation itself is pinned by
-        `test_the_frame_carries_are_named_not_inline_simps`.  Generation only.
+        This part only declares the lemmas; the `have hfr` text is still the
+        inline one (the next part cites the lemma), so this checks the
+        correspondence and the declaration order, not a citation.  Generation
+        only.
         """
         proof, err = _generate(self.tmp, SEQ2_SRC, "seq2")
         self.assertIsNone(err, f"the seq2 fixture did not generate: {err}")
@@ -470,73 +456,6 @@ class TestBridgeSimpset(unittest.TestCase):
                         f").sp{suffix}).toNat", head,
                         f"{lemma}: the exit address is not the same "
                         f"`sp` suffix as the entry address")
-
-    def test_the_frame_carries_are_named_not_inline_simps(self):
-        """The nested walk's frame carries cite a declared lemma; none inlines
-        the frame simp.
-
-        A frame carry is a `have hfr` (a cont arm's x30 fact) or `have
-        hfr_<bi>` (the ret block's), in a `_cont_` declaration.  The inline
-        `simp (disch := omega) [UInt64.toNat_sub, ...]` that proves it must not
-        appear in any `*_cont_*` declaration or in the universal theorem: the
-        frame fact is a declared lemma -- an `{S}_arm<k>_frame` for an arm
-        carry, the ret block's `{S}_b<bi>_win_frame` window lemmas for the ret
-        carry -- and each carry's proof must name one.  The lemma proofs that
-        STATE the frame facts keep their simp -- they are not checked here.
-        Generation only (seconds).
-        """
-        inline = "simp (disch := omega) [UInt64.toNat_sub, UInt64.toNat_add"
-        carry = re.compile(r"^(\s*)have hfr(?:_\w+)? :")
-        # The `seq2` fixture is the nested-walk class's own source.
-        cases = {"seq2": TestTheNestedMergeWalkTypechecks.SRC,
-                 "bigbody": PROGRAMS["bigbody"]}
-        tmp = tempfile.mkdtemp(prefix="bridge-carry-")
-        try:
-            for name, src in cases.items():
-                with self.subTest(program=name):
-                    proof, err = _generate(tmp, src, name)
-                    self.assertIsNone(err, f"{name}: generation raised {err}")
-                    text = _read(proof)
-                    declared = set(re.findall(
-                        rf"^theorem ({re.escape(name)}_b\d+_(?:arm\d+_frame|"
-                        rf"ret_frame|win_frame))\b", text, re.M))
-                    self.assertTrue(
-                        declared,
-                        f"{name}: no declared frame lemma "
-                        "(`_arm<k>_frame` / `_ret_frame`) to cite")
-                    decls = _declarations(text)
-                    checked = [(n, b) for n, b in decls
-                               if "_cont_" in n
-                               or n == f"{name}_compiles_correctly_universal"]
-                    self.assertTrue(
-                        any("_cont_" in n for n, _ in checked),
-                        f"{name}: no `_cont_` declaration was emitted")
-                    for dname, body in checked:
-                        self.assertNotIn(
-                            inline, body,
-                            f"{name}: `{dname}` inlines a frame simp; the "
-                            "frame carry must cite the named lemma")
-                        lines = body.split("\n")
-                        for i, line in enumerate(lines):
-                            m = carry.match(line)
-                            if not m:
-                                continue
-                            ind = len(m.group(1))
-                            proof_lines = []
-                            for nxt in lines[i + 1:]:
-                                if nxt.strip() and \
-                                        len(nxt) - len(nxt.lstrip()) <= ind:
-                                    break
-                                proof_lines.append(nxt)
-                            cited = set(re.findall(r"\b\w+", "\n".join(
-                                proof_lines))) & declared
-                            self.assertTrue(
-                                cited,
-                                f"{name}: `{dname}` has a frame carry "
-                                f"({line.strip()[:60]}) that cites no "
-                                "declared frame lemma")
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
 
     def test_skey_is_in_the_bridge_simpset(self):
         for name, p in sorted(self.proofs.items()):

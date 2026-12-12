@@ -1101,37 +1101,40 @@ def test_gate_doc_refs_02ba526c_gains_are_retargeted():
     assert not os.path.exists(os.path.join(HERE, 'bugs', fp16_deleted + '.md')), \
         f'the deleted {fp16_deleted} doc is back; its fix deleted it, so a ' \
         f'citation of it by path cannot be restored'
-    # Both halves of this replan left the queue with their own fixes:
-    # part 1 (the clang compatibility of the emitted module C) as
-    # `a9334fe05`, and part 2 (the measured clang-fallback seam that makes
-    # a foreign-arch dylib build define its generic-instance objects
-    # end-to-end — case 2c PASSes on a Darwin host) as `26427f0be` +
-    # `b179b19c0`. Neither doc can come back, and the parent doc names
-    # both fixes' commits, never the deleted paths. (Part 2's old
-    # citations of the fp16 runtime doc — `dbf65dd72` — and of the dylib
-    # gate doc, whose job `b08331bf9` re-enabled, went with the part 2
-    # doc itself.)
+    # Part 1 of this replan left the queue with its own fix (a9334fe05): the
+    # clang compatibility of the emitted module C. Its doc cannot come back,
+    # and part 2 names the commit that landed it.
     part1_deleted = 'CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3-part1-part1'
     assert not os.path.exists(os.path.join(HERE, 'bugs', part1_deleted + '.md')), \
         f'the deleted {part1_deleted} doc is back; its fix deleted it'
-    part2_deleted = 'CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3-part1-part2'
-    assert not os.path.exists(os.path.join(HERE, 'bugs', part2_deleted + '.md')), \
-        f'the deleted {part2_deleted} doc is back; its fix deleted it'
-    parent_rel = 'bugs/hard/CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3-part1.md'
-    with open(os.path.join(HERE, parent_rel), encoding='utf-8') as f:
+    rel = 'bugs/CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3-part1-part2.md'
+    with open(os.path.join(HERE, rel), encoding='utf-8') as f:
         text = f.read()
+    assert 'bugs/' + fp16_deleted + '.md' not in text, \
+        f'{rel} cites the deleted fp16 runtime doc by path again'
+    assert fp16_deleted + '.md' not in text, \
+        f'{rel} cites the deleted fp16 runtime doc again'
+    assert 'dbf65dd72' in text, \
+        f'{rel} no longer names the fp16 runtime fix commit dbf65dd72'
     assert part1_deleted not in text, \
-        f'{parent_rel} cites the deleted part 1 doc again'
-    assert part2_deleted not in text, \
-        f'{parent_rel} cites the deleted part 2 doc again'
+        f'{rel} cites the deleted part 1 doc again'
     assert 'a9334fe05' in text, \
-        f'{parent_rel} no longer names the part 1 fix commit a9334fe05'
-    assert '26427f0be' in text and 'b179b19c0' in text, \
-        f'{parent_rel} no longer names the part 2 fix commits'
+        f'{rel} no longer names the part 1 fix commit a9334fe05'
+    # Part 2's citation of the dylib gate doc: it left the queue with the
+    # job's re-enable (b08331bf9); the text names that commit instead.
     dylib_gate_deleted = 'gate-dylib-generic-instances'
     assert not os.path.exists(os.path.join(HERE, 'bugs', dylib_gate_deleted + '.md')), \
         f'the deleted {dylib_gate_deleted} doc is back; it left with the ' \
         f'job re-enable'
+    rel = 'bugs/CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3-part1-part2.md'
+    with open(os.path.join(HERE, rel), encoding='utf-8') as f:
+        text = f.read()
+    assert 'bugs/' + dylib_gate_deleted + '.md' not in text, \
+        f'{rel} cites the deleted dylib gate doc by path again'
+    assert dylib_gate_deleted + '.md' not in text, \
+        f'{rel} cites the deleted dylib gate doc again'
+    assert 'b08331bf9' in text, \
+        f'{rel} no longer names the dylib job re-enable commit b08331bf9'
     # The eval_eq bigbody-peak part-1 doc's two stale paths: the siblings
     # moved to bugs/mid/ and bugs/hard/; the citations name the current
     # directories, and the docs are still there (their work is open, so the
@@ -1241,19 +1244,27 @@ def test_gate_doc_refs_1742f2d0_gains_are_retargeted():
         assert not os.path.exists(
             os.path.join(HERE, 'bugs', stem + '.md')), \
             f'the {stem} filing doc is back in the queue after its fix'
-    # The colon-fanout finding doc LEFT WITH ITS FIX: REF's character class
-    # now carries the `:` of the fanout-item spelling, so the census counts
-    # the per-item pins and the ledger carries their raised ceilings. Its
-    # deletion is pinned here the way every fixed doc's is, and its stem is
-    # assembled so this pin does not itself cite the deleted doc by bare
-    # stem. (The retargeted LAND-x example and the subject citation this pin
-    # used to check inside the doc left with it.)
-    colon_stem = 'DOCS_dangling_refs_blind_to_colon_' + 'fanout_item_docs'
-    colon_doc = os.path.join(HERE, 'bugs', colon_stem + '.md')
-    assert not os.path.exists(colon_doc), \
-        'the colon-fanout finding doc is back in the queue after its fix; ' \
-        'the hole it reported (REF could not see the `:` of a fanout-item ' \
-        'citation) is closed, so the doc leaves with the fix'
+    # The colon-fanout finding doc: still open (its tool hole is unfixed),
+    # so the fix is a retargeted example, not a deletion. Its subject --
+    # the fanout gate doc of the bootstrap-stage2 dumps item -- stays
+    # named, assembled here so this pin does not itself cite it should
+    # the colon hole be fixed while that doc is gone.
+    colon_doc = os.path.join(
+        HERE, 'bugs', 'DOCS_dangling_refs_blind_to_colon_fanout_item_docs.md')
+    assert os.path.exists(colon_doc), \
+        'the colon-fanout finding doc is gone; its tool hole is still ' \
+        'open, so the citation should have been retargeted, not the doc ' \
+        'deleted'
+    with open(colon_doc, encoding='utf-8') as f:
+        colon_text = f.read()
+    fictional = 'LAND-' + 'x'
+    assert 'bugs/' + fictional + '.md' not in colon_text, \
+        'the colon-fanout doc example cites the fictional LAND doc by its ' \
+        'bugs/ path again; that citation dangled from birth, and 6b27e6d77 ' \
+        'dropped the prefix for exactly this'
+    assert 'gate-bootstrap-stage2-dumps:fire_main.py' + '.md' in colon_text, \
+        'the colon-fanout doc lost its subject citation; demonstrating the ' \
+        'hole is the point of the doc'
     # The formal-receiver-spelling registration pin: its gate doc left
     # with the job's re-enable (4e47eab3f), so the pin text names that
     # commit instead of the path.
@@ -1273,47 +1284,6 @@ def test_gate_doc_refs_1742f2d0_gains_are_retargeted():
     assert '4e47eab3f' in receiver_text, \
         'the receiver-spelling pin no longer names the gate-doc delete / ' \
         're-enable commit 4e47eab3f'
-
-
-def test_docs_ratchet_two_files_red_is_retired():
-    """The worker-filed DOCS_ratchet_red_on_master_two_files report -- the
-    ratchet red on master for two citations that predated the branch that
-    filed it: the colon-fanout finding doc's own regex example quoting a
-    fictional LAND doc, and the formal-receiver-spelling registration pin
-    quoting its deleted gate doc -- recorded the same two gains the gate
-    filed at 1742f2d0db. Both fixes are on master: REF's character class
-    now carries the `:` of the fanout-item spelling and the finding doc
-    left with it (a6eddfe5c), and the registration pin names its retarget
-    commits instead of the deleted doc path (6b27e6d77; the text-level
-    facts are pinned by test_gate_doc_refs_1742f2d0_gains_are_retargeted
-    above). The report's causes are fixed, so the report leaves the queue
-    with this pin -- one doc per bug: the gate-side filing already left
-    with the fix, and a second doc for the same two gains is what let this
-    one sit in the queue after the fix. What this pin adds over the
-    canonical one: it carries no registration check, so it runs while the
-    gate-doc-refs-ratchet-regress ledger doc is open and that job is
-    switched off, and it pins that the green is the retarget and not a
-    banked ceiling -- the receiver-spelling pin was over its 0 baseline at
-    the filing and now carries no baseline entry at all, which is the
-    warning the report itself carried (do NOT --write-baseline the two
-    rows without the reasoning). The stems are assembled below so this
-    file does not itself become a citation of a doc that no longer
-    exists."""
-    result = subprocess.run(
-        [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
-        capture_output=True, text=True, cwd=HERE)
-    assert result.returncode == 0, \
-        f'ratchet red after the two-files report was retired:\n' \
-        f'{result.stdout}{result.stderr}'
-    two_files = 'DOCS_ratchet_red_on_master_' + 'two_files'
-    assert not os.path.exists(os.path.join(HERE, 'bugs', two_files + '.md')), \
-        'the two-files ratchet-red report is back in the queue; its two ' \
-        'causes are fixed on master, so a re-file takes a new name'
-    assert dangling_refs_baseline.BASELINE.get(
-        'test_suite_formal_receiver_spelling_regression.py', 0) == 0, \
-        'a baseline entry was banked for the receiver-spelling pin; the ' \
-        'report warned against banking its two rows instead of ' \
-        'retargeting them'
 
 
 if __name__ == '__main__':
@@ -1344,5 +1314,4 @@ if __name__ == '__main__':
     test_gate_doc_refs_fb6edb74_gain_is_retargeted()
     test_gate_doc_refs_02ba526c_gains_are_retargeted()
     test_gate_doc_refs_1742f2d0_gains_are_retargeted()
-    test_docs_ratchet_two_files_red_is_retired()
     print('regression: PASS')

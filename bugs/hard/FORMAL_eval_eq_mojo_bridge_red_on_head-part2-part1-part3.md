@@ -1,4 +1,4 @@
-SPLIT: FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3-part1 (part1 landed 2026-12-11: the per-arm frame lemmas, doc deleted), FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3-part2 (part2 landed 2026-12-12: the cont arm carries cite their `{S}_arm<k>_frame` lemmas and the lemma states the epilogue's x30 load, doc deleted), FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3-part3 (part3 landed 2026-12-11 by LAND task bug-land-formal-eval-eq-mojo-bridge-red: the uncited `{S}_mem_frame` emission removed, doc deleted)
+SPLIT: FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3-part1 (part1 landed 2026-12-11: the per-arm frame lemmas, doc deleted), FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3-part2, FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3-part3 (part3 landed 2026-12-11 by LAND task bug-land-formal-eval-eq-mojo-bridge-red: the uncited `{S}_mem_frame` emission removed, doc deleted)
 
 # FORMAL: the nested-merge arm frame carries are named, and the unused `_mem_frame` lemmas are cited or removed (part 3 of 3 of the frame-carry split)
 
