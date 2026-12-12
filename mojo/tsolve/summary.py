@@ -234,23 +234,40 @@ class Program:
                     return v
         return None
 
-    def find_method_in(self, cs0, name: str, depth: int = 0):
-        """The FnSummary of method `name` on class `cs0` or a base, else None."""
+    def has_method_in(self, cs0, name: str, depth: int = 0) -> bool:
+        """Whether method `name` is defined on class `cs0` or a base. Callers test this
+        BEFORE `find_method_in`: an untyped None is erased word 0 in the self-hosted binary,
+        so `find_method_in(...) is not None` cannot be trusted there."""
         cs: ClassSummary = cs0
         methods: dict = cs.methods
         if name in methods:
-            return methods[name]
+            return True
         if depth > 16:
-            return None
+            return False
         bases: list = cs.bases
         for b0 in bases:
             b: str = b0
             if b in self.classes:
                 bc: ClassSummary = self.classes[b]
-                m = self.find_method_in(bc, name, depth + 1)
-                if m is not None:
-                    return m
-        return None
+                if self.has_method_in(bc, name, depth + 1):
+                    return True
+        return False
+
+    def find_method_in(self, cs0, name: str, depth: int = 0) -> FnSummary:
+        """The FnSummary of method `name` on class `cs0` or a base. Only call when
+        `has_method_in` is true."""
+        cs: ClassSummary = cs0
+        methods: dict = cs.methods
+        if name in methods:
+            return methods[name]
+        bases: list = cs.bases
+        for b0 in bases:
+            b: str = b0
+            if b in self.classes:
+                bc: ClassSummary = self.classes[b]
+                if self.has_method_in(bc, name, depth + 1):
+                    return self.find_method_in(bc, name, depth + 1)
+        return methods[name]
 
     def receiver_offset(self, fs: FnSummary) -> int:
         """Where a method's first ARGUMENT lands: after `self` or `cls` (1), or at parameter 0

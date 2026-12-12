@@ -1132,14 +1132,18 @@ def _text_eq(x: str, y: str) -> bool:
     return False
 
 
-def _kind_seen(kinds: list, k: str) -> bool:
+def _kind_seen(kinds: list[str], k: str) -> bool:
+    """Is the text `k` in `kinds`? `kinds` is `list[str]` on purpose: untyped, the compiled
+    compiler read each slot as a boxed int (`mojo_box_int` of the raw `char *`), so
+    `_as_str` handed `_text_eq` a BOX pointer, the test was never true, and `strcmp` read
+    the box's bytes -- a heap-layout-dependent crash in `_returns_kinds_valued`."""
     for _i in range(len(kinds)):
         if _text_eq(_as_str(kinds[_i]), k):
             return True
     return False
 
 
-def _kind_add(kinds: list, k: str) -> None:
+def _kind_add(kinds: list[str], k: str) -> None:
     if not _kind_seen(kinds, k):
         kinds.append(k)
 
@@ -1204,7 +1208,7 @@ wrong-static-answer failure the whole table exists to avoid.
     `_lower_list_literal`'s: a tuple literal is a list literal that prints
     with parentheses, and its per-slot kinds are recorded the same way."""
     if isinstance(node, (gimple_ctypes.ListExpr, gimple_ctypes.TupleExpr)):
-        _kinds: list = []
+        _kinds: list[str] = []
         _saw_typed = False
         for _el in (node.elements or []):
             if isinstance(_el, gimple_ctypes.UnaryOp) and _el.op == '*':
@@ -11773,7 +11777,7 @@ def _gmp_pre_register_inline_module_names(self, stmts=None) -> None:
             _lmp = None
         if not _lmp:
             continue
-        _lak = gimple_ctypes.os.path.abspath(_lmp)
+        _lak = os.path.abspath(_lmp)
         _by_lak.setdefault(_lak, []).append(_lmi)
     # Pick most-qualified canonical per abspath
     _canon_per_lak: dict = {}
@@ -11940,7 +11944,7 @@ def _gmp_compile_imports(self, stmts: list, imported_code: list[str], imported_s
                 if _xp:
                     return _xp
                 for _xc in self._module_candidate_paths(_xm):
-                    if not gimple_ctypes.os.path.exists(_xc):
+                    if not os.path.exists(_xc):
                         continue
                     try:
                         with open(_xc, 'r') as _xf:
@@ -12384,7 +12388,7 @@ def _gmp_compile_imports(self, stmts: list, imported_code: list[str], imported_s
                     # stops a retry.
                     _mn_any_src = False
                     for _mn_cand in self._module_candidate_paths(_mn):
-                        if gimple_ctypes.os.path.exists(_mn_cand):
+                        if os.path.exists(_mn_cand):
                             _mn_any_src = True
                             break
                     if not _mn_any_src:
@@ -17629,13 +17633,17 @@ def _gmp_preseed_ast_struct_tables(self, _pseed_claimed: bool) -> None:
         self._field_elem_types.setdefault('LambdaExpr', {})['params'] = 'MojoList *'
         self._field_nested_elem_types.setdefault('LambdaExpr', {})['params'] = 'char *'
 
-        self.struct_nullable_container_fields['SubscriptExpr'] = {'attrs', 'kw_names'}
-        self.struct_nullable_container_fields['IfStmt'] = {'else_body'}
-        self.struct_nullable_container_fields['WhileStmt'] = {'else_body'}
-        self.struct_nullable_container_fields['ForStmt'] = {'else_body'}
-        self.struct_nullable_container_fields['TryStmt'] = {'else_body', 'finally_body'}
-        self.struct_nullable_container_fields['ComptimeIfStmt'] = {'else_body'}
-        self.struct_nullable_container_fields['ImportStmt'] = {'extra'}
+    # Registered whether or not another module already claimed these names (the guard above):
+    # the table is keyed by field NAME and consulted only by the repr emitter of the TU that
+    # defines the struct's repr. In link mode the entry TU imports fire_compiler (the claim), so
+    # skipping this left `else_body=None` dumping as `else_body=[]` from every dylib-built binary.
+    self.struct_nullable_container_fields['SubscriptExpr'] = {'attrs', 'kw_names'}
+    self.struct_nullable_container_fields['IfStmt'] = {'else_body'}
+    self.struct_nullable_container_fields['WhileStmt'] = {'else_body'}
+    self.struct_nullable_container_fields['ForStmt'] = {'else_body'}
+    self.struct_nullable_container_fields['TryStmt'] = {'else_body', 'finally_body'}
+    self.struct_nullable_container_fields['ComptimeIfStmt'] = {'else_body'}
+    self.struct_nullable_container_fields['ImportStmt'] = {'extra'}
 
 
 def _gmp_release_compile_tables(self, imported_stmts: list) -> None:
@@ -17898,12 +17906,15 @@ def _gmp_emit_imported_toplevel_decls(self, all_modules_to_declare: dict, our_mo
     """Emit the toplevel-struct declarations of the imported modules.
 
     One pass of `gen_module_impl`, which calls this once."""
-    for mod_name in sorted(list(all_modules_to_declare)):
-        mod_s = '' + mod_name
+    for mod_name0 in sorted(list(all_modules_to_declare)):
+        # Typed `str` locals: an untyped key of a sorted dict is an erased word self-hosted, and
+        # the f-string below then printed its ADDRESS (`_535820033952_toplev`).
+        mod_name: str = mod_name0
+        mod_s: str = '' + mod_name
         if mod_s == our_mod:
             continue
-        mod_str = _as_str(mod_s if mod_s else "root")
-        safe_mod = _c_field_name(mod_str) if mod_str else "root"
+        mod_str: str = _as_str(mod_s if mod_s else "root")
+        safe_mod: str = _c_field_name(mod_str) if mod_str else "root"
         struct_name = f"_{safe_mod}_toplev"
         global_var = f"_{safe_mod}_globals"
         _known_fields = self._module_globals.get(mod_str)
@@ -21372,7 +21383,7 @@ def gen_module_impl(self, stmts: list):
     # the real `class GimpleGen` in their own `stmts + imported_stmts` —
     # confirmed via `make check-selfhost` regressing to hundreds of
     # "implicit declaration of function 'GimpleGen__*'" errors.
-    if (_gg_stmts is not None and _is_selfhost_file
+    if (self._selfhost_gimplegen_loaded and _is_selfhost_file
             and not getattr(self, '_gg_synth_struct_registered', False)
             and not _gg_have_infile):
         self._gg_synth_struct_registered = True
@@ -28448,7 +28459,7 @@ def gen_module_impl(self, stmts: list):
     # frozen-sig apply above; fold the synthetic StructDef in here too.
     _cai_structs = list(all_struct_defs)
     _gg_syn = self._selfhost_gimplegen_stmts
-    if (_gg_syn is not None and 'GimpleGen' in self._class_attrs
+    if (self._selfhost_gimplegen_loaded and 'GimpleGen' in self._class_attrs
             and not any(isinstance(s, StructDef) and s.name == 'GimpleGen'
                         for s in _cai_structs)):
         _cai_structs.append(_gg_syn)

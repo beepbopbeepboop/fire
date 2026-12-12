@@ -1205,6 +1205,7 @@ class AdoptRefinement(unittest.TestCase):
     class _Gen:
         def __init__(self, sol):
             self._tsolve = sol
+            self._tsolve_on = True
             self._current_filename = '/tmp/m.py'
             self._tsolve_logged = {}
             self._tsolve_ledger = []
@@ -1344,11 +1345,14 @@ class ErasedAdoption(unittest.TestCase):
                 return False
             def ret_sty(self, path, name):
                 return _Ty()
+            def _ret_kind_or_empty(self, path, name):
+                return _Ty.kind
             def ret_ctype(self, gen, path, name):
                 return 'int64_t'
 
         class _Gen:
             _tsolve = _Sol()
+            _tsolve_on = True
             _current_filename = '/tmp/m.py'
             _tsolve_logged = {}
             _tsolve_ledger = []

@@ -855,7 +855,7 @@ def _positional_bracket_ctor_args(work, base, node):
             or base in gimple_ctypes._TYPE_MAP):
         return None
     dups = _duplicated_method_names(work.gen, base)
-    if not dups or dups <= _ITERATION_PROTOCOL:
+    if _dups_subset_of_protocol(dups):
         return None
     # Be permissive for LinkedList/List (needed for struct element registration):
     # compute the bracket args directly so a single-letter struct element name
@@ -1037,7 +1037,21 @@ def _protocol_only_overloads(gen, base) -> bool:
     `the user-iterator next() bug (doc deleted in db724c4d6)` for
     the measurement of what widening this costs."""
     dups = _duplicated_method_names(gen, base)
-    return bool(dups) and dups <= _ITERATION_PROTOCOL
+    dset: set = dups
+    return len(dset) > 0 and _dups_subset_of_protocol(dset)
+
+
+def _dups_subset_of_protocol(dups0) -> bool:
+    """`dups <= _ITERATION_PROTOCOL` (an empty set is a subset), spelled as a loop over a
+    typed set: `_duplicated_method_names` reads its answer out of `_OVERLOAD_CACHE`, a dict
+    read that erases the value to a word in the self-hosted compiler, where the set-subset
+    `<=` on it lowers to an int-vs-set ordering compare and raises."""
+    dups: set = dups0
+    for d in dups:
+        ds: str = d
+        if ds not in _ITERATION_PROTOCOL:
+            return False
+    return True
 
 
 def _duplicated_method_names(gen, base) -> frozenset:
