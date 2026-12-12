@@ -17,7 +17,7 @@ Compile and link budgets keep their wall budget.
 
 ## Method
 
-As in `part23-part3`. Measure each file's healthy worst-case run on an idle box before sizing
+As in the landed part23-part3 conversion. Measure each file's healthy worst-case run on an idle box before sizing
 `cpu_s`; the 0.1 s rule decides whether `RUN_CPU_BUDGET_S` is enough. Do not raise the global
 constant. Record the measurement in the file header.
 

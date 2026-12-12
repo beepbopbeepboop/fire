@@ -21,4 +21,15 @@ _PART7 = ['test_formal_globals.py', 'test_formal_libc_symbol.py',
 _p = subprocess.run([sys.executable, os.path.join(_HERE, 'exec_budget.py'),
                      '--check', *_PART7], cwd=_HERE, capture_output=True, text=True)
 assert _p.returncode == 0, 'exec_budget --check regressed:\n' + _p.stdout + _p.stderr
+
+# GATE run-budget part23-part3: the four regression pins converted to
+# run_captured (CPU-bounded runs). Before the conversion their census exited 1
+# naming all 8 run sites (2 per file, each `subprocess.run(timeout=RUN_TIMEOUT_S)`).
+_PART23_3 = ['test_regress_codegen_async_with_untyped_manager_dispatch.py',
+             'test_regress_codegen_contextlib_part3_attr_assign.py',
+             'test_regress_codegen_contextlib_part5_p2_callable_local_call.py',
+             'test_regress_codegen_coro_untyped_param_method_call.py']
+_p = subprocess.run([sys.executable, os.path.join(_HERE, 'exec_budget.py'),
+                     '--check', *_PART23_3], cwd=_HERE, capture_output=True, text=True)
+assert _p.returncode == 0, 'exec_budget --check regressed:\n' + _p.stdout + _p.stderr
 print('PASS budget_regression_pin')
