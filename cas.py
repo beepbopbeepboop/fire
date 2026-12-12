@@ -700,12 +700,17 @@ def formal_fingerprint() -> str:
 # ── Compile-to-GIMPLE keys ─────────────────────────────────────────────
 
 def _tsolve_params_key() -> tuple:
-    """FIRE_TSOLVE_PARAMS=1 (S4, bugs/hard/GIR_type_solver.md) changes the generated C, so it
-    is part of every compile key it can reach. Absent from the key when off, so every existing
-    entry stays valid."""
+    """FIRE_TSOLVE_PARAMS / _FIELDS / _LOCALS =1 (S4-S6, bugs/hard/GIR_type_solver.md) change the
+    generated C, so each is part of every compile key it can reach. Absent from the key when off,
+    so every existing entry stays valid."""
+    out = []
     if os.environ.get('FIRE_TSOLVE_PARAMS', '') == '1':
-        return ('tsp:1',)
-    return ()
+        out.append('tsp:1')
+    if os.environ.get('FIRE_TSOLVE_FIELDS', '') == '1':
+        out.append('tsf:1')
+    if os.environ.get('FIRE_TSOLVE_LOCALS', '') == '1':
+        out.append('tsl:1')
+    return tuple(out)
 
 
 def compile_key(source: str, do_imports: bool, filename: str = "",
