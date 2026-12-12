@@ -2,9 +2,9 @@
 
 Part 2 of the replan of bugs/hard/CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3-part1.md (see its SPLIT line).
 Depends on part 1 (`...-part3-part1-part1`, the emitted-C clang compatibility) and on
-`bugs/RUNTIME_fp16_param_breaks_x86_64_runtime_build.md` (the runtime header must
-compile under clang x86_64: every module C includes it, and `build()` compiles the
-runtime units for the TARGET arch).
+the runtime fp16-parameter fix (`dbf65dd72`, `mojo_fp16_param_t`: the runtime header
+must compile under clang x86_64 — every module C includes it, and `build()` compiles
+the runtime units for the TARGET arch).
 
 ## Goal
 
@@ -69,11 +69,10 @@ The parent doc's own quick test:
     python3 tools/memslot.py --gb 8 --label dylib-2c -- python3 test_dylib_generic_instances.py
 
 must show `PASS 2c: ...` (not SKIP) and `0 failed`. The suite job
-`dylib-generic-instances` runs this same file; it is currently disabled by
-`bugs/gate-dylib-generic-instances.md`. Once this part and the RUNTIME doc are on
-master, the job is green, and the remaining work for THAT doc — dropping the
-`disabled=` marker and deleting the doc — is that doc's to finish, not this part's (one
-doc per bug; it is unclaimed easy work).
+`dylib-generic-instances` runs this same file; it was disabled while its gate doc was
+open, but that doc left the queue when b08331bf9 re-enabled the job (master's _Float16
+fix superseded the branch's pointer API), so the marker half is already finished — what
+remains for this doc is the case-2c evidence itself.
 
 ## Notes
 
