@@ -20,8 +20,7 @@ import subprocess
 import tempfile
 from io import StringIO
 from build_config import find_gcc
-from exec_budget import (COMPILE_TIMEOUT_S, LINK_TIMEOUT_S, RUN_CPU_BUDGET_S,
-                         RUN_WALL_BACKSTOP_S, BudgetExceeded, run_captured)
+from exec_budget import COMPILE_TIMEOUT_S, LINK_TIMEOUT_S, RUN_TIMEOUT_S
 import re
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -30,26 +29,6 @@ RUNTIME_HDR = os.path.join(HERE, 'runtime', 'fire_runtime.h')
 _PASS = 0
 _FAIL = 0
 _TIMEOUT = 0
-
-
-def _run_bounded(argv, **kw):
-    """`exec_budget.run_captured`, with the two kinds of kill kept apart.
-
-    A compiled snippet is bounded by its own CPU time (RUN_CPU_BUDGET_S), which
-    load cannot move, so a run is never timed out by a busy machine. The only
-    way it reports TIMEOUT now is the wall backstop, which is a fact about the
-    machine: that is re-raised as `subprocess.TimeoutExpired`, the class every
-    caller here already counts as TIMEOUT (infra, not a verdict). A CPU-budget
-    kill is a wedge in the image and stays `BudgetExceeded`, which is a
-    RuntimeError, so the callers report it as a FAIL with the budget named.
-    """
-    try:
-        return run_captured(argv, **kw)
-    except BudgetExceeded as e:
-        if e.kind == 'wall':
-            raise subprocess.TimeoutExpired(
-                [str(a) for a in argv], RUN_WALL_BACKSTOP_S) from e
-        raise
 
 
 def compile_mojo_to_gimple_exe(mojo_src: str, filename: str = '') -> str:
@@ -119,8 +98,12 @@ def compile_mojo_to_gimple_exe(mojo_src: str, filename: str = '') -> str:
 
 def run_executable(exe_path: str) -> int:
     """Execute the program and return its exit code."""
-    # RUNNING a compiled snippet that executes in milliseconds: CPU-bounded.
-    result = _run_bounded([exe_path], text=False)
+    result = subprocess.run(
+        [exe_path],
+        capture_output=True,
+        # RUNNING a compiled snippet that executes in milliseconds.
+        timeout=RUN_TIMEOUT_S
+    )
     return result.returncode
 
 
@@ -132,7 +115,12 @@ _SCRIBBLE_ENV = dict(os.environ, MallocScribble='1')
 
 def run_executable_stdout(exe_path: str) -> str:
     """Execute the program and return its captured stdout, decoded."""
-    result = _run_bounded([exe_path], text=False, env=_SCRIBBLE_ENV)
+    result = subprocess.run(
+        [exe_path],
+        capture_output=True,
+        timeout=RUN_TIMEOUT_S,
+        env=_SCRIBBLE_ENV
+    )
     return result.stdout.decode('utf-8', errors='replace')
 
 
@@ -197,7 +185,8 @@ def test_gimple_stdout_repeated(name: str, mojo_src: str, expected_stdout: str,
         seen = {}
         for _ in range(runs):
             try:
-                r = _run_bounded([exe_path], text=True)
+                r = subprocess.run([exe_path], capture_output=True, text=True,
+                                   timeout=RUN_TIMEOUT_S)
                 key = f"exit {r.returncode}: {r.stdout!r}"
             except subprocess.TimeoutExpired:
                 key = "TIMEOUT"
@@ -284,7 +273,8 @@ def test_gimple_stdout(name: str, mojo_src: str, expected_stdout: str, filename:
         # The exit code and stderr are kept for the failure message: an empty
         # stdout with exit 0 and an empty stdout after a crash are different
         # bugs, and a bare `got ''` cannot tell them apart.
-        _r = _run_bounded([exe_path], text=False, env=_SCRIBBLE_ENV)
+        _r = subprocess.run([exe_path], capture_output=True, timeout=RUN_TIMEOUT_S,
+                            env=_SCRIBBLE_ENV)
         out = _r.stdout.decode('utf-8', errors='replace')
         if out == expected_stdout:
             print(f"PASS  {name}")
@@ -386,7 +376,8 @@ def test_gimple_matches_cpython(name: str, mojo_src: str, filename: str = ''):
             f.write(mojo_src)
             entry = f.name
         try:
-            py = _run_bounded([sys.executable, entry], text=False)
+            py = subprocess.run([sys.executable, entry], capture_output=True,
+                                timeout=RUN_TIMEOUT_S)
             if py.returncode != 0 or not py.stdout:
                 print(f"FAIL  {name}: CPython on the same program exited "
                       f"{py.returncode} printing {py.stdout!r} "
@@ -399,7 +390,8 @@ def test_gimple_matches_cpython(name: str, mojo_src: str, filename: str = ''):
         finally:
             os.unlink(entry)
         exe_path = compile_mojo_to_gimple_exe(mojo_src, filename=filename)
-        got = _run_bounded([exe_path], text=False, env=_SCRIBBLE_ENV)
+        got = subprocess.run([exe_path], capture_output=True,
+                             timeout=RUN_TIMEOUT_S, env=_SCRIBBLE_ENV)
         if got.stdout == want_out and got.returncode == want_rc:
             print(f"PASS  {name}")
             _PASS += 1
@@ -441,7 +433,8 @@ def test_gimple_diagnostic(name: str, mojo_src: str, expected_stderr: str,
     exe_path = None
     try:
         exe_path = compile_mojo_to_gimple_exe(mojo_src)
-        result = _run_bounded([exe_path], text=False)
+        result = subprocess.run([exe_path], capture_output=True,
+                                timeout=RUN_TIMEOUT_S)
         err = result.stderr.decode('utf-8', errors='replace')
         out = result.stdout.decode('utf-8', errors='replace')
         if (expected_stderr in err and result.returncode == expected_return
@@ -468,8 +461,7 @@ def test_gimple_diagnostic(name: str, mojo_src: str, expected_stderr: str,
                 pass
 
 
-def test_gimple_bounded_memory(name: str, mojo_src: str, expected_stdout: str, limit_mb: int,
-                               cpu_s: float = RUN_CPU_BUDGET_S):
+def test_gimple_bounded_memory(name: str, mojo_src: str, expected_stdout: str, limit_mb: int):
     """The program prints exactly `expected_stdout` AND its peak RSS stays
     under `limit_mb`. A leak in a loop shows up as RSS proportional to the
     iteration count while stdout stays correct, so neither
@@ -483,23 +475,23 @@ def test_gimple_bounded_memory(name: str, mojo_src: str, expected_stdout: str, l
     exe_path = None
     try:
         exe_path = compile_mojo_to_gimple_exe(mojo_src)
-        # TWO children: a probe interpreter runs the binary so RUSAGE_CHILDREN
-        # holds only this binary's peak. The binary is CPU-bounded by `cpu_s`.
-        # The probe's own CPU limit must sit above it: an rlimit is inherited,
-        # and a child's hard limit is clamped to its parent's, so an outer
-        # bound at the default would silently cap a longer binary's bound.
+        # TWO children, so the outer budget must exceed the inner one or the
+        # outer kills the wrapper and the inner's own budget never gets to
+        # speak. The inner is a compiled run (RUN_TIMEOUT_S); the outer is that
+        # plus a fixed allowance for CPython startup and for the child's teardown
+        # after it is killed.
         probe = (
-            "import resource, sys\n"
+            "import resource, subprocess, sys\n"
             "import os\n"
-            f"sys.path.insert(0, {HERE!r})\n"
-            "from exec_budget import run_captured\n"
-            f"r = run_captured([sys.argv[1]], text=False, cpu_s={cpu_s!r},\n"
-            "                 env=dict(os.environ, MallocScribble='1'))\n"
+            f"r = subprocess.run([sys.argv[1]], capture_output=True, "
+            f"timeout={RUN_TIMEOUT_S},\n"
+            "                   env=dict(os.environ, MallocScribble='1'))\n"
             "sys.stdout.buffer.write(r.stdout)\n"
             "sys.stderr.write(str(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss))\n"
         )
-        r = _run_bounded([sys.executable, "-c", probe, exe_path], text=False,
-                         cpu_s=cpu_s + 60)
+        r = subprocess.run([sys.executable, "-c", probe, exe_path],
+                           capture_output=True,
+                           timeout=RUN_TIMEOUT_S + 120)
         out = r.stdout.decode('utf-8', errors='replace')
         maxrss = int(r.stderr.decode().strip().splitlines()[-1])
         rss_mb = maxrss / (1024 * 1024) if sys.platform == 'darwin' else maxrss / 1024
@@ -536,7 +528,8 @@ def test_gimple_runtime_error(name: str, mojo_src: str, expected_substr: str):
     exe_path = None
     try:
         exe_path = compile_mojo_to_gimple_exe(mojo_src)
-        result = _run_bounded([exe_path], text=False)
+        result = subprocess.run([exe_path], capture_output=True,
+                                timeout=RUN_TIMEOUT_S)
         err = result.stderr.decode('utf-8', errors='replace')
         if result.returncode != 0 and expected_substr in err:
             print(f"PASS  {name}")
@@ -6790,11 +6783,7 @@ def main():
                 c += y
         acc += c
     print(acc)
-""", "7200000\n", 40,
-        # Measured 2026-12-11: this binary burns 8.9 s of CPU on the healthy
-        # path (the RSS verdict is a separate, pre-existing red). 100x that is
-        # the convention for a binary over 0.1 s, so the wedge bound is 900 s.
-        cpu_s=900)
+""", "7200000\n", 40)
 
     # A list starts in a small inline buffer (MOJO_LIST_INLINE slots) and is
     # copied to the heap when it outgrows it; insert/pop/reverse/extend/slice
@@ -7749,13 +7738,7 @@ def main():
     for r in range(200000):
         total += scan(line)
     print(total)
-""", "4800000\n", 60,
-        # Measured 2026-12-11 on the merged tree, with the test's own
-        # MallocScribble=1 environment: this binary burns 11.4 s of CPU on the
-        # healthy path, i.e. just over the 10 s default, which reported it as a
-        # wedge (BudgetExceeded) instead of the PASS it is. 100x that is the
-        # convention for a binary over 0.1 s, so the wedge bound is 1200 s.
-        cpu_s=1200)
+""", "4800000\n", 60)
 
     # A `with` whose teardown is OBSERVABLE, over both spellings and on both
     # exits. Compiling and RUNNING is the point: the bug this covers emitted
@@ -21709,12 +21692,11 @@ def _run_child_peak_rss_kb(exe_path: str) -> int:
     KB. A probe interpreter does the running, so `RUSAGE_CHILDREN` holds only
     the program (this process has already reaped other children that could
     peak higher). macOS reports `ru_maxrss` in bytes, Linux in KB."""
-    probe = (f"import resource, sys\n"
-             f"sys.path.insert(0, {HERE!r})\n"
-             "from exec_budget import run_captured\n"
-             "run_captured([sys.argv[1]], text=False)\n"
+    probe = ("import resource, subprocess, sys\n"
+             "subprocess.run([sys.argv[1]], capture_output=True, timeout=float(sys.argv[2]))\n"
              "print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)\n")
-    out = _run_bounded([sys.executable, '-c', probe, exe_path], text=True)
+    out = subprocess.run([sys.executable, '-c', probe, exe_path, str(RUN_TIMEOUT_S)],
+                         capture_output=True, text=True, timeout=RUN_TIMEOUT_S + 30)
     rss = int(out.stdout.strip().splitlines()[-1])
     return rss // 1024 if platform.system() == 'Darwin' else rss
 
@@ -21746,7 +21728,8 @@ def test_struct_repr_fresh_string_is_not_leaked_per_element():
         '    print(total)\n'
         '\n'
         'main()\n', filename='x.py')
-    got = _run_bounded([exe_path], text=False, env=_SCRIBBLE_ENV)
+    got = subprocess.run([exe_path], capture_output=True, timeout=RUN_TIMEOUT_S,
+                         env=_SCRIBBLE_ENV)
     peak_kb = _run_child_peak_rss_kb(exe_path)
     ok = got.returncode == 0 and got.stdout.strip() == b'30180000' and peak_kb < 16 * 1024
     if ok:
@@ -21784,7 +21767,8 @@ def test_struct_repr_fresh_single_value_not_leaked():
         '        print(r)\n'
         '\n'
         'main()\n', filename='x.py')
-    got = _run_bounded([exe_path], text=False, env=_SCRIBBLE_ENV)
+    got = subprocess.run([exe_path], capture_output=True, timeout=RUN_TIMEOUT_S,
+                         env=_SCRIBBLE_ENV)
     peak_kb = _run_child_peak_rss_kb(exe_path)
     ok = got.returncode == 0 and got.stdout.count(b'R<1>') == 30000 and peak_kb < 16 * 1024
     if ok:
@@ -21804,7 +21788,8 @@ def _assert_repr_route_not_leaked(name: str, src: str, expect_stdout: bytes) -> 
     peak by ~1 KB per iteration, so 30000 iterations is ~30 MB."""
     global _PASS, _FAIL
     exe_path = compile_mojo_to_gimple_exe(src, filename='x.py')
-    got = _run_bounded([exe_path], text=False, env=_SCRIBBLE_ENV)
+    got = subprocess.run([exe_path], capture_output=True, timeout=RUN_TIMEOUT_S,
+                         env=_SCRIBBLE_ENV)
     peak_kb = _run_child_peak_rss_kb(exe_path)
     ok = got.returncode == 0 and got.stdout.strip() == expect_stdout and peak_kb < 16 * 1024
     if ok:

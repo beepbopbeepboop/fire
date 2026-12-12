@@ -1,9 +1,9 @@
-# Land: should finished branch fix-gate-dylib-generic-instances land?
+# Land: should finished branch bug-land-gate-run-wall-budget-still-load-5 land?
 
-**Branch:** `work/fix-gate-dylib-generic-instances` (task `fix-gate-dylib-generic-instances`; its tip is also saved as `refs/archive/work/fix-gate-dylib-generic-instances`, so dropping it loses nothing).
-**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 18 behind it; task started 2026-12-11 20:55:43
-**Original work:** The full gate (6ecdfabe) is red on master in job `dylib-generic-instances`. Last working commit: 02ba526ceb. First not working: 3beb235626. Read the failing output in /Users/mrs/net/chatgpt/claude/wor
-**Original claims:** gate:dylib-generic-instances
+**Branch:** `work/bug-land-gate-run-wall-budget-still-load-5` (task `bug-land-gate-run-wall-budget-still-load-5`; its tip is also saved as `refs/archive/work/bug-land-gate-run-wall-budget-still-load-5`, so dropping it loses nothing).
+**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 28 behind it; task started 2026-12-11 20:02:32
+**Original work:** Fix the bug in bugs/LAND-gate-run-wall-budget-still-load-4.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or r
+**Original claims:** bug:LAND-gate-run-wall-budget-still-load-4
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-11 21:31:26: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 18 behind it; task started 2026-12-11 20:55:43)
-  Branch: work/fix-gate-dylib-generic-instances
-  Conflicting files: mojo/backend_gimple/emit_methods.py
+- 2026-12-11 20:56:27: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 28 behind it; task started 2026-12-11 20:02:32)
+  Branch: work/bug-land-gate-run-wall-budget-still-load-5
+  Conflicting files: test_budget_regression_pin.py

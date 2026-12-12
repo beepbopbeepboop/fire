@@ -1,9 +1,9 @@
-# Land: should finished branch fix-proof-fix-gate-formal-bracketed-method-field-set land?
+# Land: should finished branch fix-rescue-suite-gimplegenerators land?
 
-**Branch:** `work/fix-proof-fix-gate-formal-bracketed-method-field-set` (task `fix-proof-fix-gate-formal-bracketed-method-field-set`; its tip is also saved as `refs/archive/work/fix-proof-fix-gate-formal-bracketed-method-field-set`, so dropping it loses nothing).
-**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 2 commit(s) ahead of master, 41 behind it; task started 2026-12-11 21:59:25
-**Original work:** Branch work/fix-gate-formal-bracketed-method-field-set (a finished worker branch; original task: The full gate (6ecdfabe) is red on master in job `formal-bracketed-method-field-set`. Last working comm
-**Original claims:** gate:formal-bracketed-method-field-set
+**Branch:** `work/fix-rescue-suite-gimplegenerators` (task `fix-rescue-suite-gimplegenerators`; its tip is also saved as `refs/archive/work/fix-rescue-suite-gimplegenerators`, so dropping it loses nothing).
+**Age:** last commit 2026-11-15, first unlanded commit 2026-11-15; 2 commit(s) ahead of master, 7574 behind it; task started 2026-12-11 20:43:25
+**Original work:** You are RESCUING work a dead attempt left behind: branch work/bug-suite-gimplegenerators-2723 carries 2 commit(s) master does not (its worktree was /Users/mrs/net/chatgpt/claude/work-5082). Its origin
+**Original claims:** bug:SUITE_gimplegenerators
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,5 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-11 22:35:07: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 2 commit(s) ahead of master, 41 behind it; task started 2026-12-11 21:59:25)
-  Branch: work/fix-proof-fix-gate-formal-bracketed-method-field-set
-  Conflicting files: runtime/fire_runtime.c, runtime/fire_runtime.h
+- 2026-12-11 20:44:05: worker says nothing, not DONE, and no bug doc is left to continue it on (last commit 2026-11-15, first unlanded commit 2026-11-15; 2 commit(s) ahead of master, 7574 behind it; task started 2026-12-11 20:43:25)
+  Branch: work/fix-rescue-suite-gimplegenerators
