@@ -8116,14 +8116,20 @@ def _lower_builtin_len(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
             _msym = _gef._struct_method_csym(gen, _sn, '__len__', '')
             return 'int64_t', gen._call_expr(
                 'int64_t', _msym, [(at, av)])
-    if gimple_ctypes.TypeLattice.is_int_word(at) and isinstance(node.args[0], gimple_ctypes.IdentExpr) \
-            and _as_str(node.args[0].name) in ginf.mixed_value_locals(gen):
+    if gimple_ctypes.TypeLattice.is_int_word(at) and (
+            (isinstance(node.args[0], gimple_ctypes.IdentExpr)
+             and _as_str(node.args[0].name) in ginf.mixed_value_locals(gen))
+            or _is_dyn_word_operand(gen, node.args[0], av)):
         # A container/scalar name (`mixed_value_locals`) is a box-holding word
         # whose kind changes with each store, so the static `_actual_types`
         # arms below would answer for the store that happened to be seen last
         # (`x = [1, 2]; len(x); x = 5; len(x)` read a list header out of the
-        # int 5). The runtime answers by kind: a list/dict/set/bytes/str its
-        # length, anything else (an int) a TypeError, as CPython raises.
+        # int 5). A word of unknown kind (`_dyn_word_locals`: the shared loop
+        # variable of an untyped `for`'s list/dict dispatch) has no static kind
+        # at all, and the `_len_of_boxed` chain below ends in `mojo_list_len`,
+        # which SIGSEGVs on an unregistered int. The runtime answers by kind: a
+        # list/dict/set/bytes/str its length, anything else (an int) a
+        # TypeError, as CPython raises.
         return 'int64_t', gen._call_expr('int64_t', 'mojo_len_word',
                                         [('int64_t', gen._ensure_local('int64_t', av))])
     if gimple_ctypes.TypeLattice.is_int_word(at):

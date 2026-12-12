@@ -1638,14 +1638,6 @@ def receiver_results_consumed(node, name: str, consumed: bool = False) -> bool:
             if not receiver_results_consumed(v, name, f.name == 'condition'):
                 return False
         return True
-    if isinstance(node, N.AugAssignStmt):
-        # `t += x` is `t = t + x`: the value is an operand of the same
-        # read-only operator the BinaryOp arm above accepts, and the target
-        # is written. The generic field walk below gave the value
-        # `consumed=False`, so a receiver method result read by `+=` looked
-        # like an alias kept past the statement.
-        return (receiver_results_consumed(node.target, name, False)
-                and receiver_results_consumed(node.value, name, True))
     for f in dataclasses.fields(node):
         if not receiver_results_consumed(getattr(node, f.name), name, False):
             return False
@@ -1714,17 +1706,6 @@ def _name_uses_consumed(node, name: str, consumed: bool = False) -> bool:
             if not _name_uses_consumed(v, name, f.name == 'condition'):
                 return False
         return True
-    if isinstance(node, N.AugAssignStmt):
-        # `t += x` is `t = t + x`: the value is an operand of the same
-        # read-only operator the BinaryOp arm above accepts, and the target is
-        # written. The generic field walk below gave the value
-        # `consumed=False`, so `for x in l: t += x` looked like a RETAINED use
-        # of the loop variable. That made a callee which merely sums its list
-        # argument (`total(l)`) summarise as retaining `l`, so a caller never
-        # freed a fresh list argument: measured +600 B per iteration on
-        # gimplerunner's gimple_solver_callee_summaries_iteration_sibling_loops.
-        return (_name_uses_consumed(node.target, name, False)
-                and _name_uses_consumed(node.value, name, True))
     for f in dataclasses.fields(node):
         if not _name_uses_consumed(getattr(node, f.name), name, False):
             return False

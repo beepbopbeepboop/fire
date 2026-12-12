@@ -26,9 +26,9 @@ measurement harness, not by hand.
 The frame-carry shrink changes the generated `bigbody` text, so a peak measured
 before it is stale on arrival. Land these first, in this order:
 
-1. the ret-block frame carry (landed 2026-12-12, its doc deleted with the
-   fix: the chain blocks declare `{S}_win_frame` lemmas and
-   `_ret_and_terminal` cites them);
+1. `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2.md`
+   (and its sub-parts, `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2-part2.md`
+   if present on master);
 2. `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3.md`.
 
 Part 1 of the frame-carry split (commit c42edd88e) is already on master.
@@ -95,14 +95,16 @@ and byte counts drift).
 - Frame-carry part 1 of the split IS on master (`c42edd88e`, "nested-merge
   walk plans its _cont_K chain again"): the walk now emits conts -- `bigbody`
   has 6 `_cont_` declarations today.
-- Prerequisite 1, the ret-block frame carry: LANDED 2026-12-12 (its doc
-  deleted with the fix), so the baseline below is stale and must be re-taken.
-  The ret carry is no longer an inline `simp (disch := omega) [UInt64.toNat_sub,
-  ...]`: `_ret_and_terminal` rewrites the chain's `hsid_` facts and cites one
-  declared `{S}_win_frame` per visited chain block (`_gen_win_frame`), the ONE
-  word the epilogue restores x30 from. Sub-part 1 (the `{S}_ret_frame` window
-  lemma) had landed earlier (`77621612a`); it is NOT the citation the carry
-  uses (its memory conjunct is `X = X` by unfolding).
+- Prerequisite 1, `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2.md`:
+  SPLIT in half. Sub-part 1 (emit the `{S}_ret_frame` window lemma) landed
+  (`77621612a`, its doc deleted with the fix); sub-part 2
+  (`bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2-part2.md`,
+  the `_ret_and_terminal` site citing that lemma) is OPEN -- its Status still
+  says "No code change yet", and it is unclaimed in `control.py claims`.
+  Verified in the emitter: `formal/arm64_proof_gen.py` `_ret_and_terminal`
+  (def L16621) still proves `have hfr_{R_bi}` with the inline
+  `simp (disch := omega) [UInt64.toNat_sub, ...]` at L16642; it does not cite
+  the `{S}_ret_frame` lemma that L8613 now emits.
 - Prerequisite 2, `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3.md`:
   OPEN -- its Status ends "no code change. Blocked on part 2", and it is
   unclaimed. Its sites are still inline: `_emit_cont_arm` (def L16782) proves

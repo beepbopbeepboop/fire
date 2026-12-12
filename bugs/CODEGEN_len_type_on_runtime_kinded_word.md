@@ -1,5 +1,30 @@
 # CODEGEN: `len()` and `type()` on a runtime-kinded loop variable answer from the wrong representation (int elements)
 
+## Status (2026-12-12 — partial fix landed: `len()` on a runtime-kinded word)
+
+**Landed:** `_lower_builtin_len` (mojo/backend_gimple/emit_calls.py) now routes a
+word named in `_dyn_word_locals` (or `_word_is_dyn`) through `mojo_len_word`, the
+kind-aware runtime answer, instead of the `_len_of_boxed` chain that ends in
+`mojo_list_len`. An int word now raises a TypeError (rc 1) instead of SIGSEGV for
+`len(i)` on the list arm and `len(k)` on the int-keyed dict arm. Pinned in
+test_reg_dispatched_for_loop.py (`int_list_len`, `int_keyed_dict_len` in
+RAISE_CASES; `int_list_type_is`, `str_list_type_is` in CASES — `type(x) == T` already
+answers by kind and is now pinned). Before the fix both RAISE cases exited 139.
+
+**Still missing (Done-when not met, so the doc stays):**
+- The raise text is `TypeError: object has no len()` from `mojo_len_word`'s generic
+  message; CPython says `object of type 'int' has no len()`. Matching it needs the
+  kind name threaded into the runtime call (or a kind-specific raise).
+- `print(type(x))` prints the struct tag (`0`) for every non-struct value, not only
+  runtime-kinded ones (`x = 5; print(type(x))` → `0`). CPython prints
+  `<class 'int'>`. This is a general gap in the compiled path's type-object model
+  (no printable builtin type handle exists; `mojo_type_of` / `mojo_read_type_tag_safe`
+  only know struct tags and run-time classes), not a dyn-word defect. Next step:
+  decide the builtin type-handle representation (a registered handle per builtin
+  kind that `repr` prints as `<class 'NAME'>` and that `type(x) == T` compares
+  against), then route `type(x)` for `_dyn_word_locals` names and for scalar
+  statics through it, and pin `print(type(i))` in the test.
+
 ## Status (2026-12-11 — filed while fixing the dict-arm key arithmetic bug: `for k in <call result>` over a str/int-keyed dict)
 
 Found when the dict arm's key arithmetic was fixed: `for k in d` over a dict whose

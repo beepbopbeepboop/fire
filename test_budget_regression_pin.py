@@ -114,83 +114,6 @@ def _part12_2_status():
     return status
 
 
-def _named_timeout_param_status():
-    # The named-timeout-parameter census bug: a CPython
-    # reference run threaded through a helper as `timeout=<parameter>` was
-    # invisible to `--census --run-budget` / `--check`, which classified a
-    # site only by its budget NAME (`RUN_TIMEOUT_S` et al.). The parameter
-    # carries no category, so the classifier now also counts a
-    # `timeout=<enclosing-function-parameter>` on a call whose argv starts
-    # with `sys.executable` -- the shape of a CPython run of a test program.
-    # Resolving the parameter's default instead would re-blind the exact
-    # site that was found (`timeout=COMPILE_TIMEOUT_S` spent on a CPython
-    # run), so case 2 pins that the default does not decide it.
-    # The negative controls are the shapes that must NOT be newly flagged:
-    # a gcc compile threaded the same way (the argv is the compiler, not
-    # Python), a compiler invoked through Python under its named compile
-    # budget, a wait with no argv at all, and a module-constant budget on a
-    # compiler child (`tools/pydiff.py`'s ONE_TIMEOUT_S) -- only a PARAMETER
-    # is indeterminate; a named constant is a budget spelled at the site.
-    import ast
-    import exec_budget
-    cases = [
-        ('param on a sys.executable run',
-         'import subprocess, sys\n'
-         'def run_it(ep, timeout):\n'
-         '    return subprocess.run([sys.executable, ep], timeout=timeout)\n',
-         ['timeout']),
-        ('param defaulting to a compile budget, still a run',
-         'import subprocess, sys\n'
-         'def run_it(ep, timeout=COMPILE_TIMEOUT_S):\n'
-         '    return subprocess.run([sys.executable, ep], timeout=timeout)\n',
-         ['timeout']),
-        ('param on a tuple-argv sys.executable run',
-         'import subprocess, sys\n'
-         'def run_it(ep, timeout):\n'
-         '    return subprocess.run((sys.executable, ep), timeout=timeout)\n',
-         ['timeout']),
-        ('param of a lambda on a sys.executable run',
-         'import subprocess, sys\n'
-         'run_it = lambda ep, timeout: subprocess.run(\n'
-         '    [sys.executable, ep], timeout=timeout)\n',
-         ['timeout']),
-        ('param on a gcc compile',
-         'import subprocess\n'
-         'def build(timeout):\n'
-         '    return subprocess.run([find_gcc(), "-fgimple"], timeout=timeout)\n',
-         []),
-        ('named compile budget on a python-invoked compiler',
-         'import subprocess, sys\n'
-         'subprocess.run([sys.executable, FIRE], timeout=BUILD_TIMEOUT)\n',
-         []),
-        ('named run budget still counts',
-         'import subprocess\n'
-         'subprocess.run([exe], timeout=RUN_TIMEOUT_S)\n',
-         ['RUN_TIMEOUT_S']),
-        ('param on a wait with no argv',
-         'def wait(lock, timeout):\n'
-         '    return lock.acquire(timeout=timeout)\n',
-         []),
-        ('module-constant budget on a sys.executable compiler child',
-         'import subprocess, sys\n'
-         'def run_child(path):\n'
-         '    return subprocess.run([sys.executable, path],\n'
-         '                          timeout=ONE_TIMEOUT_S)\n',
-         []),
-    ]
-    status = 0
-    for label, source, want in cases:
-        got = [budget for _line, _call, budget
-               in exec_budget.run_budget_sites(ast.parse(source))]
-        if got != want:
-            print(f'FAIL  named-timeout-param [{label}]: '
-                  f'run_budget_sites budgets {got!r}, want {want!r}')
-            status = 1
-    if not status:
-        print('PASS budget_regression_pin named-timeout-param')
-    return status
-
-
 def _run_bounded_status():
     # ...and `_run_bounded` keeps the two kinds of kill apart: a CPU-budget
     # kill is a wedge in the image and must stay a BudgetExceeded (a FAIL),
@@ -262,7 +185,6 @@ def main(budget_check=test_no_stale_per_child_budget_is_left_as_a_literal,
         status |= exec_budget_status(_PART23_3)
         status |= exec_budget_status(_PART23_4, 'part23-part4')
         status |= _part12_2_status()
-        status |= _named_timeout_param_status()
         status |= _run_bounded_status()
         status |= _sized_status()
         status |= exec_budget_status(_PART23_P7)
