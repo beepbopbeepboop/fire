@@ -52,19 +52,22 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from exec_budget import (BUILD_TIMEOUT, RUN_TIMEOUT, TIMEOUT_RC,   # noqa: E402
-                         EXTERNAL_SIGNAL_NAMES, child_exit_reason,
-                         died_by_external_signal)
+from exec_budget import (BUILD_TIMEOUT, TIMEOUT_RC,   # noqa: E402
+                         BudgetExceeded, EXTERNAL_SIGNAL_NAMES,
+                         child_exit_reason, died_by_external_signal,
+                         run_captured)
+# Every image run goes through `run_captured` with the default CPU budget
+# (`RUN_CPU_BUDGET_S`). Measured 2026-12-11: 58 runs, worst healthy child 0.018 s
+# CPU (0.1 s is the threshold for a per-file `cpu_s`), so the default stands.
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
-# `BUILD_TIMEOUT` and `RUN_TIMEOUT` are `exec_budget`'s, not this file's own
-# numbers. They were `300` and `60` here, which is the shape of literal
-# `tools/suite.py`'s `doc-refs` ratchet exists to stop: a reader cannot tell a
-# deliberate budget from a stale one, and this file's `stat_*` cases build and
-# execute two images each, so the pair IS this file's cost. `COMPILE_TIMEOUT_S`
-# and `RUN_TIMEOUT_S` are both 600 and 120 against a whole-file measurement of a
-# few minutes.
+# `BUILD_TIMEOUT` is `exec_budget`'s, not this file's own number (it was `300`
+# here, the shape of literal `tools/suite.py`'s `doc-refs` ratchet exists to
+# stop). It is a compile budget and keeps its wall clock. Every image run goes
+# through `run_captured`, bounded by CPU time: a wall `RUN_TIMEOUT` was the
+# shape `exec_budget`'s census flagged, because a loaded machine reads a
+# healthy image as a hang.
 
 # The record terminator, for the reason `test_formal_os.py` gives: a separator
 # this suite can read back without asking whether the image decoded a literal,
@@ -1876,11 +1879,10 @@ def run(out, arch, env=None):
     if arch == "x86_64" and sys.platform == "darwin":
         argv = ["arch", "-x86_64", out]        # Rosetta 2
     try:
-        p = subprocess.run(argv, capture_output=True, text=True,
-                           timeout=RUN_TIMEOUT, env=env)
-    except subprocess.TimeoutExpired:
-        return (TIMEOUT_RC, "",
-                f"the image did not finish within {RUN_TIMEOUT}s")
+        p = run_captured(argv, env=env)
+    except BudgetExceeded as e:
+        # A CPU wedge or a wall backstop: either way the image did not finish.
+        return (TIMEOUT_RC, "", str(e))
     return p.returncode, p.stdout, p.stderr
 
 
