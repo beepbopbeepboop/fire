@@ -49,10 +49,17 @@ import mojo.middle.solvers as gimple_solvers
 import mojo.middle.coro as coro_mod
 from mojo.middle.valueinfo import WordFacts
 import mojo.middle.exprtypes as gimple_exprtypes
-# `is_none_literal_node` is the public name emit_stmts reads; it is the shared
-# predicate under a second name, not a second definition.
+# `is_none_literal_node` is the public name emit_stmts reads; it delegates to the
+# shared predicate rather than being a module-level ALIAS of it
+# (`is_none_literal_node = is_none_literal_expr`): the self-hosted compiler does
+# not lower a `ginf.<alias>(...)` call to the aliased function, it becomes the
+# weak "unavailable in compiled mode" stub returning 0, so the compiled binary
+# never took the literal-`None` field-store branches (`self.s = None` into a
+# mixed field was boxed once instead of via box_word_value, and into a
+# refs-only field stored the None box instead of the NULL word `0`).
 from mojo.middle.exprtypes import is_none_literal_expr
-is_none_literal_node = is_none_literal_expr
+def is_none_literal_node(e) -> bool:
+    return is_none_literal_expr(e)
 import mojo.middle.float8_dtype as _float8_dtype
 import gimple_codegen
 import mojo.ir.build as build
