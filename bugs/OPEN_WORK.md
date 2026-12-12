@@ -93,7 +93,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 | `bugs/mid/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part2.md` | `bug-formal-x86-endtoend-memory-ceiling-o` | FORMAL x86 endtoend memory ceiling: record the wide_expr gap and file the next reduction if its fresh peak does not fit (gap branch) |
 | `bugs/mid/FORMAL_x86_endtoend_list_literal_index_free_variables-part2.md` | `bug-mid-formal-x86-endtoend-list-literal-2` | FORMAL x86 endtoend list_literal_index: decide its PROOF_MEMORY_MB entry from the part-1 record |
 | `bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3-part1.md` | **unclaimed** | measure the `bigbody_proof` peak and commit its record to `formal/proof_memory_peaks.json` |
-| `bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3-part2.md` | **unclaimed** | register `bigbody_proof` in `PROOF_MEMORY_MB` from its measured record |
+| `bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3-part2.md` | **unclaimed** | register `bigbody_proof` in `PROOF_MEMORY_MB` from its measured record |
 | `bugs/FORMAL_x86_endtoend_list_literal_index_free_variables-part1-part2.md` | **unclaimed** | FORMAL x86 endtoend list_literal_index: record a fresh measurement of its proof memory |
 | `bugs/FORMAL_x86_endtoend_list_literal_index_heartbeat_timeout.md` | **unclaimed** | FORMAL x86 endtoend list_literal_index: the `terminates` walk exhausts `maxHeartbeats` at step 89 |
 | `bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part2.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling: re-measure list_literal_index and enter it in PROOF_MEMORY_MB if it fits |
