@@ -148,7 +148,7 @@ seq2 and bigbody declare 0 `_win_frame` lemmas), green after. Also run the whole
   chain's `hguard_8` (`Expected type must not contain free variables`; `all_goals
   native_decide` over the opaque entry state); reproduced on `3622fc18f` and `86b0bf2f4`,
   `TestBridgeSimpset` green beside it. Filed as
-  the seq2 nested-walk dead-guard bug, `bugs/mid/FORMAL_seq2_nested_walk_guard_native_decide_free_variables.md`. Until that is fixed
+  `bugs/FORMAL_nested_walk_dead_taken_guard_native_decide_free_vars.md`. Until that is fixed
   the generation-only pin is the witness. The secondary check (after `prooflib`, under the
   8 GB memslot: `python3 tools/memslot.py --gb 8 --label seq2 -- python3 test_formal_eval_eq_mojo_bridge.py TestTheNestedMergeWalkTypechecks`, ~85 s, ~4 GB)
   is blocked-on, not a red this part owns — but if a `win_frame` of this part fails to
