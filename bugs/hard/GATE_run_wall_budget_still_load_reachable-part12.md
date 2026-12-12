@@ -1,9 +1,22 @@
-SPLIT: part1 (landed: the two `test_async_*` files converted to `run_captured`; its doc was removed), GATE_run_wall_budget_still_load_reachable-part12-part2, GATE_run_wall_budget_still_load_reachable-part12-part3
+SPLIT: GATE_run_wall_budget_still_load_reachable-part12-part3
 
 # GATE run-budget part12: convert 7 files from wall-clock run budgets to `run_captured`
 
 Part of `GATE_run_wall_budget_still_load_reachable` (hard, replanned 2026-12-11). Depends on `GATE_run_wall_budget_still_load_reachable-part1`
 (the `--check` mode). Converts the run sites of this batch and nothing else.
+
+## Status (replan 2026-12-12)
+
+Checked against master and `python3 exec_budget.py --census --run-budget`:
+
+- Landed on master, docs removed on landing: the `--check` mode (543a3ba16);
+  `test_async_fn_as_value.py` and `test_async_runtime_scaffold.py` (93673ef94);
+  `test_async_void_return.py` and `test_async_with_lock_guard.py` (7ad0373e4).
+- Already converted, no wall run site left: `test_await_imported_class_ctor.py`.
+- Still wall-bounded: `test_closure_capture_comptime_func_params.py:61` and
+  `test_codegen_async_instance_dunder_call.py:108`. Filed as
+  `GATE_run_wall_budget_still_load_reachable-part12-part3` (easy, `bugs/`), the only
+  part left; it is the SPLIT target above.
 
 ## Goal
 
