@@ -63,7 +63,7 @@ import subprocess
 # import order ever changes).
 os.environ.setdefault('MOJO_CORO', 'cpp')
 
-from exec_budget import RUN_TIMEOUT_S
+from exec_budget import run_captured
 from test_gimple_async_runner import _build_async_program
 
 _PASS = 0
@@ -93,8 +93,7 @@ def _run_case(name, src, want='True'):
         check(name, False, f"build failed: {e}")
         return
     try:
-        r = subprocess.run([exe], capture_output=True, text=True,
-                           timeout=RUN_TIMEOUT_S)
+        r = run_captured([exe])
     except Exception as e:
         check(name, False, f"run failed: {e}")
         return
