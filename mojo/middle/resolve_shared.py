@@ -42,7 +42,16 @@ import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
 # The one literal-`None` predicate lives in exprtypes; this module's
 # `_is_none_literal` name is kept for its importers (emit_methods, emit_resolve).
-from mojo.middle.exprtypes import is_none_literal_expr as _is_none_literal
+from mojo.middle.exprtypes import is_none_literal_expr
+
+
+def _is_none_literal(e) -> bool:
+    """The literal-`None` predicate, a real definition rather than the renamed import
+    `from ... import is_none_literal_expr as _is_none_literal`: the self-hosted compiler
+    does not resolve a RENAMED import, so that name became the weak "unavailable in
+    compiled mode" stub returning 0 and every `gen._is_none_literal(...)` answered False
+    (`None in xs`, `xs.index(None)`, `d[None]`, ...)."""
+    return is_none_literal_expr(e)
 
 # Bound-name walk lives in the light mojo.middle.boundnames module (formal
 # imports that directly; this file re-exports so emit_resolve's

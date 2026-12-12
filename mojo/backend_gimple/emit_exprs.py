@@ -47,7 +47,12 @@ from mojo.tsolve.sty import _str_eq
 import mojo.ir.build as build
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
-from mojo.middle.exprtypes import is_none_literal_expr as _is_none_literal
+from mojo.middle.exprtypes import is_none_literal_expr
+
+
+def _is_none_literal(e) -> bool:
+    # A real def, not a renamed import (see resolve_shared._is_none_literal).
+    return is_none_literal_expr(e)
 import mojo.middle.float8_dtype as _float8_dtype
 import mojo.middle.itcursor as itc
 import gimple_codegen

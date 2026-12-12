@@ -4741,7 +4741,7 @@ def _note_repr_return(gen, fresh: bool) -> None:
         _rf[_cur] = False
 
 
-def _gen_stmt_ReturnStmt(gen, node):
+def _gen_stmt_ReturnStmt(gen, node: gimple_ctypes.ReturnStmt):
     # doc/OWNERSHIP_MODEL.md Phase 3 codegen wiring (TODO item 1) — see
     # gimple_gen_infra.py's "Public entry points" section for the whole
     # feature.
@@ -4766,7 +4766,10 @@ def _gen_stmt_ReturnStmt(gen, node):
     # A bare `return` (no value) has no such expression to protect, so
     # its call site (below, in the `if node.value is None` branch) is
     # unaffected and unchanged.
-    if node.value is None:
+    # Truthiness (an AST node defines no `__bool__`): `ReturnStmt.value` is an
+    # `object` field whose bare-`return` None is the erased word 0 self-hosted,
+    # where `is None` lied and a bare `return` lowered `None` as an expression.
+    if not node.value:
         _note_repr_return(gen, False)
         ginf.emit_return_frees(gen)
         gmp._cattr_leave(gen)
