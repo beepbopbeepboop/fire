@@ -1,9 +1,9 @@
-# Land: should finished branch bug-land-gate-run-wall-budget-still-load-5 land?
+# Land: should finished branch bug-land-dylib-generic-instances-2 land?
 
-**Branch:** `work/bug-land-gate-run-wall-budget-still-load-5` (task `bug-land-gate-run-wall-budget-still-load-5`; its tip is also saved as `refs/archive/work/bug-land-gate-run-wall-budget-still-load-5`, so dropping it loses nothing).
-**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 28 behind it; task started 2026-12-11 20:02:32
-**Original work:** Fix the bug in bugs/LAND-gate-run-wall-budget-still-load-4.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or r
-**Original claims:** bug:LAND-gate-run-wall-budget-still-load-4
+**Branch:** `work/bug-land-dylib-generic-instances-2` (task `bug-land-dylib-generic-instances-2`; its tip is also saved as `refs/archive/work/bug-land-dylib-generic-instances-2`, so dropping it loses nothing).
+**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 2 commit(s) ahead of master, 0 behind it; task started 2026-12-11 21:50:00
+**Original work:** Fix the bug in bugs/LAND-dylib-generic-instances.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or report). QU
+**Original claims:** bug:LAND-dylib-generic-instances
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-11 20:56:27: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 28 behind it; task started 2026-12-11 20:02:32)
-  Branch: work/bug-land-gate-run-wall-budget-still-load-5
-  Conflicting files: test_budget_regression_pin.py
+- 2026-12-11 22:02:01: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 2 commit(s) ahead of master, 0 behind it; task started 2026-12-11 21:50:00)
+  Branch: work/bug-land-dylib-generic-instances-2
+  Conflicting files: runtime/fire_runtime.c, runtime/fire_runtime.h

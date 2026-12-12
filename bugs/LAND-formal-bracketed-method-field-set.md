@@ -1,9 +1,9 @@
-# Land: should finished branch bug-gir-selfhost-worklist-part7-part2-pa land?
+# Land: should finished branch fix-proof-fix-gate-formal-bracketed-method-field-set land?
 
-**Branch:** `work/bug-gir-selfhost-worklist-part7-part2-pa` (task `bug-gir-selfhost-worklist-part7-part2-pa`; its tip is also saved as `refs/archive/work/bug-gir-selfhost-worklist-part7-part2-pa`, so dropping it loses nothing).
-**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 3 commit(s) ahead of master, 165 behind it; task started 2026-12-11 18:56:19
-**Original work:** An earlier attempt left 1 commit(s) on branch work/bug-gir-selfhost-worklist-part7-part2-pa-3, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. Fix the bug in bugs
-**Original claims:** bug:GIR_selfhost_worklist-part7-part2-part2
+**Branch:** `work/fix-proof-fix-gate-formal-bracketed-method-field-set` (task `fix-proof-fix-gate-formal-bracketed-method-field-set`; its tip is also saved as `refs/archive/work/fix-proof-fix-gate-formal-bracketed-method-field-set`, so dropping it loses nothing).
+**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 2 commit(s) ahead of master, 41 behind it; task started 2026-12-11 21:59:25
+**Original work:** Branch work/fix-gate-formal-bracketed-method-field-set (a finished worker branch; original task: The full gate (6ecdfabe) is red on master in job `formal-bracketed-method-field-set`. Last working comm
+**Original claims:** gate:formal-bracketed-method-field-set
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-11 19:49:10: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 3 commit(s) ahead of master, 165 behind it; task started 2026-12-11 18:56:19)
-  Branch: work/bug-gir-selfhost-worklist-part7-part2-pa
-  Conflicting files: see `git merge master`
+- 2026-12-11 22:35:07: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 2 commit(s) ahead of master, 41 behind it; task started 2026-12-11 21:59:25)
+  Branch: work/fix-proof-fix-gate-formal-bracketed-method-field-set
+  Conflicting files: runtime/fire_runtime.c, runtime/fire_runtime.h

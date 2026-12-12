@@ -120,6 +120,14 @@ for _name, _want in (
         ('gimple_char_scan_allocates_nothing_per_character', 1200)):
     assert _SIZED.get(_name) == _want, (
         f'{_name} lost its measured cpu_s={_want} (found {_SIZED.get(_name)!r})')
+
+# GATE run-budget part8: test_gimple.py's 61 child RUNS go through run_captured
+# (CPU-bounded); its compile sites keep COMPILE_TIMEOUT_S. Before the conversion
+# `exec_budget.py --check test_gimple.py` exited 1 naming all 61 run sites.
+_r = subprocess.run([sys.executable, os.path.join(_HERE, 'exec_budget.py'),
+                     '--check', 'test_gimple.py'], cwd=_HERE, capture_output=True, text=True)
+assert _r.returncode == 0, 'exec_budget --check test_gimple.py regressed:\n' + _r.stdout + _r.stderr
 print('PASS budget_regression_pin')
 print('PASS budget_regression_pin part23-part4')
 print('PASS budget_regression_pin part23-part7')
+print('PASS budget_regression_pin part8')

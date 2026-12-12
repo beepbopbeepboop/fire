@@ -8,6 +8,12 @@ Usage:
     python3 tools/tsolve_report.py [-v] <root.py> <dump.ci>
     python3 tools/tsolve_report.py --corpus <dir> [-v]
     python3 tools/tsolve_report.py --explain <root.py> <module.py:Name substring>
+    python3 tools/tsolve_report.py --params [-v] <root.py> <dump.ci>      (S4: parameters)
+    python3 tools/tsolve_report.py --params --corpus <dir> [-v]
+    python3 tools/tsolve_report.py --fields [-v] <root.py> <dump.ci>      (S5: class layouts)
+    python3 tools/tsolve_report.py --fields --corpus <dir> [-v]
+    python3 tools/tsolve_report.py --locals [-v] <root.py> <dump.ci>      (S6: locals)
+    python3 tools/tsolve_report.py --locals --corpus <dir> [-v]
 
 The tool:
 1. Builds the solver program for the import closure of root.py (using the
@@ -193,7 +199,11 @@ def is_generated_symbol(bname: str) -> bool:
     return bname.startswith(_GENERATED_PREFIXES)
 
 
-def match_solver_to_backend(solver_returns: dict, backend_funcs: dict, root_path: str = '') -> list:
+def _equal(a, b) -> bool:
+    return a == b
+
+
+def match_solver_to_backend(solver_returns: dict, backend_funcs: dict, root_path: str = '', agree=None) -> list:
     """Match solver results to backend emitted functions.
 
     A solver key is (module path, name); the backend's symbol for it is `name`
@@ -203,8 +213,14 @@ def match_solver_to_backend(solver_returns: dict, backend_funcs: dict, root_path
     names; when several overloads share the base the row is a `match` if ANY of
     them agrees and a `mismatch` otherwise (reported with every overload's type).
 
+    `agree(solver_value, backend_value)` decides whether one overload agrees (default:
+    equality). The parameter report (S4) passes `signature_agrees` and signature strings
+    for the values; the matching itself is the same.
+
     Returns list of (solver_key, solver_ctype, backend_name, backend_ctype, status),
     status in 'match', 'mismatch', 'unmatched', 'backend_only'."""
+    if agree is None:
+        agree = _equal
     results = []
     by_base: dict = {}
     for bname, bctype in backend_funcs.items():
@@ -237,8 +253,8 @@ def match_solver_to_backend(solver_returns: dict, backend_funcs: dict, root_path
             continue
         for bname, _bc in hit:
             matched_backend.add(bname)
-        if any(bc == solver_ctype for _bn, bc in hit):
-            bn, bc = next((x for x in hit if x[1] == solver_ctype))
+        if any(agree(solver_ctype, bc) for _bn, bc in hit):
+            bn, bc = next((x for x in hit if agree(solver_ctype, x[1])))
             results.append(((path, name), solver_ctype, bn, bc, 'match'))
         else:
             bn = ','.join(x[0] for x in hit)
@@ -330,6 +346,500 @@ def classify_mismatch(solver_kind: str, solver_ctype: str, backend_ctype: str) -
         # name the class by); the solver's struct is the precise answer.
         return 'refined'
     return 'conflict'
+
+
+# ── S4: parameters ─────────────────────────────────────────────────────────
+# A signature is written `T0;T1;...` (a ';'-joined list of C types). A solver signature has
+# '' for a parameter the solver makes no claim about (annotated, `*args`, no evidence, only
+# `None`); a backend signature is the emitted parameter-type list.
+
+PARAM_KINDS: dict = {}   # (path, name) -> [STy kind per parameter]
+
+
+def normalize_ctype(t: str) -> str:
+    """`Queue*`, `Queue  *`, `struct Queue *` all spell `Queue *` (overload_suffix_for hashes the
+    definer's spelling the same way)."""
+    t = re.sub(r'\s*\*', ' *', t.strip())
+    t = re.sub(r'\s+', ' ', t)
+    if t.startswith('struct '):
+        t = t[7:]
+    return t.strip()
+
+
+def split_params(text: str) -> list:
+    """The C parameter-type list of a signature's text, names dropped; None when it is `...`."""
+    text = text.strip()
+    if text == '' or text == 'void':
+        return []
+    out = []
+    for raw in text.split(','):
+        raw = raw.strip()
+        if raw == '...':
+            return None
+        m = re.match(r'^(.*\*)\s*(\w+)$', raw)
+        if m:
+            raw = m.group(1)
+        else:
+            m = re.match(r'^(\w+)\s+(\w+)$', raw)
+            if m and m.group(1) not in ('struct', 'unsigned', 'const'):
+                raw = m.group(1)
+        out.append(normalize_ctype(raw))
+    return out
+
+
+_SIG_PAT = re.compile(r'^(?:__GIMPLE\s+)?(?:static\s+)?(?:extern\s+)?(\w+(?:\s*\*)?)\s+(\w+)\s*\(([^()]*)\)\s*(?:;|\{|$)',
+                      re.MULTILINE)
+
+
+def parse_backend_signatures_text(content: str) -> dict:
+    """Every function the dump defines or declares at column 0 -> its parameter-type signature
+    (`T0;T1;...`). A `...` stub is skipped; a definition is the same list as its prototype."""
+    funcs = {}
+    for ret_type, name, params in _SIG_PAT.findall(content):
+        if ret_type.strip() in ('return', 'typedef', 'else', 'goto', 'case'):
+            continue
+        plist = split_params(params)
+        if plist is None:
+            continue
+        funcs[name] = ';'.join(plist) if plist else '<none>'
+    return funcs
+
+
+def signature_agrees(solver_sig: str, backend_sig: str) -> bool:
+    """One overload agrees when the arity is the same and every parameter the solver CLAIMS has the
+    backend's type. An unclaimed parameter agrees with anything."""
+    a = solver_sig.split(';')
+    b = backend_sig.split(';') if backend_sig != '<none>' else []
+    if len(a) != len(b):
+        return False
+    for i in range(len(a)):
+        if a[i] != '' and a[i] != b[i]:
+            return False
+    return True
+
+
+def build_solver_signatures(root_path: str) -> dict:
+    """(module path, name) -> the solver's signature for every decidable function that has at
+    least one parameter the solver claims. Every type goes through `Solution.param_ctype`."""
+    gen = gimple_codegen.GimpleGen()
+    gen._current_filename = root_path
+    with open(root_path) as f:
+        stmts = ast_rewriter.rewrite(N.Parser(N.py_tokenize(f.read())).parse_module())
+    sol = solve_closure(os.path.abspath(root_path), stmts, ClosureLoader(gen))
+    fake = FakeGen()
+    results = {}
+    for key, fs in sol.prog.fns.items():
+        path, name = key.split('\x1f', 1)
+        cts = []
+        kinds = []
+        claimed = 0
+        for i in range(sol.param_count(path, name)):
+            c = sol.param_ctype(fake, path, name, i)
+            cts.append(c)
+            kinds.append(sol.prog.vars[fs.params[i]].kind)
+            if c != '':
+                claimed += 1
+        if claimed == 0:
+            continue
+        results[(path, name)] = ';'.join(cts)
+        PARAM_KINDS[(path, name)] = kinds
+    return results
+
+
+def classify_param(kind: str, solver_ctype: str, backend_ctype: str) -> str:
+    """Why one claimed parameter differs: the S2 rule, per parameter.
+
+    `refined`: the backend boxed it to `int64_t` (or erased a class instance to `char *`) where the
+    solver names the type. `erased`: the solver says `dyn` where the backend picked a type for it.
+    `conflict`: both concrete and different. `captured`: a closure-captured scalar the backend
+    keeps in a heap cell (`int64_t *` for the source `int`): the value type agrees, the slot is a
+    pointer to it. A `func` is a source type the lattice cannot name a C type for (`erased`)."""
+    if solver_ctype == backend_ctype:
+        return 'match'
+    if kind == 'dyn' or kind == 'func':
+        return 'erased'
+    if backend_ctype == solver_ctype + ' *' and solver_ctype in ('int64_t', 'double', '_Bool'):
+        return 'captured'
+    if backend_ctype == 'int64_t':
+        return 'refined'
+    if kind == 'struct' and backend_ctype == 'char *':
+        return 'refined'
+    return 'conflict'
+
+
+def tally_param_matches(matches: list, verbose: bool) -> dict:
+    """Count the parameter rows. A function is one row; its verdict is the worst of its claimed
+    parameters (conflict > erased > refined), against the first backend overload of equal arity.
+    Returns {'match', 'refined', 'erased', 'conflict', 'arity', 'not_emitted', 'unmatched'}."""
+    counts = {'match': 0, 'refined': 0, 'erased': 0, 'conflict': 0, 'arity': 0,
+              'not_emitted': 0, 'unmatched': 0}
+    order = {'refined': 1, 'erased': 2, 'conflict': 3}
+    for solver_key, solver_sig, bname, bsig, status in matches:
+        if status == 'match':
+            counts['match'] += 1
+        elif status == 'not_emitted':
+            counts['not_emitted'] += 1
+        elif status == 'unmatched':
+            counts['unmatched'] += 1
+            if verbose:
+                print(f"UNMATCHED (solver only): {solver_key[0]}:{solver_key[1]} params={solver_sig}")
+        elif status == 'mismatch':
+            sa = solver_sig.split(';')
+            worst = ''
+            detail = []
+            for cand in bsig.split(','):
+                ba = cand.split(';') if cand != '<none>' else []
+                if len(ba) != len(sa):
+                    continue
+                kinds = PARAM_KINDS.get(solver_key, [])
+                w = ''
+                det = []
+                for i in range(len(sa)):
+                    if sa[i] == '' or sa[i] == ba[i]:
+                        continue
+                    v = classify_param(kinds[i] if i < len(kinds) else '', sa[i], ba[i])
+                    det.append(f"#{i} {sa[i]} vs {ba[i]} ({v})")
+                    if order.get(v, 0) > order.get(w, 0):
+                        w = v
+                worst, detail = w, det
+                break
+            if worst == '':
+                counts['arity'] += 1
+                if verbose:
+                    print(f"ARITY: {solver_key[0]}:{solver_key[1]} solver={solver_sig} backend({bname})={bsig}")
+                continue
+            counts[worst] = counts.get(worst, 0) + 1
+            if worst == 'conflict' or verbose:
+                print(f"{worst.upper()}: {solver_key[0]}:{solver_key[1]} {'; '.join(detail)}")
+    return counts
+
+
+def print_param_summary(counts: dict, total_solver: int) -> None:
+    print("\nParameter summary (functions with at least one claimed parameter):")
+    print(f"  MATCH:       {counts['match']}")
+    print(f"  CONFLICT:    {counts['conflict']}   (both concrete and different: the rows to work)")
+    print(f"  REFINED:     {counts['refined']}   (solver names the type, backend boxed it: S4 adopts the solver's)")
+    print(f"  ERASED:      {counts['erased']}   (solver says dyn, backend picked a type: S4 types the parameter as the boxed word)")
+    print(f"  ARITY:       {counts['arity']}   (no emitted overload has the solver's parameter count: lifted/variadic, not compared)")
+    print(f"  SOLVER ONLY: {counts['unmatched']}")
+    print(f"  NOT EMITTED: {counts['not_emitted']}")
+    print(f"  TOTAL SOLVER: {total_solver}")
+
+
+def params_report(root_path: str, ci_path: str, verbose: bool) -> int:
+    print(f"Building solver for {root_path}...")
+    solver = build_solver_signatures(root_path)
+    with open(ci_path) as f:
+        backend = parse_backend_signatures_text(f.read())
+    matches = match_solver_to_backend(solver, backend, root_path, agree=signature_agrees)
+    counts = tally_param_matches(matches, verbose)
+    print_param_summary(counts, len(solver))
+    if counts['conflict']:
+        print(f"FAIL  tsolve-params: {counts['conflict']} conflicting parameter type(s)")
+        return 1
+    return 0
+
+
+def params_corpus_report(corpus_dir: str, verbose: bool) -> int:
+    """The same comparison over every program of a directory, C generated in process."""
+    paths = []
+    for root, _dirs, names in os.walk(corpus_dir):
+        for n in sorted(names):
+            if n.endswith('.py'):
+                paths.append(os.path.join(root, n))
+    paths.sort()
+    total = {'match': 0, 'refined': 0, 'erased': 0, 'conflict': 0, 'arity': 0,
+             'not_emitted': 0, 'unmatched': 0}
+    solver_total = 0
+    errors = 0
+    for path in paths:
+        src = open(path).read()
+        try:
+            if gimple_codegen.module_may_have_supported_generator(src, filename=path):
+                c_code, _cpp = gimple_codegen.compile_to_gimple_with_cpp(
+                    src, do_imports=True, filename=path, link_objects_out=[])
+            else:
+                c_code = gimple_codegen.compile_to_gimple_cached(src, do_imports=True, filename=path)
+            solver = build_solver_signatures(path)
+            backend = parse_backend_signatures_text(c_code)
+            matches = match_solver_to_backend(solver, backend, path, agree=signature_agrees)
+        except Exception as e:
+            errors += 1
+            print(f"ERROR {os.path.relpath(path, corpus_dir)}: {type(e).__name__}: {str(e).splitlines()[0][:200]}")
+            continue
+        counts = tally_param_matches(matches, verbose)
+        solver_total += len(solver)
+        for k in total:
+            total[k] += counts[k]
+    print(f"\nCorpus: {len(paths)} programs, {errors} compile/solve errors")
+    print_param_summary(total, solver_total)
+    if total['conflict']:
+        print(f"FAIL  tsolve-params-corpus: {total['conflict']} conflicting parameter type(s)")
+        return 1
+    return 0
+
+
+# ── S5: class layouts ──────────────────────────────────────────────────────
+
+_STRUCT_PAT = re.compile(r'^typedef struct (\w+) \{\n(.*?)^\} (\w+);', re.MULTILINE | re.DOTALL)
+_FIELD_PAT = re.compile(r'^\s*(\w+(?:\s*\*)?)\s+(\w+)\s*;\s*$')
+
+
+def parse_backend_layouts_text(content: str) -> dict:
+    """`typedef struct N {...} N;` -> {N: {field: ctype}}. Only plain `type name;` members are
+    read (a bitfield, array or function-pointer member is not a source field)."""
+    out = {}
+    for name, body, tail in _STRUCT_PAT.findall(content):
+        fields = {}
+        for line in body.split('\n'):
+            m = _FIELD_PAT.match(line)
+            if m:
+                fields[m.group(2)] = normalize_ctype(m.group(1))
+        out[name] = fields
+    return out
+
+
+def build_solver_layouts(root_path: str) -> dict:
+    """(class name) -> {field: (ctype, kind)} for every UNIQUE closure class, claimed fields only.
+    Every type goes through `Solution.field_ctype`."""
+    gen = gimple_codegen.GimpleGen()
+    gen._current_filename = root_path
+    with open(root_path) as f:
+        stmts = ast_rewriter.rewrite(N.Parser(N.py_tokenize(f.read())).parse_module())
+    sol = solve_closure(os.path.abspath(root_path), stmts, ClosureLoader(gen))
+    fake = FakeGen()
+    out = {}
+    for cname in sorted(sol.prog.classes):
+        rows = {}
+        for f in sol.field_names(cname):
+            c = sol.field_ctype(fake, cname, f)
+            if c != '':
+                rows[f] = (c, sol.field_sty(cname, f).kind)
+        if rows:
+            out[cname] = rows
+    return out
+
+
+def compare_layouts(solver: dict, backend: dict, verbose: bool) -> dict:
+    """Per claimed field: match / refined / erased / conflict / missing (the backend has no such
+    member: a class it renamed, or a field it never declared)."""
+    counts = {'match': 0, 'refined': 0, 'erased': 0, 'conflict': 0, 'missing': 0}
+    for cname in sorted(solver):
+        for f in sorted(solver[cname]):
+            c, kind = solver[cname][f]
+            if cname not in backend or f not in backend[cname]:
+                counts['missing'] += 1
+                if verbose:
+                    print(f"MISSING: {cname}.{f} solver={c}")
+                continue
+            v = classify_param(kind, c, backend[cname][f])
+            counts[v] = counts.get(v, 0) + 1
+            if v == 'conflict' or (verbose and v != 'match'):
+                print(f"{v.upper()}: {cname}.{f} solver={c} backend={backend[cname][f]}")
+    return counts
+
+
+def print_layout_summary(counts: dict, programs: int, errors: int) -> None:
+    print(f"\nLayout summary ({programs} program(s), {errors} error(s)), per claimed field:")
+    print(f"  MATCH:    {counts['match']}")
+    print(f"  CONFLICT: {counts['conflict']}   (both concrete and different: the rows to work)")
+    print(f"  REFINED:  {counts['refined']}   (solver names the type, backend boxed it: S5 adopts the solver's)")
+    print(f"  ERASED:   {counts['erased']}   (solver says dyn, backend picked a type: S5 types the field as the boxed word)")
+    print(f"  MISSING:  {counts['missing']}   (the backend declares no such member)")
+
+
+def layouts_report(root_path: str, ci_path: str, verbose: bool) -> int:
+    with open(ci_path) as f:
+        backend = parse_backend_layouts_text(f.read())
+    counts = compare_layouts(build_solver_layouts(root_path), backend, verbose)
+    print_layout_summary(counts, 1, 0)
+    return 1 if counts['conflict'] else 0
+
+
+def layouts_corpus_report(corpus_dir: str, verbose: bool) -> int:
+    paths = []
+    for root, _dirs, names in os.walk(corpus_dir):
+        for n in sorted(names):
+            if n.endswith('.py'):
+                paths.append(os.path.join(root, n))
+    paths.sort()
+    total = {'match': 0, 'refined': 0, 'erased': 0, 'conflict': 0, 'missing': 0}
+    errors = 0
+    for path in paths:
+        src = open(path).read()
+        try:
+            if gimple_codegen.module_may_have_supported_generator(src, filename=path):
+                c_code, _cpp = gimple_codegen.compile_to_gimple_with_cpp(
+                    src, do_imports=True, filename=path, link_objects_out=[])
+            else:
+                c_code = gimple_codegen.compile_to_gimple_cached(src, do_imports=True, filename=path)
+            counts = compare_layouts(build_solver_layouts(path), parse_backend_layouts_text(c_code), verbose)
+        except Exception as e:
+            errors += 1
+            print(f"ERROR {os.path.relpath(path, corpus_dir)}: {type(e).__name__}: {str(e).splitlines()[0][:200]}")
+            continue
+        for k in total:
+            total[k] += counts[k]
+    print_layout_summary(total, len(paths), errors)
+    if total['conflict']:
+        print(f"FAIL  tsolve-layouts-corpus: {total['conflict']} conflicting field type(s)")
+        return 1
+    return 0
+
+
+# ── S6: locals ─────────────────────────────────────────────────────────────
+# A local signature is `name=T;name=T;...` over the locals the solver claims; the backend's is the
+# declaration block at the top of the emitted definition (`  int64_t a;`).
+
+_DEF_HEAD_PAT = re.compile(r'^(?:__GIMPLE\s+)?(?:static\s+)?(\w+(?:\s*\*)?)\s+(\w+)\s*\([^()]*\)\s*\n\{\n', re.MULTILINE)
+_DECL_PAT = re.compile(r'^  (?:const\s+)?(\w+(?:\s*\*)?)\s+(\w+)\s*;$')
+
+
+def parse_backend_locals_text(content: str) -> dict:
+    """Every definition `T name (...)\\n{` -> its leading declaration block as `n=T;n=T`. The block ends at
+    the first line that is not a plain `  T name;` declaration (the first `#line` or statement)."""
+    out = {}
+    for m in _DEF_HEAD_PAT.finditer(content):
+        decls = []
+        for line in content[m.end():].split('\n'):
+            d = _DECL_PAT.match(line)
+            if not d:
+                break
+            decls.append(d.group(2) + '=' + normalize_ctype(d.group(1)))
+        out[m.group(2)] = ';'.join(decls)
+    return out
+
+
+def local_signature(sig: str) -> dict:
+    out = {}
+    if sig:
+        for part in sig.split(';'):
+            i = part.find('=')
+            out[part[:i]] = part[i + 1:]
+    return out
+
+
+def locals_agree(solver_sig: str, backend_sig: str) -> bool:
+    """One overload agrees when every claimed local is declared with the solver's type."""
+    want = local_signature(solver_sig)
+    have = local_signature(backend_sig)
+    for n in want:
+        if n not in have or have[n] != want[n]:
+            return False
+    return True
+
+
+LOCAL_KINDS: dict = {}   # (path, name) -> {local: STy kind}
+
+
+def build_solver_locals(root_path: str) -> dict:
+    """(module path, function name) -> `local=T;...` over every claimed local of every decidable
+    function. Every type goes through `Solution.local_ctype`."""
+    gen = gimple_codegen.GimpleGen()
+    gen._current_filename = root_path
+    with open(root_path) as f:
+        stmts = ast_rewriter.rewrite(N.Parser(N.py_tokenize(f.read())).parse_module())
+    sol = solve_closure(os.path.abspath(root_path), stmts, ClosureLoader(gen))
+    fake = FakeGen()
+    results = {}
+    for key in sol.prog.fns:
+        path, name = key.split('\x1f', 1)
+        parts = []
+        kinds = {}
+        for n in sol.local_names(path, name):
+            c = sol.local_ctype(fake, path, name, n)
+            if c != '':
+                parts.append(n + '=' + c)
+                kinds[n] = sol.local_sty(path, name, n).kind
+        if parts:
+            results[(path, name)] = ';'.join(parts)
+            LOCAL_KINDS[(path, name)] = kinds
+    return results
+
+
+def tally_local_matches(matches: list, verbose: bool) -> dict:
+    """Per claimed local: match / refined / erased / conflict / missing (the backend declares no
+    such local: it was folded away, renamed or hoisted). Functions are matched as for parameters."""
+    counts = {'match': 0, 'refined': 0, 'erased': 0, 'conflict': 0, 'missing': 0,
+              'captured': 0, 'not_emitted': 0, 'unmatched': 0}
+    for solver_key, solver_sig, bname, bsig, status in matches:
+        want = local_signature(solver_sig) if solver_sig else {}
+        if status == 'not_emitted':
+            counts['not_emitted'] += 1
+            continue
+        if status == 'unmatched':
+            counts['unmatched'] += 1
+            continue
+        if status not in ('match', 'mismatch'):
+            continue
+        have = local_signature(bsig.split(',')[0]) if bsig else {}
+        kinds = LOCAL_KINDS.get(solver_key, {})
+        for n in want:
+            if n not in have:
+                counts['missing'] += 1
+                if verbose:
+                    print(f"MISSING: {solver_key[0]}:{solver_key[1]} {n} solver={want[n]}")
+                continue
+            v = classify_param(kinds.get(n, ''), want[n], have[n])
+            counts[v] += 1
+            if v == 'conflict' or (verbose and v != 'match'):
+                print(f"{v.upper()}: {solver_key[0]}:{solver_key[1]} {n} solver={want[n]} backend={have[n]}")
+    return counts
+
+
+def print_local_summary(counts: dict, programs: int, errors: int) -> None:
+    print(f"\nLocals summary ({programs} program(s), {errors} error(s)), per claimed local:")
+    print(f"  MATCH:       {counts['match']}")
+    print(f"  CONFLICT:    {counts['conflict']}   (both concrete and different: the rows to work)")
+    print(f"  REFINED:     {counts['refined']}   (solver names the type, backend boxed it: S6 declares the local unboxed)")
+    print(f"  ERASED:      {counts['erased']}   (solver says dyn, backend picked a type: the local stays the boxed word)")
+    print(f"  CAPTURED:    {counts['captured']}   (closure-captured scalar the backend keeps in a heap cell: the value type agrees)")
+    print(f"  MISSING:     {counts['missing']}   (the backend declares no such local)")
+    print(f"  SOLVER ONLY: {counts['unmatched']}   NOT EMITTED: {counts['not_emitted']}")
+
+
+def locals_report(root_path: str, ci_path: str, verbose: bool) -> int:
+    with open(ci_path) as f:
+        backend = parse_backend_locals_text(f.read())
+    matches = match_solver_to_backend(build_solver_locals(root_path), backend, root_path, agree=locals_agree)
+    counts = tally_local_matches(matches, verbose)
+    print_local_summary(counts, 1, 0)
+    return 1 if counts['conflict'] else 0
+
+
+def locals_corpus_report(corpus_dir: str, verbose: bool) -> int:
+    paths = []
+    for root, _dirs, names in os.walk(corpus_dir):
+        for n in sorted(names):
+            if n.endswith('.py'):
+                paths.append(os.path.join(root, n))
+    paths.sort()
+    total = {'match': 0, 'refined': 0, 'erased': 0, 'conflict': 0, 'missing': 0,
+             'captured': 0, 'not_emitted': 0, 'unmatched': 0}
+    errors = 0
+    for path in paths:
+        with open(path) as f:
+            src = f.read()
+        try:
+            if gimple_codegen.module_may_have_supported_generator(src, filename=path):
+                c_code, _cpp = gimple_codegen.compile_to_gimple_with_cpp(
+                    src, do_imports=True, filename=path, link_objects_out=[])
+            else:
+                c_code = gimple_codegen.compile_to_gimple_cached(src, do_imports=True, filename=path)
+            matches = match_solver_to_backend(build_solver_locals(path), parse_backend_locals_text(c_code),
+                                              path, agree=locals_agree)
+        except Exception as e:
+            errors += 1
+            print(f"ERROR {os.path.relpath(path, corpus_dir)}: {type(e).__name__}: {str(e).splitlines()[0][:200]}")
+            continue
+        counts = tally_local_matches(matches, verbose)
+        for k in total:
+            total[k] += counts[k]
+    print_local_summary(total, len(paths), errors)
+    if total['conflict']:
+        print(f"FAIL  tsolve-locals-corpus: {total['conflict']} conflicting local type(s)")
+        return 1
+    return 0
 
 
 def tally_matches(matches: list, verbose: bool) -> dict:
@@ -451,6 +961,42 @@ def corpus_report(corpus_dir: str, verbose: bool) -> int:
 
 
 def main():
+    if '--locals' in sys.argv:
+        rest = [a for a in sys.argv[1:] if a not in ('--locals', '-v')]
+        if len(rest) == 2 and rest[0] == '--corpus':
+            return locals_corpus_report(rest[1], '-v' in sys.argv)
+        if len(rest) == 2 and os.path.exists(rest[1]):
+            return locals_report(rest[0], rest[1], '-v' in sys.argv)
+        if len(rest) == 2:
+            print(f"SKIP  tsolve-locals: no self-host dump at {rest[1]}")
+            return 0
+        print("Usage: python3 tools/tsolve_report.py --locals [-v] <root.py> <dump.ci>")
+        print("       python3 tools/tsolve_report.py --locals --corpus <dir> [-v]")
+        return 1
+    if '--fields' in sys.argv:
+        rest = [a for a in sys.argv[1:] if a not in ('--fields', '-v')]
+        if len(rest) == 2 and rest[0] == '--corpus':
+            return layouts_corpus_report(rest[1], '-v' in sys.argv)
+        if len(rest) == 2 and os.path.exists(rest[1]):
+            return layouts_report(rest[0], rest[1], '-v' in sys.argv)
+        if len(rest) == 2:
+            print(f"SKIP  tsolve-fields: no self-host dump at {rest[1]}")
+            return 0
+        print("Usage: python3 tools/tsolve_report.py --fields [-v] <root.py> <dump.ci>")
+        print("       python3 tools/tsolve_report.py --fields --corpus <dir> [-v]")
+        return 1
+    if '--params' in sys.argv:
+        rest = [a for a in sys.argv[1:] if a not in ('--params', '-v')]
+        if len(rest) == 2 and rest[0] == '--corpus':
+            return params_corpus_report(rest[1], '-v' in sys.argv)
+        if len(rest) == 2 and os.path.exists(rest[1]):
+            return params_report(rest[0], rest[1], '-v' in sys.argv)
+        if len(rest) == 2:
+            print(f"SKIP  tsolve-params: no self-host dump at {rest[1]}")
+            return 0
+        print("Usage: python3 tools/tsolve_report.py --params [-v] <root.py> <dump.ci>")
+        print("       python3 tools/tsolve_report.py --params --corpus <dir> [-v]")
+        return 1
     if len(sys.argv) == 4 and sys.argv[1] == '--explain':
         sys.exit(explain(sys.argv[2], sys.argv[3]))
     if '--corpus' in sys.argv:

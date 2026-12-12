@@ -34,3 +34,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 - 2026-12-11 21:41:18: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 15 behind it; task started 2026-12-11 21:04:55)
   Branch: work/fix-gate-formal-receiver-spelling
   Conflicting files: mojo/backend_gimple/emit_methods.py
+- 2026-12-11 22:02:01: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 1 behind it; task started 2026-12-11 21:50:01)
+  Branch: work/bug-land-formal-receiver-spelling
+  Conflicting files: runtime/fire_runtime.c, runtime/fire_runtime.h
