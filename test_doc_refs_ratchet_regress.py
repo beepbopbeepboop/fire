@@ -1108,16 +1108,25 @@ def test_gate_doc_refs_02ba526c_gains_are_retargeted():
     assert not os.path.exists(os.path.join(HERE, 'bugs', fp16_deleted + '.md')), \
         f'the deleted {fp16_deleted} doc is back; its fix deleted it, so a ' \
         f'citation of it by path cannot be restored'
-    for rel in ('bugs/CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3-part1-part1.md',
-                'bugs/CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3-part1-part2.md'):
-        with open(os.path.join(HERE, rel), encoding='utf-8') as f:
-            text = f.read()
-        assert 'bugs/' + fp16_deleted + '.md' not in text, \
-            f'{rel} cites the deleted fp16 runtime doc by path again'
-        assert fp16_deleted + '.md' not in text, \
-            f'{rel} cites the deleted fp16 runtime doc again'
-        assert 'dbf65dd72' in text, \
-            f'{rel} no longer names the fp16 runtime fix commit dbf65dd72'
+    # Part 1 of this replan left the queue with its own fix (a9334fe05): the
+    # clang compatibility of the emitted module C. Its doc cannot come back,
+    # and part 2 names the commit that landed it.
+    part1_deleted = 'CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3-part1-part1'
+    assert not os.path.exists(os.path.join(HERE, 'bugs', part1_deleted + '.md')), \
+        f'the deleted {part1_deleted} doc is back; its fix deleted it'
+    rel = 'bugs/CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3-part1-part2.md'
+    with open(os.path.join(HERE, rel), encoding='utf-8') as f:
+        text = f.read()
+    assert 'bugs/' + fp16_deleted + '.md' not in text, \
+        f'{rel} cites the deleted fp16 runtime doc by path again'
+    assert fp16_deleted + '.md' not in text, \
+        f'{rel} cites the deleted fp16 runtime doc again'
+    assert 'dbf65dd72' in text, \
+        f'{rel} no longer names the fp16 runtime fix commit dbf65dd72'
+    assert part1_deleted not in text, \
+        f'{rel} cites the deleted part 1 doc again'
+    assert 'a9334fe05' in text, \
+        f'{rel} no longer names the part 1 fix commit a9334fe05'
     # Part 2's citation of the dylib gate doc: it left the queue with the
     # job's re-enable (b08331bf9); the text names that commit instead.
     dylib_gate_deleted = 'gate-dylib-generic-instances'
