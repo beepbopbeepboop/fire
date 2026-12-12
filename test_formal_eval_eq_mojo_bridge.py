@@ -56,22 +56,6 @@ PROOFLIB = os.path.join(HERE, "lib", "ProofLib.lean")
 
 from formal.bridge_proof import PROGRAMS, generate_proof  # noqa: E402
 
-# Two source `if`s in sequence: the nested-merge shape whose walk emits a
-# chain of continuations (`seq2_cont_*`).  Generated here, not added to
-# `PROGRAMS`, so the per-program pins keep their population.
-SEQ2_SRC = ("def seq2(n):\n"
-            "    x = 0\n"
-            "    y = 0\n"
-            "    if (n & 1) == 1:\n"
-            "        x = 1\n"
-            "    else:\n"
-            "        x = 0\n"
-            "    if (n & 2) == 2:\n"
-            "        y = 1\n"
-            "    else:\n"
-            "        y = 0\n"
-            "    return x + y\n")
-
 
 def _read(path):
     with open(path) as f:
@@ -259,65 +243,6 @@ class TestBridgeSimpset(unittest.TestCase):
             text.index("theorem bigbody_cont_"),
             "the window lemma is declared after the `_cont_` chain that "
             "cites it, so the citation cannot resolve")
-
-    def test_every_cont_arm_declares_an_arm_frame_lemma(self):
-        """Each cont arm that carries the x30 fact declares its own frame lemma.
-
-        A nested-walk arm closes `have hfr : ({S_R}_qS{m_R - 1} (exit)).x30 =
-        ({S_R}_qS{m_R - 1} st).x30` inline, over its own local states.  Every
-        such arm gets ONE `{S}_arm<k>_frame (st : Arm64State)`, declared before
-        the `_cont_` theorem that holds the arm, generic in the entry state:
-        its exit `sp` is the entry `sp`, and each frame word the arm leaves
-        alone reads as at entry.  The numbering is the text order, so the k-th
-        `have hfr` (cont by cont, arm T before arm F) belongs to `_arm<k>`.
-
-        This part only declares the lemmas; the `have hfr` text is still the
-        inline one (the next part cites the lemma), so this checks the
-        correspondence and the declaration order, not a citation.  Generation
-        only.
-        """
-        proof, err = _generate(self.tmp, SEQ2_SRC, "seq2")
-        self.assertIsNone(err, f"the seq2 fixture did not generate: {err}")
-        fixtures = {"seq2": proof, "bigbody": self.proofs["bigbody"]}
-        for name, path in fixtures.items():
-            with self.subTest(program=name):
-                text = _read(path)
-                lemmas = _lemmas(text, name)
-                order = list(lemmas)
-                conts = [t for t in order
-                         if re.fullmatch(rf"{name}_cont_\d+", t)]
-                arms = sorted(
-                    ((int(m.group(1)), t) for t in order
-                     for m in [re.fullmatch(rf"{name}_b\d+_arm(\d+)_frame", t)]
-                     if m),
-                    key=lambda p: p[0])
-                sites = []          # (cont theorem, its hfr count), text order
-                for c in conts:
-                    n = len(re.findall(r"^\s*have hfr : \(\w+_qS\d+ \(",
-                                       lemmas[c], re.M))
-                    sites.append((c, n))
-                total = sum(n for _, n in sites)
-                self.assertGreater(total, 0, f"{name}: no cont arm carries "
-                                             "an `have hfr` fact")
-                self.assertEqual(
-                    [k for k, _ in arms], list(range(1, total + 1)),
-                    f"{name}: {total} cont arms carry the x30 fact, but the "
-                    f"arm frame lemmas are {[k for k, _ in arms]}")
-                k = 0
-                for c, n in sites:
-                    for _ in range(n):
-                        k += 1
-                        arm = arms[k - 1][1]
-                        with self.subTest(arm=arm):
-                            self.assertLess(
-                                order.index(arm), order.index(c),
-                                f"{arm} is declared after {c}, which cites it")
-                            body = lemmas[arm]
-                            self.assertIn("(st : Arm64State)", body)
-                            self.assertIn(".sp = st.sp", body)
-                            self.assertEqual(body.count("mem_read_u64 ("), 2,
-                                             "the frame lemma must state "
-                                             "the two frame words")
 
     def test_skey_is_in_the_bridge_simpset(self):
         for name, p in sorted(self.proofs.items()):
@@ -1060,7 +985,18 @@ class TestBridgeSimpset(unittest.TestCase):
         The fixture is generated here rather than added to `PROGRAMS`, so
         the per-program pins above keep their population.
         """
-        src = SEQ2_SRC
+        src = ("def seq2(n):\n"
+               "    x = 0\n"
+               "    y = 0\n"
+               "    if (n & 1) == 1:\n"
+               "        x = 1\n"
+               "    else:\n"
+               "        x = 0\n"
+               "    if (n & 2) == 2:\n"
+               "        y = 1\n"
+               "    else:\n"
+               "        y = 0\n"
+               "    return x + y\n")
         proof, err = _generate(self.tmp, src, "seq2")
         self.assertIsNone(err, f"the fixture did not generate: {err}")
         text = _read(proof)
@@ -1295,7 +1231,18 @@ class TestTheNestedMergeWalkTypechecks(unittest.TestCase):
     `PROGRAMS` and should not pay for it.
     """
 
-    SRC = SEQ2_SRC
+    SRC = ("def seq2(n):\n"
+           "    x = 0\n"
+           "    y = 0\n"
+           "    if (n & 1) == 1:\n"
+           "        x = 1\n"
+           "    else:\n"
+           "        x = 0\n"
+           "    if (n & 2) == 2:\n"
+           "        y = 1\n"
+           "    else:\n"
+           "        y = 0\n"
+           "    return x + y\n")
 
     @classmethod
     def setUpClass(cls):

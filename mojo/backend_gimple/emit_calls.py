@@ -2885,17 +2885,9 @@ _PY_BUILTIN_NAMES = frozenset(n for n in dir(_py_builtins) if not n.startswith('
 # Deliberately NOT `int64_t`: that is also the erased word for any value this
 # backend has no struct type for (a `Coord[...]`, a tuple), so `c.cast[.uint32]()`
 # on one would be read as an integer conversion and break it (test_coord).
-#
-# `__bf16` belongs here exactly as `__fp16` does: it is the scalar C type
-# `SIMD[DType.bfloat16, N]` erases to (`types._DTYPE_CTYPE`). Left out, the
-# `SIMD[DType.bfloat16, 2](1.5)` constructor fell through to the struct
-# constructor, which elaborated the stdlib SIMD struct for that instance;
-# its methods' `-> Self` returns resolve to `int64_t` and every float
-# intrinsic on them mis-typed (gcc: `invalid conversion in gimple call`, and
-# the module skipped with exit 0). See the bug doc named in the regression.
 _CAST_SCALAR_CTYPES = frozenset({
     '_Bool', 'int8_t', 'int16_t', 'int32_t', 'uint8_t', 'uint16_t',
-    'uint32_t', 'uint64_t', 'float', 'double', '__fp16', '__bf16'})
+    'uint32_t', 'uint64_t', 'float', 'double', '__fp16'})
 
 #: The C types a `bitcast[...]` / `SIMD[...](from_bits=)` target may name: the
 #: real float scalars. An integer target stays the int64_t word (the bits are
@@ -5817,7 +5809,9 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
             else:
                 _cw = gen._to_int64(_cat, _cav)
             gen._void_call('mojo_chain_extend', [('MojoList *', _ch), ('int64_t', _cw)])
-        ginf.mark_runtime_kinded_container(gen, _ch)
+        gen._struct_slot_kinds[_ch] = ginf._RuntimeKinded(['int', 'str'])
+        gen._word_mark_slot_kinds(_ch)
+        gen._word_mark_runtime_kinded(_ch)
         return 'MojoList *', _ch
     # `type.__new__(type, name, bases, ns)` is `type(name, bases, ns)` spelled through the
     # metaclass slot (what `EnumType.__new__` writes as `type.__new__(metacls, ..)`). Only the
@@ -5874,7 +5868,9 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         _nl = _nv if gimple_ctypes.TypeLattice.is_list(_nt) else gen._materialize_as_list(_nt, _nv)
         _res = gen._call_expr('MojoList *', 'mojo_fnmatch_filter',
                               [('MojoList *', _nl), ('int64_t', gen._to_int64(_pt, _pv))])
-        ginf.mark_runtime_kinded_container(gen, _res)
+        gen._struct_slot_kinds[_res] = ginf._RuntimeKinded(['int', 'str'])
+        gen._word_mark_slot_kinds(_res)
+        gen._word_mark_runtime_kinded(_res)
         return 'MojoList *', _res
     _dev = _lower_device_launch(gen, node)
     if _dev:
@@ -9263,7 +9259,9 @@ def _build_per_element_list(gen, fn_expr, it_val: str, elem: str | None,
                 gen._void_call('mojo_list_append_word',
                                [('MojoList *', res),
                                 ('int64_t', gen._cname(_vars[0]))])
-                ginf.mark_runtime_kinded_container(gen, res)
+                gen._struct_slot_kinds[res] = ginf._RuntimeKinded(['int', 'str'])
+                gen._word_mark_slot_kinds(res)
+                gen._word_mark_runtime_kinded(res)
             else:
                 gen._void_call('mojo_list_append_int',
                                [('MojoList *', res), ('int64_t', gen._cname(_vars[0]))])
@@ -17175,7 +17173,9 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
         gen._tuple_slot_types[t] = gen._return_slot_types[fname_raw]
     if fname_raw in getattr(gen, '_return_runtime_kinded', ()):
         # the callee returns a list that carries its own per-slot kinds
-        ginf.mark_runtime_kinded_container(gen, t)
+        gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
+        gen._word_mark_slot_kinds(t)
+        gen._word_mark_runtime_kinded(t)
     if fname_raw in gen._return_elem_types:
         # Annotated `-> tuple[...]` functions resolve to boxed int64_t (see
         # _mojo_type), so unlike the MojoList*-typed case above the elem
@@ -18773,11 +18773,7 @@ def _lower_subscript(gen, node: gimple_ctypes.SubscriptExpr) -> tuple[str, str]:
     # its obj with `d` made the key pointer arithmetic on the dict
     # (bug:gate-native-dumpfull-part12). The key then lowers below as an
     # ordinary expression, like `d[k]` or `d[s.upper()]`.
-    # Truthiness, not `obj is None`: an absent AST child is the erased word 0 in the
-    # self-hosted compiler, which `is None` never matches, so every plain slice
-    # `xs[2:4]` skipped this arm and was lowered as a scalar index (the
-    # `unknown expr NoneType` + `0 + 2` the compiled binary emitted for it).
-    if isinstance(node.index, gimple_ctypes.SliceExpr) and not node.index.obj:
+    if isinstance(node.index, gimple_ctypes.SliceExpr) and node.index.obj is None:
         node.index.obj = node.obj
         _walk_ast_invalidate(node.index)
         return gen._lower_slice(node.index)
@@ -19186,10 +19182,8 @@ def _slice_slot_kinds(gen, ov: str, node, t: str) -> None:
     # sentinel 0 (`_RuntimeKinded` lowers to it), so `list(src)` below would
     # fail on it. A runtime-kinded row has no static slots to slice.
     if gen._word_is_runtime_kinded(ov) or isinstance(src, ginf._RuntimeKinded):
-        # The slice keeps the source's runtime kinds row, and the caller has
-        # already marked `t` slot-kinded (see `_lower_slice`), so the helper's
-        # marks are the ones already true of this value.
-        ginf.mark_runtime_kinded_container(gen, t)
+        gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
+        gen._word_mark_runtime_kinded(t)
         return
     bounds = []
     for part in (node.start, node.stop, node.step):
@@ -19198,11 +19192,13 @@ def _slice_slot_kinds(gen, ov: str, node, t: str) -> None:
         elif isinstance(part, gimple_ctypes.IntLiteral):
             bounds.append(part.value)
         else:
-            ginf.mark_runtime_kinded_container(gen, t)
+            gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
+            gen._word_mark_runtime_kinded(t)
             return
     if bounds[2] == 0:
         # A zero step is a run-time error; the runtime reports it.
-        ginf.mark_runtime_kinded_container(gen, t)
+        gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
+        gen._word_mark_runtime_kinded(t)
         return
     gen._struct_slot_kinds[t] = list(src)[slice(*bounds)]
 

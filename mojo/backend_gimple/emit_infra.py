@@ -49,17 +49,10 @@ import mojo.middle.solvers as gimple_solvers
 import mojo.middle.coro as coro_mod
 from mojo.middle.valueinfo import WordFacts
 import mojo.middle.exprtypes as gimple_exprtypes
-# `is_none_literal_node` is the public name emit_stmts reads; it delegates to the
-# shared predicate rather than being a module-level ALIAS of it
-# (`is_none_literal_node = is_none_literal_expr`): the self-hosted compiler does
-# not lower a `ginf.<alias>(...)` call to the aliased function, it becomes the
-# weak "unavailable in compiled mode" stub returning 0, so the compiled binary
-# never took the literal-`None` field-store branches (`self.s = None` into a
-# mixed field was boxed once instead of via box_word_value, and into a
-# refs-only field stored the None box instead of the NULL word `0`).
+# `is_none_literal_node` is the public name emit_stmts reads; it is the shared
+# predicate under a second name, not a second definition.
 from mojo.middle.exprtypes import is_none_literal_expr
-def is_none_literal_node(e) -> bool:
-    return is_none_literal_expr(e)
+is_none_literal_node = is_none_literal_expr
 import mojo.middle.float8_dtype as _float8_dtype
 import gimple_codegen
 import mojo.ir.build as build
@@ -6054,18 +6047,6 @@ def mixed_value_locals(gen) -> set:
                     _t = s.target.elements[_i]
                     if isinstance(_t, gimple_ctypes.IdentExpr):
                         note(_t.name, s.value.elements[_i])
-            elif isinstance(s.target, gimple_ctypes.TupleExpr):
-                # A tuple destructure of a call (`a, b = f(x)`) binds each
-                # target to an element whose kind this pass cannot prove.
-                # It must still be recorded: otherwise a name bound only to
-                # None here and to that element looks None-only, is boxed,
-                # and a copy of the box into a container-declared name is
-                # refused (`p = None; p, _ = f(); arg = p`).
-                for _t in s.target.elements:
-                    if isinstance(_t, gimple_ctypes.IdentExpr):
-                        _nm = _as_str(_t.name)
-                        kinds.setdefault(_nm, set())
-                        unproven.add(_nm)
         elif isinstance(s, gimple_ctypes.VarDecl):
             if (isinstance(s.name, str) and ',' not in s.name
                     and s.value is not None
@@ -12969,7 +12950,6 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
     _dflt_boxed = set(_dflt_map or ())
     if _dflt_boxed:
         _names = set(_names or ()) | _dflt_boxed
-    print('DBG entry ' + str(callee) + ' names=' + str(1 if _names else 0) + ' dflt=' + str(1 if _dflt_map else 0) + ' boxeddflt=' + str(1 if _dflt_boxed else 0))
     if not _names:
         return arg_pairs
     _pnames = (pnames if pnames is not None
@@ -13064,7 +13044,6 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
                 and not gimple_ctypes.TypeLattice.is_word(slot_ctypes[_i])):
             out.append((_at, _av))
             continue
-        print('DBG slot ' + str(callee) + ' i=' + str(_i) + ' pn=' + str(_pn) + ' inNames=' + str(1 if (_pn is not None and _pn in _names) else 0) + ' omitted=' + str(1 if _i not in _by_slot else 0) + ' inDm=' + str(1 if (_pn is not None and _pn in (_dflt_map or {})) else 0))
         if _pn is None or _pn not in _names:
             out.append((_at, _av))
             continue
@@ -13085,9 +13064,7 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
             _has_pdef = _pn in _dm
             _pdef = _dm[_pn] if _has_pdef else None
             if _has_pdef:
-                print('DBG pdef ' + str(callee) + ' isIdent=' + str(1 if isinstance(_pdef, gimple_ctypes.IdentExpr) else 0) + ' isNoneLit=' + str(1 if isinstance(_pdef, gimple_ctypes.NoneLiteral) else 0) + ' isNode=' + str(1 if is_none_literal_node(_pdef) else 0))
                 _bv, _bt = box_word_value(gen, _pdef, _at, _av)
-                print('DBG boxed ' + str(callee) + ' same=' + str(1 if _as_str(_bv) == _as_str(_av) else 0) + ' bv=' + str(_bv) + ' av=' + str(_av))
                 out.append((_bt, _bv))
                 gen._tagged_call_arg_vals.add(_as_str(_bv))
                 continue
@@ -13924,11 +13901,7 @@ def _gen_print(gen, args: list, kwargs: list = None):
             # same allocation) the generic path produces.
             rv = gen._call_expr('char *', 'mojo_repr_boxed', [('int64_t', aval)])
             gen._rt_void(print_fn, [f"{rv}"])
-        elif gimple_ctypes.TypeLattice.is_float(atype):
-            # The whole float class (`__fp16`, `__bf16`, `float`, `double`),
-            # not a hand-listed subset: `__bf16` (the scalar-erased
-            # `SIMD[bfloat16, N]` lane) was missing from the enumeration and
-            # fell through to the integer formatter, printing its bits.
+        elif (gimple_ctypes.TypeLattice.is_fp16(atype) or gimple_ctypes.TypeLattice.is_double(atype) or gimple_ctypes.TypeLattice.is_c_float(atype)):
             dv = aval if gimple_ctypes.TypeLattice.is_double(atype) else gen._cast('double', f"{aval}")
             rv = gen._call_expr('char *', 'mojo_repr_float', [('double', dv)])
             gen._rt_void(print_fn, [f"{rv}"])
