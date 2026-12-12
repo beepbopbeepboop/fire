@@ -12583,6 +12583,12 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
     # `{parameter: default expression}`, the node `box_word_value` boxes. See
     # `infra_infer.param_default_none_names` and `param_tagged_defaults`.
     self._param_box_defaults: dict[str, dict] = {}
+    # `<callee>\x1f<param>` -> 1 for each tagged default that is the literal
+    # `None`. `_param_box_defaults` carries the default's AST node as a dict
+    # VALUE, and the self-hosted compiler reads that node back as a non-node
+    # word (isinstance IdentExpr/NoneLiteral both False), so an omitted `= None`
+    # argument was never re-boxed. A flat flag table has no node to lose.
+    self._param_none_defaults: dict[str, int] = {}
     # The tagged-word flag is TRANSITIVE through forwarding
     # (`infra_infer.forwarded_param_names`): a parameter merely passed on to a
     # callee parameter that needs the box must keep its own box, or the None
@@ -12622,6 +12628,8 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
             self, _fs_pb)
         self._param_box_defaults[_fk_pb] = ginf.param_tagged_defaults(
             _fs_pb, ginf.param_default_none_names(self, _fs_pb, _fk_pb))
+        ginf.record_none_defaults(self, _fk_pb, _fs_pb,
+                                  self._param_box_defaults[_fk_pb])
     for s in all_structs_for_methods:
         if isinstance(s, StructDef):
             _sd_pb = _as_structdef_node(s)
@@ -12664,6 +12672,8 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
                 self._func_kwonly[_pbk] = ginf.kwonly_param_names(_pm_pb)
                 self._param_box_defaults[_pbk] = ginf.param_tagged_defaults(
                     _pm_pb, ginf.param_default_none_names(self, _pm_pb, _pbk))
+                ginf.record_none_defaults(self, _pbk, _pm_pb,
+                                          self._param_box_defaults[_pbk])
     # The DECLARATION half of the same rule, applied to the table every
     # signature reader consults. `funcs_shared._param_ctype` overrides a
     # flagged parameter to the tagged word for its OWN readers, but the
