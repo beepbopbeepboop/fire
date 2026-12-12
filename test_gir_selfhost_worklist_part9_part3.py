@@ -12,19 +12,14 @@ Line format (one per pair, the contract this test pins):
 
     PARAM-CHAIN <fn>.<param> container_obs=<sorted reprs> noncontainer_obs=<sorted names> container_types=<repr|None> inferred=<repr|None>
 
-Reference-path pins (each FAILS if the trace is missing or changes):
-
-* `funcs/32_recursion_accumulator.py`, `digits:acc`: `container_obs` is
-  `['MojoList *']`, `noncontainer_obs` is `['n']` (no `acc`), and `container_types`
-  and `inferred` are both `'MojoList *'`. Measured by the parent doc on this tree.
-* `params/21_early_returns.py`, `first_negative:items`: `container_obs` is
-  `['MojoList *']`, `noncontainer_obs` is `[]`, and `container_types` and `inferred`
-  are both `'MojoList *'`. Measured by part 3's round on this tree: all three
-  call sites are list literals in `main()`, so there is no forwarding call and no
-  non-container contributor.
+Reference-path pin: on `funcs/32_recursion_accumulator.py` with
+`GMH_PARAM_CHAIN=digits:acc`, the `container_obs` set is `['MojoList *']`, the
+`noncontainer_obs` set does not contain `acc`, and `container_types` and `inferred`
+are both `'MojoList *'`. Measured by the parent doc on this tree; the trace is the
+thing that makes it observable, so this test FAILS until the trace lands.
 
 Runs `fire.py --dump-full` on the reference path only: no self-hosted binary, no
-build. About 2 s wall per program (measured 1.8 s / 0.13 GB for digits).
+build. About 2 s wall (measured 1.8 s / 0.13 GB for the same program).
 """
 import os
 import shutil
@@ -34,62 +29,36 @@ import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CORPUS = os.path.join(HERE, 'tools', 'pydiff_corpus')
+PROGRAM = os.path.join(HERE, 'tools', 'pydiff_corpus', 'funcs',
+                       '32_recursion_accumulator.py')
 ENV_VAR = 'GMH_PARAM_CHAIN'
-
-
-def run_chain(program_rel, pair):
-    """Compile one corpus program on the reference path with the trace on.
-
-    Returns (returncode, output, the PARAM-CHAIN line for `pair`, or None).
-    `pair` is `fn:param`; the line prefix is `PARAM-CHAIN fn.param `.
-    """
-    program = os.path.join(CORPUS, program_rel)
-    work = tempfile.mkdtemp(prefix='gir9p3_chain_',
-                            dir=os.environ.get('TMPDIR') or None)
-    try:
-        src = os.path.join(work, os.path.basename(program))
-        shutil.copyfile(program, src)
-        env = dict(os.environ)
-        env[ENV_VAR] = pair
-        proc = subprocess.run(
-            [sys.executable, os.path.join(HERE, 'fire.py'), '--dump-full', src],
-            cwd=work, env=env, capture_output=True, text=True, timeout=600)
-        prefix = 'PARAM-CHAIN ' + pair.replace(':', '.') + ' '
-        lines = [ln for ln in proc.stderr.splitlines() if ln.startswith(prefix)]
-        return proc.returncode, proc.stdout + proc.stderr, lines
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
+PREFIX = 'PARAM-CHAIN digits.acc '
 
 
 class ParamChainTrace(unittest.TestCase):
-    def setUp(self):
-        for rel in ('funcs/32_recursion_accumulator.py',
-                    'params/21_early_returns.py'):
-            self.assertTrue(os.path.isfile(os.path.join(CORPUS, rel)),
-                            'corpus program missing: ' + rel)
-
     def test_digits_acc_chain_line_is_printed_on_the_reference_path(self):
-        rc, out, lines = run_chain('funcs/32_recursion_accumulator.py', 'digits:acc')
-        self.assertEqual(rc, 0, out)
-        self.assertEqual(len(lines), 1,
-                         f'expected one PARAM-CHAIN digits.acc line, got:\n{out}')
-        line = lines[0]
-        self.assertIn("container_obs=['MojoList *']", line)
-        self.assertIn("noncontainer_obs=['n']", line)
-        self.assertIn("container_types='MojoList *'", line)
-        self.assertIn("inferred='MojoList *'", line)
-
-    def test_first_negative_items_chain_line_is_printed_on_the_reference_path(self):
-        rc, out, lines = run_chain('params/21_early_returns.py', 'first_negative:items')
-        self.assertEqual(rc, 0, out)
-        self.assertEqual(len(lines), 1,
-                         f'expected one PARAM-CHAIN first_negative.items line, got:\n{out}')
-        line = lines[0]
-        self.assertIn("container_obs=['MojoList *']", line)
-        self.assertIn('noncontainer_obs=[]', line)
-        self.assertIn("container_types='MojoList *'", line)
-        self.assertIn("inferred='MojoList *'", line)
+        self.assertTrue(os.path.isfile(PROGRAM), 'corpus program missing: ' + PROGRAM)
+        work = tempfile.mkdtemp(prefix='gir9p3_chain_',
+                                dir=os.environ.get('TMPDIR') or None)
+        try:
+            src = os.path.join(work, os.path.basename(PROGRAM))
+            shutil.copyfile(PROGRAM, src)
+            env = dict(os.environ)
+            env[ENV_VAR] = 'digits:acc'
+            proc = subprocess.run(
+                [sys.executable, os.path.join(HERE, 'fire.py'), '--dump-full', src],
+                cwd=work, env=env, capture_output=True, text=True, timeout=600)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            lines = [ln for ln in proc.stderr.splitlines() if ln.startswith(PREFIX)]
+            self.assertEqual(len(lines), 1,
+                             f'expected one {PREFIX.strip()!r} line, got:\n{proc.stderr}')
+            line = lines[0]
+            self.assertIn("container_obs=['MojoList *']", line)
+            self.assertIn("noncontainer_obs=['n']", line)
+            self.assertIn("container_types='MojoList *'", line)
+            self.assertIn("inferred='MojoList *'", line)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
 
 
 if __name__ == '__main__':

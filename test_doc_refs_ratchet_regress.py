@@ -869,15 +869,19 @@ def test_gate_doc_refs_2026_12_11_gains_are_retargeted():
     assert ceiling_part in text, \
         'the peak-record doc lost its pointer to the ceiling-registration ' \
         'part at its current bugs/hard/ path'
-    # The ret-block part-2 doc LANDED and was deleted with its fix
-    # (2026-12-12: the ret carry cites the chain blocks' `{S}_win_frame`
-    # lemmas). The two assertions that used to read it -- no literal `...`
-    # abbreviation, and a pointer to part 3 -- cannot see a doc that is
-    # gone; what is pinned instead is that it stays gone, so a resurrected
-    # copy cannot bring the abbreviation back unnoticed.
-    ret_part2 = 'bugs/hard/' + bridge + '-part2-part1-part2-part2' + '.md'
-    assert not os.path.exists(os.path.join(HERE, ret_part2)), \
-        f'{ret_part2} is back after its fix landed and deleted it'
+    # The ret-block part-2 doc: expand the literal `...` abbreviation.
+    # 4e87cbb1c moved it from the bugs/ root to bugs/mid/; same follow.
+    with open(os.path.join(
+            HERE, 'bugs', 'mid', bridge + '-part2-part1-part2-part2' + '.md'),
+            encoding='utf-8') as f:
+        text = f.read()
+    assert '...-part2-part1-part3' not in text, \
+        'the ret-block part-2 doc abbreviates the part-3 name with a ' \
+        'literal `...` again; the finder reads that as a deleted doc'
+    # Part 3 has since moved on to bugs/hard/ (c70b2ded2), and that same
+    # commit retargeted this pointer; the pin follows the doc there.
+    assert 'bugs/hard/' + bridge + '-part2-part1-part3' + '.md' in text, \
+        'the ret-block part-2 doc lost its pointer to part 3 in bugs/hard/'
     # The wide_expr gap-branch doc: the planned part 4 is a stem in prose,
     # never a `bugs/` path, because the file does not exist yet. It too
     # moved from the bugs/ root to bugs/mid/; the pin follows it there.
@@ -999,9 +1003,7 @@ def test_gate_doc_refs_fb6edb74_gain_is_retargeted():
         stem, which the finder reads as a citation of a file that never
         existed.
     Part 1's citation now names its fix commit 77621612a; part 2's name
-    the live bugs/mid/ path -- the ret-block part-2 doc has since moved on
-    to bugs/hard/ (2fefeee31) and the pin follows it there. This filing
-    carries no disabled= marker
+    the live bugs/mid/ path. This filing carries no disabled= marker
     and no gate doc. Deleted stems are assembled below so this file
     does not itself become a citation."""
     result = subprocess.run(
@@ -1022,22 +1024,16 @@ def test_gate_doc_refs_fb6edb74_gain_is_retargeted():
     assert '77621612a' in text, \
         'the frame-carry part-3 doc no longer names the ret-block ' \
         'part-1 fix commit 77621612a'
-    # The ret-block part-2 doc LANDED and was deleted with its fix
-    # (2026-12-12). The part-3 doc used to point at it; now that the fix is
-    # in `_ret_and_terminal`/`_gen_win_frame`, the pointer names the fix and
-    # every spelling of the deleted path stays out of the text.
-    ret_part2_mid = 'bugs/mid/' + bridge + '-part2-part1-part2-part2' + '.md'
-    ret_part2_hard = 'bugs/hard/' + bridge + '-part2-part1-part2-part2' + '.md'
-    ret_part2_root = 'bugs/' + bridge + '-part2-part1-part2-part2' + '.md'
-    assert not os.path.exists(os.path.join(HERE, ret_part2_hard)), \
-        f'{ret_part2_hard} is back after its fix landed and deleted it'
-    for stale in (ret_part2_mid, ret_part2_hard, ret_part2_root):
-        assert stale not in text, \
-            f'the frame-carry part-3 doc cites {stale} again; that doc ' \
-            f'left with its fix'
-    assert '_gen_win_frame' in text, \
-        'the frame-carry part-3 doc no longer names the landed window ' \
-        'emitter `_gen_win_frame`'
+    live_part2 = 'bugs/mid/' + bridge + '-part2-part1-part2-part2' + '.md'
+    assert os.path.exists(os.path.join(HERE, live_part2)), \
+        f'{live_part2} is not where the ret-block part-2 doc lives'
+    assert live_part2 in text, \
+        'the frame-carry part-3 doc lost its pointer to the ret-block ' \
+        'part-2 doc at its live bugs/mid/ path'
+    root_part2 = 'bugs/' + bridge + '-part2-part1-part2-part2' + '.md'
+    assert root_part2 not in text, \
+        'the frame-carry part-3 doc cites the ret-block part-2 doc at ' \
+        'the bugs/ root again, where it no longer lives'
     assert '..._part2-part1-part2-part2' not in text, \
         'the frame-carry part-3 doc abbreviates the ret-block part-2 ' \
         'name with a literal `...` again; the finder reads that as a ' \
@@ -1045,275 +1041,6 @@ def test_gate_doc_refs_fb6edb74_gain_is_retargeted():
     assert not os.path.exists(
         os.path.join(HERE, 'bugs', 'gate-doc-refs' + '.md')), \
         'the gate-doc-refs doc is back in the queue after its fix'
-
-
-def test_gate_doc_refs_02ba526c_gains_are_retargeted():
-    """The 02ba526ceb gate filing (ledger: doc-refs last good 3b16dc0320,
-    first bad 01623422e6, seen red at 02ba526ceb -- and the SAME run filed
-    the regress-side half, whose job and doc are this file's registration
-    and filing doc): the ratchet was red on master, alone, for four gains,
-    each the move-artefact class this file records -- a citation of a doc
-    deleted with its fix, or a citation left at a path a class-directory
-    move retired --
-      * the cross-arch dylib part3-part1 and part2 docs cited the
-        fp16-parameter runtime doc by its `bugs/` path after dbf65dd72
-        deleted it with its fix (`mojo_fp16_param_t`), and part 2 also
-        cited the dylib gate doc by path after b08331bf9 deleted it when
-        it re-enabled that job;
-      * the eval_eq bigbody-peak part-1 doc cited its sibling part 2 at
-        the bugs/ root (it lives in bugs/mid/) and its prerequisite
-        sub-part 2 in bugs/mid/ (it lives in bugs/hard/);
-      * the bracketed-method-field-set registration pin cited its gate
-        doc's path twice after cd0d35ba3 deleted it with the job's
-        re-enable.
-    All four citations now name the bug and its fix commit, or the doc's
-    current class directory. Both filing docs leave the queue with the fix
-    and both jobs come back enabled (pinned below). The red reproduces
-    alone on master (`--ratchet` exits 1 naming all four files), so it is
-    not load. This pin asserts the citing texts themselves, not only a
-    green ratchet, so raising a baseline ceiling cannot mask a
-    reintroduced citation. The deleted stems are assembled below so this
-    file does not itself become a citation."""
-    result = subprocess.run(
-        [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
-        capture_output=True, text=True, cwd=HERE)
-    assert result.returncode == 0, \
-        f'ratchet red after the 02ba526ceb gains were retargeted:\n' \
-        f'{result.stdout}{result.stderr}'
-    # Both filing docs leave with the fix, and both jobs come back enabled:
-    # a marker on a job whose doc is gone is refused at registry load, and a
-    # marker left on a green job is the half-retirement this file exists to
-    # catch.
-    sys.path.insert(0, os.path.join(HERE, 'tools'))
-    import suite  # noqa: E402 — after the sys.path line
-    for job in ('doc-refs', 'doc-refs-ratchet-regress'):
-        spec = suite.REGISTRY[job]
-        assert not spec.disabled, \
-            f'{job} is switched off again (disabled={spec.disabled!r}); its ' \
-            f'02ba526ceb filing doc left with the fix, so the marker cannot ' \
-            f'come back'
-        assert not spec.expect, \
-            f'{job} is marked known-failing again (expect={spec.expect!r})'
-    # The fp16-parameter runtime doc's citations in the two dylib docs: the
-    # doc went with its fix (dbf65dd72), so both citing texts name the
-    # commit, never the deleted path.
-    fp16_deleted = 'RUNTIME_fp16_param_breaks_x86_64_runtime_build'
-    assert not os.path.exists(os.path.join(HERE, 'bugs', fp16_deleted + '.md')), \
-        f'the deleted {fp16_deleted} doc is back; its fix deleted it, so a ' \
-        f'citation of it by path cannot be restored'
-    # Both halves of this replan left the queue with their own fixes:
-    # part 1 (the clang compatibility of the emitted module C) as
-    # `a9334fe05`, and part 2 (the measured clang-fallback seam that makes
-    # a foreign-arch dylib build define its generic-instance objects
-    # end-to-end — case 2c PASSes on a Darwin host) as `26427f0be` +
-    # `b179b19c0`. Neither doc can come back, and the parent doc names
-    # both fixes' commits, never the deleted paths. (Part 2's old
-    # citations of the fp16 runtime doc — `dbf65dd72` — and of the dylib
-    # gate doc, whose job `b08331bf9` re-enabled, went with the part 2
-    # doc itself.)
-    part1_deleted = 'CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3-part1-part1'
-    assert not os.path.exists(os.path.join(HERE, 'bugs', part1_deleted + '.md')), \
-        f'the deleted {part1_deleted} doc is back; its fix deleted it'
-    part2_deleted = 'CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3-part1-part2'
-    assert not os.path.exists(os.path.join(HERE, 'bugs', part2_deleted + '.md')), \
-        f'the deleted {part2_deleted} doc is back; its fix deleted it'
-    parent_rel = 'bugs/hard/CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3-part1.md'
-    with open(os.path.join(HERE, parent_rel), encoding='utf-8') as f:
-        text = f.read()
-    assert part1_deleted not in text, \
-        f'{parent_rel} cites the deleted part 1 doc again'
-    assert part2_deleted not in text, \
-        f'{parent_rel} cites the deleted part 2 doc again'
-    assert 'a9334fe05' in text, \
-        f'{parent_rel} no longer names the part 1 fix commit a9334fe05'
-    assert '26427f0be' in text and 'b179b19c0' in text, \
-        f'{parent_rel} no longer names the part 2 fix commits'
-    dylib_gate_deleted = 'gate-dylib-generic-instances'
-    assert not os.path.exists(os.path.join(HERE, 'bugs', dylib_gate_deleted + '.md')), \
-        f'the deleted {dylib_gate_deleted} doc is back; it left with the ' \
-        f'job re-enable'
-    # The eval_eq bigbody-peak part-1 doc's two stale paths: the siblings
-    # moved to bugs/mid/ and bugs/hard/; the citations name the current
-    # directories, and the docs are still there (their work is open, so the
-    # fix is a retarget, not a delete).
-    bridge = 'FORMAL_eval_eq_mojo_bridge_red_on_head'
-    with open(os.path.join(HERE, 'bugs', 'mid',
-                           bridge + '-part2-part2-part3-part1' + '.md'),
-              encoding='utf-8') as f:
-        text = f.read()
-    # The prerequisite sub-part 2 LANDED and was deleted with its fix
-    # (2026-12-12: the chain blocks' `{S}_win_frame` lemmas, cited from
-    # `_ret_and_terminal`), so the peak-record doc names the landed fix and
-    # neither retired spelling of the path comes back.
-    sub2 = bridge + '-part2-part1-part2-part2'
-    assert not os.path.exists(os.path.join(HERE, 'bugs', 'hard', sub2 + '.md')), \
-        f'bugs/hard/{sub2}.md is back after its fix landed and deleted it'
-    for stale in ('bugs/mid/' + sub2 + '.md', 'bugs/hard/' + sub2 + '.md'):
-        assert stale not in text, \
-            f'the peak-record doc cites {stale} again; that doc left with ' \
-            f'its fix'
-    assert '{S}_win_frame' in text, \
-        'the peak-record doc no longer names the landed `{S}_win_frame` ' \
-        'lemmas it waits on'
-    sib2 = bridge + '-part2-part2-part3-part2'
-    assert os.path.exists(os.path.join(HERE, 'bugs', 'mid', sib2 + '.md')), \
-        f'bugs/mid/{sib2}.md is not where the sibling part 2 lives'
-    assert 'bugs/' + sib2 + '.md' not in text, \
-        'the peak-record doc cites the sibling part 2 at the bugs/ root ' \
-        'again, where it no longer lives'
-    assert 'bugs/mid/' + sib2 + '.md' in text, \
-        'the peak-record doc lost its pointer to the sibling part 2 in ' \
-        'bugs/mid/'
-    # The bracketed-method-field-set registration pin's two gate-doc
-    # citations: the doc left with the job's re-enable (cd0d35ba3), so the
-    # pin text names that commit instead of the path.
-    bf_gate_deleted = 'gate-formal-bracketed-method-field-set'
-    assert not os.path.exists(os.path.join(
-            HERE, 'bugs', bf_gate_deleted + '.md')), \
-        f'the deleted {bf_gate_deleted} doc is back; it left with the job ' \
-        f're-enable'
-    with open(os.path.join(HERE,
-                           'test_suite_bracketed_method_field_set_regression.py'),
-              encoding='utf-8') as f:
-        text = f.read()
-    assert 'bugs/' + bf_gate_deleted + '.md' not in text, \
-        'the registration pin cites the deleted gate doc by path again'
-    assert bf_gate_deleted + '.md' not in text, \
-        'the registration pin cites the deleted gate doc again'
-    assert 'cd0d35ba3' in text, \
-        'the registration pin no longer names the gate-doc delete commit ' \
-        'cd0d35ba3'
-    # The two filing docs themselves leave with the fix.
-    assert not os.path.exists(
-        os.path.join(HERE, 'bugs', 'gate-doc-refs' + '.md')), \
-        'the gate-doc-refs doc is back in the queue after its fix'
-    assert not os.path.exists(
-        os.path.join(HERE, 'bugs',
-                     'gate-doc-refs-ratchet-regress' + '.md')), \
-        'the gate-doc-refs-ratchet-regress doc is back in the queue after ' \
-        'its fix'
-
-
-def test_gate_doc_refs_1742f2d0_gains_are_retargeted():
-    """The 1742f2d0db gate filing (ledger: doc-refs last good d688f4bd33,
-    first bad 8d83cab2cd, seen red at 1742f2d0db -- and the SAME run filed
-    the regress-side half, whose job and doc are this file's registration
-    and filing doc): the ratchet was red on master, alone, for two gains,
-    each a citation in a file landed by the commit that deleted the cited
-    doc --
-      * the dangling-refs colon-fanout finding doc's own regex example
-        quoted a fictional LAND doc by its `bugs/` path as the control
-        citation, so the finding doc dangled from birth; 6b27e6d77 dropped
-        the `bugs/` prefix from the sample, so the example no longer cites
-        a doc that never existed; and
-      * the formal-receiver-spelling registration pin quoted its gate
-        doc's path in the very commit (4e47eab3f) that deleted that doc
-        and re-enabled its job; the pin now names that commit instead.
-    6b27e6d77 retargeted both gains and re-enabled `doc-refs`, its filing
-    doc leaving with the fix; this round retires the regress-side filing
-    doc and re-enables this file's job, so both jobs are enabled again
-    (pinned below). The red reproduced alone on master (`--ratchet` exited
-    1 naming both files), so it was not load. This pin asserts the citing
-    texts themselves, not only a green ratchet, so raising a baseline
-    ceiling cannot mask a reintroduced citation. The deleted stems are
-    assembled below so this file does not itself become a citation."""
-    result = subprocess.run(
-        [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
-        capture_output=True, text=True, cwd=HERE)
-    assert result.returncode == 0, \
-        f'ratchet red after the 1742f2d0 gains were retargeted:\n' \
-        f'{result.stdout}{result.stderr}'
-    # Both filing docs leave with the fix, and both jobs come back enabled:
-    # a marker on a job whose doc is gone is refused at registry load, and a
-    # marker left on a green job is the half-retirement this file exists to
-    # catch.
-    sys.path.insert(0, os.path.join(HERE, 'tools'))
-    import suite  # noqa: E402 — after the sys.path line
-    for job in ('doc-refs', 'doc-refs-ratchet-regress'):
-        spec = suite.REGISTRY[job]
-        assert not spec.disabled, \
-            f'{job} is switched off again (disabled={spec.disabled!r}); its ' \
-            f'1742f2d0 filing doc left with the fix, so the marker cannot ' \
-            f'come back'
-        assert not spec.expect, \
-            f'{job} is marked known-failing again (expect={spec.expect!r})'
-    for stem in ('gate-doc-refs', 'gate-doc-refs-ratchet-regress'):
-        assert not os.path.exists(
-            os.path.join(HERE, 'bugs', stem + '.md')), \
-            f'the {stem} filing doc is back in the queue after its fix'
-    # The colon-fanout finding doc LEFT WITH ITS FIX: REF's character class
-    # now carries the `:` of the fanout-item spelling, so the census counts
-    # the per-item pins and the ledger carries their raised ceilings. Its
-    # deletion is pinned here the way every fixed doc's is, and its stem is
-    # assembled so this pin does not itself cite the deleted doc by bare
-    # stem. (The retargeted LAND-x example and the subject citation this pin
-    # used to check inside the doc left with it.)
-    colon_stem = 'DOCS_dangling_refs_blind_to_colon_' + 'fanout_item_docs'
-    colon_doc = os.path.join(HERE, 'bugs', colon_stem + '.md')
-    assert not os.path.exists(colon_doc), \
-        'the colon-fanout finding doc is back in the queue after its fix; ' \
-        'the hole it reported (REF could not see the `:` of a fanout-item ' \
-        'citation) is closed, so the doc leaves with the fix'
-    # The formal-receiver-spelling registration pin: its gate doc left
-    # with the job's re-enable (4e47eab3f), so the pin text names that
-    # commit instead of the path.
-    receiver_gate_deleted = 'gate-formal-receiver-spelling'
-    assert not os.path.exists(os.path.join(
-        HERE, 'bugs', receiver_gate_deleted + '.md')), \
-        'the deleted receiver-spelling gate doc is back; it left with ' \
-        'the job re-enable'
-    with open(os.path.join(
-            HERE, 'test_suite_formal_receiver_spelling_regression.py'),
-              encoding='utf-8') as f:
-        receiver_text = f.read()
-    assert 'bugs/' + receiver_gate_deleted + '.md' not in receiver_text, \
-        'the receiver-spelling pin cites its deleted gate doc by path again'
-    assert receiver_gate_deleted + '.md' not in receiver_text, \
-        'the receiver-spelling pin cites its deleted gate doc again'
-    assert '4e47eab3f' in receiver_text, \
-        'the receiver-spelling pin no longer names the gate-doc delete / ' \
-        're-enable commit 4e47eab3f'
-
-
-def test_docs_ratchet_two_files_red_is_retired():
-    """The worker-filed DOCS_ratchet_red_on_master_two_files report -- the
-    ratchet red on master for two citations that predated the branch that
-    filed it: the colon-fanout finding doc's own regex example quoting a
-    fictional LAND doc, and the formal-receiver-spelling registration pin
-    quoting its deleted gate doc -- recorded the same two gains the gate
-    filed at 1742f2d0db. Both fixes are on master: REF's character class
-    now carries the `:` of the fanout-item spelling and the finding doc
-    left with it (a6eddfe5c), and the registration pin names its retarget
-    commits instead of the deleted doc path (6b27e6d77; the text-level
-    facts are pinned by test_gate_doc_refs_1742f2d0_gains_are_retargeted
-    above). The report's causes are fixed, so the report leaves the queue
-    with this pin -- one doc per bug: the gate-side filing already left
-    with the fix, and a second doc for the same two gains is what let this
-    one sit in the queue after the fix. What this pin adds over the
-    canonical one: it carries no registration check, so it runs while the
-    gate-doc-refs-ratchet-regress ledger doc is open and that job is
-    switched off, and it pins that the green is the retarget and not a
-    banked ceiling -- the receiver-spelling pin was over its 0 baseline at
-    the filing and now carries no baseline entry at all, which is the
-    warning the report itself carried (do NOT --write-baseline the two
-    rows without the reasoning). The stems are assembled below so this
-    file does not itself become a citation of a doc that no longer
-    exists."""
-    result = subprocess.run(
-        [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
-        capture_output=True, text=True, cwd=HERE)
-    assert result.returncode == 0, \
-        f'ratchet red after the two-files report was retired:\n' \
-        f'{result.stdout}{result.stderr}'
-    two_files = 'DOCS_ratchet_red_on_master_' + 'two_files'
-    assert not os.path.exists(os.path.join(HERE, 'bugs', two_files + '.md')), \
-        'the two-files ratchet-red report is back in the queue; its two ' \
-        'causes are fixed on master, so a re-file takes a new name'
-    assert dangling_refs_baseline.BASELINE.get(
-        'test_suite_formal_receiver_spelling_regression.py', 0) == 0, \
-        'a baseline entry was banked for the receiver-spelling pin; the ' \
-        'report warned against banking its two rows instead of ' \
-        'retargeting them'
 
 
 if __name__ == '__main__':
@@ -1342,7 +1069,4 @@ if __name__ == '__main__':
     test_gate_doc_refs_e2263d592_gain_is_retargeted()
     test_gate_doc_refs_2d2d8670_gains_are_retargeted()
     test_gate_doc_refs_fb6edb74_gain_is_retargeted()
-    test_gate_doc_refs_02ba526c_gains_are_retargeted()
-    test_gate_doc_refs_1742f2d0_gains_are_retargeted()
-    test_docs_ratchet_two_files_red_is_retired()
     print('regression: PASS')

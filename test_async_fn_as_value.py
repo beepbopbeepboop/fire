@@ -53,6 +53,7 @@ companion `.cpp` did not compile at all.
 Run: `python3 test_async_fn_as_value.py`
 """
 import os
+import subprocess
 
 # Pin the C++20-coroutine backend explicitly, before importing anything
 # that compiles: since doc/COROUTINE.html §5.5's cutover the stack-switch

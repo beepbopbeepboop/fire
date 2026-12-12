@@ -23,7 +23,6 @@ from mojo.middle.types import TypeLattice
 # latter, and `is_c_int` would answer for the C spelling, not the class).
 _CLASS_BOOL = 'bool'
 _CLASS_INT = 'int'
-_CLASS_FLOAT = 'float'
 
 # C scalar spelling -> width in bits.
 _SCALAR_BITS: dict[str, int] = {
@@ -118,8 +117,8 @@ def compare_widen_side(ats: str, bts: str) -> int:
         return 0
     ac: str = _SCALAR_CLASS[ats]
     bc: str = _SCALAR_CLASS[bts]
-    a_float: bool = ac == _CLASS_FLOAT
-    b_float: bool = bc == _CLASS_FLOAT
+    a_float: bool = ac == 'float'
+    b_float: bool = bc == 'float'
     a_bool: bool = ac == _CLASS_BOOL
     b_bool: bool = bc == _CLASS_BOOL
     a_int: bool = ac == _CLASS_INT

@@ -47,6 +47,7 @@ backends used to reach the integer ALU with two `char *` operands.
     python3 test_formal_x86_64_parity.py [-v] [--list]
 """
 
+import ast
 import argparse
 import os
 import platform
@@ -59,7 +60,7 @@ import tempfile
 # (`run_captured` -> `exec_budget.run_program`), not by a wall clock
 # (`bugs/hard/GATE_run_wall_budget_still_load_reachable.md`). A COMPILE keeps its wall
 # budget, `BUILD_TIMEOUT`.
-from exec_budget import BudgetExceeded, run_captured, wall_run_lines
+from exec_budget import BudgetExceeded, run_captured, wall_timeout_lines
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -2842,9 +2843,10 @@ def _wall_run_lines():
 
     Regression pin for `bugs/hard/GATE_run_wall_budget_still_load_reachable.md`: every
     run (the image, and CPython on the reference) goes through `run_captured`, so
-    this must stay empty. The shared walk is `exec_budget.wall_run_lines`.
+    this must stay empty. The shared walk is `exec_budget.wall_timeout_lines`.
     """
-    return wall_run_lines(__file__)
+    with open(os.path.abspath(__file__)) as f:
+        return wall_timeout_lines(ast.parse(f.read()))
 
 
 def run(path, backend):

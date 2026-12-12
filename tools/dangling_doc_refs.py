@@ -85,15 +85,10 @@ sys.path.insert(0, ROOT)
 import checked_run  # noqa: E402  — after the sys.path line that finds it
 
 # A `bugs/` path, with the optional subdirectory the tree uses (`hard/`, and
-# one `consolidated/`), and the `:` of a FANOUT ITEM doc — the spelling the
-# gate ledger auto-files for a fanout's items and `tools/suite.py`'s `_split`
-# keys on. Without the `:` in the class those citations were extracted by
-# nothing: a per-item doc could be cited with no census row, no ceiling and no
-# `--ratchet` failure (measured 2026-12-12; the finding doc that reported it
-# is deleted with this fix). The character class is deliberately narrow — no
-# spaces, no shell metacharacters — because a wider one starts matching prose
-# that merely mentions the directory.
-REF = re.compile(r'bugs/((?:hard/|consolidated/)?[A-Za-z0-9_][A-Za-z0-9_./+:-]*'
+# one `consolidated/`). The character class is deliberately narrow — no spaces,
+# no shell metacharacters — because a wider one starts matching prose that
+# merely mentions the directory.
+REF = re.compile(r'bugs/((?:hard/|consolidated/)?[A-Za-z0-9_][A-Za-z0-9_./+-]*'
                  r'\.md)')
 SUFFIXES = ('.md', '.py')
 
@@ -194,11 +189,7 @@ def candidates():
                             capture_output=True, text=True, timeout=60,
                             errors='replace')
         if ls.returncode == 0 and ls.stdout:
-            # `set`: an UNMERGED path (a conflict resolved but not yet
-            # `git add`ed) is listed once per index stage, and a file is one
-            # citer however the index describes it — see the regression test
-            # `UnmergedPathIsCandidateOnce`.
-            names = {n for n in ls.stdout.split('\0') if n.endswith(SUFFIXES)}
+            names = [n for n in ls.stdout.split('\0') if n.endswith(SUFFIXES)]
             return [n.replace(os.sep, '/') for n in sorted(names)
                     if n.replace(os.sep, '/') != SELF_PATH
                     and n.replace(os.sep, '/') not in FIXTURE_EXEMPTS

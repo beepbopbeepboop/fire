@@ -100,6 +100,7 @@ renders 32 bits (`FORMAL printf d renders 32 bits`), which is why every
 number below is read through `%lld`, and a float operand read through `%f` on
 x86-64 (`test_formal_math.py`'s `consts` group measures that one).
 """
+import ast
 import argparse
 import os
 import subprocess
@@ -113,7 +114,7 @@ FIRE = os.path.join(HERE, "fire.py")
 # A RUN is bounded by CPU time (`run_captured` -> `exec_budget.run_program`), not
 # by a wall clock (`bugs/hard/GATE_run_wall_budget_still_load_reachable.md`). A
 # COMPILE keeps its wall budget, `BUILD_TIMEOUT`.
-from exec_budget import run_captured, wall_run_lines  # noqa: E402
+from exec_budget import run_captured, wall_timeout_lines  # noqa: E402
 
 BUILD_TIMEOUT = 300
 BACKENDS = ("arm64", "x86_64")
@@ -148,9 +149,10 @@ def _wall_run_lines():
 
     Regression pin for `bugs/hard/GATE_run_wall_budget_still_load_reachable.md`: every
     run goes through `run_captured`, so this must stay empty. The shared walk is
-    `exec_budget.wall_run_lines`.
+    `exec_budget.wall_timeout_lines`.
     """
-    return wall_run_lines(__file__)
+    with open(os.path.abspath(__file__)) as f:
+        return wall_timeout_lines(ast.parse(f.read()))
 
 
 # ── the corpus ───────────────────────────────────────────────────────────────

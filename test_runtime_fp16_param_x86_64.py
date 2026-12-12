@@ -35,8 +35,6 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-from exec_budget import COMPILE_TIMEOUT_S  # noqa: E402
-
 RUNTIME_C = os.path.join(HERE, "runtime", "fire_runtime.c")
 RUNTIME_DIR = os.path.join(HERE, "runtime")
 
@@ -55,8 +53,7 @@ _SUPPORTED = sys.platform == "darwin" and _CLANG is not None
 
 def _clang_x86_64(args, **kw):
     return subprocess.run([_CLANG, "-arch", "x86_64", *args],
-                          capture_output=True, text=True,
-                          timeout=COMPILE_TIMEOUT_S, **kw)
+                          capture_output=True, text=True, timeout=600, **kw)
 
 
 @unittest.skipUnless(_SUPPORTED, "needs darwin clang (see module docstring)")

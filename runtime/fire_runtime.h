@@ -871,7 +871,6 @@ char   *mojo_repr_word(int64_t v);       /* repr() of a word of unknown kind (st
 int64_t mojo_re_m_start(int64_t m, int64_t g);
 int64_t mojo_re_m_end(int64_t m, int64_t g);
 int64_t mojo_re_getattr(int64_t obj, char *name);
-int     mojo_re_getattr_ex(int64_t obj, char *name, int64_t *out);  /* 1 = answered (value may be 0) */
 int64_t mojo_listiter_new(MojoList *l);   /* iter(<list>) that escapes into a call: a {list, position} iterator word */
 int     mojo_is_listiter(int64_t v);
 int64_t mojo_next_word(int64_t w, int has_default, int64_t dflt);   /* next(x[, d]) on a word: a noted generator handle */
@@ -1910,13 +1909,6 @@ int     mojo_isinstance_type(int64_t w);
 int     mojo_is_classword(int64_t w);
 int     mojo_issubclass_rtclass(int64_t a, int64_t b);
 int64_t mojo_type_of(int64_t w);
-/* The builtin type HANDLE for a builtin kind name ("int", "str", "list",
- * "tuple", "dict", "set", "bytes", "float", "bool", "NoneType", "type"),
- * 0 when there is no such kind. The word `type(x)` answers for a word of
- * builtin kind (see `mojo_type_of`); the codegen asks for a kind it knows
- * statically. A handle prints as CPython's `<class 'NAME'>` and compares
- * by identity -- one handle per kind. */
-int64_t mojo_builtin_type_handle(char *name);
 int64_t mojo_classobj_tag(int64_t w);
 void    mojo_classobj_setattr(int64_t cls, char *name, int64_t word);
 void    mojo_type_fill_from_dict(int64_t cls, MojoDict *ns);

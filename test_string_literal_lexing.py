@@ -77,6 +77,7 @@ decision rather than an accident.
 
 Run:  python3 test_string_literal_lexing.py [-v]
 """
+import ast
 import os
 import platform
 import subprocess
@@ -91,7 +92,7 @@ import fire_compiler as F  # noqa: E402
 # A RUN is bounded by CPU time, not a wall clock, so a loaded gate cannot fail
 # it as a compiler bug: see `exec_budget.py`'s section "the RUN bound that load
 # cannot reach" and `bugs/hard/GATE_run_wall_budget_still_load_reachable.md`.
-from exec_budget import run_captured, wall_run_lines  # noqa: E402
+from exec_budget import run_captured, wall_timeout_lines  # noqa: E402
 
 FIRE = os.path.join(HERE, "fire.py")
 BUILD_TIMEOUT = 180
@@ -929,7 +930,8 @@ def check_every_run_is_cpu_bounded(verbose):
     clock a loaded gate reads as a compile bug. The shared AST walk over this
     file must find no wall `timeout=` on a call (the build budget is exempt).
     """
-    wall = wall_run_lines(__file__)
+    with open(os.path.abspath(__file__)) as f:
+        wall = wall_timeout_lines(ast.parse(f.read()))
     if wall:
         return False, (f"wall-clock timeout= on a run at line(s) {wall}; a run "
                        f"must go through exec_budget.run_captured (CPU-bounded)")

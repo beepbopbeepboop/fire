@@ -395,27 +395,12 @@ def _callsite_container_ctype(gen, func_name, pname):
     `param_binding_ctype` (the reconcile pass). Unanimity is the contract's
     job, not this function's: disagreeing call sites are recorded as `''`,
     which is not a container kind and so answers `None` here.
-
-    Membership, then indexing -- never `.get(...)` and a `None` test. `_pct`
-    is a LOCAL built by `getattr(...) or {}`, so the compile has no recorded
-    value type for it, and the two paths do not agree on what a one-arg
-    `.get()` miss IS: an inferred container domain misses to that type's
-    absent value (a NULL `MojoList *`), an unknown domain misses to the
-    shared None box. `_xcf is None` then answers False for the box and the
-    next statement calls `.get` ON the box. "Is the key present, then index"
-    is the one spelling whose answer is the same on both paths -- the rule
-    `_inferred_param_entry` above and `_gmh_resolve_param_containers` in
-    module_gen already follow.
     """
-    _pct: dict = getattr(gen, '_param_container_types', None) or {}
-    _fn_key: str = _as_str(func_name)
-    if _fn_key not in _pct:
+    _pct = getattr(gen, '_param_container_types', None) or {}
+    _xcf = _pct.get(func_name)
+    if _xcf is None:
         return None
-    _xcf: dict = _as_dict(_pct[_fn_key])
-    _p_key: str = _as_str(pname)
-    if _p_key not in _xcf:
-        return None
-    _xc = _xcf[_p_key]
+    _xc = _xcf.get(pname)
     if (gimple_ctypes.TypeLattice.is_set(_xc) or gimple_ctypes.TypeLattice.is_dict(_xc) or gimple_ctypes.TypeLattice.is_list(_xc)):
         return _xc
     return None
@@ -3894,7 +3879,7 @@ def _selfhost_extracted_fn_index() -> dict:
     # at `mojo/middle/funcs_shared.py:1654`, which is the only error in it.
     import gimple_codegen
     _sd = gimple_codegen._SELFHOST_DIR
-    _files = sorted(gimple_codegen._selfhost_impl_py_files(_sd))
+    _files: list[str] = sorted(gimple_codegen._selfhost_impl_py_files(_sd))
     _key = 'fnidx#' + _selfhost_files_key(_files)
     _hit = _SELFHOST_EXTRA_FIELD_CACHE.get(_key)
     if _hit is not None:
@@ -3975,10 +3960,10 @@ def _selfhost_parsed_source(_f: str) -> list:
     return _entry
 
 
-def _selfhost_files_key(_files: list) -> str:
+def _selfhost_files_key(_files: list[str]) -> str:
     """Content-hashable fingerprint of a source-file list: every path with
     its mtime, as ONE string (see the tuple-key note above)."""
-    _parts: list = []
+    _parts: list[str] = []
     for _f in _files:
         _parts.append(_f + '@' + str(os.path.getmtime(_f)))
     return '\n'.join(_parts)

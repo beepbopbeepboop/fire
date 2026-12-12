@@ -59,7 +59,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from build_config import find_gcc
-from exec_budget import COMPILE_TIMEOUT_S, run_captured, wall_run_lines
+from exec_budget import COMPILE_TIMEOUT_S, run_captured, wall_timeout_lines
 
 RUNTIME_DIR = os.path.join(HERE, 'runtime')
 RUNTIME_C = os.path.join(RUNTIME_DIR, 'fire_runtime.c')
@@ -189,9 +189,11 @@ def test_every_run_is_cpu_bounded():
     No child run in this file may carry a wall `timeout=`: every run goes
     through `run_captured` and is bounded by CPU time. Compiles keep their
     compile budget (`COMPILE_TIMEOUT_S`). The AST walk is shared with the other
-    pins (`exec_budget.wall_run_lines`).
+    pins (`exec_budget.wall_timeout_lines`).
     """
-    wall = wall_run_lines(__file__)
+    import ast
+    with open(os.path.abspath(__file__)) as f:
+        wall = wall_timeout_lines(ast.parse(f.read()))
     assert not wall, f'wall timeout= at line(s) {wall}; route the run through run_captured'
 
 

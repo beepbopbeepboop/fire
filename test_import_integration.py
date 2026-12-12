@@ -18,7 +18,7 @@ from fire_compiler import py_tokenize, Parser
 import ast_rewriter
 from build_config import find_gcc
 from exec_budget import COMPILE_TIMEOUT_S, LINK_TIMEOUT_S, run_captured
-from exec_budget import wall_run_lines
+from exec_budget import wall_timeout_lines
 
 def compile_and_link(main_src: str, helper_srcs: dict) -> str:
     """Compile Mojo code with imports and link against helper modules.
@@ -168,10 +168,12 @@ def test_every_run_is_cpu_bounded():
     that executes in milliseconds was reported as a timeout under the gate's
     load (bugs/hard/GATE_run_wall_budget_still_load_reachable.md). Runs go
     through `exec_budget.run_captured`, bounded by CPU time; compiles and links
-    keep their wall budgets. The AST walk is `exec_budget.wall_run_lines`,
+    keep their wall budgets. The AST walk is `exec_budget.wall_timeout_lines`,
     shared with the other suites' pins, so it cannot drift from the call sites.
     """
-    wall = wall_run_lines(__file__)
+    import ast
+    with open(os.path.abspath(__file__)) as f:
+        wall = wall_timeout_lines(ast.parse(f.read()))
     if wall:
         print(f"✗ wall-clock timeout= on a run at line(s) {wall}; route it "
               f"through run_captured")

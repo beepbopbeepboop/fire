@@ -52,7 +52,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from build_config import find_gcc                       # noqa: E402
-from exec_budget import run_captured, wall_run_lines  # noqa: E402
+from exec_budget import run_captured, wall_timeout_lines  # noqa: E402
 from gimple_codegen import compile_to_gimple            # noqa: E402
 
 RUNTIME = os.path.join(HERE, 'runtime')
@@ -227,10 +227,12 @@ def test_every_run_is_cpu_bounded():
     load (bugs/hard/GATE_run_wall_budget_still_load_reachable.md). The built
     programs are RUN through `exec_budget.run_captured`, bounded by CPU time;
     the `gcc -fgimple` compile keeps its wall budget. The AST walk is
-    `exec_budget.wall_run_lines`, shared with the other suites' pins, so it
+    `exec_budget.wall_timeout_lines`, shared with the other suites' pins, so it
     cannot drift from the call sites.
     """
-    wall = wall_run_lines(__file__)
+    import ast
+    with open(os.path.abspath(__file__)) as f:
+        wall = wall_timeout_lines(ast.parse(f.read()))
     if wall:
         print(f'FAIL every_run_is_cpu_bounded: wall timeout= at line(s) {wall}; '
               f'route the run through run_captured')
