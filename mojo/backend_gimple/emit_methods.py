@@ -5760,7 +5760,7 @@ def _lower_variadic_consume_elements(gen, node):
     _ci = _ci_by_func.get(_fname) if _ci_by_func else None
     if _ci is None:
         return None
-    if _as_str(gen._quick_type(node.func.obj)) != 'MojoList *':
+    if not gimple_ctypes.TypeLattice.is_list(_as_str(gen._quick_type(node.func.obj))):
         return None
     _lifted = _as_str(_ci.lifted_name)
     _params = gen.func_param_types.get(_lifted, [])
@@ -5778,7 +5778,7 @@ def _lower_variadic_consume_elements(gen, node):
     _suf = gimple_ctypes.TypeLattice.list_suffix(_elt_t)
     if _suf == 'str':
         _raw_t = 'char *'
-    elif _suf == 'double':
+    elif gimple_ctypes.TypeLattice.is_double(_suf):
         _raw_t = 'double'
     else:
         _raw_t = 'int64_t'
