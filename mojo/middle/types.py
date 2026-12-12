@@ -3277,13 +3277,18 @@ def _c_escape(s: str) -> str:
             # 0x1b, not 0x01 followed by `b`. So the two-digit form is
             # re-spelled as a three-digit octal escape, which C stops after
             # by definition.
+            #
+            # The value is a CODE POINT (U+00HH), not a byte: CPython stores
+            # `"\xe9"` as the two UTF-8 bytes `c3 a9`, and C would store the
+            # single raw byte 0xE9 for it. So the code point is UTF-8 encoded
+            # and each byte goes out as an octal escape, which is what keeps
+            # `"\xc0\x80"` (U+00C0 U+0080, four bytes) distinct from the NUL
+            # spelling `C0 80` above.
             if (i + 3 < n and s[i + 2] in '0123456789abcdefABCDEF'
                     and s[i + 3] in '0123456789abcdefABCDEF'):
                 _xv = int(s[i + 2:i + 4], 16)
-                out.append('\\')
-                out.append(str(_xv // 64))
-                out.append(str((_xv // 8) % 8))
-                out.append(str(_xv % 8))
+                for _b in chr(_xv).encode('utf-8'):
+                    out.append('\\%03o' % _b)
                 i += 4
                 continue
             if i + 2 < n and s[i + 2] in '0123456789abcdefABCDEF':
