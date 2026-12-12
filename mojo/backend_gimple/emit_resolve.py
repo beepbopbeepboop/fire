@@ -6229,8 +6229,9 @@ def _compr_cstr_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
     for the real-world impact this had (fire_compiler.py's own
     `any(c in (...) for c in prefix)` silently evaluating empty/False
     for every self-hosted-compiled program). Mirrors _compr_str_loop's
-    identical index-loop shape, just over mojo_strlen/_mojo_at_char
-    instead of mojo_str_len/mojo_str_char_at."""
+    identical index-loop shape, codepoint-indexed throughout: the bound
+    and the element must count the same unit, or a multi-byte character
+    yields a phantom element and splits into its bytes."""
     _iv = _as_str(it_val)   # see _compr_list_loop
     # A comprehension over a str yields 1-char STRINGS, same rule as
     # _gen_for_cstr (see its comment for why `char` was wrong and what it
@@ -6240,12 +6241,15 @@ def _compr_cstr_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
     # CODES, and `sorted(set("hello world"))` came back as
     # [32, 100, 101, ...] instead of [' ', 'd', 'e', ...].
     saved_target = ginf._compr_bind_target(gen, _as_str(gen0.target), 'char *')
-    len64 = gen._rt_call('int64_t', 'mojo_strlen', [_iv])
+    # Bound and index are both CODEPOINTS (see _gen_for_cstr): a byte bound
+    # with a byte index is what made `[c for c in "a\x00é"]` split the NUL
+    # pair and the `é` into their bytes.
+    len64 = gen._rt_call('int64_t', 'mojo_str_codepoint_len', [_iv])
     idx64 = gen._new_val('int64_t', '(int64_t)0')
     bb_cond = gen._new_bb(); bb_body = gen._new_bb()
     bb_post = gen._new_bb(); bb_after = gen._new_bb()
     gen._loop_head(idx64, len64, bb_cond, bb_body, bb_post, bb_after, False)
-    # `mojo_char_at_str`, for _gen_for_cstr's reason in full: gimple rejects a
+    # `mojo_char_at_str_cp`, for _gen_for_cstr's reason in full: gimple rejects a
     # `char` argument ("invalid argument to gimple call"), so the slice stood
     # in for `mojo_char_to_str` and allocated a two-byte buffer per character
     # of every character comprehension. It reaches the same shared immortal table
@@ -6256,7 +6260,7 @@ def _compr_cstr_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
     # runtime and never through `_mojo_at_char`, so requesting that one emits a
     # `static` definition with no call site (master's note beside
     # `_gen_for_cstr` says the same).
-    gen._rt_into(gen._cname(gen0.target), 'mojo_char_at_str', [_iv, idx64])
+    gen._rt_into(gen._cname(gen0.target), 'mojo_char_at_str_cp', [_iv, idx64])
     gen._gen_compr_append(node, gen0, res, res_type, bb_post)
     gen._loop_tail(idx64, bb_cond, bb_post, bb_after, False)
     ginf._restore_binding(gen, _as_str(gen0.target), saved_target)
