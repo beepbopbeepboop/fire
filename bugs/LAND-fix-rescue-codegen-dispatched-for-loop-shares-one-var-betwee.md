@@ -1,9 +1,9 @@
-# Land: should finished branch bug-mid-gir-selfhost-worklist-part2-part-4 land?
+# Land: should finished branch fix-rescue-codegen-dispatched-for-loop-shares-one-var-betwee land?
 
-**Branch:** `work/bug-mid-gir-selfhost-worklist-part2-part-4` (task `bug-mid-gir-selfhost-worklist-part2-part-4`; its tip is also saved as `refs/archive/work/bug-mid-gir-selfhost-worklist-part2-part-4`, so dropping it loses nothing).
-**Age:** last commit 2026-12-11, first unlanded commit 2026-12-10; 9 commit(s) ahead of master, 900 behind it; task started 2026-12-11 16:31:28
-**Original work:** An earlier attempt left 9 commit(s) on branch work/bug-mid-gir-selfhost-worklist-part2-part, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. Fix the bug in bugs/m
-**Original claims:** bug:GIR_selfhost_worklist-part2-part4
+**Branch:** `work/fix-rescue-codegen-dispatched-for-loop-shares-one-var-betwee` (task `fix-rescue-codegen-dispatched-for-loop-shares-one-var-betwee`; its tip is also saved as `refs/archive/work/fix-rescue-codegen-dispatched-for-loop-shares-one-var-betwee`, so dropping it loses nothing).
+**Age:** last commit 2026-11-15, first unlanded commit 2026-11-01; 7 commit(s) ahead of master, 8585 behind it; task started 2026-12-11 16:16:39
+**Original work:** You are RESCUING work a dead attempt left behind: branch work/fix-merge-bug-codegen-dispatched-for-loop-shares-o-7934 carries 7 commit(s) master does not (its worktree was /Users/mrs/net/chatgpt/claud
+**Original claims:** bug:CODEGEN_dispatched_for_loop_shares_one_var_between_dict_and_list_arms
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,5 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-11 17:29:40: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-10; 9 commit(s) ahead of master, 900 behind it; task started 2026-12-11 16:31:28)
-  Branch: work/bug-mid-gir-selfhost-worklist-part2-part-4
-  Conflicting files: mojo/backend_gimple/emit_calls.py, test_gir_selfhost_worklist_part2_part4.py
+- 2026-12-11 16:17:12: worker says nothing, not DONE, and no bug doc is left to continue it on (last commit 2026-11-15, first unlanded commit 2026-11-01; 7 commit(s) ahead of master, 8585 behind it; task started 2026-12-11 16:16:39)
+  Branch: work/fix-rescue-codegen-dispatched-for-loop-shares-one-var-betwee

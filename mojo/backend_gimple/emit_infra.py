@@ -13924,11 +13924,7 @@ def _gen_print(gen, args: list, kwargs: list = None):
             # same allocation) the generic path produces.
             rv = gen._call_expr('char *', 'mojo_repr_boxed', [('int64_t', aval)])
             gen._rt_void(print_fn, [f"{rv}"])
-        elif gimple_ctypes.TypeLattice.is_float(atype):
-            # The whole float class (`__fp16`, `__bf16`, `float`, `double`),
-            # not a hand-listed subset: `__bf16` (the scalar-erased
-            # `SIMD[bfloat16, N]` lane) was missing from the enumeration and
-            # fell through to the integer formatter, printing its bits.
+        elif (gimple_ctypes.TypeLattice.is_fp16(atype) or gimple_ctypes.TypeLattice.is_double(atype) or gimple_ctypes.TypeLattice.is_c_float(atype)):
             dv = aval if gimple_ctypes.TypeLattice.is_double(atype) else gen._cast('double', f"{aval}")
             rv = gen._call_expr('char *', 'mojo_repr_float', [('double', dv)])
             gen._rt_void(print_fn, [f"{rv}"])

@@ -1,9 +1,9 @@
-# Land: should finished branch bug-mid-land-formal-builtin-refusal-word-6 land?
+# Land: should finished branch fix-proof-bug-gir-selfhost-worklist-part2-part3-pa land?
 
-**Branch:** `work/bug-mid-land-formal-builtin-refusal-word-6` (task `bug-mid-land-formal-builtin-refusal-word-6`; its tip is also saved as `refs/archive/work/bug-mid-land-formal-builtin-refusal-word-6`, so dropping it loses nothing).
-**Age:** last commit 2026-12-11, first unlanded commit 2026-12-10; 8 commit(s) ahead of master, 920 behind it; task started 2026-12-11 17:55:12
-**Original work:** An earlier attempt left 7 commit(s) on branch work/bug-mid-land-formal-builtin-refusal-word-7, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. That branch deleted
-**Original claims:** bug:LAND-formal-builtin-refusal-wording-5
+**Branch:** `work/fix-proof-bug-gir-selfhost-worklist-part2-part3-pa` (task `fix-proof-bug-gir-selfhost-worklist-part2-part3-pa`; its tip is also saved as `refs/archive/work/fix-proof-bug-gir-selfhost-worklist-part2-part3-pa`, so dropping it loses nothing).
+**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 2 commit(s) ahead of master, 100 behind it; task started 2026-12-11 16:02:33
+**Original work:** Branch work/bug-gir-selfhost-worklist-part2-part3-pa (a finished worker branch; original task: Fix the bug in bugs/GIR_selfhost_worklist-part2-part3-part2.md at its ROOT CAUSE. Read the doc's Status/n
+**Original claims:** bug:GIR_selfhost_worklist-part2-part3-part2
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-11 18:11:42: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-10; 8 commit(s) ahead of master, 920 behind it; task started 2026-12-11 17:55:12)
-  Branch: work/bug-mid-land-formal-builtin-refusal-word-6
-  Conflicting files: bugs/GIR_selfhost_worklist-part7-part2-part2.md, bugs/hard/FORMAL_elf_runtime_not_built-part4-part2-part2.md, bugs/mid/GIR_selfhost_worklist-part4-part3-part3.md, test_simd_narrow_float_floor_build.py, tools/pydiff_ok.txt
+- 2026-12-11 16:33:39: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 2 commit(s) ahead of master, 100 behind it; task started 2026-12-11 16:02:33)
+  Branch: work/fix-proof-bug-gir-selfhost-worklist-part2-part3-pa
+  Conflicting files: see `git merge master`

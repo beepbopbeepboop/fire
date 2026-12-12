@@ -2091,6 +2091,7 @@ void        mojo_dict_del_item(MojoDict *d, char *key);
 void        mojo_dict_del_item_bytes(MojoDict *d, MojoBytes *key);
 MojoDict   *mojo_dict_copy(MojoDict *d);
 MojoDict   *mojo_dict_union(MojoDict *a, MojoDict *b);  /* a | b */
+MojoDict   *mojo_dict_union_spread(MojoDict *a, MojoDict *b);  /* f(**a, **b) fold: a repeated key raises */
 /* Store every (key, value) pair of `pairs` into an EXISTING dict — `d.update([(k,
  * v), ...])`. Each pair's key domain and value kind come from the pair's own
  * kinds row, so an int/bytes/None key and a str/double/bool/None value land in

@@ -5,11 +5,20 @@ Six call shapes that pass a `**` spread are bound by parameter NAME in
 to `lower_call_args` and its `_kwp` read when that binder declines. Each program
 below must print what CPython prints.
 
-Two halves:
+Three halves:
 
 1. Reference (runs here, no binary needed): `python3 fire.py run` on each program
    must equal `python3` on the same file, stdout and exit code.
-2. Self-hosted (needs the binary): `SELFHOST_OUT=<dir>` must hold `mojo_selfhost`,
+2. Compiler (runs here, no binary needed): `python3 fire.py build` + running the
+   executable must equal `python3` on the same file, stdout and exit code. The
+   doc's six shapes are pinned here, plus the WIDER family the 2026-12-11
+   binder fix repaired: several `**` spreads (merged, not passed as positionals),
+   star-slot callees (`**kwargs` / `*args`), surplus positionals beside a spread
+   (CPython's TypeError), and non-mapping spread operands (CPython's TypeError,
+   not a segfault). Shapes whose CPython answer needs a fix that landed on
+   master AFTER this branch point (the missing-required / unexpected-keyword
+   raises) are deliberately NOT here -- the doc's Status names them.
+3. Self-hosted (needs the binary): `SELFHOST_OUT=<dir>` must hold `mojo_selfhost`,
    built by `python3 tools/selfhost_probe.py build <dir>`. Every program is probed
    with `tools/selfhost_probe.py probe`, and each must report rc=0 and `identical`
    against the reference's `--dump-full` output. The probe has no `OK` verdict; that
@@ -75,6 +84,223 @@ PROGRAMS = {
     ),
 }
 
+# The wider family the 2026-12-11 binder fix repaired, each shape one defect
+# class (measured BEFORE the fix, the compiled engine printed a heap pointer,
+# a wrong arity, or segfaulted where CPython prints a value or raises).
+FAMILY_PROGRAMS = {
+    # Several `**` spreads: CPython merges them left to right; the binder used
+    # to decline and the positional path passed each dict AS an argument.
+    'two_spreads_merge': (
+        'def add3(a, b, c):\n'
+        '    return a + b + c\n'
+        '\n'
+        'print(add3(**{"a": 1, "b": 2}, **{"c": 3}))\n'
+    ),
+    'three_spreads_merge': (
+        'def add3(a, b, c):\n'
+        '    return a + b + c\n'
+        '\n'
+        'print(add3(**{"a": 1}, **{"b": 2}, **{"c": 3}))\n'
+    ),
+    # A literal `*` beside TWO spreads: the fallback packing used to die at
+    # run time ("object is not iterable" in mojo_args_extend_word).
+    'star_literal_two_spreads': (
+        'def add3(a, b, c):\n'
+        '    return a + b + c\n'
+        '\n'
+        'print(add3(*[1], **{"b": 2}, **{"c": 3}))\n'
+    ),
+    # Two spreads do not mutate the caller's dicts.
+    'two_spreads_no_mutation': (
+        'def add3(a, b, c):\n'
+        '    return a + b + c\n'
+        '\n'
+        'd1 = {"a": 1}\n'
+        'd2 = {"b": 2, "c": 3}\n'
+        'print(add3(**d1, **d2))\n'
+        'print(len(d1), len(d2))\n'
+    ),
+    # A `**kwargs` callee fed by the spread ALONE: the binder's name/slot
+    # guard used to decline every **kwargs callee (param_names strips the
+    # `**` spelling), so `a` took the null default and the dict went to kw.
+    'kwargs_callee_spread_only': (
+        'def g(a, **kw):\n'
+        '    return str(a) + "|" + str(len(kw))\n'
+        '\n'
+        'print(g(**{"a": 1, "b": 2}))\n'
+    ),
+    # The same callee with a positional beside the spread.
+    'kwargs_callee_positional_and_spread': (
+        'def g(a, **kw):\n'
+        '    return str(a) + "|" + str(len(kw))\n'
+        '\n'
+        'print(g(1, **{"b": 2}))\n'
+    ),
+    # A `*args`-only callee: the spread fills the fixed parameter and the
+    # pack stays EMPTY (the null default used to reach len(xs) as a zero
+    # word; before the fix the output was the dict's heap pointer).
+    'vararg_only_callee_spread': (
+        'def f(a, *xs):\n'
+        '    return str(a) + "|" + str(len(xs))\n'
+        '\n'
+        'print(f(**{"a": 1}))\n'
+    ),
+    # A default before the pack survives the spread binding.
+    'default_before_vararg': (
+        'def f(a, b=2, *xs):\n'
+        '    return str(a) + "|" + str(b) + "|" + str(len(xs))\n'
+        '\n'
+        'print(f(**{"a": 1}))\n'
+    ),
+    # A keyword-only parameter fed by the spread.
+    'kwonly_from_spread': (
+        'def f(a, *, b=2):\n'
+        '    return a + b\n'
+        '\n'
+        'print(f(1, **{"b": 9}))\n'
+    ),
+    # Surplus positionals beside a `**` spread: CPython's TypeError (the
+    # binder declined and the positional path dropped the surplus silently).
+    'surplus_positional_spread_raises': (
+        'def add3(a, b, c):\n'
+        '    return a + b + c\n'
+        '\n'
+        'try:\n'
+        '    print(add3(1, 2, 3, 4, **{"c": 4}))\n'
+        'except TypeError:\n'
+        '    print("TypeError")\n'
+    ),
+    'surplus_positional_kwargs_callee_raises': (
+        'def g(a, **kw):\n'
+        '    return str(a)\n'
+        '\n'
+        'try:\n'
+        '    print(g(1, 2, **{"b": 3}))\n'
+        'except TypeError:\n'
+        '    print("TypeError")\n'
+    ),
+    # A non-mapping spread operand: CPython's TypeError. The bare cast used
+    # to hand the dict readers a list's bits -- a segfault (rc=139), measured
+    # for `**[1, 2]`, `**5` and a list variable alike.
+    'spread_list_operand_raises': (
+        'def add3(a, b, c):\n'
+        '    return a + b + c\n'
+        '\n'
+        'try:\n'
+        '    print(add3(**[1, 2]))\n'
+        'except TypeError:\n'
+        '    print("TypeError")\n'
+    ),
+    'spread_int_operand_raises': (
+        'def add3(a, b, c):\n'
+        '    return a + b + c\n'
+        '\n'
+        'try:\n'
+        '    print(add3(**5))\n'
+        'except TypeError:\n'
+        '    print("TypeError")\n'
+    ),
+    'spread_list_var_operand_raises': (
+        'def add3(a, b, c):\n'
+        '    return a + b + c\n'
+        '\n'
+        'xs = [1, 2]\n'
+        'try:\n'
+        '    print(add3(**xs))\n'
+        'except TypeError:\n'
+        '    print("TypeError")\n'
+    ),
+    # The caller's dict survives the spread (the binder pops from a COPY).
+    'spread_dict_reused': (
+        'def add3(a, b, c):\n'
+        '    return a + b + c\n'
+        '\n'
+        'kwargs = {"a": 1, "b": 2, "c": 3}\n'
+        'print(add3(**kwargs))\n'
+        'print(add3(**kwargs))\n'
+        'print(len(kwargs))\n'
+    ),
+    # An explicit keyword beside the spread binds by name first.
+    'explicit_kw_beside_spread': (
+        'def add3(a, b, c):\n'
+        '    return a + b + c\n'
+        '\n'
+        'print(add3(a=1, **{"b": 2, "c": 3}))\n'
+    ),
+    # A `*args` callee with a keyword-only parameter and NO `**kwargs`: the
+    # collapsed signature. The spread dict used to ride into the keyword-only
+    # slot as a positional (a heap pointer printed for `b`, CPython prints 3);
+    # the trailing packer now takes the value from the spread (and the default
+    # when the key is absent), with the pack still holding the positionals.
+    'collapsed_trailing_kwonly_spread': (
+        'def f(a, *xs, b=5):\n'
+        '    return str(a) + "|" + str(len(xs)) + "|" + str(b)\n'
+        '\n'
+        'print(f(1, 2, **{"b": 3}))\n'
+        'print(f(1, **{"b": 3}))\n'
+        'print(f(1, **{}))\n'
+        'print(f(1, 2, 7))\n'
+    ),
+    # The same collapsed shape as a BARE statement call (the statement-level
+    # twin of the expression packer, `_gen_stmt_ExprStmt`).
+    'collapsed_trailing_kwonly_spread_stmt': (
+        'def h(a, *xs, b=5):\n'
+        '    print(a, len(xs), b)\n'
+        '\n'
+        'h(1, 2, **{"b": 3})\n'
+        'h(1, **{})\n'
+    ),
+    'collapsed_trailing_str_kwonly_spread': (
+        'def g(a, *xs, sep="-"):\n'
+        '    return str(a) + sep + str(len(xs))\n'
+        '\n'
+        'print(g(1, 2, **{"sep": "+"}))\n'
+        'print(g(1, **{}))\n'
+    ),
+    # A key repeated ACROSS two `**` spreads is CPython's TypeError ("got
+    # multiple values for keyword argument 'b'"). The merge used to keep the
+    # last value silently (`add3` printed 8 where CPython raises); the
+    # non-colliding call beside it pins that the merge itself still binds.
+    'duplicate_key_across_spreads': (
+        'def add3(a, b, c):\n'
+        '    return a + b + c\n'
+        '\n'
+        'try:\n'
+        '    print(add3(**{"a": 1, "b": 2}, **{"b": 3, "c": 4}))\n'
+        'except TypeError:\n'
+        '    print("dup")\n'
+        'print(add3(**{"a": 1}, **{"b": 2, "c": 3}))\n'
+    ),
+    # A generator with BOTH a `*args` pack and a `**kw` dict, started with a
+    # positional that overflows into the pack plus a spread. The binder already
+    # builds the pack and the dict into the start call's argument list; the
+    # generator-start arm used to pack the star slot a SECOND time, so the start
+    # call reached `__mgco_gen_start` with two arguments where it takes three.
+    # Annotated parameters and the loop inside `main()`: an untyped generator
+    # parameter, or a module-level spread call, leaves the yield-type scan unable
+    # to type the call site and the module declines (a separate limitation).
+    'generator_star_and_kw_spread': (
+        'def gen(n: Int, *xs: Int, **kw: Int) -> Int:\n'
+        '    yield n\n'
+        '    for x in xs:\n'
+        '        yield x\n'
+        '    yield len(kw)\n'
+        '\n'
+        'def main():\n'
+        '    for v in gen(2, 3, **{"a": 1}):\n'
+        '        print(v)\n'
+        '\n'
+        'main()\n'
+    ),
+    # str values through the spread (the char* pop accessor).
+    'spread_str_values': (
+        'def label(name, sep, tail):\n'
+        '    return name + sep + tail\n'
+        '\n'
+        'print(label(**{"name": "n", "sep": "-", "tail": "!"}))\n'
+    ),
+}
+
 
 def reference_half(scratch: str) -> list:
     """Return a list of failure messages; empty when every shape matches CPython."""
@@ -87,10 +313,37 @@ def reference_half(scratch: str) -> list:
         ref = subprocess.run([sys.executable, fire, 'run', path],
                              cwd=scratch, capture_output=True, text=True)
         py = subprocess.run([sys.executable, path],
-                            cwd=scratch, capture_output=True, text=True)
+                             cwd=scratch, capture_output=True, text=True)
         if (ref.stdout, ref.returncode) != (py.stdout, py.returncode):
             fails.append('%s: fire.py run gave (%r, rc=%d), CPython gave (%r, rc=%d)'
                          % (name, ref.stdout, ref.returncode, py.stdout, py.returncode))
+    return fails
+
+
+def compiler_half(scratch: str) -> list:
+    """Return a list of failure messages; empty when the REFERENCE COMPILER's
+    executable matches CPython on every pinned shape (the doc's six plus the
+    family the 2026-12-11 binder fix repaired)."""
+    fails = []
+    fire = os.path.join(HERE, 'fire.py')
+    for name, src in list(PROGRAMS.items()) + list(FAMILY_PROGRAMS.items()):
+        path = os.path.join(scratch, name + '.mojo')
+        with open(path, 'w') as f:
+            f.write(src)
+        py = subprocess.run([sys.executable, path],
+                             cwd=scratch, capture_output=True, text=True)
+        exe = os.path.join(scratch, name + '.exe')
+        bld = subprocess.run([sys.executable, fire, 'build', '-o', exe, path],
+                             cwd=scratch, capture_output=True, text=True)
+        if bld.returncode != 0:
+            tail = (bld.stderr or bld.stdout).strip().splitlines()
+            fails.append('%s: fire.py build failed rc=%d: %s'
+                         % (name, bld.returncode, tail[-1] if tail else ''))
+            continue
+        run = subprocess.run([exe], cwd=scratch, capture_output=True, text=True)
+        if (run.stdout, run.returncode) != (py.stdout, py.returncode):
+            fails.append('%s: compiled gave (%r, rc=%d), CPython gave (%r, rc=%d)'
+                         % (name, run.stdout, run.returncode, py.stdout, py.returncode))
     return fails
 
 
@@ -136,6 +389,15 @@ def main() -> int:
                 print('  ' + f)
             return 1
         print('PASS: reference, %d shapes match CPython' % len(PROGRAMS))
+
+        fails = compiler_half(d)
+        if fails:
+            print('FAIL (compiler, fire.py build + run vs CPython):')
+            for f in fails:
+                print('  ' + f)
+            return 1
+        print('PASS: compiler, %d shapes match CPython'
+              % (len(PROGRAMS) + len(FAMILY_PROGRAMS)))
 
         out_dir = os.environ.get('SELFHOST_OUT', '')
         if not out_dir:

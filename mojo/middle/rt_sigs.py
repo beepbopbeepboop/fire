@@ -432,6 +432,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_dict_subscript_tagged': ['int64_t', 'MojoDict *', 'char *'],
     'mojo_dict_subscript_tagged_kw': ['int64_t', 'MojoDict *', 'int64_t'],
     'mojo_dict_union': ['MojoDict *', 'MojoDict *', 'MojoDict *'],
+    'mojo_dict_union_spread': ['MojoDict *', 'MojoDict *', 'MojoDict *'],
     'mojo_dict_update': ['void', 'MojoDict *', 'MojoDict *'],
     'mojo_dict_update_any': ['void', 'MojoDict *', 'int64_t'],
     'mojo_dict_update_pairs': ['void', 'MojoDict *', 'MojoList *'],
