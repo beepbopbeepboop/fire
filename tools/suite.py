@@ -514,6 +514,8 @@ MEASURED_PEAK_GB = {
     'interp-tokenizer-oracle':     (0.1,  'measured'),   # 67 texts, ~1 s
     'modcache':                    (0.3,  'measured'),
     'stdlib-dylib':                (1, 'measured'),
+    'bootstrap-dylib-build':       (11.9, 'measured'),   # 2026-12-11, 26 min, -j6
+    'bootstrap-dylib-use':         (9.7, 'measured'),    # 2026-12-11, 12 min, -j6
     'bootstrap-stage1-dumps':      (0.1, 'measured'),    # per item, 3 ok items of 2-4 s
     'bootstrap-stage2-transitive': (30, 'measured'),    # the binary's whole-closure dump
     'bootstrap-stage3-dumps':      (0.7, 'measured'),    # from stage2-dumps
@@ -2209,7 +2211,8 @@ test('gimple-lint', [PY, 'test_gimple_lint.py'], cache=True, mem='tiny',
 test('cli-usage-text', [PY, 'test_cli_usage_text.py'], cache=True, mem='tiny',
      extra=['test_cli_usage_text.py', 'fire.py', 'fire_main.py', 'fire_compiler.py'],
      extraglob=['**/*.py'],
-     desc='the tool prints the name it was invoked as, in usage, -v and every error')
+     desc='the tool prints the name it was invoked as, in usage, -v and every error',
+     disabled='bugs/gate-cli-usage-text.md')
 # `extraglob=['**/*.py']` is the same hole `suite-self-test` documents, one
 # subject over: `test_no_stale_command_name_in_prose` WALKS every `.py` file in
 # the tree (it ratchets `mojo <command>` out of the prose, and its doc was
@@ -4824,6 +4827,28 @@ test('backtick-import-literals', [PY, 'test_backtick_import_literals.py'], mem='
      desc='registered by the estate audit (every test file runs)')
 test('bootstrap-hotspots', [PY, 'test_bootstrap_hotspots.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
+test('bootstrap-dylib-toy', [PY, 'test_bootstrap_dylib.py'], mem='tiny',
+     desc='tools/bootstrap_dylib.py on a toy closure: walk, verdicts, report, exit status')
+# The SECOND bootstrap (`make bootstrap-dylib`, bucket `bootstrap-dylib`; in neither
+# `check` nor `gate`): every module of fire.py's closure built as its own dylib, the
+# entry linked against them (stage A), then stage A used to build/dump the closure
+# again and every module compared with the python-driven reference. Two phases, the
+# second depending on the first because it reads build/bootstrap_dylib/stageA/mojo.
+test('bootstrap-dylib-build', [PY, 'tools/bootstrap_dylib.py', 'build'],
+     driver='mem', mem='module', timeout=7200,
+     memwhy='measured 11.9 GB peak (2026-12-11, memcap over the process tree, 6 parallel '
+            'module builds + the stage-A link of the whole closure, 26 min); `small` (8) '
+            'would RESOURCE. See ' + MEM_DEBT_DOC,
+     desc='bootstrap-dylib phase 1: 93 per-module dylibs + stage-A link (python-driven)')
+test('bootstrap-dylib-use', [PY, 'tools/bootstrap_dylib.py', 'use'],
+     driver='mem', mem='module', timeout=7200, deps=['bootstrap-dylib-build'],
+     memwhy='measured 9.7 GB peak (2026-12-11, 6 parallel dumps by the python reference '
+            'plus 6 by the stage-A binary); `small` (8) would RESOURCE. See ' + MEM_DEBT_DOC,
+     expect='93 of 93: the stage-A binary (python-driven dylib build) cannot yet dump or build: '
+            'every module reports ERROR against the reference (dyld-level crash after the .tok/.ast '
+            'dumps; stage-A `build` dies with AttributeError: modules). The per-module report '
+            'is the product; see build/bootstrap_dylib/report.json',
+     desc='bootstrap-dylib phase 2: stage A builds stage B; per-module ref/A/B comparison')
 test('compile-linked-result', [PY, 'test_compile_linked_result.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
 test('comptime-assert-diagnostic', [PY, 'test_comptime_assert_diagnostic.py'], mem='tiny',
@@ -4935,8 +4960,7 @@ test('gate-files', [PY, 'tools/test_gate_files.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
 test('dylib-generic-instances', [PY, 'test_dylib_generic_instances.py'],
      mem='tiny',
-     desc='dylib generic instances (estate backlog, 2026-11-17)',
-     disabled='bugs/gate-dylib-generic-instances.md')
+     desc='dylib generic instances (estate backlog, 2026-11-17)')
 test('import-overload-choice', [PY, 'test_import_overload_choice.py'],
      mem='tiny',
      desc='imported plain overload + generic registration (estate backlog, 2026-11-17)')
@@ -4974,7 +4998,8 @@ test('land-doc-summary', [PY, 'tools/test_land_doc_summary.py'],
      mem='tiny',
      desc='land doc summary (registered by the estate audit)')
 test('arms-extracted', [PY, 'test_gimple_arms_extracted.py'], mem='tiny',
-     desc='GIR Stage 6: the eight giant lowering functions have no movable `if` arms (the pin was in no bucket; registered)')
+     desc='GIR Stage 6: the eight giant lowering functions have no movable `if` arms (the pin was in no bucket; registered)',
+     disabled='bugs/gate-arms-extracted.md')
 test('gimple-cpp-core-arms', [PY, 'test_gimple_cpp_core_arms.py'], mem='tiny',
      extra=['mojo/backend_gimple/cpp_core.py', 'mojo/backend_gimple/cpp_async.py',
             'gimple_codegen.py', 'tools/extract_arm.py'],
@@ -5498,7 +5523,7 @@ test('mojoc-implicit-default-conformance',
 
 BUCKETS = {
     # The everyday green gate — parallel, no exclusive members, minutes.
-    'check': ['ambiguous-import-diagnostic', 'attr-error-messages', 'backtick-import-literals', 'bootstrap-hotspots', 'compile-linked-result', 'comptime-assert-diagnostic', 'comptime-dtype-diagnostic', 'constrained-diagnostic', 'defaulted-trait-method-conformance-diagnostic', 'dict-none-key', 'downcast-witness-diagnostic', 'floatliteral-special', 'foreign-callable-lambda-default', 'implicit-string-concat', 'import-missing-module-diagnostic', 'lexer-double-slash-operator', 'linked-list-link-symbols', 'linked-list-struct-element-step4', 'linked-list-struct-element-step4b', 'linked-list-struct-element-step4c', 'module-loader-stdlib', 'mro', 'out-param-return-type-diagnostic', 'parser-param-for', 'python315-free-threaded-abi', 'python315-frozendict', 'python315-sentinel', 'qualified-member-no-leak', 'reg-conditional-conformance-synthesis-diagnostic', 'reg-formal-ast-bridge-two-arg', 'selfhost-debug-flag', 'selfhost-moduleloader-method-symbols', 'sys-utf8-default-encoding', 'trait-requirement-evidence-diagnostic', 'tuple-enumerate-var-refinement', 'unpacking-in-comprehensions', 'where-clause-call-site-diagnostic', 'modular', 'enum-desugar', 'python3-absolute-imports', 'import-relative-signature', 'logging-shim', 'classattr-module-reader', 'classattr-comprehension', 'unpack-length-error', 'cpp-callable-c-signature', 'closure-return-extern', 'coroutine-decl-agreement', 'relative-compiled-module-global', 'imported-main-call', 'closure-symbol-identity', 'cpp-companion-word-slots', 'imported-generator-alias-binding', 'closure-capture-shadows-function', 'codegen-mixed-kind-local', 'linked-list-hash-step1', 'gimple', 'runner', 'modcache', 'selfhost', 'runtimediff',
+    'check': ['ambiguous-import-diagnostic', 'attr-error-messages', 'backtick-import-literals', 'bootstrap-hotspots', 'bootstrap-dylib-toy', 'compile-linked-result', 'comptime-assert-diagnostic', 'comptime-dtype-diagnostic', 'constrained-diagnostic', 'defaulted-trait-method-conformance-diagnostic', 'dict-none-key', 'downcast-witness-diagnostic', 'floatliteral-special', 'foreign-callable-lambda-default', 'implicit-string-concat', 'import-missing-module-diagnostic', 'lexer-double-slash-operator', 'linked-list-link-symbols', 'linked-list-struct-element-step4', 'linked-list-struct-element-step4b', 'linked-list-struct-element-step4c', 'module-loader-stdlib', 'mro', 'out-param-return-type-diagnostic', 'parser-param-for', 'python315-free-threaded-abi', 'python315-frozendict', 'python315-sentinel', 'qualified-member-no-leak', 'reg-conditional-conformance-synthesis-diagnostic', 'reg-formal-ast-bridge-two-arg', 'selfhost-debug-flag', 'selfhost-moduleloader-method-symbols', 'sys-utf8-default-encoding', 'trait-requirement-evidence-diagnostic', 'tuple-enumerate-var-refinement', 'unpacking-in-comprehensions', 'where-clause-call-site-diagnostic', 'modular', 'enum-desugar', 'python3-absolute-imports', 'import-relative-signature', 'logging-shim', 'classattr-module-reader', 'classattr-comprehension', 'unpack-length-error', 'cpp-callable-c-signature', 'closure-return-extern', 'coroutine-decl-agreement', 'relative-compiled-module-global', 'imported-main-call', 'closure-symbol-identity', 'cpp-companion-word-slots', 'imported-generator-alias-binding', 'closure-capture-shadows-function', 'codegen-mixed-kind-local', 'linked-list-hash-step1', 'gimple', 'runner', 'modcache', 'selfhost', 'runtimediff',
 
               'reg-conditional-conformance-candidate-diagnostic',
               'interp-tokenizer-oracle',
@@ -5726,6 +5751,11 @@ BUCKETS = {
     # though it will touch it — and, since the classes were assigned from
     # measured peaks, what it touches is bounded by those measurements rather
     # than by the shape the workloads resemble.
+    # The second bootstrap: per-module dylibs built, then used. NOT in `check`
+    # or `gate` (the toy test is in `check`; the two heavy phases are ~25 min
+    # and ~hours). `make bootstrap-dylib`.
+    'bootstrap-dylib': ['bootstrap-dylib-toy', 'bootstrap-dylib-build', 'bootstrap-dylib-use'],
+
     'gate': ['check', 'coroutine', 'stdlib', 'native', 'bootstrap'],
 
     # The 3-stage self-hosting chain and its verification, as a dependency

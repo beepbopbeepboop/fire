@@ -1,9 +1,9 @@
-# Land: should finished branch bug-gir-selfhost-worklist-part2-part1-pa land?
+# Land: should finished branch bug-test-budget-regression-pin-passes-ov-2 land?
 
-**Branch:** `work/bug-gir-selfhost-worklist-part2-part1-pa` (task `bug-gir-selfhost-worklist-part2-part1-pa`; its tip is also saved as `refs/archive/work/bug-gir-selfhost-worklist-part2-part1-pa`, so dropping it loses nothing).
-**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 41 behind it; task started 2026-12-11 18:56:34
-**Original work:** Fix the bug in bugs/GIR_selfhost_worklist-part2-part1-part2.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or 
-**Original claims:** bug:GIR_selfhost_worklist-part2-part1-part2
+**Branch:** `work/bug-test-budget-regression-pin-passes-ov-2` (task `bug-test-budget-regression-pin-passes-ov-2`; its tip is also saved as `refs/archive/work/bug-test-budget-regression-pin-passes-ov-2`, so dropping it loses nothing).
+**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 2 commit(s) ahead of master, 134 behind it; task started 2026-12-11 23:03:42
+**Original work:** An earlier attempt left 1 commit(s) on branch work/bug-test-budget-regression-pin-passes-ov, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. That branch deleted t
+**Original claims:** bug:TEST_budget_regression_pin_passes_over_failures
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-11 19:49:10: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 41 behind it; task started 2026-12-11 18:56:34)
-  Branch: work/bug-gir-selfhost-worklist-part2-part1-pa
-  Conflicting files: mojo/backend_gimple/emit_calls.py
+- 2026-12-11 23:26:25: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 2 commit(s) ahead of master, 134 behind it; task started 2026-12-11 23:03:42)
+  Branch: work/bug-test-budget-regression-pin-passes-ov-2
+  Conflicting files: test_budget_regression_pin.py

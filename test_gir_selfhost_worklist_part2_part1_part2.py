@@ -17,6 +17,15 @@ reference compiler emits for the file that contains them:
 The kinds in the producer's append are `'l', 'i'` as emitted today, not `'l', 'l'` as the
 part-2 doc first guessed; the assertion pins what the compiler emits.
 
+The third test pins the companion None-sentinel site in the same file's `**dict` binder
+(`_try_lower_call_with_dict_spreads`): its `_var_slot` ("the callee's `*args` slot") must be
+the integer -1, never a None initialiser, because a compiled local erases None to the bare
+word 0 and `is None` then answers false for a box-only test, so `_i != _var_slot` read slot 0
+as the pack and dropped slot 0's missing-required check (`add3(**kwargs)` in funcs/28, measured
+on mojoc73 by the branch this pin was adapted from). Master landed that fix in evolved form
+(the layout-led `_star_slot_b` derivation feeding `_var_slot = -1`), so this test pins the
+sentinel on today's code rather than changing it.
+
 Reference-side only: no self-hosted binary. The runtime half (the kind of the word
 `mojo_word_subscript` rejects on the binary) is the integrator's, recorded in the doc.
 
@@ -49,6 +58,17 @@ PAIR_APPEND = re.compile(r"mojo_list_append_kinded \(out, _t\d+, 'l', 'i'\);")
 # The consumer's element read, and the word subscript applied to what it read.
 ELEMENT_READ = re.compile(r'(_t\d+) = mojo_list_get_untyped \(arg_pairs, _t\d+\);')
 
+# The `**dict` binder's `*args` slot (`_var_slot`) initialised to the integer -1.
+# A None initialiser is the bare word 0 in the compiled compiler, where
+# `mojo_word_is_none` (box-only) answers false, so slot 0 was read as the pack.
+VAR_SLOT_INIT = re.compile(r'(_t\d+) = -1;' + _LINE + r'_var_slot = \(int64_t\)\1;')
+VAR_SLOT_IS_NONE = re.compile(r'mojo_word_is_none \(_var_slot\)')
+# Master's `_i == _var_slot` / `_i != _var_slot` tests lower to `mojo_box_eq`
+# (the loop variable `_i` is word-typed in the emitted C), but only under the
+# `_var_slot >= 0` / `_var_slot < 0` short-circuit guard, and `mojo_box_eq`
+# answers a bare-word equality first (`if (a == b) return 1`), so the boxed
+# form is sound there; the branch's blanket `mojo_box_eq` ban is not ported.
+
 
 def producer_shape_present(c_src):
     return bool(PAIR_BUILD.search(c_src)) and bool(PAIR_APPEND.search(c_src))
@@ -77,6 +97,22 @@ class UnknownArityPairShape(unittest.TestCase):
                         'no `mojo_list_new()` pair built from (_st, _sv) in the emitted C')
         self.assertTrue(PAIR_APPEND.search(self.c_src),
                         "no `mojo_list_append_kinded(out, <pair>, 'l', 'i')` in the emitted C")
+
+    def test_dict_binder_var_slot_is_an_integer_sentinel(self):
+        """The `**dict` binder's `_var_slot` is -1, never a None local.
+
+        `_var_slot` is -1 when the callee has no `*args` slot and a slot index
+        otherwise. A None initialiser is the bare word 0 in the compiled
+        compiler, so `is None` answered false and slot 0 lost its
+        missing-required check (`add3(**kwargs)` in funcs/28). Pin the integer
+        form: the -1 initialiser present, and no `is None` test of the name in
+        the emitted C.
+        """
+        self.assertTrue(VAR_SLOT_INIT.search(self.c_src),
+                        'no `_var_slot = -1` initialiser in the emitted C')
+        self.assertFalse(VAR_SLOT_IS_NONE.search(self.c_src),
+                         '`_var_slot` is tested with `is None` in the emitted C; '
+                         'it must be an integer (-1) compared numerically')
 
     def test_consumer_reads_element_i_and_subscripts_the_word(self):
         self.assertTrue(ELEMENT_READ.search(self.c_src),

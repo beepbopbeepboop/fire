@@ -1,9 +1,9 @@
-# Land: should finished branch fix-gate-dylib-generic-instances land?
+# Land: should finished branch fix-proof-fix-gate-formal-bracketed-method-field-set land?
 
-**Branch:** `work/fix-gate-dylib-generic-instances` (task `fix-gate-dylib-generic-instances`; its tip is also saved as `refs/archive/work/fix-gate-dylib-generic-instances`, so dropping it loses nothing).
-**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 18 behind it; task started 2026-12-11 20:55:43
-**Original work:** The full gate (6ecdfabe) is red on master in job `dylib-generic-instances`. Last working commit: 02ba526ceb. First not working: 3beb235626. Read the failing output in /Users/mrs/net/chatgpt/claude/wor
-**Original claims:** gate:dylib-generic-instances
+**Branch:** `work/fix-proof-fix-gate-formal-bracketed-method-field-set` (task `fix-proof-fix-gate-formal-bracketed-method-field-set`; its tip is also saved as `refs/archive/work/fix-proof-fix-gate-formal-bracketed-method-field-set`, so dropping it loses nothing).
+**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 2 commit(s) ahead of master, 41 behind it; task started 2026-12-11 21:59:25
+**Original work:** Branch work/fix-gate-formal-bracketed-method-field-set (a finished worker branch; original task: The full gate (6ecdfabe) is red on master in job `formal-bracketed-method-field-set`. Last working comm
+**Original claims:** gate:formal-bracketed-method-field-set
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-11 21:31:26: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 18 behind it; task started 2026-12-11 20:55:43)
-  Branch: work/fix-gate-dylib-generic-instances
-  Conflicting files: mojo/backend_gimple/emit_methods.py
+- 2026-12-11 22:35:07: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 2 commit(s) ahead of master, 41 behind it; task started 2026-12-11 21:59:25)
+  Branch: work/fix-proof-fix-gate-formal-bracketed-method-field-set
+  Conflicting files: runtime/fire_runtime.c, runtime/fire_runtime.h
