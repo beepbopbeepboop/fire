@@ -75,7 +75,6 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/FORMAL_elf_runtime_elf_select-part1.md` | **unclaimed** | FORMAL ELF: runtime library selection for ELF with mojo_* call (host-independent) |
 | `bugs/FORMAL_elf_runtime_elf_select-part2.md` | **unclaimed** | FORMAL ELF: runtime library selection for ELF with no mojo_* calls (host-independent) |
 | `bugs/FORMAL_elf_runtime_elf_select-part3.md` | **unclaimed** | FORMAL ELF: runtime library selection refuses cross-host ELF ask (host-independent) |
 | `bugs/FORMAL_elf_runtime_not_built-part4-part2-part1.md` | **unclaimed** | FORMAL ELF: the exit-status convention of an ELF image is pinned (host-independent) |
