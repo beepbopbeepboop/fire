@@ -2414,6 +2414,19 @@ test('cli-usage-text', [PY, 'test_cli_usage_text.py'], cache=True, mem='tiny',
 # (gate-doc-refs and gate-doc-refs-ratchet-regress) leave with the fix and
 # both jobs come back enabled, their markers removed in the same commit.
 #
+# Turned back on again after the 847f30dc58 full gate went red on it
+# (ledger: last good c9bcb9cb40, first bad 847f30dc58 -- the integrate
+# of the type-string-ratchet fix 90d612826 -- and red alone at that
+# commit, exiting 1 naming one file, so it is not load). The one gain
+# was the --apply-peaks labelling finding doc filed by that same fix
+# commit, citing the type-string-ratchet gate doc by its `bugs/` path
+# in the very commit that deleted that doc with the fix (the
+# SUITE_apply_peaks_labels_any_run_a_full_gate finding). The citation
+# now names the fix commit 90d612826 instead of the deleted path
+# (retargeted by 928002120), the gate-doc-refs doc leaves with this
+# fix, and the round is pinned in
+# test_gate_doc_refs_847f30dc_gain_is_retargeted.
+#
 # The key covers `**/*.md` and `**/*.py` because the walk's subject is every
 # `.md` and `.py` in the tree — `fire_compiler.py` alone is 24 of the citations,
 # and a key that cannot see a change there serves the last green run. Same
@@ -2423,8 +2436,7 @@ test('doc-refs', [PY, 'tools/dangling_doc_refs.py', '--ratchet'], cache=True,
      extra=['tools/dangling_doc_refs.py', 'tools/dangling_refs_baseline.py',
             'checked_run.py'],
      extraglob=['**/*.md', '**/*.py'],
-     desc='no file cites a deleted bug doc more than it used to',
-     disabled='bugs/gate-doc-refs.md')
+     desc='no file cites a deleted bug doc more than it used to')
 # The ratchet's own regress pins. This file was named by no spec and sat in
 # no bucket (the estate check excused it only through the `*regress*` family
 # rule), so its pins ran only when someone ran the file by hand -- and two
