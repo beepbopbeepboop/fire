@@ -1702,6 +1702,123 @@ int mojo_is_registered_list(int64_t addr) {
     return _pr_has(&_reg_list, (uint64_t)addr);
 }
 
+/* ── Builtin type handles ─────────────────────────────────────────────
+ * The value `type(x)` answers for a word of builtin kind (int, str,
+ * list, ...): one registered handle per kind, so that
+ *   - print/str/repr of the answer spells CPython's `<class 'NAME'>`
+ *     (the word renderers ask `mojo_is_builtin_type` before any kind
+ *     dispatch, and `mojo_boxed_is_str` excludes a handle below, so the
+ *     predicate's shape/live-block halves can never classify a type
+ *     object as a string);
+ *   - `type(x) == type(y)` compares by identity -- one handle per kind;
+ *   - `len(type(x))` raises `object of type 'type' has no len()`.
+ *
+ * The handle for a kind that HAS a builtin-name constructor is the
+ * constructor's OWN ADDRESS -- the word that builtin's name materializes
+ * to (`_funcptr_mojo_make_int` holds `(void *)mojo_make_int`), so
+ * `T = int; type(x) == T` compares identity and calling `type(x)(...)`
+ * reaches the constructor, as CPython does. The `type` kind is the
+ * existing case of that rule: `mojo_word_is_type_value`'s exact
+ * identity, and what `mojo_type_of` already answers for a run-time class
+ * with no recorded metaclass. Kinds with no builtin name (NoneType,
+ * bytes) keep a STATIC block: `mojo_gc_ptr_dead` never calls a
+ * non-tracked (static) key dead, so a registered handle survives every
+ * collection and its address is stable -- the identity
+ * `type(x) == type(y)` needs.
+ *
+ * `mojo_is_builtin_type` is a registry query, not a magic-number read:
+ * the same discipline as `mojo_is_classobj`, whose comment carries the
+ * reason (a function pointer's first bytes are code, and a bare integer
+ * must never look like a handle). */
+typedef struct { int64_t magic; char *name; } MojoBuiltinType;
+#define MOJO_BUILTIN_TYPE_MAGIC 0x4d42544831LL   /* "MBTH1"; > the 31-bit
+                                                 * struct-tag range, so a
+                                                 * handle can never read as
+                                                 * a struct word (_mojo_is_
+                                                 * struct_word's range test) */
+static _PtrReg _reg_builtin_type;
+
+static const char *_builtin_type_names[] = {
+    "int", "str", "list", "tuple", "dict", "set", "bytes",
+    "float", "bool", "NoneType", "type",
+};
+#define _N_BUILTIN_TYPES ((int)(sizeof _builtin_type_names / sizeof *_builtin_type_names))
+static MojoBuiltinType _builtin_type_blocks[_N_BUILTIN_TYPES];
+static int64_t _builtin_type_handles[_N_BUILTIN_TYPES];
+static int _builtin_type_ready = 0;
+
+static void _builtin_types_init(void)
+{
+    if (_builtin_type_ready) return;
+    _builtin_type_ready = 1;
+    /* The kind's constructor's address where it has one (BUILTIN_VALUE_MAP's
+     * own mapping: `int` -> `mojo_make_int`, ...), 0 where it has no builtin
+     * name and the static block below is the handle. */
+    static const uintptr_t _ctor_addr[_N_BUILTIN_TYPES] = {
+        (uintptr_t)mojo_make_int,      /* int */
+        (uintptr_t)mojo_str,           /* str */
+        (uintptr_t)mojo_make_list,     /* list */
+        (uintptr_t)mojo_make_tuple,    /* tuple */
+        (uintptr_t)mojo_make_dict,     /* dict */
+        (uintptr_t)mojo_make_set,      /* set */
+        0,                             /* bytes: no builtin-name constructor */
+        (uintptr_t)mojo_make_float,    /* float */
+        (uintptr_t)mojo_make_bool,     /* bool */
+        0,                             /* NoneType: no builtin name */
+        (uintptr_t)mojo_type,          /* type */
+    };
+    for (int i = 0; i < _N_BUILTIN_TYPES; i++) {
+        _builtin_type_blocks[i].magic = MOJO_BUILTIN_TYPE_MAGIC;
+        _builtin_type_blocks[i].name = (char *)_builtin_type_names[i];
+        _builtin_type_handles[i] = _ctor_addr[i]
+            ? (int64_t)_ctor_addr[i]
+            : (int64_t)(uintptr_t)&_builtin_type_blocks[i];
+        _pr_add(&_reg_builtin_type, (uint64_t)(uintptr_t)_builtin_type_handles[i]);
+    }
+}
+
+/* 1 when `w` is a registered builtin type handle. A pure query: the
+ * registry is filled by the producer (`mojo_builtin_type_handle`), and
+ * nothing can ask about a handle that was never made. */
+static int mojo_is_builtin_type(int64_t w)
+{
+    if ((uint64_t)w <= 65536) return 0;
+    return _pr_has(&_reg_builtin_type, (uint64_t)w);
+}
+
+/* The handle for a builtin kind NAME, 0 when there is no such kind. */
+int64_t mojo_builtin_type_handle(char *name)
+{
+    if (!name) return 0;
+    _builtin_types_init();
+    for (int i = 0; i < _N_BUILTIN_TYPES; i++)
+        if (!strcmp(_builtin_type_names[i], name)) return _builtin_type_handles[i];
+    return 0;
+}
+
+/* The kind NAME of a handle, 0 for a word that is not one. */
+static char *_builtin_type_name_of(int64_t w)
+{
+    for (int i = 0; i < _N_BUILTIN_TYPES; i++)
+        if ((uint64_t)w == (uint64_t)(uintptr_t)_builtin_type_handles[i])
+            return (char *)_builtin_type_names[i];
+    return 0;
+}
+
+/* CPython's repr of a type object, `<class 'NAME'>`: a fresh block the
+ * caller owns (the repr walkers' contract), NULL for a word that is not a
+ * handle. str() and repr() of a type are the same text in CPython, so one
+ * spelling serves both. */
+static char *mojo_builtin_type_repr(int64_t w)
+{
+    char *nm = _builtin_type_name_of(w);
+    if (!nm) return 0;
+    char *out = (char *)malloc(strlen(nm) + 16);
+    if (!out) return 0;
+    sprintf(out, "<class '%s'>", nm);
+    return out;
+}
+
 /* Registry of every MojoTStrInterpolation this runtime allocated
  * (`mojo_interpolation_new`), so a word holding one — `t.interpolations[0]`
  * read back as a plain `int64_t` — can be recognised by `mojo_repr_word`
@@ -4380,6 +4497,10 @@ static char *_mojo_repr_dict_words(MojoDict *d);
 
 char *mojo_repr_boxed(int64_t v)
 {
+    /* A builtin type handle (a `type(x)` answer held in a word): CPython's
+     * `<class 'NAME'>`, a fresh block -- the same ownership the box arms
+     * below hand their callers. */
+    if (mojo_is_builtin_type(v)) return mojo_builtin_type_repr(v);
     /* A registered LIST is a container, not an integer: a value of
      * compile-time-unknown kind holding one (a compiled generator's
      * yielded word, a dict slot) must render as the list/tuple it is.
@@ -4860,7 +4981,15 @@ int mojo_boxed_is_str(int64_t v) {
     if (mojo_is_registered_list(v) || mojo_is_registered_dict(v)
         || mojo_is_registered_set(v) || mojo_is_boxed(v)
         || mojo_is_registered_bytes(v) || mojo_is_lazy_range(v)
-        || mojo_is_re_pattern(v) || mojo_is_re_match(v)) return 0;
+        || mojo_is_re_pattern(v) || mojo_is_re_match(v)
+        /* A builtin type handle names itself, whatever the live-block half
+         * below decides about its address: the handles are the constructors'
+         * own addresses (__TEXT) and static blocks (__DATA), neither a live
+         * allocation today, but this predicate's job is "is this a boxed
+         * string", and a handle is a different answer -- the same reason the
+         * containers above are excluded here, stated before the shape test
+         * can change its mind about them. */
+        || mojo_is_builtin_type(v)) return 0;
     /* Pointer-shaped and not a container: the sound half the range test could
      * never give. A LIVE heap allocation is a real pointer and no bare integer
      * is one, and a registered non-heap string is the codegen's `__rodata`
@@ -23045,6 +23174,12 @@ const char *mojo_word_type_name(int64_t w, const char *fallback)
 }
 
 char *mojo_cstr_or_int_str(int64_t v) {
+    /* A builtin type handle spells CPython's `<class 'NAME'>` (the same text
+     * for str() and repr() -- CPython's type objects have no separate
+     * spellings). A fresh block, released by `mojo_cstr_or_int_release`'s
+     * plain `free` arm: a handle is not a pool block, not a box, and not a
+     * registered container. */
+    if (mojo_is_builtin_type(v)) return mojo_builtin_type_repr(v);
     /* A kind-'v' box is a real INTEGER VALUE in a tagged word: unbox it to its
        own decimal in the INT-key pool, so the DICT's canonical normalisation
        files it under the integer domain. Spelling it through
@@ -25516,6 +25651,20 @@ void *mojo_make_tuple(void) { return mojo_list_new(); }
 int MojoParser() { return 0; }
 int64_t mojo_len(int obj) { (void)obj; return 0; }
 
+/* CPython's `object of type 'NAME' has no len()` for a word of unknown
+ * kind: NAME is the word's own kind, by the same discrimination
+ * `type(x).__name__`'s word form ends in (`mojo_box_kind_name`), so the
+ * raise and the name cannot disagree about what the word is. An int word
+ * raises `object of type 'int' has no len()`, a None box
+ * `object of type 'NoneType' has no len()`, as CPython says. */
+static void _raise_no_len(int64_t w)
+{
+    char msg[96];
+    snprintf(msg, sizeof msg, "object of type '%s' has no len()",
+             mojo_box_kind_name(w));
+    mojo_raise_type_error(msg);
+}
+
 /* `len(x)` of a word whose kind only the runtime knows: a list, dict, set,
  * bytes or string answers its length; anything else is a TypeError (what
  * CPython says for an int), not a quiet 0. */
@@ -25532,7 +25681,7 @@ int64_t mojo_len_word(int64_t v)
         if (bx->kind == 's') return mojo_bytes_len((MojoBytes *)(intptr_t)bx->bits);
         /* A list/tuple box (`mojo_box_from_list`): the bits ARE the list. */
         if (bx->kind == 'l') return mojo_list_len((MojoList *)(intptr_t)bx->bits);
-        mojo_raise_type_error((char *)"object has no len()");
+        _raise_no_len(v);
         return 0;
     }
     if (mojo_is_lazy_range(v)) return mojo_range_len((void *)(intptr_t)v);
@@ -25548,7 +25697,7 @@ int64_t mojo_len_word(int64_t v)
         if (_lw_known) return _lw;
     }
     if (mojo_boxed_is_str(v)) return (int64_t)strlen((char *)(intptr_t)v);
-    mojo_raise_type_error((char *)"object has no len()");
+    _raise_no_len(v);
     return 0;
 }
 int mojo_getattr(int obj, char *attr) { (void)obj; (void)attr; return 0; }
@@ -25593,6 +25742,10 @@ float  mojo_div_float(float a, float b)    { if (b == 0.0f) mojo_raise_zero_divi
  * strings are static; the caller never owns them. */
 char *mojo_box_kind_name(int64_t w)
 {
+    /* A builtin type handle names itself `type`: `type(type(5))` is
+     * CPython's `type`, and the len() TypeError below reads the same name
+     * (`object of type 'type' has no len()`). */
+    if (mojo_is_builtin_type(w)) return (char *)_str_lit("type");
     if (mojo_is_boxed(w)) {
         switch (((MojoBox *)(intptr_t)w)->kind) {
             case 'n': return (char *)_str_lit("NoneType");
@@ -26944,6 +27097,10 @@ int64_t mojo_re_m_group(int64_t mh, int64_t g)
  * or an integer). Unlike mojo_cstr_or_int_str, which is str(), a str is quoted. */
 char *mojo_repr_word(int64_t v)
 {
+    /* A builtin type handle: repr() and str() are the same `<class 'NAME'>`
+     * text (CPython's type objects), the same fresh block `print`'s release
+     * protocol frees. */
+    if (mojo_is_builtin_type(v)) return mojo_builtin_type_repr(v);
     if (mojo_is_registered_interp(v)) return mojo_interpolation_repr((MojoTStrInterpolation *)(intptr_t)v);
     if (mojo_is_lazy_range(v)) return mojo_range_repr((void *)(intptr_t)v);
     if (mojo_is_re_match(v)) return mojo_re_match_repr(v);
@@ -27652,9 +27809,25 @@ int mojo_issubclass_rtclass(int64_t a, int64_t b)
     else return 0;
     return _class_derives(atag, btag, 0);
 }
+/* The builtin type handle for a word's KIND, 0 when the word is not a
+ * builtin kind. A struct instance is not one: its type is its class, and
+ * the tag read `mojo_type_of` falls back to is the answer this runtime has
+ * for it (class-as-value printing is a separate, documented gap). The kind
+ * name comes from `mojo_box_kind_name` -- the SAME discrimination
+ * `type(x).__name__`'s word form ends in -- so the handle and the name
+ * cannot disagree about what the word is. */
+static int64_t _builtin_type_handle_of_word(int64_t w)
+{
+    if ((uint64_t)w >= 0x10000ULL && !((uint64_t)w & 7ULL)
+            && _mojo_is_struct_word(w))
+        return 0;
+    return mojo_builtin_type_handle(mojo_box_kind_name(w));
+}
 /* `type(x)` for a word that may be a run-time class or an instance of one: a class is an
  * instance of its metaclass (plain `type` when it has none), an instance's type is its class;
- * anything else is the struct tag `type(x)` has always been. */
+ * a word of builtin kind answers its builtin type handle (so `print(type(x))` spells
+ * `<class 'int'>` and `type(x) == type(y)` compares by identity); anything else is the
+ * struct tag `type(x)` has always been. */
 int64_t mojo_type_of(int64_t w)
 {
     if (mojo_is_classobj(w)) {
@@ -27665,6 +27838,10 @@ int64_t mojo_type_of(int64_t w)
     if (mojo_is_instobj(w)) {
         MojoClassRec *c = _class_find(((MojoInstObj *)(intptr_t)w)->tag);
         if (c && c->handle) return c->handle;
+    }
+    {
+        int64_t _bh = _builtin_type_handle_of_word(w);
+        if (_bh) return _bh;
     }
     return mojo_read_type_tag_safe(w);
 }
@@ -27982,7 +28159,21 @@ static int64_t _struct_word_len(int64_t w, int *known)
         int64_t m = _getattr_any_lookup((void *)(intptr_t)w, "__len__", &found);
         if (found) return mojo_maybe_bound_call_0((void *)(intptr_t)m);
     }
-    mojo_raise_type_error((char *)"object has no len()");
+    /* CPython's `object of type 'NAME' has no len()`, NAME the struct's
+     * class when the class table knows it (a registered class); the bare
+     * wording this raise has always used otherwise -- the runtime cannot
+     * name a static class it never registered. */
+    {
+        MojoClassRec *_sc = _class_find(mojo_read_type_tag_safe(w));
+        if (_sc && _sc->name) {
+            char msg[128];
+            snprintf(msg, sizeof msg, "object of type '%s' has no len()",
+                     _sc->name);
+            mojo_raise_type_error(msg);
+        } else {
+            mojo_raise_type_error((char *)"object has no len()");
+        }
+    }
     return 0;
 }
 
