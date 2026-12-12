@@ -1,6 +1,9 @@
-SPLIT: CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3-part1-part2
-(The other half, the emitted-C clang compatibility that part 2 builds on, landed
-as `a9334fe05` and its doc left the queue with that fix.)
+SPLIT: (both halves landed and their docs left the queue with their fixes)
+(part 1, the emitted-C clang compatibility that part 2 builds on, landed
+as `a9334fe05`; part 2 landed as `26427f0be` + `b179b19c0`: the measured
+clang-fallback seam (`build_stdlib_dylib._module_toolchain_for`) that makes a
+foreign-arch dylib build define its generic-instance objects end-to-end —
+case 2c PASSes, not SKIPs, on a Darwin host.)
 
 # CODEGEN: remove the host-only gate on generic-instance objects in build_stdlib_dylib (cross-arch dylib part3, part1)
 
