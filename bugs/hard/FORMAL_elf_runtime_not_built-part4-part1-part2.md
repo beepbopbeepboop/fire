@@ -1,4 +1,4 @@
-SPLIT: FORMAL_elf_runtime_elf_select-part1, FORMAL_elf_runtime_elf_select-part2, FORMAL_elf_runtime_elf_select-part3
+SPLIT: FORMAL_elf_runtime_elf_select-part2, FORMAL_elf_runtime_elf_select-part3 (the selection-for-a-word-call part, test_formal_runtime_elf_select_1.py, passes on the current tree and needed no code change)
 
 # FORMAL ELF: the runtime-library selection for an ELF ask is pinned (host-independent)
 
