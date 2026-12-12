@@ -1,4 +1,4 @@
-SPLIT: FORMAL_elf_runtime_not_built-part4-part1-part3-part1, FORMAL_elf_runtime_not_built-part4-part1-part3-part2, FORMAL_elf_runtime_not_built-part4-part1-part3-part3
+SPLIT: FORMAL_elf_runtime_not_built-part4-part1-part3-part1, FORMAL_elf_runtime_not_built-part4-part1-part3-part2, FORMAL_elf_runtime_not_built-part4-part1-part3-part3 (part1 landed: the Linux dylib link command and the host-target flag policy are pinned on any host by test_formal_elf_dylink_command.py, and its doc is deleted)
 
 # FORMAL ELF: a word-shaped runtime call builds and binds as an ELF image (Linux runner only)
 
