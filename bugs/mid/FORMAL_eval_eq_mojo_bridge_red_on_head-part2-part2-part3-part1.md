@@ -98,7 +98,7 @@ and byte counts drift).
 - Prerequisite 1, `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2.md`:
   SPLIT in half. Sub-part 1 (emit the `{S}_ret_frame` window lemma) landed
   (`77621612a`, its doc deleted with the fix); sub-part 2
-  (`bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2-part2.md`,
+  (`bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2-part2.md`,
   the `_ret_and_terminal` site citing that lemma) is OPEN -- its Status still
   says "No code change yet", and it is unclaimed in `control.py claims`.
   Verified in the emitter: `formal/arm64_proof_gen.py` `_ret_and_terminal`
@@ -183,7 +183,7 @@ have landed (or the controller explicitly accepts measuring anyway):**
        python3 tools/memslot.py --gb 8 --label bigbody-measure -- python3 tools/measure_proof_peaks.py bigbody_proof
 
 2. Record the printed `registration:` line in this doc's Status (the decision
-   the sibling part 2, `bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3-part2.md`,
+   the sibling part 2, `bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3-part2.md`,
    will apply). Do not hand-edit a peak the wrapper did not print.
 3. Commit `formal/proof_memory_peaks.json` (and this doc's Status) together
    with the registration the line names, per this doc's Notes: the record must

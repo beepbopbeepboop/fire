@@ -65,15 +65,15 @@ exactly one definition.
 
 ## Prerequisite
 
-`bugs/RUNTIME_fp16_param_breaks_x86_64_runtime_build.md` must be on master before this
-part can be verified. Every module C includes `fire_runtime.h`, and clang x86_64 cannot
-parse its `__fp16` parameter declaration today (measured: `fire_runtime.h:1164` +
-`fire_runtime.c:2884`, "parameters cannot have __fp16 type" — the same two errors that
-crash case 2d of `test_dylib_generic_instances.py` on master). If that doc has not
-landed when you start, STOP and report; do not fix it here (one doc per bug). A module
-that uses Float16 in PARAMETER position would additionally need the codegen-side
-`__fp16` spelling fix — that half is owned by the RUNTIME doc's COMPLETE step; do not
-duplicate it here, and keep this part's fixture Float16-free.
+The runtime fp16-parameter fix must be on master before this part can be verified
+(`dbf65dd72`, `mojo_fp16_param_t` — the bug the deleted runtime doc named: clang x86_64
+could not parse a `__fp16` parameter declaration in the runtime header; measured at the
+time: `fire_runtime.h:1164` + `fire_runtime.c:2884`, "parameters cannot have __fp16
+type" — the same two errors that crashed case 2d of `test_dylib_generic_instances.py`).
+If that fix has not landed when you start, STOP and report; do not fix it here (one doc
+per bug). A module that uses Float16 in PARAMETER position would additionally need the
+codegen-side `__fp16` spelling fix — that half is the runtime fix's own concern, not
+this part's; do not duplicate it here, and keep this part's fixture Float16-free.
 
 ## Acceptance
 

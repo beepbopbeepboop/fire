@@ -2388,6 +2388,24 @@ test('cli-usage-text', [PY, 'test_cli_usage_text.py'], cache=True, mem='tiny',
 # names its fix commit and part 2 names bugs/mid/; the round is pinned
 # in test_gate_doc_refs_fb6edb74_gain_is_retargeted.
 #
+# The 02ba526ceb full gate went red on it again -- and on the regress pins'
+# job too, whose filing docs both left with this fix: four files had gained
+# citations of docs deleted with their fixes or moved to class directories --
+#   * the cross-arch dylib part3-part1/part2 docs named the fp16-param
+#     runtime doc by its bugs/ path after dbf65dd72 deleted it with its fix,
+#     and part 2 also named the dylib gate doc by path after b08331bf9
+#     deleted it when it re-enabled that job;
+#   * the eval_eq bigbody-peak part doc named its sibling part 2 at the
+#     bugs/ root and its prerequisite sub-part 2 in bugs/mid/ after moves
+#     had taken the siblings to bugs/mid/ and bugs/hard/;
+#   * the bracketed-method-field-set registration pin quoted its gate doc
+#     path twice after cd0d35ba3 deleted it with the job's re-enable.
+# All four now name the bug and its fix commit, or the doc's current class
+# directory; the round is pinned in
+# test_gate_doc_refs_02ba526c_gains_are_retargeted. Both filing docs
+# (gate-doc-refs and gate-doc-refs-ratchet-regress) leave with the fix and
+# both jobs come back enabled, their markers removed in the same commit.
+#
 # The key covers `**/*.md` and `**/*.py` because the walk's subject is every
 # `.md` and `.py` in the tree — `fire_compiler.py` alone is 24 of the citations,
 # and a key that cannot see a change there serves the last green run. Same
@@ -2397,23 +2415,23 @@ test('doc-refs', [PY, 'tools/dangling_doc_refs.py', '--ratchet'], cache=True,
      extra=['tools/dangling_doc_refs.py', 'tools/dangling_refs_baseline.py',
             'checked_run.py'],
      extraglob=['**/*.md', '**/*.py'],
-     desc='no file cites a deleted bug doc more than it used to',
-     disabled='bugs/gate-doc-refs.md')
+     desc='no file cites a deleted bug doc more than it used to')
 # The ratchet's own regress pins. This file was named by no spec and sat in
 # no bucket (the estate check excused it only through the `*regress*` family
 # rule), so its pins ran only when someone ran the file by hand -- and two
 # of them went stale unnoticed that way. Registered next to `doc-refs` with
 # the same cache key as that job (its subject is the same tree walk, plus
 # `tools/suite.py`, which two of its pins import), and its own file named
-# in `extra` as every cached spec's must be.
+# in `extra` as every cached spec's must be. Re-enabled 2026-12-12 with its
+# filing doc, the 02ba526ceb gate run's regress-side half; the round is
+# pinned in test_gate_doc_refs_02ba526c_gains_are_retargeted.
 test('doc-refs-ratchet-regress', [PY, 'test_doc_refs_ratchet_regress.py'],
      cache=True, mem='tiny',
      extra=['test_doc_refs_ratchet_regress.py', 'tools/dangling_doc_refs.py',
             'tools/dangling_refs_baseline.py', 'tools/suite.py',
             'checked_run.py'],
      extraglob=['**/*.md', '**/*.py'],
-     desc='the doc-refs ratchet regress pins pass in the gate, not by hand',
-     disabled='bugs/gate-doc-refs-ratchet-regress.md')
+     desc='the doc-refs ratchet regress pins pass in the gate, not by hand')
 # Reads the CHECKABLE half of FORMAL.md, doc/ABI.md and OPUS.md (counts,
 # function names, limits, refusal messages, ABI signatures, tool flags) out of
 # the documents and compares them with the tree, both directions. Registered
