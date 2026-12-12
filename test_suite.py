@@ -2339,6 +2339,11 @@ STALE_PER_CHILD_BUDGETS = {
     'test_helper_dump_regression.py': 1,        # subprocess.run, timeout=60
     'test_measure_proof_peaks.py': 1,           # subprocess.run, timeout=60
     'test_t_func_dump_regression.py': 1,        # subprocess.run, timeout=60
+    # 2026-12-12: the fanout's REGISTERED pin's fire_main.py dump — one
+    # `subprocess.run([...], timeout=120)` of the reference compiler on one
+    # source file, the same shape as the two rows above and a real child
+    # budget, not the subject of the pin.
+    'test_bootstrap_stage2_dumps_t_print.py': 1,   # subprocess.run, timeout=120
     'test_where_alias_diagnostic.py': 1,        # subprocess.run, timeout=120
     # `test_formal_admitted.py`'s row (5, 2026-10-26's c20bdf09e "5 remain as
     # data-table examples") is dropped 2026-10-27: the conversion landed, and
