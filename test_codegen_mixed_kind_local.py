@@ -139,6 +139,24 @@ def main():
     f([1, 2], [3])
 main()
 """,
+    # A name bound ONLY to None, copied into a container-declared name. The
+    # None-only name `p` is box-holding (its one binding is None, so
+    # `mixed_value_locals` boxes it), and `arg = p` used to store that tagged
+    # box into `arg` (a `MojoList *`), which was refused. `p` is None on every
+    # path, so the copy is the NULL spelling a direct `arg = None` already is.
+    # `arg` is rebound before any read, so only the rebound list is observable.
+    'none_only_copy_into_container_name': """\
+def f(x: list, y: list):
+    arg = x
+    p = None
+    arg = p
+    arg = [1] + y
+    print(len(arg))
+
+def main():
+    f([1, 2], [3])
+main()
+""",
 }
 
 
