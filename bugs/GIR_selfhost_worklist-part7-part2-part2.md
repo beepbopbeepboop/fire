@@ -1,8 +1,8 @@
 # GIR self-host worklist part 7 part 2 part 2: pin the `file=sys.stderr` arm with a structural guard and the self-hosted probe test
 
-Split from `bugs/hard/GIR_selfhost_worklist-part7-part2.md` (hard). Depends on
-`bugs/GIR_selfhost_worklist-part7-part2-part1.md`, which lands
-`tools/pydiff_corpus/funcs/42_print_file_stderr.py` and its `tools/pydiff_ok.txt` line. This part
+Split from `bugs/hard/GIR_selfhost_worklist-part7-part2.md` (hard). Depends on the
+part 2 part 1 corpus work (the `print(..., file=sys.stderr)` program, landed as
+`tools/pydiff_corpus/funcs/42_print_file_stderr.py` with its `tools/pydiff_ok.txt` line). This part
 adds the test that pins the normalisation in `_gen_print` and wires the self-hosted probe for funcs/42.
 
 ## Goal
