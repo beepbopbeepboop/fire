@@ -5698,6 +5698,68 @@ def _erased_span_local_receiver(gen, node):
     return (_gmm_as_str(cname) + ' *', tp)
 
 
+def _lower_variadic_consume_elements(gen, node):
+    """`recv^.consume_elements(handler)` on a variadic receiver collapsed
+    to `MojoList *`, lowered as the method's own body shape:
+    `for i in range(len(recv)): handler(i, recv[i])`.
+
+    `VariadicList.consume_elements` is an ordinary method on the real
+    struct, but a `var *args` parameter never materializes that struct:
+    it is typed `MojoList *` from the start, so method dispatch found no
+    candidate and the call stubbed to a silent 0 -- the loop vanished and
+    every variadic container `__init__` (LinkedList, List, Deque) built
+    an EMPTY list from its elements (measured: the variadic
+    `LinkedList.__init__` body ended in `_t6 = 0;` with the handler never
+    called). Declines (None) unless the receiver is statically
+    `MojoList *` and the handler is a local nested def with a registered
+    lifted signature; the caller then takes the old path unchanged. The
+    element fetch suffix follows the handler's declared element ctype
+    (the same `list_suffix` choice a subscript read makes), with a
+    coercion from the fetched word when the two differ."""
+    _handler = node.args[0]
+    _fname = _as_str(_handler.name)
+    _env_var = _as_str(gen._closure_envs.get(_fname, ''))
+    _ci_by_func = gen._all_closures.get(gen.current_func_name, {})
+    _ci = _ci_by_func.get(_fname) if _ci_by_func else None
+    if _ci is None:
+        return None
+    if _as_str(gen._quick_type(node.func.obj)) != 'MojoList *':
+        return None
+    _lifted = _as_str(_ci.lifted_name)
+    _params = gen.func_param_types.get(_lifted, [])
+    _has_env = len(_env_var) > 0
+    _elt_idx = 2 if _has_env else 1
+    if len(_params) <= _elt_idx:
+        return None
+    _elt_t = _as_str(_params[_elt_idx])
+    _ot, _ov = gen.lower_expr(node.func.obj)
+    _lv = gen._ensure_local(_ot, _ov)
+    _len = gen._rt_call('int64_t', 'mojo_list_len', [_lv])
+    _idx = gen._new_val('int64_t', '(int64_t)0')
+    bb_cond = gen._new_bb(); bb_body = gen._new_bb(); bb_after = gen._new_bb()
+    gen._loop_head(_idx, _len, bb_cond, bb_body, '', bb_after, False)
+    _suf = gimple_ctypes.TypeLattice.list_suffix(_elt_t)
+    if _suf == 'str':
+        _raw_t = 'char *'
+    elif _suf == 'double':
+        _raw_t = 'double'
+    else:
+        _raw_t = 'int64_t'
+    _raw = gen._rt_call(_raw_t, 'mojo_list_get_' + _suf, [_lv, _idx])
+    _elt = _raw
+    if _raw_t != _elt_t:
+        _elt = gen._new_temp(_elt_t)
+        gen._safe_coerce_emit(_raw_t, _elt_t, _raw, _elt)
+    _pairs = []
+    if _has_env:
+        _pairs.append((_as_str(_params[0]), _env_var))
+    _pairs.append(('int64_t', _idx))
+    _pairs.append((_elt_t, _elt))
+    gen._void_call(gimple_ctypes._safe_name(_lifted), _pairs)
+    gen._loop_tail(_idx, bb_cond, '', bb_after, False)
+    return 'int64_t', gen._new_val('int64_t', '(int64_t)0')
+
+
 def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = False) -> tuple[str, str]:
     """Lower obj.method(args) — handles module calls, raw C pointers (UnsafePointer) and structs."""
     func = node.func  # MemberExpr
@@ -5716,6 +5778,21 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
                          and isinstance(node.args[0], gimple_ctypes.FloatLiteral))
         if gimple_ctypes.TypeLattice.is_int_word(_sp_ot) and not _sp_float_get:
             return _lmc_dyn_word_container_split(gen, node, func.member, _sp_ot, _sp_ov)
+
+    # `recv^.consume_elements(handler)` on a variadic receiver collapsed
+    # to `MojoList *` (every container's `__init__` variadic arm):
+    # `_lower_variadic_consume_elements` lowers the method's own loop
+    # shape; it declines (None) for any other receiver/handler shape and
+    # the call then takes the old path.
+    if (isinstance(func, gimple_ctypes.MemberExpr)
+            and _as_str(func.member) == 'consume_elements'
+            and len(node.args) == 1
+            and not getattr(node, 'kwargs', None)
+            and getattr(func, 'index', None) is None
+            and isinstance(node.args[0], gimple_ctypes.IdentExpr)):
+        _ce = _lower_variadic_consume_elements(gen, node)
+        if _ce is not None:
+            return _ce
 
     # `Exception.__init__(self, msg)` written inside a user exception class's
     # own `__init__`. There is no Exception struct here (it is a builtin with
