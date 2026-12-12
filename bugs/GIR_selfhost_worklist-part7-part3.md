@@ -173,3 +173,49 @@ deleted.
    DIFFERENT with a vararg-list shape, the value-side hypothesis in step 2 above is next.
 2. The value-side read measurement, only if the probe still differs.
 3. The one-commit closure (step 3 above) once all three verdicts are `identical`.
+
+## Status (2026-12-12, second round): both padding loops' default-by-name lookup now uses the str view
+
+Round output: a real partial fix (part 1's explicitly deferred "same shape" note), not a
+re-verification. The closure precondition is unchanged — no `identical` verdict exists for
+funcs/26, funcs/41 or funcs/42, and the self-host build is the integrator's — so the three docs
+stay and nothing is deleted.
+
+### Landed (this branch)
+
+- The omitted-argument arm of both padding loops now builds AND looks up its
+  default-by-parameter-name dict in the same-module `str` view its sibling `_kwn_here`
+  lookup already used: `_lnc_pad_args` (`emit_calls.py`) builds `_dflt_by_pos` with
+  `_ggc_as_str(pn)` (was the raw tuple-unpacked name) and looks up with
+  `_ggc_as_str(_slot_names_p[_pos])` (was the imported `_as_str`);
+  `_gen_stmt_ExprStmt` (`emit_stmts.py`) builds `_dflt_by_pos_s` with
+  `ggc._ggc_as_str(_dp[0])` and looks up with `ggc._ggc_as_str(_slot_names_s[_pos])`
+  (both were `_as_str`). This is the site part 1's Status left "for the next pass": on the
+  self-hosted path the lookup could miss in the int-word domain, so an omitted
+  `show(1)` (funcs/41's omitted shape) would pad `0` instead of `b=10, c=100`.
+- Pin extended (`test_gir_selfhost_worklist_part7_part3.py`): structural guard requiring
+  build and lookup of `_dflt_by_pos`/`_dflt_by_pos_s` to use the str view in BOTH loops.
+  Measured: fails before the fix (names `emit_calls.py:15723`, the raw build key), passes
+  after (both loops PASS).
+- Reference identity (the behavior-preserving standard, `cmp`): `fire.py --dump-full` is
+  BYTE-IDENTICAL before vs after for `funcs/41_kwargs_statement_fixed_param.py`
+  (statement twin) and for a value-level omitted-default program exercising
+  `_lnc_pad_args` (before-dump taken with the source patch reverse-applied, then
+  re-applied cleanly).
+- `test_gir_selfhost_worklist_part7_part1.py` still passes; `python3 fire.py run
+  test_kwargs_stmt.py` exits 0; funcs/42 reference pydiff still `1 programs: OK 1`.
+  NOT claimed: compiled-path proof — the guard is structural, like its sibling pins; the
+  probe is the proof. No other `_as_str` site was touched (e.g.
+  `_fill_named_slots_before_kwargs`'s `_dflt_by_name`): no measurement pins one, and the
+  probe decides if one is needed.
+
+### Still open (unchanged from the 2026-12-12 entry above)
+
+1. Build the self-hosted binary and run both probe tests (commands in step 1 of the
+   2026-12-11 entry); funcs/26, funcs/41 and funcs/42 must each read `identical`. This
+   round's default-lookup change rides along in the same binary — if funcs/41 is STILL
+   DIFFERENT on an omitted-argument line, the remaining `_as_str` default sites named
+   above are next.
+2. The value-side read measurement, only if the probe still differs on funcs/26.
+3. The one-commit closure (step 3 of the 2026-12-11 entry) once all three verdicts are
+   `identical`.
