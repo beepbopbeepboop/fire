@@ -2,7 +2,7 @@
 
 Part 2 of 2 of the split of `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3.md`
 (the registration of `bigbody_proof`). Depends on
-`bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3-part1.md`
+`bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3-part1.md`
 (the `bigbody_proof` record must exist in `formal/proof_memory_peaks.json`).
 
 ## Goal
@@ -37,7 +37,7 @@ firing there is misread as "the checker ran out", not a verdict.
 4. Run the Done-when test and the boundary test (both must pass).
 5. Commit. Then delete the parent and its part docs, because the work is done:
    `git rm bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3.md`,
-   `git rm bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3-part1.md`,
+   `git rm bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3-part1.md`,
    and this doc. Then run `python3 tools/dangling_doc_refs.py --ratchet` and fix
    any citation it names (rewrite it to name the bug, or delete the sentence).
    Include the deletions and the ratchet fixes in the same commit.

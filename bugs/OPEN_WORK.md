@@ -51,7 +51,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2-part2.md` | `bug-formal-eval-eq-mojo-bridge-red-on-he-8` | the `_ret_and_terminal` frame carry cites the named `{S}_ret_frame` lemma (part 2 of 2 of the ret-block frame carry) |
+| `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2-part2.md` | `bug-formal-eval-eq-mojo-bridge-red-on-he-8` | the `_ret_and_terminal` frame carry cites the named `{S}_ret_frame` lemma (part 2 of 2 of the ret-block frame carry) |
 | `bugs/mid/FORMAL_seq2_nested_walk_guard_native_decide_free_variables.md` | `bug-formal-seq2-nested-walk-guard-native-2` | seq2 nested walk's `cont_2` dead-guard arm fails Lean (`native_decide` on a goal with free variables) |
 | `bugs/hard/FORMAL_PEP750_tstring_proof_model.md` | **unclaimed** | PEP 750 t-strings — proof model lacks Template/Interpolation types |
 | `bugs/hard/FORMAL_arm64_instruction_coverage.md` | **unclaimed** | the scalar-FP step-table entries (70-79) had no right-hand side, so every block containing one was refused with a message that did not name it |
@@ -92,7 +92,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 |---|---|---|
 | `bugs/mid/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part2.md` | `bug-formal-x86-endtoend-memory-ceiling-o` | FORMAL x86 endtoend memory ceiling: record the wide_expr gap and file the next reduction if its fresh peak does not fit (gap branch) |
 | `bugs/mid/FORMAL_x86_endtoend_list_literal_index_free_variables-part2.md` | `bug-mid-formal-x86-endtoend-list-literal-2` | FORMAL x86 endtoend list_literal_index: decide its PROOF_MEMORY_MB entry from the part-1 record |
-| `bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3-part1.md` | **unclaimed** | measure the `bigbody_proof` peak and commit its record to `formal/proof_memory_peaks.json` |
+| `bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3-part1.md` | **unclaimed** | measure the `bigbody_proof` peak and commit its record to `formal/proof_memory_peaks.json` |
 | `bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3-part2.md` | **unclaimed** | register `bigbody_proof` in `PROOF_MEMORY_MB` from its measured record |
 | `bugs/FORMAL_x86_endtoend_list_literal_index_free_variables-part1-part2.md` | **unclaimed** | FORMAL x86 endtoend list_literal_index: record a fresh measurement of its proof memory |
 | `bugs/FORMAL_x86_endtoend_list_literal_index_heartbeat_timeout.md` | **unclaimed** | FORMAL x86 endtoend list_literal_index: the `terminates` walk exhausts `maxHeartbeats` at step 89 |
