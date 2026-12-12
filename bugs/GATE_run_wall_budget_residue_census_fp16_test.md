@@ -53,7 +53,8 @@ part23 batch follows), not a bare `600` and not a census row.
 Note: `test_runtime_fp16_param_x86_64.py` belongs to the x86 runtime/examples
 area (the gate-x86-examples bug that filed it is closed); check
 `python3 tools/control.py claims` before editing if that lane is live again.
-Separately, `bugs/TEST_budget_regression_pin_passes_over_failures.md` covers
-the pin printing PASS despite these FAIL lines; that is a different bug (the
-pin's exit status), and fixing it will make this census red fatal, so do this
-one first or in the same commit.
+Separately, the pin printing PASS despite these FAIL lines was a different bug
+(the pin's exit status); it is fixed and landed (pinned by
+`test_budget_regression_pin_selftest.py`), so this census red is now fatal to
+`test_budget_regression_pin.py` until the fp16 literal above is converted.
+That conversion is this doc's step 1 and remains open.
