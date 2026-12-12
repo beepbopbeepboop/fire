@@ -7542,7 +7542,8 @@ def _gen_stmt_ExprStmt(gen, node):
             fname, raw_name, arg_pairs, kwarg_dict, _call_has_spread,
             _kwarg_exprs)
         arg_pairs, kwarg_dict = gen._pack_vararg_trailing_params(
-            fname, raw_name, arg_pairs, kwarg_dict, _call_has_spread)
+            fname, raw_name, arg_pairs, kwarg_dict, _call_has_spread,
+            call_node=node.value)
 
         # General: pad missing args with kwargs when expected param count is
         # known — see _lower_call's identical logic (this is the
