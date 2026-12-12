@@ -85,7 +85,7 @@ from mojo.middle.stmts_shared import _note_rtobj_binding
 from mojo.middle.stmts_shared import (
     _annotation_container_elem_type, _annotation_dict_nested_val_type, _annotation_dict_val_type, _as_str, _assign_target, _collect_isinstance_narrowings, _handler_bind_name,
     _handler_exc_name, _is_except_as_member_target, _is_genexp, _isinstance_narrow_struct, _iter_ast, _narrow_key_for_expr,
-    _pair_key, _seed_genexp_list_narrowing, _with_item_alias_name
+    _note_dict_read_src, _pair_key, _seed_genexp_list_narrowing, _with_item_alias_name
 )
 from mojo.middle.types import _is_empty_container_literal
 from mojo.middle.calls_shared import _is_pointer_ctype
@@ -2166,6 +2166,15 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                 _dsr[_as_str(tname)] = _dsr[v]
             else:
                 _dsr.pop(_as_str(tname), None)
+        # The same propagation for the read-SOURCE record (the (dict, key)
+        # pair `_record_dict_read_src` keeps): see the helper's docstring for
+        # the measured shapes it repairs -- `x = d[k]` then `if x:` / `not x`
+        # / `x == 0` / `x is None` all answered off the box's ADDRESS, because
+        # the boxed accessor answers a double/bool/None slot with a non-zero
+        # box and the record stayed on the subscript's temp. One
+        # implementation, shared with the `_assign_target` (tuple-unpack)
+        # binding site in `mojo/middle/stmts_shared.py`.
+        _note_dict_read_src(gen, tname, v)
         # Track frozendict/dict fromkeys callable values
         try:
             if v in gen._frozendict_fromkeys_callables:

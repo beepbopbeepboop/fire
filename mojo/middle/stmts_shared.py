@@ -307,6 +307,38 @@ def _note_rtobj_binding(gen, name, vtype, val):
     else:
         gen._rtobj_kinds.pop(('l', name), None)
 
+def _note_dict_read_src(gen, name, val):
+    """`name` is being bound to the lowered value word `val`: the dict
+    read-source record travels with the copy, and a binding that is NOT a
+    recorded read CLEARS it, so a stale record can never re-read an entry
+    the name has moved off.
+
+    The record (`_record_dict_read_src`'s (dict, key) pair, emitted by the
+    subscript reads) is keyed by the OPERAND's name by its consumers -- the
+    None-identity and double-equality arms (`_lbt_boxed_none_compare`, the
+    `==` twin), the `not` arm and `_ensure_bool_cond`'s truthiness arm --
+    which re-read the entry through the tagged companion
+    (`mojo_dict_subscript_tagged`) and ask the runtime (`mojo_word_is_none`
+    / `mojo_box_eq` / `mojo_truthy_word`). Unpropagated, the record stayed
+    on the subscript's own temp -- correct for the direct shape (`if d[k]:`,
+    the containers/18 family) and wrong for every name the read was bound
+    to: the boxed accessor answers a kind-1/3/4 slot (double, bool, None)
+    with a BOX, whose address is non-zero, so `x = d[k]; if x:` read a
+    stored False as truthy and `x = d[k]; if x is None:` read a stored None
+    as "not None" (measured 2026-12-12, reference-compiled vs CPython; the
+    tuple-unpack binding via `_assign_target` was the same gap). The
+    sibling `_dict_slot_reads` propagation next to every call site is why
+    the repr of the same read was always correct; this is the same fact
+    for the re-read consumers. One implementation, every binding site."""
+    _drsrc = getattr(gen, '_dict_read_src', None)
+    if _drsrc is None:
+        return
+    _k = _as_str(val)
+    if _k in _drsrc:
+        _drsrc[_as_str(name)] = _drsrc[_k]
+    else:
+        _drsrc.pop(_as_str(name), None)
+
 def _assign_target(gen, tgt, et, ev):
     """Assign a lowered value (et, ev) to one unpack target, which may be a
     plain name or a nested tuple (e.g. (a, b), (c, d) = ...). Recurses for
@@ -409,6 +441,7 @@ def _assign_target(gen, tgt, et, ev):
                 _dsr[tgt.name] = _dsr[ev]
             else:
                 _dsr.pop(tgt.name, None)
+        _note_dict_read_src(gen, tgt.name, ev)
         _note_rtobj_binding(gen, tgt.name, et, ev)
         # A `MojoBoundMethod *` value stored into a local whose declared C
         # type is NOT `MojoBoundMethod *` (a var-type-inference join with
