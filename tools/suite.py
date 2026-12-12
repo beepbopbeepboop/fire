@@ -2064,8 +2064,7 @@ test('compiler-source-names-bound',
 test('runtimediff', [PY, 'test_runtime_diff.py'], mem='tiny', cache=True,
      extra=GIMPLE_SOURCES + ['fire_compiler.py', 'myinterpreter.py', 'fire.py',
                              'test_runtime_diff.py'],
-     desc='interpreter vs JIT: identical stdout and exit code',
-     disabled='bugs/gate-runtimediff.md')
+     desc='interpreter vs JIT: identical stdout and exit code')
 # The interpreter's OWN output, against a directly-imported one: it runs
 # `fire_compiler.py`'s `py_tokenize` twice, once imported and once reached
 # THROUGH `myinterpreter.py`'s `Interpreter` executing that file's own source,
@@ -2137,8 +2136,7 @@ test('no-new-casts', [PY, 'test_no_new_container_casts.py'], cache=True,
 # (`.endswith(' *')`, `== 'int64_t'`, ...) may only fall.
 test('type-string-ratchet', [PY, 'test_type_string_ratchet.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_type_string_ratchet.py'],
-     desc='string-typed type tests in the gimple backend may only shrink (stage 4 ratchet)',
-     disabled='bugs/gate-type-string-ratchet.md')
+     desc='string-typed type tests in the gimple backend may only shrink (stage 4 ratchet)')
 # Every program in tools/pydiff_ok.txt must print what CPython prints (the
 # corpus is tools/pydiff_corpus; the finder is tools/pydiff.py). The list may
 # only grow, so a fix that lands is locked in and a regression is named.
@@ -2391,8 +2389,7 @@ test('doc-refs', [PY, 'tools/dangling_doc_refs.py', '--ratchet'], cache=True,
      extra=['tools/dangling_doc_refs.py', 'tools/dangling_refs_baseline.py',
             'checked_run.py'],
      extraglob=['**/*.md', '**/*.py'],
-     desc='no file cites a deleted bug doc more than it used to',
-     disabled='bugs/gate-doc-refs.md')
+     desc='no file cites a deleted bug doc more than it used to')
 # The ratchet's own regress pins. This file was named by no spec and sat in
 # no bucket (the estate check excused it only through the `*regress*` family
 # rule), so its pins ran only when someone ran the file by hand -- and two
@@ -2406,8 +2403,7 @@ test('doc-refs-ratchet-regress', [PY, 'test_doc_refs_ratchet_regress.py'],
             'tools/dangling_refs_baseline.py', 'tools/suite.py',
             'checked_run.py'],
      extraglob=['**/*.md', '**/*.py'],
-     desc='the doc-refs ratchet regress pins pass in the gate, not by hand',
-     disabled='bugs/gate-doc-refs-ratchet-regress.md')
+     desc='the doc-refs ratchet regress pins pass in the gate, not by hand')
 # Reads the CHECKABLE half of FORMAL.md, doc/ABI.md and OPUS.md (counts,
 # function names, limits, refusal messages, ABI signatures, tool flags) out of
 # the documents and compares them with the tree, both directions. Registered
@@ -2619,8 +2615,7 @@ test('examples-parse', [PY, 'test_examples_parse.py'], cache=True, mem='tiny',
 # `transitive-closure-capture`), which the runner now CHECKS against the run.
 test('x86-examples', [PY, 'test_x86_64_examples.py'], mem='tiny',
      deps=['preflight'],
-     desc='the x86-64 examples build, run and agree with the source',
-     disabled='bugs/gate-x86-examples.md')
+     desc='the x86-64 examples build, run and agree with the source')
 test('argv-list-pop', [PY, 'test_argv_list_pop.py'], mem='tiny', cache=True,
      extra=['test_argv_list_pop.py', 'gimple_codegen.py'] + GIMPLE_SOURCES,
      desc='sys.argv.pop(i) and dict.pop(k, None) lower to real operations, not a no-op or a NULL in GIMPLE')
@@ -3107,8 +3102,7 @@ test('stdlib-dylib', [PY, 'tools/stdlib_dylib_ratchet.py'],
      disabled='bugs/gate-stdlib-dylib.md')
 test('runtimedylib', [PY, 'test_runtime_dylib.py'],
      deps=['preflight'], mem='tiny',
-     desc='the runtime dylib: export table, per-arch link, cross-arch checks',
-     disabled='bugs/gate-runtimedylib.md')
+     desc='the runtime dylib: export table, per-arch link, cross-arch checks')
 
 # test_sqlite3_runtime.py was deliberately left unregistered because an
 # earlier version of it hung the gate: `fire.py build` on
@@ -3474,8 +3468,7 @@ test('formal-reproducible', [PY, 'test_formal_reproducible.py'],
             'formal/macho_linker.py', 'formal/arm64_codegen.py',
             'formal/x86_64_codegen.py', 'formal/imports.py', 'cas.py',
             'fire.py', 'fire_compiler.py'],
-     desc='the same input produces the same bytes, on both backends',
-     disabled='bugs/gate-formal-reproducible.md')
+     desc='the same input produces the same bytes, on both backends')
 # Module-global state. Its own file rather than more rows in `formal-run`
 # because it is the only formal test that runs each case THREE ways — the two
 # backends' images plus the Mojo interpreter — and that is the assertion: a
@@ -3640,8 +3633,7 @@ test('formal-sweep-truth', [PY, 'test_formal_sweep_truth.py'],
      disabled='bugs/gate-formal-sweep-truth.md')
 test('formal-link-accounting', [PY, 'test_formal_link_accounting.py'],
      deps=['preflight'], mem='tiny',
-     desc='every bound symbol is accounted for, on every container format',
-     disabled='bugs/gate-formal-link-accounting.md')
+     desc='every bound symbol is accounted for, on every container format')
 # Scaffold holes are ledgered in formal/proof_gaps.py and counted by
 # library_census; every sorry must live only in lib/Scaffold.lean.
 test('formal-proof-gaps', [PY, 'test_formal_proof_gaps.py'],
@@ -3655,8 +3647,7 @@ test('formal-once-bound-strings', [PY, 'test_formal_once_bound_strings.py'],
      desc='only once-bound string literals may be folded through a name')
 test('formal-str-trim-runtime', [PY, 'test_formal_str_trim_runtime.py'],
      deps=['preflight'], mem='tiny',
-     desc='strip()/rstrip() on an unfoldable receiver, arm64 and x86-64 vs CPython',
-     disabled='bugs/gate-formal-str-trim-runtime.md')
+     desc='strip()/rstrip() on an unfoldable receiver, arm64 and x86-64 vs CPython')
 test('lean-hne-chain', [PY, 'test_lean_hne_chain.py'],
      deps=['preflight'], mem='tiny',
      desc='arm64_step hne negation chain generator')
@@ -3854,8 +3845,7 @@ test('formal-sys', [PY, 'test_formal_sys.py'], mem='tiny', deps=['preflight'],
      # in the plain sense: edit either and this file's answers change.
      extra=['test_formal_sys.py', 'test_formal_dylib.py', 'tools/formal_sweep.py',
             'formal'] + FORMAL_BUILD_INPUTS,
-     desc='sys: the module-call lowering, both backends, and a real string back',
-     disabled='bugs/gate-formal-sys.md')
+     desc='sys: the module-call lowering, both backends, and a real string back')
 # `len()` where the operand is a struct FRAME ADDRESS. It has to be
 # `h.__len__()`, not a count-word load, and the slot at offset 0 of a frame is
 # the struct's first field — so the wrong lowering produces a plausible number
@@ -3863,8 +3853,7 @@ test('formal-sys', [PY, 'test_formal_sys.py'], mem='tiny', deps=['preflight'],
 test('formal-frame-len', [PY, 'test_formal_frame_len.py'], mem='tiny',
      deps=['preflight'],
      extra=['test_formal_frame_len.py', 'formal'] + FORMAL_BUILD_INPUTS,
-     desc='len() on a frame address is the struct\'s own __len__',
-     disabled='bugs/gate-formal-frame-len.md')
+     desc='len() on a frame address is the struct\'s own __len__')
 # `time`, where a table of expected values would be a table of numbers that
 # were right when it was written: every case is a RELATION against this
 # process's own clock, and the one exact case (ns -> double) is checked against
@@ -4340,8 +4329,7 @@ test('formal-bracketed-method-field-set',
      deps=['preflight'],
      extra=['test_formal_bracketed_method_field_set.py', 'formal/model',
             'formal/build.py'] + FORMAL_BUILD_INPUTS,
-     desc='a struct\'s field set, and the one store census it is derived from',
-     disabled='bugs/gate-formal-bracketed-method-field-set.md')
+     desc='a struct\'s field set, and the one store census it is derived from')
 # Every case is DIFFERENTIAL and each `this` case has a `self` twin that has
 # to compute the same thing, which is what stops the file from passing for the
 # wrong reason (a build that stopped taking ANY receiver would satisfy "the
@@ -4351,8 +4339,7 @@ test('formal-receiver-spelling', [PY, 'test_formal_receiver_spelling.py'],
      mem='tiny', deps=['preflight'],
      extra=['test_formal_receiver_spelling.py', 'formal/model',
             'formal/build.py'] + FORMAL_BUILD_INPUTS,
-     desc='a receiver spelled `this`, diffed against a `self` twin and CPython',
-     disabled='bugs/gate-formal-receiver-spelling.md')
+     desc='a receiver spelled `this`, diffed against a `self` twin and CPython')
 # `formal/imports.py`'s `HOST_OWNED_BLOBS` is the one place this tree says what
 # the words of another module's pointer MEAN, and it is a declaration rather
 # than something derived — `str_alloc` also returns a `malloc`'d block and the
@@ -4653,8 +4640,7 @@ test('formal-host-import-shapes', [PY, 'test_formal_host_import_shapes.py'],
      extra=['test_formal_host_import_shapes.py', 'tools/formal_host_import_shapes.py',
             'tools/formal_host_import_wall.py',
             'formal/imports.py', 'tools/formal_sweep_causes.py'] + FORMAL_BUILD_INPUTS,
-     desc='the host-import shapes instrument: which shapes each reader maps to',
-     disabled='bugs/gate-formal-host-import-shapes.md')
+     desc='the host-import shapes instrument: which shapes each reader maps to')
 # The other file the same estate check named on the same day, registered on
 # the same reasoning rather than excused: seven assertions that a per-STRUCT
 # predicate (`struct_is_framed`, `struct_is_one_field`, `struct_field_names`) is
@@ -4750,8 +4736,7 @@ test('formal-shlex', [PY, 'test_formal_shlex.py'], mem='tiny',
      extra=['test_formal_shlex.py', 'test_formal_dylib.py',
             'formal/hostmods/shlex.mojo', 'formal/build.py', 'formal/model',
             'formal/imports.py'] + FORMAL_BUILD_INPUTS,
-     desc='shlex.quote against CPython, both backends, 5 groups',
-     disabled='bugs/gate-formal-shlex.md')
+     desc='shlex.quote against CPython, both backends, 5 groups')
 
 # ── not the compiler: the CPU reference the Metal path is checked against ───
 # `test_llm/` is a self-contained sub-project: a ~1M-parameter linear-attention
@@ -4861,8 +4846,7 @@ test('module-loader-stdlib', [PY, 'test_module_loader_stdlib.py'], mem='tiny',
 test('mro', [PY, 'test_mro.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
 test('out-param-return-type-diagnostic', [PY, 'test_out_param_return_type_diagnostic.py'], mem='tiny',
-     desc='registered by the estate audit (every test file runs)',
-     disabled='bugs/gate-out-param-return-type-diagnostic.md')
+     desc='registered by the estate audit (every test file runs)')
 test('parser-param-for', [PY, 'test_parser_param_for.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
 test('python315-free-threaded-abi', [PY, 'test_python315_free_threaded_abi.py'], mem='tiny',
@@ -4939,8 +4923,7 @@ test('gate-files', [PY, 'tools/test_gate_files.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
 test('dylib-generic-instances', [PY, 'test_dylib_generic_instances.py'],
      mem='tiny',
-     desc='dylib generic instances (estate backlog, 2026-11-17)',
-     disabled='bugs/gate-dylib-generic-instances.md')
+     desc='dylib generic instances (estate backlog, 2026-11-17)')
 test('import-overload-choice', [PY, 'test_import_overload_choice.py'],
      mem='tiny',
      desc='imported plain overload + generic registration (estate backlog, 2026-11-17)')

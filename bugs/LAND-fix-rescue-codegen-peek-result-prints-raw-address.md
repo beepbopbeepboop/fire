@@ -1,9 +1,9 @@
-# Land: should finished branch bug-land-gate-run-wall-budget-still-load land?
+# Land: should finished branch fix-rescue-codegen-peek-result-prints-raw-address land?
 
-**Branch:** `work/bug-land-gate-run-wall-budget-still-load` (task `bug-land-gate-run-wall-budget-still-load`; its tip is also saved as `refs/archive/work/bug-land-gate-run-wall-budget-still-load`, so dropping it loses nothing).
-**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 28 behind it; task started 2026-12-11 19:46:11
-**Original work:** Fix the bug in bugs/LAND-gate-run-wall-budget-still-load-reac-8.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test,
-**Original claims:** bug:LAND-gate-run-wall-budget-still-load-reac-8
+**Branch:** `work/fix-rescue-codegen-peek-result-prints-raw-address` (task `fix-rescue-codegen-peek-result-prints-raw-address`; its tip is also saved as `refs/archive/work/fix-rescue-codegen-peek-result-prints-raw-address`, so dropping it loses nothing).
+**Age:** last commit 2026-11-15, first unlanded commit 2026-11-15; 2 commit(s) ahead of master, 5499 behind it; task started 2026-12-11 18:56:23
+**Original work:** You are RESCUING work a dead attempt left behind: branch work/bug-codegen-peek-result-prints-raw-addre-241 carries 2 commit(s) master does not (its worktree was /Users/mrs/net/chatgpt/claude/work-6628
+**Original claims:** bug:CODEGEN_peek_result_prints_raw_address
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,5 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-11 20:19:49: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 28 behind it; task started 2026-12-11 19:46:11)
-  Branch: work/bug-land-gate-run-wall-budget-still-load
-  Conflicting files: test_budget_regression_pin.py
+- 2026-12-11 19:13:59: worker says NEEDS-INFO, not DONE, and no bug doc is left to continue it on (last commit 2026-11-15, first unlanded commit 2026-11-15; 2 commit(s) ahead of master, 5499 behind it; task started 2026-12-11 18:56:23)
+  Branch: work/fix-rescue-codegen-peek-result-prints-raw-address

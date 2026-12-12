@@ -1,9 +1,9 @@
-# Land: should finished branch fix-rescue-suite-gimplegenerators land?
+# Land: should finished branch bug-formal-elf-runtime-elf-select-part2 land?
 
-**Branch:** `work/fix-rescue-suite-gimplegenerators` (task `fix-rescue-suite-gimplegenerators`; its tip is also saved as `refs/archive/work/fix-rescue-suite-gimplegenerators`, so dropping it loses nothing).
-**Age:** last commit 2026-11-15, first unlanded commit 2026-11-15; 2 commit(s) ahead of master, 7574 behind it; task started 2026-12-11 20:43:25
-**Original work:** You are RESCUING work a dead attempt left behind: branch work/bug-suite-gimplegenerators-2723 carries 2 commit(s) master does not (its worktree was /Users/mrs/net/chatgpt/claude/work-5082). Its origin
-**Original claims:** bug:SUITE_gimplegenerators
+**Branch:** `work/bug-formal-elf-runtime-elf-select-part2` (task `bug-formal-elf-runtime-elf-select-part2`; its tip is also saved as `refs/archive/work/bug-formal-elf-runtime-elf-select-part2`, so dropping it loses nothing).
+**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 22 behind it; task started 2026-12-11 18:39:03
+**Original work:** Fix the bug in bugs/FORMAL_elf_runtime_elf_select-part2.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or repo
+**Original claims:** bug:FORMAL_elf_runtime_elf_select-part2
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,5 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-11 20:44:05: worker says nothing, not DONE, and no bug doc is left to continue it on (last commit 2026-11-15, first unlanded commit 2026-11-15; 2 commit(s) ahead of master, 7574 behind it; task started 2026-12-11 20:43:25)
-  Branch: work/fix-rescue-suite-gimplegenerators
+- 2026-12-11 18:59:04: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 22 behind it; task started 2026-12-11 18:39:03)
+  Branch: work/bug-formal-elf-runtime-elf-select-part2
+  Conflicting files: bugs/OPEN_WORK.md
