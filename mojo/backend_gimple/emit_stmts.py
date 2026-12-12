@@ -3878,56 +3878,6 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             else:
                 stop64, has_stop = '0', '0'
             gen._rt_void('mojo_list_assign_step', [f"{lp}", f"{has_start}", f"{start64}", f"{has_stop}", f"{stop64}", step64, rhs])
-    elif (isinstance(node.target, gimple_ctypes.CallExpr)
-            and isinstance(node.target.func, gimple_ctypes.MemberExpr)
-            and not node.target.args
-            and not getattr(node.target, 'kwargs', None)):
-        # `recv.accessor() = value` where `accessor` is a zero-argument
-        # method returning `ref[self.<field>]` (Node.next/prev in
-        # LinkedList.append: `addr[].next() = ...`,
-        # `self._tail.value()[].next() = addr`). The store goes to the
-        # field the accessor references, with the MemberExpr arm's own
-        # coercion. Without this arm the statement fell through the
-        # whole chain: the RHS was lowered (side effects and all) and
-        # the store itself vanished, leaving every node's links at
-        # their calloc zeros (measured: append linked nothing, so a
-        # 3-element list iterated as empty/1-long). Declines (returns
-        # without storing) unless the method's registered candidate
-        # carries a `ref_field` (a `-> ref[self.<field>]` accessor whose
-        # body is the single `return self.<field>`, recorded at
-        # registration in module_gen -- the parser strips the `ref[...]`
-        # prefix from `ret_ann`, so the field is not recoverable there)
-        # and the field is known.
-        _ot_r, _ov_r = gen.lower_expr(node.target.func.obj)
-        _sn_r = (gimple_exprtypes._struct_name_of(_ot_r)
-                 if isinstance(_ot_r, str)
-                 and gimple_ctypes.TypeLattice.ends_in_star(_ot_r) else '')
-        _field_r = ''
-        if _sn_r:
-            from mojo.backend_gimple.emit_methods import _gmm_sms_key
-            _mname_r = _as_str(node.target.func.member)
-            for _cand_r in gen._struct_method_signatures.get(
-                    _gmm_sms_key(_sn_r, _mname_r), []):
-                if _cand_r.get('param_ctypes'):
-                    continue
-                _field_r = _as_str(_cand_r.get('ref_field') or '')
-                if not _field_r:
-                    _rm_r = re.match(r'\s*ref\[\s*self\.([A-Za-z_]\w*)\s*\]',
-                                     _as_str(_cand_r.get('ret_ann') or ''))
-                    if _rm_r:
-                        _field_r = _rm_r.group(1)
-                if _field_r:
-                    break
-        _ft_r = (gen.struct_field_types.get(_sn_r, {}).get(_field_r)
-                 if _field_r else None)
-        if _ft_r:
-            _op_r = '->' if gimple_ctypes.TypeLattice.ends_in_star(_ot_r) else '.'
-            gen._safe_coerce_emit(
-                vtype, _ft_r, v,
-                f'{_ov_r}{_op_r}{gimple_ctypes._safe_field(_field_r)}')
-            gimple_ctypes.presence_set_emit(
-                gen, gen._struct_name_owner.get(_sn_r), _field_r, _ov_r, _op_r)
-            return
     elif isinstance(node.target, gimple_ctypes.CallExpr) and isinstance(node.target.func, gimple_ctypes.IdentExpr) \
             and node.target.func.name == '__get_address_as_uninit_lvalue' \
             and node.target.args:

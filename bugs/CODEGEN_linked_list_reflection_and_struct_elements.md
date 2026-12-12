@@ -6,131 +6,6 @@ materialized structs and real calls (pin `test_generic_struct_local_linked_list.
 
 ## Status
 
-### 2026-12-12 partial fix (decision B runtime replication landed)
-
-**Decision B is now implemented as a runtime replication, not as true
-`Some[Hasher]` monomorphization.** The hasher word in
-`runtime/fire_runtime.c` (signatures in `mojo/middle/rt_sigs.py`, declarations
-in `runtime/fire_runtime.h`) now replicates Mojo's default
-`AHasher[SIMD[.uint64, 4](0)]` bit-for-bit: zero-key seed constants,
-`mojo_hasher_update_int` = `_update`, new `mojo_hasher_update_double` /
-`mojo_hasher_update_float` (bit pattern, `-0.0` folded to `0.0`), new
-`mojo_hasher_update_bytes` = `AHasher.update(span)`, and
-`mojo_hasher_finish` = `finish`. Scalar `__hash__(hasher)` lowering in
-`mojo/backend_gimple/emit_methods.py` now dispatches by element type:
-doubles/floats use the float updates, `char *` receivers fold their bytes
-(the `_lower_method_call` degrade block no longer retags a `char *` receiver
-to opaque `int64_t`, and `_lower_str_method` gained a `__hash__` arm), and
-integer/`_Bool`/`unsigned int` receivers truncate to the element's own width
-then zero-extend (verified against real Mojo: `Int8(-1)` hashes as 255).
-Variadic float elements now pack through `mojo_list_append_double`
-(bit-pattern slots) in `mojo/backend_gimple/emit_calls.py`
-(`_lower_varargs_pack`) instead of truncating to `int64_t`, which had turned
-`LinkedList[Float64](1.5)` into the lane 1.
-
-**Oracle pin:** `test_linked_list_hash_values.py` (registered in
-`tools/suite.py` as `linked-list-hash-values`, `mem='tiny'`, measured peak
-0.3 GB) compiles a 10-element-type program through the single-TU path
-(`compile_module_to_c` + `gcc -fgimple` + `runtime/fire_runtime.c` + wrapper
-`main`) and compares every printed hash against values measured from real
-Mojo (`tools/mojo`, Mojo 1.3.0.dev2026110405), converted to the signed
-`int64_t` spelling the compiled binary prints. All 20 values plus the two
-equality probes match bit-for-bit.
-
-**New finding (pre-existing, not this round's change):** link mode
-(`fire.py build`) still cannot build non-`Int` `LinkedList` instantiations.
-Verified by stashing this round's changes and rebuilding on the clean tree:
-every non-`Int` element type failed identically before and after -- duplicate
-`Node_1_T_*` symbols (instantiation `.o` vs module `.o`) for
-String/Float64/Float32/Bool/Int8/Int16/UInt8/Int32, and a
-`non-trivial conversion in 'var_decl'` error at `linked_list.mojo:362`
-(`def deinit_with(`) for UInt64. Only `Int` links. The oracle test therefore
-uses the single-TU harness, which exercises the identical codegen arms and
-runtime; fixing link-mode instantiation is separate work.
-
-**Remaining:** true `Some[Hasher]` monomorphization (a custom `HasherType`
-still cannot be honoured -- the hasher travels as a heap word replicated in
-the runtime), Item 2 (`std.format` reflection stubs:
-`int64_t._write_self_to()`, `int64_t.params()`, `int64_t.fields()`; needs the
-same `Some[Trait]` instantiation for `Some[Writer]`), and the link-mode
-failures above. The `_lc_hash` int/str arms (`hash(42)` identity,
-`mojo_hash_str`) are deliberately unchanged -- that is the Python-model
-builtin lane; decision B's scope is hasher-protocol folding only, so bare
-`hash(42)` still differs from Mojo.
-
-Verification this round (before = stashed clean tree, after = this tree):
-`compile_stdlib.py` FAILED 0 (0 expected, 0 unexpected) both ways;
-`build_stdlib_dylib.py --no-cache` skip count 0 both ways; pins
-`test_linked_list_hash_step1.py`, `test_linked_list_hash_equality.py`,
-`test_linked_list_link_symbols.py`,
-`test_linked_list_struct_element_step4{,b,c}.py` and
-`test_generic_struct_local_linked_list.py` (15 pins) pass;
-`test_linked_list_hash_values.py` passes (via the suite runner too).
-`test_suite.py` still reports its pre-existing disabled-marker reds
-(unrelated to this round; the new test is recognised by the estate check).
-
-### 2026-12-12 partial fix (decision B recorded; Item 3 e2e landed)
-
-**Decision on Item 1: B.** The user delegated the call ("I trust you, you
-got the wheel", 2026-12-12): monomorphize `Some[Hasher]` to the concrete
-hasher type (real `AHasher`) rather than keeping reading A. A is NOT
-removed this round -- the `mojo_hasher_update_int` FNV-1a arm stays as the
-interim lowering, so compiled hash VALUES still differ from Mojo's AHash
-and no test may compare them with real Mojo output. B's implementation
-(the 2026-11-01 plan below) is unchanged and still owed, together with
-Item 2 (`Some[Writer]` needs the same `Some[Trait]` instantiation).
-
-**Item 3 (e2e) is done.** Three defects blocked any compiled run; all
-fixed this round (uncommitted at time of writing, master `ab8dfb538`):
-
-1. `Node.__init__` infinite recursion -> SIGBUS (exit 138). Root cause:
-   `Self._PointerType()` / `Self._NodePointer()` -- zero-arg calls of
-   erased `Optional[Pointer[...]]` comptime aliases -- were rewritten by
-   `elab_intu.py` to the mangled pointee name, becoming constructions
-   (`_alloc_Node` + recursive `Node.__init__`). Fix: erased-pointer alias
-   calls become `0`, the NULL word of the collapsed `Pointee *`
-   representation (a `None` literal would lower to the boxed-None word,
-   which every `ptr != 0` test reads as present). Same pattern verified
-   clean in `IntervalTree.__init__` (`_root` = NULL, no recursion).
-2. `Pointer(to=addr[].value)` answered the honest NULL from the generic
-   `to=` arm, so `append`'s `unsafe_write` wrote through address 0.
-   `emit_calls.py` now lowers `Pointer(to=recv.field)` to `&recv->field`.
-3. Assignments through ref accessors (`addr[].next() = x`) fell through
-   the whole `AssignStmt` chain: RHS lowered, store dropped, links left
-   at calloc zeros. `emit_stmts.py` stores to the referenced field;
-   `module_gen.py` records `ref_field` on the method candidate at
-   registration (the parser strips `ref[...]` from `ret_ann`; a
-   `return_origin` + single `return self.<field>` body is the recoverable
-   shape).
-4. `elements^.consume_elements(init_elt)` stubbed to a silent 0 (the
-   variadic receiver collapses to `MojoList *`, so dispatch found no
-   `VariadicList` method): the variadic ctor built EMPTY lists.
-   `emit_methods.py` lowers it as its own body shape -- counted loop,
-   `mojo_list_get_*` by the handler's element ctype, call to the lifted
-   closure with its env; declines to the old path for other shapes.
-
-Measured e2e (`fire.py build`, link mode, both probes): `1 2 3`, len 3,
-`hash(a)==hash(b)` True, `hash(a)==hash(c)` False, nonzero hash (same
-value via variadic and manual-append paths, under interim A). Pins:
-15/15 in `test_generic_struct_local_linked_list.py` (3 new: Node-init
-NULL/no-recursion, append link stores + `&->value`, variadic init
-consumes elements); `test_linked_list_hash_step1.py`,
-`test_linked_list_link_symbols.py`, struct-element step4 a/b/c pass.
-
-Verification (before = stashed master, after = this round, same
-commands): `compile_stdlib.py` FAILED 0 (0 expected, 0 unexpected) both
-ways; `build_stdlib_dylib.py --no-cache` skip lines 0 both ways (the
-suite's `stdlib-dylib` job itself is disabled under
-`bugs/gate-stdlib-dylib.md`, hence the direct runs).
-
-**Remaining:** Item 1 B and Item 2 (below) -- one shared
-`Some[Trait]`-instantiation program; `AHasher[key: U256]`
-materialization with its SIMD value parameter is still unmeasured, and
-the 3 `write_to` reflection stubs remain. Separately, the INTERPRETER
-path is wrong-but-exit-0 (`fire.py run` on the manual probe prints
-`0 0 0`, len 0, hash 0): `myinterpreter.py` lane, not codegen; recorded
-here because it masquerades as the same symptom.
-
 ### 2026-12-09 verdict on master (7c1eb3a24)
 
 Rescued from the dead branch `work/bug-codegen-linked-list-reflection-and-s-4444`
@@ -160,18 +35,20 @@ str-encode bug doc), `c1ed9c170` (parser
 bracket-default EOF) and `f4a4c7d15` (memcap phys_footprint). They belong to
 other lanes.
 
-### Item 1 (`LinkedList.__hash__(hasher)`): decision B landed as runtime replication (2026-12-12), monomorphization remainder open
+### Item 1 (`LinkedList.__hash__(hasher)`): landed on master, decision open
 
-Master's `mojo/backend_gimple/emit_methods.py` lowers a scalar
-`.__hash__(hasher)` through the hasher-word runtime entry points. Reading A
-(the FNV-1a `mojo_hasher_update_int` interim) is gone: the hasher word now
-replicates Mojo's default `AHasher[SIMD[.uint64, 4](0)]` bit-for-bit, and
-`test_linked_list_hash_values.py` pins compiled `LinkedList` hashes against
-real-Mojo measurements for ten element types. What remains of B is true
-`Some[Hasher]` monomorphization: a custom `HasherType` cannot yet be
-honoured, because the hasher travels as a heap word whose behaviour is
-replicated in the runtime rather than dispatched on the concrete hasher
-type. See the 2026-12-12 entry at the top of Status.
+Master's `mojo/backend_gimple/emit_methods.py` (~2516) lowers a scalar
+`.__hash__(hasher)` to `mojo_hasher_update_int(hasher, value)`, a fixed C hash
+state. That is reading A below. The 2026-11-01 guide said A is a semantic
+shortcut that must not be taken without explicit sign-off, and it is not
+recorded as signed off. The `__hash__() stubbed` line is gone from the probe.
+
+**Decision needed (blocks closing item 1 properly):** keep A (a runtime hasher
+that does not match Mojo's AHash, and cannot take a user hasher type), or
+convert to B (monomorphize `Some[Hasher]` to the concrete argument type, so
+`Int.__hash__(hasher)` calls the real `AHasher` `update`). Recommendation: B,
+for the reasons in the 2026-11-01 guide below. Under A, the hash values differ
+from Mojo's, so no test may compare them with real Mojo output.
 
 ### Item 2 (`std.format` reflection): open, feature-sized
 
@@ -183,13 +60,12 @@ The probe's remaining stubs (`_t7 = _t5; /* int64_t._write_self_to() stubbed */`
 needs the same `Some[Trait]` instantiation as decision B. Plan it after the
 decision; do not start it before.
 
-### Item 3 (end-to-end run): DONE 2026-12-12
+### Item 3 (end-to-end run): owed to the integrator
 
-Built and ran in link mode (`fire.py build`): correct iteration,
-`hash(a)==hash(b)` True, `hash(a)==hash(c)` False, nonzero hash. The
-`stdlib-syntax` `U` count (0 before and after) and the `stdlib-dylib`
-skip count (0 before and after) were compared this round; see the
-2026-12-12 entry above.
+Build and run the probe against `tools/mojo` (`fire.py build` in link mode did
+not finish in a light-worker session). The pin only checks the generated C.
+Owed also: the `stdlib-syntax` `U` count and the `stdlib-dylib` skip count after
+any change to `elab_intu.py` or `emit_methods.py`.
 
 ## Earlier status (2026-11-01, branch history)
 
@@ -240,8 +116,6 @@ skip count (0 before and after) were compared this round; see the
 
 ### Next step
 
-Decision B is recorded (2026-12-12). Next: measure step 1's open question --
-whether `AHasher[key: U256]` (SIMD value parameter) materializes through
-the existing generic-instantiation path when a `Some[Hasher]` argument is
-given the concrete type -- then steps 1-4. Item 2 reuses step 1 for
-`Some[Writer]`.
+Sign-off on A-versus-B. Under B: steps 1-4 above. Under A: record the sign-off
+here and keep the A arm, with a test that pins its semantics as an explicit
+choice, not an accident.

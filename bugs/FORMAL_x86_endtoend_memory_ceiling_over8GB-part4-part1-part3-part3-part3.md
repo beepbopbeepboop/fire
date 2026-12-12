@@ -41,7 +41,7 @@ Close this reconciliation line honestly in the two outcomes that need no marker 
 - Gap branch (part 1 records GAP): make no `tools/suite.py` change. Record in this
   doc's Status a dated entry with the fresh peak, the derived ceiling (`None`), and
   that the parent doc's gap part
-  (`bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part2.md`)
+  (`bugs/mid/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part2.md`)
   owns the gap. Close this part as inapplicable on the gap branch.
 - In neither branch: introduce no new `bugs/<doc>.md` citation anywhere, do not touch
   any other test's marker/`mem=`/`memwhy=`/registration, and do not delete the

@@ -1136,14 +1136,8 @@ def test_gate_doc_refs_02ba526c_gains_are_retargeted():
     # moved to bugs/mid/ and bugs/hard/; the citations name the current
     # directories, and the docs are still there (their work is open, so the
     # fix is a retarget, not a delete).
-    # 07630bd1f moved this doc from bugs/mid/ to bugs/hard/ (the class move
-    # updated the derived index and the README, not this pin), so the read
-    # follows it to bugs/hard/. Reading the retired bugs/mid/ path is what
-    # made the 20a05f2bf9 gate red with a FileNotFoundError here, and the
-    # ledger that filed this job's side on that red (53801aae2) is retired
-    # by this same round: the marker comes off and the filing doc leaves.
     bridge = 'FORMAL_eval_eq_mojo_bridge_red_on_head'
-    with open(os.path.join(HERE, 'bugs', 'hard',
+    with open(os.path.join(HERE, 'bugs', 'mid',
                            bridge + '-part2-part2-part3-part1' + '.md'),
               encoding='utf-8') as f:
         text = f.read()
