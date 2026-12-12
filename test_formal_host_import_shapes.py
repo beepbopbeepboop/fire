@@ -316,28 +316,18 @@ class TestAgainstTheRealCorpus(unittest.TestCase):
                              f"define")
 
     def test_a_row_that_wants_the_MODULE_reads_as_such(self):
-        """Two rows are blocked because the files want the module ITSELF rather
-        than a name out of it, and a column that only counts names calls both
-        of them something they are not.
-
-        `builtins` is the clearer one: `dir(builtins)` passes the MODULE as a
+        """`builtins` is blocked because the files want the module ITSELF
+        rather than a name out of it, and a column that only counts names
+        calls it something it is not: `dir(builtins)` passes the MODULE as a
         value, which reads as `MODULE` and is the refusal `os.sep`'s message
         spells — "a module is not a value this path can place: there is no
         register, frame slot or `__DATA` word for it".
 
-        `importlib.util` is the same capability reached one step in:
-        `importlib.util.spec_from_file_location(path)` and
-        `module_from_spec(spec)` load a module BY PATH, and
-        `find_spec(name)` asks the interpreter to resolve one, so the row is a
-        `FIELD` read of a module-level name rather than a `DEAD` one. An
-        earlier version of this test asserted `DEAD` for both and was wrong,
-        because the reader it was checking had `import a.b` binding `a.b` — a
-        false `DEAD` about a live file, which is the one answer this tool must
-        never give. `find_spec` joined the row later (it is what
-        `test_formal_imports.py` and `test_formal_link_accounting.py` now
-        spell), and naming it here rather than asserting "two" is the point:
-        the row is pinned to the NAMES, and a third that asks the embedded
-        interpreter the same question belongs in it.
+        Split from the `importlib.util` case below (2026-12-12): the two
+        shared one body and one skip, so the sweep in this tree having no
+        `builtins` row skipped BOTH assertions and the stale three-name pin
+        on the loader row underneath never ran. Each row now skips on its
+        own, so a row leaving the corpus takes only its own case with it.
         """
         builtins = next((r for r in self.rows if r["name"] == "builtins"), None)
         if builtins is None:
@@ -346,6 +336,29 @@ class TestAgainstTheRealCorpus(unittest.TestCase):
                          {"MODULE"},
                          f"`builtins` is blocked on something that is not the "
                          f"module itself any more: {builtins['names']}")
+
+    def test_the_importlib_util_row_names_the_by_path_loaders(self):
+        """`importlib.util` is the `builtins` capability reached one step in:
+        `importlib.util.spec_from_file_location(path)` and
+        `module_from_spec(spec)` load a module BY PATH, a `FIELD` read of a
+        module-level name rather than a `DEAD` one. An earlier version of
+        this pin asserted `DEAD` and was wrong, because the reader it was
+        checking had `import a.b` binding `a.b` — a false `DEAD` about a
+        live file, which is the one answer this tool must never give.
+
+        The names are the two the sweep's blocked files spell NOW, measured
+        (`--files importlib.util` on sweep-arm-15-step22: six live files,
+        each spelling both loaders). This pin once also named `find_spec`:
+        the files that spell it (`test_formal_imports.py`,
+        `test_formal_link_accounting.py`) are not in this sweep's
+        blocked-on-`importlib.util` set, so it does not answer for this row,
+        and the three-name expectation is what 894fc6d23 already removed
+        from the duplicate pin in `TestTheDocRatchet` — the copy here was
+        left behind and masked by the `builtins` skip split out above. The
+        row is pinned to the NAMES: a name joining or leaving the blocked
+        files updates this pin to the measured corpus, the same rule the
+        duplicate below states.
+        """
         loader = next((r for r in self.rows if r["name"] == "importlib.util"),
                       None)
         if loader is None:
@@ -353,13 +366,12 @@ class TestAgainstTheRealCorpus(unittest.TestCase):
         self.assertTrue(loader["live"] > 0,
                         "importlib.util has left the corpus; delete this case")
         self.assertEqual(sorted(loader["names"]),
-                         ["importlib.util.find_spec",
-                          "importlib.util.module_from_spec",
+                         ["importlib.util.module_from_spec",
                           "importlib.util.spec_from_file_location"],
                          "the importlib.util row is blocked on the names that "
-                         "ask the embedded CPython to place a module — by "
-                         "search, by path, or from a spec — which is why the "
-                         "row is tiered `unreachable` and not `modelled`")
+                         "ask the embedded CPython to place a module by path "
+                         "or from a spec, which is why the row is tiered "
+                         "`unreachable` and not `modelled`")
 
     def test_the_whole_tree_has_no_dead_host_import(self):
         """`--dead` is the set the ranking CANNOT see, so its ratchet is the
@@ -388,6 +400,16 @@ class TestAgainstTheRealCorpus(unittest.TestCase):
         stayed, and this ratchet caught it at the next gate. That is the job
         working — a conversion that leaves the import it was the only reader of
         is exactly the dead import a reader would trust.
+
+        The same conversion did it again in `test_async_fn_as_value.py`
+        (93673ef94, landed 2026-12-11 in 4ff3ac8807): its one
+        `subprocess.run([exe], ..., timeout=RUN_TIMEOUT_S)` became
+        `run_captured([exe])`, the import stayed, and this ratchet went red
+        at the next gate — the very next occurrence of the
+        `test_formal_cross_module.py` shape above, one file over. Deleting
+        the line is the fix; the sibling `test_async_runtime_scaffold.py`,
+        converted in the same commit, keeps its import because its compile
+        sites still run through `subprocess`.
         """
         found = dict(S.dead_host_imports(HERE))
         self.assertEqual(
@@ -473,7 +495,7 @@ class TestTheDocRatchet(unittest.TestCase):
                          "a dead host import blocks its file for exactly the reason "
                          "an absent module does; this is an unused `import subprocess`")
     
-    def test_importlib_util_row_names_include_find_spec(self):
+    def test_importlib_util_row_names_match_the_swept_corpus(self):
         """Row 2: importlib.util row names pinned to the swept corpus.
 
         The names come from the files this sweep blocks on importlib.util and
