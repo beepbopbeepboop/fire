@@ -1,9 +1,9 @@
-# Land: should finished branch bug-test-budget-regression-pin-passes-ov-2 land?
+# Land: should finished branch bug-gate-run-wall-budget-still-load-reac-8 land?
 
-**Branch:** `work/bug-test-budget-regression-pin-passes-ov-2` (task `bug-test-budget-regression-pin-passes-ov-2`; its tip is also saved as `refs/archive/work/bug-test-budget-regression-pin-passes-ov-2`, so dropping it loses nothing).
-**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 2 commit(s) ahead of master, 134 behind it; task started 2026-12-11 23:03:42
-**Original work:** An earlier attempt left 1 commit(s) on branch work/bug-test-budget-regression-pin-passes-ov, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. That branch deleted t
-**Original claims:** bug:TEST_budget_regression_pin_passes_over_failures
+**Branch:** `work/bug-gate-run-wall-budget-still-load-reac-8` (task `bug-gate-run-wall-budget-still-load-reac-8`; its tip is also saved as `refs/archive/work/bug-gate-run-wall-budget-still-load-reac-8`, so dropping it loses nothing).
+**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 53 behind it; task started 2026-12-11 18:39:07
+**Original work:** Fix the bug in bugs/GATE_run_wall_budget_still_load_reachable-part23-part7.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pi
+**Original claims:** bug:GATE_run_wall_budget_still_load_reachable-part23-part7
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-11 23:26:25: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 2 commit(s) ahead of master, 134 behind it; task started 2026-12-11 23:03:42)
-  Branch: work/bug-test-budget-regression-pin-passes-ov-2
+- 2026-12-11 19:32:11: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 53 behind it; task started 2026-12-11 18:39:07)
+  Branch: work/bug-gate-run-wall-budget-still-load-reac-8
   Conflicting files: test_budget_regression_pin.py

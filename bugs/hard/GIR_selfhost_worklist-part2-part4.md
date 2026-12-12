@@ -235,8 +235,8 @@ call-binding judgment -- code this doc owns -- and are fixed here.
    shape `duplicate_key_across_spreads` in `test_gir_selfhost_worklist_part2_part4.py`. Known
    difference: the compiled message omits the callee name (`add3() got ...` in CPython), since
    the runtime has no name to give. Explicit `name=` against a `**` key is still not checked
-   (both engines; not in this shape). The interpreter's operand-type TypeErrors (a non-mapping
-   `**` operand) are fixed and pinned by `test_interp_double_star_spread_binding.py`.
+   (both engines; not in this shape). The operand-type gaps remain in
+   `bugs/INTERP_double_star_spread_binding_gaps.md`.
 4. **The vararg + trailing-kwonly collapsed shape** (`f(1, 2, **{"b": 3})` on `def f(a, *xs,
    b)`): the binder now declines it, but `_pack_vararg_trailing_params` -- the path that owns
    it -- still binds the spread DICT into the trailing keyword-only slot (measured `1|1|513899428864`
@@ -280,8 +280,8 @@ Landed:
   fails with `SELFHOST_OUT` unset, as specified.
 
 Still open (the doc is NOT deleted): the self-hosted binary verdict and the per-shape measurement
-(part-6 open items 1), the master-side raises (item 2), duplicate keys across spreads (item 3;
-its interpreter side is pinned by `test_interp_double_star_spread_binding.py`), and the generator with both
+(part-6 open items 1), the master-side raises (item 2), duplicate keys across spreads (item 3,
+interpreter side in `bugs/INTERP_double_star_spread_binding_gaps.md`), and the generator with both
 star slots plus a spread (item 5).
 
 ### Status (2026-12-11, part-9 round): the generator with both star slots plus a spread landed
@@ -392,9 +392,9 @@ Measured on the merged tree (no self-hosted binary):
   `test_dict_spread_method_call.py`: every `fire run` row passes and every compiled-engine
   value/message is correct (the method-call rows exercise the merged `kwonly=`/`star_slot=`
   path); their `fire --jit` rows are red ONLY from the pre-existing `DBG` print leak on
-  master (the `DBG entry` / `PARDBG` instrumentation that wrote into the compiler's
-  stdout; fixed by removing it, with `test_compiler_debug_prints.py` pinning that;
-  the merge does not touch emit_infra.py; the prints postdate those tests).
+  master -- filed as
+  `bugs/CODEGEN_dbg_entry_print_pollutes_compiler_stdout.md` (the merge does not touch
+  emit_infra.py; the prints postdate those tests).
 - The interpreter duplicate-key arm: `add3(**{"a": 1, "b": 2}, **{"b": 3, "c": 4})` raises
   a catchable TypeError under `fire.py run` (message carries no callee-name prefix -- the
   same known difference the compiled side has).
@@ -418,4 +418,5 @@ Known differences / open corners (measured, NOT fixed -- pre-existing or out of 
   `_gm_star` packing) and the closure path's inner-generator spreads.
 - The self-hosted binary verdict (part-6 open item 1) still needs the integrator's build.
 
-Still open (the doc is NOT deleted): everything above.
+Still open (the doc is NOT deleted): everything above, plus the INTERP operand-type gaps
+(`bugs/INTERP_double_star_spread_binding_gaps.md` rows 1-2).

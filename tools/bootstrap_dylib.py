@@ -55,11 +55,8 @@ import shlex
 import subprocess
 import sys
 import time
-import functools
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-print = functools.partial(print, flush=True)  # progress must survive a pipe/memcap
 
 DEFAULT_EXCLUDE = ('formal', 'jit')
 _IMPORT = re.compile(r'^\s*(?:from\s+([A-Za-z_][\w.]*)\s+import|'
@@ -231,39 +228,17 @@ def _first_diff(da, db, files):
     return None
 
 
-def _cause(err):
-    """The first informative stderr line: not a backtrace frame, not blank."""
-    for ln in err.splitlines():
-        t = ln.strip()
-        if t and not re.match(r'^\d+\s+\S+\s+0x[0-9a-f]+', t):
-            return t[:140]
-    return (err.strip().splitlines() or [''])[-1][:140]
-
-
-def _common(x, y):
-    """(same, total) over the files both dumps produced."""
-    both = sorted(set(x['files']) & set(y['files']))
-    same = sum(filecmp.cmp(os.path.join(x['dir'], f), os.path.join(y['dir'], f),
-                           shallow=False) for f in both)
-    return same, len(both)
-
-
 def compare(label_a, ra, label_b, rb):
-    """Per-module verdict between two dump results. A side that exited non-zero
-    is an ERROR naming its exit code and first real stderr line, plus how many
-    of the files both sides DID write still agree (a crash after the .tok/.ast
-    dumps is a different thing from a crash before them)."""
+    """Per-module verdict between two dump results."""
     out = {}
     for path, x in ra.items():
         y = rb.get(path)
         if x['rc'] != 0 or y is None or y['rc'] != 0:
             bad = [(l, r) for l, r in ((label_a, x), (label_b, y)) if r is None or r['rc'] != 0]
-            msg = '; '.join(f"{l} exit {r['rc'] if r else '?'}: {_cause(r['err']) if r else ''}"
-                            for l, r in bad)
-            if x is not None and y is not None:
-                same, tot = _common(x, y)
-                msg += f' [partial: {same}/{tot} common files identical]'
-            out[path] = ('ERROR', msg)
+            out[path] = ('ERROR', '; '.join(
+                f"{l} exit {r['rc'] if r else '?'}: "
+                f"{(r['err'].strip().splitlines() or [''])[-1][:120] if r else ''}"
+                for l, r in bad))
             continue
         files = sorted(set(x['files']) | set(y['files']))
         d = _first_diff(x['dir'], y['dir'], files)
@@ -310,18 +285,11 @@ def phase_use(a):
         rows.append(dict(path=path, ref_vs_A=s1, A_vs_B=s2, ok=ok))
         if not ok:
             print(f'  DIVERGES {path}\n      ref/A : {s1[0]} {s1[1]}\n      A/B   : {s2[0]} {s2[1]}')
-    from collections import Counter
-    causes = Counter((r['ref_vs_A'][0], re.sub(r'\s*\[partial.*', '', r['ref_vs_A'][1])[:100])
-                     for r in rows if not r['ok'])
-    if causes:
-        print('divergence by cause (ref vs stage-A):')
-        for (k, why), n in causes.most_common(8):
-            print(f'  {n:4d}  {k} {why}')
     with open(os.path.join(work, 'report.json'), 'w') as f:
         json.dump(dict(modules=rows, stageB_secs=t_b, stageB_rc=p.returncode,
                        total_secs=time.time() - t_all), f, indent=1)
-    print(f'{len(mods) - bad}/{len(mods)} checks passed: modules identical across '
-          f'reference, stage-A and stage-B ({time.time() - t_all:.1f}s)')
+    print(f'{len(mods) - bad}/{len(mods)} modules identical across reference, '
+          f'stage-A and stage-B ({time.time() - t_all:.1f}s)')
     return 0 if bad == 0 and p.returncode == 0 else 1
 
 

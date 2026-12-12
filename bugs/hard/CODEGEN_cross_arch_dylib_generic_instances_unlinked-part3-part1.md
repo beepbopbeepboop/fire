@@ -1,4 +1,4 @@
-SPLIT: CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3-part1-part1, CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3-part1-part2
+SPLIT: the foreign-arch link-line check that needs no foreign toolchain (test case 2d in test_dylib_generic_instances.py) has landed; what remains open is the end-to-end case 2c, below.
 
 # CODEGEN: remove the host-only gate on generic-instance objects in build_stdlib_dylib (cross-arch dylib part3, part1)
 

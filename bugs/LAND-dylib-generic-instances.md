@@ -1,9 +1,9 @@
-# Land: should finished branch bug-land-gate-run-wall-budget-still-load-2 land?
+# Land: should finished branch fix-gate-dylib-generic-instances land?
 
-**Branch:** `work/bug-land-gate-run-wall-budget-still-load-2` (task `bug-land-gate-run-wall-budget-still-load-2`; its tip is also saved as `refs/archive/work/bug-land-gate-run-wall-budget-still-load-2`, so dropping it loses nothing).
-**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 2 commit(s) ahead of master, 20 behind it; task started 2026-12-11 20:43:03
-**Original work:** Fix the part23-part7 GATE run-budget bug (test_gimple_runner.py's eleven run sites through `exec_budget.run_captured`; landed as e29beb856) at its ROOT CAUSE. Read that fix's state first; it may already be on master (then the branch's work is done and this doc records which outcome applies, rep
-**Original claims:** bug:LAND-gate-run-wall-budget-still-load
+**Branch:** `work/fix-gate-dylib-generic-instances` (task `fix-gate-dylib-generic-instances`; its tip is also saved as `refs/archive/work/fix-gate-dylib-generic-instances`, so dropping it loses nothing).
+**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 18 behind it; task started 2026-12-11 20:55:43
+**Original work:** The full gate (6ecdfabe) is red on master in job `dylib-generic-instances`. Last working commit: 02ba526ceb. First not working: 3beb235626. Read the failing output in /Users/mrs/net/chatgpt/claude/wor
+**Original claims:** gate:dylib-generic-instances
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-11 21:20:13: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 2 commit(s) ahead of master, 20 behind it; task started 2026-12-11 20:43:03)
-  Branch: work/bug-land-gate-run-wall-budget-still-load-2
-  Conflicting files: bugs/hard/GATE_run_wall_budget_still_load_reachable-part23.md
+- 2026-12-11 21:31:26: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 18 behind it; task started 2026-12-11 20:55:43)
+  Branch: work/fix-gate-dylib-generic-instances
+  Conflicting files: mojo/backend_gimple/emit_methods.py
