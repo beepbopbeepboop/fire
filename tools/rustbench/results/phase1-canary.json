@@ -1,16 +1,16 @@
 {
  "env": {
-  "date": "2026-12-12T14:47:47-0800",
-  "git_commit": "2bae3adae",
+  "date": "2026-12-12T15:05:46-0800",
+  "git_commit": "c4054aa51",
   "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25) (Homebrew)",
   "gcc": "gcc-mp-15 (MacPorts gcc15 15.3.0_0+stdlib_flag) 15.3.0",
   "python": "3.15.2",
   "machine": "arm64",
   "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
   "loadavg_at_start": [
-   30.21435546875,
-   27.55615234375,
-   26.0498046875
+   14.50634765625,
+   14.43115234375,
+   17.5185546875
   ],
   "rust_profiles": {
    "debug": [
@@ -56,7 +56,7 @@
    "G3": "-O3",
    "Gs": "-Os"
   },
-  "ghz_calibration_est": 2.784072,
+  "ghz_calibration_est": 2.775424,
   "ghz_assumption": "LCG dependent mul-add chain, assumed 4 cycles/iter; cycles_est only"
  },
  "headline": "R3:G3",
@@ -72,49 +72,49 @@
    },
    "build_s": {
     "rust-R3": 0.0,
-    "fire-G3": 1.07
+    "fire-G3": 1.05
    },
    "errors": {},
    "correct_headline": true,
    "fire_timing": {
     "method": "runner-process",
-    "reps": 524288,
-    "baseline_s": 0.026301000034436584
+    "reps": 262144,
+    "baseline_s": 0.028156209038570523
    },
    "stats": {
     "rust-R3": {
-     "ns_per_op_median": 0.83743564453125,
-     "spread_pct_p90_p10": 7.785672896273168,
+     "ns_per_op_median": 0.78172177734375,
+     "spread_pct_p90_p10": 7.081086408944801,
      "procs": [
-      0.81027861328125,
-      0.81225234375,
-      0.87547861328125,
-      0.9189322265625,
-      0.83743564453125
+      0.80457392578125,
+      0.79165869140625,
+      0.736304296875,
+      0.78172177734375,
+      0.75212119140625
      ],
-     "cycles_est_per_op": 2.331481129741406
+     "cycles_est_per_op": 2.1696093821625
     },
     "fire-G3": {
-     "ns_per_op_median": 0.8390454255859103,
-     "spread_pct_p90_p10": 4.224977052068176,
+     "ns_per_op_median": 0.7512336560114297,
+     "spread_pct_p90_p10": 7.01681886041447,
      "procs": [
-      0.8070532532197805,
-      0.8374822007758964,
-      0.8390454255859103,
-      0.842502729907213,
-      0.9790272451244697
+      0.7512336560114297,
+      0.795382849860804,
+      0.7306070358079064,
+      0.7824744090514923,
+      0.7297617041907012
      ]
     }
    },
    "rust_allocs_per_rep": {
     "R3": [
-     2.5431315104166665e-06,
-     0.00037977430555555556
+     5.086263020833333e-06,
+     0.0007595486111111111
     ]
    },
-   "ratio_fire_over_rust": 1.0019222743445098,
+   "ratio_fire_over_rust": 0.9609987565705059,
    "verdict": "PARITY",
-   "cycles_est_delta_per_op": 0.00448174636041039
+   "cycles_est_delta_per_op": -0.08461746366063394
   }
  ]
 }
