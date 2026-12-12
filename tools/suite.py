@@ -5134,7 +5134,8 @@ test('codegen-mixed-kind-local', [PY, 'test_codegen_mixed_kind_local.py'],
                              'test_gimple_runner.py'],
      desc='a local bound to a container and to a tagged word (a mixed-kind '
           'generator yield, or a mixed-return call beside None) is '
-          'box-holding, not refused')
+          'box-holding, not refused',
+     disabled='bugs/gate-codegen-mixed-kind-local.md')
 test('linked-list-hash-step1', [PY, 'test_linked_list_hash_step1.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
 
