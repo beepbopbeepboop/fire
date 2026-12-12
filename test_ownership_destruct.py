@@ -161,6 +161,42 @@ def main():
     fill(d, 3)
 """, "main", {"d"}),
 
+    # `t += x` is `t = t + x`: the loop variable is read into a scalar
+    # accumulator, the same consumed use the binary-operator rule accepts. A
+    # callee that only SUMS an iterated parameter never hands an element out,
+    # so the caller may free a fresh argument. Before the augmented-assignment
+    # arm the value side was walked with `consumed=False`, so this callee was
+    # judged retaining and the caller leaked one list per call (measured
+    # +600 B/iteration on gimplerunner's
+    # gimple_solver_callee_summaries_iteration_sibling_loops).
+    ("callee_sums_its_parameter_with_augmented_assignment", """
+def total(l: List[Int]) -> Int:
+    var t = 0
+    for x in l:
+        t += x
+    return t
+
+def main():
+    a = []
+    total(a)
+""", "main", {"a"}),
+
+    # The negative half of the same rule: an element STORED in another
+    # container could outlive the caller's free (the 2026-12-11
+    # set/dict-key-view fix), so this callee must stay retaining even though
+    # it iterates the parameter with the same `for x in l` header.
+    ("callee_stores_an_element_it_iterated_out_of_its_parameter", """
+def collect(l: List[Int]) -> Int:
+    out = []
+    for x in l:
+        out.append(x)
+    return len(out)
+
+def main():
+    a = []
+    collect(a)
+""", "main", set()),
+
     ("callee_passes_parameter_on_to_a_retaining_callee", """
 def inner(x: Int):
     registry.append(x)
