@@ -10175,8 +10175,8 @@ def _lower_bytes_percent_format(gen, node, fmt_latin1: str) -> tuple[str, str]:
     # width degrades to its literal text here exactly as it always has, which
     # is wrong-but-obvious rather than wrong-and-plausible. The `str` spelling
     # above has no such problem and lowers these for real.
-    for _part in parts:
-        if _part.kind == 'spec' and _part.dyn != 0:
+    for _pi in range(len(parts)):
+        if parts[_pi][0] == 'spec' and parts[_pi][3]:
             for e in rhs_exprs:
                 gen.lower_expr(e)
             return 'MojoBytes *', _lit_bytes(fmt_bytes)
@@ -10197,17 +10197,16 @@ def _lower_bytes_percent_format(gen, node, fmt_latin1: str) -> tuple[str, str]:
     # check exercising it. All `parts` entries are normalized to 4-tuples
     # (`'lit'` entries carry dummy conv and dyn slots) so one uniform unpack
     # shape covers both kinds.
-    for _part in parts:
-        if _part.kind == 'lit':
-            if not _part.text:
+    for kind, text_or_spec, conv, dyn in parts:
+        if kind == 'lit':
+            if not text_or_spec:
                 continue
-            part_val = _lit_bytes(_part.text)
+            part_val = _lit_bytes(text_or_spec)
         else:
             # `dyn` is 0 for every spec that reaches here (the guard above
             # returned otherwise), so `arg_i` advances by one per spec exactly
             # as it always did and no operand can be skipped.
-            full_spec = _part.text
-            conv = _part.conv
+            full_spec = text_or_spec
             _enode = rhs_exprs[arg_i]
             et, ev = gen.lower_expr(_enode)
             arg_i += 1
@@ -10261,27 +10260,7 @@ def _lower_percent_dict(gen, node: gimple_ctypes.BinaryOp):
     return 'char *', t
 
 
-class _PercentPart:
-    """One piece of a parsed %-template: a literal run (`kind == 'lit'`, text
-    in `text`, `conv`/`dyn` unused) or a conversion spec (`kind == 'spec'`,
-    the verbatim spec in `text`, its conversion char, and `dyn`, the number of
-    `*` operands it consumes before its value).
-
-    A class with typed fields rather than a `(kind, text, conv, dyn)` tuple on
-    purpose: the self-hosted backend boxes the names of an UNTYPED tuple unpack
-    (`for kind, text, conv, dyn in parts:`), so `dyn` arrived as a tagged word,
-    `arg_i += dyn` produced garbage and `rhs_exprs[arg_i]` raised IndexError for
-    every `%`-format in every compiled program. Typed fields read back as
-    `str`/`int` on both paths."""
-
-    def __init__(self, kind: str, text: str, conv: str, dyn: int):
-        self.kind: str = kind
-        self.text: str = text
-        self.conv: str = conv
-        self.dyn: int = dyn
-
-
-def _parse_percent_template(fmt_text: str) -> list:
+def _parse_percent_template(fmt_text: str):
     """Split a %-format template into ('lit', text, '', ()) and
     ('spec', full_spec, conv, dyn) parts, in source order.
 
@@ -10329,7 +10308,7 @@ def _parse_percent_template(fmt_text: str) -> list:
             continue
         _lit = esc_buf + _run
         if _lit:
-            parts.append(_PercentPart('lit', _lit, '', 0))
+            parts.append(('lit', _lit, '', 0))
         esc_buf = ''
         spec_start = i
         i += 1
@@ -10349,11 +10328,11 @@ def _parse_percent_template(fmt_text: str) -> list:
         conv = fmt_text[i] if i < n else 's'
         if i < n:
             i += 1
-        parts.append(_PercentPart('spec', fmt_text[spec_start:i], conv, dyn))
+        parts.append(('spec', fmt_text[spec_start:i], conv, dyn))
         lit_start = i
     _tail = esc_buf + fmt_text[lit_start:n]
     if _tail:
-        parts.append(_PercentPart('lit', _tail, '', 0))
+        parts.append(('lit', _tail, '', 0))
     return parts
 
 
@@ -10362,9 +10341,9 @@ def _percent_operands_needed(parts) -> int:
     `*`-width/`.*`-precision. Indexed, NOT `sum(...)` over a genexpr -- the
     same self-hosted trap as `_lower_bytes_percent_format`'s own spec count."""
     needed = 0
-    for _part in parts:
-        if _part.kind == 'spec':
-            needed += 1 + _part.dyn
+    for _pi in range(len(parts)):
+        if parts[_pi][0] == 'spec':
+            needed += 1 + parts[_pi][3]
     return needed
 
 
@@ -10412,17 +10391,15 @@ def _lower_percent_format(gen, node: gimple_ctypes.BinaryOp, fmt_text: str) -> t
     # exact loop despite the `_as_str` guards already here. All `parts`
     # entries are normalized to 4-tuples (`'lit'` entries carry dummy
     # conv and dyn slots) so one uniform unpack shape covers both kinds.
-    for _part in parts:
+    for kind, text_or_spec, conv, dyn in parts:
         part_fresh = False
-        if _part.kind == 'lit':
-            text = _part.text
+        if kind == 'lit':
+            text = text_or_spec
             if not text:
                 continue
             part_val = gen._new_val('char *', gen._intern_string(gimple_ctypes._c_escape(text)))
         else:
-            full_spec = _part.text
-            conv = _part.conv
-            dyn: int = _part.dyn
+            full_spec = text_or_spec
             width_ints = _lower_percent_width_args(gen, rhs_exprs, arg_i, dyn)
             arg_i += dyn
             _enode = rhs_exprs[arg_i]

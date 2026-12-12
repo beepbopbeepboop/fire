@@ -160,3 +160,15 @@ pointed to exactly once. On the fit branch it is closed inapplicable as above.
     to one decimal here and in the hard doc, and name the hoist as the next
     reduction. Fit (peak <= 6554 MB): `...-part4-part1-part3-part1` owns the
     table entry and its strict test; close this part inapplicable.
+- 2026-12-11, worker bug-mid-formal-x86-endtoend-memory-ceili-2. Precondition
+  re-checked and still NOT met: `python3 tools/memslot.py --gb 8 --label
+  fresh-check -- python3 -m unittest
+  test_formal_lean_proof_memory_ceiling.TestMemoryCeilingTableMatchesRecord.test_wide_expr_record_is_fresh
+  test_formal_lean_proof_memory_ceiling.TestMemoryCeilingTableMatchesRecord.test_wide_expr_ceiling_matches_policy`
+  -> 2 tests, both FAIL on the missing `text_sha256` of the committed
+  `wide_expr` record (peak 7987 MB, pre-split text). No branch is taken: no
+  gap or fit verdict, no `formal/lean.py` or JSON change. The policy test
+  itself is already on master from the previous round (test file line 337).
+  The fresh measurement (`python3 tools/measure_proof_peaks.py wide_expr`,
+  about 2 h under `--minutes 150`) is the heavy integrator run and is not a
+  light-worker job. The exact next step is unchanged from the entry above.

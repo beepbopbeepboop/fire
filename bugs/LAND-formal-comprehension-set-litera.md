@@ -1,9 +1,9 @@
-# Land: should finished branch bug-mid-land-formal-builtin-refusal-word-6 land?
+# Land: should finished branch bug-land-formal-comprehension-set-litera land?
 
-**Branch:** `work/bug-mid-land-formal-builtin-refusal-word-6` (task `bug-mid-land-formal-builtin-refusal-word-6`; its tip is also saved as `refs/archive/work/bug-mid-land-formal-builtin-refusal-word-6`, so dropping it loses nothing).
-**Age:** last commit 2026-12-11, first unlanded commit 2026-12-10; 8 commit(s) ahead of master, 920 behind it; task started 2026-12-11 17:55:12
-**Original work:** An earlier attempt left 7 commit(s) on branch work/bug-mid-land-formal-builtin-refusal-word-7, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. That branch deleted
-**Original claims:** bug:LAND-formal-builtin-refusal-wording-5
+**Branch:** `work/bug-land-formal-comprehension-set-litera` (task `bug-land-formal-comprehension-set-litera`; its tip is also saved as `refs/archive/work/bug-land-formal-comprehension-set-litera`, so dropping it loses nothing).
+**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 34 behind it; task started 2026-12-11 13:09:30
+**Original work:** Fix the bug in bugs/LAND-formal-comprehension-set-literal-ref.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, o
+**Original claims:** bug:LAND-formal-comprehension-set-literal-ref
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-11 18:11:42: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-10; 8 commit(s) ahead of master, 920 behind it; task started 2026-12-11 17:55:12)
-  Branch: work/bug-mid-land-formal-builtin-refusal-word-6
-  Conflicting files: bugs/GIR_selfhost_worklist-part7-part2-part2.md, bugs/hard/FORMAL_elf_runtime_not_built-part4-part2-part2.md, bugs/mid/GIR_selfhost_worklist-part4-part3-part3.md, test_simd_narrow_float_floor_build.py, tools/pydiff_ok.txt
+- 2026-12-11 13:55:05: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 34 behind it; task started 2026-12-11 13:09:30)
+  Branch: work/bug-land-formal-comprehension-set-litera
+  Conflicting files: bugs/OPEN_WORK.md

@@ -1,9 +1,9 @@
-# Land: should finished branch bug-mid-gir-selfhost-worklist-part2-part-4 land?
+# Land: should finished branch bug-land-formal-comprehension-set-litera-2 land?
 
-**Branch:** `work/bug-mid-gir-selfhost-worklist-part2-part-4` (task `bug-mid-gir-selfhost-worklist-part2-part-4`; its tip is also saved as `refs/archive/work/bug-mid-gir-selfhost-worklist-part2-part-4`, so dropping it loses nothing).
-**Age:** last commit 2026-12-11, first unlanded commit 2026-12-10; 9 commit(s) ahead of master, 900 behind it; task started 2026-12-11 16:31:28
-**Original work:** An earlier attempt left 9 commit(s) on branch work/bug-mid-gir-selfhost-worklist-part2-part, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. Fix the bug in bugs/m
-**Original claims:** bug:GIR_selfhost_worklist-part2-part4
+**Branch:** `work/bug-land-formal-comprehension-set-litera-2` (task `bug-land-formal-comprehension-set-litera-2`; its tip is also saved as `refs/archive/work/bug-land-formal-comprehension-set-litera-2`, so dropping it loses nothing).
+**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 20 behind it; task started 2026-12-11 14:10:40
+**Original work:** Fix the bug in bugs/LAND-formal-comprehension-set-litera.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or rep
+**Original claims:** bug:LAND-formal-comprehension-set-litera
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-11 17:29:40: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-10; 9 commit(s) ahead of master, 900 behind it; task started 2026-12-11 16:31:28)
-  Branch: work/bug-mid-gir-selfhost-worklist-part2-part-4
-  Conflicting files: mojo/backend_gimple/emit_calls.py, test_gir_selfhost_worklist_part2_part4.py
+- 2026-12-11 14:43:08: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 20 behind it; task started 2026-12-11 14:10:40)
+  Branch: work/bug-land-formal-comprehension-set-litera-2
+  Conflicting files: bugs/OPEN_WORK.md

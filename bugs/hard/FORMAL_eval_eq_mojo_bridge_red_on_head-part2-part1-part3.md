@@ -1,5 +1,3 @@
-SPLIT: FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3-part1 (part1 landed 2026-12-11: the per-arm frame lemmas, doc deleted), FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3-part2, FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3-part3
-
 # FORMAL: the nested-merge arm frame carries are named, and the unused `_mem_frame` lemmas are cited or removed (part 3 of 3 of the frame-carry split)
 
 Part of the split of `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1.md`
@@ -210,12 +208,9 @@ test_formal_eval_eq_mojo_bridge.py TestBridgeSimpset`, memslot 8 GB, peak 0.2 GB
 `_cont_K` chain exists and the named part-1 test passes.
 
 Part 2 is still not on master. Its doc was split (`5ea809969`) into
-part 1 (the named `{S}_ret_frame` window lemma for the ret block, landed
-by `77621612a`, which deleted its doc with the fix) and
-`bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2-part2.md`,
-both on master and unclaimed at this measurement. Neither had landed at
-this measurement, and the ret block's carry was still inline at
-`_ret_and_terminal`'s `have hfr_{R_bi}`
+`bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2-part1.md` and
+`-part2.md`, both on master and unclaimed. Neither has landed, and the ret
+block's carry is still inline at `_ret_and_terminal`'s `have hfr_{R_bi}`
 (`formal/arm64_proof_gen.py` L16529, simp L16531-ish). That carry is exactly the
 window lemma this part's composition has to cite. Steps 1-5 above are blocked on
 it: a composition that stops before the ret block would leave the pin red, and
@@ -334,7 +329,7 @@ branch cannot take the change.
 - Master is at `ba286ea18` (187 commits ahead). It has `77621612a` (the
   `{S}_ret_frame` window lemma, `_gen_block_walk_lemmas`, `arm64_proof_gen.py`
   L8613). The citation in `_ret_and_terminal` is not on master, and the part-2
-  citation doc `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2-part2.md`
+  citation doc `bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2-part2.md`
   is on master and unclaimed by any worker.
 
 ### Option (a) is not sound as written
@@ -373,52 +368,9 @@ citation, and a pin written now would be red for the wrong reason.
 
 Next step, in order, for whoever holds this doc:
 
-1. Land part-2's citation on master
-   (`bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2-part2.md`).
+1. Land part-2's citation on master (`bugs/FORMAL_..._part2-part1-part2-part2.md`).
 2. Decide (b) or (c) above. Recommended: (c).
 3. Implement (c) in `_emit_cont_arm` (master L16782, carry `have hfr` L16818), with
    the pin `TestBridgeSimpset.test_the_frame_carries_are_named_not_inline_simps`
    measured red first (3 `seq2` sites, 6 `bigbody` cont sites on master).
 4. Record the post-change `bigbody` bytes against 1 149 819 in this Status.
-
-## Status update (2026-12-11, part 1 of 3 landed: per-arm frame lemmas)
-
-Option (c) is implemented as the recommendation, in the generator, for the
-nested walk only (`formal/arm64_proof_gen.py`, `_emit_nested_conts`):
-
-- `_arm_frame_term` composes an arm's run as ONE closed term in the cont's `st`
-  (the split block's exit, its branch edge, then the arm chain's exits), so the
-  lemma needs no local `s_<bi>` in scope. It raises when a block is not
-  net-zero in `sp`, when a write is undecidable, or when an arm writes a
-  `_FRAME_WORDS` word.
-- `_gen_arm_frame_lemma` emits `{S_R}_arm<k>_frame (st : Arm64State)`: the exit
-  `sp` is `st.sp`, and each `_FRAME_WORDS` word reads as at entry. `k` is 1-based
-  in text order, cont_K-1 first, arm T before arm F. Declared immediately before
-  the `_cont_` that holds its arm.
-- The `have hfr` inline simp in `_emit_cont_arm` is UNCHANGED (part 2 cites the
-  lemma and removes it).
-
-Measured (generation only; `TestBridgeSimpset`, 23 tests green):
-
-- Arm lemmas: `seq2` 2 (`seq2_b12_arm1..2_frame`), `bigbody` 10 (`bigbody_b40_arm1..10_frame`).
-  The old note above says "3 seq2 sites, 6 bigbody"; that count predates the
-  current walk. These are the counts on this tree.
-- `ifonly`, `condassign`, `elif3`: byte-identical before and after (`cmp`).
-- `bigbody` bytes: **1 149 819 -> 1 162 980** (+13 161). Part 3 must remove at
-  least 13 161 bytes to get back under the ceiling of 1 149 819.
-- Red before the change, green after: the new test fails with `[] != [1, 2]`
-  (seq2) and `[] != [1..10]` (bigbody) on the pre-change generator.
-
-Deviations from the doc, owner may overrule:
-
-- The lemma's memory conjuncts are the `_FRAME_WORDS` words `(0, 8)`, not the
-  `_ret_window` read offsets. The x30 fact the cont carries reads `qS6`'s
-  epilogue frame words at `st.sp` and `st.sp + 8`, so those are what the lemma
-  must state. The ret window is cont_K's concern.
-- The new test checks the correspondence and the declaration order (the k-th
-  `have hfr` has the k-th arm lemma, declared earlier), not a textual citation,
-  because part 1 is required to leave the inline `have hfr` in place.
-
-Not done here: the lemma proofs are NOT checked by Lean (generation-only test,
-and a Lean run of `bigbody` is a heavy job). Part 2 is the first place a Lean
-verdict on them can come from.
