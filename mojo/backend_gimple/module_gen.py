@@ -14439,6 +14439,81 @@ def _gmh_guarded_stub(name, decl):
     return f'#ifndef {guard}\n#define {guard}\n' + (decl + '\n#endif')
 
 
+def dual_spell_variadic_decls(code: str) -> str:
+    """Spell every bare-variadic `(...)` declaration/definition for BOTH compilers.
+
+    The generated C must name functions it cannot type: their call sites mix
+    `int64_t` and pointer arguments (measured — a typed prototype rejects one or
+    the other on gcc AND clang), so a variadic parameter list is the only
+    spelling that type-checks, and the two drivers this tree uses disagree
+    about it:
+
+    * gcc (`_OBJ_FLAGS` in `build_stdlib_dylib.py`; every host, link-mode and
+      self-hosted build) accepts `int64_t String (...);` and rejects `()` with
+      "too many arguments to function 'String'; expected 0" at the first call;
+    * clang — the only driver on this host that targets a FOREIGN Darwin arch —
+      rejects `(...)` ("ISO C requires a named parameter before '...'", in
+      every C17-and-earlier `-std` mode) and accepts the unprototyped `()`
+      (a `-Wdeprecated-non-prototype` warning; there is no `-Werror`). That is
+      why `clang_module_flags` pins `-std=gnu17`: under C23 `()` means ZERO
+      parameters, and the calls this pass exists to keep type-checking would
+      fail again.
+
+    So each such line is emitted twice under `#if defined(__clang__)`/`#else`,
+    exactly the guard style the module header already uses (`_MOJO_STUB_*`/
+    `_MOJO_CTOR_*`). The `#else` branch is the text the emitter produced before
+    this pass existed, byte for byte, so every host object and the self-hosted
+    path are unchanged.
+
+    Both shapes are covered, because gcc needs the variadic spelling for both:
+
+    * a DECLARATION `extern int64_t f (...);` (the ctor/util/import/`___new`
+      tables and the renamed-builtin list), and
+    * a weak "unavailable in compiled mode" DEFINITION
+      `__attribute__((weak)) int64_t f (...) {{ ... }}` — clang rejects the
+      variadic parameter list in a definition too, and a `()` definition is
+      callable with any argument list under C17 (the same
+      `-Wdeprecated-non-prototype` warning).
+
+    Runs ONCE over the outermost module's finished text, not at each emission
+    site, because the passes that READ these declarations
+    (`_dedup_variadic_externs`, `_drop_unreferenced_extern_decls`,
+    `_drop_unreferenced_unimpl_stubs`) scan for the one-line `(...)` shape and
+    would see a rewritten block as unrelated declarations. Every row of the
+    tables that feed this text (`_builtin_ctors`, `_util_pairs`, the import
+    externs) gets both spellings from the single table entry, so a new stub row
+    needs no second edit.
+
+    Line-oriented plain string scanning, not `re`: this runs inside the
+    self-hosted compiler's own compiled closure (see `_dedup_guarded_blocks`'s
+    docstring for what the self-hosted regex engine does not support).
+    """
+    if '(...)' not in code:
+        return code
+    out = []
+    for line in code.split('\n'):
+        i = line.find('(...);')
+        if i >= 0:
+            end = i + len('(...);')
+        else:
+            # A definition: `{ret} {name} (...) {body}` — the exact shape the
+            # three weak-stub emitters produce (emit_calls/emit_stmts/
+            # emit_exprs), body and all on the one line.
+            i = line.find('(...) {')
+            if i < 0:
+                out.append(line)
+                continue
+            end = i + len('(...) {')
+        decl = line[:end]
+        rest = line[end:]
+        out.append('#if defined(__clang__)')
+        out.append(decl.replace('(...)', '()') + rest)
+        out.append('#else')
+        out.append(decl + rest)
+        out.append('#endif')
+    return '\n'.join(out)
+
+
 def _gmh_sn_def_name(_si, _sn):
     """The name this TU's OWN inline definitions use for the symbol
     `imported_symbols` records under `_sn` — the `original_name` for a

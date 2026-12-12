@@ -5410,6 +5410,12 @@ class GimpleGen:
             self._mg_tu_depth.pop()
         if _outermost:
             _code = gmg.finish_translation_unit(self, _code, self._mg_introspection_emitted)
+            # gcc takes the header's bare-variadic `(...)` declarations and
+            # rejects `()`; clang, the only driver here that targets a foreign
+            # Darwin arch, is the reverse. One unit-level pass gives each
+            # declaration both spellings after the passes that PARSE those
+            # declarations have run (see the helper's own docstring).
+            _code = gmg.dual_spell_variadic_decls(_code)
         return _code
 
     # ---- function-extraction delegates (bodies live in gimple_gen_methods.py) ----
