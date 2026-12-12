@@ -104,7 +104,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 | `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling: enter wide_expr in PROOF_MEMORY_MB if the current peak fits, else record the gap |
 | `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part1.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling: enter wide_expr in PROOF_MEMORY_MB if its fresh peak fits (fit branch) |
 | `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3-part1.md` | **unclaimed** | measure the `bigbody_proof` peak and commit its record to `formal/proof_memory_peaks.json` |
-| `bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3-part2.md` | **unclaimed** | register `bigbody_proof` in `PROOF_MEMORY_MB` from its measured record |
+| `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3-part2.md` | **unclaimed** | register `bigbody_proof` in `PROOF_MEMORY_MB` from its measured record |
 | `bugs/mid/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part2.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling: record the wide_expr gap and file the next reduction if its fresh peak does not fit (gap branch) |
 
 ### `formal/x86_64_endtoend_test` — 4 documents, 1 claimed

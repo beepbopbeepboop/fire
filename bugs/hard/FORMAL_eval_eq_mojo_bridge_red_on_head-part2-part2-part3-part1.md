@@ -181,7 +181,7 @@ have landed (or the controller explicitly accepts measuring anyway):**
        python3 tools/memslot.py --gb 8 --label bigbody-measure -- python3 tools/measure_proof_peaks.py bigbody_proof
 
 2. Record the printed `registration:` line in this doc's Status (the decision
-   the sibling part 2, `bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3-part2.md`,
+   the sibling part 2, `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3-part2.md`,
    will apply). Do not hand-edit a peak the wrapper did not print.
 3. Commit `formal/proof_memory_peaks.json` (and this doc's Status) together
    with the registration the line names, per this doc's Notes: the record must
