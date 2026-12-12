@@ -554,15 +554,101 @@ def wall_run_lines(path, exempt=NON_RUN_BUDGET_NAMES):
     return wall_timeout_lines(_parse_file(path), exempt=exempt)
 
 
-def run_budget_sites(tree):
-    """`wall_timeout_sites` narrowed to RUN budgets (`RUN_BUDGET_NAMES`).
+def _parameter_names(args):
+    """Every parameter name of a function definition's `arguments` node."""
+    names = {a.arg for a in (list(getattr(args, 'posonlyargs', []))
+                             + list(args.args) + list(args.kwonlyargs))}
+    if args.vararg is not None:
+        names.add(args.vararg.arg)
+    if args.kwarg is not None:
+        names.add(args.kwarg.arg)
+    return frozenset(names)
 
-    This is the tree-wide pin's definition of a run site, shared by
-    `--census --run-budget` and `--check`, so the two cannot disagree about
-    what counts.
+
+def _argv_first_element(expr):
+    """The first element of an argv spelled as a literal list/tuple (or a
+    `+` concatenation whose leftmost piece is one), else None."""
+    import ast
+    if isinstance(expr, (ast.List, ast.Tuple)):
+        return expr.elts[0] if expr.elts else None
+    if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
+        return _argv_first_element(expr.left)
+    return None
+
+
+def _call_argv_is_sys_executable(call):
+    """Whether `call`'s argv literally starts with `sys.executable`."""
+    import ast
+    argv = call.args[0] if call.args else None
+    if argv is None:
+        for kw in call.keywords:
+            if kw.arg == 'args':
+                argv = kw.value
+                break
+    first = _argv_first_element(argv) if argv is not None else None
+    return (isinstance(first, ast.Attribute) and first.attr == 'executable'
+            and isinstance(first.value, ast.Name)
+            and first.value.id == 'sys')
+
+
+def run_budget_sites(tree):
+    """The wall-`timeout=` sites that bound a RUN, for `--census
+    --run-budget` and `--check` (the tree-wide pin's definition, shared by
+    both so they cannot disagree about what counts).
+
+    Two shapes count:
+
+    * the budget is NAME-classified as a run (`RUN_BUDGET_NAMES`), as
+      before; and
+    * the budget is a bare PARAMETER of an enclosing function and the
+      call's argv literally starts with `sys.executable` -- a CPython
+      reference run of a test program threaded through a helper, the shape
+      `test_gimple_runner.py`'s `_compile_n_files_and_run` had. A parameter
+      name carries no category, so `--check`/`--census --run-budget`, which
+      classified only by that name, answered "0 sites" for a file still
+      running children under a wall clock. The argv is what says the child
+      is a Python run; the parameter's DEFAULT is deliberately not
+      consulted, because the site that was found is exactly a compile
+      default (`COMPILE_TIMEOUT_S`) spent on a CPython run -- resolving
+      defaults would classify it as the compile it is not.
+
+    The shapes that stay compiles/waits are the ones this rule is careful
+    not to sweep in: a `timeout=<parameter>` on a gcc argv (the child is
+    the compiler, whatever the budget's name), a compiler invoked through
+    Python under a named compile budget (`[sys.executable, FIRE]` with
+    `timeout=BUILD_TIMEOUT` -- exempt by name, as in `wall_timeout_sites`),
+    a non-parameter constant on a `sys.executable` child (a module-level
+    budget spelled at the site, `tools/pydiff.py`'s `ONE_TIMEOUT_S`), and a
+    wait with no argv (`lock.acquire(timeout=...)`). A helper that threads
+    a budget as a parameter to a Python-invoked COMPILER with a literal
+    `[sys.executable, ...]` argv will surface here for a human to look at;
+    spelling the compile budget by name at that call site is what
+    classifies it as a compile. An argv built in a variable is not seen at
+    all -- the walk classifies literal argvs only, which is the shape every
+    site this census has ever pinned is written in.
     """
-    return [s for s in wall_timeout_sites(tree)
-            if s[2].split(".")[-1] in RUN_BUDGET_NAMES]
+    import ast
+    found = set()
+
+    def visit(node, params):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                             ast.Lambda)):
+            params = params | _parameter_names(node.args)
+        if isinstance(node, ast.Call):
+            for kw in node.keywords:
+                if kw.arg != 'timeout':
+                    continue
+                budget = ast.unparse(kw.value)
+                if _budget_name(kw.value) in RUN_BUDGET_NAMES or (
+                        isinstance(kw.value, ast.Name)
+                        and kw.value.id in params
+                        and _call_argv_is_sys_executable(node)):
+                    found.add((node.lineno, ast.unparse(node.func), budget))
+        for child in ast.iter_child_nodes(node):
+            visit(child, params)
+
+    visit(tree, frozenset())
+    return sorted(found)
 
 
 def check_files(paths):
@@ -605,10 +691,11 @@ def main(argv=None):
     and every previous round re-derived it by hand -- with three different
     answers, because the definition kept being restated instead of reused.
 
-    `--run-budget` narrows it to the sites whose budget is named in
-    `RUN_BUDGET_NAMES`, which is the tree-wide pin's definition: the rest of the
-    list is compile budgets (exempt by name), job timeouts and waits, and those
-    are wall clocks on purpose.
+    `--run-budget` narrows it to the run sites `run_budget_sites` defines
+    (a budget named in `RUN_BUDGET_NAMES`, or a `timeout=<parameter>` on a
+    `sys.executable` argv), which is the tree-wide pin's definition: the rest
+    of the list is compile budgets (exempt by name), job timeouts and waits,
+    and those are wall clocks on purpose.
     """
     import argparse
     import glob
