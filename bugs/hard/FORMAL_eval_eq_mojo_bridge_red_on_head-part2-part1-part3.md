@@ -4,9 +4,9 @@ SPLIT: FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3-part1 (part1 lan
 
 Part of the split of `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1.md`
 (replanned 2026-12-10). Depends on part 1 of the split (the walk planning the `_cont_K`
-chain again, landed with the deletion of the part-1 doc) and on
-`bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2.md`
-(the ret-block window lemma and its pattern).
+chain again, landed with the deletion of the part-1 doc) and on the ret-block frame
+carry (landed 2026-12-12, its doc deleted with the fix: the chain blocks declare
+`{S}_win_frame` lemmas and `_ret_and_terminal` cites them).
 
 ## Goal
 
@@ -211,8 +211,8 @@ test_formal_eval_eq_mojo_bridge.py TestBridgeSimpset`, memslot 8 GB, peak 0.2 GB
 
 Part 2 is still not on master. Its doc was split (`5ea809969`) into
 part 1 (the named `{S}_ret_frame` window lemma for the ret block, landed
-by `77621612a`, which deleted its doc with the fix) and
-`bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2-part2.md`,
+by `77621612a`, which deleted its doc with the fix) and the chain-window
+sub-doc (landed 2026-12-12 and deleted with the fix: `_gen_win_frame`),
 both on master and unclaimed at this measurement. Neither had landed at
 this measurement, and the ret block's carry was still inline at
 `_ret_and_terminal`'s `have hfr_{R_bi}`
@@ -333,9 +333,10 @@ branch cannot take the change.
   `TestBridgeSimpset` (generation only, memslot 8 GB, peak 0.2 GB): 21 tests, **21 OK**.
 - Master is at `ba286ea18` (187 commits ahead). It has `77621612a` (the
   `{S}_ret_frame` window lemma, `_gen_block_walk_lemmas`, `arm64_proof_gen.py`
-  L8613). The citation in `_ret_and_terminal` is not on master, and the part-2
-  citation doc `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2-part2.md`
-  is on master and unclaimed by any worker.
+  L8613). The citation in `_ret_and_terminal` is not on master, and its
+  citation doc was on master and unclaimed by any worker (landed 2026-12-12
+  and deleted with the fix: `_ret_and_terminal` cites the chain blocks'
+  `{S}_win_frame` lemmas).
 
 ### Option (a) is not sound as written
 
@@ -373,8 +374,8 @@ citation, and a pin written now would be red for the wrong reason.
 
 Next step, in order, for whoever holds this doc:
 
-1. Land part-2's citation on master
-   (`bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2-part2.md`).
+1. Land part-2's citation on master (done 2026-12-12: the ret carry cites the
+   chain blocks' `{S}_win_frame` lemmas, and the doc is deleted with that fix).
 2. Decide (b) or (c) above. Recommended: (c).
 3. Implement (c) in `_emit_cont_arm` (master L16782, carry `have hfr` L16818), with
    the pin `TestBridgeSimpset.test_the_frame_carries_are_named_not_inline_simps`
