@@ -77,7 +77,6 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 |---|---|---|
 | `bugs/FORMAL_elf_runtime_elf_select-part1.md` | **unclaimed** | FORMAL ELF: runtime library selection for ELF with mojo_* call (host-independent) |
 | `bugs/FORMAL_elf_runtime_elf_select-part2.md` | **unclaimed** | FORMAL ELF: runtime library selection for ELF with no mojo_* calls (host-independent) |
-| `bugs/FORMAL_elf_runtime_elf_select-part3.md` | **unclaimed** | FORMAL ELF: runtime library selection refuses cross-host ELF ask (host-independent) |
 | `bugs/FORMAL_elf_runtime_not_built-part4-part2-part1.md` | **unclaimed** | FORMAL ELF: the exit-status convention of an ELF image is pinned (host-independent) |
 | `bugs/FORMAL_elf_runtime_not_built-part4-part2-part2-part2.md` | **unclaimed** | FORMAL ELF: a computed value returned through an ordinary formal function from a word-shaped helper exits with the interpreter's value (Linux runner) |
 | `bugs/hard/FORMAL_elf_runtime_not_built.md` | **unclaimed** | no ELF build of `runtime/`, so every `mojo_*` word-shaped call is unprovided on ELF |
