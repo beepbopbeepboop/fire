@@ -3922,6 +3922,7 @@ class GimpleGen:
         # module_gen's `_mojo_type_name_word`).
         self._type_tag_words: dict = {}
         self._param_value_obs: dict = {}
+        self._param_none_defaults: dict[str, int] = {}
         self._early_def_pts_used: dict[str, list] = {}
         # _pair_key(sanitized home-module qualifier, fn name) -> return ctype —
         # the RETURN-type twin of the store just added, and written for the same
