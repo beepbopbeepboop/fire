@@ -3894,7 +3894,7 @@ def _selfhost_extracted_fn_index() -> dict:
     # at `mojo/middle/funcs_shared.py:1654`, which is the only error in it.
     import gimple_codegen
     _sd = gimple_codegen._SELFHOST_DIR
-    _files: list[str] = sorted(gimple_codegen._selfhost_impl_py_files(_sd))
+    _files = sorted(gimple_codegen._selfhost_impl_py_files(_sd))
     _key = 'fnidx#' + _selfhost_files_key(_files)
     _hit = _SELFHOST_EXTRA_FIELD_CACHE.get(_key)
     if _hit is not None:
@@ -3975,10 +3975,10 @@ def _selfhost_parsed_source(_f: str) -> list:
     return _entry
 
 
-def _selfhost_files_key(_files: list[str]) -> str:
+def _selfhost_files_key(_files: list) -> str:
     """Content-hashable fingerprint of a source-file list: every path with
     its mtime, as ONE string (see the tuple-key note above)."""
-    _parts: list[str] = []
+    _parts: list = []
     for _f in _files:
         _parts.append(_f + '@' + str(os.path.getmtime(_f)))
     return '\n'.join(_parts)

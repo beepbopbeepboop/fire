@@ -1,9 +1,9 @@
-# Land: should finished branch fix-proof-fix-replan-formal-eval-eq-mojo-bridge-red-on-head land?
+# Land: should finished branch bug-codegen-cross-arch-dylib-generic-ins-4 land?
 
-**Branch:** `work/fix-proof-fix-replan-formal-eval-eq-mojo-bridge-red-on-head` (task `fix-proof-fix-replan-formal-eval-eq-mojo-bridge-red-on-head`; its tip is also saved as `refs/archive/work/fix-proof-fix-replan-formal-eval-eq-mojo-bridge-red-on-head`, so dropping it loses nothing).
-**Age:** last commit 2026-12-12, first unlanded commit 2026-12-12; 3 commit(s) ahead of master, 23 behind it; task started 2026-12-12 12:01:47
-**Original work:** Branch work/fix-replan-formal-eval-eq-mojo-bridge-red-on-head-p (a finished worker branch; original task: You REPLAN a bug doc. You do NOT fix the bug.) deletes the bug doc(s) bugs/mid/FORMAL_eval_eq_
-**Original claims:** bug:FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3-part1
+**Branch:** `work/bug-codegen-cross-arch-dylib-generic-ins-4` (task `bug-codegen-cross-arch-dylib-generic-ins-4`; its tip is also saved as `refs/archive/work/bug-codegen-cross-arch-dylib-generic-ins-4`, so dropping it loses nothing).
+**Age:** last commit 2026-12-12, first unlanded commit 2026-12-12; 3 commit(s) ahead of master, 60 behind it; task started 2026-12-12 09:37:04
+**Original work:** An earlier attempt left 2 commit(s) on branch work/bug-codegen-cross-arch-dylib-generic-ins-3, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. Fix the bug in bugs
+**Original claims:** bug:CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3-part1-part2
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-12 12:35:05: conflicts with master (last commit 2026-12-12, first unlanded commit 2026-12-12; 3 commit(s) ahead of master, 23 behind it; task started 2026-12-12 12:01:47)
-  Branch: work/fix-proof-fix-replan-formal-eval-eq-mojo-bridge-red-on-head
-  Conflicting files: bugs/OPEN_WORK.md
+- 2026-12-12 10:11:54: conflicts with master (last commit 2026-12-12, first unlanded commit 2026-12-12; 3 commit(s) ahead of master, 60 behind it; task started 2026-12-12 09:37:04)
+  Branch: work/bug-codegen-cross-arch-dylib-generic-ins-4
+  Conflicting files: bugs/hard/CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3-part1.md, test_doc_refs_ratchet_regress.py

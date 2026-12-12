@@ -1063,291 +1063,6 @@ def _cpp_receiver_ctype(gen, e):
     return None
 
 
-# ---------------------------------------------------------------------------
-# Run-time `re` lowering for coroutine bodies.
-#
-# A pattern compiled at run time (`re.compile(...)` inside the function, or
-# a match handed in as a word) has no compile-time regex program for
-# emit_loops.py's `_gen_for_regex_iter` to iterate, so BOTH the plain
-# GIMPLE path and this C++ emitter must lower its method calls through the
-# runtime (`mojo_re_call` / `mojo_re_compile` / `mojo_re_getattr`). The
-# plain path does (`emit_methods._lower_re_dynamic_call` /
-# `_lower_re_module_call`); this emitter had NO such arm at all, so
-# `re.compile(...)` stubbed to 0 at the module-global arm, a pattern/
-# match receiver stubbed to 0 at the opaque-scalar arm, and a
-# `for m in pat.finditer(s)` loop then took the `iter_expr == '0'`
-# zero-iteration stub -- the whole shape silently miscompiled to an
-# empty token stream (Lib/gettext.py's `_tokenize`, reached through the
-# stdlib closure). The tables below mirror the plain path's own
-# (`emit_methods._RE_DYN_METHODS`, `emit_exprs.py`'s flag table) so the
-# two emitters accept exactly the same method/flag set.
-_CPP_RE_DYN_METHODS = frozenset(('match', 'search', 'fullmatch', 'findall',
-                                 'group', 'groups', 'start', 'end', 'span',
-                                 'sub', 'split', 'finditer'))
-_CPP_RE_MODULE_METHODS = frozenset(('compile', 'match', 'search',
-                                    'fullmatch', 'findall', 'finditer'))
-_CPP_RE_FLAG_VALUES = {'NOFLAG': 0, 'I': 2, 'IGNORECASE': 2, 'M': 8,
-                       'MULTILINE': 8, 'S': 16, 'DOTALL': 16, 'U': 32,
-                       'UNICODE': 32, 'X': 64, 'VERBOSE': 64, 'A': 256,
-                       'ASCII': 256}
-_CPP_RE_MATCH_ATTRS = frozenset(('lastgroup', 'lastindex', 'pos', 'endpos',
-                                 're'))
-
-
-def _cpp_re_canonical_module(gen, name):
-    """The module `name` is bound to (`import re` / `import re as regex` /
-    a lazy in-function `import re`), or None when `name` is not a module
-    binding at all -- in particular when a declared local/parameter of
-    the same name shadows it (real scoping: a parameter named `re`
-    holding a pattern is a value, not the module)."""
-    declared = getattr(gen, '_cpp_declared', None)
-    if declared is not None and name in declared:
-        return None
-    entry = (getattr(gen, 'imported_symbols', None) or {}).get(name)
-    if isinstance(entry, dict):
-        mod = entry.get('module')
-        if mod:
-            return str(mod)
-    if name == 're' and name in (getattr(gen, '_cpp_early_global_names',
-                                         None) or ()):
-        return 're'
-    return None
-
-
-def _cpp_re_dyn_receiver_ok(gen, obj) -> bool:
-    """True when `obj` may be a run-time pattern/match WORD: its static
-    type is the untyped word (or unknowable), it is not a struct-typed
-    receiver (those resolve through their own methods above), not a
-    string (the char* method family owns those), and not a module
-    object (the module arms own those). Mirrors the plain path's gate
-    (`is_int_word(ot)` in `emit_methods._lower_re_dynamic_call`'s
-    caller): the runtime decides, and raises AttributeError for a word
-    that is neither pattern nor match, exactly as CPython would."""
-    if isinstance(obj, gimple_ctypes.StringLiteral):
-        return False
-    if isinstance(obj, gimple_ctypes.IdentExpr):
-        if obj.name in ('self', 'cls'):
-            return False
-        if obj.name in gen.struct_field_types:
-            return False
-        if _cpp_re_canonical_module(gen, obj.name) is not None:
-            return False
-        if gen._cpp_struct_ptr_local(obj.name):
-            return False
-    ct = _cpp_receiver_ctype(gen, obj)
-    if ct is None:
-        ct = _cpp_expr_static_ctype(gen, obj)
-    if ct is None:
-        return True
-    return (gimple_ctypes.TypeLattice.is_int_word(ct)
-            or gimple_ctypes.TypeLattice.is_word(ct))
-
-
-def _cpp_re_list_iterable_ok(gen, call) -> bool:
-    """True when `call` is a `finditer`/`findall` call this emitter lowers
-    to a real `MojoList *`: on the `re` module itself, or on a word
-    receiver the dynamic-`re` gate accepts. A struct-typed receiver's
-    own `finditer` method keeps its ordinary lowering."""
-    recv = call.func.obj
-    if (isinstance(recv, gimple_ctypes.IdentExpr)
-            and _cpp_re_canonical_module(gen, recv.name) == 're'):
-        return True
-    return _cpp_re_dyn_receiver_ok(gen, recv)
-
-
-def _cpp_re_word_text(gen, node) -> str:
-    """`node` lowered as an int64_t word (a string as its pointer bits)."""
-    return f"(int64_t)(intptr_t)({gen._cpp_expr(node)})"
-
-
-def _cpp_re_dynamic_call_ex(gen, e):
-    """`obj.method(*args)` on a word receiver: pack the arguments into a
-    `MojoList *` (the runtime's word-arg convention) and call
-    `mojo_re_call`, the C++-emitter twin of
-    `emit_methods._lower_re_dynamic_call`. The result kind follows that
-    function's own table: `group` is the subject-kind text (typed
-    `char *` here, the same assumption `_infer_simple_expr_ctype`'s
-    `group` arm makes for the yield slot), `groups`/`findall`/
-    `finditer`/`span` are lists, `sub` follows its subject argument,
-    everything else is a word."""
-    method = e.func.member
-    for a in e.args:
-        if isinstance(a, gimple_ctypes.UnaryOp) and a.op in ('*', '**'):
-            raise gimple_exprtypes._UnsupportedGeneratorShape(
-                f"`{method}(...)` on a run-time `re` pattern/match with a "
-                "`*`/`**` spread argument is not supported in a compiled "
-                "generator/coroutine body (no static arity for the "
-                "packed argument list)")
-    recv = f"(int64_t)(intptr_t)({gen._cpp_expr(e.func.obj)})"
-    if method == 'split' and len(e.args) <= 1 and not getattr(e, 'kwargs', None):
-        # `str.split` and pattern-split share the name; the runtime
-        # (`mojo_split_dyn`) tells them apart -- the plain path's own
-        # special case, reached here only for a word receiver (a known
-        # char* receiver keeps the string-method lowering above).
-        arg = _cpp_re_word_text(gen, e.args[0]) if e.args else '0'
-        return _cpp_as('MojoList *',
-                       _cpp_call_ex('mojo_split_dyn', [recv, arg]))
-    lines = [_cpp_instr('decl', "MojoList *_re_args = mojo_list_new()")]
-    for a in e.args:
-        lines.append(_cpp_opaque(
-            f"mojo_list_append_int(_re_args, {_cpp_re_word_text(gen, a)});"))
-    for _kn, _kv in (getattr(e, 'kwargs', None) or []):
-        # The plain path evaluates keyword values for their side
-        # effects and discards them (`mojo_re_call` reads no keywords);
-        # mirror that rather than dropping the evaluation.
-        lines.append(_cpp_opaque(f"(void)({gen._cpp_expr(_kv)});"))
-    call = _cpp_call_ex('mojo_re_call',
-                        [recv, f'"{method}"', '_re_args', '(MojoDict *)0'])
-    lam = Ex('lambda')
-    if method in ('groups', 'findall', 'finditer', 'span'):
-        lam.text = 'MojoList *'
-        lines.append(_cpp_instr('return', _cpp_cast_ex(
-            'MojoList *', _cpp_cast_ex('intptr_t', _paren_ex(call)))))
-    elif method == 'group':
-        lam.text = 'char *'
-        lines.append(_cpp_instr('return', _cpp_cast_ex(
-            'char *', _cpp_cast_ex('intptr_t', _paren_ex(call)))))
-    elif method == 'sub':
-        subj_ct = (_cpp_expr_static_ctype(gen, e.args[1])
-                   if len(e.args) > 1 else None)
-        if gimple_ctypes.TypeLattice.is_bytes(subj_ct):
-            lam.text = 'MojoBytes *'
-            lines.append(_cpp_instr('return', _cpp_cast_ex(
-                'MojoBytes *', _cpp_cast_ex('intptr_t', _paren_ex(call)))))
-        elif gimple_ctypes.TypeLattice.is_cstr(subj_ct):
-            lam.text = 'char *'
-            lines.append(_cpp_instr('return', _cpp_cast_ex(
-                'char *', _cpp_cast_ex('intptr_t', _paren_ex(call)))))
-        else:
-            lam.text = 'int64_t'
-            lines.append(_cpp_instr('return', call))
-    else:
-        lam.text = 'int64_t'
-        lines.append(_cpp_instr('return', call))
-    lam.body = lines
-    return lam
-
-
-def _cpp_re_module_call_ex(gen, e):
-    """`re.compile(p, flags)` / `re.match|search|fullmatch(p, s, flags)` /
-    `re.findall|finditer(p, s)`: the C++-emitter twin of
-    `emit_methods._lower_re_module_call`. `compile` answers the
-    run-time pattern handle word; the exec forms answer the match word;
-    `findall`/`finditer` answer a real `MojoList *` (finditer's elements
-    are match words), built through `mojo_re_call` exactly as the
-    plain path builds them, so a `for m in re.finditer(...)` loop
-    iterates matches instead of zero times."""
-    method = e.func.member
-    pat = e.args[0]
-    pat_ct = _cpp_receiver_ctype(gen, pat)
-    if pat_ct is None:
-        pat_ct = _cpp_expr_static_ctype(gen, pat)
-    flags_node = None
-    if method == 'compile' and len(e.args) > 1:
-        flags_node = e.args[1]
-    elif method != 'compile' and len(e.args) > 2:
-        flags_node = e.args[2]
-    flags = (f"(int64_t)({gen._cpp_expr(flags_node)})"
-             if flags_node is not None else '0')
-    if gimple_ctypes.TypeLattice.is_bytes(pat_ct):
-        handle = _cpp_call_ex('mojo_re_compile_bytes', [
-            f"(MojoBytes *)(intptr_t)({gen._cpp_expr(pat)})", flags])
-    else:
-        handle = _cpp_call_ex('mojo_re_compile', [
-            f"(char *)(intptr_t)({gen._cpp_expr(pat)})", flags])
-    if method == 'compile' or len(e.args) < 2:
-        return handle
-    subj = e.args[1]
-    if method in ('findall', 'finditer'):
-        lam = Ex('lambda')
-        lam.text = 'MojoList *'
-        lam.body = [
-            _cpp_instr('decl', ex_cat("int64_t _re_h = ", handle)),
-            _cpp_instr('decl', "MojoList *_re_args = mojo_list_new()"),
-            _cpp_opaque("mojo_list_append_int(_re_args, "
-                        f"{_cpp_re_word_text(gen, subj)});"),
-            _cpp_instr('return', _cpp_cast_ex('MojoList *',
-                                              _cpp_cast_ex('intptr_t',
-                                                           _paren_ex(_cpp_call_ex(
-                                                               'mojo_re_call',
-                                                               ['_re_h',
-                                                                f'"{method}"',
-                                                                '_re_args',
-                                                                '(MojoDict *)0']))))),
-        ]
-        return lam
-    mode = {'match': 0, 'search': 1, 'fullmatch': 2}[method]
-    subj_ct = _cpp_expr_static_ctype(gen, subj)
-    if gimple_ctypes.TypeLattice.is_bytes(subj_ct):
-        return _cpp_call_ex('mojo_re_exec_bytes', [
-            handle,
-            f"(MojoBytes *)(intptr_t)({gen._cpp_expr(subj)})",
-            '0', '-1', str(mode)])
-    return _cpp_call_ex('mojo_re_exec', [
-        handle,
-        f"(char *)(intptr_t)({gen._cpp_expr(subj)})",
-        '0', '-1', str(mode)])
-
-
-def _cpp_declared_global_names(gen, declared) -> set:
-    """The names this coroutine unit declared `global` (recorded by the
-    GlobalStmt arm of `_cpp_stmt_dispatch`), keyed on the unit's own
-    `declared` dict identity so a later unit's recording can never leak
-    into this one's assignment lowering. The dict is held by the cache
-    entry, so its identity cannot be recycled while cached."""
-    cache = getattr(gen, '_cpp_declared_globals_cache', None)
-    if cache is None or cache[0] is not declared:
-        cache = (declared, set())
-        gen._cpp_declared_globals_cache = cache
-    return cache[1]
-
-
-def _cpp_global_assign_lines(gen, s, name, indent: str) -> list:
-    """`name = value` where `name` was declared `global` in this unit:
-    the write goes to THIS module's globals-struct field
-    (`_<mod>_globals.<name>`) -- the exact field the bare-name READ arm
-    (`_cpx_ident_expr`) resolves the same name to -- never to a fresh
-    local. Before this, the assignment declared a block-local shadow
-    and every later read kept answering the module global's initial
-    value (Lib/gettext.py's lazy `_token_pattern = re.compile(...)`
-    compiled the pattern into a local nobody read, and the loop then
-    called `finditer` on the still-None global). The cast to the
-    field's own declared type mirrors the read arm's boxing
-    conversions. A name with no field row known yet takes the plain
-    assignment, the same best-effort the read arm already makes."""
-    val = gen._cpp_expr(s.value)
-    mod_key = str(gen.module_name if len(gen.module_name) > 0
-                  else (gen._current_module_ctx or "root"))
-    safe_mod = gimple_ctypes._c_field_name(mod_key)
-    field = gimple_ctypes._c_field_name(name)
-    if field in gimple_ctypes._CPP_KEYWORD_FIELDS:
-        field = f"_kw_{field}"
-    gen._cpp_module_global_refs.add((mod_key, name))
-    ftype = None
-    found = None
-    try:
-        found = gen._module_global_field_type(mod_key, name)
-    except Exception:
-        found = None
-    if found is None:
-        try:
-            found = gen._module_global_field_type(
-                gimple_ctypes._c_field_name(str(mod_key)), name)
-        except Exception:
-            found = None
-    if found is not None:
-        ftype = found[0]
-    # A float field stores the value directly: routing it through the
-    # `(intptr_t)` leg below would convert it to an integer, losing the
-    # fraction. Every other field type is a word or a pointer, which that
-    # leg is exactly for.
-    if ftype and not gimple_ctypes.TypeLattice.is_float(ftype):
-        rhs = f"({ftype})(intptr_t)({val})"
-    else:
-        rhs = f"{val}"
-    return [_cpp_assign_line(f"_{safe_mod}_globals.{field}", rhs, indent)]
-
-
 def _cpp_trusted_fn_return_types(gen) -> dict:
     """The subset of `gen.func_return_types` a coroutine body may trust for
     local-variable typing: only pointer-shaped ctypes ('char *' and the
@@ -4537,16 +4252,6 @@ def _cpx_member_expr(gen, e) -> Ex:
                         f'generator-body attribute read on opaque '
                         f'self-field {e.obj.member}.{e.member}')
             return ex_text('0')
-    # `re.VERBOSE` & co. read as a VALUE: the flag constants the
-    # run-time regex engine reads, answered as the literals they are --
-    # the twin of `emit_exprs.py`'s plain-path flag table. Without it
-    # the module-object stub below answered 0 for every flag, so
-    # `re.compile(pat, re.VERBOSE|re.DOTALL)` inside a generator
-    # compiled with flags 0 (Lib/gettext.py's `_token_pattern`).
-    if (isinstance(e.obj, gimple_ctypes.IdentExpr)
-            and e.member in _CPP_RE_FLAG_VALUES
-            and _cpp_re_canonical_module(gen, e.obj.name) == 're'):
-        return ex_text(str(_CPP_RE_FLAG_VALUES[e.member]))
     # Non-self member access: entry.name, os.path, etc. A struct-
     # POINTER-typed local/parameter (see bugs/hard/CODEGEN_
     # generator_struct_typed_param_refused.md — e.g. dis.py's
@@ -4650,28 +4355,6 @@ def _cpx_member_expr(gen, e) -> Ex:
                 return _paren_ex(_cpp_cast_ex(gimple_ctypes._CPP_CALLABLE_CTYPE,
                                               _paren_ex(_cpp_int64_thunk(_sym, [obj_expr]))))
             return _field_ex(ex_text(obj_expr), gimple_ctypes._safe_field(e.member), True)
-    # A match DATA attribute (`mo.lastgroup`, `mo.lastindex`, `mo.pos`,
-    # `mo.endpos`, `mo.re`) read off a word receiver: answered by the
-    # runtime's own `mojo_re_getattr` -- the same lookup
-    # `mojo_obj_getattr` consults first for a match word, and the only
-    # one that can answer it (`mojo_getattr_any` below knows only
-    # registered structs, so a match word raised AttributeError
-    # there). Gated on the word-receiver shape `_cpp_re_dyn_receiver_ok`
-    # defines (a struct-typed receiver's own field of the same name
-    # keeps the field lowering above). `lastgroup` carries the leading
-    # `(char *)` cast the assignment lowering keys on, because its
-    # consumer (`kind = mo.lastgroup`, then `mo.group(kind)`) types it
-    # a string -- and a non-participating `lastgroup` is the runtime's
-    # None box, whose bits a char* slot holds exactly as the plain
-    # path's word does.
-    if (e.member in _CPP_RE_MATCH_ATTRS
-            and _cpp_re_dyn_receiver_ok(gen, e.obj)):
-        _mrecv = f"(int64_t)(intptr_t)({gen._cpp_expr(e.obj)})"
-        _mget = _cpp_call_ex('mojo_re_getattr', [_mrecv, f'"{e.member}"'])
-        if e.member == 'lastgroup':
-            return _cpp_cast_ex('char *',
-                                _cpp_cast_ex('intptr_t', _paren_ex(_mget)))
-        return _mget
     # A member READ rooted at a DECLARED local typed as a plain
     # scalar — including multi-level chains like
     # `cm.unraisable.exc_value` (test_ctypes/test_random_things.py),
@@ -5956,44 +5639,6 @@ def _cpx_call_member(gen, e) -> Ex:
                 f"{_cls_mangled}",
                 args)
         return _cpp_call_ex(_sym, ([_recv] + list(args)) if _recv is not None else list(args))
-    # `re.compile(...)` / `re.match|search|...` / `re.escape(...)` on the
-    # REAL `re` module (by canonical binding, so `import re as regex`
-    # and a lazy in-function `import re` count, and a local/parameter
-    # named `re` does not): lowered by `_cpp_re_module_call_ex` to the
-    # run-time regex engine, mirroring the plain path's
-    # `_lower_re_module_call`. Checked here -- after the struct/self/
-    # cls/class-qualified arms above, before the module-global stub
-    # below that used to answer a bare `0` for every one of these calls
-    # (`_token_pattern = 0` in Lib/gettext.py's `_tokenize`).
-    if (isinstance(e.func.obj, gimple_ctypes.IdentExpr)
-            and _cpp_re_canonical_module(gen, e.func.obj.name) == 're'
-            and not getattr(e, 'kwargs', None)):
-        if e.func.member in _CPP_RE_MODULE_METHODS and e.args:
-            return _cpp_re_module_call_ex(gen, e)
-        if e.func.member == 'escape' and len(e.args) == 1:
-            return _cpp_cast_ex('char *', _cpp_call_ex(
-                'mojo_re_escape',
-                [f"(char *)(intptr_t)({gen._cpp_expr(e.args[0])})"]))
-    # A run-time `re` pattern/match method call on a WORD receiver
-    # (`pat.finditer(s)`, `mo.group(kind)`, `pat.search(s)`): lowered
-    # through `mojo_re_call` by `_cpp_re_dynamic_call_ex`, the twin of
-    # the plain path's `_lower_re_dynamic_call`. Placed here -- after
-    # the struct/self/cls/class-qualified and module-`re` arms above,
-    # ahead of the module-global stub below -- because that stub
-    # answers a silent `0` for every member call on a module-level
-    # name (`_token_pattern.finditer(...)` in Lib/gettext.py's
-    # `_tokenize`, where the pattern is a lazily compiled module
-    # global), and the stub's `0` then took the loop's zero-iteration
-    # arm and dropped the whole body. The gate is the plain path's
-    # own: a word/unknown receiver and a method name the runtime
-    # regex table owns; struct-typed receivers, char* receivers and
-    # module objects keep their real lowerings (the char*/dict/file
-    # arms below are all gated on receiver types `_cpp_re_dyn_
-    # receiver_ok` excludes, so moving this arm above them changes
-    # nothing for those shapes).
-    if (e.func.member in _CPP_RE_DYN_METHODS
-            and _cpp_re_dyn_receiver_ok(gen, e.func.obj)):
-        return _cpp_re_dynamic_call_ex(gen, e)
     # A member call on a MODULE-GLOBAL object whose member isn't a
     # statically-known function (os.py's `sys.audit(...)`,
     # compileall.py's `os.fspath(...)`, mimetypes.py's
@@ -6826,16 +6471,13 @@ def _cpx_call_ident(gen, e) -> Ex:
         # (non-coroutine) path's one-argument `type` arm gives (see
         # emit_calls.py's `fname_raw == 'type' and len(node.args) == 1`
         # case): the runtime's word is either a run-time class, an instance
-        # of one, a word of builtin kind, or a plain word/struct pointer,
-        # and `mojo_type_of` is the accessor written for exactly that
-        # question (a class answers its metaclass, an instance its class
-        # handle, a builtin-kind word its builtin type handle -- what
-        # `print(type(x))` spells `<class 'int'>` -- anything else its
-        # leading struct type tag). The plain path dropped its
-        # `_rt_classes_made` gate with the builtin-handle landing (the tag
-        # it used to answer printed `0` for every non-struct value), and
-        # this path keeps the same accessor ungated so the two cannot
-        # disagree about which word `type(x)` produces.
+        # of one, or a plain word/struct pointer, and `mojo_type_of` is the
+        # accessor written for exactly that question (a class answers its
+        # metaclass, an instance its class handle, anything else its leading
+        # struct type tag). `mojo_read_type_tag_safe` is the older
+        # struct-tag-only answer, kept for the case where no run-time class
+        # exists at all — the same gate the plain path uses, so the two
+        # paths cannot disagree about which word `type(x)` produces.
         #
         # No new representation: the result is an int64_t class word, which
         # is what a `cls` local already holds elsewhere in this emitter
@@ -6845,7 +6487,9 @@ def _cpx_call_ident(gen, e) -> Ex:
         # `AsyncExitStack.enter_async_context` does `cls = type(cm)` and
         # then reads `cls.__aenter__`/`cls.__aexit__`.
         _type_arg_w = _cpp_cast_ex('int64_t', _paren_ex(args[0]))
-        return _cpp_call_ex('mojo_type_of', [_type_arg_w])
+        if getattr(gen, '_rt_classes_made', False):
+            return _cpp_call_ex('mojo_type_of', [_type_arg_w])
+        return _cpp_call_ex('mojo_read_type_tag_safe', [_type_arg_w])
     if fname == 'range' and not gen._locally_binds_name('range'):
         # range(stop) / range(start, stop) / range(start, stop,
         # step) → the runtime's range object (iterated by the
@@ -11197,14 +10841,6 @@ def _cps_assign_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
         gen._cpp_kw_param_renames[name] = cpp_name
     else:
         cpp_name = name
-    # `global NAME` was declared in this unit: the write targets the
-    # module globals field the read arm resolves the same name to
-    # (`_cpp_global_assign_lines`), never a fresh local shadow. Placed
-    # ahead of every local-declaration arm below (iter cursors,
-    # generator handles, container literals) -- a global name is not a
-    # local in any of those shapes either.
-    if name in _cpp_declared_global_names(gen, declared):
-        return _cpp_global_assign_lines(gen, s, name, indent)
     # `it = iter(<list-expr>)` — bind a real resumable list-iterator.
     # The local holds the underlying `MojoList *`; a companion int64_t
     # cursor local is threaded alongside so `next(it)` advances a genuine
@@ -11690,18 +11326,6 @@ def _cps_aug_assign(gen, s, declared: dict, indent: str) -> list[Instr]:
             value=BinaryOp(op=s.op[:-1], left=s.target, right=s.value,
                            line=s.line, col=s.col),
             line=s.line, col=s.col), declared, indent)
-    if (isinstance(s.target, gimple_ctypes.IdentExpr)
-            and s.target.name in _cpp_declared_global_names(gen, declared)):
-        # `NAME += val` on a `global` name: the plain-assignment form
-        # (`NAME = NAME op val`), whose read and write both route to
-        # the module globals field through `_cps_assign_stmt`'s global
-        # arm -- the same decomposition the tagged-word case above
-        # uses for a declared local.
-        return gen._cpp_stmt(AssignStmt(
-            target=s.target,
-            value=BinaryOp(op=s.op[:-1], left=s.target, right=s.value,
-                           line=s.line, col=s.col),
-            line=s.line, col=s.col), declared, indent)
     if not isinstance(s.target, gimple_ctypes.IdentExpr) or s.target.name not in declared:
         # self.field += val  →  self->field = self->field op val
         if isinstance(s.target, gimple_ctypes.MemberExpr) and isinstance(s.target.obj, gimple_ctypes.IdentExpr) \
@@ -12125,20 +11749,7 @@ def _cps_import_stmt(gen, s) -> list[Instr]:
     # name would already behave.
     if isinstance(s, gimple_ctypes.ImportStmt):
         for _tm, _ta in gimple_ctypes._import_targets(s):
-            _ilocal = _ta if _ta else _tm.split('.', 1)[0]
-            gen._cpp_early_global_names.add(_ilocal)
-            # The canonical imported-symbol binding too (the same entry
-            # `_gen_stmt_ImportStmt` writes for a module-level import):
-            # a lazy in-function `import re as regex` must resolve its
-            # canonical module for the dynamic-`re` arms' binding check
-            # exactly like a top-level one, which the early-global name
-            # alone (a bare local name, alias unknown) cannot answer.
-            _imp = getattr(gen, 'imported_symbols', None)
-            if isinstance(_imp, dict) and _ilocal not in _imp:
-                _imp[_ilocal] = {'module': _tm, 'return_type': 'unknown'}
-            _aliases = getattr(gen, '_module_alias_names', None)
-            if _aliases is not None:
-                _aliases.add(_ilocal)
+            gen._cpp_early_global_names.add(_ta if _ta else _tm.split('.', 1)[0])
     else:
         # `FromImportStmt.names` is `[(name, alias|None), ...]`, not
         # a flat list of bound-name strings (see gimple_module_
@@ -12209,33 +11820,6 @@ def _cps_comptime_var_stmt() -> list[Instr]:
     return []
 
 
-def _cps_global_stmt(gen, s: object, declared: dict) -> list[Instr]:
-    """`GlobalStmt` in `_cpp_stmt`: the unit's `global` declarations are recorded for `_cps_assign_stmt` (a write to a declared name targets the module-globals field, not a fresh local); the statement itself emits nothing.
-
-    One arm of `_cpp_stmt_dispatch`, which tests the condition and calls this."""
-    # Recorded for `_cps_assign_stmt`: a write to a `global` name in
-    # this unit targets the module globals field, not a fresh local
-    # (see `_cpp_declared_global_names`). The statement itself emits
-    # nothing.
-    _cpp_declared_global_names(gen, declared).update(
-        gimple_ctypes._as_str(_n) for _n in (s.names or []))
-    return []
-
-
-def _cps_break_continue_stmt(gen, s: object, indent: str) -> list[Instr]:
-    """`BreakStmt` / `ContinueStmt` in `_cpp_stmt`: lower the loop jump; refuse a jump that would leave a `try:` whose `finally:` contains `await` (an awaiting finally is emitted on `return` only, see `_cps_return_through_finally`).
-
-    One arm of `_cpp_stmt_dispatch`, which tests the condition and calls this."""
-    # A jump out of a `try:` whose awaiting `finally:` the jump would have to run is not lowered: the
-    # finally copies are only emitted on `return` (see `_cps_return_through_finally`), not on loop jumps.
-    marks = getattr(gen, '_cpp_loop_region_marks', None) or []
-    if marks and any(r['kind'] == 'await' for r in _finally_regions(gen)[marks[-1]:]):
-        raise gimple_exprtypes._UnsupportedGeneratorShape(
-            "`break`/`continue` leaving a `try:` whose `finally:` contains `await` is not supported "
-            "(the awaiting finally would have to run on the jump)")
-    return [_cpp_ir_line(indent, 'break' if isinstance(s, BreakStmt) else 'continue')]
-
-
 def _cpp_stmt_dispatch(gen, s: object, declared: dict, indent: str) -> list[Instr]:
     # Direct class names, not `gimple_ctypes.X`: a module-alias attribute in `isinstance` never matches in
     # the compiled compiler, so every statement fell through to the refusal ("unsupported statement in
@@ -12258,7 +11842,14 @@ def _cpp_stmt_dispatch(gen, s: object, declared: dict, indent: str) -> list[Inst
     if isinstance(s, IfStmt):
         return _cps_if_stmt(gen, s, declared, indent)
     if isinstance(s, (BreakStmt, ContinueStmt)):
-        return _cps_break_continue_stmt(gen, s, indent)
+        # A jump out of a `try:` whose awaiting `finally:` the jump would have to run is not lowered: the
+        # finally copies are only emitted on `return` (see `_cps_return_through_finally`), not on loop jumps.
+        marks = getattr(gen, '_cpp_loop_region_marks', None) or []
+        if marks and any(r['kind'] == 'await' for r in _finally_regions(gen)[marks[-1]:]):
+            raise gimple_exprtypes._UnsupportedGeneratorShape(
+                "`break`/`continue` leaving a `try:` whose `finally:` contains `await` is not supported "
+                "(the awaiting finally would have to run on the jump)")
+        return [_cpp_ir_line(indent, 'break' if isinstance(s, BreakStmt) else 'continue')]
     if isinstance(s, ReturnStmt):
         return _cps_return_stmt(gen, s, indent)
     if isinstance(s, TryStmt):
@@ -12277,10 +11868,8 @@ def _cpp_stmt_dispatch(gen, s: object, declared: dict, indent: str) -> list[Inst
         return _cps_multi_assign_stmt(gen, s, declared, indent)
     if isinstance(s, ComptimeVarStmt):
         return _cps_comptime_var_stmt()
-    if isinstance(s, GlobalStmt):
-        return _cps_global_stmt(gen, s, declared)
-    if isinstance(s, NonlocalStmt):
-        return []  # nonlocal declarations are compile-time-only in generators
+    if isinstance(s, (GlobalStmt, NonlocalStmt)):
+        return []  # global declarations are compile-time-only in generators
     if isinstance(s, (ImportStmt, FromImportStmt)):
         return _cps_import_stmt(gen, s)
     if isinstance(s, FunctionDef):
@@ -14763,39 +14352,6 @@ def _cpf_named_target_iter_expr(gen, s: 'ForStmt', declared: dict, indent: str, 
         # fallback caught it first). Real: ftplib.py's mlsd.
         _iter_list_expr = _cpp_as('MojoList *', gen._cpp_expr_ex(s.iterable))
         _iter_elem = 'char *'
-    elif (isinstance(s.iterable, gimple_ctypes.CallExpr)
-            and isinstance(s.iterable.func, gimple_ctypes.MemberExpr)
-            and s.iterable.func.member in ('finditer', 'findall')
-            and isinstance(target, str) and not for_target_is_tuple(target)
-            and _cpp_re_list_iterable_ok(gen, s.iterable)):
-        # `for mo in pat.finditer(s):` / `for t in re.findall(p, s):` --
-        # the call lowers (above) to a real `MojoList *` answer (match
-        # words, or matched texts), but the generic range-for cannot
-        # iterate a raw pointer expression, so it takes the same
-        # cached-local + indexed loop as every other list-valued
-        # iterable here. finditer elements are match WORDS (int64_t);
-        # findall elements are the subject's texts (char *, or the
-        # boxed word for a bytes subject). Before this arm the call
-        # stubbed to `0` and the loop vanished entirely.
-        _iter_list_expr = _cpp_as('MojoList *', iter_expr)
-        if s.iterable.func.member == 'finditer':
-            _iter_elem = 'int64_t'
-        else:
-            # findall's element kind is the SUBJECT's: `re.findall(p, s)`
-            # takes it as args[1], `pat.findall(s)` as args[0].
-            _fa_subj = None
-            if (isinstance(s.iterable.func.obj, gimple_ctypes.IdentExpr)
-                    and _cpp_re_canonical_module(
-                        gen, s.iterable.func.obj.name) == 're'):
-                if len(s.iterable.args) > 1:
-                    _fa_subj = s.iterable.args[1]
-            elif s.iterable.args:
-                _fa_subj = s.iterable.args[0]
-            _fa_ct = (_cpp_expr_static_ctype(gen, _fa_subj)
-                      if _fa_subj is not None else None)
-            _iter_elem = ('int64_t'
-                          if gimple_ctypes.TypeLattice.is_bytes(_fa_ct)
-                          else 'char *')
     elif (isinstance(s.iterable, (gimple_ctypes.TupleExpr,
                                   gimple_ctypes.ListExpr))
             and isinstance(target, str) and not for_target_is_tuple(target)):

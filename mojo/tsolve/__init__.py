@@ -165,9 +165,10 @@ class Solution:
         if not self.prog.class_is_unique(cls):
             return None
         cs = self.prog.classes[cls]
-        v: int = self.prog.find_field_var_in(cs, field)
-        if v < 0:
+        var = self.prog.find_field_var_in(cs, field)
+        if var is None:
             return None
+        v: int = var
         if self.prog.pinned[v] or v in self.prog.kind_pinned:
             return None
         t = self.prog.vars[v]
