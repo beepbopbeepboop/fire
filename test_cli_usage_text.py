@@ -210,22 +210,29 @@ def test_no_hardcoded_tool_name_left_in_source():
 # A `mojo <command>` in this tree's prose is a command no user can type: the
 # tool is `fire.py`.  Every hit left is one that is NOT the tool's old name —
 # a real compiled artifact (`mojoc`, `stage2/mojo`), upstream Modular's own
-# command quoted as itself, a `.mojo` FILE NAME followed by a flag, or the
-# historical narrative of the rename itself (fire.py's header, and the docstring
-# above).  The counts are a RATCHET, which is the shape that works in a tree
-# with thirty branches in flight: the check fails when a file GAINS one, never
-# when it loses one, so a stale command cannot be introduced, a cleaned-up file
+# command quoted as itself, or the historical narrative of the rename itself
+# (fire.py's header, and the docstring above).  A `.mojo` FILE NAME followed
+# by a flag or noun is likewise not a command — "the std/simd.mojo dylib
+# skip" names a file and then a build outcome — and the regex excludes that
+# shape by construction (the `(?<!\.)` below); it is not ratcheted, because
+# there is nothing stale to count in it.  The counts below are a RATCHET,
+# which is the shape that works in a tree with thirty branches in flight:
+# the check fails when a file GAINS one, never when it loses one, so a stale
+# command cannot be introduced, a cleaned-up file
 # stays green until its entry is dropped, and nobody else's branch goes red for
 # a prose edit it did not make.  The sweep it ratchets is the commit that
 # added this check; the doc it belonged to was deleted with that sweep.
 _STALE_COMMAND = re.compile(
     # `(?<!tools/)`: `tools/mojo <cmd>` is the real-Mojo wrapper, a command that
     # exists and is quoted as itself, not this tool's old name.
-    r'(?<!tools/)\bmojo (?:build|run|repl|dylib|formalbuild|--formal|--dump|--jit|-h|-v)\b')
+    # `(?<!\.)`: `simd.mojo dylib`, `file.mojo --dump` — a `.mojo` file name
+    # carrying its extension, followed by whatever the sentence says next.
+    # The extension is what makes the preceding char a dot, and it is also
+    # what makes the phrase a noun phrase rather than an invocation.
+    r'(?<!tools/)(?<!\.)\bmojo (?:build|run|repl|dylib|formalbuild|--formal|--dump|--jit|-h|-v)\b')
 _LEGACY_NAMES_OKAY = {
-    'fire.py': 4,                                  # rename history, stage2/mojo, Real Mojo's own
+    'fire.py': 3,                                  # rename history, stage2/mojo, Real Mojo's own
     'test_cli_usage_text.py': 2,                   # this file's own "what it used to print"
-    'test_selfhost_memory.py': 1,                  # the self-host binary's own dump flag
     # The two below quote `bootstrap-stage2-dumps`' own argv — the compiled
     # stage binary run with cwd='stage2' (see that registration in
     # tools/suite.py) — in the comments pinning the crash it measured. The
