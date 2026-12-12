@@ -4927,9 +4927,16 @@ test('module-loader-stdlib', [PY, 'test_module_loader_stdlib.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
 test('mro', [PY, 'test_mro.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
+# `ParityBuildFailureIsClassifiedByLayer`'s control case builds one source with
+# the OTHER backend and requires that build to SUCCEED, which is what makes it
+# an oracle for the classification. The job reddened at the 6ecdfabe gate
+# because the x86_64 `fire_runtime.c` did not compile on that tree at all
+# (`__fp16` in parameter position, fixed by dbf65dd72's `mojo_fp16_param_t`),
+# so the control reported "both backends refused" instead — a runtime red, not
+# this test's subject. Re-enabled 2026-12-12 with that cause fixed and pinned
+# by `test_runtime_fp16_param_x86_64.py`.
 test('out-param-return-type-diagnostic', [PY, 'test_out_param_return_type_diagnostic.py'], mem='tiny',
-     desc='registered by the estate audit (every test file runs)',
-     disabled='bugs/gate-out-param-return-type-diagnostic.md')
+     desc='registered by the estate audit (every test file runs)')
 test('parser-param-for', [PY, 'test_parser_param_for.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
 test('python315-free-threaded-abi', [PY, 'test_python315_free_threaded_abi.py'], mem='tiny',
