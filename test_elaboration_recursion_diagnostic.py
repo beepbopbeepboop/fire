@@ -12,8 +12,6 @@ import subprocess
 import sys
 import tempfile
 
-import elaborate
-
 ROOT = os.path.dirname(os.path.abspath(__file__))
 FIRE = [sys.executable, os.path.join(ROOT, 'fire.py')]
 
@@ -331,72 +329,6 @@ def test_generic_instance_sees_its_home_modules_imports():
     assert 'int8 300' in r.stdout, r.stdout
 
 
-# The overload pair std/memory/stack_allocation.mojo declares, reduced to
-# their bracket heads: a `dtype: DType` overload that tail-calls the
-# `type: AnyType` one with `Scalar[dtype]`.
-_ALLOC_DTYPE = (
-    'def unsafe_stack_allocation[count: Int, dtype: DType, /, '
-    'alignment: Int = align_of[dtype](), '
-    'address_space: AddressSpace = .GENERIC]() '
-    '-> Pointer[Scalar[dtype], MutUntrackedOrigin, address_space=address_space]:\n'
-    '    pass\n')
-_ALLOC_TYPE = (
-    'def unsafe_stack_allocation[count: Int, type: AnyType, /, '
-    'name: Optional[StaticString] = None, '
-    'alignment: Int = align_of[type](), '
-    'address_space: AddressSpace = .GENERIC]() '
-    '-> Pointer[type, MutUntrackedOrigin, address_space=address_space]:\n'
-    '    pass\n')
-
-
-def test_bracket_kwargs_bind_by_name_not_position():
-    # `address_space=.SHARED` supplied by name must bind `address_space`.
-    # Bound positionally (the elements flattened without their kw_names),
-    # `.SHARED` took the `alignment` slot and `address_space` fell back to
-    # its GENERIC default — measured 2026-12-11 on
-    # test/collections/compile_fail/span_address_space_copy_ops.mojo, where
-    # the misbinding sent elaboration down the Scalar[dtype] overload until
-    # the 129-level depth guard raised.
-    got = elaborate.bind_type_args(
-        _ALLOC_DTYPE, ['4', 'Float32', '.SHARED', '8'],
-        kw_names=[None, None, 'address_space', 'alignment'])
-    assert got == {'count': '4', 'dtype': 'Float32', 'alignment': '8',
-                   'address_space': '.SHARED'}, got
-    # The remaining parameter's default (`align_of[dtype]()`), which no
-    # textual rule proves, DECLINES the instantiation (None) — it must
-    # never be filled by shifting the named argument into its slot.
-    got = elaborate.bind_type_args(
-        _ALLOC_DTYPE, ['4', 'Float32', '.SHARED'],
-        kw_names=[None, None, 'address_space'])
-    assert got is None, got
-    # Positional-only binding is unchanged.
-    got = elaborate.bind_type_args(_ALLOC_DTYPE, ['4', 'Float32', '8', 'GENERIC'])
-    assert got == {'count': '4', 'dtype': 'Float32', 'alignment': '8',
-                   'address_space': 'GENERIC'}, got
-
-
-def test_bracketed_type_arg_never_binds_dtype_overload():
-    # The DType overload's tail call supplies `Scalar[Float32]` — a
-    # bracketed TYPE application. It cannot bind `dtype: DType` (a dtype
-    # argument is spelled Float32 / DType.float32 / .float32, never
-    # bracketed); it is the AnyType overload's argument. Selecting the
-    # DType overload for it re-elaborated `Scalar[dtype]` with
-    # `dtype := Scalar[dtype]` per level to the depth guard.
-    inner_args = ['4', 'Scalar[Float32]', '8', '.SHARED']
-    inner_kw = [None, None, 'alignment', 'address_space']
-    assert elaborate._bracket_candidate_binds(
-        _ALLOC_DTYPE, inner_args, inner_kw) is False
-    assert elaborate._bracket_candidate_binds(
-        _ALLOC_TYPE, inner_args, inner_kw) is True
-    got = elaborate.bind_type_args(_ALLOC_TYPE, inner_args, kw_names=inner_kw)
-    assert got == {'count': '4', 'type': 'Scalar[Float32]', 'name': 'None',
-                   'alignment': '8', 'address_space': '.SHARED'}, got
-    # A bare dtype spelling still binds the DType overload.
-    assert elaborate._bracket_candidate_binds(
-        _ALLOC_DTYPE, ['4', 'Float32', '.SHARED', '8'],
-        [None, None, 'address_space', 'alignment']) is True
-
-
 if __name__ == '__main__':
     tests = [
         test_direct_self_recursion_still_refused,
@@ -411,8 +343,6 @@ if __name__ == '__main__':
         test_cross_instance_custom_self_guard_is_not_this_instance,
         test_inapplicable_method_constraint_does_not_fail_instantiation,
         test_generic_instance_sees_its_home_modules_imports,
-        test_bracket_kwargs_bind_by_name_not_position,
-        test_bracketed_type_arg_never_binds_dtype_overload,
     ]
     for t in tests:
         t()

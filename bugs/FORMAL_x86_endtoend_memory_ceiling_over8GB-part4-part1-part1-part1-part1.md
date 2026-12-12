@@ -1,7 +1,7 @@
 # FORMAL x86 endtoend memory ceiling: run the wide_expr peak measurement on the split text and commit its record
 
 Part 1 of `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1-part1.md`
-(see its SPLIT line). Siblings, NOT repeated here: `FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part2` (deleted)
+(see its SPLIT line). Siblings, NOT repeated here: `bugs/mid/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part2.md`
 (hoist the shared simp set; runs only if the peak misses the fit line) and the fit-decision
 part `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3.md`.
 
@@ -57,4 +57,4 @@ Command for the measurement (heavy, about 2 hours wall at 8 GB, must run alone):
   The fit line is peak <= 6554 MB.
 - Exact next step: run the command under Done-when, alone. Then rerun the freshness test, commit
   the record, and record the peak and `peak - 6554` MB here. If the peak is above 6554 MB, the
-  hoist part (`FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part2`, deleted) runs next; if it fits, the fit-decision part runs.
+  hoist part (`bugs/mid/..._part4-part1-part2.md`) runs next; if it fits, the fit-decision part runs.

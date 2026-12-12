@@ -1192,7 +1192,12 @@ def _gen_for_iter(gen, node: gimple_ctypes.ForStmt):
             # same runtime question, so it takes the same arm; a provably
             # str or int domain keeps its existing lowering untouched.
             _kdom = ginf.dict_loop_key_domain(gen, it)
-            if _kdom == ginf._DICT_KEY_MIXED_MARKER and not for_target_is_tuple(var):
+            # `''` (a dict no tracked name describes) is a runtime domain too:
+            # only the keys view keeps each key's own kind for a non-tuple
+            # target. The text iterator would bind an int key as its decimal
+            # string, so `k // 2` / `k * 2` on it were silently wrong.
+            _runtime_domain = _kdom in (ginf._DICT_KEY_MIXED_MARKER, '')
+            if _runtime_domain and not for_target_is_tuple(var):
                 it_type, it_val = _lower_dict_iter_key_view(gen, it_val)
                 gen._gen_for_list(var, it_val, node.body, shadow_name=shadow_name)
             else:

@@ -41,10 +41,10 @@ sys.path.insert(0, HERE)
 
 from build_config import find_gcc                       # noqa: E402
 from gimple_codegen import compile_to_gimple            # noqa: E402
-from exec_budget import run_captured                    # noqa: E402
 
 RUNTIME = os.path.join(HERE, 'runtime')
 COMPILE_TIMEOUT_S = 180
+RUN_TIMEOUT_S = 30
 
 FILES = {
     'a.py': (
@@ -106,7 +106,8 @@ def main():
         if link.returncode != 0:
             failures.append('gcc failed: ' + link.stderr.strip()[-800:])
         else:
-            run = run_captured([exe])
+            run = subprocess.run([exe], capture_output=True, text=True,
+                                 timeout=RUN_TIMEOUT_S)
             if run.returncode != 0 or run.stdout.strip() != 'True':
                 failures.append(
                     f'expected "True", got rc={run.returncode} '
