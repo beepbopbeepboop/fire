@@ -9,16 +9,20 @@ from test_suite import (test_no_stale_per_child_budget_is_left_as_a_literal,
 # If anyone reverts the exec_budget conversions this fails.
 test_no_stale_per_child_budget_is_left_as_a_literal()
 
-# GATE run-budget part7: the seven test_formal files converted to run_captured
-# must stay free of wall-clock run budgets. Their census is `exec_budget --check`;
-# before the conversion it exited 1 naming all 14 run sites.
+# GATE run-budget part7 and part23-part5: the test_formal files converted to
+# run_captured must stay free of wall-clock run budgets. Their census is
+# `exec_budget --check`; before each conversion it exited 1 naming its run sites
+# (part7: 14; part23-part5: 8 across these three files).
 import subprocess
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _PART7 = ['test_formal_globals.py', 'test_formal_libc_symbol.py',
           'test_formal_method_param_field.py', 'test_formal_module_attr.py',
           'test_formal_receiver_spelling.py', 'test_formal_specialization.py',
           'test_formal_specialized_method_call.py']
+_PART23_PART5 = ['test_formal_admitted.py', 'test_formal_value_model.py',
+                 'test_formal_os_backing.py']
 _p = subprocess.run([sys.executable, os.path.join(_HERE, 'exec_budget.py'),
-                     '--check', *_PART7], cwd=_HERE, capture_output=True, text=True)
+                     '--check', *_PART7, *_PART23_PART5], cwd=_HERE,
+                    capture_output=True, text=True)
 assert _p.returncode == 0, 'exec_budget --check regressed:\n' + _p.stdout + _p.stderr
 print('PASS budget_regression_pin')
