@@ -4796,8 +4796,7 @@ test('formal-shlex', [PY, 'test_formal_shlex.py'], mem='tiny',
      extra=['test_formal_shlex.py', 'test_formal_dylib.py',
             'formal/hostmods/shlex.mojo', 'formal/build.py', 'formal/model',
             'formal/imports.py'] + FORMAL_BUILD_INPUTS,
-     desc='shlex.quote against CPython, both backends, 5 groups',
-     disabled='bugs/gate-formal-shlex.md')
+     desc='shlex.quote against CPython, both backends, 5 groups')
 
 # ── not the compiler: the CPU reference the Metal path is checked against ───
 # `test_llm/` is a self-contained sub-project: a ~1M-parameter linear-attention
