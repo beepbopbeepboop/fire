@@ -131,3 +131,45 @@ once their verdicts are in") is falsified by measurement: one generator site sti
    four test files (`..._part7.py`, `..._part7_part1.py`, `..._part7_part2.py`,
    `..._part7_part3.py`) and the two corpus programs, and name the three verdicts in the commit
    message.
+
+## Status (2026-12-12): the same-shape `emit_methods` reader now reuses the helper; chain still needs the probe
+
+Round output: a real partial fix (the "Same-shape observation" above), not a re-verification.
+The closure precondition is unchanged — no `identical` verdict exists for funcs/26, funcs/41 or
+funcs/42, and the self-host build is the integrator's — so the three docs stay and nothing is
+deleted.
+
+### Landed (this branch, commit a83f1f43d)
+
+- `_repack_method_call_spread_args` (`mojo/backend_gimple/emit_methods.py`, was line 10891) no
+  longer reads `_func_kwargs_has_vararg` through the nested
+  `.get(mangled, .get(f"{struct_name}_{method}", True))` shape — the exact shape
+  `_callee_has_vararg`'s docstring documents as losing a stored `True` in the compiled compiler
+  (params/30). It now goes through `ggc._callee_has_vararg(gen, mangled,
+  f"{struct_name}_{method}", True)`: one implementation of the table lookup, primary/secondary
+  order and the `True` default unchanged. `ggc` was already module-level imported in
+  `emit_methods.py` and already used for `-> bool` helpers of the same kind
+  (`ggc._call_has_double_star_spread`), so no new import edge.
+- Pin extended (`test_gir_selfhost_worklist_part7_part3.py`): structural guard on
+  `emit_methods.py` (no `.get` on `_func_kwargs_has_vararg` left in the function;
+  `has_vararg` assigned from `ggc._callee_has_vararg(gen, mangled, ..., True)`) plus a
+  stub-`gen` behaviour check driving the real `_repack_method_call_spread_args` over all six
+  table combinations (primary True/False, secondary-only True/False, neither → default,
+  primary-wins). Measured: fails before the fix (names `emit_methods.py:10891`), passes after
+  (all four checks, peak 0.3 GB under `tools/memslot.py --gb 8`).
+- `python3 fire.py run test_kwargs_stmt.py` still exits 0. Reference pydiff for funcs/26 is in
+  the pin test and still `1 programs: OK 1`.
+- NOT claimed: byte-identical `--dump-full` of `myinterpreter.py` (the one small-program-
+  externally unreachable caller of this site — the repack only fires for the hardcoded
+  `MojoFunction___call__` slot). A baseline dump attempt under `--gb 8` was RESOURCE-killed at
+  8.1 GB after ~11 min, i.e. no verdict; the stub equivalence over every table combination is
+  the semantics proof for this change, and the integrator's probe is the compiled-path proof.
+
+### Still open (unchanged from the 2026-12-11 entry)
+
+1. Build the self-hosted binary and run both probe tests (commands in step 1 above); funcs/26,
+   funcs/41 and funcs/42 must each read `identical`. This round's `emit_methods` change rides
+   along in the same binary — if funcs/26 (or a `BoundMethod.__call__`-shaped case) is STILL
+   DIFFERENT with a vararg-list shape, the value-side hypothesis in step 2 above is next.
+2. The value-side read measurement, only if the probe still differs.
+3. The one-commit closure (step 3 above) once all three verdicts are `identical`.
