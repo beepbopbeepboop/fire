@@ -2064,8 +2064,7 @@ test('compiler-source-names-bound',
 test('runtimediff', [PY, 'test_runtime_diff.py'], mem='tiny', cache=True,
      extra=GIMPLE_SOURCES + ['fire_compiler.py', 'myinterpreter.py', 'fire.py',
                              'test_runtime_diff.py'],
-     desc='interpreter vs JIT: identical stdout and exit code',
-     disabled='bugs/gate-runtimediff.md')
+     desc='interpreter vs JIT: identical stdout and exit code')
 # The interpreter's OWN output, against a directly-imported one: it runs
 # `fire_compiler.py`'s `py_tokenize` twice, once imported and once reached
 # THROUGH `myinterpreter.py`'s `Interpreter` executing that file's own source,
@@ -2390,8 +2389,7 @@ test('doc-refs', [PY, 'tools/dangling_doc_refs.py', '--ratchet'], cache=True,
      extra=['tools/dangling_doc_refs.py', 'tools/dangling_refs_baseline.py',
             'checked_run.py'],
      extraglob=['**/*.md', '**/*.py'],
-     desc='no file cites a deleted bug doc more than it used to',
-     disabled='bugs/gate-doc-refs.md')
+     desc='no file cites a deleted bug doc more than it used to')
 # The ratchet's own regress pins. This file was named by no spec and sat in
 # no bucket (the estate check excused it only through the `*regress*` family
 # rule), so its pins ran only when someone ran the file by hand -- and two
@@ -2405,8 +2403,7 @@ test('doc-refs-ratchet-regress', [PY, 'test_doc_refs_ratchet_regress.py'],
             'tools/dangling_refs_baseline.py', 'tools/suite.py',
             'checked_run.py'],
      extraglob=['**/*.md', '**/*.py'],
-     desc='the doc-refs ratchet regress pins pass in the gate, not by hand',
-     disabled='bugs/gate-doc-refs-ratchet-regress.md')
+     desc='the doc-refs ratchet regress pins pass in the gate, not by hand')
 # Reads the CHECKABLE half of FORMAL.md, doc/ABI.md and OPUS.md (counts,
 # function names, limits, refusal messages, ABI signatures, tool flags) out of
 # the documents and compares them with the tree, both directions. Registered

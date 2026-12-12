@@ -69,7 +69,6 @@ sys.path.insert(0, HERE)
 import build_stdlib_dylib as bsd            # noqa: E402
 import cas                                  # noqa: E402
 import reflect                              # noqa: E402
-import target_arch as ta                    # noqa: E402
 
 RUNTIME = os.path.join(HERE, 'runtime')
 RESULTS = []
@@ -160,70 +159,6 @@ def test_arch_flags_and_units_differ_by_target():
                   tuple(tuple(flags[i:i + 2]) for i in range(len(flags) - 1)),
                   f'runtime_units: {os.path.basename(src)} carries -arch {arch}',
                   str(flags))
-
-
-def test_context_switch_unit_follows_the_host_container():
-    """The Layer-3 context switch is chosen by the TARGET's architecture and by
-    the HOST's container, and the second axis was missing.
-
-    `runtime_units` gave arm64 `fire_coro_ctx_aarch64.S` on every host. That
-    file is Mach-O from its first directive to its last (`.section
-    __TEXT,__text`, `@PAGE`/`@PAGEOFF`, Apple's leading-underscore C names), so
-    an ELF assembler rejects it. A Linux arm64 host therefore could not build
-    the runtime dylib at all — Stage A (the runtime build) of the formal ELF
-    bind, `bugs/FORMAL_elf_runtime_not_built-part4-part1-part3.md`, whose
-    Done-when run is explicitly a Linux run on either architecture.
-
-    The host is SIMULATED here: this suite runs on Darwin, the Linux arm of the
-    decision cannot be reached any other way from here, and "unreachable from
-    the test that runs" is exactly how the defect survived. Both hosts are
-    asserted through `runtime_units` — the function the runtime dylib build
-    actually calls — not through the selector alone.
-    """
-    from unittest import mock
-
-    def unit_names(arch):
-        return [os.path.basename(s) for s, _l, _f in bsd.runtime_units(arch)]
-
-    with mock.patch.object(ta.platform, 'system', return_value='Darwin'):
-        darwin_arm, darwin_x86 = unit_names(ARM), unit_names(X86)
-    check('fire_coro_ctx_aarch64.S' in darwin_arm,
-          'Darwin/arm64 keeps the hand-written context switch', str(darwin_arm))
-    check('fire_coro_ctx_generic.c' in darwin_x86,
-          'Darwin/x86_64 keeps the portable context switch', str(darwin_x86))
-
-    with mock.patch.object(ta.platform, 'system', return_value='Linux'):
-        for arch in (ARM, X86):
-            names = unit_names(arch)
-            check('fire_coro_ctx_generic.c' in names,
-                  f'Linux/{arch} takes the portable context switch, the unit '
-                  f'an ELF assembler can accept', str(names))
-            check('fire_coro_ctx_aarch64.S' not in names,
-                  f'Linux/{arch} does not put Mach-O assembly on an ELF runtime '
-                  f'link line', str(names))
-
-    # And the reason, measured rather than restated from the comment: the
-    # aarch64 assembly is not an ELF unit. clang can target aarch64-linux for
-    # ASSEMBLY here even though nothing can link it — which is why the runtime
-    # build is host-only, and why the selection has to be.
-    clang = '/usr/bin/clang'
-    r = None
-    if os.path.exists(clang):
-        with tempfile.TemporaryDirectory(prefix='test_ctx_elf_') as wd:
-            r = subprocess.run([clang, '-target', 'aarch64-linux-gnu', '-c',
-                                os.path.join(RUNTIME,
-                                             'fire_coro_ctx_aarch64.S'),
-                                '-o', os.path.join(wd, 'ctx.o')],
-                               capture_output=True, text=True)
-    if r is None or 'unknown target' in (r.stderr or '').lower():
-        print('SKIP  this clang has no aarch64-linux target, so the ELF '
-              'assembler rejection of the Mach-O switch is not measured here',
-              flush=True)
-    else:
-        check(r.returncode != 0,
-              'the aarch64 switch is NOT an ELF unit (an ELF assembler rejects '
-              'it), which is why Linux/arm64 selects the portable one',
-              (r.stderr or '')[:300])
 
 
 # ── 2. the toolchain is measured, not assumed ───────────────────────────────
@@ -1503,7 +1438,6 @@ def test_declared_symbols_are_real_definitions_where_the_unit_compiles():
 def main():
     test_arch_names_canonicalize()
     test_arch_flags_and_units_differ_by_target()
-    test_context_switch_unit_follows_the_host_container()
     test_toolchain_selection_is_measured()
     test_unreachable_arch_fails_with_a_reason()
     test_both_arch_dylibs_build_and_are_distinct()

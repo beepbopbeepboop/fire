@@ -1,9 +1,9 @@
-# Land: should finished branch bug-gir-selfhost-worklist-part2-part1-pa land?
+# Land: should finished branch bug-gate-run-wall-budget-still-load-reac-7 land?
 
-**Branch:** `work/bug-gir-selfhost-worklist-part2-part1-pa` (task `bug-gir-selfhost-worklist-part2-part1-pa`; its tip is also saved as `refs/archive/work/bug-gir-selfhost-worklist-part2-part1-pa`, so dropping it loses nothing).
-**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 41 behind it; task started 2026-12-11 18:56:34
-**Original work:** Fix the bug in bugs/GIR_selfhost_worklist-part2-part1-part2.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or 
-**Original claims:** bug:GIR_selfhost_worklist-part2-part1-part2
+**Branch:** `work/bug-gate-run-wall-budget-still-load-reac-7` (task `bug-gate-run-wall-budget-still-load-reac-7`; its tip is also saved as `refs/archive/work/bug-gate-run-wall-budget-still-load-reac-7`, so dropping it loses nothing).
+**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 52 behind it; task started 2026-12-11 18:24:50
+**Original work:** Fix the bug in bugs/GATE_run_wall_budget_still_load_reachable-part23-part6.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pi
+**Original claims:** bug:GATE_run_wall_budget_still_load_reachable-part23-part6
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-11 19:49:10: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 41 behind it; task started 2026-12-11 18:56:34)
-  Branch: work/bug-gir-selfhost-worklist-part2-part1-pa
-  Conflicting files: mojo/backend_gimple/emit_calls.py
+- 2026-12-11 19:15:41: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 52 behind it; task started 2026-12-11 18:24:50)
+  Branch: work/bug-gate-run-wall-budget-still-load-reac-7
+  Conflicting files: bugs/hard/GATE_run_wall_budget_still_load_reachable-part23.md

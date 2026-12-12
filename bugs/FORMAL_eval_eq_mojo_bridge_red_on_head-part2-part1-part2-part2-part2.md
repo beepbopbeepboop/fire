@@ -62,7 +62,7 @@ native_decide`) are unchanged; the hit and the terminal value flow are untouched
   the pin is not weakened to match.
 - The arm carries are NOT this part: `_emit_cont_arm`'s inline simps (seq2_cont_1 ×2,
   bigbody cont_5..cont_1 ×2 each) stay inline; part 3
-  (`bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3-part2.md`) composes the
+  (`bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3-part2.md`) composes the
   same `win_frame`s for them.
 
 ## Done when
@@ -90,7 +90,7 @@ built (`python3 tools/suite.py -j1 prooflib`):
     python3 tools/memslot.py --gb 8 --label seq2 -- python3 test_formal_eval_eq_mojo_bridge.py TestTheNestedMergeWalkTypechecks
 
 (about 85 s, ~4 GB). It is BLOCKED-ON by
-`bugs/FORMAL_nested_walk_dead_taken_guard_native_decide_free_vars.md` — red on `master`
+the seq2 nested-walk dead-guard bug, `bugs/mid/FORMAL_seq2_nested_walk_guard_native_decide_free_variables.md` — red on `master`
 before any frame-carry work (measured; reproduced on `3622fc18f` and `86b0bf2f4`;
 `TestBridgeSimpset` green beside it), so it is not a witness for any part of the frame-carry
 family until that is fixed. If it fails because of this part, fix the statement or the
@@ -123,7 +123,7 @@ composition; do not weaken the pin.
   memory conjuncts' retirement is part3-part3's, not this part's.
 - Record the bigbody byte figure before/after in this doc's Status (plan step 5).
 - Family coordination: part3-part2
-  (`bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3-part2.md`) lists the ret
+  (`bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3-part2.md`) lists the ret
   carry site in its Goal but defers it to this split (its Notes: "Until it lands, the pin
   stays red on the ret-block sites"). If part3-part2 lands first, the ret sites stay inline
   and its pin stays red until this part lands; if this part lands first, that doc's ret

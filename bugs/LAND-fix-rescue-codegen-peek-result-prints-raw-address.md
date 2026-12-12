@@ -1,9 +1,9 @@
-# Land: should finished branch bug-mid-land-formal-builtin-refusal-word-7 land?
+# Land: should finished branch fix-rescue-codegen-peek-result-prints-raw-address land?
 
-**Branch:** `work/bug-mid-land-formal-builtin-refusal-word-7` (task `bug-mid-land-formal-builtin-refusal-word-7`; its tip is also saved as `refs/archive/work/bug-mid-land-formal-builtin-refusal-word-7`, so dropping it loses nothing).
-**Age:** last commit 2026-12-11, first unlanded commit 2026-12-10; 9 commit(s) ahead of master, 1014 behind it; task started 2026-12-11 19:29:39
-**Original work:** An earlier attempt left 8 commit(s) on branch work/bug-mid-land-formal-builtin-refusal-word-6, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. That branch deleted
-**Original claims:** bug:LAND-formal-builtin-refusal-wording-5
+**Branch:** `work/fix-rescue-codegen-peek-result-prints-raw-address` (task `fix-rescue-codegen-peek-result-prints-raw-address`; its tip is also saved as `refs/archive/work/fix-rescue-codegen-peek-result-prints-raw-address`, so dropping it loses nothing).
+**Age:** last commit 2026-11-15, first unlanded commit 2026-11-15; 2 commit(s) ahead of master, 5499 behind it; task started 2026-12-11 18:56:23
+**Original work:** You are RESCUING work a dead attempt left behind: branch work/bug-codegen-peek-result-prints-raw-addre-241 carries 2 commit(s) master does not (its worktree was /Users/mrs/net/chatgpt/claude/work-6628
+**Original claims:** bug:CODEGEN_peek_result_prints_raw_address
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,5 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-11 19:49:12: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-10; 9 commit(s) ahead of master, 1014 behind it; task started 2026-12-11 19:29:39)
-  Branch: work/bug-mid-land-formal-builtin-refusal-word-7
-  Conflicting files: bugs/OPEN_WORK.md, bugs/hard/FORMAL_elf_runtime_not_built-part4-part1-part2.md, bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2-part2.md, bugs/hard/GATE_run_wall_budget_still_load_reachable-part23.md, bugs/mid/FORMAL_elf_runtime_not_built-part4-part1-part3.md, test_budget_regression_pin.py, test_regress_coroutine_field_list_pop.py
+- 2026-12-11 19:13:59: worker says NEEDS-INFO, not DONE, and no bug doc is left to continue it on (last commit 2026-11-15, first unlanded commit 2026-11-15; 2 commit(s) ahead of master, 5499 behind it; task started 2026-12-11 18:56:23)
+  Branch: work/fix-rescue-codegen-peek-result-prints-raw-address
