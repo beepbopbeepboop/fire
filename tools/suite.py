@@ -3883,8 +3883,7 @@ test('formal-sys', [PY, 'test_formal_sys.py'], mem='tiny', deps=['preflight'],
      # in the plain sense: edit either and this file's answers change.
      extra=['test_formal_sys.py', 'test_formal_dylib.py', 'tools/formal_sweep.py',
             'formal'] + FORMAL_BUILD_INPUTS,
-     desc='sys: the module-call lowering, both backends, and a real string back',
-     disabled='bugs/gate-formal-sys.md')
+     desc='sys: the module-call lowering, both backends, and a real string back')
 # `len()` where the operand is a struct FRAME ADDRESS. It has to be
 # `h.__len__()`, not a count-word load, and the slot at offset 0 of a frame is
 # the struct's first field — so the wrong lowering produces a plausible number

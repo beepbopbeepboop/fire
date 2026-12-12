@@ -1806,6 +1806,20 @@ def test_every_job_that_runs_mojoc_depends_on_it():
           f'build, which is "mojoc not built" on a cold tree')
 
 
+def test_formal_sys_is_registered_to_run():
+    """`formal-sys` is a passing job (PASS=13 on test_formal_sys.py), so it must
+    not carry `disabled=`. Its marker and the doc it cited were left behind
+    after the fix: the gate spent no time on a job that was green, and nothing
+    flagged that it had stopped running. This pins the job as one the gate
+    runs, so the marker cannot quietly come back without someone noticing.
+    """
+    spec = suite.REGISTRY['formal-sys']
+    check('formal-sys: the registration runs (no disabled= marker)',
+          not suite.is_disabled(spec),
+          f"formal-sys is still disabled={getattr(spec, 'disabled', '')!r}, "
+          f'so the gate never runs it')
+
+
 def test_every_job_is_reserved_before_it_starts():
     """Every kind of job — cmd, mem, make, and each fanout item — reserves
     before it starts, and the sum of live reservations never exceeds the
@@ -7773,7 +7787,8 @@ def main():
                test_a_doc_that_states_a_tests_status_agrees_with_the_registry,
                test_a_make_recipe_never_asks_for_more_than_its_job_reserved,
                test_a_make_recipe_wrapper_names_its_time_limit,
-               test_every_job_that_runs_mojoc_depends_on_it):
+               test_every_job_that_runs_mojoc_depends_on_it,
+               test_formal_sys_is_registered_to_run):
         fn()
     print()
     print(f'Results: {PASSES} passed, {len(FAILURES)} failed')
