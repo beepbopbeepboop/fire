@@ -65,7 +65,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 |---|---|---|
 | `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part2.md` | **unclaimed** | record the `bigbody_proof` peak with its text fingerprint (part 2-part2 of 3, measurement) |
 | `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part2-part1.md` | **unclaimed** | record the `bigbody_proof` peak with its text fingerprint (replan of part 2-part2-part2) |
-| `bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part2-part1-part1.md` | **unclaimed** | record the `bigbody_proof` peak with its text fingerprint (replan part of 2-2-2-1) |
+| `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part2-part1-part1.md` | **unclaimed** | record the `bigbody_proof` peak with its text fingerprint (replan part of 2-2-2-1) |
 
 ### `formal/build` — 7 documents, 0 claimed
 
