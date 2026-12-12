@@ -67,10 +67,10 @@ detection change is proven by a reference-path test; do not weaken the assertion
 
 Nothing landed this round. No code changed; this entry is the blocker and the next step.
 
-- **Prerequisites not on master.** Part 1 (`bugs/GIR_selfhost_worklist-part4-part3-part1.md`,
-  one shared `is_none_literal_expr` predicate) and part 2 (`...-part2.md`, reference-path
-  pin of `ipnb`/`n`/`bb`/`ii`) are both still open docs, claimed by other workers
-  (`bug:GIR_selfhost_worklist-part4-part3-part1`, `-part2`). Do not edit them from here.
+- **Prerequisites not on master.** Part 1 (`GIR_selfhost_worklist-part4-part3-part1`,
+  deleted — landed; one shared `is_none_literal_expr` predicate) has landed since this
+  entry. Part 2 (`...-part2.md`, reference-path pin of `ipnb`/`n`/`bb`/`ii`): check its
+  current state on master before editing from here.
 - **Measurement not run.** The doc's step 1 is `tools/selfhost_probe.py build <dir>`, a
   self-host build of roughly 10 GB and 15 minutes. The light-worker wrapper caps at 8 GB, so
   the build would be killed before it finished. The measurement belongs to the integrator.

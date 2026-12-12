@@ -29,7 +29,7 @@ TYPES_PY = os.path.join(HERE, 'mojo', 'middle', 'types.py')
 # census of "a question asked of a type by its C name", not seven hand-picked
 # spellings (which read as nearly done while about 930 tests remained).
 TY = (r"(?:int|int(?:8|16|32|64)_t|uint(?:8|16|32|64)_t|_Bool|bool|char|double|float|long|void"
-      r"|unsigned int|__fp16|size_t|[A-Za-z_][A-Za-z0-9_]* \*)")
+      r"|unsigned int|__fp16|__bf16|size_t|[A-Za-z_][A-Za-z0-9_]* \*)")
 
 # Counted over gimple_codegen.py, mojo/middle/*.py and mojo/backend_gimple/*.py.
 PATTERNS = {
