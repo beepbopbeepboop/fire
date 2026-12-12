@@ -1660,5 +1660,108 @@ class SolvedLocals(unittest.TestCase):
         self.assertEqual(sol.local_ctype(_FakeGen(), p, 'f', 'nope'), '')
 
 
+class ParameterAndLayoutReports(unittest.TestCase):
+    """S4/S5 shadow reports (`tools/tsolve_report.py --params` / `--fields`): the parsers, the
+    per-parameter classification and a real solve of a file on disk."""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tools'))
+        import tsolve_report
+        cls.r = tsolve_report
+
+    def test_param_lists_drop_names_and_spell_pointers_one_way(self):
+        r = self.r
+        self.assertEqual(r.split_params('Queue * self, int64_t item'), ['Queue *', 'int64_t'])
+        self.assertEqual(r.split_params('Queue *, int64_t'), ['Queue *', 'int64_t'])
+        self.assertEqual(r.split_params('struct Node *n, char* s'), ['Node *', 'char *'])
+        self.assertEqual(r.split_params('void'), [])
+        self.assertIsNone(r.split_params('char *s, ...'))
+
+    def test_backend_signatures_read_definitions_and_prototypes(self):
+        text = ('void Queue_enqueue (Queue *, int64_t);\n'
+                '__GIMPLE int64_t Queue_dequeue (Queue * self)\n{\n  x = f (a);\n}\n'
+                'static char * helper_1b532c (char * s, _Bool b) {\n'
+                'int64_t Int(...);\n')
+        got = self.r.parse_backend_signatures_text(text)
+        self.assertEqual(got, {'Queue_enqueue': 'Queue *;int64_t', 'Queue_dequeue': 'Queue *',
+                               'helper_1b532c': 'char *;_Bool'})
+
+    def test_a_signature_agrees_on_every_claimed_parameter_only(self):
+        a = self.r.signature_agrees
+        self.assertTrue(a('Queue *;int64_t', 'Queue *;int64_t'))
+        self.assertTrue(a(';int64_t', 'char *;int64_t'))           # unclaimed agrees with anything
+        self.assertFalse(a('Queue *;char *', 'Queue *;int64_t'))
+        self.assertFalse(a('char *', 'char *;char *'))             # arity differs
+
+    def test_classification_of_one_parameter(self):
+        c = self.r.classify_param
+        self.assertEqual(c('str', 'char *', 'char *'), 'match')
+        self.assertEqual(c('str', 'char *', 'int64_t'), 'refined')
+        self.assertEqual(c('struct', 'Node *', 'char *'), 'refined')
+        self.assertEqual(c('dyn', 'int64_t', 'char *'), 'erased')
+        self.assertEqual(c('float', 'double', 'char *'), 'conflict')
+        self.assertEqual(c('list', 'MojoList *', 'MojoDict *'), 'conflict')
+
+    def test_layouts_are_read_from_a_struct_typedef(self):
+        text = ('typedef struct Node {\n  int64_t __mojo_type_id;\n  char * name;\n  Node * next;\n'
+                '  _Bool ok;\n} Node;\n#define _MOJO_STUB_Node\n')
+        self.assertEqual(self.r.parse_backend_layouts_text(text),
+                         {'Node': {'__mojo_type_id': 'int64_t', 'name': 'char *', 'next': 'Node *', 'ok': '_Bool'}})
+
+    def test_layout_comparison_counts_each_verdict(self):
+        solver = {'A': {'x': ('char *', 'str'), 'y': ('Node *', 'struct'), 'z': ('int64_t', 'dyn'),
+                        'w': ('double', 'float'), 'v': ('int64_t', 'int')}}
+        backend = {'A': {'x': 'char *', 'y': 'int64_t', 'z': 'char *', 'w': 'char *'}}
+        got = self.r.compare_layouts(solver, backend, False)
+        self.assertEqual(got, {'match': 1, 'refined': 1, 'erased': 1, 'conflict': 1, 'missing': 1})
+
+    def test_a_real_file_is_solved_into_signatures_and_layouts(self):
+        import tempfile
+        src = ('class Box:\n    def __init__(self, v):\n        self.v = v\n        self.tag = "t"\n'
+               'def show(b, n):\n    return n\n'
+               'show(Box("s"), 3)\n')
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'm.py')
+            with open(path, 'w') as f:
+                f.write(src)
+            sigs = self.r.build_solver_signatures(path)
+            lay = self.r.build_solver_layouts(path)
+        by_name = {k[1]: v for k, v in sigs.items()}
+        self.assertEqual(by_name['show'], 'Box *;int64_t')
+        self.assertEqual(lay['Box']['tag'], ('char *', 'str'))
+        self.assertEqual(lay['Box']['v'], ('char *', 'str'))
+
+    def test_locals_are_the_declaration_block_of_a_definition(self):
+        text = ('__GIMPLE int64_t f_d719e0 (char * p)\n{\n  int64_t a;\n  MojoList * xs;\n  int _t2;\n\nbb_2:\n'
+                '  a = 1LL;\n}\n'
+                'char * g (void)\n{\n  char * s;\n#line 3 "x.py"\n  s = 0;\n}\n')
+        got = self.r.parse_backend_locals_text(text)
+        self.assertEqual(got, {'f_d719e0': 'a=int64_t;xs=MojoList *;_t2=int', 'g': 's=char *'})
+
+    def test_local_signatures_agree_on_every_claimed_local(self):
+        a = self.r.locals_agree
+        self.assertTrue(a('a=int64_t;s=char *', 'a=int64_t;s=char *;_t1=int'))
+        self.assertFalse(a('a=int64_t;s=char *', 'a=int64_t;s=int64_t'))
+        self.assertFalse(a('a=int64_t', 's=char *'))
+
+    def test_a_captured_scalar_is_not_a_conflict(self):
+        c = self.r.classify_param
+        self.assertEqual(c('int', 'int64_t', 'int64_t *'), 'captured')
+        self.assertEqual(c('func', 'int64_t', 'char *'), 'erased')
+        self.assertEqual(c('int', 'int64_t', 'char *'), 'conflict')
+
+    def test_a_real_file_is_solved_into_local_signatures(self):
+        import tempfile
+        src = 'def f(p):\n    a = 1\n    s = "x" + p\n    return s\nf("y")\n'
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'm.py')
+            with open(path, 'w') as fh:
+                fh.write(src)
+            got = self.r.build_solver_locals(path)
+        by_name = {k[1]: v for k, v in got.items()}
+        self.assertEqual(by_name['f'], 'a=int64_t;s=char *')
+
+
 if __name__ == '__main__':
     sys.exit(main())
