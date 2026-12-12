@@ -1,9 +1,9 @@
-# Land: should finished branch bug-mid-land-formal-builtin-refusal-word-6 land?
+# Land: should finished branch fix-rescue-codegen-dispatched-for-loop-shares-one-var-betwee land?
 
-**Branch:** `work/bug-mid-land-formal-builtin-refusal-word-6` (task `bug-mid-land-formal-builtin-refusal-word-6`; its tip is also saved as `refs/archive/work/bug-mid-land-formal-builtin-refusal-word-6`, so dropping it loses nothing).
-**Age:** last commit 2026-12-11, first unlanded commit 2026-12-10; 8 commit(s) ahead of master, 920 behind it; task started 2026-12-11 17:55:12
-**Original work:** An earlier attempt left 7 commit(s) on branch work/bug-mid-land-formal-builtin-refusal-word-7, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. That branch deleted
-**Original claims:** bug:LAND-formal-builtin-refusal-wording-5
+**Branch:** `work/fix-rescue-codegen-dispatched-for-loop-shares-one-var-betwee` (task `fix-rescue-codegen-dispatched-for-loop-shares-one-var-betwee`; its tip is also saved as `refs/archive/work/fix-rescue-codegen-dispatched-for-loop-shares-one-var-betwee`, so dropping it loses nothing).
+**Age:** last commit 2026-11-15, first unlanded commit 2026-11-01; 7 commit(s) ahead of master, 8585 behind it; task started 2026-12-11 16:16:39
+**Original work:** You are RESCUING work a dead attempt left behind: branch work/fix-merge-bug-codegen-dispatched-for-loop-shares-o-7934 carries 7 commit(s) master does not (its worktree was /Users/mrs/net/chatgpt/claud
+**Original claims:** bug:CODEGEN_dispatched_for_loop_shares_one_var_between_dict_and_list_arms
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,5 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-11 18:11:42: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-10; 8 commit(s) ahead of master, 920 behind it; task started 2026-12-11 17:55:12)
-  Branch: work/bug-mid-land-formal-builtin-refusal-word-6
-  Conflicting files: bugs/GIR_selfhost_worklist-part7-part2-part2.md, bugs/hard/FORMAL_elf_runtime_not_built-part4-part2-part2.md, bugs/mid/GIR_selfhost_worklist-part4-part3-part3.md, test_simd_narrow_float_floor_build.py, tools/pydiff_ok.txt
+- 2026-12-11 16:17:12: worker says nothing, not DONE, and no bug doc is left to continue it on (last commit 2026-11-15, first unlanded commit 2026-11-01; 7 commit(s) ahead of master, 8585 behind it; task started 2026-12-11 16:16:39)
+  Branch: work/fix-rescue-codegen-dispatched-for-loop-shares-one-var-betwee
