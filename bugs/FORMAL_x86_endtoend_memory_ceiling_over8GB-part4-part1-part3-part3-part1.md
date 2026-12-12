@@ -8,7 +8,7 @@ repeated here: `bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part
 (the fit entry in `PROOF_MEMORY_MB`, this part's fit precondition),
 `bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1-part1-part1.md` (the fresh
 `wide_expr` measurement), and
-`bugs/mid/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part2.md` (the parent
+`bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part2.md` (the parent
 doc's gap branch).
 
 ## Goal
