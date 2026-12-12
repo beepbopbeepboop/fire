@@ -3498,6 +3498,14 @@ test('formal-run', [PY, 'test_formal_run.py'], deps=['preflight'], mem='tiny',
 # `extra`-listed on the two jobs whose subject it reads, because a recorded PASS
 # replayed over an edited emitter is exactly the wrong answer for a test whose
 # whole claim is that the emitter's bytes changed.
+#
+# It was switched off once, from the 6ecdfabe92 gate: 5472e2f40 had declared
+# `mojo_half_to_bits(__fp16 v)`, and non-ARM clang rejects `__fp16` in parameter
+# position, so every COLD x86_64 fire_runtime compile failed and all five of the
+# job's x86_64 cases went red while every arm64 case passed. Fixed in dbf65dd72
+# (`mojo_fp16_param_t` in runtime/fire_runtime.h, pinned by
+# test_runtime_fp16_param_x86_64.py); the job is back on, and its x86_64 cases
+# are what keep a cold-runtime regression like that from going green again.
 test('formal-reproducible', [PY, 'test_formal_reproducible.py'],
      deps=['preflight'],
      mem='tiny',
@@ -3505,8 +3513,7 @@ test('formal-reproducible', [PY, 'test_formal_reproducible.py'],
             'formal/macho_linker.py', 'formal/arm64_codegen.py',
             'formal/x86_64_codegen.py', 'formal/imports.py', 'cas.py',
             'fire.py', 'fire_compiler.py'],
-     desc='the same input produces the same bytes, on both backends',
-     disabled='bugs/gate-formal-reproducible.md')
+     desc='the same input produces the same bytes, on both backends')
 # Module-global state. Its own file rather than more rows in `formal-run`
 # because it is the only formal test that runs each case THREE ways — the two
 # backends' images plus the Mojo interpreter — and that is the assertion: a
