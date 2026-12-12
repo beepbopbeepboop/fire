@@ -3125,6 +3125,7 @@ char *mojo_fmt_float(double v, char *spec);
 char *mojo_fmt_str(char *s, char *spec);
 char *mojo_str_strip_chars(char *str, char *chars);
 MojoList *mojo_str_split_n(char *s, char *sep, int64_t maxsplit);
+char *mojo_str_sep_or_none(char *coerced, int64_t raw);   /* split/rsplit sep from a word: the None box is NULL (whitespace split) */
 char *mojo_str_replace_n(char *s, char *old, char *neu, int64_t count);
 char *mojo_str_center(char *s, int64_t width, char *fill);
 char *mojo_str_expandtabs(char *str, int tabsize);

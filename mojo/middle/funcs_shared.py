@@ -768,6 +768,7 @@ def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
         _ipt_v = _inferred_param_entry(gen, node.name, pname)
         if _ipt_v:
             ctype = _ipt_v
+        print('PARDBG sig', node.name, pname, _ipt_v)
     # An UNANNOTATED generator parameter that usage inference could not type
     # takes the unanimous kind its call sites pass, when the whole-module
     # scan recorded one, instead of the generic int64_t box. coro's

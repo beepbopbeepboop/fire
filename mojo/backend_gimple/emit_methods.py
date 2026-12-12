@@ -1169,9 +1169,29 @@ def _lower_struct_subscript_dunder(gen, ot: str, ov: str, method: str,
     # consumer renders it by the box's kind instead of casting the word to the measured
     # pointer. Both keys are asked: the bare `Cls_m` an in-file method has, and the qualified
     # C symbol an imported one is named by.
+    #
+    # The name's presence in `_ret_may_hold_mixed` alone does NOT make the
+    # definer emit the tagged word: the evidence pass (`_one`, module_gen)
+    # records a name there for a mixed FIELD read (`return self.first` where
+    # the field's class is mixed) while the definer's measured signature
+    # stays the pointer (`char * Pair___getitem__`, whose `None` arm is the
+    # NULL the return emitter's `mojo_box_word` unwrap produces). Forcing
+    # the word here then handed the caller a tagged-word expectation over a
+    # plain `char *` ABI: the packed NULL word failed `mojo_word_is_none`
+    # and `q[0] is None` printed False (`classes/25_getitem_method`). The
+    # erased read therefore also requires the PUBLISHED return type to be
+    # the word -- the same gate the named-method path applies before it
+    # tags its result (`is_word(ret_type)` above `_word_mark_tagged`).
+    _pub_ret = gen.func_return_types.get(_gmm_as_str(mangled))
+    if _pub_ret is None:
+        _pub_ret = gen.func_return_types.get(f"{sn}_{method}")
+    if _pub_ret is None:
+        _pub_ret = ret_type
     _erased_read = method == '__getitem__' and (
         f"{sn}_{method}" in getattr(gen, '_ret_may_hold_mixed', ())
-        or _gmm_as_str(mangled) in getattr(gen, '_ret_may_hold_mixed', ()))
+        or _gmm_as_str(mangled) in getattr(gen, '_ret_may_hold_mixed', ())) \
+        and gimple_ctypes.TypeLattice.is_word(_pub_ret)
+
     if _erased_read:
         ret_type = 'int64_t'
     all_pairs = [(ot, ov)] + list(arg_pairs)
@@ -9730,6 +9750,33 @@ def _free_fresh_str_arg(gen, node, ctype: str, val: str) -> None:
     ginf.free_fresh_read_operand(gen, node, ctype, val)
 
 
+def _str_sep_arg(gen, sep_type: str, sep_val: str, sep_node) -> tuple:
+    """The `(ctype, value)` to pass as a `str.split`/`rsplit` separator.
+
+    The runtime's whitespace split is keyed on a NULL `char *`, but a `None`
+    separator does not always arrive as one: a None LITERAL (or a flow-None
+    local) lowers to the shared None BOX word, and `_emit_call`'s coercion
+    to the pinned `char *` parameter cast that box pointer straight through
+    -- the runtime then split on the box header's magic bytes as the literal
+    separator and `"a b c d".split(None, 2)` returned the unsplit string
+    (`min/str_split_max`). The bytes twin solved this first with
+    `mojo_bytes_sep_or_none`; this is its str mirror. A statically-None
+    separator is NULL here; a word-typed one goes through the helper, which
+    answers NULL for the None box and unboxes a str box to its string (a
+    plain pointer word passes through unchanged). An absent separator
+    (`sep_node is None`) keeps the caller's `0` default."""
+    if sep_node is None:
+        return sep_type, sep_val
+    if is_none_needle(gen, sep_node):
+        return 'char *', '0'
+    if gimple_ctypes.TypeLattice.is_word(sep_type):
+        _conv = gen._cast('char *', sep_val)
+        _sep = gen._call_expr('char *', 'mojo_str_sep_or_none',
+                              [('char *', _conv), ('int64_t', sep_val)])
+        return 'char *', _sep
+    return sep_type, sep_val
+
+
 def _lower_str_method(gen, ov: str, method: str, args: list, kwargs=None) -> tuple:
     """Lower char * string method calls."""
     # Lower each argument exactly once. Calling self.lower_expr(a) twice
@@ -9966,23 +10013,30 @@ def _lower_str_method(gen, ov: str, method: str, args: list, kwargs=None) -> tup
             elif _as_str(_kn) == 'sep':
                 sep_type, sep_val = gen.lower_expr(_kv)
                 sep_node = _kv
+        _sep_t, _sep_v = _str_sep_arg(gen, sep_type, sep_val, sep_node)
         if _ms is not None:
             t = gen._call_expr('MojoList *', 'mojo_str_split_n',
-                               [('char *', cstr_ov), (sep_type, sep_val),
+                               [('char *', cstr_ov), (_sep_t, _sep_v),
                                 ('int64_t', gen._to_int64(_ms_t, _ms))])
             _free_fresh_str_arg(gen, sep_node, sep_type, sep_val)
             _elem_put(gen, t, 'char *')
             return 'MojoList *', t
-        t = gen._call_expr('MojoList *', 'mojo_str_split', [('char *', cstr_ov), (sep_type, sep_val)])
+        t = gen._call_expr('MojoList *', 'mojo_str_split', [('char *', cstr_ov), (_sep_t, _sep_v)])
         _free_fresh_str_arg(gen, sep_node, sep_type, sep_val)
         _elem_put(gen, t, 'char *')
         return 'MojoList *', t
     if method == 'rsplit':
         sep_type = arg_pairs[0][0] if arg_pairs else 'char *'
         sep_val = arg_vals[0] if arg_vals else '0'
+        sep_node = args[0] if args else None
+        for _kn, _kv in (kwargs or []):
+            if _as_str(_kn) == 'sep':
+                sep_type, sep_val = gen.lower_expr(_kv)
+                sep_node = _kv
+        _sep_t, _sep_v = _str_sep_arg(gen, sep_type, sep_val, sep_node)
         maxsplit_val = arg_vals[1] if len(arg_vals) > 1 else '-1'
         t = gen._call_expr('MojoList *', 'mojo_str_rsplit',
-                             [('char *', cstr_ov), (sep_type, sep_val), ('int64_t', maxsplit_val)])
+                             [('char *', cstr_ov), (_sep_t, _sep_v), ('int64_t', maxsplit_val)])
         _elem_put(gen, t, 'char *')
         return 'MojoList *', t
     if method == 'splitlines':

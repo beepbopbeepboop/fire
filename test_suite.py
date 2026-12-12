@@ -1430,9 +1430,6 @@ def test_an_expect_marker_count_is_checked_against_the_run():
      # 0 failed, so its `expect=` marker was removed and the census entry with
      # it (an expect= that passes is reported as a failure).
                      'x86-containers': 1,
-                     # 2026-12-11: the second bootstrap's `use` phase; every module of
-                     # the 93-module closure diverges until the stage-A binary can dump.
-                     'bootstrap-dylib-use': 93,
      # `ab-native` left this census with the A/B campaign: its bug doc was
      # deleted with the work and the marker was retired with it (2026-11-13).
                      },

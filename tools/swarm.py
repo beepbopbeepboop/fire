@@ -410,7 +410,6 @@ def survey_dead_work(st, dry_run=False):
     (new work) re-arm it."""
     st.setdefault("rescued", {})
     reg = C.load()
-    dropped = C.dropped_branches()        # a DROP decided at a branch's tip is terminal for that tip
     aheads = {}
 
     def _ahead(name, t):
@@ -443,8 +442,6 @@ def survey_dead_work(st, dry_run=False):
         claims = [c for c in t.get("claims", []) if c.startswith(("bug:", "gate:"))]
         if not branch or not claims or _ahead(name, t) <= 0:
             continue                      # retire_dead owns the no-commit ones; DONE belongs to the integrator
-        if dropped.get(branch) == branch_head(branch):
-            continue                      # the land worker DROPped this tip (its LAND doc is gone on purpose): not work to carry
         key = claims[0]
         cur = groups.get(key)
         if cur is None or (_ahead(name, t), t.get("started", "")) > (cur[1][0], cur[1][1].get("started", "")):

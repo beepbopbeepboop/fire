@@ -5826,7 +5826,10 @@ def _cpx_call_member(gen, e) -> Ex:
             and e.func.member in ('split', 'rsplit', 'splitlines')
             and len(e.args) <= 1):
         _obj_expr = gen._cpp_expr(e.func.obj)
-        _sep_e = gen._cpp_expr(e.args[0]) if e.args else '0'
+        # A `None` separator is the whitespace split: NULL, never the None
+        # box cast to `char *` (the runtime would split on the box header).
+        _sep_e = ('0' if e.args and isinstance(e.args[0], gimple_ctypes.NoneLiteral)
+                  else gen._cpp_expr(e.args[0])) if e.args else '0'
         if e.func.member == 'splitlines':
             return _cpp_as('MojoList *', _cpp_call_ex('mojo_str_splitlines', [
                 _cpp_cast_ex('char *', _paren_ex(_as_ex(_obj_expr)))]))
