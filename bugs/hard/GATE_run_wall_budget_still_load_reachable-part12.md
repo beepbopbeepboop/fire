@@ -1,3 +1,5 @@
+SPLIT: GATE_run_wall_budget_still_load_reachable-part12-part1, GATE_run_wall_budget_still_load_reachable-part12-part2, GATE_run_wall_budget_still_load_reachable-part12-part3
+
 # GATE run-budget part12: convert 7 files from wall-clock run budgets to `run_captured`
 
 Part of `GATE_run_wall_budget_still_load_reachable` (hard, replanned 2026-12-11). Depends on `GATE_run_wall_budget_still_load_reachable-part1`
