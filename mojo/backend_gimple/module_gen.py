@@ -40,6 +40,7 @@ import ast_rewriter
 import mlir
 import regex_compile
 import mojo.middle.types as gimple_ctypes
+from mojo.tsolve.sty import _str_eq
 from mojo.middle.types import _elem_name
 from mojo.middle.types import _var_put, _var_update, _var_setdefault
 from mojo.middle.types import _elem_put
@@ -10709,6 +10710,11 @@ def _gmp_order_struct_fields_base_first(self, all_struct_defs: list) -> None:
                 if f in seen:
                     continue
                 seen.add(f)
+                # `+ ''` copies: `list(table.keys())` hands back the dict's OWN key
+                # strings, and the in-place reorder below deletes them (`del table[...]`),
+                # which left `desired` holding freed memory self-hosted -- a derived class's
+                # own field (`self.lives = lives` beside `super().__init__`) vanished from
+                # its layout (min/inherit, classes/19).
                 desired.append(f)
                 source[f] = b
         for f in list(table.keys()):
@@ -13677,6 +13683,23 @@ def _gmh_element_is_scalar(self, callee, e):
     return False
 
 
+def _drop_param_entry(table: dict[str, dict[str, str]], callee: str, pname: str) -> None:
+    """Remove `pname` from `table[callee]` by REBUILDING the inner dict without it.
+
+    `table[callee].pop(pname, None)` removed nothing in the compiled compiler, so a
+    demoted iteration-only parameter was re-promoted to `MojoList *` from the container
+    contract it had just been retracted from. Typed `str` parameters and `_str_eq` keep
+    the key comparison on text rather than addresses."""
+    if callee not in table:
+        return
+    _old: dict[str, str] = table[callee]
+    _new: dict[str, str] = {}
+    for _k in _old:
+        if not _str_eq(_k, pname):
+            _new[_k] = _old[_k]
+    table[callee] = _new
+
+
 def _gmh_demote_unproven_iteration_lists(self):
     """An iteration-only parameter's `MojoList *` guess is not proof of a list.
 
@@ -13735,7 +13758,9 @@ def _gmh_demote_unproven_iteration_lists(self):
             continue
         # A list of names (duplicates are harmless: the second visit finds the
         # slot already demoted); the result does not depend on visit order.
-        for _ig_pname in self._iter_list_guess[_ig_callee]:
+        # Indexed by the typed `_ig_ck`, not the untyped `sorted()` element: the
+        # latter missed the dict self-hosted, so no iteration-only slot was demoted.
+        for _ig_pname in self._iter_list_guess[_ig_ck]:
             _ig_pk = _as_str(_ig_pname)
             if not gimple_ctypes.TypeLattice.is_list(_as_str(_ig_inf.get(_ig_pk))):
                 continue
@@ -13751,10 +13776,8 @@ def _gmh_demote_unproven_iteration_lists(self):
                 # the mixed-evidence refusal still fires.
                 continue
             _ig_inf[_ig_pk] = 'int64_t'
-            if _ig_ck in self._param_container_types and _ig_pk in self._param_container_types[_ig_ck]:
-                self._param_container_types[_ig_ck].pop(_ig_pk, None)
-            if _ig_ck in self._container_param_kinds and _ig_pk in self._container_param_kinds[_ig_ck]:
-                self._container_param_kinds[_ig_ck].pop(_ig_pk, None)
+            _drop_param_entry(self._param_container_types, _ig_ck, _ig_pk)
+            _drop_param_entry(self._container_param_kinds, _ig_ck, _ig_pk)
 
 
 # ── a container parameter that is ALSO passed a non-container refuses ──
@@ -17906,7 +17929,12 @@ def _gmi_register_mutable_default_cells(gen, fd, toplevel_stmts: list) -> None:
     _dflts = getattr(fd, 'param_defaults', None) or {}
     if not _dflts:
         return
-    _mod = gen.module_name if len(gen.module_name) > 0 else "root"
+    # Assigned in two typed steps, not a ternary: the ternary's result was a boxed
+    # word self-hosted, so `_module_globals` got a non-string key and the globals
+    # block declared a module named by a decimal heap address (params/06).
+    _mod: str = "root"
+    if len(gen.module_name) > 0:
+        _mod = gen.module_name
     _safe = _c_field_name(_mod)
     for _pn in _dflts:
         _dv = _dflts[_pn]

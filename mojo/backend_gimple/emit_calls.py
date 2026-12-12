@@ -9792,7 +9792,7 @@ def _free_keys_list(gen, keys_val: str) -> None:
     gen._void_call('mojo_list_free', [('MojoList *', keys_val)])
 
 
-def _lower_builtin_sorted_keyed(gen, node, arg0, key_expr, reverse: bool):
+def _lower_builtin_sorted_keyed(gen, node, arg0, key_expr, reverse: bool, has_key: bool):
     """`sorted(x, key=f)` / `sorted(x, reverse=True)` / both.
 
     The compiled path has no per-element callback in the runtime, so the key
@@ -9811,7 +9811,10 @@ def _lower_builtin_sorted_keyed(gen, node, arg0, key_expr, reverse: bool):
         string bits in an `int64_t` param and mismeasures it
         (`key=bylen` where `def bylen(s): return len(s)`).
     A lambda key and a builtin key both handle string elements correctly."""
-    if key_expr is None:
+    # `has_key`, not `key_expr is None`: an object-typed None is the erased word 0 in
+    # the self-hosted binary, so the None test lied and `sorted(x, reverse=True)` took
+    # the keyed arm with a NULL key list (min/sort_strings, containers/04).
+    if not has_key:
         # No key (`sorted(x, reverse=True)`): the keyless path owns the whole
         # lowering, and it lowers the operand ONCE. This used to lower `arg0`
         # here first, before knowing there was no key, and then again inside
@@ -10060,7 +10063,7 @@ def _lower_builtin_sorted(gen, node: gimple_ctypes.CallExpr,
     # (`module_gen`, sorted by pool NAME) came out in dict-key order and every
     # stage2 `.ci` differed from stage1's in that constructor.
     if keyed and (has_key or reverse):
-        return _lower_builtin_sorted_keyed(gen, node, arg0, key_expr, reverse)
+        return _lower_builtin_sorted_keyed(gen, node, arg0, key_expr, reverse, has_key)
     # sorted(dict.items()) — a list of (key, value) tuples sorted by key.
     # Without this, mojo_sorted's int64-payload sort orders the tuple
     # POINTERS, a non-deterministic order that diverges from Python (this

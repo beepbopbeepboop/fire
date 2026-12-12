@@ -2343,6 +2343,19 @@ def _exc_name_text(x) -> str:
     return ''
 
 
+def _starts_upper(s: str) -> bool:
+    """Is the first character of `s` an uppercase letter? An ASCII range test, not
+    `s[:1].isupper()`: that slice-then-method form answered False in the compiled
+    compiler, so `except ValueError:` looked like a bind-all `except e:` and its
+    handler was never listed by `analyze_bare_exc_handlers` (no `mojo_exc_free`)."""
+    if len(s) == 0:
+        return False
+    c: int = ord(s[0])
+    if c < 128:
+        return c >= 65 and c <= 90
+    return s[0].isupper()
+
+
 def _exc_candidate_name(handler) -> str:
     """The local `handler` binds the caught exception to, as this analysis
     can tell without a symbol table, or '' when it binds nothing.
@@ -2360,7 +2373,7 @@ def _exc_candidate_name(handler) -> str:
     if nm:
         return nm
     et = _exc_name_text(handler.exc_type)
-    if et and not et[:1].isupper():
+    if et and not _starts_upper(et):
         return et
     return ''
 

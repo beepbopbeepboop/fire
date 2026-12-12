@@ -7698,7 +7698,10 @@ def body_may_fall_off(body) -> bool:
     real path, where the extra `return` is unreachable."""
     if not body:
         return True
-    s = body[-1]
+    # `body[len(body) - 1]`, not `body[-1]`: negative indexing of an untyped list is the
+    # established self-hosted trap, and it made every body look able to fall off its end
+    # (or never) -- `only_some` in params/32 lost its `return None` epilogue.
+    s = body[len(body) - 1]
     if isinstance(s, (gimple_ctypes.ReturnStmt, gimple_ctypes.RaiseStmt,
                       gimple_ctypes.ContinueStmt, gimple_ctypes.BreakStmt)):
         return False
@@ -7707,8 +7710,10 @@ def body_may_fall_off(body) -> bool:
             return True
         if body_may_fall_off(s.then_body) or body_may_fall_off(s.else_body):
             return True
-        for _c, _eb in (getattr(s, 'elifs', None) or ()):
-            if body_may_fall_off(_eb):
+        _elifs = getattr(s, 'elifs', None) or []
+        for _ei in range(len(_elifs)):
+            _pair = _elifs[_ei]
+            if body_may_fall_off(_pair[1]):
                 return True
         return False
     if isinstance(s, gimple_ctypes.TryStmt):
@@ -9143,14 +9148,17 @@ def _list_repr_fn(gen, rav: str) -> str:
     # Presence test then indexed read, never `.get(rav)`: an untyped `.get()`
     # miss in the compiled compiler is the truthy None box, which this
     # decision would go on to treat as a recorded value.
+    # `nested: object`: `_nested_elem_types` is declared `dict[str, str]` yet holds a
+    # `[first, second]` pair list for enumerate/zip results, so a local inferred from
+    # the read was a `str` and `isinstance(nested, list)` was statically False in the
+    # compiled compiler (the pairs printed through `_mojo_repr_list`).
+    nested: object = None
     if rav in gen._nested_elem_types:
         nested = gen._nested_elem_types[rav]
-    else:
-        nested = None
-    if isinstance(nested, list) and len(nested) == 2 and gimple_ctypes.TypeLattice.is_word(nested[0]):
-        if gimple_ctypes.TypeLattice.is_double(nested[1]):
+    if isinstance(nested, list) and len(nested) == 2 and gimple_ctypes.TypeLattice.is_word(_as_str(nested[0])):
+        if gimple_ctypes.TypeLattice.is_double(_as_str(nested[1])):
             return 'mojo_repr_list_pairs_d'
-        if (gimple_ctypes.TypeLattice.is_str(nested[1]) or gimple_ctypes.TypeLattice.is_cstr(nested[1])):
+        if (gimple_ctypes.TypeLattice.is_str(_as_str(nested[1])) or gimple_ctypes.TypeLattice.is_cstr(_as_str(nested[1]))):
             return 'mojo_repr_list_pairs_s'
         return 'mojo_repr_list_pairs'
     # A list of int-holding LISTS (a nested list literal): the inner 0 of
@@ -9158,7 +9166,7 @@ def _list_repr_fn(gen, rav: str) -> str:
     # sentinel heuristic. The nested entry here is the inner list's ELEMENT
     # type (a bare 'int64_t'), not a per-slot pair spec, so it is a
     # different shape from the enumerate/zip pairs handled above.
-    if gimple_ctypes.TypeLattice.is_list(gimple_ctypes._elem_stored(gen, rav)) and gimple_ctypes.TypeLattice.is_word(nested):
+    if gimple_ctypes.TypeLattice.is_list(gimple_ctypes._elem_stored(gen, rav)) and gimple_ctypes.TypeLattice.is_word(_as_str(nested)):
         return 'mojo_repr_list_intlists'
     # A list of inner lists/tuples whose slots are NOT all one kind —
     # `[(1.5, 2)]`, `[('a', 0, 1) for i in range(2)]` — goes before the
