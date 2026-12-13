@@ -5576,7 +5576,7 @@ def _build_closure_returning_methods(stmts: list) -> dict:
                         out[(_recv_name, _mname)] = _fn
     return out
 
-def _build_global_callable_names(stmts: list, methods: dict = None) -> set:
+def _build_global_callable_names(stmts: list, methods: dict = None, extra_fns: dict = None) -> set:
     """`{name}` for MODULE-LEVEL globals every top-level binding of which
     provably hands back a closure: a callable WORD a compiled coroutine
     body may call through `mojo_dyn_call` exactly like a callable-valued
@@ -5620,6 +5620,19 @@ def _build_global_callable_names(stmts: list, methods: dict = None) -> set:
     for _nm in fn_dup:
         if _nm in fn_by_name:
             del fn_by_name[_nm]
+    # Imported factory functions (the post-merge caller passes the
+    # imported modules' top-level defs): an own-module binding
+    # `managed = asynccontextmanager(...)` proves through the IMPORTED
+    # factory's own body exactly as through a same-module one. Own names
+    # win; a name defined twice among the imports is dropped.
+    if extra_fns:
+        for _nm in extra_fns:
+            if _nm in fn_by_name:
+                continue
+            _fn2 = extra_fns[_nm]
+            if _fn2 is None:
+                continue
+            fn_by_name[_nm] = _fn2
 
     def _factory_returns_closure(_fn) -> bool:
         # `_fn_def_returns_closure`, plus the desugared-decorator shape it
@@ -5686,6 +5699,14 @@ def _build_global_callable_names(stmts: list, methods: dict = None) -> set:
 
     def _value_shape(_v):
         # 'proven' / 'alias:<name>' / 'bad'
+        # Decorator applications reach this builder cast-wrapped
+        # (`managed = (word)asynccontextmanager(managed__undecorated)`):
+        # unwrap casts before the shape test (bounded).
+        for _ in range(4):
+            if isinstance(_v, gimple_ctypes.CastExpr):
+                _v = getattr(_v, 'value', None)
+            else:
+                break
         if isinstance(_v, LambdaExpr):
             return 'proven'
         if isinstance(_v, CallExpr) and isinstance(_v.func, IdentExpr):

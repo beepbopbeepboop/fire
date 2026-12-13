@@ -21733,9 +21733,23 @@ def gen_module_impl(self, stmts: list):
             if _ginf_pm._fn_def_returns_closure(_pm_m):
                 _pm_methods[(_as_str(_pm_sname), _as_str(_pm_m.name))] = _pm_m
     if _pm_methods:
+        # Imported factory defs for the builder's fn table (an imported
+        # `asynccontextmanager` proving an own-module `managed = ...`
+        # binding): top-level FunctionDefs of the imported stmts, unique
+        # names only (None marks a duplicate, dropped by the builder).
+        _pm_extra_fns = {}
+        if self.do_imports or self.link_imports:
+            for _pm_stmt in imported_stmts:
+                if isinstance(_pm_stmt, FunctionDef):
+                    _pm_nm = _as_str(_pm_stmt.name)
+                    if _pm_nm in _pm_extra_fns:
+                        _pm_extra_fns[_pm_nm] = None
+                    else:
+                        _pm_extra_fns[_pm_nm] = _pm_stmt
         self._cpp_global_callable_names = (
             getattr(self, '_cpp_global_callable_names', set())
-            | _ginf_pm._build_global_callable_names(stmts, _pm_methods))
+            | _ginf_pm._build_global_callable_names(
+                stmts, _pm_methods, _pm_extra_fns))
     # @dataclass value equality/hash: synthesized here, AFTER the merge, so
     # every dataclass's `fields` is the merged base-first layout (a base in
     # another module is only visible at this point). See
@@ -26130,12 +26144,27 @@ def gen_module_impl(self, stmts: list):
     # after EVERY struct has had its turn, and the key guard keeps a
     # duplicate (struct, method) definition from emitting the unit twice.
     _ac_ids_done: set = set()
+    # Declaring struct per OWN method node (pre-merge provenance,
+    # `_own_method_ids`): a grafted copy's nested async def was never
+    # collected into `_async_fns` by the own-stmts walk when the
+    # declaring struct is IMPORTED (its inner node lives in the imported
+    # module's stmts, compiled by a sibling gen) — the grafted turn below
+    # must still register its per-receiver-class key, or the grafted
+    # body reads the nested def as a literal 0 (measured: prog TU's
+    # `Dec___call__` for `class Dec(AsyncContextDecorator)` over the
+    # host shim, whose `inner` lives in the shim TU).
+    _ac_declaring = {}
+    for _ac_s in all_struct_defs:
+        _ac_s_node = _as_structdef_node(_ac_s)
+        for _ac_mid in _own_method_ids.get(id(_ac_s_node), ()):
+            _ac_declaring[_ac_mid] = _as_str(_ac_s_node.name)
     for _sd in stmts:
         if not isinstance(_sd, StructDef):
             continue
         _moids_ac = self._struct_method_overload_ids(_sd)
         for _zmi in range(len(_sd.methods)):
             _m = _as_funcdef_node(_sd.methods[_zmi]); _oid = _as_str(_moids_ac[_zmi]) if _zmi < len(_moids_ac) else ""
+            _ac_grafted = _ac_declaring.get(id(_m)) not in (None, _sd.name)
             _outer_scope = {_sd.name.lower(): f"{_sd.name} *",
                              'self': f"{_sd.name} *"}
             for _pname, _ptype in _m.params:
@@ -26145,7 +26174,9 @@ def gen_module_impl(self, stmts: list):
                     (_sd.name, _m.name), {}).get(_oid, []):
                 _outer_scope[_cp_name] = 'int64_t'
             for _inner in _m.body:
-                if not (isinstance(_inner, FunctionDef) and id(_inner) in _async_fns):
+                if not isinstance(_inner, FunctionDef):
+                    continue
+                if id(_inner) not in _async_fns and not _ac_grafted:
                     continue
                 outer_ctx = f"{_sd.name}_{_m.name}{_oid}"
                 key = (outer_ctx, _inner.name)
