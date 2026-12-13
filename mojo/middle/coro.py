@@ -559,7 +559,15 @@ def _literal_kind(expr) -> str | None:
         return 'b'
     if isinstance(expr, N.IntLiteral):
         return 'i'
-    if isinstance(expr, N.ListExpr):
+    if isinstance(expr, (N.ListExpr, N.TupleExpr)):
+        # A tuple display is the same MojoList* container a list display
+        # builds, with the same homogeneous-literal element evidence — the
+        # call-site scan typed a tuple-site container parameter `MojoList *`
+        # (via `_container_facts_of`) but left its ELEMENT kind a hole, so a
+        # coro body's `.index(needle)` on it took the int needle compare
+        # and missed every string (measured 2026-12-13). `_yield_kind`
+        # answers 'tuple' for a TupleExpr before ever reaching here, so a
+        # yielded tuple keeps its tuple shape.
         eks = {_literal_kind(e) for e in expr.elements}
         eks.discard(None)
         if len(eks) == 1:
@@ -6411,6 +6419,49 @@ def _container_facts_of(expr, env: dict | None = None):
     return None
 
 
+def _forwarded_param_arg_ids(fn: N.FunctionDef) -> set:
+    """ids of the bare-identifier arguments of `fn`'s OWN recursive calls
+    that forward one of `fn`'s own parameters UNCHANGED into the same
+    parameter slot (`yield from self._find_body(subpart, preferencelist)`).
+
+    Such an argument's kind IS the parameter's kind — a fixpoint, not
+    evidence about it. Recorded as an observation it is a permanent hole:
+    the caller's env types the parameter from the very contract being
+    computed, so the hole survives every pass and poisons the unanimous
+    evidence from the real call sites (`_find_body`'s `preferencelist`
+    stayed unresolved though every external site passes a tuple of
+    strings). The scan skips these arguments entirely; the parameter's
+    kind is decided by the non-recursive sites, exactly as if the
+    recursive call were not there."""
+    out = set()
+    params = getattr(fn, 'params', None) or []
+    _drop = 1 if params and _cm_as_str(params[0][0]) in ('self', 'cls') else 0
+    callee_params = params[_drop:]
+    _fnname = _cm_as_str(getattr(fn, 'name', ''))
+    for n in _walk(fn):
+        if not isinstance(n, N.CallExpr):
+            continue
+        f = n.func
+        _self_call = (
+            (isinstance(f, N.IdentExpr) and _cm_as_str(f.name) == _fnname)
+            or (isinstance(f, N.MemberExpr)
+                and _cm_as_str(f.member) == _fnname
+                and isinstance(f.obj, N.IdentExpr)
+                and _cm_as_str(f.obj.name) in ('self', 'cls')))
+        if not _self_call:
+            continue
+        for i, a in enumerate(getattr(n, 'args', []) or []):
+            if i >= len(callee_params):
+                break
+            if isinstance(a, N.IdentExpr) \
+                    and _cm_as_str(a.name) == _cm_as_str(callee_params[i][0]):
+                out.add(id(a))
+        for _kn, _a in (getattr(n, 'kwargs', None) or []):
+            if isinstance(_a, N.IdentExpr) and _cm_as_str(_a.name) == _cm_as_str(_kn):
+                out.add(id(_a))
+    return out
+
+
 def _list_narrowed_recursive_args(fn: N.FunctionDef) -> set:
     """ids of the bare-identifier arguments of `fn`'s OWN recursive calls that
     a dominating `if isinstance(NAME, list):` proves are lists.
@@ -7088,10 +7139,11 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                 else:
                     _has_kwargs_spread = True
                 continue
-            slot.setdefault(pname, set()).add(_call_observation(a, cenv))
-            _cf = _container_facts_of(a, cenv)
-            if _cf is not None:
-                cslot.setdefault(pname, set()).add(_cf)
+            if id(a) not in _forward_args[0]:
+                slot.setdefault(pname, set()).add(_call_observation(a, cenv))
+                _cf = _container_facts_of(a, cenv)
+                if _cf is not None:
+                    cslot.setdefault(pname, set()).add(_cf)
             _rc = _resolve_callee_expr(a, cenv)
             if _rc is not None:
                 _param_callables.setdefault((gname, pname), set()).add(_rc)
@@ -7146,10 +7198,11 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                 break
         for pname, a in kw.items():
             if pname in by_name and _unannotated(by_name[pname]):
-                slot.setdefault(pname, set()).add(_call_observation(a, cenv))
-                _cf = _container_facts_of(a, cenv)
-                if _cf is not None:
-                    cslot.setdefault(pname, set()).add(_cf)
+                if id(a) not in _forward_args[0]:
+                    slot.setdefault(pname, set()).add(_call_observation(a, cenv))
+                    _cf = _container_facts_of(a, cenv)
+                    if _cf is not None:
+                        cslot.setdefault(pname, set()).add(_cf)
                 _rc = _resolve_callee_expr(a, cenv)
                 if _rc is not None:
                     _param_callables.setdefault((gname, pname), set()).add(_rc)
@@ -7179,6 +7232,38 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                 if not _unannotated(_pa) or _pn in _kw_names:
                     continue
                 slot.setdefault(_pn, set()).add(None)
+        # An OMITTED argument contributes its DEFAULT's evidence. A call
+        # that binds fewer parameters than the callee declares (`m.get()`
+        # against `def get(self, prefs=('a', 'ax'))`) left the parameter
+        # with NO observation at all, so the callee env never learned it is
+        # a list of strings and a forwarded `self.find('a', prefs)` recorded
+        # a hole for the generator's own parameter (measured on
+        # Lib/email/message.py's get_body/_find_body pair). Only a
+        # spread-free, uncovered call: a spread could have supplied the
+        # parameter, and its hole rules above already recorded that. Only
+        # literal-kind evidence (`_argkind` with no caller env): a default
+        # is evaluated in the CALLEE's scope, so an identifier default must
+        # not resolve through the caller's names. A site that DOES pass the
+        # parameter records its own evidence beside this one, so a default
+        # contradicted anywhere still classifies as a conflict.
+        if _star_i is None and not _has_kwargs_spread \
+                and _star_cov is None and _kw_cov is None and fd is not None:
+            _bound = set()
+            for _bi in range(min(len(node.args), _n_positional)):
+                if _bi < len(pinfo):
+                    _bound.add(pinfo[_bi][0])
+            for _bk in kw:
+                _bound.add(_bk)
+            _defs = getattr(fd, 'param_defaults', None) or {}
+            for _pn, _pa in pinfo:
+                if _pn in _bound or not _unannotated(_pa) or _pn not in _defs:
+                    continue
+                _dk = _argkind(_defs[_pn], None)
+                if _dk is not None:
+                    slot.setdefault(_pn, set()).add(_dk)
+                _cf = _container_facts_of(_defs[_pn], None)
+                if _cf is not None:
+                    cslot.setdefault(_pn, set()).add(_cf)
         # Known-slot bookkeeping for THIS call site (see the fact tables
         # above): any `*`/`**` spread anywhere in the call makes the
         # corresponding slot's contents opaque at this site, whatever the
@@ -7208,6 +7293,10 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
     # because `_collect_from` rebinds it per function, and `_visit_call`
     # reads it through the closure.
     _narrowed_args: list = [set()]
+    # ids of identity-forwarded arguments of the function currently being
+    # walked (see `_forwarded_param_arg_ids`): skipped as observations, for
+    # the same per-function-lifetime reason as `_narrowed_args`.
+    _forward_args: list = [set()]
 
     def _call_observation(a, cenv):
         """The kind one call argument contributes to its parameter's evidence:
@@ -7421,11 +7510,15 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
             visit(c, env)
         for d in nested:
             # `_list_narrowed_recursive_args` is per generator, not per nested
-            # def: a nested def's calls are narrowed by nothing.
+            # def: a nested def's calls are narrowed by nothing. The identity
+            # forwarding set is the same per-function scope.
             _saved = _narrowed_args[0]
+            _saved_f = _forward_args[0]
             _narrowed_args[0] = set()
+            _forward_args[0] = set()
             _scan_scope(d, sdef, env, visit, closure)
             _narrowed_args[0] = _saved
+            _forward_args[0] = _saved_f
 
     def _from_bound_names(src):
         names: dict = {}
@@ -7574,8 +7667,10 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                 # functions belong to other modules, so none is "this" generator).
                 if not closure and fn.name in gen_names:
                     _narrowed_args[0] = _list_narrowed_recursive_args(fn)
+                    _forward_args[0] = _forwarded_param_arg_ids(fn)
                 else:
                     _narrowed_args[0] = set()
+                    _forward_args[0] = set()
                 # The `struct_def` is load-bearing, not decoration:
                 # `_static_env` populates its `self.<field>` keys ONLY when it
                 # is handed the enclosing struct (see its `if struct_def is

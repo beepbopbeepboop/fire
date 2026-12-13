@@ -7092,6 +7092,49 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
         if _arm_r is not None:
             return _arm_r
 
+    # ── A coroutine-body container PARAMETER routes by its proven kind ───
+    # A generator's list/dict/set parameter crosses the stack-switch ABI as
+    # an int64_t word (the `_body` prologue's `__mojo_gen_arg` read), and a
+    # LIST kind is deliberately not seeded into `_actual_types`
+    # (emit_funcs.gen_func's note: forcing it broke enumerate). But the
+    # proof exists: `_mark_coro_param_elem_kinds` recorded it and module_gen
+    # folded it into `_param_container_types[this body]`. Without consulting
+    # it, `.index`/`.count` fell into the name-guess's else arm below and
+    # ran `mojo_word_cstr_value` + `mojo_str_find` on the list header bytes
+    # (indexes 0/1 read back 2/7, measured). A one-hop local alias of the
+    # parameter (`l = lst; l.index(x)`) resolves through the cached
+    # bindings table to the same proof.
+    if gimple_ctypes.TypeLattice.is_int_word(ot) and not _get_float_timeout \
+            and isinstance(node.func.obj, gimple_ctypes.IdentExpr):
+        _pct_fn = (getattr(gen, '_param_container_types', None) or {}).get(
+            gen.current_func_name, {}) or {}
+        _pct_t = None
+        _recv_name = _as_str(node.func.obj.name)
+        _seen_names = set()
+        while _recv_name and _recv_name not in _seen_names:
+            _seen_names.add(_recv_name)
+            _hit = None
+            for _pct_key in _pct_fn:
+                if _as_str(_pct_key) == _recv_name:
+                    _hit = _as_str(_pct_fn[_pct_key])
+                    break
+            if _hit in ('MojoList *', 'MojoDict *', 'MojoSet *'):
+                _pct_t = _hit
+                break
+            _rbinds = ginf._local_bindings(gen, _recv_name)
+            if len(_rbinds) != 1 or not isinstance(_rbinds[0], gimple_ctypes.IdentExpr):
+                break
+            _recv_name = _as_str(_rbinds[0].name)
+        if _pct_t is not None:
+            ov = gen._coerce_to_type('int64_t', _pct_t, ov)
+            ot = _pct_t
+            # Carry the parameter's proven ELEMENT type onto the coerced
+            # temp: `_lower_list_method`'s needle-domain selection reads
+            # `_elem_types[ov]`, and the temp is a fresh name the contract
+            # seeding never saw.
+            if _pct_t == 'MojoList *' and _recv_name in gen._elem_types:
+                gen._elem_types[ov] = gen._elem_types[_recv_name]
+
     # ── Opaque int → coerce to appropriate container type FIRST ──────────
     # Must happen before container-type checks so the casted type is seen below.
     if gimple_ctypes.TypeLattice.is_int_word(ot) and not _get_float_timeout and method in (
@@ -8619,6 +8662,29 @@ def _module_global_list_receiver(gen, obj) -> str | None:
     return name
 
 
+def _list_needle_as_elem_domain(gen, ov: str, arg_node, at, av):
+    """The needle's (type, value) for a list `remove`/`index`/`count` arm,
+    with the receiver's proven ELEMENT domain applied.
+
+    A needle that arrives as a bare word variable (a coroutine-body
+    parameter crosses the stack-switch ABI as an `int64_t` word) carries no
+    static domain: lowered on its own it reads `int64_t`, and the arms
+    below took the int compare — pointer identity against the char*
+    slots, which misses every equal string. When the receiver's element
+    type is proven `char *` (`gen._elem_types[ov]`, seeded from the
+    call-site container contract), the word IS the char* bits, so the
+    needle takes the str domain. Gated to a bare-identifier needle: a
+    literal/expression needle keeps its own proven domain (an int literal
+    needle over a str list must stay the int compare that raises, never a
+    cast to a NULL char*)."""
+    if (isinstance(arg_node, gimple_ctypes.IdentExpr)
+            and gimple_ctypes.TypeLattice.is_int_word_or_voidp(at)
+            and ov in gen._elem_types
+            and gimple_ctypes.TypeLattice.is_cstr(_as_str(gen._elem_types[ov]))):
+        return 'char *', gen._cast('char *', av)
+    return at, av
+
+
 def _refine_list_elem(gen, ov: str, elem, recv_global=None) -> None:
     """Record `elem` as the element type of list receiver `ov` after an append.
 
@@ -9169,6 +9235,7 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
             # the int 0 that shares its word is not it.
             return gen._void_call('mojo_list_remove_none', [('MojoList *', ov)])
         at, av = gen.lower_expr(args[0])
+        at, av = _list_needle_as_elem_domain(gen, ov, args[0], at, av)
         if (gimple_ctypes.TypeLattice.is_list(at)
                 or gimple_ctypes.TypeLattice.is_dict(at)
                 or gimple_ctypes.TypeLattice.is_set(at)):
@@ -9195,6 +9262,7 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
             return 'int64_t', _index_or_raise(gen, gen._call_expr(
                 'int64_t', 'mojo_list_index_none', [('MojoList *', ov)]), _LIST_MISS)
         at, av = gen.lower_expr(args[0])
+        at, av = _list_needle_as_elem_domain(gen, ov, args[0], at, av)
         # A CONTAINER needle: `index` is `==`, by value for tuples/lists, not
         # the pointer identity `_int` compares (see mojo_list_index_value).
         if (gimple_ctypes.TypeLattice.is_list(at)
@@ -9234,6 +9302,7 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
             # Same kinds-row rule as index: `[0, None].count(None)` is 1.
             return 'int64_t', gen._call_expr('int64_t', 'mojo_list_count_none', [('MojoList *', ov)])
         at, av = gen.lower_expr(args[0])
+        at, av = _list_needle_as_elem_domain(gen, ov, args[0], at, av)
         if (gimple_ctypes.TypeLattice.is_list(at)
                 or gimple_ctypes.TypeLattice.is_dict(at)
                 or gimple_ctypes.TypeLattice.is_set(at)):

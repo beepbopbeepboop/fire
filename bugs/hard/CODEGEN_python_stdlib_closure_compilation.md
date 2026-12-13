@@ -2,6 +2,83 @@ SPLIT: CODEGEN_python_stdlib_closure_compilation-part1, the part 2 guarded `exce
 
 # CODEGEN: no Python stdlib module is compiled into a linked binary
 
+**Status 2026-12-13 (third entry): open — partial fix landed (`.index()`
+inside generator bodies reads correctly; container defaults pad with
+their real cells).** The round-3 `.index()` defect had a three-link
+chain, each measured on a minimal reproducer first:
+
+- **Receiver routing** (`emit_methods._lower_method_call`): a coro-body
+  list parameter crosses as an `int64_t` word (a LIST kind is deliberately
+  not seeded into `_actual_types` — enumerate), and `.index`/`.count`
+  fell into the name-guess's str arm, searching the list header bytes as
+  text. Dispatch now consults the proven container kind in
+  `_param_container_types[current body]` (recorded by
+  `_mark_coro_param_elem_kinds`, folded by module_gen) before the guess,
+  with one-hop alias resolution through the cached bindings table, and
+  seeds the coerced temp's element type.
+- **Needle domain** (`_list_needle_as_elem_domain`, applied in the
+  `remove`/`index`/`count` arms): a bare-identifier word needle over a
+  receiver whose element type is proven `char *` takes the str compare
+  (cast from the word), instead of the int pointer-identity compare.
+  Literal/expression needles keep their own proven domain.
+- **Evidence completeness** (`mojo/middle/coro.py`): tuple displays now
+  get the same `('list', elem)` literal kind list displays get
+  (`_literal_kind`); an omitted argument records its default's literal
+  kind as an observation (spread-free calls only); an identity-forwarded
+  recursive argument (`self._find_body(subpart, preferencelist)`) is
+  skipped as evidence instead of poisoning the unanimous contract with
+  a permanent hole (`_forwarded_param_arg_ids`, mirroring
+  `_list_narrowed_recursive_args`).
+
+Found on the way (the email `get_body(prefs=(...))` chain needed it):
+**container defaults arrived as None.** Tuple defaults were never
+registered for a shared cell (registration took List/Dict/Set only) and
+method defaults were never registered at all — both now register
+(`module_gen._gmi_register_mutable_default_cells`: TupleExpr arm +
+StructDef method walk with struct-tagged cell names), so padding reads
+the one def-time object, as `params/06` established for lists.
+
+Verified, all genuine build-and-run oracles vs CPython (both twins run
+to completion): index on list/tuple/int sites, via alias, via local
+literal, count, the full email `_find_body` selection shape, struct-part
+recursion, free/method tuple+list defaults — `test_codegen_mixed_kind_local.py`
+12/12, `run_mixed_yield_kind_tests` subset 46/46 (genuine pins replace
+round 3's compile-only email pin); **cold `compile_stdlib.py -j8`:
+PASSED 610, FAILED 0 (0 expected, 0 unexpected)**, peak 3.0 GB. Suite
+`stdlib` attempted: queued 47 min inside suite admission without ever
+spawning on the saturated fleet, then killed; the direct cold run is
+the same script to completion.
+
+Still refused/named, measured this round:
+
+- **`.index()` via a nested-def capture still reads 7 for 1** (`def h():
+  return lst.index(x)` inside a generator): the capture parameter's
+  container evidence does not reach the lifted nested function's
+  dispatch. Separate locus (closure-capture typing), named.
+- **Bare container-yield print**: `yield lst` (list param) prints garbage
+  bytes — `_yield_kind`'s bare-name list arm answers the ELEMENT kind, so
+  the slot is `char *`. Named; tuple yields (email's shape) unaffected.
+- **(2a) `email.message` `bpayload`**: still refused, by design. Minimal
+  repro (subclass inherits `get_payload`, `_payload` field-typed list by
+  its stores): `cannot coerce MojoList * to MojoBytes *` at the same
+  line-323 store. Admission needs the declared slot flipped to the box
+  by the pre-pass confidence rule, which today keys on a confident
+  scalar beside the container — the payload copy's word is not confident,
+  so the slot stays `MojoBytes *` and scan-only admission would box into
+  a pointer slot and dispatch `decode` on box bits. Recorded unsound.
+- **(2b) `email._header_value_parser` `tokenlist`**: unchanged locus
+  (`module_gen._infer_param_types` raise). Boxing the param needs the
+  proven-container routing above to reach ordinary (non-coro) bodies —
+  ordinary params are typed by inference, so a polymorphic struct param
+  there has no `_param_container_types` entry to consult. Not forced.
+- **(2c) first gates, measured standalone**: `pdb` — `set_trace_async`:
+  unresolved callee `Pdb(...)` in a coroutine body. `unittest.mock` —
+  `_readline_side_effect`: nested generator capturing enclosing `_state`
+  (no capture model); `_execute_mock_call`: unresolved callee `_Call(...)`
+  in a coroutine body; `patched`: sync `with` in an async body (only
+  no-op guards supported). `asyncio.base_events` — `async with` manager
+  whose `__aenter__`/`__aexit__` are not compiled (stack-switch lowering).
+
 **Status 2026-12-13 (second entry): open — partial fix landed (the
 `_find_body` polymorphic-parameter gate cleared; email.message's next gate
 and the `.index()`-in-generator emission defect named).** Three loci, each

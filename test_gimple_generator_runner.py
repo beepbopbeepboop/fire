@@ -3624,14 +3624,13 @@ main()
     # `yield from self._find_body(...)`). Neither sets the scalar value
     # slot: the receiver's kind is not the call result's, and a hole-only
     # param (no call site proved any kind) crosses in the tuple word slot.
-    # The self-recursive delegation contributes no second kind. This pin is
-    # compile-only: the yielded `.index()` VALUE is wrong inside generator
-    # bodies today (reads 2/7 for 0/1 — a pre-existing emission defect,
-    # named in the closure umbrella doc), so no stdout claim is made here.
-    test_generator_c_compiles("generator_tuple_yield_hole_only_param_and_receiver", """\
+    # The self-recursive delegation contributes no second kind. Oracle:
+    # both twins run to completion (the guard stops the recursion before
+    # `index` can raise) and stdout must match CPython's exactly.
+    _find_body_src = """\
 class M:
     def find(self, part, prefs):
-        if part == 'stop':
+        if part == 'axx':
             return
         yield (prefs.index(part), part)
         yield from self.find(part + 'x', prefs)
@@ -3645,10 +3644,113 @@ class M:
         return best
 
 def main():
-    m = M()
-    print(m.get())
+    print(M().get())
+main()
+"""
+    test_generator_matches_cpython(
+        "generator_tuple_yield_hole_only_param_and_receiver", _find_body_src, _find_body_src)
+
+    # `.index()` on a generator's list parameter: the parameter crosses the
+    # stack-switch ABI as a word, and the method dispatch must route by its
+    # PROVEN container kind (recorded by the call-site scan), not guess the
+    # str arm — guessing read the list header as text (indexes 0/1 came
+    # back 2/7). The needle likewise takes the receiver's proven element
+    # domain. List site, tuple site, alias, and int-needle shapes all run
+    # to CPython's answers.
+    test_generator_matches_cpython("generator_index_on_list_param", """\
+def g(lst, x):
+    yield lst.index(x)
+
+def main():
+    for v in g(['a', 'b', 'c'], 'a'):
+        print(v)
+    for v in g(['a', 'b', 'c'], 'c'):
+        print(v)
+    for v in g(('a', 'b'), 'b'):
+        print(v)
+main()
+""", """\
+def g(lst, x):
+    yield lst.index(x)
+
+def main():
+    for v in g(['a', 'b', 'c'], 'a'):
+        print(v)
+    for v in g(['a', 'b', 'c'], 'c'):
+        print(v)
+    for v in g(('a', 'b'), 'b'):
+        print(v)
 main()
 """)
+
+    test_generator_matches_cpython("generator_index_int_needle", """\
+def g(lst, x):
+    yield lst.index(x)
+
+def main():
+    for v in g([10, 20, 30], 20):
+        print(v)
+main()
+""", """\
+def g(lst, x):
+    yield lst.index(x)
+
+def main():
+    for v in g([10, 20, 30], 20):
+        print(v)
+main()
+""")
+
+    test_generator_matches_cpython("generator_index_via_local_alias_and_literal", """\
+def g(lst, x):
+    l = lst
+    yield l.index(x)
+
+def h(x):
+    local = ['a', 'b', 'c']
+    yield local.index(x)
+
+def main():
+    for v in g(['a', 'b'], 'b'):
+        print(v)
+    for v in h('b'):
+        print(v)
+main()
+""", """\
+def g(lst, x):
+    l = lst
+    yield l.index(x)
+
+def h(x):
+    local = ['a', 'b', 'c']
+    yield local.index(x)
+
+def main():
+    for v in g(['a', 'b'], 'b'):
+        print(v)
+    for v in h('b'):
+        print(v)
+main()
+""")
+
+    test_generator_matches_cpython("generator_count_on_list_param", """\
+def g(lst, x):
+    yield lst.count(x)
+
+def main():
+    for v in g(['a', 'b', 'b'], 'b'):
+        print(v)
+main()
+""", """\
+def g(lst, x):
+    yield lst.count(x)
+
+def main():
+    for v in g(['a', 'b', 'b'], 'b'):
+        print(v)
+main()
+""")
+
 
     # The control that keeps the tuple-element admission narrow: a bare
     # tuple element whose call sites PROVE disagreeing kinds (an int here,

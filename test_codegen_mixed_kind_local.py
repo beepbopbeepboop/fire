@@ -244,6 +244,34 @@ def main():
     print(f(b"ab"))
 main()
 """,
+    # Container defaults pad with their real shared cell, not a typed
+    # zero: a tuple default on a free function and list/tuple defaults on
+    # methods arrived as None (tuple defaults were never registered for a
+    # cell; method defaults were never registered at all). The
+    # Lib/email/message.py get_body shape (`prefs=('related', ...)`)
+    # depends on the tuple arm.
+    'tuple_default_pads_real_value': """\
+def get(prefs=('a', 'ax')):
+    print(prefs)
+    return prefs[1]
+def main():
+    print(get())
+main()
+""",
+    'method_container_defaults_pad_real_values': """\
+class M:
+    def get_list(self, prefs=['a', 'ax']):
+        print(prefs)
+        return prefs[1]
+    def get_tuple(self, prefs=('a', 'ax')):
+        print(prefs)
+        return prefs[1]
+def main():
+    m = M()
+    print(m.get_list())
+    print(m.get_tuple())
+main()
+""",
 }
 
 
