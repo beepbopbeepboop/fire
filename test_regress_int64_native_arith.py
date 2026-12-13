@@ -1647,6 +1647,51 @@ def main():
     print(len(lst))
 ''',
      '10\n2\n', ['mojo_list_get_int_fast_lenient'], []),
+    # A plain-word push (non-word fw value) takes the inlinable
+    # mojo_list_append_int_fast: store-in-TU while capacity remains,
+    # deferring to mojo_list_append_int at every growth boundary (the
+    # list starts at inline capacity 2 and doubles to 100 here).
+    ("typed_append_int_fast_grow", '''\
+def main():
+    var v: List[UInt64] = []
+    var i: UInt64 = 0
+    while i < UInt64(100):
+        v.append(i * UInt64(3))
+        i = i + 1
+    var s: UInt64 = 0
+    for x in v:
+        s = s + x
+    print(s)
+    print(len(v))
+    print(v[99])
+''',
+     '14850\n100\n297\n', ['mojo_list_append_int_fast'], ['mojo_list_append_int']),
+    # The fast append's tuple deferral: the IS_TUPLE mirror bit is set on
+    # a tuple literal, so the inline declines and the slow path raises
+    # the same AttributeError as before (a fast path that stored anyway
+    # would print the tuple mutated and no refusal line).
+    ("tuple_append_refused_deferred", '''\
+def main():
+    var t = (1, 2)
+    try:
+        t.append(3)
+    except AttributeError:
+        print("tuple append refused")
+    print(t)
+''',
+     'tuple append refused\n(1, 2)\n', [], []),
+    # Mixed-kind plain appends are untouched (word values take the kinded
+    # arm): kinds-row repr stays exact.
+    ("plain_mixed_append_kinds", '''\
+def main():
+    var xs = []
+    xs.append(1)
+    xs.append("two")
+    xs.append(True)
+    xs.append(2.5)
+    print(xs)
+''',
+     "[1, 'two', True, 2.5]\n", [], []),
 ]
 
 

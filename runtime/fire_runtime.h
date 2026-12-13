@@ -1240,6 +1240,32 @@ static inline int64_t mojo_list_get_int_fast_lenient(MojoList *l, int64_t i)
     return mojo_list_get_int(l, i);
 }
 
+/* The int append, inlinable for the capacity-available case. The caller
+ * guarantees `v` is a PLAIN word (never a 'v' box needing
+ * _int_slot_word's unboxing): the emitter chooses this only for values
+ * whose static C type is a non-word fixed-width integer, whose type
+ * itself proves no box can be held. Everything else defers to
+ * mojo_list_append_int unchanged -- a NULL list, a lazy range (its
+ * flags word aliases the range step's low bits, hence the magic test),
+ * a list that describes its slots or is tuple-marked (the mirror bits
+ * are one-sided: clear guarantees no kinds row / no tuple marker,
+ * because rows are created only where HAS_KINDS is set and tuples
+ * registered only where IS_TUPLE is set; a stale-set bit merely loses
+ * the fast path), and a full list (the one _list_grow call site stays
+ * the only grower). Without this, every typed push paid two calls
+ * (append_int -> _list_raw_push -> mojo_require_mutable_list) where
+ * the Rust Vec push it mirrors is an inlined capacity check + store. */
+static inline void mojo_list_append_int_fast(MojoList *l, int64_t v)
+{
+    if (__builtin_expect(l && l->data != (int64_t *)(uintptr_t)MOJO_RANGE_MAGIC
+                         && !(l->flags & (MOJO_LIST_HAS_KINDS | MOJO_LIST_IS_TUPLE))
+                         && l->len < l->cap, 1)) {
+        l->data[l->len++] = v;
+        return;
+    }
+    mojo_list_append_int(l, v);
+}
+
 /* A double travels as its IEEE-754 BITS inside an int64_t — a list slot, a
  * box, or the int64_t the homogenized `mojo_fnptr_call_N` helpers return for
  * a callable value. The one definition of the conversion in each direction.

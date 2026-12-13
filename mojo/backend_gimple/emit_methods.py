@@ -8910,6 +8910,20 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
                     ginf.mark_runtime_kinded_container(gen, ov)
                     ginf.note_field_slot_kinds(gen, ov)
                 else:
+                    # A value whose static type is a non-word fixed-width
+                    # integer (uint64_t &c.) is a PLAIN word by its C type --
+                    # no 'v' box can be held in it -- so its append may take
+                    # the inlinable mojo_list_append_int_fast, which stores
+                    # in the caller's TU when the list has capacity, no
+                    # kinds row and no tuple marker, and defers to
+                    # mojo_list_append_int for every other shape (row
+                    # extension, tuple refusal, growth). Captured HERE,
+                    # before the c_int/_Bool coercion below retypes `at` to
+                    # the word: word-typed values keep the kinded arm (an
+                    # int64_t word may be a box). Mirrors the bit_count
+                    # guard's non-word arm (_INT_TYPE_INFO).
+                    _append_fw_plain = (_elem_name(at) in _INT_TYPE_INFO
+                                        and not gimple_ctypes.TypeLattice.is_int_word(at))
                     if (gimple_ctypes.TypeLattice.is_c_int(at) or gimple_ctypes.TypeLattice.is_bool(at)):
                         av = gen._coerce_to_type(at, 'int64_t', av)
                         at = 'int64_t'
@@ -8930,6 +8944,13 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
                                         ('char', "'" + _prior_i + "'")])
                         gen._word_mark_slot_kinds(ov)
                         ginf.note_field_slot_kinds(gen, ov)
+                    elif _append_fw_plain:
+                        # Explicit int64_t coercion, as the c_int arm above:
+                        # the self-hosted compiler has no sig entry to widen
+                        # by (see that arm's comment).
+                        gen._emit_call('void', '', 'mojo_list_append_int_fast',
+                                       [('MojoList *', ov),
+                                        ('int64_t', gen._coerce_to_type(at, 'int64_t', av))])
                     else:
                         gen._emit_call('void', '', 'mojo_list_append_int', [('MojoList *', ov), (at, av)])
             # If the appended value was a list literal, record its element type
