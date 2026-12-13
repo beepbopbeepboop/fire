@@ -1,5 +1,3 @@
-SPLIT: GIR_selfhost_worklist-part7-part1-part1, GIR_selfhost_worklist-part7-part1-part2
-
 # GIR self-host worklist part 7 part 1: the padding loop's keyword LOOKUP name must use the same `str` view as its key
 
 Split from `bugs/hard/GIR_selfhost_worklist-part7.md` (hard). Part 7 normalised the keyword-argument

@@ -3654,38 +3654,6 @@ def float_comparison(op: str, left_kind, right_kind):
     return (first == FLOAT_FIRST_OPERAND, reading)
 
 
-def float_comparison_promotes(kind) -> bool:
-    """Whether one operand of a double comparison is an INTEGER to convert.
-
-    `float_comparison` answers "is this pair a double comparison", and once it
-    does, both operands have to reach the FP unit as doubles.  A double's word
-    IS its bit pattern and moves with `FMOV`/`MOVQ`; an integer's word is a
-    VALUE and has to be converted (`SCVTF`/`CVTSI2SD`).  Moving an integer's
-    word instead compares its bits against a double, and that is right for
-    almost every pairing and wrong for the ordinary ones — `2.0 == 2` answers
-    FALSE, and it did so on both backends while `1.5 + 2` was already refused
-    by `float_binary_refusal`.  CPython compares the numbers and so does the C
-    the gimple backend emits, so a mixed comparison is the one float shape
-    where the two paths of this compiler must agree rather than be refused.
-
-    DELIBERATELY NARROW: only a kind the source SAYS is an integer is
-    converted.  `None` is not — an unclassified word may be the bit pattern of
-    a double the kind analysis lost (a float read out of a container, the case
-    `cf0d8869c` repaired for `rows[0] > 1.0`), and reading it as its bits is
-    the answer that case needs.  Converting it would be the guess this path
-    exists to refuse.
-
-    The rounding promotion cannot avoid is the one `float_binary_refusal`'s
-    docstring states for arithmetic: above 2**53 an integer has no double to
-    promote TO, so `2.0**53 == 9007199254740993` reads TRUE here where CPython
-    compares exactly and answers FALSE.  That is a limit of the conversion,
-    stated rather than silent — the alternative is refusing the mixed
-    comparison outright, which would refuse `comptime c = 2.0; c == 2`, a
-    program the source plainly means.
-    """
-    return is_number_kind(kind)
-
-
 def float_unary_refusal(op: str, operand_kind, spelled: str,
                         operand=None) -> str | None:
     """Why this unary operation is not a double operation here, or None.
@@ -4717,12 +4685,9 @@ def len_refusal(kind, spelled: str, slot_ann: str = None,
             f"strings array pointer, so neither a `strlen` nor a blob "
             f"count field answers the question. The counts a Template "
             f"does carry are `len(...strings)` and "
-            f"`len(...interpolations)` in the source language; the "
-            f"member reads this path lowers (`strings[i]`, "
-            f"`interpolations[i].value`/`.expression`/`.format_spec`) "
-            f"go through the field loader, and the members it does "
-            f"not lower are refused by name there (see "
-            f"`template_member_refusal`)")
+            f"`len(...interpolations)` in the source language; member "
+            f"access on a Template is refused by name on this path for "
+            f"now (see `template_member_refusal`)")
     if kind == TYPE_KIND:
         # Its own row rather than the `None` one above, and this is the whole of
         # what the TYPE_KIND kind is for. The source DOES say what the operand

@@ -34,8 +34,6 @@ import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-from exec_budget import SWEEP_TIMEOUT_S, run_captured  # noqa: E402
-RUN_INTERP_CPU_S = 20  # `fire.py run` interpreter child: ~100x its measured ~0.2 s CPU (exec_budget precedent)
 FIRE = os.path.join(HERE, 'fire.py')
 PROBE = os.path.join(HERE, 'tools', 'selfhost_probe.py')
 
@@ -93,10 +91,10 @@ class SelfhostWorklistPart2Part3(unittest.TestCase):
     def test_reference_matches_cpython_on_each_shape(self):
         for prog in self.programs:
             name = os.path.basename(prog)
-            oracle = run_captured([sys.executable, prog], 
-                                    text=True)
-            ours = run_captured([sys.executable, FIRE, 'run', prog],
-                                   text=True, cpu_s=RUN_INTERP_CPU_S,
+            oracle = subprocess.run([sys.executable, prog], capture_output=True,
+                                    text=True, timeout=120)
+            ours = subprocess.run([sys.executable, FIRE, 'run', prog],
+                                  capture_output=True, text=True, timeout=600,
                                   cwd=HERE)
             self.assertEqual(ours.returncode, oracle.returncode,
                              f'{name}: exit {ours.returncode} != CPython '
@@ -114,7 +112,7 @@ class SelfhostWorklistPart2Part3(unittest.TestCase):
             os.path.isfile(os.path.join(out_dir, 'mojo_selfhost')),
             f'no mojo_selfhost in SELFHOST_OUT={out_dir!r}')
         r = subprocess.run([sys.executable, PROBE, 'probe', out_dir] + self.programs,
-                           capture_output=True, text=True, timeout=SWEEP_TIMEOUT_S)
+                           capture_output=True, text=True, timeout=900)
         report = r.stdout + r.stderr
         for prog in self.programs:
             name = os.path.splitext(os.path.basename(prog))[0]

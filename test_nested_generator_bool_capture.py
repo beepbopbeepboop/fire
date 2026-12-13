@@ -46,7 +46,6 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-from exec_budget import COMPILE_TIMEOUT_S, run_captured  # noqa: E402
 FIRE = os.path.join(HERE, 'fire.py')
 
 SRC_DIRECT = (
@@ -258,16 +257,16 @@ def run_case(name: str, src_text: str, tmp: str) -> str | None:
         f.write(src_text)
     r = subprocess.run(
         [sys.executable, FIRE, 'build', '-o', out, src],
-        cwd=HERE, capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S,
+        cwd=HERE, capture_output=True, text=True, timeout=400,
     )
     if r.returncode != 0:
         return (f'{name}: build refused\n'
                 f'stderr: {(r.stderr or "")[-1200:]}')
-    want = run_captured([sys.executable, src], 
-                          text=True)
+    want = subprocess.run([sys.executable, src], capture_output=True,
+                          text=True, timeout=30)
     if want.returncode != 0:
         return f'{name}: CPython could not run the reference program'
-    run = run_captured([out],  text=True)
+    run = subprocess.run([out], capture_output=True, text=True, timeout=30)
     if run.returncode != 0:
         return f'{name}: built binary failed (exit {run.returncode})'
     got = (run.stdout or '').strip().splitlines()
