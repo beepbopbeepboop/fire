@@ -861,10 +861,10 @@ def _gen_stmt_ComptimeIfStmt(gen, node):
     # latter cannot tell "unknown" from "false" (comptime.CONST_UNKNOWN).
     val = gen._eval_const_bool_state(node.condition)
     if val == 1:
-        _bscope = gen._open_block_scope()
+        _bscope = ginf._open_block_scope(gen)
         for s in node.then_body:
             gen.gen_stmt(s)
-        gen._close_block_scope(_bscope)
+        ginf._close_block_scope(gen, _bscope)
         # If the taken branch has a top-level ReturnStmt, the function ends here
         if any(isinstance(s, ReturnStmt) for s in node.then_body):
             gen._function_ended = True
@@ -874,10 +874,10 @@ def _gen_stmt_ComptimeIfStmt(gen, node):
         for elif_cond, elif_body in (getattr(node, 'elifs', None) or []):
             elif_val = gen._eval_const_bool_state(elif_cond)
             if elif_val == 1:
-                _bscope = gen._open_block_scope()
+                _bscope = ginf._open_block_scope(gen)
                 for s in elif_body:
                     gen.gen_stmt(s)
-                gen._close_block_scope(_bscope)
+                ginf._close_block_scope(gen, _bscope)
                 # If the taken elif branch has a top-level ReturnStmt, the function ends here
                 if any(isinstance(s, ReturnStmt) for s in elif_body):
                     gen._function_ended = True
@@ -891,20 +891,20 @@ def _gen_stmt_ComptimeIfStmt(gen, node):
             gen._emit_label(bb_t)
             gen._comptime_runtime_depth = getattr(gen, '_comptime_runtime_depth', 0) + 1
             try:
-                _bscope = gen._open_block_scope()
+                _bscope = ginf._open_block_scope(gen)
                 for s in elif_body:
                     gen.gen_stmt(s)
-                gen._close_block_scope(_bscope)
+                ginf._close_block_scope(gen, _bscope)
             finally:
                 gen._comptime_runtime_depth -= 1
             gen._goto(bb_m)
             gen._emit_label(bb_m)
             return
         if node.else_body:
-            _bscope = gen._open_block_scope()
+            _bscope = ginf._open_block_scope(gen)
             for s in node.else_body:
                 gen.gen_stmt(s)
-            gen._close_block_scope(_bscope)
+            ginf._close_block_scope(gen, _bscope)
         return
     # Condition unknown at compile time: emit full runtime if-elif-else chain
     _, cond_v = gen.lower_expr(node.condition)
@@ -921,10 +921,10 @@ def _gen_stmt_ComptimeIfStmt(gen, node):
         bb_true = gen._new_bb()
         gen._cond_goto(cond_v, bb_true, f"{bb_false}")
         gen._emit_label(bb_true)
-        _bscope = gen._open_block_scope()
+        _bscope = ginf._open_block_scope(gen)
         for s in node.then_body:
             gen.gen_stmt(s)
-        gen._close_block_scope(_bscope)
+        ginf._close_block_scope(gen, _bscope)
         gen._goto(bb_merge)
         # elif chains
         for _elif_idx, (elif_cond, elif_body) in enumerate(elifs):
@@ -938,17 +938,17 @@ def _gen_stmt_ComptimeIfStmt(gen, node):
                 bb_false = bb_merge
             gen._cond_goto(f"{elif_cv}", bb_elif_true, f"{bb_false}")
             gen._emit_label(bb_elif_true)
-            _bscope = gen._open_block_scope()
+            _bscope = ginf._open_block_scope(gen)
             for _elif_stmt in elif_body:
                 gen.gen_stmt(_elif_stmt)
-            gen._close_block_scope(_bscope)
+            ginf._close_block_scope(gen, _bscope)
             gen._goto(bb_merge)
         if has_else:
             gen._emit_label(bb_false)
-            _bscope = gen._open_block_scope()
+            _bscope = ginf._open_block_scope(gen)
             for s in node.else_body:
                 gen.gen_stmt(s)
-            gen._close_block_scope(_bscope)
+            ginf._close_block_scope(gen, _bscope)
             gen._goto(bb_merge)
         gen._emit_label(bb_merge)
     finally:
@@ -1167,10 +1167,10 @@ def _gen_stmt_ComptimeForStmt(gen, node):
             while (step > 0 and i < stop) or (step < 0 and i > stop):
                 gen._safe_coerce_emit('int', dst, str(i), node.target)
                 gen._comptime_vals[node.target] = i
-                _bscope = gen._open_block_scope()
+                _bscope = ginf._open_block_scope(gen)
                 for s in node.body:
                     gen.gen_stmt(s)
-                gen._close_block_scope(_bscope)
+                ginf._close_block_scope(gen, _bscope)
                 i += step
             if _ct_saved[0]:
                 gen._comptime_vals[node.target] = _ct_saved[1]
@@ -1212,10 +1212,10 @@ def _gen_stmt_ComptimeForStmt(gen, node):
             for i in _rvals:
                 gen._safe_coerce_emit('int', dst, str(i), node.target)
                 gen._comptime_vals[node.target] = i
-                _bscope = gen._open_block_scope()
+                _bscope = ginf._open_block_scope(gen)
                 for s in node.body:
                     gen.gen_stmt(s)
-                gen._close_block_scope(_bscope)
+                ginf._close_block_scope(gen, _bscope)
             if _ct_saved[0]:
                 gen._comptime_vals[node.target] = _ct_saved[1]
             else:
@@ -1300,10 +1300,10 @@ def _gen_stmt_ComptimeForStmt(gen, node):
                             gen._safe_coerce_emit(
                                 'int', _dst, str(_v), _t)
                             gen._comptime_vals[_t] = _v
-                        _bscope = gen._open_block_scope()
+                        _bscope = ginf._open_block_scope(gen)
                         for s in node.body:
                             gen.gen_stmt(s)
-                        gen._close_block_scope(_bscope)
+                        ginf._close_block_scope(gen, _bscope)
                     for _n, _had, _old in _ct_saved:
                         if _had:
                             gen._comptime_vals[_n] = _old
@@ -1369,10 +1369,10 @@ def _gen_stmt_ComptimeForStmt(gen, node):
                         gen._safe_coerce_emit('char *', 'char *', _sv, node.target)
                     except Exception:
                         pass
-                _bscope = gen._open_block_scope()
+                _bscope = ginf._open_block_scope(gen)
                 for s in node.body:
                     gen.gen_stmt(s)
-                gen._close_block_scope(_bscope)
+                ginf._close_block_scope(gen, _bscope)
             if _ct_saved[0]:
                 gen._comptime_vals[node.target] = _ct_saved[1]
             else:
@@ -1432,10 +1432,10 @@ def _gen_stmt_ComptimeForStmt(gen, node):
                                 gen._safe_coerce_emit('char *', 'char *', _sv, _t)
                             except Exception:
                                 pass
-                    _bscope = gen._open_block_scope()
+                    _bscope = ginf._open_block_scope(gen)
                     for s in node.body:
                         gen.gen_stmt(s)
-                    gen._close_block_scope(_bscope)
+                    ginf._close_block_scope(gen, _bscope)
                 for _n, _had, _old in _ct_saved:
                     if _had:
                         gen._comptime_vals[_n] = _old
@@ -1483,10 +1483,10 @@ def _gen_stmt_ComptimeForStmt(gen, node):
                             gen._safe_coerce_emit('char *', 'char *', _sv, node.target)
                         except Exception:
                             pass
-                    _bscope = gen._open_block_scope()
+                    _bscope = ginf._open_block_scope(gen)
                     for s in node.body:
                         gen.gen_stmt(s)
-                    gen._close_block_scope(_bscope)
+                    ginf._close_block_scope(gen, _bscope)
                 if _ct_saved[0]:
                     gen._comptime_vals[node.target] = _ct_saved[1]
                 else:
@@ -1532,10 +1532,10 @@ def _gen_stmt_ComptimeForStmt(gen, node):
                                     gen._safe_coerce_emit('char *', 'char *', _sv, _t)
                                 except Exception:
                                     pass
-                        _bscope = gen._open_block_scope()
+                        _bscope = ginf._open_block_scope(gen)
                         for s in node.body:
                             gen.gen_stmt(s)
-                        gen._close_block_scope(_bscope)
+                        ginf._close_block_scope(gen, _bscope)
                     for _n, _had, _old in _ct_saved:
                         if _had:
                             gen._comptime_vals[_n] = _old
