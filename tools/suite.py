@@ -1487,6 +1487,53 @@ def reclass_advice(changes):
     return out
 
 
+def _derive_run_label(log_path):
+    """Derive a run label from the log file.
+
+    Reads the first `suite: <argv>` line and counts `plan:` lines to produce
+    a label like `"tools/suite.py --no-cache type-string-ratchet", 1 test,
+    2026-12-12, master 9104daad3`.
+    """
+    head, when = '?', '?'
+    cmd = None
+    test_count = 0
+
+    try:
+        with open(log_path, encoding='utf-8', errors='replace') as f:
+            for line in f:
+                # First non-empty line starting with "suite: " is the command
+                if cmd is None and line.startswith('suite: '):
+                    # Strip "suite: " prefix
+                    cmd = line[7:].strip()
+                    # Remove the python3 prefix if present
+                    if cmd.startswith('python3 '):
+                        cmd = cmd[8:]
+                    elif cmd.startswith('python '):
+                        cmd = cmd[7:]
+                # Count plan: lines that are not DISABLED
+                elif line.startswith('plan: ') and 'DISABLED' not in line:
+                    test_count += 1
+                # Extract git HEAD and date from the header
+                elif line.startswith('  git HEAD'):
+                    head = line.split()[-1]
+                elif line.startswith('  date'):
+                    when = ' '.join(line.split()[1:2])
+                # Stop after the plan section
+                elif line.startswith('['):
+                    break
+    except OSError:
+        pass
+
+    if cmd is None:
+        # Fallback to the old behavior if we can't parse the log
+        return (f'a full `gate`, {when}, master {head}, per-job peaks '
+                f'from the run log (--apply-peaks)')
+
+    # Format: "command, N test(s), date, master sha"
+    test_str = f'{test_count} test{"s" if test_count != 1 else ""}'
+    return f'{cmd}, {test_str}, {when}, master {head}'
+
+
 def apply_peaks(log_path, dry_run=False, run_label=None, out=print):
     """`--apply-peaks LOG`: write a run's trustworthy peaks into this file."""
     meas = log_measurements(log_path)
@@ -1507,20 +1554,7 @@ def apply_peaks(log_path, dry_run=False, run_label=None, out=print):
         out(f'  RE-CLASS {name}: mem={cur!r} -> {want!r} (edit its registration '
             f'and keep its memwhy truthful)')
     if run_label is None:
-        head, when = '?', '?'
-        try:
-            with open(log_path, encoding='utf-8', errors='replace') as f:
-                for line in f:
-                    if line.startswith('  git HEAD'):
-                        head = line.split()[-1]
-                    elif line.startswith('  date'):
-                        when = ' '.join(line.split()[1:2])
-                    elif line.startswith('[') or line.startswith('plan:'):
-                        break
-        except OSError:
-            pass
-        run_label = (f'a full `gate`, {when}, master {head}, per-job peaks '
-                     f'from the run log (--apply-peaks)')
+        run_label = _derive_run_label(log_path)
     if dry_run or not changes:
         return 0
     path = os.path.abspath(__file__)
@@ -8114,11 +8148,14 @@ def main(argv=None):
                          'jobs that PASSED and ran >= %gs, then name the jobs '
                          'whose class the ratchet now assigns differently. '
                          'Run nothing else.' % MIN_MEASURED_SECS)
+    ap.add_argument('--run-label', metavar='STR',
+                    help='explicit provenance label for --apply-peaks; if omitted, '
+                         'derived from the log (argv + test count + git HEAD/date)')
     opts = ap.parse_args(argv)
     if opts.jobs < 1:
         ap.error('-j must be >= 1')
     if opts.apply_peaks:
-        return apply_peaks(opts.apply_peaks, dry_run=opts.dry_run)
+        return apply_peaks(opts.apply_peaks, dry_run=opts.dry_run, run_label=opts.run_label)
     if opts.prefix:
         return print_wrapper_prefix(*opts.prefix)
     if opts.list:
