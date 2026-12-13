@@ -1239,45 +1239,23 @@ def _object_toolchain(gcc, arch=None) -> tuple:
 
     The host answer is `(gcc, _OBJ_FLAGS, _CPP_FLAGS)` — exactly what every call
     used before this existed — so host CAS keys and argv do not move. A foreign
-    target goes through `build_stdlib_dylib._module_toolchain_for`, the same
-    seam `build()` uses for module objects, so an instance object and the
-    module objects around it are compiled by the same MEASURED driver for the
-    target arch:
+    target needs a driver that both accepts this tree's generated C (`-fgimple`)
+    and really emits that architecture, which is MEASURED by
+    `build_stdlib_dylib.gimple_driver_for`: on this host `gcc-mp-15` accepts
+    `-arch x86_64` and emits an arm64 object while `/usr/bin/gcc` rejects
+    `-fgimple`, so it refuses naming the target rather than publishing a host
+    object under a foreign key. `_target_extra_flags` keeps its own refusal
+    off Darwin (the foreign path cannot be built there at all).
 
-    * gimple path — the seam's module flags carry `-fgimple`, which is what
-      makes them the gimple path's flags by definition: the answer is
-      today's, this module's `_OBJ_FLAGS`/`_CPP_FLAGS` plus the target flags
-      under the driver `gimple_driver_for` measured for `arch`.
-    * clang fallback — no `-fgimple` in the seam's flags: on this host
-      `gcc-mp-15` accepts `-arch x86_64` and emits an arm64 object while
-      `/usr/bin/gcc` rejects `-fgimple`, so the seam measured Apple clang
-      instead. The C side takes `build_stdlib_dylib.clang_module_flags` —
-      the ONE clang flag definition — minus `-D__MOJO_STDLIB_MODE__`, the
-      one flag this module's tuples have never carried (an instance unit is
-      not a stdlib-mode unit; its host flags say so). The C++ side keeps
-      `_CPP_FLAGS` plus the target flags: C++ never carried `-fgimple`, and
-      its driver was already the measured `toolchain_for` one at the compile
-      site in `instantiate`.
-
-    Either way a wrong-arch object is never published under a foreign key:
-    the seam refuses naming the target when nothing can target it,
-    `_target_extra_flags` keeps its own refusal off Darwin, and
-    `_verify_object_target` reads the arch back out of every object before
-    publication. `build_stdlib_dylib` is imported INSIDE the function: it
-    imports `gimple_codegen`, which imports this module, so a module-level
-    import would be a cycle."""
+    `build_stdlib_dylib` is imported INSIDE the function: it imports
+    `gimple_codegen`, which imports this module, so a module-level import would
+    be a cycle."""
     extra = _target_extra_flags(arch)
     if not extra:
         return gcc, _OBJ_FLAGS, _CPP_FLAGS
     import build_stdlib_dylib as _bsd
-    driver, module_flags = _bsd._module_toolchain_for(
-        _instance_target(arch), gcc)
-    if '-fgimple' in module_flags:
-        return driver, _OBJ_FLAGS + extra, _CPP_FLAGS + extra
-    clang_flags = tuple(
-        f for f in _bsd.clang_module_flags(_instance_target(arch))
-        if f != '-D__MOJO_STDLIB_MODE__')
-    return driver, clang_flags, _CPP_FLAGS + extra
+    return (_bsd.gimple_driver_for(_instance_target(arch), gcc),
+            _OBJ_FLAGS + extra, _CPP_FLAGS + extra)
 
 
 def _verify_object_target(path: str, arch=None) -> None:
@@ -1536,15 +1514,13 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
     `arch` is the TARGET architecture the instance's objects are built for
     (`target_arch.normalize_arch` spelling; None means the host). The host arch
     and None produce exactly the flags and key they always did. A foreign arch
-    selects the driver `build_stdlib_dylib._module_toolchain_for` MEASURED
-    for that arch (`_object_toolchain`: the gimple driver where one can
-    target it, else the measured clang fallback with its flag set), adds the
-    target flags to every object compile this call makes (the unit's object,
-    its `.cpp.o`, and each sibling-module object it links), reads each emitted
-    object's arch back (`_verify_object_target`) before it can be published,
-    and is folded into the CAS key, so a foreign object never shares an entry
-    with the host's and a host object can never be served for a foreign
-    target.
+    selects a driver MEASURED to accept `-fgimple` and emit that arch
+    (`_object_toolchain`), adds the target flags to every object compile this
+    call makes (the unit's object, its `.cpp.o`, and each sibling-module object
+    it links), reads each emitted object's arch back (`_verify_object_target`)
+    before it can be published, and is folded into the CAS key, so a foreign
+    object never shares an entry with the host's and a host object can never be
+    served for a foreign target.
 
     `cpp_object_path` is non-None exactly when the instantiated template
     contains a nested `async def`/generator this codegen compiles to a real
@@ -1574,11 +1550,10 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
     silently_wrong.md's test_tracing.mojo analysis)."""
     gcc = gcc or find_gcc()
     # The target: `_object_toolchain` returns exactly `(gcc, _OBJ_FLAGS,
-    # _CPP_FLAGS)` for the host/None (so the key and argv are unchanged), and
-    # for a foreign arch the driver `_module_toolchain_for` measured (gimple
-    # where one targets it, else the clang fallback) plus the matching flag
-    # set. `_instance_target`/`_verify_object_target` read the target back
-    # out of the object before it can be published under the foreign key.
+    # _CPP_FLAGS)` for the host/None (so the key and argv are unchanged), and a
+    # driver MEASURED to emit `arch` plus the target flags for a foreign one.
+    # `_instance_target`/`_verify_object_target` read the target back out of the
+    # object before it can be published under the foreign key.
     gcc, _obj_flags, _cpp_flags = _object_toolchain(gcc, arch)
     # Check where clause constraints before instantiation
     try:

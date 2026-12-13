@@ -404,58 +404,6 @@ def _gimple_refusal(arch: str, tried: list) -> str:
           f"a {arch} dylib built here would link without its module objects")
 
 
-def _module_toolchain_for(arch: str, gcc: str = None) -> tuple:
-    """(driver, objflags) — the module-object toolchain for `arch`, measured.
-
-    The one seam every module-object compile for a TARGET goes through:
-    `build()` for module objects and `monomorphize._object_toolchain` for
-    generic-instance objects, so both compile with the same measured driver
-    and flag set for the arch.
-
-    * FIRST, `gimple_driver_for(arch, gcc)` — its contract is unchanged
-      (cases 8, 9a and 9b pin it), and it is called through this module's
-      global so patching `B.gimple_driver_for` intercepts the seam exactly
-      as it intercepted `build`'s direct call before the seam existed
-      (case 2d's premise: the host driver stands in for the foreign row, and
-      the mock's objects are still checked per-object downstream). The
-      gimple path's flags are `_OBJ_FLAGS + arch_flags(arch)` — byte-identical
-      to what `build` computed inline, so the host path (same driver, same
-      flags, same CAS keys) does not move.
-    * On its `ArchError`, the measured clang fallback: Apple clang targets
-      both Darwin arches, and with `clang_module_flags` (no `-fgimple`,
-      `-D__GIMPLE=` erasing the tag, `-std=gnu17` for the dual-spelled `()`
-      declarations) it compiles the same emitted C. The candidate is
-      MEASURED with `_driver_targets` (no `-fgimple` extra — the probe the
-      runtime's `toolchain_for` uses) before it is trusted. Whoever compiles
-      with the returned flags folds them into the CAS key (`cas.module_key`
-      for modules, `cas.instantiation_key` for instances), so a clang-built
-      object can never collide with, or be served for, a gimple-built key —
-      and `_arch_or_die`/`_verify_object_target` still read the arch back
-      out of every object, hit included.
-    * When neither works, the refusal is the gimple refusal extended with
-      what the clang probe measured, naming the arch and both candidates.
-      Off Darwin `arch_flags(arch)` is empty — there is no `-arch` a clang
-      could honour and `monomorphize._target_extra_flags` already refuses —
-      so the fallback is not attempted and today's `ArchError` propagates
-      unchanged.
-    """
-    arch = normalize_arch(arch)
-    try:
-        return gimple_driver_for(arch, gcc), _OBJ_FLAGS + arch_flags(arch)
-    except ArchError as first:
-        if not arch_flags(arch):
-            raise
-        clang = shutil.which('clang') or ''
-        measured_ok, measured_why = (
-            _driver_targets(clang, arch) if clang
-            else (False, 'no clang on PATH'))
-        if not measured_ok:
-            raise ArchError(
-                f"{first}; clang fallback for {arch}: "
-                f"{clang or 'clang'}: {measured_why}") from first
-        return clang, clang_module_flags(arch)
-
-
 # ── The runtime's translation units: ONE table, two callers ─────────────────
 #
 # `build()`'s production path and `runtime_dylib()` used to carry two
@@ -585,37 +533,6 @@ def stdlib_modules() -> list:
 # definitions of symbols the runtime header would otherwise declare
 # (write/open/close/...), and the header guards those under this macro.
 _OBJ_FLAGS = ('-fgimple', '-fPIC', '-D__MOJO_STDLIB_MODE__', f'-I{RUNTIME}')
-
-
-def clang_module_flags(arch: str = '') -> tuple:
-    """The flags that compile one emitted module's C with Apple clang.
-
-    clang is the only driver on this host that targets a FOREIGN Darwin arch,
-    and it needs a different flag set from `_OBJ_FLAGS` in three ways:
-
-    * no `-fgimple` — clang rejects it as an unknown argument, and
-      `-D__GIMPLE=` erases the tag instead. Nothing in the tree branches on
-      the tag (`grep -rn 'ifdef __GIMPLE'` is empty) and the tagged bodies
-      (`_alloc_*`) are plain C once it is gone.
-    * `-std=gnu17` — LOAD-BEARING, not cosmetic. The emitted C spells each
-      bare-variadic declaration/definition `#if defined(__clang__)`/`#else`
-      (clang rejects `(...)`), and the `()` spelling this selects is the
-      *unprototyped* declaration of C17 and earlier. Under C23 `()` means ZERO
-      parameters, so the calls those declarations exist for would fail. Pinning
-      the standard keeps a future clang from changing what the clang branch
-      means; see `module_gen.dual_spell_variadic_decls`.
-    * the emitted C must spell each bare-variadic declaration with that
-      `#if defined(__clang__)`/`#else` block, which
-      `module_gen.dual_spell_variadic_decls` does for every module; nothing
-      here asks clang to accept the gcc spelling.
-
-    `arch` is the target to build for (`None`/`''` = the host); `arch_flags`
-    supplies the `-arch` pair. ONE definition, because the foreign module
-    driver seam and `test_foreign_module_c_clang.py` must agree byte for byte
-    on what "compile with clang" means.
-    """
-    return (('-std=gnu17', '-fPIC', '-D__MOJO_STDLIB_MODE__', '-D__GIMPLE=',
-             f'-I{RUNTIME}') + arch_flags(arch))
 
 
 class _DylibGeneratedCppError(RuntimeError):
@@ -2086,6 +2003,7 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
     gxx = find_gxx()
     arch = normalize_arch(arch)
     ext = _dylib_ext()
+    objflags = _OBJ_FLAGS + arch_flags(arch) + ((opt_flag,) if opt_flag else ())
     # The module driver is picked and MEASURED before anything compiles:
     # the per-module jobs would otherwise each call find_gcc() themselves
     # and compile with `-arch <arch>` whether or not that driver honours it
@@ -2095,17 +2013,7 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
     # it may pick clang for the RUNTIME, whose plain C clang compiles fine,
     # while a module's generated C is GCC-shaped. With no modules there is
     # no module object to drop, so an empty build keeps its old behaviour.
-    # `_module_toolchain_for` is that measurement, seam-shaped: the gimple
-    # driver first (host objects byte-identical to the inline computation
-    # this replaced), then — for a foreign arch no gimple driver here can
-    # target — the measured clang fallback, whose flags replace `_OBJ_FLAGS`
-    # in `objflags` and therefore in every module's CAS key. `opt_flag`
-    # folds in AFTER the seam on both paths, as it did inline.
-    if modules:
-        module_gcc, _module_flags = _module_toolchain_for(arch, gcc)
-    else:
-        module_gcc, _module_flags = gcc, _OBJ_FLAGS + arch_flags(arch)
-    objflags = _module_flags + ((opt_flag,) if opt_flag else ())
+    module_gcc = gimple_driver_for(arch, gcc) if modules else gcc
     os.makedirs(os.path.dirname(out), exist_ok=True)
     # Every object, the generated reflection C and its object, and the staged
     # dylib live under this work directory, and `os.replace` moves only the
@@ -3129,13 +3037,8 @@ def stdlib_dylib_currency_key(arch: str) -> str:
     object, which is what made a `fire.py build` of a three-line program take
     the same time as a stdlib build (and made `silentnoop`'s first case
     exhaust its 300 s budget)."""
-    # The seam `build` itself uses, so the stamp names the toolchain the
-    # modules were really compiled with: for the host arch this is exactly
-    # `(find_gcc(), _OBJ_FLAGS + arch_flags(arch))` as before (the gimple
-    # path returns its explicit driver unchanged), and for a foreign arch
-    # it is the measured gimple-or-clang pair `build` would use — never a
-    # gcc/`-fgimple` fingerprint for objects clang built.
-    gcc, objflags = _module_toolchain_for(arch, find_gcc())
+    gcc = find_gcc()
+    objflags = _OBJ_FLAGS + arch_flags(arch)
     # The link key folds `extra_exports` in, so the currency key must too. A
     # plain loop rather than a nested comprehension: this file is in `mojoc`'s
     # own compile closure (`cas.selfhost_inputs()`).

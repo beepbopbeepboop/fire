@@ -340,23 +340,6 @@ def test_rt_sigs() -> None:
     check(not rt_call.arg_needs_repr_cast('uint64_t', 'int64_t'), 'same width, other sign: no cast')
     check(not rt_call.arg_needs_repr_cast('char *', 'int64_t'), 'pointers are not this rule\'s')
     check(not rt_call.arg_needs_repr_cast('int64_t', 'MojoList *'), 'erased values are not this rule\'s')
-    # compare_widen_side: which operand of a comparison between two declared
-    # scalar types must be cast to the other's (1 = left, 2 = right, 0 =
-    # neither). The regression it guards: `abs(-3)` compared an `int` literal
-    # temp with an `int64_t` zero without the `(int64_t)` cast, because the
-    # untyped `TypeLattice.is_c_float` route answered 'neither' in the
-    # self-hosted compiler; this module keeps the class logic on its own
-    # tables, with the class labels named as constants (the stage-4 ratchet
-    # counts an inline `== 'float'` as a type test).
-    check(rt_call.compare_widen_side('int64_t', 'int') == 2, 'comparison: the int side widens to int64_t')
-    check(rt_call.compare_widen_side('int', 'int64_t') == 1, 'comparison: the int side widens to int64_t')
-    check(rt_call.compare_widen_side('int64_t', 'double') == 1, 'comparison: an integer widens to double')
-    check(rt_call.compare_widen_side('double', 'int64_t') == 2, 'comparison: the integer side widens to double')
-    check(rt_call.compare_widen_side('_Bool', 'int') == 1, 'comparison: a _Bool widens to an integer')
-    check(rt_call.compare_widen_side('float', 'double') == 1, 'comparison: float widens to double')
-    check(rt_call.compare_widen_side('int64_t', 'int64_t') == 0, 'comparison: same type needs nothing')
-    check(rt_call.compare_widen_side('uint64_t', 'int64_t') == 0, 'comparison: same width, other sign needs nothing')
-    check(rt_call.compare_widen_side('MojoDict *', 'int64_t') == 0, 'comparison: a pointer is not a scalar')
 
 
 # Runtime calls still spelled as TEXT inside gen._emit(...) / gen._new_val(...).

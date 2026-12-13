@@ -28,11 +28,12 @@ test_codegen_async_variadic_closure_call.py.)
 Built with the same harness as test_regress_codegen_async_with_aenter_boxed.py.
 """
 import os
+import subprocess
 import sys
 
 os.environ.setdefault('MOJO_CORO', 'cpp')
 
-from exec_budget import run_captured
+from exec_budget import RUN_TIMEOUT_S
 from test_regress_codegen_async_with_aenter_boxed import _build_async_program
 
 _PASS = 0
@@ -104,7 +105,7 @@ def _run_program(name, src, want_stdout):
         check(f'{name}: compiles', False, f'{e}')
         return
     check(f'{name}: compiles', True)
-    r = run_captured([exe], text=True)
+    r = subprocess.run([exe], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
     check(f'{name}: runs cleanly', r.returncode == 0, f'rc={r.returncode} stderr={r.stderr[:300]}')
     check(f'{name}: stdout', r.stdout == want_stdout, f'got {r.stdout!r}, want {want_stdout!r}')
 

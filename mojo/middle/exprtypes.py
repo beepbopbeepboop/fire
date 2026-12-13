@@ -1369,18 +1369,7 @@ def _infer_simple_expr_ctype(e, known: dict | None=None, self_fields: dict | Non
         return None
     if isinstance(e, MemberExpr) and module_global_types is not None \
             and isinstance(e.obj, IdentExpr):
-        _mg_t = module_global_types.get(f"{e.obj.name}.{e.member}")
-        if _mg_t is not None:
-            return _mg_t
-        # Absent from the module-global map is NOT an answer of None:
-        # fall through to the member arms below (`<local>.name` /
-        # `<match>.lastgroup` / `.lastindex`), which the unconditional
-        # `return ...get(...)` used to preempt whenever a caller
-        # threaded `module_global_types` (every cpp unit does) --
-        # `mo.lastgroup` beside `yield ''` then typed int64_t vs
-        # char * and refused the generator (Lib/gettext.py's
-        # `_tokenize` shape, `yield mo.lastgroup`). A genuinely unknown
-        # module attribute still falls to the final `return None`.
+        return module_global_types.get(f"{e.obj.name}.{e.member}")
     if isinstance(e, IdentExpr):
         if e.name in ('None', 'True', 'False'):
             return 'int64_t'
@@ -1538,36 +1527,11 @@ def _infer_simple_expr_ctype(e, known: dict | None=None, self_fields: dict | Non
                     return rt
                 if _is_known_struct_ptr_ctype(rt, known_structs):
                     return rt
-        if e.func.member == 'group' and len(e.args or []) <= 1 and not getattr(e, 'kwargs', None):
-            # `m.group(...)` on a regex match answers the captured text --
-            # a str for a str subject (the runtime records a bytes subject
-            # separately, but a generator's yield slot is decided by the
-            # sibling sites, and a bytes group beside a str yield is
-            # already a kind conflict there). A receiver whose static type
-            # is a KNOWN STRUCT was resolved through `method_return_types`
-            # just above and its own `group` must never be typed by this
-            # name; anything else (a match word from a dynamic
-            # `finditer`, an unknown receiver) takes the str answer, the
-            # same name-based rule `format`/`replace` above already use.
-            # Real: Lib/gettext.py's `_tokenize` yielding
-            # `value = mo.group(kind)` beside `yield ''`.
-            _group_recv_ct = _infer_simple_expr_ctype(e.func.obj, known, self_fields, async_api, closure_api, known_structs, dict_val_types, method_return_types, fn_return_types, self_struct_ctype=self_struct_ctype, module_global_types=module_global_types)
-            if not _is_known_struct_ptr_ctype(_group_recv_ct, known_structs):
-                return 'char *'
-    if isinstance(e, MemberExpr) and e.member in ('name', 'path', 'lastgroup') \
+    if isinstance(e, MemberExpr) and e.member in ('name', 'path') \
             and not (isinstance(e.obj, IdentExpr) and e.obj.name in ('os', 'sys')):
         # DirEntry.name/path (and most .name/.path attrs in compiled code) are
-        # string pointer words. `lastgroup` joins them: a match's lastgroup
-        # is a group NAME (a str, or None -- the runtime's None box in a
-        # `char *` slot, exactly the spelling the compile-time-pattern
-        # loop's `mojo_regex_lastgroup` NULL takes). Real:
-        # Lib/gettext.py's `_tokenize` binding `kind = mo.lastgroup`.
+        # string pointer words.
         return 'char *'
-    if isinstance(e, MemberExpr) and e.member == 'lastindex' \
-            and not (isinstance(e.obj, IdentExpr) and e.obj.name in ('os', 'sys')):
-        # Match.lastindex: the 1-based index behind `lastgroup` above, an
-        # int (or the runtime's None box) in the same word slot.
-        return 'int64_t'
     if isinstance(e, (ListExpr, DictExpr, SetExpr)):
         return 'MojoList *' if isinstance(e, ListExpr) else 'MojoDict *' if isinstance(e, DictExpr) else 'MojoSet *'
     if isinstance(e, Comprehension):
@@ -1894,12 +1858,6 @@ def _generator_tuple_yield_slot_ctypes(fn: FunctionDef, known: dict | None=None,
     YieldFromExpr branch): `fn` hasn't registered itself into
     `generator_api` yet, and a self-recursive site contributes no
     independent shape opinion of its own anyway."""
-    # A tuple slot holding a body-bound local (`yield value, n` over
-    # `value = mo.group(kind)`) resolves through the same assignment
-    # overlay `_generator_yield_ctype` uses, so the slot type and the
-    # emitter's declaration for the local agree -- see
-    # `_overlay_local_assign_types`.
-    known = _overlay_local_assign_types(fn, known, self_fields, async_api, closure_api)
     found = False
     slots: list | None = None
     for n in _walk_own_body(fn.body):
@@ -2156,50 +2114,6 @@ def _yield_from_is_opaque_word_iterator(n: 'YieldFromExpr', generator_api: dict 
     return known is not None and TypeLattice.is_word(known.get(call.name))
 
 
-def _overlay_local_assign_types(fn: FunctionDef, known: dict | None=None, self_fields: dict | None=None, async_api: dict | None=None, closure_api: dict | None=None, known_structs: frozenset | None=None, dict_val_types: dict | None=None, method_return_types: dict | None=None, fn_return_types: dict | None=None, self_struct_ctype: str | None=None, module_global_types: dict | None=None) -> dict:
-    """`known` (a COPY-safe name -> ctype map) widened with the types of
-    this body's own plain `<name> = <expr>` bindings, each read through
-    `_infer_simple_expr_ctype` -- the same function the emitter reads to
-    pick a first-assigned local's declared type, so a later read of the
-    name and the local's own declaration cannot disagree.
-
-    Why this exists: the yield-kind walkers resolve a bare `yield <name>`
-    through `known`, which callers build from PARAMETERS (and delegate
-    loop vars) only. A local bound in the body -- `value = mo.group(kind)`
-    in Lib/gettext.py's `_tokenize` -- therefore saw only
-    `_infer_simple_expr_ctype`'s unknown-name int64_t default and
-    disagreed with the sibling `yield ''`, refusing the whole generator
-    as mixed-kind even though every yield is a str.
-
-    Deliberately conservative, matching the emitter:
-    - FIRST binding wins (the emitter declares a local once, at its first
-      assignment), and a name already in `known` (a parameter, a delegate
-      loop var seeded by `_generator_yield_ctype`'s own pre-pass) is
-      never overlaid.
-    - An RHS `_infer_simple_expr_ctype` cannot resolve (None) overlays
-      nothing, and neither does a bare unknown identifier RHS, whose
-      int64_t would be the default this overlay exists to replace, not
-      evidence. A bare KNOWN identifier (a parameter) does propagate.
-    - Flow-insensitive, like the loop-var pre-pass it sits beside: the
-      walk is source order, so an assignment textually before the yield
-      it types is the usual shape."""
-    known = dict(known) if known is not None else {}
-    for n in _walk_own_body(fn.body):
-        if not isinstance(n, AssignStmt):
-            continue
-        if not isinstance(n.target, IdentExpr):
-            continue
-        _nm = n.target.name
-        if _nm in known:
-            continue
-        if isinstance(n.value, IdentExpr) and n.value.name not in known:
-            continue
-        _t = _infer_simple_expr_ctype(n.value, known, self_fields, async_api, closure_api, known_structs, dict_val_types, method_return_types, fn_return_types, self_struct_ctype=self_struct_ctype, module_global_types=module_global_types)
-        if _t is not None:
-            known[_nm] = _t
-    return known
-
-
 def _generator_yield_ctype(fn: FunctionDef, known: dict | None=None, generator_api: dict | None=None, self_fields: dict | None=None, async_api: dict | None=None, closure_api: dict | None=None, known_structs: frozenset | None=None, dict_val_types: dict | None=None, method_return_types: dict | None=None, fn_return_types: dict | None=None, field_elem_types: dict | None=None, local_elem_types: dict | None=None, include_returns: bool=True, self_struct_ctype: str | None=None, generator_method_api: dict | None=None, self_struct_name: str | None=None, module_global_types: dict | None=None, nested_generator_api: dict | None=None, outer_fn_name: str | None=None, home_generator_api: dict | None=None, imported_symbols: dict | None=None, module_alias_names=None) -> str | None:
     """The single scalar C++ type every `yield <value>` / `yield from
     <call>` in fn's own body must agree on (mixed types, a bare `yield` with
@@ -2277,18 +2191,6 @@ def _generator_yield_ctype(fn: FunctionDef, known: dict | None=None, generator_a
                 _vct = generator_api[iterable.func.name].get('value_ctype')
                 if _vct is not None:
                     known[target_name] = _vct
-    # A local bound by a plain assignment in this body (`value =
-    # mo.group(kind)`) carries its RHS type into a later `yield <name>`,
-    # exactly as the emitter declares it -- see
-    # `_overlay_local_assign_types`. Runs AFTER the delegate loop-var
-    # overlay above, whose entries it must not replace.
-    known = _overlay_local_assign_types(
-        fn, known, self_fields, async_api, closure_api,
-        known_structs=known_structs, dict_val_types=dict_val_types,
-        method_return_types=method_return_types,
-        fn_return_types=fn_return_types,
-        self_struct_ctype=self_struct_ctype,
-        module_global_types=module_global_types)
     # `if isinstance(top, tuple): yield top` -- a bare `yield <name>` under an
     # `isinstance(<name>, tuple)` guard yields a TUPLE (a boxed `MojoList *`)
     # whatever the name's inferred type is: Lib/os.py's `walk` pops `top` off a
@@ -3112,8 +3014,12 @@ def _gmi_nested_struct_defs(body, enclosing, out: list, top: bool = False,
             # `elifs` is a list of (condition, body) PAIRS, so the body is an
             # indexed slot read and not another statement list — the same
             # shape `_gmi_collect_self_assigns` walks.
-            for _nce in range(len(_nc.elifs or [])):
-                _gmi_nested_struct_defs(_nc.elifs[_nce][1], enclosing, out, False, params, frame)
+            # `list(...)` copy, not an index off the field: a list field
+            # that a pass re-stored through an untyped word reads back as a
+            # BOXED list, which `list()` unwraps and `elifs[i]` does not.
+            _nc_elifs: list = list(_nc.elifs or [])
+            for _nce in range(len(_nc_elifs)):
+                _gmi_nested_struct_defs(_nc_elifs[_nce][1], enclosing, out, False, params, frame)
             _gmi_nested_struct_defs(_nc.else_body, enclosing, out, False, params, frame)
             continue
         if isinstance(_nc, MatchStmt):

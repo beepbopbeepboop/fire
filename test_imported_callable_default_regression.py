@@ -11,7 +11,7 @@ compile+link keeps its wall budget.
 import sys, subprocess, tempfile, os
 sys.path.insert(0, '.')
 from build_config import find_gcc
-from exec_budget import LINK_TIMEOUT_S, run_captured, wall_run_lines
+from exec_budget import LINK_TIMEOUT_S, run_captured, wall_timeout_lines
 from gimple_codegen import compile_to_gimple
 
 def _compile_and_run(src):
@@ -37,10 +37,12 @@ def test_every_run_is_cpu_bounded():
     that executes in milliseconds was reported as a timeout under the gate's
     load (bugs/hard/GATE_run_wall_budget_still_load_reachable.md). The run goes
     through `exec_budget.run_captured`, bounded by CPU time; the compile+link
-    keeps its wall budget. The AST walk is `exec_budget.wall_run_lines`,
+    keeps its wall budget. The AST walk is `exec_budget.wall_timeout_lines`,
     shared with the other suites' pins, so it cannot drift from the call site.
     """
-    wall = wall_run_lines(__file__)
+    import ast
+    with open(os.path.abspath(__file__)) as f:
+        wall = wall_timeout_lines(ast.parse(f.read()))
     assert not wall, (f'wall-clock timeout= on a run at line(s) {wall}; route '
                       f'the run through run_captured')
     print("PASS test_every_run_is_cpu_bounded")

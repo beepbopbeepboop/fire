@@ -1,9 +1,9 @@
-# Land: should finished branch fix-proof-bug-land-fix-replan-formal-eval-eq-mojo land?
+# Land: should finished branch fix-proof-fix-gate-formal-bracketed-method-field-set land?
 
-**Branch:** `work/fix-proof-bug-land-fix-replan-formal-eval-eq-mojo` (task `fix-proof-bug-land-fix-replan-formal-eval-eq-mojo`; its tip is also saved as `refs/archive/work/fix-proof-bug-land-fix-replan-formal-eval-eq-mojo`, so dropping it loses nothing).
-**Age:** last commit 2026-12-12, first unlanded commit 2026-12-12; 5 commit(s) ahead of master, 13 behind it; task started 2026-12-12 13:30:55
-**Original work:** Branch work/bug-land-fix-replan-formal-eval-eq-mojo (a finished worker branch; original task: Fix the bug in bugs/LAND-fix-replan-formal-eval-eq-mojo-bridge-red-on-head.md at its ROOT CAUSE. Read the 
-**Original claims:** bug:LAND-fix-replan-formal-eval-eq-mojo-bridge-red-on-head
+**Branch:** `work/fix-proof-fix-gate-formal-bracketed-method-field-set` (task `fix-proof-fix-gate-formal-bracketed-method-field-set`; its tip is also saved as `refs/archive/work/fix-proof-fix-gate-formal-bracketed-method-field-set`, so dropping it loses nothing).
+**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 2 commit(s) ahead of master, 41 behind it; task started 2026-12-11 21:59:25
+**Original work:** Branch work/fix-gate-formal-bracketed-method-field-set (a finished worker branch; original task: The full gate (6ecdfabe) is red on master in job `formal-bracketed-method-field-set`. Last working comm
+**Original claims:** gate:formal-bracketed-method-field-set
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-12 14:07:23: conflicts with master (last commit 2026-12-12, first unlanded commit 2026-12-12; 5 commit(s) ahead of master, 13 behind it; task started 2026-12-12 13:30:55)
-  Branch: work/fix-proof-bug-land-fix-replan-formal-eval-eq-mojo
-  Conflicting files: bugs/OPEN_WORK.md
+- 2026-12-11 22:35:07: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 2 commit(s) ahead of master, 41 behind it; task started 2026-12-11 21:59:25)
+  Branch: work/fix-proof-fix-gate-formal-bracketed-method-field-set
+  Conflicting files: runtime/fire_runtime.c, runtime/fire_runtime.h

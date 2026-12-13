@@ -3006,7 +3006,7 @@ def _emit_reflection_dispatch(self, parts):
                 get_lines.append(
                     f'  if (strcmp(attr, "{fname}") == 0{_pget}) return (int64_t)(intptr_t)obj->{safe_f};')
                 set_lines.append(
-                    f'  if (strcmp(attr, "{fname}") == 0) {{ obj->{safe_f} = ({ftype})(intptr_t)val; {_pset}return; }}')
+                    f'  if (strcmp(attr, "{fname}") == 0) {{ obj->{safe_f} = ({ftype})(intptr_t)mojo_unbox_ptr(val); {_pset}return; }}')
                 asdict_lines.append(
                     f'  mojo_dict_set_int(_r, "{fname}", (int64_t)(intptr_t)obj->{safe_f});')
             elif ftype in self.struct_field_types:
@@ -12857,15 +12857,8 @@ def _gmh_reconcile_param_container_kinds(self):
         # the `int64_t` definition / `MojoList *` declaration split this
         # function exists to close. The guard reads the recorded set,
         # never the table value, so it holds after the record passes.
-        _pbn_map: dict = getattr(self, '_param_box_names', None) or {}
-        _mkn_map: dict = getattr(self, '_mixed_kind_params', None) or {}
-        # Membership, then indexing -- never `.get(...)` + truthiness. Both
-        # maps are LOCALS over `getattr(...) or {}`, so their one-arg `.get()`
-        # miss has no single spelling across the two paths (see
-        # `_gmh_resolve_param_containers`), and the `in` test below must not
-        # be handed that miss.
-        _pbns = _pbn_map[_rn] if _rn in _pbn_map else None
-        _mkns = _mkn_map[_rn] if _rn in _mkn_map else None
+        _pbns = (getattr(self, '_param_box_names', None) or {}).get(_rn)
+        _mkns = (getattr(self, '_mixed_kind_params', None) or {}).get(_rn)
         for _rpn in list(_rp.keys()):
             if _pbns and _rpn in _pbns:
                 continue
@@ -12904,17 +12897,8 @@ def _gmh_reconcile_param_container_kinds(self):
         # disproves — the same declaration/definition split this function
         # exists to close. The guard reads the recorded set, never the table
         # value, so it holds for a slot the refiners below retyped.
-        # Membership, not `.get()` + truthiness: both maps are LOCALS over
-        # `getattr(...) or {}` (unlike the typed fields this function reads
-        # elsewhere), so their one-arg `.get()` miss has no single spelling
-        # across the two paths -- a NULL of the inferred value type, or the
-        # shared None box where the value type is unknown (see
-        # `_gmh_resolve_param_containers`). Asking the key's presence is the
-        # one form the `in` test below can trust.
-        _pbns_map: dict = getattr(self, '_param_box_names', None) or {}
-        _mkns_map: dict = getattr(self, '_mixed_kind_params', None) or {}
-        _pbns = _pbns_map[_fn] if _fn in _pbns_map else None
-        _mkns = _mkns_map[_fn] if _fn in _mkns_map else None
+        _pbns = (getattr(self, '_param_box_names', None) or {}).get(_fn)
+        _mkns = (getattr(self, '_mixed_kind_params', None) or {}).get(_fn)
         for _pname in _pmap:
             _ctype = _pmap[_pname]
             if not (gimple_ctypes.TypeLattice.is_set(_ctype) or gimple_ctypes.TypeLattice.is_dict(_ctype) or gimple_ctypes.TypeLattice.is_list(_ctype)):
@@ -13468,18 +13452,9 @@ def _gmh_is_noncontainer_arg(self, a, caller_name, st):
         # takes `over.get(fname_raw)`. Both modules fell out of the compiler's
         # own closure (`# ERROR: compiling imported module`), which is what
         # `bootstrap-stage1-transitive` rejects.
-        _csl: dict = getattr(self, '_confident_scalar_locals', None) or {}
-        _cn: str = _as_str(caller_name)
-        # Membership, then index -- and return from the hit arm, so no local
-        # ever holds the fallback. That matters on the compiled path: a
-        # `_conf = ()` fallback types the local `MojoList *`, and the `in`
-        # below then lowers to `mojo_list_contains_str` against a slot that is
-        # really a SET (`mojo_set_contains` is the correct arm). Reading the
-        # indexed word directly keeps the membership dispatch (`mojo_in_
-        # dispatch_str`, the same lowering the old `.get(..., ())` produced).
-        if _cn in _csl:
-            return _as_str(a.name) in _csl[_cn]
-        return False
+        _conf = (getattr(self, '_confident_scalar_locals', None) or {}).get(
+            _as_str(caller_name), ())
+        return _as_str(a.name) in _conf
     return (gimple_ctypes.TypeLattice.is_c_int(_st) or gimple_ctypes.TypeLattice.is_cpp_bool(_st))
 
 
@@ -14485,94 +14460,6 @@ def _gmh_guarded_ctor(name, decl):
 def _gmh_guarded_stub(name, decl):
     guard = _stub_guard_name(name)
     return f'#ifndef {guard}\n#define {guard}\n' + (decl + '\n#endif')
-
-
-def dual_spell_variadic_decls(code: str) -> str:
-    """Spell every bare-variadic `(...)` declaration/definition for BOTH compilers.
-
-    The generated C must name functions it cannot type: their call sites mix
-    `int64_t` and pointer arguments (measured — a typed prototype rejects one or
-    the other on gcc AND clang), so a variadic parameter list is the only
-    spelling that type-checks, and the two drivers this tree uses disagree
-    about it:
-
-    * gcc (`_OBJ_FLAGS` in `build_stdlib_dylib.py`; every host, link-mode and
-      self-hosted build) accepts `int64_t String (...);` and rejects `()` with
-      "too many arguments to function 'String'; expected 0" at the first call;
-    * clang — the only driver on this host that targets a FOREIGN Darwin arch —
-      rejects `(...)` ("ISO C requires a named parameter before '...'", in
-      every C17-and-earlier `-std` mode) and accepts the unprototyped `()`
-      (a `-Wdeprecated-non-prototype` warning; there is no `-Werror`). That is
-      why `clang_module_flags` pins `-std=gnu17`: under C23 `()` means ZERO
-      parameters, and the calls this pass exists to keep type-checking would
-      fail again.
-
-    So each such line is emitted twice under `#if defined(__clang__)`/`#else`,
-    exactly the guard style the module header already uses (`_MOJO_STUB_*`/
-    `_MOJO_CTOR_*`). The `#else` branch is the text the emitter produced before
-    this pass existed, byte for byte, so every host object and the self-hosted
-    path are unchanged.
-
-    Both shapes are covered, because gcc needs the variadic spelling for both:
-
-    * a DECLARATION `extern int64_t f (...);` (the ctor/util/import/`___new`
-      tables and the renamed-builtin list), and
-    * a weak "unavailable in compiled mode" DEFINITION
-      `__attribute__((weak)) int64_t f (...) {{ ... }}` — clang rejects the
-      variadic parameter list in a definition too, and a `()` definition is
-      callable with any argument list under C17 (the same
-      `-Wdeprecated-non-prototype` warning).
-
-    Runs ONCE over the outermost module's finished text, not at each emission
-    site, because the passes that READ these declarations
-    (`_dedup_variadic_externs`, `_drop_unreferenced_extern_decls`,
-    `_drop_unreferenced_unimpl_stubs`) scan for the one-line `(...)` shape and
-    would see a rewritten block as unrelated declarations. Every row of the
-    tables that feed this text (`_builtin_ctors`, `_util_pairs`, the import
-    externs) gets both spellings from the single table entry, so a new stub row
-    needs no second edit.
-
-    Line-oriented plain string scanning, not `re`: this runs inside the
-    self-hosted compiler's own compiled closure (see `_dedup_guarded_blocks`'s
-    docstring for what the self-hosted regex engine does not support).
-    """
-    if '(...)' not in code:
-        return code
-    out = []
-    for line in code.split('\n'):
-        out.extend(_dual_spell_variadic_line(line))
-    return '\n'.join(out)
-
-
-def _dual_spell_variadic_line(line: str) -> list[str]:
-    """One line of `dual_spell_variadic_decls`: itself, or the 5-line block.
-
-    A `str`-annotated function rather than the loop body inline, for the reason
-    `_text_after_last`'s docstring records: the loop variable over
-    `code.split('\\n')` has no preserved element type on the self-hosted path,
-    so `str.find`/`str.replace` on it directly would lower to the declared-but-
-    unimplemented extern instead of `mojo_str_find`/`mojo_str_replace`. At this
-    boundary the parameter is a `char *`, exactly as `_is_extern_decl(stmt)` is
-    the boundary for the same scan one level up.
-    """
-    i = line.find('(...);')
-    if i >= 0:
-        end = i + len('(...);')
-    else:
-        # A definition: `{ret} {name} (...) {body}` — the exact shape the three
-        # weak-stub emitters produce (emit_calls/emit_stmts/emit_exprs), body
-        # and all on the one line.
-        i = line.find('(...) {')
-        if i < 0:
-            return [line]
-        end = i + len('(...) {')
-    decl = line[:end]
-    rest = line[end:]
-    return ['#if defined(__clang__)',
-            decl.replace('(...)', '()') + rest,
-            '#else',
-            decl + rest,
-            '#endif']
 
 
 def _gmh_sn_def_name(_si, _sn):
@@ -22508,28 +22395,6 @@ def gen_module_impl(self, stmts: list):
                     if _as_str(_sms_old.get('overload_id', '')) != _oid:
                         _sms_keep.append(_sms_old)
                 _sms_list[:] = _sms_keep
-                # `ref[self.<field>]` return accessors (Node.next/prev):
-                # the parser strips the `ref[...]` prefix from
-                # `return_type`/`ret_ann` (only `return_origin` survives,
-                # holding just "self"), so the referenced field is only
-                # recoverable from the body: a ref-returning method whose
-                # single top-level return is `return self.<field>`.
-                # Recorded here so an assignment through the accessor
-                # (`addr[].next() = x`, emit_stmts' CallExpr-target arm)
-                # can find the field the store belongs to.
-                _ref_field = ''
-                if _as_str(getattr(m, 'return_origin', '') or ''):
-                    _ret_count = 0
-                    for _rst in (m.body or []):
-                        if isinstance(_rst, ReturnStmt):
-                            _ret_count += 1
-                            _rv = _rst.value
-                            if (isinstance(_rv, MemberExpr)
-                                    and isinstance(_rv.obj, IdentExpr)
-                                    and _as_str(_rv.obj.name) == 'self'):
-                                _ref_field = _as_str(_rv.member)
-                    if _ret_count != 1:
-                        _ref_field = ''
                 _sms_list.append({
                     'overload_id': _oid,
                     'param_names': _rp_names,
@@ -22539,7 +22404,6 @@ def gen_module_impl(self, stmts: list):
                     'max_arity': max_arity,
                     'ret_type': _ret_type,
                     'ret_ann': m.return_type,
-                    'ref_field': _ref_field,
                     'self_owned': _pconv.get('self') == 'owned',
                     'has_varargs': _star_idx >= 0,
                     'pre_star_count': _star_idx if _star_idx >= 0 else None,
@@ -23537,24 +23401,14 @@ def gen_module_impl(self, stmts: list):
             # it: a call on the INTERMEDIATE result of an `or` has no static
             # type on the self-hosted path, the same trap the three sibling
             # `_record_*` blocks in this pass document.
-            _vts: dict = getattr(self, '_inferred_var_types', None) or {}
-            _cn: str = _as_str(caller_name)
-            _t = None
-            # Membership, then indexing -- neither table below is a typed
-            # FIELD, so a one-arg `.get()` miss has no single representation
-            # across the two paths (a NULL of the inferred value type, or the
-            # shared None box where the value type is unknown; an `is not
-            # None` test answers True for the box and the following `.get`
-            # then runs ON it). See `_gmh_resolve_param_containers`.
-            if _cn in _vts:
-                _own: dict = _as_dict(_vts[_cn])
-                if _n in _own:
-                    _t = _own[_n]
+            _vts = getattr(self, '_inferred_var_types', None) or {}
+            _own = _vts.get(_as_str(caller_name))
+            _t = _own.get(_n) if _own is not None else None
             if _t is not None:
                 # `_gmi_as_str` BEFORE the membership test, and that ordering is
-                # load-bearing rather than tidy. A subscript of an untyped
-                # table (like the `.get(...)` it replaces) lowers to an
-                # `int64_t` box, and `box in <tuple of str>` then lowers to
+                # load-bearing rather than tidy. A `.get(...)` chain lowers to
+                # `mojo_dict_get_int`, so the value's static type here is the
+                # `int64_t` box -- and `box in <tuple of str>` then lowers to
                 # `mojo_list_contains_int`, which compares the boxed POINTER
                 # numerically and answers "no" for every real container ctype.
                 # Verified in the generated C of this very function, for both
@@ -23566,19 +23420,9 @@ def gen_module_impl(self, stmts: list):
                 _ts = _gmi_as_str(_t)
                 if _ts in _PARAM_CONTAINER_CTYPES:
                     return _ts
-            _fwd: dict = {}
-            if _cn in self._param_container_types:
-                _fwd = _as_dict(self._param_container_types[_cn])
-            # Membership, not `.get()` + truthiness: `_fwd` is a local whose
-            # value type this compile does not record, so a `.get` miss has no
-            # single spelling across the two paths (see the note above). The
-            # truthiness test itself is kept: the `''` disagreement marker is
-            # stored in this table, and it must keep answering None (an empty
-            # ctype is not evidence) exactly as the `.get` form did.
-            if _n in _fwd:
-                _fwd_ct = _gmi_as_str(_fwd[_n])
-                if _fwd_ct:
-                    return _fwd_ct
+            _fwd = self._param_container_types.get(_as_str(caller_name), {})
+            if _fwd.get(_n):
+                return _gmi_as_str(_fwd[_n])
             return None
         return None
 
@@ -24102,10 +23946,9 @@ def gen_module_impl(self, stmts: list):
                         callee = member_name
             if callee is None:
                 continue
-            # Membership, not `.get()`: see the note at the contract loop below.
-            if callee not in _free_params:
+            pnames = _free_params.get(callee)
+            if not pnames:
                 continue
-            pnames = _free_params[callee]
             # A `*` spread of statically-known slots enters the walk as its
             # SLOTS, one per parameter they land on (see `_spread_slot_nodes`);
             # a plain argument is its own single slot. An unresolvable spread
@@ -24541,21 +24384,9 @@ def gen_module_impl(self, stmts: list):
                 if not isinstance(call.func, IdentExpr):
                     continue
                 callee = _as_str(call.func.name)
-                # Membership, not `.get()` + truthiness. `_free_params` is a
-                # local dict of parameter-name LISTS, and the two paths need
-                # not spell a one-arg `.get()` miss the same way: with the
-                # value type inferred it lowers to `mojo_dict_get_int` and a
-                # miss is a NULL pointer, and with it unknown the same miss
-                # is the shared None box. `if not pnames` then asks two
-                # different questions (a list length, a word's truthiness).
-                # Membership asks the dict one question, whose answer is the
-                # same on both paths, and the index is only taken on a hit.
-                # A callee that is not a program function -- `print`,
-                # `range`, `len` -- simply has no parameter list here, so
-                # skipping it is the contract's own answer, not a guess.
-                if callee not in _free_params:
+                pnames = _free_params.get(callee)
+                if not pnames:
                     continue
-                pnames = _free_params[callee]
                 for i, a in enumerate(call.args):
                     if i >= len(pnames):
                         break
@@ -24654,10 +24485,9 @@ def gen_module_impl(self, stmts: list):
                 if not isinstance(_fk_call.func, IdentExpr):
                     continue
                 _fk_callee = _as_str(_fk_call.func.name)
-                # Membership, not `.get()`: see the note at the contract loop.
-                if _fk_callee not in _free_params:
+                _fk_pnames = _free_params.get(_fk_callee)
+                if not _fk_pnames:
                     continue
-                _fk_pnames = _free_params[_fk_callee]
                 _fk_args = _fk_call.args or []
                 # Arity must equal the declared param count, or positional
                 # alignment is not trustworthy (an optional, a defaulted param, a
@@ -24675,12 +24505,8 @@ def gen_module_impl(self, stmts: list):
                     if not isinstance(_fk_a, gimple_ctypes.IdentExpr):
                         continue
                     _fk_an = _as_str(_fk_a.name)
-                    _fk_caller_name = _as_str(_fk_caller)
-                    # Membership, not `.get()`: see the note at the contract loop.
-                    if _fk_caller_name not in _free_params:
-                        continue
-                    _fk_caller_pnames = _free_params[_fk_caller_name]
-                    if _fk_an not in _fk_caller_pnames:
+                    _fk_caller_pnames = _free_params.get(_as_str(_fk_caller))
+                    if not _fk_caller_pnames or _fk_an not in _fk_caller_pnames:
                         continue
                     _fk_pn = _as_str(_fk_pnames[_fk_i])
                     # An ANNOTATED parameter is left alone: `_param_ctype` gives
@@ -26243,10 +26069,9 @@ def gen_module_impl(self, stmts: list):
                 if not isinstance(_call.func, IdentExpr):
                     continue
                 _callee = _call.func.name
-                # Membership, not `.get()`: see the note at the contract loop.
-                if _callee not in _free_params:
+                _pnames = _free_params.get(_callee)
+                if not _pnames:
                     continue
-                _pnames = _free_params[_callee]
                 for _i, _a in enumerate(_call.args):
                     if _i >= len(_pnames):
                         break

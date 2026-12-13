@@ -395,27 +395,12 @@ def _callsite_container_ctype(gen, func_name, pname):
     `param_binding_ctype` (the reconcile pass). Unanimity is the contract's
     job, not this function's: disagreeing call sites are recorded as `''`,
     which is not a container kind and so answers `None` here.
-
-    Membership, then indexing -- never `.get(...)` and a `None` test. `_pct`
-    is a LOCAL built by `getattr(...) or {}`, so the compile has no recorded
-    value type for it, and the two paths do not agree on what a one-arg
-    `.get()` miss IS: an inferred container domain misses to that type's
-    absent value (a NULL `MojoList *`), an unknown domain misses to the
-    shared None box. `_xcf is None` then answers False for the box and the
-    next statement calls `.get` ON the box. "Is the key present, then index"
-    is the one spelling whose answer is the same on both paths -- the rule
-    `_inferred_param_entry` above and `_gmh_resolve_param_containers` in
-    module_gen already follow.
     """
-    _pct: dict = getattr(gen, '_param_container_types', None) or {}
-    _fn_key: str = _as_str(func_name)
-    if _fn_key not in _pct:
+    _pct = getattr(gen, '_param_container_types', None) or {}
+    _xcf = _pct.get(func_name)
+    if _xcf is None:
         return None
-    _xcf: dict = _as_dict(_pct[_fn_key])
-    _p_key: str = _as_str(pname)
-    if _p_key not in _xcf:
-        return None
-    _xc = _xcf[_p_key]
+    _xc = _xcf.get(pname)
     if (gimple_ctypes.TypeLattice.is_set(_xc) or gimple_ctypes.TypeLattice.is_dict(_xc) or gimple_ctypes.TypeLattice.is_list(_xc)):
         return _xc
     return None

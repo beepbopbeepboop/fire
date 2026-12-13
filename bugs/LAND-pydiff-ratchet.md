@@ -1,9 +1,9 @@
-# Land: should finished branch fix-proof-fix-replan-formal-eval-eq-mojo-bridge-red-on-head land?
+# Land: should finished branch fix-gate-pydiff-ratchet land?
 
-**Branch:** `work/fix-proof-fix-replan-formal-eval-eq-mojo-bridge-red-on-head` (task `fix-proof-fix-replan-formal-eval-eq-mojo-bridge-red-on-head`; its tip is also saved as `refs/archive/work/fix-proof-fix-replan-formal-eval-eq-mojo-bridge-red-on-head`, so dropping it loses nothing).
-**Age:** last commit 2026-12-12, first unlanded commit 2026-12-12; 3 commit(s) ahead of master, 23 behind it; task started 2026-12-12 12:01:47
-**Original work:** Branch work/fix-replan-formal-eval-eq-mojo-bridge-red-on-head-p (a finished worker branch; original task: You REPLAN a bug doc. You do NOT fix the bug.) deletes the bug doc(s) bugs/mid/FORMAL_eval_eq_
-**Original claims:** bug:FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3-part1
+**Branch:** `work/fix-gate-pydiff-ratchet` (task `fix-gate-pydiff-ratchet`; its tip is also saved as `refs/archive/work/fix-gate-pydiff-ratchet`, so dropping it loses nothing).
+**Age:** last commit 2026-12-10, first unlanded commit 2026-12-10; 1 commit(s) ahead of master, 1837 behind it; task started 2026-12-10 04:18:51
+**Original work:** The full gate (6dbfea49) is red on master in job `pydiff-ratchet`. Last working commit: 78332f15ea. First not working: 6dbfea49f4. Read the failing output in /Users/mrs/net/chatgpt/claude/work-verify/
+**Original claims:** gate:pydiff-ratchet
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,5 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-12 12:35:05: conflicts with master (last commit 2026-12-12, first unlanded commit 2026-12-12; 3 commit(s) ahead of master, 23 behind it; task started 2026-12-12 12:01:47)
-  Branch: work/fix-proof-fix-replan-formal-eval-eq-mojo-bridge-red-on-head
-  Conflicting files: bugs/OPEN_WORK.md
+- 2026-12-12 00:08:25: worker says nothing, not DONE, and no bug doc is left to continue it on (last commit 2026-12-10, first unlanded commit 2026-12-10; 1 commit(s) ahead of master, 1837 behind it; task started 2026-12-10 04:18:51)
+  Branch: work/fix-gate-pydiff-ratchet

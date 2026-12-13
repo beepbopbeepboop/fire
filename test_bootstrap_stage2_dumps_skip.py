@@ -60,23 +60,12 @@ EDGE_CASES_DOC = 'bugs/gate-bootstrap-stage2-dumps:bootstrap_test_edge_cases.moj
 # gate-ledger doc whose defects master fixed in 92a4f6560/314030a12 (docs
 # deleted as fixed in 970fa2acd); c274bbb3e DROPped the branch itself.
 VALIDATE_DOC = 'bugs/gate-bootstrap-stage2-dumps:bootstrap-validate.mojo.md'
-# FIRE_MAIN_DOC (2026-12-12): the rescue of
-# work/fix-proof-fix-gate-bootstrap-stage2-dumps-fire-main-py carries one
-# commit, and it is only this doc's deletion — the doc was filed by the same
-# c0182fd3 cascade and this tree's master lineage never took it, so the
-# branch had nothing to add and the commit rebased away as a no-op. The item
-# is the same shape as the four above, and its input is sound: the pin the
-# gate runs (`test_bootstrap_stage2_dumps_t_print.py`) executes the reference
-# dump for it — four non-empty artifacts, `_gimple_main` and `mojo_get_argv`
-# in the `.ci` — so a per-item doc for it is never a red.
-FIRE_MAIN_DOC = 'bugs/gate-bootstrap-stage2-dumps:fire_main.py.md'
 
 DELETED_DOCS = [
     'bugs/gate-bootstrap-stage2-dumps:bootstrap_test_expressions.mojo.md',
     CLASSES_DOC,
     EDGE_CASES_DOC,
     VALIDATE_DOC,
-    FIRE_MAIN_DOC,
 ]
 
 # A land doc is a question ("should this branch land?"); answering DROP deletes
@@ -179,14 +168,9 @@ class TestBootstrapStage2DumpsSkip(unittest.TestCase):
         # `bootstrap_test_edge_cases.mojo` the one it landed for;
         # `bootstrap-validate.mojo` the one pinned here (its own source-list
         # defect is pinned by test_bootstrap_validate_source_list_regress.py).
-        # `t_print.mojo` and `fire_main.py` are the registered gate pin's
-        # (`test_bootstrap_stage2_dumps_t_print.py`); both are one file of the
-        # fanout and neither may drop out of the corpus.
         for item in ('bootstrap_test_classes.mojo',
                      'bootstrap_test_edge_cases.mojo',
-                     'bootstrap-validate.mojo',
-                     't_print.mojo',
-                     'fire_main.py'):
+                     'bootstrap-validate.mojo'):
             self.assertIn(item, items, '%s must be one of the fanout items' % item)
 
     def test_the_cleared_item_docs_stay_deleted(self):
