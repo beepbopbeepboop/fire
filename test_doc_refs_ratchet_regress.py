@@ -424,28 +424,6 @@ def test_gate_doc_refs_c57b6813_gains_are_retargeted():
         'plain list-subscript pin is in test_formal_receiver_position.py ' \
         'and the receiver doc it named was already deleted on master) ' \
         '-- a resurrection needs its own decision commit'
-||||||| b9bd9d3c7
-    macho_deleted = 'FORMAL_macho_load_routines_64_cmd_size'
-    with open(os.path.join(HERE, 'bugs',
-                           'LAND-formal-macho-load-routines-64-cmd-si.md'),
-              encoding='utf-8') as f:
-        macho_text = f.read()
-    assert macho_deleted + '.md' not in macho_text, \
-        'the mach-O LAND doc cites the deleted load-routines doc again'
-    assert 'bugs/' + macho_deleted not in macho_text, \
-        'the mach-O LAND doc cites the deleted load-routines doc by path again'
-    assert '498a18992' in macho_text, \
-        'the mach-O LAND doc no longer names the LC_ROUTINES_64 fix commit'
-    receiver_deleted = 'FORMAL_receiver_position'
-    with open(os.path.join(HERE, 'bugs',
-                           'LAND-formal-receiver-position.md'),
-              encoding='utf-8') as f:
-        receiver_text = f.read()
-    assert receiver_deleted + '.md' not in receiver_text, \
-        'the receiver LAND doc cites the deleted receiver-position doc again'
-    assert 'bugs/' + receiver_deleted not in receiver_text, \
-        'the receiver LAND doc cites the deleted doc by path again'
-    assert 'instead of the element' in receiver_text, \
         'the receiver LAND doc no longer names the bug by its symptom'
 
 
