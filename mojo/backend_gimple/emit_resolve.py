@@ -3322,9 +3322,9 @@ def _literal_as(ctype: str, text: str) -> str:
     is an `int`, and GIMPLE wants the two sides to have one type."""
     if not text.lstrip('-').isdigit():
         return text
-    if ctype == 'int64_t':
+    if gimple_ctypes.TypeLattice.is_word(ctype):
         return text + 'LL'
-    if ctype == 'uint64_t':
+    if gimple_ctypes.TypeLattice.is_uword(ctype):
         return text + 'ULL'
     return text
 
@@ -6847,7 +6847,7 @@ def _coerce_span_args(gen, params, arg_pairs, span_proofs=None,
                 # Mode for the runtime pack/unpack pair: 2 when the word
                 # slot holds the double representation of a float element,
                 # 1 for a signed integer (sign-extend back), else 0.
-                _mode = (2 if _elem_ct == 'float'
+                _mode = (2 if gimple_ctypes.TypeLattice.is_c_float(_elem_ct)
                          else 1 if _elem_ct in _SUBWORD_ELEM_SIGNED else 0)
                 _bytes = gen._binop('int64_t', _len, '*', str(_esz))
                 _buf = gen._new_temp('void *')

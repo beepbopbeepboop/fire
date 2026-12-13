@@ -2012,9 +2012,9 @@ def _builtin_word_value(name: str) -> str:
     `mojo_make_float` a `char *`)."""
     if name == 'len':
         return 'mojo_len_word'
-    if name == 'float':
+    if gimple_ctypes.TypeLattice.is_c_float(name):
         return 'mojo_float_w'
-    if name == 'bool':
+    if gimple_ctypes.TypeLattice.is_cpp_bool(name):
         return 'mojo_bool_w'
     if name == 'list':
         return 'mojo_list_w'

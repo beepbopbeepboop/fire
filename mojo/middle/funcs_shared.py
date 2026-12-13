@@ -1028,7 +1028,7 @@ def _solver_field_class_same_home(sol, cname: str, solver: str) -> bool:
     nothing. Runtime containers and `char *` have no such symbols and always adopt; a class pointer
     adopts only when the class is defined in the same file as the class that owns the field."""
     base = solver[:-1].strip()
-    if base == 'char' or base.startswith('Mojo'):
+    if gimple_ctypes.TypeLattice.is_char(base) or base.startswith('Mojo'):
         return True
     classes = sol.prog.classes
     if base not in classes or cname not in classes:
@@ -1083,7 +1083,7 @@ def _solver_local_class_ok(gen, solver: str) -> bool:
     if not gimple_ctypes.TypeLattice.ends_in_star(solver):
         return False
     base = solver[:-1].strip()
-    if base == 'char' or base.startswith('Mojo'):
+    if gimple_ctypes.TypeLattice.is_char(base) or base.startswith('Mojo'):
         return True
     return base in getattr(gen, '_local_struct_names', ())
 
@@ -1681,7 +1681,7 @@ def record_annotated_tuple_slots(gen, key: str, ann) -> None:
     `_return_slot_types` so the body-derived record, which every tuple
     unpack already reads, keeps meaning exactly what it meant."""
     a = _as_str(ann).strip() if ann is not None else ''
-    if a == 'int':
+    if gimple_ctypes.TypeLattice.is_c_int(a):
         gen._return_ann_int_keys.add(key)
     slots = _annotated_tuple_slot_types(gen, a)
     if slots is not None:
@@ -2334,6 +2334,9 @@ def dataclass_def(gen, struct_name: str):
     return None
 
 
+# Scalar annotation words that mark a field as a box.
+_SCALAR_ANN_WORDS = frozenset(('int', 'bool', 'float', 'object', 'Any', 'Int', 'Bool'))
+
 def dataclass_none_kind(gen, struct_name: str, field: str) -> str:
     """How the dataclass field `field` with the default `None` holds it, from the class source
     alone, so that every unit that reads the field answers the same:
@@ -2359,7 +2362,7 @@ def dataclass_none_kind(gen, struct_name: str, field: str) -> str:
             if isinstance(_f, AssignStmt) and isinstance(_f.target, IdentExpr) \
                     and _as_str(_f.target.name) == field:
                 for _w in re.split(r'[^A-Za-z0-9_]+', _as_str(_f.type_ann or '')):
-                    if _w in ('int', 'bool', 'float', 'object', 'Any', 'Int', 'Bool'):
+                    if _w in _SCALAR_ANN_WORDS:
                         return 'box'
         return 'null'
     return ''
@@ -2367,7 +2370,7 @@ def dataclass_none_kind(gen, struct_name: str, field: str) -> str:
 
 def _is_none_value(node) -> bool:
     return isinstance(node, NoneLiteral) or (
-        isinstance(node, IdentExpr) and _as_str(node.name) == 'None')
+        isinstance(node, IdentExpr) and gimple_ctypes.TypeLattice.is_none_type(_as_str(node.name)))
 
 
 def dataclass_default_text(gen, struct_name: str, field: str, value) -> str:
@@ -2403,7 +2406,7 @@ def _is_constant_expr(node) -> bool:
     if isinstance(node, StringLiteral):
         return not is_fstring_literal(node)
     if isinstance(node, IdentExpr):
-        return _as_str(node.name) == 'None'
+        return gimple_ctypes.TypeLattice.is_none_type(_as_str(node.name))
     if isinstance(node, UnaryOp):
         return _as_str(node.op) in ('-', '+', '~', 'not') and _is_constant_expr(node.operand)
     if isinstance(node, BinaryOp):
@@ -4071,7 +4074,7 @@ def _upgrade_home_struct_params(gen, module: str, params, pts: list) -> list:
         # `EmitFrame *`, and an extern that says `void *` is a hard gcc `conflicting types`
         # in a whole-program unit.
         _slot = _as_str(out[_i])
-        if ((gimple_ctypes.TypeLattice.is_word(_slot) or _slot == 'void *')
+        if ((gimple_ctypes.TypeLattice.is_word(_slot) or gimple_ctypes.TypeLattice.is_voidp(_slot))
                 and isinstance(_pt, str)):
             _base = _pt.split('[', 1)[0].strip()
             if _base in structs:
