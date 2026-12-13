@@ -16595,12 +16595,27 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             into byte `if`-chains hides the stack spill from
             `mem_read_after_write_u64`, and the `(sp - 16) + 8` wrap then
             leaves its disjointness side condition for `omega`, which the
-            `disch` discharger carries.  `facts` are the carried `hv_k` whose
-            register this block's run reads (`_emit_nested_body`'s
-            `_guard_facts`): the dead flag is a fact about the PATH, so the
-            goal is rewritten with them and the remaining `if`s split -- over
-            exactly those facts, so the split count is bounded by the block,
-            not by the number of carried facts in the chain."""
+            `disch` discharger carries.  `facts` (the nested walk's guard
+            arms only) are `(k, register, bound)` triples for the carried
+            `hv_k` the flag DOES depend on: every register named by this
+            block or by an earlier block on the walked guard path, because
+            the running sum is spilled and reloaded through those blocks
+            (`_path_guard_facts`).  The dead flag is a fact about the PATH:
+            it is a bound on the carried values (`hv_k : st.xR = if … then
+            vT else vF`, each `≤ max vT vF`), so each fact is restated as
+            its own bound lemma `hb_k` and the flag is unfolded to
+            bitvector form and closed with `bv_decide` over those bounds.
+            No case split: splitting on K facts is 2^K leaves whose proof
+            terms the kernel will not check (`bigbody`, K = 6), while the
+            bounds are K independent two-case facts.  The bound is spelled
+            as a numeral (`≤ 1`), not `UInt64.ofNat 1`: `bv_decide`
+            abstracts the numeral inside `UInt64.ofNat` as an opaque
+            variable and the bound stops constraining anything (measured).
+            A single-fact guard
+            keeps the split as a fallback behind the same deciders; with
+            one fact it is two leaves.  `facts=()` callers (the DFS /
+            terminal dead FALL arms) keep the bare `native_decide` closer,
+            byte-identical to before."""
             def_names = run_info[bi][4]
             prop = f"¬ ({condtxt})" if dead_taken else condtxt
             A(f"{IND}have hguard_{bi} : {prop} := by")
@@ -16613,24 +16628,17 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
               f"[mem_read_after_write_u64, mem_read_after_write_u64_ne, "
               f"mem_read_two_writes_same]")
             if facts:
-                A(f"{IND}  try simp only [{', '.join(f'hv_{k}' for k in facts)}]")
-                # After the split, a mem-address side condition is over the
-                # opaque entry `sp`: `omega` alone cannot discharge
-                # `(st.sp - 16).toNat + 8 ≤ (st.sp - 8).toNat` (it treats
-                # each `toNat` as an atom), so the discharger normalizes
-                # the address arithmetic first (`UInt64.toNat_sub` --
-                # already-normalized `% 2^64` addresses make that rewrite
-                # fail, hence `try`) and lets `omega` finish.  `simp only`
-                # (not full `simp`): the full simp set does not fire the
-                # read-after-write lemmas here at all (measured on
-                # `bigbody`'s cont_6 guards).
-                A(f"{IND}  all_goals first | done | native_decide | "
-                  f"((repeat' split) <;> (try simp (disch := (try simp "
-                  f"only [UInt64.toNat_sub, UInt64.toNat_ofNat]; omega)) "
-                  f"only [mem_read_after_write_u64, "
-                  f"mem_read_after_write_u64_ne, "
-                  f"mem_read_two_writes_same]) <;> "
-                  f"first | done | decide | bv_decide)")
+                for k, reg, bound in facts:
+                    A(f"{IND}  have hb_{k} : (st).x{reg} ≤ {bound} := by")
+                    A(f"{IND}    rw [hv_{k}]; split <;> simp")
+                _closer = (f"{IND}  all_goals first | done | native_decide | "
+                           f"(try simp only [arm64_adds_flags, "
+                           f"arm64_subs_flags, arm64_matches_condition]; "
+                           f"bv_decide)")
+                if len(facts) == 1:
+                    _closer += (f" | ((repeat' split) <;> first | done | "
+                                f"decide | bv_decide)")
+                A(_closer)
             else:
                 A(f"{IND}  all_goals native_decide")
             if dead_taken:
@@ -16818,38 +16826,40 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         def _hv_binder(k):
             return f"hv_{k} : {_hv_stmt(k, 'st')}"
 
-        def _guard_facts(bi, hsids=()):
-            """The carried `hv_k` (1-indexed) whose register the flag this
-            guard tests was computed from.  Every register field of every
-            word of the guard block AND of the blocks already visited on
-            the walk into it (`hsids`) is taken, so this over-approximates
-            the read set: an extra fact costs one more `simp only` rewrite
-            and one more split, a missing one is an unproved goal.  The
-            chain blocks matter, not just the guard's own: the flag is set
-            by an earlier block's run (on `bigbody`, block 20's `adds`
-            leaves the nzcv block 24's cbz tests, over operands carried
-            from merges 1 and 2), and taking only the guard block's own
-            words cited `hv_3` alone there, leaving
-            `¬arm64_adds_flags (st.x20 + st.x21) (if …) …` unproved --
-            `native_decide`'s spurious counterexample on the residual.
-            Registers the flag reads only through the stack (spilled by an
-            earlier block) are NOT found here; the path-wide variant
-            closes more guards but its split count is 2^K, which the
-            kernel cannot check at K = 6 (`bigbody`)."""
+        def _guard_facts(bi):
+            """The carried `hv_k` (1-indexed) whose register block `bi`'s own
+            instructions name.  Every register field of every word is taken,
+            so this over-approximates the read set: an extra fact costs one
+            more bound lemma, a missing one is an unproved goal.  Registers
+            the flag reads only through the stack (spilled by an earlier
+            block) are NOT found here; `_path_guard_facts` widens the set
+            along the walked guard path."""
             named = set()
-            chain = [bi]
-            for h in hsids:
-                if h.startswith("hsid_") and h[len("hsid_"):].isdigit():
-                    chain.append(int(h[len("hsid_"):]))
-            for b in chain:
-                if not 0 <= b < len(blocks):
-                    continue
-                for pc in blocks[b]["instrs"]:
-                    w = words.get(pc)
-                    if w is not None:
-                        named |= {w & 0x1f, (w >> 5) & 0x1f,
-                                  (w >> 16) & 0x1f}
+            for pc in blocks[bi]["instrs"]:
+                w = words.get(pc)
+                if w is not None:
+                    named |= {w & 0x1f, (w >> 5) & 0x1f, (w >> 16) & 0x1f}
             return [k for k in range(1, K + 1) if Rs[k - 1] in named]
+
+        def _path_guard_facts(gi):
+            """The `(k, register, bound)` triples guard `gi`'s dead arm
+            closes over: every carried fact named by guard `gi`'s own block
+            or by any block walked before it on the guard chain (the earlier
+            guards and their fall chains).  The flag's operands are the
+            running sum reloaded from the stack, so they are built from the
+            carried values those earlier blocks read -- `bigbody`'s guard
+            36 reads `hv_1..hv_6` though its own instructions name only
+            `x25`.  `bound` is `max vT vF`, the largest value `hv_k`'s
+            `if` can take; `_emit_dead_arm` restates each as `hb_k` and
+            closes over the bounds, so the set may be the whole path
+            without a 2^K split."""
+            ks = set()
+            for j in range(gi + 1):
+                ks.update(_guard_facts(guards[j]["G"]))
+                if j < gi:
+                    for bi in guards[j]["fp"]:
+                        ks.update(_guard_facts(bi))
+            return [(k, Rs[k - 1], max(Vs[k - 1])) for k in sorted(ks)]
 
         def _emit_chain(chain, E, fuel_M, IND, hsids, defs):
             """One arm chain's steps + the continuation hypotheses an arm
@@ -16930,7 +16940,22 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             """The ONE terminal value flow: unfold the guard fold and the
             ret projection over `st`, rewrite with the carried
             branch-selected values, then decide the model's nested ifs case
-            by case -- the `eval_eq_mojo` bridge's shape."""
+            by case -- the `eval_eq_mojo` bridge's shape.
+
+            `_VSP` is NOT in the first simp set: its `u64_sub_sub` /
+            `u64_sub_add` folds rewrite each block boundary's `sp`
+            arithmetic into a different syntactic address form
+            (`sp - (0 + 16)`, `sp - (0 + 16 - 8)`, ...), so the reads the
+            ret epilogue makes no longer match the writes the guard blocks
+            made and the memory peel below cannot fire at all -- measured
+            on `bigbody` (five guard blocks; `seq2`'s single guard happens
+            not to diverge): 64 unsolved `mem_read_u64` goals, one per
+            terminal case.  The peel runs first, on the address forms the
+            block definitions write (the dead guard arms' shape, discharger
+            included: `decide` alone cannot prove the `(sp-16)+8` wrap),
+            and `_VSP` is applied after it, where its value-flow lemmas
+            (cset/fdiv bridges, slot read-through) still reach whatever
+            goal remains."""
             A(f"{IND}-- terminal value flow: the guard fold over `st`, the "
               f"carried branch-selected values, the model's nested ifs")
             A(f"{IND}have h8 : (8 : UInt64) = UInt64.ofNat 8 := rfl")
@@ -16939,34 +16964,16 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                           + (go_lemmas or [])
                           + [f"hv_{k}" for k in range(1, K + 1)])
             A(f"{IND}simp +decide only [h8, mojo, {name}_go, "
-              f"{', '.join(simp_names)}, {_VSP}]")
-            # The terminal's mem reads are over the opaque entry `sp`:
-            # their read-after-write side conditions are byte-range
-            # disequalities between `(st.sp - 16).toNat`-shaped addresses,
-            # which neither `decide` nor plain `omega` discharges (omega
-            # treats each `toNat` as an atom).  The discharger normalizes
-            # the address arithmetic first (`UInt64.toNat_sub` -- already
-            # `% 2^64`-normalized addresses make that rewrite fail, hence
-            # `try`) and lets `omega` finish; `simp only` (not full
-            # `simp`, which does not fire the read-after-write lemmas
-            # here at all -- measured on `bigbody`'s cont_K terminal,
-            # whose last case was left as a 5 MB `mem_read_u64 … = 0`).
-            _memsimp = ("simp (disch := (try simp only [UInt64.toNat_sub, "
-                        "UInt64.toNat_ofNat]; omega)) only "
-                        "[mem_read_after_write_u64, "
-                        "mem_read_after_write_u64_ne, "
-                        "mem_read_two_writes_same]")
-            A(f"{IND}all_goals try {_memsimp}")
+              f"{', '.join(simp_names)}]")
+            A(f"{IND}all_goals try simp (disch := first | decide | omega) "
+              f"[mem_read_after_write_u64, "
+              f"mem_read_after_write_u64_ne, mem_read_two_writes_same]")
             A(f"{IND}all_goals try rfl")
+            A(f"{IND}try simp only [{_VSP}]")
             _bcs = " <;> ".join(
                 f"by_cases hc_s{k} : {_src_of(Cs[k - 1])}"
                 for k in range(1, K + 1))
-            # The final mem pass collapses the last case's read chain to a
-            # closed arithmetic goal (`0 + 1 = 1` on `bigbody`), which
-            # `decide` closes; cases the `simp +decide [*]` already closed
-            # leave no goal for either append.
-            A(f"{IND}{_bcs} <;> simp +decide [*] <;> try {_memsimp} "
-              f"<;> decide")
+            A(f"{IND}{_bcs} <;> simp +decide [*]")
 
         def _trap_chain(chain, E, fuel_n, IND):
             """The guard's taken arm: the chain to the trap `BL`, then the
@@ -17002,7 +17009,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             A(f"{IND}·")
             if g["dead_taken"]:
                 _emit_dead_arm(G, condtxt, BIND, hsids2, defs2,
-                               dead_taken=True, facts=_guard_facts(G, hsids2))
+                               dead_taken=True, facts=_path_guard_facts(k))
             else:
                 E_T, f_T = _edge(G, s_G, taken, f_G, cbz_pc, BIND, True)
                 _trap_chain(g["tp"], E_T, f_T, BIND)
