@@ -179,3 +179,144 @@ kept), not just the last scratch.
 `python3 tools/memslot.py --gb 8 --label gate-off-doc -- python3 -m unittest test_gates_off_entries_name_a_doc.py -v`
 passes, proving every `tools/gates.json` OFF entry names an existing doc and
 worker (so the recover-land entry is owned by a live doc, not a deleted path).
+
+## PARKED 2026-12-13 (owner directive; cold-resume state)
+
+Worker `a20bu-gate-recover-land-rema` (claim registered via tools/control.py,
+24h, NOT released at park), worktree
+`work/a20bu-gate-recover-land-rema`, branch
+`work/a20bu-gate-recover-land-rema`, cut at `bdc029cd8`. This doc was moved
+`bugs/hard/` -> `bugs/xhard/` by the park directive; `tools/gates.json` still
+names the old `bugs/hard/...` path (park directive forbade touching it): on
+resume/landing, retarget that `doc` pointer (or restore the path) in the same
+commit that discharges the OFF entry -- `test_gates_off_entries_name_a_doc.py`
+fails while the pointer dangles, by design.
+
+Commits by this worker on this branch: `57470e80b` (the checkpoint below,
+7 files) and the commit carrying this section. Nothing else; tree was clean
+at park (three scratch repro scripts were deleted, not committed).
+
+Master moved meanwhile: sibling bu2 (`a20bu2-gate-red-recover-land`) landed
+via stack-10 (`f948483b9`, `8e4b7f46a`), and `bootstrap-stage1-transitive`
+was re-enabled on master (`b921fa738`, `887340946`); master HEAD was
+`ab3295591` at park. FIRST resume step: merge/rebase current master, then
+re-read `tools/gates.json` and `test_gates_bootstrap_jobs_not_off.py` on the
+new base before any disposition edit -- the OFF landscape may have shifted.
+
+### What landed in 57470e80b
+
+Remainder at branch point: `tools/gates.json` OFF `^(mojoc|selfhost)$` owned
+by this doc. Both jobs were red on `bdc029cd8`, for two distinct defects,
+both now fixed:
+
+1. **`mojoc` -- `_SELFHOST_SIGS` arity drift.** `0380f37fa` (2026-12-12)
+   added `gcc_extra_flags` as `jit_compile_and_execute`'s 7th parameter in
+   `fire.py:1283` without updating the hand-written row in
+   `gimple_codegen.py` (`_SELFHOST_SIGS`, was 6 params). Whole-closure
+   compile died at gcc: `conflicting types for 'jit_compile_and_execute'`
+   (definition `_Bool(char *, char *, int64_t x5)` vs the 6-param decl).
+   Fix: row now declares 7 params (`char *, char *, int64_t x5`), comment
+   updated. The drift pin in `test_gimple.py`
+   (`handwritten_selfhost_signature_tables_match_the_source`) never checked
+   this row (no subject for it): subjects now cover EVERY `_SELFHOST_SIGS`
+   row -- WordFacts rows resolved off `mojo.middle.valueinfo.WordFacts`,
+   free functions (`_merge_struct_inheritance`, `_compute_exc_descendants`,
+   `_selfhost_syms`, `_selfhost_impl_py_files`,
+   `jit_compile_and_execute` via `fire`) -- plus a completeness assertion
+   (a table row with no subject fails the test), and
+   `selfhost_emitted_return_type` caches per-module compiled C.
+
+2. **`selfhost` -- async runtime not linked for sibling-only async
+   generators.** With (1) fixed, `mojoc` passes but `selfhost`
+   (`test_selfhost.py` -> `fire.build_executable`, single-TU inline path)
+   failed at LINK: undefined `_mojo_dyn_async_lookup`,
+   `_mojo_dyn_async_register`, `_mojo_dyn_async_unregister`,
+   `_mojo_async_schedule_ready`, referenced from a sibling companion CAS
+   object. Cause: `fire.py`'s `build_executable` linked
+   `runtime/fire_async_runtime.cpp` only inside its own-companion
+   (`if cpp_code:`) block keyed on `'fire_async_runtime.h' in c_code`;
+   a sibling-only async generator has root `cpp_code == ''` and the
+   header only in the sibling's text. Fix: `_needs_async_runtime_box`
+   on `GimpleGen` (shared-by-reference like `_link_needs_cxx_box`:
+   declared in `gimple_codegen.py`, added to `_PIPELINE_RESULT_ATTRS`,
+   threaded in `emit_resolve.py`'s temp_gen sharing block), set in
+   `module_gen.py`'s cpp prelude and in `emit_infra.py`'s
+   `_compile_link_inline_cpp_unit` funnel when the companion text
+   includes the header; `compile_to_gimple_with_cpp` gains the additive
+   `async_runtime_out` out-param; `fire.py` links the runtime after
+   collecting all companion objects, keyed on that answer OR the legacy
+   textual checks. Pinned by `test_selfhost.py`:
+   `sibling_async_gen_links_async_runtime()` (wired into `static_ok`).
+
+### Measured evidence (all on bdc029cd8 + these changes unless noted)
+
+- Baseline `mojoc` (pre-fix): suite FAIL, 2735.3s, peak 15.7 GB, gcc
+  `conflicting types for 'jit_compile_and_execute'` (myinterpreter.py:26467,
+  fire.py:1258) -- the defect above, nothing else.
+- `mojoc` with fix (1) only: suite PASS, 3246.7s, peak 16.1 GB.
+- Drift test standalone (AST-extracted from test_gimple.py): PASS.
+  Full `test_gimple.py`: 486 passed / 10 failed, failure set IDENTICAL to
+  a pristine-baseline worktree run at `bdc029cd8` (pre-existing: generator_
+  unresolved_callee_honest_refusal, generator_next_on_assigned_var_
+  compiles_via_cpp_path, user_defined_dunder_repr_is_called,
+  gen_taking_middle_helper_is_never_reached_by_a_local_import,
+  func_state_snapshot_covers_reset_func, callable_return_type_survives_
+  its_carrier, len_of_a_local_declared_from_None_is_cast_into_its_int64_t_
+  copy, prelude_sort_without_import_runs_the_real_sort,
+  preseeded_ast_struct_tables_match_the_dataclasses,
+  prelude_sort_runs_the_real_sort). Baseline comparison was run BEFORE
+  fix (2)'s edits; re-run after merging current master (below).
+- `selfhost` with fix (1) only, default 3600s cap: FAIL by memcap TIMEOUT
+  at 3600.6s still inside gcc -O0 (load artifact, not a verdict). Re-run
+  `--timeout 7200`: real FAIL at link, undefined symbols above
+  (peak 15.0 GB, job 3944.3s) -- defect (2).
+- Minimal repro (root imports sibling agen, root calls it,
+  `MOJO_CORO=cpp`, `fire.build_executable`): RED pre-fix (same undefined
+  symbols from the sibling CAS object), GREEN post-fix (links, runs).
+  Same shape through link-mode `fire.py build`: built OK even pre-fix
+  (driver.py's c_code-keyed condition happened to see the header there;
+  driver.py deliberately untouched -- retest on resume if the shape
+  changes).
+- `test_gimple_async_runner.py` post-fix: 41 passed, 0 failed.
+- The new `test_selfhost.py` pin standalone: PASS.
+
+### UNVERIFIED at park (do not treat as proven)
+
+- Final `python3 tools/suite.py mojoc selfhost --timeout 7200` rerun with
+  BOTH fixes was RUNNING in the background at park: `mojoc` admitted after
+  a ~2h memslot queue and still running; `selfhost` not yet started. Check
+  `build/suite.log` in this worktree and
+  `suite_final.log`
+  first on resume; if neither shows a completed verdict, rerun the suite
+  command (use `--timeout 7200`: at fleet load the default 3600s cap kills
+  both jobs mid-gcc; `mojoc` best observed 3246.7s job time).
+- `python3 tools/suite.py stdlib` NOT yet run (required: gimple_codegen.py
+  and fire.py touched). Compare `skip <module>:` count and
+  `FAILED: N (E expected, U unexpected)` U against a bdc029cd8 baseline
+  worktree if either moved.
+- Named quick test `test_gates_off_entries_name_a_doc.py` not run
+  post-change (gates.json untouched by this worker, but the doc path in it
+  now dangles after the park move -- see top of this section).
+- Full `test_gimple.py` not re-run after fix (2)'s edits (drift test and
+  async runner were; the edits add no generated-text change by
+  construction, but measure it).
+
+### Remaining steps, in order
+
+1. Merge current master (see above); recheck gates.json + bootstrap pin.
+2. Collect or rerun the mojoc/selfhost suite verdict (above). If both
+   green: full-fix disposition -- remove the `^(mojoc|selfhost)$` OFF
+   entry from `tools/gates.json`, DELETE this doc, fix citations
+   (`test_gates_bootstrap_jobs_not_off.py` remainder logic,
+   `bugs/hard/README.md` row if the hard copy remains,
+   `bugs/hard/CODEGEN_selfhost_stage2_attributeerror_comptimevar_node.md:55`,
+   `bugs/hard/GATE_red_recover-land_2026-11-02-part5.md:14,20`,
+   `test_gates_runtime_jobs_not_off.py:3`,
+   `test_gates_doc_refs_jobs_regression.py:5`), run
+   `python3 tools/dangling_doc_refs.py --ratchet` clean, run the named
+   quick test and the `gates-*` pins. If `selfhost` is red again, its
+   suite.log section names the next defect -- that becomes the remainder.
+3. Run `python3 tools/suite.py stdlib`; run full `test_gimple.py`
+   (memslot 8) and confirm the same 10 pre-existing failures.
+4. Watch item only: `driver.py:315` keys the same async-runtime link on
+   client `c_code` alone; leave unless a link-mode repro fails.

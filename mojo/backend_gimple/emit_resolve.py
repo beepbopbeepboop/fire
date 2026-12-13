@@ -514,7 +514,7 @@ def _module_missing(gen, module_name: str) -> bool:
     # `multiprocessing/popen_spawn_win32.py` does `import _winapi` with no
     # guard at all, so a platform-neutral `Lib/` checkout names both sides of
     # the if; refusing them here made those stdlib modules uncompilable on the
-    # other platform (bugs/hard/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md,
+    # other platform (bugs/xhard/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md,
     # 2026-12-02). At this point membership means "the name is real; this
     # host's build just does not carry it", so the failure belongs to run time
     # (ImportError), not to compilation. Ordered AFTER `resolve()` on purpose:
@@ -2154,7 +2154,7 @@ def _import_scan_cond_state(gen, cond) -> int:
     reported as `error: unable to locate module '_winapi'` while the emitted
     C contained no trace of the branch (measured: the same file builds, links
     and runs correctly once that diagnostic is suppressed; see
-    bugs/hard/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md).
+    bugs/xhard/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md).
     A condition this compiler cannot fold answers `-1` and everything is
     scanned exactly as before, so an unprovable arm keeps its diagnostic.
 

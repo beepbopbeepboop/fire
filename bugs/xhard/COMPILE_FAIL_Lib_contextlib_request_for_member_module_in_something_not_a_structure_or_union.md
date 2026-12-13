@@ -1,3 +1,668 @@
+## 2026-12-13 — PARKED (cold-resume record; owner directive 2026-12-13)
+
+Parked by owner directive: accumulated work lands to master as-is;
+this doc moves `bugs/hard/` -> `bugs/xhard/` for later resumption.
+All rounds below this section are the accumulated Status history
+(kept intact). This section is the complete resume state.
+
+**Where:** worktree `work/a20aw-compile-fail-lib-conte`,
+branch `work/a20aw-compile-fail-lib-conte`, claim
+`a20aw-compile-fail-lib-conte` (registered via tools/control.py by
+the parent session; NOT released by the parked worker -- the
+landing stack owns claim lifecycle from here).
+
+**Commits on the branch (oldest first):**
+
+* `2f2398fa9` CODEGEN: bridge A3 protocol methods into cpp _async_api;
+  register struct captures. — contextlib.py compiles under the
+  default backend (was refused on `inner`); cpp nested-closure
+  struct-capture preamble registration.
+* `1bd4a1190` CODEGEN: loud refusal for await-through-returned-closure;
+  runtime-tag protocol dispatch on stack-switch. — bare-name await
+  whitelist (unknown names -> SS-ineligible -> cpp fallback or its
+  loud refusal, never stub); `async with` over method-produced
+  managers dispatches correctly (MRO + tag dispatch in emit_methods).
+* `7f46d71a4` CODEGEN: await-through-value composition (SS leg landed;
+  mixed-subtree leg loud). — `__mojo_async_run_dyn_value` runtime
+  helper (bound-method unwrap, kind discipline), kind recording in
+  handle struct + mgen registry, drive arm + provenance eligibility,
+  capture-free nested value materialization.
+* `d61aa0d65` CODEGEN: C++->SS composition leg (A3 dyn-ops registration
+  + DynAwaiter SS mode); loud kind refusal on cpp dyn awaits. —
+  trampoline dyn registration, DynAwaiter stack-switch driving mode
+  (pad-contained `__mojo_async_run_ss_gen`), chained instance-call
+  dispatch in cpp bodies, non-int kind refusal in DynAwaiter.
+* `125a7ff4a` CODEGEN: mixed-mode param callee + capturing closure
+  materialization; parking boundary measured. — cpp `_start` return
+  registration + `_quick_type` arm; `_async_value_api` A3 scan +
+  `_cpp_async_value_names` union; `__mojo_async_run_gen`/
+  `__mojo_gen_retval`/`iscoroutine` dyn fallback; emit_c env
+  trampoline + make_closure for capturing nested defs; bounded
+  SS<->C++ drain alternation in `__mojo_async_run_ss_gen`.
+
+**What landed, per round (measured build+RUN vs CPython unless noted):**
+
+* R1: `Lib/contextlib.py` (3.14.6) compiles under BOTH backends
+  (SS ci 383,393 B + cpp 106,221 B). Reduced inner shape TU
+  syntax-clean + links.
+* R2: method-produced-manager `async with` correct on SS (inherited,
+  override-wins, param/local/direct); no-protocol manager loud
+  rc=1. Returned closures: SS loud refusal (was stub+0/crash),
+  cpp refusal; sync-fn closures ran correct under cpp already.
+* R3: SS composition leg — returned sync-fn closures compose on
+  both backends (42; sleep inside; exceptions propagate); non-int
+  kinds loud TypeError on SS; method closure loud (cpp->SS leg
+  missing then).
+* R4: C++->SS leg — returned METHOD closure awaiting A3 `work`:
+  **42 on both backends** (was loud TypeError / generation
+  refusal); exception form `caught` on both; sleep form 42 on
+  both. Cpp wrong-kind silent print (double bits as int) fixed to
+  loud TypeError on both backends.
+* R5: param-callee in DEFAULT MIXED mode fixed (42 both backends;
+  three stacked loci: void return registration, A3 fnvalue
+  resolution in cpp bodies, run_gen dyn fallback). Capturing and
+  variadic nested closures returned as values compose on SS
+  (int capture 42, str capture 6, variadic 3, variadic+capture 42).
+  Parking: bounded alternation implemented and measured
+  insufficient (below).
+
+**Measured evidence at park time (round-5 final state):**
+
+* Pins `test_regress_codegen_contextlib_inner_default_backend.py`:
+  22/22 PASS (contextlib compiles SS; reduced shape; returned
+  closures compose/refuse per backend; forward-await guard;
+  method-manager dispatch inherited+override; param-callee mixed;
+  capture/variadic composition; parking loud).
+* Sibling part-tests (8 files incl. scaffold 11/11): PASS.
+* `test_coro_nested_async_capture.py`: 24/24.
+* `test_gimple.py`: 486 passed / 10 failed — identical failure set
+  to round-4-HEAD baseline (detached worktree comparison).
+* Generator runner: 567/1 (standing `star_args_async_method_aexit_shape`
+  link failure only, also on baseline).
+* Header scan: 77/25 — identical on baseline (pre-existing census drift).
+* Stdlib (direct `compile_stdlib.py` + `build_stdlib_dylib.py` vs
+  detached round-4-HEAD baseline worktree): 610 passed / FAILED 0
+  (0 unexpected); dylib skips 0 — identical before/after.
+* Self-host proxies for changed compiler files (coro.py,
+  calls_shared.py, module_gen.py): OK at their round checkpoints.
+
+**Exact remaining items (in order), loci and next steps:**
+
+1. **Cross-scheduler parking (scheduler merge).** Smallest shape:
+   SS `work(fut)` awaiting a Future only a C++ task completes
+   (setter created via `asyncio.create_task` inside a cpp nested
+   closure; round-5 P3 shape in the test file
+   `test_cross_scheduler_parking_stays_loud`). Current: SS drive
+   alternates SS/C++ drains (≤9 rounds in
+   `__mojo_async_run_ss_gen`, fire_coro_gen.c) and still reports
+   did-not-complete. Measured root: duplicate-runtime state --
+   exe and `libmojostdlib.dylib` each carry their own SS ready
+   queues/futwait tables/timer heaps; the C++ setter's
+   `set_result` wakes the waiter in its copy, invisible to the
+   copy driving. Merge requirements: one ready queue + one
+   futwait registry shared by both copies (single-runtime link or
+   shared-state registry), wake ordering (SS->C++ completion must
+   schedule the C++ waiter without inline resume), cancellation
+   (abandoned parked coro closable across schedulers). Until
+   then: loud TypeError by name, pinned.
+2. **Variadic nested closure on the cpp backend crashes**
+   (`mojo_list_len` on a non-list; verified identical on round-4
+   tree -- pre-existing). SS side composes correctly (round 5).
+   Locus: cpp variadic closure args/kwds packing at the call
+   (`_cpp_dyn_call_expr` / make_closure wrap in cpp_async.py).
+   Next step: reproduce with the V shape from the test file under
+   `MOJO_CORO=cpp`, inspect the packed (args, kwds) the trampoline
+   receives vs `_start`'s expected (packed, dict) order.
+3. **Capturing nested defs read as values from C++ coroutine
+   bodies**: loud null-word refusal (materialization is a
+   `.ci`-side emission; the `cxx` spelling in
+   `calls_shared._callable_value_symbol` returns None for the
+   capturing arm). Next step: emit the make_closure construction
+   in cpp bodies too (env construction from captures in cpp
+   scope, mirroring the existing cpp-closure arm at
+   `_cap_api`), or refuse at eligibility in cpp units by name.
+4. **Round-1's 3 full-file TU errors** (pre-existing on both
+   backends, generation-only status quo): `_fix_exception_context`
+   undeclared in AsyncExitStack.__aexit__'s unit; that unit's
+   `throw` conversion; `exc.__cause__` on `char *` in
+   _AsyncGeneratorContextManager.__aexit__. Loci: nested-helper
+   compilation in cpp_async + exc-arg typing. Untouched by
+   rounds 1-5 (different loci); left named.
+
+**Blockers:** none for resumption. The parking item needs a
+link-model decision (single runtime copy vs shared-state registry)
+-- that is the first decision a resumer must make; everything else
+is bounded work at named loci.
+
+**Unverified caveats (honest):** full-file `contextlib.py` has
+never been LINKED (only generated, both backends; its TU still has
+the 3 errors in item 4). Composition pins cover return shapes
+through factories/decorators, not arbitrary user await-through-value
+traffic (args are eligibility-restricted: literals/idents only, no
+star spreads, no double-typed names -- those keep refusals).
+`__mojo_gen_dyn_register` resolves the registry via
+`dlsym(RTLD_DEFAULT)` from `fire_coro_gen.c` (Linux `-ldl` link
+dependence is the tree's existing posture; macOS gate measured).
+The SS membership proof's shape fallback (handle-kind byte +
+allocation guards in `__mojo_async_run_ss_value`) is heuristic for
+words neither registry knows -- documented at its definition.
+
+## 2026-12-13 (continuation round 5) — mixed-mode param callee fixed; capturing closures materialized; parking boundary measured
+
+### (1) Param-callee under the DEFAULT MIXED backend — FIXED (42 == CPython, both backends)
+
+`async def drive(cb): await cb(41)` with `main_async` awaiting
+`drive(work)`: generation always worked; the LINK-mode build failed
+in layers, each measured and fixed at its locus:
+
+* `variable or field '__arun1' declared void` — the SS-rewritten
+  `asyncio.run` temp inferred void because C++ `_start` return types
+  were never registered (`func_return_types[<base>_start]` now set at
+  every cpp registration site, and `_quick_type` gained the
+  `_async_api` arm beside `_generator_api`'s). Single-TU masked it
+  (my first syntax check was vacuous — gcc treats `.ci` as linker
+  input without `-x c`).
+* `cb == 0` at runtime — the `work` value in C++ bodies resolved
+  through registries that only know C++-lowered units:
+  `_cpp_async_value_names` (built from post-hoist stmts, where the
+  SS-lowered `work` no longer appears as async) and
+  `_async_value_api` (no `_generator_api` scan) both missed it.
+  Both now union the stack-switch registrations.
+* `ValueError: a coroutine was expected` — `__mojo_async_run_gen`
+  rejected the C++ handle from the mgen registry check. It (and
+  `__mojo_gen_retval`, `__mojo_async_iscoroutine`) now fall back to
+  the dyn registry: schedule+drain, take_exc staged back into SS
+  exception state, retval read through the ops. Result: **42 on
+  stack-switch and cpp**.
+
+### (2) Capturing/variadic nested defs returned as values — LANDED (SS)
+
+The `emit_c` trampoline now emits, for capturing nested defs, the
+closure constructor the C++ backend has: env struct of int64 box
+handles + `(env, own...)` trampoline forwarding to `_start(own...,
+caps...)` + `{base}_make_closure(caps...)` (bound method, or
+MojoVarargFn wrap when variadic — `_variadic_param_shape` shared).
+`_callable_value_symbol` constructs it at the value site (capture
+reads are the enclosing body's box handles). Measured build+RUN ==
+CPython on stack-switch: int capture (42), str capture (6), variadic
+capture-free (3), variadic+capture (42). The variadic shape still
+**crashes on the cpp backend** (`mojo_list_len` on a non-list) —
+verified identical on the round-4 tree, pre-existing there, not
+this round's locus; named below. Capturing shapes read from C++
+coroutine bodies keep the loud null-word refusal (the env
+construction is a `.ci`-side emission).
+
+### (3) Cross-scheduler parking — bounded attempt measured insufficient; boundary recorded
+
+Smallest shape (`work(fut)` SS awaiting a Future; cpp `inner`
+creates a cpp `setter` task that completes it): with bounded
+SS↔C++ drain alternation in `__mojo_async_run_ss_gen` (drive SS
+loop bypassing `run_gen`'s force-finalize — measured silent wrong
+`0` before — probe completion via `__mojo_coro_resume` return,
+drain the C++ scheduler via dlsym between rounds, ≤9 rounds) the
+shape still refuses loudly ("did not complete"). The precise
+boundary: **duplicate-runtime scheduler state**. The executable
+and `libmojostdlib.dylib` each carry their own SS ready queues,
+futwait tables and timer heaps (measured split binding earlier);
+the C++ setter's `set_result` wakes the waiter in ITS copy's
+futwait table, invisible to the copy driving the SS loop here.
+Interleaving therefore needs a scheduler merge: one ready queue /
+one futwait registry shared by both copies (single runtime link,
+or a shared-memory registry keyed from both), plus wake ordering
+(SS→C++ future completion must schedule the C++ waiter without
+resuming it inline) and cancellation (a parked SS coro whose
+awaiter is abandoned must be closable across schedulers).
+Until that lands this shape stays loudly refused by name — never
+the silent `0` the force-finalize used to produce (fixed here:
+parked handles now read as not-done).
+
+### (4) Round-1 TU errors
+
+Untouched (different loci; the `_fix_exception_context` nested-helper
+and `exc.__cause__` shapes do not intersect this round's files).
+
+### Remaining (named, all loud)
+
+* Cross-scheduler parking above (scheduler merge programme).
+* Variadic capture-free nested closure on the **cpp** backend
+  crashes in `mojo_list_len` (pre-existing on round-4 tree,
+  verified; args/kwds packing at that call site).
+* Capturing nested defs read as values from C++ coroutine bodies:
+  loud null-word refusal.
+* Round-1's 3 full-file TU errors.
+
+### Verification
+
+    test_regress_codegen_contextlib_inner_default_backend.py -> 22/22 PASS
+    sibling part-tests (8 files) -> all PASS; scaffold 11/11
+    test_coro_nested_async_capture.py -> 24/24 PASS
+    test_gimple.py -> 486/10 identical failure set to baseline
+    test_gimple_generator_runner.py -> 567/1 (standing star_args only)
+    test_runtime_header_scan.py -> 77/25 identical on baseline (pre-existing)
+    proxies coro.py / calls_shared.py -> OK
+    compile_stdlib.py -> 610 passed FAILED 0 (0 unexpected) == baseline
+    build_stdlib_dylib.py -> skips 0 == baseline
+
+## 2026-12-13 (continuation round 4) — C++→SS leg LANDED; cpp wrong-kind print fixed to loud refusal
+
+The remainder scoped in round 3 is closed for every measured shape.
+The method-nested closure (`inner` awaiting stack-switch `work`)
+now runs **CPython-correct on BOTH backends** (42; exception
+propagates as `caught`; sleep inside the callee completes), and the
+cpp side's silent wrong print for non-int await-through-value
+results is a loud TypeError by name on both backends.
+
+### (1) C++→SS leg
+
+* **Registration**: every stack-switch `_start` trampoline now also
+  calls `__mojo_gen_dyn_register(h, kind)` (fire_coro_gen.c), which
+  builds a per-kind `mojo_dyn_async_ops_t` record (new trailing
+  `is_stackswitch` flag) and registers it in the dyn registry via a
+  `dlsym`-resolved `mojo_dyn_async_register` (weak-import measured
+  ignored by this toolchain; the registry stays in
+  fire_async_runtime.cpp). Async generators are not registered
+  (kind 'g' skipped inside).
+* **Driving**: the generated `_mojoasync_DynAwaiter` gained a
+  stack-switch mode — `await_suspend` drives the handle
+  synchronously via `__mojo_async_run_ss_gen` (SS scheduler under a
+  local exc landing pad, the `__mojo_gen_close` containment
+  pattern, so a body exception can never longjmp across the C++
+  frame) and tail-resumes the caller (`return caller_h`; a void
+  return would suspend it forever, since nothing rings its
+  continuation). The SS driver is `dlsym`-resolved in the awaiter
+  so cpp-only links without `fire_coro_gen.c` still link
+  (measured regression there first, fixed). `await_resume` refuses
+  a still-parked SS handle by name instead of reading a value word
+  that does not exist (the cross-backend scheduling deadlock case:
+  SS callee waiting on something only a C++ task can resolve).
+* **Provenance admission** (cpp side): chained instance calls
+  `Deco()(work)` now dispatch to `__call__` in C++ bodies
+  (`_cpx_call_callexpr`), and `_cpp_method_call_returns_closure`
+  resolves the constructor-chained spelling, so the factory result
+  is an admitted callable word there too (was: `(ctor_result)(args)`
+  hard g++ error / generation refusal).
+
+### (2) Cpp wrong-kind silent print — fixed to loud refusal
+
+The DynAwaiter now refuses non-int/non-void result kinds by name
+(same discipline and message as the SS helper) before reading the
+value word: double and bool await-through-value results that
+printed bit patterns (`4631037423076245504`, `1`) now raise
+`TypeError: awaiting a callable value whose result is not a plain
+int is not supported on this backend` on BOTH backends. Typed
+awaiters (known callees) are unaffected.
+
+### Measured (build+RUN vs CPython)
+
+| shape | stack-switch | cpp |
+|---|---|---|
+| returned method closure awaiting A3 work | **42 == CPython** | **42 == CPython** (was generation refusal) |
+| same, work raises ValueError | `caught` == CPython | `caught` == CPython |
+| same, work sleeps first | **42 == CPython** | **42 == CPython** |
+| sync-fn closure int (round 3) | 42 | 42 |
+| double / bool result closures | loud TypeError rc1, no output | loud TypeError rc1 (was silent wrong print) |
+
+### Remaining (named, not silent)
+
+* SS callee parked on a C++-only event/future/task: the synchronous
+  SS drive returns incomplete and the await refuses loudly
+  ("did not complete (cross-backend scheduling not modelled)").
+  True interleaving needs the SS scheduler + C++ scheduler to share
+  a ready queue -- the actual remaining design item.
+* Param-callee shape (`await cb(x)` on a parameter) under the
+  default mixed backend: pre-existing loud gcc build failure
+  (cpp-only mode runs it correctly) -- a direct-await construction
+  gap for C++ units from SS bodies, separate locus.
+* Capturing/variadic stack-switch nested defs returned as values:
+  word 0 at materialization -> helper's loud null refusal.
+* Round 1's 3 full-file TU errors (different locus, untouched).
+
+### Verification
+
+    test_regress_codegen_contextlib_inner_default_backend.py -> 16/16 PASS
+    sibling part-tests (8 files incl. variadic closure, instance
+      dunder, return-runs-aexit) -> all PASS
+    test_async_runtime_scaffold.py -> 11/11 PASS
+    test_coro_nested_async_capture.py -> 24/24 PASS
+    test_gimple.py -> 486/10 identical failure set to baseline
+    test_gimple_generator_runner.py -> 567/1 (standing star_args only)
+    test_runtime_header_scan.py -> 77/25 identical on baseline (pre-existing)
+    proxies coro.py / module_gen.py -> OK (new symbols present)
+    compile_stdlib.py -> 610 passed FAILED 0 (0 unexpected) == baseline
+    build_stdlib_dylib.py -> skips 0 == baseline
+
+## 2026-12-13 (continuation round 3) — composition landed where provable; mixed-subtree leg remains loud
+
+Attempted the composition design recorded below. Result: the
+stack-switch -> value leg is LANDED and correct-vs-CPython where
+provable; the C++ -> stack-switch leg (a C++ coroutine awaiting a
+stack-switch coroutine through a value) remains a loud runtime
+TypeError, for the precise reason measured below. Doc stays open
+for that leg (plus round 1's 3 pre-existing full-file TU errors,
+untouched — they do not share this locus).
+
+### Landed
+
+* **Runtime helper** `__mojo_async_run_dyn_value(cvar, fnword, args,
+  kw)` (`runtime/fire_async_runtime.cpp`): calls the callable word
+  through `mojo_dyn_call` (bound-method words unwrapped first --
+  measured: dyn_call alone called the trampoline with the first user
+  argument in the env slot and crashed in the body), then drives the
+  returned handle: stack-switch handles via the native resume loop
+  with wait-descriptors forwarded on `cvar`; C++ handles by
+  scheduling + synchronous scheduler drain, with `take_exc`
+  converted back into the stack-switch exception state. Cross-TU
+  references are `dlsym`-resolved (weak-imports measured ignored by
+  this toolchain; a scaffold-style link without the other runtime
+  TUs must still link). Non-int result kinds are refused with a
+  TypeError BEFORE driving -- never reinterpreted bits (measured
+  why: the C++ side today prints double bits as an integer).
+* **Kind recording**: every stack-switch `_start` trampoline records
+  its result kind (`__mojo_gen_set_kind`, in the handle struct AND
+  the mgen registry); C++ dyn-ops records carry a trailing
+  `value_kind`. The membership proof had to survive the exe/dylib
+  duplicate-runtime link -- measured split binding (trampolines
+  register in the executable copy, the helper bound the dylib copy,
+  registry-only check missed every self-minted handle): the SS
+  branch therefore lives in `fire_coro_gen.c`
+  (`__mojo_async_run_ss_value`: registry first, handle-kind byte
+  with allocation-shape guards second).
+* **Compiler**: await-through-value drive arm in
+  `_await_drive_stmts` (args packed kinded exactly as the C++
+  param-callee arm packs them), eligibility by provenance
+  (`_dyn_value_call_ok`: shadow-bound from a call in the same body,
+  no star spreads, no double-typed names); value materialization
+  for capture-free hoisted nested defs in `_callable_value_symbol`
+  (qualified-base `_funcptr_` arm; capturing/variadic nested defs
+  keep the null word, which the helper refuses loudly); closure-api
+  reads in method bodies no longer lose to the var_types shadow
+  gate; chained instance calls `factory()(...)` dispatch to
+  `__call__` in ordinary bodies (was literal-0 stub).
+
+### Measured (build+RUN vs CPython, both backends unless noted)
+
+| shape | stack-switch | cpp |
+|---|---|---|
+| returned sync-fn closure, int result (sleep inside) | **42 == CPython** | 42 == CPython |
+| returned closure raising ValueError | `caught` == CPython | `caught` |
+| returned closure, double result | loud TypeError rc1, no output (cpp today prints float bits as int -- pre-existing there) | same pre-existing wrong print, untouched |
+| returned closure, str/bool result | loud TypeError rc1 | pre-existing wrong print (`1` / pointer-as-int), untouched |
+| returned method closure (`inner` awaits A3 `work`) | builds; **loud TypeError rc1** (inner's C++ await of the A3 handle finds no dyn record -- the unlanded leg) | refused by name at generation |
+| `await anext(g)` in `__aenter__` | refused by name at async-with check (round 2) | 41 == CPython (round 2) |
+| param callee `await cb(x)` | refused (pre-existing gcc error in mixed mode, loud) | 42 == CPython |
+
+### Remaining gap (precise)
+
+C++ -> stack-switch composition: a C++ coroutine awaiting a value
+that constructs a stack-switch handle needs (a) dyn-ops registration
+for A3 handles at `emit_c` trampoline construction (is_done /
+value_word / destroy / take_exc over `MojoGen`, kind from the new
+handle field -- the wiring now exists on the SS side), and (b) a
+DynAwaiter driving mode for such handles: `await_suspend` must run
+the A3 resume loop forwarding wait-descriptors as its own yields
+instead of scheduling the handle on the C++ ready queue (resuming a
+`MojoGenerator *` as a `coroutine_handle` is corruption). Until
+then any subtree mixing backends through a value boundary refuses
+loudly (compile-time on cpp, converted TypeError on SS) -- never a
+stub, never bits.
+
+### Verification
+
+    test_regress_codegen_contextlib_inner_default_backend.py -> 13/13 PASS
+      (round1/2 pins + composition: sync-fn closure sleep+int runs
+       both backends, exception propagation, double loud, method
+       closure loud-no-wrong-output)
+    sibling part-tests (decorator_shape, aexit_vararg, param_callee,
+      variadic_closure, untyped_manager, return_runs_aexit,
+      vararg_aexit, instance_dunder) -> all PASS
+    test_async_runtime_scaffold.py -> 11/11 PASS (weak/dlsym link discipline)
+    test_coro_nested_async_capture.py -> 24/24 PASS
+    test_gimple.py -> 486/10 == round-2 baseline (identical failure set)
+    test_gimple_generator_runner.py -> 567/1 (standing star_args only)
+    test_runtime_header_scan.py -> 77/25 == baseline (pre-existing census drift, untouched headers)
+    proxies coro.py / calls_shared.py -> OK
+    compile_stdlib.py -> 610 passed, FAILED 0 (0 unexpected) == baseline
+    build_stdlib_dylib.py -> skips 0 == baseline
+
+## 2026-12-12 (continuation) — (2) fixed correct vs CPython; (1) loud refusal + composition design recorded
+
+The two remainders named in the entry below, in order. Measured shapes
+are build+RUN BIT-EXACT vs CPython unless marked REFUSED.
+
+### (2) Stack-switch `async with` over a method-produced manager — FIXED (correct dispatch)
+
+`mojo/backend_gimple/emit_methods.py`, in `_lower_method_call` beside the
+existing `(struct, method)` generator-method hit:
+
+* **MRO resolution** (`_gm_api_via_mro`): a compiled async method is
+  registered under its DEFINING struct only, so `cm.__aenter__()` on a
+  subclass instance (protocol inherited, `CM(Deco, ACM)`) missed and
+  stubbed. The lookup now walks `_struct_bases` (declaration order,
+  visited-set bounded) and constructs through the owner's api, receiver
+  explicitly cast to the owner pointer (gcc rejects the uncast
+  incompatible-pointer assignment a typed subclass local would make).
+* **Runtime-tag dispatch** (`_lmc_async_protocol_tag_dispatch`): when the
+  receiver's static type has no protocol at any MRO level — the
+  `async with self._recreate_cm():` shape, declared return = decorator
+  base, runtime object = subclass — one arm per struct whose MRO
+  resolves the method, selected on `mojo_read_type_tag_safe(recv)`,
+  mirroring round 1's bridge keying and the C++ backend's
+  `_cpw_async_with` table. No arm -> catchable `TypeError` at run time.
+  Restricted to `__aenter__`/`__aexit__` with side-effect-free
+  arguments (each arm re-lowers through `_lmc_generator_method`):
+  exactly the fabricated protocol calls, never a guessed pick.
+
+Measured (stack-switch, build+run == CPython): parameter manager,
+`self._recreate_cm()` in a method, local typed manager, direct
+variable manager — all `enter/body/exit`; subclass OVERRIDE wins
+(`sub enter/body/sub exit`); constructor manager unchanged-correct;
+manager with no protocol at all fails loudly (rc 1, no body output;
+CPython raises TypeError likewise). Under `cpp` the same shapes either
+already ran correct (method/override/direct) or refuse as before
+(parameter manager — pre-existing cpp limitation, untouched).
+
+### (1) Awaiting a returned nested closure — LOUD REFUSAL (design decision, evidence below)
+
+**Decision taken: refuse loudly at eligibility, do not half-compose.**
+Composition cannot be proven sound per-shape today: the awaited callee
+is a VALUE, so whether its subtree is C++-pure (drivable via dyn ops)
+or awaits stack-switch functions (no dyn record exists for A3 handles;
+the C++ DynAwaiter already throws "object is not awaitable" there) is
+unknowable at the call site. A composition that works only for the pure
+subtree silently diverges (runtime TypeError) for the mixed one —
+worse than an honest compile refusal naming the function.
+
+Landed (`mojo/middle/coro.py`): the bare-name arm of `_await_stmt_ok`
+trusted spelling alone (`await f(...)` for ANY bare name), emitting
+`__mgco_<f>_start` calls no backend defines for returned closures,
+imports, `anext`, or parameter callees — all measured stubbing to
+`unavailable in compiled mode` + `0` (or crashing). It now whitelists
+only what this backend actually emits a `_start` for
+(`_bare_async_callable_ok` / `_bare_async_gen_ok`, twin tables
+`_TOP_ASYNC_FNS` / `_TOP_ASYNC_GEN_FNS` filled per `lower()` call,
+on-demand callee eligibility with a cycle guard, body-local shadowing
+excluded, nested defs of the same body allowed). Non-whitelisted shapes
+make the containing function stack-switch-INELIGIBLE: C++ fallback
+(correct where it has an arm — sync-fn nested closures and `anext`
+`__aenter__` now run correctly under cpp, measured) or its own loud
+generation refusal. Also fixed in passing: `_async_awaits_ok` /
+`_async_for_ok` now walk ONE scope (`stop_at_defs`) — judging `main`
+on `outer`'s awaits against `main`'s name sets refused a working
+doubly-nested async-for shape (found by the generator-runner
+before/after diff; now builds and prints CPython's `15`).
+
+Measured (build+run): returned-method-closure — SS **REFUSED**
+(`cannot compile module: function(s) main_async`), cpp REFUSED, was
+stub+`0` / crash. Returned sync-fn closure — SS REFUSED (was stub),
+cpp runs `42` == CPython. `await anext(g)` `__aenter__` — SS REFUSED
+by name at the async-with check (was: A3-"eligible" stub `_start`),
+cpp runs `41` == CPython. Forward bare-name await of a later-defined
+own-module def, nested-in-body awaits, async-for over own-module
+generators: unchanged-correct on SS (whitelist guards measured).
+Imported bare-name await measured stubbing today (`__mgco_afn_start`)
+— refused on SS now, no working shape lost.
+
+**Composition design (the named remainder — first-class async-callable
+values).** Handles: A3 = `MojoGenerator *` (`fire_coro_gen.c`, live
+registry `mgen_reg_has`); C++ = `MojoAsync *` + a `mojo_dyn_async_ops_t`
+record registered from each `{base}_start`
+(`fire_async_runtime.cpp: mojo_dyn_async_register`). Conversion points
+that must land together:
+
+1. *SS -> C++ handle*: a runtime helper (e.g.
+   `__mojo_async_run_dyn_word(handle) -> int64_t`) in
+   `fire_async_runtime.cpp`: dyn-ops lookup (miss = the
+   "a coroutine was expected" ValueError convention), schedule +
+   drain the C++ scheduler reentrantly from inside the stack-switched
+   body, `take_exc` -> `mojo_exc_*` + `mojo_raise`, `value_word` ->
+   result, then unregister+destroy (DynAwaiter ownership). Declared to
+   A3 bodies via `coro.register`'s extern tables; emitted by
+   `_await_drive_stmts` as a new arm for await-through-value.
+2. *C++ -> A3 handle*: register dyn ops for A3 handles at construction
+   (the `emit_c` trampoline template in `coro.py`): `is_done` needs a
+   `MojoGen.done` accessor shim, `value_word` via
+   `__mojo_gen_value`/`__mojo_gen_retval` by the unit's kind,
+   `destroy` via `__mojo_gen_destroy`, `take_exc` via the exc-pending
+   globals snapshot at completion. `set_continuation` has no A3
+   analogue — the C++ DynAwaiter would need a resume-loop driving mode
+   for A3 handles (forwarding wait-descriptors) instead of scheduling.
+3. *Result typing*: await-through-value has no static result kind
+   (`_result_kind_of` defaults today); composition must carry the
+   boxed/tagged word convention for dynamic results end-to-end (the
+   `_generator_value_kind` 'w' channel), or restrict (1) to proven
+   scalar-kind callees.
+
+Until 1+2 land, the refusal above is the correct behaviour. This doc
+stays open for that composition (and round 1's 3 pre-existing full-file
+TU errors).
+
+### Verification (this round)
+
+    test_regress_codegen_contextlib_inner_default_backend.py -> 10/10 PASS
+      (round-1 pins + returned-closure loud refusals SS/cpp, forward
+       bare-await guard, method-produced manager inherited+override
+       build+run vs CPython)
+    sibling part-tests (decorator_shape, aexit_vararg, param_callee,
+      variadic_closure, untyped_manager_dispatch build+RUN,
+      async_with_return_runs_aexit, async_with_vararg_aexit) -> all PASS
+    test_coro_nested_async_capture.py -> 24/24 PASS
+    test_gimple.py            after 486/10 == baseline (round-1 HEAD) 486/10, identical failures
+    test_gimple_generator_runner.py
+                              after 567/1 (star_args_aexit link, standing on baseline too);
+                              baseline 566-567/1-2 (same standing failure + one tmp-dir flake)
+    compile_to_gimple(coro.py / emit_methods.py) proxies -> OK, new symbols present
+    compile_stdlib.py         after 610 passed FAILED 0 (0 unexpected) == baseline
+    build_stdlib_dylib.py     after skips 0 == baseline 0
+
+## 2026-12-12 — default-backend `inner` refusal closed at generation+link (partial; cross-backend await remains)
+
+Re-measured on this tree (`compile_to_gimple_with_cpp`, `do_imports=False`,
+CPython 3.14.6 `Lib/contextlib.py`): the `__aexit__` / `_exit_wrapper`
+refusals of the 2026-12-05 entry are gone (parts 1-9 of the split doc,
+2026-12-07..10). Exactly one function still refused under the DEFAULT
+(stack-switch) backend — `inner`, with "`async with` requires compiled
+async __aenter__/__aexit__ methods" — while the identical module compiled
+under `MOJO_CORO=cpp`. Every part test pins `MOJO_CORO=cpp`, which is why
+the default-backend refusal stayed invisible.
+
+### Root cause (two layers, both in the C++ nested-closure path `inner` takes)
+
+1. **Registry gap.** `inner` is a nested `async def` inside a METHOD
+   (`AsyncContextDecorator.__call__`); the stack-switch pass never hoists
+   those (`_hoist_method_nested_generators` is sync-generators only), so
+   `inner` is generated by the C++ nested-closure pass. Its `async with`
+   is lowered by `_cpw_async_with`, which resolves `__aenter__`/`__aexit__`
+   units by bare name over `_async_api` (dispatching on the manager's
+   runtime tag when several distinct units carry the name). Under the
+   default backend the protocol methods themselves were lowered by the
+   stack-switch pass (`__mgco_*` bases in `_generator_method_api`), so
+   `_async_api` held NO `__aenter__` unit at all — measured by logging
+   `resolve_async_method_api`: `__aenter__ -> None`, table `None`.
+2. **Undeclared capture type.** With (1) bridged, generation succeeded but
+   the C++ TU did not compile: `inner`'s captures are `func` (word) and
+   `self` (`Deco *` in the reduced repro), and `_gen_cpp_async_unit`
+   appended the struct-pointer capture to the signature WITHOUT entering
+   `Deco` in `_cpp_param_struct_names`, so the preamble never emitted its
+   layout — `g++: 'Deco' has not been declared` in the impl signature and
+   closure-env struct (the "'no member named self'" error is cascade).
+
+### Fixes landed
+
+* `mojo/backend_gimple/module_gen.py` (in `gen_module_impl`, before the
+  first C++ unit generation): a protocol bridge — for each
+  stack-switch-lowered `__aenter__`/`__aexit__` METHOD, also generate its
+  C++20-coroutine unit and register it in `_async_api` under pass 2's
+  `<Struct>.<name>` keys (one shared unit per defining `FunctionDef`,
+  aliased under every owner struct; refusals are recorded and leave no
+  arm, never a guessed pick). No-op under `MOJO_CORO=cpp` (the registry
+  is empty there).
+* `mojo/backend_gimple/cpp_async.py` (`_gen_cpp_async_unit` captures):
+  register struct-pointer capture ctypes in `_cpp_param_struct_names`,
+  mirroring ordinary struct-pointer parameters.
+
+### Measured
+
+| probe | before | after |
+|---|---|---|
+| `contextlib.py` (3.14.6), stack-switch | REFUSED `inner` (above) | **COMPILED** ci 383,393 B + cpp 106,221 B |
+| `contextlib.py`, cpp | COMPILED ci 359,213 + cpp 122,766 | unchanged |
+| reduced real shape (Deco/CM, `inner` only) | REFUSED (stack-switch) | COMPILED; TU `g++ -fsyntax-only` clean; `fire.py build` links and runs |
+| full `contextlib.py` cpp TU `g++ -fsyntax-only` | 3 errors (below) | **same 3 errors under cpp-only mode** — pre-existing, bridge adds none |
+
+The 3 pre-existing full-file TU errors (identical on both backends;
+generation was always the instrument here, parts 1-9 are compile-only):
+`_fix_exception_context` undeclared in `AsyncExitStack.__aexit__`,
+that unit's `throw` conversion, and `exc.__cause__` on a `char *` in
+`_AsyncGeneratorContextManager.__aexit__`.
+
+### What remains (pre-existing, measured this round, NOT introduced here)
+
+* **Awaiting a returned nested closure from a stack-switch body.**
+  Reduced shape through `AsyncContextDecorator.__call__`, awaited from
+  `main_async`: the A3 drive loop calls `__mgco_inner_start` — a symbol
+  no backend emitted for a method-nested closure — giving either the
+  silent stub (`__mgco_inner_start: unavailable in compiled mode`, then
+  `0`; CPython prints `42`) or a crash in `__mgco_main_async_body`
+  (variadic `inner`). The C++ caller refuses the same shape honestly.
+  There is no cross-backend handle composition: A3 handles are
+  `MojoGen *` (stack-switch registry), C++ handles are `MojoAsync *`
+  (dyn-ops registry), and neither scheduler drives the other's handles.
+  This is the 2026-11-19 entry's "first-class async-callable value"
+  design decision — still the wall for actually USING
+  `AsyncContextDecorator` in a compiled program.
+* **Stack-switch `async with` over a method-produced manager** (the same
+  dispatch gap on the A3 side): a top-level `async def` doing
+  `async with cm._recreate_cm():` crashes (rc 139) and the same statement
+  as a method prints `CM.__aenter__: unavailable in compiled mode` and
+  exits wrong, silently. `_async_with_check_struct_manager` passes on
+  bare method names; the static-type dispatch then finds no unit.
+
+### Verification
+
+    test_regress_codegen_contextlib_inner_default_backend.py -> 4/4 PASS
+      (contextlib.py compiles under pinned stack-switch; reduced shape
+       compiles + closure factory emitted; reduced shape builds+links+
+       runs under stack-switch via fire.py build)
+    test_regress_codegen_contextlib_async_decorator_shape.py -> PASS (cpp pin)
+    test_regress_codegen_async_aexit_vararg_call.py          -> PASS (cpp pin)
+    test_regress_codegen_async_param_callee_star_args.py     -> PASS (cpp pin)
+    test_codegen_async_variadic_closure_call.py              -> PASS
+    test_regress_codegen_async_with_untyped_manager_dispatch.py -> PASS (cpp pin, build+RUN)
+    test_coro_nested_async_capture.py                        -> 24/24 PASS
+    compile_to_gimple(module_gen.py) self-host proxy         -> 35,761,255 B, bridge present
+    compile_to_gimple(cpp_async.py) self-host proxy          -> 4,619,679 B
+    compile_stdlib.py       after: 610 passed, FAILED 0 (0 expected, 0 unexpected)
+                            baseline (detached HEAD worktree): identical
+    build_stdlib_dylib.py   after: skip count 0; baseline: 0
+
+New regression file:
+`test_regress_codegen_contextlib_inner_default_backend.py` — the first
+of the inner() family pinned to the DEFAULT backend (its siblings pin
+`cpp`, which is exactly how layer 1 stayed hidden). Doc stays open:
+generation (and, for the reduced shape, link) of `inner` is closed on
+the default backend; running a decorated async function through it
+needs the cross-backend awaitable composition above.
+
 **2026-12-05:** the `async with` / `@contextlib.asynccontextmanager` half of
 this doc's async wall is the "`async with` is lowered as a sync `with` on the
 stack-switch backend" bug (measured: the default backend lowered `async with`
@@ -985,7 +1650,7 @@ the container-kind class of defect.
 ## 2026-12-03 (second session) — the shared `namedtuple(...)` wall: TWO walls, both closed for statistics/selectors/unittest.util
 
 Measured first, as entries (`compile_to_gimple(do_imports=False)`) on
-`/Users/mrs/net/Python-3.14.6/Lib`:
+`Lib`:
 
 | module | first refusal |
 |---|---|
@@ -1131,7 +1796,7 @@ class table answers for whatever word arrives.
 
 ### Measured
 
-* Cheap repro (`/tmp/enumtest`: a copy of `enum.py` beside a two-line
+* Cheap repro (`enumtest`: a copy of `enum.py` beside a two-line
   `import enum` entry, so the sibling is compiled through the temp_gen path
   without dragging in enum's whole closure — 2.9 s):
 
@@ -1559,7 +2224,7 @@ prefold a no-op — never by reverting a file):
 | fold only, no RHS fold | 27371 | 1 (the same getattr — still fatal) | 0 | 0 |
 | landed (both) | 34780 | **0** | **0** | **0** |
 
-End to end (`python3 fire.py build -o /tmp/probes/oshead.out /tmp/probes/oshead.py`,
+End to end (`python3 fire.py build -o oshead.out oshead.py`,
 the probe file having exactly os.py's head shape): before this round the binary
 printed `Unhandled exception: AttributeError: builtin_module_names` and exited 1;
 after, it prints `1` and exits 0 (CPython prints 1). The same probe built at the
@@ -2099,7 +2764,7 @@ Re-measured two ways on this tree.
 ("async function(s), declared `async def`"), i.e. the 2026-11-19 list unchanged. So the
 async/dynamic-await work described in the entries above is still what stops THIS file.
 
-**The real build** (`fire.py build -o /tmp/contextlib.out Lib/contextlib.py`): rc=125 and
+**The real build** (`fire.py build -o contextlib.out Lib/contextlib.py`): rc=125 and
 the failure is now EARLIER than the async gate — four imported modules refuse on their
 own grounds before `contextlib.py` is reached:
 
@@ -2227,7 +2892,7 @@ NOT verified and NOT done:
 
 ## Status 2026-10-01 — re-measured, unchanged, and the two causes are now bounded separately
 
-Fresh `python3 fire.py build /Users/mrs/net/Python-3.14.6/Lib/contextlib.py`
+Fresh `python3 fire.py build Lib/contextlib.py`
 on this tree: **exit 1**, and the refusal names exactly the two functions and
 the two per-function reasons the 2026-09-30 entry recorded:
 
@@ -2353,7 +3018,7 @@ Implementation plan (ordered):
 
 ## Repro (this session)
 
-`python3 fire.py build /Users/mrs/net/Python-3.14.6/Lib/contextlib.py` still
+`python3 fire.py build Lib/contextlib.py` still
 exits non-zero. Refusal reproduced verbatim:
 
 ```
