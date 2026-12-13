@@ -52,12 +52,11 @@ must not revert either, and it must not change `list_literal_index` or any other
 - Update `PINNED["wide_expr"]` in `test_formal_x86_endtoend_hval_cost_baseline.py` in the
   same commit to the counts the NEW text produces — every count the change moves and
   nothing else. Do not guess: the method-specific baseline test's failure message states
-  each measured value. The pin is red today for `wide_expr` on an unrelated one-char
-  drift (`chars` pinned 525225, measured 525226; filed as
-  `bugs/FORMAL_x86_endtoend_cost_baseline_pins_one_low.md`), so this part's commit must
-  make `TestCostBaseline.test_wide_expr` pass against the new text; the
-  `list_literal_index` half of that file is NOT this part's and may stay red until that
-  doc is fixed.
+  each measured value. The pin was red for `wide_expr` on an unrelated one-char
+  drift (`chars` pinned 525225, measured 525226; corrected 2026-12-12 to the
+  measured value, `list_literal_index` likewise 308161 -> 308162), so this part's
+  commit must still make `TestCostBaseline.test_wide_expr` pass against the new
+  text, and update the `list_literal_index` pin only if the new text moves it.
 - The emitted file's `all_goals sorry` count (the counted holes) does not change: read it
   from the text before and after with
   `python3 -c "import sys; sys.path.insert(0, '.'); import formal.x86_64_endtoend_test as E; print(E.emit_terminates('formal/examples/wide_expr.mojo').count('all_goals sorry'))"`
@@ -98,6 +97,10 @@ re-measurement (heavy, alone under memslot) and is named under NOT DONE, not cla
   (`python3 -m unittest test_formal_x86_endtoend_hval_cost_baseline.TestCostBaseline.test_wide_expr`
   → 1 test, FAIL, that one diff), which is the separate pin doc above, not this part's
   work.
+- Correction 2026-12-12: that one-char pin drift is fixed — both `chars` pins now
+  carry the values `_measure` reads from the emitted text (525226 / 308162) and
+  `test_formal_x86_endtoend_hval_cost_baseline.py` passes (2 tests, OK); the
+  separate pin doc is deleted with its fix.
 - Exact next step: once the hoist has landed and the integrator's fresh post-hoist peak
   is still > 6554 MB, change 16 -> 8 exactly as above (one commit: constant, `BLOCKS`
   entry, `PINNED`, sorry pair), then hand the re-measurement to the integrator. If the

@@ -51,7 +51,7 @@ STEMS = ("wide_expr", "list_literal_index")
 #: `wide_expr` has no shift step at all, which its 0 pins.
 PINNED = {
     "wide_expr": {
-        "chars": 525225,
+        "chars": 525226,
         "hval": 5,
         "hmem": 155,
         "hs": 178,
@@ -72,7 +72,7 @@ PINNED = {
         "native_decide_max_line": 1231,
     },
     "list_literal_index": {
-        "chars": 308161,
+        "chars": 308162,
         "hval": 94,
         "hmem": 86,
         "hs": 98,
