@@ -530,17 +530,6 @@ keeps "gcc's fault" from becoming an excuse category.
   in-program timing is impossible today; rustbench times the Fire
   side from the runner instead. A `time.monotonic_ns` lowering to
   `clock_gettime`/`mach_absolute_time` closes it.
-- **G9 Loop vectorisation blocked by deferral calls** (measured
-  2026-12-12): gcc's tree vectorizer refuses every loop whose body
-  contains the conditional slow-path call in our int-read inlines
-  (`mojo_list_get_int_checked` / `mojo_list_get_int`), even in plain C
-  with a `for` loop; direct `data[i]` loops vectorize in the same
-  nests. Evidence, flag matrix and residual in
-  `docs/gcc-limitations.md` GCC-LIMIT-1. Fix is emitter loop
-  versioning (guard outside, raw-`data[]` fast clone) in
-  `_gen_for_list`, or proven-real-list tracking from the
-  `_materialize_as_list` sites; counted-subscript spellings
-  additionally need a body-mutation proof.
 - **G5 Hash determinism/perf** — dict hashing cost vs Rust fixed-seed
   `SipHash` (declared mode) and vs `FxHash`-style (labelled variant):
   algorithm choice is *our* runtime decision, benchmarked honestly
