@@ -7694,6 +7694,88 @@ def test_apply_peaks_rewrites_the_table_from_a_log_and_trusts_only_real_runs():
           and '--apply-peaks build/suite.log' in text, text)
 
 
+def test_apply_peaks_derives_run_label_from_log():
+    """`_derive_run_label`: reads argv, test count, git HEAD, date from log."""
+    synth = os.path.join(HERE, 'build', 'test-suite-applypeaks-label.log')
+    os.makedirs(os.path.dirname(synth), exist_ok=True)
+
+    # Log format matching what _run_all writes:
+    # 1. suite: <argv>
+    # 2. header lines (git HEAD, date)
+    # 3. plan: lines for each test
+    # 4. [done/total] result lines
+    with open(synth, 'w') as f:
+        f.write('==============================================================================\n')
+        f.write('suite: python3 tools/suite.py --no-cache type-string-ratchet\n')
+        f.write('  git HEAD abcdef123456\n')
+        f.write('  date 2026-12-12\n')
+        f.write('  memclass {\'tiny\': 4, \'small\': 8}\n')
+        f.write('  budget 96.0 GB reserved out of one machine-wide ledger\n')
+        f.write('  measured peaks: a 10-job targeted run...\n')
+        f.write('  fan-out: 41 tracked *.mojo items\n')
+        f.write('\n')
+        f.write('plan: type-string-ratchet: 1 job(s), driver=cmd mem=tiny=4GB\n')
+        f.write('\n')
+        f.write('[  1/1] PASS     type-string-ratchet                           1.0s  (0 running)  [peak 0.1 GB]\n')
+
+    # Test the derived label
+    label = suite._derive_run_label(synth)
+    check('derive-run-label: includes the command without python3 prefix',
+          'tools/suite.py --no-cache type-string-ratchet' in label, label)
+    check('derive-run-label: includes test count',
+          '1 test' in label, label)
+    check('derive-run-label: includes date',
+          '2026-12-12' in label, label)
+    check('derive-run-label: includes git HEAD',
+          'master abcdef123456' in label, label)
+    check('derive-run-label: does NOT say "a full gate"',
+          'a full `gate`' not in label, label)
+
+    # Test with multiple tests
+    with open(synth, 'w') as f:
+        f.write('==============================================================================\n')
+        f.write('suite: python3 tools/suite.py check\n')
+        f.write('  git HEAD 9104daad3\n')
+        f.write('  date 2026-12-12\n')
+        f.write('  memclass {\'tiny\': 4, \'small\': 8}\n')
+        f.write('\n')
+        f.write('plan: test1: 1 job(s), driver=cmd mem=tiny=4GB\n')
+        f.write('plan: test2: 1 job(s), driver=cmd mem=tiny=4GB\n')
+        f.write('plan: test3: 1 job(s), driver=cmd mem=tiny=4GB\n')
+        f.write('\n')
+        f.write('[  1/3] PASS     test1                                   1.0s  (0 running)  [peak 0.1 GB]\n')
+        f.write('[  2/3] PASS     test2                                   1.0s  (0 running)  [peak 0.1 GB]\n')
+        f.write('[  3/3] PASS     test3                                   1.0s  (0 running)  [peak 0.1 GB]\n')
+
+    label = suite._derive_run_label(synth)
+    check('derive-run-label: pluralizes tests correctly',
+          '3 tests' in label, label)
+
+    # Test that DISABLED tests are not counted
+    with open(synth, 'w') as f:
+        f.write('==============================================================================\n')
+        f.write('suite: python3 tools/suite.py check\n')
+        f.write('  git HEAD 9104daad3\n')
+        f.write('  date 2026-12-12\n')
+        f.write('\n')
+        f.write('plan: test1: 1 job(s), driver=cmd mem=tiny=4GB\n')
+        f.write('plan: test2: DISABLED, 0 job(s), not run (bug doc bugs/x.md is the switch) mem=tiny=4GB\n')
+        f.write('plan: test3: 1 job(s), driver=cmd mem=tiny=4GB\n')
+        f.write('\n')
+
+    label = suite._derive_run_label(synth)
+    check('derive-run-label: excludes DISABLED tests from count',
+          '2 tests' in label, label)
+
+    # Test fallback when log cannot be parsed
+    with open(synth, 'w') as f:
+        f.write('not a valid log\n')
+
+    label = suite._derive_run_label(synth)
+    check('derive-run-label: falls back to old format when log unparseable',
+          'a full `gate`' in label, label)
+
+
 def main():
     for fn in (test_cmd_driver, test_reject_pattern,
                test_known_bugs_matches_a_fanout_item_and_its_parent,
@@ -7781,6 +7863,7 @@ def main():
                test_a_job_class_covers_the_peak_the_last_run_recorded,
                test_over_provisioned_classes_are_reported_not_silently_kept,
                test_apply_peaks_rewrites_the_table_from_a_log_and_trusts_only_real_runs,
+               test_apply_peaks_derives_run_label_from_log,
                test_every_job_over_the_debt_line_says_why,
                test_an_expect_marker_points_at_a_doc_that_exists,
                test_an_expect_marker_count_is_checked_against_the_run,

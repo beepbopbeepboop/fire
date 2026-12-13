@@ -1,9 +1,9 @@
-# Land: should finished branch bug-land-fix-replan-formal-eval-eq-mojo-2 land?
+# Land: should finished branch fix-rescue-formal-eval-eq-mojo-bridge-red-on-head-part2-part land?
 
-**Branch:** `work/bug-land-fix-replan-formal-eval-eq-mojo-2` (task `bug-land-fix-replan-formal-eval-eq-mojo-2`; its tip is also saved as `refs/archive/work/bug-land-fix-replan-formal-eval-eq-mojo-2`, so dropping it loses nothing).
-**Age:** last commit 2026-12-12, first unlanded commit 2026-12-12; 8 commit(s) ahead of master, 60 behind it; task started 2026-12-12 15:46:14
-**Original work:** An earlier attempt left 6 commit(s) on branch work/fix-proof-bug-land-fix-replan-formal-eval-eq-mojo-2, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. That branc
-**Original claims:** bug:LAND-fix-replan-formal-eval-eq-mojo-bridge-red-on-head
+**Branch:** `work/fix-rescue-formal-eval-eq-mojo-bridge-red-on-head-part2-part` (task `fix-rescue-formal-eval-eq-mojo-bridge-red-on-head-part2-part`; its tip is also saved as `refs/archive/work/fix-rescue-formal-eval-eq-mojo-bridge-red-on-head-part2-part`, so dropping it loses nothing).
+**Age:** last commit 2026-12-12, first unlanded commit 2026-12-11; 4 commit(s) ahead of master, 468 behind it; task started 2026-12-12 18:34:35
+**Original work:** You are RESCUING work a dead attempt left behind: branch work/bug-mid-formal-eval-eq-mojo-bridge-red-o-4 carries 4 commit(s) master does not (its worktree was /Users/mrs/net/chatgpt/claude/work-10640)
+**Original claims:** bug:FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part2-part1-part1
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,5 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-12 17:12:52: conflicts with master (last commit 2026-12-12, first unlanded commit 2026-12-12; 8 commit(s) ahead of master, 60 behind it; task started 2026-12-12 15:46:14)
-  Branch: work/bug-land-fix-replan-formal-eval-eq-mojo-2
-  Conflicting files: bugs/OPEN_WORK.md
+- 2026-12-12 18:35:20: worker says PARTIAL, not DONE, and no bug doc is left to continue it on (last commit 2026-12-12, first unlanded commit 2026-12-11; 4 commit(s) ahead of master, 468 behind it; task started 2026-12-12 18:34:35)
+  Branch: work/fix-rescue-formal-eval-eq-mojo-bridge-red-on-head-part2-part

@@ -1,3 +1,5 @@
+SPLIT: FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part2-part1, FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part2-part2
+
 # FORMAL x86 endtoend memory ceiling: record the wide_expr gap and file the next reduction if its fresh peak does not fit (gap branch)
 
 Part 2 of `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3.md`
