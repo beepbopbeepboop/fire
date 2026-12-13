@@ -284,3 +284,91 @@ Still open (the doc is NOT deleted):
 4. Generator-method call loci (`_lmc_generator_method`, generator-start packing)
    were not measured this round; a spread into a generator method takes those
    paths, not the ones fixed here.
+
+## PARKED 2026-12-13 (owner directive; cold-resume state)
+
+Claim `a20cc-gir-selfhost-worklist-` (parent-managed; do not release/renew here),
+worktree `/Users/mrs/net/chatgpt/claude/a20-a20cc-gir-selfhost-worklist-`, branch
+`work/a20cc-gir-selfhost-worklist-`. At park time the working tree was CLEAN — no
+checkpoint commit was needed; the only park commit is the doc move itself.
+
+Commits on this branch (oldest first):
+
+- `a2e69e3f0` — master at branch creation (stack-landall4).
+- `903067cce` (round 1) — unknown-arity spread consumer fixed: tagged boxed slot
+  reads + tagged bool/None defaults in `_expand_sole_spread_into_fixed_slots`,
+  runtime missing/surplus `TypeError` (new `_spread_missing_message`,
+  `mojo_raise_too_many_positional` in `runtime/fire_runtime.{c,h}` +
+  `mojo/middle/rt_sigs.py` regen), binder boxed read for bool-default params,
+  Done-when test created (compiler half 18/18), sibling static tests refreshed for
+  master's keep-None subscript read.
+- `07515d740` (round 2) — method-call spreads (`_expand_method_unknown_spread` in
+  emit_methods: ordinary + chosen-candidate bypass + unbound class receiver;
+  `_expand_sole_spread_into_fixed_slots` hint params; binder `ptypes_override`;
+  static surplus judgment; classmethod receiver-heuristic fix; `_lsmc_pad_defaults`
+  tagged defaults + missing raise; `_preserve_tagged_arg_vals` in emit_infra),
+  `print` literal/tuple-slot spreads + `len(*xs)` expansion, bytes excluded from
+  the pointer-deref arm, `_bind_spread_vararg_call` `**` supply/duplicate/leftover
+  judgments. Done-when compiler half grew to 52/52.
+- `e273b1bd1` — merge of master `e6bd464b6` (self-host recovery + sig fix line).
+  One conflict (`_expand_sole_spread_into_fixed_slots` signature), resolved keeping
+  both sides (hint params + master's `arg_kinds: list` annotation).
+
+Measured evidence at park: Done-when reference 6/6 and compiler 52/52 (re-verified
+post-merge); part2_part4 companions compiler 28/28; part2_part1_part2/part3 static
+tests pass; `test_selfhost_sig_types_declared.py` pass; `test_dict_spread_method_call.py`
+12/12; `python3 tools/suite.py stdlib` exit 0 (one RESOURCE retry, peak 2.3 GB).
+`test_gir_selfhost_worklist_part8_part3.py` timeouts in this tree are a measured
+dyld-launch-contention flake (baseline exe stalls identically ~35 s at 0.002 s user
+time; output correct untimed), not a regression.
+
+UNVERIFIED / blockers (read before resuming):
+
+- **No self-hosted binary verdict.** `build/selfhost-a20cc/` holds only logs
+  (`build4.log` is the latest). Two build attempts FAILED at the gcc stage with
+  identical errors: build3 (pre-merge tree) and build4 (post-merge `e273b1bd1`,
+  absolute output path): `fire_compiler.py:10769` etc. "expected expression before
+  '(' token" on Parser method calls (`self._advance(); return
+  self._parse_funcdef([])`), "invalid argument to gimple call" at :11169, and
+  post-merge also `gimple_codegen.py:5659` in the delegating
+  `_expand_sole_spread_into_fixed_slots` wrapper ("expected expression before '-'
+  token"). A minimal Parser-class repro through `compile_to_gimple` emits CORRECT
+  C, so the locus is unbisected: candidates are round-2 method-call emission
+  changes in emit_methods, or pre-existing stage1 breakage on both bases.
+  Decisive first resume step: `fire.py build fire.py` (stage1 only) on a clean
+  master worktree vs this branch, then bisect emit_methods. Also standalone:
+  `mojo/backend_gimple/cpp_core.py` REFUSES to compile ('api' bound to both
+  `MojoDict *` and a tagged generator word) — a file this branch never touched;
+  pre-existing-on-master not yet verified. Builds hit these as non-fatal
+  fallbacks at module level but gcc then fails on the generated C above.
+- Machine contention is severe (memslot queue, dyld launch stalls 20-35 s):
+  budget accordingly; builds need `--gb 30` + generous `--minutes` and an
+  ABSOLUTE output path (relative paths are lost inside selfhost_probe's tempdir).
+
+Remaining items in Status order (resume in this order):
+
+1. Bisect the stage1 gcc failures above; rebuild; run the Done-when self-hosted
+   half (`SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part2_part1.py`)
+   plus part2/part3/part4 Done-when companions; record per-shape
+   identical/different. The doc's original acceptance (which word was subscripted
+   on the binary) is still unmeasured at runtime — static evidence says the pair
+   shape is sound and `_has_kwp` (fca35dff2) is the likely clearance.
+2. Method-call spreads: landed in round 2 (`07515d740`); re-verify on the binary.
+   Still open inside it: chosen-path spreads WITH written kwargs keep the
+   candidate builder (container binds as parameter 0); generator-method loci
+   unmeasured.
+3. Builtin spreads: `print(*args)` with an unknown-arity container still prints
+   the list (needs a runtime-loop emission in `_gen_print`); `len(*"ab")` keeps
+   the old path (answers 2, CPython raises). Literal/tuple-slot `print` and all
+   measured `len(*xs)` shapes are fixed.
+4. Bytes-var spread: landed (deref-arm exclusion); re-verify on the binary.
+5. Binder `**` items: the `_bind_spread_vararg_call` supply/duplicate/leftover
+   judgments landed HERE (this doc's consumer delegates to that binder). Items
+   staying with part4 (`GIR_selfhost_worklist-part2-part4`): everything in
+   `_try_lower_call_with_dict_spreads` (fixed-callee by-name binder) and explicit
+   `name=` vs `**`-key duplicate checking — not this doc's scope.
+
+Doc disposition on resume: delete this doc only if the Done-when passes on BOTH
+reference and self-hosted binaries AND no in-scope remainder remains (item 3's
+unknown-var `print` is in-scope; `funcs/28` full acceptance additionally needs
+parts 2/3/4 confirmed on the same binary). Otherwise append the next dated Status.
