@@ -45,6 +45,13 @@ above each SRC. The except BIND's own consumers (test 12) were measured
 correct before the fix and are pinned as a guard; a handler-body rebind's
 truthiness is broken by a different mechanism (the forced exception type)
 and is filed separately, not pinned here.
+
+Tests 15-18 (2026-12-13, eighth round) close the last two unmeasured shapes
+the doc's item 3 named -- match-statement capture binds and rebinds under an
+`_c_names` redirect -- plus the `with ... as <C keyword>` store that the
+redirect shape exposed (it did not compile at all). Measured pre-fix wrong
+answers are recorded above each SRC; test 16's propagation half was measured
+by neutering only that site's `_note_dict_read_src` call.
 """
 
 import subprocess
@@ -777,6 +784,184 @@ EXPECT_WALRUS = (
 )
 
 
+# The match-statement capture shapes (tests 15-16), measured 2026-12-13
+# (reference-compiled vs CPython): the capture binds in
+# `_gen_stmt_MatchStmt` -- a class pattern's positional capture through
+# `_safe_coerce_emit`, a bare capture through `_copy` -- and neither site
+# took the propagate-or-clear rule, so a name that carried a record re-read
+# the OLD entry:
+#
+#     x = d["f"]; match o: case C(x): if x: ...   # printed falsy, repr False
+#     n = d["n"]; match o: case C(n): if n is None: ...  # printed yes
+#
+# and a bare capture was not DECLARED at all, so the program did not compile
+# (`match o: case y:` -> "'y' undeclared"). Both sites now declare/rename the
+# C local and call `_note_dict_read_src`; the measured wrong answers are
+# recorded above each SRC.
+SRC_MATCH_CAPTURE = '''
+class C:
+    __match_args__ = ("v",)
+    def __init__(self, v):
+        self.v = v
+
+d = {}
+d["f"] = False
+d["n"] = None
+
+def probes(o):
+    x = d["f"]
+    match o:
+        case C(x):
+            if x:
+                print("cap-truthy: truthy")
+            else:
+                print("cap-truthy: falsy")
+            print("cap-repr:", x)
+            if x is None:
+                print("cap-isnone: yes")
+            else:
+                print("cap-isnone: no")
+    n = d["n"]
+    match o:
+        case C(n):
+            if n is None:
+                print("cap-none: yes")
+            else:
+                print("cap-none: no")
+            print("cap-none-repr:", n)
+
+probes(C(7))
+'''
+
+EXPECT_MATCH_CAPTURE = (
+    "cap-truthy: truthy\n"
+    "cap-repr: 7\n"
+    "cap-isnone: no\n"
+    "cap-none: no\n"
+    "cap-none-repr: 7\n"
+)
+
+# A bare capture over a recorded dict-read SUBJECT: the capture name is new
+# (an unbound bare name is the only capture kind this path lowers), so the
+# record can only reach it from the subject's own read -- exactly the
+# propagate half of the rule. Measured by neutering only the capture site's
+# `_note_dict_read_src` call: `cap-subj` printed truthy (the box's address)
+# with the declaration fix alone, falsy with the propagation.
+SRC_MATCH_BARE = '''
+d = {}
+d["f"] = False
+d["t"] = True
+
+def probes():
+    match d["f"]:
+        case y:
+            if y:
+                print("cap-subj: truthy")
+            else:
+                print("cap-subj: falsy")
+            print("cap-subj-repr:", y)
+    match d["t"]:
+        case z:
+            if z:
+                print("cap-subj-t: truthy")
+            else:
+                print("cap-subj-t: falsy")
+            print("cap-subj-t-repr:", z)
+
+probes()
+'''
+
+EXPECT_MATCH_BARE = (
+    "cap-subj: falsy\n"
+    "cap-subj-repr: False\n"
+    "cap-subj-t: truthy\n"
+    "cap-subj-t-repr: True\n"
+)
+
+# The rebind MARKS under an `_c_names` redirect (test 17), measured
+# 2026-12-13: a parameter named after a C keyword is presented as `_kw_int`,
+# and the marks a clearing binding writes (`_word_mark_maybe_none`,
+# `_dyn_word_locals`) were keyed by the source name only. The consumers ask
+# by the presented word, so `def probes(int): int = d["n"]; if (int := 0) is
+# None:` printed yes (plain `0` vs the `0` None word; the walrus operand is
+# not an IdentExpr, so the untyped-parameter arm does not cover it) and
+# `int = d["f"]; for int in []: pass; if int:` printed truthy (the stale
+# box's address read by the raw `!= 0`). The assignment-to-0 guard answered
+# correctly before and after (its operand is the IdentExpr, covered by the
+# untyped-parameter arm). The fix marks every word a read of the name
+# presents (`_dict_record_keys`), the same pair the records live under.
+SRC_REDIRECT_MARKS = '''
+d = {}
+d["n"] = None
+d["f"] = False
+
+def probes(int):
+    int = d["n"]
+    if (int := 0) is None:
+        print("redir-walrus: yes")
+    else:
+        print("redir-walrus: no")
+    print("redir-walrus-repr:", int)
+    int = d["f"]
+    for int in []:
+        pass
+    if int:
+        print("redir-for: truthy")
+    else:
+        print("redir-for: falsy")
+    print("redir-for-repr:", int)
+    int = d["n"]
+    int = 0
+    if int is None:
+        print("redir-assign: yes")
+    else:
+        print("redir-assign: no")
+
+probes(0)
+'''
+
+EXPECT_REDIRECT_MARKS = (
+    "redir-walrus: no\n"
+    "redir-walrus-repr: 0\n"
+    "redir-for: falsy\n"
+    "redir-for-repr: False\n"
+    "redir-assign: no\n"
+)
+
+# A `with ... as` target whose name is a C keyword (test 18), measured
+# 2026-12-13: `_with_bind_leaf` stored through the SOURCE spelling, so
+# `with Ctx() as int:` emitted `int = ...` and failed to gimplify
+# ("expected identifier or '(' before '='"). The store now goes through
+# `_cname`, and the carried record is cleared (with this round's marks) --
+# the alias is a rebind, not a copy of the recorded read.
+SRC_WITH_KEYWORD = '''
+class Ctx:
+    def __enter__(self):
+        return 0
+    def __exit__(self, a, b, c):
+        pass
+
+d = {}
+d["n"] = None
+
+def probes(int):
+    int = d["n"]
+    with Ctx() as int:
+        if int is None:
+            print("redir-with: yes")
+        else:
+            print("redir-with: no")
+    print("redir-with-repr:", int)
+
+probes(0)
+'''
+
+EXPECT_WITH_KEYWORD = (
+    "redir-with: no\n"
+    "redir-with-repr: 0\n"
+)
+
+
 def run_case(name: str, src: str, expected: str) -> bool:
     print(f"{name}:")
     try:
@@ -842,6 +1027,18 @@ def main() -> int:
     ok = run_case("Test 14: a walrus rebind of a dict-read name (truthiness, "
                   "repr, `is None` after rebind-to-0)",
                   SRC_WALRUS, EXPECT_WALRUS) and ok
+    ok = run_case("Test 15: a match class-pattern positional capture that "
+                  "rebinds a dict-read name (truthiness, repr, `is None`)",
+                  SRC_MATCH_CAPTURE, EXPECT_MATCH_CAPTURE) and ok
+    ok = run_case("Test 16: a bare match capture over a recorded dict-read "
+                  "subject (declaration and record propagation)",
+                  SRC_MATCH_BARE, EXPECT_MATCH_BARE) and ok
+    ok = run_case("Test 17: the rebind marks under a `_c_names` redirect "
+                  "(walrus, empty for-loop, assignment guard)",
+                  SRC_REDIRECT_MARKS, EXPECT_REDIRECT_MARKS) and ok
+    ok = run_case("Test 18: a `with ... as <C keyword>` alias store "
+                  "(rename and record clear)",
+                  SRC_WITH_KEYWORD, EXPECT_WITH_KEYWORD) and ok
     print("\n" + "=" * 60)
     if ok:
         print("All read-source propagation cases passed.")

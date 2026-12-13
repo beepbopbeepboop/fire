@@ -6780,7 +6780,24 @@ def _gen_stmt_MatchStmt(gen, node):
                             at, av = gen.lower_expr(gimple_ctypes.MemberExpr(obj=subj_ref, member=attr_name))
                             if cname not in gen.var_types:
                                 gen._declare_var(cname, at)
-                            gen._safe_coerce_emit(at, _elem_name(gen.var_types.get(cname, at)), av, cname)
+                            gen._safe_coerce_emit(at, _elem_name(gen.var_types.get(cname, at)), av,
+                                                  gen._cname(cname))
+                            # A positional capture REBINDS the name to a
+                            # lowered value that is never a copy of a
+                            # recorded `d[k]` read, so both per-name dict
+                            # records must not survive it -- the same
+                            # propagate-or-clear rule the assignment, with
+                            # leaf, for-target and walrus binds take.
+                            # Un-cleared, every consumer plus the repr
+                            # answered off the OLD entry (measured
+                            # 2026-12-13, reference-compiled vs CPython:
+                            # `x = d["f"]; match o: case C(x): if x:` printed
+                            # falsy and `print(x)` printed False for the
+                            # captured 7; `n = d["n"]` re-read the entry for
+                            # `x is None`). The store goes through the
+                            # C-keyword rename and the record is keyed by
+                            # the name, which is what the consumers present.
+                            _note_dict_read_src(gen, cname, av)
                     gen._goto(f"{arm_bb}")
                     cv = None
             elif kind == "mapping pattern":
@@ -6818,8 +6835,21 @@ def _gen_stmt_MatchStmt(gen, node):
             elif kind == "capture":
                 # Unbound bare name: assign subject to it, then this arm always
                 # runs (the pattern list stops here). The formal emitter's
-                # _lower_one_case has already bound this name in its local set.
-                gen._copy(f"{pattern.name}", subj_v)
+                # _lower_one_case has already bound this name in its local set,
+                # but this path declares the C local itself: without the
+                # declaration the store below emitted `y = _t;` for a name the
+                # function never declares, so `match o: case y:` failed to
+                # gimplify ("'y' undeclared", measured 2026-12-13). The store
+                # goes through the C-keyword rename, and the capture is a
+                # name binding like any other: it takes the same
+                # propagate-or-clear rule as the assignment/walrus stores, so
+                # `match d["f"]: case y: if y:` re-reads the entry the
+                # subject's recorded read describes instead of testing the
+                # box's address.
+                if pattern.name not in gen.var_types:
+                    gen._declare_var(pattern.name, subj_type)
+                gen._copy(gen._cname(pattern.name), subj_v)
+                _note_dict_read_src(gen, pattern.name, subj_v)
                 gen._goto(f"{arm_bb}")
                 break
             else:
@@ -9738,7 +9768,13 @@ def _with_bind_leaf(gen, name: str, val_type, val) -> None:
     # object — never fw-evidenced — and this store bypasses `_write_dest`,
     # so the central discard cannot see it. Clear any stale provenance.
     ginf._fw_set_local(gen, name, False)
-    gen._safe_coerce_emit(val_type, _elem_name(gen.var_types[name]), val, name)
+    # The store's lvalue is the name's C identifier, not the source name: a
+    # target named after a C keyword is declared `_kw_<name>` (`_declare_var`,
+    # `_param_safe_name`), and writing the source spelling emitted invalid C
+    # (`with Ctx() as int:` failed to gimplify with "expected identifier or
+    # '(' before '='", measured 2026-12-13).
+    gen._safe_coerce_emit(val_type, _elem_name(gen.var_types[name]), val,
+                          gen._cname(name))
     # The `as` store REBINDS the name to `__enter__`'s result -- a value
     # that is never a copy of a recorded `d[k]` read -- so both per-name
     # dict records must not survive it: an un-cleared record made every

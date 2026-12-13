@@ -355,9 +355,25 @@ def _mark_dict_word_unknown(gen, name):
     and augassign spellings of the same rebind). The runtime answers both
     questions by kind (`mojo_word_is_none` / `mojo_truthy_word`), which
     is correct for a plain element word and for the box a carried read
-    left behind alike."""
-    gen._word_mark_maybe_none(_as_str(name))
-    gen._dyn_word_locals.add(_as_str(name))
+    left behind alike.
+
+    The marks are keyed by every word a read of the name presents
+    (`_dict_record_keys`) -- the same pair the RECORDS live under. A
+    name-only mark was unreachable for the consumers when the name is
+    redirected (`_c_names`): they ask by the presented word. Measured
+    2026-12-13 (reference-compiled vs CPython): `def probes(int): int =
+    d["n"]; if (int := 0) is None:` printed yes (the plain `0` vs `0`
+    word compare -- the walrus operand is not an IdentExpr, so the
+    untyped-parameter arm does not cover it), and `int = d["f"]; for int
+    in []: pass; if int:` printed truthy (the stale box's address read
+    by the raw `!= 0`). The runtime answers both correctly once the
+    presented word is marked."""
+    _keys = _dict_record_keys(gen, name)
+    gen._word_mark_maybe_none(_keys[0])
+    gen._dyn_word_locals.add(_keys[0])
+    if _keys[1] != _keys[0]:
+        gen._word_mark_maybe_none(_keys[1])
+        gen._dyn_word_locals.add(_keys[1])
 
 def _note_dict_read_src(gen, name, val):
     """`name` is being bound to the lowered value word `val`: BOTH per-name
@@ -425,7 +441,7 @@ def _note_dict_read_src(gen, name, val):
             for _key in _keys:
                 _dsr.pop(_key, None)
     if _carried and not _propagated_src:
-        _mark_dict_word_unknown(gen, _keys[0])
+        _mark_dict_word_unknown(gen, name)
 
 def _note_dict_rebind(gen, name):
     """`name` is being rebound by a site whose value is not a lowered
@@ -468,7 +484,6 @@ def _note_dict_rebind(gen, name):
     element word "not None", so the mark is correct for a loop that runs and
     one that does not."""
     _keys = _dict_record_keys(gen, name)
-    _n = _keys[0]
     _drsrc = getattr(gen, '_dict_read_src', None)
     _dsr = getattr(gen, '_dict_slot_reads', None)
     if _dict_record_carried(gen, _keys):
@@ -479,8 +494,9 @@ def _note_dict_rebind(gen, name):
         # in range(0): pass; if x:` printed truthy for the stored False).
         # A recorded name gets the same marks the generic path gives every
         # target -- the name's value from here on is an element or the old
-        # box, a runtime kind in both cases (see `_mark_dict_word_unknown`).
-        _mark_dict_word_unknown(gen, _n)
+        # box, a runtime kind in both cases (see `_mark_dict_word_unknown`,
+        # which marks the name AND the word a read of it presents).
+        _mark_dict_word_unknown(gen, name)
     if _drsrc is not None:
         for _key in _keys:
             _drsrc.pop(_key, None)
