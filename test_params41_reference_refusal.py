@@ -5,7 +5,8 @@
 mutable keyword-only default. Its companion `.cpp` cannot be returned by `compile_to_gimple`, so the
 reference `fire.py --dump-full` must exit 1 with "cannot compile this program to a single .ci", and
 must not leave a `.ci` behind. This pins that reference behaviour on every change. The self-hosted
-half is checked out of band (`test_gir_selfhost_worklist_part3.py` with SELFHOST_OUT).
+half -- both engines refusing alike is agreement, not a divergence -- is pinned by the `refused`
+verdict cases in `test_selfhost_probe_verdict.py`.
 """
 import os
 import subprocess
