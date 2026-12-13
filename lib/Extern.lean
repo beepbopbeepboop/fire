@@ -601,3 +601,47 @@ theorem template_new_returns (s s' : Arm64State)
     (strs : List String) (interps : List Interpolation)
     (h : TemplateNewReturns s s' strs_addr interps_addr strs interps) :
     TemplateAt s'.mem s'.x0.toNat (mojo_template_new strs interps) := h.res
+
+/-- The text an interpolation's `conversion` renders as, in the helper's
+    own spelling: CPython's `Interpolation.conversion` is `None` or the
+    one-character string, and `mojo_interpolation_conversion_str` answers
+    the literal `None` or a one-character `char *`.  The readback theorems
+    state the struct BYTE (`conversionByte`); this is the text the helper
+    hands back for that byte. -/
+def conversionText (c : Conversion) : String :=
+  match c with
+  | Conversion.none => "None"
+  | Conversion.repr => "r"
+  | Conversion.str => "s"
+  | Conversion.ascii => "a"
+
+/-- The memory side of `mojo_interpolation_conversion_str`, over any
+    `CallView`: the argument word is the interpolation record's address,
+    the record at that address in the caller's memory is the model's
+    interpolation, and the result word points at the conversion's text
+    run in the callee's memory.  The helper allocates nothing (it answers
+    an immortal literal or the one-character table), so there is no
+    return-shape field: the result fact is the whole contract. -/
+structure ConversionStrBody {σ : Type} (V : CallView σ) (s s' : σ)
+    (rec : Nat) (i : Interpolation) : Prop where
+  arg_record : (V.arg s 0).toNat = rec
+  in_record : InterpolationAt (V.mem s) rec i
+  res : cstringBytes_at (V.mem s') (V.ret s').toNat
+    (utf8Bytes (conversionText i.conversion))
+
+/-- The `mojo_interpolation_conversion_str` contract as a HYPOTHESIS, in
+    the constructor contracts' shape: the caller hands the record pointer
+    (`x0` on AAPCS64), the record there is the model's interpolation, and
+    the returned word points at its conversion text. -/
+structure ConversionStrReturns (s s' : Arm64State) (rec : Nat)
+    (i : Interpolation) : Prop
+    extends ConversionStrBody arm64CallView s s' rec i
+
+/-- The contract's consequence: a return from
+    `mojo_interpolation_conversion_str` leaves the conversion text run at
+    the returned word, for the interpolation the caller handed it. -/
+theorem conversion_str_returns (s s' : Arm64State) (rec : Nat)
+    (i : Interpolation)
+    (h : ConversionStrReturns s s' rec i) :
+    cstringBytes_at s'.mem s'.x0.toNat
+      (utf8Bytes (conversionText i.conversion)) := h.res

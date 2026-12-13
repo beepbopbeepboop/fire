@@ -895,3 +895,54 @@ fields is unmeasured); provenance-less Template arrivals;
 `str(t)`/`repr(t)`/`f"{t}"` spellings; conversion-text string
 methods/subscript/containment; and the ELF container's own doc.
 The doc stays open for this remainder; its Done-when remains met.
+
+### 2026-12-13 (thirteenth round): the conversion helper's `char *` contract ties conversion reads at proof level
+
+Measured first: gated printf `.conversion` reads proved with a
+readback stating only the struct byte — nothing tied the helper's
+returned `char *` (what printf actually prints) to the model; a
+via-name conversion load and a returned conversion both refused
+at the fold, both backends.
+
+Landed, following the constructor contracts' shape:
+- `lib/Extern.lean` / `lib/X86.lean`: `conversionText` (the
+  helper's spelling per `Conversion`) and `ConversionStrBody`
+  over `CallView` — argument word is the record address, the
+  record there is the model's interpolation, the result word
+  points at the conversion text run — with `ConversionStrReturns`
+  / `…X86` wrappers (body only: the helper allocates nothing, so
+  there is no return-shape field to state) and consequence theorems.
+- Generator chain kind `_conversion_chain_sites` (shared gates:
+  site count must equal the plan's conversion-read count; the
+  segment from this binding's `mojo_template_new` site to the
+  helper site must carry no other extern call) and per-arch
+  renderers emitting `<fn>_post_extern_conversion_<k>`: GIVEN
+  `TemplateAt` for the model term (instantiate with the template
+  chain's conclusion), GIVEN the stepped loads (`hstep`), and
+  GIVEN the helper per its contract, THEN the returned word
+  points at the text — proved by `exact h_conv.res`, no `sorry`.
+  Emitted beside the Template chains on both backends (same
+  `import Extern` gate; byte-identical empty otherwise).
+- Value-position via-name conversion loads: the binding carries a
+  conversion SENTINEL (intercepted in `_bind_one`, not the
+  renderers — a direct value-position read keeps refusing), the
+  Var arms refuse it by name on any use the folds actually
+  evaluate (return, arithmetic, conditions on the binding), and
+  printf/print renderings — skipped by both folds — prove with
+  the contract theorem as the tie.  Typed wrap cannot smuggle
+  the sentinel past (`in` check at both Var arms).
+- Tests: readback test layer 7 (gated + via-name conversion
+  generation both arch with contract theorem present, return
+  refusals pinned direct and via-name, full-file Lean check);
+  dead-binding test, walk neighbours and the 24-row set re-run
+  green.
+
+Still open here, in order: nested-statement literal reads
+(top-level only today; the chain count gate keeps a nested
+literal's constructor site from silently mapping); typed/nested-
+binding breadth beyond width-rendered `.value` fields;
+provenance-less Template arrivals; `str(t)`/`repr(t)`/`f"{t}"`
+spellings; conversion-text string methods/subscript/containment
+(the sentinel refuses those by name today); and the ELF
+container's own doc.  The doc stays open for this remainder; its
+Done-when remains met.

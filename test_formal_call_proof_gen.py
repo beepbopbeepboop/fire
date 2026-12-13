@@ -886,13 +886,7 @@ class TestGeneratorSource(unittest.TestCase):
                 # Identity: the pointer word itself is compared.
                 ('def main(n) -> Int:\n    t = t"n={n}"\n    u = t\n'
                  '    printf("%d", 1 if u == t else 0)\n    return 0\n',
-                 "identity read"),
-                # A conversion load bound to a name: a strdup-table
-                # pointer with no model word (only `.value` terms).
-                ('def main(n) -> Int:\n    t = t"n={n!r}"\n'
-                 '    c = t.interpolations[0].conversion\n'
-                 '    printf("[%s]", c)\n    return 0\n',
-                 "via-name conversion read")]:
+                 "identity read")]:
             fns_b = [f for f in parse_module(src_bad)
                      if isinstance(f, F.FunctionDef)]
             with self.assertRaises(NotImplementedError, msg=why):
@@ -1010,6 +1004,65 @@ class TestGeneratorSource(unittest.TestCase):
             self.assertIn("NO GIVEN-CALLEE-RETURNS THEOREM", text)
             self.assertNotIn(
                 "theorem main_post_extern_given_callee_returns", text)
+
+        # ── 7. The conversion helper's char* contract ties the read ──
+        # Gated and via-name `.conversion` reads now also carry the
+        # post-extern conversion theorem: GIVEN TemplateAt (the chain's
+        # conclusion) and the stepped loads, the helper's returned word
+        # points at the conversion text run (`ConversionStrReturns` /
+        # `…X86` over `conversionText`).  A conversion returned as a
+        # value still refuses: its word is the helper's immortal text
+        # pointer, which no model term names (direct read: struct-field
+        # refusal; via-name return: the sentinel refusal).
+        src_conv = ('def main(n) -> Int:\n    t = t"n={n!r}"\n'
+                    '    printf("[%s]", t.interpolations[0].conversion)\n'
+                    '    return 0\n')
+        src_cvia = ('def main(n) -> Int:\n    t = t"n={n!r}"\n'
+                    '    c = t.interpolations[0].conversion\n'
+                    '    printf("[%s]", c)\n    return 0\n')
+        for arch, contract in (("arm64", "ConversionStrReturns"),
+                               ("x86_64", "ConversionStrReturnsX86")):
+            for tag, src_c in (("gated", src_conv), ("via", src_cvia)):
+                with tempfile.TemporaryDirectory(
+                        dir=os.environ.get("TMPDIR")) as tmp:
+                    p, err = _generate(tmp, src_c, f"tstring_conv_{tag}_{arch}",
+                                       arch=arch)
+                    self.assertIsNone(err, err)
+                    text = open(p).read()
+                    self.assertIn("theorem main_post_extern_conversion_0",
+                                  text)
+                    self.assertIn(contract, text)
+                    self.assertIn("conversionText Conversion.repr", text)
+                    self.assertIn("theorem main_template_read_0_0", text)
+        src_creturn = ('def main(n) -> Int:\n    t = t"n={n!r}"\n'
+                       '    return t.interpolations[0].conversion\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            _p, err = _generate(tmp, src_creturn, "tstring_conv_ret")
+            self.assertIsNotNone(err)
+            self.assertIn("struct field read", err)
+        fns_c = [f for f in parse_module(
+            'def main(n) -> Int:\n    t = t"n={n!r}"\n'
+            '    c = t.interpolations[0].conversion\n    return c\n')
+            if isinstance(f, F.FunctionDef)]
+        with self.assertRaises(NotImplementedError) as caught:
+            G._go_defs_for(SimpleNamespace(functions=fns_c, externs=[]),
+                           fns_c[0], tc)
+        self.assertIn("`.conversion` text pointer", str(caught.exception))
+        # The conversion chain theorem itself typechecks (full file).
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src_cvia, "tstring_conv_lean")
+            self.assertIsNone(err, err)
+            got = _check_proof(p)
+            if got is None:
+                self.skipTest(
+                    "Lean library not built: the conversion text checks "
+                    "ran, but the file was not typechecked")
+            ok, detail, n = got
+            self.assertTrue(ok, detail[-1200:])
+            self.assertEqual(
+                n, 0,
+                "the conversion proof was admitted rather than proved: "
+                + detail[-400:])
 
     def test_model_shape_reader_handles_all_three_shapes(self):
         import formal.arm64_proof_gen as G

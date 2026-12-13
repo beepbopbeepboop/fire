@@ -471,6 +471,19 @@ def _bind_one(env: dict, st, param: str, render, vtypes: dict = None,
             value = F.BinaryOp(op=kind, left=Var(name=name), right=st.value)
         else:
             value = st.value
+            # A gated `.conversion` read bound to a name binds the
+            # CONVERSION sentinel, intercepted HERE rather than in the
+            # renderers: `_expr_go` on the read directly (return
+            # position) must keep refusing, while the via-name binding
+            # is the one shape whose uses the folds skip.  Both models'
+            # registrations are asked (the binder does not know which
+            # model is folding); the sentinel string is the same either way.
+            _ci = _tstring_member_info(value, env, scope, typed=False) \
+                or _tstring_member_info(value, env, scope, typed=True)
+            if _ci is not None and _ci[0] == "conversion":
+                _who = _ci[2].name if isinstance(_ci[2], Var) else "lit"
+                return {**env,
+                        name: f"{_TSTRING_CONVERSION_SENTINEL_PREFIX}{_who}"}
         return {**env, name: value_of(value, name)}
     return env
 
@@ -672,21 +685,14 @@ def _tstring_gated_read(e, base_interps):
     return None
 
 
-def _tstring_value_term(e, env, scope, typed=False):
-    """The model term for a gated `.value` read, or None when `e` is not one.
+def _tstring_member_info(e, env, scope, typed=False):
+    """`(kind, index, base, info)` for a gated read of a REGISTERED Template.
 
-    The `.value` of interpolation `i` IS the field expression's value —
-    its term is already in the plan info (rendered at the binding, in
-    this model's rendering) — so the read's model term is that term,
-    and the readback theorem (`<fn>_template_read_*`) is what ties the
-    machine's loaded word to it.  Asked of the scope's registration
-    (keyed by model, because the typed and untyped renderings differ)
-    and of the env sentinel for a bound name; a literal base resolves
-    by node identity.  Every other member kind (`strings`,
-    `expression`, `format_spec`, `conversion`) has NO term here: its
-    loaded word is a strdup copy's address, which no model term names —
-    those reads exist only as readback theorems in gated positions.
-    """
+    The one resolver both gated arms use (`.value` terms and conversion
+    sentinel terms): the env sentinel for a bound name, node identity
+    for a literal, the scope's registration keyed by model (typed and
+    untyped field terms differ).  None when the base is not a registered
+    Template — an ungated read, which keeps its refusal downstream."""
     if scope is None or env is None:
         return None
     templates = getattr(scope, "tstring_templates", None) or {}
@@ -706,12 +712,43 @@ def _tstring_value_term(e, env, scope, typed=False):
         return None
 
     g = _tstring_gated_read(e, base_interps)
-    if g is None or g[0] != "value":
+    if g is None:
         return None
     base = g[2]
     info = (templates.get((typed, base.name)) if isinstance(base, Var)
             else literals.get((typed, id(base))))
-    return info["interps"][g[1]]["term"] if info else None
+    return (g[0], g[1], base, info) if info else None
+
+
+def _tstring_value_term(e, env, scope, typed=False):
+    """The model term for a gated `.value` read, or None when `e` is not one.
+
+    The `.value` of interpolation `i` IS the field expression's value —
+    its term is already in the plan info (rendered at the binding, in
+    this model's rendering) — so the read's model term is that term,
+    and the readback theorem (`<fn>_template_read_*`) is what ties the
+    machine's loaded word to it.  Every other member kind (`strings`,
+    `expression`, `format_spec`) has NO term here: its loaded word is
+    a strdup copy's address, which no model term names — those reads
+    exist only as readback theorems in gated positions.  `.conversion`
+    is the apparent exception: its word is the helper's immortal text
+    pointer, equally unnameable as a number, but a via-name binding of
+    it carries a conversion sentinel (`_bind_one`) whose only honest
+    uses are the ones the folds skip.
+    """
+    r = _tstring_member_info(e, env, scope, typed)
+    if r is None or r[0] != "value":
+        return None
+    return r[3]["interps"][r[1]]["term"]
+
+
+#: The env term a via-name `.conversion` binding carries: the helper's
+#: returned `char *` has no model word (its address is the runtime's
+#: immortal table/literal, unpublished), so the binding carries this
+#: sentinel instead — refused by name at the Var arms (`in` check, so a
+#: typed wrap cannot smuggle it past), and reaching a theorem only
+#: through the conversion chain's contract hypothesis, never as a term.
+_TSTRING_CONVERSION_SENTINEL_PREFIX = "__tstring_conversion__"
 
 
 def _tstring_readback_sites(fn, binding_st, name, node):
@@ -757,17 +794,19 @@ def _tstring_readback_sites(fn, binding_st, name, node):
                 out.append((g[0], g[1]))
                 return True
         else:
-            # Value position: only `.value` is gated there — its model
-            # term is the field's own term (`_tstring_value_term`).  A
-            # strings/expression/format_spec/conversion load in value
-            # position has no model word (a strdup copy's address), so
-            # it stays ungated and the binding keeps its refusal.
+            # Value position: `.value` (its term is the field's own) and
+            # `.conversion` (its binding carries the conversion sentinel,
+            # usable only where folds skip evaluation — every other use
+            # refuses at the Var arms) are gated there.  A strings/
+            # expression/format_spec load in value position has no model
+            # word (a strdup copy's address), so it stays ungated and
+            # the binding keeps its refusal.
             g = _tstring_gated_read(
                 node_,
                 lambda b: interps if isinstance(b, Var)
                 and b.name == name else None)
-            if g is not None and g[0] == "value":
-                out.append(("value", g[1]))
+            if g is not None and g[0] in ("value", "conversion"):
+                out.append((g[0], g[1]))
                 return True
             if isinstance(node_, Var) and node_.name == name:
                 return False
@@ -893,12 +932,14 @@ def _tstring_literal_reads(st):
                 return
         elif ctx is None:
             # Value position: a literal `.value` read terms like a bound
-            # one's (the field's term, by node identity in the scope);
+            # one's (the field's term, by node identity in the scope),
+            # and a literal `.conversion` read binds the conversion
+            # sentinel (usable only where folds skip evaluation);
             # every other literal load stays uncollected and refuses
             # through the ordinary value-position arms.
             g = _tstring_gated_read(node_, base_interps)
-            if g is not None and g[0] == "value":
-                record(g[2], ("value", g[1]))
+            if g is not None and g[0] in ("value", "conversion"):
+                record(g[2], (g[0], g[1]))
                 return
         if isinstance(node_, ExprStmt):
             v = node_.value
@@ -2429,6 +2470,20 @@ def _expr_go(e, param: str, env: dict, vtypes: dict = None,
         if e.name in env:
             _v = env[e.name]
             if isinstance(_v, str) \
+                    and _TSTRING_CONVERSION_SENTINEL_PREFIX in _v:
+                # A via-name `.conversion` value: its word is the helper's
+                # immortal text pointer, stated only by the conversion
+                # chain's contract — reading it as a word here (return,
+                # arithmetic, a condition) has no model term.  The `in`
+                # check, not startswith: a typed wrap around the sentinel
+                # must not smuggle it past.
+                raise NotImplementedError(
+                    f"model: `{e.name}` holds a Template `.conversion` "
+                    f"text pointer; it can be rendered (`printf(\"%s\", …)`, "
+                    f"`print`) where both folds skip it, but read as a "
+                    f"word it has no model term — refused rather than "
+                    f"modelled as an address or zero")
+            if isinstance(_v, str) \
                     and _v.startswith(_TSTRING_SENTINEL_PREFIX):
                 # A Template read as a word: only its gated `.value`
                 # reads have a term (handled at the MemberExpr arm);
@@ -3161,6 +3216,15 @@ def _expr_go_t(e, param: str, env: dict, vtypes: dict, call_types: dict,
     """Typed translation of a Mojo expression to a Lean UInt64 term."""
     if isinstance(e, Var):
         _v = env.get(e.name, "(0 : UInt64)")
+        if isinstance(_v, str) \
+                and _TSTRING_CONVERSION_SENTINEL_PREFIX in _v:
+            # The typed twin of `_expr_go`'s conversion-sentinel refusal.
+            raise NotImplementedError(
+                f"typed model: `{e.name}` holds a Template `.conversion` "
+                f"text pointer; it can be rendered (`printf(\"%s\", …)`, "
+                f"`print`) where both folds skip it, but read as a word "
+                f"it has no model term — refused rather than modelled "
+                f"as an address or zero")
         if isinstance(_v, str) and _v.startswith(_TSTRING_SENTINEL_PREFIX):
             # The typed twin of `_expr_go`'s sentinel refusal: a Template
             # read as a word has no term in either model.
@@ -19330,6 +19394,149 @@ def _template_chain_sites(name, extern_calls, fn, tc, scope, func_entry, func_en
     return "", notes, out
 
 
+def _conversion_chain_sites(name, extern_calls, fn, tc, scope,
+                            func_entry, func_end):
+    """The architecture-neutral half of the conversion chains: which
+    `mojo_interpolation_conversion_str` call site is which gated
+    `.conversion` read, and whether that mapping passes its gates.
+
+    Mirrors `_template_chain_sites` at smaller scope: the site count
+    must equal the plan's conversion-read count (a conversion read in
+    a callee or a branch has a site this plan does not term), and the
+    segment between this binding's `mojo_template_new` site and the
+    conversion site must carry NO other extern call on the taken
+    path — the loads that reach the record are straight-line image
+    code the step hypothesis covers, while a printf between two
+    reads of one binding makes the second site's segment dirty and
+    it is skipped with a NOTE (the bound-check stop block's own
+    `write`/`exit` calls sit between the sites in address order but
+    on the dead arm, and do not dirty it).  Returns
+    `(pre, notes, sites)` as the template half does; `sites` entries are
+    `{k, info_k, info, i, site}` with `k` the conversion ordinal."""
+    from formal import model as M
+    params = [p[0] for p in (fn.params or [])]
+    _, infos = _tstring_template_plan(fn, tc, scope,
+                                      env0=_model_entry_env(tc, params))
+    wanted = [(k, info, i) for k, info in enumerate(infos)
+              for (kind, i) in info["reads"] if kind == "conversion"]
+    if not wanted:
+        return "", [], []
+    sites_bl = [c for c in extern_calls
+                if c["sym"] == M.TSTRING_CONVERSION_HELPER
+                and func_entry <= c["addr"] < func_end]
+    if len(sites_bl) != len(wanted):
+        return (
+            f"/- NO conversion chains: {len(sites_bl)} "
+            f"`mojo_interpolation_conversion_str` call site(s) in the "
+            f"entry, but {len(wanted)} gated `.conversion` read(s) with "
+            f"readback sites.  The site-to-read mapping is not 1:1 — a "
+            f"conversion read in a callee or a branch has a site this "
+            f"plan does not term — so no chain is emitted rather than "
+            f"one mapped by guesswork. -/\n", [], [])
+    tmpl_bls = [c for c in extern_calls
+                if c["sym"] == M.TSTRING_TEMPLATE_HELPER
+                and func_entry <= c["addr"] < func_end]
+    notes, out = [], []
+    for ordinal, (k, info, i) in enumerate(wanted):
+        site = sites_bl[ordinal]
+        j = _site_index(extern_calls, site)
+        if k < len(tmpl_bls):
+            anchor = _site_index(extern_calls, tmpl_bls[k])
+        elif ordinal:
+            anchor = _site_index(extern_calls, sites_bl[ordinal - 1])
+        else:
+            anchor = -1
+        seg = extern_calls[anchor + 1:j]
+        # The bound-check stop block's own calls (`write`/`exit` on
+        # x86-64) sit between the sites in address order but on the
+        # arm the taken bound check never executes — under the `hT`
+        # hypothesis the count is in range, so the stepped segment is
+        # still straight-line loads.  They are not dirt; any other
+        # call in the segment is.
+        dirty = [c for c in seg if c["sym"] not in ("write", "exit")]
+        if dirty:
+            notes.append(
+                f"/- NO conversion chain for `{name}_template_{k}` "
+                f"interpolation {i}: the calls between the previous "
+                f"site and this conversion site are "
+                f"{[c['sym'] for c in seg]}, so the stepped segment "
+                f"would not be the straight-line loads this chain "
+                f"states.  Skipped, with the generic extern theorems "
+                f"covering the call. -/")
+            continue
+        out.append({"k": ordinal, "info_k": k, "info": info, "i": i,
+                    "site": site})
+    return "", notes, out
+
+
+def _conversion_chain_text(name, k, params, site):
+    """One arm64 `<name>_post_extern_conversion_<k>` theorem's text.
+
+    GIVEN a `TemplateAt` fact for the binding's model term at a binder
+    state (instantiate with the template chain's conclusion), GIVEN the
+    straight-line loads to the helper call ran (`arm64_exec_go_exit`
+    hypothesis), and GIVEN `mojo_interpolation_conversion_str` returned
+    per its contract (`ConversionStrReturns`, lib/Extern.lean), THEN the
+    returned word points at the conversion text run.  The conclusion is
+    that hypothesis's own `res` field: no `sorry`, and the record the
+    contract is instantiated at is this read's interpolation.
+    """
+    info, i = site["info"], site["i"]
+    p = info["interps"][i]
+    interp_term = ("mojo_interpolation_new %s %s %s %s"
+                   % (p["term"], _lean_string_lit(p["expr"]),
+                      _TSTRING_CONV_LEAN[p["conv"]],
+                      _lean_string_lit(p["spec"])))
+    ctor = _TSTRING_CONV_LEAN[p["conv"]]
+    binders = " ".join(f"({q} : UInt64)" for q in params)
+    app = (" " + " ".join(params)) if params else ""
+    tmpl = f"{name}_template_{site['info_k']}{app}"
+    bl = site["site"]["addr"]
+    return (
+        f"/-- Step: the conversion text for `{name}`'s t-string binding "
+        f"`{info['target']}`, tied to the model term `{tmpl}`.\n"
+        f"    The helper lives outside the image, so this is conditional "
+        f"on its\n"
+        f"    contract (`ConversionStrReturns`, lib/Extern.lean): GIVEN "
+        f"`TemplateAt` for the model term (instantiate with\n"
+        f"    `main_post_extern_template_*`'s conclusion), GIVEN the "
+        f"straight-line loads\n"
+        f"    to the helper call ran (`hstep` — `arm64_exec_go_exit` "
+        f"through `{name}_code`\n"
+        f"    to the call's address), and GIVEN the helper returned per "
+        f"its contract,\n"
+        f"    THEN the returned word points at the conversion text run. -/\n"
+        f"theorem {name}_post_extern_conversion_{k}"
+        + (f" {binders}" if binders else "") +
+        f" (s_tmpl s_pre s_out : Arm64State) (rec : Nat)\n"
+        f"    (hT : TemplateAt s_tmpl.mem s_tmpl.x0.toNat ({tmpl}))\n"
+        f"    (hstep : arm64_exec_go_exit s_tmpl {name}_code {bl} 200000 "
+        f"= some s_pre)\n"
+        f"    (h_conv : ConversionStrReturns s_pre s_out rec "
+        f"({interp_term})) :\n"
+        f"    cstringBytes_at s_out.mem s_out.x0.toNat "
+        f"(utf8Bytes (conversionText {ctor})) := by\n"
+        f"  exact h_conv.res")
+
+
+def _gen_conversion_post_extern_chains(name, code, base, extern_calls, fn, tc,
+                                       scope, func_entry, func_end):
+    """The per-program post-extern conversion theorems (arm64), next to
+    the Template chains: one `<name>_post_extern_conversion_<k>` per
+    gated site `_conversion_chain_sites` maps.  Byte-identical empty
+    for a program with no gated conversion read."""
+    pre, notes, sites = _conversion_chain_sites(
+        name, extern_calls, fn, tc, scope, func_entry, func_end)
+    if pre:
+        return pre
+    params = [p[0] for p in (fn.params or [])]
+    out = [_conversion_chain_text(name, s["k"], params, s) for s in sites]
+    text = "\n\n".join(out)
+    if notes:
+        text = ("\n\n".join(notes) + ("\n\n" + text if text else ""))
+    return text
+
+
 def _template_chain_text(name, k, params, info, interps, addrs, seg, site,
                          extern_calls, words, base, code):
     """One `<name>_post_extern_template_<k>` theorem's text.
@@ -21133,6 +21340,15 @@ def generate_arm64_proof(prog, code, info) -> str:
         _template_chains = _gen_template_post_extern_chains(
             func_name, code, base_addr, extern_calls, fn, tc, _vscope,
             _tpl_func_entry, _tpl_func_end)
+        # The conversion chains ride the same section (and the same
+        # `import Extern` gate below): "" for every program with no
+        # gated conversion read, so other files stay byte-identical.
+        _conv_chains = _gen_conversion_post_extern_chains(
+            func_name, code, base_addr, extern_calls, fn, tc, _vscope,
+            _tpl_func_entry, _tpl_func_end)
+        if _conv_chains:
+            _template_chains = ((_template_chains + "\n\n" + _conv_chains)
+                                if _template_chains else _conv_chains)
     # The section, pre-spaced: empty for every program without a chain, so
     # the generated file stays BYTE-IDENTICAL for them — the verdict cache
     # is content-addressed, and "inert elsewhere" has to mean the bytes are
