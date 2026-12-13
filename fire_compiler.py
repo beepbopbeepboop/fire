@@ -7318,11 +7318,47 @@ class Parser:
         self._pos = saved
         return False
 
+    def _is_match_case_if(self):
+        """True when the tokens ahead are Mojo's `case <pattern> = <value>`
+        condition form, as opposed to an ordinary condition that merely
+        STARTS with a variable named `case` (`if case.refusal:`,
+        `if case == "":`, `if case.get(k) in (...):`). The discriminator is
+        a depth-0 ASSIGN before the depth-0 COLON that ends the header: a
+        comparison's `==` is one OP token and any `=` inside a call,
+        subscript or dict sits below depth 0, so an ordinary condition
+        reaches the COLON first. Keyed on the tokens and not on the name
+        alone, because `case` is an ordinary identifier in Python and in
+        Mojo alike -- keying on the name refused every `if case...:` whose
+        variable was called `case` with "Expected ASSIGN got COLON"
+        (step-22 verdicts chunk b, rows 12-16)."""
+        t = self._peek()
+        if t.kind != "NAME" or t.value != "case":
+            return False
+        saved = self._pos
+        depth = 0
+        self._advance()  # consume 'case'
+        result = False
+        while True:
+            t = self._peek()
+            if t.kind == "EOF":
+                break
+            if depth == 0 and t.kind in ("NEWLINE", "DEDENT", "COLON"):
+                break
+            if depth == 0 and t.kind == "ASSIGN":
+                result = True
+                break
+            if t.kind in ("LBRACKET", "LPAREN", "LBRACE"):
+                depth += 1
+            elif t.kind in ("RBRACKET", "RPAREN", "RBRACE"):
+                depth -= 1
+            self._advance()
+        self._pos = saved
+        return result
+
     def _parse_comptime_if(self):
         self._expect("KW","if")
         # Check for `if case ... = ...:` pattern
-        t = self._peek()
-        if t.kind == "NAME" and t.value == "case":
+        if self._is_match_case_if():
             self._advance()  # consume 'case'
             # Parse pattern and binding: case .Some(f) = expr
             pattern = self._parse_expr(0)
@@ -11406,8 +11442,7 @@ class Parser:
         by its FIRST binding in the self-hosted compiler, so the `(cond, body)` tuple
         built from it recorded a `MatchCaseIf` element repr and a stage2 `.ast` printed
         every elif's BinaryOp with a MatchCaseIf's field names."""
-        t = self._peek()
-        if t.kind == "NAME" and t.value == "case":
+        if self._is_match_case_if():
             self._advance()  # consume 'case'
             pattern = self._parse_expr(0)
             self._expect("ASSIGN")
