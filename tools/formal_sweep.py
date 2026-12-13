@@ -1186,6 +1186,25 @@ _REFUSAL_FAMILIES = (
     # the address is not the problem, the ABSENCE of storage is.
     ("has no module-global storage for it",
      "module-global name has no storage"),
+    # A NAME the walk cannot place at all (`formal/model/module.py::
+    # unresolved_name_refusal`: "'X' has no home: …"). This family had a
+    # CAUSE row in `formal_sweep_causes.py` — one row, keyed on this same
+    # clause, because the printed line does not carry whether the unplaced
+    # name is a type (`DType.bool`) or a value — and no FAMILY row here, so
+    # the sweep's own by-family breakdown filed every such refusal as
+    # "other refusal": the bucket both tables define as "nobody has
+    # looked". Measured 2026-12-13 on step-22 row 27
+    # (`std/algorithm/backend/tile.mojo`, whose `comptime for tile_size in
+    # tile_size_list` names a comptime parameter list this path does not
+    # bind): the sweep raised its LOUD unclassified finding on this one
+    # file's shape, which is the export-rule row's 2026-10-05 failure in
+    # miniature. The label stays neutral about WHAT the name is, for the
+    # causes table's own reason: the message does not say, and a family
+    # that called every unplaced name a type would mis-file tile's
+    # parameter list as one. The inlined_assembly spelling of this refusal
+    # keeps its own CAUSE row (asked first there); at the shape level here
+    # it is this same sentence, and that is what a family is for.
+    ("has no home", "a name has no home on this path"),
     # A `try` whose arm cannot be entered, because the body can reach a `raise`
     # and a `raise` here is `exit(1)` rather than an exception. It is its own
     # family and not a clause of the handler-arm refusal (which this table has
