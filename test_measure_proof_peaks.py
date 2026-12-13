@@ -22,6 +22,7 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 sys.path.insert(0, ROOT)
 
 import measure_proof_peaks as M  # noqa: E402
+from exec_budget import run_captured  # noqa: E402
 
 HARNESS = os.path.join(ROOT, "tools", "measure_proof_peaks.py")
 
@@ -47,8 +48,8 @@ class TestMeasureProofPeaksSchema(unittest.TestCase):
         self.assertEqual(M.STEMS, M.X86_STEMS + ("bigbody_proof",))
 
     def test_dry_run_subprocess_exits_zero_with_m8192_per_stem(self):
-        p = subprocess.run([sys.executable, HARNESS, "--dry-run"],
-                           capture_output=True, text=True, timeout=60, cwd=ROOT)
+        p = run_captured([sys.executable, HARNESS, "--dry-run"],
+                            text=True,  cwd=ROOT)
         self.assertEqual(p.returncode, 0, p.stderr)
         for stem in M.STEMS:
             lines = [l for l in p.stdout.splitlines() if l.startswith(stem + ":")]

@@ -567,7 +567,7 @@ def main(argv):
     args = ap.parse_args(argv)
     only = set(args.cases) or None
 
-    # Regression pin for bugs/hard/GATE_run_wall_budget_still_load_reachable.md:
+    # Regression pin for GATE_run_wall_budget_still_load_reachable (deleted):
     # no run in this file carries a wall timeout=, so a loaded machine cannot
     # fail a run. Compiles keep BUILD_TIMEOUT (exempt by name in the walk).
     wall = wall_run_lines(__file__)

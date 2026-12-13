@@ -326,7 +326,7 @@ _CASES += [
 
 
 def check_every_run_is_cpu_bounded():
-    """Regression pin for bugs/hard/GATE_run_wall_budget_still_load_reachable.md.
+    """Regression pin for GATE_run_wall_budget_still_load_reachable (deleted).
 
     No child run in this file may carry a wall `timeout=`: a wall budget reads
     a loaded machine as a compile bug. Every run goes through `run_captured`,

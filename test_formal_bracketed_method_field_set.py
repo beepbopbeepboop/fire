@@ -1440,7 +1440,7 @@ def main(argv=None):
                ("known gap", KNOWN_GAPS, run_known_gap_case))
     passed = failed = 0
     failures = []
-    # Regression pin for bugs/hard/GATE_run_wall_budget_still_load_reachable.md: a
+    # Regression pin for GATE_run_wall_budget_still_load_reachable (deleted): a
     # run bounded by a wall clock is reachable by gate load, and this file's
     # CPython oracle and the images it compares against were `RUN_TIMEOUT`.
     # Every run goes through `run_captured` -> `exec_budget.run_program`, which

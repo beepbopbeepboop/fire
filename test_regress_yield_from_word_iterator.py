@@ -26,6 +26,7 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+from exec_budget import COMPILE_TIMEOUT_S, run_captured  # noqa: E402
 FIRE = os.path.join(HERE, 'fire.py')
 
 SRC = (
@@ -57,22 +58,22 @@ def main() -> int:
             f.write(SRC)
         r = subprocess.run(
             [sys.executable, FIRE, 'build', '-o', out, src],
-            cwd=HERE, capture_output=True, text=True, timeout=180,
+            cwd=HERE, capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S,
         )
         if r.returncode != 0:
             print('FAIL: build refused the escaped generator')
             print('stdout:', (r.stdout or '')[-400:])
             print('stderr:', (r.stderr or '')[-1200:])
             return 1
-        run = subprocess.run([out], capture_output=True, text=True, timeout=30)
+        run = run_captured([out],  text=True)
         if run.returncode != 0:
             print('FAIL: built binary failed')
             print('stdout:', (run.stdout or '')[-400:])
             print('stderr:', (run.stderr or '')[-400:])
             return 1
         got = (run.stdout or '').strip().splitlines()
-        want = subprocess.run(
-            [sys.executable, src], capture_output=True, text=True, timeout=30,
+        want = run_captured(
+            [sys.executable, src],  text=True, 
         ).stdout.strip().splitlines()
         if got != want:
             print('FAIL: wrong output', got, 'want', want)

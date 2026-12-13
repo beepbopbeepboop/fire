@@ -16,6 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gimple_codegen import compile_to_gimple
 from test_gimple_runner import compile_mojo_to_gimple_exe
+from exec_budget import run_captured  # noqa: E402
 
 METHOD_SRC = '''
 class C:
@@ -60,7 +61,7 @@ FREE_EXPECTED = "7\n1\n222\nTrue\n7\n0\n5\nFalse\n"
 
 def run_exe(src: str) -> tuple[int, str, str]:
     exe = compile_mojo_to_gimple_exe(src)
-    r = subprocess.run([exe], capture_output=True, text=True, timeout=30)
+    r = run_captured([exe],  text=True)
     return r.returncode, r.stdout, r.stderr
 
 

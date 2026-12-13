@@ -15,6 +15,8 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+from exec_budget import run_captured  # noqa: E402
+RUN_INTERP_CPU_S = 20  # `fire.py run` interpreter child: ~100x its measured ~0.2 s CPU (exec_budget precedent)
 MOJO = os.path.join(HERE, 'fire.py')
 
 
@@ -23,9 +25,9 @@ def run_program(source: str):
         path = os.path.join(tmp, 'prog.mojo')
         with open(path, 'w') as f:
             f.write(source)
-        proc = subprocess.run(
+        proc = run_captured(
             [sys.executable, MOJO, 'run', path],
-            capture_output=True, text=True, timeout=120,
+             text=True, cpu_s=RUN_INTERP_CPU_S,
         )
         return proc.returncode, proc.stderr
 

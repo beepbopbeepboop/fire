@@ -46,6 +46,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "tools"))
 
 import formal_proof_breadth as B          # noqa: E402
+ITEM_TIMEOUT_S = 60  # per-item wall bound for the proof-breadth census: one slow proof must not consume the census, and bound-exceeded is a reported class
 
 
 class TestWorkload(unittest.TestCase):
@@ -295,7 +296,7 @@ class TestClassifier(unittest.TestCase):
         try:
             item = B.Workload(ident="t", origin="repo", source=source,
                               detail="", weight=0)
-            return B.run_item(item, arch, timeout=60, workdir=tmp).cls
+            return B.run_item(item, arch, timeout=ITEM_TIMEOUT_S, workdir=tmp).cls
         finally:
             import shutil
             shutil.rmtree(tmp, ignore_errors=True)
@@ -566,7 +567,7 @@ class TestClassifier(unittest.TestCase):
                           weight=0)
         tmp = tempfile.mkdtemp(prefix="pbc-nocheck-")
         try:
-            v = B.run_item(item, "arm64", timeout=60, workdir=tmp,
+            v = B.run_item(item, "arm64", timeout=ITEM_TIMEOUT_S, workdir=tmp,
                            check=False)
         finally:
             import shutil
@@ -811,7 +812,7 @@ class TestTheBuiltinAllowListIsAMeasurement(unittest.TestCase):
         try:
             item = B.Workload(ident="t", origin="repo", source=src,
                               detail="", weight=0)
-            v = B.run_item(item, "arm64", timeout=60, workdir=tmp)
+            v = B.run_item(item, "arm64", timeout=ITEM_TIMEOUT_S, workdir=tmp)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
         text = B.report([v], ["arm64"])
@@ -830,7 +831,7 @@ class TestTheBuiltinAllowListIsAMeasurement(unittest.TestCase):
         try:
             item = B.Workload(ident="t", origin="repo", source=source,
                               detail="", weight=0)
-            return B.run_item(item, arch, timeout=60, workdir=tmp).cls
+            return B.run_item(item, arch, timeout=ITEM_TIMEOUT_S, workdir=tmp).cls
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
@@ -966,7 +967,7 @@ class TestAHarnessCallRefusalIsNotTheCodeGenerators(unittest.TestCase):
         try:
             item = B.Workload(ident="t", origin="repo", source=source,
                               detail="", weight=0)
-            return B.run_item(item, arch, timeout=60, workdir=tmp).cls
+            return B.run_item(item, arch, timeout=ITEM_TIMEOUT_S, workdir=tmp).cls
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
@@ -1002,7 +1003,7 @@ class TestAReplayedVerdictSaysSo(unittest.TestCase):
         try:
             item = B.Workload(ident="t", origin="repo", source=self.SOURCE,
                               detail="", weight=0)
-            return B.run_item(item, "arm64", timeout=60, workdir=tmp)
+            return B.run_item(item, "arm64", timeout=ITEM_TIMEOUT_S, workdir=tmp)
         finally:
             formal.lean.check_proof_cached = real
             shutil.rmtree(tmp, ignore_errors=True)

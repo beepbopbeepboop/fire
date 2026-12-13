@@ -33,6 +33,8 @@ import textwrap
 HERE = os.path.dirname(os.path.abspath(__file__))
 MOJO = os.path.join(HERE, 'fire.py')
 from myinterpreter import _MojoListType
+from exec_budget import run_captured  # noqa: E402
+RUN_INTERP_CPU_S = 20  # `fire.py run` interpreter child: ~100x its measured ~0.2 s CPU (exec_budget precedent)
 
 
 class Tally:
@@ -134,8 +136,8 @@ def test_end_to_end(tally):
         path = os.path.join(wd, 'prog.mojo')
         with open(path, 'w') as f:
             f.write(source)
-        r = subprocess.run([sys.executable, MOJO, 'run', path],
-                           capture_output=True, text=True, timeout=120,
+        r = run_captured([sys.executable, MOJO, 'run', path],
+                            text=True, cpu_s=RUN_INTERP_CPU_S,
                            cwd=HERE)
     if r.returncode != 0:
         tally.nfail += 1

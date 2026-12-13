@@ -12,6 +12,8 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+from exec_budget import run_captured  # noqa: E402
+RUN_INTERP_CPU_S = 20  # `fire.py run` interpreter child: ~100x its measured ~0.2 s CPU (exec_budget precedent)
 FIRE = os.path.join(HERE, 'fire.py')
 MODULAR = '/Users/mrs/net/chatgpt/claude/modular/mojo/test/mojo-integration'
 FILECHECK = '/opt/homebrew/opt/llvm/bin/FileCheck'
@@ -32,9 +34,9 @@ def main():
                            capture_output=True, text=True)
         assert r.returncode == 0, r.stderr
         shutil.rmtree(os.path.join(d, 'diags_package'))
-        p = subprocess.run([sys.executable, FIRE, '--Werror', 'run',
+        p = run_captured([sys.executable, FIRE, '--Werror', 'run',
                             os.path.join(d, 'diagnostics_in_missing_locs.mojo')],
-                           capture_output=True, text=True, timeout=600)
+                            text=True, cpu_s=RUN_INTERP_CPU_S)
         assert p.returncode != 0, 'the test expects the compile to fail (not %mojo-build)'
         fc = subprocess.run([FILECHECK, test], input=p.stdout + p.stderr,
                             capture_output=True, text=True)

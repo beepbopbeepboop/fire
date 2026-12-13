@@ -18,6 +18,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import control as C
 import swarm as S
+_EXPIRED_STEP_TIMEOUT_S = 900  # the reported bound on the fake expired step; a mock value, not a wait this file performs
+_HUNG_STEP_TIMEOUT_S = 1  # the deliberate 1 s bound handed to the hung-step subject under test
 
 
 class DirtyReason(unittest.TestCase):
@@ -67,15 +69,15 @@ class ProbeCallsWork(unittest.TestCase):
 
 class StepsAreBounded(unittest.TestCase):
     def test_hung_control_step_times_out_and_the_pass_goes_on(self):
-        boom = subprocess.TimeoutExpired(cmd="control.py cleanup", timeout=900)
+        boom = subprocess.TimeoutExpired(cmd="control.py cleanup", timeout=_EXPIRED_STEP_TIMEOUT_S)
         with mock.patch.object(S.subprocess, "run", side_effect=boom):
-            r = S.ctl(["cleanup"], timeout=1)
+            r = S.ctl(["cleanup"], timeout=_HUNG_STEP_TIMEOUT_S)
         self.assertEqual(r.returncode, 1)               # the caller reads an ordinary failed step, not an exception
 
     def test_hung_script_times_out_and_the_pass_goes_on(self):
-        boom = subprocess.TimeoutExpired(cmd="cpu_cap.py", timeout=900)
+        boom = subprocess.TimeoutExpired(cmd="cpu_cap.py", timeout=_EXPIRED_STEP_TIMEOUT_S)
         with mock.patch.object(S.subprocess, "run", side_effect=boom):
-            r = S.ctl_script("cpu_cap.py", ["ratchet"], timeout=1)
+            r = S.ctl_script("cpu_cap.py", ["ratchet"], timeout=_HUNG_STEP_TIMEOUT_S)
         self.assertEqual(r.returncode, 1)
 
 
