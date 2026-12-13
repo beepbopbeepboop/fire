@@ -3979,10 +3979,18 @@ def _cpp_tagged_next_api(gen, expr):
             and not getattr(expr, 'kwargs', None)):
         return None
     arg = expr.args[0]
+    # The resolve call goes through a temp on purpose (the `_yf_module_api`
+    # shape in `_cpp_yield_from`): its dict-or-None result is a tagged-word
+    # bind, and storing that directly into `api` -- declared the dict
+    # pointer its `.get` binding earns -- is refused at the self-host
+    # compile ("also to a tagged generator word here"). A name bound
+    # through a copy carries no such claim (emit_stmts' bind-side rule).
+    _resolved_api = None
     if isinstance(arg, gimple_ctypes.IdentExpr):
         api = getattr(gen, '_cpp_generator_var_api', {}).get(arg.name)
     elif isinstance(arg, gimple_ctypes.CallExpr):
-        api = _cpp_resolve_generator_call_api(gen, arg.func)
+        _resolved_api = _cpp_resolve_generator_call_api(gen, arg.func)
+        api = _resolved_api
     else:
         api = None
     return api if api is not None and api.get('tagged') else None
@@ -14124,7 +14132,12 @@ def _cpp_for_generator_delegate(gen, target, call: 'CallExpr', body: list,
     # in this scalar body model, never through an arbitrary struct-typed
     # local — see the `isinstance(call.func.obj, IdentExpr) and ...
     # 'self'` guard below), never a separately-evaluated expression.
-    _module_qualified_api = None
+    # No `_module_qualified_api = None` init: its only read is the
+    # `is not None` test right after its one assignment below, and the
+    # None binding made it a tagged-MIXED name rather than a tagged-next
+    # one -- so the copy into the pointer-declared `api` was refused at
+    # the self-host compile ("also to a tagged generator word here"),
+    # where the single mixed-call binding makes `api` box-holding.
     if isinstance(call.func, gimple_ctypes.MemberExpr):
         _self_struct = getattr(gen, '_cpp_gen_self_struct', None)
         _is_self_method = bool(_self_struct
@@ -14246,7 +14259,13 @@ def _cpp_for_generator_delegate(gen, target, call: 'CallExpr', body: list,
                 # name, nested name) — not in _generator_api. Its _start call
                 # takes the user positional arguments first, then each
                 # captured enclosing name as an ordinary identifier in scope.
-                api = _cpp_nested_generator_api(gen, sub_name)
+                # Through a temp, for the same bind-side reason as
+                # `_cpp_tagged_next_api`: the dict-or-None result stored
+                # directly into the pointer-declared `api` is refused at
+                # the self-host compile; `_cpp_yield_from`'s `_ng_api`
+                # copy is the in-file precedent.
+                _nested_api = _cpp_nested_generator_api(gen, sub_name)
+                api = _nested_api
                 if api is not None:
                     _caps = api.get('captures') or []
                     _user_n = len(api.get('params') or []) - len(_caps)
@@ -17715,11 +17734,17 @@ def _cpp_yield_from(gen, yf: 'YieldFromExpr', indent: str) -> list[Instr]:
     # the plain-collection path below, which read the call's handle as a
     # `MojoList *` of strings. Real: c_common/scriptutil.py's
     # `_iter_filenames` doing `yield from fsutil.process_filenames(...)`.
-    _yf_module_api = None
+    # Presence rides a bool flag, not `_yf_module_api is not None`: the
+    # temp's `= None` init made it tagged-MIXED rather than tagged-next,
+    # so the copy into the pointer-declared `api` below was refused at
+    # the self-host compile (see `_cpp_for_generator_delegate`).
+    _yf_has_module_api = False
     if (isinstance(call, gimple_ctypes.CallExpr)
             and isinstance(call.func, gimple_ctypes.MemberExpr)):
         _yf_module_api = _cpp_resolve_generator_call_api(gen, call.func)
-    is_gen_call = is_self_recursive or is_cls_gen_call or is_self_gen_call or is_classname_gen_call or _yf_module_api is not None or (
+        if _yf_module_api is not None:
+            _yf_has_module_api = True
+    is_gen_call = is_self_recursive or is_cls_gen_call or is_self_gen_call or is_classname_gen_call or _yf_has_module_api or (
         isinstance(call, gimple_ctypes.CallExpr) and isinstance(call.func, gimple_ctypes.IdentExpr)
         and (call.func.name in gen._generator_api or _yf_nested_probe is not None))
     if not is_gen_call:
@@ -17780,7 +17805,7 @@ def _cpp_yield_from(gen, yf: 'YieldFromExpr', indent: str) -> list[Instr]:
             else:
                 receiver_exprs = [_rcv]
     else:
-        if _yf_module_api is not None:
+        if _yf_has_module_api:
             sub_name = f"{call.func.obj.name}.{call.func.member}"
         else:
             sub_name = call.func.name
@@ -17798,7 +17823,7 @@ def _cpp_yield_from(gen, yf: 'YieldFromExpr', indent: str) -> list[Instr]:
             # need forward declarations ahead of `{impl}`'s own definition
             # — see that flag's own declaration comment for why.
             gen._cpp_gen_self_recursed = True
-        elif _yf_module_api is not None:
+        elif _yf_has_module_api:
             api = _yf_module_api
             sub_name = f"{call.func.obj.name}.{call.func.member}"
             # Declare this foreign unit's four wrappers in the .cpp preamble

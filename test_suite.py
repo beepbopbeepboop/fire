@@ -2390,6 +2390,8 @@ STALE_PER_CHILD_BUDGETS = {
     # `budgets: the residue census is the residue` against this empty ratchet.
     # Stack xhard (a20ca): this branch's new test file carries one literal.
     'test_gir_selfhost_worklist_part1.py': 1,            # selfhost probe (900 s)
+    # Stack xhard (a20cf): this branch's new test file carries three literals.
+    'test_gir_selfhost_worklist_part2.py': 3,            # selfhost probes (120 s x2, 600 s)
 }
 
 #: Files where a per-child literal is the SUBJECT rather than residue, with the
@@ -5701,7 +5703,7 @@ UNREGISTERED = {
     'test_width_piece_returned_ownership.py': _STANDALONE_TEST_REASON,
     'test_zip_enumerate_frees_fresh_iterable.py': _STANDALONE_TEST_REASON,
     'tools/test_orch_drop_decision.py': _STANDALONE_TEST_REASON,
-    # The 40 GIR self-host worklist per-part pins/probes (see `_GIR_WORKLIST_PART_REASON` above).
+    # The 41 GIR self-host worklist per-part pins/probes (see `_GIR_WORKLIST_PART_REASON` above).
     'test_gir_selfhost_worklist_part10.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part10_part1.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part10_part2.py': _GIR_WORKLIST_PART_REASON,
@@ -5709,6 +5711,7 @@ UNREGISTERED = {
     'test_gir_selfhost_worklist_part1.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part1_part1.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part1_part2.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part2.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part2_part1_part1.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part2_part1_part2.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part2_part1_part3.py': _GIR_WORKLIST_PART_REASON,
