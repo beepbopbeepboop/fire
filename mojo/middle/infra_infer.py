@@ -3233,8 +3233,8 @@ def _seed_addressed_locals(gen, body: list):
             if isinstance(_kp[1], IdentExpr):
                 gen._addressed_locals.add(_as_str(_as_ident_node(_kp[1]).name))
 
-def _generator_value_ctype_for_next(gen, arg):
-    """The value ctype `next(<arg>)` will produce, or None when `arg` does
+def _generator_value_ctype_for_next(gen, arg) -> str:
+    """The value ctype `next(<arg>)` will produce, or '' when `arg` does
     not resolve to a registered generator api.
 
     The four registries, in the order that can actually answer, and what each
@@ -3256,47 +3256,81 @@ def _generator_value_ctype_for_next(gen, arg):
         cross-module generator alias, and a generator whose identity is known
         only from the enclosing function's `for x in gen(...)`.
 
-    None means "not a generator this pass knows", and the caller keeps today's
+    '' means "not a generator this pass knows", and the caller keeps today's
     answer. That is the important direction: this function only ever adds
     certainty."""
-    _gav = getattr(gen, '_generator_var_api', None) or {}
+    # Every registry read is a membership test + indexed read into a TYPED
+    # dict view, and the answer a `str` ('' = none): a `.get()` miss is the
+    # truthy None box in the self-hosted compiler, which `is not None` / `or`
+    # read as a hit (the caller then dereferenced it; compiling any module
+    # with `x = next(...)` died with `KeyError('<x>')`, mojoc88).
+    _gav: dict = _as_dict(getattr(gen, '_generator_var_api', None) or {})
+    _gapi: dict = _as_dict(getattr(gen, '_generator_api', None) or {})
+    _gimp: dict = _as_dict(getattr(gen, '_imported_generator_bindings', None) or {})
     if isinstance(arg, gimple_ctypes.IdentExpr):
-        _an = _as_str(arg.name)
-        _by_val = _gav.get(gen._c_names.get(_an, _an))
-        if _by_val is not None:
-            return _by_val.get('value_ctype')
-        for _tbl in (getattr(gen, '_generator_api', None) or {},
-                     getattr(gen, '_imported_generator_bindings', None) or {}):
-            _e = _tbl.get(_an)
-            if isinstance(_e, dict) and _e.get('value_ctype'):
-                return _e['value_ctype']
-        _prov = (getattr(gen, '_fn_returns_generator', None) or {}).get(_an)
-        if _prov:
-            _pe = (getattr(gen, '_generator_api', None) or {}).get(_prov)
-            if isinstance(_pe, dict) and _pe.get('value_ctype'):
-                return _pe['value_ctype']
-        return None
+        _an: str = _as_str(arg.name)
+        _cn: str = _an
+        _cnames: dict = _as_dict(gen._c_names)
+        if _an in _cnames:
+            _cn = _as_str(_cnames[_an])
+        if _cn in _gav:
+            return _gvc_value_ctype(_gav[_cn])
+        _vc: str = _gvc_tbl_value_ctype(_gapi, _an)
+        if not _vc:
+            _vc = _gvc_tbl_value_ctype(_gimp, _an)
+        if _vc:
+            return _vc
+        _fnret: dict = _as_dict(getattr(gen, '_fn_returns_generator', None) or {})
+        if _an in _fnret:
+            _prov: str = _as_str(_fnret[_an])
+            if _prov:
+                _vc = _gvc_tbl_value_ctype(_gapi, _prov)
+                if _vc:
+                    return _vc
+        return ''
     if isinstance(arg, gimple_ctypes.CallExpr):
         if isinstance(arg.func, gimple_ctypes.IdentExpr):
-            _fn = _as_str(arg.func.name)
-            for _tbl in (getattr(gen, '_generator_api', None) or {},
-                         getattr(gen, '_imported_generator_bindings', None) or {}):
-                _e = _tbl.get(_fn)
-                if isinstance(_e, dict) and _e.get('value_ctype'):
-                    return _e['value_ctype']
-            return None
+            _fn: str = _as_str(arg.func.name)
+            _vc = _gvc_tbl_value_ctype(_gapi, _fn)
+            if not _vc:
+                _vc = _gvc_tbl_value_ctype(_gimp, _fn)
+            if _vc:
+                return _vc
+            return ''
         if isinstance(arg.func, gimple_ctypes.MemberExpr) and isinstance(arg.func.obj, gimple_ctypes.IdentExpr):
-            _ot = _elem_name(gen.var_types.get(_as_str(arg.func.obj.name), ''))
+            _vts: dict = _as_dict(gen.var_types)
+            _onm: str = _as_str(arg.func.obj.name)
+            _ot = _elem_name(_as_str(_vts[_onm]) if _onm in _vts else '')
             if not gimple_ctypes.TypeLattice.ends_in_star(_ot):
-                return None
+                return ''
             _sn = gimple_exprtypes._struct_name_of(_ot)
             if _sn not in gen.struct_field_types:
-                return None
-            _me = (getattr(gen, '_generator_method_api', None) or {}).get(
-                (_sn, _as_str(arg.func.member)))
-            if isinstance(_me, dict) and _me.get('value_ctype'):
-                return _me['value_ctype']
-    return None
+                return ''
+            _mapi: dict = _as_dict(getattr(gen, '_generator_method_api', None) or {})
+            _mkey = (_sn, _as_str(arg.func.member))
+            if _mkey in _mapi:
+                _vc = _gvc_value_ctype(_mapi[_mkey])
+                if _vc:
+                    return _vc
+    return ''
+
+
+def _gvc_value_ctype(entry) -> str:
+    """`entry['value_ctype']` for a generator-api record, '' when the record
+    is not a dict or carries none (see `_generator_value_ctype_for_next`)."""
+    if not isinstance(entry, dict):
+        return ''
+    _e: dict = _as_dict(entry)
+    if 'value_ctype' not in _e:
+        return ''
+    return _as_str(_e['value_ctype'])
+
+
+def _gvc_tbl_value_ctype(tbl: dict, name: str) -> str:
+    """`tbl[name]['value_ctype']`, '' on any miss."""
+    if name not in tbl:
+        return ''
+    return _gvc_value_ctype(tbl[name])
 
 
 def _closure_info_for_ident(gen, name: str) -> ClosureInfo:
