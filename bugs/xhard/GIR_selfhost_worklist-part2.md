@@ -36,7 +36,7 @@ when `SELFHOST_OUT` is unset. Run under `tools/memcap.py --limit-gb 8`.
 Parked by owner directive 2026-12-13; work resumes later from this section. Claim
 `a20cf-gir-selfhost-worklist` (registered by the parent via `tools/control.py`, 24h; not
 released by this worker). Worktree
-`/Users/mrs/net/chatgpt/claude/a20-a20cf-gir-selfhost-worklist`, branch
+`work/a20cf-gir-selfhost-worklist`, branch
 `work/a20cf-gir-selfhost-worklist`, based on master `768a778d6` at spawn.
 
 ### Commits on this branch
@@ -72,7 +72,7 @@ released by this worker). Worktree
 - Reference compiled: `fire.py build` (memslot gb8, peak 0.9 GB) + run == CPython exactly
   (`6 6 6 6 6 x: n:t a- <blank> 0 [1, 2, 3]`, diff MATCH).
 - Self-host build from this tree (memslot gb30, absolute out
-  `/private/var/folders/bt/pjzl0n_w8xn64y008k907xch0000gs/T/opencode/a20cf-selfhost`):
+  `a20cf-selfhost`):
   FAILED at link (peak 12.7 GB). Root cause measured, not guessed:
   `mojo/backend_gimple/cpp_core.py` refuses to compile as an imported sibling —
   `'api': a name bound to a container or pointer value (MojoDict *) elsewhere in this

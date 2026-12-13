@@ -6,7 +6,7 @@ SPLIT: gate-native-dumpfull-part8, gate-native-dumpfull-part9 landed (keyed min/
 **Two states:** this doc exists = the job is red and this is the work. Delete it when the job is green.
 
 The self-hosted `mojoc` now builds, starts and writes valid text (`selfhost` and `mojoc` pass), but its `.ci` is not the
-reference's, so this job fails: see `bugs/hard/GIR_selfhost_compiled_output_diverges.md` for the measured divergences, the
+reference's, so this job fails: see `bugs/xhard/GIR_selfhost_compiled_output_diverges.md` for the measured divergences, the
 debugging method (`tools/selfhost_probe.py`, `lldb` with ASLR on) and the next step. This job was green on 2026-10-25, when the
 bootstrap chain last passed; the changes since that touch what the compiled compiler does are the presence bits (11-01), the IR
 (11-13..11-21), stage 5c tagged parameters (11-20..) and the solver (11-24).
@@ -16,7 +16,7 @@ Not disabled on purpose: the gate should keep saying it is red. Reproduce: `pyth
 ## Status 2026-12-09 — still red; one increment of the root cause landed
 
 The job is red for the reason the hard doc gives: `./mojoc --dump-full fire.py` does not finish under the memory
-ceiling, because the live set is unreclaimed temporaries (`bugs/hard/GIR_selfhost_compiled_output_diverges.md`,
+ceiling, because the live set is unreclaimed temporaries (`bugs/xhard/GIR_selfhost_compiled_output_diverges.md`,
 Status 2026-12-08b/c). This round landed the next increment of design (1): fresh call arguments that a local
 callee does not let escape are freed after the call (`test_call_arg_nonescaping_frees.py`). The job is not green
 and the doc stays. The full `native-dumpfull` run is the integrator's to measure.
@@ -38,7 +38,7 @@ with the three sibling free pins: 38 passed. The job itself is not measured here
 
 The next increment of the hard doc's design (1) is METHOD callees (`obj.m(s[1:4])`). Its implementation map, the
 override hazard (a subclass that stores the argument must block the free), and the tests are in
-`bugs/hard/GIR_selfhost_compiled_output_diverges.md` Status 2026-12-09d. No code changed this round.
+`bugs/xhard/GIR_selfhost_compiled_output_diverges.md` Status 2026-12-09d. No code changed this round.
 
 ## Status 2026-12-09e — design (1) open item (a): METHOD callees are freed (still red)
 

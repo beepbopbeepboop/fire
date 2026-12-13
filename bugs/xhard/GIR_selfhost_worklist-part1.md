@@ -39,7 +39,7 @@ nothing silently: if `SELFHOST_OUT` is unset it fails with a message saying whic
 
 Parked mid-work by owner directive 2026-12-13. Accumulated work is checkpointed on
 branch `work/a20ca-gir-selfhost-worklist-` in worktree
-`/Users/mrs/net/chatgpt/claude/a20-a20ca-gir-selfhost-worklist-`; claim
+`work/a20ca-gir-selfhost-worklist-`; claim
 `a20ca-gir-selfhost-worklist-` (registered by parent, NOT released). Base: master
 `b02161c90`. Checkpoint commit: **`677172e68`** (8 files, +187/-44). This doc move is
 the following commit. Resume from this section + commit `677172e68`; do not redo the
@@ -124,7 +124,7 @@ a relative out_dir fails the copy-back step inside the temp cwd, build3):
   (`build/selfhost-a20ca/mojo_selfhost` is build5's unless build6 overwrote it);
   if build6 died with the park, rebuild.
 
-GCdev binaries (`/tmp/gcdev/mojoc88/90`) are NOT usable evidence: their cas runtime
+GCdev binaries (`90`) are NOT usable evidence: their cas runtime
 dylibs are missing/stale (mojoc88 `.ci` output was binary garbage under a substitute
 dylib). One useful mojoc88 fact: disassembly shows `_gen_stmt_TryStmt` correctly
 calls `mojo_list_sorted_str` (no `mojo_set_sorted` there), and it did not crash on
@@ -137,7 +137,7 @@ green probe.
 1. **Build6 verdict.** If `build6.log` lacks `built .../mojo_selfhost`, rebuild:
    `SELFHOST_PROBE_DEBUG=1 python3 tools/memslot.py --gb 30 --minutes 240 --label
    a20ca-gir-selfhost-worklist- -- python3 tools/selfhost_probe.py build
-   /Users/mrs/net/chatgpt/claude/a20-a20ca-gir-selfhost-worklist-/build/selfhost-a20ca`
+   work/a20ca-gir-selfhost-worklist-/build/selfhost-a20ca`
    (absolute path mandatory).
 2. **Named test.** `SELFHOST_OUT=<abs build dir> python3 tools/memslot.py --gb 8 --
    python3 test_gir_selfhost_worklist_part1.py`. Bar: verdict `identical`, rc=0,

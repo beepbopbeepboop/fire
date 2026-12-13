@@ -1,6 +1,6 @@
 # COMPILE_FAIL: Tools/scripts/summarize_stats.py
 
-Source: `/Users/mrs/net/Python-3.14.6/Tools/scripts/summarize_stats.py`
+Source: `Tools/scripts/summarize_stats.py`
 
 The earlier doc (`bugs/hard/` and `bugs/mid/` copies) was deleted on master by
 11ce12c18 with the message "closure factory shapes verified", but the real file
@@ -10,7 +10,7 @@ still refuses. It is restored here because the bug is open.
 
 Claim `a20-compile-fail-tools-scripts-summari` (NOT released) on branch
 `work/a20-compile-fail-tools-scripts-summari`, worktree
-`/Users/mrs/net/chatgpt/claude/a20-a20-compile-fail-tools-scripts-summari`.
+`work/a20-compile-fail-tools-scripts-summari`.
 This doc was moved to `bugs/xhard/` by the park commit (its own commit,
 after checkpoint `ffedede62`); on resume it may need moving back before
 any deletion/ratchet work. Nothing else was touched for the park (no
@@ -128,7 +128,7 @@ Measured evidence at park (nothing below was re-verified after
 
 Exact remaining steps on resume, in order:
 
-1. **Finish rebuild #4** (check `/private/var/folders/bt/pjzl0n_w8xn64y008k907xch0000gs/T/opencode/dylib_rebuild7e.txt`;
+1. **Finish rebuild #4** (check `dylib_rebuild7e.txt`;
    if dead, relaunch: `python3 tools/memslot.py --gb 24 --minutes 230
    --label a20-compile-fail-tools-scripts-summari -- python3
    build_stdlib_dylib.py -j 4`). Expect 252 modules, 0 skips. nm:
@@ -149,7 +149,7 @@ Exact remaining steps on resume, in order:
    tree `.tmp/Tools/scripts/` + `.tmp/Include/cpython/pystats.h` +
    `.tmp/Python/specialize.c`; fixture `.tmp/stats1/a.txt`; CPython
    reference MUST run the original path
-   `/Users/mrs/net/Python-3.14.6/Tools/scripts/summarize_stats.py`).
+   `Tools/scripts/summarize_stats.py`).
    Expected next sites after construction: `add_argument(type=str,
    nargs="*"/"?", default=[DEFAULT_DIR])`, `parse_args()` on sys.argv,
    `args.inputs`/`args.json_output` reads, then Counter usage in
@@ -467,7 +467,7 @@ stdlib-dylib DISABLED as before.
 ## Status (2026-12-12 — PARTIAL: histogram factory blocker closed; two part_iter blockers remain)
 
 Measured with `MOJO_DEBUG=1 python3 fire.py build .tmp/summarize_stats.py`
-(source copied from `/Users/mrs/net/Python-3.14.6/Tools/scripts/`): the build
+(source copied from `Tools/scripts/`): the build
 still exits 1 naming `iter_optimization_tables, iter_parts`, but the reasons
 changed. The 2026-12-09 blocker (1) is gone -- there is no longer an
 `unresolved callee 'calc_histogram_table(...)'`. What remains:
@@ -599,3 +599,8 @@ Verification commands for the next round:
 
 The real file must build, and its output must match CPython before this doc is
 deleted.
+
+
+## ADDENDUM 2026-12-13 (post-park, parent-recorded)
+
+Rebuild #4 finished after the park report: `argparse` was **still skipped at gcc**, and the load test failed on a missing `_typing_Literal` symbol. That supersedes the PARKED section's "rebuild #4 pending" note and belongs at the front of this task's resume queue. No files were changed in response.

@@ -5,7 +5,7 @@ this doc moves `bugs/hard/` -> `bugs/xhard/` for later resumption.
 All rounds below this section are the accumulated Status history
 (kept intact). This section is the complete resume state.
 
-**Where:** worktree `/Users/mrs/net/chatgpt/claude/a20-a20aw-compile-fail-lib-conte`,
+**Where:** worktree `work/a20aw-compile-fail-lib-conte`,
 branch `work/a20aw-compile-fail-lib-conte`, claim
 `a20aw-compile-fail-lib-conte` (registered via tools/control.py by
 the parent session; NOT released by the parked worker -- the
@@ -1650,7 +1650,7 @@ the container-kind class of defect.
 ## 2026-12-03 (second session) — the shared `namedtuple(...)` wall: TWO walls, both closed for statistics/selectors/unittest.util
 
 Measured first, as entries (`compile_to_gimple(do_imports=False)`) on
-`/Users/mrs/net/Python-3.14.6/Lib`:
+`Lib`:
 
 | module | first refusal |
 |---|---|
@@ -1796,7 +1796,7 @@ class table answers for whatever word arrives.
 
 ### Measured
 
-* Cheap repro (`/tmp/enumtest`: a copy of `enum.py` beside a two-line
+* Cheap repro (`enumtest`: a copy of `enum.py` beside a two-line
   `import enum` entry, so the sibling is compiled through the temp_gen path
   without dragging in enum's whole closure — 2.9 s):
 
@@ -2224,7 +2224,7 @@ prefold a no-op — never by reverting a file):
 | fold only, no RHS fold | 27371 | 1 (the same getattr — still fatal) | 0 | 0 |
 | landed (both) | 34780 | **0** | **0** | **0** |
 
-End to end (`python3 fire.py build -o /tmp/probes/oshead.out /tmp/probes/oshead.py`,
+End to end (`python3 fire.py build -o oshead.out oshead.py`,
 the probe file having exactly os.py's head shape): before this round the binary
 printed `Unhandled exception: AttributeError: builtin_module_names` and exited 1;
 after, it prints `1` and exits 0 (CPython prints 1). The same probe built at the
@@ -2764,7 +2764,7 @@ Re-measured two ways on this tree.
 ("async function(s), declared `async def`"), i.e. the 2026-11-19 list unchanged. So the
 async/dynamic-await work described in the entries above is still what stops THIS file.
 
-**The real build** (`fire.py build -o /tmp/contextlib.out Lib/contextlib.py`): rc=125 and
+**The real build** (`fire.py build -o contextlib.out Lib/contextlib.py`): rc=125 and
 the failure is now EARLIER than the async gate — four imported modules refuse on their
 own grounds before `contextlib.py` is reached:
 
@@ -2892,7 +2892,7 @@ NOT verified and NOT done:
 
 ## Status 2026-10-01 — re-measured, unchanged, and the two causes are now bounded separately
 
-Fresh `python3 fire.py build /Users/mrs/net/Python-3.14.6/Lib/contextlib.py`
+Fresh `python3 fire.py build Lib/contextlib.py`
 on this tree: **exit 1**, and the refusal names exactly the two functions and
 the two per-function reasons the 2026-09-30 entry recorded:
 
@@ -3018,7 +3018,7 @@ Implementation plan (ordered):
 
 ## Repro (this session)
 
-`python3 fire.py build /Users/mrs/net/Python-3.14.6/Lib/contextlib.py` still
+`python3 fire.py build Lib/contextlib.py` still
 exits non-zero. Refusal reproduced verbatim:
 
 ```

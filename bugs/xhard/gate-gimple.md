@@ -9,12 +9,12 @@ Reproduce on master (`python3 tools/suite.py gimple`), then fix the cause.
 
 - **Last known working:** `128bc1eb82` integrate fix-proof-fix-gate-type-string-ratchet
 - **First known not working:** `8bc7bb14af` integrate bug-codegen-per-file-from-import-calls-m
-- **Seen red in the full gate at:** `6c7a854115` (log `/Users/mrs/net/chatgpt/claude/work-verify/verify-6c7a8541.log`)
+- **Seen red in the full gate at:** `6c7a854115` (log `verify-6c7a8541.log`)
 - **Skipped:** the job's registration in `tools/suite.py` carries `disabled='bugs/gate-gimple.md'`, so the gate spends no time on it. To fix it: remove the `disabled=` argument, make the job pass, and delete this doc in the same commit.
 
 ## PARKED 2026-12-13 (owner directive: stop, checkpoint, resume later from this writeup)
 
-**Cold-resume state.** Worktree `/Users/mrs/net/chatgpt/claude/a20-a20-gate-gimple`,
+**Cold-resume state.** Worktree `work/a20-gate-gimple`,
 branch `work/a20-gate-gimple` (created at master `cf4aa5a36`), claim name
 `a20-gate-gimple` (registered by the parent for 24h; original task said do not
 release/renew it — the park directive did not say to release it either).

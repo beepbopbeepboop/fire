@@ -79,7 +79,7 @@ moved `bugs/mid/` → `bugs/xhard/` in the park commit. Do not release/renew
 the claim to resume: claim `a20ar-gir-selfhost-worklist-` (registered by the
 parent for 24h on 2026-12-12; may need re-registration by the parent).
 
-- Worktree: `/Users/mrs/net/chatgpt/claude/a20-a20ar-gir-selfhost-worklist-`
+- Worktree: `work/a20ar-gir-selfhost-worklist-`
 - Branch: `work/a20ar-gir-selfhost-worklist-`, based on master `35ecb374c`
   ("integrate a20x-3-formal-elf-runtime-not-built").
 - Commits on this branch:

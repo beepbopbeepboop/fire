@@ -131,7 +131,7 @@ holds.
 Cold-resume state. Read this section first; everything above it is intact history.
 
 - **Branch / worktree / claim**: branch `work/a20-gir-selfhost-worklist-part2-part1-`, worktree
-  `/Users/mrs/net/chatgpt/claude/a20-a20-gir-selfhost-worklist-part2-part1-`, claim
+  `work/a20-gir-selfhost-worklist-part2-part1-`, claim
   `a20-gir-selfhost-worklist-part2-part1-` (registered by parent for 24h; NOT released by this worker).
   Base at branch creation: `cf4aa5a36` (master HEAD then). This doc was moved
   `bugs/GIR_selfhost_worklist-part2-part1-part2.md` -> `bugs/xhard/GIR_selfhost_worklist-part2-part1-part2.md`

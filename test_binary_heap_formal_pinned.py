@@ -15,7 +15,6 @@ OUT = os.path.join(ROOT, ".tmp", "bh_pinned.out")
 def test_binary_heap_mojo_builds_formally():
     os.makedirs(os.path.join(ROOT, ".tmp"), exist_ok=True)
     env = os.environ.copy()
-    env["PATH"] = "/opt/homebrew/bin:" + env.get("PATH", "")
     cmd = [sys.executable, "fire.py", "build", "--formal", "--no-prove", "--backend=arm64",
            "-o", OUT, REF]
     r = subprocess.run(cmd, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)

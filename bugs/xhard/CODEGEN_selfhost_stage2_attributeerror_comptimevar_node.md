@@ -196,7 +196,7 @@ warns about, so this must be fixed before criterion 1 can be called met for
 Parked by owner directive 2026-12-13; work resumes later from this xhard
 writeup. Claim `a20c-7-codegen` (registered by the parent for 24h via
 `tools/control.py`; NOT released/renewed by this worker). Worktree
-`/Users/mrs/net/chatgpt/claude/a20-a20c-7-codegen`, branch
+`work/a20c-7-codegen`, branch
 `work/a20c-7-codegen`, based on master HEAD `cf4aa5a36` at claim time.
 This doc was moved `bugs/hard/` -> `bugs/xhard/` in the park commit
 (see below); its content above this section is unchanged.

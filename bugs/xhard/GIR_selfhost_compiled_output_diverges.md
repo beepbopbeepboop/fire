@@ -15,10 +15,10 @@ through a module alias`, two commits): `gimple_ctypes.TypeLattice.<predicate>(x)
 codemod) was lowered to the unknown-method stub, so every type predicate was false in the compiled compiler. The closure's
 stubbed calls went from 2,941 to 611.
 
-Second measurement (binary built after that fix; probes `/tmp/shb/p/*.mojo`, `tools/selfhost_probe.py probe -v`): `x = 1;
+Second measurement (binary built after that fix; probes `*.mojo`, `tools/selfhost_probe.py probe -v`): `x = 1;
 print(x)` differs in 11 lines (the two-space indent of `mojo_print`/`mojo_cstr_or_int_release` statements, below),
 `def g(a): return a + 1` in 45, the f-string program in 135. What is left:
-1. (Narrowed 2026-11-26, lldb on `/tmp/shb3/mojo_selfhost`: `_param_ctype` is called three times for `g`'s parameter `a`; the first
+1. (Narrowed 2026-11-26, lldb on `mojo_selfhost`: `_param_ctype` is called three times for `g`'s parameter `a`; the first
    call, from `free_func_param_ctypes`, answers `"int64_t"` (the miss path: `gen._resolve_type(None)`), and the second and
    third, from `gmp_infer_return_types` and `free_func_param_ctypes` again, answer a STATIC EMPTY STRING. The read is
    `mojo_dict_get_int (gen->_inferred_param_types, 'g')` then `mojo_dict_subscript_str (_ipt_fn, 'a')`, both correct as
@@ -50,8 +50,8 @@ print(x)` differs in 11 lines (the two-space indent of `mojo_print`/`mojo_cstr_o
 
 ## Status 2026-11-30 — FIXED: every statement-position call lowered to `(int64_t)0`
 
-Re-probed after the 2026-11-28 state (`tools/selfhost_probe.py build /tmp/shp`, then
-`probe /tmp/shp corpus`, diffed against `python3 fire.py --dump-full`). The 18-program corpus was
+Re-probed after the 2026-11-28 state (`tools/selfhost_probe.py build shp`, then
+`probe shp corpus`, diffed against `python3 fire.py --dump-full`). The 18-program corpus was
 **0 identical / 18 DIFFERENT**; `print(1)` alone produced
 
     void _toplevel (void) { ...
@@ -87,7 +87,7 @@ the callee-name match, and the miss is the INTEGER `0` (the zero word), with bot
 also non-zero. `None` is wrong for the same reason. The failure modes are documented at the
 function, so the next "returns optional, tested with `is not None`" helper does not repeat it.
 
-Measured after (`/tmp/shs`, same corpus):
+Measured after (`shs`, same corpus):
 
     print(1):   _t1 = mojo_cstr_or_int_str (1); mojo_print (_t1); ... mojo_print (newline)
     corpus:     6 identical / 12 DIFFERENT   (was 0 / 18)
@@ -142,7 +142,7 @@ reference has `int64_t`. Two representation traps in this chain are fixed and la
 - Root of the SIGNATURE: the self's `_infer_param_types(g)` returns `{'a': 'char *'}` where the
   reference returns `{}`. `_param_ctype` then believes the table; nothing else in the chain is
   wrong.
-- lldb on the clean binary (`/tmp/si2`, the tree WITHOUT probes): the write is
+- lldb on the clean binary (`si2`, the tree WITHOUT probes): the write is
   `mojo_dict_set_str(inferred, "a", "char *")` from `_infer_param_types`, and the machine code
   performing it is the **last-resort arm** — the block computes `len(_struct_evidence_list) == 0`
   (`mojo_list_len`; `cset eq`) and then stores `char *`, i.e. it is the
@@ -941,10 +941,10 @@ slice-of-call receivers, subscript-of-slice, the raise path (b), and cross-modul
 
 ## Method (so the next round does not rediscover it)
 
-    python3 tools/memcap.py --limit-gb 24 -- python3 tools/selfhost_probe.py build /tmp/shb   # 15 min
-    python3 tools/selfhost_probe.py probe /tmp/shb p1.mojo p2.mojo -v                         # seconds
+    python3 tools/memcap.py --limit-gb 24 -- python3 tools/selfhost_probe.py build shb   # 15 min
+    python3 tools/selfhost_probe.py probe shb p1.mojo p2.mojo -v                         # seconds
     # a crash needs ASLR ON (lldb defaults it off and hides ASLR-only crashes):
-    lldb -b -o 'settings set target.disable-aslr false' -o 'run --dump-full p.mojo' -o 'bt 12' /tmp/shb/mojo_selfhost
+    lldb -b -o 'settings set target.disable-aslr false' -o 'run --dump-full p.mojo' -o 'bt 12' mojo_selfhost
     # an AttributeError: -o 'breakpoint set -n mojo_raise_attribute_error'
     # a wrong string: break on the producer, `finish`, then `memory read -s1 -c40 -fc $x0`
 
@@ -1078,3 +1078,149 @@ passed; `test_gimple.py` 483 passed, 2 failed (the pre-existing two). Not measur
 found while measuring: a `%c` static-width correctness gap (`"%5c" % 72` printed `H`, not `    H`) —
 not a leak, not fixed this round; since fixed (`test_percent_c_static_width.py`). Detail in `bugs/hard/gate-native-dumpfull.md` Status
 2026-12-10f.
+
+## Status 2026-12-13 — design (1) consumer classes: read-once scalar conversions (`hash`/`int`/`float` of a fresh string) and `len(<fresh bytes>)`
+
+Measured first with `compile_to_gimple` on snippets: `hash(s[1:4])` lowered to `mojo_cstr_slice_cp` ->
+`mojo_hash_str` with no free of the slice temp; `int(s[1:4])` / `float(s[1:4])` likewise leaked the slice
+(`mojo_make_int` / `mojo_make_float` read the characters and answer a scalar that copies nothing out), and
+`len(s.encode())` / `len(bytes(s, "utf-8"))` leaked the MojoBytes temp (the bytes intermediate of the
+2026-12-10f still-open list: neither producer credited its result fresh, and the `len` arm's fresh-operand
+release covered only set/dict/list). Landed, all in `mojo/backend_gimple/emit_calls.py` unless named:
+
+- `_lc_hash`'s `char *` arm frees the operand behind `mojo_hash_str` (`free_fresh_read_operand`). The
+  `MojoStr *` arm is untouched: there the hashed value is `_stringify_value`'s render temp, a different temp.
+- The generic named-call tail frees a fresh `char *` operand behind `mojo_make_int` / `mojo_make_float`
+  (`int(...)` one-arg, whose cstr case `_lnc_int` declines, and `float(...)`), guarded on the emitted
+  symbol being the runtime helper, so a user function shadowing `int`/`float` keeps its argument.
+- `int(x, base)` frees a fresh `char *` operand behind `mojo_make_int_base`.
+- `len`'s `_LEN_FNS` arm now releases a fresh `MojoBytes *` operand (`mojo_bytes_free` via
+  `owned_free_fn_for`), and the two producers credit their results fresh: `str.encode` in `emit_methods.py`
+  and every `_lc_bytes_ctor` arm in `emit_calls.py` (each allocates a new MojoBytes in the runtime:
+  `mojo_bytes_alloc`-backed empty/zeros, copy, from_str, from_list, memoryview_tobytes). A name or a return
+  claims the temp through the usual bind path; probed shapes (`print(s.encode())`, `if s.encode():`,
+  `97 in s.encode()`, named `b = s.encode()` then len/print/subscript, `return s.encode()`) show each temp
+  freed at most once, and 1000-iteration linked runs of the print/truthiness/in/named shapes match CPython.
+
+Pin: `test_scalar_conv_frees_fresh_operand.py` (14 cases: slice/concat/fresh-call operands of each
+conversion freed once after the read; named, pooled-literal operands never freed; `int(x, base)`; bytearray
+not credited; a linked 1000-iteration loop). RED before (no frees), GREEN after.
+
+Verification (this tree vs a clean `b02161c90` baseline worktree): sibling free pins pass (58 under pytest
+for the data-driven files, plus the script-runner set); `test_gimple.py` 486 passed / 10 failed on BOTH
+trees, the identical 10 names (generator cpp-path x2, `user_defined_dunder_repr_is_called`,
+`gen_taking_middle_helper_is_never_reached_by_a_local_import`, `func_state_snapshot_covers_reset_func`,
+`callable_return_type_survives_its_carrier`, `len_of_a_local_declared_from_None_is_cast_into_its_int64_t_copy`,
+`prelude_sort*_runs_the_real_sort` x2, `preseeded_ast_struct_tables_match_the_dataclasses`), so this change
+adds none; `python3 tools/suite.py stdlib` exit 0 (`stdlib-syntax` passed; `stdlib-dylib` is DISABLED
+upstream behind `bugs/gate-stdlib-dylib.md`, so its skip count was not measured here); `compile_stdlib.py`
+directly: `FAILED: 0 (0 expected, 0 unexpected)`, 610 passed, on both trees (U unchanged). Still NOT
+verified here, owed to the integrator: the self-host build (`emit_calls.py`/`emit_methods.py` are compiled
+by the compiled compiler: the new `fname` guard, the indexed pair read and the two `note_fresh_result`
+calls must be checked there), the `stdlib-dylib` skip count, and `native-dumpfull` itself. Detail in
+`bugs/hard/gate-native-dumpfull.md` Status 2026-12-13.
+
+Still open from the design-(1) list: the general bytes subscript arm (`s.encode()[0]` still leaks its
+receiver; only the `as_bytes()` shape frees), bytes concat operands (the `_as_bytes` `mojo_bytes_from_cstr`
+intermediate in `emit_exprs.py`, and fresh operands of `mojo_bytes_concat`/`mojo_bytes_repeat`), the
+`bytearray()` ctor's fresh credit, a callee returning `s.encode()`/`bytes(...)` not being credited
+fresh-returning by the call-site analysis (so `len(mk())` there still leaks), subscript-of-slice for the
+remaining receiver shapes, the raise path (b), and cross-module methods beyond what has landed.
+
+## PARKED 2026-12-13 (owner directive) — cold-resume state
+
+This doc was moved `bugs/hard/` → `bugs/xhard/` by the park commit carrying this section; all content
+above is intact through the 2026-12-13 round-1 entry (whose still-open list is superseded by round 2
+below where noted). Landing stack regenerates indexes/citations; do not hand-fix citations from here.
+
+**Where:** branch `work/a20by-gir-selfhost-compiled-` for claim
+`a20by-gir-selfhost-compiled-` (parent-registered; do not release/renew from the worker).
+Base `b02161c90`. Commits: `daf668522` (round 1: hash/int/float/len
+fresh-operand frees + pin + the Status entry above) and `36610b9c4` (round-2 PARK checkpoint, below);
+this section's move/amend is the following commit on the same branch.
+
+**Round 2 landed (reference-path verified only; self-host UNVERIFIED — see Remaining):**
+- `ownership_destruct.analyze_returns_fresh` now credits fresh-bytes returns via new
+  `_is_fresh_bytes_expr` (used at the direct-return site and the `all_display` fact): `bytes()`/
+  `bytearray()` (declined when the module defines that name), `<provably-str>.encode()` (str/`char *`
+  param, string literal, slice/`+` of those — bytes/struct/member/local-alias receivers measured to
+  alias and correctly decline), and `b"..."` literals (`mojo_bytes_new_lit` per evaluation). Pin
+  `test_returns_fresh_bytes_credit.py` (17 cases, GREEN reference path; all 8 credited shapes measured
+  leaking before: zero frees).
+- Bytes consumers freed (superseding the round-1 still-open list): general subscript receiver
+  (`s.encode()[0]`, `b[1:3][0]`), bytes slice result credit + receiver free, `mojo_bytes_concat`/
+  `mojo_bytes_repeat` fresh operands + result credit, mixed-arm `_as_bytes` intermediates by
+  membership, and `bytearray()` producer credit. Pin `test_bytes_subscript_concat_frees.py` (13 cases,
+  GREEN reference path; named/literal operands pinned unfreed; linked 1000-iteration loop matches
+  CPython). Adjacent pins re-run green under this round: 95 passed (pytest set incl. round-1 scalar pin,
+  sum/sorted/minmax/slice/repeat pins).
+- `_SELFHOST_SIGS['jit_compile_and_execute']` row 6 → 7 slots (`gimple_codegen.py`), matching
+  `fire.py:1283`'s seven parameters (the drift the parent note flagged).
+- `module_gen` agen prelude: `_supported_async_gen` added to `_gmp_emit_agen_word_prelude`'s condition
+  and to the narrow-block exclusion at ~29036. Measured repro: struct-yielding (non-`agen_word`) async
+  generator — companion .cpp references dyn-async runtime, main C lacked `<fire_async_runtime.h>`.
+  Pin `test_async_gen_runtime_include.py` (GREEN).
+- Link fixes (pre-existing at base `b02161c90`, in files round 1 did not touch): `fire.py` Step-B
+  async-runtime link block dedented out of `if cpp_code:` and widened to
+  `c_code or cpp_code or sibling_cpp_objs`; `driver.py` condition widened to
+  `c_code or cpp_code or needs_cxx`. Measured root cause on the closure: root `cpp_code == ''` and
+  root C (267 MB generated) contains the include, while the single sibling CAS companion
+  (the contextlib AsyncExitStack sibling CAS companion, content-hash `29afc895…`)
+  references `mojo_dyn_async_*`; the block was nested under `if cpp_code:`, so the runtime object was
+  never linked.
+
+**Build states (self-host):** build #1 (round-2 code minus link fixes): FAIL at link, undefined
+`_mojo_dyn_async_lookup/register/unregister`, `_mojo_async_schedule_ready`. Build #2 (agen prelude fix
+only): same link fail. Build #3 (all fixes): **PENDING/UNVERIFIED at park** — first launch killed by
+the harness daemon while queued for the memslot; restarted identically (shell `sh_270d22e95001pREYPFMwkNS7Gu`,
+wrapper PID 2287 at park time) and still running/queued when parked per owner directive (do not wait was
+instructed; cold resume must check the build #3 log and the `mojo_selfhost` binary in that build's
+output directory, and rerun if the daemon killed it again). Small-program builds on
+the fixed tree (dyntest2/dyntest3 shapes via `fire.build_executable`, in temp dirs): build_ok + run
+rc=0 (dyntest3 prints `3`; dyntest2 prints the
+pre-existing A3 `__mgco_agen_start: unavailable` stub text, unchanged from baseline behaviour class).
+
+**Exact remaining (in order):**
+1. Self-host build #3 verdict: `python3 tools/memslot.py --gb 30 --minutes 240 --label
+   a20by-gir-selfhost-compiled- -- python3 tools/selfhost_probe.py build <build_dir>`
+   (binary lands at `<build_dir>/mojo_selfhost`). If link still fails on dyn symbols, next
+   suspects: CAS-stale sibling/root objects (root via `compile_to_gimple_with_cpp` is uncached, but
+   sibling companions are CAS-keyed by module source — a stale companion can outlive generator fixes),
+   then the driver-route equivalent for link-mode programs.
+2. Reference-vs-self-hosted probes on the round-1/2 pin shapes: five probe programs were prepared at
+   park time in the temp probe dir (`p_hash_int_slice`, `p_len_encode`, `p_mk_encode_len`, `p_bytes_ops`,
+   `p_float_base` `.mojo`; recreate them from the pin-test sources if the temp dir is gone):
+   `python3 tools/selfhost_probe.py probe <build_dir> <those files>` expecting `identical`. Any
+   DIFFERENT localizes a compiled-compiler divergence in the touched files — prime suspects are the
+   self-host traps documented in those files (indexed pair reads in emit_calls' generic tail,
+   `_as_str` wraps in ownership_destruct's new predicate, `gen._fresh_vals` membership reads in
+   emit_exprs, the `fname` guard). This build is also the owed check from round 1's entry.
+3. `test_gimple.py` failure-set vs clean baseline (baseline = detached worktree at `b02161c90`, removed
+   at park — recreate it; round-1 baseline was 486 passed / 10 failed, identical names; note
+   `handwritten_selfhost_signature_tables_match_the_source` inside it should now pass the jit arity).
+4. `python3 tools/suite.py stdlib` (round 1: exit 0; `compile_stdlib` FAILED 0 both trees;
+   `stdlib-dylib` DISABLED upstream — skip count still owed).
+5. Then commit the build/probe/verification evidence as a dated Status entry HERE (file now lives in
+   `bugs/xhard/`), and only delete the doc when scope is empty or honestly refused-by-design.
+
+**Still open beyond round 2 (unchanged):** subscript-of-slice remaining receiver shapes, the raise
+path (b), cross-module methods beyond what has landed, `analyze_returns_fresh` transitivity
+(a callee returning another fresh-returning callee's result is still declined), member/local-derived
+`encode()` receivers (declined by design above; leak only), and the whole-document scope
+(`native-dumpfull`/bootstrap byte-identity remains the owner's gate).
+
+**Caveats:** every round-2 pin above is reference-path (CPython-driven `compile_to_gimple`); nothing
+round-2 has been compiled BY the compiled compiler yet — `ownership_destruct.py`, `emit_calls.py`,
+`emit_exprs.py`, `emit_methods.py`, `module_gen.py`, `fire.py`, `driver.py`, `gimple_codegen.py` are
+all in the self-host closure, so build #3 + probes (items 1–2) are load-bearing, not ceremony.
+Build artifacts in-tree (`build/suite.log` etc.) are gitignored; the shared CAS store is left alone.
+
+## ADDENDUM 2026-12-13 (post-park, parent-recorded from branch commit 4c2fc656c)
+
+Self-host build #3 completed after parking: probe child exited 0 and produced
+`mojo_selfhost` (18.6 MB) on checkpoint `36610b9c4`; the SIGTERM in the
+notification hit the memslot wrapper after the child finished. So all touched
+files compile self-hosted and link (the `fire.py`/`driver.py` link fixes and
+sig row are confirmed at link level). Reference-vs-self-hosted probes on the
+pin shapes, `test_gimple` vs `b02161c90` baseline, and `suite.py stdlib`
+remain owed on resume — see the PARKED section's exact remaining list.

@@ -553,7 +553,7 @@ Still open (the doc is NOT deleted):
 Parked by owner directive 2026-12-13; accumulated work lands to master as-is
 and this task resumes later from this section. Claim
 `a20ce-gir-selfhost-worklist` (not released/renewed by the parked worker),
-worktree `/Users/mrs/net/chatgpt/claude/a20-a20ce-gir-selfhost-worklist`,
+worktree `work/a20ce-gir-selfhost-worklist`,
 branch `work/a20ce-gir-selfhost-worklist`, base `a50d08fb2` (master
 2026-12-13 03:22). Master has since moved (incl. a6ab8d09e at 05:46 and an
 09:09 integrate tip): expect landing dedupe, especially the runtime hunks

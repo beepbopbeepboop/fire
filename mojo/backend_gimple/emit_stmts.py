@@ -2410,7 +2410,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             _tagged_bind = False
         if _tagged_bind and _unboxable_ptr and not _box_holding:
             raise RuntimeError(
-                f"{tname!r}: a name bound to a container or pointer value "
+                f"{tname!r} (in {_as_str(gen.current_func_name)}, line {int(getattr(node, 'line', 0) or 0)}): a name bound to a container or pointer value "
                 f"(container value of C type '{_decl_t_before}') elsewhere in "
                 f"this function and also to a tagged generator word here "
                 f"cannot also hold a value of another C type; no "
@@ -7365,9 +7365,12 @@ def _gen_stmt_ExprStmt(gen, node):
             return
         if raw_name in gen._async_api:
             api = gen._async_api[raw_name]
-            arg_pairs = [_lower_stmt_arg(gen, a) for a in node.value.args]
+            # Own name: `arg_pairs` below is bound to tagged words (tuple
+            # unpacks of untyped helper results), and one name cannot hold a
+            # container ctype in one branch and a tagged word in another.
+            _async_pairs = [_lower_stmt_arg(gen, a) for a in node.value.args]
             base = api['base']
-            handle = gen._call_expr('MojoAsync *', f"{base}_start", arg_pairs)
+            handle = gen._call_expr('MojoAsync *', f"{base}_start", _async_pairs)
             gen._rt_void(f"{base}_destroy", [f"{handle}"])
             return
         if raw_name in ('strided_load', 'strided_store') and node.value.args:
@@ -7470,9 +7473,9 @@ def _gen_stmt_ExprStmt(gen, node):
         if raw_name == gen._inner_func_name and gen._env_param:
             lifted   = gen.current_func_name
             env_var  = gen._env_param
-            arg_pairs = [_lower_stmt_arg(gen, a) for a in node.value.args]
+            _clos_pairs = [_lower_stmt_arg(gen, a) for a in node.value.args]
             env_type = gen.func_param_types.get(lifted, ['void *'])[0]
-            full_arg_pairs = [(env_type, env_var)] + arg_pairs
+            full_arg_pairs = [(env_type, env_var)] + _clos_pairs
             fname_c  = gimple_ctypes._safe_name(lifted)
             gen._emit_call('void', '', fname_c, full_arg_pairs)
             return

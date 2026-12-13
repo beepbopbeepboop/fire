@@ -3,7 +3,7 @@
 Status: PARKED (owner directive 2026-12-13). All QA work stopped.
 
 - Branch: park/qa-formal-postcheckin-2026-12-13
-- Worktree: /private/var/folders/bt/pjzl0n_w8xn64y008k907xch0000gs/T/opencode/qa-park-wt
+- Worktree: park/qa-formal-postcheckin-2026-12-13
 - Claim/lane: (post-checkin QA formal) session ses_d91fcac03ffeQxdnUvpbkY7iwW
 - Base: ab32955919abd19062393228790f2a820e5c894a (master HEAD at park-branch creation)
 This record was written at park time in the qa-park worktree on branch

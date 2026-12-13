@@ -288,7 +288,7 @@ Still open (the doc is NOT deleted):
 ## PARKED 2026-12-13 (owner directive; cold-resume state)
 
 Claim `a20cc-gir-selfhost-worklist-` (parent-managed; do not release/renew here),
-worktree `/Users/mrs/net/chatgpt/claude/a20-a20cc-gir-selfhost-worklist-`, branch
+worktree `work/a20cc-gir-selfhost-worklist-`, branch
 `work/a20cc-gir-selfhost-worklist-`. At park time the working tree was CLEAN — no
 checkpoint commit was needed; the only park commit is the doc move itself.
 

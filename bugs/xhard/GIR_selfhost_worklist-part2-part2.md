@@ -259,7 +259,7 @@ everything above is intact history.
 
 - Claim: `a20cc2-gir-selfhost-worklist` (held by the parent, 24h; do not
   release/renew from the resumed round without parent instruction).
-- Worktree: `/Users/mrs/net/chatgpt/claude/a20-a20cc2-gir-selfhost-worklist`,
+- Worktree: `work/a20cc2-gir-selfhost-worklist`,
   branch `work/a20cc2-gir-selfhost-worklist`. Never edit master checkout.
 - Commits on this branch:
   - `b328a4b00` — GIR selfhost worklist part2-part2: binary probed, blocked

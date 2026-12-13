@@ -2309,7 +2309,7 @@ read as SP.  The SIGNED options (SXTB/SXTH/SXTW/SXTX) are modelled by
 branches 92-94 (mask 0xffe08000, option bit 15 = 1) alongside the unsigned
 options; only the 32-bit forms in that class remain outside the model and are
 refused rather than mis-read;
-`bugs/hard/FORMAL_arm64_instruction_coverage.md` is where their census belongs.
+`bugs/xhard/FORMAL_arm64_instruction_coverage.md` is where their census belongs.
 
 The 7 spellings this replaces were `if rn = 31 then s.sp else arm64_reg rn s`
 inline, in the unsigned-offset load/store cases, the unscaled LDUR/STUR ones,

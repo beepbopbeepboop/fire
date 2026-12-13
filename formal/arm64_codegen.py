@@ -7475,7 +7475,7 @@ ctor_field_value=self._ctor_field_value_for(name),
     # ── what a value is, for the paths that must decide before emitting ──
 
     def _expr_str_kind(self, expr):
-        """What `expr` holds: "str", "int", or None if undecidable.
+        """What `expr` holds: "str", "int", "float64", or None if undecidable.
 
         Three sources, and `_string_vars` WINS where they disagree. It is
         flow-sensitive and tracks what the emission of this very function has
@@ -11192,16 +11192,28 @@ ctor_field_value=self._ctor_field_value_for(name),
         """FCMP Dn, Dm on two doubles, flags only — no CSET.
 
         The two operands arrive in X0/X1 and leave in D0/D1, which is the whole
-        window a double spends in the caller-saved V file: two `FMOV`s to get
+        window a double spends in the caller-saved V file: two moves to get
         there and one `FCMP` while it is there, with the result back in X0 for
         whoever asked.  AAPCS marks V0..V7 caller-saved, so a V register is not a
         place a value can live between statements — which is exactly why a
         `double` needs no change to this backend's frame layout, its spill code
         or its register allocator.
+
+        ONE of those two moves is not a move.  `float_comparison` answers "is
+        this pair a double comparison" for a MIXED pair too (`2.0 == 2`), and
+        the integer operand's word is a value rather than a bit pattern, so it
+        is CONVERTED (`SCVTF`) where a double's word is moved.  Moving an
+        integer's word compares its bits against a double — `2.0 == 2` was
+        FALSE on both backends — and `model.float_comparison_promotes` is the
+        one reader of which side is which.  The conversion ROUNDS, which is the
+        same limit `float_binary_refusal` states for arithmetic.
         """
         self._emit_cmp_operands(l, r)
-        self.asm.emit(encode_fmov_gpr_to_v(0, 0))
-        self.asm.emit(encode_fmov_gpr_to_v(1, 1))
+        for vreg, gpr, operand in ((0, 0, l), (1, 1, r)):
+            if M.float_comparison_promotes(self._expr_str_kind(operand)):
+                self.asm.emit(encode_scvtf_dn_xn(vreg, gpr))
+            else:
+                self.asm.emit(encode_fmov_gpr_to_v(vreg, gpr))
         self.asm.emit(encode_fcmp_dn_dm(0, 1))
         # `_signed` selects between the two condition strings the CALLER passed,
         # and for a double the caller passes the same one in both slots (see
@@ -16057,10 +16069,23 @@ ctor_field_value=self._ctor_field_value_for(name),
         interned comptime strings, so it materializes the interned literal
         for the text, which is what the value *is* everywhere else a string
         is (see `_emit_expr`'s StringLiteral case and the dict key compare,
-        which relies on literals being interned by content)."""
+        which relies on literals being interned by content).
+
+        A FLOAT binding is the folded double's IEEE bit pattern, which is what
+        a `FloatLiteral` materializes and what every other double on this path
+        is (see the `FloatLiteral` arm of `_emit_expr`).  It used to reach the
+        `int(val)` word path below, so `comptime c = 1.5` read back the integer
+        1 — truncation toward zero, which is what a C cast does and what the
+        folder's own value is not.  `isinstance(val, float)` is asked BEFORE
+        the word path and not instead of it: an int or a bool (which is not a
+        `float`) is still a word, and `int()` is still right for it.
+        """
         val = self._comptime_vals[name]
         if isinstance(val, str):
             self.asm.emit_adrp_add(0, self._intern_string(val))
+            return
+        if isinstance(val, float):
+            self._emit_mov_imm("X0", M.float_literal_bits(val))
             return
         self._emit_mov_imm("X0", int(val))
 

@@ -124,7 +124,7 @@ It fails (not skips) when `SELFHOST_OUT` is unset.
 Parked mid-round by owner directive 2026-12-13. This section is the complete
 resume state. Existing content above is unchanged.
 
-- **Where:** worktree `/Users/mrs/net/chatgpt/claude/a20-a20cg-gir-selfhost-worklist`,
+- **Where:** worktree `work/a20cg-gir-selfhost-worklist`,
   branch `work/a20cg-gir-selfhost-worklist`, claim name
   `a20cg-gir-selfhost-worklist` (registered via `tools/control.py` by the parent
   for 24h; the resuming worker must NOT release or renew it). This doc was moved
@@ -178,7 +178,7 @@ resume state. Existing content above is unchanged.
 
 - Launched: `python3 tools/memslot.py --gb 30 --minutes 45 --label
   a20cg-gir-selfhost-worklist -- python3 tools/selfhost_probe.py build
-  /private/var/folders/bt/pjzl0n_w8xn64y008k907xch0000gs/T/opencode/a20cg-selfhost`
+  a20cg-selfhost`
   (absolute out path, per sibling-lane hazard notes).
 - Queued ~2h in memslot (80/96 GB in use, 17 ahead), then admitted.
   Generation completed enough to produce `fire.ci`; the `gcc -fgimple`
@@ -193,7 +193,7 @@ resume state. Existing content above is unchanged.
   orphaning the tree. At park time, pid 5921 (`selfhost_probe.py build`)
   still showed alive at 47:27 elapsed with its memslot/memcap parents gone;
   whether it linked, was killed, or produced a binary is UNVERIFIED. Do not
-  trust `/private/var/folders/bt/pjzl0n_w8xn64y008k907xch0000gs/T/opencode/a20cg-selfhost/`
+  trust `a20cg-selfhost/`
   contents without checking timestamps/provenance; safest is a fresh build
   into a fresh absolute out dir. The park directive said not to wait for it.
 

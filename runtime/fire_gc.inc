@@ -591,6 +591,16 @@ void mojo_gc_remove_root(const void *lo) {
 
 /* ── the allocation wrappers ──────────────────────────────────────────── */
 
+/* `_gc_since` is the heap's NET growth since the last collection: an explicit `free` (or the old block of a
+   `realloc`) hands bytes back, so it is subtracted. Counting only allocations made a program that frees most of
+   what it allocates (the compiler's per-expression temporaries: ~85% of the bytes) trip the threshold with a
+   heap a fraction of that size, and a collection costs time proportional to the LIVE heap -- so the self-compile
+   spent most of its wall clock collecting while the heap barely grew (measured: a collection every ~200 MB of
+   real growth against a 1 GB threshold). */
+static inline void _gc_note_returned(size_t sz) {
+    _gc_since = sz > _gc_since ? 0 : _gc_since - sz;
+}
+
 static inline void _gc_before_alloc(size_t n) {
     if (_gc_state == 1) {
         if (_gc_in_gc) return;
@@ -630,7 +640,7 @@ void *mojo_gc_realloc(void *p, size_t n) {
     uint64_t flags = e ? (e->meta & ~_GC_SIZE_MASK & ~_GC_F_MARK) : 0;
     size_t osz = e ? (size_t)(e->meta & _GC_SIZE_MASK) : 0;
     int tracked = e != 0;
-    if (tracked) _gc_take((uintptr_t)p);
+    if (tracked) { _gc_take((uintptr_t)p); _gc_note_returned(osz); }
     void *q = (realloc)(p, n);
     if (!q) {                          /* realloc failed: p is still valid and still ours */
         if (tracked) _gc_put(p, osz, flags);
@@ -642,6 +652,8 @@ void *mojo_gc_realloc(void *p, size_t n) {
 
 void mojo_gc_free(void *p) {
     if (!p) return;
+    _GcEnt *e = _gc_state == 1 ? _gc_find((uintptr_t)p) : 0;
+    if (e) _gc_note_returned((size_t)(e->meta & _GC_SIZE_MASK));
     _gc_take((uintptr_t)p);
     (free)(p);
 }

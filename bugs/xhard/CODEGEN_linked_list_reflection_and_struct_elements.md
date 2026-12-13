@@ -686,7 +686,7 @@ given the concrete type -- then steps 1-4. Item 2 reuses step 1 for
 ## PARKED 2026-12-13 (owner directive: stop fix work; resume from this record)
 
 **Where:** branch `work/a20c-1-codegen`, worktree
-`/Users/mrs/net/chatgpt/claude/a20-a20c-1-codegen` (base `cf4aa5a36`,
+`work/a20c-1-codegen` (base `cf4aa5a36`,
 which predates the prelude-sort landing on master). Claim
 `a20c-1-codegen` (24h, do not release/renew per tasking). This doc was
 moved `bugs/` -> `bugs/xhard/` for the park; the landing stack

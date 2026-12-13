@@ -34,4 +34,4 @@ Decide the toolchain (container image or host cross compiler for the runtime
 sources), then split into parts that each add one runtime object to the ELF link
 line, with a bind-audit test per part.
 
-Named by: `bugs/hard/FORMAL_PEP750_tstring_proof_model.md` (round five, item 3).
+Named by: `bugs/xhard/FORMAL_PEP750_tstring_proof_model.md` (round five, item 3).

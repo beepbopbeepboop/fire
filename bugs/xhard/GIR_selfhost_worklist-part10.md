@@ -179,7 +179,7 @@ Parked by owner directive 2026-12-13; accumulated work lands to master as-is and
 later from this section. Resume state, complete:
 
 - **Where:** branch `work/a20cb-gir-selfhost-worklist-`, worktree
-  `/Users/mrs/net/chatgpt/claude/a20-a20cb-gir-selfhost-worklist-`, claim name
+  `work/a20cb-gir-selfhost-worklist-`, claim name
   `a20cb-gir-selfhost-worklist-` (registered via `tools/control.py` by the parent for 24h; NOT
   released or renewed by this worker — the landing/resume owner handles the claim).
 - **Committed:** `86bba5a6d` "GIR part10 remainder: drop last CWD compiler-source lookups"

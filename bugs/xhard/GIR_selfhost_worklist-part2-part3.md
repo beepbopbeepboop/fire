@@ -122,7 +122,7 @@ Everything above is the pre-park doc, kept intact.
 
 - Claim: `a20cd-gir-selfhost-worklist` (registered by parent via
   `tools/control.py` for 24h; NOT released by this worker).
-- Worktree: `/Users/mrs/net/chatgpt/claude/a20-a20cd-gir-selfhost-worklist`,
+- Worktree: `work/a20cd-gir-selfhost-worklist`,
   branch `work/a20cd-gir-selfhost-worklist`, created at master HEAD
   `91ef64e26` ("Merge branch 'gir-perf2'").
 - This doc was moved by the park commit from `bugs/hard/` to
@@ -201,7 +201,7 @@ No other commits were made on this branch. The named test
 ### Self-hosted binary state (three build attempts, fleet memslot contention throughout)
 
 Out dir used throughout:
-`/private/var/folders/bt/pjzl0n_w8xn64y008k907xch0000gs/T/opencode/a20cd-selfhost`
+`a20cd-selfhost`
 (logs `a20cd-selfhost-build{,2,3}.log` beside it).
 
 1. Build 1 (master HEAD + nothing): memcap-killed at its 60-min wall

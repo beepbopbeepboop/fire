@@ -8,7 +8,7 @@ No new verification was run for this park, per the directive.
 
 - Stem: `FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3`
 - Branch: `work/a20bi-formal-eval-eq-mojo-br`
-- Worktree: `/Users/mrs/net/chatgpt/claude/a20-a20bi-formal-eval-eq-mojo-br`
+- Worktree: `work/a20bi-formal-eval-eq-mojo-br`
 - Claim: `a20bi-formal-eval-eq-mojo-br` (registered via `tools/control.py`
   by the parent session for 24h; NOT released or renewed by this worker)
 - Original bug doc: `bugs/hard/<stem>` — deleted by the commit below,

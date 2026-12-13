@@ -42,7 +42,7 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 
 Claim `a20al-land-mid-formal-x86-en` (24h, via `tools/control.py`; do NOT
 release/renew on resume without checking the registry). Worktree
-`/Users/mrs/net/chatgpt/claude/a20-a20al-land-mid-formal-x86-en`, branch
+`work/a20al-land-mid-formal-x86-en`, branch
 `work/a20al-land-mid-formal-x86-en`. This doc was moved from `bugs/` to
 `bugs/xhard/` for the park; landing stack regenerates indexes/citations.
 

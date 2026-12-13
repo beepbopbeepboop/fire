@@ -1453,7 +1453,7 @@ content above is intact and is the round-by-round record (rounds
 1–22).  This section is the resume point: everything needed to
 continue cold is here or in the Status sections above.
 
-**Where:** worktree `/Users/mrs/net/chatgpt/claude/a20-a20az-formal-pep750-tstring-`,
+**Where:** worktree `work/a20az-formal-pep750-tstring-`,
 branch `work/a20az-formal-pep750-tstring-`, claim
 `a20az-formal-pep750-tstring-` (registered by the parent lane;
 NOT released/renewed by this agent — do not release or renew

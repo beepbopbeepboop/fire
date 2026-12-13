@@ -182,7 +182,7 @@ Still open (the doc is NOT deleted):
 Parked by owner directive mid-rebuild. This section is the complete
 resume state. Claim `a20as-gir-selfhost-worklist-` (do not release/renew
 without the parent), worktree
-`/Users/mrs/net/chatgpt/claude/a20-a20as-gir-selfhost-worklist-`, branch
+`work/a20as-gir-selfhost-worklist-`, branch
 `work/a20as-gir-selfhost-worklist-`.
 
 Commits on the branch (base `35ecb374c`):
@@ -214,7 +214,7 @@ UNVERIFIED at park time (do not trust without re-measuring):
 - Commit `648986aea` (the sig-row fix) has had NO build or test run
   against it. The self-host rebuild launched with it was still
   queued/running when parked: command
-  `python3 tools/memslot.py --gb 30 --minutes 240 --label a20as-gir-selfhost-worklist- -- python3 tools/selfhost_probe.py build /private/var/folders/bt/pjzl0n_w8xn64y008k907xch0000gs/T/opencode/a20as_selfhost`,
+  `python3 tools/memslot.py --gb 30 --minutes 240 --label a20as-gir-selfhost-worklist- -- python3 tools/selfhost_probe.py build a20as_selfhost`,
   log at `a20as_selfhost-build.log` beside that directory (in the shared
   opencode temp root). First launch attempt wedged for 13h: its memslot
   queue entry vanished from `~/.gmojo/memslot/ledger.json` (a daemon-stop

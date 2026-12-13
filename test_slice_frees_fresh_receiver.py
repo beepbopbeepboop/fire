@@ -5,7 +5,7 @@ string temp that exists only to be sliced. The slice reads the temp and
 returns a NEW string (`mojo_cstr_slice_cp` / `mojo_cstr_slice_step` always
 malloc their result, never their receiver), so the receiver temp was leaked
 on every evaluation -- the containers-and-strings live set of the 2026-12-08c
-census (`bugs/hard/GIR_selfhost_compiled_output_diverges.md`, design (1)).
+census (`bugs/xhard/GIR_selfhost_compiled_output_diverges.md`, design (1)).
 
 The free goes through `emit_infra.free_fresh_read_operand`, the same predicate
 every other read-and-discard consumer uses: a named receiver

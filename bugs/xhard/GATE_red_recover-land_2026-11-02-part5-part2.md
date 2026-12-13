@@ -141,7 +141,7 @@ stack-10). Pre-check in temp worktrees (removed after measurement):
 
 Cold-resume state. Claim `a20bv-gate-red-recover-land-` (registered by
 parent for 24h; not released/renewed by me). Worktree
-`/Users/mrs/net/chatgpt/claude/a20-a20bv-gate-red-recover-land-`,
+`work/a20bv-gate-red-recover-land-`,
 branch `work/a20bv-gate-red-recover-land-`. Commits on it:
 `7d69766d5` (round 1 partial: stage1 stub-free + stage2-cc companion
 link + stage1-transitive re-enable; full inventory in the 2026-12-13

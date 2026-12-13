@@ -184,7 +184,7 @@ worker (so the recover-land entry is owned by a live doc, not a deleted path).
 
 Worker `a20bu-gate-recover-land-rema` (claim registered via tools/control.py,
 24h, NOT released at park), worktree
-`/Users/mrs/net/chatgpt/claude/a20-a20bu-gate-recover-land-rema`, branch
+`work/a20bu-gate-recover-land-rema`, branch
 `work/a20bu-gate-recover-land-rema`, cut at `bdc029cd8`. This doc was moved
 `bugs/hard/` -> `bugs/xhard/` by the park directive; `tools/gates.json` still
 names the old `bugs/hard/...` path (park directive forbade touching it): on
@@ -286,7 +286,7 @@ both now fixed:
   BOTH fixes was RUNNING in the background at park: `mojoc` admitted after
   a ~2h memslot queue and still running; `selfhost` not yet started. Check
   `build/suite.log` in this worktree and
-  `/private/var/folders/bt/pjzl0n_w8xn64y008k907xch0000gs/T/opencode/suite_final.log`
+  `suite_final.log`
   first on resume; if neither shows a completed verdict, rerun the suite
   command (use `--timeout 7200`: at fleet load the default 3600s cap kills
   both jobs mid-gcc; `mojoc` best observed 3246.7s job time).

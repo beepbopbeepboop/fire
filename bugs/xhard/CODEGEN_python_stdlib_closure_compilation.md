@@ -487,7 +487,7 @@ and this repo's own `Lib/` has no `os.py`, so a `.tmp/ca` corpus build can
 never see the host Python stdlib. From its home:
 
     python3 fire.py build -o .tmp/out/cam_real \
-        /Users/mrs/net/Python-3.14.6/Tools/c-analyzer/c_analyzer/__main__.py
+        Tools/c-analyzer/c_analyzer/__main__.py
 
 Result: **0 errors in any c-analyzer module**; **158
 `# ERROR: compiling imported module` lines, all in Python stdlib modules**;
@@ -552,10 +552,10 @@ per-part pins `test_parse_table_consumer_runtime.py` and
 ## Re-measure
 
     python3 fire.py build -o .tmp/out/cam_real \
-        /Users/mrs/net/Python-3.14.6/Tools/c-analyzer/c_analyzer/__main__.py \
-        > /tmp/cam_real.log 2>&1
-    grep -c '^# ERROR: compiling imported module' /tmp/cam_real.log
-    grep '^# ERROR' /tmp/cam_real.log \
+        Tools/c-analyzer/c_analyzer/__main__.py \
+        > cam_real.log 2>&1
+    grep -c '^# ERROR: compiling imported module' cam_real.log
+    grep '^# ERROR' cam_real.log \
       | sed -E "s/.*module '([^']+)'.*/\1/" | sort | uniq -c | sort -rn
 
 Progress is a falling refusal count with **0 c-analyzer errors**, and the
@@ -568,7 +568,7 @@ Owner parked this claim 2026-12-13. This section is the complete resume
 record; everything above it (six dated Status entries, rounds 1–7) is the
 detailed history and stays authoritative for measurements. Resume here.
 
-**Where:** worktree `/Users/mrs/net/chatgpt/claude/a20-a20c-6-codegen`,
+**Where:** worktree `work/a20c-6-codegen`,
 branch `work/a20c-6-codegen`, claim `a20c-6-codegen` (do not release/renew
 without owner direction). Base: master HEAD at branch creation
 `cf4aa5a36`. Tree was CLEAN at park time (last commit `64390a25b`); the

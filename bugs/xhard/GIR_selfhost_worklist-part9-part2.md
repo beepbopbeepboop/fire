@@ -190,7 +190,7 @@ Parked by owner directive 2026-12-13; accumulated work lands to master as-is
 and this task resumes later from this writeup. Claim
 `a20-gir-selfhost-worklist-part9-part2` (parent-registered, do not release or
 renew from the resumed session without the parent). Worktree
-`/Users/mrs/net/chatgpt/claude/a20-a20-gir-selfhost-worklist-part9-part2`,
+`work/a20-gir-selfhost-worklist-part9-part2`,
 branch `work/a20-gir-selfhost-worklist-part9-part2`.
 
 ### Commits on this branch (in order)
@@ -261,7 +261,7 @@ equality `digits(10, []) == digits(10, [])` in `main`, recursion
 
 1. Rebuild: `python3 tools/memslot.py --gb 30 --minutes 120 --label
    a20-gir-selfhost-worklist-part9-part2 -- python3 tools/selfhost_probe.py
-   build /Users/mrs/net/chatgpt/claude/a20-a20-gir-selfhost-worklist-part9-part2/build/selfhost-p9p2`
+   build work/a20-gir-selfhost-worklist-part9-part2/build/selfhost-p9p2`
    (absolute path; ~35–90 min under load).
 2. Ladder the divmod shapes (`n % 10`, `n // 10`, `acc.append(n % 10)`,
    funcs/32) — all must rc=0 deterministically (run key shapes twice).
