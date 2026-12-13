@@ -3103,6 +3103,63 @@ CASES = [
      "    printf(\"%d\", 1 if t.interpolations[0].conversion == \"None\" else 0)\n"
      "    return 0\n",
      "refuse:Template", None),
+    # `print(t)` renders through the runtime repr walk
+    # (`mojo_template_repr`, the helper the compiled path prints a
+    # Template with): the spelling below is this runtime's, trailing
+    # `self_documenting=False` included, byte-for-byte what the
+    # interpreter and the compiled binary both print for the same
+    # source (`test_tstring_gimple.py` pins that agreement; CPython's
+    # repr omits the trailing field, the runtime's documented
+    # divergence). The value is 10 because the harness calls `main(10)`.
+    # All five rows ride `both_arch_names`.
+    ("tstring_print_template_builds_and_evaluates",
+     "def main(n):\n"
+     "    t = t\"n={n}\"\n"
+     "    print(t)\n"
+     "    return 0\n", 0,
+     "Template(strings=('n=', ''), interpolations=(Interpolation(10, 'n', "
+     "None, '', self_documenting=False),))"),
+    ("tstring_print_template_char_and_spec_builds_and_evaluates",
+     "def main(n):\n"
+     "    t = t\"a={n!r} b={n:04d}\"\n"
+     "    print(t)\n"
+     "    return 0\n", 0,
+     "Template(strings=('a=', ' b=', ''), interpolations=(Interpolation(10, "
+     "'n', 'r', '', self_documenting=False), Interpolation(10, 'n', None, "
+     "'04d', self_documenting=False)))"),
+    ("tstring_print_template_no_field_builds_and_evaluates",
+     "def main(n):\n"
+     "    t = t\"hello\"\n"
+     "    print(t)\n"
+     "    return 0\n", 0,
+     "Template(strings=('hello',), interpolations=())"),
+    ("tstring_print_template_on_literal_builds_and_evaluates",
+     "def main(n):\n"
+     "    print(t\"n={n}\")\n"
+     "    return 0\n", 0,
+     "Template(strings=('n=', ''), interpolations=(Interpolation(10, 'n', "
+     "None, '', self_documenting=False),))"),
+    # Mixed operands: the Template operand composes in the operand list
+    # (its spill, its position) the way a float operand does — a repr
+    # computed by a call in the argument machinery, between a text
+    # fragment and a trailing fragment, with `sep`/`end` honoured.
+    ("tstring_print_template_mixed_operands_build_and_evaluate",
+     "def main(n):\n"
+     "    t = t\"n={n}\"\n"
+     "    print(\"x\", t, \"y\", sep=\"|\", end=\"!\\n\")\n"
+     "    return 0\n", 0,
+     "x|Template(strings=('n=', ''), interpolations=(Interpolation(10, "
+     "'n', None, '', self_documenting=False),))|y!"),
+    # The `print` door is the only one: `%s` of the Template itself
+    # still refuses by name (its word is a struct pointer, not text),
+    # so the repr spelling cannot be reached by dressing the pointer
+    # as a string.
+    ("tstring_printf_text_of_template_is_refused",
+     "def main(n):\n"
+     "    t = t\"n={n}\"\n"
+     "    printf(\"[%s]\", t)\n"
+     "    return 0\n",
+     "refuse:Template", None),
     ("tstring_member_bare_strings_is_refused",
      "def main(n):\n"
      "    t = t\"n={n}\"\n"
@@ -27925,6 +27982,15 @@ def main():
                          "tstring_conversion_via_name_builds_and_"
                          "evaluate",
                          "tstring_conversion_equals_its_char_builds_and_"
+                         "evaluate",
+                         "tstring_print_template_builds_and_evaluate",
+                         "tstring_print_template_char_and_spec_builds_and_"
+                         "evaluate",
+                         "tstring_print_template_no_field_builds_and_"
+                         "evaluate",
+                         "tstring_print_template_on_literal_builds_and_"
+                         "evaluate",
+                         "tstring_print_template_mixed_operands_build_and_"
                          "evaluate"}) - {
         c[0] for c in PRINT_KWARG_CASES
         if isinstance(c[2], str) and c[2].startswith('refuse:')}

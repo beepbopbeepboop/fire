@@ -22370,6 +22370,13 @@ def _runtime_word_calls(ordered: list) -> list:
         if isinstance(name, str):
             local.add(name)
     found = set()
+    # The two halves of the `print(<template>)` shape, recorded apart
+    # because no single node spells it: the CALL is a `print` CallExpr and
+    # the VALUE's provenance is a t-string literal somewhere in the
+    # program (bound, then printed by name; or printed directly). Asked
+    # together after the walk — see the arm at the end of this function.
+    saw_print = []
+    saw_tstring = []
 
     def walk(node):
         if isinstance(node, (list, tuple)):
@@ -22382,6 +22389,8 @@ def _runtime_word_calls(ordered: list) -> list:
             return
         if isinstance(node, F.CallExpr):
             fn = node.func
+            if isinstance(fn, F.IdentExpr) and fn.name == "print":
+                saw_print.append(True)
             if isinstance(fn, F.IdentExpr) and fn.name not in local \
                     and fn.name.startswith(M.GIMPLE_RUNTIME_PREFIX):
                 entry = abi.get(fn.name)
@@ -22411,6 +22420,7 @@ def _runtime_word_calls(ordered: list) -> list:
                         if _e is not None and _e["word"] and _h not in local:
                             found.add(_h)
         if isinstance(node, F.TstringLiteral):
+            saw_tstring.append(True)
             # A t-string BUILD invents these calls at emission (one
             # `mojo_interpolation_new` per field, one `mojo_template_new`
             # per literal — `model.tstring_runtime_helpers` names them),
@@ -22454,6 +22464,26 @@ def _runtime_word_calls(ordered: list) -> list:
 
     for fn in (ordered or []):
         walk(getattr(fn, "body", None))
+    if saw_print and saw_tstring \
+            and abi.get(M.TSTRING_REPR_HELPER) is not None \
+            and M.TSTRING_REPR_HELPER not in local:
+        # A `print(<template>)` invents this call at emission too (the
+        # `TemplatePrintOperand` arm hands the struct pointer to
+        # `mojo_template_repr`), and no CallExpr in the source spells
+        # it. Asked as the CONJUNCTION of its two halves — a `print`
+        # call somewhere and a t-string literal somewhere — because
+        # the scan has no kind map to ask whether THIS print's operand
+        # is the Template: the superset direction the docstring
+        # states (a program that prints only integers beside a bound
+        # t-string links one load command it never calls; missing a
+        # real one would dangle). The `word` filter is not applied,
+        # for the TstringLiteral arm's reason: the emitter calls it
+        # over a pointer it placed in a register itself. A Template
+        # that arrives with NO literal in the program at all (a
+        # parameter, a struct field) is not seen by this conjunction
+        # and refuses honestly at the bind audit until a reader with
+        # provenance exists — named in the bug doc's Status.
+        found.add(M.TSTRING_REPR_HELPER)
     return sorted(found)
 
 

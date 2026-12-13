@@ -6477,6 +6477,21 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         self.asm.emit(encode_call_rel32(0))
         self.asm.emit_label_rel32(M.FLOAT_REPR_SYMBOL, here_offset=-4)
 
+    def _emit_template_print_operand(self, tp) -> None:
+        """The `TemplatePrintOperand` arm: the struct pointer to the repr.
+
+        SysV: RDI = the Template pointer, RAX = the helper's fresh
+        `char *` answer. No buffer arithmetic like the float twin's:
+        the helper allocates its answer, so there is no slot in
+        `_emit_print`'s reservation to number and nothing for a second
+        Template operand in the same print to collide with. arm64's
+        twin calls the same symbol over the same pointer for the same
+        bytes.
+        """
+        self._emit_expr(tp.expr)            # RAX = the Template pointer
+        self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RAX))
+        self._emit_extern_call(M.TSTRING_REPR_HELPER)
+
     def _emit_float_repr_helper(self) -> None:
         """Emit the `FLOAT_REPR_SYMBOL` helper, once, after the function bodies.
         `char *f(double_bits RDI, char *out RSI) -> RAX=out`.
@@ -10241,6 +10256,9 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
             return
         if isinstance(expr, M.FloatPrintOperand):
             self._emit_float_print_operand(expr)
+            return
+        if isinstance(expr, M.TemplatePrintOperand):
+            self._emit_template_print_operand(expr)
             return
         if isinstance(expr, F.IntLiteral):
             self._emit_mov_imm(Reg.RAX, expr.value)

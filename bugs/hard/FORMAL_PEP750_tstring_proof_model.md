@@ -661,3 +661,55 @@ direct shape only, as for `.value`/`.expression` today); conversion
 values flowed through a call, a container or a frame field (provenance
 lost, the `_fd_vars` boundary); string methods, subscript and
 containment on conversion text; and the ELF container's own doc.
+
+### 2026-12-12 (ninth round): `print(t)` renders through the runtime repr on both architectures
+
+Measured first, both backends: `print(t)`, `print(literal)` refused
+by name (`template_print_refusal`), and so did the neighbouring
+doors — `printf("%s", t)` (Template text refusal), `print(str(t))`
+(str type-constructor refusal), `print(f"{t}")` (%d-of-Template in
+the f-string lowering), `print(repr(t))` (bind audit: `repr` nothing
+provides). Only the first is this round's; the rest stay refused and
+are named below.
+
+Landed, both architectures:
+- `print_call_spelling`'s `TEMPLATE_KIND` arm answers a
+  `TemplatePrintOperand` (the `FloatPrintOperand` shape, minus
+  index/position: the helper allocates its answer, so no caller
+  buffer exists to number) instead of raising; `template_print_refusal`
+  is deleted with its only caller.
+- Both `_emit_expr` walks gain the wrapper arm beside the float one:
+  evaluate the Template, call `mojo_template_repr`
+  (`M.TSTRING_REPR_HELPER`), leave its fresh `char *` for the
+  printf's `%s`.
+- `_runtime_word_calls` gains the conjunction scan (`print` call
+  somewhere AND a t-string literal somewhere → the helper on the
+  link line), superset by the scan's stated design.
+- Spelling: this runtime's, deliberately — trailing
+  `self_documenting=False` included, byte-for-byte the interpreter's
+  and the compiled binary's (`test_tstring_gimple.py` pins that
+  agreement). CPython omits the trailing field (measured on this
+  host); the divergence is the runtime helper's documented one and
+  a formal image links that runtime, so its `print(t)` agrees with
+  the compiled program built from the same source.
+- Tests: five both-arch answered rows in `both_arch_names`
+  (`tstring_print_template_builds_and_evaluates`,
+  `_char_and_spec_…`, `_no_field_…`, `_on_literal_…`,
+  `_mixed_operands_…` with `sep`/`end`), the `%s`-of-Template refusal
+  pinned beside them (`tstring_printf_text_of_template_is_refused`),
+  beside the eighth round's conversion rows and the surviving
+  bare-field/`len`/`%d` refusals.
+
+Still open here: the proof generator's member refusal (a proof
+stating `t.strings[0]` or `print(t)` needs the heap-read model
+domain — research-scale, above; `print(t)` at the proof level is
+that same domain, not a new one); typed/nested-binding breadth;
+the intermediate-name and flowed-provenance shapes for conversion
+(eighth round list) and for print (a Template arriving with no
+literal in the program — parameter, struct field — reaches no
+scan arm and refuses at the bind audit until a provenance reader
+exists); `str(t)`/`repr(t)`/`f"{t}"` spellings of a Template (each
+refused today by a generic door, measured above, none widened
+here); string methods/subscript/containment on conversion text;
+and the ELF container's own doc. The doc's Done-when (fifth round)
+remains met; it stays open for this remainder.

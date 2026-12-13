@@ -4781,6 +4781,9 @@ dylib_exports: list = None, globals_base: int = None,
         if isinstance(expr, M.FloatPrintOperand):
             self._emit_float_print_operand(expr)
             return
+        if isinstance(expr, M.TemplatePrintOperand):
+            self._emit_template_print_operand(expr)
+            return
         if isinstance(expr, F.IntLiteral):
             self._emit_mov_imm("X0", expr.value)
             return
@@ -8443,6 +8446,24 @@ ctor_field_value=self._ctor_field_value_for(name),
         self._float_repr_used = True
         self.asm.emit(encode_bl(0))
         self.asm.emit_label_rel(M.FLOAT_REPR_SYMBOL, here_offset=-4)
+
+    def _emit_template_print_operand(self, tp) -> None:
+        """The `TemplatePrintOperand` arm: the struct pointer to the repr.
+
+        `model.print_call_spelling` made the DECISION — a Template
+        operand renders through the runtime's repr walk — and this is
+        the ARM half: evaluate the Template into X0 (where the helper
+        takes its one argument) and call `mojo_template_repr`
+        (`M.TSTRING_REPR_HELPER`), so X0 comes back holding a fresh
+        `char *` the printf's `%s` reads as text. No buffer arithmetic
+        like the float twin's: the helper allocates its answer, so
+        there is no slot in `_emit_print`'s reservation to number and
+        nothing for a second Template operand in the same print to
+        collide with. x86-64's twin calls the same symbol over the
+        same pointer for the same bytes.
+        """
+        self._emit_expr(tp.expr)            # X0 = the Template pointer
+        self._emit_extern_call(M.TSTRING_REPR_HELPER)
 
     def _emit_debug_assert(self, e: F.CallExpr) -> None:
         """`debug_assert(cond, *messages)` — evaluate `cond`, and on falsy exit.

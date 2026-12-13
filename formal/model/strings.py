@@ -4080,6 +4080,15 @@ TSTRING_INTERPOLATION_HELPER = "mojo_interpolation_new"
 # (gimple) lowering already routes the same member read
 # (`mojo/backend_gimple/emit_exprs.py`, `Interpolation.conversion`).
 TSTRING_CONVERSION_HELPER = "mojo_interpolation_conversion_str"
+# The runtime entry point a `print(<template>)` operand calls: the
+# helper walks the struct the constructors built and answers its
+# `Template(strings=(...), interpolations=(...))` spelling as a fresh
+# `char *` — the spelling the interpreter and the compiled path both
+# print byte-for-byte (`test_tstring_gimple.py`), trailing
+# `self_documenting=False` included. Named once here so the link-line
+# scan (`formal/build.py::_runtime_word_calls`) and both emitters'
+# `TemplatePrintOperand` arms cannot disagree about the symbol.
+TSTRING_REPR_HELPER = "mojo_template_repr"
 
 
 def tstring_runtime_helpers(node) -> tuple:
@@ -4243,29 +4252,6 @@ def template_index_refusal(expr, field: str, index: int, limit: int) -> str:
         f"The Template's fields are the literal's own parts, so the bound is "
         f"known here (`strings` has the fields plus one, `interpolations` has "
         f"the fields)")
-
-
-def template_print_refusal(arg) -> str:
-    """Why `print(<template>)` cannot be spelled on this path, yet.
-
-    CPython renders a Template as its `repr`
-    (`Template(strings=(...), interpolations=(...))`), which is a
-    rendering of the struct this path builds but does not walk — and
-    every other rendering the print spelling could fall back to is a
-    lie: `%s` would walk the struct bytes as text and `%lld` would
-    print the heap address as a number. Refused by name, the way a
-    `bytes` NAME is refused (`bytes_name_print_refusal`): the value
-    exists, its text form has no lowering.
-    """
-    return (
-        f"print() of `{spelled(arg)}` — a Template value (a PEP 750 "
-        f"t-string) — has no spelling on this path yet. CPython prints "
-        f"a Template's repr, which walks its strings and interpolations; "
-        f"the renderings this path could substitute are both wrong (a "
-        f"`%s` would walk the runtime struct's bytes as text, a number "
-        f"conversion would print the struct's heap address). Refused "
-        f"rather than misprinted: print the parts the source means "
-        f"(a literal chunk, or an interpolation's value bound to a name)")
 
 
 def _is_string_prefix_letter(c: str) -> bool:
