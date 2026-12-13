@@ -682,3 +682,115 @@ whether `AHasher[key: U256]` (SIMD value parameter) materializes through
 the existing generic-instantiation path when a `Some[Hasher]` argument is
 given the concrete type -- then steps 1-4. Item 2 reuses step 1 for
 `Some[Writer]`.
+
+## PARKED 2026-12-13 (owner directive: stop fix work; resume from this record)
+
+**Where:** branch `work/a20c-1-codegen`, worktree
+`/Users/mrs/net/chatgpt/claude/a20-a20c-1-codegen` (base `cf4aa5a36`,
+which predates the prelude-sort landing on master). Claim
+`a20c-1-codegen` (24h, do not release/renew per tasking). This doc was
+moved `bugs/` -> `bugs/xhard/` for the park; the landing stack
+regenerates the index (README/OPEN_WORK/citations untouched by the
+park). Tree was clean at park time except this doc move.
+
+**Commits on the branch (oldest first):**
+
+- `4d7a35a9d` -- `reversed(LinkedList[T])` iterates backward
+  (eager-copy struct arm in `emit_calls._lower_reversed_struct_iter`:
+  forward-iterator collect + `mojo_list_reverse`, gated on a registered
+  `__reversed__` + drivable iterator, decline-to-fallthrough otherwise).
+  Pin `test_linked_list_reversed.py` (suite `linked-list-reversed`).
+- `fdbd89d32` -- direct `l.__reversed__()` works, all element types:
+  bracket-kwarg binding (`bind_type_args` embedded `name=value`
+  synthesis mirroring parser `kw_names`; `_deduce_prefix_from_rest`
+  learns `MutAnyOrigin` + origin-expression normalization), trailing-
+  comma mention pieces dropped (`elab_intu._mentions`,
+  `emit_resolve._materialize_generic_struct_mentions`), return-position
+  brace-literal struct construction (`emit_stmts._lower_return_brace_struct`),
+  direct-iterator-loop bare-`__iter__` gate (`emit_loops`), plus a
+  `_bind_simd_mentions` parse-decline guard. Pin
+  `test_linked_list_dunder_reversed.py` (+ CPython twin).
+- `f6149e90b` -- bracketed `_LinkedListIter[...]` construction links:
+  `elab_intu._collect_inner` declines NEVER-materialized bases and
+  residual-`Self.` arguments (bogus `Pointer[LinkedList[Self.Element]]`
+  graft gone). Pin `test_linked_list_bracketed_iter.py`.
+- `b42032796` -- struct-element lists link: `_erased_pointee_struct`
+  gate widened from `_TYPE_MAP` scalars to concrete capitalized type
+  args (local struct + `Optional[Int]` bracketed/forward link+run).
+  Recorded upstream closure of `check_bounds` (`bda402f8a`, arrived on
+  master, not this branch). Pin extended in
+  `test_linked_list_bracketed_iter.py`.
+
+**Measured evidence (all rounds, honest scope):** every pin above is
+build-and-run in link mode via `driver.compile_program` with exact
+stdout (dunder pin also CPython-twin compared). Round batteries:
+9–10 suite jobs passed 0 failed each round (iteration, pop-values,
+link-mode-builds, hash-values, reversed, dunder-reversed,
+bracketed-iter from round 3, silentnoop, stdlib-syntax at
+`MEMLIMIT_GB=12`, preflight). Direct `compile_stdlib.py` FAILED 0
+(0 expected, 0 unexpected) every round; direct
+`build_stdlib_dylib.py --no-cache` rc 0, skip 0. `test_gimple.py`
+486 passed / 10 failed with **identical failure sets** before/after
+each round (temp-worktree baselines at the prior round's commit, no
+stash). Current-master re-measure (round 4): temp worktree at master
+`768a778d6` + the three pre-round-4 commits cherry-picked -- code
+auto-merged; conflicts only in this doc and `tools/suite.py`
+(union-resolved in temp only). On that tree: master's
+`linked-list-check-bounds` pin PASS; struct elements still failed
+solely on `_int64_t_unsafe_value` pre-fix, fixed by the pointee-gate
+widening (verified there and on this branch).
+
+**Remaining, in order, with loci and next steps:**
+
+1. **CopyCounter-class bare inferred ctor.** `CopyCounter(10)` lowers
+   to an undefined bare extern `CopyCounter(...)` (no
+   `CopyCounter_1_T_3_Int` instance materialized; single-TU link
+   fails on it), and link mode cannot locate `std.datatypes` at all.
+   Loci: inferred-generic-ctor elaboration (`elaborate.py`
+   `elaborate_generic_struct_inferred` / `elab_intu._d2_ctor_args`
+   bare path) and link-mode module location for `std.datatypes`.
+   Next: measure why `_d2_ctor_args`/inferred inference declines for
+   `CopyCounter` (its `__init__` overloads + comptime assert), fix
+   there; then a build-and-run CopyCounter bracketed pin.
+2. **Erased-Optional carrier.** Empty `maybe_pop()` prints `0`, real
+   Mojo prints `None`. Assessed round 4: unbounded (materializing
+   `Optional` is a measured regression pinned by
+   `test_erased_word_structs_not_materialized`; side-band return
+   changes every Optional ABI). Full design recorded in the round-4
+   Status entry above (model change in `mojo/middle/types.py`
+   `ERASED_WORD_STRUCTS`, every consumer site, 6-step migration
+   order, pins to invert). Do not special-case the print site.
+3. **True `Some[Hasher]` monomorphization.** Measured round 4: a
+   custom `SumHasher(Hasher)` passed to `l.__hash__(h)` runs but
+   `finish()` is 0 -- update never dispatched to the custom hasher;
+   the replicated `AHasher` runtime word is always used (`hash(l)`
+   values themselves are bit-correct per decision-B replication).
+   Plan is the 2026-11-01 guide above (steps 1-4: concrete-type
+   `Some[Trait]` parameters in `mojo/middle`, dispatch in
+   `emit_methods`, resolve in `emit_resolve`); first measurement
+   owed: whether `AHasher[key: U256]` materializes when the argument
+   is given its concrete type.
+4. **Item 2 reflection (`write_to` dispatch).** Measured round 4:
+   `print(l)`/`repr(l)` fall back to `<__main__.LinkedList...
+   object at 0x...>`; the `std.format` builder path
+   (`FormatStruct(...).params(...).fields(...)`,
+   `_write_self_to`) stubs (round-1 entry). Needs the same
+   `Some[Writer]` concrete-type instantiation as item 3.
+5. **Interpreter iteration.** Measured round 4: `fire.py run` on
+   `for x in LinkedList[Int](1,2,3)` infinite-loops printing `0`
+   (31M lines in 120 s, timeout kill) -- the iterator never advances
+   in `myinterpreter.py` (its own lane, not codegen).
+
+**Blockers:** none for landed work. **Unverified caveats:** the full
+gate/bootstrap/native were NOT run in any round (policy: owner runs
+them) -- this branch touches self-host-compiled files
+(`elaborate.py`, `mojo/backend_gimple/elab_intu.py`,
+`emit_loops.py`, `emit_stmts.py`, `emit_resolve.py`,
+`emit_calls.py`), so the landing gate must include bootstrap
+byte-identity. This branch's base predates master's prelude-sort
+landing (`7b096d2b7` stack incl. `bda402f8a` check_bounds): landing
+onto current master needs the doc/`tools/suite.py` union resolutions
+measured in the temp cherry-pick (code auto-merged cleanly there).
+`linked-list-pop-values` repeatedly reports PEAK DRIFT in suite logs
+(pre-existing, machine-load shaped; peak rows not re-applied beyond
+each new pin's own run).
