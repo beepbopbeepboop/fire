@@ -8920,8 +8920,19 @@ def _isinstance_one_type(gen, obj_type: str, obj_val: str, type_name: str,
                 iv = gen._cast('int64_t', obj_val)
                 isl = gen._call_expr('int', 'mojo_is_registered_list',
                                      [('int64_t', iv)])
-                tup = gen._call_expr('int', 'mojo_is_tuple',
-                                     [('MojoList *', obj_val)])
+                # `mojo_is_tuple` dereferences the word's flags word with no
+                # registry guard, and a `MojoList *`-typed slot can hold a
+                # tagged scalar word (an untyped parameter whose C type was
+                # inferred from one call site: `_fwl_collect(node, ...)` is
+                # `MojoList *` from its body-list caller, then recurses on
+                # IntLiteral field values -- measured SIGSEGV at the tagged
+                # word's address in `isinstance(node, (list, tuple))`).
+                # `mojo_isinstance_p(_, 8)` asks the same tuple question
+                # behind the registered-list check, so a garbage word
+                # answers 0 instead of faulting; for a genuine list/tuple
+                # the answer is identical.
+                tup = gen._new_temp('int')
+                gen._rt_into(tup, 'mojo_isinstance_p', [iv, '8'])
                 isl_b = gen._cmp(isl, '!=', '0')
                 notup_b = gen._cmp(tup, '==', '0')
                 # `*` on two temps each normalised to strict 0/1 above is
