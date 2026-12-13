@@ -1059,6 +1059,9 @@ def generate_x86_64_proof(prog, code, info) -> str:
     try:
         if tc.get('structs_by_name'):
             _vscope.structs_by_name = tc['structs_by_name']
+        for _g in (getattr(prog, "functions", None) or []):
+            if getattr(_g, "name", None):
+                _vscope[_g.name] = _g
     except Exception:
         pass
 
@@ -1094,7 +1097,10 @@ def generate_x86_64_proof(prog, code, info) -> str:
                     or f"theorem {func_name}_post_extern_conversion_" in _template_chains
                     or bool(AP._tstring_param_arrivals(fn))
                     or bool(AP._tstring_field_arrivals(
-                        fn, tc.get("structs_by_name") or tc.get("structs") or {})))
+                        fn, tc.get("structs_by_name") or tc.get("structs") or {}))
+                    or bool(AP._tstring_call_result_bindings(
+                        fn, {getattr(g, "name", ""): g
+                             for g in (getattr(prog, "functions", None) or [])})))
     _extern_imp = "import Extern\n" if _tie_emitted else ""
 
     parts = [_PREAMBLE.format(

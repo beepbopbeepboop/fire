@@ -3819,6 +3819,129 @@ def struct_field_declared_type(struct_def, name) -> tuple:
     return (annotation_base_name(anns[0]), anns[0], None, True)
 
 
+def _walk_body_nodes(stmts):
+    """Every AST node under `stmts`, in encounter order (dataclass-field
+    walk, the same shape the proof generator's scans use)."""
+    out = []
+
+    def walk(node_):
+        if node_ is None or isinstance(node_, (str, int, float, bool)):
+            return
+        if isinstance(node_, (list, tuple)):
+            for x in node_:
+                walk(x)
+            return
+        if isinstance(node_, dict):
+            for x in node_.values():
+                walk(x)
+            return
+        out.append(node_)
+        for f in getattr(node_, "__dataclass_fields__", {}):
+            walk(getattr(node_, f))
+
+    walk(stmts or [])
+    return out
+
+
+def template_field_base_established(decls, functions, struct_name, field,
+                                    value_kind) -> bool:
+    """True when EVERY construction of `struct_name` in the image stores
+    a `Template`-kind value in `field` — the image-wide form of
+    `_constructed_field_kind`'s per-function unanimity, for the bases
+    that function cannot reach (a method receiver, whose construction
+    sites live in other functions).
+
+    The field must be DECLARED `Template`, no method other than
+    `__init__` may write it (`struct_field_written_outside_init`), at
+    least one construction must exist, and every construction's
+    stored expression (`struct_ctor_field_value`, asked of the
+    construction itself — positional filling included) must classify
+    `TEMPLATE_KIND` under `value_kind(fn, node)`.  Annotation alone
+    answers False: the VALUE gate's exit-139 measurement stands, and
+    this door opens only where a construction actually put the value
+    there, at every site.  A construction this reader cannot resolve
+    (value None) fails the whole claim — unanimity or nothing.
+    """
+    st = (decls or {}).get(struct_name) \
+        if isinstance(decls, dict) else None
+    if st is None:
+        return False
+    if struct_field_declared_type(st, field)[0] != "Template":
+        return False
+    if struct_field_written_outside_init(st, field):
+        return False
+    saw = False
+    for fn in functions or ():
+        for node in _walk_body_nodes(getattr(fn, "body", None)):
+            if isinstance(node, F.CallExpr) \
+                    and isinstance(node.func, F.IdentExpr) \
+                    and node.func.name == struct_name:
+                saw = True
+                value = struct_ctor_field_value(st, node, field, decls)
+                if value is None:
+                    return False
+                try:
+                    if value_kind(fn, value) != TEMPLATE_KIND:
+                        return False
+                except Exception:
+                    return False
+    return saw
+
+
+def one_word_local_template_base(fn, name, decls, value_kind) -> bool:
+    """True when `name` in `fn` is bound EXACTLY ONCE, by a construction
+    of a one-field struct whose sole field is declared `Template` and
+    whose stored expression classifies `TEMPLATE_KIND` — the evidence
+    for a rewritten bare base (`s.t` reaches the emitter as `s`).
+
+    The single-binding rule is the tombstone discipline: a second
+    binding (a rebinding, a store through the one-field identity) is
+    a second home this function cannot describe, and the identity
+    rewrite makes every later binding a field store.  `value_kind`
+    is the caller's per-function kind reader, asked of the stored
+    expression node itself.
+    """
+    if fn is None or not name:
+        return False
+    hits = []
+    for node in _walk_body_nodes(getattr(fn, "body", None)):
+        if isinstance(node, (F.AssignStmt, F.VarDecl)):
+            try:
+                tgt = node.target
+                if isinstance(tgt, str):
+                    tname = tgt
+                elif isinstance(tgt, F.IdentExpr):
+                    tname = tgt.name
+                else:
+                    tname = getattr(tgt, "name", None)
+            except Exception:
+                tname = None
+            if tname == name:
+                hits.append(node)
+    if len(hits) != 1:
+        return False
+    value = getattr(hits[0], "value", None)
+    if not (isinstance(value, F.CallExpr)
+            and isinstance(value.func, F.IdentExpr)):
+        return False
+    st = (decls or {}).get(value.func.name) \
+        if isinstance(decls, dict) else None
+    if st is None or not struct_is_one_field(st):
+        return False
+    sole = struct_sole_field_name(st)
+    if not sole or struct_field_declared_type(st, sole)[0] != "Template":
+        return False
+    if struct_field_written_outside_init(st, sole):
+        return False
+    stored = struct_ctor_field_value(st, value, sole, decls)
+    if stored is None:
+        return False
+    try:
+        return value_kind(fn, stored) == TEMPLATE_KIND
+    except Exception:
+        return False
+
+
 def struct_field_assigned_type(struct_def, name, decls: dict) -> tuple:
     """`(base_name, spelling, why)` for the type `__init__` ASSIGNS, or `(None, None, why)`.
 

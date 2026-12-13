@@ -10178,8 +10178,126 @@ ctor_field_value=self._ctor_field_value_for(name),
         kind map says holds one. The literal is asked by node because
         `_expr_str_kind` does not classify a `TstringLiteral` (the emitter
         builds it, and nothing else on this path needs its kind)."""
-        return isinstance(expr, F.TstringLiteral) \
-            or self._expr_str_kind(expr) == M.TEMPLATE_KIND
+        if isinstance(expr, F.TstringLiteral):
+            return True
+        if self._expr_str_kind(expr) == M.TEMPLATE_KIND:
+            return True
+        return self._template_base_by_construction(expr)
+
+    def _template_base_by_construction(self, expr) -> bool:
+        """Construction-evidence Template bases the kind map cannot see.
+
+        Two shapes, both answered ONLY from construction/store-site
+        evidence (the model helpers say so in their docstrings; an
+        annotation alone classifies nothing here either):
+
+          * a bare name rewritten from a one-field holder's field
+            (`s.t` reaches emission as `s`): exactly one binding, by
+            a construction whose stored expression is Template-kind
+            (`one_word_local_template_base`);
+          * a frame-slot field off a receiver/holder whose EVERY
+            construction in the image stores a Template-kind value
+            (`template_field_base_established` — the image-wide form
+            of `_constructed_field_kind`'s unanimity, for bases whose
+            construction sites live in other functions, notably a
+            method's `self`).
+
+        x86-64's twin carries the same two arms under the same model
+        helpers, so the backends cannot disagree about a base.
+        """
+        try:
+            cur = self._cur_fn
+
+            def _kind_of(fn_, node):
+                return self._vkinds_for(fn_.name, fn_, frozenset()).kind_of(node)
+
+            if isinstance(expr, F.IdentExpr):
+                if M.one_word_local_template_base(
+                        cur, expr.name, self._structs, _kind_of):
+                    return True
+                owner = M.method_owner_struct(
+                    self._structs, getattr(cur, "name", None))
+                if owner is not None \
+                        and expr.name in M.struct_receivers(owner):
+                    sole = M.struct_sole_field_name(owner)
+                    if sole:
+                        return M.template_field_base_established(
+                            self._structs,
+                            list((self._functions or {}).values()),
+                            owner.name, sole, _kind_of)
+                return False
+            if isinstance(expr, F.MemberExpr) \
+                    and isinstance(expr.obj, F.IdentExpr):
+                if self._template_store_established(expr, _kind_of):
+                    return True
+                owner = M.method_owner_struct(
+                    self._structs, getattr(cur, "name", None))
+                if owner is not None \
+                        and expr.obj.name in M.struct_receivers(owner):
+                    cands = [owner]
+                else:
+                    cands = self._frame_candidates.get(expr.obj.name) or ()
+                for st in cands:
+                    if M.template_field_base_established(
+                            self._structs,
+                            list((self._functions or {}).values()),
+                            st.name, expr.member, _kind_of):
+                        return True
+        except Exception:
+            pass
+        return False
+
+    def _template_store_established(self, expr, kind_of) -> bool:
+        """Store-site evidence for a `<root>.<field>` Template base: the
+        nearest PRECEDING store to that field in the current function
+        stores a Template-kind value (encounter order over the body,
+        the order emission visits them).  An augmented store, or a
+        nearest store of any other kind, answers False — the slot
+        word at this read is then not established by a store this
+        function performed.  x86-64's twin is identical in substance.
+        """
+        cur = self._cur_fn
+        if cur is None or not isinstance(expr.obj, F.IdentExpr):
+            return False
+        root, field = expr.obj.name, expr.member
+        nodes = []
+
+        def _walk(node_):
+            if node_ is None or isinstance(node_, (str, int, float, bool)):
+                return
+            if isinstance(node_, (list, tuple)):
+                for _x in node_:
+                    _walk(_x)
+                return
+            if isinstance(node_, dict):
+                for _x in node_.values():
+                    _walk(_x)
+                return
+            nodes.append(node_)
+            for _f in getattr(node_, "__dataclass_fields__", {}):
+                _walk(getattr(node_, _f))
+
+        _walk(getattr(cur, "body", None) or [])
+        read_idx = next((i for i, n in enumerate(nodes) if n is expr), None)
+        if read_idx is None:
+            return False
+        last_kind = None
+        for node in nodes[:read_idx]:
+            tgt = getattr(node, "target", None)
+            if isinstance(node, F.AugAssignStmt) \
+                    and isinstance(tgt, F.MemberExpr) \
+                    and isinstance(tgt.obj, F.IdentExpr) \
+                    and tgt.obj.name == root and tgt.member == field:
+                return False
+            if isinstance(node, F.AssignStmt) \
+                    and isinstance(tgt, F.MemberExpr) \
+                    and isinstance(tgt.obj, F.IdentExpr) \
+                    and tgt.obj.name == root and tgt.member == field:
+                try:
+                    last_kind = kind_of(cur, node.value)
+                except Exception:
+                    return False
+        return last_kind == M.TEMPLATE_KIND
 
     def _template_field_kind(self, expr):
         """The kind a Template field read answers, or None when it is not one.

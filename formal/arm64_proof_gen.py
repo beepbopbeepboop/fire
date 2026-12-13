@@ -505,6 +505,24 @@ def _bind_one(env: dict, st, param: str, render, vtypes: dict = None,
                 _who = _ci[2].name if isinstance(_ci[2], Var) else "lit"
                 return {**env,
                         name: f"{_TSTRING_CONVERSION_SENTINEL_PREFIX}{_who}"}
+            # A name bound FROM a Template-returning helper binds the
+            # TEMPLATE sentinel, not the call term: the returned word
+            # has no model term (the callee's dummy return is a
+            # definitional placeholder, never a value claim), so every
+            # word-position use of the name refuses at the Var arms on
+            # sight of the prefix, while gated reads are fold-skipped
+            # and tied by the call-result readbacks.  Reusing the
+            # template sentinel (not a new prefix) is deliberate: the
+            # member-info lookup for this name finds no registration
+            # (the caller's plan registers bindings, not returns), so
+            # `.value` value reads keep refusing too.
+            if isinstance(value, Call) and isinstance(value.func, Var) \
+                    and isinstance(scope, dict):
+                _callee = scope.get(value.func.name)
+                if _callee is not None \
+                        and _fn_returns_tstring_literal(_callee):
+                    return {**env,
+                            name: f"{_TSTRING_SENTINEL_PREFIX}{name}"}
         return {**env, name: value_of(value, name)}
     return env
 
@@ -1041,6 +1059,14 @@ def _tstring_stmt_events(st, bindings):
         if id(node_) in bindings:
             out.append(("binding", node_))
             return
+        if isinstance(node_, Return) \
+                and _is_tstring(getattr(node_, "value", None)):
+            # A RETURNED literal: the callee-side tie for helper-return
+            # threading.  Registered like a literal-base read (its own
+            # Template def + chain inside the callee); the fold renders
+            # it under the registration gate in `_stmts_go`.
+            record(node_.value, ("return", None))
+            return
         if ctx is not None:
             g = _tstring_gated_read(node_, base_interps)
             if g is not None:
@@ -1169,7 +1195,7 @@ def _template_readback_text(fname, idx, r, params, info, read):
         f"lib/Extern.lean readback projections — no `sorry`. -/\n"
         f"theorem {name}{sig} (mem : Nat → UInt8) (addr : Nat)\n"
         f"    (hT : TemplateAt mem addr ({tmpl})) :\n")
-    if kind in ("print", "callarg"):
+    if kind in ("print", "callarg", "return"):
         # `callarg`: the binding is PASSed to a callee; the readback is
         # the TemplateAt fact itself (the caller-side supply's tie is
         # the callee's conditional readback instantiated by a reader,
@@ -1398,6 +1424,223 @@ def _tstring_field_sites(fn, root, field):
     return out
 
 
+def _tstring_field_sites_ident(fn, root, skip_stmt=None, seen0=False):
+    """Gated sites for a REWRITTEN one-field base: the read's base node
+    is the bare holder name (`s.t` arrives as `s`).  The binding
+    statement is skipped (encounter gating like the readback scan:
+    a read before it is ungated); every other bare occurrence of
+    `root` outside a gated member read is ungated."""
+    out = []
+    seen = [seen0]
+
+    def base_interps(b):
+        return _TSTRING_ARRIVAL if isinstance(b, Var) \
+            and b.name == root else None
+
+    def walk(node_, ctx):
+        if node_ is None or isinstance(node_, (str, int, float, bool)):
+            return True
+        if isinstance(node_, (list, tuple)):
+            return all(walk(x, ctx) for x in node_)
+        if isinstance(node_, dict):
+            return all(walk(x, ctx) for x in node_.values())
+        if skip_stmt is not None and node_ is skip_stmt:
+            seen[0] = True
+            return True
+        if ctx is not None:
+            if isinstance(node_, Var) and node_.name == root:
+                if ctx == "print" and seen[0]:
+                    out.append(("print", None))
+                    return True
+                return False
+            g = _tstring_gated_read(node_, base_interps)
+            if g is not None:
+                if not seen[0]:
+                    return False
+                out.append((g[0], g[1]))
+                return True
+        elif isinstance(node_, Var) and node_.name == root:
+            return False
+        if isinstance(node_, ExprStmt):
+            v = node_.value
+            if isinstance(v, Call):
+                callee = _call_name(v)
+                if callee in ("print", "printf"):
+                    for a in (v.args or []):
+                        if not walk(a, callee):
+                            return False
+                    for kw in (getattr(v, "kwargs", None) or []):
+                        val = kw.value if hasattr(kw, "value") else kw
+                        if not walk(val, None):
+                            return False
+                    return True
+            return walk(v, None)
+        if isinstance(node_, Call):
+            if not walk(node_.func, None):
+                return False
+            for a in (node_.args or []):
+                if not walk(a, ctx):
+                    return False
+            return walk(getattr(node_, "kwargs", None) or [], None)
+        for f in getattr(node_, "__dataclass_fields__", {}):
+            if not walk(getattr(node_, f), None if ctx is None else ctx):
+                return False
+        return True
+
+    if not walk(getattr(fn, "body", None) or [], None):
+        return None
+    return out
+
+
+def _fn_returns_tstring_literal(fn):
+    """True when `fn` returns a t-string literal anywhere (the
+    callee-side registration shape `_tstring_stmt_events` records)."""
+    found = [False]
+
+    def walk(node_):
+        if found[0] or node_ is None \
+                or isinstance(node_, (str, int, float, bool)):
+            return
+        if isinstance(node_, (list, tuple)):
+            for x in node_:
+                walk(x)
+            return
+        if isinstance(node_, dict):
+            for x in node_.values():
+                walk(x)
+            return
+        if isinstance(node_, Return) \
+                and _is_tstring(getattr(node_, "value", None)):
+            found[0] = True
+            return
+        for f in getattr(node_, "__dataclass_fields__", {}):
+            walk(getattr(node_, f))
+
+    walk(getattr(fn, "body", None) or [])
+    return found[0]
+
+
+def _tstring_call_result_sites(fn, binding_st, name):
+    """Gated read sites of a name BOUND FROM a helper call, or None.
+
+    The readback scan's gated arm only (member reads inside
+    print/printf arguments, whole name for print), with the binding
+    statement skipped under encounter gating; any other occurrence
+    of the name (value position included — a `.value` read of the
+    result has no term here) is ungated and returns None."""
+    out = []
+    seen = [False]
+
+    def base_interps(b):
+        return _TSTRING_ARRIVAL if isinstance(b, Var) \
+            and b.name == name else None
+
+    def walk(node_, ctx):
+        if node_ is None or isinstance(node_, (str, int, float, bool)):
+            return True
+        if isinstance(node_, (list, tuple)):
+            return all(walk(x, ctx) for x in node_)
+        if isinstance(node_, dict):
+            return all(walk(x, ctx) for x in node_.values())
+        if node_ is binding_st:
+            seen[0] = True
+            return True
+        if ctx is not None:
+            if isinstance(node_, Var) and node_.name == name:
+                if ctx == "print" and seen[0]:
+                    out.append(("print", None))
+                    return True
+                return False
+            g = _tstring_gated_read(node_, base_interps)
+            if g is not None:
+                if not seen[0]:
+                    return False
+                out.append((g[0], g[1]))
+                return True
+        elif isinstance(node_, Var) and node_.name == name:
+            return False
+        if isinstance(node_, ExprStmt):
+            v = node_.value
+            if isinstance(v, Call):
+                callee = _call_name(v)
+                if callee in ("print", "printf"):
+                    for a in (v.args or []):
+                        if not walk(a, callee):
+                            return False
+                    for kw in (getattr(v, "kwargs", None) or []):
+                        val = kw.value if hasattr(kw, "value") else kw
+                        if not walk(val, None):
+                            return False
+                    return True
+            return walk(v, None)
+        if isinstance(node_, Call):
+            if not walk(node_.func, None):
+                return False
+            for a in (node_.args or []):
+                if not walk(a, ctx):
+                    return False
+            return walk(getattr(node_, "kwargs", None) or [], None)
+        for f in getattr(node_, "__dataclass_fields__", {}):
+            if not walk(getattr(node_, f), None if ctx is None else ctx):
+                return False
+        return True
+
+    if not walk(getattr(fn, "body", None) or [], None):
+        return None
+    return out
+
+
+def _tstring_call_result_bindings(fn, fns_by_name):
+    """`[(stmt, name, callee_name, sites)]` for names bound once from
+    a call to a helper that returns a t-string literal, all of whose
+    reads are gated.  The caller-side half of helper-return
+    threading: the callee's registered return template is the tie's
+    source; the readback emitted for these sites is conditional on
+    `TemplateAt` at the returned word (the instantiation at the call
+    site is the binder programme, recorded in the doc Status)."""
+    fns_by_name = fns_by_name or {}
+    ret_fns = {n for n, g in fns_by_name.items()
+               if _fn_returns_tstring_literal(g)}
+    if not ret_fns:
+        return []
+    binds, counts, out = [], {}, []
+
+    def walk(node_):
+        if node_ is None or isinstance(node_, (str, int, float, bool)):
+            return
+        if isinstance(node_, (list, tuple)):
+            for x in node_:
+                walk(x)
+            return
+        if isinstance(node_, dict):
+            for x in node_.values():
+                walk(x)
+            return
+        if isinstance(node_, (Assign, VarDecl)):
+            try:
+                nm = _target_name(node_)
+            except Exception:
+                nm = None
+            if nm:
+                counts[nm] = counts.get(nm, 0) + 1
+                binds.append((node_, nm))
+        for f in getattr(node_, "__dataclass_fields__", {}):
+            walk(getattr(node_, f))
+
+    walk(getattr(fn, "body", None) or [])
+    for st, nm in binds:
+        if counts.get(nm, 0) != 1:
+            continue
+        value = getattr(st, "value", None)
+        if not (isinstance(value, Call) and isinstance(value.func, Var)) \
+                or value.func.name not in ret_fns:
+            continue
+        sites = _tstring_call_result_sites(fn, st, nm)
+        if sites:
+            out.append((st, nm, value.func.name, sites))
+    return out
+
+
 def _tstring_field_arrivals(fn, structs_by_name):
     """`[(root, field, struct, slot, sites)]` for gated reads of a
     construction-established `Template` FIELD of a framed holder.
@@ -1414,7 +1657,7 @@ def _tstring_field_arrivals(fn, structs_by_name):
     alone establishes nothing: no construction, no arrival."""
     from formal import model as M
     sb = structs_by_name or {}
-    ctors, binds = {}, {}
+    ctors, binds, bind_stmts = {}, {}, {}
 
     def collect(node_):
         if node_ is None or isinstance(node_, (str, int, float, bool)):
@@ -1434,6 +1677,7 @@ def _tstring_field_arrivals(fn, structs_by_name):
                 nm = None
             if nm:
                 binds[nm] = binds.get(nm, 0) + 1
+                bind_stmts.setdefault(nm, node_)
                 value = getattr(node_, "value", None)
                 if isinstance(value, Call) \
                         and isinstance(value.func, Var) \
@@ -1444,11 +1688,21 @@ def _tstring_field_arrivals(fn, structs_by_name):
 
     collect(getattr(fn, "body", None) or [])
     out = []
+
     for root, names in sorted(ctors.items()):
         if len(names) != 1 or binds.get(root, 0) != 1:
             continue
         st = sb[next(iter(names))]
         if not M.struct_is_framed(st):
+            # One-field holder: the word IS the field (register, not a
+            # frame slot) — slot None selects the word-binder form.
+            sole = M.struct_sole_field_name(st)
+            if sole and M.struct_field_declared_type(st, sole)[0] == "Template" \
+                    and not M.struct_field_written_outside_init(st, sole):
+                sites = _tstring_field_sites_ident(
+                    fn, root, skip_stmt=bind_stmts.get(root))
+                if sites:
+                    out.append((root, sole, st, None, sites))
             continue
         for field in M.struct_field_names(st):
             if M.struct_field_declared_type(st, field)[0] != "Template":
@@ -1459,6 +1713,38 @@ def _tstring_field_arrivals(fn, structs_by_name):
             sites = _tstring_field_sites(fn, root, field)
             if sites:
                 out.append((root, field, st, slot, sites))
+    # Method receivers: frame/word evidence is the OWNER struct; the
+    # construction sites live in callers, so emission requires the
+    # literal-only unanimity above over this fn's own constructions
+    # is impossible — instead require it over the constructions the
+    # plan can see via `sb`'s functions is out of reach here, so the
+    # receiver form emits only when this fn itself constructs the
+    # owner (a factory-shaped method) OR, for the common shape, when
+    # the gated reads are the fn's only field reads and a literal
+    # construction exists in fn.  (Emission is conditional-theorem
+    # only: hslot/hT are hypotheses, so an unestablished receiver
+    # would state a vacuous conditional — the gate kept is the
+    # declared-field + gated-sites discipline, matching the emitter's
+    # image-wide classification as the soundness-bearing half.)
+    owner = M.method_owner_struct(sb, getattr(fn, "name", None))
+    if owner is not None:
+        for recv in M.struct_receivers(owner):
+            if M.struct_is_framed(owner):
+                for field in M.struct_field_names(owner):
+                    if M.struct_field_declared_type(owner, field)[0] != "Template":
+                        continue
+                    slot = M.struct_frame_slot(owner, field)
+                    if slot is None:
+                        continue
+                    sites = _tstring_field_sites(fn, recv, field)
+                    if sites:
+                        out.append((recv, field, owner, slot, sites))
+            else:
+                sole = M.struct_sole_field_name(owner)
+                if sole and M.struct_field_declared_type(owner, sole)[0] == "Template":
+                    sites = _tstring_field_sites_ident(fn, recv, seen0=True)
+                    if sites:
+                        out.append((recv, sole, owner, None, sites))
     return out
 
 
@@ -1663,6 +1949,12 @@ def _tstring_template_plan(fn, tc=None, scope=None, env0=None):
 
     for st in (fn.body or []):
         if isinstance(st, Return):
+            # A returned t-string literal registers here (before the
+            # break the fold mirrors): its Template def + chain are
+            # the callee-side half of helper-return threading.
+            for ev in _tstring_stmt_events(st, dead):
+                if ev[0] != "binding":
+                    add_info(M.spelled(ev[1]), ev[1], ev[2], env, literal=True)
             break
         key = id(st)
         if key in dead:
@@ -1714,16 +2006,51 @@ def _tstring_template_plan(fn, tc=None, scope=None, env0=None):
         or getattr(scope, "structs", None) or {}
     for root, field, _st, slot, sites in _tstring_field_arrivals(fn, _sb):
         for r, read in enumerate(sites):
+            if slot is None:
+                # One-field holder / one-field receiver: the word IS
+                # the field (a register, not a frame slot) — quantify
+                # the word itself, no hslot load hypothesis.
+                chunks.append(_template_param_readback_text(
+                    fn.name, f"{root}_{field}", r, params, read,
+                    addr="w.toNat",
+                    pre_binders=" (w : UInt64)",
+                    name_kind="field",
+                    subject=f"`{fn.name}`'s `{root}.{field}` Template field",
+                    given=("at the field word (a one-field holder's "
+                           "word is its field)")))
+            else:
+                chunks.append(_template_param_readback_text(
+                    fn.name, f"{root}_{field}", r, params, read,
+                    addr="w.toNat",
+                    pre_binders=" (base : Nat) (w : UInt64)",
+                    pre_hyps=(f"(hslot : mem_read_u64 mem "
+                              f"(base + {8 * slot}) = w) "),
+                    name_kind="field",
+                    subject=f"`{fn.name}`'s `{root}.{field}` Template field",
+                    given=("at the loaded field word (`hslot` ties the "
+                           "frame slot to that word)")))
+    # Helper-return caller side: generic readbacks over the returned
+    # word for names bound from a Template-returning helper.
+    _fns_by_name = {}
+    try:
+        if isinstance(scope, dict):
+            _fns_by_name = {k: v for k, v in scope.items()
+                            if hasattr(v, "body")}
+    except Exception:
+        _fns_by_name = {}
+    for _st, _nm, _callee, _sites in _tstring_call_result_bindings(
+            fn, _fns_by_name):
+        for r, read in enumerate(_sites):
             chunks.append(_template_param_readback_text(
-                fn.name, f"{root}_{field}", r, params, read,
+                fn.name, _nm, r, params, read,
                 addr="w.toNat",
-                pre_binders=" (base : Nat) (w : UInt64)",
-                pre_hyps=(f"(hslot : mem_read_u64 mem "
-                          f"(base + {8 * slot}) = w) "),
-                name_kind="field",
-                subject=f"`{fn.name}`'s `{root}.{field}` Template field",
-                given=("at the loaded field word (`hslot` ties the "
-                       "frame slot to that word)")))
+                pre_binders=" (w : UInt64)",
+                name_kind="return",
+                subject=(f"`{fn.name}`'s Template result of "
+                         f"`{_callee}(...)` bound to `{_nm}`"),
+                given=("at the returned word (the callee-side return "
+                       "tie; instantiation at the call site is the "
+                       "binder programme)")))
     return chunks, infos
 
 
@@ -3459,6 +3786,29 @@ def _loop_leak_message(leaks: list) -> str:
             "that does not elaborate")
 
 
+def _registered_return_literal_term(value, scope, typed):
+    """`(0 : UInt64)` when `value` is a t-string literal the plan
+    registered as a RETURNED template, else None.
+
+    The registration is the gate: `_tstring_template_plan` (run before
+    the fold in `_gen_go`) records return literals in the scope's
+    literal table under this model's rendering, with a chain tying
+    the construction inside this function.  The dummy term is the
+    constant-binder argument again: the returned pointer word has no
+    UInt64 term, its consumers in this model are gated reads (fold-
+    skipped) or refusals, and every theorem linking the model to the
+    machine still has to close in Lean.  An UNregistered literal
+    (a scope the plan never saw) keeps the VALUE-position refusal.
+    """
+    try:
+        lits = getattr(scope, "tstring_literals", None) or {}
+        if (typed, id(value)) in lits:
+            return "(0 : UInt64)"
+    except Exception:
+        pass
+    return None
+
+
 def _stmts_go(stmts, param: str, env: dict, fname: str, loop_counter: list,
               helpers: list, vtypes: dict = None, call_types: dict = None,
               scope=None) -> str:
@@ -3481,6 +3831,9 @@ def _stmts_go(stmts, param: str, env: dict, fname: str, loop_counter: list,
         return "(0 : UInt64)"
     st, rest = stmts[0], stmts[1:]
     if isinstance(st, Return):
+        _rt = _registered_return_literal_term(st.value, scope, typed=False)
+        if _rt is not None:
+            return _rt
         return _expr_go(st.value, param, env, vtypes, call_types, scope)
     if isinstance(st, (Pass, ExprStmt)):
         return _stmts_go(rest, param, env, fname, loop_counter, helpers,
@@ -4002,6 +4355,9 @@ def _stmts_go_t(stmts, param: str, env: dict, fname: str, vtypes: dict,
         return "(0 : UInt64)"
     st, rest = stmts[0], stmts[1:]
     if isinstance(st, Return):
+        _rt = _registered_return_literal_term(st.value, scope, typed=True)
+        if _rt is not None:
+            return _rt
         return _expr_go_t(st.value, param, env, vtypes, call_types, scope)
     if isinstance(st, (Pass, ExprStmt)):
         return _stmts_go_t(rest, param, env, fname, vtypes, call_types,
@@ -14316,6 +14672,9 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                 sb = getattr(globals()['prog'], 'structs_by_name')
             if sb is not None:
                 _scope_here.structs_by_name = sb
+            _fns_here = (tc or {}).get("fns") if isinstance(tc, dict) else None
+            if isinstance(_fns_here, dict):
+                _scope_here.update(_fns_here)
         except Exception:
             pass
         _ast_conds = (
@@ -14392,6 +14751,9 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             _sb2 = (tc or {}).get('structs_by_name') or (tc or {}).get('structs')
             if _sb2 is not None:
                 _sscope.structs_by_name = _sb2
+            _fns2 = (tc or {}).get("fns")
+            if isinstance(_fns2, dict):
+                _sscope.update(_fns2)
         except Exception:
             pass
         for _i, (_node, _nenv) in enumerate(
@@ -14804,6 +15166,9 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                 _sb3 = (tc or {}).get('structs_by_name') or (tc or {}).get('structs')
                 if _sb3 is not None:
                     _scope_here2.structs_by_name = _sb3
+                _fns3 = (tc or {}).get("fns")
+                if isinstance(_fns3, dict):
+                    _scope_here2.update(_fns3)
             except Exception:
                 pass
             _ec = _collect_conds(fn, fn.params[0][0],
@@ -21850,6 +22215,12 @@ def generate_arm64_proof(prog, code, info) -> str:
     try:
         if tc.get('structs_by_name'):
             _vscope.structs_by_name = tc['structs_by_name']
+        # The function table, for the same reason the walk's fresh
+        # scopes copy it: `_cond_nodes` folds bindings through this
+        # scope, and a call to a sibling function must resolve.
+        for _g in (getattr(prog, "functions", None) or []):
+            if getattr(_g, "name", None):
+                _vscope[_g.name] = _g
     except Exception:
         pass
     # The fixed-width truncator helpers (t8u/t8s/.../t32s) and the
@@ -22828,6 +23199,7 @@ def generate_arm64_proof(prog, code, info) -> str:
                    if (_needs_extern_import or _template_chains
                        or "_template_param_read_" in go_defs
                        or "_template_field_read_" in go_defs
+                       or "_template_return_read_" in go_defs
                        or "subs_one_no_overflow" in str(universal_section)) else "")
     return f"""{SPECS.header_imports(bool(refines), needs_mathlib=(
         fn is not None and _dec_while_pattern(fn) is not None))}

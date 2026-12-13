@@ -1373,3 +1373,76 @@ string methods/subscript/containment; and the ELF container's
 own doc.  The doc stays open for this remainder; its Done-when
 remains met.
 
+### 2026-12-13 (twenty-second round): one-field/method-receiver classification landed; helper-return literal tied callee-side + caller readback (x86), arm64 leaf-bounded
+
+(1) One-field + method-receiver classification, landed from
+construction/store evidence only (annotation alone still
+classifies nothing; the VALUE gate is untouched): the emitters'
+`_is_template_base` gained `_template_base_by_construction` —
+a rewritten bare one-field base (exactly one construction
+binding storing a Template-kind value,
+`one_word_local_template_base`) and a frame-slot field whose
+EVERY construction in the image stores Template-kind
+(`template_field_base_established`, image-wide unanimity for
+receiver bases whose construction sites live in other
+functions), plus a nearest-preceding-store door for
+store-then-read in the same function.  Measured: one-field
+holder reads (`strings`, `.value`) build, run, and PROVE on
+both backends with the word-form field readback (no frame slot
+exists); method receiver on a multi-field struct proves on
+x86_64 with the receiver field readback and stops at arm64's
+straight-line-leaf boundary (model emitted, plain-control
+class); one-field method receiver likewise (x86 readback,
+arm64 leaf); store-then-read in a method builds/runs on both
+backends (x86 generation, no field readback — the store is an
+ungated occurrence in the proof scan, recorded).  Guards hold:
+an unestablished receiver (construction omits the field)
+refuses at the emitter by name (pinned); a store to the field
+before the read establishes it by the nearest-preceding-store
+door (generation succeeds halt-only on both backends, no
+readback emitted — the construction-evidence tombstone is
+unchanged: the ctor argument stops counting once stored over,
+the store itself is the evidence).  Three more fresh scopes
+now copy the function table from `tc`/`prog` (the collectors'
+folds rendered sibling calls as model-less — the round-14
+scope lesson's other half).
+
+(2) Helper-return threading, literal case landed boundedly:
+a return-position t-string literal registers in the callee's
+plan (`<callee>_template_0` + return readback + constructor
+chain, via a `_tstring_stmt_events` return arm), the callee
+fold renders that return `0` ONLY under the registration, and a
+name bound from such a helper binds the TEMPLATE sentinel in
+the caller fold (word-position uses refuse by name at the Var
+arms — the dummy return is never a value claim; arm64 pins it,
+x86 records the refusal in its placeholder NOTE and claims
+nothing).  Caller gated reads get generic conditional
+readbacks over the returned word (`_template_return_read_*`).
+Measured: via-name helper-returned literal reads prove on
+x86_64 (callee def + caller readback present); arm64 stops at
+the straight-line-leaf boundary (model emitted); direct
+`mk(n).interpolations[0].value` generates x86 (callee def, no
+caller readback — halt only, recorded) / arm64 leaf boundary.
+NOT landed, precisely: instantiating `TemplateAt` at the call
+site from the callee chain conclusion (needs call-site state
+composition — the binder-in-signature programme; the
+ConversionStr-style CallView contract is therefore NOT added:
+no generated theorem could cite it honestly this round, and an
+uncited contract is decoration); forwarding helpers (return of
+a Template parameter — its read is ungated, the literal
+argument refuses VALUE position at the intercept's condition,
+both backends pinned); field-returning helpers (return of a
+field load — no registration arm, refused as before).
+
+Still open here, in order: TemplateAt instantiation at call
+sites (binder-in-signature programme, incl. the CallView
+return contract's honest citation); forwarding/field helper
+returns composing through rounds 12–14 ties; the walk's
+non-leaf intra-image call follow (arm64 caller proofs); the
+store-then-read field readback; per-element container tie;
+the trap-stop terminal theorem proper; `str(t)`/`repr(t)`/
+`f"{t}"` spellings; conversion-text string
+methods/subscript/containment; and the ELF container's own
+doc.  The doc stays open for this remainder; its Done-when
+remains met.
+
