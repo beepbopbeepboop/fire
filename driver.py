@@ -312,8 +312,11 @@ def compile_program(input_file, src, output=None, run=True,
     # least one `async def`.  build_executable links fire_async_runtime.cpp in
     # that case; the link-mode driver must do the same or programs that use
     # this async runtime fail at link with undefined __mojo_future__/__mojo_event__
-    # symbols (collect2: ld returned 1 exit status).
-    if 'fire_async_runtime.h' in c_code:
+    # symbols (collect2: ld returned 1 exit status). `cpp_code`/`needs_cxx`
+    # widen the check for the same reason as in fire.py: a companion unit
+    # (this module's or an imported module's) can reference the dyn-async
+    # runtime while the root .c never mentions its header.
+    if 'fire_async_runtime.h' in c_code or cpp_code or needs_cxx:
         gxx = find_gxx()
         _cpp_flags = ('-std=c++20', '-fPIC', f'-I{RUNTIME}') + flags
         _p = os.path.join(RUNTIME, 'fire_async_runtime.cpp')

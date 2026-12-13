@@ -370,3 +370,25 @@ behaviour rather than fixing a red. Sibling pins (`test_print_frees_fresh_temp.p
 
 Still open from the design-(1) list (not part5): the keyed `sorted(x, key=f)` operand, `min` / `max` inputs, the bytes
 path's `mojo_bytes_from_cstr` intermediate, subscript-of-slice, the raise path (b), and cross-module methods (a).
+
+## Status 2026-12-13 — design (1) consumer classes: scalar conversions of a fresh string, and `len(<fresh bytes>)` (still red)
+
+`hash(s[1:4])`, `int(s[1:4])`, `float(s[1:4])` and `int(s[1:4], 16)` leaked their slice temp: the runtime
+helpers read the characters and answer a scalar, so the temp is dead behind the call. `_lc_hash`'s `char *`
+arm, the generic named-call tail (guarded on the emitted `mojo_make_int`/`mojo_make_float` symbol, so a
+shadowed builtin keeps its argument) and `int(x, base)` now free a fresh operand behind the parse.
+`len(s.encode())` leaked the MojoBytes temp: `str.encode` (`emit_methods.py`) and `bytes()` (`_lc_bytes_ctor`)
+now note their results fresh — every arm allocates a new MojoBytes — and `len`'s `_LEN_FNS` arm releases a
+fresh bytes operand (`mojo_bytes_free`). Named/pooled operands keep their owner (predicate declines);
+probed print/truthiness/`in`/named/return shapes free each temp at most once.
+
+Pin: `test_scalar_conv_frees_fresh_operand.py` (14 cases). RED before, GREEN after; sibling free pins 58
+passed under pytest plus the script-runner pins. `test_gimple.py` 486/10 on both this tree and a clean
+`b02161c90` baseline (identical 10 names, none added); `suite.py stdlib` exit 0 (`stdlib-syntax` passed,
+`stdlib-dylib` DISABLED upstream); `compile_stdlib.py` `FAILED: 0 (0 expected, 0 unexpected)` on both.
+NOT verified here, owed to the integrator: the self-host build, the `stdlib-dylib` skip count, and
+`native-dumpfull` itself. Detail in `bugs/hard/GIR_selfhost_compiled_output_diverges.md` Status 2026-12-13.
+
+Still open: the general bytes subscript receiver (`s.encode()[0]`), bytes concat operands (the `_as_bytes`
+intermediate), the `bytearray()` fresh credit, `analyze_returns_fresh` not crediting a callee that returns
+`encode()`/`bytes(...)`, subscript-of-slice remnants, the raise path (b), and cross-module methods (a).

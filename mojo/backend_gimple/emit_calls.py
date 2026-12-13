@@ -4447,7 +4447,14 @@ def _lc_hash(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         return 'int64_t', gen._to_int64(ht, hv)
     if (gimple_ctypes.TypeLattice.is_str(ht) or gimple_ctypes.TypeLattice.is_cstr(ht)):
         hv = gen._stringify_value(ht, hv) if not gimple_ctypes.TypeLattice.is_cstr(ht) else hv
-        return 'int64_t', gen._call_expr('int64_t', 'mojo_hash_str', [('char *', hv)])
+        _h = gen._call_expr('int64_t', 'mojo_hash_str', [('char *', hv)])
+        # `mojo_hash_str` reads the characters once and answers a scalar, so
+        # a fresh `char *` operand (`hash(s[1:4])`) is dead behind it. Only
+        # the cstr arm: there `hv` IS the operand value; the str arm's
+        # stringified render is a different temp this change leaves alone.
+        if gimple_ctypes.TypeLattice.is_cstr(ht):
+            ginf.free_fresh_read_operand(gen, node.args[0], 'char *', hv)
+        return 'int64_t', _h
     _hv_hash = _struct_hash_value(gen, ht, hv)
     if _hv_hash is not None:
         return 'int64_t', _hv_hash
@@ -4459,7 +4466,9 @@ def _lc_bytearray_ctor(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
 
     One arm of `_lower_call`, which tests the condition and calls this."""
     if len(node.args) == 0:
-        return 'MojoBytes *', gen._rt_call('MojoBytes *', 'mojo_bytearray_new', [])
+        _b0 = gen._rt_call('MojoBytes *', 'mojo_bytearray_new', [])
+        ginf.note_fresh_result(gen, _b0)
+        return 'MojoBytes *', _b0
     at, av = gen.lower_expr(node.args[0])
     for _extra in node.args[1:]:
         gen.lower_expr(_extra)
@@ -4483,16 +4492,30 @@ def _lc_bytearray_ctor(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     else:
         nv = gen._to_int64(at, av)
         _b = gen._call_expr('MojoBytes *', 'mojo_bytes_zeros', [('int64_t', nv)])
-    return 'MojoBytes *', gen._call_expr(
+    _marked = gen._call_expr(
         'MojoBytes *', 'mojo_bytearray_mark', [('MojoBytes *', _b)])
+    # Every arm above allocated `_b` fresh and `mojo_bytearray_mark` returns
+    # that same allocation (it only clears `readonly`), so the marked value
+    # is noted fresh for a read-once consumer (`len(bytearray(s))` releases
+    # it behind the length read, the same credit `bytes()` carries).
+    ginf.note_fresh_result(gen, _marked)
+    return 'MojoBytes *', _marked
 
 
 def _lc_bytes_ctor(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     """`bytes(...)` with up to three arguments.
 
     One arm of `_lower_call`, which tests the condition and calls this."""
+    # Every arm allocates a NEW MojoBytes (`mojo_bytes_empty`/`_zeros` are
+    # fresh `mojo_bytes_alloc` calls in the runtime; `_copy`/`_from_list`/
+    # `_from_str`/`_memoryview_tobytes` likewise), so the result is noted
+    # fresh for a read-once consumer (`len(bytes(s))` releases it behind the
+    # length read). A consumer that hands the value on (a name, a return)
+    # claims it through the usual bind path and nothing here frees it.
     if len(node.args) == 0:
-        return 'MojoBytes *', gen._rt_call('MojoBytes *', 'mojo_bytes_empty', [])
+        _b = gen._rt_call('MojoBytes *', 'mojo_bytes_empty', [])
+        ginf.note_fresh_result(gen, _b)
+        return 'MojoBytes *', _b
     at, av = gen.lower_expr(node.args[0])
     for _extra in node.args[1:]:
         gen.lower_expr(_extra)
@@ -4503,30 +4526,33 @@ def _lc_bytes_ctor(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     if gimple_ctypes.TypeLattice.is_bytes(at):
         # A real independent copy: the arg may be a bytearray (same C
         # type), and `bytes(ba)` must not alias its mutable buffer.
-        return 'MojoBytes *', gen._call_expr(
+        _b = gen._call_expr(
             'MojoBytes *', 'mojo_bytes_copy', [('MojoBytes *', av)])
-    if gimple_ctypes.TypeLattice.is_memoryview(at):
-        return 'MojoBytes *', gen._call_expr(
+    elif gimple_ctypes.TypeLattice.is_memoryview(at):
+        _b = gen._call_expr(
             'MojoBytes *', 'mojo_memoryview_tobytes', [('MojoMemoryView *', av)])
-    if (gimple_ctypes.TypeLattice.is_str(at) or gimple_ctypes.TypeLattice.is_cstr(at)):
+    elif (gimple_ctypes.TypeLattice.is_str(at) or gimple_ctypes.TypeLattice.is_cstr(at)):
         sv = av if gimple_ctypes.TypeLattice.is_cstr(at) else gen._stringify_value(at, av)
         enc = gen._new_val('char *', gen._intern_string('utf-8'))
         err = gen._new_val('char *', gen._intern_string('strict'))
-        return 'MojoBytes *', gen._call_expr(
+        _b = gen._call_expr(
             'MojoBytes *', 'mojo_bytes_from_str',
             [('char *', sv), ('char *', enc), ('char *', err)])
-    if (gimple_ctypes.TypeLattice.is_voidp(at) or gimple_ctypes.TypeLattice.is_set(at) or gimple_ctypes.TypeLattice.is_dict(at) or gimple_ctypes.TypeLattice.is_list(at)):
+    elif (gimple_ctypes.TypeLattice.is_voidp(at) or gimple_ctypes.TypeLattice.is_set(at) or gimple_ctypes.TypeLattice.is_dict(at) or gimple_ctypes.TypeLattice.is_list(at)):
         # `bytes(a_dict)`/`bytes(a_set)` of ints is real Python (an
         # iterable of ints is a valid bytes() source; a dict's own
         # iteration yields its keys) — DESIGN.html R1/R5, shares
         # _materialize_as_list with the tuple/list-unpack sites.
         lv = gen._materialize_as_list(at, av)
-        return 'MojoBytes *', gen._call_expr(
+        _b = gen._call_expr(
             'MojoBytes *', 'mojo_bytes_from_list', [('MojoList *', lv)])
-    # int / bool / other scalar -> zero-filled bytes of that length
-    nv = gen._to_int64(at, av)
-    return 'MojoBytes *', gen._call_expr(
-        'MojoBytes *', 'mojo_bytes_zeros', [('int64_t', nv)])
+    else:
+        # int / bool / other scalar -> zero-filled bytes of that length
+        nv = gen._to_int64(at, av)
+        _b = gen._call_expr(
+            'MojoBytes *', 'mojo_bytes_zeros', [('int64_t', nv)])
+    ginf.note_fresh_result(gen, _b)
+    return 'MojoBytes *', _b
 
 
 def _lc_iter(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
@@ -8988,7 +9014,13 @@ def _lower_builtin_len(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         # freed here. This is the builtin call only: the same `mojo_list_len`
         # also backs truthiness tests, whose operand the caller may reuse, which
         # is why the free lives in this lowering and not in the runtime call.
-        _len_fresh = ((gimple_ctypes.TypeLattice.is_set(at) or gimple_ctypes.TypeLattice.is_dict(at) or gimple_ctypes.TypeLattice.is_list(at))
+        # Fresh bytes (`len(s.encode())`, `len(bytes(s))`, `len(mk())` for a
+        # fresh-returning `mk`) take the same release: `mojo_bytes_len` reads
+        # the length once and keeps nothing, and `owned_free_fn_for` answers
+        # `mojo_bytes_free` for a MojoBytes temp. The producers note their
+        # results fresh (`encode` in emit_methods, `_lc_bytes_ctor` above);
+        # a named bytes value fails the predicate and keeps its owner.
+        _len_fresh = ((gimple_ctypes.TypeLattice.is_set(at) or gimple_ctypes.TypeLattice.is_dict(at) or gimple_ctypes.TypeLattice.is_list(at) or gimple_ctypes.TypeLattice.is_bytes(at))
                       and gen._is_fresh_container_operand(node.args[0], av))
         _len_t = gen._new_val('int64_t', _LEN_FNS[at])
         if _len_fresh:
@@ -19135,8 +19167,15 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
             _isv = gen._cast('char *', gen._ensure_local(_ist, _isv))
         if not gimple_ctypes.TypeLattice.is_word(_ibt):
             _ibv = gen._cast('int64_t', gen._ensure_local(_ibt, _ibv))
-        return 'int64_t', gen._call_expr('int64_t', 'mojo_make_int_base',
-                                         [('char *', _isv), ('int64_t', _ibv)])
+        _ibr = gen._call_expr('int64_t', 'mojo_make_int_base',
+                              [('char *', _isv), ('int64_t', _ibv)])
+        # The parse reads the string once and answers a scalar: a fresh
+        # operand (`int(s[1:4], 16)`) is dead behind it. `_isv` is the
+        # operand value itself only on the cstr arm (the word arm casts to
+        # a new temp, which the fresh predicate declines anyway).
+        if gimple_ctypes.TypeLattice.is_cstr(_ist):
+            ginf.free_fresh_read_operand(gen, node.args[0], 'char *', _isv)
+        return 'int64_t', _ibr
     if (len(expected_params) > 0 and len(arg_pairs) > len(expected_params)
             and not any('...' in p or gimple_ctypes.TypeLattice.is_list(p)
                         for p in expected_params)):
@@ -19393,6 +19432,19 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     # argument MEANT (see `_emit_call`'s `arg_nodes`).
     t = gen._call_expr(ret_type, fname, arg_pairs, node.args)
     _free_fresh_args_of_local_call(gen, fname_raw, fname, node, arg_pairs)
+    # `int(<fresh str>)` / `float(<fresh str>)`: `mojo_make_int` /
+    # `mojo_make_float` parse the digits and answer a scalar, retaining
+    # nothing of the operand, so a fresh string temp (`int(s[1:4])`,
+    # `int(a + b)`, `int(mk())`) is dead behind the call. The cstr guard
+    # keeps this off the numeric arms (which return earlier in
+    # `_lnc_int` / the float block above in any case); a name or a pooled
+    # literal fails the fresh predicate and keeps its owner. The `fname`
+    # guard keeps this off a user function shadowing the builtin name
+    # (which may retain its argument): only the runtime helpers qualify.
+    if fname in ('mojo_make_int', 'mojo_make_float') and len(node.args) == 1 and len(arg_pairs) >= 1:
+        _ap0: list = arg_pairs[0]  # index, not unpack: a pair read as one value is a str in the compiled compiler
+        if gimple_ctypes.TypeLattice.is_cstr(_ap0[0]):
+            ginf.free_fresh_read_operand(gen, node.args[0], 'char *', _ap0[1])
     # A mixed-return callee returns the TAGGED WORD
     # (`module_gen._ret_may_hold_mixed`). Every piece of bookkeeping below is
     # about ONE container shape, and this result has none: it may be a float
@@ -21289,6 +21341,10 @@ def _lower_subscript(gen, node: gimple_ctypes.SubscriptExpr) -> tuple[str, str]:
         # `if b[i] == 0:` on a short buffer silently took the true branch.
         idx64 = gen._new_val('int64_t', f"(int64_t) {iv}")
         t = gen._rt_call('int64_t', 'mojo_bytes_get_checked', [f"{ov}", idx64])
+        # The read answers a byte VALUE and keeps nothing of the receiver,
+        # so a fresh receiver (`s.encode()[0]`, `b[1:3][0]`) is dead behind
+        # it. A named receiver fails the fresh predicate and keeps its owner.
+        ginf.free_fresh_read_operand(gen, node.obj, 'MojoBytes *', ov)
         return 'int64_t', t
 
     if gimple_ctypes.TypeLattice.is_memoryview(ot):
@@ -21588,6 +21644,13 @@ def _lower_slice(gen, node: gimple_ctypes.SliceExpr) -> tuple[str, str]:
         # can pick the right endpoint for a negative step (`b[::-1]`).
         bstart_v = 'MOJO_SLICE_STOP_OMITTED' if not node.start else start_v
         t = gen._rt_call('MojoBytes *', 'mojo_bytes_slice', [f"{ov}", f"{bstart_v}", f"{stop_v}", step_v])
+        # `mojo_bytes_slice` copies into a new allocation: note the result
+        # fresh for a read-once consumer (`len(b[1:3])`), and release a
+        # fresh receiver behind the copy (`len(s.encode()[1:3])` leaked
+        # both). A named receiver fails the predicate and keeps its owner;
+        # a bytes-subclass `_data` temp is not in `_fresh_vals` either.
+        ginf.note_fresh_result(gen, t)
+        ginf.free_fresh_read_operand(gen, node.obj, 'MojoBytes *', ov)
         return 'MojoBytes *', t
 
     if gimple_ctypes.TypeLattice.is_memoryview(ot):
