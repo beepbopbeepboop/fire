@@ -1,4 +1,4 @@
-SPLIT: the exit-status-convention part (landed as `test_formal_elf_exit_status.py`: the ELF startup stub ends in `exit_group` fed from the entry function's return register), FORMAL_elf_runtime_not_built-part4-part2-part2
+SPLIT: FORMAL_elf_runtime_not_built-part4-part2-part1, FORMAL_elf_runtime_not_built-part4-part2-part2
 
 # FORMAL ELF: an ELF image with a runtime call executes and exits with the interpreter's value
 
