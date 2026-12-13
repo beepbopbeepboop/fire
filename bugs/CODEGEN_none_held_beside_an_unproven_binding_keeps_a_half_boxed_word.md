@@ -60,6 +60,13 @@ Exact next step:
    `test_none_held_in_local_with_if_join_is_none_needle`) are the regression
    net, and the new case belongs beside them.
 
+## Done when
+
+`test_gimple_runner.py::test_none_held_beside_an_unproven_binding_is_a_needle_by_value`
+passes: the repro, both directions of the if, the reverse binding order, the
+`d[n]` key path, a bool-typed call, and the struct-pointer binding that keeps
+its pointer slot.
+
 ## What landed for this family (2026-12-11)
 
 A local bound to `None` beside a provable scalar or container is a box-holding
