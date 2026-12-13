@@ -15,3 +15,96 @@
 | 33 | ../new-modular/Mojo/stdlib/std/builtin/none.mojo | C | writer.write_string() is a method on a Writer — a multi-field struct, so on this path the receiver i | `writer.write_string()` where `writer` is a multi-field `Writer` struct passed by reference: the by-reference frame receiver work (steps 18a-d). Size L |  |
 
 T=6 M=1 S=0 C=4
+
+## 2026-12-13: re-measured on current master; row 27's sweep classification fixed (partial)
+
+Lane `a20n04-step-22-verdicts-c` re-ran every row that still exists on this
+tree (branch `work/a20n04-step-22-verdicts-c`). All seven stdlib rows
+(27–33) still refuse with the documented reasons, now in expanded wording;
+rows 23–26 were re-checked with minimal repros:
+
+- **23 (`test_relaxed_imports.mojo`, T — unchanged in substance).** The file
+  itself no longer exists. A literal `"a" + "b"` now folds and runs (`ab`),
+  but variable + variable still refuses with the row's message ("`+` on two
+  strings is refused on this path… `LENGTH_DEPENDENT_METHODS`"): runtime
+  concatenation needs a buffer sized by both operands and this path has no
+  heap for one. True limit; the fix is the string-buffer programme, not a
+  row-local change.
+- **24 (`tmpe7tqx39y.mojo`, T — unchanged, by design).** `os.O_RDWR` is still
+  refused ("'O_RDWR' is imported from `os`, and it is a module-level name of
+  another module"), and it is still deliberately absent from
+  `formal/hostmods/os/__init__.mojo` (the NOT PROVIDED table: no writable
+  descriptor producer exists, so the flags would be unreachable stubs).
+- **25 (`tools/test_swarm_class_refresh.py`, T — message changed, verdict
+  stands).** No longer a parse error at an annotation: `fire.py build
+  --formal` now refuses it as a host-import case (`control` is not a stdlib
+  or sibling module from the sweep's root; `unittest` requires a host
+  process). It is a Python orchestration test, not a formal target; the
+  sweep premise question recorded in chunk a applies to the wording, not
+  to this row's disposition.
+- **26 (`unescape_c.py`, M — now passes).** The message fix landed in
+  `0efcafd25`. The file has since been adapted to the path it claimed not
+  to support: it calls `sys.stdin_get()` and the `sys.stdin.read()` line is
+  commented out, so `tools/formal_sweep.py` on `unescape_c.py` reports PASS
+  (1/1, 2026-12-13). `sys.stdin` itself remains a true limit, as the row
+  already said.
+- **28, 30, 32 (T — unchanged).** `inlined_assembly[...]` tuple subscript
+  (MLIR inline asm; no MLIR on this path), `FormatStruct(writer, …)` with an
+  existential `Some[Writer]` receiver, and `len.mojo`'s `...` bodies all
+  still refuse with the documented messages.
+- **29, 31 (C, size M — unchanged).** Both are the bare-call-to-a-template
+  gap the messages themselves now name (the bare-call-to-a-template
+  inference doc those messages cite):
+  `keep(x)` needs an `Origin` inferred for `ref[origin]` (`compiler.mojo:29`
+  `keep[T: AnyType, origin: Origin, //]`), and `isnan(value)` needs
+  `dtype`/`width` read off `value: Scalar[dtype]` (`numerics.mojo:531`
+  `isnan[dtype, width](val: SIMD[dtype, width])`, called at
+  `_format_float.mojo:130`). The inference reads declared types only; that
+  is the shared programme both rows wait on, not two row-local fixes.
+- **33 (C, size L — unchanged).** `writer.write_string("None")`
+  (`none.mojo:54`) on a multi-field `Writer` passed by reference is still
+  refused: the by-reference frame-receiver work.
+
+### What landed for row 27 (the tile row, C size L)
+
+Row 27's own gap is unchanged — `comptime for tile_size in tile_size_list`
+(`tile.mojo:79`) iterates a comptime parameter list
+(`*tile_size_list: Int` on `tile(...)`), and this path binds no comptime
+parameter values, so the name has no home. That needs comptime-parameter
+iteration; it is a programme, not this round's fix.
+
+What this round fixed is the sweep's handling of that refusal, which the
+2026-12-13 re-sweep caught directly: `tile: 'tile_size_list' has no home: …`
+fell to **"other refusal"** with a LOUD unclassified-shape finding, because
+`tools/formal_sweep_causes.py` had a cause row keyed on `has no home` and
+`tools/formal_sweep.py`'s `_REFUSAL_FAMILIES` had no family row — both
+tables must name a shape (the export-rule row's 2026-10-05 lesson). Landed:
+
+- `tools/formal_sweep.py`: family row `("has no home", "a name has no home
+  on this path")`, placed after the module-global-storage row. The label
+  is deliberately neutral about what the unplaced name is (the causes
+  table's reason: the printed line does not carry it, so `DType.bool` and
+  tile's parameter list are one shape here and different causes there).
+- `test_refusal_taxonomy.py`: a SAMPLES entry for the new family, built
+  from `formal/model/module.py::unresolved_name_refusal` (not hand-copied),
+  so a reword of the producer empties the sample and fails loudly.
+
+Verification: `test_refusal_taxonomy.py` (the taxonomy pin for both
+tables); a re-sweep of `tile.mojo` shows it filed under the new family with
+no LOUD other-refusal finding for its shape; `test_formal_sweep.py` for the
+sweep's own classifiers.
+
+### Remaining, in order
+
+1. Rows 29 + 31 together: the bare-template-call inference programme
+   (origin inference for 29; `Scalar[dtype]`-style comptime-parameter
+   inference for 31) — one fix in the demand/inference pipeline, two rows
+   and the 123-file census the messages cite move with it.
+2. Row 27: comptime-parameter iteration — bind `*tile_size_list`-style
+   variadic comptime parameters so `comptime for` over them unrolls.
+3. Row 33: by-reference frame receivers for multi-field structs.
+4. Rows 23, 24, 25, 28, 30, 32 are true limits as documented; they close
+   only with their named programmes (string buffer, writable descriptors,
+   MLIR, existential monomorphisation, `...` bodies). Proving test for
+   each: `python3 tools/formal_sweep.py <file>` reporting `pass`, plus the
+   row's minimal repro building and running under `fire.py build --formal`.
