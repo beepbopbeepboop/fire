@@ -26,8 +26,6 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-from exec_budget import SWEEP_TIMEOUT_S, run_captured  # noqa: E402
-RUN_INTERP_CPU_S = 20  # `fire.py run` interpreter child: ~100x its measured ~0.2 s CPU (exec_budget precedent)
 PY = sys.executable
 
 ADD3 = 'def add3(a, b, c):\n    return a + 10 * b + 100 * c\n\n'
@@ -49,9 +47,9 @@ def reference_check(work: str) -> list:
             f.write(src_text)
         with open(py, 'w') as f:
             f.write(src_text + '\nmain()\n')
-        mine = run_captured([PY, os.path.join(HERE, 'fire.py'), 'run', mojo],
-                              cwd=work,  text=True, cpu_s=RUN_INTERP_CPU_S)
-        ref = run_captured([PY, py], cwd=work,  text=True)
+        mine = subprocess.run([PY, os.path.join(HERE, 'fire.py'), 'run', mojo],
+                              cwd=work, capture_output=True, text=True, timeout=300)
+        ref = subprocess.run([PY, py], cwd=work, capture_output=True, text=True, timeout=60)
         if mine.returncode != 0:
             failures.append('%s: fire.py run exited %d\n%s'
                             % (name, mine.returncode, mine.stderr[-1500:]))
@@ -68,7 +66,7 @@ def binary_check(out_dir: str, work: str) -> int:
         return 1
     progs = [os.path.join(work, name + '.mojo') for name in SHAPES]
     p = subprocess.run([PY, os.path.join(HERE, 'tools', 'selfhost_probe.py'), 'probe', out_dir]
-                       + progs, cwd=HERE, capture_output=True, text=True, timeout=SWEEP_TIMEOUT_S)
+                       + progs, cwd=HERE, capture_output=True, text=True, timeout=900)
     print(p.stdout + p.stderr)
     if p.returncode != 0:
         print('FAIL: selfhost_probe reported a DIFFERENT or failed verdict (see above)')

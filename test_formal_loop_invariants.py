@@ -784,7 +784,7 @@ def test_a_body_with_floor_division_is_run_and_not_skipped(tmpdir=None):
 def test_every_run_is_cpu_bounded(tmpdir=None):
     """No child RUN in this file may be bounded by a wall clock.
 
-    Regression pin for `GATE_run_wall_budget_still_load_reachable (deleted)`
+    Regression pin for `bugs/hard/GATE_run_wall_budget_still_load_reachable.md`
     (GATE run-budget part16): a wall budget reads a loaded machine as a
     compiler defect, so every program here runs through
     `exec_budget.run_captured`. The only `timeout=` left is `BUILD_TIMEOUT`,

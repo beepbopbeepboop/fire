@@ -5,7 +5,7 @@ Quick knowledge transfer for fixing a collector bug. Assumes you know what mark-
 ## What and why
 
 The compiled runtime used to never free, so the self-hosted compiler (`stage2/mojo --dump-full fire.py`)
-needed hundreds of GB for ~10 GB of live data (`bugs/xhard/GIR_selfhost_compiled_output_diverges.md`).
+needed hundreds of GB for ~10 GB of live data (`bugs/hard/GIR_selfhost_compiled_output_diverges.md`).
 Our collector is **conservative, non-moving mark-sweep on top of libc `malloc`**, **always on**: every C
 translation unit that includes `fire_alloc_census.h` defines `MOJO_GC` unless it says `-DMOJO_NO_GC` (or is the
 allocation census build), and at run time collection happens unless `MOJO_GC=0` is in the environment

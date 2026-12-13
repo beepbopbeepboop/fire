@@ -1181,7 +1181,7 @@ def row_source(row):
 def test_every_run_is_cpu_bounded():
     """No child RUN in this file may be bounded by a wall clock.
 
-    Regression pin for `GATE_run_wall_budget_still_load_reachable (deleted)`
+    Regression pin for `bugs/hard/GATE_run_wall_budget_still_load_reachable.md`
     (GATE run-budget part16): a wall budget reads a loaded machine as a
     compiler defect, so every image here runs through
     `exec_budget.run_captured`. The only `timeout=` left is `BUILD_TIMEOUT`,
