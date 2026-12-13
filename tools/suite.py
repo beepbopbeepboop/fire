@@ -2527,14 +2527,28 @@ test('doc-refs', [PY, 'tools/dangling_doc_refs.py', '--ratchet'], cache=True,
 # transcript names exactly that line). The pin now follows the doc to
 # bugs/hard/; this commit takes the marker off and the filing doc leaves
 # with the job green -- the two-state contract the doc itself states.
+# The cf4aa5a367 full gate re-filed this job's side (ledger: last good
+# d688f4bd33, first bad 8d83cab2cd, the same segment as the 1742f2d0
+# filing above). On that tree the ratchet itself was green and the pins
+# were stale (a doc one pin asserted deleted had been re-filed, then
+# left again in e9a209677). The park commit e403c4f80 then turned the
+# ratchet red on master by itself: 14 parked records over a 0 baseline,
+# while its parent was green. Parked records are frozen snapshots, not
+# live citers: `candidates()` in tools/dangling_doc_refs.py now prunes
+# the parked directory (tools/control.py's `doc_exists_for` prunes the
+# same directory from the live-doc walk, and a doc resumes by moving
+# back, which re-enters the walk), while citations OF parked docs still
+# resolve. The two pins that read the arm64 coverage doc in its old
+# class directory follow it to the parked directory. This commit takes
+# the marker off and the filing doc leaves with it; the round is pinned
+# in test_gate_doc_refs_cf4aa5a3_xhard_park_not_live_citers.
 test('doc-refs-ratchet-regress', [PY, 'test_doc_refs_ratchet_regress.py'],
      cache=True, mem='tiny',
      extra=['test_doc_refs_ratchet_regress.py', 'tools/dangling_doc_refs.py',
             'tools/dangling_refs_baseline.py', 'tools/suite.py',
             'checked_run.py'],
      extraglob=['**/*.md', '**/*.py'],
-     desc='the doc-refs ratchet regress pins pass in the gate, not by hand',
-     disabled='bugs/gate-doc-refs-ratchet-regress.md')
+     desc='the doc-refs ratchet regress pins pass in the gate, not by hand')
 # Reads the CHECKABLE half of FORMAL.md, doc/ABI.md and OPUS.md (counts,
 # function names, limits, refusal messages, ABI signatures, tool flags) out of
 # the documents and compares them with the tree, both directions. Registered
