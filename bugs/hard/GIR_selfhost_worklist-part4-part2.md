@@ -92,3 +92,84 @@ Not done:
 - Known residue to check at that run: `str(make_pair(3, "x"))` (returned tuple) may still
   differ; per the Notes that is the return-side publish (`gen._return_value_slot_kinds`),
   not this part.
+
+## Status (2026-12-13, planning/scoping round — reference half confirmed, self-host build blocked upstream)
+
+Round on branch `work/a20n17-gir-selfhost-worklist-part4-pa` (claim
+`a20n17-gir-selfhost-worklist-part4-pa`). No code changed: the defect this doc owns is
+already fixed on the reference path, and the remaining acceptance step is blocked by a
+pre-existing self-host build break that belongs to the parked xhard build docs, not to
+the tuple arms. Measurements, in the order they were taken:
+
+- Code state (master `4caf70248`): the `2924d6b45` fix is present — all three
+  `_lower_tuple_literal` arms in `mojo/backend_gimple/emit_exprs.py` (box-word,
+  `None`-literal, not-provably-int) are paired with `gen._word_mark_runtime_kinded(t)`
+  on the same `t`, and the read-side marker condition carries the list twin's
+  `'n' in _tkinds` arm. The later returned-tuple work (`0dba1670f`, marks through
+  `repr`/`str` of a returned `(None,)`) is also present. The 2026-12-13 census in
+  `GIR_selfhost_worklist-part4` records zero unpaired `_RuntimeKinded` writers; the
+  tuple arms are the only remaining open-coded triples (each already pairs the row
+  with `FLAG_SLOT_KINDS` + `FLAG_RUNTIME_KINDED`, i.e. exactly what
+  `emit_infra.mark_runtime_kinded_container` writes).
+- `python3 test_gimple_list_repr_precedence.py` — PASS (cases (a)–(i), including (e)
+  the `(None,)` runtime-kinded mark, (f) routing with the isinstance tag blinded,
+  (g) returned `(None,)`, (h) the three `strings/20` call sites).
+- `tools/pydiff.py tools/pydiff_corpus/strings/20_tuple_repr.py` under memslot
+  (8 GB) — `1 programs: OK 1`: the reference-compiled program matches CPython.
+- `python3 tools/dangling_doc_refs.py --ratchet` — clean at base (no file at/above
+  baseline), so deleting this doc later needs only the fixes listed below.
+- Self-host build ATTEMPTED and FAILED before any probe could run:
+  `python3 tools/memslot.py --gb 24 --minutes 240 --label
+  a20n17-gir-selfhost-worklist-part4-pa -- python3 tools/selfhost_probe.py build
+  <out>`. Generation completed (the whole-closure `fire.ci` was produced and gcc
+  ran on it; peak 15.4 GB, so this is not a memory kill), then gcc failed with
+  exactly 8 errors, ALL in the generated `Parser._parse_stmt`
+  (`fire_compiler.py`, def at line 10614): 4× `error: expected expression before
+  '(' token` at the `return self._parse_funcdef([])` sites (lines 10769, 10771),
+  `return self._parse_assert()` (10895) and `return self._parse_funcdef(decs)`
+  (11032); 4× `error: invalid argument to gimple call` with
+  `mojo_box_from_bool (<<< error >>>)` anchored at line 11169 (end of
+  `_parse_stmt`). The tree was unmodified for this attempt — the break is
+  pre-existing on master and is the same class parked in the xhard self-host docs
+  (e.g. `GIR_selfhost_worklist-part10`, `GIR_selfhost_worklist-part2-part4-part2`:
+  repeated `selfhost_probe.py build` gcc-stage failures). It is NOT in this doc's
+  arms: `_lower_tuple_literal` generates and routes correctly on the reference
+  path (above), and the erroring function is the parser, not the repr lowering.
+
+### Plan (exact order; next round executes without re-measuring any of the above)
+
+1. Whoever owns the self-host build break fixes the `_parse_stmt` lowering: repro
+   is the build command above, redirecting output to a log file and grepping
+   `error:` (the log is ~53 MB, almost all warnings). Suspect loci, from the
+   error signature: the lowering of `return self._parse_*()` method-call returns
+   and of the bool boxing feeding them inside `Parser._parse_stmt` — compare
+   against the neighbouring `return self._parse_pass()`-style sites (lines
+   10890–10894) that generate cleanly. This is xhard programme work; do not
+   attempt it from this doc.
+2. Rebuild once the build is green:
+   `python3 tools/memslot.py --gb 24 --minutes 240 --label <claim> -- python3
+   tools/selfhost_probe.py build <abs-out>` (24 GB = the suite's measured
+   `module` class for `selfhost`; 240 min because the gcc TU exceeds 45 min
+   under fleet load — measured by the parked sibling rounds).
+3. Run the done-when test: `SELFHOST_OUT=<abs-out> python3
+   test_gir_selfhost_worklist_part4_part2.py`. It asserts the probe verdict for
+   `20_tuple_repr` is `identical` and that the self-hosted `.ci` contains at
+   least 2 `mojo_repr_list_kinds (` calls (the `(None,)` and `(True, 2.5)`
+   values). Reference-side cases (g)/(h) already pin the returned-tuple routing,
+   so if the probe differs ONLY on `str(make_pair(3, "x"))`, record the
+   compiled-only return-side divergence here rather than widening this doc.
+4. On a pass: DELETE this doc in the same commit, drop its row from
+   `bugs/hard/README.md` (the hand-maintained hard index — the only
+   `.md`-spelled citation of this doc; the SPLIT headers in
+   `GIR_selfhost_worklist-part4` / `-part1` name the bare stem without `.md` and
+   are ratchet-safe historical records), and run
+   `python3 tools/dangling_doc_refs.py --ratchet` until clean. Do not regen
+   `bugs/OPEN_WORK.md` (the landing stack does).
+5. Optional, not acceptance-blocking: route the three tuple triples through
+   `emit_infra.mark_runtime_kinded_container` (the one helper part 1 landed).
+   Since that path touches `mojo/backend_gimple/`, it owes a byte-identical
+   reference `.ci` for `strings/20` before/after (`cmp`) plus
+   `python3 tools/suite.py stdlib` exit 0.
+
+Decision needed: none for this doc. The only open question is ownership/timing of
+step 1 (the self-host build break), which is the integrator's xhard queue.
