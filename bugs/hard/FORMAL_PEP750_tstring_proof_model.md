@@ -1237,3 +1237,77 @@ spellings; conversion-text string methods/subscript/containment;
 and the ELF container's own doc.  The doc stays open for this
 remainder; its Done-when remains met.
 
+### 2026-12-13 (twentieth round): literal caller supply renders (x86 readback real; arm64 at the walk's leaf boundary); field/container bounded
+
+(1) Caller-side supply, landed for LITERAL arguments: in
+`_call_go`, an argument that is a t-string literal destined for a
+`Template`-annotated parameter whose reads are all gated
+(`_tstring_param_sites` is not None) renders as `(0 : UInt64)` —
+sound because the callee model is then CONSTANT in that binder
+(printf/print reads are skipped by both folds), so the composed
+term is independent of the argument term; it is not a claim about
+the pointer word.  Measured: x86_64 whole-programme caller case
+now generates with the REAL go model and the arrival readback
+(`f_template_param_read_t_0` present, `main_go` cites
+`f_go (0 : UInt64)`; its two remaining textual `sorry`s are the
+x86 trust-boundary sorries every x86 proof carries) — the
+placeholder degradation is replaced for this shape.  arm64
+generation now passes the model and stops at the walk's
+pre-existing boundary, pinned identically by a plain control
+(`f(n)` calling `printf`): `_same_image_call_plan` follows only
+straight-line LEAF callees (no calls of their own); a callee that
+calls OUT of the image needs the return-address map over a
+non-leaf callee (the FORMAL_arm64 universal-theorem doc's
+steps) — recorded as the walk's programme, not this doc's.
+What this does NOT do: materialise the `TemplateAt` instantiation
+at the call site (the readback remains conditional on the entry
+hypothesis; supplying it inside the image needs the Template
+binder in `<fn>_go`'s signature) — stated plainly so the
+constant-binder rendering is never read as that discharge.
+Via-name supply does not fall out: `t = t"..."; return f(t)`
+refuses at the BINDING fold (VALUE position, both backends,
+pinned) — gating call arguments in `_tstring_readback_sites`
+is the recorded next step of this programme.  Helper-RETURNED
+arrivals likewise unchanged (return read ungated; callee plan
+threading not landed).  Ungated callee reads keep refusing
+(scan None, fold refusal, pinned); return-position `.value`
+reads of a parameter keep refusing (no projection term in the
+UInt64 signature).
+
+(2) Field arrival, attempted and NOT landed — precise boundary:
+one-field holder (`s.t`): kind classification falls to
+`field_access_refusal` — `_declared_kind_for`'s frame-candidate
+arm has no candidate for a one-word local, and the ctor hook
+(`_ctor_field_value_for`) is framed-only by design.  Multi-field
+holder: `frame_slot_field_kind` DOES classify the slot's
+candidates, but `struct_field_kind`'s VALUE gate returns None for
+a `Template` field with no literal default and no
+`ctor_establishes_slot` (that door is one-field-only, premise
+B1) — the gate exists because annotation-alone kinds segfaulted
+(measured, exit 139), so it is not lifted for Template; the
+emitter then refuses at its field-of-field line.  A sound tie
+needs construction-established slot evidence for framed structs
+(the synthesized fieldwise ctor is not read by
+`struct_ctor_field_value` today) plus a field-load readback —
+both recorded, neither forced.  Method-receiver (`self.t`)
+refuses at the same field-access locus.
+
+(3) Container elements, measured: a DIRECT element read
+(`[t"..."][0].strings[0]` in printf) generates on both backends
+but carries NO readback — halt reachability only, pinned so the
+exit is never read as a per-element tie (the literal-base scan
+does not see through the subscript).  A BOUND list refuses at
+the ListExpr model fold (pinned).  A per-element tie needs both
+a list-element model term and a subscript-base event in the
+plan scan — recorded.
+
+Still open here, in order: TemplateAt instantiation at call
+sites (binder-in-signature programme; via-name call arguments;
+helper-return threading); the walk's non-leaf intra-image call
+follow (arm64 caller proof); field-slot establishment evidence
++ field-load readback; per-element container tie; the
+trap-stop terminal theorem proper; `str(t)`/`repr(t)`/`f"{t}"`
+spellings; conversion-text string methods/subscript/containment;
+and the ELF container's own doc.  The doc stays open for this
+remainder; its Done-when remains met.
+

@@ -1364,22 +1364,117 @@ class TestGeneratorSource(unittest.TestCase):
             'def f(t) -> Int:\n    printf("[%s]", t.strings[0])\n'
             '    return 0\n') if isinstance(f, F.FunctionDef)]
         self.assertEqual(G._tstring_param_arrivals(fns_pu[0]), [])
-        # Whole-program: the CALLER still refuses by name on arm64 —
-        # a t-string literal in value position (the call argument) has
-        # no model word, so the entry-state hypothesis cannot yet be
-        # supplied from inside the image.  x86_64 GENERATES (its model
-        # for this shape degrades to the placeholder, pre-existing)
-        # but carries NO arrival readback — pinned so the placeholder
-        # exit is never read as an x86 tie.
-        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            _p, err = _generate(tmp, src_param, "tstring_param_caller_arm64")
-            self.assertIsNotNone(err)
-            self.assertIn("VALUE position", err)
+        # Whole-program caller supply landed in round 13 (layer 13):
+        # the literal-argument intercept renders the call, x86_64
+        # carries the real arrival readback, and arm64 stops at the
+        # walk's pre-existing straight-line-leaf boundary.  The
+        # VALUE-position refusal this pin asserted in round 12 is
+        # layer 13's arm64 outcome to restate, not this layer's.
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
             p, err = _generate(tmp, src_param, "tstring_param_caller_x86",
                                arch="x86_64")
             self.assertIsNone(err, err)
-            self.assertNotIn("_template_param_read_", open(p).read())
+            self.assertIn("theorem f_template_param_read_t_0", open(p).read())
+
+        # ── 13. Caller-side supply; field/container boundaries ──
+        # A t-string LITERAL passed to a Template parameter whose reads
+        # are all gated renders the call (the callee model is constant
+        # in that binder, so the argument term cannot affect the
+        # composed value).  x86_64 carries the real readback; arm64
+        # stops at the SAME refusal a plain intra-image call into a
+        # callee that calls out hits (control pinned below) — the
+        # walk's straight-line-leaf boundary, not the t-string's.
+        src_caller = ('def f(t: Template) -> Int:\n'
+                      '    printf("[%s]", t.strings[0])\n    return 0\n'
+                      'def main(n) -> Int:\n    return f(t"n={n}")\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            _p, err = _generate(tmp, src_caller, "tstring_caller_arm64")
+            self.assertIsNotNone(err)
+            self.assertIn("straight-line leaf", err)
+            self.assertNotIn("VALUE position", err)
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src_caller, "tstring_caller_x86",
+                               arch="x86_64")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("theorem f_template_param_read_t_0", text)
+            self.assertIn("(f_go (0 : UInt64))", text)
+        src_plain_intra = ('def f(n) -> Int:\n    printf("%d", n)\n'
+                           '    return 0\n'
+                           'def main(n) -> Int:\n    return f(n)\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            _p, err = _generate(tmp, src_plain_intra,
+                                "plain_intra_arm64")
+            self.assertIsNotNone(err)
+            self.assertIn("straight-line leaf", err)
+        # Via-name supply does NOT fall out: the binding fold refuses
+        # the literal at the binding, before the call is reached.
+        src_via = ('def f(t: Template) -> Int:\n'
+                   '    printf("[%s]", t.strings[0])\n    return 0\n'
+                   'def main(n) -> Int:\n    t = t"n={n}"\n'
+                   '    return f(t)\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                _p, err = _generate(tmp, src_via, f"tstring_via_{arch}",
+                                    arch=arch)
+                self.assertIsNotNone(err)
+                self.assertIn("VALUE position", err)
+        # An ungated callee read keeps the refusal (scan None; the
+        # fold refuses the subscript read as a value).
+        fns_ug = [f for f in parse_module(
+            'def f(t: Template) -> Int:\n    x = t.strings[0]\n'
+            '    printf("[%s]", x)\n    return 0\n'
+            'def main(n) -> Int:\n    return f(t"n={n}")\n')
+            if isinstance(f, F.FunctionDef)]
+        self.assertIsNone(G._tstring_param_sites(fns_ug[0], "t"))
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            _p, err = _generate(tmp,
+                                'def f(t: Template) -> Int:\n'
+                                '    x = t.strings[0]\n'
+                                '    printf("[%s]", x)\n    return 0\n'
+                                'def main(n) -> Int:\n'
+                                '    return f(t"n={n}")\n',
+                                "tstring_ungated_arm64")
+            self.assertIsNotNone(err)
+        # Field arrival: the multi-field holder refuses at the emitter's
+        # field-of-field line (value gate: annotation alone does not
+        # establish the slot), the one-field holder at field-access
+        # (layer 11).  Neither is tied; both refuse by name.
+        src_field_multi = ('struct S:\n    var t: Template\n'
+                           '    var n: Int\n'
+                           'def main(n) -> Int:\n'
+                           '    s = S(t"n={n}", 1)\n'
+                           '    printf("[%s]", s.t.strings[0])\n'
+                           '    return 0\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            _p, err = _generate(tmp, src_field_multi,
+                                "tstring_field_multi_arm64")
+            self.assertIsNotNone(err)
+            self.assertIn("field of a field", err)
+        # Container-element: a DIRECT element read generates (halt
+        # reachability only — no readback tied, asserted so the exit
+        # is never read as a per-element tie); a BOUND list refuses
+        # at the ListExpr model fold.
+        src_cont_direct = ('def main(n) -> Int:\n'
+                           '    printf("[%s]", [t"n={n}"][0].strings[0])\n'
+                           '    return 0\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, src_cont_direct,
+                                   f"tstring_cont_direct_{arch}", arch=arch)
+                self.assertIsNone(err, err)
+                self.assertNotIn("_template_read_", open(p).read())
+        src_cont_bound = ('def main(n) -> Int:\n'
+                          '    xs = [t"n={n}"]\n'
+                          '    printf("[%s]", xs[0].strings[0])\n'
+                          '    return 0\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            _p, err = _generate(tmp, src_cont_bound,
+                                "tstring_cont_bound_arm64")
+            self.assertIsNotNone(err)
+            self.assertIn("ListExpr", err)
 
     def test_model_shape_reader_handles_all_three_shapes(self):
         import formal.arm64_proof_gen as G

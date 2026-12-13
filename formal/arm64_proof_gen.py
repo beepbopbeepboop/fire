@@ -2015,6 +2015,43 @@ class _Scope(dict):
         self.tstring_literals: dict = {}
 
 
+def _call_arg_term(a, idx, sym, scope, param, env, render) -> str:
+    """The model term for one call argument, with the Template-arrival
+    intercept.
+
+    A t-string literal passed to a `Template`-annotated parameter has
+    no UInt64 word (the VALUE-position refusal), and rendering it
+    refuses the CALLER's model even when the callee never reads the
+    parameter as a word.  When the scan proves exactly that — every
+    read of the parameter in the callee is gated (`_tstring_param_sites`
+    is not None: printf/print member reads only, or no reads at all) —
+    the callee's model is CONSTANT in that binder, so the composed
+    term is independent of the argument term chosen and `(0 : UInt64)`
+    is not a claim about the word: it is the unique term under which
+    `callee_go arg` and the machine's return agree for every argument,
+    which the walk still has to close in Lean either way.  Every other
+    shape renders normally and keeps its refusal downstream: an
+    unannotated parameter, a callee that reads the word, a non-literal
+    argument (a via-name Template refuses at its BINDING fold, before
+    this call is reached — gating call arguments in that scan is the
+    recorded remainder).
+    """
+    try:
+        from formal import model as M
+        callee = scope.get(sym) if isinstance(scope, dict) else None
+        params = getattr(callee, "params", None) or []
+        if callee is not None and idx < len(params) and _is_tstring(a):
+            pname = params[idx][0] if isinstance(params[idx], (list, tuple)) \
+                else getattr(params[idx], "name", None)
+            ann = M.param_annotation(callee, pname) if pname else None
+            if ann and M.annotation_base_name(ann) == "Template" \
+                    and _tstring_param_sites(callee, pname) is not None:
+                return "(0 : UInt64)"
+    except Exception:
+        pass
+    return render(a, param, env)
+
+
 def _call_go(e, param: str, env: dict, scope, render) -> str:
     """The model term for a call expression `f(a, b, …)`."""
     sym = _call_name(e)
@@ -2121,7 +2158,9 @@ def _call_go(e, param: str, env: dict, scope, render) -> str:
             elif isinstance(structs_by_name, (list,tuple,set)) and sym in structs_by_name:
                 is_struct_name = True
         if not is_struct_name:
-            args = " ".join(render(a, param, env) for a in e.args)
+            args = " ".join(
+                _call_arg_term(a, i, sym, scope, param, env, render)
+                for i, a in enumerate(e.args))
             return f"({sym}_go{'' if not args else ' ' + args})"
     admitted = getattr(scope, "admitted", None) or {}
     lean = admitted.get(sym)
