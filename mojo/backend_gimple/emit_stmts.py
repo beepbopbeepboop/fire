@@ -7792,9 +7792,15 @@ def _gen_stmt_ExprStmt(gen, node):
             # Defaults by parameter NAME, aligned with the C slots: the tail
             # index `_pos - _n_req` below is only right when the defaults are
             # the tail of the C list (see `_lnc_pad_args`'s identical lookup).
-            _slot_names_s, _ = ggc._callee_slot_layout(gen, raw_name, len(expected_params))
+            _slot_names_s, _star_s = ggc._callee_slot_layout(gen, raw_name, len(expected_params))
+            # The registration table is the fallback vararg-slot source,
+            # exactly as `_lnc_pad_args` (see there).
+            if _star_s < 0:
+                _star_s = gen._func_vararg_slot.get(fname, -1)
+                if _star_s < 0:
+                    _star_s = gen._func_vararg_slot.get(raw_name, -1)
             # One `str` view for both ends: the imported `_as_str`
-            # quick-types an erased word in the self-hosted binary, and the
+            # quick-types an erased-word in the self-hosted binary, and the
             # key (from the recorded defaults) and the lookup (from
             # `_callee_slot_layout`'s names) are different string objects,
             # so a pointer-stringified key would miss. Same view as the
@@ -7809,6 +7815,18 @@ def _gen_stmt_ExprStmt(gen, node):
                 # the callee a one-element `[0]` pack. Skip the slot and
                 # keep padding the trailing keyword-only params after it.
                 if _as_str(expected_params[_pos]) == '...':
+                    _pos += 1
+                    continue
+                if _pos == _star_s and gimple_ctypes.TypeLattice.is_list(
+                        _as_str(expected_params[_pos])):
+                    # The CONCRETE `*args` slot, still unfilled because
+                    # neither packer ran for this bare call: pad it with
+                    # the EMPTY tuple CPython passes, never the typed
+                    # NULL/0 the generic pad below would bind (see
+                    # `_lnc_pad_args`'s identical arm).
+                    _empty_s = gen._rt_call('MojoList *', 'mojo_list_new', [])
+                    ggc._mark_varargs_pack(gen, _empty_s)
+                    arg_pairs.append(('MojoList *', _empty_s))
                     _pos += 1
                     continue
                 if _kwn_names is not None:
