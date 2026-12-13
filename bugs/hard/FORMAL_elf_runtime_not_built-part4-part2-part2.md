@@ -3,8 +3,7 @@ SPLIT: FORMAL_elf_runtime_not_built-part4-part2-part2-part1, FORMAL_elf_runtime_
 # FORMAL ELF: a word-shaped mojo_* helper ELF image runs and exits with the interpreter's value (Linux runner only)
 
 Part 2 of the replan of bugs/hard/FORMAL_elf_runtime_not_built-part4-part2.md (see its SPLIT line).
-Depends on the x86-64 ELF exit-status convention (the startup stub calls `exit` with `main`'s value;
-pinned by `test_formal_elf_exit_status.py`; the arm64 half is bugs/FORMAL_elf_arm64_entry_returns_to_kernel.md) and on
+Depends on the exit-status convention (pinned by `test_formal_elf_exit_status.py`) and on
 FORMAL_elf_runtime_not_built-part4-part1 (its three parts: the build and bind of the same program,
 which must land first so an ELF image exists to run).
 

@@ -7204,6 +7204,14 @@ def _gen_stmt_ExprStmt(gen, node):
         if ginf.is_typing_cast_call(gen, node.value):
             gen.lower_expr(node.value.args[1])
             return
+        # std.collections `check_bounds` as a bare statement: this fast
+        # path never reaches `_lower_call`, so route through the shared
+        # call-site lowering before the generic direct-call path below
+        # binds the weak "unavailable in compiled mode" stub -- the
+        # statement-level twin of `_lower_call`'s identical interception
+        # (see `emit_calls._lower_check_bounds_call`).
+        if ggc._lower_check_bounds_call(gen, node.value):
+            return
         # `fut.add_done_callback(cb)` / `.remove_done_callback(cb)` as a
         # bare statement (the async-body hook in gimple_gen_coro lowers
         # the method call to this 2-arg `__mojo_future_*` shim call). The
