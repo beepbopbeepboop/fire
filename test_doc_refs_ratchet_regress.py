@@ -296,8 +296,10 @@ def test_gate_doc_refs_svc_and_gpu_citations_are_retargeted():
     svc_deleted = 'FORMAL_svc_step_result_binder_pin_stale'
     # The arm64 coverage doc moved into its class directory in 9fa2c55a4
     # (`bugs/mid/`) and again in 1aa343d92 (`bugs/hard/`) without updating
-    # this pin; the text asserted below is unchanged by either move.
-    with open(os.path.join(HERE, 'bugs', 'hard',
+    # this pin, and was parked into the xhard directory by e403c4f80;
+    # the text asserted below is unchanged by any of the moves, and this
+    # pin follows the doc to the parked directory.
+    with open(os.path.join(HERE, 'bugs', 'xhard',
                            'FORMAL_arm64_instruction_coverage.md'),
               encoding='utf-8') as f:
         formal_text = f.read()
@@ -327,7 +329,9 @@ def test_gate_doc_refs_2026_12_09_gain_is_retargeted():
     root, where it no longer lives. The citation is retargeted to the class
     directory and the job's `disabled=` marker and this filing both leave with
     the fix. The doc has since moved again, to `bugs/hard/` (1aa343d92),
-    which updated the OPEN_WORK row with it; this pin follows it there.
+    which updated the OPEN_WORK row with it, and was then parked into
+    the xhard directory by e403c4f80, which updated the row again; this
+    pin follows it there, asserting neither retired path is named.
     This pin asserts the citing text itself, not only a green ratchet,
     so raising a baseline ceiling cannot mask a reintroduced citation; the
     stem is assembled below so this file does not itself become a citation."""
@@ -338,16 +342,19 @@ def test_gate_doc_refs_2026_12_09_gain_is_retargeted():
         f'ratchet red after the 2026-12-09 gain was retargeted:\n' \
         f'{result.stdout}{result.stderr}'
     stem = 'FORMAL_arm64_instruction_coverage'
-    moved = os.path.join(HERE, 'bugs', 'hard', stem + '.md')
+    moved = os.path.join(HERE, 'bugs', 'xhard', stem + '.md')
     assert os.path.exists(moved), \
-        f'{stem} is not in its class directory; the open-work row must ' \
+        f'{stem} is not in the parked directory; the open-work row must ' \
         f'follow it, not name a path that has stopped existing'
     with open(os.path.join(HERE, 'bugs', 'OPEN_WORK.md'), encoding='utf-8') as f:
         open_work = f.read()
     assert 'bugs/' + stem + '.md' not in open_work, \
         'the open-work index cites the arm64 coverage doc at the root again, ' \
         'where it no longer lives'
-    assert 'bugs/hard/' + stem + '.md' in open_work, \
+    assert 'bugs/hard/' + stem + '.md' not in open_work, \
+        'the open-work index cites the arm64 coverage doc in its retired ' \
+        'class directory again, where it no longer lives'
+    assert 'bugs/xhard/' + stem + '.md' in open_work, \
         'the open-work index lost its arm64 coverage row'
 
 
@@ -1491,6 +1498,67 @@ def test_gate_doc_refs_847f30dc_gain_is_retargeted():
         'the gate-doc-refs doc is back in the queue after its fix'
 
 
+def test_gate_doc_refs_cf4aa5a3_xhard_park_not_live_citers():
+    """The cf4aa5a367 gate filing (ledger: last good d688f4bd33, first
+    bad 8d83cab2cd, seen red at cf4aa5a367): on that tree the ratchet
+    itself was green and these pins were the stale half (one pin
+    asserted a dylib part doc deleted that a later stack had re-filed;
+    it left again in e9a209677). The park commit e403c4f80 then turned
+    the ratchet red on master by itself, measured alone: its parent
+    was green (540 prefixed / 90 bare) and e403c4f80 exited 1 naming
+    14 parked files over a 0 baseline — frozen cold-resume snapshots
+    citing paths as of their branches, docs since deleted or moved
+    into the parked directory itself. Counting them would make every
+    future park redden the gate until someone rewrites history in the
+    snapshots.
+
+    The fix prunes the parked prefix in `candidates()` (both its git
+    and filesystem paths), the walk `tools/control.py`'s
+    `doc_exists_for` already prunes for the live-doc question; a doc
+    resumes by moving back to a class directory, which re-enters the
+    walk with a worker on it. Resolution is untouched: a live citation
+    OF a parked doc still resolves. The planted-corpus half is pinned
+    in test_dangling_doc_refs.py; this pin asserts the tree-level
+    facts: the ratchet is green, this job is enabled, the filing doc
+    has left, a parked record exists on disk yet is not a candidate,
+    and a live class-directory file still is. The parked stem is
+    assembled below so this file does not itself become a citation."""
+    result = subprocess.run(
+        [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
+        capture_output=True, text=True, cwd=HERE)
+    assert result.returncode == 0, \
+        f'ratchet red after the parked records stopped counting as ' \
+        f'live citers:\n{result.stdout}{result.stderr}'
+    sys.path.insert(0, os.path.join(HERE, 'tools'))
+    import suite  # noqa: E402 — after the sys.path line
+    spec = suite.REGISTRY['doc-refs-ratchet-regress']
+    assert not spec.disabled, \
+        f'doc-refs-ratchet-regress is switched off again ' \
+        f'(disabled={spec.disabled!r}); its cf4aa5a367 filing doc left ' \
+        f'with the fix, so the marker cannot come back'
+    assert not spec.expect, \
+        f'doc-refs-ratchet-regress is marked known-failing again ' \
+        f'(expect={spec.expect!r})'
+    filing = 'gate-doc-refs-ratchet-regress' + '.md'
+    assert not os.path.exists(os.path.join(HERE, 'bugs', filing)), \
+        'the cf4aa5a367 filing doc is back in the queue; it leaves ' \
+        'with the fix that re-enables this job'
+    import dangling_doc_refs as d  # noqa: E402 — after the sys.path line
+    parked = 'bugs/' + 'xhard/' + 'gate-gimple' + '.md'
+    assert os.path.exists(os.path.join(HERE, parked)), \
+        'the parked record this pin watches is gone from disk; the ' \
+        'exclusion below would prove nothing about a real park'
+    got = d.candidates()
+    assert parked not in got, \
+        'a parked record is listed as a live citer again; the ' \
+        'park commit class of gain is back'
+    assert not any(p.startswith(d.PARKED_CITER_PREFIX) for p in got), \
+        'candidates() returned a parked path; the prefix prune is gone'
+    assert 'bugs/hard/README.md' in got, \
+        'a live class-directory file dropped out of the walk with ' \
+        'the parked prefix; the prune took too much'
+
+
 if __name__ == '__main__':
     test_doc_is_deleted()
     test_ratchet_does_not_gain_after_doc_removal()
@@ -1523,4 +1591,5 @@ if __name__ == '__main__':
     test_gate_doc_refs_1742f2d0_gains_are_retargeted()
     test_docs_ratchet_two_files_red_is_retired()
     test_gate_doc_refs_847f30dc_gain_is_retargeted()
+    test_gate_doc_refs_cf4aa5a3_xhard_park_not_live_citers()
     print('regression: PASS')

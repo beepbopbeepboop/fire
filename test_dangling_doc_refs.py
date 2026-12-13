@@ -221,6 +221,84 @@ class FixtureExemptFileIsNotACiter(unittest.TestCase):
                       'still be counted')
 
 
+class ParkedXhardIsNotACiter(unittest.TestCase):
+    """A parked record under the xhard directory is not a live citer.
+
+    The cf4aa5a367 gate filing (first bad 8d83cab2cd; the park commit
+    e403c4f80 is the segment that actually turned the ratchet red, on
+    the tree measured for this pin): parked cold-resume records are
+    frozen snapshots written on their branches, so they cite paths as
+    of then — docs since deleted or moved. Counting them made
+    `--ratchet` red on a tree whose every LIVE file was at or below its
+    ceiling. The fix prunes the parked prefix in `candidates()` (both
+    the git and filesystem paths), mirroring `tools/control.py`'s
+    `doc_exists_for`, which prunes the same directory from the live-doc
+    walk. It does NOT prune resolution: a live citation OF a parked doc
+    still resolves, because `existing_docs()` still lists it.
+
+    The planted corpus is built stem-and-suffix at runtime, as in
+    `FixtureExemptFileIsNotACiter` above, because this file is scanned
+    by the same walk. The control at a live path carries identical
+    lines and MUST be counted in both classes, or the exclusion proves
+    nothing; the live citer of the parked doc MUST NOT be counted, or
+    the resolution half of the fix is broken.
+    """
+
+    def _plant(self, root, rel, lines):
+        path = os.path.join(root, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'w') as f:
+            f.write('\n'.join(lines) + '\n')
+
+    def test_parked_citer_is_not_counted_but_live_controls_are(self):
+        parked_doc = 'bugs/' + 'xhard/PARKED_fixture' + '.md'
+        parked_citer = 'bugs/' + 'xhard/CODEGEN_parked_citer' + '.md'
+        control = 'bugs/' + 'CODEGEN_control_citer' + '.md'
+        live_citer = 'bugs/' + 'CODEGEN_live_citer' + '.md'
+        dangling_lines = ['see ' + 'bugs/' + 'CODEGEN_foo' + '.md',
+                          'see ' + 'CODEGEN_bar' + '.md']
+        with tempfile.TemporaryDirectory() as td:
+            os.makedirs(os.path.join(td, 'bugs', 'xhard'))
+            self._plant(td, parked_doc, ['parked record'])
+            self._plant(td, parked_citer, dangling_lines)
+            self._plant(td, control, dangling_lines)
+            self._plant(td, live_citer,
+                        ['see ' + parked_doc])
+            # Force the filesystem fallback (as the candidates tests
+            # above do): the temp root is not the tracked tree, so
+            # `git ls-files` there must not decide what gets scanned.
+            # The git path applies the same prefix filter; the
+            # fallback is the path this planted corpus can exercise.
+            proc = subprocess.CompletedProcess(['git', 'ls-files', '-z'],
+                                                128, '', '')
+            with mock.patch.object(d, 'ROOT', td), \
+                    mock.patch('subprocess.run', return_value=proc):
+                _have, _pref_doc, pref_file = d.find()
+                _bare_doc, bare_file = d.bare_find()
+                got = d.candidates()
+        self.assertNotIn(parked_citer, got,
+                         'a parked record is listed as a live citer')
+        self.assertIn(control, got,
+                      'the live control dropped out of the walk with '
+                      'the parked prefix')
+        self.assertNotIn(parked_citer, pref_file,
+                         'citations inside a parked record were counted '
+                         'as live gains over its 0 ceiling')
+        self.assertNotIn(parked_citer, bare_file,
+                         'bare citations inside a parked record were '
+                         'counted as live gains over its 0 ceiling')
+        self.assertIn(('CODEGEN_foo' + '.md', 1), pref_file.get(control, []),
+                      'the identical prefixed line at a live path '
+                      'must still be counted')
+        self.assertIn(('CODEGEN_bar' + '.md', 2), bare_file.get(control, []),
+                      'the identical bare line at a live path '
+                      'must still be counted')
+        self.assertNotIn(live_citer, pref_file,
+                         'a live citation OF a parked doc was counted '
+                         'as dangling; resolution must keep listing '
+                         'parked docs as existing')
+
+
 class FanoutColonCitationIsSeen(unittest.TestCase):
     """The fanout-item spelling `bugs/<fanout>:<file>.md` must be extracted.
 
