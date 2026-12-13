@@ -35,8 +35,6 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-from exec_budget import COMPILE_TIMEOUT_S, run_captured  # noqa: E402
-RUN_INTERP_CPU_S = 20  # `fire.py run` interpreter child: ~100x its measured ~0.2 s CPU (exec_budget precedent)
 
 TYPE_MISMATCH_SRC = """\
 from max.gpu.host import DeviceContext
@@ -175,7 +173,7 @@ def _run_fire_run(src, label):
         f.write(src)
         path = Path(f.name)
     try:
-        return run_captured(
+        return subprocess.run(
             [
                 sys.executable,
                 "tools/memslot.py",
@@ -190,9 +188,9 @@ def _run_fire_run(src, label):
                 str(path),
             ],
             cwd=ROOT,
-            
+            capture_output=True,
             text=True,
-            cpu_s=RUN_INTERP_CPU_S,
+            timeout=120,
         )
     finally:
         path.unlink(missing_ok=True)
@@ -308,7 +306,7 @@ def _run_fire_compile(src, label):
             cwd=ROOT,
             capture_output=True,
             text=True,
-            timeout=COMPILE_TIMEOUT_S,
+            timeout=120,
         )
     finally:
         path.unlink(missing_ok=True)
@@ -393,7 +391,7 @@ class TestEnqueueValidationCompiledPath(unittest.TestCase):
                 cwd=ROOT,
                 capture_output=True,
                 text=True,
-                timeout=COMPILE_TIMEOUT_S,
+                timeout=120,
             )
         finally:
             path.unlink(missing_ok=True)

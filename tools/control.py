@@ -1997,15 +1997,7 @@ def doc_exists_for(claims):
     read as `-`. Sync and restart both ask this, so they cannot disagree about whether work still has a doc."""
     for c in claims:
         tail = c.split(":")[-1].lower().replace("_", "-")
-        bugs = os.path.join(MAIN, "bugs")
-        for _root, _dirs, files in os.walk(bugs):
-            # bugs/xhard/ holds PARKED cold-resume records (owner directive 2026-12-13), not live
-            # bug docs: claims whose only doc is parked there do not hold sync/restart back, and
-            # the feeder (which enumerates bugs/, bugs/mid/, bugs/hard/ only) never re-feeds them.
-            # swarm.py's rescue survey deliberately still counts xhard via bug_docs(), so parked
-            # families are not re-rescued either. A parked doc resumes by moving back to a class dir.
-            if _root == bugs and "xhard" in _dirs:
-                _dirs.remove("xhard")
+        for _root, _dirs, files in os.walk(os.path.join(MAIN, "bugs")):
             if any(fn.endswith(".md") and tail in fn.lower().replace("_", "-") for fn in files):
                 return True
     return False

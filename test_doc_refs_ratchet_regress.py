@@ -494,10 +494,6 @@ def test_gate_doc_refs_9f6376bc_gains_are_retargeted():
     077fc9afd, so the doc leaves with that decision), and the ceil-6 doc's
     generated line, which cited the ceil-4 doc by path, was retargeted the
     same way -- to the bug and its adjudicating commits, not the path.
-    The ceil-6 doc has since left with its own DROP decision (50bfaddf9
-    in the a20 stack landing: superseded on master), so the assertions
-    that read its text cannot see a doc that is gone; what is pinned
-    instead is that it stays gone, beside the ceil-4 pin.
     The finding doc was the report of this exact red, so it leaves with
     the fix, the way a fixed bug's doc does -- a new occurrence takes a
     new doc name, it does not resurrect this one. This pin asserts the
@@ -510,6 +506,7 @@ def test_gate_doc_refs_9f6376bc_gains_are_retargeted():
     assert result.returncode == 0, \
         f'ratchet red after the 9f6376bc37 gains were retargeted:\n' \
         f'{result.stdout}{result.stderr}'
+    deleted = 'LAND-formal-x86-endtoend-memory-ceil-3'
     ceil4_stem = 'LAND-formal-x86-endtoend-memory-ceil-4'
     ceil4 = os.path.join(HERE, 'bugs', ceil4_stem + '.md')
     assert not os.path.exists(ceil4), \
@@ -517,10 +514,20 @@ def test_gate_doc_refs_9f6376bc_gains_are_retargeted():
         '(branch content reverted by cf295739c, adjudicated by 077fc9afd)'
     ceil6 = os.path.join(HERE, 'bugs',
                          'LAND-formal-x86-endtoend-memory-ceil-6' + '.md')
-    assert not os.path.exists(ceil6), \
-        'the ceil-6 LAND doc is back; it left with its own DROP decision ' \
-        '(50bfaddf9: superseded on master), so its retargeted text went ' \
-        'with it -- a re-filed occurrence takes a new doc name'
+    assert os.path.exists(ceil6), \
+        'the ceil-6 LAND doc is gone; its own decision owns it now'
+    with open(ceil6, encoding='utf-8') as f:
+        ceil6_text = f.read()
+    assert ceil4_stem + '.md' not in ceil6_text, \
+        'the ceil-6 LAND doc cites the deleted ceil-4 doc again'
+    assert 'bugs/' + ceil4_stem not in ceil6_text, \
+        'the ceil-6 LAND doc cites the deleted ceil-4 doc by path again'
+    assert deleted + '.md' not in ceil6_text, \
+        'the ceil-6 LAND doc cites the deleted ceil-3 doc again'
+    assert '899e06a32' in ceil6_text and '077fc9afd' in ceil6_text \
+        and 'cf295739c' in ceil6_text, \
+        'the ceil-6 LAND doc no longer names the ceil-4 deleting and ' \
+        'adjudicating commits'
     assert not os.path.exists(
         os.path.join(HERE, 'bugs', 'GATE_doc_refs_ratchet_red' + '.md')), \
         'the GATE finding doc is back in the queue after its fix; it ' \
@@ -1247,21 +1254,27 @@ def test_gate_doc_refs_02ba526c_gains_are_retargeted():
     # the host-only gate (`_inst_ok`/`_inst_cross`) so generic-instance
     # objects link for every arch, and the seam above (`26427f0be` +
     # `b179b19c0`, on `a9334fe05`) makes case 2c PASS end-to-end on a
-    # Darwin host. Its doc cannot come back. The grandparent doc has
-    # since left the queue the same way in the a20 stack landing
-    # (8a7210684: already fixed upstream by `0c2181b70`, verified with
-    # the doc's named quick test), so the assertions that read its text
-    # for those fix commits cannot see a doc that is gone; what is
-    # pinned instead is that it stays gone, beside the parent pin.
+    # Darwin host. Its doc cannot come back, and the grandparent doc
+    # names those fix commits, never the deleted path.
     parent_deleted = 'CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3-part1'
     assert not os.path.exists(
         os.path.join(HERE, 'bugs', 'hard', parent_deleted + '.md')), \
         f'the deleted {parent_deleted} doc is back; its fix deleted it'
-    grandparent_deleted = 'CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3'
-    assert not os.path.exists(
-        os.path.join(HERE, 'bugs', 'hard', grandparent_deleted + '.md')), \
-        f'the deleted {grandparent_deleted} doc is back; it left with ' \
-        f'its fix (8a7210684, fixed upstream by 0c2181b70)'
+    grandparent_rel = os.path.join(
+        'bugs', 'hard',
+        'CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3.md')
+    with open(os.path.join(HERE, grandparent_rel), encoding='utf-8') as f:
+        text = f.read()
+    assert parent_deleted not in text, \
+        f'{grandparent_rel} cites the deleted parent doc again'
+    assert part1_deleted not in text and part2_deleted not in text, \
+        f'{grandparent_rel} cites a deleted child doc again'
+    assert '0c2181b70' in text, \
+        f'{grandparent_rel} no longer names the gate-removal commit 0c2181b70'
+    assert 'a9334fe05' in text, \
+        f'{grandparent_rel} no longer names the part 1 fix commit a9334fe05'
+    assert '26427f0be' in text and 'b179b19c0' in text, \
+        f'{grandparent_rel} no longer names the part 2 fix commits'
     dylib_gate_deleted = 'gate-dylib-generic-instances'
     assert not os.path.exists(os.path.join(HERE, 'bugs', dylib_gate_deleted + '.md')), \
         f'the deleted {dylib_gate_deleted} doc is back; it left with the ' \
@@ -1457,10 +1470,7 @@ def test_gate_doc_refs_847f30dc_gain_is_retargeted():
     pin asserts the citing text itself, not only a green ratchet, so
     raising a baseline ceiling cannot mask a reintroduced citation. The
     deleted stem is assembled below so this file does not itself become a
-    citation. The finding doc has since left with its own fix
-    (52d161910), so the text assertions cannot read a doc that is gone;
-    what is pinned instead is that it stays gone, beside the green
-    ratchet and the enabled job."""
+    citation."""
     result = subprocess.run(
         [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
         capture_output=True, text=True, cwd=HERE)
@@ -1469,10 +1479,22 @@ def test_gate_doc_refs_847f30dc_gain_is_retargeted():
         f'{result.stdout}{result.stderr}'
     finding_rel = os.path.join(
         HERE, 'bugs', 'SUITE_apply_peaks_labels_any_run_a_full_gate' + '.md')
-    assert not os.path.exists(finding_rel), \
-        'the --apply-peaks labelling finding doc is back; it left with ' \
-        'its fix (52d161910), so its retargeted text went with it -- a ' \
-        're-filed occurrence takes a new doc name'
+    assert os.path.exists(finding_rel), \
+        'the --apply-peaks labelling finding doc is gone; its bug is ' \
+        'still open tooling work, so the citation should have been ' \
+        'retargeted, not the doc deleted'
+    with open(finding_rel, encoding='utf-8') as f:
+        text = f.read()
+    deleted = 'gate-type-string-ratchet'
+    assert 'bugs/' + deleted + '.md' not in text, \
+        'the finding doc cites the deleted type-string-ratchet gate doc ' \
+        'by path again'
+    assert deleted + '.md' not in text, \
+        'the finding doc cites the deleted type-string-ratchet gate doc ' \
+        'again'
+    assert '90d612826' in text, \
+        'the finding doc no longer names the 90d612826 fix commit that ' \
+        'filed it and re-enabled the type-string-ratchet job'
     # The filing doc leaves with the fix, and the job comes back enabled:
     # a marker on a job whose doc is gone is refused at registry load, and
     # a marker left on a green job is the half-retirement this file exists

@@ -21,7 +21,6 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
 from test_gimple_runner import compile_mojo_to_gimple_exe  # noqa: E402
 from gimple_codegen import compile_to_gimple  # noqa: E402
-from exec_budget import run_captured  # noqa: E402
 
 # `print(g(...))` prints g's own line, then the caller's `None`.
 G_PROGRAM = '''
@@ -57,7 +56,7 @@ def run_program(src: str) -> list:
     exe = compile_mojo_to_gimple_exe(src)
     # Bytes, decoded leniently: a mis-bound slot can print raw bytes, and that
     # must fail as a mismatch, not as a decode error.
-    r = run_captured([exe],  text=False)
+    r = subprocess.run([exe], capture_output=True, timeout=30)
     out = r.stdout.decode('utf-8', errors='replace')
     if r.returncode != 0:
         raise AssertionError(f'exit {r.returncode}: {r.stderr!r}')
