@@ -1083,3 +1083,51 @@ conversion-text string methods/subscript/containment; and the
 ELF container's own doc.  The doc stays open for this remainder;
 its Done-when remains met.
 
+### 2026-12-13 (seventeenth round): generalized single-arm acceptance (any count, one selection); effect-only for-range proved on x86_64
+
+(1) Trap-arm, attempted boundedly and landed for the post-call
+trap shapes: `_two_path_call_terminals` now accepts ANY number of
+out-of-image calls when every call is selected by the SAME single
+source edge (checked by first-call MUST selection plus
+edge-removal reachability for later calls — the MUST analysis
+treats `bl` as terminal, so later calls read back empty through
+it), gated on no live trap stop reachable WITHOUT passing a `bl`
+(the pre-BL reach the halt guard already reads).  Terminals: the
+FIRST call's reachability (the halt every single-call statement
+stated) and the return; both disjuncts restate their exact
+`none`-arm form (`_trap_stop` weakens either to `True` — measured
+on the bound-check shape, where each form mismatched in turn
+before this).  Measured: plain single-arm control still proves;
+a literal Template read in one arm now PROVES on arm64; a
+name-bound read in one arm now PROVES on arm64; a divide-by-zero
+trap before any call still refuses by name (the pre-BL gate —
+pinned in layer 5).  What remains of the trap-arm programme,
+precisely: a trap arm the forced walk must CLOSE at the trap
+itself (stop before the first call on the selected path, or a
+trap on the return arm) — the disjunction's terminals walk past
+traps (halt-before, trap-after) but never terminate AT one; that
+needs the trap-block terminal the `_two_path_call_terminals`
+refusal has always named, in `_gen_universal_e2e_cfg`'s forced
+walk emission.
+
+(2) Effect-only for-range bodies term as their continuation in
+both folds (`_effect_only_range_loop`: Int/Var bounds, body
+ExprStmt/Pass only — the accumulator pattern remains the only
+other stated for shape).  Measured: a literal read in a for body
+proves on x86_64; arm64 still refuses at its loop-invariant
+layer (UNKNOWN, identical for plain counting loops — pinned).
+Typed breadth measured this round and already landed in earlier
+rounds: `t: Template = …` annotations, typed via-name `.value`
+(`var x: Int`), and typed conversion bindings term on both
+backends (layer 10 pins them); the sentinel smuggle guard holds
+under typed wrap (`in` check at both Var arms — a returned
+conversion still refuses by name, pinned).
+
+Still open here, in order: the trap-arm terminal in forced walks
+(above); provenance-less Template arrivals (a Template parameter
+or field has no plan info — its reads refuse at the fold, the
+sentinel discipline intact); `str(t)`/`repr(t)`/`f"{t}"` spellings;
+conversion-text string methods/subscript/containment; and the
+ELF container's own doc.  The doc stays open for this remainder;
+its Done-when remains met.
+

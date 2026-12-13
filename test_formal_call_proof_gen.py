@@ -1093,9 +1093,11 @@ class TestGeneratorSource(unittest.TestCase):
             text = open(p).read()
             self.assertIn("theorem main_template_read_0_0", text)
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            _p, err = _generate(tmp, src_if, "tstring_if_arm64")
-            self.assertIsNotNone(err)
-            self.assertIn("_two_path_call_terminals", err)
+            p, err = _generate(tmp, src_if, "tstring_if_arm64")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("theorem main_call_or_return", text)
+            self.assertIn("theorem main_template_read_0_0", text)
         # The plain single-arm control proves on arm64 (the shape the
         # extension above landed for): one call in one arm, the other
         # arm call-free to the return, no live trap stop.
@@ -1194,9 +1196,11 @@ class TestGeneratorSource(unittest.TestCase):
             text = open(p).read()
             self.assertIn("theorem main_template_read_0_0", text)
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            _p, err = _generate(tmp, src_ifb, "tstring_ifbind_arm64")
-            self.assertIsNotNone(err)
-            self.assertIn("_two_path_call_terminals", err)
+            p, err = _generate(tmp, src_ifb, "tstring_ifbind_arm64")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("theorem main_call_or_return", text)
+            self.assertIn("theorem main_template_read_0_0", text)
         src_wb = ('def main(n) -> Int:\n    i = 0\n'
                   '    while i < 2:\n        t = t"n={n}"\n'
                   '        printf("[%s]", t.strings[0])\n'
@@ -1218,6 +1222,44 @@ class TestGeneratorSource(unittest.TestCase):
         with self.assertRaises(NotImplementedError):
             G._go_defs_for(SimpleNamespace(functions=fns_u, externs=[]),
                            fns_u[0], tc)
+
+        # ── 10. Typed breadth ──
+        # `t: Template = …` annotations, a typed via-name `.value`
+        # (`var x: Int`), and a typed conversion binding term on both
+        # backends (generation + readback present); the typed wrap
+        # cannot smuggle the conversion sentinel past the Var guards
+        # (a returned conversion still refuses by name).
+        typed_cases = [
+            ("tmpl", 'def main(n: UInt8) -> Int:\n'
+                     '    t: Template = t"n={n}"\n'
+                     '    printf("[%s]", t.strings[0])\n    return 0\n'),
+            ("via", 'def main(n: UInt8) -> Int:\n    t = t"n={n}"\n'
+                    '    var x: Int = t.interpolations[0].value\n'
+                    '    printf("%d", x)\n    return 0\n'),
+            ("smuggle", 'def main(n: UInt8) -> Int:\n    t = t"n={n!r}"\n'
+                        '    var c: String = t.interpolations[0].conversion\n'
+                        '    printf("[%s]", c)\n    return 0\n'),
+        ]
+        for arch in ("arm64", "x86_64"):
+            for tag, src_t in typed_cases:
+                with tempfile.TemporaryDirectory(
+                        dir=os.environ.get("TMPDIR")) as tmp:
+                    p, err = _generate(tmp, src_t, f"tstring_typed_{tag}_{arch}",
+                                       arch=arch)
+                    self.assertIsNone(err, err)
+                    text = open(p).read()
+                    self.assertIn("theorem main_template_read_0_0", text)
+        fns_t = [f for f in parse_module(
+            'def main(n: UInt8) -> Int:\n    t = t"n={n!r}"\n'
+            '    var c: String = t.interpolations[0].conversion\n'
+            '    return c\n') if isinstance(f, F.FunctionDef)]
+        tc_t = {"typed": True, "vtypes": {},
+                "call_types": {f.name: G.DEFAULT_INT_TYPE for f in fns_t},
+                "str_addrs": {}}
+        with self.assertRaises(NotImplementedError) as caught:
+            G._go_defs_for(SimpleNamespace(functions=fns_t, externs=[]),
+                           fns_t[0], tc_t)
+        self.assertIn("`.conversion` text pointer", str(caught.exception))
 
     def test_model_shape_reader_handles_all_three_shapes(self):
         import formal.arm64_proof_gen as G

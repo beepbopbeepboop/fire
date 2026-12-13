@@ -12884,7 +12884,12 @@ def _two_path_call_terminals(code: bytes, base: int, func_entry: int,
       * exactly TWO out-of-image calls,
       * each reached only through paths that all cross ONE source-condition
         edge (`_source_selections_for_pc`, the MUST analysis),
-      * both edges are the SAME branch, taken in OPPOSITE directions.
+      * both edges are the SAME branch, taken in OPPOSITE directions,
+
+    and for the SINGLE-ARM shape: any number of out-of-image calls ALL
+    selected by ONE edge of one source condition (the other arm
+    call-free to the return), with no live trap stop reachable before
+    the first call — the first call's reachability or the return.
 
     Anything else keeps the by-name refusal: a call whose selection is empty
     (no path reaches it) or has more than one edge (several conditions gate it)
@@ -12899,42 +12904,104 @@ def _two_path_call_terminals(code: bytes, base: int, func_entry: int,
     cond = set(info.get("cond_branches") or ())
     if not cond:
         return None
-    if len(calls) == 1:
-        # SINGLE-ARM shape: one out-of-image call in one arm of one
-        # source condition, the other arm call-free to the return.  The
-        # disjunction is reachability-of-the-call OR return-with-model-
-        # value, one terminal per arm through the same forced walks.
-        # Gated on NO live trap stop anywhere in the entry's reach: a
-        # bounded-stop block on either arm (the runtime bound check of
-        # a name-bound Template read is the measured case) makes the
-        # call arm's reachability claim false for the inputs that take
-        # the stop, and closing that arm at its trap is the trap-block
-        # machinery this shape does not reuse — so it refuses here, by
-        # name, rather than emitting a disjunct the walk cannot close.
-        c = calls[0]
-        s = _source_selections_for_pc(code, base, func_entry, c["func_end"],
-                                      c["pc"], cond)
-        if not s or len(s) != 1:
-            return None
-        _words = {base + j: int.from_bytes(code[j:j + 4], "little")
-                  for j in range(0, len(code) - len(code) % 4, 4)}
-        _fend = _walk_range(_words, func_entry)
-        if not _fend:
-            return None
-        if _reachable_trap_stop(_cfg_blocks(_words, func_entry, _fend),
-                                _words):
-            return None
-        (pa, ta), = s
-        return {
-            "pc": pa,
-            "thm": f"{func_name}_call_or_return",
-            "terminals": [
-                {"exit": c["pc"], "taken": ta, "kind": "call",
-                 "thm": f"{func_name}_reaches_call_at_{c['pc']:#x}"},
-                {"exit": base + len(code), "taken": not ta, "kind": "ret",
-                 "thm": f"{func_name}_returns_on_other_arm"},
-            ],
-        }
+    # SINGLE-ARM shape (any call count, ONE selection): every
+    # out-of-image call in the entry is selected by the SAME single
+    # source edge — all calls live on that arm (a Template read's
+    # constructors then the call itself), the other arm is call-free
+    # to the return.  The disjunction is reachability of the FIRST
+    # call OR return-with-model-value, one terminal per arm through
+    # the same forced walks; the first call is the halt every
+    # single-call statement already stated, and everything past it
+    # on its arm is past the halt neither terminal walks.
+    # Gated on no live trap stop reachable WITHOUT passing a `BL`: a
+    # stop before any call (divide-by-zero is the measured case)
+    # falsifies both disjuncts for the inputs that take it, while a
+    # stop after the first call sits past the halt — the bound-check
+    # stop of a Template read is the measured case, and neither
+    # terminal's walk traverses it.  Closing an arm AT its trap is
+    # the trap-block machinery this shape does not reuse, so a
+    # pre-call stop refuses here, by name, rather than emitting a
+    # disjunct the walk cannot close.
+    # The first call's MUST selection (before any `BL` it is exact);
+    # later calls cannot be asked the same way — the MUST analysis
+    # treats a `bl` block as terminal, so every call past the first
+    # reads back empty.  Their gating is asked by reachability
+    # instead: a later call is on this arm iff it is UNREACHABLE in
+    # the CFG with the selecting edge removed (every path to it
+    # crosses that edge — the single-edge case of MUST, by graph
+    # complement, following `bl` fallthroughs the MUST walk stops at).
+    if calls:
+        _s0 = _source_selections_for_pc(code, base, func_entry,
+                                        calls[0]["func_end"],
+                                        calls[0]["pc"], cond)
+        if _s0 and len(_s0) == 1:
+            (pa, ta) = next(iter(_s0))
+            _words = {base + j: int.from_bytes(code[j:j + 4], "little")
+                      for j in range(0, len(code) - len(code) % 4, 4)}
+            _fend = _walk_range(_words, func_entry)
+            if _fend:
+                _blocks = _cfg_blocks(_words, func_entry, _fend)
+                _trap, _dead, _halt, _leaders = _cfg_trap_analysis(
+                    _blocks, _words)
+                # The ret terminal's statement form follows the walk's
+                # own `_trap_stop` cut (a live trap ANYWHERE in reach —
+                # the bound-check stop in the call arm is the measured
+                # case — weakens its `none` arm to `True`); the
+                # disjunction must restate that exact form.
+                _trap_any = _reachable_trap_stop(_blocks, _words)
+                _pre_trap = any(
+                    _blocks[i]["start"] in _trap
+                    for i in _cfg_pre_bl_reachable_indices(
+                        _blocks, func_entry, _trap, _dead))
+                _by_start = {b["start"]: b for b in _blocks}
+                _order = [b["start"] for b in _blocks]
+
+                def _reach_without_edge():
+                    seen, stack = set(), [func_entry]
+                    while stack:
+                        st = stack.pop()
+                        if st in seen or st not in _by_start:
+                            continue
+                        seen.add(st)
+                        b = _by_start[st]
+                        succ = []
+                        if b["kind"] == "cbz" and b["instrs"][-1] == pa:
+                            fall, taken = b["targets"]
+                            succ = [taken] if not ta else [fall]
+                        elif b["kind"] == "bl":
+                            succ = [b["targets"][0]]
+                        elif b["kind"] in ("b", "cbz"):
+                            succ = list(b["targets"])
+                        elif b["kind"] == "seq":
+                            i = _order.index(st)
+                            succ = [_order[i + 1]] if i + 1 < len(_order) else []
+                        stack.extend(t for t in succ
+                                     if t is not None and t not in seen)
+                    return seen
+
+                if not _pre_trap:
+                    _wo = _reach_without_edge()
+
+                    def _block_of(pc):
+                        for b in _blocks:
+                            if pc in b["instrs"]:
+                                return b["start"]
+                        return None
+
+                    if all(_block_of(c["pc"]) not in _wo for c in calls[1:]):
+                        c0 = calls[0]
+                        return {
+                            "pc": pa,
+                            "thm": f"{func_name}_call_or_return",
+                            "terminals": [
+                                {"exit": c0["pc"], "taken": ta, "kind": "call",
+                                 "trap": _trap_any,
+                                 "thm": f"{func_name}_reaches_call_at_{c0['pc']:#x}"},
+                                {"exit": base + len(code), "taken": not ta,
+                                 "kind": "ret", "trap": _trap_any,
+                                 "thm": f"{func_name}_returns_on_other_arm"},
+                            ],
+                        }
     if len(calls) != 2:
         return None
     sels = []
@@ -12988,14 +13055,25 @@ def _two_path_disjunction_text(func_name: str, src: str, terminals: list,
             # ordinary universal terminal, under the premise that
             # selects this arm (applied by the case split below).
             _names = " ".join(_entry_arg_names(arity))
+            # The ret terminal's own statement form: `_trap_stop` in its
+            # walk (a live trap anywhere in reach — the call arm's
+            # bound-check stop is the measured case) weakens its `none`
+            # arm to `True`; the disjunct must restate that exact form
+            # or the application below is a type mismatch.
+            _none = "True" if term.get("trap") else "False"
             return (f"    (match arm64_exec_go_exit {init_at(term['exit'])} "
                     f"{code_name} {term['exit']} ({fuel}) with\n"
                     f"     | some s => s.x0 = mojo{_names and ' ' + _names}\n"
-                    f"     | none => False)")
+                    f"     | none => {_none})")
+        # The call terminal's own form follows the same `_trap_stop`
+        # cut: with a live trap in reach its `none` arm is `True`
+        # (the walk closes the trap arm rather than reaching the
+        # call), so the disjunct restates that exact form.
+        _none = "True" if term.get("trap") else "False"
         return (f"    (match arm64_exec_go_exit {init_at(term['exit'])} "
                 f"{code_name} {term['exit']} ({fuel}) with\n"
                 f"     | some s => True\n"
-                f"     | none => False)")
+                f"     | none => {_none})")
 
     # The fall terminal (the source condition holds) and the taken one (its
     # negation), and where each sits in the emitted disjunction.
@@ -21840,8 +21918,9 @@ def generate_arm64_proof(prog, code, info) -> str:
                 f"is emitted and correct; the disjunction over the paths (one "
                 f"terminal per call, closed where the condition selects it) is "
                 f"emitted for the two-arm `if`/`else` shape and for the "
-                f"single-arm shape (one call, the other arm call-free to "
-                f"the return, no live trap stop) "
+                f"single-arm shape (all calls selected by one edge, the "
+                f"other arm call-free to the return, no live trap stop "
+                f"before the first call) "
                 f"(`_two_path_call_terminals`); what is still refused is every "
                 f"other shape -- a call no path reaches, one condition gating "
                 f"several calls in one arm, or a third call.  A second call AFTER "
