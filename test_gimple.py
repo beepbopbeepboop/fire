@@ -6698,22 +6698,51 @@ def main():
         """, "Unsupported shape(s): outer: a call to unresolved callee 'helper(...)'")
 
     # A STR-KEYED subscript in a generator body whose subject is not a
-    # declared container (an untyped parameter here) is a mapping lookup on
-    # a value this scalar model cannot represent. It must refuse honestly.
-    # It must NOT emit `mojo_char_at_str((char *)(d), "k")`: a `const char *`
-    # where the char-at helper takes an int64_t index, a hard g++ error for
-    # every such subscript. Real shape: libpython.py's
+    # declared container (an untyped parameter here) is a mapping lookup:
+    # the coroutine emitter dispatches on the runtime kind through
+    # `mojo_word_subscript_str` (a registered dict takes the boxed dict
+    # read; any other receiver raises TypeError at run time, as CPython
+    # refuses a str key on a non-mapping). It must NOT emit
+    # `mojo_char_at_str((char *)(d), "k")`: a `const char *` where the
+    # char-at helper takes an int64_t index, a hard g++ error for every
+    # such subscript. Real shape: libpython.py's
     # items_from_keys_and_values, `ep['me_key']` on a gdb.Value entry.
-    # The fixture has NO call site: with one, the call-site contract for the
-    # yielded parameter `d` (`_ambiguous_yielded_params`) is refused first, for
-    # the untypable dict argument, and the str-keyed refusal below never runs.
-    # That refusal is also honest, so it is not what this case pins; this case
-    # pins that the subscript body itself is refused, not emitted.
-    with _force_cpp_coro():
-        test_raises("generator_str_key_subscript_honest_refusal", """\
+    # The fixture has NO call site: with one, the call-site contract for
+    # the yielded parameter `d` (`_ambiguous_yielded_params`) is refused
+    # first, for the untypable dict argument, and the subscript body
+    # itself is never reached. Build-and-run behaviour (dict read,
+    # catchable TypeError) is pinned in test_gimple_generator_runner.py's
+    # cpp-path libpython-shape cases.
+    def test_generator_str_key_subscript_word_dispatch_via_cpp_path():
+        global _PASS, _FAIL
+        import gimple_codegen
+        src = """\
 def gen(d):
     yield d['k']
-        """, "Unsupported shape(s): gen: a str-keyed subscript")
+"""
+        try:
+            with _force_cpp_coro():
+                _c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(
+                    src, do_imports=False, filename="gen_str_key.py")
+        except Exception as e:
+            print(f"FAIL  generator_str_key_subscript_word_dispatch_via_cpp_path: "
+                  f"raised {type(e).__name__}: {e}")
+            _FAIL += 1
+            return
+        if "mojo_word_subscript_str" not in cpp_code or "mojo_char_at_str" in cpp_code:
+            print("FAIL  generator_str_key_subscript_word_dispatch_via_cpp_path: expected a "
+                  "`mojo_word_subscript_str` dispatch, not a string-index read")
+            _FAIL += 1
+            return
+        if not _gxx_syntax_ok(cpp_code):
+            print("FAIL  generator_str_key_subscript_word_dispatch_via_cpp_path: the "
+                  "generated .cpp does not compile")
+            _FAIL += 1
+            return
+        print("PASS  generator_str_key_subscript_word_dispatch_via_cpp_path")
+        _PASS += 1
+    _run_isolated(lambda: test_generator_str_key_subscript_word_dispatch_via_cpp_path(),
+                  'test_generator_str_key_subscript_word_dispatch_via_cpp_path')
 
     # A str-keyed subscript on a local whose type is a USER STRUCT that defines
     # `__getitem__` is the dunder protocol, not a mapping this model refuses:

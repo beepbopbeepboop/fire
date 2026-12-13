@@ -14269,6 +14269,30 @@ int64_t mojo_word_subscript(int64_t w, int64_t i)
     return 0;
 }
 
+/* `w[<str>]` where the receiver is a WORD of unknown kind (the
+ * C++20-coroutine emitter's str-keyed-subscript arm, for a subject with
+ * no declared container type: `ep['me_key']` on a gdb.Value entry,
+ * `d['k']` on an untyped parameter). A str key subscripts exactly one
+ * thing in Python -- a mapping -- so the answer is the boxed dict read
+ * when the word (or the pointer behind its box) is a registered dict,
+ * and a TypeError for every other receiver: a list, str or bytes word
+ * indexed by a string, a struct pointer, a scalar. Routing those
+ * through `mojo_word_subscript` instead would read the key's pointer
+ * bits as an integer index (a garbage char_at / out-of-range list read)
+ * and answer silently wrong or with the wrong exception. */
+int64_t mojo_word_subscript_str(int64_t w, char *key)
+{
+    if (mojo_is_registered_dict(w))
+        return mojo_dict_subscript_boxed((MojoDict *)(intptr_t)w, key);
+    if (mojo_is_boxed(w)) {
+        MojoBox *bx = (MojoBox *)(intptr_t)w;
+        if (mojo_is_registered_dict(bx->bits))
+            return mojo_dict_subscript_boxed((MojoDict *)(intptr_t)bx->bits, key);
+    }
+    mojo_raise_type_error((char *)"object is not subscriptable");
+    return 0;
+}
+
 /* The MojoList* a TAGGED word holds, for `word.method(...)` on a receiver whose
  * static C type is the erased int64_t: a kind-'l' box (or a bare registered
  * list) is the list. Every other kind — a float, a str, bytes, None — is not a

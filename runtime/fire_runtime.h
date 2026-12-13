@@ -1346,6 +1346,12 @@ int64_t     mojo_word_slice(int64_t w, int64_t start, int64_t stop);
  * dispatched by the word's kind (list/tuple, str, bytes), box-returning for a
  * float list slot; a float/int/None receiver raises TypeError. */
 int64_t     mojo_word_subscript(int64_t w, int64_t i);
+/* `w[<str>]` on a word of unknown kind: a registered dict (bare, or behind
+ * a box) takes the boxed dict read; every other receiver raises TypeError,
+ * because a str key subscripts nothing else in Python. The C++20-coroutine
+ * emitter's str-keyed-subscript arm calls this for a subject it has no
+ * container type for (`ep['me_key']` on a gdb.Value entry). */
+int64_t     mojo_word_subscript_str(int64_t w, char *key);
 /* The `MojoList *` / `char *` a TAGGED word holds, for the member-call
  * lowering: a kind-'l' box or a registered list is the list, a kind-'p' box
  * or a bare string is the text. Any other kind raises TypeError instead of
