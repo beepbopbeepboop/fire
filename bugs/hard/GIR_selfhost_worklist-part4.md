@@ -100,3 +100,59 @@ Where it is DROPPED compiled:
 
 Line numbers in the part docs have drifted (e.g. `_list_repr_fn` is now near 8885, not 8954); the
 function names above are the stable anchors.
+
+## Status (2026-12-13, part5 census refresh — supersedes the 2026-12-11 census above)
+
+Re-measured on master `310193c80` by an AST walk of `mojo/backend_gimple/*.py` for
+`_RuntimeKinded(` constructor calls assigned to `_struct_slot_kinds`, crossed with every
+`mark_runtime_kinded_container(gen, NAME)` call. The 2026-12-11 census ("21 writers, 7
+unpaired") is stale: **zero writers are unpaired now.** There are only four constructor
+sites left in the whole backend:
+
+- `mojo/backend_gimple/emit_infra.py::mark_runtime_kinded_container` — the helper's own
+  body (the `class _RuntimeKinded(list)` definition is beside it, ~9354 as of this
+  commit). This is the ONE writer of the tag in the reference: it sets the
+  `_struct_slot_kinds` row and both WordFacts marks (`FLAG_SLOT_KINDS`,
+  `FLAG_RUNTIME_KINDED`) on the same value.
+- `mojo/backend_gimple/emit_exprs.py::_lower_tuple_literal` — three open-coded triples
+  (box-word arm, `None`-literal arm, not-provably-int arm), each immediately followed in
+  the same block by `gen._word_mark_slot_kinds(t)` and
+  `gen._word_mark_runtime_kinded(t)` on the same `t` (landed as `2924d6b45`). These are
+  paired, not helper-routed; they are the only open-coded triples left.
+
+Every other producer routes through the helper (17 calls, function anchors): `emit_exprs.py`
+`_lower_list_literal` (two arms), `_append_container_word_element` (shared list/tuple
+helper), `_concat_result_kinds`, `_lower_binary_tail`; `emit_calls.py` `_lower_call` (two),
+`_build_per_element_list`, `_lower_named_call`, `_slice_slot_kinds` (three);
+`emit_infra.py` `_reset_func`, `_generator_to_list`; `emit_methods.py` `_lower_list_method`;
+`emit_resolve.py` `_gen_compr_append` (two).
+
+Where the tag is DROPPED compiled (unchanged mechanism, restated with current anchors):
+`emit_infra.py::_list_repr_fn` (~9169) routes to `mojo_repr_list_kinds` when
+`gen._word_is_runtime_kinded(rav)` or when `_struct_slot_kinds[rav]` is a `_RuntimeKinded`.
+The compiled compiler lowers `_RuntimeKinded([...])` to a sentinel 0, so the `isinstance`
+answers False there and only the `FLAG_RUNTIME_KINDED` mark survives — which is why every
+writer above must pair the row with the flag. `fold_kinds_may_mix` and
+`_struct_slot_kind_bytes` (same file) ask the flag first. Pinned buildlessly by
+`test_gir_selfhost_worklist_part4_part4.py` (writer audit + sentinel-reader contract) and
+`test_gir_selfhost_worklist_part4_part1.py --pins` (helper + list-side writers).
+
+`b`/`n` byte detection, current state: the one literal-`None` predicate is
+`is_none_literal_expr` in `mojo/middle/exprtypes.py` (~1013, landed `d6c9a9042`);
+`emit_exprs.py` (~53) and `mojo/middle/resolve_shared.py` (~48) keep `_is_none_literal`
+names as real delegating defs (a renamed import becomes a weak stub in the compiled
+compiler). `_list_literal_slot_kind` (`emit_exprs.py` ~12999) answers `'n'` from that
+predicate, then `'b'` via `is_python_bool_expr`. `_LITERAL_SLOT_KIND_LONG`
+(`emit_exprs.py` ~13321) still has no `b`/`n` entries; `_STRUCT_KIND_BYTE`
+(`emit_infra.py` ~9317) now has `'none': 'n'` but still no `bool`. Reference strings are
+pinned (`ipnb`/`n`/`bb`/`ii`) by `test_gir_selfhost_worklist_part4_part3_part2.py`
+(landed `8c3188e35`). Remaining compiled-path suspect, owned by
+`GIR_selfhost_worklist-part4-part3-part3` (parked in `bugs/xhard/`): the raw-name
+`_bool_valued` lookups in `is_python_bool_expr` (`exprtypes.py` ~1080, ~1128) and the
+record side in `emit_stmts.py::_record_bool_valued` (~523) still key by the raw name
+where neighbouring arms use `_as_str`. Unmeasured without a self-host build; do not
+re-fix it from this doc.
+
+Still not proven: the self-hosted probe over strings/17, 19, 20
+(`test_gir_selfhost_worklist_part4.py`) needs a built binary — the integrator's run,
+recorded in the part5 doc. This census is reference-tree evidence only.
