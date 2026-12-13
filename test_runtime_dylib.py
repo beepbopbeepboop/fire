@@ -70,9 +70,6 @@ import build_stdlib_dylib as bsd            # noqa: E402
 import cas                                  # noqa: E402
 import reflect                              # noqa: E402
 import target_arch as ta                    # noqa: E402
-_BOUNDED_FAST_TIMEOUT_S = 30  # generous bound for the fast child in test_bounded_run_abandons_a_hung_child
-_BOUNDED_HUNG_TIMEOUT_S = 2  # the hung child's deliberate bound: the subject is abandonment in about this long, not the child's 60 s sleep
-_CONCURRENT_BUILD_WAIT_S = 900  # wait for six concurrent cold-cache builds of one output path
 
 RUNTIME = os.path.join(HERE, 'runtime')
 RESULTS = []
@@ -724,13 +721,13 @@ def test_bounded_run_abandons_a_hung_child():
     the bound (not never), a fast child returns its real output, and the
     host-arch probe is trivially true."""
     got = _run_bounded([sys.executable, '-c',
-                        "import sys; sys.stdout.write('ok')"], timeout=_BOUNDED_FAST_TIMEOUT_S)
+                        "import sys; sys.stdout.write('ok')"], timeout=30)
     check(got == (0, 'ok', ''),
           'a bounded run that finishes returns (rc, stdout, stderr)',
           repr(got))
     t0 = time.time()
     got = _run_bounded([sys.executable, '-c',
-                        'import time; time.sleep(60)'], timeout=_BOUNDED_HUNG_TIMEOUT_S)
+                        'import time; time.sleep(60)'], timeout=2)
     check(got is None, 'a bounded run past its time returns None (abandoned)',
           repr(got))
     check(time.time() - t0 < 30,
@@ -1216,7 +1213,7 @@ def test_concurrent_builds_of_one_output_path_do_not_collide():
             for _ in range(workers)]
         reports = []
         for p in procs:
-            so, se = p.communicate(timeout=_CONCURRENT_BUILD_WAIT_S)
+            so, se = p.communicate(timeout=900)
             reports.append((p.returncode, so, se))
         check(all(rc == 0 for rc, _so, _se in reports),
               f'{workers} concurrent builds of one output path all succeed',
