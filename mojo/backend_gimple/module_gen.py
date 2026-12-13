@@ -25796,7 +25796,12 @@ def gen_module_impl(self, stmts: list):
             # see _gen_cpp_async_generator_unit.
             'agen_word': self._cpp_last_agen_word,
         }
-        self.func_param_types[f"{base}_start"] = param_ctypes
+        # func_param_types holds BARE ctypes (the _emit_call coercion
+        # loop reads strings); api['params'] above keeps the (name, ctype)
+        # pairs the cpp side packs from. Storing the pairs here crashed
+        # ordinary-code agen starts with arguments (`agen(7)` from sync
+        # code: _as_str(pair) reached is_double as a tuple).
+        self.func_param_types[f"{base}_start"] = [ct for _, ct in param_ctypes]
         self._generator_cpp_units.append(cpp_text)
         _async_fns.pop(id(s), None)
         _generator_fns.pop(id(s), None)
@@ -25822,7 +25827,7 @@ def gen_module_impl(self, stmts: list):
                 'mixed_slots': self._cpp_last_mixed_slots,
                 'agen_word': self._cpp_last_agen_word,
             }
-            self.func_param_types[f"{base}_start"] = param_ctypes
+            self.func_param_types[f"{base}_start"] = [ct for _, ct in param_ctypes]
             self._generator_cpp_units.append(cpp_text)
             _async_fns.pop(_gm_id, None)
             _generator_fns.pop(_gm_id, None)

@@ -724,6 +724,154 @@ def main():
 ''', 'value 14\ngen cleanup\nouter caught type\ndone\n')
 
 
+def test_imported_yield_from_handler_raises_runtime_error():
+    # Yield-from-handler after athrow: CPython's __aexit__ raises
+    # RuntimeError("generator didn't stop after athrow()") out of the
+    # async-with (uncaught here -> the program exits nonzero with that
+    # message). The trailing try/finally in the shim __aexit__ DOES
+    # survive lowering (round-5 correction of the round-4 note, which
+    # was measured on a probe subset that omitted it).
+    try:
+        exe = _build_imported_program('''import asyncio
+from contextlib import asynccontextmanager
+
+@asynccontextmanager
+async def managed(n):
+    try:
+        yield n * 2
+    except ValueError:
+        print("gen caught")
+        yield 99
+
+async def main_co():
+    try:
+        async with managed(7) as v:
+            print("value", v)
+            raise ValueError("boom")
+    except ValueError:
+        print("outer caught")
+    print("done")
+
+def main():
+    asyncio.run(main_co())
+''')
+    except Exception as e:
+        check('imported yield-from-handler: compiles', False, f'{e}')
+        return
+    check('imported yield-from-handler: compiles', True)
+    r = run_captured([exe], text=True)
+    check('imported yield-from-handler: RuntimeError escapes',
+          r.returncode != 0 and r.stdout == 'value 14\ngen caught\n'
+          and "generator didn't stop after athrow()" in r.stderr,
+          f'rc={r.returncode} stdout={r.stdout!r} stderr={r.stderr[:300]}')
+
+
+def test_nested_sync_helper_in_async_fn():
+    # Part14 item2: a nested sync helper called from an async body —
+    # the unit's void-return scan must not count the helper's returns,
+    # and the helper (incl. captures) compiles ahead of the unit.
+    _run('nested sync helper in async fn', '''import asyncio
+
+async def f():
+    base = 40
+    def h(x):
+        return x + base
+    print(h(2))
+
+async def main_co():
+    await f()
+
+def main():
+    asyncio.run(main_co())
+''', '42\n')
+
+
+def test_exc_attr_reads_on_handler_var():
+    # Part14 item2: `exc.__cause__` on a handler-bound exc var is the
+    # None word in this model (message-only exceptions carry no cause
+    # graph); identity comparisons against it must compile and answer
+    # False, and __traceback__ assignment is accepted.
+    _run('exc attribute reads on handler var', '''import asyncio
+
+async def f():
+    try:
+        raise ValueError("x")
+    except ValueError as exc:
+        print(exc.__cause__ is exc)
+        exc.__traceback__ = None
+        print("ok")
+
+async def main_co():
+    await f()
+
+def main():
+    asyncio.run(main_co())
+''', 'False\nok\n')
+
+
+def test_parameterized_agen_start_from_init():
+    # Part14 item3: `self.gen = agen(7)` in sync __init__ crashed the
+    # compiler (_emit_call saw (name, ctype) pairs where bare ctypes
+    # belong). Now builds and runs.
+    _run('parameterized agen start from __init__', '''import asyncio
+
+async def agen(n):
+    yield n * 2
+
+class CM:
+    def __init__(self):
+        self.gen = agen(7)
+    async def __aenter__(self):
+        return await anext(self.gen)
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+async def main_co():
+    async with CM() as v:
+        print("value", v)
+
+def main():
+    asyncio.run(main_co())
+''', 'value 14\n')
+
+
+def test_whole_contextlib_cpp_passes_gxx():
+    # Part14 item2: the whole Lib/contextlib.py single-module .cpp must
+    # pass g++ syntax (previously: undeclared _fix_exception_context,
+    # exc.__cause__ on char*, void-__aexit__ suppress casts). Runtime
+    # of the whole file in do_imports=False mode still stops at the
+    # unresolved functools.wraps stub — not pinned here.
+    import subprocess
+    import tempfile
+    import gimple_codegen
+    from build_config import find_gxx
+    src_path = os.environ.get(
+        'CONTEXTLIB_SRC', '/Users/mrs/net/Python-3.14.6/Lib/contextlib.py')
+    if not os.path.exists(src_path):
+        check('whole Lib/contextlib.py .cpp passes g++', False,
+              f'source not found: {src_path} (set CONTEXTLIB_SRC)')
+        return
+    with open(src_path) as f:
+        src = f.read()
+    try:
+        _c, cpp = gimple_codegen.compile_to_gimple_with_cpp(
+            src, do_imports=False, filename='contextlib.py')
+    except Exception as e:
+        check('whole Lib/contextlib.py .cpp passes g++', False, f'{e}')
+        return
+    wd = tempfile.mkdtemp(prefix='ctx_gxx_')
+    p = os.path.join(wd, 'ctx.cpp')
+    with open(p, 'w') as f:
+        f.write(cpp)
+    r = subprocess.run([find_gxx(), '-std=c++20',
+                        f'-I{os.path.join(HERE, "runtime")}',
+                        '-fsyntax-only', p],
+                       capture_output=True, text=True, timeout=900)
+    errs = [l for l in r.stderr.splitlines() if 'error:' in l]
+    check('whole Lib/contextlib.py .cpp passes g++', r.returncode == 0,
+          '; '.join(errs[:3]))
+
+
 def run_all():
     for name, fn in list(globals().items()):
         if name.startswith('test_') and callable(fn):

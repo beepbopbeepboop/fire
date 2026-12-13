@@ -2551,6 +2551,15 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
                     _only = _s
                 out.append((pn, _only))
                 continue
+            # Word-compatible disagreement (`char *` message word at one
+            # call site, `int64_t` at another — Lib/contextlib.py's
+            # `_fix_exception_context(new_exc, old_exc)`, whose args are
+            # an except-bound message and an exc-details word): both
+            # travel as one 8-byte word, so the helper parameter is the
+            # word type and call sites pass bits unchanged.
+            if seen and seen <= {'char *', 'int64_t'}:
+                out.append((pn, 'int64_t'))
+                continue
             # Last resort: usage-based inference from the helper's own
             # body (`param.partition(...)`, `x in param`, `param[i]`, ...),
             # the same signal `_param_ctype` consults for module-level
@@ -2851,6 +2860,11 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
         gen._cpp_nested_helper_syms[d.name] = csym
         gen._cpp_nested_helper_defaults[d.name] = _helper_param_defaults(d, params)
         gen._cpp_nested_helper_captures[d.name] = [cn for cn, _ in cap_params]
+        _pt_map = getattr(gen, '_cpp_nested_helper_param_types', None)
+        if _pt_map is None:
+            gen._cpp_nested_helper_param_types = {}
+            _pt_map = gen._cpp_nested_helper_param_types
+        _pt_map[d.name] = [ct for _, ct in params]
         reg_rettypes[d.name] = ret_ct if not gimple_ctypes.TypeLattice.is_void(ret_ct) else 'int64_t'
         return True
 
@@ -3455,9 +3469,12 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
         # value-carrying return anywhere (if there IS one and it
         # resolved to None, that's a real "can't infer a scalar type"
         # refusal, not this case, so must not be papered over here).
+        # Own-body only: a nested helper's `return <value>` is not this
+        # unit's return (measured: a nested sync helper returning x+1 in
+        # a void async fn wrongly blocked the void promotion below).
         if value_ctype is None and not any(
                 isinstance(n, gimple_ctypes.ReturnStmt) and n.value is not None
-                for n in gimple_exprtypes._walk_ast(fn.body)):
+                for n in gimple_exprtypes._walk_own_body(fn.body)):
             annotated = gen._resolve_type(fn.return_type) if fn.return_type else None
             if (gimple_ctypes.TypeLattice.is_word(annotated) or gimple_ctypes.TypeLattice.is_double(annotated) or gimple_ctypes.TypeLattice.is_bool(annotated)):
                 value_ctype = annotated
@@ -3491,7 +3508,7 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
         # carrying `return` anywhere in the body at all.
         _has_value_return = any(
             isinstance(n, gimple_ctypes.ReturnStmt) and n.value is not None
-            for n in gimple_exprtypes._walk_ast(fn.body))
+            for n in gimple_exprtypes._walk_own_body(fn.body))
         if not _has_value_return and fn.return_type in (None, 'None'):
             value_ctype = 'void'
             # A C++20 function is only actually TREATED as a coroutine

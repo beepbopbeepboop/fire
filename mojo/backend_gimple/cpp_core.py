@@ -2093,6 +2093,27 @@ def _cpp_ternary_word_join(then_t, else_t) -> str | None:
     return None
 
 
+_CPP_EXC_ATTR_NAMES = ('__cause__', '__context__', '__traceback__')
+
+
+def _cpp_is_exc_attr_read(gen, e) -> bool:
+    """Is `e` an exception-attribute read (`exc.__cause__` and kin) on a
+    handler-bound exception variable? Except-bound names are declared
+    `char *` (the message word — `_cpp_except_handler_body`), and this
+    model carries no cause/context graph on a message, so such reads are
+    the None word below. Without this arm the generic member fallthrough
+    emitted `exc.__cause__` on a `char *` — invalid C++ (measured:
+    Lib/contextlib.py's `__aexit__` `exc.__cause__ is value` checks)."""
+    if not isinstance(e, gimple_ctypes.MemberExpr) or e.member not in _CPP_EXC_ATTR_NAMES:
+        return False
+    _root = e
+    while isinstance(_root, gimple_ctypes.MemberExpr):
+        _root = _root.obj
+    return (isinstance(_root, gimple_ctypes.IdentExpr)
+            and gen._cpp_declared is not None
+            and gimple_ctypes.TypeLattice.is_cstr(gen._cpp_declared.get(_root.name)))
+
+
 def _cpp_expr_static_ctype(gen, e):
     """Best-effort static C type of an expression in a coroutine body —
     the small intersection of shapes this emitter types reliably:
@@ -2167,6 +2188,8 @@ def _cpp_expr_static_ctype(gen, e):
             and e.member == 'lastgroup'
             and _cpp_re_dyn_receiver_ok(gen, e.obj)):
         return 'char *'
+    if _cpp_is_exc_attr_read(gen, e):
+        return 'int64_t'
     if (isinstance(e, gimple_ctypes.CallExpr)
             and isinstance(e.func, gimple_ctypes.IdentExpr)
             and e.func.name in ('set', 'frozenset', 'list', 'tuple', 'dict')
@@ -4733,6 +4756,10 @@ def _cpx_member_expr(gen, e) -> Ex:
             return _cpp_cast_ex('char *',
                                 _cpp_cast_ex('intptr_t', _paren_ex(_mget)))
         return _mget
+    # An exception-attribute read on a handler-bound exc var: the None
+    # word (see `_cpp_is_exc_attr_read` — a message carries no cause).
+    if _cpp_is_exc_attr_read(gen, e):
+        return ex_text('(int64_t)0')
     # A member READ rooted at a DECLARED local typed as a plain
     # scalar — including multi-level chains like
     # `cm.unraisable.exc_value` (test_ctypes/test_random_things.py),
@@ -6552,6 +6579,16 @@ def _cpp_nested_helper_call_args(gen, fname, e, args) -> list:
             f"a call to the nested helper {fname!r} passes {len(args)} "
             f"positional arguments but it takes {len(slots)}")
     out = list(args)
+    # Word-pack pointer-typed arguments into int64_t helper slots (an
+    # except-bound `char *` message passed where the unified helper
+    # parameter is the word type — Lib/contextlib.py's
+    # `_fix_exception_context(new_exc, exc)`): the bits travel unchanged.
+    _ptypes = (getattr(gen, '_cpp_nested_helper_param_types', None) or {}).get(fname) or []
+    for _ai in range(len(args)):
+        if _ai < len(_ptypes) and gimple_ctypes.TypeLattice.is_word(_ptypes[_ai]):
+            _act = _cpp_expr_static_ctype(gen, e.args[_ai])
+            if isinstance(_act, str) and gimple_ctypes.TypeLattice.ends_in_star(_act):
+                out[_ai] = ex_cat('(int64_t)(intptr_t)(', args[_ai], ')')
     for pn, dflt in slots[len(args):]:
         if dflt is None:
             raise gimple_exprtypes._UnsupportedGeneratorShape(
@@ -10609,7 +10646,17 @@ def _cps_expr_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
     # which this .cpp translation unit already #includes) rather
     # than inventing a second indirect-call convention.
     if (isinstance(s.value, gimple_ctypes.CallExpr) and isinstance(s.value.func, gimple_ctypes.IdentExpr)
+            and s.value.func.name not in (getattr(gen, '_cpp_nested_helper_syms', None) or {})
             and not getattr(s.value, 'kwargs', None)):
+        # A registered nested sync helper (compiled ahead of this unit by
+        # _cpp_compile_nested_sync_helpers) is NOT a captured callable
+        # value: its name in `declared` is the seeding return-type slot,
+        # and treating it as a word callable emitted a bare-name
+        # fnptr_call to a symbol nothing declares (measured:
+        # Lib/contextlib.py AsyncExitStack.__aexit__ calling its nested
+        # _fix_exception_context from an except handler). Fall through
+        # to the expression path, whose nested-helper arm resolves the
+        # real symbol and threads captures.
         fname = s.value.func.name
         dct = declared.get(fname) if declared else None
         # If it's a typed std::function (not int64_t boxed), prefer direct call.
@@ -13033,6 +13080,12 @@ def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
         _call = _protocol_await(api, [f"(int64_t)({_mg_staged}.type_id)",
                                       f"(int64_t)(intptr_t)({_mg_staged}.msg)",
                                       '0'])
+        if gimple_ctypes.TypeLattice.is_void(api.get('value_ctype')):
+            # A void __aexit__ (returns None implicitly) can never
+            # suppress: await it for effect and leave the suppress flag
+            # at its initialized false — casting a void await_resume to
+            # int64_t is invalid C++.
+            return [_cpp_ir_line(ind, 'expr', f"(void)({_call})")]
         return [_cpp_assign_line(_mg_suppress,
                                  f"(int64_t)(intptr_t)({_call})", ind)]
 
@@ -16260,6 +16313,13 @@ def _cpp_raise_stmt(gen, s, indent: str) -> list[Instr]:
                                  f'const_cast<char *>("{_ne}"), (void *)const_cast<char *>("{_ne}") }}')]
         if isinstance(val, gimple_ctypes.IdentExpr):
             msg_cpp = gen._cpp_expr(val)
+            # A word-typed held exception (an exc-details slot, not a
+            # handler-bound char* message): the throw's msg field is
+            # char*, so reinterpret the word bits explicitly instead of
+            # emitting an invalid int64->char* conversion (measured:
+            # Lib/contextlib.py AsyncExitStack.__aexit__ `raise exc`).
+            if gimple_ctypes.TypeLattice.is_word(_cpp_expr_static_ctype(gen, val)):
+                msg_cpp = ex_cat('(char *)(intptr_t)(', msg_cpp, ')')
             return [_cpp_ir_line(indent, 'throw', ex_cat('_MojoCppExc{ (int64_t)0, ', msg_cpp, ', (void *)', msg_cpp, ' }'))]
         # `raise cls.errors[0]` / `raise self.<field>[<idx>]` — a
         # previously-caught exception VALUE pulled back out of a list
