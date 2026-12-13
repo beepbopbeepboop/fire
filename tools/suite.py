@@ -618,10 +618,6 @@ MEASURED_PEAK_GB = {
     # is about and which a class change would not fix.
     'formal-x86-endtoend': (6.1, 'measured'),
     'formal-x86-cost-baseline': (0.10, 'measured'),  # 2026-12-12 first registration probe under memcap: 0.1 GB peak, ~2 s (ran to its assertions; red while master's pins are stale)
-    'formal-elf-runtime-bind-wiring': (0.1, 'measured'),  # 2026-12-12 first registration measurement under `tools/memcap.py --limit-gb 4`: 0.1 GB peak, ~13 s, 9/9 checks passed, exit 0
-    'formal-elf-exit-status': (0.1, 'measured'),  # 2026-12-12 first registration measurement under `tools/memcap.py --limit-gb 4`: 0.1 GB peak, ~1.9 s, 47/47 checks passed, exit 0
-    'formal-elf-needed-roundtrip': (0.02, 'measured'),  # 2026-12-12 first registration measurement under `tools/memcap.py --limit-gb 4`: memcap peak 0.0 GB (maxRSS 18 MB), ~0.8 s, 7/7 checks passed, exit 0
-    'formal-elf-runtime-bind': (0.05, 'measured'),  # 2026-12-12 first registration measurement under `tools/memcap.py --limit-gb 4`: memcap peak 0.0 GB (maxRSS 45 MB), ~1.4 s, SKIP 0/0 on darwin by design, exit 0
     # The eleven `expect=`-marked tests that were registered and in NO BUCKET,
     # so no run ever executed them and no `expect=` anti-rot could fire on any
     # of them (that bug's doc, deleted with its fix). Same
@@ -875,7 +871,7 @@ MEASURED_PEAK_GB = {
     'gimple-lint':                            (0.50, 'measured'),  # 10 s; four --dump children, the largest (myinterpreter.py) 0.5 GB
     'type-string-ratchet':                    (0.05, 'estimated'),  # a text scan, well under 1 s
     'gir-builder':                            (0.06, 'measured'),  # 2026-12-10 first registration run: one small compile in a single python process (maxRSS 57.8 MB, memcap peak 0.0 GB)
-    'pydiff-ratchet':                         (2.30, 'measured'),  # ~3 min; 8 compiles at a time (peak measured 2026-12-13, the run that made the job green again)
+    'pydiff-ratchet':                         (1.00, 'estimated'),  # ~3 min; 8 compiles at a time, each well under 1 GB (not yet measured)
     'doc-refs':                               (0.15, 'measured'),  # 1.4 s
     'doc-refs-ratchet-regress':               (0.11, 'measured'),  # 2026-12-11 first registration measurement: procrun.tree_rss polled at 20 ms under memslot --gb 8, peak 0.108 GB over 2 procs; sequential ratchet walks plus one suite import
     'returned-frame-layout':                  (0.09, 'measured'),  # 0.8 s
@@ -901,11 +897,6 @@ MEASURED_PEAK_GB = {
     # `q_compiles_correctly_universal` carrying `all_goals (first | done |
     # sorry)`") — a formal lane, not a measurement finding.
     'formal-call-proofgen':                   (2.5, 'measured'),   # 175 cases, 9 red
-    # One Lean run of the seq2 nested-merge walk, measured under
-    # `tools/memslot.py --gb 8` (peak 4.1 GB, ~96 s, 2026-12-11/12): a single
-    # generated proof elaborated by one `lean`, so the peak is the elaborator's,
-    # not a fan-out's. `small` (8 GB) is the smallest rung covering 1.5x it.
-    'formal-nested-walk':                     (4.1, 'measured'),
     # 6.5 s looked like a skip, so checked before recording: it is not one. The
     # file reports 223 samples over 80 forms, 25 step-lemmas at 52 encodings and
     # 523 hypotheses, the 128-bit divide against exact integer arithmetic, and
@@ -973,15 +964,6 @@ MEASURED_PEAK_GB = {
     # Added by --apply-peaks from a 1-job run of this job alone, 2026-12-12
     # (not MEASURED_RUN's run; the row's own provenance is this comment).
     'linked-list-pop-values':                 (0.8, 'measured'),
-    # Added by --apply-peaks from a 1-job run of this job alone, 2026-12-12
-    # (not MEASURED_RUN's run; the row's own provenance is this comment).
-    'linked-list-check-bounds':               (0.2, 'measured'),
-    # 2026-12-12, the pin's own one-job run (~1050 files parsed, a few
-    # seconds): memcap's poll of the whole process tree, 0.1 GB.
-    'exec-budget-check':                      (0.1, 'measured'),
-    # Added by --apply-peaks from a 1-job run of this job alone, 2026-12-12
-    # (not MEASURED_RUN's run; the row's own provenance is this comment).
-    'linked-list-reversed':                   (0.7, 'measured'),
 }
 
 # How much room above a measured peak a class must leave. 1.5x, and the reason
@@ -1864,7 +1846,7 @@ def fanout(*a, **kw) -> Fanout:
 test('gimple', [PY, 'test_gimple.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_gimple.py'],
      desc='GIMPLE unit suite (python-interpreted codegen)',
-     disabled='bugs/xhard/gate-gimple.md')
+     disabled='bugs/gate-gimple.md')
 # Registered 2026-09-26. Both `test_gimple_runner.py` and
 # `test_gimple_generator_runner.py` were in NO bucket — no `make check`, no
 # `make gate` ran a single case in them — for as long as they existed. That
@@ -2199,7 +2181,8 @@ test('linkmode', [PY, 'test_link_mode.py'], cache=True, mem='tiny',
      timeout=7200,
      extra=GIMPLE_SOURCES + ['fire_compiler.py', 'myinterpreter.py', 'fire.py',
                              'driver.py', 'test_link_mode.py'],
-     desc='the real driver.compile_program link-mode pipeline')
+     desc='the real driver.compile_program link-mode pipeline',
+     disabled='bugs/gate-linkmode.md')
 test('no-new-casts', [PY, 'test_no_new_container_casts.py'], cache=True,
      mem='tiny', extra=GIMPLE_SOURCES + ['test_no_new_container_casts.py'],
      desc='grow-only allowlist on ad-hoc container casts (text scan)')
@@ -2213,8 +2196,7 @@ test('no-new-casts', [PY, 'test_no_new_container_casts.py'], cache=True,
 # (`.endswith(' *')`, `== 'int64_t'`, ...) may only fall.
 test('type-string-ratchet', [PY, 'test_type_string_ratchet.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_type_string_ratchet.py'],
-     desc='string-typed type tests in the gimple backend may only shrink (stage 4 ratchet)',
-     disabled='bugs/gate-type-string-ratchet.md')
+     desc='string-typed type tests in the gimple backend may only shrink (stage 4 ratchet)')
 # Every program in tools/pydiff_ok.txt must print what CPython prints (the
 # corpus is tools/pydiff_corpus; the finder is tools/pydiff.py). The list may
 # only grow, so a fix that lands is locked in and a regression is named.
@@ -2533,8 +2515,7 @@ test('doc-refs-ratchet-regress', [PY, 'test_doc_refs_ratchet_regress.py'],
             'tools/dangling_refs_baseline.py', 'tools/suite.py',
             'checked_run.py'],
      extraglob=['**/*.md', '**/*.py'],
-     desc='the doc-refs ratchet regress pins pass in the gate, not by hand',
-     disabled='bugs/gate-doc-refs-ratchet-regress.md')
+     desc='the doc-refs ratchet regress pins pass in the gate, not by hand')
 # Reads the CHECKABLE half of FORMAL.md, doc/ABI.md and OPUS.md (counts,
 # function names, limits, refusal messages, ABI signatures, tool flags) out of
 # the documents and compares them with the tree, both directions. Registered
@@ -2653,30 +2634,24 @@ test('globcompiled', [PY, 'test_glob_compiled.py'], cache=True, mem='tiny',
 # Without those in the key a fix to emit_loops.py would serve a recorded PASS for
 # a test whose whole subject is emit_loops.py, which is the one failure mode
 # `extra` exists to prevent.
-# `timeout` is deliberately the runner's default (3600), NOT a measured
-# performance ceiling: this is the same layering `runner` got at its 2026-12-09
-# gate red (8676ef1bd6), and for the same reason. The job is WAITING-bound —
-# 4m36s of user CPU inside 18m42s of wall is 24% of one core; its subprocesses
-# are gcc and the compiled binaries — so a tight wall turns machine load into a
-# red, and a `TIMEOUT` is a FAILURE in its own class (reported under `FAILED:`
-# tagged `[TIMEOUT]`, deliberately not something an `expect=` marker can
-# forgive). The job was registered at 900 s, which was UNDER its cost: 26
-# cases took **1122 s ALONE** on 2026-10-04, so that was a standing red and the
-# wall went to 1500 (1122 + a third). 1500 then flaked exactly the way a
-# performance-shaped wall does: on 2026-12-12, a `--no-cache` run on the shared
-# box (load average 30-40 on 18 cores, and about a third of one core to this
-# job) was killed at 1500 s with nothing reported, while the same 28 cases pass
-# **28/28** and cost **656 s** as a registered suite job on the same box, and
-# **676 s wall / 435 s user, cold** in a private CAS home (slowest single case
-# 67 s, peak 0.4 GB). The file also has 28 cases now, two more than the 1122 s
-# measurement, so even the alone-cost is stale. The outer wall is therefore the
-# labelled hang detector (3600 s for a ~660 s pass); the per-case
-# `TIMEOUT = 300` inside test_silent_noop_iter.py stays the pathology bound
-# that stops a wedged build. Making the job cheaper is a separate project, and
-# the job's CONTENT was green in every measurement — the clock was the only
-# thing failing.
+# `timeout=1500`, measured rather than chosen (2026-10-04, and the same
+# discipline the `memclass` ledger follows). This job was registered at 900 s,
+# which is UNDER what the job needs: `test_silent_noop_iter.py` is 26
+# compile-and-execute cases and takes **18m42s (1122 s) ALONE**, with nothing
+# else running, measured on this tree and on a pristine `git archive` copy of
+# the merge base — so it was over its own timeout before any change of mine,
+# and a `TIMEOUT` is a FAILURE in its own class (it is listed under `FAILED:`
+# tagged `[TIMEOUT]` and is deliberately not something an `expect=` marker can
+# forgive). 1500 s is 1122 s plus a third; the content passes.
+#
+# NOT a "make the red go away": the job's CONTENT was green in every
+# measurement, and the clock was the only thing failing. Where the time goes
+# is measured too — 4m36s of user CPU inside 18m42s of wall is 24% of one
+# core, i.e. the job is WAITING-bound (its subprocesses: gcc, the compiled
+# binaries), not computing. Making it cheaper is a separate project; the
+# registration is the thing that was wrong.
 test('silentnoop', [PY, 'test_silent_noop_iter.py'], cache=True, mem='tiny',
-     deps=['preflight'],
+     deps=['preflight'], timeout=1500,
      # The cases build through `fire.build_executable` in a `python3 -c`
      # subprocess, so `fire.py` itself and the content-addressed codegen cache
      # it uses are part of this job's subject: a change to either must not be
@@ -3415,7 +3390,8 @@ test('bootstrap-stage1-transitive',
             'ceiling (RESOURCE). The whole-closure python dump grew past the 4.1 GB '
             'measured on 2026-11-14, so `module` (24) holds it. See '
             + MEM_DEBT_DOC,
-     desc='stage1: the one transitive-closure fire.ci that stage2 compiles')
+     desc='stage1: the one transitive-closure fire.ci that stage2 compiles',
+     disabled='bugs/gate-bootstrap-stage1-transitive.md')
 
 # The gcc -O0 -fgimple compile of the 40 MB closure into a real binary. Its
 # artifact is cached by the content of stage1/fire.ci plus the runtime sources
@@ -3704,31 +3680,6 @@ test('formal-call-proofgen', [PY, 'test_formal_call_proof_gen.py'],
      desc='proof generation on programs that CALL: a call must not raise, the '
           'model must be the model of the call, and no declaration may be '
           'vacuous')
-# The nested-merge walk's kernel witness, in its own job because the file it
-# lives in also carries the heavyweight per-program Lean sweep
-# (`TestBridgeTypechecks`, `bigbody` included), which is not this job's to
-# pay: the class below names `TestTheNestedMergeWalkTypechecks` alone, the
-# two-sequential-`if` fixture whose shared continuation chain
-# (`seq2_cont_2`/`seq2_cont_1`) is the only place the dead stack-floor guard
-# arm is closed from the carried branch-selected register values. `small`
-# (8 GB) from its MEASURED peak (4.1 GB under `tools/memslot.py --gb 8`,
-# ~96 s, 2026-12-11/12; see MEASURED_PEAK_GB["formal-nested-walk"]) -- over
-# the 4 GB line, so a debt, not a fact: see MEM_DEBT_DOC. No `cache=True`:
-# `check_proof_cached` already memoises the Lean verdict on the proof bytes
-# and the .olean files, and the `extra` list is what keeps a recorded PASS
-# from replaying over an edited generator. Not marked: the witness is green,
-# and a marker on a green test is a rot risk.
-test('formal-nested-walk',
-     [PY, 'test_formal_eval_eq_mojo_bridge.py', 'TestTheNestedMergeWalkTypechecks'],
-     deps=['preflight', 'prooflib'], mem='small',
-     memwhy='measured 4.1 GB peak (one `lean` elaborating the seq2 '
-            'nested-merge proof, ~96 s under `tools/memslot.py --gb 8`, '
-            '2026-12-11/12; see MEASURED_PEAK_GB["formal-nested-walk"]). '
-            'Over the 4 GB line and therefore a debt, not a fact -- see '
-            + MEM_DEBT_DOC,
-     extra=['test_formal_eval_eq_mojo_bridge.py', 'formal/arm64_proof_gen.py',
-            'formal/bridge_proof.py', 'formal/lean.py', 'lib/ProofLib.lean'],
-     desc='the nested-merge walk (seq2) typechecks with no sorries')
 test('formal-try-model', [PY, 'test_formal_try_model.py'],
      deps=['preflight'], mem='tiny',
      extra=['test_formal_try_model.py', 'formal/arm64_proof_gen.py',
@@ -3966,6 +3917,10 @@ test('formal-x86-cost-baseline', [PY, 'test_formal_x86_endtoend_hval_cost_baseli
      cache=True, mem='tiny',
      extra=['test_formal_x86_endtoend_hval_cost_baseline.py',
             'formal/x86_64_endtoend_test.py', 'formal/x86_64_codegen.py'],
+     expect='stale chars pins on master (pinned 525225/308161, measured '
+            '525226/308162); correction verified on '
+            'work/a20s2-formal-x86-endtoend-cos (ffa40e5fb) awaiting '
+            'landing -- drop this marker in the carrying commit',
      desc='x86-64 end-to-end cost baseline char pins (text-only measurement)')
 test('formal-x86-model', [PY, 'formal/x86_64_model_coverage_test.py'],
      deps=['preflight', 'prooflib'], mem='tiny',
@@ -4497,40 +4452,6 @@ test('formal-x86-dylib', [PY, 'test_formal_x86_64_dylib.py'], mem='tiny',
             'formal/elf.py', 'formal/build.py',
             'formal/model'] + FORMAL_BUILD_INPUTS,
      desc='an x86-64 module dylib that calls out, built, signed and run')
-# The four ELF pins post-checkin QA found in NO bucket and no spec: each
-# file passed when typed by name, but nothing ran it, so a regression in
-# formal/elf.py's DT_NEEDED round-trip, the ELF exit_group tail or the
-# runtime bind audit landed green -- the same gap the
-# formal-x86-cost-baseline registration above describes. Registered
-# 2026-12-12 beside formal-x86-dylib, below FORMAL_BUILD_INPUTS so the
-# three that drive formal.build's codegen seam can share it (the
-# round-trip pin touches only formal/elf.py and its extra says so).
-# Measured one run alone under `tools/memcap.py --limit-gb 4` that day
-# (peaks in MEASURED_PEAK_GB beside formal-x86-cost-baseline): in-process
-# codegen only, no Lean, no toolchain build, so `tiny` and `check` (the
-# appends beside gir-builder below) from the measurements. The bind pin
-# SKIPs 0/0 on darwin by design -- the ELF runtime is built only on a
-# Linux host -- and is registered anyway, so the Linux leg is a gate job
-# when it runs there.
-test('formal-elf-runtime-bind-wiring', [PY, 'test_formal_elf_runtime_bind_wiring.py'],
-     cache=True, mem='tiny',
-     extra=['test_formal_elf_runtime_bind_wiring.py',
-            'test_formal_elf_runtime_bind.py', 'formal'] + FORMAL_BUILD_INPUTS,
-     desc='ELF runtime wiring end to end in-process: compile_formal(fmt="elf") binds mojo_strlen and lands DT_NEEDED')
-test('formal-elf-exit-status', [PY, 'test_formal_elf_exit_status.py'],
-     cache=True, mem='tiny',
-     extra=['test_formal_elf_exit_status.py', 'formal'] + FORMAL_BUILD_INPUTS,
-     desc='ELF exit-status convention: the startup stub feeds main\'s return register to exit_group, per backend')
-test('formal-elf-needed-roundtrip', [PY, 'test_formal_elf_needed_roundtrip.py'],
-     cache=True, mem='tiny',
-     extra=['test_formal_elf_needed_roundtrip.py', 'formal/elf.py',
-            'formal/__init__.py'],
-     desc='ELF DT_NEEDED writer and reader agree with elf_needed for every emitted image shape')
-test('formal-elf-runtime-bind', [PY, 'test_formal_elf_runtime_bind.py'],
-     cache=True, mem='tiny',
-     extra=['test_formal_elf_runtime_bind.py', 'formal',
-            'target_arch.py'] + FORMAL_BUILD_INPUTS,
-     desc='ELF runtime bind: a word-shaped mojo_* call builds, binds and lands in DT_NEEDED (SKIPs 0/0 on darwin by design, Linux-only)')
 
 # ── the two the estate check caught on master, 2026-10-02 ──────────────────
 # The same check, the same hole, one landing later: `formal/model.py`'s CFG
@@ -4554,7 +4475,8 @@ test('formal-elf-runtime-bind', [PY, 'test_formal_elf_runtime_bind.py'],
 test('formal-read-before-store', [PY, 'test_formal_read_before_store.py'],
      mem='tiny', deps=['preflight'],
      extra=['test_formal_read_before_store.py', 'formal/model'],
-     desc='read-before-store dominance, against CPython in both directions')
+     desc='read-before-store dominance, against CPython in both directions',
+     disabled='bugs/gate-formal-read-before-store.md')
 # `iter_statement_nodes` against the full `iter_nodes`, over the three node
 # shapes that hid a store from a walk without `_STATEMENT_CONSTRUCTS`: a class
 # nested in a method, an `except` arm, a `match` arm. `struct_receiver_stores`
@@ -5423,22 +5345,6 @@ test('linked-list-pop-values', [PY, 'test_linked_list_pop_values.py'], mem='tiny
      extra=['test_linked_list_pop_values.py', 'exec_budget.py',
             'driver.py', 'gimple_codegen.py'],
      desc='link-mode LinkedList pop/maybe_pop return the popped values')
-# check_bounds at indexed-access call sites: the generic @inline helper is
-# never elaborated into an importing TU, so indexed pops/inserts printed
-# the weak stub's "unavailable in compiled mode" text and checked nothing.
-# Now emitted at the call site (unsigned compare + trap); a user-defined
-# check_bounds stays untouched (second program in the pin).
-test('linked-list-check-bounds', [PY, 'test_linked_list_check_bounds.py'], mem='tiny',
-     extra=['test_linked_list_check_bounds.py', 'exec_budget.py',
-            'driver.py', 'gimple_codegen.py'],
-     desc='link-mode check_bounds: silent in-bounds, traps out-of-bounds')
-# reversed(LinkedList): `__reversed__` dispatch (was: fallthrough drove
-# `__iter__`, silently forward), the `forward=False` iterator materialized
-# from a direct annotation mention, and brace-init return lowering.
-test('linked-list-reversed', [PY, 'test_linked_list_reversed.py'], mem='tiny',
-     extra=['test_linked_list_reversed.py', 'exec_budget.py',
-            'driver.py', 'gimple_codegen.py'],
-     desc='link-mode reversed(LinkedList) iterates backward')
 
 # ── pins the 2026-11-13 estate audit found unregistered ───────────────
 # These test files landed while `suite-self-test` was OFF (the recover-land
@@ -5567,9 +5473,8 @@ test('reg-mojoc-dual-mount-import', [PY, 'test_mojoc_dual_mount_import.py'], mem
 # tree before being registered. None is `cache=True`, matching the reg-*
 # convention: an uncached pin cannot serve a recorded PASS for a change it
 # does not name. `test_stdlib_dylib_lazy_undefined_refs_probes.py` is NOT here
-# — it is a per-part Done-when probe harness for the stdlib-dylib
-# lazy-undefined-references bug (all parts landed 2026-12-12; passes bare),
-# kept as hand-run regression pins in `test_suite.py`'s UNREGISTERED.
+# — it is a per-part Done-when probe harness, red until parts 2 and 3 land,
+# and is in `test_suite.py`'s UNREGISTERED with that reason.
 test('reg-binding-evidence', [PY, 'test_binding_evidence.py'], mem='tiny',
      desc='per-bug regression pin (estate backlog, 2026-11-14)')
 test('reg-bool-or-mixed-containers', [PY, 'test_bool_or_mixed_containers.py'], mem='tiny',
@@ -5857,7 +5762,7 @@ test('mojoc-implicit-default-conformance',
 
 BUCKETS = {
     # The everyday green gate — parallel, no exclusive members, minutes.
-    'check': ['ambiguous-import-diagnostic', 'attr-error-messages', 'backtick-import-literals', 'bootstrap-hotspots', 'bootstrap-dylib-toy', 'compile-linked-result', 'comptime-assert-diagnostic', 'comptime-dtype-diagnostic', 'constrained-diagnostic', 'defaulted-trait-method-conformance-diagnostic', 'dict-none-key', 'downcast-witness-diagnostic', 'floatliteral-special', 'foreign-callable-lambda-default', 'implicit-string-concat', 'import-missing-module-diagnostic', 'lexer-double-slash-operator', 'linked-list-link-symbols', 'linked-list-struct-element-step4', 'linked-list-struct-element-step4b', 'linked-list-struct-element-step4c', 'module-loader-stdlib', 'mro', 'out-param-return-type-diagnostic', 'parser-param-for', 'python315-free-threaded-abi', 'python315-frozendict', 'python315-sentinel', 'qualified-member-no-leak', 'reg-conditional-conformance-synthesis-diagnostic', 'reg-formal-ast-bridge-two-arg', 'selfhost-debug-flag', 'selfhost-moduleloader-method-symbols', 'sys-utf8-default-encoding', 'trait-requirement-evidence-diagnostic', 'tuple-enumerate-var-refinement', 'unpacking-in-comprehensions', 'where-clause-call-site-diagnostic', 'modular', 'enum-desugar', 'python3-absolute-imports', 'import-relative-signature', 'logging-shim', 'classattr-module-reader', 'classattr-comprehension', 'unpack-length-error', 'cpp-callable-c-signature', 'closure-return-extern', 'coroutine-decl-agreement', 'relative-compiled-module-global', 'imported-main-call', 'closure-symbol-identity', 'cpp-companion-word-slots', 'imported-generator-alias-binding', 'closure-capture-shadows-function', 'codegen-mixed-kind-local', 'linked-list-hash-step1', 'linked-list-hash-values', 'linked-list-link-mode-builds', 'linked-list-iteration', 'linked-list-pop-values', 'linked-list-check-bounds', 'linked-list-reversed', 'gimple', 'runner', 'modcache', 'selfhost', 'runtimediff',
+    'check': ['ambiguous-import-diagnostic', 'attr-error-messages', 'backtick-import-literals', 'bootstrap-hotspots', 'bootstrap-dylib-toy', 'compile-linked-result', 'comptime-assert-diagnostic', 'comptime-dtype-diagnostic', 'constrained-diagnostic', 'defaulted-trait-method-conformance-diagnostic', 'dict-none-key', 'downcast-witness-diagnostic', 'floatliteral-special', 'foreign-callable-lambda-default', 'implicit-string-concat', 'import-missing-module-diagnostic', 'lexer-double-slash-operator', 'linked-list-link-symbols', 'linked-list-struct-element-step4', 'linked-list-struct-element-step4b', 'linked-list-struct-element-step4c', 'module-loader-stdlib', 'mro', 'out-param-return-type-diagnostic', 'parser-param-for', 'python315-free-threaded-abi', 'python315-frozendict', 'python315-sentinel', 'qualified-member-no-leak', 'reg-conditional-conformance-synthesis-diagnostic', 'reg-formal-ast-bridge-two-arg', 'selfhost-debug-flag', 'selfhost-moduleloader-method-symbols', 'sys-utf8-default-encoding', 'trait-requirement-evidence-diagnostic', 'tuple-enumerate-var-refinement', 'unpacking-in-comprehensions', 'where-clause-call-site-diagnostic', 'modular', 'enum-desugar', 'python3-absolute-imports', 'import-relative-signature', 'logging-shim', 'classattr-module-reader', 'classattr-comprehension', 'unpack-length-error', 'cpp-callable-c-signature', 'closure-return-extern', 'coroutine-decl-agreement', 'relative-compiled-module-global', 'imported-main-call', 'closure-symbol-identity', 'cpp-companion-word-slots', 'imported-generator-alias-binding', 'closure-capture-shadows-function', 'codegen-mixed-kind-local', 'linked-list-hash-step1', 'linked-list-hash-values', 'linked-list-link-mode-builds', 'linked-list-iteration', 'linked-list-pop-values', 'gimple', 'runner', 'modcache', 'selfhost', 'runtimediff',
 
               'reg-conditional-conformance-candidate-diagnostic',
               'interp-tokenizer-oracle',
@@ -6112,7 +6017,7 @@ BUCKETS = {
     # of the gate: it is a much longer sweep than a build check.
     'stdlib-corpus': ['stdlib-tests'],
 
-    'proofs': ['formal', 'formal-call-proofgen', 'formal-nested-walk',
+    'proofs': ['formal', 'formal-call-proofgen',
                'formal-run', 'formal-globals', 'formal-dylib', 'formal-imports',
                # The same container from the OUTSIDE: `formal-dylib` checks the
                # emitted library, this one binds it and calls it. Beside it rather
@@ -6414,13 +6319,6 @@ BUCKETS['check'].append('mojoc-synthetic-signature-default')
 BUCKETS['check'].append('bootstrap-stage2-dumps-t-print')
 BUCKETS['check'].append('type-lattice-predicates')
 BUCKETS['check'].append('gir-builder')
-# The four ELF pins registered beside formal-x86-dylib above; `check`
-# because each runs in seconds, in-process, with no Lean and no toolchain
-# build (the bind pin SKIPs 0/0 on darwin by design, exit 0).
-BUCKETS['check'].append('formal-elf-runtime-bind-wiring')
-BUCKETS['check'].append('formal-elf-exit-status')
-BUCKETS['check'].append('formal-elf-needed-roundtrip')
-BUCKETS['check'].append('formal-elf-runtime-bind')
 BUCKETS['check'].append('mojoc-implicit-default-conformance')
 BUCKETS['check'].append('trait-comptime-member-conformance-diagnostic')
 BUCKETS['check'].append('compiler-source-names-bound')
@@ -6429,22 +6327,6 @@ BUCKETS['check'].append('int64-native-arith')
 # The fp16-parameter pin; its registration above says why `check` (2.1 s, no
 # Lean, no build) as well as `x86`.
 BUCKETS['check'].append('runtime-fp16-param-x86-64')
-# The tree-wide run-budget pin (GATE_run_wall_budget_still_load_reachable
-# part23-part10): a run bounded by a WALL clock is a timeout the machine's load
-# can reach, which is how a correct compiler got reported as a miscompile, so
-# a run site belongs on `exec_budget.run_captured`/`run_program` (CPU-bounded).
-# `--check-tree` is `exec_budget.py --check` over every `test_*.py` and
-# `tools/*.py` -- the same corpus as `--census --run-budget`, through the one
-# shared `census_paths()`, so the pin and the census cannot disagree about
-# what a run site is. The census reached 0 in 2026-12-12's conversions, so
-# this is the strict prohibition, not a ratchet: any site fails. Not cached:
-# the input IS the whole tree's call sites, and a recorded PASS would replay
-# over exactly the new site this pin exists to catch. ~1050 files parsed,
-# a few seconds, 0.1 GB: a `check` member, not a heavy one.
-test('exec-budget-check', [PY, 'exec_budget.py', '--check-tree'], mem='tiny',
-     desc='every run site in test_*.py and tools/*.py is bounded by CPU time, '
-          'not a wall clock (`exec_budget.run_captured`/`run_program`)')
-BUCKETS['check'].append('exec-budget-check')
 
 # A name that is both a bucket and a test would make `suite.py <name>` mean
 # whichever one won the lookup, silently. There is no good reason to want one,

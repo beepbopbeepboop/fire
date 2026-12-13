@@ -3335,24 +3335,11 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         comptime strings, so it materializes the interned literal for the text —
         which is what the value *is* everywhere else a string is on this
         backend (see the `StringLiteral` case in `_emit_expr`, a LEA of the
-        same interned data).
-
-        A FLOAT binding is the folded double's IEEE bit pattern, which is
-        exactly what the `FloatLiteral` arm of `_emit_expr` materializes (and
-        `_emit_mov_imm` picks the ten-byte `MOVABS` form a pattern with the high
-        bit set needs).  It used to reach the `int(val)` word path below, so
-        `comptime c = 1.5` read back the integer 1 — truncation toward zero,
-        which is what a C cast does and what the folder's value is not.
-        `isinstance(val, float)` is asked before the word path and not instead
-        of it: an int or a bool (which is not a `float`) is still a word.
-        """
+        same interned data)."""
         val = self._comptime_vals[name]
         if isinstance(val, str):
             self.asm.emit(encode_lea_r64_rip(Reg.RAX, 0))
             self.asm.emit_label_rip(self._intern_string(val), here_offset=-4)
-            return
-        if isinstance(val, float):
-            self._emit_mov_imm(Reg.RAX, M.float_literal_bits(val))
             return
         self._emit_mov_imm(Reg.RAX, int(val))
 
@@ -5574,7 +5561,7 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
     # ── what a value is, for the paths that must decide before emitting ──
 
     def _expr_str_kind(self, expr):
-        """What `expr` holds: "str", "int", "float64", or None if undecidable.
+        """What `expr` holds: "str", "int", or None if undecidable.
 
         Three sources, and `_string_vars` WINS where they disagree: it is
         flow-sensitive and tracks what the emission of this very function has
@@ -11016,39 +11003,18 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         operation itself; between statements a double lives in a general
         register like any other word, which is why nothing about this backend's
         frame layout, spill code or register allocator changes.
-
-        ONE of the two words is not always a double: `float_comparison` answers
-        "is this pair a double comparison" for a MIXED one too (`2.0 == 2`),
-        and an integer's word is a VALUE that `CVTSI2SD` must convert, where a
-        double's word is a bit pattern that `MOVQ` moves.  Moving an integer's
-        word compares its bits against a double — `2.0 == 2` was FALSE on both
-        backends — and `model.float_comparison_promotes` is the one reader of
-        which side is which.
         """
         self._emit_expr(l)
         self._push_slot(Reg.RAX)
         self._emit_expr(r)
-        # R11 keeps the RIGHT operand's raw word, which is the bit pattern the
-        # divide-by-zero guard tests as an integer (`_emit_float_op_on_xmm`);
-        # XMM1 gets the CONVERTED value and stays filled across the pop, since
-        # a stack pop into RAX does not touch the XMM file.
+        self.asm.emit(encode_movq_xmm_rm64(1, Reg.RAX))
         self.asm.emit(encode_mov_r64_r64(Reg.R11, Reg.RAX))
-        self._to_xmm_double(1, r)
         self._pop_slot(Reg.RAX)
-        self._to_xmm_double(0, l)
-
-    def _to_xmm_double(self, xmm: int, operand) -> None:
-        """XMM`xmm` = `operand`, whose word is in RAX, as a double.
-
-        A double's word is its bit pattern and MOVES; an integer's word is a
-        value and is CONVERTED.  Which one this is comes from the operand's
-        kind, through the same reader the compare itself uses — an integer is
-        `CVTSI2SD`, and anything else keeps the bit-pattern move.
-        """
-        if M.float_comparison_promotes(self._expr_str_kind(operand)):
-            self.asm.emit(encode_cvtsi2sd_xmm_r64(xmm, Reg.RAX))
-        else:
-            self.asm.emit(encode_movq_xmm_rm64(xmm, Reg.RAX))
+        self.asm.emit(encode_movq_xmm_rm64(0, Reg.RAX))
+        # XMM1 came out of R11's copy rather than RAX: the pop overwrote RAX
+        # with the left operand's word, and re-reading RAX there would load the
+        # LEFT double into both registers.
+        self.asm.emit(encode_movq_xmm_rm64(1, Reg.R11))
 
     def _emit_float_cmp_or_none(self, e: F.BinaryOp, op: str) -> bool:
         """`e` as a floating comparison, or False to leave it to the integer path.

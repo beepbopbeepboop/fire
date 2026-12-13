@@ -27,8 +27,6 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-from exec_budget import SWEEP_TIMEOUT_S, run_captured  # noqa: E402
-RUN_INTERP_CPU_S = 20  # `fire.py run` interpreter child: ~100x its measured ~0.2 s CPU (exec_budget precedent)
 SCRATCH = os.path.join(HERE, '.tmp')
 os.makedirs(SCRATCH, exist_ok=True)
 
@@ -53,14 +51,14 @@ def run_program(tmp: str, text: str) -> int:
     with open(src, 'w') as fh:
         fh.write(text)
 
-    ref = run_captured([sys.executable, '-I', src],  text=False)
+    ref = subprocess.run([sys.executable, '-I', src], capture_output=True, timeout=120)
     if ref.returncode != 0:
         print(f'FAIL  test_gimple_string_escape_utf8  CPython exit '
               f'{ref.returncode}: {ref.stderr[:500]!r}')
         return 1
 
-    interp = run_captured([sys.executable, os.path.join(HERE, 'fire.py'), 'run', src],
-                             cwd=HERE, text=False, cpu_s=RUN_INTERP_CPU_S)
+    interp = subprocess.run([sys.executable, os.path.join(HERE, 'fire.py'), 'run', src],
+                            capture_output=True, cwd=HERE, timeout=300)
     if interp.returncode != 0 or interp.stdout != ref.stdout:
         print(f'FAIL  test_gimple_string_escape_utf8  `fire.py run` differs from CPython:\n'
               f'  cpython: {ref.stdout!r}\n  run:     {interp.stdout!r}\n'
@@ -72,7 +70,7 @@ def run_program(tmp: str, text: str) -> int:
         [sys.executable, os.path.join(HERE, 'tools', 'memslot.py'), '--gb', '8',
          '--label', 'string-escape-utf8-build', '--',
          sys.executable, os.path.join(HERE, 'fire.py'), 'build', '-o', exe, src],
-        capture_output=True, text=True, cwd=HERE, timeout=SWEEP_TIMEOUT_S)
+        capture_output=True, text=True, cwd=HERE, timeout=900)
     # The build's own verdict is its exit code and the binary it writes.
     # `error:` lines are not checked: the stdlib's skip-and-fall-back
     # notices print gcc diagnostics for modules this program never imports.
@@ -81,7 +79,7 @@ def run_program(tmp: str, text: str) -> int:
               f'{build.returncode}: {(build.stdout + build.stderr)[-500:]!r}')
         return 1
 
-    got = run_captured([exe],  text=False)
+    got = subprocess.run([exe], capture_output=True, timeout=60)
     if got.returncode != 0:
         print(f'FAIL  test_gimple_string_escape_utf8  binary exit '
               f'{got.returncode}: {(got.stdout + got.stderr)[:500]!r}')

@@ -2746,7 +2746,7 @@ def _emit_struct_method_prototypes(self, parts, struct_defs) -> None:
                 # candidates) nothing references it. Emitting the declaration
                 # anyway is what produced the bare
                 # `_std_...___getitem__`/`___eq__` undefined references in
-                # the stdlib dylib. An
+                # bugs/hard/CODEGEN_stdlib_dylib_lazy_undefined_refs.md. An
                 # overloaded ORDINARY method is the case the declaration exists
                 # for (`_lower_bound_method_value`'s unsuffixed fallback), so
                 # only dunders skip it.
@@ -4912,98 +4912,6 @@ def _lambda_pairs_ret_type(gen, pairs) -> str:
             return ''
     return agreed
 
-
-def _factory_returns_defined_callable(stmts, fname) -> bool:
-    """True when the top-level `fname` in `stmts` returns a callable DEFINED
-    in this module: a nested def of its own body, a lambda, or a top-level
-    def of the same module (`def _mk(): def f(x): ...; return f` — the
-    shape `Lib/os.py`'s `_fscodec` factory and `test_link_mode.py`'s
-    shadow case share).
-
-    Purely syntactic, computed from the AST before any body is emitted —
-    the same position `_lambda_ret_type` occupies for a lambda bound
-    directly to a global. It exists for the Phase-1.7 pre-scan, which
-    records a global bound by calling such a factory in
-    `_global_callable_ret_types`: the runtime carry
-    (`carry_callable_ret_from_call`) cannot record it, because a module
-    toplevel store is lowered BEFORE the factory's body (measured
-    2026-12-12: `_return_callable_ret_types` is still empty at the
-    `f = _mk()` store), and the whole-program table is the only record
-    that survives into an importing module. Control flow walked: direct
-    body statements plus `if`/`try`/`while`/`for`/`with` bodies (an
-    `elif`/`match` arm is not walked — a factory whose only callable
-    return hides there keeps today's placeholder behaviour)."""
-    factory = None
-    top_names = []
-    for s in (stmts or []):
-        if isinstance(s, FunctionDef):
-            top_names.append(_as_str(s.name))
-            if factory is None and _as_str(s.name) == _as_str(fname):
-                factory = s
-    if factory is None:
-        return False
-    defined = []
-    returns = []
-    stack = list(factory.body or [])
-    while stack:
-        st = stack.pop()
-        if isinstance(st, FunctionDef):
-            defined.append(_as_str(st.name))
-        elif isinstance(st, ReturnStmt):
-            returns.append(st)
-        elif isinstance(st, IfStmt):
-            stack.extend(st.then_body or [])
-            stack.extend(st.else_body or [])
-        elif isinstance(st, TryStmt):
-            stack.extend(st.body or [])
-            stack.extend(st.else_body or [])
-            stack.extend(st.finally_body or [])
-            for _h in (st.handlers or []):
-                stack.extend(_h.body or [])
-        elif isinstance(st, (WhileStmt, ForStmt)):
-            stack.extend(st.body or [])
-            stack.extend(st.else_body or [])
-        elif isinstance(st, WithStmt):
-            stack.extend(st.body or [])
-    for r in returns:
-        v = r.value
-        if isinstance(v, LambdaExpr):
-            return True
-        if isinstance(v, IdentExpr):
-            vn = _as_str(v.name)
-            if vn in defined or vn in top_names:
-                return True
-    return False
-
-
-def _phase17_note_factory_callable_global(self, gname, value, stmts) -> None:
-    """Phase-1.7 record for a global bound by a factory call (`f = _mk()`
-    over `def _mk(): def f(x): ...; return f`): the VALUE is a callable
-    defined by the factory, so record that fact in the whole-program
-    `_global_callable_ret_types` table, keyed by the global's bare name.
-
-    Recorded here, in the pre-scan, for the same reason the lambda arm
-    records its own: the runtime carry (`carry_callable_ret_from_call`)
-    runs at the toplevel store, which is lowered BEFORE the factory's
-    body, so `_return_callable_ret_types` is still empty there (measured
-    2026-12-12) and the fact would otherwise exist in no whole-program
-    table. The consumer is a cross-module member call (`a_os.f(41)` in
-    `emit_methods`' `_mgc` arm): since S3 erasure typed the factory's
-    return — and therefore this global's FIELD — as the `int64_t` word,
-    that arm's `void *`-field gate no longer fires and the call lowered
-    to the NULL placeholder (the linkmode gate regression, rc 139);
-    this record is the evidence that admits the word field. `stmts` is
-    own-module statements first, then imported ones
-    (`_phase17_stmts`), so a from-imported factory resolves the same way
-    the callee return-type lookup above it does. The recorded type is
-    the consumers' own default for an unrecorded callable
-    (`_lower_fnptr_call`'s `func_return_types.get(name, 'int64_t')`), so
-    presence — not a narrower guess at the callable's return — is what
-    changes, and a same-module call through this global answers exactly
-    as before. `value` is the CallExpr whose func is a bare IdentExpr
-    (the caller's branch guarantees the shape)."""
-    if _factory_returns_defined_callable(stmts, _as_str(value.func.name)):
-        self._global_callable_ret_types[gname] = 'int64_t'
 
 
 
@@ -14658,23 +14566,14 @@ def dual_spell_variadic_decls(code: str) -> str:
     """
     if '(...)' not in code:
         return code
-    # The rows are appended by the per-line helper into ONE typed `list[str]`,
-    # not returned as a list and re-read here: the loop variable over a
-    # returned list has no preserved element type on the self-hosted path, so
-    # `for _row in _rows: out.append(_row)` appended each row as a BOXED word
-    # (`mojo_list_append_word`) and `'\n'.join(out)` then wrote the raw 8-byte
-    # words into the unit's text -- every compiled `--dump-full` output was
-    # that garbage, the first bytes of it where the header comment belongs.
-    out: list[str] = []
-    for _ln in code.split('\n'):
-        _line: str = _ln
-        _dual_spell_variadic_line(_line, out)
+    out = []
+    for line in code.split('\n'):
+        out.extend(_dual_spell_variadic_line(line))
     return '\n'.join(out)
 
 
-def _dual_spell_variadic_line(line: str, out: list[str]) -> None:
-    """One line of `dual_spell_variadic_decls`: itself, or the 5-line block,
-    appended to `out` (a `list[str]`).
+def _dual_spell_variadic_line(line: str) -> list[str]:
+    """One line of `dual_spell_variadic_decls`: itself, or the 5-line block.
 
     A `str`-annotated function rather than the loop body inline, for the reason
     `_text_after_last`'s docstring records: the loop variable over
@@ -14684,8 +14583,7 @@ def _dual_spell_variadic_line(line: str, out: list[str]) -> None:
     boundary the parameter is a `char *`, exactly as `_is_extern_decl(stmt)` is
     the boundary for the same scan one level up.
     """
-    i: int = line.find('(...);')
-    end: int = 0
+    i = line.find('(...);')
     if i >= 0:
         end = i + len('(...);')
     else:
@@ -14694,24 +14592,15 @@ def _dual_spell_variadic_line(line: str, out: list[str]) -> None:
         # and all on the one line.
         i = line.find('(...) {')
         if i < 0:
-            # An OWNED copy, not `line` itself: the caller's `code.split('\n')`
-            # list frees its strings when its loop ends, which is before the
-            # caller's `'\n'.join(out)` reads them -- appending the borrowed
-            # pointer left every unchanged line dangling in the joined text
-            # (the garbage at the head of every compiled `--dump-full` unit).
-            _own: str = line[0:len(line)]
-            out.append(_own)
-            return
+            return [line]
         end = i + len('(...) {')
-    decl: str = line[:end]
-    rest: str = line[end:]
-    _clang_row: str = decl.replace('(...)', '()') + rest
-    _gcc_row: str = decl + rest
-    out.append('#if defined(__clang__)')
-    out.append(_clang_row)
-    out.append('#else')
-    out.append(_gcc_row)
-    out.append('#endif')
+    decl = line[:end]
+    rest = line[end:]
+    return ['#if defined(__clang__)',
+            decl.replace('(...)', '()') + rest,
+            '#else',
+            decl + rest,
+            '#endif']
 
 
 def _gmh_sn_def_name(_si, _sn):
@@ -19311,27 +19200,19 @@ def _gmp_collect_boxed_return_names(self, all_functions: list,
         return _out
 
     for _fn in all_functions:
-        # Typed field reads, not `getattr(_fn, 'return_type', None) is None`:
-        # on the self-hosted path that test was false for EVERY function (the
-        # absent annotation is the word 0, and the 3-arg getattr's None default
-        # is the None box), so `_one` never ran and no pass-through / mixed
-        # return was recorded (params/18_recursion_fib lost its None guard).
-        if isinstance(_fn, FunctionDef):
-            _fnd: FunctionDef = _as_funcdef_node(_fn)
-            if _ann_absent(_fnd.return_type):
-                _one(_fnd.body, _as_str(_fnd.name), None,
-                     _va_names(_fnd), _unann_names(_fnd))
+        if isinstance(_fn, FunctionDef) and getattr(_fn, 'return_type', None) is None:
+            _one(getattr(_fn, 'body', None), _as_str(_fn.name), None,
+                 _va_names(_fn), _unann_names(_fn))
     for _st in all_structs_for_methods:
         if not isinstance(_st, StructDef):
             continue
         _sname = _as_str(_st.name)
         _moids_e = funcs_shared._struct_method_overload_ids(_st)
         for _mi, _m in enumerate(_st.methods):
-            _md: FunctionDef = _as_funcdef_node(_m)
-            if _ann_absent(_md.return_type):
-                _one(_md.body,
-                     _sname + '_' + _as_str(_md.name), _sname, _va_names(_md),
-                     _unann_names(_md))
+            if getattr(_m, 'return_type', None) is None:
+                _one(getattr(_m, 'body', None),
+                     _sname + '_' + _as_str(_m.name), _sname, _va_names(_m),
+                     _unann_names(_m))
                 # S3 (bugs/hard/GIR_type_solver.md): the definer's return decision, made HERE
                 # before any call site or body is emitted, and published for the call sites
                 # to read. `erased` (a `dyn` answer) also names the bare key so the call sites
@@ -21433,16 +21314,6 @@ def gen_module_impl(self, stmts: list):
         self._register_imported_structs(stmts)
     except Exception:
         pass
-    # `_ProductN.__next__` templates DEFINED in this TU (`std/itertools`)
-    # carry the same `rebind_var[...](_flatten(next(self._inner)))`
-    # return a materialized instantiation does, but `elab_intu.run`
-    # deliberately does not materialize a struct defined in this file
-    # (its own emission serves it), so the template reached the C
-    # calling the bare `_flatten` weak stub and returning 0. Apply the
-    # shared AST flatten rewrite to those templates here, before
-    # `elab_intu.run` appends this TU's materialized instantiations
-    # (which `_materialize` rewrites the same way, on its way in).
-    _elab_intu.rewrite_product_next_templates(stmts)
     stmts = list(stmts) + _elab_intu.run(self, stmts)
 
     for _s in stmts:
@@ -21845,40 +21716,6 @@ def gen_module_impl(self, stmts: list):
                          for _s in _own_struct_stmts
                          if isinstance(_s, StructDef)}
     _merge_struct_inheritance(all_struct_defs, _own_struct_names)
-    # Cross-module half of the global-callable proof (contextlib inner
-    # part11): `_prepare_analysis_funcs` ran pre-merge over THIS module's
-    # stmts only, so a decorator factory inherited from an imported base
-    # (`class Dec(AsyncContextDecorator)` + `@Dec()`) had no
-    # `(Dec, '__call__')` key. Post-merge every struct's method list is
-    # the grafted view, so rebuild the closure-returning method table
-    # from `_struct_def_nodes` and union the proven globals computed
-    # against it (the pre-merge set is kept: it also covers shapes whose
-    # methods this table keys under a subclass name only).
-    import mojo.backend_gimple.emit_infra as _ginf_pm
-    _pm_methods = {}
-    for _pm_sname in self._struct_def_nodes:
-        _pm_sd = self._struct_def_nodes[_pm_sname]
-        for _pm_m in _pm_sd.methods:
-            if _ginf_pm._fn_def_returns_closure(_pm_m):
-                _pm_methods[(_as_str(_pm_sname), _as_str(_pm_m.name))] = _pm_m
-    if _pm_methods:
-        # Imported factory defs for the builder's fn table (an imported
-        # `asynccontextmanager` proving an own-module `managed = ...`
-        # binding): top-level FunctionDefs of the imported stmts, unique
-        # names only (None marks a duplicate, dropped by the builder).
-        _pm_extra_fns = {}
-        if self.do_imports or self.link_imports:
-            for _pm_stmt in imported_stmts:
-                if isinstance(_pm_stmt, FunctionDef):
-                    _pm_nm = _as_str(_pm_stmt.name)
-                    if _pm_nm in _pm_extra_fns:
-                        _pm_extra_fns[_pm_nm] = None
-                    else:
-                        _pm_extra_fns[_pm_nm] = _pm_stmt
-        self._cpp_global_callable_names = (
-            getattr(self, '_cpp_global_callable_names', set())
-            | _ginf_pm._build_global_callable_names(
-                stmts, _pm_methods, _pm_extra_fns))
     # @dataclass value equality/hash: synthesized here, AFTER the merge, so
     # every dataclass's `fields` is the merged base-first layout (a base in
     # another module is only visible at this point). See
@@ -22474,10 +22311,13 @@ def gen_module_impl(self, stmts: list):
         _mk_maybe: dict[int, int] = {}
         _mk_slots: dict = {}
         # `callee_kinds` is `self._return_maybe_kinds` itself, and `_mk` grows it as the round goes, so
-        # a later body must see what an earlier one added. The `,name,` needle is built per callee kind
-        # per body, NOT cached in a list of strings across calls: a cached `list` of freshly concatenated
-        # strings, cleared and refilled, faulted inside `mojo_str_contains` under the collector
-        # (MOJO_GC_STRESS=1 reproduces it on a 20-line program); the collector now frees the temporaries.
+        # a later body must see what an earlier one added. The `,name,` spelling the reuse test looks
+        # for is therefore built once per MEMBER and rebuilt only when the set has grown, not once per
+        # member per body (a string per callee kind per body: ~15M permanent strings in a whole-closure
+        # compile, none ever freed by the self-hosted binary).
+        _ck_text: list = []
+        _ck_count: list = [-1]
+
         def _mk(name, body, params=None):
             _k = gimple_exprtypes._nid(body)    # not the bare list address (see `exprtypes._nid`)
             if _k not in _mk_maybe:
@@ -22485,8 +22325,13 @@ def gen_module_impl(self, stmts: list):
                 if callee_kinds is not None and _k in _mk_first_maybe:
                     _reuse = True
                     _first_keys = _as_str(_mk_first_calls[_k])
-                    for _ck0 in callee_kinds:
-                        if (',' + _as_str(_ck0) + ',') in _first_keys:
+                    if len(callee_kinds) != _ck_count[0]:
+                        _ck_text.clear()
+                        for _ck0 in callee_kinds:
+                            _ck_text.append(',' + _as_str(_ck0) + ',')
+                        _ck_count[0] = len(callee_kinds)
+                    for _ck_t in _ck_text:
+                        if _as_str(_ck_t) in _first_keys:
                             _reuse = False
                             break
                 # `1 if x else 0`, never `bool(x)`: in the self-hosted
@@ -23378,7 +23223,8 @@ def gen_module_impl(self, stmts: list):
                 # len()/slice as list ops while self._val stayed char*, so
                 # `self._val += data[...]` emitted raw `char * + MojoList *`
                 # pointer addition and gcc -fgimple died with "internal
-                # compiler error: in build2, at tree.cc".
+                # compiler error: in build2, at tree.cc" (bugs/
+                # COMPILE_FAIL_Tools_gdb_libpython).
                 if not cur or gimple_ctypes.TypeLattice.is_int_word_or_none(cur) \
                         or (gimple_ctypes.TypeLattice.is_list(cur) and not types_is_double):
                     self._inferred_param_types.setdefault(key, {})[pname] = (
@@ -25304,51 +25150,35 @@ def gen_module_impl(self, stmts: list):
     # refuses it at compile time.
     _ret_mixed: set = set()
 
-    def _note_mixed_return(_mf_name: str, _mf_body: list, _erasable: bool) -> None:
+    def _note_mixed_return(_mf_name, _mf_body, _erasable=False):
         # The SAME entry point the definition emitter uses, overlays and all:
         # it records the mix in `_mixed_return_bodies` when (and only when) it widens the
         # return type, so a call site marked here and the definition emitting
         # there are answering one question.
         if funcs_shared.body_returns_mixed_word(self, _mf_body):
-            _ret_mixed.add(_mf_name)
+            _ret_mixed.add(_as_str(_mf_name))
             return
         # S3 `erased` (bugs/hard/GIR_type_solver.md): a free function the solver answers
         # `dyn` returns the tagged word too. The definer decides the same thing in
         # `emit_funcs._record_home_def_return_type`, so the call sites marked here agree.
         if (_erasable and _mf_body is not None
                 and _ggf_dup._solver_erased_word(
-                    self, _mf_name, self._infer_return_type(_mf_body))):
+                    self, _as_str(_mf_name), self._infer_return_type(_mf_body))):
             _ggf_dup._mark_erased_body(self, _mf_body)
-            _ret_mixed.add(_mf_name)
+            _ret_mixed.add(_as_str(_mf_name))
 
-    # Typed views, no `getattr(<untyped dict value>, ..., None)`: the value read
-    # out of `_fn_by_name` is a boxed word on the self-hosted path, so the
-    # `getattr` missed and answered its None default as the None BOX, which the
-    # `is not None` word test then took for "annotated" and skipped every
-    # top-level function -- none was ever recorded as returning the tagged
-    # word, and `print(find(...))` of an `int | None` function lost its
-    # `mojo_repr_boxed` (min/none_print). Every default is passed explicitly:
-    # a nested def's defaulted keyword is not padded by the compiled call.
-    _overloads: dict = _as_dict(getattr(self, '_local_def_overloads', None) or {})
-    for _rf_key in _fn_by_name:
-        _rf_name: str = _as_str(_rf_key)
-        _rf_fn: FunctionDef = _as_funcdef_node(_fn_by_name[_rf_name])
-        # `_ann_absent` over the typed field read: the absent annotation is the
-        # word 0 on the self-hosted path, which `is not None` takes for a
-        # real annotation (and the 3-arg `getattr` answered its None default
-        # box on a miss), so every function was skipped here.
-        if not _ann_absent(_rf_fn.return_type):
+    for _rf_name in _fn_by_name:
+        _rf_fn = _fn_by_name[_rf_name]
+        if getattr(_rf_fn, 'return_type', None) is not None:
             continue
         # An overload set keeps its measured answer (`emit_funcs._def_is_canonical`): only
         # a single definition's bare name is its own, so only it can be erased.
-        _rf_erasable: bool = True
-        if _rf_name in _overloads:
-            if _overloads[_rf_name]:
-                _rf_erasable = False
-        _note_mixed_return(_rf_name, _rf_fn.body, _rf_erasable)
+        _overloads = getattr(self, '_local_def_overloads', None) or {}
+        _note_mixed_return(_rf_name, getattr(_rf_fn, 'body', None),
+                           _erasable=not _overloads.get(_rf_name))
     for _gni in range(len(_gmi_src)):
-        _gni_def: FunctionDef = _as_funcdef_node(_gmi_def[_gni])
-        _note_mixed_return(_as_str(_gmi_lift[_gni]), _gni_def.body, False)
+        _note_mixed_return(_as_str(_gmi_lift[_gni]),
+                           getattr(_gmi_def[_gni], 'body', None))
     self._ret_may_hold_mixed = _ret_mixed
 
     _STRUCT_FALLBACKS = ('MojoDict *', 'MojoList *', 'MojoSet *', 'MojoBytes *',
@@ -25819,6 +25649,110 @@ def gen_module_impl(self, stmts: list):
     self._global_literal_slot_ctypes = {}
     _gmp_global_literal_slot_ctypes(self, stmts)
 
+    # Cross-backend protocol bridge: an `async with` in a C++-backend body
+    # (a nested async closure the stack-switch pass does not hoist, e.g.
+    # Lib/contextlib.py's `AsyncContextDecorator.__call__` -> `inner`) is
+    # lowered by `_cpw_async_with`, which resolves the manager's
+    # `__aenter__`/`__aexit__` units by BARE NAME over `_async_api` and, when
+    # several distinct units carry the name, dispatches on the manager's
+    # runtime class tag. Under the default stack-switch backend the
+    # protocol methods themselves were lowered by THAT backend (registered
+    # in `_generator_method_api` under `__mgco_*` bases), so `_async_api`
+    # held no `__aenter__` unit at all and the shape was refused with
+    # "`async with` requires compiled async __aenter__/__aexit__ methods"
+    # -- although the identical module compiles under MOJO_CORO=cpp, where
+    # pass 2 below registers every protocol method. Bridge the gap here,
+    # once, before any C++ unit is generated: for each stack-switch-lowered
+    # `__aenter__`/`__aexit__` METHOD, also generate its C++20-coroutine
+    # unit and register it in `_async_api` under the same `<Struct>.<name>`
+    # keys pass 2 uses (one shared unit per defining FunctionDef, aliased
+    # under every owner struct that lists it -- the merged-inheritance
+    # grouping pass 2 applies). Direct `await obj.m()` needs no bridge: it
+    # resolves by receiver static type at eligibility time and refuses
+    # honestly when unknown; the protocol dispatch is the one place a
+    # C++ body references a method by bare name + runtime tag. A method
+    # the C++ emitter refuses keeps no entry (the refusal is recorded and
+    # the tag dispatch simply has no arm for its class, exactly as a
+    # pass-2 refusal behaves today) -- never a guessed pick.
+    _bridge_groups: dict = {}
+    _bridge_group_owners: dict = {}
+    for _bk in list(self._generator_method_api.keys()):
+        _bstruct = _as_str(_bk[0])
+        _bname = _as_str(_bk[1])
+        if _bname != '__aenter__' and _bname != '__aexit__':
+            continue
+        _bapi = self._generator_method_api.get(_bk) or {}
+        _bfn = _bapi.get('func_node')
+        if _bfn is None or not getattr(_bfn, 'is_async', False):
+            continue
+        if _bapi.get('is_async_gen'):
+            continue
+        _bgid = id(_bfn)
+        if _bgid not in _bridge_groups:
+            _bridge_groups[_bgid] = _bfn
+            _bridge_group_owners[_bgid] = []
+        if _bstruct not in _bridge_group_owners[_bgid]:
+            _bridge_group_owners[_bgid].append(_bstruct)
+    _bridge_pending = list(_bridge_groups.keys())
+    _bridge_pass = 0
+    while _bridge_pending and _bridge_pass <= len(_bridge_groups):
+        _bridge_pass += 1
+        _bridge_left = []
+        _bridge_made = 0
+        for _bgid in _bridge_pending:
+            _bfn = _bridge_groups[_bgid]
+            _bowners = _bridge_group_owners[_bgid]
+            _bname = _as_str(_bfn.name)
+            _bkeys = []
+            _ball_known = True
+            for _bo in _bowners:
+                _bak = async_method_key(_bo, _bname)
+                _bkeys.append(_bak)
+                if _bak not in self._async_api:
+                    _ball_known = False
+            if _ball_known:
+                continue
+            if not _async_quick_eligible(_bfn, frozenset(self._async_api.keys())):
+                _bridge_left.append(_bgid)
+                continue
+            try:
+                _bcpp_text, _bvalue_ctype, _bbase, _bparam_ctypes = self._gen_cpp_async_unit(
+                    _bfn, struct_name=_bowners[0],
+                    base_name_override=f"{_bowners[0]}_{_bname}")
+            except _UnsupportedGeneratorShape as _be:
+                self._cpp_refusal_reasons.setdefault(_bname, str(_be))
+                _debug_note(f'protocol bridge {_bowners[0]}.{_bname!r} not '
+                            'eligible for C++ coroutine path, leaving it to '
+                            'the stack-switch backend', _be)
+                _bridge_left.append(_bgid)
+                continue
+            _bstar = None
+            _bkw = None
+            _bpnames = []
+            for _bi, (_bpn, _bpt) in enumerate(getattr(_bfn, 'params', None) or []):
+                _bpnames.append(_bpn)
+                if _bpn.startswith('**'):
+                    _bkw = _bi
+                elif _bpn.startswith('*'):
+                    _bstar = _bi
+            _bapi_entry = {
+                'base': _bbase, 'value_ctype': _bvalue_ctype,
+                'params': _bparam_ctypes, 'param_names': _bpnames,
+                'star_slot': _bstar, 'kwargs_slot': _bkw,
+                # Defining module -- see pass 2's identical registration:
+                # same-module entries keep the typed awaiter spelling.
+                'module': self.module_name,
+            }
+            for _bak in _bkeys:
+                self._supported_async[_bak] = _bfn
+                self._async_api[_bak] = _bapi_entry
+            self.func_param_types[f"{_bbase}_start"] = _bparam_ctypes
+            self._generator_cpp_units.append(_bcpp_text)
+            _bridge_made += 1
+        _bridge_pending = _bridge_left
+        if not _bridge_made:
+            break
+
     # Sync generators nested in an ordinary top-level def that read its
     # names are claimed here, BEFORE the generic passes below would refuse
     # them and before the module-level registration could take them by bare
@@ -25932,12 +25866,7 @@ def gen_module_impl(self, stmts: list):
             # see _gen_cpp_async_generator_unit.
             'agen_word': self._cpp_last_agen_word,
         }
-        # func_param_types holds BARE ctypes (the _emit_call coercion
-        # loop reads strings); api['params'] above keeps the (name, ctype)
-        # pairs the cpp side packs from. Storing the pairs here crashed
-        # ordinary-code agen starts with arguments (`agen(7)` from sync
-        # code: _as_str(pair) reached is_double as a tuple).
-        self.func_param_types[f"{base}_start"] = [ct for _, ct in param_ctypes]
+        self.func_param_types[f"{base}_start"] = param_ctypes
         self._generator_cpp_units.append(cpp_text)
         _async_fns.pop(id(s), None)
         _generator_fns.pop(id(s), None)
@@ -25963,7 +25892,7 @@ def gen_module_impl(self, stmts: list):
                 'mixed_slots': self._cpp_last_mixed_slots,
                 'agen_word': self._cpp_last_agen_word,
             }
-            self.func_param_types[f"{base}_start"] = [ct for _, ct in param_ctypes]
+            self.func_param_types[f"{base}_start"] = param_ctypes
             self._generator_cpp_units.append(cpp_text)
             _async_fns.pop(_gm_id, None)
             _generator_fns.pop(_gm_id, None)
@@ -26274,38 +26203,12 @@ def gen_module_impl(self, stmts: list):
                 self._generator_cpp_units.append(cpp_text)
                 _async_fns.pop(id(_inner), None)
 
-    # Per-receiver-class registration, mirroring the generator-method loop
-    # above: `_merge_struct_inheritance` grafts the SAME method FunctionDef
-    # (and with it the same nested async def node) into every subclass, so
-    # popping `id(_inner)` from `_async_fns` at the DEFINING struct's turn
-    # left the subclass's grafted copy unregistered — its body then read
-    # the nested def as `(int64_t)0 /* ct param or undeclared: inner */`
-    # (Lib/contextlib.py's AsyncContextDecorator shape: `__call__` defined on
-    # the base, applied on a subclass instance). The ids come out only
-    # after EVERY struct has had its turn, and the key guard keeps a
-    # duplicate (struct, method) definition from emitting the unit twice.
-    _ac_ids_done: set = set()
-    # Declaring struct per OWN method node (pre-merge provenance,
-    # `_own_method_ids`): a grafted copy's nested async def was never
-    # collected into `_async_fns` by the own-stmts walk when the
-    # declaring struct is IMPORTED (its inner node lives in the imported
-    # module's stmts, compiled by a sibling gen) — the grafted turn below
-    # must still register its per-receiver-class key, or the grafted
-    # body reads the nested def as a literal 0 (measured: prog TU's
-    # `Dec___call__` for `class Dec(AsyncContextDecorator)` over the
-    # host shim, whose `inner` lives in the shim TU).
-    _ac_declaring = {}
-    for _ac_s in all_struct_defs:
-        _ac_s_node = _as_structdef_node(_ac_s)
-        for _ac_mid in _own_method_ids.get(id(_ac_s_node), ()):
-            _ac_declaring[_ac_mid] = _as_str(_ac_s_node.name)
     for _sd in stmts:
         if not isinstance(_sd, StructDef):
             continue
         _moids_ac = self._struct_method_overload_ids(_sd)
         for _zmi in range(len(_sd.methods)):
             _m = _as_funcdef_node(_sd.methods[_zmi]); _oid = _as_str(_moids_ac[_zmi]) if _zmi < len(_moids_ac) else ""
-            _ac_grafted = _ac_declaring.get(id(_m)) not in (None, _sd.name)
             _outer_scope = {_sd.name.lower(): f"{_sd.name} *",
                              'self': f"{_sd.name} *"}
             for _pname, _ptype in _m.params:
@@ -26315,13 +26218,7 @@ def gen_module_impl(self, stmts: list):
                     (_sd.name, _m.name), {}).get(_oid, []):
                 _outer_scope[_cp_name] = 'int64_t'
             for _inner in _m.body:
-                if not isinstance(_inner, FunctionDef):
-                    continue
-                if id(_inner) not in _async_fns and not _ac_grafted:
-                    continue
-                outer_ctx = f"{_sd.name}_{_m.name}{_oid}"
-                key = (outer_ctx, _inner.name)
-                if key in self._async_closure_api:
+                if not (isinstance(_inner, FunctionDef) and id(_inner) in _async_fns):
                     continue
                 if not _async_quick_eligible(_inner, frozenset(self._async_api.keys())):
                     continue
@@ -26338,6 +26235,8 @@ def gen_module_impl(self, stmts: list):
                                 'coroutine path, falling back to honest '
                                 'refusal', e)
                     continue
+                outer_ctx = f"{_sd.name}_{_m.name}{_oid}"
+                key = (outer_ctx, _inner.name)
                 self._supported_async_closures[key] = _inner
                 _apnames3 = []
                 for _pn4, _pt4 in (_inner.params or []):
@@ -26351,9 +26250,7 @@ def gen_module_impl(self, stmts: list):
                 }
                 self.func_param_types[f"{base}_start"] = param_ctypes
                 self._generator_cpp_units.append(cpp_text)
-                _ac_ids_done.add(id(_inner))
-    for _ac_done in _ac_ids_done:
-        _async_fns.pop(_ac_done, None)
+                _async_fns.pop(id(_inner), None)
 
     _gen_only_names: list = []
     for _gm_id, _gm_fn in sorted(_generator_fns.items(), key=lambda _x: (_as_str(getattr(_x[1], 'name', '')), _x[0])):
@@ -26835,8 +26732,6 @@ def gen_module_impl(self, stmts: list):
                     # pointer field the 12278/12292 rule gives every other
                     # kind, so they are deliberately left unset here.
                     self._global_c_decl_types[_gname] = 'int64_t'
-            _phase17_note_factory_callable_global(
-                self, _gname, _value, _phase17_stmts)
         elif isinstance(_value, LambdaExpr):
             # `e = lambda: False` at module scope. The lambda's own C return
             # type is `join_all([_quick_type(body)])` -- exactly what
