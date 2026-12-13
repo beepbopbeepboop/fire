@@ -625,6 +625,66 @@ def _home_generator_context(gen) -> dict:
                 module_alias_names=getattr(gen, '_module_alias_names', None))
 
 
+def _seed_field_elems_from_appends(gen, struct_name) -> None:
+    """Seed `gen._field_elem_types[struct_name]` from `self.<field>.append(x)`
+    sites in the struct's own methods, for fields whose element type no
+    earlier pass recorded (annotation seeding and emit-time `_lower_list_method`
+    seeding both run too late or not at all for the yield-kind scan):
+    `TarFile.__iter__` does `yield from self.members` beside
+    `yield tarinfo`, and the scan refused the generator because the
+    delegate side had no element type while the yield side resolved
+    `TarInfo *` (tarfile closure part14). Only a single
+    agreeing non-word element type across every append site seeds;
+    ambiguous or word-typed fields keep the existing fallbacks."""
+    if not struct_name:
+        return
+    sdef = (getattr(gen, '_struct_def_nodes', None) or {}).get(struct_name)
+    if sdef is None:
+        return
+    seeded = gen._field_elem_types.setdefault(struct_name, {})
+    by_field = {}
+    _self_fields = gen.struct_field_types.get(struct_name)
+    _known_structs = frozenset(gen.struct_field_types.keys())
+    for _m in sdef.methods:
+        # Per-method assignment-tracked known map (the same overlay the
+        # yield-kind scan builds): `tarinfo = self.tarinfo.fromtarfile(..)`
+        # types the later `self.members.append(tarinfo)` argument.
+        _known: dict = {}
+        for _n in gimple_exprtypes._walk_own_body(_m.body):
+            if (isinstance(_n, gimple_ctypes.AssignStmt)
+                    and isinstance(_n.target, gimple_ctypes.IdentExpr)):
+                _vt = gimple_exprtypes._infer_simple_expr_ctype(
+                    _n.value, _known, _self_fields, gen._async_api, None,
+                    _known_structs, None, gen.func_return_types,
+                    self_struct_ctype=f"{struct_name} *")
+                if _vt is not None:
+                    _known[_n.target.name] = _vt
+                continue
+            if not (isinstance(_n, gimple_ctypes.CallExpr)
+                    and isinstance(_n.func, gimple_ctypes.MemberExpr)
+                    and _n.func.member == 'append'
+                    and isinstance(_n.func.obj, gimple_ctypes.MemberExpr)
+                    and isinstance(_n.func.obj.obj, gimple_ctypes.IdentExpr)
+                    and _n.func.obj.obj.name == 'self'
+                    and len(_n.args or []) == 1):
+                continue
+            _fld = gimple_ctypes._as_str(_n.func.obj.member)
+            if _fld in seeded:
+                continue
+            _at = gimple_exprtypes._infer_simple_expr_ctype(
+                _n.args[0], _known, _self_fields, gen._async_api, None,
+                _known_structs, None, gen.func_return_types,
+                self_struct_ctype=f"{struct_name} *")
+            if _at is not None:
+                by_field.setdefault(_fld, []).append(_at)
+    for _fld, _ets in by_field.items():
+        _uniq = set(_ets)
+        if len(_uniq) == 1:
+            _et = next(iter(_uniq))
+            if _et and not gimple_ctypes.TypeLattice.is_word(_et):
+                seeded[_fld] = _et
+
+
 def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
                              struct_name: str | None = None,
                              extra_captures: list | None = None,
@@ -1437,6 +1497,7 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
                 _vt = gen._global_dict_val_types.get(_gname)
                 if _vt is not None:
                     _dict_val_types[f"cls.{_aname}"] = _vt
+        _seed_field_elems_from_appends(gen, struct_name)
         _field_elem_types = (gen._field_elem_types.get(struct_name, {})
                              if struct_name is not None else {})
         # A TUPLE-target `for a, b in <call to a compiled generator>:`

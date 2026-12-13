@@ -2,6 +2,66 @@ SPLIT: CODEGEN_python_stdlib_closure_compilation-part1, the part 2 guarded `exce
 
 # CODEGEN: no Python stdlib module is compiled into a linked binary
 
+**Status 2026-12-13: open — partial fix landed (`tarfile` compiles
+standalone; the bytes-join / mixed-container / yield-delegate typing
+gates below).** What landed, gate by gate on tarfile reproducers:
+
+- **Presence-set crash** (`cpp_core._cps_assign_stmt`): the `self.field`
+  store built `[_cpp_assign_line(...)] + (f" {_pset}" ...)` — list + str,
+  a hard `TypeError` escaping as a bare crash. Now `_ln.note` like the
+  aug-assign twin.
+- **Bytes-join typing**: `_quick_type` and `_infer_simple_expr_ctype`
+  answered a bytes-receiver `join` as word/`char *`; both now answer
+  `MojoBytes *`, so a list local rebound to `b"".join(t)` enters
+  `mixed_container_locals` as the box it is instead of refusing
+  `MojoBytes * -> MojoList *` at the store (`_Stream._read` shape).
+- **Slice-of-mixed-local typing**: `_quick_type`'s slice arms (`SliceExpr`
+  and slice-indexed `SubscriptExpr`) answer the box word for a name
+  bound to two container kinds (inline scan, reentrancy-guarded) —
+  the priming container type declared the slice result wrongly;
+  `_infer_return_type_with_locals` now also installs `_cur_func_body`
+  for its window so the scan sees this function's bindings.
+- **Yield-delegate typing**: `yield from self.<field>` with no recorded
+  element type contributed a guessed `char *`; it now contributes the
+  word, struct-pointer yields join it into the tagged-word promise,
+  and field element types seed from `self.<field>.append(x)` sites at
+  the generator-unit scan (assignment-tracked), with struct-pointer
+  element types returned verbatim instead of collapsed to `int64_t`
+  (`_yield_from_delegate_ctype` threads `known_structs`).
+
+Verified: `test_codegen_mixed_kind_local.py` 10/10 (new pin:
+list-rebound-to-bytes-join-then-sliced, oracle vs CPython);
+mixed-yield-kind subset of `test_gimple_generator_runner.py` PASS;
+**cold `compile_stdlib.py -j8`: FAILED 0 (0 expected, 0 unexpected)**,
+610 modules; `tools/suite.py stdlib` PASS.
+
+Standalone re-survey (per-module `do_imports=False`): `tarfile` now
+OK; previously-clean set unchanged (`http.client`,
+`multiprocessing.shared_memory`, `random`, `argparse`, `re`, `enum`,
+`runpy`, `getopt`, `quopri`, `shutil`, `gettext`, `pydoc`, `bisect`,
+`operator`). Correction: `statistics` was listed clean in the
+2026-12-12 survey but refuses at baseline 3f25927fe too (nested
+generator `count_positive` capturing enclosing locals — capture-model
+gate, pre-existing, not a regression this round).
+
+Still refused standalone, each a named family for a later round:
+`email.message` (`_find_body`: yielded locals `part`/`preferencelist`
+whose call sites disagree on one static type — the polymorphic
+parameter typing gate), `email.headerregistry` (3-argument `type()`
+with non-literal bases/namespace — runtime class creation),
+`email._header_value_parser` (polymorphic struct parameter
+`tokenlist`), `pdb` (unresolved `Pdb(...)` callee + generator in
+coroutine bodies), `unittest.mock` (unresolved `next(...)`/`_Call(...)`
+callees, sync `with` in async body), `asyncio.base_events` (many async
+shapes: returned-type consistency, bare returns, callee param
+binding, awaits of uncompiled callees). Also measured this round and
+left refused rather than miscompiled: `yield from self.<field>`
+beside a struct-pointer yield compiles (tagged-word join) but its
+consumer loop reads wrong values (`yield_from_field_beside_struct_yield`
+shape: compiled total 0 vs CPython 6) — the delegate emission under a
+struct-join promise is the remaining runtime defect in that shape;
+the survey-compile verdict above does not cover it.
+
 **Status 2026-12-12 (second entry): open — partial fix landed (two more
 `tagged_mixed_name` producer shapes: a default-`None` parameter read through
 a copy/`iter()`, and a word-needing ternary); the umbrella closure project

@@ -228,6 +228,22 @@ def main():
     f(b'de')
 main()
 """,
+    # The Lib/tarfile.py _Stream._read shape (stdlib closure, part14):
+    # `t` starts as a list of byte chunks and is rebound to the joined
+    # bytes; slicing it after the rebind reads back bytes. The join's
+    # result type was unanswerable (int64_t fallback) so the name never
+    # entered mixed_container_locals and the store refused
+    # MojoBytes * -> MojoList *.
+    'list_rebound_to_bytes_join_then_sliced': """\
+def f(buf):
+    t = [buf]
+    t.append(buf)
+    t = b"".join(t)
+    return t[:2]
+def main():
+    print(f(b"ab"))
+main()
+""",
 }
 
 
