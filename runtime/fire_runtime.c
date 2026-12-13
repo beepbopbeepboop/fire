@@ -3384,15 +3384,6 @@ int64_t mojo_box_none(void)
     return none_word;
 }
 
-/* A container pointer word headed for a box-holding local (`box_word_value`'s
- * container arm). A callee returning `dict | None` as its container type
- * spells None as NULL; the local answers `is None` by the BOX's kind
- * (`mojo_word_is_none`), for which the bare word 0 is not None. */
-int64_t mojo_box_none_if_null(int64_t v)
-{
-    return v ? v : mojo_box_none();
-}
-
 /* Append a TAGGED word (see mojo_box_from_bool / mojo_box_from_double) to a list
  * under the kind it carries, so the list's per-slot kinds render it right: a
  * float box appends a double, a bool box a bool, a str box or a live heap
@@ -7578,15 +7569,6 @@ int mojo_cstr_cmp(char *a, char *b)
  * so the word side is always last and each operand order calls this once. */
 int mojo_cstr_cmp_word(char *s, int64_t w)
 {
-    /* A BOX (the tagged word a None/mixed-kind local holds) arrives here raw
-     * from the sites whose static slot type is that word: its PAYLOAD is the
-     * value being compared. A str box's payload is the char*, an int box's is
-     * the byte code, and a None box's is 0, which the byte-code guard below
-     * already answers "not equal". Without this the box ADDRESS was read as
-     * the string, so `c == in_str` never matched after `in_str = c` stored the
-     * box, `fire_compiler.py`'s `_split_on_separators` never left its quoted
-     * state, and the `;` inside a single-quoted string was not split. */
-    if (w && mojo_is_boxed(w)) w = mojo_box_word(w);
     if ((intptr_t)s < 65536) return 1;      /* a NULL/None string: never equal */
     if (w > 0 && w < 256)
         return (s[0] == (char)w && s[1] == '\0') ? 0 : 1;

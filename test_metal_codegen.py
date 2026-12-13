@@ -39,7 +39,6 @@ import mojo.backend_gimple.device_glue as dglue
 import mojo.backend_gimple.emit_metal as eml
 import mojo.middle.metal_ops as mops
 import mojo.middle.offload as ofl
-from exec_budget import SWEEP_TIMEOUT_S, run_captured  # noqa: E402
 
 
 def parse(src: str):
@@ -588,7 +587,7 @@ def run_int_kernel_on_gpu(msl: str, fname: str, n: int = 256):
                             capture_output=True, text=True)
         if cc.returncode != 0:
             return 'compile_fail', cc.stderr[:400]
-        run = run_captured([exe],  text=True)
+        run = subprocess.run([exe], capture_output=True, text=True, timeout=300)
         out = run.stdout
         if 'NO_DEVICE' in out:
             return 'no_device', out
@@ -621,7 +620,7 @@ def run_on_gpu(msl: str, fname: str, n: int = 4096):
                             capture_output=True, text=True)
         if cc.returncode != 0:
             return 'compile_fail', cc.stderr[:400]
-        run = run_captured([exe],  text=True)
+        run = subprocess.run([exe], capture_output=True, text=True, timeout=300)
         out = run.stdout
         if 'NO_DEVICE' in out:
             return 'no_device', out
@@ -955,7 +954,7 @@ class TestSidecarDispatchesOnRealGpu(unittest.TestCase):
                  '-lm'], capture_output=True, text=True)
             if link_r.returncode != 0:
                 self.fail(f'link failed:\n{link_r.stderr[:2000]}')
-            run = run_captured([exe],  text=True)
+            run = subprocess.run([exe], capture_output=True, text=True, timeout=300)
             out = run.stdout
             if 'NO_DEVICE' in out:
                 self.skipTest('no Metal device on this machine')
@@ -1013,7 +1012,7 @@ def main():
                 f.write(self.PROG)
             r = subprocess.run(
                 [sys.executable, os.path.join(HERE, 'fire.py'), '--jit', path],
-                capture_output=True, text=True, timeout=SWEEP_TIMEOUT_S, cwd=HERE)
+                capture_output=True, text=True, timeout=900, cwd=HERE)
             out = r.stdout.strip().splitlines()
             if r.returncode != 0:
                 self.skipTest(f'no JIT build here: {r.stderr[-400:]}')
@@ -1790,7 +1789,7 @@ def run_saxpy_on_gpu(msl: str, fname: str):
                             capture_output=True, text=True)
         if cc.returncode != 0:
             return 'compile_fail', cc.stderr[:400]
-        run = run_captured([exe],  text=True)
+        run = subprocess.run([exe], capture_output=True, text=True, timeout=300)
         out = run.stdout
         if 'NO_DEVICE' in out:
             return 'no_device', out
@@ -1911,7 +1910,7 @@ class TestNoGpuOnRealGpu(unittest.TestCase):
             r = subprocess.run(
                 [sys.executable, os.path.join(HERE, 'fire.py')] + extra +
                 ['--jit', path],
-                capture_output=True, text=True, timeout=SWEEP_TIMEOUT_S, cwd=HERE)
+                capture_output=True, text=True, timeout=900, cwd=HERE)
             return r.stdout.strip().splitlines(), r.stderr
 
     def test_marked_kernel_still_dispatches_with_no_gpu(self):
@@ -2102,7 +2101,7 @@ class TestFusedLoopIsCompleteAndCorrect(unittest.TestCase):
             e.update(env or {})
             r = subprocess.run(
                 [sys.executable, os.path.join(HERE, 'fire.py'), '--jit', path],
-                capture_output=True, text=True, timeout=SWEEP_TIMEOUT_S, env=e)
+                capture_output=True, text=True, timeout=900, env=e)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             return r.stdout
 
@@ -2223,7 +2222,7 @@ class TestAutoOffloadRunsOnGpu(unittest.TestCase):
             r = subprocess.run(
                 [sys.executable, os.path.join(HERE, 'fire.py')] + extra +
                 ['--jit', path],
-                capture_output=True, text=True, timeout=SWEEP_TIMEOUT_S, cwd=HERE)
+                capture_output=True, text=True, timeout=900, cwd=HERE)
             return r.stdout.strip().splitlines(), r.stderr
 
     def test_a_loop_below_the_floor_stays_on_the_cpu(self):
@@ -2246,7 +2245,7 @@ class TestAutoOffloadRunsOnGpu(unittest.TestCase):
                 f.write(small)
             r = subprocess.run(
                 [sys.executable, os.path.join(HERE, 'fire.py'), '--jit', path],
-                capture_output=True, text=True, timeout=SWEEP_TIMEOUT_S, cwd=HERE)
+                capture_output=True, text=True, timeout=900, cwd=HERE)
         out = r.stdout.strip().splitlines()
         if not out:
             self.skipTest(f'no JIT build here: {r.stderr[-400:]}')

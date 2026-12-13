@@ -4129,33 +4129,6 @@ def _each_binding(body: list, include_defs: bool = False) -> list:
     return out
 
 
-def annotated_local_names(body: list) -> set:
-    """The names declared with a TYPE ANNOTATION in `body`, as a fresh set.
-
-    An annotation is a DELIBERATE single C type, so it outranks every
-    body-derived mixed-kind verdict: the declaration pass reads it as the
-    local's type (`_infer_local_var_types_core`'s VarDecl arm) and the mixed
-    scans must not turn such a name into the box. ONE walker for that
-    question, because the declaration and the scans deciding it separately is
-    how a name could be declared for its annotation and boxed by the body, or
-    the reverse — `_scalar_mixed_prescan` and the None-box declaration rule in
-    `resolve_shared` both ask here.
-
-    # The `VarDecl` half (`var x: T = ...`) is the one the scans have always
-    # read. A body-level annotated assignment arrives as an ANNOTATED
-    # `AssignStmt` (`x: T = v` is desugared, not a VarDecl), and it is
-    # deliberately NOT included: the scans' `annotated` set has never carried
-    # it, and widening it here would change which names `mixed_scalar_locals` /
-    # `mixed_value_locals` box — a separate decision from this walker's
-    # spelling."""
-    out: set = set()
-    for s in _each_binding(body):
-        if isinstance(s, gimple_ctypes.VarDecl):
-            if (getattr(s, 'type_ann', None) is not None
-                    and isinstance(getattr(s, 'name', None), str)):
-                out.add(_as_str(s.name))
-    return out
-
 
 def _prebound_local_ctypes(gen, body: list) -> dict:
     """`{local name: ctype}` for every local in `body` whose FIRST binding

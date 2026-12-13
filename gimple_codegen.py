@@ -3933,11 +3933,6 @@ class GimpleGen:
         # `_nid(body)` of every function body whose return type was widened to the tagged word
         # (infra_infer records, emit_stmts and module_gen read).
         self._mixed_return_bodies: set = set()
-        # `_nid(body)` -> the names of that body that the local-type DECLARATION
-        # pass forced to the `int64_t` box because they hold `None` beside a
-        # binding it cannot prove is a pointer (`resolve_shared._infer_local_var_types_core`
-        # records, `emit_infra.mixed_value_locals` reads; the two halves of one decision).
-        self._none_box_bodies: dict = {}
         # Names (`f`, `Struct_method`) whose returns mix UNRELATED struct pointers
         # (`funcs_shared.returns_struct_union`): a call result is a RAW struct
         # pointer in a word, marked `_word_mark_struct_union`.
@@ -5655,7 +5650,7 @@ class GimpleGen:
     def _pack_vararg_trailing_params(self, fname, fname_raw, arg_pairs, kwarg_dict: dict, call_has_spread: bool = False, call_node=None):
         return ggc._pack_vararg_trailing_params(self, fname, fname_raw, arg_pairs, kwarg_dict, call_has_spread, call_node=call_node)
 
-    def _expand_sole_spread_into_fixed_slots(self, node: CallExpr, fname, fname_raw, arg_pairs, expected_params, arg_kinds: list):
+    def _expand_sole_spread_into_fixed_slots(self, node: CallExpr, fname, fname_raw, arg_pairs, expected_params, arg_kinds):
         return ggc._expand_sole_spread_into_fixed_slots(self, node, fname, fname_raw, arg_pairs, expected_params, arg_kinds)
 
     def _lower_named_call(self, fname_raw: str, node: CallExpr) -> tuple[str, str]:
@@ -6864,9 +6859,9 @@ class GimpleGen:
     # yet and the call becomes a weak "unavailable in compiled mode" stub in the
     # self-hosted closure (`bootstrap-stage1-transitive` rejects that). A
     # GimpleGen method is registered with the class, before any body is lowered.
-    def _open_block_scope(self) -> list:
+    def _open_block_scope(self):
         return ginf._open_block_scope(self)
-    def _close_block_scope(self, scope: list):
+    def _close_block_scope(self, scope):
         return ginf._close_block_scope(self, scope)
     def _boxed_capture_applies(self, name: str) -> bool:
         return ggc._boxed_capture_applies(self, name)

@@ -31,8 +31,6 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-from exec_budget import COMPILE_TIMEOUT_S, run_captured  # noqa: E402
-RUN_INTERP_CPU_S = 20  # `fire.py run` interpreter child: ~100x its measured ~0.2 s CPU (exec_budget precedent)
 FIRE_PY = os.path.join(HERE, 'fire.py')
 
 SOURCE = '''\
@@ -109,7 +107,7 @@ EXPECTED = "\n".join([
 
 def _run(argv, **kw):
     return subprocess.run(argv, capture_output=True, text=True, cwd=HERE,
-                          timeout=COMPILE_TIMEOUT_S, **kw)
+                          timeout=600, **kw)
 
 
 def main() -> int:
@@ -126,7 +124,7 @@ def main() -> int:
             print(build.stderr[-3000:])
             return 1
 
-        run = run_captured([exe],  text=True)
+        run = subprocess.run([exe], capture_output=True, text=True, timeout=120)
         if run.returncode != 0:
             print(f"FAIL: compiled program exited {run.returncode}")
             print(run.stdout[-3000:])
@@ -134,10 +132,8 @@ def main() -> int:
             return 1
         got = run.stdout
 
-        # The interpreter is the other engine, on the same text. A run, so
-        # CPU-bounded rather than through the build helper's compile wall.
-        interp = run_captured([sys.executable, FIRE_PY, 'run', src],
-                              cwd=HERE, text=True, cpu_s=RUN_INTERP_CPU_S)
+        # The interpreter is the other engine, on the same text.
+        interp = _run([sys.executable, FIRE_PY, 'run', src])
         if interp.returncode != 0:
             print(f"FAIL: fire.py run exited {interp.returncode}")
             print(interp.stdout[-3000:])

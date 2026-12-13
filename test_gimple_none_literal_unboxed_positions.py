@@ -35,7 +35,6 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-from exec_budget import COMPILE_TIMEOUT_S, run_captured  # noqa: E402
 SCRATCH = os.path.join(HERE, '.tmp')
 os.makedirs(SCRATCH, exist_ok=True)
 
@@ -211,7 +210,8 @@ def main() -> int:
         with open(src, 'w') as fh:
             fh.write(PROGRAM)
 
-        ref = run_captured([sys.executable, '-I', src],  text=True)
+        ref = subprocess.run([sys.executable, '-I', src], capture_output=True, text=True,
+                             timeout=120)
         if ref.returncode != 0:
             print(f'FAIL  test_gimple_none_literal_unboxed_positions  CPython exit '
                   f'{ref.returncode}: {ref.stderr[:500]}')
@@ -222,13 +222,13 @@ def main() -> int:
             [sys.executable, os.path.join(HERE, 'tools', 'memslot.py'), '--gb', '8',
              '--label', 'none-literal-positions-build', '--',
              sys.executable, os.path.join(HERE, 'fire.py'), 'build', '-o', exe, src],
-            capture_output=True, text=True, cwd=HERE, timeout=COMPILE_TIMEOUT_S)
+            capture_output=True, text=True, cwd=HERE, timeout=600)
         if build.returncode != 0 or any('error:' in ln for ln in (build.stdout + build.stderr).splitlines()):
             print(f'FAIL  test_gimple_none_literal_unboxed_positions  build exit '
                   f'{build.returncode}: {(build.stdout + build.stderr)[:500]!r}')
             return 1
 
-        got = run_captured([exe],  text=True)
+        got = subprocess.run([exe], capture_output=True, text=True, timeout=60)
         if got.returncode != 0:
             print(f'FAIL  test_gimple_none_literal_unboxed_positions  binary exit '
                   f'{got.returncode}: {(got.stdout + got.stderr)[:500]!r}')
