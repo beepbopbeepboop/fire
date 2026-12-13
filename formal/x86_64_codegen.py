@@ -1246,7 +1246,20 @@ class X86_64Codegen:
             self.asm.emit(encode_call_rel32(0))
             self.asm.emit_label_rel32(first_func_name, here_offset=-4)
             self.asm.emit(encode_pop_r64(Reg.RBP))
-            self.asm.emit(encode_ret())
+            if self._target_fmt == "elf":
+                # The ELF entry is entered the way `_start` is: `argc` is at
+                # `[rsp]` and there is no caller to return to, so the `ret`
+                # below pops `argc` as a return address and faults on Linux
+                # whatever `main` returned. The exit status is delivered by
+                # calling the C library's `exit` with the entry's RAX in RDI.
+                # After `pop rbp` RSP is 16-byte aligned again (the entry's
+                # `push rbp` is undone and `main`'s return pops its own frame),
+                # which is what the SysV `call` needs. Mach-O keeps the `ret`:
+                # dyld's start calls `exit` with `main`'s result itself, and its
+                # bytes are unchanged by this branch.
+                self._emit_call_exit(0, computed=True)
+            else:
+                self.asm.emit(encode_ret())
 
         # Emit functions with ellipsis/pass-only bodies first to catch
         # ellipsis refusals before returnless-call checks in other functions
