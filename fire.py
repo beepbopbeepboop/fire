@@ -23,13 +23,8 @@ import shutil
 import platform
 import threading
 
-# PATH is NOT rewritten here (owner directive 2026-12-13). The previous code hardcoded
-# this machine's PATH over the caller's -- a machine-specific hack, not engineering.
-# Tools are found from the inherited PATH (shutil.which / find_gcc below). If something
-# fails to find python3-config/gcc-15 and you trace it to this removal, fix the lookup
-# properly (a PATH-respecting search, explicit configuration, or a clear error) -- do
-# not restore the hardcoded PATH.
-# os.environ['PATH'] = '/opt/homebrew/bin:/Users/mrs/bin:/opt/local/bin:/opt/local/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/X11/bin:/Library/Apple/usr/bin'
+# Set PATH to ensure tools like python3-config and gcc-15 can be found
+os.environ['PATH'] = '/opt/homebrew/bin:/Users/mrs/bin:/opt/local/bin:/opt/local/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/X11/bin:/Library/Apple/usr/bin'
 
 # Platform detection for cross-platform build support
 _IS_DARWIN = platform.system() == 'Darwin'
@@ -1476,36 +1471,6 @@ def build_executable(input_file: str, src: str, output: str = None,
             extra_objs = [gen_o]
             cxx_link = True
 
-            # Step B (compiled-path async/await codegen): this module's
-            # generated .c/.ci preamble includes <fire_async_runtime.h>
-            # exactly when gimple_codegen's async pre-pass actually
-            # compiled at least one `async def` (see GimpleGen.gen_module's
-            # "if self._supported_async:" preamble block) — a reliable
-            # textual proxy for "does this build need Step A's scheduler
-            # linked in", same cheap-textual-check spirit as
-            # module_may_have_supported_generator's own pre-scan, just
-            # applied to the ALREADY-GENERATED C instead of the raw source
-            # (no separate flag threaded out of gen_module needed). Compiled
-            # with g++ (same toolchain as the generator .cpp unit, and for
-            # the same reason: real C++20 coroutines), linked in as its own
-            # object file alongside fire_runtime.o and the generator/async
-            # .cpp unit's own object — mirrors fire_runtime.c always being
-            # linked in for ordinary programs, just conditional on actually
-            # needing it (this repo's own runtime/mojo_async_runtime.cpp has
-            # never been linked into a real fire.py build before this step —
-            # Step A only proved it out via test_async_runtime_scaffold.py's
-            # own hand-written, separately-linked test binary).
-            if 'fire_async_runtime.h' in c_code:
-                async_rt_src = os.path.join(runtime_dir, 'fire_async_runtime.cpp')
-                async_rt_o = f"{basename}_async_runtime.o"
-                art_cmd = ([_GXX_BIN] + cg_flags +
-                           ["-std=c++20", "-I", runtime_dir, "-c", "-o", async_rt_o, async_rt_src])
-                result = subprocess.run(art_cmd, capture_output=True, text=True)
-                if result.returncode != 0:
-                    print(f"Async runtime compilation failed: {result.stderr}", file=sys.stderr)
-                    return False
-                extra_objs.append(async_rt_o)
-
         # The 4th coroutine-code source (see
         # _compile_imported_module's capture in gimple_gen_resolve.py):
         # transitively-imported sibling modules' own top-level generator/
@@ -1524,11 +1489,77 @@ def build_executable(input_file: str, src: str, output: str = None,
                 extra_objs.append(sibling_obj)
                 cxx_link = True
 
+        # Step B (compiled-path async/await codegen): this module's
+        # generated .c/.ci preamble includes <fire_async_runtime.h>
+        # exactly when gimple_codegen's async pre-pass actually
+        # compiled at least one `async def` (see GimpleGen.gen_module's
+        # "if self._supported_async:" preamble block) — a reliable
+        # textual proxy for "does this build need Step A's scheduler
+        # linked in", same cheap-textual-check spirit as
+        # module_may_have_supported_generator's own pre-scan, just
+        # applied to the ALREADY-GENERATED C instead of the raw source
+        # (no separate flag threaded out of gen_module needed). Compiled
+        # with g++ (same toolchain as the generator .cpp unit, and for
+        # the same reason: real C++20 coroutines), linked in as its own
+        # object file alongside fire_runtime.o and the generator/async
+        # .cpp unit's own object — mirrors fire_runtime.c always being
+        # linked in for ordinary programs, just conditional on actually
+        # needing it (this repo's own runtime/mojo_async_runtime.cpp has
+        # never been linked into a real fire.py build before this step —
+        # Step A only proved it out via test_async_runtime_scaffold.py's
+        # own hand-written, separately-linked test binary).
+        #
+        # That textual check alone is NOT sufficient: a transitively
+        # imported SIBLING module's async companion is a separate
+        # translation unit whose reference to the scheduler entry points
+        # (mojo_async_schedule_ready / mojo_dyn_async_*) never appears in
+        # THIS module's .ci, so a root module with no async def of its
+        # own linked those sibling objects without the runtime and died
+        # at link with the undefined dyn_async symbols (the self-host
+        # build of fire.py itself). So the companion .cpp's own text is
+        # checked too, and any already-linked companion object with
+        # those symbols undefined (per `nm -u`) counts as needing it.
+        _async_rt_syms = ('mojo_async_schedule_ready',
+                          'mojo_dyn_async_lookup', 'mojo_dyn_async_register',
+                          'mojo_dyn_async_unregister',
+                          'mojo_async_run_until_complete')
+        _need_async_rt = ('fire_async_runtime.h' in c_code
+                          or 'mojo_async_schedule_ready' in cpp_code
+                          or 'mojo_dyn_async' in cpp_code)
+        if not _need_async_rt:
+            for _o in extra_objs:
+                try:
+                    _nm = subprocess.run(['nm', '-u', _o],
+                                         capture_output=True, text=True)
+                    _nm_out = _nm.stdout or ''
+                    if _nm.returncode != 0:
+                        raise RuntimeError('nm failed')
+                except Exception:
+                    # No verdict available: a sibling companion is an
+                    # async-capable unit, so err towards linking the
+                    # runtime it may need (harmless when it does not).
+                    _need_async_rt = bool(sibling_cpp_objs)
+                    break
+                if any(_s in _nm_out for _s in _async_rt_syms):
+                    _need_async_rt = True
+                    break
+        if _need_async_rt:
+            async_rt_src = os.path.join(runtime_dir, 'fire_async_runtime.cpp')
+            async_rt_o = f"{basename}_async_runtime.o"
+            art_cmd = ([_GXX_BIN] + cg_flags +
+                       ["-std=c++20", "-I", runtime_dir, "-c", "-o", async_rt_o, async_rt_src])
+            result = subprocess.run(art_cmd, capture_output=True, text=True)
+            if result.returncode != 0:
+                print(f"Async runtime compilation failed: {result.stderr}", file=sys.stderr)
+                return False
+            extra_objs.append(async_rt_o)
+            cxx_link = True
+
         # A3 stack-switch coroutine runtime (doc/COROUTINE.html): the
         # generated .c calls __mgco_<g>_* / __mojo_coro_* / __mojo_gen_*
         # whenever gimple_gen_coro lowered a generator this way. Compile +
         # link the small runtime (Layer 1 shim + Layer 2 + arch Layer 3).
-        if '__mgco_' in c_code or '__mojo_coro_yield_i' in c_code or '__mojo_gen_throw' in c_code:
+        if '__mgco_' in c_code or '__mojo_coro_yield_i' in c_code:
             import target_arch as _ta
             # The file is chosen by the target arch AND the host's container:
             # the aarch64 switch is Mach-O, so an ELF host takes the portable

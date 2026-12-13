@@ -1,14 +1,14 @@
 {
   "bigbody_proof": {
-    "error": null,
+    "error": "/var/folders/bt/pjzl0n_w8xn64y008k907xch0000gs/T/measure-bigbody_proof-e3n6w510/bigbody_proof.lean:13974:94: error: The prover found a potentially spurious counterexample:",
     "lean_version": "Lean (version 4.32.2, arm64-apple-darwin24.6.0, commit f3b06c705e6c85f5314019d5d3baab0fec5b580c, Release)",
     "mem_limit_mb": 8192,
-    "peak_rss_mb": 6246,
-    "ran_at": "2026-12-13T16:51:13+00:00",
-    "returncode": 0,
+    "peak_rss_mb": 6554,
+    "ran_at": "2026-12-13T03:57:23+00:00",
+    "returncode": 1,
     "stem": "bigbody_proof",
-    "text_sha256": "a09ba53a25105ea3ea53add92272f24bb40dbb11db5f7ad7cd1f3b109af0070f",
-    "wall_s": 3086.2
+    "text_sha256": "c3fad5d160cacb87bfd3188537bf6222a7828f2751b61a797822fe2989ae0e87",
+    "wall_s": 567.54
   },
   "list_literal_index": {
     "error": "/Users/mrs/net/chatgpt/claude/work-10049/.tmp/measure-list_literal_index-d9dd759s/list_literal_index.lean:5102:4: error: (deterministic) timeout at `\u00abtactic execution\u00bb`, maximum number of heartbeats (20000000) has been reached",

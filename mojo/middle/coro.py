@@ -1102,17 +1102,9 @@ def _static_env(fn: N.FunctionDef, struct_def=None) -> dict:
                 k = _ann_kind(getattr(f, 'type_ann', None))
                 if k is not None:
                     env[f'self.{f.name}'] = k
-        # An explicit loop + flag, not `next(<genexp>, None)`: the compiled
-        # compiler raised `'init'` while compiling this module (mojoc88), and
-        # a word-0 None never satisfies `is not None` anyway.
-        init = None
-        _have_init: bool = False
-        for _m in getattr(struct_def, 'methods', []):
-            if isinstance(_m, N.FunctionDef) and _m.name == '__init__':
-                init = _m
-                _have_init = True
-                break
-        if _have_init:
+        init = next((m for m in getattr(struct_def, 'methods', [])
+                     if isinstance(m, N.FunctionDef) and m.name == '__init__'), None)
+        if init is not None:
             # Plain unpack loop, NOT `{p: a for p, a in init.params}` —
             # same comprehension-target-unpack trap as elsewhere in this
             # file.
@@ -2303,16 +2295,7 @@ def _specialize_mixed_generator_callers(stmts: list) -> list:
                 nf.name = clone_name
                 c.func = nf
                 _walk_ast_invalidate(c)
-            # An explicit loop, not `next(<genexp>)`: the compiled compiler
-            # raised `'pos'` here (the desugared generator's result slot) while
-            # compiling mojo.middle.coro itself (mojoc87).
-            pos: int = -1
-            for _ti in range(len(trial)):
-                if trial[_ti] is fd:
-                    pos = _ti
-                    break
-            if pos < 0:
-                raise StopIteration
+            pos = next(i for i, s in enumerate(trial) if s is fd)
             trial.insert(pos + 1, clone)
             _walk_ast_invalidate(trial)
             added.append(clone)
@@ -3859,35 +3842,6 @@ _CALLSITE_PARAM_CONTAINERS: dict[str, dict[str, str]] = {}
 # and single-threaded rationale as _PARAM_NAMES.
 _TASK_VARS: set = set()
 
-# Local/param names bound to a CALLABLE VALUE in the async def currently
-# being lowered -- parameters (the shim's `_run_word(w)` shape), locals
-# aliased from one (`f = w`), and locals bound from a bare async-def name
-# (`w = mul`). Set by _lower_one_async(_gen) beside _TASK_VARS, same
-# lifetime and rationale. `_await_drive_stmts`/`_async_for_drive_stmts`
-# consult it to tell a fresh `await f(args)` on a DEFINED async def
-# (construct via f's own `{base}_start`) from `await w(args)` on a
-# callable word, whose only correct construction is the ordinary call
-# through the word -- the emitter's fnptr/dyn dispatch
-# (`mojo_fnptr_call_N` / `mojo_dyn_call`, the same runtime dispatch
-# `_cpp_dyn_call_expr` packs for on the cpp backend). Building
-# `{base}_start` for a word manufactured a weak stub
-# (`__mgco_<module>_<param>_start: unavailable in compiled mode`) and
-# drove a no-op: the one stub left in the stage-1 closure dump
-# (`__mgco_contextlib_w_start`). Scope-blind like `_TASK_VARS`: evidence
-# is collected over the whole function tree (nested defs included) by
-# name, which is the same approximation `_scan_task_vars` already makes.
-_CALLABLE_WORD_VARS: set = set()
-
-# Parameter annotations that cannot hold a callable value, so a param
-# carrying one is never callable-word evidence. Unannotated params (the
-# shim shape, and every probe shape) are evidence; a struct-typed param
-# is excluded via `_STRUCT_NAMES` at scan time.
-_NONCALLABLE_PARAM_ANNS = frozenset((
-    'Int', 'Int8', 'Int16', 'Int32', 'Int64', 'Int128',
-    'UInt', 'UInt8', 'UInt16', 'UInt32', 'UInt64', 'UInt128',
-    'Bool', 'Float16', 'Float32', 'Float64', 'str', 'String',
-))
-
 # The result kind of the async unit `_rewrite_async_stmts` is lowering right
 # now (a one-cell box, like `_CVAR`'s single-threaded per-unit state; set by
 # `_lower_one_async` before its rewrite). It picks the setter each `return`
@@ -4211,70 +4165,6 @@ def _scan_task_vars(fn: N.FunctionDef) -> set:
             if name:
                 tv.add(name)
     return tv
-
-
-def _scan_callable_word_vars(fn: N.FunctionDef) -> set:
-    """Names in `fn`'s tree bound to a callable VALUE -- the evidence
-    `_await_drive_stmts` needs to leave a fresh `await w(args)` as an
-    ordinary call through the word instead of building a nonexistent
-    `{base}_start` for it.
-
-    Three provenances, matching the cpp backend's dynamic-word gate
-    (`_cpp_callee_is_dynamic_word`'s param/word-local proofs) as far as
-    this middle tier can prove them statically:
-
-      * a parameter of `fn` or of any nested def in its tree (the
-        `async def _run_word(w)` shim shape -- a word the CALLER filled
-        with a compiled async function's `_start` pointer or a closure
-        word), excluding `self`/`cls` and params annotated with a
-        scalar or struct type, which cannot hold a callable;
-      * a local bound from such a name (`f = w`), transitively;
-      * a local bound from a bare async-def name (`w = mul`, a nested
-        `async def`'s name included -- its value materializes as the
-        hoisted unit's `_start` word).
-
-    A name bound from anything else (a literal, a call result, an
-    arithmetic expression) is deliberately NOT evidence: `n = 1;
-    await n(2)` then keeps the defined-callee construction (and, on
-    the cpp backend, its honest whole-module refusal) instead of a
-    dynamic call through an integer. Pinned by
-    `test_await_callable_param_gimple.py`."""
-    cv = set()
-    async_sources = set(_ASYNC_FN_NAMES)
-    for node in _walk(fn):
-        if not isinstance(node, N.FunctionDef):
-            continue
-        if getattr(node, 'is_async', False):
-            async_sources.add(_cm_as_str(node.name))
-        for pn, pa in (getattr(node, 'params', None) or []):
-            pname = _cm_as_str(pn).lstrip('*')
-            if not pname or pname in ('self', 'cls'):
-                continue
-            if pa is not None:
-                pann = _cm_as_str(pa)
-                if pann in _NONCALLABLE_PARAM_ANNS or pann in _STRUCT_NAMES:
-                    continue
-            cv.add(pname)
-    binds = []
-    for s in _walk(fn):
-        if not isinstance(s, (N.AssignStmt, N.VarDecl)):
-            continue
-        val = getattr(s, 'value', None)
-        if not isinstance(val, N.IdentExpr):
-            continue
-        tname = _cm_as_str(s.name) if isinstance(s, N.VarDecl) else (
-            _cm_as_str(s.target.name)
-            if isinstance(s.target, N.IdentExpr) else None)
-        if tname:
-            binds.append((tname, _cm_as_str(val.name)))
-    changed = True
-    while changed:
-        changed = False
-        for tname, src in binds:
-            if tname not in cv and (src in cv or src in async_sources):
-                cv.add(tname)
-                changed = True
-    return cv
 
 
 def _scan_handle_vars(fn: N.FunctionDef, coro_names: set) -> set:
@@ -5269,23 +5159,7 @@ def _await_drive_stmts(cvar: str, inner, forward=_forward_plain,
                                      [_c_ident(cvar), _c_ident(_hh.name)])))]
         return stmts, _c_ident(rv)
     name = _await_target_name(inner)
-    if name is not None and name in _CALLABLE_WORD_VARS:
-        # Fresh `await w(args)` through a callable WORD (parameter or a
-        # local bound from one / from a bare async-def name): there is no
-        # `{base}_start` for `w` -- `_drive_callee_base` would manufacture
-        # `__mgco_<module>_w_start`, a weak stub returning 0. Leave the
-        # call itself as the handle construction: the ordinary call path
-        # lowers a call through a callable word to the runtime's fnptr /
-        # dyn dispatch (`mojo_fnptr_call_N`, and `mojo_dyn_call` packing
-        # for spreads/kwargs -- the same dispatch the cpp backend's
-        # `_cpp_dyn_call_expr` packs for), which invokes the word's
-        # `_start` (a defined async fn's value IS its `_start` pointer)
-        # and hands back a `MojoGenerator *` the generic loop below
-        # drives unchanged. Evidence is `_CALLABLE_WORD_VARS` (params,
-        # their aliases, bare-async-name bindings); a name with no such
-        # evidence keeps the defined-callee construction.
-        h_expr = _rewrite_async_expr(inner, cvar)
-    elif name is not None:
+    if name is not None:
         # fresh `await f(args)` -- construct via f's own _start (the only
         # name-specific step; everything after is generic).
         args = _resolve_call_args(name, inner, cvar)
@@ -5318,17 +5192,11 @@ def _async_for_drive_stmts(cvar: str, target: str, iterable, body, forward=_forw
     which may `break`/`continue` the very same while loop, matching real
     Python `async for` semantics)."""
     name = _await_target_name(iterable)
+    args = _resolve_call_args(name, iterable, cvar) if iterable else []
     _AW_COUNTER[0] += 1
     h = f'__afh{_AW_COUNTER[0]}'
-    if name is not None and name in _CALLABLE_WORD_VARS:
-        # `async for x in w(args)` through a callable word: same dyn
-        # construction as `_await_drive_stmts` -- leave the ordinary
-        # call through the word to build the handle.
-        h_expr = _rewrite_async_expr(iterable, cvar)
-    else:
-        args = _resolve_call_args(name, iterable, cvar) if iterable else []
-        h_expr = _call(f'{_drive_callee_base(name, scope, nested)}_start', args)
-    stmts = [N.VarDecl(name=h, type_ann=None, value=h_expr)]
+    stmts = [N.VarDecl(name=h, type_ann=None,
+                       value=_call(f'{_drive_callee_base(name, scope, nested)}_start', args))]
     inner_body = [
         forward(cvar, _call('__mojo_gen_value', [_c_ident(h)])),
         N.ContinueStmt(),
@@ -5816,8 +5684,6 @@ def _lower_one_async_gen(fn: N.FunctionDef, meta: list, base: str | None = None,
     body_name = f'{base}_body'
     _TASK_VARS.clear()
     _TASK_VARS.update(_scan_task_vars(fn))
-    _CALLABLE_WORD_VARS.clear()
-    _CALLABLE_WORD_VARS.update(_scan_callable_word_vars(fn))
     old_cur = _ASYNC_CUR_FUNC
     try:
         _ASYNC_CUR_FUNC = _cm_as_str(fn.name)
@@ -5868,8 +5734,6 @@ def _lower_one_async(fn: N.FunctionDef, meta: list, base: str | None = None,
     body_name = f'{base}_body'
     _TASK_VARS.clear()
     _TASK_VARS.update(_scan_task_vars(fn))
-    _CALLABLE_WORD_VARS.clear()
-    _CALLABLE_WORD_VARS.update(_scan_callable_word_vars(fn))
     _ASYNC_RET_KIND[0] = kind
     old_cur = _ASYNC_CUR_FUNC
     try:
@@ -7138,16 +7002,8 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         gname = callee if callee is not None else (
             fn.name if isinstance(fn, N.IdentExpr) else
             (fn.member if isinstance(fn, N.MemberExpr) else None))
-        # `_have_*` flags, not `x is None` on a local initialised `= None`: an
-        # untyped None is the word 0 in the self-hosted compiler, which
-        # `is None` (compared against the shared None box) never matches, so
-        # the 'callee is not a registered def' early return below was taken
-        # never and `_star_slot(0, 0)` iterated the integer 0 (`object is not
-        # iterable` while compiling mojo.ir.instr, mojoc87).
         fd = None
-        _have_fd: bool = False
-        pinfo: list = []
-        _have_pinfo: bool = False
+        pinfo = None
         if callee is None and isinstance(fn, N.IdentExpr):
             # A call through a callable VALUE (`callback(...)`, `w(...)`):
             # resolve through the caller scope's facts, when they name
@@ -7167,17 +7023,11 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                 gname = _r
         if gname in gen_names:
             pinfo = gen_params[gname]
-            _have_pinfo = True
-            if gname in gen_fdefs:
-                fd = gen_fdefs[gname]
-                _have_fd = True
+            fd = gen_fdefs.get(gname)
         elif gname in plain_names:
             pinfo = plain_params[gname]
-            _have_pinfo = True
-            if gname in plain_fdefs:
-                fd = plain_fdefs[gname]
-                _have_fd = True
-        if not _have_pinfo and gname in _foreign_gen_params:
+            fd = plain_fdefs.get(gname)
+        if pinfo is None and gname in _foreign_gen_params:
             # The callee was resolved through a callable VALUE to a def in
             # an importing module (`await callback(*args)` where `callback`
             # was handed this module's `on_exit`): its parameters are the
@@ -7186,17 +7036,11 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
             # publishes it to `_CALLSITE_PARAM_KINDS` for the defining
             # module's own `_param_ctype`.
             pinfo = _foreign_gen_params[gname]
-            _have_pinfo = True
-            if gname in _foreign_fdefs:
-                fd = _foreign_fdefs[gname]
-                _have_fd = True
-        elif not _have_pinfo and gname in _foreign_plain_params:
+            fd = _foreign_fdefs.get(gname)
+        elif pinfo is None and gname in _foreign_plain_params:
             pinfo = _foreign_plain_params[gname]
-            _have_pinfo = True
-            if gname in _foreign_fdefs:
-                fd = _foreign_fdefs[gname]
-                _have_fd = True
-        if not _have_pinfo:
+            fd = _foreign_fdefs.get(gname)
+        if pinfo is None:
             return
         cenv = caller_env
         slot = seen[gname]
@@ -7226,12 +7070,12 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         #     is why the explicit-keyword observations must be KEPT below:
         #     they are real evidence for the parameters they bind.
         _n_positional = len(pinfo)
-        if _have_fd:
+        if fd is not None:
             _n_positional = len(pinfo) - len(getattr(fd, 'kwonly', []) or [])
         _kw_names = set()
         for _p, _a in getattr(node, 'kwargs', []) or []:
             _kw_names.add(_p)
-        _star_i: int = -1
+        _star_i = None
         _has_kwargs_spread = False
         # The `*args` parameter's index, if any. Every positional argument
         # from there on is one ELEMENT of that list, not a parameter of its
@@ -7240,14 +7084,7 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         # so the body's loop target and yield slot are typed from the
         # unanimous element kind. A container element, or one whose kind is
         # not statically known, poisons the slot (a refusal, not a guess).
-        # Int sentinels (-1 = none), not `int | None`/`= None` locals compared
-        # with `is None`: see the `_have_pinfo` note at the top of this function.
-        _star_pi: int = -1
-        for _spi in range(len(pinfo)):
-            _spn: str = _cm_as_str(pinfo[_spi][0])
-            if _spn.startswith('*') and not _spn.startswith('**'):
-                _star_pi = _spi
-                break
+        _star_pi = _star_slot(pinfo, 0)
         # Covered spreads: a `*<name>` / `**<name>` argument whose operand is
         # a `*args` / `**kwargs` PARAMETER of the enclosing scope (recorded
         # in the caller env's facts) whose contents this scan knows exactly
@@ -7257,8 +7094,6 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         # below, unchanged.
         _star_cov = None   # (arg index, (fnname, star pname)) when covered
         _kw_cov = None     # (fnname, kw pname) when covered
-        _have_star_cov: bool = False   # flags: `x is None` on a word-0 None never matches
-        _have_kw_cov: bool = False
         _varfacts = _scan_var_facts(caller_env, _FNFACT_KEY)
         for _ci, _ca in enumerate(node.args):
             if not (isinstance(_ca, N.UnaryOp) and _ca.op in ('*', '**')):
@@ -7271,16 +7106,14 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                 continue
             _vent = _varfacts[_vname]
             _vkey = (_vent[0], _vent[1])
-            if _ca.op == '*' and _vent[2] == 'star' and not _have_star_cov \
+            if _ca.op == '*' and _vent[2] == 'star' and _star_cov is None \
                     and _vkey in _star_clean and _vkey not in _star_spread:
                 _star_cov = (_ci, _vkey)
-                _have_star_cov = True
-            elif _ca.op == '**' and _vent[2] == 'kw' and not _have_kw_cov \
+            elif _ca.op == '**' and _vent[2] == 'kw' and _kw_cov is None \
                     and _vkey in _kw_clean and _vkey not in _kw_spread:
                 _kw_cov = _vkey
-                _have_kw_cov = True
         for i, a in enumerate(node.args):
-            if _star_pi >= 0 and i >= _star_pi:
+            if _star_pi is not None and i >= _star_pi:
                 pname, pann = pinfo[_star_pi]
                 if not _unannotated(pann):
                     break
@@ -7316,7 +7149,7 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
             _rc = _resolve_callee_expr(a, cenv)
             if _rc is not None:
                 _param_callables.setdefault((gname, pname), set()).add(_rc)
-        if _have_star_cov:
+        if _star_cov is not None:
             # A covered `*args` spread: each positional parameter from the
             # spread's index takes the per-position element kinds observed
             # at the definer's call sites (the headline shape:
@@ -7349,7 +7182,7 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                                 slot.setdefault(_pn, set()).add(_k)
                 if not _ek_ok:
                     slot.setdefault(_pn, set()).add(None)
-        elif _star_i >= 0:
+        elif _star_i is not None:
             # From the spread's own index to the end of the POSITIONAL
             # parameters, every one is now untypable.
             for _j in range(_star_i, _n_positional):
@@ -7360,9 +7193,9 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                     slot.setdefault(_pn, set()).add(None)
         kw = {p: a for p, a in getattr(node, 'kwargs', []) or []}
         by_name = {p: pa for p, pa in pinfo}
-        _kw_pi: int = -1
-        for _kpi in range(len(pinfo)):
-            if _cm_as_str(pinfo[_kpi][0]).startswith('**'):
+        _kw_pi = None
+        for _kpi, (_kpn, _kpa) in enumerate(pinfo):
+            if _kpn.startswith('**'):
                 _kw_pi = _kpi
                 break
         for pname, a in kw.items():
@@ -7374,7 +7207,7 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                 _rc = _resolve_callee_expr(a, cenv)
                 if _rc is not None:
                     _param_callables.setdefault((gname, pname), set()).add(_rc)
-            elif pname not in by_name and _kw_pi >= 0 \
+            elif pname not in by_name and _kw_pi is not None \
                     and pname not in ('**', '*'):
                 # An explicit keyword no named parameter binds: one entry
                 # of the callee's `**kwargs` dict, by name -- the fact a
@@ -7383,7 +7216,7 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                 _kw_elem_kinds.setdefault(
                     (gname, pinfo[_kw_pi][0]), {}).setdefault(
                         pname, set()).add(_call_observation(a, cenv))
-        if _have_kw_cov:
+        if _kw_cov is not None:
             # A covered `**kwargs` spread: parameters the known dict
             # provably does not carry are NOT holes (the generic rule's
             # whole point is an opaque spread's unknown contents); each
@@ -7410,10 +7243,10 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         _any_kwsp = any(isinstance(_a, N.UnaryOp) and _a.op == '**'
                         for _a in node.args) or any(
             _p in ('**', '*') for _p, _v in (getattr(node, 'kwargs', []) or []))
-        if _star_pi >= 0:
+        if _star_pi is not None:
             (_star_spread if _any_star else _star_clean).add(
                 (gname, pinfo[_star_pi][0]))
-        if _kw_pi >= 0:
+        if _kw_pi is not None:
             (_kw_spread if _any_kwsp else _kw_clean).add(
                 (gname, pinfo[_kw_pi][0]))
 
@@ -8976,7 +8809,6 @@ def lower(stmts: list, closure_stmts: list = (),
     global _MODULE_QUALIFIER
     _MODULE_QUALIFIER = module_qualifier(module_name or '')
     _PARAM_NAMES.clear()
-    _CALLABLE_WORD_VARS.clear()
     _ASYNC_METHOD_NAMES.clear()
     _ASYNC_FN_NAMES.clear()
     _STRUCT_NAMES.clear()

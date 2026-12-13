@@ -39,7 +39,7 @@ import os
 import re
 
 import fire_compiler as N
-from fire_compiler import _COMPTIME_TYPE_FUNCS, _BUILTIN_NAMES
+from fire_compiler import _COMPTIME_TYPE_FUNCS, _BUILTIN_NAMES, _as_set
 
 # Fields whose IdentExpr (directly, or inside a tuple/list target) is a
 # declaration rather than a read.
@@ -195,10 +195,19 @@ def _compiler_runtime_names() -> frozenset:
 
 
 def _known_names() -> frozenset:
-    import module_loader
+    # A name import for STDLIB_PATH, and `_as_set` around the stdlib scan:
+    # the old form (`import module_loader` + attribute read) is a dynamic
+    # call in the compiled compiler, so its result arrived as an untyped
+    # word and the LAST `|` in this chain lowered to `_mojo_or_word` — a
+    # bitwise OR of two set POINTERS (seen in the self-hosted binary's
+    # disassembly; the resulting "set" read used=0/cap=garbage under
+    # lldb, so every name in every `.mojo` program was undeclared).
+    # `_as_set` types the operand MojoSet*, and the whole chain then
+    # lowers to `mojo_set_union` like the first two links already did.
+    from module_loader import STDLIB_PATH
     return (_PY_BUILTIN_NAMES | _RUNTIME_NAMES
             | _compiler_runtime_names()
-            | _stdlib_declared_names(module_loader.STDLIB_PATH))
+            | _as_set(_stdlib_declared_names(STDLIB_PATH)))
 
 
 class _Scan:
