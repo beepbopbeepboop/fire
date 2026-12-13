@@ -2502,6 +2502,15 @@ STALE_PER_CHILD_BUDGETS = {
     'test_self_assign_in_init.py': 2,                    # COMPILE 900 s, RUN 60 s
     'test_self_call_in_method.py': 2,                    # COMPILE 900 s, RUN 60 s
     'test_tstring_gimple.py': 2,                         # COMPILE 600 s, RUN 120 s
+    # 2026-12-12: one `subprocess.run(['git', 'merge-tree', ...], timeout=300)`
+    # in test_land_replan_bridge_decision_regress.py's landing-merge pin
+    # (lines 139-141): a host-tool invocation bounding the merge-tree child,
+    # not a compile or a run of a built image. A real child budget, the ast
+    # walk's count (1), recorded rather than converted -- the missing row
+    # that made test_budget_regression_pin.py red on master (census 104
+    # files vs walk 105) after that pin landed without syncing this census.
+    # The sibling part23-part10 tree added the same row independently.
+    'test_land_replan_bridge_decision_regress.py': 1,    # git merge-tree (300 s)
 }
 
 #: Files where a per-child literal is the SUBJECT rather than residue, with the
