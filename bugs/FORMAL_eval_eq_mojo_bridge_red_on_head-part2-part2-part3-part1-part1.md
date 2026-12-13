@@ -4,10 +4,9 @@ Part 1 of 1 of the replan of
 `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3-part1.md`
 (see its SPLIT line). The original doc's remaining work is exactly one job —
 the measurement and its record commit — so the replan files it as one part.
-The overlapping measurement doc
-`FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part2-part1-part1.md`
-(same job, from the part2-part2-part2 replan chain) was DELETED by this
-filing's commit per the one-doc-per-job rule: everything still true in it is
+The overlapping measurement doc (same job, from the part2-part2-part2 replan
+chain; `bugs/hard/` since the 2026-12-12 reorganisation) was DELETED by this
+landing's commit per the one-doc-per-job rule: everything still true in it is
 carried here, and the hard-chain duplicates it named are in the
 record-commit deletion list under Steps.
 
@@ -101,8 +100,7 @@ must not run it — see Measurement):
    `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part2.md`
    and
    `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part2-part1.md`
-   (same measurement job; the mid duplicate was resolved at this SPLIT's
-   filing). Before deleting a parent doc (`...part2-part2-part3.md`,
+   (same measurement job; the duplicate was resolved at this landing). Before deleting a parent doc (`...part2-part2-part3.md`,
    `...part2-part2.md`), check its own Status for work this commit does not
    complete — do not delete a doc that still carries open work; say in
    Status what you left and why.
@@ -159,9 +157,9 @@ memcap MEMORY breach IS a measurement and records its peak.
   the same measurement with different prerequisite readings) is resolved by
   the facts: both frame-carry prerequisites landed, so both readings agree
   the measurement precondition holds. The dedup half of the flag is carried
-  by this SPLIT: this part is the measurement lane, the mid duplicate is
-  resolved at filing, and the hard-chain duplicates are deleted in the
-  record commit (Steps 5-6).
+  by this SPLIT: this part is the measurement lane, the overlapping
+  duplicate is resolved at this landing, and the hard-chain duplicates are
+  deleted in the record commit (Steps 5-6).
 
 ## Status
 
@@ -175,23 +173,26 @@ memcap MEMORY breach IS a measurement and records its peak.
   bytes / 15 078 lines, `text_sha256`
   `46cb279a44e8edbff07123b497824da6572b3ae2c135faaa6440385ac57a1ae8`
   (informational only — regenerate at measurement time).
-- The overlapping measurement doc
-  `FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part2-part1-part1.md`
-  was `git rm`'d by the filing commit (one-doc-per-job rule; everything
-  still true in it is carried by this doc).
+- The overlapping measurement doc in the part2-part2-part2 chain was
+  `git rm`'d by the landing commit (one-doc-per-job rule; everything still
+  true in it is carried by this doc), and the sibling SPLIT lines now name
+  this part.
 - Landed on master 2026-12-12 by the LAND task for this replan branch
-  (ADAPT, not a verbatim merge): the branch was 3 commits ahead / 23
-  behind and conflicted only in the generated `bugs/OPEN_WORK.md`, which
-  was regenerated on master rather than merged. Re-verified at landing
-  (generation only, memslot 8 GB): `TestBridgeSimpset` 26/26 OK;
-  Done-when test still red with exactly "no bigbody_proof record";
-  secondary freshness test green; dry-run argv unchanged. Current
-  generated text snapshot: 1 142 691 bytes / 15 078 lines,
-  `text_sha256`
+  (ADAPT, not a verbatim merge): the branch was 5 commits ahead of the
+  merge base `a7eb7126b` and conflicted only in the generated
+  `bugs/OPEN_WORK.md`, which was regenerated on master rather than merged
+  (master was 18 commits past the base at this landing).
+  Re-verified at landing on master `1ed69e2dc` (generation only, memslot
+  8 GB, peak 0.2 GB): `TestBridgeSimpset` 26/26 OK; the Done-when test
+  still red with exactly "no bigbody_proof record";
+  `test_bigbody_freshness_accepts_a_record_of_the_current_text` green;
+  dry-run argv unchanged. Current generated text snapshot: 1 142 691
+  bytes / 15 078 lines, `text_sha256`
   `fae35bb509c657011435aa0c7cd39f95c6b3b6989a880fdae4f31eca0e37a4c1`
-  (same byte/line counts as at filing, different fingerprint —
-  informational only, regenerate at measurement time). One correction
-  vs the filing text: master moved the sibling registration doc from
-  `bugs/mid/` to `bugs/hard/` (commit `57d6a01a5`), and Steps 5 above
-  names the hard path. The measurement itself remains NOT done: it is
-  the integrator's heavy run under Measurement above.
+  (the same fingerprint the branch recorded — informational only,
+  regenerate at measurement time). One correction vs the original filing:
+  master moved the sibling registration doc from `bugs/mid/` to
+  `bugs/hard/` (commit `57d6a01a5`), and Steps 5 above names the hard path;
+  the overlapping measurement doc was moved the same way (`2db751c57`) and
+  is deleted by this landing. The measurement itself remains NOT done: it
+  is the integrator's heavy run under Measurement above.

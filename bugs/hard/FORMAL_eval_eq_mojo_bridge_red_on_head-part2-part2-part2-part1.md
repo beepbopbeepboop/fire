@@ -1,4 +1,4 @@
-SPLIT: FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3-part1-part1 (the mid duplicate ...part2-part2-part2-part1-part1 was deleted at the 2026-12-12 consolidation; the part named here carries its work)
+SPLIT: FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3-part1-part1 (the overlapping duplicate in this chain was deleted at the 2026-12-12 consolidation; the part named here carries its work)
 
 # FORMAL: record the `bigbody_proof` peak with its text fingerprint (replan of part 2-part2-part2)
 
