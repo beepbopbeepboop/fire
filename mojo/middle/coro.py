@@ -3859,6 +3859,35 @@ _CALLSITE_PARAM_CONTAINERS: dict[str, dict[str, str]] = {}
 # and single-threaded rationale as _PARAM_NAMES.
 _TASK_VARS: set = set()
 
+# Local/param names bound to a CALLABLE VALUE in the async def currently
+# being lowered -- parameters (the shim's `_run_word(w)` shape), locals
+# aliased from one (`f = w`), and locals bound from a bare async-def name
+# (`w = mul`). Set by _lower_one_async(_gen) beside _TASK_VARS, same
+# lifetime and rationale. `_await_drive_stmts`/`_async_for_drive_stmts`
+# consult it to tell a fresh `await f(args)` on a DEFINED async def
+# (construct via f's own `{base}_start`) from `await w(args)` on a
+# callable word, whose only correct construction is the ordinary call
+# through the word -- the emitter's fnptr/dyn dispatch
+# (`mojo_fnptr_call_N` / `mojo_dyn_call`, the same runtime dispatch
+# `_cpp_dyn_call_expr` packs for on the cpp backend). Building
+# `{base}_start` for a word manufactured a weak stub
+# (`__mgco_<module>_<param>_start: unavailable in compiled mode`) and
+# drove a no-op: the one stub left in the stage-1 closure dump
+# (`__mgco_contextlib_w_start`). Scope-blind like `_TASK_VARS`: evidence
+# is collected over the whole function tree (nested defs included) by
+# name, which is the same approximation `_scan_task_vars` already makes.
+_CALLABLE_WORD_VARS: set = set()
+
+# Parameter annotations that cannot hold a callable value, so a param
+# carrying one is never callable-word evidence. Unannotated params (the
+# shim shape, and every probe shape) are evidence; a struct-typed param
+# is excluded via `_STRUCT_NAMES` at scan time.
+_NONCALLABLE_PARAM_ANNS = frozenset((
+    'Int', 'Int8', 'Int16', 'Int32', 'Int64', 'Int128',
+    'UInt', 'UInt8', 'UInt16', 'UInt32', 'UInt64', 'UInt128',
+    'Bool', 'Float16', 'Float32', 'Float64', 'str', 'String',
+))
+
 # The result kind of the async unit `_rewrite_async_stmts` is lowering right
 # now (a one-cell box, like `_CVAR`'s single-threaded per-unit state; set by
 # `_lower_one_async` before its rewrite). It picks the setter each `return`
@@ -4182,6 +4211,70 @@ def _scan_task_vars(fn: N.FunctionDef) -> set:
             if name:
                 tv.add(name)
     return tv
+
+
+def _scan_callable_word_vars(fn: N.FunctionDef) -> set:
+    """Names in `fn`'s tree bound to a callable VALUE -- the evidence
+    `_await_drive_stmts` needs to leave a fresh `await w(args)` as an
+    ordinary call through the word instead of building a nonexistent
+    `{base}_start` for it.
+
+    Three provenances, matching the cpp backend's dynamic-word gate
+    (`_cpp_callee_is_dynamic_word`'s param/word-local proofs) as far as
+    this middle tier can prove them statically:
+
+      * a parameter of `fn` or of any nested def in its tree (the
+        `async def _run_word(w)` shim shape -- a word the CALLER filled
+        with a compiled async function's `_start` pointer or a closure
+        word), excluding `self`/`cls` and params annotated with a
+        scalar or struct type, which cannot hold a callable;
+      * a local bound from such a name (`f = w`), transitively;
+      * a local bound from a bare async-def name (`w = mul`, a nested
+        `async def`'s name included -- its value materializes as the
+        hoisted unit's `_start` word).
+
+    A name bound from anything else (a literal, a call result, an
+    arithmetic expression) is deliberately NOT evidence: `n = 1;
+    await n(2)` then keeps the defined-callee construction (and, on
+    the cpp backend, its honest whole-module refusal) instead of a
+    dynamic call through an integer. Pinned by
+    `test_await_callable_param_gimple.py`."""
+    cv = set()
+    async_sources = set(_ASYNC_FN_NAMES)
+    for node in _walk(fn):
+        if not isinstance(node, N.FunctionDef):
+            continue
+        if getattr(node, 'is_async', False):
+            async_sources.add(_cm_as_str(node.name))
+        for pn, pa in (getattr(node, 'params', None) or []):
+            pname = _cm_as_str(pn).lstrip('*')
+            if not pname or pname in ('self', 'cls'):
+                continue
+            if pa is not None:
+                pann = _cm_as_str(pa)
+                if pann in _NONCALLABLE_PARAM_ANNS or pann in _STRUCT_NAMES:
+                    continue
+            cv.add(pname)
+    binds = []
+    for s in _walk(fn):
+        if not isinstance(s, (N.AssignStmt, N.VarDecl)):
+            continue
+        val = getattr(s, 'value', None)
+        if not isinstance(val, N.IdentExpr):
+            continue
+        tname = _cm_as_str(s.name) if isinstance(s, N.VarDecl) else (
+            _cm_as_str(s.target.name)
+            if isinstance(s.target, N.IdentExpr) else None)
+        if tname:
+            binds.append((tname, _cm_as_str(val.name)))
+    changed = True
+    while changed:
+        changed = False
+        for tname, src in binds:
+            if tname not in cv and (src in cv or src in async_sources):
+                cv.add(tname)
+                changed = True
+    return cv
 
 
 def _scan_handle_vars(fn: N.FunctionDef, coro_names: set) -> set:
@@ -5176,7 +5269,23 @@ def _await_drive_stmts(cvar: str, inner, forward=_forward_plain,
                                      [_c_ident(cvar), _c_ident(_hh.name)])))]
         return stmts, _c_ident(rv)
     name = _await_target_name(inner)
-    if name is not None:
+    if name is not None and name in _CALLABLE_WORD_VARS:
+        # Fresh `await w(args)` through a callable WORD (parameter or a
+        # local bound from one / from a bare async-def name): there is no
+        # `{base}_start` for `w` -- `_drive_callee_base` would manufacture
+        # `__mgco_<module>_w_start`, a weak stub returning 0. Leave the
+        # call itself as the handle construction: the ordinary call path
+        # lowers a call through a callable word to the runtime's fnptr /
+        # dyn dispatch (`mojo_fnptr_call_N`, and `mojo_dyn_call` packing
+        # for spreads/kwargs -- the same dispatch the cpp backend's
+        # `_cpp_dyn_call_expr` packs for), which invokes the word's
+        # `_start` (a defined async fn's value IS its `_start` pointer)
+        # and hands back a `MojoGenerator *` the generic loop below
+        # drives unchanged. Evidence is `_CALLABLE_WORD_VARS` (params,
+        # their aliases, bare-async-name bindings); a name with no such
+        # evidence keeps the defined-callee construction.
+        h_expr = _rewrite_async_expr(inner, cvar)
+    elif name is not None:
         # fresh `await f(args)` -- construct via f's own _start (the only
         # name-specific step; everything after is generic).
         args = _resolve_call_args(name, inner, cvar)
@@ -5209,11 +5318,17 @@ def _async_for_drive_stmts(cvar: str, target: str, iterable, body, forward=_forw
     which may `break`/`continue` the very same while loop, matching real
     Python `async for` semantics)."""
     name = _await_target_name(iterable)
-    args = _resolve_call_args(name, iterable, cvar) if iterable else []
     _AW_COUNTER[0] += 1
     h = f'__afh{_AW_COUNTER[0]}'
-    stmts = [N.VarDecl(name=h, type_ann=None,
-                       value=_call(f'{_drive_callee_base(name, scope, nested)}_start', args))]
+    if name is not None and name in _CALLABLE_WORD_VARS:
+        # `async for x in w(args)` through a callable word: same dyn
+        # construction as `_await_drive_stmts` -- leave the ordinary
+        # call through the word to build the handle.
+        h_expr = _rewrite_async_expr(iterable, cvar)
+    else:
+        args = _resolve_call_args(name, iterable, cvar) if iterable else []
+        h_expr = _call(f'{_drive_callee_base(name, scope, nested)}_start', args)
+    stmts = [N.VarDecl(name=h, type_ann=None, value=h_expr)]
     inner_body = [
         forward(cvar, _call('__mojo_gen_value', [_c_ident(h)])),
         N.ContinueStmt(),
@@ -5701,6 +5816,8 @@ def _lower_one_async_gen(fn: N.FunctionDef, meta: list, base: str | None = None,
     body_name = f'{base}_body'
     _TASK_VARS.clear()
     _TASK_VARS.update(_scan_task_vars(fn))
+    _CALLABLE_WORD_VARS.clear()
+    _CALLABLE_WORD_VARS.update(_scan_callable_word_vars(fn))
     old_cur = _ASYNC_CUR_FUNC
     try:
         _ASYNC_CUR_FUNC = _cm_as_str(fn.name)
@@ -5751,6 +5868,8 @@ def _lower_one_async(fn: N.FunctionDef, meta: list, base: str | None = None,
     body_name = f'{base}_body'
     _TASK_VARS.clear()
     _TASK_VARS.update(_scan_task_vars(fn))
+    _CALLABLE_WORD_VARS.clear()
+    _CALLABLE_WORD_VARS.update(_scan_callable_word_vars(fn))
     _ASYNC_RET_KIND[0] = kind
     old_cur = _ASYNC_CUR_FUNC
     try:
@@ -8857,6 +8976,7 @@ def lower(stmts: list, closure_stmts: list = (),
     global _MODULE_QUALIFIER
     _MODULE_QUALIFIER = module_qualifier(module_name or '')
     _PARAM_NAMES.clear()
+    _CALLABLE_WORD_VARS.clear()
     _ASYNC_METHOD_NAMES.clear()
     _ASYNC_FN_NAMES.clear()
     _STRUCT_NAMES.clear()
