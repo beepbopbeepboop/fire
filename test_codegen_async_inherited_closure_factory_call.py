@@ -1033,6 +1033,62 @@ def main():
 ''', 'value 14\ngen caught\ndone\n')
 
 
+def test_plain_with_return_evaluates_before_exit():
+    # Part17 item1: plain `with CM():` (direct struct manager, sync
+    # code) — the round-5 "hang" reproducers were contention timeouts
+    # in the probes, not a product hang (baseline-verified timing);
+    # the ordering pin is the real content: return value evaluates,
+    # then __exit__ runs, then the value is delivered.
+    from test_gimple_runner import compile_mojo_to_gimple_exe
+    src = '''class CM:
+    def __enter__(self):
+        print("enter")
+        return self
+    def __exit__(self, typ, value, tb):
+        print("exit")
+        return False
+def g():
+    print("g body")
+    return 42
+def f():
+    with CM():
+        return g()
+def main():
+    with CM():
+        x = 42
+    print("after", x)
+    print("result", f())
+'''
+    try:
+        exe = compile_mojo_to_gimple_exe(src)
+        r = run_captured([exe], text=True)
+        check('plain with: return evaluates before __exit__',
+              r.returncode == 0 and r.stdout ==
+              'enter\nexit\nafter 42\nenter\ng body\nexit\nresult 42\n',
+              f'rc={r.returncode} stdout={r.stdout!r} stderr={r.stderr[:200]}')
+    except Exception as e:
+        check('plain with: return evaluates before __exit__', False, f'{e}')
+
+
+def test_dyn_throw_on_non_generator_is_loud():
+    # Part17 item2: dyn throw on a word that is not a registered
+    # gensig handle refuses loudly (AttributeError named "throw"),
+    # never a silent no-op.
+    from test_gimple_runner import compile_mojo_to_gimple_exe
+    src = '''def main():
+    x = 42
+    x.throw(ValueError("boom"))
+'''
+    try:
+        exe = compile_mojo_to_gimple_exe(src)
+        r = run_captured([exe], text=True)
+        check('dyn throw on non-generator is loud',
+              r.returncode != 0 and 'AttributeError: throw' in r.stderr,
+              f'rc={r.returncode} stdout={r.stdout!r} stderr={r.stderr[:300]}')
+    except Exception as e:
+        check('dyn throw on non-generator is loud', False, f'{e}')
+
+
 def run_all():
     for name, fn in list(globals().items()):
         if name.startswith('test_') and callable(fn):

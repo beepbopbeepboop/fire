@@ -97,14 +97,28 @@ def compile_mojo_to_gimple_exe(mojo_src: str, filename: str = '') -> str:
             for _cs in ('fire_coro_gen.c', 'fire_coro.c', 'fire_async_sched.c',
                         _arch_src):
                 sources.append(os.path.join(runtime_dir, _cs))
+        # Compile the program TU with -fgimple and every runtime source
+        # PLAIN, in separate objects (the production linker's shape):
+        # one mixed invocation puts the runtime itself through the
+        # GIMPLE transform, which hangs on setjmp-based `with` regions
+        # (contextlib inner part17, measured: plain `with CM():` in
+        # main() infinite-loops only under the mixed build).
+        _gcc = find_gcc()
+        _objs = []
+        for _si, _src in enumerate(sources):
+            _o = f"{c_file}.o{os.extsep}{_si}.o"
+            _flags = ['-fgimple'] if _si == 0 else []
+            _r = subprocess.run(
+                [_gcc, *_flags, f'-I{runtime_dir}', '-c', '-o', _o, _src],
+                capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
+            if _r.returncode != 0:
+                raise RuntimeError(
+                    f"gcc compilation of {_src} failed: {_r.stderr}")
+            _objs.append(_o)
         result = subprocess.run(
-            [find_gcc(), '-fgimple',
-             f'-I{runtime_dir}',
-             '-o', exe_file, *sources, '-lm'],
+            [_gcc, '-o', exe_file, *_objs, '-lm'],
             capture_output=True,
             text=True,
-            # A `gcc -fgimple` over one module, and the slowest thing here by
-            # an order of magnitude: COMPILE_TIMEOUT_S, never a literal.
             timeout=COMPILE_TIMEOUT_S
         )
         if result.returncode != 0:
