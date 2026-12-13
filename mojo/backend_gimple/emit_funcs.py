@@ -5956,7 +5956,12 @@ def _materialize_imported_struct(gen, module: str, nm: str, local: str) -> bool:
     if any(w in nm for w in gen._IMPORTED_STRUCT_SKIP_BASENAMES):
         return False
     sdef = gen._find_imported_struct(module, nm)
-    if sdef is None:
+    # `not sdef`, not `sdef is None`: the finder's miss is a NULL word in the
+    # compiled compiler, and a None question on a word asks the None BOX
+    # (`mojo_word_is_none(0)` is false), so the miss fell through to
+    # `sdef.fields` / `struct_method_overload_ids(NULL)` (SIGSEGV addr 0x18).
+    # A StructDef node is never falsy.
+    if not sdef:
         # Not defined directly in `module` itself -- chase `module`'s own
         # import statements transitively for the struct's REAL defining
         # module (BUG-2026-014/015: an importing module's reference to a
@@ -5976,7 +5981,7 @@ def _materialize_imported_struct(gen, module: str, nm: str, local: str) -> bool:
         if _home is None or _home == module:
             return False
         sdef = gen._find_imported_struct(_home, nm)
-        if sdef is None:
+        if not sdef:
             return False
         module = _home
     # `_imported_generic_structs` (checked above) is only reliable once

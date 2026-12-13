@@ -13792,6 +13792,11 @@ def _gen_print(gen, args: list, kwargs: list = None):
     print_fn = 'mojo_print'
     sep_node = None
     end_node = None
+    # Whether `end=` was given, as a plain int: `_emit_end` below captures this
+    # state in its closure env, and there `end_node is None` on the None-or-node
+    # local compared the stored None BOX against `mojo_box_word(mojo_box_none())`
+    # (== 0), true only while the box was not a registered box -- i.e. by accident.
+    _end_given: int = 0
     if kwargs:
         for kw_name, kw_val in kwargs:
             # The keyword NAME goes through the same same-module `str` view as
@@ -13810,6 +13815,7 @@ def _gen_print(gen, args: list, kwargs: list = None):
                 # `print("x", end="")` always ended the line. `end=None` means
                 # the default newline in CPython, so it is left as no end_node.
                 end_node = kw_val
+                _end_given = 1
             elif kw_name == 'sep':
                 # print(..., sep=X): the string placed BETWEEN arguments.
                 # It was silently dropped before, so every `print(indent,
@@ -13836,7 +13842,7 @@ def _gen_print(gen, args: list, kwargs: list = None):
 
     # The text that ends the call: the `end=` string, else the newline.
     def _emit_end(print_fn: str):
-        if end_node is None:
+        if _end_given == 0:
             _emit_literal_print('\\n', print_fn)
             return
         _et, _ev = gen.lower_expr(end_node)
@@ -13846,7 +13852,7 @@ def _gen_print(gen, args: list, kwargs: list = None):
         gen._rt_void(print_fn, [_ev])
 
     if not args:
-        if end_node is not None:
+        if _end_given != 0:
             _emit_end(print_fn)
         else:
             # Bare `print()` is a newline, not an empty write: the previous
