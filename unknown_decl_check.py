@@ -39,7 +39,15 @@ import os
 import re
 
 import fire_compiler as N
-from fire_compiler import _COMPTIME_TYPE_FUNCS, _BUILTIN_NAMES
+# `_as_str`/`_as_list` are the compiled-backend static-view helpers (identity
+# in CPython, `-> str`/`-> list` annotations that stop the self-hosted
+# compiler erasing the value to a tagged int64 word): every name read back
+# out of a dataclass field, a tuple slot or a list element in this pass must
+# go through them before a set-membership test, or the test lowers to an int
+# dispatch on the box bits and answers by pointer hash, not by content
+# (measured in the compiled binary: 'print'/'len'/parameter names read as
+# undeclared, non-deterministically across runs).
+from fire_compiler import _COMPTIME_TYPE_FUNCS, _BUILTIN_NAMES, _as_list, _as_str
 
 # Fields whose IdentExpr (directly, or inside a tuple/list target) is a
 # declaration rather than a read.
@@ -236,8 +244,17 @@ class _Scan:
             if strs:
                 self._strs(v)
         elif isinstance(v, (list, tuple)):
-            for x in v:
-                self._value(x, binding, strs)
+            # Indexed subscript on the `_as_list` view, not iteration: an
+            # untyped list's elements lower to `mojo_list_get_str` under
+            # iteration (the compiler guesses string elements), which reads
+            # a tuple/node element as a `char *` and silently drops it --
+            # parameter tuples never bound their names that way in the
+            # compiled binary. A subscript of a `MojoList *` view returns
+            # the boxed element with its kind intact, so the recursive
+            # dispatch above sees the str/tuple/node it actually is.
+            _lst = _as_list(v)
+            for _i in range(len(_lst)):
+                self._value(_lst[_i], binding, strs)
         elif isinstance(v, dict):
             for k, x in v.items():
                 if strs and isinstance(k, str):
@@ -283,22 +300,29 @@ class _Scan:
         alias_value = isinstance(node, N.AssignStmt) and getattr(
             node, 'is_alias', False)
         for f in dataclasses.fields(node):
-            child = getattr(node, f.name)
-            if f.name in _NON_BINDING_STR_FIELDS:
+            # `_as_str(f.name)` ONCE, before every membership test below:
+            # in the compiled binary `f` is a tagged-box word and
+            # `f.name in <frozenset>` lowers to `mojo_in_dispatch_int`
+            # on the box bits (measured in the generated C), so binding
+            # fields (`target`, `alias`, ...) were never recognised and
+            # every assignment/parameter target read as undeclared.
+            fname = _as_str(f.name)
+            child = getattr(node, fname)
+            if fname in _NON_BINDING_STR_FIELDS:
                 # An attribute name is neither a read nor a declaration.
                 if isinstance(child, str):
                     continue
-            if alias_value and f.name == 'target':
+            if alias_value and fname == 'target':
                 # `alias Foo = ...` declares Foo, and `alias Foo[T] = ...`
                 # declares the bracket parameters the parser leaves in the
                 # subscript's index. Neither is a read.
                 self._bind_alias_target(child)
                 continue
-            unchecked = (f.name in _UNCHECKED_READ_FIELDS
-                         or (alias_value and f.name == 'value'))
+            unchecked = (fname in _UNCHECKED_READ_FIELDS
+                         or (alias_value and fname == 'value'))
             self._unchecked += unchecked
             try:
-                self._value(child, f.name in _BINDING_FIELDS, strs)
+                self._value(child, fname in _BINDING_FIELDS, strs)
             finally:
                 self._unchecked -= unchecked
 
@@ -337,8 +361,20 @@ def unknown_reads(stmts: list) -> list:
     if scan.wildcard:
         return []
     known = scan.bound | _known_names()
-    return sorted((n for n in scan.reads if n.name not in known),
-                  key=lambda n: (n.line, n.col))
+    # Explicit loop + `_as_str(n.name)` before the membership test, for the
+    # same compiled-mode reason as `fname` above: `scan.reads` elements
+    # lower to int64 words under iteration, so `n.name` was a dynamic
+    # getattr on a word whose result was cast to `char *` unchecked, and
+    # `n.name not in known` answered by pointer hash -- 'print', 'len' and
+    # parameter names read as undeclared in the compiled binary,
+    # non-deterministically (measured). `_as_list` gives the reads list its
+    # `MojoList *` view so elements arrive as their node boxes, and
+    # `_as_str` unwraps the name to a plain `char *` needle.
+    unknown = []
+    for n in _as_list(scan.reads):
+        if _as_str(n.name) not in known:
+            unknown.append(n)
+    return sorted(unknown, key=lambda n: (n.line, n.col))
 
 
 def format_diagnostic(filename: str, src: str, node) -> str:
