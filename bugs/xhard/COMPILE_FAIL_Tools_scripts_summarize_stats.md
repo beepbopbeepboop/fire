@@ -6,6 +6,179 @@ The earlier doc (`bugs/hard/` and `bugs/mid/` copies) was deleted on master by
 11ce12c18 with the message "closure factory shapes verified", but the real file
 still refuses. It is restored here because the bug is open.
 
+## Status (2026-12-13 — PARKED by owner directive; cold-resume state)
+
+Claim `a20-compile-fail-tools-scripts-summari` (NOT released) on branch
+`work/a20-compile-fail-tools-scripts-summari`, worktree
+`/Users/mrs/net/chatgpt/claude/a20-a20-compile-fail-tools-scripts-summari`.
+This doc was moved to `bugs/xhard/` by the park commit (its own commit,
+after checkpoint `ffedede62`); on resume it may need moving back before
+any deletion/ratchet work. Nothing else was touched for the park (no
+README/index/citation/registry edits).
+
+Commits per round (tip first):
+
+- `ffedede62` round 7 CHECKPOINT (parked, unverified end-to-end):
+  argparse-into-monolithic-dylib source/test changes below.
+- `511416538` round 6: alloc-by-tag registry + home registration
+  emission; Counter tagged construction; `os.name`; `Path.parents`;
+  entry `__file__` via argv0. Real file then passed module init, died at
+  `argparse.ArgumentParser(...)`.
+- `3bf1b6208` round 5: trim slot typing landed (round 4); Counter
+  allocation locus root-caused (doc only).
+- `5fecb0416` round 4: histogram trim slot typing (`_elem_tuple_slots`).
+- `02e7f8519` round 3: pre_succ unit g++ gates.
+- `89ebeb55e` round 2: attribute-stored escaping generators lowered;
+  both repro shapes run CPython-identical.
+- `312b10a23` round 1: histogram-factory blocker closed (helper
+  param/return ctypes widening, None/True/False defaults, trampoline
+  casts, literal-default coro lifting).
+
+What rounds 1-6 landed (detail in the Status sections below): the real
+file text-compiles whole, g++ clean, links clean; module init passes
+(`os.name`, `Path.parents`, `SOURCE_DIR`); trim reads the right slot;
+Counter construction is tagged and `len()` dispatches home.
+
+What round 7 changed in source (`ffedede62`, measured item-by-item):
+
+- **Root cause, measured:** argparse was *excluded from the module
+  list* — `build_stdlib_dylib.stdlib_modules()` walked only `.mojo`
+  under `STDLIB_PATH/std` (249). nm on the round-6 rebuild showed zero
+  argparse symbols (only `*_argparse_env` bench names).
+  `CPYTHON_DYLIB_MODULES = ('argparse', '_colorize', 'warnings')` in
+  `build_stdlib_dylib.py` appends host-CPython `Lib/<name>.py` files
+  (anchors: `imports.cpython_lib_root` over HERE/STDLIB_PATH/CWD, then
+  `sysconfig` stdlib — the gate's python3.15 Lib today).
+- **Standalone-compile blockers fixed at their loci:**
+  - gettext `_()` typed `int64_t` made every `_(...) % args` a hard gcc
+    error (`invalid operands to binary %`): identity lowering for the
+    gettext family in `emit_calls.py` (bare) / `emit_methods.py`
+    (qualified), `'gettext'` in `_COMPILE_TIME_CALL_MODULES`
+    (`mojo/middle/types.py`), origin recorded in the new
+    `GimpleGen._gettext_alias_fns` at both unresolved-import sites
+    (`mojo/middle/module_shared.py` `_register_sym` bail,
+    `module_gen.py` Phase-0 fallback; shared into temp_gens in
+    `emit_resolve.py`). Snippet-verified: 0 `gettext_gettext` extern
+    refs; a `_locally_binds_name` gate bug (True for the import itself)
+    was found and removed.
+  - 3.15's `@property def _decolor(self)` returning a callable, called
+    as `self._decolor(x)`: direct getter dispatch = 63 arity errors.
+    `_lower_method_call` now reads the property then calls the value
+    (`mojo_maybe_bound_call_N`), ≥1-arg calls only. Snippet-verified.
+  - Alias-blind `re` arms: `_re.compile`/`_re.sub` missed
+    `module_name == 're'` and became undefined externs
+    (`_re_compile_2dbb98`, `_re_sub`). `_canon_mod` resolution in
+    emit_methods + matching `is_re_sub_callback` alias fix in
+    `mojo/middle/closures.py` (the latter was rebuild #3's
+    `_mojo_cb_...__expand_help_colorize undeclared` skip).
+  - 23 int-conversion sites (inference-default int64 vs pointer, bits
+    preserved): `-Wno-error=int-conversion
+    -Wno-error=incompatible-pointer-types` scoped to `.py` compiles in
+    `_compile_module_job` only (`.mojo` flags/CAS keys untouched).
+    Measured: `-std=gnu17` does NOT demote under `-fgimple`; the
+    `-Wno-error=` pair does (39 errors → only the gettext family).
+  - Allocator widening (`module_gen.py` ~28821): library units
+    (`not emit_entry_points`) emit `_alloc_` + alloc-by-tag registration
+    for EVERY struct they define. `ArgumentParser` is never constructed
+    inside argparse's own TU (class-value construction), so it
+    registered nothing (`__mojo_reg_alloc_ArgumentParser` absent in
+    rebuild #2 nm; siblings `ArgumentError`/`_ArgumentGroup` present).
+  - Weak dep-init prelude (`emit_funcs.py`): sibling-resolved dep
+    inits (`_gettext_init`, undefined in this link) are now
+    `__attribute__((weak))` + guarded, instead of a load-time dyld abort.
+  - Client guard (`emit_resolve._is_cpython_dylib_member_path`):
+    `_inline_bare_import_struct` skips Lib-member modules (no TU
+    double-definition vs the dylib); FromImport spelling deliberately
+    untouched (status quo inline attempt).
+- **Members measured:** `_colorize` and `warnings` standalone TUs
+  gcc-clean (rc=0, 0 errors). `difflib` was tried and REMOVED:
+  generator refusal in library mode (`GENFAIL`, 9 generator functions).
+- **New pins (unrun at park):**
+  `test_argparse_argumentparser_cross_unit_runs`,
+  `test_gettext_percent_format_identity_runs` in
+  `test_regress_codegen_generator_closure_factory.py`.
+
+Measured evidence at park (nothing below was re-verified after
+`ffedede62`):
+
+- Rebuild #2 (250 modules, argparse only): built, argparse SKIPPED on
+  the 63 `_decolor` arity errors; on-disk dylib then load-BROKEN
+  (prog3: `dyld: symbol not found '__colorize_decolor_d719e0'` —
+  data-referenced externs bind eagerly). Undefined-diff vs round-6
+  dylib (`.tmp/libmojostdlib.round6.bak`): exactly 13 new symbols —
+  `__colorize_{can_colorize,decolor,get_theme}`,
+  `__py_warnings{_warn,_deprecated}`, `_difflib_get_close_matches`,
+  `_shutil_get_terminal_size`, `_gettext_init`, `_re_compile_2dbb98`,
+  `_re_sub`, bare `__{ActionsContainer,ArgumentGroup,ArgumentParser}__get_handler`.
+- Rebuild #3 (widening + re-alias, pre-closures-fix): argparse SKIPPED
+  on `_mojo_cb_...__expand_help_colorize undeclared` (5 sites, all
+  line 760 `_re.sub(fmt_spec, colorize, ...)`); 249 `.mojo` modules
+  built with widened allocators. THIS is the dylib currently on disk
+  (`build/libmojostdlib.arm64.dylib`, 2026-12-13 10:15, gitignored).
+- Rebuild #4 (members + weak dep-init + closures fix): relaunched
+  after a daemon kill during its first queue wait; at park moment it
+  was STILL QUEUED in memslot (pid 97837+, `dylib_rebuild7e.txt` =
+  waiting line only). NOT completed, NOT verified.
+- Tests: factory suite last full run round 6 = 31 passed (this round's
+  2 new pins unrun). Neighbours 8/8 round 6. `tools/suite.py stdlib`
+  round 6: stdlib-syntax PASSED (retry after one RESOURCE cap);
+  stdlib-dylib DISABLED by `bugs/gate-stdlib-dylib.md` (do not touch
+  that registration; this lane only makes content present). Round 7
+  ran NO suite verification (parked mid-rebuild).
+
+Exact remaining steps on resume, in order:
+
+1. **Finish rebuild #4** (check `/private/var/folders/bt/pjzl0n_w8xn64y008k907xch0000gs/T/opencode/dylib_rebuild7e.txt`;
+   if dead, relaunch: `python3 tools/memslot.py --gb 24 --minutes 230
+   --label a20-compile-fail-tools-scripts-summari -- python3
+   build_stdlib_dylib.py -j 4`). Expect 252 modules, 0 skips. nm:
+   `__mojo_reg_alloc_ArgumentParser` + `_alloc_ArgumentParser` present;
+   undefined-diff vs `.tmp/libmojostdlib.round6.bak` — expected
+   residuals are lazy-call-only (`_difflib_get_close_matches_*`,
+   `_shutil_get_terminal_size_*`, bare `__get_handler` poly refs);
+   any DATA-referenced undefined = load abort, fix by adding its TU
+   or weakening at its emission site.
+2. **Load test:** `.tmp/cx/prog3` must LOAD (its known cross-unit
+   subscript segfault after printing `2` is the separate round-6
+   blocker, acceptable to still see).
+3. **Minimal argparse run:** build `.tmp/cx/t6.py` (`fire.py build`)
+   and run vs CPython (`hello`); then the 2 new factory pins.
+   Watch: Construction (`get_handler` poly dispatch at __init__),
+   `add_argument` kwargs binding, Namespace attribute reads.
+4. **Real file gate-by-gate** (`.tmp/summarize_stats.py` build; staged
+   tree `.tmp/Tools/scripts/` + `.tmp/Include/cpython/pystats.h` +
+   `.tmp/Python/specialize.c`; fixture `.tmp/stats1/a.txt`; CPython
+   reference MUST run the original path
+   `/Users/mrs/net/Python-3.14.6/Tools/scripts/summarize_stats.py`).
+   Expected next sites after construction: `add_argument(type=str,
+   nargs="*"/"?", default=[DEFAULT_DIR])`, `parse_args()` on sys.argv,
+   `args.inputs`/`args.json_output` reads, then Counter usage in
+   Stats/output paths.
+5. **Counter.values()/total()/most_common()** (bounded secondary):
+   crashes inside home `Counter.values()` on the stubbed
+   `_DictEntryIter` instantiation; native in-TU Counter also wrong
+   there. Locus is generic-STRUCT instantiation:
+   `build_stdlib_dylib._generic_instance_requests` covers only generic
+   free functions. Different mechanism from argparse selection —
+   fix only if a cheap shared locus appears, else record precisely.
+   Cross-unit subscript (`c["x"]` segfault in
+   `mojo_dict_subscript_boxed`) and isinstance are separate known
+   round-6 blockers.
+6. **Verification:** factory suite (33 pins), neighbour 8 suite jobs,
+   `python3 tools/suite.py stdlib` (syntax exit 0; dylib DISABLED
+   noted honestly). Full close bar unchanged: real-file output ==
+   CPython on the fixture → delete THIS doc (from `bugs/xhard/`) +
+   `python3 tools/dangling_doc_refs.py --ratchet` clean in same commit.
+
+Unverified caveats at park: rebuild #4 state (queued, pid may be
+dead); on-disk dylib is rebuild #3's (argparse absent); gettext /
+property / re-alias arms snippet-verified only, never run inside a
+real argparse TU against a completed build; 3.15-vs-3.14.6 argparse
+semantics assumed equivalent for the used shapes (sysconfig anchor
+selects the running interpreter's Lib — 3.15 here — not the 3.14.6
+checkout); `__get_handler` poly undefineds and `_shutil_*` untested
+at runtime; no round-7 test-suite run of any kind.
+
 ## Status (2026-12-12, sixth round — PARTIAL: alloc-by-tag + os.name landed; run dies at argparse, a dylib-content gap)
 
 Landed this round:
