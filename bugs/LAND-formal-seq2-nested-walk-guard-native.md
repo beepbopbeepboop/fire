@@ -2,7 +2,7 @@
 
 **Branch:** `work/bug-formal-seq2-nested-walk-guard-native` (task `bug-formal-seq2-nested-walk-guard-native`; its tip is also saved as `refs/archive/work/bug-formal-seq2-nested-walk-guard-native`, so dropping it loses nothing).
 **Age:** last commit 2026-12-13, first unlanded commit 2026-12-13; 1 commit(s) ahead of master, 27 behind it; task started 2026-12-13 01:01:36
-**Original work:** Fix the bug in bugs/FORMAL_seq2_nested_walk_guard_native_decide_free_variables-part1.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc
+**Original work:** Fix the bug in the seq2 nested-walk-guard native-decide-free-variables work, part 1 (landed upstream in 2bb694f49; its doc was deleted) at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc
 **Original claims:** bug:FORMAL_seq2_nested_walk_guard_native_decide_free_variables-part1
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
