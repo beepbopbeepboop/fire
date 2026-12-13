@@ -250,3 +250,106 @@ Plan for the next round (executes without re-investigating):
 
 Verified this round: `python3 fire.py run` and `python3 <file>` (with `main()`) agree on all three
 shapes. The tree is unchanged.
+
+## PARKED (2026-12-13, owner directive): cold-resume state
+
+Parked per owner directive 2026-12-13 (all fix work stopped; accumulated
+work lands to master as-is). This section is the complete resume state;
+everything above is intact history.
+
+- Claim: `a20cc2-gir-selfhost-worklist` (held by the parent, 24h; do not
+  release/renew from the resumed round without parent instruction).
+- Worktree: `/Users/mrs/net/chatgpt/claude/a20-a20cc2-gir-selfhost-worklist`,
+  branch `work/a20cc2-gir-selfhost-worklist`. Never edit master checkout.
+- Commits on this branch:
+  - `b328a4b00` — GIR selfhost worklist part2-part2: binary probed, blocked
+    by universal unknown-decl crash; fix two self-host build blockers
+    (`_SELFHOST_SIGS` 7th param; fire.py async-runtime link hoist; identical
+    to sibling p9p2 `9cca6c7ca`, landing dedupes). Includes the 2026-12-13
+    Status above.
+  - `a935a3282` — PARK checkpoint: unknown-decl v2 port + guarded
+    `mojo_is_tuple` emission. Tree clean after this commit; nothing was
+    left uncommitted at park time.
+  - (this PARKED doc move commit — hash in `git log` on the branch.)
+- Binary: last successful self-host build is in
+  `build/selfhost-a20cc2/mojo_selfhost` (absolute out_dir; build log
+  `build2.log`, peak 13.4 GB). It contains the v2 unknown-decl fix but NOT
+  the `mojo_is_tuple` guard fix below (that fix was verified in generated C
+  and on a reference-compiled program, then parked before a rebuild).
+
+### What was measured after the 2026-12-13 Status above
+
+1. Unknown-decl v2 ported (provenance in `a935a3282`): from p9p2's
+   uncommitted worktree file on `work/a20-gir-selfhost-worklist-part9-part2`
+   (their branch tip at port time was still `9cca6c7ca`; part2b's committed
+   v1 is `de26875e9` on `work/a20-gir-selfhost-worklist-part2-part4-`).
+   Base file here was byte-identical to p9p2 HEAD, so the port is exact.
+   - Reference `test_unknown_decl_check.py`: PASS.
+   - Generated C (single-module `compile_to_gimple`, do_imports=False):
+     base `mojo_or_word`×2 + `mojo_in_dispatch_int`×3 →
+     v2 **0/0**.
+   - Ladder on rebuilt binary: `print(1)` and `x = 1; print(x)` both
+     `--dump-full` rc=0, "Generated …ci" — the universal crash is gone.
+2. Probe on that binary (s1/s2/s3 = the three shapes):
+   - s1 `add3(*[1], *[2, 3])`: rc=139 SIGSEGV `mojo_is_tuple` addr=0x2a,
+     DIFFERENT.
+   - s2 `add3(*[n, n+1, n+2])`: rc=139 SIGSEGV same locus, DIFFERENT.
+   - s3 `print(*[1, 2, 3])`: rc=0 but DIFFERENT + BAD-UTF8.
+   Bisected: crash reproduces with NO spread call at all — a def-only
+   program `return a + 10 * b + 100 * c` crashes; narrowed to `10 * b`
+   (literal × variable; `a * b`, `a + b`, `a` all fine). Stack:
+   `_fwl_collect` (emit_exprs) via `_fw_annotated_locals` census while
+   lowering the return. Root cause measured in generated C:
+   `_fwl_collect(node, ...)`'s `node` param is statically `MojoList *`
+   (inferred from its body-list caller), it recurses on every field value
+   `_fwg_children` yields including IntLiteral scalars (tagged words,
+   e.g. 42 for literal 10), and `isinstance(node, (list, tuple))` lowered
+   to an unconditional `mojo_is_tuple(node)` beside the
+   registered-list guard — dereferencing the tagged word.
+3. Fix landed in `a935a3282` (not yet binary-verified): the tuple question
+   in `_isinstance_one_type`'s list arm (`emit_calls.py`) and both
+   `type().__name__` arms (`emit_exprs.py`) now emit registry-guarded
+   `mojo_isinstance_p(_, 8)` instead of raw `mojo_is_tuple`.
+   Verified so far: emit_exprs module C has 0 raw `mojo_is_tuple (` calls;
+   a reference-compiled program answers `isinstance`/type-name queries
+   identically to CPython. NOT verified: rebuilt self-host binary, probe,
+   Done-when test, suite stdlib for this change.
+
+### Remaining items on resume (in order)
+
+1. Rebuild self-host with ABSOLUTE out_dir under memslot gb30:
+   `OUT=<abs>`; `python3 tools/memslot.py --gb 30 --minutes 240 --label
+   a20cc2-gir-selfhost-worklist -- python3 tools/selfhost_probe.py build
+   "$OUT"` (relative out_dir loses the binary in temp cleanup — measured).
+   Expected peak ~13.5 GB. Ladder sanity first: `print(1)`, `print(x)`,
+   and the `10 * b` def-only shape must all dump rc=0.
+2. Probe s1/s2/s3 (`tools/selfhost_probe.py probe "$OUT"`, shapes in
+   `.tmp/a20cc2-shapes/s{1,2,3}.mojo` or regenerate from the test's
+   `SHAPES`). Record per-shape verdicts. If a shape still differs, the
+   first divergence is now expected in the spread lowering itself —
+   bisect there (per-element expansion vs `len(arg_pairs)==_nargs` guard
+   vs positional binding vs print path; see the 2026-12-10 plan above)
+   and fix THAT (this part's actual scope). Note s3 was rc=0/BAD-UTF8
+   before the guard fix — recheck its diff after rebuild.
+3. Done-when: `SELFHOST_OUT="$OUT" python3
+   test_gir_selfhost_worklist_part2_part2.py` must pass BOTH halves
+   (reference already passes; binary half last failed on the crashes
+   above). Also rerun `test_selfhost_sig_types_declared.py` and
+   `python3 tools/suite.py stdlib` (MEMLIMIT_GB=8 acceptable, say so in
+   the commit) covering the `a935a3282` codegen-emission change.
+4. Deletion bar: delete this doc (from `bugs/xhard/`) in the same commit
+   as the passing Done-when run, then
+   `python3 tools/dangling_doc_refs.py --ratchet` until clean. (funcs/28
+   as a whole also needs parts 1, 3, 4 — separate docs.)
+
+### Caveats / unverified at park time
+
+- No probe or Done-when run was queued or in flight at park time (last
+  background runs all completed; memslot queue state not checked).
+- `a935a3282`'s emission change has no self-host binary evidence yet;
+  reference evidence only (generated C + compiled reference program).
+- Sibling lanes p9p2/part2b were actively editing the same loci on their
+  branches; expect textual overlap at landing (identical-fix dedupe is
+  the integrator's mechanism — do not attempt to coordinate mid-round).
+- Suite stdlib was PASS (exit 0, MEMLIMIT_GB=8) on `b328a4b00`'s tree in
+  round 1; it has NOT been rerun over `a935a3282`.
