@@ -361,7 +361,9 @@ def test_gate_doc_refs_c57b6813_gains_are_retargeted():
         landed (704e9d578 and f240fbe91, each deleting its doc);
       * the mach-O load-routines LAND doc named the LC_ROUTINES_64
         load-command doc by path (fixed in 498a18992, doc removed in
-        06234eb7d); and
+        06234eb7d; the LAND doc itself has since been deleted by its
+        own already-on-master decision, so its pin below now asserts
+        the deletion); and
       * the receiver-position LAND doc named the receiver-position doc
         by path (a list subscript lowered to the count instead of the
         element).
@@ -394,17 +396,20 @@ def test_gate_doc_refs_c57b6813_gains_are_retargeted():
             f'the ELF part4 doc cites the deleted {part} doc by path again'
     assert '704e9d578' in elf_text and 'f240fbe91' in elf_text, \
         'the ELF part4 doc no longer names the part2/part3 landing commits'
-    macho_deleted = 'FORMAL_macho_load_routines_64_cmd_size'
-    with open(os.path.join(HERE, 'bugs',
-                           'LAND-formal-macho-load-routines-64-cmd-si.md'),
-              encoding='utf-8') as f:
-        macho_text = f.read()
-    assert macho_deleted + '.md' not in macho_text, \
-        'the mach-O LAND doc cites the deleted load-routines doc again'
-    assert 'bugs/' + macho_deleted not in macho_text, \
-        'the mach-O LAND doc cites the deleted load-routines doc by path again'
-    assert '498a18992' in macho_text, \
-        'the mach-O LAND doc no longer names the LC_ROUTINES_64 fix commit'
+    # The mach-O LAND doc was deleted by its own decision (a20x9 round):
+    # its branch's emitter fixes are on master in improved form
+    # (498a18992 for LC_ROUTINES_64/LC_SOURCE_VERSION and the no-globals
+    # __LINKEDIT layout, 924eb0503 for LC_FUNCTION_STARTS and the
+    # chained-fixups starts table), pinned by
+    # test_formal_macho_routines_64.py and test_formal_dylib.py's
+    # dyld-shaped load-command test. The stem is assembled so this file
+    # does not itself become a citation of the deleted doc.
+    land_macho = os.path.join(
+        HERE, 'bugs', 'LAND-formal-macho-load-routines-64-cmd-si' + '.md')
+    assert not os.path.exists(land_macho), \
+        'the mach-O LAND doc is back; its already-on-master decision ' \
+        '(498a18992, 924eb0503) landed when it was deleted -- a re-file ' \
+        'needs its own decision commit'
     # The receiver LAND doc has since been deleted by its own landing
     # decision (the a20aa-land-formal-receiver-p round): the subject
     # branch's only still-unlanded content was its pinning test, the
@@ -419,6 +424,29 @@ def test_gate_doc_refs_c57b6813_gains_are_retargeted():
         'plain list-subscript pin is in test_formal_receiver_position.py ' \
         'and the receiver doc it named was already deleted on master) ' \
         '-- a resurrection needs its own decision commit'
+||||||| b9bd9d3c7
+    macho_deleted = 'FORMAL_macho_load_routines_64_cmd_size'
+    with open(os.path.join(HERE, 'bugs',
+                           'LAND-formal-macho-load-routines-64-cmd-si.md'),
+              encoding='utf-8') as f:
+        macho_text = f.read()
+    assert macho_deleted + '.md' not in macho_text, \
+        'the mach-O LAND doc cites the deleted load-routines doc again'
+    assert 'bugs/' + macho_deleted not in macho_text, \
+        'the mach-O LAND doc cites the deleted load-routines doc by path again'
+    assert '498a18992' in macho_text, \
+        'the mach-O LAND doc no longer names the LC_ROUTINES_64 fix commit'
+    receiver_deleted = 'FORMAL_receiver_position'
+    with open(os.path.join(HERE, 'bugs',
+                           'LAND-formal-receiver-position.md'),
+              encoding='utf-8') as f:
+        receiver_text = f.read()
+    assert receiver_deleted + '.md' not in receiver_text, \
+        'the receiver LAND doc cites the deleted receiver-position doc again'
+    assert 'bugs/' + receiver_deleted not in receiver_text, \
+        'the receiver LAND doc cites the deleted doc by path again'
+    assert 'instead of the element' in receiver_text, \
+        'the receiver LAND doc no longer names the bug by its symptom'
 
 
 def test_gate_doc_refs_af228_gains_are_retargeted():
