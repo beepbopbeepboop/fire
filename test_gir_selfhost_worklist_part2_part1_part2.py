@@ -10,12 +10,22 @@ chosen, the producer's construction and the consumer's read are measured from th
 reference compiler emits for the file that contains them:
 
   producer  the pair is built with `mojo_list_new()`, its two slots are written, and it is
-            appended to `out` with `mojo_list_append_kinded(out, <pair>, 'l', 'i')`
-  consumer  element `i` of `arg_pairs` is read with `mojo_list_get_untyped(arg_pairs, i)`,
-            and the word read is subscripted with `mojo_word_subscript`
+            appended to `out` with `mojo_list_append_kinded(out, <pair>, 'l', <prior>)`.
+            The append checked is the pair arm's OWN append (the first `out` append
+            after the `(_st, _sv)` build), not any other arm's.
+  consumer  element `i` of `arg_pairs` is read with the fused untyped load
+            `mojo_word_untyped_from_keep(mojo_list_get_untyped_keep_none(arg_pairs, i))`
+            (the codegen's current spelling of the old `mojo_list_get_untyped` read:
+            keep-None load, then None box -> 0 / bool box -> bits / anything else
+            unchanged), and the word read is subscripted with `mojo_word_subscript`
+            at indices 0 and 1 (the pair's `[0]` / `[1]` reads).
 
-The kinds in the producer's append are `'l', 'i'` as emitted today, not `'l', 'l'` as the
-part-2 doc first guessed; the assertion pins what the compiler emits.
+The producer's slot kind in the append is `'l'` (the pair IS a list, stored as one);
+the prior byte is `'l'` as emitted at HEAD (2026-12-12; it was `'i'` at the
+2026-12-11 measurement, and `'l', 'l'` before that -- the slot kind, its first
+byte, is the load-bearing one: it is what makes the consumer's read hand back the
+bare list pointer). The assertions pin what the compiler emits now, linked to the
+arm, so a rename of the arm cannot silently make the test vacuous.
 
 The third test pins the companion None-sentinel site in the same file's `**dict` binder
 (`_try_lower_call_with_dict_spreads`): its `_var_slot` ("the callee's `*args` slot") must be
@@ -52,16 +62,33 @@ PAIR_BUILD = re.compile(
     + r'mojo_list_append_str \(\1, _st\);' + _LINE
     + r'mojo_list_append_word \(\1, _sv\);')
 
-# The pair's append onto the unknown-arity result list `out`.
-PAIR_APPEND = re.compile(r"mojo_list_append_kinded \(out, _t\d+, 'l', 'i'\);")
+# The pair arm's OWN append onto the unknown-arity result list `out`, capturing
+# its (kind, prior) bytes. Searched only in the window after the pair build, so
+# another arm's append cannot satisfy it (the old anywhere-match for
+# `'l', 'i'` went vacuous when the emitted prior byte changed to `'l'`).
+PAIR_APPEND = re.compile(
+    r"mojo_list_append_kinded \(out, _t\d+, '([^']+)', '([^']*)'\);")
 
-# The consumer's element read, and the word subscript applied to what it read.
-# Since 2026-12-12 (281bd6938, inlinable subscript reads) the read is the
-# keep-None load, with the plain untyped word derived by
-# `mojo_word_untyped_from_keep` before the subscript — the same read, one
-# load. Accept both spellings and follow the derivation to the subscripted
-# temp.
-ELEMENT_READ = re.compile(r'(_t\d+) = mojo_list_get_untyped(?:_keep_none)? \(arg_pairs, _t\d+\);')
+# How far past the pair build to look for its own append (the build's
+# set_kinds and pointer->int casts sit between; ~600 chars at HEAD).
+_APPEND_WINDOW = 2000
+
+# The consumer's element read in `_expand_sole_spread_into_fixed_slots`: the
+# keep-None untyped load, the word derived from it, the literal index, and the
+# word subscript applied to the derived word. Groups: 1 = keep-None temp,
+# 2 = derived word temp, 3 = subscript index.
+ELEMENT_READ = re.compile(
+    r'(_t\d+) = mojo_list_get_untyped_keep_none \(arg_pairs, _t\d+\);' + _LINE
+    + r'(_t\d+) = mojo_word_untyped_from_keep \(\1\);' + _LINE
+    + r'_t\d+ = \(int64_t\)(\d+);' + _LINE
+    + r'_t\d+ = mojo_word_subscript \(\2, _t\d+\);')
+
+# The consumer function definition (`_expand_sole_spread_into_fixed_slots` in
+# emitted C, mangled suffix and all). The consumer assertion is scoped to its
+# body so another function's identical pair-read idiom cannot satisfy it.
+CONSUMER_DEF = re.compile(
+    r'\nMojoList \* _expand_sole_spread_into_fixed_slots_\w+ \(int64_t gen,')
+NEXT_DEF = re.compile(r'\n(?:MojoList|char|int64_t|void|MojoDict|double|_Bool) \*?\s*_\w+ \(')
 
 # The `**dict` binder's `*args` slot (`_var_slot`) initialised to the integer -1.
 # A None initialiser is the bare word 0 in the compiled compiler, where
@@ -76,20 +103,35 @@ VAR_SLOT_IS_NONE = re.compile(r'mojo_word_is_none \(_var_slot\)')
 
 
 def producer_shape_present(c_src):
-    return bool(PAIR_BUILD.search(c_src)) and bool(PAIR_APPEND.search(c_src))
+    return pair_append_kinds(c_src) is not None
 
 
-def consumer_shape_present(c_src):
-    for m in ELEMENT_READ.finditer(c_src):
-        word = m.group(1)
-        if re.search(r'mojo_word_subscript \(' + re.escape(word) + r', ', c_src):
-            return True
-        # The keep-None spelling derives the subscripted word first:
-        # `_tX = mojo_word_untyped_from_keep (_tW); ... mojo_word_subscript (_tX, ...)`.
-        dm = re.search(r'(_t\d+) = mojo_word_untyped_from_keep \(' + re.escape(word) + r'\);', c_src)
-        if dm and re.search(r'mojo_word_subscript \(' + re.escape(dm.group(1)) + r', ', c_src):
-            return True
-    return False
+def pair_append_kinds(c_src):
+    """The (kind, prior) the unknown-arity pair is appended onto `out` under:
+    finds the `(_st, _sv)` pair build, then the first append onto `out` that
+    follows it -- the pair's own append. None when either is absent."""
+    m = PAIR_BUILD.search(c_src)
+    if not m:
+        return None
+    am = PAIR_APPEND.search(c_src[m.end():m.end() + _APPEND_WINDOW])
+    if not am:
+        return None
+    return am.group(1), am.group(2)
+
+
+def consumer_slice(c_src):
+    """The emitted body of `_expand_sole_spread_into_fixed_slots`, or '' when
+    the definition is not found."""
+    m = CONSUMER_DEF.search(c_src)
+    if not m:
+        return ''
+    nxt = NEXT_DEF.search(c_src, m.end() + 1000)
+    return c_src[m.start():nxt.start()] if nxt else c_src[m.start():]
+
+
+def consumer_pair_indices(c_src):
+    """The subscript indices of the fused pair reads in the consumer body."""
+    return {int(m.group(3)) for m in ELEMENT_READ.finditer(consumer_slice(c_src))}
 
 
 class UnknownArityPairShape(unittest.TestCase):
@@ -105,8 +147,12 @@ class UnknownArityPairShape(unittest.TestCase):
     def test_producer_builds_and_appends_the_pass_through_pair(self):
         self.assertTrue(PAIR_BUILD.search(self.c_src),
                         'no `mojo_list_new()` pair built from (_st, _sv) in the emitted C')
-        self.assertTrue(PAIR_APPEND.search(self.c_src),
-                        "no `mojo_list_append_kinded(out, <pair>, 'l', 'i')` in the emitted C")
+        self.assertEqual(
+            pair_append_kinds(self.c_src), ('l', 'l'),
+            "the (_st, _sv) pair's own append onto `out` is not "
+            "`mojo_list_append_kinded(out, <pair>, 'l', 'l')` in the emitted C "
+            "(slot kind 'l' is load-bearing: the consumer reads a kind-'l' slot "
+            "back as the bare list pointer)")
 
     def test_dict_binder_var_slot_is_an_integer_sentinel(self):
         """The `**dict` binder's `_var_slot` is -1, never a None local.
@@ -125,11 +171,13 @@ class UnknownArityPairShape(unittest.TestCase):
                          'it must be an integer (-1) compared numerically')
 
     def test_consumer_reads_element_i_and_subscripts_the_word(self):
-        self.assertTrue(ELEMENT_READ.search(self.c_src),
-                        'no `mojo_list_get_untyped(arg_pairs, i)` read in the emitted C')
-        self.assertTrue(consumer_shape_present(self.c_src),
-                        'the element read from `arg_pairs` is not subscripted by '
-                        '`mojo_word_subscript`')
+        indices = consumer_pair_indices(self.c_src)
+        self.assertTrue(
+            {0, 1} <= indices,
+            'no fused keep-None pair read (`mojo_list_get_untyped_keep_none` + '
+            '`mojo_word_untyped_from_keep` + `mojo_word_subscript`) at indices '
+            '0 and 1 in `_expand_sole_spread_into_fixed_slots` in the emitted '
+            'C (found indices %r)' % (sorted(indices),))
 
 
 if __name__ == '__main__':
