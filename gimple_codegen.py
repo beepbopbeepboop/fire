@@ -5655,7 +5655,7 @@ class GimpleGen:
     def _pack_vararg_trailing_params(self, fname, fname_raw, arg_pairs, kwarg_dict: dict, call_has_spread: bool = False, call_node=None):
         return ggc._pack_vararg_trailing_params(self, fname, fname_raw, arg_pairs, kwarg_dict, call_has_spread, call_node=call_node)
 
-    def _expand_sole_spread_into_fixed_slots(self, node: CallExpr, fname, fname_raw, arg_pairs, expected_params, arg_kinds: list):
+    def _expand_sole_spread_into_fixed_slots(self, node: CallExpr, fname, fname_raw, arg_pairs, expected_params, arg_kinds):
         return ggc._expand_sole_spread_into_fixed_slots(self, node, fname, fname_raw, arg_pairs, expected_params, arg_kinds)
 
     def _lower_named_call(self, fname_raw: str, node: CallExpr) -> tuple[str, str]:
@@ -6864,9 +6864,9 @@ class GimpleGen:
     # yet and the call becomes a weak "unavailable in compiled mode" stub in the
     # self-hosted closure (`bootstrap-stage1-transitive` rejects that). A
     # GimpleGen method is registered with the class, before any body is lowered.
-    def _open_block_scope(self) -> list:
+    def _open_block_scope(self):
         return ginf._open_block_scope(self)
-    def _close_block_scope(self, scope: list):
+    def _close_block_scope(self, scope):
         return ginf._close_block_scope(self, scope)
     def _boxed_capture_applies(self, name: str) -> bool:
         return ggc._boxed_capture_applies(self, name)

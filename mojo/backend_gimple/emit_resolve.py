@@ -514,7 +514,7 @@ def _module_missing(gen, module_name: str) -> bool:
     # `multiprocessing/popen_spawn_win32.py` does `import _winapi` with no
     # guard at all, so a platform-neutral `Lib/` checkout names both sides of
     # the if; refusing them here made those stdlib modules uncompilable on the
-    # other platform (bugs/xhard/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md,
+    # other platform (bugs/hard/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md,
     # 2026-12-02). At this point membership means "the name is real; this
     # host's build just does not carry it", so the failure belongs to run time
     # (ImportError), not to compilation. Ordered AFTER `resolve()` on purpose:
@@ -2154,7 +2154,7 @@ def _import_scan_cond_state(gen, cond) -> int:
     reported as `error: unable to locate module '_winapi'` while the emitted
     C contained no trace of the branch (measured: the same file builds, links
     and runs correctly once that diagnostic is suppressed; see
-    bugs/xhard/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md).
+    bugs/hard/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md).
     A condition this compiler cannot fold answers `-1` and everything is
     scanned exactly as before, so an unprovable arm keeps its diagnostic.
 
@@ -6656,7 +6656,7 @@ def _compr_enumerate_loop(gen, node, gen0, res: str, res_type: str, it_val: str,
     bb_cond = gen._new_bb(); bb_body = gen._new_bb()
     bb_post = gen._new_bb(); bb_after = gen._new_bb()
     gen._loop_head(idx64, len64, bb_cond, bb_body, bb_post, bb_after, False)
-    if start_val is not None and len(start_val) > 0:
+    if start_val is not None:
         disp_idx = gen._binop('int64_t', idx64, '+', f"{start_val}")
         gen._copy(f"{idx_c}", disp_idx)
     else:

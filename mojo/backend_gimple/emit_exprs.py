@@ -7197,7 +7197,7 @@ def _fw_global_read(gen, name) -> bool:
     return (_owner, _n) in _fwg
 
 
-def _fwg_children(node: object):
+def _fwg_children(node):
     """The child values of a dataclass AST node, or an empty tuple for a
     non-dataclass (scalar / type / plain class). Mirrors
     `exprtypes._walk_ast_into`'s field enumeration (cached per class) —
@@ -7315,7 +7315,7 @@ def _comptime_bindings_fold(node, bindings):
     return _comptime_eval.eval_const_int(node, bindings)
 
 
-def _fwg_walk(node: object, gen, cand, params, bindings, bad, depth,
+def _fwg_walk(node, gen, cand, params, bindings, bad, depth,
               local_mode: bool = False, lists=()) -> None:
     """Decide whether every write of bare `cand` reachable from `node` is
     fw-preserving; set `bad[0]` at the first that is not. Generic descent
@@ -7474,7 +7474,7 @@ def _fwg_walk(node: object, gen, cand, params, bindings, bad, depth,
             return
 
 
-def _fwg_pattern_names(node: object, out, depth=0) -> None:
+def _fwg_pattern_names(node, out, depth=0) -> None:
     if node is None or depth > 50:
         return
     if isinstance(node, IdentExpr):
@@ -7605,7 +7605,7 @@ def _fwl_vardecl_plain(gen, node, cand, params, bindings,
     return _fwg_plain_value(gen, node.value, cand, params, bindings, lists)
 
 
-def _fwl_collect(node: object, decls, comptimes, depth, listdecls) -> None:
+def _fwl_collect(node, decls, comptimes, depth, listdecls) -> None:
     """Collect this function's OWN-scope declarations (never descending
     into a nested FuncDef/Lambda body -- those declarations belong to
     that function when it is lowered) into `decls[name] = [vardecl_count,
@@ -12712,7 +12712,7 @@ def _param_name(p) -> str:
     return _as_str(p[0] if isinstance(p, (tuple, list)) else p)
 
 
-def _names_bound_by(node: object) -> set:
+def _names_bound_by(node) -> set:
     """The names this ONE node binds, rebinds or unbinds in the scope it sits
     in. Sub-expressions are not descended here: the caller walks every node,
     so each binding is seen at its own node. A `None` literal store binds
@@ -12770,9 +12770,9 @@ def _names_bound_by(node: object) -> set:
     return out
 
 
-def _walk_bindings_flow_sensitive(stmts: object, conditional_depth=0) -> set:
+def _walk_bindings_flow_sensitive(stmts, conditional_depth=0):
     """Walk statements and track bindings, being sensitive to control flow."""
-    bound: set = set()
+    bound = set()
     if stmts is None:
         return bound
     if isinstance(stmts, (list, tuple)):
@@ -14055,15 +14055,11 @@ def _lower_comprehension(gen, node: gimple_ctypes.Comprehension) -> tuple[str, s
             if _old_val in gen._nested_elem_types:
                 gen._nested_elem_types[_inner_it_val] = gen._nested_elem_types[_old_val]
         _inner_it_type = _resolved
-        # `''` is "no start": a typed `str` local, never a None that a later
-        # store turns into a box-holding word (the callee's `is not None` then
-        # read the box as a real start and emitted `idx + 0`), and the
-        # one-element list is measured by `len`, not its truthiness.
-        _start_val: str = ''
-        _start_nodes: list = enumerate_start_nodes(gen0.iterable)
-        if len(_start_nodes) > 0:
-            _start_lowered = gen.lower_expr(_start_nodes[0])
-            _start_val = _as_str(gen._cast('int64_t', _as_str(_start_lowered[1])))
+        _start_val = None
+        _start_nodes = enumerate_start_nodes(gen0.iterable)
+        if _start_nodes:
+            _, _start_raw = gen.lower_expr(_start_nodes[0])
+            _start_val = gen._cast('int64_t', _start_raw)
         if not gimple_ctypes.TypeLattice.is_list(_inner_it_type):
             # A dict, set, string or word of unknown kind: the same
             # materialization `enumerate` gets as a `for` statement

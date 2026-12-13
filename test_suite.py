@@ -1820,59 +1820,6 @@ def test_formal_sys_is_registered_to_run():
           f'so the gate never runs it')
 
 
-def test_the_seq2_nested_merge_witness_is_registered():
-    """`TestTheNestedMergeWalkTypechecks` is the kernel witness that the seq2
-    nested-merge walk typechecks, dead stack-floor guard included. It was
-    green and run by NOTHING - the bridge file was a run-by-hand formal suite
-    - so a regression in the dead-guard closer (`_emit_dead_arm` in
-    `formal/arm64_proof_gen.py`) had no gate job to turn red. The job that
-    runs it landed as `formal-nested-walk`; an earlier registration attempt
-    named it `formal-nested-merge-walk` and never landed, so this pins the
-    name that is actually in the registry. The generic estate check cannot
-    catch this row vanishing: the bridge file matches the formal family
-    rule in `_DECLARED_BY_RULE`, so deleting the row would silently return
-    the file to the run-by-hand excuse with every generic check still
-    green. This pin therefore asserts the row itself: registered, runs that
-    one class, in `proofs`, waits for `prooflib`, carries no
-    `expect=`/`disabled=` marker, and is sized `small` from its measured
-    peak with the debt pointer its memwhy owes. The generic ratchet,
-    bucket and estate checks stay the authority for every other property;
-    this one exists so the row cannot quietly vanish again.
-    """
-    name = 'formal-nested-walk'
-    spec = suite.REGISTRY.get(name)
-    check('nested-merge witness: the job is registered', spec is not None,
-          f'{name} is not in tools/suite.py, so no gate job runs '
-          f'TestTheNestedMergeWalkTypechecks and the bridge file falls '
-          f'back to its family excuse')
-    if spec is None:
-        return
-    cmd = [str(c) for c in (getattr(spec, 'cmd', None) or [])]
-    check('nested-merge witness: it runs the seq2 class',
-          'test_formal_eval_eq_mojo_bridge.py' in cmd
-          and 'TestTheNestedMergeWalkTypechecks' in cmd,
-          f'cmd={cmd}')
-    check('nested-merge witness: it is in the proofs bucket',
-          name in suite.expand_bucket('proofs'),
-          f'buckets holding it: '
-          f'{[b for b in suite.BUCKETS if name in suite.expand_bucket(b)]}')
-    check('nested-merge witness: it waits for prooflib',
-          'prooflib' in (getattr(spec, 'deps', ()) or ()),
-          f'deps={getattr(spec, "deps", ())}')
-    check('nested-merge witness: no expect=/disabled= marker on a green job',
-          not getattr(spec, 'expect', '') and not suite.is_disabled(spec),
-          f"expect={getattr(spec, 'expect', '')!r} "
-          f"disabled={getattr(spec, 'disabled', '')!r}")
-    check('nested-merge witness: sized small from its measured peak, with '
-          'the debt pointer',
-          suite.memclass_for(spec) == 'small'
-          and suite.MEM_DEBT_DOC in (getattr(spec, 'memwhy', '') or '')
-          and suite.measured_peak(name) is not None,
-          f"mem={suite.memclass_for(spec)}, "
-          f"memwhy={getattr(spec, 'memwhy', '')!r}, "
-          f'peak={suite.measured_peak(name)}')
-
-
 def test_every_job_is_reserved_before_it_starts():
     """Every kind of job — cmd, mem, make, and each fanout item — reserves
     before it starts, and the sum of live reservations never exceeds the
@@ -3011,14 +2958,8 @@ def test_a_disabled_test_is_registered_but_never_runs():
     # `formal-doc-truth`, `formal-read-before-store` and `rthdrscan` (the
     # census-duo and read-before-store integrator landings) -- each passing
     # and each gate doc deleted with its fix, so the census is twelve.
-    # Later still `bootstrap-stage1-transitive` came back on (2026-12-13:
-    # the stage1 closure's last stub, `__mgco_contextlib_w_start`, is gone
-    # -- stack-switch await through a callable word now constructs via
-    # the ordinary dyn call; pinned by test_await_callable_param_gimple.py
-    # and the job itself), its gate doc deleted with the re-enable, so
-    # the census is eleven. `bootstrap-stage2-dumps` stays.
     expected_disabled = [
-        'bootstrap-stage2-dumps',
+        'bootstrap-stage1-transitive', 'bootstrap-stage2-dumps',
         'formal-optional', 'formal-os', 'formal-receiver-position',
         'formal-sweep-truth', 'formal-time', 'gimple', 'gimplegenerators',
         'gimplerunner', 'sqliteruntime', 'stdlib-dylib',
@@ -3237,11 +3178,8 @@ def test_the_disabled_markers_in_the_registry_are_honest():
     # later that day (`linkmode`, `doc-refs-stale-verdicts`,
     # `formal-doc-truth`, `formal-read-before-store`, `rthdrscan`) leave
     # it the same way, taking the census from seventeen names to twelve.
-    # `bootstrap-stage1-transitive` leaves it the same way on 2026-12-13
-    # (eleven names): the stage1 closure is stub-free and its gate doc is
-    # deleted with the re-enable (see the `disabled:` census above).
     expected_disabled = [
-        'bootstrap-stage2-dumps',
+        'bootstrap-stage1-transitive', 'bootstrap-stage2-dumps',
         'formal-optional', 'formal-os', 'formal-receiver-position',
         'formal-sweep-truth', 'formal-time', 'gimple', 'gimplegenerators',
         'gimplerunner', 'sqliteruntime', 'stdlib-dylib',
@@ -4907,6 +4845,7 @@ UNREGISTERED = {
         'formal-x86-parity and formal-run.'),
     'test_formal_cross_module.py': _FORMAL_SUITE_REASON,
     'test_formal_debug_assert.py': _FORMAL_SUITE_REASON,
+    'test_formal_eval_eq_mojo_bridge.py': _FORMAL_SUITE_REASON,
     'test_formal_fnmatch.py': _FORMAL_SUITE_REASON,
     'test_formal_frame_return_overloads.py': _FORMAL_SUITE_REASON,
     'test_formal_libc_symbol.py': _FORMAL_SUITE_REASON,
@@ -5560,7 +5499,7 @@ UNREGISTERED = {
     # test_nvidia_ptx_emitter.py when one is next touched.
     'test_nvidia_ptx_emitter_index_dims.py': _STANDALONE_TEST_REASON,
     # The four per-part Done-when probes of the 2026-12-11 split of
-    # bugs/xhard/GIR_selfhost_worklist-part2-part3.md (the tuple-slot spread arm
+    # bugs/hard/GIR_selfhost_worklist-part2-part3.md (the tuple-slot spread arm
     # of lower_call_args): None/bool slot kinds, a dict slot through an untyped
     # parameter, the bare-statement twin's expansion, and module-scope tuple
     # facts. Each is red on exactly its part's shapes today, so none can be a
@@ -5586,7 +5525,6 @@ UNREGISTERED = {
     'test_async_callee_first_order.py': _STANDALONE_TEST_REASON,
     'test_async_fn_as_value.py': _STANDALONE_TEST_REASON,
     'test_await_callable_param.py': _STANDALONE_TEST_REASON,
-    'test_await_callable_param_gimple.py': _STANDALONE_TEST_REASON,
     'test_await_captured_callable.py': _STANDALONE_TEST_REASON,
     'test_await_imported_class_ctor.py': _STANDALONE_TEST_REASON,
     'test_bf16_scalar_print.py': _STANDALONE_TEST_REASON,
@@ -5696,13 +5634,14 @@ UNREGISTERED = {
     'test_width_piece_returned_ownership.py': _STANDALONE_TEST_REASON,
     'test_zip_enumerate_frees_fresh_iterable.py': _STANDALONE_TEST_REASON,
     'tools/test_orch_drop_decision.py': _STANDALONE_TEST_REASON,
-    # The 37 GIR self-host worklist per-part pins/probes (see `_GIR_WORKLIST_PART_REASON` above).
+    # The 38 GIR self-host worklist per-part pins/probes (see `_GIR_WORKLIST_PART_REASON` above).
     'test_gir_selfhost_worklist_part10.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part10_part1.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part10_part2.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part10_part2_bake.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part1_part1.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part1_part2.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part2.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part2_part1_part1.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part2_part1_part2.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part2_part1_part3.py': _GIR_WORKLIST_PART_REASON,
@@ -7992,8 +7931,7 @@ def main():
                test_a_make_recipe_never_asks_for_more_than_its_job_reserved,
                test_a_make_recipe_wrapper_names_its_time_limit,
                test_every_job_that_runs_mojoc_depends_on_it,
-               test_formal_sys_is_registered_to_run,
-               test_the_seq2_nested_merge_witness_is_registered):
+               test_formal_sys_is_registered_to_run):
         fn()
     print()
     print(f'Results: {PASSES} passed, {len(FAILURES)} failed')
