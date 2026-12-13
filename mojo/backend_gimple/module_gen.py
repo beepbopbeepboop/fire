@@ -26099,6 +26099,17 @@ def gen_module_impl(self, stmts: list):
                 self._generator_cpp_units.append(cpp_text)
                 _async_fns.pop(id(_inner), None)
 
+    # Per-receiver-class registration, mirroring the generator-method loop
+    # above: `_merge_struct_inheritance` grafts the SAME method FunctionDef
+    # (and with it the same nested async def node) into every subclass, so
+    # popping `id(_inner)` from `_async_fns` at the DEFINING struct's turn
+    # left the subclass's grafted copy unregistered — its body then read
+    # the nested def as `(int64_t)0 /* ct param or undeclared: inner */`
+    # (Lib/contextlib.py's AsyncContextDecorator shape: `__call__` defined on
+    # the base, applied on a subclass instance). The ids come out only
+    # after EVERY struct has had its turn, and the key guard keeps a
+    # duplicate (struct, method) definition from emitting the unit twice.
+    _ac_ids_done: set = set()
     for _sd in stmts:
         if not isinstance(_sd, StructDef):
             continue
@@ -26116,6 +26127,10 @@ def gen_module_impl(self, stmts: list):
             for _inner in _m.body:
                 if not (isinstance(_inner, FunctionDef) and id(_inner) in _async_fns):
                     continue
+                outer_ctx = f"{_sd.name}_{_m.name}{_oid}"
+                key = (outer_ctx, _inner.name)
+                if key in self._async_closure_api:
+                    continue
                 if not _async_quick_eligible(_inner, frozenset(self._async_api.keys())):
                     continue
                 _captures = self._compute_nested_closure_captures(_inner, _outer_scope)
@@ -26131,8 +26146,6 @@ def gen_module_impl(self, stmts: list):
                                 'coroutine path, falling back to honest '
                                 'refusal', e)
                     continue
-                outer_ctx = f"{_sd.name}_{_m.name}{_oid}"
-                key = (outer_ctx, _inner.name)
                 self._supported_async_closures[key] = _inner
                 _apnames3 = []
                 for _pn4, _pt4 in (_inner.params or []):
@@ -26146,7 +26159,9 @@ def gen_module_impl(self, stmts: list):
                 }
                 self.func_param_types[f"{base}_start"] = param_ctypes
                 self._generator_cpp_units.append(cpp_text)
-                _async_fns.pop(id(_inner), None)
+                _ac_ids_done.add(id(_inner))
+    for _ac_done in _ac_ids_done:
+        _async_fns.pop(_ac_done, None)
 
     _gen_only_names: list = []
     for _gm_id, _gm_fn in sorted(_generator_fns.items(), key=lambda _x: (_as_str(getattr(_x[1], 'name', '')), _x[0])):

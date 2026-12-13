@@ -5471,6 +5471,39 @@ def _fn_def_returns_closure(fn) -> bool:
         return False
     return True
 
+def _cri_mro(name, sdef_by: dict, bases_map: dict, seen=None) -> list:
+    """The struct's MRO names over `bases_map` (DFS pre-order, first
+    occurrence wins). Module-level, mirroring module_gen's `_gmp_mro` —
+    the same shape the self-hosted path compiles."""
+    if seen is None:
+        seen = set()
+    if name not in sdef_by:
+        return []
+    if name in seen:
+        return [name]
+    seen.add(name)
+    out = [name]
+    for b in bases_map.get(name, []):
+        for x in _cri_mro(b, sdef_by, bases_map, seen):
+            if x not in out:
+                out.append(x)
+    return out
+
+
+def _cri_find_method(struct_name, method_name, mros: dict, sdef_by: dict):
+    """`(declaring struct name, FunctionDef)` for `struct_name`'s resolved
+    implementation of `method_name`, or `(None, None)` — the first definer
+    in MRO order wins, so a subclass override shadows the base body."""
+    for cn in mros.get(struct_name, [struct_name]):
+        sd = sdef_by.get(cn)
+        if sd is None:
+            continue
+        for m in sd.methods:
+            if m.name == method_name:
+                return cn, m
+    return None, None
+
+
 def _build_closure_returning_methods(stmts: list) -> dict:
     """`{(struct name, method name): FunctionDef}` for struct methods whose
     every call hands back a closure (see `_fn_def_returns_closure`). The
@@ -5480,7 +5513,19 @@ def _build_closure_returning_methods(stmts: list) -> dict:
     therefore never lists it. A name is included only when the struct and
     the method are each defined exactly once in the module, so a call
     `S.m(...)` / `obj.m(...)` (obj's struct known) provably reaches that
-    body; anything else is absent, the conservative default."""
+    body; anything else is absent, the conservative default.
+
+    Inherited keys: a SUBCLASS that does not override the method resolves
+    to the same declaring body, so `(Sub, m)` is registered alongside
+    `(Base, m)` whenever Sub's MRO-first definer of `m` is Base's node
+    (the `_gmp_find_method` pattern module_gen uses for generator
+    methods). This is the Lib/contextlib.py layout: `AsyncContextDecorator`
+    defines `__call__` returning the nested async `inner`, and the
+    decorator instance has the SUBCLASS's struct — a declaring-struct-only
+    key made `d(foo)` in a coroutine body miss the closure-returning
+    assignment typing entirely. An override in the subclass (or anywhere
+    above the declaring struct in its MRO) shadows the base body and gets
+    no inherited key."""
     counts = {}
     for n in gimple_exprtypes._walk_ast(stmts):
         if isinstance(n, (FunctionDef, StructDef)):
@@ -5507,6 +5552,28 @@ def _build_closure_returning_methods(stmts: list) -> dict:
                 continue
             if _fn_def_returns_closure(m):
                 out[(s.name, m.name)] = m
+    if out:
+        _sdef_by = {}
+        _bases_map = {}
+        for s in stmts:
+            if isinstance(s, StructDef) and counts.get(s.name) == 1:
+                _sdef_by[s.name] = s
+                _bases_map[s.name] = list(getattr(s, 'bases', None) or [])
+        if _sdef_by:
+            _mros = {}
+            for _nm in _sdef_by:
+                _mros[_nm] = _cri_mro(_nm, _sdef_by, _bases_map)
+            _decls = []
+            for _k in out:
+                _decls.append((_k[0], _k[1], out[_k]))
+            for _decl_name, _mname, _fn in _decls:
+                for _recv_name in _sdef_by:
+                    if _recv_name == _decl_name:
+                        continue
+                    _owner, _found = _cri_find_method(
+                        _recv_name, _mname, _mros, _sdef_by)
+                    if _found is _fn:
+                        out[(_recv_name, _mname)] = _fn
     return out
 
 def _build_fresh_returning(funcs: dict, structs: dict = None) -> set:

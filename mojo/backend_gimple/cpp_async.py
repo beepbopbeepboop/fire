@@ -3196,6 +3196,19 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
     # type from the identical plain-ctype + mut_capture_names pair,
     # rather than two places independently deciding this.
     for cap_name, cap_ctype in (extra_captures or []):
+        # A struct-pointer CAPTURE (`self` of the enclosing method, above
+        # all) needs its layout typedef visible in this TU exactly like a
+        # struct-pointer ordinary parameter does (the params loop's
+        # identical seeding): the capture lands in this unit's signature
+        # AND in its closure-env struct, both of which spell the type by
+        # name. Without the seed, an enclosing struct reached by NO other
+        # route (Lib/contextlib.py's `AsyncContextDecorator`, whose own
+        # instances are never constructed here — only subclass instances
+        # are) left the preamble typedef BFS without it and g++ rejected
+        # every use ("'AsyncDec' does not name a type").
+        if (gimple_ctypes.TypeLattice.ends_in_star(cap_ctype)
+                and cap_ctype[:-2] in gen.struct_field_types):
+            gen._cpp_param_struct_names.add(cap_ctype[:-2])
         if cap_name in mut_capture_names:
             param_ctypes.append((cap_name, f"{cap_ctype} *"))
         else:
