@@ -89,7 +89,7 @@ def compile_mojo_to_gimple_exe(mojo_src: str, filename: str = '') -> str:
         # (see its `if '__mgco_' in c_code ...` block); mirror it here so
         # this runner can execute generator programs at all, instead of
         # failing to link with undefined __mojo_gen_new_* symbols.
-        if '__mgco_' in c_code or '__mojo_coro_yield_i' in c_code:
+        if '__mgco_' in c_code or '__mojo_coro_yield_i' in c_code or '__mojo_gen_throw' in c_code:
             import platform as _plat
             _arch_src = ('fire_coro_ctx_aarch64.S'
                          if _plat.machine().lower() in ('arm64', 'aarch64')

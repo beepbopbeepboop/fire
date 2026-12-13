@@ -85,12 +85,9 @@ WHAT IS DELIBERATELY NOT HERE — AND WHY EACH OMISSION IS HONEST
   `__traceback__`/`__cause__`/`__context__` branches). A sync CM used
   inside an async body drives through the runtime's dyn-cm dispatch
   (`mojo_dyn_cm_enter`/`exit_*`), which reaches these classes by tag.
-  KNOWN DIVERGENCE (contextlib inner part16): throwing into the sync
-  generator on the `__exit__` exception path (`self.gen.throw(value)`)
-  does not land in the generator body on the compiled path — the
-  generator's `except`/`finally` around the yield never run and the
-  trailing RuntimeError fires instead of suppression. Normal-path
-  enter/exit are exact.
+  Throwing into the sync generator on the `__exit__` exception path
+  lands at its yield (except suppresses, finally runs, mismatches
+  propagate — the dyn throw staging mirrors the async twin's).
 * `AbstractContextManager` / `aclosing` / `redirect_stdout` /
   `redirect_stderr` / `chdir` — stream/filesystem redirection shapes are
   separate compiler shapes (the `@contextlib.contextmanager` spelling is

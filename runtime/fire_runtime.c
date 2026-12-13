@@ -28988,6 +28988,29 @@ int64_t mojo_dyn_cm_exit_exc(int64_t w)
     return 0;
 }
 
+/* `.throw(exc)` on a generator handle traveling as an untyped word
+ * (dyn-call result, struct field): stage the exception on the handle's
+ * throw channel and resume once — the frame's yield await_resume throws
+ * it at the suspension point, exactly like the async throw arm. Writes
+ * 1/0 to *out_yielded (the generator yielded again vs ended/propagated)
+ * and returns the yielded word (boxed by kind) when it yielded.
+ * A handle with no gensig registration (not a cpp-compiled generator)
+ * is an AttributeError, never a silent no-op (contextlib inner part16). */
+int64_t mojo_dyn_gen_throw(int64_t w, int64_t type, char *msg, void *obj, int64_t *out_yielded)
+{
+    MojoGenSig *sg = _gen_handle_peek(w);
+    if (!sg || !sg->start) {
+        mojo_raise_attribute_error("throw");
+        *out_yielded = 0;
+        return 0;
+    }
+    void *h = (void *)(intptr_t)w;
+    mojo_gen_throw_set(w, type, msg, obj);
+    int yielded = ((bool (*)(void *))sg->resume)(h) ? 1 : 0;
+    *out_yielded = yielded;
+    return yielded ? _gen_sig_value(sg, h, 1) : 0;
+}
+
 /* One non-raising step's VALUE for a compiled generator handle that travels as
  * a word of unknown kind (`for x in <handle>` in emit_loops'
  * `_gen_for_unknown_generator`, whose resume already decided that there IS a

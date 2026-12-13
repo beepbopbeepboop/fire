@@ -41,6 +41,11 @@ return-through ordering (value evaluated before `__exit__`), and the
 sync twins (`ContextDecorator`/`contextmanager` in the shim, a sync
 `with` inside an async body via the runtime dyn-cm dispatch).
 
+Part16 (same file): throwing into a sync generator lands at its yield
+(except suppresses, finally runs, mismatches propagate) for typed
+handles, field-held handles, and the shim twins, same-module and
+imported.
+
 Built with the same harness as test_regress_codegen_async_with_aenter_boxed.py.
 """
 import os
@@ -933,14 +938,99 @@ def main():
 ''', 'enter 21\nvalue 42\nexit 21\ndone\n')
 
 
-# NOTE (measured 2026-12-13, bug doc part16): throwing into a sync
-# generator held in a field (`self.gen.throw(value)` in the shim
-# __exit__) does not land in the body on the compiled path — the
-# generator's except/finally around the yield never run, and the
-# trailing RuntimeError path fires instead. The direct typed-handle
-# throw (`g.throw(...)` in sync code) also fails to link in the
-# ordinary harness (fire_coro_gen.c not in its link set). The sync
-# twins are therefore pinned on their normal paths only above.
+# NOTE (part16, landed): throwing into a field-held sync generator
+# (`self.gen.throw(value)` in the shim __exit__) now lands in the body
+# — except suppresses, finally runs, mismatches propagate — pinned by
+# the throw cases below, same-module and imported.
+
+
+def test_imported_sync_throw_suppresses():
+    _run_imported('imported sync throw suppresses via generator except', '''import asyncio
+from contextlib import contextmanager
+
+@contextmanager
+def managed(n):
+    try:
+        yield n * 2
+    except ValueError:
+        print("gen caught")
+
+def main():
+    try:
+        with managed(7) as v:
+            print("value", v)
+            raise ValueError("boom")
+    except ValueError:
+        print("outer caught")
+    print("done")
+''', 'value 14\ngen caught\ndone\n')
+
+
+def test_imported_sync_throw_finally_and_mismatch():
+    _run_imported('imported sync throw finally + mismatch propagates', '''import asyncio
+from contextlib import contextmanager
+
+@contextmanager
+def managed(n):
+    try:
+        yield n * 2
+    finally:
+        print("gen cleanup")
+
+def main():
+    try:
+        with managed(7) as v:
+            print("value", v)
+            raise TypeError("boom")
+    except TypeError:
+        print("outer caught type")
+    print("done")
+''', 'value 14\ngen cleanup\nouter caught type\ndone\n')
+
+
+def test_field_held_gen_throw_suppresses_same_module():
+    _run('field-held gen throw suppresses (same-module)', '''import asyncio
+
+def gen():
+    try:
+        yield 14
+    except ValueError:
+        print("gen caught")
+        return
+
+class CM:
+    def __init__(self):
+        self.gen = gen()
+    def __enter__(self):
+        return next(self.gen)
+    def __exit__(self, typ, value, tb):
+        if typ is None:
+            try:
+                next(self.gen)
+            except StopIteration:
+                return False
+            return False
+        try:
+            self.gen.throw(value)
+        except StopIteration as exc:
+            return exc is not value
+        except BaseException as exc:
+            if exc is not value:
+                raise
+            return False
+
+async def main_co():
+    try:
+        with CM() as v:
+            print("value", v)
+            raise ValueError("boom")
+    except ValueError:
+        print("outer caught")
+    print("done")
+
+def main():
+    asyncio.run(main_co())
+''', 'value 14\ngen caught\ndone\n')
 
 
 def run_all():

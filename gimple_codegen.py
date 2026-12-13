@@ -6892,6 +6892,8 @@ class GimpleGen:
         return ggc._lower_generator_send(self, node, av, api)
     def _lower_generator_throw(self, node: CallExpr, av: str, api: dict) -> tuple[str, str]:
         return ggc._lower_generator_throw(self, node, av, api)
+    def _lower_dyn_generator_throw(self, node: CallExpr, av: str) -> tuple[str, str]:
+        return ggc._lower_dyn_generator_throw(self, node, av)
     def _lower_generator_close(self, node, av: str, api: dict) -> tuple[str, str]:
         return ggc._lower_generator_close(self, node, av, api)
     def _lower_next_iter_cursor(self, node, rec, args) -> tuple[str, str]:

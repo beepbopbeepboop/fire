@@ -159,7 +159,7 @@ def _build_generator_program_from_code(c_code: str, cpp_code: str,
     # One code path covers pure-A3, pure-cpp and mixed modules, and
     # cannot silently drop a backend's bodies again.
     _blob = f"{c_code}\n{cpp_code}"
-    _has_a3_bodies = '__mgco_' in _blob
+    _has_a3_bodies = '__mgco_' in _blob or '__mojo_gen_throw' in _blob
     _has_cpp_bodies = '_mojogen_' in _blob
     if not (_has_a3_bodies or _has_cpp_bodies):
         raise RuntimeError(

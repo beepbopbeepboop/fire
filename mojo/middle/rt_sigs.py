@@ -556,6 +556,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_gc_strndup': ['char *', 'char *', 'uint64_t'],
     'mojo_gen_call_with': ['int64_t', 'void *', 'MojoList *', 'MojoList *', 'MojoDict *'],
     'mojo_dyn_cm_enter': ['int64_t', 'int64_t'],
+    'mojo_dyn_gen_throw': ['int64_t', 'int64_t', 'int64_t', 'char *', 'void *', 'int64_t *'],
     'mojo_dyn_cm_exit_exc': ['int64_t', 'int64_t'],
     'mojo_dyn_cm_exit_normal': ['void', 'int64_t'],
     'mojo_gen_cm_enter': ['int64_t', 'int64_t'],

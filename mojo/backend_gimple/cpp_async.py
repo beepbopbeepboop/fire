@@ -1788,7 +1788,11 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
         f"    {promise} *p;",
         f"    bool await_ready() noexcept {{ return false; }}",
         f"    void await_suspend(std::coroutine_handle<>) noexcept {{}}",
-        f"    int64_t await_resume() noexcept;",
+        # NOT noexcept: await_resume throws a staged `throw()` exception
+        # into the body at the suspension point (the throw_take arm in
+        # the definition below) — noexcept there terminated the process
+        # instead (contextlib inner part16, measured).
+        f"    int64_t await_resume();",
         f"}};",
         f"struct {promise} {{",
         f"    {cpp_value_ctype} current_value{{}};",
@@ -1841,7 +1845,7 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
         f"    {promise}_sent_await yield_value({cpp_value_ctype} v) {{ current_value = v; return {{ this }}; }}",
         f"    void return_void() {{}}",
         f"}};",
-        f"inline int64_t {promise}_sent_await::await_resume() noexcept {{",
+        f"inline int64_t {promise}_sent_await::await_resume() {{",
         f"    int64_t __tt = 0; char *__tm = nullptr; void *__to = nullptr;",
         f"    int64_t __hw = (int64_t)(intptr_t){handle_t}::from_promise(*p).address();",
         f"    if (mojo_gen_throw_take(__hw, &__tt, &__tm, &__to)) {{",
