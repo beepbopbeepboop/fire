@@ -59,14 +59,32 @@ import mojo.middle.exprtypes as gimple_exprtypes
 from fire_compiler import _as_str, _as_dict
 
 
+def has_cursor(gen, cname) -> bool:
+    """True when `cname` has a cursor record. THE test callers must use:
+    `cursor_for(...) is not None` does not compile to a None test on the
+    self-hosted path -- `cursor_for`'s return is typed `MojoDict *` there
+    and the None answer is the shared None BOX cast to that pointer, so
+    the pointer test is always true and `remaining` subscripted the box
+    (`KeyError: 'full'` on the first plain `len(args)` the stage-2 binary
+    lowered). Membership on the registry dict answers the same question
+    with a real _Bool on both paths (the `_bare_list_is_single_pass`
+    precedent)."""
+    _all = _as_dict(getattr(gen, '_list_iter_cursor', None) or {})
+    return cname in _all
+
+
 def cursor_for(gen, cname):
     """The cursor record for a C name, or None when it is not a cursor local.
+    Callers gate on `has_cursor` (see its docstring for why a None-test on
+    this result does not survive compilation); this None answer is for
+    the reference path and for guarded fetches.
 
     The record is handed back through `_as_dict`: a `dict.get(k)` with no default
     on an untyped value domain is the BOXED read in the compiled compiler, and
     `remaining`/`read_at` subscript the record as a dict. Handed on boxed, the
     box's magic word was read as the dict header (`mojo_dict_subscript_boxed`
-    crashed on 0x4d4a424f58311b01 compiling `len(it)`)."""
+    crashed on 0x4d4a424f58311b01 compiling `len(it)`). Membership first,
+    so a missing name never reaches the boxed read at all."""
     _all = _as_dict(getattr(gen, '_list_iter_cursor', None) or {})
     # Membership, not `.get()` + `is None`: on the self-hosted path a
     # `.get()` miss on an untyped value domain hands back the boxed None

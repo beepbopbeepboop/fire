@@ -10701,10 +10701,25 @@ def _cps_expr_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
     # see _lower_fnptr_call). Uses the SAME mojo_fnptr_call_N()
     # runtime helper (declared `static inline` in fire_runtime.h,
     # which this .cpp translation unit already #includes) rather
-    # than inventing a second indirect-call convention.
+    # than inventing a second indirect-call convention. A starred call
+    # (`callback(*args, **kwds)`) is NOT this arm's shape: its arguments are
+    # packed containers, not scalars, so the scalar check below refused the
+    # whole unit ("calling captured function ... argument must be a
+    # scalar") -- which is how the contextlib shim's
+    # `AsyncExitStack.callback` nested `async def _run` (a bare
+    # `callback(*args, **kwds)` body) lost its unit and materialized as the
+    # literal 0 in the bootstrap closure. Decline here and let the generic
+    # bare-call arm below pack through `_cpp_dyn_call_expr`, the same
+    # packing the awaited form of this call already uses.
+    _has_starred_call_arg = False
+    if isinstance(s.value, gimple_ctypes.CallExpr):
+        for _ca in (s.value.args or []):
+            if isinstance(_ca, gimple_ctypes.UnaryOp) and _ca.op in ('*', '**'):
+                _has_starred_call_arg = True
     if (isinstance(s.value, gimple_ctypes.CallExpr) and isinstance(s.value.func, gimple_ctypes.IdentExpr)
             and s.value.func.name not in (getattr(gen, '_cpp_nested_helper_syms', None) or {})
-            and not getattr(s.value, 'kwargs', None)):
+            and not getattr(s.value, 'kwargs', None)
+            and not _has_starred_call_arg):
         # A registered nested sync helper (compiled ahead of this unit by
         # _cpp_compile_nested_sync_helpers) is NOT a captured callable
         # value: its name in `declared` is the seeding return-type slot,
@@ -10713,7 +10728,8 @@ def _cps_expr_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
         # Lib/contextlib.py AsyncExitStack.__aexit__ calling its nested
         # _fix_exception_context from an except handler). Fall through
         # to the expression path, whose nested-helper arm resolves the
-        # real symbol and threads captures.
+        # real symbol and threads captures. A starred call likewise
+        # declines here (see _has_starred_call_arg above).
         fname = s.value.func.name
         dct = declared.get(fname) if declared else None
         # If it's a typed std::function (not int64_t boxed), prefer direct call.

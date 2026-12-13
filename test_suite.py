@@ -3018,7 +3018,10 @@ def test_a_disabled_test_is_registered_but_never_runs():
     # -- stack-switch await through a callable word now constructs via
     # the ordinary dyn call; pinned by test_await_callable_param_gimple.py
     # and the job itself), its gate doc deleted with the re-enable, so
-    # the census is eleven. `bootstrap-stage2-dumps` stays.
+    # the census is eleven. `bootstrap-stage2-dumps` stays (its fire.py
+    # and myinterpreter.py items still fail in the compiled binary; the
+    # a20bv eligibility-refusal/companion mechanism composes with the
+    # dyn-call construction -- see part5-part2 Status).
     expected_disabled = [
         'bootstrap-stage2-dumps',
         'formal-optional', 'formal-os', 'formal-receiver-position',

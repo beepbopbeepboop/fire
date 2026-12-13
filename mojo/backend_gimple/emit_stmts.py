@@ -418,7 +418,7 @@ def _try_bind_iter_cursor(gen, name, value, is_decl=False):
     # It must not already be a cursor itself: `iter(<iterator>)` is the
     # iterator, and restarting its cursor at 0 would rewind it.
     _rebind = name in gen.var_types
-    if _rebind and itc.cursor_for(gen, gen._cname(name)) is not None:
+    if _rebind and itc.has_cursor(gen, gen._cname(name)):
         return False
     at, av = gen.lower_expr(value.args[0])
     at = gen._get_actual_type(at, av)

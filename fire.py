@@ -2126,12 +2126,32 @@ def main():
             print("✓ Generated " + basename + ".ci (arm64 backend listing)", file=sys.stderr)
             return
         import gimple_codegen
+        _companion_out = []
         c_code = gimple_codegen.compile_to_gimple_parallel_frozen(
-            src, do_imports=True, filename=input_file, auto_gpu=auto_gpu, gpu_target=gpu_target)
+            src, do_imports=True, filename=input_file, auto_gpu=auto_gpu, gpu_target=gpu_target,
+            companion_out=_companion_out)
         f_out = open(basename + ".ci", "w")
         f_out.write(c_code)
         f_out.close()
         print("✓ Generated " + basename + ".ci", file=sys.stderr)
+        # The closure may contain C++20-coroutine units (the contextlib
+        # host shim's nested async callbacks) whose definitions live in a
+        # companion .cpp the single-.ci entry cannot inline -- the .ci
+        # carries extern declarations for them, so bootstrap's stage2 link
+        # (`make stage2/mojo`) compiles this sidecar with g++ and links it
+        # beside the .ci. Written beside the .ci under the link-mode
+        # companion's own name; removed when this dump produced none, so a
+        # stale sidecar from an earlier dump in this directory can never be
+        # linked into a closure that no longer references it.
+        _companion_text = _companion_out[0] if _companion_out else ''
+        _companion_path = basename + "_gen.cpp"
+        if _companion_text.strip():
+            _cf = open(_companion_path, "w")
+            _cf.write(_companion_text)
+            _cf.close()
+            print("✓ Generated " + _companion_path, file=sys.stderr)
+        elif os.path.exists(_companion_path):
+            os.unlink(_companion_path)
         # A weak "unavailable in compiled mode" stub is the emitter's
         # by-design degrade for a call it cannot lower. It is invisible in the
         # artifact's verdict: the dump exits 0 and prints only the line above,

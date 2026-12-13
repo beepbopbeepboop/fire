@@ -14110,7 +14110,8 @@ def _lower_comprehension(gen, node: gimple_ctypes.Comprehension) -> tuple[str, s
     # declines it for the `for`-statement form.
     _cur = None
     if (isinstance(gen0.iterable, gimple_ctypes.IdentExpr)
-            and not for_target_is_tuple(_as_str(gen0.target))):
+            and not for_target_is_tuple(_as_str(gen0.target))
+            and itc.has_cursor(gen, gen._cname(gen0.iterable.name))):
         _cur = itc.cursor_for(gen, gen._cname(gen0.iterable.name))
     if _cur is not None:
         gen._compr_cursor_loop(node, gen0, res, res_type, _cur)

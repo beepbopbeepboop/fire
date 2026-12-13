@@ -7599,7 +7599,7 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # `default` argument opts out — real Python `next(it, default)` semantics.
     if (fname_raw == 'next' and 1 <= len(node.args) <= 2
             and isinstance(node.args[0], gimple_ctypes.IdentExpr)
-            and itc.cursor_for(gen, gen._cname(node.args[0].name)) is not None
+            and itc.has_cursor(gen, gen._cname(node.args[0].name))
             and not gen._locally_binds_name('next')):
         return _lower_next_iter_cursor(
             gen, node, itc.cursor_for(gen, gen._cname(node.args[0].name)),
@@ -8699,12 +8699,11 @@ def _lower_builtin_len(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # silent and exit 0, and it is what `test/collections/test_span.mojo`'s
     # `assert_equal(len(it), 0)` after draining the iterator is written
     # against. See mojo/middle/itcursor.py's `remaining`.
-    _cur = None
     if (isinstance(node.args[0], gimple_ctypes.IdentExpr)
-            and not gen._locally_binds_name('len')):
-        _cur = itc.cursor_for(gen, gen._cname(node.args[0].name))
-    if _cur is not None:
-        return 'int64_t', itc.remaining(gen, _cur)
+            and not gen._locally_binds_name('len')
+            and itc.has_cursor(gen, gen._cname(node.args[0].name))):
+        return 'int64_t', itc.remaining(
+            gen, itc.cursor_for(gen, gen._cname(node.args[0].name)))
     at, av = gen.lower_expr(node.args[0])
     _refuse_namedtuple_tuple_use(gen, at, 'calling len on')
     # An in-TU iterator-factory wrapper (`z = enumerate(x)` / `take(x, n)`
@@ -9505,9 +9504,8 @@ def _bind_bare_list_cursor(gen, name) -> dict:
     left alone -- the other next() arms decide it.
     """
     _cname = gen._cname(name)
-    _rec = itc.cursor_for(gen, _cname)
-    if _rec is not None:
-        return _rec
+    if itc.has_cursor(gen, _cname):
+        return itc.cursor_for(gen, _cname)
     _cur = gen._new_temp('int64_t')
     gen._cast_into(_cur, 'int64_t', '0')
     _full = gen._call_expr('int64_t', 'mojo_list_len', [('MojoList *', _cname)])
@@ -11825,9 +11823,9 @@ def _lower_builtin_list(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     if (_kind == 'list' and len(node.args) == 1
             and isinstance(node.args[0], gimple_ctypes.IdentExpr)
             and not gen._locally_binds_name('list')):
-        _cur_rec = itc.cursor_for(gen, gen._cname(node.args[0].name))
-        if _cur_rec is not None:
-            return _materialize_cursor_remaining(gen, _cur_rec)
+        if itc.has_cursor(gen, gen._cname(node.args[0].name)):
+            return _materialize_cursor_remaining(
+                gen, itc.cursor_for(gen, gen._cname(node.args[0].name)))
     if _kind == 'list' and len(node.args) == 1:
         _lat, _lav = gen.lower_expr(node.args[0])
         _refuse_namedtuple_tuple_use(gen, _lat, 'calling list on')

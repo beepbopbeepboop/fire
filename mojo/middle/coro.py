@@ -3926,6 +3926,19 @@ _ASYNC_METHOD_NAMES: set = set()
 # this pass, so a var bound from one is still refused rather than guessed.
 _ASYNC_FN_NAMES: set = set()
 
+# Bare names of EVERY top-level `async def` in the module currently being
+# lowered, eligible or not -- populated fresh at the top of each lower()
+# call next to _MODULE_FUNC_NAMES. The await-eligibility coherence check
+# (`_bare_await_callee_refused`) asks of a bare-name await callee in this
+# module: claimed by the stack-switch lowering (_ASYNC_FN_NAMES) or not?
+# An unclaimed module callee was refused the stack-switch path and falls
+# to the C++ backend, whose `_mojoasync_*_start` the A3 drive loop cannot
+# drive -- addressing it as `__mgco_<module>_<name>_start` emits a weak
+# stub. Same-module only, exactly like _ASYNC_FN_NAMES: an imported
+# callee is not judged here (its defining module's own lower() decided
+# its backend when it was compiled).
+_MODULE_ASYNC_NAMES: set = set()
+
 # Names of every StructDef in the module currently being lowered --
 # populated fresh at the top of each lower() call. Lets a struct-typed
 # PARAM on a top-level (non-method) async def keep its pointer type: it is
@@ -4620,11 +4633,130 @@ def hoist_awaits_from_call_args(fn: N.FunctionDef) -> None:
     _walk_ast_invalidate(fn)
 
 
+def _await_bound_names(fn: N.FunctionDef) -> set:
+    """Names `fn` binds itself (parameters and locals), minus the nested
+    `async def`s lexically in its body: those the hoist lifts and the drive
+    loop addresses by qualified base, so their names are callees the
+    stack-switch lowering CAN construct. Star prefixes are stripped --
+    the parser keeps `*args`' star in the parameter name, but a callee
+    is spelled bare."""
+    _bound = {_cm_as_str(_b).lstrip('*') for _b in _scope_bound_names(fn)}
+    _bound -= _nested_async_names(fn.body)
+    return _bound
+
+
+def _bare_await_callee_refused(fn: N.FunctionDef, name, bound: set, cword=frozenset()) -> bool:
+    """Is bare-name await callee `name` one the stack-switch drive loop
+    cannot construct a coroutine from? Two shapes, both of which used to
+    emit a weak `__mgco_<module>_<name>_start` stub and read the stub's 0
+    as the awaited result:
+
+    - `name` is bound by `fn` itself (parameter/local) WITHOUT
+      callable-word evidence (`_scan_callable_word_vars`): a callable
+      VALUE the drive loop cannot construct. With evidence the drive
+      loop dyn-constructs through the word instead (below); without it
+      the C++ backend is the honest owner (`_cpp_dyn_call_expr`), so
+      refuse stack-switch here.
+    - `name` is a top-level `async def` of THIS module that the
+      stack-switch eligibility fixpoint did not claim
+      (`_MODULE_ASYNC_NAMES` minus `_ASYNC_FN_NAMES`): it fell to the
+      C++ backend, whose `_mojoasync_*_start` returns a MojoAsync frame
+      the A3 `__mojo_gen_*` drive loop cannot resume. Backend coherence
+      is a fixpoint property (a caller is only A3-eligible once every
+      module callee it awaits is), which is why lower() claims names
+      through the same fixpoint that judges methods. Self-recursion is
+      exempt: a function claiming itself is the fixpoint's own fixed
+      point, not a missing callee.
+    """
+    _nm = _cm_as_str(name)
+    if _nm in bound and _nm not in cword:
+        # Callable-WORD evidence (a parameter/local proven to hold a
+        # callable value -- _scan_callable_word_vars) keeps the
+        # stack-switch lowering: _await_drive_stmts then constructs the
+        # handle through the ordinary dyn call instead of a _start name
+        # (the a20bu2 mechanism; without this exemption the refusal
+        # routes those shapes to the C++ backend and single-.ci builds
+        # link-fail on the companion externs). Evidence-less bound
+        # callees keep the refusal.
+        return True
+    return (_nm in _MODULE_ASYNC_NAMES
+            and _nm != _cm_as_str(fn.name)
+            and _nm not in _ASYNC_FN_NAMES)
+
+
+def _async_cm_sibling_eligible(sdef, m: N.FunctionDef) -> bool:
+    """Pair coherence for `__aenter__`/`__aexit__`: `async with` drives
+    BOTH halves through one backend's registry (`__mgco_*` trampolines
+    here, `_async_api` units in the C++ backend), so claiming one half
+    stack-switch while the other falls to C++ strands every caller --
+    the A3 drive stubs the C++ half's start, and the C++ async-with
+    lookup misses the A3-claimed half (which the lowering loop removes
+    from the struct's methods). A half is claimable only when its
+    sibling is itself eligible right now; the sibling's own claim
+    carries the symmetric condition, so the pair lands together or
+    goes to C++ together. Non-pair methods are trivially satisfied."""
+    _nm = _cm_as_str(m.name)
+    if _nm not in ('__aenter__', '__aexit__'):
+        return True
+    _sib_name = '__aexit__' if _nm == '__aenter__' else '__aenter__'
+    for _sm in (getattr(sdef, 'methods', None) or []):
+        if (isinstance(_sm, N.FunctionDef)
+                and getattr(_sm, 'is_async', False)
+                and _cm_as_str(_sm.name) == _sib_name):
+            _isg = any(isinstance(n, N.YieldExpr) for n in _walk(_sm))
+            return (_eligible_async_gen(_sm, is_method=True)[0] if _isg
+                    else _eligible_async(_sm, is_method=True)[0])
+    return False
+
+
 def _async_awaits_ok(fn: N.FunctionDef) -> bool:
     """Every AwaitExpr must be a bare ExprStmt's value, or directly an
     Assign/VarDecl's value, with a recognized inner shape -- the only
     forms _rewrite_async_stmts desugars. Anything else (nested inside a
-    larger expression, or an unrecognized callee shape) => ineligible."""
+    larger expression, or an unrecognized callee shape) => ineligible.
+
+    A bare-name callee that `fn` itself BINDS (a parameter or a local) is a
+    callable VALUE, not a module-level `async def`: `_drive_callee_base`
+    would address it as `__mgco_<module>_<name>_start`, a weak
+    "unavailable in compiled mode" stub, because the stack-switch drive
+    loop has no dyn-dispatch arm. The C++ backend dyn-dispatches exactly
+    those callees (`_cpp_dyn_call_expr`; test_await_callable_param), so
+    refuse the stack-switch lowering here and let module_gen's C++
+    pre-pass claim the function. Nested `async def`s are exempt: the hoist
+    lifts them and the drive loop addresses them by qualified base."""
+    _bound = _await_bound_names(fn)
+    _cword = _scan_callable_word_vars(fn)
+    for s in _walk(fn):
+        if isinstance(s, (N.ExprStmt, N.AssignStmt, N.VarDecl, N.ReturnStmt)) \
+                and isinstance(getattr(s, 'value', None), N.AwaitExpr):
+            _nm = _await_target_name(s.value.value)
+            if _nm is not None and _bare_await_callee_refused(fn, _nm, _bound, _cword):
+                return False
+    # `async with <manager>:` drives the manager's compiled
+    # `__aenter__`/`__aexit__` (or an async-generator's handles) through
+    # the same `__mgco_*` drive loop, so the manager must be claimed by
+    # the same fixpoints -- an unclaimed manager used to surface only
+    # later, as _async_with_check_struct_manager's RuntimeError out of
+    # the middle of lowering a function already judged eligible. Refuse
+    # here instead, so the C++ backend (which drives its own
+    # `__aenter__`/`__aexit__` units) claims the function. The struct
+    # arm mirrors _async_with_check_struct_manager's name-level test
+    # (`__aenter__`/`__aexit__` claimed as methods); its per-struct
+    # registry (_ASYNC_CM_STRUCTS) is computed from the same fixpoint
+    # and still gates at lowering time.
+    for s in _walk(fn):
+        if isinstance(s, N.WithStmt) and getattr(s, 'is_async', False):
+            for _item in (s.items or []):
+                _expr = getattr(_item, 'expr', None)
+                _nm = ''
+                if isinstance(_expr, N.CallExpr) and isinstance(_expr.func, N.IdentExpr):
+                    _nm = _cm_as_str(_expr.func.name)
+                if _nm and _nm in _MODULE_ASYNC_NAMES:
+                    if _nm not in _ASYNC_FN_NAMES:
+                        return False
+                elif ('__aenter__' not in _ASYNC_METHOD_NAMES
+                        or '__aexit__' not in _ASYNC_METHOD_NAMES):
+                    return False
     task_vars = _scan_task_vars(fn)
     total = sum(1 for n in _walk(fn) if isinstance(n, N.AwaitExpr))
     ok = 0
@@ -4800,7 +4932,12 @@ def _async_gen_with_stmts(item, alias_name, rest_items, body, cvar: str, scope,
 def _async_for_ok(fn: N.FunctionDef) -> bool:
     """Every `async for x in <iter>:` must target a plain single name and
     iterate a plain call to a bare top-level name -- the only shape
-    _async_for_drive_stmts desugars."""
+    _async_for_drive_stmts desugars. The bare callee goes through the same
+    bound-name / backend-coherence refusal as an await's
+    (`_bare_await_callee_refused`): the async-for drive loop constructs
+    its iterable with the same `_drive_callee_base` name."""
+    _bound = _await_bound_names(fn)
+    _cword = _scan_callable_word_vars(fn)
     for n in _walk(fn):
         if isinstance(n, N.ForStmt) and getattr(n, 'is_async', False):
             # `for_target_is_tuple`, so the 1-tuple `async for (x,) in ...` is
@@ -4809,7 +4946,10 @@ def _async_for_ok(fn: N.FunctionDef) -> bool:
             # the parser used to make unanswerable.
             if not isinstance(n.target, str) or for_target_is_tuple(n.target):
                 return False
-            if _await_target_name(n.iterable) is None:
+            _nm = _await_target_name(n.iterable)
+            if _nm is None:
+                return False
+            if _bare_await_callee_refused(fn, _nm, _bound, _cword):
                 return False
     return True
 
@@ -8979,6 +9119,10 @@ def lower(stmts: list, closure_stmts: list = (),
     _CALLABLE_WORD_VARS.clear()
     _ASYNC_METHOD_NAMES.clear()
     _ASYNC_FN_NAMES.clear()
+    _MODULE_ASYNC_NAMES.clear()
+    _MODULE_ASYNC_NAMES.update(
+        _cm_as_str(s.name) for s in stmts
+        if isinstance(s, N.FunctionDef) and getattr(s, 'is_async', False))
     _STRUCT_NAMES.clear()
     _UNTHREADABLE_NESTED_ASYNC_GENS.clear()
     _STRUCT_NAMES.update(s.name for s in stmts if isinstance(s, N.StructDef))
@@ -9098,6 +9242,17 @@ def lower(stmts: list, closure_stmts: list = (),
     # refused although the very same shape compiles when the callee comes
     # first. Names only ever get added, so this terminates in at most
     # (number of async methods) rounds.
+    #
+    # The same fixpoint claims top-level async functions into
+    # `_ASYNC_FN_NAMES`: a bare-name await drive constructs
+    # `__mgco_<module>_<callee>_start`, which exists only for a claimed
+    # (stack-switch-lowered) callee, so a caller is eligible only once
+    # every module callee it awaits is claimed
+    # (`_bare_await_callee_refused`). Before this pass the claim happened
+    # in source order during the lowering loop below, so a caller defined
+    # BEFORE its callee was judged against an empty registry and the
+    # drive emitted the stub name anyway. Methods and functions share
+    # one loop because each can await the other kind.
     _am_changed = True
     while _am_changed:
         _am_changed = False
@@ -9112,6 +9267,10 @@ def lower(stmts: list, closure_stmts: list = (),
                 _isg = any(isinstance(n, N.YieldExpr) for n in _walk(m))
                 _mok = (_eligible_async_gen(m, is_method=True)[0] if _isg
                         else _eligible_async(m, is_method=True)[0])
+                # Pair coherence for __aenter__/__aexit__ halves (see
+                # _async_cm_sibling_eligible): claim both or neither.
+                if _mok:
+                    _mok = _async_cm_sibling_eligible(s, m)
                 if _mok:
                     _ASYNC_METHOD_NAMES.add(m.name)
                     _am_changed = True
@@ -9122,6 +9281,17 @@ def lower(stmts: list, closure_stmts: list = (),
                     for _pn, _pa in m.params[1:]:
                         _mpn_list.append(_pn)
                     _PARAM_NAMES.setdefault(m.name, _mpn_list)
+        for s in stmts:
+            if not (isinstance(s, N.FunctionDef) and getattr(s, 'is_async', False)):
+                continue
+            if _cm_as_str(s.name) in _ASYNC_FN_NAMES:
+                continue
+            _isg = any(isinstance(n, N.YieldExpr) for n in _walk(s))
+            _fok = (_eligible_async_gen(s)[0] if _isg
+                    else _eligible_async(s)[0])
+            if _fok:
+                _ASYNC_FN_NAMES.add(_cm_as_str(s.name))
+                _am_changed = True
     # The `async with` targets (see `_async_with_stmts`), read once the method
     # fixpoint above has settled: a struct whose own compiled `__aenter__` AND
     # `__aexit__` both passed, and each module-level async generator that is
@@ -9197,11 +9367,17 @@ def lower(stmts: list, closure_stmts: list = (),
                     continue
                 if m.is_async:
                     _isg = any(isinstance(n, N.YieldExpr) for n in _walk(m))
-                    if _isg and _eligible_async_gen(m, is_method=True)[0]:
+                    # The lowering loop re-judges eligibility per method,
+                    # so the __aenter__/__aexit__ pair condition must be
+                    # re-asked here too: the fixpoint's verdict alone
+                    # does not stop this loop claiming a lone half the
+                    # fixpoint refused (see _async_cm_sibling_eligible).
+                    _pair_ok = _async_cm_sibling_eligible(_sdv, m)
+                    if _isg and _pair_ok and _eligible_async_gen(m, is_method=True)[0]:
                         method_bodies.append(_lower_one_async_gen(
                             m, meta, struct_name=_sdv.name, struct_def=_sdv))
                         continue
-                    if not _isg and _eligible_async(m, is_method=True)[0]:
+                    if not _isg and _pair_ok and _eligible_async(m, is_method=True)[0]:
                         method_bodies.append(_lower_one_async(
                             m, meta, struct_name=_sdv.name, struct_def=_sdv))
                         continue

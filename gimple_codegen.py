@@ -8582,9 +8582,31 @@ def compile_to_gimple(mojo_src: str, do_imports: bool = False, filename: str = "
     return _c_client_sanitize_c_text(result)
 
 
+def _joined_companion_cpp(gen) -> str:
+    """Every companion `.cpp` text this compile built, joined: the root
+    module's own (`generated_cpp`) plus each imported module's dropped
+    companion (`_dropped_companion_cpp`, recorded by
+    `_compile_imported_module`). The one join, shared by the dropped-
+    companion guard below and by `--dump-full`'s companion sidecar (fire.py
+    writes this text beside the `.ci` so bootstrap's stage2 link can compile
+    it; see compile_to_gimple_parallel_frozen's companion_out)."""
+    cpp = getattr(gen, 'generated_cpp', '') or ''
+    _dropped = getattr(gen, '_dropped_companion_cpp', None) or ()
+    if _dropped:
+        # Plain append loop, not a list comprehension inside the join: the
+        # self-hosted path's element typing over a list-of-str literal is the
+        # established trap this file's other emission sites avoid.
+        _parts = [cpp]
+        for _t in _dropped:
+            _parts.append(_t)
+        cpp = '\n'.join(_parts)
+    return cpp
+
+
 def compile_to_gimple_parallel_frozen(mojo_src: str, do_imports: bool = False,
                                       filename: str = "", auto_gpu: bool = True,
-                                      gpu_target: str = 'metal') -> str:
+                                      gpu_target: str = 'metal',
+                                      companion_out=None) -> str:
     """Parallel parse + frozen-snapshot emission (option a, steps 1-4).
 
     Phase A (serial): parse all imported modules and build frozen snapshot.
@@ -8602,6 +8624,12 @@ def compile_to_gimple_parallel_frozen(mojo_src: str, do_imports: bool = False,
     result, _gen = _run_pipeline(mojo_src, do_imports=do_imports, filename=filename,
                                  auto_gpu=auto_gpu, gpu_target=gpu_target)
     _refuse_dropped_companion(result, _gen)
+    if companion_out is not None:
+        # The caller asked for the companion sidecar (`--dump-full` writes
+        # it beside the `.ci` for bootstrap's stage2 link, which compiles
+        # the joined text with g++ and links it with the single `.ci`).
+        # Appended even when empty so the caller sees exactly one text.
+        companion_out.append(_joined_companion_cpp(_gen))
     return _c_client_sanitize_c_text(result)
 
 
@@ -8651,7 +8679,6 @@ def _refuse_dropped_companion(code: str, gen) -> None:
     `_dropped_companion_cpp` for this guard to read. `compile_to_gimple`'s
     one-string ABI cannot return those either, so the question is asked of
     every companion in the compile, not only the root's own."""
-    cpp = getattr(gen, 'generated_cpp', '') or ''
     # Companions this closure built for IMPORTED modules are just as
     # unavailable to this entry point as the root's own: `_compile_imported_
     # module` compiles them into `_link_objects` (link mode's link line) and
@@ -8662,15 +8689,7 @@ def _refuse_dropped_companion(code: str, gen) -> None:
     # referenced from `__gimple_main`, defined nowhere). Joining the texts
     # keeps the one question the guard asks — named in the `.ci`, defined in
     # a companion we cannot return — over every companion in the compile.
-    _dropped = getattr(gen, '_dropped_companion_cpp', None) or ()
-    if _dropped:
-        # Plain append loop, not a list comprehension inside the join: the
-        # self-hosted path's element typing over a list-of-str literal is the
-        # established trap this file's other emission sites avoid.
-        _parts = [cpp]
-        for _t in _dropped:
-            _parts.append(_t)
-        cpp = '\n'.join(_parts)
+    cpp = _joined_companion_cpp(gen)
     if not cpp:
         return
     # `_*mojogen_…`: the emitters' own prefix may gain or lose a leading

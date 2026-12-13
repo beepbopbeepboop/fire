@@ -3076,8 +3076,8 @@ test('bootstrap-stage2-dumps-t-print', [PY, 'test_bootstrap_stage2_dumps_t_print
      cache=True, mem='tiny',
      extra=['test_bootstrap_stage2_dumps_t_print.py', 'tools/suite.py'],
      extraglob=['**/*.py', 'bugs/gate-bootstrap-stage2-dumps*.md'],
-     desc='bootstrap-stage2-dumps: fanout disabled under its parent doc, per-item '
-          'docs gone, fire_main.py dumps through the reference path')
+     desc='bootstrap-stage2-dumps: per-item docs gone, fire_main.py dumps '
+          'through the reference path')
 # The GIR stage-4 type-lattice predicates over mojo/middle/types.py; the GIR W1
 # tail (landed 2026-11-22) checks its rewrites against this file.
 test('type-lattice-predicates', [PY, 'test_type_lattice_predicates.py'], cache=True,
@@ -3437,7 +3437,9 @@ test('bootstrap-stage1-transitive',
 # 1.9 GB when this job passed; the tree has grown since.
 test('bootstrap-stage2-cc', ['stage2/mojo'], driver='make', mem='small',
      deps=['bootstrap-stage1-transitive'],
-     artifact='stage2/mojo', inputs=['stage1/fire.ci', RUNTIME_SRC, RUNTIME_HDR],
+     artifact='stage2/mojo', inputs=['stage1/fire.ci', 'stage1/fire_gen.cpp',
+                                     'runtime/fire_async_runtime.cpp',
+                                     RUNTIME_SRC, RUNTIME_HDR],
      memwhy='measured 4.1 GB (2026-11-14 bootstrap run, MEMLIMIT_GB=96, gcc '
             'completed): gcc -O0 over the 40 MB translation unit peaks at 4.1 GB; '
             '1.5x = 6.15 GB so `small` (8) is the ratchet class — `mid` (6) covers '

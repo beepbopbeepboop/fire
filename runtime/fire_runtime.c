@@ -1970,6 +1970,7 @@ void mojo_struct_tag_register(int64_t tag) {
 }
 
 static int _mojo_tagged_addr_ok(int64_t addr);
+static size_t _mojo_heap_block_size(uint64_t u);
 
 /* Defined far below, beside the class-dispatch tables they ask
  * (`_struct_word_eq`/`_struct_word_lt`'s own comment has the measured
@@ -2173,10 +2174,17 @@ static _KindRow *_kinds_row_for_write(uint64_t addr, int *fresh)
     /* The per-list mirror (MOJO_LIST_HAS_KINDS): set here, the only
      * place a kinds row is created, so _list_append_described can
      * skip the registry probe on every int push to a rowless list.
-     * Every caller passes a MojoList address (the table is keyed by
-     * list), so the cast back is safe; a stale set bit after
+     * Every production caller passes a MojoList address (the table is
+     * keyed by list), so the cast back is safe there; but the table's
+     * own unit test drives this function with synthetic addresses that
+     * are not allocations at all, and dereferencing those for the
+     * mirror bit segfaulted (`kinds_table`, addr=0x100006388) the day
+     * the bit was added. Set it only on a live MojoList-sized heap
+     * block (the mojo_is_tuple guard's shape); a stale set bit after
      * _kinds_forget only costs the slow lookup. */
-    if (addr) ((MojoList *)(uintptr_t)addr)->flags |= MOJO_LIST_HAS_KINDS;
+    if (addr && _mojo_tagged_addr_ok((int64_t)addr)
+            && _mojo_heap_block_size(addr) >= sizeof(MojoList))
+        ((MojoList *)(uintptr_t)addr)->flags |= MOJO_LIST_HAS_KINDS;
     if (!_reg_kinds.cap) _kinds_grow();
     for (;;) {
         uint64_t mask = _reg_kinds.cap - 1;
@@ -5130,6 +5138,22 @@ void mojo_mark_as_tuple(MojoList *l) {
 
 int mojo_is_tuple(MojoList *l) {
     if (!l) return 0;
+    /* A word that is not a live MojoList-sized allocation must not be
+     * dereferenced for its flags word: compiled `isinstance(x, (list,
+     * tuple))` evaluates this predicate on EVERY word it is handed --
+     * including the scalar field values (line numbers, names) a generic
+     * AST walk recurses over -- and reading `flags` at offset 40 of a
+     * small integer word segfaulted the self-hosted compiler in
+     * `_fwl_collect` (addr 0xc1, a line number) while dumping fire.py.
+     * `_mojo_tagged_addr_ok` (pointer-shaped, 8-aligned, a live heap
+     * block) plus the block-size floor answers "not a list allocation"
+     * for small ints, string literals and short strings without probing
+     * the tuple registry; a longer heap string that passes both still
+     * answers 0 at the registry probe below, its flags read landing
+     * inside its own allocation. Legitimate lists pay one malloc_size
+     * query (the fast path's mirror bit still skips the registry). */
+    if (!_mojo_tagged_addr_ok((int64_t)(uintptr_t)l)) return 0;
+    if (_mojo_heap_block_size((uint64_t)(uintptr_t)l) < sizeof(MojoList)) return 0;
     /* Fast path: a clear mirror bit guarantees no tuple registration
      * (set only in mojo_mark_as_tuple, cleared at init), so the
      * registry probe runs only for lists that may be tuples. */

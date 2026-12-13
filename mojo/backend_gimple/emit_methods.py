@@ -6834,7 +6834,7 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
             and not gen._locally_binds_name('__next__')
             and isinstance(func.obj, gimple_ctypes.IdentExpr)):
         _cur = itc.cursor_for(gen, gen._cname(func.obj.name))
-        if _cur is not None:
+        if itc.has_cursor(gen, gen._cname(func.obj.name)):
             return gen._lower_next_iter_cursor(node, _cur, ())
 
     # struct.Struct instance namespace — receiver holds a compiled

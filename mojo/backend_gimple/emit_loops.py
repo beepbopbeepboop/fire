@@ -1147,7 +1147,7 @@ def _gen_for_iter(gen, node: gimple_ctypes.ForStmt):
     # run BEFORE the generic lower_expr(node.iterable) below, which would
     # treat `it` as a plain MojoList* and restart the scan from element 0.
     if (isinstance(it, gimple_ctypes.IdentExpr)
-            and itc.cursor_for(gen, gen._cname(it.name)) is not None
+            and itc.has_cursor(gen, gen._cname(it.name))
             and isinstance(var, str) and not for_target_is_tuple(var)
             and not getattr(node, 'else_body', None)):
         _gen_for_iter_cursor(gen, node, var)
