@@ -1,26 +1,33 @@
-def setup(size, seed):
-    st = seed
-    out = []
-    i = 0
+def setup(size: UInt64, seed: UInt64) -> List[UInt64]:
+    # UInt64 wrapping spelling (mirrors the Rust u64 splitmix64 in
+    # bench_pre.rs): the three constants below are written as their
+    # signed int64 bit patterns (u64 constant minus 2**64) because a
+    # literal above int64max does not fold in the compiler and lowers
+    # through the double path (measured). Wrapping UInt64 arithmetic
+    # makes the bit patterns -- and hence every value -- identical to
+    # the Rust constants.
+    var st: UInt64 = seed
+    var out: List[UInt64] = []
+    var i: UInt64 = 0
     while i < size:
-        st = (st + 11400714819323198485) & 18446744073709551615
-        z = st
-        z = ((z ^ (z >> 30)) * 13787848793156543929) & 18446744073709551615
-        z = ((z ^ (z >> 27)) * 10723151780598845931) & 18446744073709551615
+        st = st + -7046029254386353131
+        var z: UInt64 = st
+        z = (z ^ (z >> 30)) * -4658895280553007687
+        z = (z ^ (z >> 27)) * -7723592293110705685
         z = z ^ (z >> 31)
         out.append(z)
         i = i + 1
     return out
 
 
-def run_batch(inp, reps):
-    acc = 0
-    r = 0
-    n = len(inp)
+def run_batch(inp: List[UInt64], reps: UInt64) -> UInt64:
+    var acc: UInt64 = 0
+    var r: UInt64 = 0
+    var n: UInt64 = len(inp)
     while r < reps:
-        i = 0
+        var i: UInt64 = 0
         while i < n:
             acc = acc + inp[i]
             i = i + 1
         r = r + 1
-    return acc & 18446744073709551615
+    return acc

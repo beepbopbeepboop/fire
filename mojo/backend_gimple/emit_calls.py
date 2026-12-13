@@ -19009,7 +19009,7 @@ def _ls_list(gen, node: gimple_ctypes.SubscriptExpr, iv, ov) -> tuple[str, str]:
             # test through `mojo_word_is_none`, whose raw-word answer is the
             # correct False (`swap(None, 0)[0] is None` printed True,
             # params/13_return_tuple_unpack).
-            _it = gen._rt_call('int64_t', 'mojo_list_get_int_checked', [f"{ov}", idx64])
+            _it = gen._rt_call('int64_t', 'mojo_list_get_int_fast', [f"{ov}", idx64])
             gen._word_mark_maybe_none(_it)
             return 'int64_t', _it
     # A tuple (or any list with per-slot C types recorded) subscripted at
@@ -19061,7 +19061,7 @@ def _ls_list(gen, node: gimple_ctypes.SubscriptExpr, iv, ov) -> tuple[str, str]:
                 gen._word_mark_boxed(t)
                 gen._word_mark_maybe_none(t)
                 return 'int64_t', t
-            t = gen._rt_call('int64_t', 'mojo_list_get_int_checked', [f"{ov}", idx64])
+            t = gen._rt_call('int64_t', 'mojo_list_get_int_fast', [f"{ov}", idx64])
             if _sct and gimple_ctypes.TypeLattice.ends_in_star(_sct):
                 gen._actual_types[t] = _sct
                 cast_t = gen._cast(_sct, t)
@@ -19129,10 +19129,20 @@ def _ls_list(gen, node: gimple_ctypes.SubscriptExpr, iv, ov) -> tuple[str, str]:
         # int, and `'--dump-full' in sys.argv` then skipped it). The boxed
         # read keeps the kind; the assignment keeps the box too (see
         # `_untyped_elem_box` in emit_stmts `_gen_stmt_AssignStmt`).
-        t = gen._rt_call('int64_t', 'mojo_list_get_untyped', [f"{ov}", idx64])
-        # The same element with a None kept as its box, for an equality against
-        # a box (emit_exprs' box-eq arm): the unwrapped word cannot say None.
-        _keep = gen._rt_call('int64_t', 'mojo_list_get_untyped_keep_none', [f"{ov}", idx64])
+        # ONE load for both words: the keep-None word (the same element
+        # with a None kept as its box, for an equality against a box --
+        # emit_exprs' box-eq arm; the unwrapped word cannot say None) is
+        # loaded once, and the plain untyped word (what arithmetic
+        # consumes) is derived from it by the header inline
+        # mojo_word_untyped_from_keep. The old shape loaded the slot
+        # twice (two bounds checks and two slot-kind reads per element
+        # read); an out-param pair helper loaded once too but its
+        # address-taken temp is an invalid GIMPLE call argument later
+        # in the same function (gcc -fgimple refused stdlib's
+        # monomorphized Array __init__).
+        _keep = gen._rt_call('int64_t', 'mojo_list_get_untyped_keep_none',
+                             [f"{ov}", idx64])
+        t = gen._rt_call('int64_t', 'mojo_word_untyped_from_keep', [_keep])
         if getattr(gen, '_untyped_keep_none', None) is None:
             gen._untyped_keep_none = {}
         gen._untyped_keep_none[_as_str(t)] = _keep
@@ -19140,7 +19150,13 @@ def _ls_list(gen, node: gimple_ctypes.SubscriptExpr, iv, ov) -> tuple[str, str]:
         gen._word_mark_maybe_none(t)
         gen._word_mark_dyn(t)
         return 'int64_t', t
-    t = gen._rt_call('int64_t', 'mojo_list_get_int_checked', [f"{ov}", idx64])
+    # Recorded-int element read through the inlinable accessor
+    # (mojo_list_get_int_fast in fire_runtime.h): identical semantics
+    # to mojo_list_get_int_checked -- the inline body defers to it for
+    # NULL / out-of-range / lazy-range -- but the bounds check and load
+    # live in this translation unit, so gcc sees the load (and the
+    # loop around it) instead of an opaque call.
+    t = gen._rt_call('int64_t', 'mojo_list_get_int_fast', [f"{ov}", idx64])
     # Return the actual pointer type for pointer elements (MojoDict*,
     # MojoList*, MojoSet*) so downstream consumers (subscript, method
     # dispatch) see the real type instead of raw int64_t.  Without this,

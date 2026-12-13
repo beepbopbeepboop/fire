@@ -2758,7 +2758,8 @@ int mojo_is_listiter(int64_t v)
  * the record itself is never freed (the box rule: it lives for the
  * process). `mojo_list_free`/`mojo_list_destroy` on one are no-ops for the
  * same reason `r` may outlive the scope that allocated it. */
-#define MOJO_RANGE_MAGIC 0x4D4F4A4F52474E31ULL   /* "MOJORNG1" */
+/* MOJO_RANGE_MAGIC is defined in fire_runtime.h (the inline
+ * mojo_list_get_int_fast must recognize the tag). */
 typedef struct {
     int64_t magic;   /* aliases MojoList.data */
     int64_t len;     /* aliases MojoList.len: exact count, or -1 (overflow) */
@@ -2985,6 +2986,13 @@ int64_t mojo_list_get_untyped_keep_none(MojoList *l, int64_t i)
     }
     return w;
 }
+
+/* Both untyped reads from ONE load: the subscript arm used to call
+ * mojo_list_get_untyped AND mojo_list_get_untyped_keep_none on the same
+ * slot -- two bounds checks and two slot-kind reads per element. It now
+ * loads the keep-None word once and derives the plain untyped word
+ * with the header inline mojo_word_untyped_from_keep (see the header
+ * for why no out-param pair helper). */
 
 /* A double travels as its IEEE-754 BITS inside an int64_t — in a list slot
    (mojo_list_get_double), in a box (mojo_box_double below), and in the

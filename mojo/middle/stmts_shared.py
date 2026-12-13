@@ -38,6 +38,15 @@ import mojo.middle.exprtypes as gimple_exprtypes
 # `from mojo.middle.stmts_shared import _with_item_alias_name` keeps working).
 from mojo.middle.boundnames import _with_item_alias_name
 
+# The fixed-width integer dtypes whose elements travel as plain int64
+# words. Mirrors `_FW_INT_DTYPE_ANN` in mojo/backend_gimple/emit_exprs.py
+# (the middle tier cannot import the backend tier; keep the two in step).
+# A plain `Int` is deliberately absent: unbounded.
+_FW_INT_DTYPE_ANN_MID = frozenset({
+    'Int8', 'Int16', 'Int32', 'Int64',
+    'UInt8', 'UInt16', 'UInt32', 'UInt64',
+})
+
 def _annotation_container_elem_type(gen, ann, ctype: str) -> str | None:
     """`list[T]` / `List[T]` / `set[T]` / `Set[T]` / `tuple[T, ...]`
     annotation → the container's ELEMENT C type (`T`), else None.
@@ -48,9 +57,16 @@ def _annotation_container_elem_type(gen, ann, ctype: str) -> str | None:
     resolved `ctype` really is a list or a set, so a `Dict[K, V]` can never
     be read as "elements are K".
 
-    `int64_t` is never returned: it is the fallback every element read
-    already assumes, so an annotation that resolves to it carries no
-    information and must not overwrite a real answer.
+    `int64_t` is never returned for a generic annotation that resolves to
+    it: it is the fallback every element read already assumes, so such an
+    annotation carries no information and must not overwrite a real
+    answer. The exception is a fixed-width integer dtype (`List[Int64]`):
+    it resolves to `int64_t` too, but RECORDING it matters -- an
+    unrecorded element type routes the subscript to the untyped boxed
+    read (dyn-marked, bignum helpers downstream), while the recording
+    routes it to the checked int accessor under the annotation's
+    contract. A plain `Int` element still declines: unbounded elements
+    may be 'I' boxes.
 
     This is the ONE place the `List[String]`-shaped annotation is turned
     into an element ctype, and there are FOUR paths that can consume a
@@ -95,7 +111,11 @@ def _annotation_container_elem_type(gen, ann, ctype: str) -> str | None:
         _et = gen._resolve_type(_parts[0].strip())
     except Exception:
         return None
-    return _et if _et and not gimple_ctypes.TypeLattice.is_word(_et) else None
+    if _et and not gimple_ctypes.TypeLattice.is_word(_et):
+        return _et
+    if _et and _parts[0].strip() in _FW_INT_DTYPE_ANN_MID:
+        return _et
+    return None
 
 def _bracket_inner(s: str) -> str:
     """The text between `s`'s FIRST `[` and its final `]`. Not

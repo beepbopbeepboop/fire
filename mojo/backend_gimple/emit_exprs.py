@@ -6262,6 +6262,26 @@ _FW_INT_DTYPE_ANN = frozenset({
 })
 
 
+def _fw_list_ann_elem(ann) -> str:
+    """The element dtype of a `List[<fw dtype>]` annotation spelling, or
+    '' when `ann` is not one. `List[UInt64]`/`list[Int64]` qualify; nested
+    element types (`List[List[Int64]]`), `Span`/`Array` views and a plain
+    `List[Int]` (unbounded) do not -- their subscript reads lower through
+    different accessors whose plainness this census does not model. The
+    spelling arrives as text (`_cur_param_decl_ann` values, `VarDecl`
+    `type_ann` after the rewriter) -- the same textual contract the scalar
+    census reads."""
+    _s = _as_str(ann)
+    _a = _s.strip() if isinstance(_s, str) else ''
+    _lb = _a.find('[')
+    if _lb < 0 or not _a.endswith(']'):
+        return ''
+    if _a[:_lb].strip() not in ('List', 'list'):
+        return ''
+    _inner = _a[_lb + 1:-1].strip()
+    return _inner if _inner in _FW_INT_DTYPE_ANN else ''
+
+
 def _eval_const_int_fold(gen, node):
     """`ginf._eval_const_int`, but DECLINING any expression that references a
     name the AssignStmt constant-propagation path recorded
@@ -6846,8 +6866,13 @@ def _fw_evidenced_operand(gen, node, ctype: str, val: str,
          makes for parameters — and `_fw_field_demoted` (the pre-lowering
          census plus the lowering-time store hooks) withdraws it when any
          store in the program wrote a value that is not provably plain, so a
-         bignum stored into an `Int64` field keeps the helper and answers the
-         bignum instead of going native on a box pointer.
+    bignum stored into an `Int64` field keeps the helper and answers the
+    bignum instead of going native on a box pointer;
+    9. an element read of a census-proven fw-element list
+    (`_fw_list_read_evidenced`): `inp[i]` for `inp: List[Int64]` whose
+    every write in the function preserved plain elements
+    (`_fwl_list_qualified`). Contract-side like source 7, so it counts
+    under `contract_side=True` too.
 
     Deliberately NOT evidence: `_word_is_int_word` marks (they propagate from
     literal-initialized locals, which is flow/20's shape), and a call to an
@@ -6933,6 +6958,11 @@ def _fw_evidenced_operand(gen, node, ctype: str, val: str,
         # demoted (`_fw_field_read_evidenced` — the annotation is the field's
         # contract, the same argument source 2 makes for parameters).
         return _fw_field_read_evidenced(gen, node)
+    if isinstance(node, gimple_ctypes.SubscriptExpr):
+        # Positive evidence 9: an element read of a census-proven
+        # fw-element list (`_fw_list_read_evidenced`).
+        return (isinstance(node.obj, gimple_ctypes.IdentExpr)
+                and _fw_list_read_evidenced(gen, node.obj.name))
     return False
 
 
@@ -7001,6 +7031,11 @@ def _fw_fixed_width_evidence(gen, node, ctype: str, val: str) -> bool:
         # is — the `+ - *` arm's contract gate accepts it, so
         # `self.blocks_base + base` goes native once the field is undemoted.
         return _fw_field_read_evidenced(gen, node)
+    if isinstance(node, gimple_ctypes.SubscriptExpr):
+        # Source 9: an element read of a census-proven fw-element list is
+        # contract-side by its annotation, exactly as a field read is.
+        return (isinstance(node.obj, gimple_ctypes.IdentExpr)
+                and _fw_list_read_evidenced(gen, node.obj.name))
     return False
 
 
@@ -7105,6 +7140,14 @@ def _fw_store_evidence(gen, node, v) -> bool:
                 and not gen._word_is_dyn(v)):
             return True
         return _fw_param_evidenced(gen, _n)
+    if isinstance(node, gimple_ctypes.SubscriptExpr):
+        # An element read of a census-proven fw-element list re-asserts
+        # provenance (the global arm's negative guards apply: this
+        # function's own half has no negative-evidence check).
+        return (isinstance(node.obj, gimple_ctypes.IdentExpr)
+                and _fw_list_read_evidenced(gen, node.obj.name)
+                and not gen._word_may_be_box(v)
+                and not gen._word_is_dyn(v))
     return False
 
 
@@ -7189,7 +7232,7 @@ def _fwg_target_names(target, out) -> None:
             _fwg_target_names(_elt, out)
 
 
-def _fwg_contract(node, cand, params, bindings) -> bool:
+def _fwg_contract(node, cand, params, bindings, lists=()) -> bool:
     """Is this expression fw-evidenced by CONTRACT (under the scan's
     hypothesis: `cand` itself fw, `params` the enclosing function's
     fw-annotated parameters) — as opposed to merely by being a constant?
@@ -7198,21 +7241,27 @@ def _fwg_contract(node, cand, params, bindings) -> bool:
     if isinstance(node, IdentExpr):
         _n = _as_str(node.name)
         return _n == cand or _n in params
+    if isinstance(node, SubscriptExpr):
+        # A read of a census-qualified fw-element list (`inp[i]` for
+        # `inp: List[Int64]`): the element is contract evidence exactly
+        # as an annotated scalar name is (see `_fw_annotated_lists`).
+        return (isinstance(node.obj, IdentExpr)
+                and _as_str(node.obj.name) in lists)
     if isinstance(node, BinaryOp) and node.op in _FWG_PLAIN_BINOPS:
-        return (_fwg_contract(node.left, cand, params, bindings)
-                or _fwg_contract(node.right, cand, params, bindings))
+        return (_fwg_contract(node.left, cand, params, bindings, lists)
+                or _fwg_contract(node.right, cand, params, bindings, lists))
     if isinstance(node, UnaryOp) and node.op in ('-', '~', '+'):
-        return _fwg_contract(node.operand, cand, params, bindings)
+        return _fwg_contract(node.operand, cand, params, bindings, lists)
     if isinstance(node, CastExpr):
-        return _fwg_contract(node.value, cand, params, bindings)
+        return _fwg_contract(node.value, cand, params, bindings, lists)
     if (isinstance(node, CallExpr) and isinstance(node.func, IdentExpr)
             and _as_str(node.func.name) in _FWG_INT_CAST_NAMES
             and len(node.args or []) == 1 and not node.kwargs):
-        return _fwg_contract(node.args[0], cand, params, bindings)
+        return _fwg_contract(node.args[0], cand, params, bindings, lists)
     return False
 
 
-def _fwg_plain_value(gen, node, cand, params, bindings) -> bool:
+def _fwg_plain_value(gen, node, cand, params, bindings, lists=()) -> bool:
     """Is this expression PROVEN to evaluate to a plain int64 word (never a
     box/pointer/string), under the qualification hypothesis (`cand` fw,
     `params` fw-annotated)? This is the value invariant a store into a
@@ -7233,19 +7282,25 @@ def _fwg_plain_value(gen, node, cand, params, bindings) -> bool:
     if isinstance(node, IdentExpr):
         _n = _as_str(node.name)
         return _n == cand or _n in params
+    if isinstance(node, SubscriptExpr):
+        # An element of a census-qualified fw-element list: a plain word
+        # by the list census's own invariant (every store into the list
+        # was proven plain -- `_fwl_list_qualified`).
+        return (isinstance(node.obj, IdentExpr)
+                and _as_str(node.obj.name) in lists)
     if isinstance(node, BinaryOp) and node.op in _FWG_PLAIN_BINOPS:
-        return (_fwg_plain_value(gen, node.left, cand, params, bindings)
-                and _fwg_plain_value(gen, node.right, cand, params, bindings)
-                and _fwg_contract(node, cand, params, bindings))
+        return (_fwg_plain_value(gen, node.left, cand, params, bindings, lists)
+                and _fwg_plain_value(gen, node.right, cand, params, bindings, lists)
+                and _fwg_contract(node, cand, params, bindings, lists))
     if isinstance(node, UnaryOp) and node.op in ('-', '~', '+'):
-        return _fwg_plain_value(gen, node.operand, cand, params, bindings)
+        return _fwg_plain_value(gen, node.operand, cand, params, bindings, lists)
     if isinstance(node, CastExpr):
         return (_as_str(node.ctype) in _FWG_PLAIN_CTYPE
-                and _fwg_plain_value(gen, node.value, cand, params, bindings))
+                and _fwg_plain_value(gen, node.value, cand, params, bindings, lists))
     if (isinstance(node, CallExpr) and isinstance(node.func, IdentExpr)
             and _as_str(node.func.name) in _FWG_INT_CAST_NAMES
             and len(node.args or []) == 1 and not node.kwargs):
-        return _fwg_plain_value(gen, node.args[0], cand, params, bindings)
+        return _fwg_plain_value(gen, node.args[0], cand, params, bindings, lists)
     return False
 
 
@@ -7261,7 +7316,7 @@ def _comptime_bindings_fold(node, bindings):
 
 
 def _fwg_walk(node, gen, cand, params, bindings, bad, depth,
-              local_mode: bool = False) -> None:
+              local_mode: bool = False, lists=()) -> None:
     """Decide whether every write of bare `cand` reachable from `node` is
     fw-preserving; set `bad[0]` at the first that is not. Generic descent
     (the exhaustiveness lesson of `_write_dest`: a hand-listed traversal
@@ -7275,31 +7330,41 @@ def _fwg_walk(node, gen, cand, params, bindings, bad, depth,
         return
     if isinstance(node, (list, tuple)):
         for _item in node:
-            _fwg_walk(_item, gen, cand, params, bindings, bad, depth + 1, local_mode)
+            _fwg_walk(_item, gen, cand, params, bindings, bad, depth + 1,
+                      local_mode, lists)
         return
     if isinstance(node, FunctionDef):
         _new_params = set()
+        _new_lists = set()
         for _pr in (node.params or []):
             _pn = _as_str(_pr[0])
             _pt = _as_str(_pr[1]) if len(_pr) > 1 else ''
             if _pt in _FW_INT_DTYPE_ANN:
                 _new_params.add(_pn)
+            if _fw_list_ann_elem(_pt):
+                _new_lists.add(_pn)
         # Defaults evaluate in the ENCLOSING scope; the body in the new one.
         for _dv in (getattr(node, 'param_defaults', None) or {}).values():
-            _fwg_walk(_dv, gen, cand, params, bindings, bad, depth + 1, local_mode)
+            _fwg_walk(_dv, gen, cand, params, bindings, bad, depth + 1,
+                      local_mode, lists)
         _fwg_walk(node.body or [], gen, cand, _new_params, bindings, bad,
-                  depth + 1, local_mode)
+                  depth + 1, local_mode, _new_lists)
         return
     if isinstance(node, LambdaExpr):
         _new_params = set()
+        _new_lists = set()
         _pts = getattr(node, 'param_types', None) or []
         for _i, _pr in enumerate(node.params or []):
             _pt = _as_str(_pts[_i]) if _i < len(_pts) else ''
             if _pt in _FW_INT_DTYPE_ANN:
                 _new_params.add(_as_str(_pr[0]))
+            if _fw_list_ann_elem(_pt):
+                _new_lists.add(_as_str(_pr[0]))
             if len(_pr) > 1 and _pr[1] is not None:
-                _fwg_walk(_pr[1], gen, cand, params, bindings, bad, depth + 1, local_mode)
-        _fwg_walk(node.body, gen, cand, _new_params, bindings, bad, depth + 1, local_mode)
+                _fwg_walk(_pr[1], gen, cand, params, bindings, bad, depth + 1,
+                          local_mode, lists)
+        _fwg_walk(node.body, gen, cand, _new_params, bindings, bad, depth + 1,
+                  local_mode, _new_lists)
         return
     # --- write sites -------------------------------------------------------
     if isinstance(node, AssignStmt):
@@ -7307,12 +7372,12 @@ def _fwg_walk(node, gen, cand, params, bindings, bad, depth,
         _fwg_target_names(node.target, _tnames)
         if cand in _tnames and not (
                 len(_tnames) == 1
-                and (_fwg_plain_value(gen, node.value, cand, params, bindings)
+                and (_fwg_plain_value(gen, node.value, cand, params, bindings, lists)
                      or (local_mode
                          and _as_str(getattr(node, 'type_ann', '') or '')
                          in _FW_INT_DTYPE_ANN
                          and _fwl_plain_nc(gen, node.value, cand, params,
-                                           bindings)))):
+                                           bindings, lists)))):
             bad[0] = True
             return
     elif isinstance(node, AugAssignStmt):
@@ -7320,7 +7385,7 @@ def _fwg_walk(node, gen, cand, params, bindings, bad, depth,
                 and _as_str(node.target.name) == cand):
             _bop = _as_str(node.op)[:-1]
             if (_bop not in _FWG_PLAIN_BINOPS and _bop not in ('<<', '>>')) or not (
-                    _fwg_plain_value(gen, node.value, cand, params, bindings)):
+                    _fwg_plain_value(gen, node.value, cand, params, bindings, lists)):
                 bad[0] = True
                 return
     elif isinstance(node, MultiAssignStmt):
@@ -7332,12 +7397,12 @@ def _fwg_walk(node, gen, cand, params, bindings, bad, depth,
             return
     elif isinstance(node, VarDecl):
         if _as_str(node.name) == cand and not _fwl_vardecl_plain(
-                gen, node, cand, params, bindings, local_mode):
+                gen, node, cand, params, bindings, local_mode, lists):
             bad[0] = True
             return
     elif isinstance(node, WalrusExpr):
         if _as_str(node.name) == cand and not _fwg_plain_value(
-                gen, node.value, cand, params, bindings):
+                gen, node.value, cand, params, bindings, lists):
             bad[0] = True
             return
     elif isinstance(node, (ForStmt, Generator)):
@@ -7403,7 +7468,8 @@ def _fwg_walk(node, gen, cand, params, bindings, bad, depth,
                 bad[0] = True
                 return
     for _child in _fwg_children(node):
-        _fwg_walk(_child, gen, cand, params, bindings, bad, depth + 1, local_mode)
+        _fwg_walk(_child, gen, cand, params, bindings, bad, depth + 1,
+                  local_mode, lists)
         if bad[0]:
             return
 
@@ -7490,7 +7556,7 @@ def _fwl_is_int_cast(node) -> bool:
             and len(node.args or []) == 1 and not node.kwargs)
 
 
-def _fwl_plain_nc(gen, node, cand, params, bindings) -> bool:
+def _fwl_plain_nc(gen, node, cand, params, bindings, lists=()) -> bool:
     """`_fwg_plain_value` WITHOUT the contract conjunct: proven to evaluate
     to a plain int64 word (never a box), by value alone. Used only for an
     ANNOTATED (or cast-seeded) declaration's initializer in the local
@@ -7504,21 +7570,24 @@ def _fwl_plain_nc(gen, node, cand, params, bindings) -> bool:
     if isinstance(node, IdentExpr):
         _n = _as_str(node.name)
         return _n == cand or _n in params
+    if isinstance(node, SubscriptExpr):
+        return (isinstance(node.obj, IdentExpr)
+                and _as_str(node.obj.name) in lists)
     if isinstance(node, BinaryOp) and node.op in _FWG_PLAIN_BINOPS:
-        return (_fwl_plain_nc(gen, node.left, cand, params, bindings)
-                and _fwl_plain_nc(gen, node.right, cand, params, bindings))
+        return (_fwl_plain_nc(gen, node.left, cand, params, bindings, lists)
+                and _fwl_plain_nc(gen, node.right, cand, params, bindings, lists))
     if isinstance(node, UnaryOp) and node.op in ('-', '~', '+'):
-        return _fwl_plain_nc(gen, node.operand, cand, params, bindings)
+        return _fwl_plain_nc(gen, node.operand, cand, params, bindings, lists)
     if isinstance(node, CastExpr):
         return (_as_str(node.ctype) in _FWG_PLAIN_CTYPE
-                and _fwl_plain_nc(gen, node.value, cand, params, bindings))
+                and _fwl_plain_nc(gen, node.value, cand, params, bindings, lists))
     if _fwl_is_int_cast(node):
-        return _fwl_plain_nc(gen, node.args[0], cand, params, bindings)
+        return _fwl_plain_nc(gen, node.args[0], cand, params, bindings, lists)
     return False
 
 
 def _fwl_vardecl_plain(gen, node, cand, params, bindings,
-                       local_mode: bool) -> bool:
+                       local_mode: bool, lists=()) -> bool:
     """The VarDecl write check `_fwg_walk` applies for `cand`, in local
     mode: a valueless declaration binds no value (no store); an
     fw-annotated or int-cast-seeded declaration's initializer need only
@@ -7526,27 +7595,29 @@ def _fwl_vardecl_plain(gen, node, cand, params, bindings,
     contract. Everywhere else (and in global mode) exactly
     `_fwg_plain_value`."""
     if not local_mode:
-        return _fwg_plain_value(gen, node.value, cand, params, bindings)
+        return _fwg_plain_value(gen, node.value, cand, params, bindings, lists)
     if node.value is None:
         return True
     if (_as_str(node.type_ann) in _FW_INT_DTYPE_ANN
             or _fwl_is_int_cast(node.value)):
-        return (_fwg_plain_value(gen, node.value, cand, params, bindings)
-                or _fwl_plain_nc(gen, node.value, cand, params, bindings))
-    return _fwg_plain_value(gen, node.value, cand, params, bindings)
+        return (_fwg_plain_value(gen, node.value, cand, params, bindings, lists)
+                or _fwl_plain_nc(gen, node.value, cand, params, bindings, lists))
+    return _fwg_plain_value(gen, node.value, cand, params, bindings, lists)
 
 
-def _fwl_collect(node, decls, comptimes, depth) -> None:
+def _fwl_collect(node, decls, comptimes, depth, listdecls) -> None:
     """Collect this function's OWN-scope declarations (never descending
     into a nested FuncDef/Lambda body -- those declarations belong to
     that function when it is lowered) into `decls[name] = [vardecl_count,
     fw_ann_count, cast_seed]`, and its ComptimeVarStmt nodes, in source
-    order, into `comptimes`."""
+    order, into `comptimes`. `listdecls[name]` counts the fw-list
+    annotations (`List[Int64]` and kin, `_fw_list_ann_elem`) the name
+    carries, for the list census (`_fw_annotated_locals`)."""
     if node is None or depth > 200:
         return
     if isinstance(node, (list, tuple)):
         for _item in node:
-            _fwl_collect(_item, decls, comptimes, depth + 1)
+            _fwl_collect(_item, decls, comptimes, depth + 1, listdecls)
         return
     if isinstance(node, (FunctionDef, LambdaExpr)):
         return
@@ -7559,6 +7630,8 @@ def _fwl_collect(node, decls, comptimes, depth) -> None:
         _rec[0] = _rec[0] + 1
         if _as_str(node.type_ann) in _FW_INT_DTYPE_ANN:
             _rec[1] = _rec[1] + 1
+        if _fw_list_ann_elem(node.type_ann):
+            listdecls[_nm] = listdecls.get(_nm, 0) + 1
         if _fwl_is_int_cast(node.value):
             _rec[2] = True
     elif isinstance(node, AssignStmt):
@@ -7570,12 +7643,302 @@ def _fwl_collect(node, decls, comptimes, depth) -> None:
                 decls[_nm] = _rec
             if _as_str(getattr(node, 'type_ann', '') or '') in _FW_INT_DTYPE_ANN:
                 _rec[1] = _rec[1] + 1
+            if _fw_list_ann_elem(getattr(node, 'type_ann', '') or ''):
+                listdecls[_nm] = listdecls.get(_nm, 0) + 1
             if _fwl_is_int_cast(node.value):
                 _rec[2] = True
     elif isinstance(node, ComptimeVarStmt):
         comptimes.append((_as_str(node.target), node.value))
     for _child in _fwg_children(node):
-        _fwl_collect(_child, decls, comptimes, depth + 1)
+        _fwl_collect(_child, decls, comptimes, depth + 1, listdecls)
+
+
+def _fwl_list_plain(gen, node, scalars, lists, bindings) -> bool:
+    """Is `node` proven to evaluate to a plain int64 word under the list
+    census hypothesis (`scalars` fw scalar names, `lists` qualified
+    fw-element lists)? The list analogue of `_fwl_plain_nc`: no contract
+    conjunct, because the list's own annotation supplies the contract --
+    what a store into the list must preserve is plainness of the VALUE.
+    An element read of a qualified list is plain by the census invariant;
+    an int cast is plain only when its argument is (the cast preserves a
+    bignum value as a bignum -- measured, `Int64(2**64 + 5)` prints the
+    full value -- so it is no boundary conversion)."""
+    _cv = _comptime_bindings_fold(node, bindings)
+    if _cv is not None:
+        return (isinstance(_cv, int) and not isinstance(_cv, bool)
+                and -0x8000000000000000 <= _cv <= 0x7FFFFFFFFFFFFFFF)
+    if isinstance(node, IdentExpr):
+        return _as_str(node.name) in scalars
+    if isinstance(node, SubscriptExpr):
+        return (isinstance(node.obj, IdentExpr)
+                and _as_str(node.obj.name) in lists)
+    if isinstance(node, BinaryOp) and node.op in _FWG_PLAIN_BINOPS:
+        return (_fwl_list_plain(gen, node.left, scalars, lists, bindings)
+                and _fwl_list_plain(gen, node.right, scalars, lists, bindings))
+    if isinstance(node, UnaryOp) and node.op in ('-', '~', '+'):
+        return _fwl_list_plain(gen, node.operand, scalars, lists, bindings)
+    if isinstance(node, CastExpr):
+        return (_as_str(node.ctype) in _FWG_PLAIN_CTYPE
+                and _fwl_list_plain(gen, node.value, scalars, lists, bindings))
+    if _fwl_is_int_cast(node):
+        return _fwl_list_plain(gen, node.args[0], scalars, lists, bindings)
+    return False
+
+
+def _fwl_cand_escape(node, cand, depth=0, in_obj=False) -> bool:
+    """Does the bare name `cand` occur in `node` as the CONTAINER ITSELF
+    (not as the object of a subscript/member read, `inp[i]` /
+    `inp.count(x)`, which pass an element or a method, not the list)?
+    An occurrence as a call argument or a stored element hands the list
+    to code this census cannot see -- an alias through which an unproven
+    element can later be appended -- so it disqualifies the name."""
+    if node is None or depth > 200:
+        return False
+    if isinstance(node, (list, tuple)):
+        return any(_fwl_cand_escape(_it, cand, depth + 1, in_obj)
+                   for _it in node)
+    if isinstance(node, IdentExpr):
+        return not in_obj and _as_str(node.name) == cand
+    if isinstance(node, SubscriptExpr):
+        return (_fwl_cand_escape(node.obj, cand, depth + 1, True)
+                or _fwl_cand_escape(node.index, cand, depth + 1)
+                or _fwl_cand_escape(getattr(node, 'attrs', None),
+                                    cand, depth + 1))
+    if isinstance(node, MemberExpr):
+        return _fwl_cand_escape(node.obj, cand, depth + 1, True)
+    if (isinstance(node, CallExpr) and isinstance(node.func, IdentExpr)
+            and _as_str(node.func.name) in ('len', 'print')):
+        # The two whitelisted non-mutating calls: `n = len(inp)` binds
+        # the length, not the container.
+        return False
+    return any(_fwl_cand_escape(_ch, cand, depth + 1)
+               for _ch in _fwg_children(node))
+
+
+def _fwl_list_qualified(gen, body, cand, scalars, lists, bindings) -> bool:
+    """Does every write through the container `cand` in this function
+    preserve the fw-element invariant? The list twin of the scalar
+    census's `_fwg_walk` acceptance: a binding of `cand` must be a list
+    literal of plain elements (or a valueless declaration); an append /
+    insert / extend / index-store / augmented store must carry a plain
+    value under the hypothesis (which includes `cand`'s own element
+    reads); the container must never escape to a call, to a binding of
+    ANOTHER name (`alias = inp`, `holder[0] = inp` -- measured: the
+    alias appended a bignum and the native add read the box pointer),
+    or to a stored position (`len`/`print` excepted -- they cannot
+    mutate); read-only
+    methods that add no element are free. ANY other binding of the name
+    (loop/with/except/walrus/import targets, unpacks) disqualifies.
+    Nested defs are walked with the same `cand` -- a capture that
+    appends an unproven value demotes, conservatively, exactly as a
+    nested store demotes a scalar census candidate."""
+    _lists_self = set(lists) | {cand}
+    _bad = [False]
+
+    def plain(_n) -> bool:
+        return _fwl_list_plain(gen, _n, scalars, _lists_self, bindings)
+
+    def plain_elems(_n) -> bool:
+        return (isinstance(_n, ListExpr)
+                and all(plain(_e) for _e in (_n.elements or [])))
+
+    def walk(node, depth) -> None:
+        if _bad[0] or node is None or depth > 200:
+            return
+        if isinstance(node, (list, tuple)):
+            for _item in node:
+                walk(_item, depth + 1)
+            return
+        # --- binding / mutation sites -----------------------------------
+        if isinstance(node, VarDecl):
+            if _as_str(node.name) == cand and not (
+                    node.value is None or plain_elems(node.value)):
+                _bad[0] = True
+                return
+            if (_as_str(node.name) != cand
+                    and _fwl_cand_escape(node.value, cand)):
+                _bad[0] = True
+                return
+        elif isinstance(node, AssignStmt):
+            _tnames = []
+            _fwg_target_names(node.target, _tnames)
+            if cand in _tnames and not (
+                    isinstance(node.target, IdentExpr)
+                    and plain_elems(node.value)):
+                _bad[0] = True
+                return
+            if (isinstance(node.target, SubscriptExpr)
+                    and isinstance(node.target.obj, IdentExpr)
+                    and _as_str(node.target.obj.name) == cand
+                    and not plain(node.value)):
+                _bad[0] = True
+                return
+            # The container bound/stored under any OTHER name or slot is
+            # an alias this census cannot see writes through.
+            if _fwl_cand_escape(node.value, cand):
+                _bad[0] = True
+                return
+        elif isinstance(node, AugAssignStmt):
+            if (isinstance(node.target, IdentExpr)
+                    and _as_str(node.target.name) == cand):
+                if not (_as_str(node.op) == '+='
+                        and plain_elems(node.value)):
+                    _bad[0] = True
+                    return
+            elif (isinstance(node.target, SubscriptExpr)
+                    and isinstance(node.target.obj, IdentExpr)
+                    and _as_str(node.target.obj.name) == cand):
+                if (_as_str(node.op)[:-1] not in _FWG_PLAIN_BINOPS
+                        or not plain(node.value)):
+                    _bad[0] = True
+                    return
+            if _fwl_cand_escape(node.value, cand):
+                _bad[0] = True
+                return
+        elif isinstance(node, MultiAssignStmt):
+            _tnames = []
+            for _t in (node.targets or []):
+                _fwg_target_names(_t, _tnames)
+            if cand in _tnames or _fwl_cand_escape(node.value, cand):
+                _bad[0] = True
+                return
+        elif isinstance(node, WalrusExpr):
+            if _as_str(node.name) == cand or _fwl_cand_escape(node.value, cand):
+                _bad[0] = True
+                return
+        elif isinstance(node, (ForStmt, Generator)):
+            _tnames = []
+            _fwg_target_names(getattr(node, 'target', None), _tnames)
+            if _as_str(getattr(node, 'target', '')) == cand or cand in _tnames:
+                _bad[0] = True
+                return
+        elif isinstance(node, Comprehension):
+            for _g in (node.generators or []):
+                if _as_str(getattr(_g, 'target', '')) == cand:
+                    _bad[0] = True
+                    return
+        elif isinstance(node, ComptimeForStmt):
+            if _as_str(node.target) == cand:
+                _bad[0] = True
+                return
+        elif isinstance(node, ExceptHandler):
+            if _as_str(getattr(node, 'name', '')) == cand:
+                _bad[0] = True
+                return
+        elif isinstance(node, DelStmt):
+            for _t in (node.targets or []):
+                if isinstance(_t, IdentExpr) and _as_str(_t.name) == cand:
+                    _bad[0] = True
+                    return
+        elif isinstance(node, WithItem):
+            _tnames = []
+            _fwg_target_names(getattr(node, 'alias', None), _tnames)
+            if _as_str(getattr(node, 'alias', '')) == cand or cand in _tnames:
+                _bad[0] = True
+                return
+            if _fwl_cand_escape(node.expr, cand):
+                _bad[0] = True
+                return
+        elif isinstance(node, MatchCase):
+            _tnames = []
+            for _p in (getattr(node, 'patterns', None) or []):
+                _fwg_pattern_names(_p, _tnames)
+            if cand in _tnames:
+                _bad[0] = True
+                return
+        elif isinstance(node, ImportStmt):
+            if _as_str(getattr(node, 'alias', '')) == cand:
+                _bad[0] = True
+                return
+        elif isinstance(node, FromImportStmt):
+            for _na in (node.names or []):
+                if isinstance(_na, (tuple, list)):
+                    _nm = _as_str(_na[0]) or ''
+                    _al = (_as_str(_na[1]) or '') if len(_na) > 1 else ''
+                else:
+                    _nm = _as_str(_na) or ''
+                    _al = ''
+                if (len(_al) > 0 and _al == cand) or (_al == '' and _nm == cand):
+                    _bad[0] = True
+                    return
+        elif isinstance(node, (GlobalStmt, NonlocalStmt)):
+            for _nm in (getattr(node, 'names', None) or []):
+                if _as_str(_nm) == cand:
+                    _bad[0] = True
+                    return
+        elif isinstance(node, FunctionDef):
+            # A default value captures the container into the nested
+            # function's cell under a name this walk does not track.
+            for _dv in (getattr(node, 'param_defaults', None) or {}).values():
+                if _fwl_cand_escape(_dv, cand):
+                    _bad[0] = True
+                    return
+        elif isinstance(node, LambdaExpr):
+            for _pr in (node.params or []):
+                if len(_pr) > 1 and _fwl_cand_escape(_pr[1], cand):
+                    _bad[0] = True
+                    return
+        # --- calls: mutations and escapes -------------------------------
+        if isinstance(node, CallExpr):
+            _f = node.func
+            _args = node.args or []
+            if (isinstance(_f, MemberExpr) and isinstance(_f.obj, IdentExpr)
+                    and _as_str(_f.obj.name) == cand):
+                _m = _as_str(_f.member)
+                if _m == 'append':
+                    if len(_args) != 1 or node.kwargs or not plain(_args[0]):
+                        _bad[0] = True
+                        return
+                elif _m == 'insert':
+                    if len(_args) != 2 or node.kwargs or not plain(_args[1]):
+                        _bad[0] = True
+                        return
+                elif _m == 'extend':
+                    if len(_args) != 1 or node.kwargs or not plain_elems(_args[0]):
+                        _bad[0] = True
+                        return
+                elif _m in ('pop', 'remove', 'clear', 'sort', 'reverse',
+                            'index', 'count', 'copy'):
+                    # Adds no element; the container itself must still
+                    # not be handed over inside an argument.
+                    if any(_fwl_cand_escape(_a, cand) for _a in _args) or \
+                            any(_fwl_cand_escape(_kv, cand)
+                                for _kv in (node.kwargs or [])):
+                        _bad[0] = True
+                        return
+                else:
+                    _bad[0] = True
+                    return
+            elif isinstance(_f, IdentExpr) and _as_str(_f.name) in ('len', 'print'):
+                pass
+            else:
+                if any(_fwl_cand_escape(_a, cand) for _a in _args) or \
+                        any(_fwl_cand_escape(_kv, cand)
+                            for _kv in (node.kwargs or [])) or \
+                        _fwl_cand_escape(_f, cand):
+                    _bad[0] = True
+                    return
+        # --- stored positions and yields: the alias escapes -------------
+        elif isinstance(node, (ListExpr, TupleExpr, SetExpr)):
+            if any(_fwl_cand_escape(_e, cand) for _e in (node.elements or [])):
+                _bad[0] = True
+                return
+        elif isinstance(node, DictExpr):
+            for _pair in (node.pairs or []):
+                if _fwl_cand_escape(_pair, cand):
+                    _bad[0] = True
+                    return
+        elif isinstance(node, (YieldExpr, YieldFromExpr)):
+            if _fwl_cand_escape(node, cand):
+                _bad[0] = True
+                return
+        for _child in _fwg_children(node):
+            walk(_child, depth + 1)
+            if _bad[0]:
+                return
+
+    walk(body, 0)
+    return not _bad[0]
 
 
 def _fw_annotated_locals(gen) -> set:
@@ -7588,7 +7951,10 @@ def _fw_annotated_locals(gen) -> set:
     once per function (cached on gen keyed by `current_func_name`, the
     `_fw_single_store_names` pattern) and consulted by
     `_fw_evidenced_operand`/`_fw_fixed_width_evidence` as evidence
-    source 8.
+    source 8. Computed in the same fixpoint as the fw-element list
+    census (`_fw_annotated_lists`): a store may read an element of a
+    qualified list (`acc = acc + inp[i]`), and a list may be appended
+    from a qualified scalar, so neither set is decidable alone.
 
     Why a census and not the lowering-order `_fw_locals`: `_fw_locals`
     is set at each store as lowering reaches it, so a loop-carried
@@ -7613,13 +7979,17 @@ def _fw_annotated_locals(gen) -> set:
         return _cache[_fname]
     _body = gen._cur_func_body or []
     _params_fw: set = set()
+    _params_lists: set = set()
     _ann_map = getattr(gen, '_cur_param_decl_ann', None) or {}
     for _pn, _pa in _ann_map.items():
         if _as_str(_pa) in _FW_INT_DTYPE_ANN:
             _params_fw.add(_as_str(_pn))
+        if _fw_list_ann_elem(_pa):
+            _params_lists.add(_as_str(_pn))
     _decls: dict = {}
     _comptimes: list = []
-    _fwl_collect(_body, _decls, _comptimes, 0)
+    _listdecls: dict = {}
+    _fwl_collect(_body, _decls, _comptimes, 0, _listdecls)
     _bindings: dict = {}
     _cv_all = getattr(gen, '_comptime_vals', None) or {}
     for _bn, _bv in _cv_all.items():
@@ -7642,7 +8012,22 @@ def _fw_annotated_locals(gen) -> set:
         if _rec[0] > 1 and _rec[1] < _rec[0]:
             continue
         _candidates.append(_nm)
+    _list_candidates = []
+    for _nm, _cnt in _listdecls.items():
+        if _nm in _params_fw:
+            continue
+        _rec = _decls.get(_nm)
+        # The scalar shadow rule, mirrored: several `var` declarations
+        # of one name qualify the list only when every one carries the
+        # fw-list annotation.
+        if _rec is not None and _rec[0] > 1 and _cnt < _rec[0]:
+            continue
+        _list_candidates.append(_nm)
+    for _nm in _params_lists:
+        if _nm not in _list_candidates:
+            _list_candidates.append(_nm)
     _qualified: set = set()
+    _qualified_lists: set = set()
     _changed = True
     while _changed:
         _changed = False
@@ -7651,11 +8036,24 @@ def _fw_annotated_locals(gen) -> set:
                 continue
             _bad = [False]
             _fwg_walk(_body, gen, _nm, _params_fw | _qualified, _bindings,
-                      _bad, 0, True)
+                      _bad, 0, True, _qualified_lists)
             if not _bad[0]:
                 _qualified.add(_nm)
                 _changed = True
+        for _nm in _list_candidates:
+            if _nm in _qualified_lists:
+                continue
+            if _fwl_list_qualified(gen, _body, _nm,
+                                   _params_fw | _qualified,
+                                   _qualified_lists, _bindings):
+                _qualified_lists.add(_nm)
+                _changed = True
     _cache[_fname] = _qualified
+    _lc = getattr(gen, '_fw_list_census', None)
+    if _lc is None:
+        _lc = {}
+        gen._fw_list_census = _lc
+    _lc[_fname] = _qualified_lists
     return _qualified
 
 
@@ -7666,6 +8064,30 @@ def _fw_census_local(gen, name) -> bool:
     name can never fire -- the same gate `_fw_locals` carries)?"""
     _n = _as_str(name)
     return _n in _fw_annotated_locals(gen) and _n in gen.var_types
+
+
+def _fw_annotated_lists(gen) -> set:
+    """The current function's census-proven fw-element lists
+    (`List[<fw dtype>]`-annotated locals and parameters whose every
+    in-function write preserves plain elements -- `_fwl_list_qualified`,
+    computed by the joint fixpoint in `_fw_annotated_locals`). An
+    element read of one of these names is fw contract evidence
+    (evidence source 9): the annotation is the seed, exactly as for a
+    scalar annotated name, and the census is what keeps a body that
+    appends a bignum from reading it back through native arithmetic on
+    a box pointer."""
+    _fw_annotated_locals(gen)
+    _lc = getattr(gen, '_fw_list_census', None) or {}
+    _fname = _as_str(getattr(gen, 'current_func_name', '') or '')
+    return _lc.get(_fname, set())
+
+
+def _fw_list_read_evidenced(gen, name) -> bool:
+    """Is this bare name a census-proven fw-element list of the current
+    function, still bound (`var_types` membership, the same gate
+    `_fw_census_local` carries)?"""
+    _n = _as_str(name)
+    return _n in _fw_annotated_lists(gen) and _n in gen.var_types
 
 
 def _fw_lit_divmod(gen, op, left_node, lt, lv, right_node, rt, rv):

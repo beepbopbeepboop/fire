@@ -4928,7 +4928,16 @@ def _seed_annotated_param_elem_types(gen, node) -> None:
             # keeps its own handling.)
             if not pname.startswith('**'):
                 _vc = _annotated_elem_ctype(gen, ptype.strip())
-                if _vc and not gimple_ctypes.TypeLattice.is_word(_vc):
+                # A fixed-width integer dtype seeds too, though it resolves
+                # to the word `int64_t`: without the record the subscript
+                # falls to the untyped boxed read (dyn-marked) and every
+                # arithmetic consumer pays the bignum helper even under the
+                # annotation's contract -- `inp[i]` for `inp: List[Int64]`
+                # measured 12x the u64 spelling's cost in rustbench's
+                # index_sum. The annotation is the same trust the float /
+                # string seeds below already take.
+                if _vc and (not gimple_ctypes.TypeLattice.is_word(_vc)
+                        or ptype.strip() in gex._FW_INT_DTYPE_ANN):
                     gen._elem_types.setdefault(bare, _vc)
             continue
         _pa = ptype.strip()
@@ -5004,7 +5013,15 @@ def _seed_annotated_param_elem_types(gen, node) -> None:
                 # while the same value built by a constructor read
                 # `mojo_list_get_double`/`_mojo_at_double`.
                 _ec = 'double'
-            if _ec and not gimple_ctypes.TypeLattice.is_word(_ec):
+            # Fixed-width integer dtypes seed even though they resolve to
+            # the word `int64_t` (see the variadic arm above): the record
+            # is what routes `xs[i]` to the checked int accessor instead
+            # of the untyped boxed read. A plain `Int`/`int` element does
+            # NOT seed -- unbounded elements may be 'I' boxes whose raw
+            # word the checked accessor would hand back as if it were the
+            # integer.
+            if _ec and (not gimple_ctypes.TypeLattice.is_word(_ec)
+                    or _eann in gex._FW_INT_DTYPE_ANN):
                 gen._elem_types.setdefault(bare, _ec)
 
 

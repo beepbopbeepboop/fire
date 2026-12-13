@@ -793,6 +793,11 @@ typedef struct {
     int64_t  cap;
     int64_t  inl[MOJO_LIST_INLINE];
 } MojoList;
+/* The tag a lazy range object carries in its first (`data`) slot -- see
+ * MojoRange in fire_runtime.c, which aliases these fields. In the header
+ * (not only the .c) because the inline accessor below must tell a lazy
+ * range from a materialized list without a registry probe. */
+#define MOJO_RANGE_MAGIC 0x4D4F4A4F52474E31ULL   /* "MOJORNG1" */
 
 /* Exception object with args (for e.args / StopIteration.value). */
 typedef struct { int64_t type; char *msg; MojoList *args; } MojoExc;
@@ -1028,6 +1033,27 @@ int64_t     mojo_list_get_boxed_tagged(MojoList *l, int64_t i);
 int64_t     mojo_list_get_untyped(MojoList *l, int64_t i);   /* an untyped element: the box, with None/bool unwrapped to their word */
 int64_t     mojo_list_get_untyped_keep_none(MojoList *l, int64_t i);   /* as mojo_list_get_untyped, but a None element stays the None box (for == against a box) */
 int         mojo_is_boxed(int64_t v);
+/* The untyped word derived from a keep-None word: None's box -> 0, a
+ * bool box -> its bits, anything else unchanged -- exactly the word
+ * mojo_list_get_untyped returns for the same slot, derived from the
+ * ONE word mojo_list_get_untyped_keep_none already loaded instead of
+ * loading the slot twice. (An out-param pair helper was tried first
+ * and rejected by measurement of a different kind: its address-taken
+ * temp is an invalid argument to a later GIMPLE call in the same
+ * function -- gcc -fgimple refused stdlib's monomorphized Array
+ * __init__, `mojo_box_int(_t17)` -- while every probe shape compiled.
+ * A word-in/word-out inline has no such temp.) Layout mirror of
+ * MojoBox in fire_runtime.c -- keep the two in step. */
+typedef struct { uint64_t magic; int64_t bits; char kind; } MojoBoxView;
+static inline int64_t mojo_word_untyped_from_keep(int64_t w)
+{
+    if (mojo_is_boxed(w)) {
+        const MojoBoxView *b = (const MojoBoxView *)(intptr_t)w;
+        if (b->kind == 'n') return 0;
+        if (b->kind == MOJO_KIND_BOOL) return b->bits;
+    }
+    return w;
+}
 double      mojo_box_double(int64_t v);
 double      mojo_round_ndigits(double x, int64_t nd);   /* round(x, ndigits) of the exact binary value */
 int64_t     mojo_box_int(int64_t v);
@@ -1161,6 +1187,25 @@ double  mojo_list_get_double(MojoList *l, int64_t i);
  * mirror of mojo_bytes_get_checked). */
 int64_t mojo_list_get_int_checked(MojoList *l, int64_t i);
 double  mojo_list_get_double_checked(MojoList *l, int64_t i);
+/* The checked int read, inlinable: bounds + negative-index normalization
+ * in the caller's translation unit, with every other shape (NULL list,
+ * out-of-range, lazy range) deferred to mojo_list_get_int_checked,
+ * which keeps the exact raise / mojo_range_get semantics. A subscript
+ * of a recorded-int list is the hottest read in compiled loops; as an
+ * out-of-line call it also blocks the caller's vectorizer (measured:
+ * the rustbench index_sum loop paid ~5.7 cycles/element through the
+ * call where the inlined load plus native add is the shape gcc
+ * auto-vectorizes). Static inline, so no external symbol is generated;
+ * the slow path remains mojo_list_get_int_checked. */
+static inline int64_t mojo_list_get_int_fast(MojoList *l, int64_t i)
+{
+    if (__builtin_expect(l && l->data != (int64_t *)(uintptr_t)MOJO_RANGE_MAGIC, 1)) {
+        int64_t n = l->len;
+        int64_t j = i < 0 ? i + n : i;
+        if (__builtin_expect(j >= 0 && j < n, 1)) return l->data[j];
+    }
+    return mojo_list_get_int_checked(l, i);
+}
 
 /* A double travels as its IEEE-754 BITS inside an int64_t — a list slot, a
  * box, or the int64_t the homogenized `mojo_fnptr_call_N` helpers return for

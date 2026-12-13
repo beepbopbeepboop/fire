@@ -1407,6 +1407,148 @@ def main():
     print(f(False))
 ''',
      '3802951800684688204490109616129\n4\n', ['mojo_mul_word'], []),
+    # --- fw-element lists (rustbench index_sum): a subscript read of a
+    # census-proven List[Int64] is fw evidence, so the loop-carried
+    # annotated accumulator's add is native AND the read goes through
+    # the inlinable accessor, never the boxed helpers. The elements
+    # near int64max pin the wrap: ACC wraps mod 2^64 signed.
+    ("int64_list_param_native_add", '''\
+def total(inp: List[Int64]) -> Int64:
+    var acc: Int64 = 0
+    var i: Int64 = 0
+    var n: Int64 = len(inp)
+    while i < n:
+        acc = acc + inp[i]
+        i = i + 1
+    return acc
+
+def main():
+    var xs: List[Int64] = []
+    xs.append(Int64(9223372036854775807))
+    xs.append(Int64(10))
+    xs.append(Int64(-20))
+    print(total(xs))
+''',
+     '9223372036854775797\n', ['mojo_list_get_int_fast', '= acc +'],
+     ['mojo_add_words', 'mojo_list_get_untyped', 'mojo_none_arith_guard']),
+    # A plain List[Int] (unbounded) param does NOT qualify: the same
+    # shape keeps the boxed read and helper add, and a >int64 element
+    # still answers the bignum.
+    ("plain_int_list_param_not_fw", '''\
+def total(inp: List[Int]) -> Int:
+    var acc = 0
+    var i = 0
+    while i < len(inp):
+        acc = acc + inp[i]
+        i = i + 1
+    return acc
+
+def main():
+    var xs: List[Int] = []
+    xs.append(2 ** 70 + 5)
+    xs.append(7)
+    print(total(xs))
+''',
+     '1180591620717411303436\n', ['mojo_add_words'], []),
+    # An unproven append INTO an annotated list demotes the whole list:
+    # reads keep the exact bignum answer, never native arithmetic on a
+    # box pointer.
+    ("int64_list_unproven_append_demoted", '''\
+def big():
+    return 2 ** 70 + 5
+
+def main():
+    var xs: List[Int64] = []
+    xs.append(big())
+    xs.append(Int64(7))
+    var acc: Int64 = 0
+    var i: Int64 = 0
+    while i < 2:
+        acc = acc + xs[i]
+        i = i + 1
+    print(acc)
+    print(xs[0] + xs[1])
+''',
+     '1180591620717411303436\n1180591620717411303436\n',
+     ['mojo_add_words'], []),
+    # Escaping the container to an unknown callee demotes its parameter
+    # list the same way (the callee may append anything).
+    ("int64_list_escape_demoted", '''\
+def big():
+    return 2 ** 70 + 5
+
+def poison(xs):
+    xs.append(big())
+
+def total(inp: List[Int64]) -> Int64:
+    var acc: Int64 = 0
+    poison(inp)
+    var i: Int64 = 0
+    while i < len(inp):
+        acc = acc + inp[i]
+        i = i + 1
+    return acc
+
+def main():
+    var xs: List[Int64] = []
+    xs.append(Int64(10))
+    print(total(xs))
+''',
+     '1180591620717411303439\n', ['mojo_add_words'], []),
+    # Binding the container under ANOTHER name is an escape too: the
+    # alias appends a bignum the census cannot see through `inp`, so
+    # the name demotes (measured pre-fix: the native add read the box
+    # pointer and printed garbage). Both spellings pinned: a fresh
+    # `var alias = inp` and a plain `alias = inp` rebind.
+    ("int64_list_alias_append_demoted", '''\
+def big():
+    return 2 ** 70 + 5
+
+def total(inp: List[Int64]) -> Int64:
+    var alias = inp
+    alias.append(big())
+    var acc: Int64 = 0
+    var i: Int64 = 0
+    while i < len(inp):
+        acc = acc + inp[i]
+        i = i + 1
+    return acc
+
+def total2(inp: List[Int64]) -> Int64:
+    var alias: List[Int64] = []
+    alias = inp
+    alias.append(big())
+    var acc: Int64 = 0
+    var i: Int64 = 0
+    while i < len(inp):
+        acc = acc + inp[i]
+        i = i + 1
+    return acc
+
+def main():
+    var xs: List[Int64] = []
+    xs.append(Int64(10))
+    print(total(xs))
+    var ys: List[Int64] = []
+    ys.append(Int64(20))
+    print(total2(ys))
+''',
+     '1180591620717411303439\n1180591620717411303449\n',
+     ['mojo_add_words'], []),
+    # Negative indices and lazy ranges still answer through the fast
+    # accessor's slow path (values, not shape, pinned here).
+    ("int64_list_negative_and_range", '''\
+def main():
+    var xs: List[Int64] = []
+    xs.append(Int64(5))
+    xs.append(Int64(-3))
+    print(xs[-1])
+    print(xs[-2])
+    var r = range(3, 30, 3)
+    print(r[-1])
+    print(r[0])
+''',
+     '-3\n5\n27\n3\n', [], []),
 ]
 
 
