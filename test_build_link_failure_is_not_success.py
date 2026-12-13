@@ -19,7 +19,6 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-from exec_budget import SWEEP_TIMEOUT_S, run_captured  # noqa: E402
 FIRE = os.path.join(HERE, 'fire.py')
 
 HELLO = 'def main():\n    print(1)\n\n\nmain()\n'
@@ -38,7 +37,7 @@ def test_failed_link_is_a_failed_build():
         src = _hello_src(tmp)
         out = os.path.join(tmp, 'no_such_dir', 'hello')
         r = subprocess.run([sys.executable, FIRE, 'build', '-o', out, src],
-                           capture_output=True, text=True, timeout=SWEEP_TIMEOUT_S)
+                           capture_output=True, text=True, timeout=1800)
         combined = r.stdout + r.stderr
         assert r.returncode != 0, (
             f"a failed link exited 0:\n{combined}")
@@ -58,10 +57,10 @@ def test_successful_build_still_builds_and_runs():
         src = _hello_src(tmp)
         out = os.path.join(tmp, 'hello')
         b = subprocess.run([sys.executable, FIRE, 'build', '-o', out, src],
-                           capture_output=True, text=True, timeout=SWEEP_TIMEOUT_S)
+                           capture_output=True, text=True, timeout=1800)
         assert b.returncode == 0, f"build failed:\n{b.stdout}\n{b.stderr}"
         assert 'Built:' in b.stdout, f"no Built: line:\n{b.stdout}\n{b.stderr}"
-        r = run_captured([out],  text=True)
+        r = subprocess.run([out], capture_output=True, text=True, timeout=120)
         assert r.returncode == 0 and r.stdout.split() == ['1'], (
             f"built binary misbehaved: rc={r.returncode} out={r.stdout!r}")
     finally:

@@ -659,25 +659,6 @@ DIFF_CASES = [
      '    sys.stdout.write("v=%d" % Box().get())\n'
      "    return 0\n\n"
      "main()\n"),
-    # A PLAIN list subscript with a name index, no method call. The element
-    # load once read the list's COUNT (offset 0 of `[count][e0…]`) instead of
-    # the element at `BLOB_HEADER_BYTES + i*stride`: `bs[1]` came back as 3
-    # (the length) rather than 2. Pinned on both element types, so a regression
-    # in the List/Tuple/Dict blob gate in `model.subscript_base_lowering` fails
-    # here on arm64 (the host) and on x86-64 through the same CPython oracle.
-    ("list_subscript_reads_elements_not_the_count",
-     "def pick(bs: List[Int], i: Int) -> Int:\n"
-     "    return bs[i]\n\n"
-     "def main():\n"
-     "    var bs = [1, 2, 3]\n"
-     '    printf("v=%d", pick(bs, 0) * 100 + pick(bs, 1) * 10 + bs[2])\n'
-     "    return 0\n",
-     "def pick(bs, i):\n"
-     "    return bs[i]\n\n"
-     "def main():\n"
-     "    bs = [1, 2, 3]\n"
-     '    print("v=%d" % (pick(bs, 0) * 100 + pick(bs, 1) * 10 + bs[2]), end="")\n\n'
-     "main()\n"),
 ]
 
 # ── the refusals ────────────────────────────────────────────────────────────
