@@ -12301,7 +12301,7 @@ def _tagged_alloc_or_stub(gen, fname_raw: str, node: gimple_ctypes.CallExpr,
     _bb_init = gen._new_bb()
     _bb_stub = gen._new_bb()
     _bb_done = gen._new_bb()
-    _nz = gen._new_temp('int')
+    _nz = gen._new_temp('_Bool')
     gen._binop_into(_nz, _alloc_v, '!=', '0')
     gen._cond_goto(_nz, _bb_init, _bb_stub)
     gen._emit_label(_bb_init)
@@ -12309,7 +12309,7 @@ def _tagged_alloc_or_stub(gen, fname_raw: str, node: gimple_ctypes.CallExpr,
     _bound = gen._call_expr('int64_t', 'mojo_getattr_default',
                             [('void *', gen._cast('void *', f"{_alloc_v}")),
                              ('char *', _init_name), ('int64_t', '0')])
-    _has_init = gen._new_temp('int')
+    _has_init = gen._new_temp('_Bool')
     gen._binop_into(_has_init, _bound, '!=', '0')
     _bb_call = gen._new_bb()
     _bb_skip = gen._new_bb()
@@ -12367,7 +12367,7 @@ def _lower_counter_ctor(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         _bb_ok = gen._new_bb()
         _bb_stub = gen._new_bb()
         _bb_done = gen._new_bb()
-        _nz = gen._new_temp('int')
+        _nz = gen._new_temp('_Bool')
         gen._binop_into(_nz, _alloc_v, '!=', '0')
         gen._cond_goto(_nz, _bb_ok, _bb_stub)
         gen._emit_label(_bb_ok)

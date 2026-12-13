@@ -2505,7 +2505,7 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
             _bb_ok = gen._new_bb()
             _bb_raise = gen._new_bb()
             _bb_done = gen._new_bb()
-            _nz = gen._new_temp('int')
+            _nz = gen._new_temp('_Bool')
             gen._binop_into(_nz, _alloc_v, '!=', '0')
             gen._cond_goto(_nz, _bb_ok, _bb_raise)
             gen._emit_label(_bb_ok)
@@ -2513,7 +2513,7 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
             _bound = gen._call_expr('int64_t', 'mojo_getattr_default',
                                     [('void *', gen._cast('void *', f"{_alloc_v}")),
                                      ('char *', _init_name), ('int64_t', '0')])
-            _has = gen._new_temp('int')
+            _has = gen._new_temp('_Bool')
             gen._binop_into(_has, _bound, '!=', '0')
             _bb_call = gen._new_bb()
             gen._cond_goto(_has, _bb_call, _bb_raise)
