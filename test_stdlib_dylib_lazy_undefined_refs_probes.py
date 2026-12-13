@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Per-part Done-when probes of the stdlib-dylib
-lazy-undefined-references bug. All parts landed 2026-12-12 and this file
-passes bare; it is kept as hand-run regression pins.
+"""Per-part Done-when probes of the STILL-OPEN parts of
+CODEGEN_stdlib_dylib_lazy_undefined_refs.
 
-Each `test_<prefix>_*` here is the Done-when test of one part of that bug.
-This file is deliberately NOT a registered gate job: the probes compile
-real stdlib modules and build two-module dylibs, so they belong to a
-hand run, not to the green regression bucket.
+Each `test_<prefix>_*` here is the Done-when test of an open part doc under
+bugs/ and is RED until its part lands. This file is deliberately NOT a
+registered gate job: a red probe belongs to its bug doc's command, not to the
+green regression bucket.
 
 Run one probe:  python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p1_reexport
                 python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p2_imported
@@ -137,16 +136,8 @@ _P1_REEXPORT_GROUP = (
      'std/time/time.mojo', 'std_time'),
     ('std/testing/prop/random.mojo', 'seed',
      'std/random/random.mojo', 'std_random'),
-    # NOTE: `std/itertools/itertools.mojo`'s `forget_deinit` was here until
-    # 2026-12-12. Its only call site is inside the generic `_flatten`,
-    # whose body no TU instantiates in the defining module: `_ProductN`
-    # `__next__` (the only `_flatten` caller) is rewritten to a direct
-    # tuple flatten (`elab_intu.rewrite_product_next_templates` for the
-    # template, `_rewrite_product_next_stmts` for an instantiation), so
-    # the module C legitimately contains neither `_flatten` nor
-    # `forget_deinit` any more. `forget_deinit`'s defining-module
-    # qualifier is still pinned by p9 below (`_std_memory_memory_
-    # forget_deinit_9f63a2` resolves in a two-module dylib).
+    ('std/itertools/itertools.mojo', 'forget_deinit',
+     'std/memory/memory.mojo', 'std_memory'),
     ('std/pathlib/path.mojo', 'listdir',
      'std/os/os.mojo', 'std_os'),
     ('std/os/path/path.mojo', 'getpwnam',
@@ -316,9 +307,7 @@ def test_p4_target_conditional_bodies_are_the_host_only():
 #    (`std_python_python.mojo`'s `CPython.as_imm`, a `Pointer` method the
 #    lowering attributed to the boxed `CPython *` receiver).
 # `emit_methods._lsmc_autostub` now emits a weak `unavailable in compiled
-# mode` DEFINITION at that call site, so the dylib resolves it; the
-# `Pointer.as_imm` instance specifically now lowers as a pass-through
-# (`_lower_pointer_method`), so no symbol is referenced at all.
+# mode` DEFINITION at that call site, so the dylib resolves it.
 def test_p5_unlowered_bodies_are_defined_under_the_caller_name():
     info = _defs(_compile_stdlib('std/sys/info.mojo'))
     want = ('std_sys_info_is_apple_gpu', 'std_sys_info_is_nvidia_gpu',
@@ -357,26 +346,14 @@ def test_p5_unlowered_bodies_are_defined_under_the_caller_name():
     # The method case. `CPython.as_imm` does not exist in
     # std/python/_cpython.mojo (the source chain is
     # `Pointer(to=...).as_imm()`); the undefined reference lived in
-    # std/python/python.mojo's own C. Two shapes now resolve it, and the
-    # probe accepts either: a weak definition THERE under the same
-    # `std_python__cpython_CPython_as_imm` name the call site spells
-    # (`_lsmc_autostub`, below), OR no reference at all because
-    # `Pointer.as_imm` lowers as the pass-through it is
-    # (`emit_methods._lower_pointer_method`'s identity list — measured
-    # 2026-12-12: the module C carries `as_imm: pass-through` and never
-    # names the symbol). What must never return is the third shape: a
-    # reference with no definition. Check the shape first, then the
-    # authoritative two-module dylib (`nm -u` vs `nm -gU`) that carried
-    # the unresolved symbol.
+    # std/python/python.mojo's own C, so the fix is a weak definition THERE,
+    # under the same `std_python__cpython_CPython_as_imm` name the call site
+    # spells. Check the shape first, then the authoritative two-module dylib
+    # (`nm -u` vs `nm -gU`) that carried the unresolved symbol.
     caller = _compile_stdlib('std/python/python.mojo')
-    if 'std_python__cpython_CPython_as_imm' in caller:
-        assert 'std_python__cpython_CPython_as_imm' in _defs(caller), (
-            'std/python/python.mojo still only REFERENCES '
-            'std_python__cpython_CPython_as_imm with no body in its own C')
-    else:
-        assert 'as_imm: pass-through' in caller, (
-            'std/python/python.mojo names no CPython_as_imm symbol and '
-            'shows no Pointer.as_imm pass-through lowering; probe is stale')
+    assert 'std_python__cpython_CPython_as_imm' in _defs(caller), (
+        'std/python/python.mojo still only REFERENCES '
+        'std_python__cpython_CPython_as_imm with no body in its own C')
     import tempfile
     with tempfile.TemporaryDirectory(prefix='p5_method_') as wd:
         still = _unresolved_family(
@@ -385,51 +362,6 @@ def test_p5_unlowered_bodies_are_defined_under_the_caller_name():
         assert not still, (
             'the two-module dylib still leaves %s undefined'
             % ', '.join(still))
-
-
-# part 5, synthetic (the `_flatten` template): a `_ProductN` defined in the
-# TU being compiled emits its `__next__` template in that TU, and the
-# template's `rebind_var[..](_flatten(next(self._inner)))` return used to
-# reach the C as a call to the bare `_flatten` weak stub (returning 0).
-# `elab_intu.rewrite_product_next_templates` rewrites exactly that return
-# on the AST — the same helper `_materialize` applies to an instantiation
-# another TU materializes — and must not touch any other shape. This pins
-# the helper directly, without compiling the itertools closure.
-def test_p5_unlowered_product_template_flatten_rewrite():
-    from fire_compiler import Parser, py_tokenize
-    import mojo.backend_gimple.elab_intu as ei
-
-    def body_of(src, struct_name):
-        stmts = Parser(py_tokenize(src)).parse_module()
-        ei.rewrite_product_next_templates(stmts)
-        for s in stmts:
-            if getattr(s, 'name', None) == struct_name:
-                return s.methods[0].body
-        raise AssertionError('no struct %s in synthetic source' % struct_name)
-
-    tmpl = ("struct _Product3[A: Int, B: Int, C: Int]:\n"
-            "    var _inner: Int\n"
-            "    def __next__(mut self) raises StopIteration -> Int:\n"
-            "        return rebind_var[Self.Element](_flatten(next(self._inner)))\n")
-    body = body_of(tmpl, '_Product3')
-    assert [type(s).__name__ for s in body] == [
-        'VarDecl', 'VarDecl', 'ReturnStmt'], body
-    assert '_flatten' not in repr(body), (
-        'the _Product3 template still calls _flatten after the rewrite')
-    _ret = body[2].value
-    _slots = [(e.obj.name, e.index.value) for e in _ret.elements]
-    assert _slots == [('_r', 0), ('_m', 0), ('_m', 1)], (
-        'the rewrite must return head plus the tail slots: %r' % (_slots,))
-
-    # Arity/name guard: a `_Product2` (name disagrees with its 2 type
-    # params) and an unrelated struct keep their body exactly.
-    other = ("struct _Product2[A: Int, B: Int]:\n"
-             "    var _inner: Int\n"
-             "    def __next__(mut self) raises StopIteration -> Int:\n"
-             "        return rebind_var[Self.Element](_flatten(next(self._inner)))\n")
-    body2 = body_of(other, '_Product2')
-    assert len(body2) == 1 and '_flatten' in repr(body2), (
-        'a non-3/4-arity _Product must not be rewritten: %r' % (body2,))
 
 
 # part 6 (open): a BRACKETED `StringSlice[...]`/`Span[...]` parameter lowers to

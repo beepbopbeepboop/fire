@@ -9,8 +9,8 @@ an erased word, not a type it can name) falls back to the text-scan ERASED
 signature — `p9_gena_poke_2dbb98` for `def poke[T](p: MutPointer[T, _], ...)` —
 and nothing defined that symbol. The dylib then left it undefined and every
 client silently fell back to source for it (the "generic free function
-instantiated only by another module" class of the stdlib-dylib
-lazy-undefined-references bug; this file pins its fix).
+instantiated only by another module" class of
+CODEGEN_stdlib_dylib_lazy_undefined_refs; this file pins its fix).
 
 `build_stdlib_dylib._generic_instance_requests` closes it: it reads each
 caller OBJECT's references (`nm -u`) and recompiles the DEFINING module once
