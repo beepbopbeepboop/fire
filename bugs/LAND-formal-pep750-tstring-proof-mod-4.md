@@ -2,7 +2,7 @@
 
 **Branch:** `work/bug-land-formal-pep750-tstring-proof-mod-4` (task `bug-land-formal-pep750-tstring-proof-mod-4`; its tip is also saved as `refs/archive/work/bug-land-formal-pep750-tstring-proof-mod-4`, so dropping it loses nothing).
 **Age:** last commit 2026-12-10, first unlanded commit 2026-12-10; 3 commit(s) ahead of master, 11 behind it; task started 2026-12-10 14:06:11
-**Original work:** Fix the bug in bugs/LAND-formal-pep750-tstring-proof-model-pa-3.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test,
+**Original work:** Fix the bug in the LAND doc for branch work/bug-formal-pep750-tstring-proof-model-pa-3 (resolved 2026-12-12: code already on master via the pa-5 ADAPT, doc deleted) at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test,
 **Original claims:** bug:LAND-formal-pep750-tstring-proof-model-pa-3
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:

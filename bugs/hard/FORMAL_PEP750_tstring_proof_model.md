@@ -1,4 +1,4 @@
-SPLIT: FORMAL_PEP750_tstring_proof_model-part5 (fixed 2026-12-10, doc deleted), FORMAL_PEP750_tstring_proof_model-part6, FORMAL_PEP750_tstring_proof_model-part7
+SPLIT: FORMAL_PEP750_tstring_proof_model-part5 (fixed 2026-12-10, doc deleted), FORMAL_PEP750_tstring_proof_model-part7
 
 # FORMAL: PEP 750 t-strings — proof model lacks Template/Interpolation types
 
@@ -557,12 +557,14 @@ The parts:
   test_x86_with_field_template_is_tied_and_lean_checked` is its Done-when,
   Lean-checking the with-field x86 file at the field-less test's two
   trust-boundary sorries.
-- `-part6`: the x86_64 MIRROR of the arm64 member reads (900a428c2):
-  `t.strings[i]`, `t.interpolations[i].value`, `.expression`. x86 refuses
-  every Template field read by name today (the two "arm64 twin" refusal arms,
-  formal/x86_64_codegen.py L8070 and L10000); the part routes the five
-  answered tstring rows through the both-arch runner and mirrors arm64's
-  acceptance set exactly, in both directions.
+- `-part6` (landed, doc deleted): the x86_64 MIRROR of the arm64 member
+  reads (900a428c2): `t.strings[i]`, `t.interpolations[i].value`,
+  `.expression`. It reached master as 2d9c36175 (the pa-5 ADAPT, from
+  e66c14c98 adapted from the pa-3 branch's 2689f4d2c): the five answered
+  tstring rows route through the both-arch runner, and master's loader is
+  the pa-3 loader plus the part-7 `.format_spec` arm. The LAND-pa-3 round
+  (2026-12-12, Status below) deleted the part-6 doc with its named test
+  passing on master.
 - `-part7`: the `.format_spec` read on both architectures — the `char *` at
   offset 24, the same shape as `.expression` (arm64 extends the 900a428c2
   loader; x86 rides part6's mirrored loader, so part7 depends on part6 for its
@@ -596,3 +598,38 @@ the next round does not re-derive them):
 - The ELF runtime container stays filed on its own at
   bugs/hard/FORMAL_elf_runtime_not_built.md, not as a part (container
   program), as the sixth round decided.
+
+### 2026-12-12: the pa-3 LAND doc resolved — ADAPT (code already on master via pa-5)
+
+Decision for the LAND doc naming branch
+`work/bug-formal-pep750-tstring-proof-model-pa-3` (4 commits, e80e1afe7 at
+its tip; `git cherry` against master shows all four as `+`, none
+patch-identical): the code commit (2689f4d2c, the x86_64 Template-field
+mirror) already reached master in superset form — e66c14c98 (pa-5) adapted
+it and 2d9c36175 landed that on master, adding the part-7 `.format_spec`
+arm. Function-by-function against master today: `_template_field_parts`,
+`_is_template_base` and `_emit_tstr_word_load` are byte-identical to the
+pa-3 branch's, and `_template_field_kind` / `_emit_template_field` differ
+only by the `.format_spec` arm. So no code lands here; the pa-3 doc commits
+land adapted:
+
+- The part-6 doc is deleted: its named test (the five answered t-string
+  rows through the both-arch runner) passes on master as of this round
+  (125 PASS / 0 FAIL for the filtered `test_formal_run.py` run).
+- The bare-element refusal crash found while landing part 6 is filed as
+  `bugs/FORMAL_template_member_refusal_crashes_on_bare_element.md`
+  (re-verified 2026-12-12: the arm64 build still raises AttributeError at
+  `formal/arm64_codegen.py` L10069 instead of the refusal sentence; its
+  `.format_spec` sibling note updated for the now-lowered read).
+- The six pre-existing formal-run red clusters the branch filed alongside
+  (float(int) conversions, `str_concat_refused`, the sqlite refusal,
+  `constr_allow_*`, the two comprehension refusal-wording rows, and the
+  store-through-call-result wording) are NOT landed: master fixed all nine
+  rows on 2026-12-11 (7513809f5, the formal-run nine-reds LAND), under
+  renamed rows where the behaviour changed (`str_concat_literals_fold`,
+  `gimple_runtime_sqlite_runs`); re-run today, all nine pass.
+
+Still open: part 7's own docs (their x86 loader dependency — part 6 — is
+satisfied, and the `.format_spec` arm is in master's loader), `print(t)`,
+`.conversion`, and the proof generator's member refusal. This parent doc
+stays open for those.
