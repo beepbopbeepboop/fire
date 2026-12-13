@@ -3,7 +3,7 @@
 Part 1 of `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part1.md`
 (see its SPLIT line). The hard doc's fit-branch work, rescoped to the one existing test that
 already pins both branches. It depends on the measurement filed in
-`bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1-part1-part1.md`, which
+`bugs/mid/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1-part1-part1.md`, which
 produces the fresh `wide_expr` record this part reads. That measurement is NOT repeated here.
 
 ## Goal
@@ -62,7 +62,7 @@ recorded branch is not done.
 - Filed 2026-12-11 by the replan of
   `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part1.md`.
   Not started. Gated on the fresh measurement in
-  `bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1-part1-part1.md`.
+  `bugs/mid/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1-part1-part1.md`.
 - State verified 2026-12-11: the `wide_expr` record in `formal/proof_memory_peaks.json`
   has no `text_sha256` (peak 7987 MB, `ran_at` 2026-12-10T11:57:13Z, returncode 1), so
   the freshness check fails and no fit/gap verdict can be taken from it. `PROOF_MEMORY_MB`

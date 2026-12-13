@@ -11,7 +11,7 @@ Parents and siblings, NOT repeated here:
 `bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part2-part1.md` (the
 verdict, the gap record and the decision tree),
 `bugs/mid/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part2.md` (the hoist),
-`bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1-part1-part1.md` (the
+`bugs/mid/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1-part1-part1.md` (the
 fresh measurement, an integrator run), and
 `bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part1-part1.md`
 (the fit entry, inapplicable when this part runs).

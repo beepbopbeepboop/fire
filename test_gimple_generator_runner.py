@@ -3234,6 +3234,137 @@ def main():
 main()
 """)
 
+    # The INLINE comparison shape: the run-time `re` result compared to a
+    # string literal WITHOUT binding it to a local first. The local-binding
+    # case above (`kind = mo.lastgroup; if kind == 'W'`) was content-based,
+    # but the inline spelling emitted a raw `char *` vs literal `==` — C++
+    # POINTER equality, so `break`/`continue`/`!=` never fired and the
+    # ordering operators compared addresses. Silent wrong output, no
+    # refusal, so every case here is oracle-compared against CPython:
+    # `_cpp_expr_static_ctype` now answers `char *` for the two run-time
+    # `re` result kinds `_cpp_expr` already spells as `char *` (the
+    # `group` IIFE and the `lastgroup` read), which sends the comparison
+    # through `mojo_cstr_cmp`.
+    test_generator_matches_cpython("cpp_generator_re_inline_group_compare_break", """\
+import re
+def g(s):
+    pat = re.compile(r"[0-9]+")
+    for mo in pat.finditer(s):
+        if mo.group(0) == '22':
+            break
+        yield mo.group(0)
+    yield ''
+
+def main():
+    for x in g('a1b22'):
+        print(repr(x))
+main()
+""", """\
+import re
+def g(s):
+    pat = re.compile(r"[0-9]+")
+    for mo in pat.finditer(s):
+        if mo.group(0) == '22':
+            break
+        yield mo.group(0)
+    yield ''
+
+def main():
+    for x in g('a1b22'):
+        print(repr(x))
+main()
+""")
+
+    test_generator_matches_cpython("cpp_generator_re_inline_group_compare_continue_ne", """\
+import re
+def g(s):
+    pat = re.compile(r"[0-9]+")
+    for mo in pat.finditer(s):
+        if mo.group(0) != '1':
+            yield mo.group(0)
+    yield ''
+
+def main():
+    for x in g('a1b22'):
+        print(repr(x))
+main()
+""", """\
+import re
+def g(s):
+    pat = re.compile(r"[0-9]+")
+    for mo in pat.finditer(s):
+        if mo.group(0) != '1':
+            yield mo.group(0)
+    yield ''
+
+def main():
+    for x in g('a1b22'):
+        print(repr(x))
+main()
+""")
+
+    test_generator_matches_cpython("cpp_generator_re_inline_lastgroup_compare_continue", """\
+import re
+def g(s):
+    pat = re.compile(r"(?P<N>[0-9]+)|(?P<W>[ \\t]+)")
+    for mo in pat.finditer(s):
+        if mo.lastgroup == 'W':
+            continue
+        yield mo.group('N')
+    yield ''
+
+def main():
+    for x in g('a1 b22'):
+        print(repr(x))
+main()
+""", """\
+import re
+def g(s):
+    pat = re.compile(r"(?P<N>[0-9]+)|(?P<W>[ \\t]+)")
+    for mo in pat.finditer(s):
+        if mo.lastgroup == 'W':
+            continue
+        yield mo.group('N')
+    yield ''
+
+def main():
+    for x in g('a1 b22'):
+        print(repr(x))
+main()
+""")
+
+    # The ORDERING operators against an inline result: `_cpp_str_compare`
+    # lowers `<`/`<=`/`>`/`>=` by content only when BOTH sides are statically
+    # `char *`, so this is the second half of the same type answer (the raw
+    # spelling compared allocation addresses).
+    test_generator_matches_cpython("cpp_generator_re_inline_group_compare_order", """\
+import re
+def g(s):
+    pat = re.compile(r"[a-z]+")
+    for mo in pat.finditer(s):
+        if mo.group(0) < 'm':
+            yield mo.group(0)
+    yield ''
+
+def main():
+    for x in g('a z b'):
+        print(repr(x))
+main()
+""", """\
+import re
+def g(s):
+    pat = re.compile(r"[a-z]+")
+    for mo in pat.finditer(s):
+        if mo.group(0) < 'm':
+            yield mo.group(0)
+    yield ''
+
+def main():
+    for x in g('a z b'):
+        print(repr(x))
+main()
+""")
+
     test_generator_matches_cpython("cpp_generator_re_module_finditer_loop", """\
 import re
 def g(s):
