@@ -12,7 +12,7 @@ case 2c PASSes, not SKIPs, on a Darwin host.)
 
 Stop `build_stdlib_dylib.build()` from dropping generic-instance objects when the dylib targets a foreign Darwin arch. Delete the host-only gate (`_inst_ok`, `_inst_cross`) and the "generic-instance objects not linked" message, so the instance objects are linked for every arch. The clash-localize logic and the `_inst_dropped` message stay as they are.
 
-This is the last piece of `CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3`. Its prerequisites have landed:
+This is the last piece of the cross-arch dylib generic-instance work (`0c2181b70` removed the host-only gate). Its prerequisites have landed:
 
 - part1: `aaf302e3e` (`monomorphize.instantiate` takes `arch`, `_target_extra_flags`).
 - part2: `25f574c6f` (threads the target arch through `elaborate.py`; `Elaborator.__init__` takes `arch`, and both `mm.instantiate` call sites pass `arch=self.arch`). It is an ancestor of master.

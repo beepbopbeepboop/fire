@@ -1,5 +1,5 @@
-SPLIT: CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3
-(part1 landed: `monomorphize.instantiate` takes `arch=`, folds the target flags into its key and every object compile it makes; the arch-spelling helpers moved to `target_arch.py`; pinned by `test_monomorph_arch_key.py`. Part2 landed: `build()`'s module-compile worker and `GimpleGen` carry the target arch into every `elaborate.Elaborator` and therefore into both `monomorphize.instantiate` calls; pinned by `test_elaborate_arch_plumb.py`. What remains is part3, the `_inst_ok` gate in `build()`.)
+SPLIT: (part3 landed: `0c2181b70` deleted the `_inst_ok`/`_inst_cross` gate and its "generic-instance objects not linked" message in `build()`, keeping the `_inst_dropped` clash message and the host path; `a9334fe05` + `26427f0be`/`b179b19c0` then made case 2c in `test_dylib_generic_instances.py` PASS — not SKIP — for a real foreign-arch dylib)
+(part1 landed: `monomorphize.instantiate` takes `arch=`, folds the target flags into its key and every object compile it makes; the arch-spelling helpers moved to `target_arch.py`; pinned by `test_monomorph_arch_key.py`. Part2 landed: `build()`'s module-compile worker and `GimpleGen` carry the target arch into every `elaborate.Elaborator` and therefore into both `monomorphize.instantiate` calls; pinned by `test_elaborate_arch_plumb.py`.)
 
 # Cross-architecture stdlib dylib still leaves monomorphized generic instances undefined
 
