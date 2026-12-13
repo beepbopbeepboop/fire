@@ -4685,9 +4685,12 @@ def len_refusal(kind, spelled: str, slot_ann: str = None,
             f"strings array pointer, so neither a `strlen` nor a blob "
             f"count field answers the question. The counts a Template "
             f"does carry are `len(...strings)` and "
-            f"`len(...interpolations)` in the source language; member "
-            f"access on a Template is refused by name on this path for "
-            f"now (see `template_member_refusal`)")
+            f"`len(...interpolations)` in the source language; the "
+            f"member reads this path lowers (`strings[i]`, "
+            f"`interpolations[i].value`/`.expression`/`.format_spec`) "
+            f"go through the field loader, and the members it does "
+            f"not lower are refused by name there (see "
+            f"`template_member_refusal`)")
     if kind == TYPE_KIND:
         # Its own row rather than the `None` one above, and this is the whole of
         # what the TYPE_KIND kind is for. The source DOES say what the operand
