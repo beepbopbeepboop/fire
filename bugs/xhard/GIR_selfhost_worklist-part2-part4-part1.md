@@ -131,8 +131,7 @@ Still open (this doc is NOT deleted):
 
 Parked by owner directive 2026-12-13; accumulated work lands to master as-is and this
 task resumes later from this section. Claim `a20-gir-selfhost-worklist-part2-part4-`
-(registered by the parent for 24h; the worker did not release or renew it). Worktree
-`/Users/mrs/net/chatgpt/claude/a20-a20-gir-selfhost-worklist-part2-part4-`, branch
+(registered by the parent for 24h; the worker did not release or renew it), branch
 `work/a20-gir-selfhost-worklist-part2-part4-`. At park time the tree is CLEAN: every
 source/test/doc change is committed (commits below); build artifacts under `build/`
 and scratch under `.tmp/` are gitignored and uncommitted.
@@ -176,10 +175,9 @@ Measured this continuation round (all on this branch/tree unless noted):
   shapes rc=1 DIFFERENT. Direct binary smoke: `print(1)`, a plain `add3(1,2,3)` call and
   the spread shape ALL fail with `use of unknown declaration` (`print` / `a`/`b`/`c`) —
   before any binder code runs. Empty and `x = 1` programs exit 0.
-- Attribution baseline: temp worktree at cf4aa + only `5ad126ed8` (cherry-pick
-  `fd72e098d` there; worktree
-  `/private/var/folders/bt/pjzl0n_w8xn64y008k907xch0000gs/T/opencode/a20base-cf4aa`,
-  binary at its `build/selfhost-base/mojo_selfhost`). That binary fails `print(1)`,
+- Attribution baseline: a temp worktree at `cf4aa5a36` + only `5ad126ed8` (cherry-pick
+  `fd72e098d` there; binary at that worktree's `build/selfhost-base/mojo_selfhost`).
+  That binary fails `print(1)`,
   plain and spread programs IDENTICALLY. Conclusion: the unknown-declaration binary
   failure is pre-existing on this base; the `ac5b16bc6` binder changes are exonerated
   for it. (Remove that temp worktree on resume once this is recorded.)
