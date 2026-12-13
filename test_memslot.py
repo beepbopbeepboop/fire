@@ -11,6 +11,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # The in-process cases below call memslot's Python API directly, in THIS process: backfill must be off here
 # too, or a small slot sneaks in on the machine's real free memory and the strict arithmetic is bypassed.
 os.environ["MEMSLOT_SNEAK_MAX_GB"] = "0"
+# likewise the system-wide cap (below): ledger arithmetic tests must not depend on the host's live memory pressure.
+os.environ["MEMSLOT_SYSTEM_CAP_GB"] = "0"
 MEMSLOT = os.path.join(HERE, "tools", "memslot.py")
 passed = failed = 0
 
@@ -33,7 +35,7 @@ def env(d):
     # behind itself, and the arithmetic these cases check would never happen.
     # MEMSLOT_SNEAK_MAX_GB=0 turns backfill OFF: these cases check strict budget arithmetic, which a small
     # job sneaking in on measured free memory would (correctly) bypass. The backfill cases below turn it on.
-    return dict(os.environ, MEMSLOT_DIR=d, MEMSLOT_BUDGET_GB="10", MEMSLOT_HELD="", MEMSLOT_SNEAK_MAX_GB="0")
+    return dict(os.environ, MEMSLOT_DIR=d, MEMSLOT_BUDGET_GB="10", MEMSLOT_HELD="", MEMSLOT_SNEAK_MAX_GB="0", MEMSLOT_SYSTEM_CAP_GB="0")
 
 
 def sneak_env(d, avail, **kw):
@@ -403,6 +405,34 @@ def main():
         r = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0,%r); import memslot; print(memslot.avail_gb())" % os.path.join(HERE, "tools")],
                            env=e, capture_output=True, text=True)
         check("with no vm_stat, avail_gb() is None (no sneaking on a missing measurement)", r.stdout.strip() == "None", r.stdout + r.stderr)
+
+    # system-wide cap: measured used + reserve must fit under MEMSLOT_SYSTEM_CAP_GB (default 120),
+    # whatever the reservation budget says; pools/cap-0 never block. The ledger cases above run with
+    # the cap OFF (env() and the top-of-file override), so this block turns it on with a faked measure.
+    with tempfile.TemporaryDirectory() as d:
+        old = {k: os.environ.get(k) for k in ("MEMSLOT_DIR", "MEMSLOT_USED_GB", "MEMSLOT_SYSTEM_CAP_GB", "MEMSLOT_HELD")}
+        os.environ.update(MEMSLOT_DIR=d, MEMSLOT_USED_GB="119", MEMSLOT_SYSTEM_CAP_GB="120", MEMSLOT_HELD="")
+        try:
+            check("system cap: 119 used + 8 GB reserve blocks (127 > 120)", memslot.system_blocked(8))
+            check("system cap: 119 used + 1 GB reserve fits (120 <= 120)", not memslot.system_blocked(1))
+            check("system cap: a pool sub-ledger draw never blocks on the system cap", not memslot.system_blocked(8, ledger="somepool"))
+            got = []
+            def take_syscap():
+                memslot.acquire(8, "syscap", 96, announce=False)
+                got.append(1)
+            t = threading.Thread(target=take_syscap, daemon=True); t.start()
+            time.sleep(1.2)
+            check("system cap: admission stalls while used + reserve > cap", got == [] and holders(d) == [])
+            os.environ["MEMSLOT_USED_GB"] = "100"
+            t.join(10)
+            check("system cap: admission proceeds once used drops under the cap", got == [1] and holders(d) == ["syscap"])
+            memslot.release()
+            os.environ["MEMSLOT_SYSTEM_CAP_GB"] = "0"; os.environ["MEMSLOT_USED_GB"] = "999"
+            check("system cap: cap 0 disables the gate entirely", not memslot.system_blocked(96))
+        finally:
+            for k, v in old.items():
+                if v is None: os.environ.pop(k, None)
+                else: os.environ[k] = v
 
     print("Results: %d passed, %d failed" % (passed, failed))
     return 1 if failed else 0
