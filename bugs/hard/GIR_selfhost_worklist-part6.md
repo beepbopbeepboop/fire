@@ -324,3 +324,67 @@ The mechanism above is inferred from source comments, not observed.
    in-process guard that uses a `gen: <Class>`-typed parameter (the reference inference hides the
    untyped case, so the guard must not rely on it).
 3. Delete this doc only once the probe reads `identical`.
+
+## Status (2026-12-13, round 8): both split halves confirmed landed; parallel cpp-path consumer fixed; self-host probe still owed
+
+### Ancestry (verified on this tree, base `beca55934`)
+
+- Part 1 (annotate `gen` in `_lower_StringLiteral`): `7f2ea7f3d`, landed as `6aa8ab5bf` — both ancestors.
+- Part 2 (re-tag `_spec`/`_conv` with `_as_str`): landed as `b4943719c` — ancestor.
+- Strengthened guards `9d9f60796` (part 1) and `6e9bcae80` (part 2 ordering) — both ancestors.
+  The split halves' own docs were deleted with their fixes; this parent doc is the remaining
+  probe-and-delete step, as its SPLIT line records.
+
+### Landed this round
+
+- `mojo/backend_gimple/cpp_core.py::_cpp_string_literal_expr` — the parallel consumer round 1
+  step 2 flagged, which had neither half of the landed fix: its `gen` was unannotated, its main
+  loop (`for kind, part_text, spec, conv in parts`) passed `conv`/`spec` unread to
+  `_cpp_stringify_operand` (where `conv in ('r', 'a')` decides the `!a` arm) and
+  `_cpp_apply_fstring_spec`, and its plain-literal loop concatenated `_pv2` unretagged. Now:
+  `gen: gimple_codegen.GimpleGen` (part-1 mirror; `from __future__ import annotations` + existing
+  import, no new cycle), `spec = _as_str(spec)` / `conv = _as_str(conv)` at the top of the loop
+  body (part-2 mirror), and `plain += _as_str(_pv2)`. All CPython-identity on the reference path.
+- `test_gir_selfhost_worklist_part6.py::cpp_core_guard()` — always-on structural guard (gen
+  annotation, spec/conv re-tags precede any read, plain-loop `_pv2` re-tag), wired into `main()`
+  alongside the reference and row-slot guards. Measured: FAIL before this change
+  (`gen parameter is not annotated GimpleGen`), PASS after.
+
+### Measured this round (each heavy run under `tools/memslot.py --gb 8` unless noted)
+
+- `test_gir_selfhost_worklist_part6_part1.py` PASS; `test_gir_selfhost_worklist_part6_part2.py`
+  PASS; `test_fstring_conversion_frees_fresh_operand.py` PASS (exit 0).
+- `test_gir_selfhost_worklist_part6.py`: reference guard, row-slot guard and the new cpp-core
+  guard all pass; then FAIL `SELFHOST_OUT is unset`, as designed (exit 1).
+- Reference repro: `fire.py run` of `tools/pydiff_corpus/strings/10_fstring_conversions.py` is
+  byte-identical to CPython, including `'\xe9'` for `'é'!a`.
+- Cpp path vs CPython (the new locus, reference side):
+  `test_gimple_generator_runner.run_cpp_path_fstring_conversion_tests()` and
+  `run_cpp_path_fstring_container_variable()` — 2 passed, 0 failed (`!a`/`!r`/`!s` in a generator
+  body; peak 0.2 GB).
+- `python3 tools/dangling_doc_refs.py --ratchet`: exit 0, no file gained a citation.
+- Stdlib compile (`python3 tools/suite.py stdlib`, required for a `mojo/backend_gimple/` touch):
+  first run RESOURCE-capped (`stdlib-syntax` killed at its 4 GB ceiling, peak 4.1 GB — no verdict);
+  rerun with `MEMLIMIT_GB=8`: `stdlib-syntax` PASS (exit 0, peak 2.8 GB), 1 passed / 0 failed;
+  `stdlib-dylib` DISABLED (not run; its bug doc is the switch), so the dylib `skip`-count
+  comparison could not be made this round.
+
+### Not verified (unchanged in substance)
+
+- The self-host probe was not run this round: no `mojo_selfhost` was built (machine system-used
+  measured 100–113 GB throughout against the 96 GB memslot budget, so a 24–30 GB build admission
+  stalls in queue; the build remains the integrator's step, per rounds 5–7). The cpp-path fix
+  above is therefore inferred from the identical source shape (untyped `gen`, same 4-tuple
+  unpack), not observed on the self-hosted binary — the same epistemic status the emit_exprs
+  halves had until their probe.
+
+### Next step (exact, integrator side)
+
+1. `python3 tools/memcap.py --limit-gb 30 -- python3 tools/selfhost_probe.py build <dir>`, then
+   `probe <dir> tools/pydiff_corpus/strings/10_fstring_conversions.py -v`, then
+   `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part6.py`. The corpus program covers
+   the ordinary (`emit_exprs`) path; for the cpp path, also probe a generator body containing
+   `f"{s!a}"` through the built binary and check its `.ci` carries `mojo_ascii_escape`.
+2. Only once the probe reads `identical`: `git rm` this doc in the same commit, run
+   `python3 tools/dangling_doc_refs.py --ratchet` (fixing the SPLIT line in the hard parent and
+   the README table row), and register `test_gir_selfhost_worklist_part6.py` in `tools/suite.py`.
