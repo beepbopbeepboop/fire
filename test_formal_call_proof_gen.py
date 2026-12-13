@@ -1126,6 +1126,77 @@ class TestGeneratorSource(unittest.TestCase):
                            fns_f[0], tc)
         self.assertIn("generic loop contract", str(caught.exception))
 
+        # ── 9. Nested-statement BINDINGS ──
+        # A t-string bound inside a try/if/while body, read back later
+        # in the same nested scope: tagged by the recursive analyses,
+        # termed by the plan in encounter order, sentinel-bound in the
+        # branch folds.  try proves on both architectures (its chain
+        # segment is straight-line); if proves on x86_64 and keeps the
+        # arm64 two-path refusal pinned in layer 8; while proves on
+        # x86_64 (the fold no longer carries the sentinel as loop
+        # state) and keeps arm64's loop-layer refusal.  An ungated
+        # nested read (via-name strings load) still refuses at the fold.
+        src_tryb = ('def main(n) -> Int:\n    try:\n'
+                    '        t = t"n={n}"\n'
+                    '        printf("[%s]", t.strings[0])\n'
+                    '    except:\n        printf("x")\n    return 0\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, src_tryb, f"tstring_trybind_{arch}",
+                                   arch=arch)
+                self.assertIsNone(err, err)
+                text = open(p).read()
+                self.assertIn("def main_template_0", text)
+                self.assertIn("theorem main_template_read_0_0", text)
+                self.assertIn("theorem main_post_extern_template_0", text)
+        src_trydead = ('def main(n) -> Int:\n    try:\n'
+                       '        t = t"n={n}"\n'
+                       '    except:\n        printf("x")\n    return 0\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, src_trydead,
+                                   f"tstring_trydead_{arch}", arch=arch)
+                self.assertIsNone(err, err)
+                text = open(p).read()
+                self.assertIn("def main_template_0", text)
+                self.assertNotIn("theorem main_template_read_0_0", text)
+        src_ifb = ('def main(n) -> Int:\n    if n > 0:\n'
+                   '        t = t"n={n}"\n'
+                   '        printf("[%s]", t.strings[0])\n    return 0\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src_ifb, "tstring_ifbind_x86",
+                               arch="x86_64")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("theorem main_template_read_0_0", text)
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            _p, err = _generate(tmp, src_ifb, "tstring_ifbind_arm64")
+            self.assertIsNotNone(err)
+            self.assertIn("_two_path_call_terminals", err)
+        src_wb = ('def main(n) -> Int:\n    i = 0\n'
+                  '    while i < 2:\n        t = t"n={n}"\n'
+                  '        printf("[%s]", t.strings[0])\n'
+                  '        i += 1\n    return 0\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src_wb, "tstring_whilebind_x86",
+                               arch="x86_64")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("theorem main_template_read_0_0", text)
+            self.assertNotIn("__tstring_template__", text)
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            _p, err = _generate(tmp, src_wb, "tstring_whilebind_arm64")
+            self.assertIsNotNone(err)
+        fns_u = [f for f in parse_module(
+            'def main(n) -> Int:\n    if n > 0:\n        t = t"n={n}"\n'
+            '        x = t.strings[0]\n        printf("[%s]", x)\n'
+            '    return 0\n') if isinstance(f, F.FunctionDef)]
+        with self.assertRaises(NotImplementedError):
+            G._go_defs_for(SimpleNamespace(functions=fns_u, externs=[]),
+                           fns_u[0], tc)
+
     def test_model_shape_reader_handles_all_three_shapes(self):
         import formal.arm64_proof_gen as G
         cases = [

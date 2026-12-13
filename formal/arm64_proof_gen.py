@@ -578,12 +578,11 @@ def _is_tstring(node) -> bool:
 
 
 def _tstring_binding_target(st):
-    """`(name, tstring node)` when `st` is a top-level binding whose value is
+    """`(name, tstring node)` when `st` is a binding whose value is
     a t-string, else None.  `Assign` and `VarDecl` only: an `AugAssign`'s
     value is not a binding of the t-string (`t += t"..."` is arithmetic on a
-    Template, which the codegen refuses), and a binding NESTED in a branch or
-    loop is not here — `_bind_one` folds only the statement list it is handed,
-    and the mechanism's deadness analysis is the top-level body's."""
+    Template, which the codegen refuses).  Per-statement only — the
+    collector below (`_tstring_all_bindings`) finds these at any nesting."""
     if isinstance(st, (Assign, VarDecl)):
         value = getattr(st, "value", None)
         if _is_tstring(value):
@@ -601,23 +600,76 @@ def _name_read_in(stmts, name, except_stmt=None) -> bool:
     "read" costs a refusal (the behaviour before this mechanism existed), and
     an answer of "dead" that is wrong would drop a binding the model's answer
     depends on."""
-    from formal import model as M
-    for st in stmts:
-        if st is except_stmt:
-            continue
-        for node in M.iter_nodes(st):
-            if isinstance(node, Var) and getattr(node, "name", None) == name:
-                return True
-    return False
+    def walk(node_):
+        if node_ is except_stmt:
+            return False
+        if isinstance(node_, Var) and getattr(node_, "name", None) == name:
+            return True
+        if node_ is None or isinstance(node_, (str, int, float, bool)):
+            return False
+        if isinstance(node_, (list, tuple)):
+            return any(walk(x) for x in node_)
+        if isinstance(node_, dict):
+            return any(walk(x) for x in node_.values())
+        return any(walk(getattr(node_, f))
+                   for f in getattr(node_, "__dataclass_fields__", {}))
+
+    return walk(stmts)
+
+
+def _tstring_all_bindings(fn):
+    """Every t-string binding in `fn`, at any nesting, in encounter order.
+
+    Returns `(binds, counts)`: `binds` is `[(stmt, name, node)]` from
+    `_tstring_binding_target` over a recursive dataclass-field walk of
+    the body (branch/loop/try bodies included, in the order the walker
+    meets them — statement lists in order, fields in declaration
+    order, which for the compound statements is the order their code
+    is emitted in); `counts` is `{name: number of binding statements
+    targeting it anywhere}` over Assign/AugAssign/VarDecl — the
+    single-binding guard the dead/readback analyses share, because a
+    name bound twice makes the scope registration by name ambiguous
+    (two Templates, one sentinel)."""
+    out = []
+    counts = {}
+
+    def walk(node_):
+        if node_ is None or isinstance(node_, (str, int, float, bool)):
+            return
+        if isinstance(node_, (list, tuple)):
+            for x in node_:
+                walk(x)
+            return
+        if isinstance(node_, dict):
+            for x in node_.values():
+                walk(x)
+            return
+        if isinstance(node_, (Assign, AugAssign, VarDecl)):
+            try:
+                nm = _target_name(node_)
+            except Exception:
+                nm = None
+            if nm:
+                counts[nm] = counts.get(nm, 0) + 1
+            b = _tstring_binding_target(node_) \
+                if isinstance(node_, (Assign, VarDecl)) else None
+            if b is not None:
+                out.append((node_, b[0], b[1]))
+        for f in getattr(node_, "__dataclass_fields__", {}):
+            walk(getattr(node_, f))
+
+    walk(getattr(fn, "body", None) or [])
+    return out, counts
 
 
 def _tstring_dead_bindings(fn):
-    """fn's DEAD top-level t-string bindings, as `(stmt, name, node)` triples.
+    """fn's DEAD t-string bindings (any nesting), as `(stmt, name, node)`.
 
     A binding is dead when its target is never read as a value anywhere in
-    the function body (outside the binding statement itself) — the word flow
-    never observes the Template, so dropping the binding from the fold and
-    stating it as a `Template` term loses nothing the model's answer needs.
+    the function body (outside the binding statement itself) and it is the
+    ONLY binding of that name — the word flow never observes the Template,
+    so dropping the binding from the fold and stating it as a `Template`
+    term loses nothing the model's answer needs.
     Memoized on the function node, and it TAGS each dead statement
     (`_TSTRING_DEAD_ATTR`), which is how `_bind_one` — and through it all
     four of its call sites — sees the rule without any of them holding the
@@ -627,12 +679,10 @@ def _tstring_dead_bindings(fn):
     if memo is not None:
         return memo
     out = []
-    binds = []
-    for st in (getattr(fn, "body", None) or []):
-        b = _tstring_binding_target(st)
-        if b is not None:
-            binds.append((st, b[0], b[1]))
+    binds, counts = _tstring_all_bindings(fn)
     for st, name, node in binds:
+        if counts.get(name, 0) != 1:
+            continue
         if _name_read_in(fn.body, name, except_stmt=st):
             continue
         try:
@@ -772,6 +822,11 @@ def _tstring_readback_sites(fn, binding_st, name, node):
     from formal import model as M
     _strings, interps = M.tstring_template_parts(node)
     out = []
+    # Encounter-order gating: a read only counts once the walk has
+    # PASSED the binding statement (a read in an earlier branch arm or
+    # a loop condition is ungated however gated its shape — the fold
+    # would meet it with no binding in scope on that path).
+    seen = [False]
 
     def walk(node_, ctx):
         if node_ is None or isinstance(node_, (str, int, float, bool)):
@@ -780,9 +835,12 @@ def _tstring_readback_sites(fn, binding_st, name, node):
             return all(walk(x, ctx) for x in node_)
         if isinstance(node_, dict):
             return all(walk(x, ctx) for x in node_.values())
+        if node_ is binding_st:
+            seen[0] = True
+            return True
         if ctx is not None:
             if isinstance(node_, Var) and node_.name == name:
-                if ctx == "print":
+                if ctx == "print" and seen[0]:
                     out.append(("print", None))
                     return True
                 return False
@@ -791,6 +849,8 @@ def _tstring_readback_sites(fn, binding_st, name, node):
                 lambda b: interps if isinstance(b, Var)
                 and b.name == name else None)
             if g is not None:
+                if not seen[0]:
+                    return False
                 out.append((g[0], g[1]))
                 return True
         else:
@@ -806,6 +866,8 @@ def _tstring_readback_sites(fn, binding_st, name, node):
                 lambda b: interps if isinstance(b, Var)
                 and b.name == name else None)
             if g is not None and g[0] in ("value", "conversion"):
+                if not seen[0]:
+                    return False
                 out.append((g[0], g[1]))
                 return True
             if isinstance(node_, Var) and node_.name == name:
@@ -839,34 +901,33 @@ def _tstring_readback_sites(fn, binding_st, name, node):
                 return False
         return True
 
-    for st in (getattr(fn, "body", None) or []):
-        if st is binding_st:
-            continue
-        if not walk(st, None):
-            return None
+    if not walk(getattr(fn, "body", None) or [], None):
+        return None
     return out
 
 
 def _tstring_readback_bindings(fn):
-    """fn's READBACK top-level t-string bindings, as `(stmt, name, node,
-    sites)` quadruples (`sites` from `_tstring_readback_sites`, non-empty).
+    """fn's READBACK t-string bindings (any nesting), as `(stmt, name,
+    node, sites)` quadruples (`sites` from `_tstring_readback_sites`,
+    non-empty).
 
     The dead mechanism's twin for a binding that IS read — but only
-    through gated printf/print member reads, which the word flow never
-    evaluates.  Tags each such statement (`_TSTRING_READBACK_ATTR`), which
-    `_bind_one` reads exactly as it reads the dead tag, and memoizes on
-    the function node.  A binding with an ungated read (a value position,
-    an alias, a condition, a rebinding) is not here and keeps the
-    pre-mechanism refusal at the fold."""
+    through gated printf/print member reads and gated `.value`/
+    `.conversion` value reads after the binding, which the word flow
+    never evaluates as Template words.  Tags each such statement
+    (`_TSTRING_READBACK_ATTR`), which `_bind_one` reads exactly as it
+    reads the dead tag, and memoizes on the function node.  A binding
+    with an ungated read (a value position, an alias, a condition, a
+    rebinding, a second binding of the same name) is not here and
+    keeps the pre-mechanism refusal at the fold."""
     memo = getattr(fn, _TSTRING_READBACK_MEMO_ATTR, None)
     if memo is not None:
         return memo
     out = []
-    for st in (getattr(fn, "body", None) or []):
-        b = _tstring_binding_target(st)
-        if b is None:
+    binds, counts = _tstring_all_bindings(fn)
+    for st, name, node in binds:
+        if counts.get(name, 0) != 1:
             continue
-        name, node = b
         sites = _tstring_readback_sites(fn, st, name, node)
         if not sites:
             continue
@@ -882,19 +943,22 @@ def _tstring_readback_bindings(fn):
     return out
 
 
-def _tstring_literal_reads(st):
-    """`[(literal node, sites), ...]` for gated LITERAL-base reads in `st`.
+def _tstring_stmt_events(st, bindings):
+    """Ordered Template events inside ONE top-level statement `st`.
 
-    The binding analysis's twin for a read whose base is the t-string
-    literal itself (`(t"n={n}").strings[0]` in a printf): the same
-    printf/print ExprStmt gating, the same direct shapes
-    (`_tstring_gated_read` with the literal as base), grouped by the
-    literal NODE — each occurrence builds its own Template in the
-    machine, so each is its own info.  Only the statement handed in is
-    walked (the plan calls this per top-level statement, matching the
-    bindings' top-level restriction); a read in any other position is
-    simply not collected here and keeps refusing through the ordinary
-    value-position arms."""
+    Returns `[("binding", stmt) | ("literal", node, sites)]` in
+    encounter order: a nested dead/readback BINDING statement (its
+    `id` in `bindings`, the plan's id-keyed map) as one event, and
+    gated LITERAL-base reads (`(t"n={n}").strings[0]` in a printf)
+    grouped by literal node — each occurrence builds its own
+    Template in the machine, so each is its own info.  One walker
+    for both, so the plan's infos come out in BL order across the
+    two kinds (the chain mapping counts on exactly that).  The walk
+    recurses statement bodies (if/while/for/try at any depth within
+    `st`); a read in any other position is simply not collected
+    here and keeps refusing through the ordinary value-position
+    arms.  A binding statement's own subtree is not descended: its
+    literal is the binding's value, not a read."""
     from formal import model as M
     out = []
     by_id = {}
@@ -904,7 +968,7 @@ def _tstring_literal_reads(st):
         if ent is None:
             ent = [base, []]
             by_id[id(base)] = ent
-            out.append(ent)
+            out.append(("literal", base, ent[1]))
         ent[1].append(site)
 
     def base_interps(b):
@@ -920,6 +984,9 @@ def _tstring_literal_reads(st):
         if isinstance(node_, dict):
             for x in node_.values():
                 walk(x, ctx)
+            return
+        if id(node_) in bindings:
+            out.append(("binding", node_))
             return
         if ctx is not None:
             g = _tstring_gated_read(node_, base_interps)
@@ -962,7 +1029,7 @@ def _tstring_literal_reads(st):
             walk(getattr(node_, f), ctx)
 
     walk(st, None)
-    return [(n, s) for n, s in out]
+    return out
 
 
 def _template_def_text(fname, idx, target, params, strings, interp_parts,
@@ -1231,13 +1298,18 @@ def _tstring_template_plan(fn, tc=None, scope=None, env0=None):
             env = _bind_one(env, st, param, render, vtypes, call_types,
                             scope)
             continue
-        # Literal-base gated reads in this statement (top-level
-        # printf/print ExprStmts): their Templates term exactly as a
-        # binding's do, in encounter order — the order their
-        # constructor BLs occur, which is what the chain's site
-        # mapping counts.
-        for lit_node, sites in _tstring_literal_reads(st):
-            add_info(M.spelled(lit_node), lit_node, sites, env, literal=True)
+        # Nested binding statements and literal-base gated reads in
+        # this (possibly compound) statement, in encounter order —
+        # the order their constructor BLs occur, which is what the
+        # chain's site mapping counts.  Field terms render in the
+        # env at this statement: a field naming a branch-local the
+        # top-level fold has not bound refuses at render, honestly.
+        for ev in _tstring_stmt_events(st, dead):
+            if ev[0] == "binding":
+                _bn, _bnode, _breads = dead[id(ev[1])]
+                add_info(_bn, _bnode, _breads, env)
+            else:
+                add_info(M.spelled(ev[1]), ev[1], ev[2], env, literal=True)
         if typed:
             env = _bind_one(env, st, param, _expr_go_t, vtypes, call_types,
                             scope,
@@ -2997,7 +3069,15 @@ def _stmts_go(stmts, param: str, env: dict, fname: str, loop_counter: list,
                     raise NotImplementedError("nested while in loop body not supported")
                 else:
                     raise NotImplementedError(f"unsupported statement in loop body: {type(b).__name__}")
-            return env
+            # A Template sentinel is not loop state: it is rebuilt each
+            # iteration in the machine and the fold carries no word for
+            # it, so it must not enter the helper's carried variables
+            # (measured: the sentinel leaked as a loop-helper argument
+            # term, `__tstring_template__t` unknown to Lean).
+            return {k: v for k, v in env.items()
+                    if not (isinstance(v, str)
+                            and (v.startswith(_TSTRING_SENTINEL_PREFIX)
+                                 or _TSTRING_CONVERSION_SENTINEL_PREFIX in v))}
 
         try:
             body_env = _fold_stmt_list(st.body, body_env)

@@ -990,3 +990,51 @@ Template arrivals; `str(t)`/`repr(t)`/`f"{t}"` spellings;
 conversion-text string methods/subscript/containment; and the
 ELF container's own doc.  The doc stays open for this remainder;
 its Done-when remains met.
+
+### 2026-12-13 (fifteenth round): nested-statement bindings term and read back; arm64 two-path boundary recorded, not widened
+
+(1) Arm64 two-path, re-measured on this tree: a plain
+`printf` in one if arm refuses identically (`_two_path_call_terminals`
+in `generate_arm64_proof` — the disjunction exists only for the
+two-arm shape with a terminal per arm; a single-arm call needs a
+new terminal shape in the universal generator, a programme of its
+own, not a gate tweak).  Recorded here as that programme's
+boundary and NOT widened this round; the pinned refusal stands.
+
+(2) Nested bindings landed, following the round-5 pattern:
+- Analyses recurse: `_tstring_all_bindings` collects binding
+  statements at any nesting in encounter order with per-name
+  binding counts; dead/readback eligibility now requires exactly
+  ONE binding of the name anywhere (the scope registration is
+  keyed by name).  `_name_read_in` skips the binding subtree at
+  any depth (a nested dead binding was previously miscounted as
+  read by its own target).
+- Readback sites are encounter-ordered with a seen-binding gate:
+  a read before the walk passes the binding (earlier arm, loop
+  condition) is ungated, however gated its shape.
+- The plan consumes one interleaved event walk per top-level
+  statement (nested bindings + literal reads in BL order);
+  field terms render in the env at the containing statement, so
+  a field naming a branch-local refuses at render, honestly.
+  Chain/conversion gates are unchanged and protect the order.
+- The while fold no longer carries a Template sentinel as loop
+  state (measured leak: sentinel emitted as a loop-helper
+  argument); sentinels are filtered from the fold's resulting env.
+- Measured end-to-end: try-nested bindings (read and dead) prove
+  on BOTH backends with chains emitted; if-nested binds prove on
+  x86_64 (arm64 keeps the two-path refusal above); while-nested
+  binds prove on x86_64 (arm64 keeps its loop-layer refusal,
+  identical for plain loops).  Ungated nested reads (via-name
+  strings load) still refuse at the fold, pinned.  Tests:
+  readback test layer 9; dead-binding, walk neighbours and the
+  24-row set re-run green, Lean layers run.
+
+Still open here, in order: the arm64 two-path walk shape (above —
+its own programme); effect-only for-range bodies (the accumulator
+pattern is the only stated for shape; a body that only prints
+refuses by name at the model, pinned in layer 8); typed/nested-
+binding breadth beyond width-rendered `.value` fields;
+provenance-less Template arrivals; `str(t)`/`repr(t)`/`f"{t}"`
+spellings; conversion-text string methods/subscript/containment;
+and the ELF container's own doc.  The doc stays open for this
+remainder; its Done-when remains met.
