@@ -6,6 +6,48 @@ materialized structs and real calls (pin `test_generic_struct_local_linked_list.
 
 ## Status
 
+### 2026-12-12 partial fix (`pop`/`maybe_pop` return values)
+
+**`pop()`/`maybe_pop()` (no-arg) now return the popped value for every
+element type.** `unsafe_take_pointee` on a struct element lowered to the
+pointee's own address in all three arms (`emit_methods`' erased-pointer
+guard, `_lmc_pointer_word`, `_lower_pointer_method`) -- "the address IS
+the value" -- but take is a move OUT: `pop`/`maybe_pop` do
+`var node = nn.unsafe_take_pointee()`, `dealloc(nn)`, then
+`return node^._into_value()`, reading freed storage. Measured garbage:
+Float64 tail 2.5 printed `5.06e-321` (freed chunk's first word 1024 as
+double bits), Int/String tails printed `1024`/`534`. (Not link-mode
+specific -- the single-TU C has the identical shape; attribution here
+corrects the earlier entries' "in link mode" framing.) Fix: the struct
+arm bit-copies the pointee into fresh storage (malloc + memcpy, size via
+`_c_sizeof_helper` -- `sizeof` is an invalid GIMPLE operand), as the
+scalar arm already loaded a copy. The copy leaks one node allocation per
+take (the taken value is consumed by `_into_value`/`deinit` paths that do
+not free it in this codegen) -- benign here, noted for honesty.
+
+**Pin:** `test_linked_list_pop_values.py` (suite
+`linked-list-pop-values`, `tiny`, measured 0.8 GB, `check` bucket).
+Fails pre-fix (garbage above), passes post-fix. Stdlib before/after
+counts unchanged (FAILED 0, skip 0 -- measured with the fix; baseline
+0/0 was established last round and the pull in between did not move
+`test_gimple.py`'s failure set: 503 passed, the same 10 pre-existing
+failures, Counter pin still PASS).
+
+**Observed, not fixed here:** indexed `pop(i)`/`maybe_pop(i)` return
+correct values but print `check_bounds: unavailable in compiled mode`
+(glued, no newline) to stdout -- `_get_node_ptr` calls the generic
+`@inline` `check_bounds[...]`, which is not elaborated into the instance
+TU (the `links_out` collection gap of
+`CODEGEN_prelude_sort_is_not_resolved`); the stub is a weak
+`mojo_unavailable_callable`. Empty-list `maybe_pop()` prints the erased
+Optional word `0` where real Mojo prints `None` (Optional-of-scalar
+erasure drops `has_value`; pre-existing semantics, pinned as-is).
+`reversed(LinkedList)` iterates FORWARD: `_lower_builtin_reversed` falls
+through unchanged for struct arguments, `__reversed__`'s body
+(`return {Pointer(to=self)}`) lowers the struct literal as a set
+literal, and the `forward=False` `_LinkedListIter` instantiation is not
+materialized. Next round.
+
 ### 2026-12-12 partial fix (link-mode iteration `for x in l` works)
 
 **`for x in l` in link mode now iterates `LinkedList[T]` for String,
@@ -67,9 +109,8 @@ the pinned user-struct refusal
 refuses loudly).
 
 **Remaining:** true `Some[Hasher]` monomorphization, Item 2
-(`std.format` reflection stubs), `maybe_pop`'s `Optional` value in link
-mode (below), and the interpreter path. `reversed(LinkedList)` not yet
-probed.
+(`std.format` reflection stubs), the interpreter path, and the defects
+in the entry above (`check_bounds` stub noise, `reversed()`).
 
 ### 2026-12-12 partial fix (link-mode builds for non-Int element types)
 
@@ -107,16 +148,16 @@ for seven element types. Fails on the clean tree (duplicate symbols /
 skip 0 both ways; `test_gimple.py` failure set identical (485 passed,
 11 pre-existing failures) before/after.
 
-**Observed, not fixed here:** `maybe_pop`'s `Optional` value in link mode
-prints an `check_bounds: unavailable in compiled mode` notice and `0.0`
-for a `Float64(1.5)` element (observed with this fix; attribution not yet
-isolated). Iteration (`for x in l`), also observed broken here for every
-element type, is fixed in the entry above this one.
+**Observed, not fixed here:** the `check_bounds` stub noise and the
+erased-Optional empty print (both in the entry above this one, which
+also fixes the `maybe_pop` value itself). Iteration (`for x in l`),
+also observed broken here for every element type, is fixed in the entry
+above those.
 
 **Remaining:** true `Some[Hasher]` monomorphization (custom `HasherType`
 still cannot be honoured), Item 2 (`std.format` reflection stubs), the
-`maybe_pop` defect above, and the separately-broken interpreter path
-(`fire.py run` prints zeros for this program shape).
+`check_bounds`/`reversed()` defects above, and the separately-broken
+interpreter path (`fire.py run` prints zeros for this program shape).
 
 ### 2026-12-12 partial fix (decision B runtime replication landed)
 

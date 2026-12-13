@@ -7540,6 +7540,14 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
     # `[unsafe_]take_pointee()` of such a pointer is the same word: a struct
     # value is already carried as its `S *`, so the "move out" is the pointer
     # (`var node = nn.unsafe_take_pointee()` in `LinkedList.pop`).
+    #
+    # EXCEPT `unsafe_take_pointee`, which must COPY (see the arm below):
+    # take is a move OUT of the pointee -- the canonical use frees the
+    # pointee's storage right after (`var node = nn.unsafe_take_pointee()`
+    # ... `dealloc(nn)` ... `return node^._into_value()` in LinkedList.pop/
+    # maybe_pop), so handing back the pointee's own address made the return
+    # read freed memory (measured: `maybe_pop` on Float64(2.5) returned the
+    # double whose bits are 1024 -- the freed chunk's first word).
     if (_recv_struct is not None and _recv_struct in gen.struct_field_types
             and method in ('value', 'unsafe_value', 'take_pointee',
                            'unsafe_take_pointee')
@@ -7552,6 +7560,19 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
             and gen._struct_method_csym(_recv_struct, method, '') not in gen.func_return_types
             and method not in gen._struct_method_names.get(_recv_struct, ())
             and _gmm_sms_key(_recv_struct, method) not in getattr(gen, '_struct_method_signatures', {})):
+        if method == 'unsafe_take_pointee':
+            _src = gen._ensure_local(ot, ov)
+            _sz = gen._new_temp('int64_t')
+            _vp = gen._new_temp('void *')
+            # `sizeof(S)` is not a valid GIMPLE operand ("expected
+            # expression before 'sizeof'"): reach the size through the
+            # non-GIMPLE accessor `_alloc_<S>` itself uses.
+            gen._rt_into(_sz, f"{gen._c_sizeof_helper(_recv_struct)}", [])
+            gen._rt_into(_vp, 'malloc', [_sz])
+            t = gen._new_temp(ot)
+            build.assign(gen, f'{t}', f'({_recv_struct} *) {_vp}')
+            gen._rt_void('memcpy', [f'{t}', f'{_src}', _sz])
+            return ot, t
         t = gen._new_temp(ot)
         gen._copy(f"{t}", f"{ov}")
         return ot, t
@@ -9630,7 +9651,19 @@ def _lmc_pointer_word(gen, node, func, method: str, ot: str, ov) -> tuple[str, s
         if node.args:
             return None
         if _elem_is_struct_ctype(elem_ct):
-            return ptr_ct, base
+            # Move the pointee OUT into fresh storage (alloc + bit-copy):
+            # the caller may free the source storage right after the take
+            # (LinkedList.pop's `dealloc(nn)` before `node^._into_value()`),
+            # so the pointee's own address would dangle. The scalar arm
+            # already loads a copy; only the struct arm aliased.
+            _sz = gen._new_temp('int64_t')
+            _vp = gen._new_temp('void *')
+            gen._rt_into(_sz, f"{gen._c_sizeof_helper(elem_ct)}", [])
+            gen._rt_into(_vp, 'malloc', [_sz])
+            _t = gen._new_temp(ptr_ct)
+            build.assign(gen, f'{_t}', f'({elem_ct} *) {_vp}')
+            gen._rt_void('memcpy', [f'{_t}', f'{base}', _sz])
+            return ptr_ct, _t
         return elem_ct, gen._new_val(elem_ct, f'*{base}')
     if method == 'unsafe_write':
         if len(node.args) != 1:
@@ -9706,12 +9739,22 @@ def _lower_pointer_method(gen, ov: str, ot: str, method: str, args: list) -> tup
         return ot, gen._rt_call(ot, f"_mojo_at_{cn}", [ov, idx64])
     if method in ('unsafe_take_pointee',) and not args:
         # The "move the pointee out" read. A STRUCT value is carried as its
-        # own pointer in this codegen, so the address IS the value; a scalar
-        # is a real load. (`take_pointee` keeps the placement-init meaning
-        # the arm below gives it — only the `unsafe_` spelling is a read.)
+        # own pointer in this codegen, so the address alone would be the
+        # value -- but a take is a MOVE: callers free the source storage
+        # right after (LinkedList.pop's `dealloc(nn)` before
+        # `node^._into_value()`), so the struct arm bit-copies the pointee
+        # into fresh storage instead of aliasing it; a scalar is a real
+        # load. (`take_pointee` keeps the placement-init meaning the arm
+        # below gives it — only the `unsafe_` spelling is a read.)
         if _elem_is_struct_ctype(elem):
+            _src = gen._ensure_local(ot, ov)
+            _sz = gen._new_temp('int64_t')
+            _vp = gen._new_temp('void *')
+            gen._rt_into(_sz, f"{gen._c_sizeof_helper(elem)}", [])
+            gen._rt_into(_vp, 'malloc', [_sz])
             t = gen._new_temp(ot)
-            gen._copy(t, ov)
+            build.assign(gen, f'{t}', f'({elem} *) {_vp}')
+            gen._rt_void('memcpy', [f'{t}', f'{_src}', _sz])
             return ot, t
         return elem, gen._new_val(elem, f"*{ov}")
     if method in ('unsafe_write_move_from',) and args:
