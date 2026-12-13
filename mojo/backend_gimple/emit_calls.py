@@ -1876,7 +1876,16 @@ def _lower_generator_throw(gen, node: gimple_ctypes.CallExpr, av: str, api: dict
         mt, mv = gen.lower_expr(exc_node.args[0])
         msg = gen._to_int64(mt, mv)
     vct = api['value_ctype']
-    thrown = gen._rt_call('_Bool', '__mojo_gen_throw', [handle, f"{gen._exc_type_id(exc_name)}", msg, '0'])
+    if _as_str(api.get('base', '')).startswith('_mojogen_'):
+        # A C++20-coroutine generator: the test-generator runtime is not
+        # in this module's link at all (and __mojo_gen_throw would hand a
+        # stack-switch throw to a C++20 frame). Stage the exception on
+        # the handle's throw channel — the yield await_resume throws it
+        # at the suspension point — then resume.
+        gen._rt_void('mojo_gen_throw_set', [handle, f"{gen._exc_type_id(exc_name)}", msg, '0'])
+        thrown = gen._rt_call('_Bool', f"{api['base']}_resume", [av])
+    else:
+        thrown = gen._rt_call('_Bool', '__mojo_gen_throw', [handle, f"{gen._exc_type_id(exc_name)}", msg, '0'])
     bb_ok = gen._new_bb(); bb_exhausted = gen._new_bb(); bb_merge = gen._new_bb()
     bb_stopiter = gen._new_bb()
     gen._cond_goto(thrown, bb_ok, bb_exhausted)
@@ -1897,6 +1906,61 @@ def _lower_generator_throw(gen, node: gimple_ctypes.CallExpr, av: str, api: dict
     gen._goto(bb_merge)
     gen._emit_label(bb_merge)
     return vct, result
+
+
+def _lower_dyn_generator_throw(gen, node: gimple_ctypes.CallExpr, av: str) -> tuple[str, str]:
+    """`g.throw(exc)` where `g` travels as an untyped WORD (a struct field
+    holding a dyn-constructed handle): stage + resume through the
+    runtime's gensig peek (`mojo_dyn_gen_throw`), whose yielded flag
+    drives the same ok/exhausted branching `_lower_generator_throw`
+    uses. The exception tag comes from a syntactic constructor/class
+    when spelled, else the lenient untagged(0) an exc-valued variable
+    already injects with — the generator's first matching typed handler
+    catches it, exactly as a held exception does on the typed path."""
+    if not node.args:
+        _r = gen._rt_call('int64_t', 'mojo_next_word', [av, '0', '0'])
+        return 'int64_t', _r
+    exc_node = node.args[0]
+    exc_name = None
+    if isinstance(exc_node, gimple_ctypes.IdentExpr):
+        exc_name = exc_node.name
+    elif isinstance(exc_node, gimple_ctypes.CallExpr) and \
+            isinstance(exc_node.func, gimple_ctypes.IdentExpr):
+        exc_name = exc_node.func.name
+    if exc_name is not None and exc_name in gen._KNOWN_EXCEPTION_NAMES:
+        _tag = f"{gen._exc_type_id(exc_name)}"
+        _msg = '0'
+        if isinstance(exc_node, gimple_ctypes.CallExpr) and exc_node.args:
+            _mt, _mv = gen.lower_expr(exc_node.args[0])
+            _msg = gen._to_int64(_mt, _mv)
+    else:
+        _tag = '0'
+        _mt, _mv = gen.lower_expr(exc_node)
+        _msg = gen._to_int64(_mt, _mv)
+    _flag = gen._new_temp('int64_t')
+    result = gen._rt_call('int64_t', 'mojo_dyn_gen_throw',
+                          [av, _tag, _msg, '0', f"&{_flag}"])
+    bb_ok = gen._new_bb(); bb_exhausted = gen._new_bb(); bb_merge = gen._new_bb()
+    bb_stopiter = gen._new_bb(); bb_reraise = gen._new_bb()
+    _flagged = gen._new_temp('_Bool')
+    gen._binop_into(_flagged, _flag, '!=', '0')
+    gen._cond_goto(_flagged, bb_ok, bb_exhausted)
+    gen._emit_label(bb_exhausted)
+    _pend = gen._call_expr('int', 'mojo_exc_pending_get', [])
+    _has_pend = gen._new_temp('_Bool')
+    gen._binop_into(_has_pend, _pend, '!=', '0')
+    gen._cond_goto(_has_pend, bb_reraise, bb_stopiter)
+    gen._emit_label(bb_reraise)
+    gen._rt_void('mojo_raise', [])
+    gen._goto(bb_merge)
+    gen._emit_label(bb_stopiter)
+    gen._rt_void('mojo_exc_set_empty', [f"{gen._exc_type_id('StopIteration')}"])
+    gen._rt_void('mojo_raise', [])
+    gen._goto(bb_merge)
+    gen._emit_label(bb_ok)
+    gen._goto(bb_merge)
+    gen._emit_label(bb_merge)
+    return 'int64_t', result
 
 
 def _lower_generator_close(gen, node, av: str, api: dict):
@@ -4652,6 +4716,27 @@ def _lc_non_ident_callee(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # runtime callable value) are value-lowered here. A
     # SubscriptExpr callee is handled further down, after the generic
     # bracket-argument case it shares a node type with.
+    # `Dec()(x)` — a callable struct instance constructed inline and
+    # immediately called through its `__call__` (the desugared `@Dec()`
+    # decorator application `foo = Dec()(foo__undecorated)` at module
+    # level): the same rewrite the local-instance spelling takes in
+    # `_lower_call` (`obj(args)` -> `obj.__call__(args)`), with the
+    # constructor call as the receiver. Without it the value-lowered
+    # receiver is a struct pointer matching neither dispatch below and
+    # the whole application stubbed to a literal 0 word. The
+    # `_struct_method_names` arm covers an INHERITED `__call__` (post-merge
+    # table), which `_callable_structs` — computed pre-merge from own
+    # methods only — cannot see (`class Dec(AsyncContextDecorator)`).
+    if (isinstance(node.func, gimple_ctypes.CallExpr)
+            and isinstance(node.func.func, gimple_ctypes.IdentExpr)
+            and (_as_str(node.func.func.name) in getattr(gen, '_callable_structs', set())
+                 or '__call__' in getattr(gen, '_struct_method_names', {}).get(
+                     _as_str(node.func.func.name), ()))):
+        _cm_chain = gimple_ctypes.MemberExpr(obj=node.func, member='__call__',
+                         line=getattr(node, 'line', 0))
+        return gen._lower_method_call(gimple_ctypes.CallExpr(
+            func=_cm_chain, args=node.args,
+            kwargs=getattr(node, 'kwargs', []), line=getattr(node, 'line', 0)))
     if isinstance(node.func, (gimple_ctypes.CallExpr, gimple_ctypes.LambdaExpr)):
         _callee_t, _callee_v = gen.lower_expr(node.func)
         if gimple_ctypes.TypeLattice.is_bound_method(_callee_t):

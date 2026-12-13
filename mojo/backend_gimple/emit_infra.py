@@ -87,7 +87,7 @@ from mojo.middle.infra_infer import *  # noqa: F401,F403
 from mojo.middle.infra_infer import (
     opaque_container_locals,
     _FC_SEP, _POINTER_CTOR_NAMES, _as_ident_node, _as_int, _as_member_node, _as_set,
-    _as_str, _block_terminates, _closure_info_for_ident, _generator_value_ctype_for_next, _collect_return_types, _build_analysis_funcs, _build_analysis_structs, _build_closure_returning_methods, _build_fresh_returning, _build_fresh_closure_returning, _string_uses_ok, _key_views_ok, _list_elements_ok, _lambda_owned, _call_value_owned, _no_closure_escapes, _compute_closure_candidates, _compute_scoped_closure_candidates, _compute_scoped_fresh_closure_candidates, _compute_owned_free_candidates, _compute_scoped_free_candidates, _compute_str_accumulators, _compute_exc_free_names, _compute_exc_free_bare, _compute_int_keyed_dicts, _scope_decl_name, _is_ctor_display, _empty_ctor_ctype,
+    _as_str, _block_terminates, _closure_info_for_ident, _generator_value_ctype_for_next, _collect_return_types, _build_analysis_funcs, _build_analysis_structs, _build_closure_returning_methods, _build_global_callable_names, _fn_def_returns_closure, _build_fresh_returning, _build_fresh_closure_returning, _string_uses_ok, _key_views_ok, _list_elements_ok, _lambda_owned, _call_value_owned, _no_closure_escapes, _compute_closure_candidates, _compute_scoped_closure_candidates, _compute_scoped_fresh_closure_candidates, _compute_owned_free_candidates, _compute_scoped_free_candidates, _compute_str_accumulators, _compute_exc_free_names, _compute_exc_free_bare, _compute_int_keyed_dicts, _scope_decl_name, _is_ctor_display, _empty_ctor_ctype,
     _function_has_reachable_fallthrough, _infer_param_types, _infer_return_type, _is_free_eligible_function, _is_known_field, _known_field_type,
     _pair_key, _prepass_list_elem, _ptr_slot_in_range, _resolve_member_expr_type, _resolve_type, _scan_container_elems,
     _seed_addressed_locals, _type_of
@@ -3007,6 +3007,33 @@ def _emit_cf(gen, kind: str, line: str, val: str, level: int) -> None:
             _emit_raw(gen, "  mojo_exc_pop ();")
         if fr.bb_finally != '':
             _emit_cf(gen, 'goto', f"  goto {fr.bb_finally};", fr.bb_finally, level - 1)
+        else:
+            _emit_cf(gen, kind, line, val, level - 1)
+        gen._last_was_terminal = True
+        return
+    if fr.frame_kind == 'with' and (kind == 'ret' or kind == 'retv'):
+        # A `return` out of the with body: the value is already lowered
+        # into `val` by _gen_stmt_ReturnStmt (CPython evaluates the return
+        # expression BEFORE __exit__), so stash it, pop the region, run
+        # the items' teardown, then deliver the stashed value through
+        # the outer frames — the try frame's pattern with _with_emit_exits
+        # in place of a finally jump (contextlib inner part15: Dec's
+        # inner printed dec exit before foo ran when the statement-level
+        # interceptor emitted exits before the return lowering).
+        if kind == 'ret':
+            if not fr.has_return_value:
+                _rt = gen.func_ret_type if gen.func_ret_type else 'int64_t'
+                fr.return_value = gen._new_temp(_rt)
+                fr.has_return_value = True
+            _emit_raw(gen, f"  {fr.return_value} = {val};")
+        if fr.region_open:
+            _emit_raw(gen, "  mojo_exc_pop ();")
+        gen._with_emit_exits(fr.ctx_ts, fr.ctx_vs, fr.ctx_sns,
+                             fr.gctx_bases, fr.gctx_vs)
+        fr.teardown_done = True
+        if kind == 'ret':
+            _emit_cf(gen, kind, '  return ' + fr.return_value + ';',
+                     fr.return_value, level - 1)
         else:
             _emit_cf(gen, kind, line, val, level - 1)
         gen._last_was_terminal = True

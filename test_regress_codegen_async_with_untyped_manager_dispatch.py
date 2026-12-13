@@ -115,8 +115,12 @@ def test_untyped_manager_dispatches_on_runtime_class():
     check('untyped async-with: reads the manager class tag',
           'mojo_read_type_tag_safe' in cpp)
     arms = re.findall(r'_mg_atag_\d+ == (\d+)\)', cpp)
+    # One arm per owning class on EACH exit path (normal fallthrough and
+    # the exception path's __aexit__ dispatch are separate emissions of
+    # the same table since contextlib inner part13), so the invariant is
+    # the distinct tag set, not a literal arm count.
     check('untyped async-with: one __aexit__ arm per owning class (Base and Sub)',
-          len(arms) == 2 and len(set(arms)) == 2,
+          len(set(arms)) == 2 and len(arms) >= 2,
           f'arms={arms}')
 
 

@@ -1053,6 +1053,11 @@ int mojo_gen_cm_is_handle(int64_t w);
 int64_t mojo_gen_cm_enter(int64_t w);
 void mojo_gen_cm_exit_normal(int64_t w);
 void mojo_gen_cm_exit_exc(int64_t w);
+int64_t __mojo_gen_throw(int64_t gen, int64_t exc_type, int64_t exc_msg, int64_t exc_obj);
+int64_t mojo_dyn_gen_throw(int64_t w, int64_t type, char *msg, void *obj, int64_t *out_yielded);
+int64_t mojo_dyn_cm_enter(int64_t w);
+void mojo_dyn_cm_exit_normal(int64_t w);
+int64_t mojo_dyn_cm_exit_exc(int64_t w);
 /* `x in <boxed container>`: resolves list/dict/set at runtime instead of
  * the old hardcoded-false fallback. See mojo_in_dispatch_str's definition. */
 int mojo_in_dispatch_str(int64_t container, char *needle);
