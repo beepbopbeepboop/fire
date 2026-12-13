@@ -16,7 +16,6 @@ deleted in the same commit, as for any bug.
 | `FORMAL_elf_runtime_not_built.md` | see doc | workers |
 | `FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1.md` | see doc | workers |
 | `FORMAL_elf_runtime_not_built-part4.md` | see doc | workers |
-| `GPU_offload_validation_nvidia-ptx_emitter_not_in_build.md` | see doc | workers |
 | `GIR_selfhost_worklist-part4.md` | see doc | workers |
 | `GIR_selfhost_worklist-part8.md` | see doc | workers |
 | `gate-native-dumpfull.md` | see doc | workers |

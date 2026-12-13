@@ -584,7 +584,12 @@ class NvidiaEmitter(Float8DeviceRefusals):
         Resolved through `_param_type`, the same resolver `_signature`
         uses, so an `Int` bound is `.b32` here exactly as in the
         `.entry` line (and a type with no PTX form raises the same
-        refusal the generic path would).
+        refusal the generic path would). Pointer-ness is read from
+        `ParamType.address_space` -- the explicit decision `_param_type`
+        makes -- never re-parsed off a rendered string: `got` is a
+        `ParamType`, not a `str`, and treating it as one crashed every
+        pattern-shaped kernel with `AttributeError` instead of falling
+        back to the generic emitter.
         """
         declared = {_as_str(pname): ptype for pname, ptype in self.params}
         if set(declared) != {name for name, _want in expected}:
@@ -592,12 +597,13 @@ class NvidiaEmitter(Float8DeviceRefusals):
         for pname, want in expected:
             got = self._param_type(pname, declared[pname])
             if want.endswith('*'):
-                if not got.endswith('*'):
+                if got.address_space is None:
                     return False
-                elem = got[:-1].strip().split()[-1]
-                if elem != want[:-1]:
+                # `.f32 *` (the resolver's spelling) vs the tuned body's
+                # `.f32*`: one space, one indirection, nothing else.
+                if got.ptx_type.replace(' ', '') != want:
                     return False
-            elif got != want:
+            elif got.address_space is not None or got.ptx_type != want:
                 return False
         return True
 
