@@ -3383,6 +3383,18 @@ def declared_type_kind(ann, int_names=(), string_names=(), decls=None,
         return INT_KIND
     if base in dtype_names:
         return TYPE_KIND
+    if base == "Template":
+        # A PEP 750 `Template` is a WORD on this path — the pointer to the
+        # runtime struct the constructors built — and neither a string nor
+        # an integer: classifying it `TEMPLATE_KIND` is what makes the
+        # emitters' Template-field reads recognise a `Template`-annotated
+        # parameter or field as a Template base (and every other string
+        # question refuse it by name) rather than falling through to the
+        # ordinary field path, which has no way to say what the base holds.
+        # The kind states the REPRESENTATION only: no provenance follows
+        # from an annotation, and a read's value tie is the proof
+        # generator's arrival machinery, not this row's.
+        return TEMPLATE_KIND
     if decls is not None:
         inner = structs_declared(base, decls)
         if inner is not None and struct_is_framed(inner):

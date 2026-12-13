@@ -1066,7 +1066,8 @@ def generate_x86_64_proof(prog, code, info) -> str:
         _template_chains = ((_template_chains + "\n\n" + _conv_chains)
                             if _template_chains else _conv_chains)
     _tie_emitted = (f"theorem {func_name}_post_extern_template_" in _template_chains
-                    or f"theorem {func_name}_post_extern_conversion_" in _template_chains)
+                    or f"theorem {func_name}_post_extern_conversion_" in _template_chains
+                    or bool(AP._tstring_param_arrivals(fn)))
     _extern_imp = "import Extern\n" if _tie_emitted else ""
 
     parts = [_PREAMBLE.format(

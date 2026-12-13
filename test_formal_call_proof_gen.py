@@ -1264,13 +1264,15 @@ class TestGeneratorSource(unittest.TestCase):
         # ── 11. Provenance-less arrivals refuse by name ──
         # A Template arriving with no binding/literal provenance in
         # this function has no plan info and no sound tie: as a typed
-        # parameter or struct field it is refused even earlier (the
-        # formal type visibility for `Template` declarations); returned
-        # from a helper it refuses at the fold (the return read is
-        # ungated and the callee's Template term is not threaded
-        # through the call); from a container the ListExpr itself has
-        # no model value.  None of these may fall through to the
-        # sentinel guards as if provenance existed.
+        # parameter its CALLEE reads now tie generically (layer 12)
+        # but the caller still refuses (a t-string literal in value
+        # position, asserted there); as a struct field it is refused
+        # at the emitter (`field access through`, asserted below);
+        # returned from a helper it refuses at the fold (the return
+        # read is ungated and the callee's Template term is not
+        # threaded through the call); from a container the ListExpr
+        # itself has no model value.  None of these may fall through
+        # to the sentinel guards as if provenance existed.
         src_param = ('def f(t: Template) -> Int:\n'
                      '    printf("[%s]", t.strings[0])\n    return 0\n'
                      'def main(n) -> Int:\n    return f(t"n={n}")\n')
@@ -1283,6 +1285,11 @@ class TestGeneratorSource(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
             _p, err = _generate(tmp, src_field, "tstring_field_tmpl")
             self.assertIsNotNone(err)
+            # The visibility row classifies the FIELD's type, but the
+            # base `s` still has no classification the emitter can use
+            # for `s.t` (a one-field construction is not a frame slot),
+            # so the field arrival keeps its pre-round-12 locus.
+            self.assertIn("field access through", err)
         fns_h = [f for f in parse_module(
             'def mk(n) -> Int:\n    t = t"n={n}"\n    return t\n'
             'def main(n) -> Int:\n    u = mk(n)\n'
@@ -1298,15 +1305,81 @@ class TestGeneratorSource(unittest.TestCase):
         with self.assertRaises(NotImplementedError):
             G._go_defs_for(SimpleNamespace(functions=fns_c2, externs=[]),
                            fns_c2[0], tc)
-        # The div-trap pre-BL guard: a trap before any call in one arm
-        # still refuses by name at the terminals gate (layer 5's
-        # straight-line pin is the same guard without the branch).
+        # The div-trap in one arm PROVES (round 12 flip of the round-11
+        # pin): the terminals' trap weakening restates each `none` arm
+        # and the forced-walk halt guard is relaxed for exactly these
+        # walks, so the disjunction's call arm closes at the trap
+        # instead of refusing.  The straight-line guard (layer 5) is
+        # unchanged — no forced branch, no relaxation.
         src_divif = ('def main(n) -> Int:\n    if n > 0:\n'
                      '        printf("%d", 10 // n)\n    return 0\n')
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            _p, err = _generate(tmp, src_divif, "tstring_div_if_arm64")
+            p, err = _generate(tmp, src_divif, "tstring_div_if_arm64")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("theorem main_call_or_return", text)
+            self.assertIn("none => True", text)
+
+        # ── 12. Template-parameter arrival: entry-state generic readbacks ──
+        # `Template` is a visible declared kind now, so the emitters
+        # classify a Template-annotated parameter as a Template base
+        # and gated reads tie to the ENTRY-state term: an arbitrary
+        # Template quantified in the readback, hypothesised TemplateAt
+        # the parameter word, bound by hypothesis.  The callee's chunks
+        # Lean-check over that hypothesis (mini file, 0 sorries).
+        src_pf = ('def f(t: Template) -> Int:\n'
+                  '    printf("[%s]", t.strings[0])\n'
+                  '    printf("%d", t.interpolations[0].value)\n'
+                  '    return 0\n')
+        fns_pf = [f for f in parse_module(src_pf)
+                  if isinstance(f, F.FunctionDef)]
+        self.assertEqual(
+            G._tstring_param_arrivals(fns_pf[0]),
+            [("t", [("strings", 0), ("value", 0)])])
+        _scope_pf = SimpleNamespace(tstring_templates={},
+                                    tstring_literals={})
+        _chunks_pf, _infos_pf = G._tstring_template_plan(
+            fns_pf[0], None, _scope_pf)
+        self.assertEqual(_infos_pf, [])
+        _joined_pf = "\n".join(_chunks_pf)
+        self.assertIn("theorem f_template_param_read_t_0", _joined_pf)
+        self.assertIn("theorem f_template_param_read_t_1", _joined_pf)
+        self.assertIn("TemplateAt mem t.toNat tmpl_t", _joined_pf)
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            mini = "import Extern\n\n" + "\n\n".join(_chunks_pf) + "\n"
+            mp = os.path.join(tmp, "param_readback.lean")
+            with open(mp, "w") as fh:
+                fh.write(mini)
+            got = _check_proof(mp)
+            if got is None:
+                self.skipTest(
+                    "Lean library not built: the arrival text checks ran, "
+                    "but the theorems were not typechecked")
+            ok, detail, n = got
+            self.assertTrue(ok, detail[-1200:])
+            self.assertEqual(n, 0, detail[-400:])
+        # An UNANNOTATED parameter gets no arrival: the annotation is
+        # the provenance claim, and call-site unanimity is not asked.
+        fns_pu = [f for f in parse_module(
+            'def f(t) -> Int:\n    printf("[%s]", t.strings[0])\n'
+            '    return 0\n') if isinstance(f, F.FunctionDef)]
+        self.assertEqual(G._tstring_param_arrivals(fns_pu[0]), [])
+        # Whole-program: the CALLER still refuses by name on arm64 —
+        # a t-string literal in value position (the call argument) has
+        # no model word, so the entry-state hypothesis cannot yet be
+        # supplied from inside the image.  x86_64 GENERATES (its model
+        # for this shape degrades to the placeholder, pre-existing)
+        # but carries NO arrival readback — pinned so the placeholder
+        # exit is never read as an x86 tie.
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            _p, err = _generate(tmp, src_param, "tstring_param_caller_arm64")
             self.assertIsNotNone(err)
-            self.assertIn("_two_path_call_terminals", err)
+            self.assertIn("VALUE position", err)
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src_param, "tstring_param_caller_x86",
+                               arch="x86_64")
+            self.assertIsNone(err, err)
+            self.assertNotIn("_template_param_read_", open(p).read())
 
     def test_model_shape_reader_handles_all_three_shapes(self):
         import formal.arm64_proof_gen as G

@@ -740,7 +740,7 @@ def _tstring_gated_read(e, base_interps):
         interps = base_interps(e.obj.obj)
         if interps is not None and isinstance(e.index, Int) \
                 and isinstance(e.index.value, int) \
-                and 0 <= e.index.value <= len(interps):
+                and _gated_index_ok(interps, e.index.value, strings=True):
             return ("strings", e.index.value, e.obj.obj)
     if isinstance(e, F.MemberExpr) \
             and e.member in ("value", "expression", "format_spec",
@@ -751,9 +751,26 @@ def _tstring_gated_read(e, base_interps):
         interps = base_interps(e.obj.obj.obj)
         if interps is not None and isinstance(e.obj.index, Int) \
                 and isinstance(e.obj.index.value, int) \
-                and 0 <= e.obj.index.value < len(interps):
+                and _gated_index_ok(interps, e.obj.index.value,
+                                    strings=False):
             return (e.member, e.obj.index.value, e.obj.obj.obj)
     return None
+
+
+#: The `base_interps` answer for an ARRIVAL base (a `Template`-typed
+#: parameter): its parts are the caller's, unknown here, so no concrete
+#: bound exists — any literal index is accepted structurally and the
+#: readback theorem carries the bound as a hypothesis instead
+#: (`_template_param_readback_text`).  The runtime bound check in the
+#: emitters is what the machine side states; the index is never
+#: invented a length.
+_TSTRING_ARRIVAL = "arrival"
+
+
+def _gated_index_ok(interps, idx, strings):
+    if interps == _TSTRING_ARRIVAL:
+        return idx >= 0
+    return 0 <= idx <= len(interps) if strings else 0 <= idx < len(interps)
 
 
 def _tstring_member_info(e, env, scope, typed=False):
@@ -1193,6 +1210,191 @@ def _template_readback_text(fname, idx, r, params, info, read):
             f"  exact ⟨ia, rec, h1, h2, hc⟩")
 
 
+def _tstring_param_sites(fn, pname):
+    """The gated read sites of a Template PARAMETER `pname`, or None when
+    any read of it is ungated.
+
+    The readback scan's twin (`_tstring_readback_sites`) for a base with
+    no binding statement and no known parts: a read is gated inside a
+    print/printf call statement's arguments (the whole name for
+    `print`, a direct member read for either), and every other
+    occurrence — a value position, a condition, a rebinding, a
+    conversion binding — is ungated and returns None, so the parameter
+    keeps the refusal it had.  Value-position `.value`/`.conversion`
+    reads are NOT gated here: their model term would be the arrival
+    Template's projection, and no such term exists in `<fn>_go`'s
+    UInt64 signature — that tie is the caller-side programme the doc
+    records, not this scan's to invent."""
+    out = []
+
+    def base_interps(b):
+        return _TSTRING_ARRIVAL if isinstance(b, Var) \
+            and b.name == pname else None
+
+    def walk(node_, ctx):
+        if node_ is None or isinstance(node_, (str, int, float, bool)):
+            return True
+        if isinstance(node_, (list, tuple)):
+            return all(walk(x, ctx) for x in node_)
+        if isinstance(node_, dict):
+            return all(walk(x, ctx) for x in node_.values())
+        if ctx is not None:
+            if isinstance(node_, Var) and node_.name == pname:
+                if ctx == "print":
+                    out.append(("print", None))
+                    return True
+                return False
+            g = _tstring_gated_read(node_, base_interps)
+            if g is not None:
+                out.append((g[0], g[1]))
+                return True
+        elif isinstance(node_, Var) and node_.name == pname:
+            return False
+        if isinstance(node_, ExprStmt):
+            v = node_.value
+            if isinstance(v, Call):
+                callee = _call_name(v)
+                if callee in ("print", "printf"):
+                    for a in (v.args or []):
+                        if not walk(a, callee):
+                            return False
+                    for kw in (getattr(v, "kwargs", None) or []):
+                        val = kw.value if hasattr(kw, "value") else kw
+                        if not walk(val, None):
+                            return False
+                    return True
+            return walk(v, None)
+        if isinstance(node_, Call):
+            if not walk(node_.func, None):
+                return False
+            for a in (node_.args or []):
+                if not walk(a, ctx):
+                    return False
+            return walk(getattr(node_, "kwargs", None) or [], None)
+        for f in getattr(node_, "__dataclass_fields__", {}):
+            if not walk(getattr(node_, f), None if ctx is None else ctx):
+                return False
+        return True
+
+    if not walk(getattr(fn, "body", None) or [], None):
+        return None
+    return out
+
+
+def _tstring_param_arrivals(fn):
+    """`[(pname, sites)]` for fn's `Template`-annotated parameters
+    whose reads are all gated (`_tstring_param_sites`, non-empty).
+
+    The annotation is the whole provenance claim: `Template` is now a
+    visible declared kind (`declared_type_kind`), so the emitters
+    classify the parameter as a Template base, and this scan ties its
+    gated reads to the ENTRY-state term — an arbitrary `Template`
+    quantified in the readback theorem, hypothesised `TemplateAt` the
+    parameter word (`_template_param_readback_text`).  No part, index
+    bound or value is inherited from any caller: the bound is a
+    hypothesis, and a parameter read any other way is absent here and
+    keeps its refusal.  An UNANNOTATED parameter is absent too — its
+    `Template` arrival is unprovenanced however every call site reads,
+    and claiming it from the sites is the unanimity walk's question,
+    not this annotation's."""
+    from formal import model as M
+    out = []
+    for p in (getattr(fn, "params", None) or []):
+        pname = p[0] if isinstance(p, (list, tuple)) \
+            else getattr(p, "name", None)
+        if not pname:
+            continue
+        ann = M.param_annotation(fn, pname)
+        if not ann or M.annotation_base_name(ann) != "Template":
+            continue
+        sites = _tstring_param_sites(fn, pname)
+        if sites:
+            out.append((pname, sites))
+    return out
+
+
+def _template_param_readback_text(fname, pname, r, params, read):
+    """One `<fn>_template_param_read_<pname>_<r>` theorem: a gated read
+    of a `Template` PARAMETER, stated over the entry-state Template.
+
+    The arrival twin of `_template_readback_text`: where a bound
+    template's term is the concrete def the constructors built, an
+    arriving Template's term is a universally quantified `tmpl`
+    hypothesised `TemplateAt` the parameter word's address — the
+    entry-state fact a caller would supply — and the index bound is a
+    hypothesis (`i ≤ tmpl.interpolations.length` / `<`, exactly the
+    lemmas' own premises) rather than a `decide` over a concrete list.
+    Conclusions name the same loads with `tmpl`'s `getD` projections
+    (the lemmas' conclusions already speak that way), so the proof is
+    the same `exact`/`obtain` — no `sorry`, and no part invented: an
+    empty or short arrival satisfies the hypotheses vacuously and the
+    machine's own runtime bound check is the other half of that fact."""
+    kind, i = read
+    sig = (" " + " ".join(f"({p} : UInt64)" for p in params)) if params else ""
+    tmpl = f"tmpl_{pname}"
+    addr = f"{pname}.toNat"
+    name = f"{fname}_template_param_read_{pname}_{r}"
+    default = '(mojo_interpolation_new 0 "" Conversion.none "")'
+    getd = f"({tmpl}.interpolations.getD {i} {default})"
+    head = (
+        f"/-- Readback for one gated read of `{fname}`'s Template "
+        f"parameter `{pname}`: GIVEN `TemplateAt` for an arbitrary "
+        f"Template at the parameter word (the entry-state tie — an "
+        f"arrival has no constructor chain), THEN the loaded word(s) "
+        f"and the projection they name.  The index bound is a "
+        f"hypothesis, the lemmas' own premise.  Proved by the "
+        f"lib/Extern.lean readback projections — no `sorry`. -/\n"
+        f"theorem {name}{sig} ({tmpl} : Template) (mem : Nat → UInt8)\n"
+        f"    (hT : TemplateAt mem {addr} {tmpl})")
+    if kind == "print":
+        return (head + " :\n"
+                f"    TemplateAt mem {addr} {tmpl} := by\n"
+                f"  exact hT")
+    if kind == "strings":
+        return (head +
+                f"    (hi : {i} ≤ {tmpl}.interpolations.length) :\n"
+                f"    ∃ sa p : UInt64, mem_read_u64 mem {addr} = sa ∧\n"
+                f"      mem_read_u64 mem (sa.toNat + 8 * {i}) = p ∧\n"
+                f"      cstringBytes_at mem p.toNat "
+                f"(utf8Bytes ({tmpl}.strings.getD {i} \"\")) := by\n"
+                f"  exact template_strings_read hT {i} hi")
+    tail = (
+        f"    ∃ ia rec : UInt64, mem_read_u64 mem ({addr} + 8) = ia ∧\n"
+        f"      mem_read_u64 mem (ia.toNat + 8 * {i}) = rec ∧\n")
+    proof_pre = (
+        f"  obtain ⟨ia, rec, h1, h2, h3⟩ :=\n"
+        f"    template_interpolation_read hT {i} hi\n")
+    head_i = head + f"    (hi : {i} < {tmpl}.interpolations.length) :\n"
+    if kind == "value":
+        return (head_i + tail +
+                f"      mem_read_u64 mem rec.toNat = {getd}.value := by\n" +
+                proof_pre +
+                f"  obtain ⟨hv, _, _, _⟩ := h3\n"
+                f"  exact ⟨ia, rec, h1, h2, hv⟩")
+    if kind in ("expression", "format_spec"):
+        off = 8 if kind == "expression" else 24
+        field = "expression" if kind == "expression" else "format_spec"
+        pat = ("⟨_, ⟨e, he, ce⟩, _, _⟩" if kind == "expression"
+               else "⟨_, _, _, ⟨e, he, ce⟩⟩")
+        return (head_i +
+                f"    ∃ ia rec e : UInt64, "
+                f"mem_read_u64 mem ({addr} + 8) = ia ∧\n"
+                f"      mem_read_u64 mem (ia.toNat + 8 * {i}) = rec ∧\n"
+                f"      mem_read_u64 mem (rec.toNat + {off}) = e ∧\n"
+                f"      cstringBytes_at mem e.toNat "
+                f"(utf8Bytes {getd}.{field}) := by\n" +
+                proof_pre +
+                f"  obtain {pat} := h3\n"
+                f"  exact ⟨ia, rec, e, h1, h2, he, ce⟩")
+    # conversion: the struct byte, through the arrival's own projection.
+    return (head_i + tail +
+            f"      mem (rec.toNat + 16) = conversionByte {getd}.conversion "
+            f":= by\n" +
+            proof_pre +
+            f"  obtain ⟨_, _, hc, _⟩ := h3\n"
+            f"  exact ⟨ia, rec, h1, h2, hc⟩")
+
+
 def _model_entry_env(tc, params):
     """The environment `_gen_go`'s fold starts from: the parameter binders,
     t-wrapped at their declared widths for the typed model.
@@ -1340,6 +1542,16 @@ def _tstring_template_plan(fn, tc=None, scope=None, env0=None):
         else:
             env = _bind_one(env, st, param, _expr_go, vtypes, call_types,
                             scope)
+    # Template-parameter arrivals: generic readbacks over the entry-state
+    # Template, appended after every binding's chunks.  They are NOT in
+    # `infos` (the constructor-chain list): an arrival has no constructor
+    # site to map, and inserting it there would shift every literal
+    # binding's index.  The chunks are theorems over a quantified
+    # `Template`, so they emit beside the defs they do not name.
+    for pname, sites in _tstring_param_arrivals(fn):
+        for r, read in enumerate(sites):
+            chunks.append(_template_param_readback_text(
+                fn.name, pname, r, params, read))
     return chunks, infos
 
 
@@ -12976,22 +13188,19 @@ def _two_path_call_terminals(code: bytes, base: int, func_entry: int,
                                      if t is not None and t not in seen)
                     return seen
 
-                # The pre-BL trap gate (restored after measurement): a
-                # trap reachable WITHOUT passing a BL (divide-by-zero
-                # before the printf is the measured case) refuses here
-                # by name — removing the gate only moved the refusal
-                # downstream into the forced walk's generic CFG
-                # message, whose trap arm it cannot close under the
-                # halt statement form.  A trap AFTER the first call
-                # sits past the halt and neither terminal traverses it
-                # (the call terminal halts at the first BL; the return
-                # terminal walks the other arm) — post-BL traps pass
-                # this gate and weaken the terminals' `none` arms,
-                # restated exactly in the disjunction by trap flag.
-                _pre_trap = any(
-                    _blocks[i]["start"] in _trap
-                    for i in _cfg_pre_bl_reachable_indices(
-                        _blocks, func_entry, _trap, _dead))
+                # No trap gate here: a trap BEFORE the first call on
+                # the selected arm (divide-by-zero is the measured
+                # case) is closed by the terminals' own trap weakening
+                # (`_trap_any` above — each walk's `none` arm is `True`
+                # and the disjunction restates that exact form), and
+                # the forced-walk `halt_only` guard in
+                # `_gen_universal_e2e_cfg` is relaxed for exactly these
+                # walks.  A shape the walk still cannot close returns
+                # None in the per-terminal generation and refuses by
+                # name at the caller, as before.  Round 11 measured
+                # the gate's removal alone (internal guard intact) as
+                # a downstream generic refusal; with the guard relaxed
+                # for forced walks the div-by-zero shape proves.
                 _wo = _reach_without_edge()
 
                 def _block_of(pc):
@@ -13000,7 +13209,7 @@ def _two_path_call_terminals(code: bytes, base: int, func_entry: int,
                             return b["start"]
                     return None
 
-                if not _pre_trap and all(
+                if all(
                         _block_of(c["pc"]) not in _wo for c in calls[1:]):
                         c0 = calls[0]
                         return {
@@ -13759,8 +13968,15 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
     # arm64 universal theorem while the same program proved on x86_64 --
     # cannot falsify reachability of the halt, and refusing it here cost
     # every such program its proof for a stop its own statement never
-    # reaches.  A stop reachable before any `BL` still refuses, unchanged.
-    if halt_only and any(
+    # reaches.  A stop reachable before any `BL` still refuses, unchanged
+    # -- EXCEPT on a forced walk (`forced_branch`/`two_path` terminals):
+    # there the statement is a disjunction whose `none` arms the trap
+    # weakening already restates as `True`, so a pre-call stop on the
+    # selected arm (divide-by-zero before the printf is the measured
+    # case) closes at the trap instead of falsifying a `none => False`
+    # the disjunction never states.  A forced shape the walk cannot
+    # close still returns None downstream and refuses by name.
+    if halt_only and forced_branch is None and two_path is None and any(
             blocks[i]["start"] in _trap
             for i in _cfg_pre_bl_reachable_indices(
                 blocks, func_entry, _trap, _dead_edges)):
@@ -22342,6 +22558,7 @@ def generate_arm64_proof(prog, code, info) -> str:
     # states its hypotheses over.
     _extern_imp = ("import Extern\n"
                    if (_needs_extern_import or _template_chains
+                       or "_template_param_read_" in go_defs
                        or "subs_one_no_overflow" in str(universal_section)) else "")
     return f"""{SPECS.header_imports(bool(refines), needs_mathlib=(
         fn is not None and _dec_while_pattern(fn) is not None))}

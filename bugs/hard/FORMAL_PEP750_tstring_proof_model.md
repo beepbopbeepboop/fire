@@ -1180,3 +1180,60 @@ conversion-text string methods/subscript/containment; and the
 ELF container's own doc.  The doc stays open for this remainder;
 its Done-when remains met.
 
+### 2026-12-13 (nineteenth round): trap-arm terminal landed for forced walks; Template parameter tied at entry state (callee side)
+
+(1) Trap-arm, landed boundedly: the pre-BL trap gate in
+`_two_path_call_terminals` is GONE, and the `halt_only` guard in
+`_gen_universal_e2e_cfg` refuses a pre-BL stop only off forced
+walks (`forced_branch`/`two_path` is None).  On a forced walk the
+terminals' trap weakening (`none => True`, restated exactly in the
+disjunction by trap flag) closes the selected arm at its trap
+instead of falsifying a `none => False` the disjunction never
+states.  Measured: divide-by-zero before the printf in one arm
+PROVES on arm64 (disjunction present, run verified, no new
+`sorry` over the plain control's one walk-terminal fallback);
+plain and literal single-arm controls still prove; the
+straight-line div guard (layer 5) still refuses by name — no
+forced branch, no relaxation.  Precisely remaining of the trap
+programme: a trap terminal that states reachability OF the trap
+stop as its own theorem (the present form is the existing
+trap-weakened disjunct, sound but weak on the call arm), and any
+stop on a non-forced walk before the halt.
+
+(2) Parameter arrival, callee side landed: `Template` is a visible
+declared kind (`declared_type_kind` in `formal/model/values.py`,
+mirrored in `_declared_value_shape` so the two annotation readers
+cannot disagree), so an annotated `Template` parameter classifies
+as a Template base in both emitters (`--no-prove` builds and runs
+correctly on `t.strings[0]` and `t.interpolations[0].value`
+reads).  Gated printf/print reads of such a parameter now tie to
+the ENTRY-state term: `_tstring_param_arrivals` scans them (any
+ungated read — value position, rebinding, condition — keeps the
+refusal; an unannotated parameter gets nothing) and the shared
+plan emits generic readbacks (`<fn>_template_param_read_<p>_<r>`)
+over a quantified `Template` hypothesised `TemplateAt` the
+parameter word, the index bound as hypothesis — Lean-checked,
+0 sorries (layer 12).  Both backends' `Extern` import gates now
+open for arrival chunks.  What remains, precisely: the CALLER
+side — passing a t-string literal (or bound template) as a call
+argument is a value position with no model word, so the
+entry-state hypothesis cannot yet be supplied from inside the
+image (whole-program param case refuses by name at VALUE
+position on arm64, pinned; x86_64 generates through its
+pre-existing placeholder degradation and carries NO arrival
+readback — pinned so that exit is never read as a tie);
+supplying it needs the
+Template binder in `<fn>_go`'s signature and call-site threading,
+the helper-return programme's own shape.  Struct-FIELD arrival
+keeps its locus: the field's declared kind now classifies, but
+the base `s` in `s.t` still has no emitter classification (a
+one-field construction is not a frame slot), pinned.
+
+Still open here, in order: caller-side supply of the entry-state
+TemplateAt (parameter/call threading — the same programme as
+helper-return arrival); the trap-stop terminal theorem proper
+(above); field/container arrivals; `str(t)`/`repr(t)`/`f"{t}"`
+spellings; conversion-text string methods/subscript/containment;
+and the ELF container's own doc.  The doc stays open for this
+remainder; its Done-when remains met.
+
