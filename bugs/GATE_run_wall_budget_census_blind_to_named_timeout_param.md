@@ -18,6 +18,15 @@ or a compile. The census answers "0 sites" for a file that still has wall-clock 
 Every CPython reference run of a test program goes through `exec_budget.run_captured` (CPU-bounded), like the
 compiled-binary runs already do. The `timeout=120` literal goes away with it.
 
+## Status
+- 2026-12-12: checked on a clean export of master (`git archive master`). Part 1 is already done there:
+  both CPython reference runs in `test_gimple_runner.py` (`_compile_n_files_and_run`, and
+  `_compile_cpython_checkout_and_run`) go through `_run_bounded` (CPU-bounded). The two remaining
+  `timeout=timeout` calls in those functions are the gcc compile budget and are correctly wall-clock.
+  `exec_budget.py --check test_gimple_runner.py` exits 0 on master. Part 2 (census design) is still open:
+  no pin covers a `timeout=<parameter>` on a `sys.executable` argv, and nothing on master tracks it.
+  The branch that carried the test_gimple_runner.py conversion was dropped (its content duplicated master).
+
 ## Next step
 
 1. In `test_gimple_runner.py`, convert the two CPython runs above to `run_captured([sys.executable, ...], cwd=..., env=...)`
