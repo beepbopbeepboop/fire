@@ -663,9 +663,14 @@ _SELFHOST_SIGS = {
     # `int` gave "have '_Bool(char *, char *, int64_t, int64_t,
     # int64_t, int64_t)'" against the declaration's `int`. The return is
     # `_Bool`, not the int64_t this table used to claim.
+    # `gcc_extra_flags` is the 7th parameter (0380f37fa added it to
+    # fire.py's definition); with only 6 slots here the single-self-host
+    # build failed "conflicting types for 'jit_compile_and_execute'"
+    # (measured by the part9 lane; the row drifted when the definition
+    # grew). All five trailing parameters are defaulted, hence int64_t.
     'jit_compile_and_execute': (
         '_Bool', ['char *', 'char *', 'int64_t', 'int64_t', 'int64_t',
-                  'int64_t'], None),
+                  'int64_t', 'int64_t'], None),
 }
 
 # Name set only. The lazy auto-stub path (`_lower_named_call`'s
