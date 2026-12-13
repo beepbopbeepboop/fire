@@ -13553,6 +13553,7 @@ print(str(a))
         global _PASS, _FAIL
         name = "handwritten_selfhost_signature_tables_match_the_source"
         import inspect
+        import fire
         import fire_compiler
         import myinterpreter
 
@@ -13588,6 +13589,17 @@ print(str(a))
                 gimple_codegen._SELFHOST_SIGS,
                 myinterpreter.Interpreter.execute,
                 ('myinterpreter.py', 'Interpreter')),
+            # A free function in fire.py, not a struct method: home None
+            # skips the emitted-return half, but the arity half is the
+            # point -- this row was absent from the subjects while its
+            # table entry stayed at the pre-`gcc_extra_flags` arity (6
+            # declared, 7 defined), which broke the self-host build with
+            # "conflicting types for 'jit_compile_and_execute'" in every
+            # module that forward-declares it.
+            'jit_compile_and_execute': (
+                gimple_codegen._SELFHOST_SIGS,
+                fire.jit_compile_and_execute,
+                None),
         }
         problems = []
         for bare, (table, fn, home) in subjects.items():

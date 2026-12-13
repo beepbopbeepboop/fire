@@ -1471,35 +1471,54 @@ def build_executable(input_file: str, src: str, output: str = None,
             extra_objs = [gen_o]
             cxx_link = True
 
-            # Step B (compiled-path async/await codegen): this module's
-            # generated .c/.ci preamble includes <fire_async_runtime.h>
-            # exactly when gimple_codegen's async pre-pass actually
-            # compiled at least one `async def` (see GimpleGen.gen_module's
-            # "if self._supported_async:" preamble block) — a reliable
-            # textual proxy for "does this build need Step A's scheduler
-            # linked in", same cheap-textual-check spirit as
-            # module_may_have_supported_generator's own pre-scan, just
-            # applied to the ALREADY-GENERATED C instead of the raw source
-            # (no separate flag threaded out of gen_module needed). Compiled
-            # with g++ (same toolchain as the generator .cpp unit, and for
-            # the same reason: real C++20 coroutines), linked in as its own
-            # object file alongside fire_runtime.o and the generator/async
-            # .cpp unit's own object — mirrors fire_runtime.c always being
-            # linked in for ordinary programs, just conditional on actually
-            # needing it (this repo's own runtime/mojo_async_runtime.cpp has
-            # never been linked into a real fire.py build before this step —
-            # Step A only proved it out via test_async_runtime_scaffold.py's
-            # own hand-written, separately-linked test binary).
-            if 'fire_async_runtime.h' in c_code:
-                async_rt_src = os.path.join(runtime_dir, 'fire_async_runtime.cpp')
-                async_rt_o = f"{basename}_async_runtime.o"
-                art_cmd = ([_GXX_BIN] + cg_flags +
-                           ["-std=c++20", "-I", runtime_dir, "-c", "-o", async_rt_o, async_rt_src])
-                result = subprocess.run(art_cmd, capture_output=True, text=True)
-                if result.returncode != 0:
-                    print(f"Async runtime compilation failed: {result.stderr}", file=sys.stderr)
-                    return False
-                extra_objs.append(async_rt_o)
+        # Step B (compiled-path async/await codegen): the generated
+        # .c/.ci preamble includes <fire_async_runtime.h> exactly when
+        # gimple_codegen's async pre-pass actually compiled at least one
+        # `async def` (see GimpleGen.gen_module's
+        # "if self._supported_async:" preamble block) — a reliable
+        # textual proxy for "does this build need Step A's scheduler
+        # linked in", same cheap-textual-check spirit as
+        # module_may_have_supported_generator's own pre-scan, just
+        # applied to the ALREADY-GENERATED C instead of the raw source
+        # (no separate flag threaded out of gen_module needed). Compiled
+        # with g++ (same toolchain as the generator .cpp unit, and for
+        # the same reason: real C++20 coroutines), linked in as its own
+        # object file alongside fire_runtime.o and the generator/async
+        # .cpp unit's own object — mirrors fire_runtime.c always being
+        # linked in for ordinary programs, just conditional on actually
+        # needing it (this repo's own runtime/mojo_async_runtime.cpp has
+        # never been linked into a real fire.py build before this step —
+        # Step A only proved it out via test_async_runtime_scaffold.py's
+        # own hand-written, separately-linked test binary).
+        #
+        # Three textual/object proxies, because the symbols this unit
+        # defines (`mojo_async_schedule_ready`, the `mojo_dyn_async_*`
+        # registry a stored coroutine handle is awaited through) are
+        # referenced from three different places that do not imply each
+        # other: the .c preamble above, this build's OWN companion .cpp
+        # (which includes the header itself), and a transitively
+        # imported sibling module's companion object -- whose source is
+        # not in hand at this site (only its CAS object path is), so
+        # its presence is the proxy there. The sibling case is measured,
+        # not hypothetical: the self-host build linked a hash-named
+        # sibling object whose DynAwaiter referenced
+        # `_mojo_dyn_async_lookup` &c. while the root .c had no async
+        # header at all, and died at link with undefined symbols.
+        # Linking the runtime when a sibling merely turns out to be a
+        # plain generator costs one unused object on the link line.
+        if ('fire_async_runtime.h' in c_code
+                or 'fire_async_runtime.h' in cpp_code
+                or sibling_cpp_objs):
+            async_rt_src = os.path.join(runtime_dir, 'fire_async_runtime.cpp')
+            async_rt_o = f"{basename}_async_runtime.o"
+            art_cmd = ([_GXX_BIN] + cg_flags +
+                       ["-std=c++20", "-I", runtime_dir, "-c", "-o", async_rt_o, async_rt_src])
+            result = subprocess.run(art_cmd, capture_output=True, text=True)
+            if result.returncode != 0:
+                print(f"Async runtime compilation failed: {result.stderr}", file=sys.stderr)
+                return False
+            extra_objs.append(async_rt_o)
+            cxx_link = True
 
         # The 4th coroutine-code source (see
         # _compile_imported_module's capture in gimple_gen_resolve.py):

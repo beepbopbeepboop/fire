@@ -658,14 +658,18 @@ _SELFHOST_SIGS = {
     'WordFacts_restore_snapshot': ('void', ['WordFacts *', 'MojoDict *'], 'mojo_middle_valueinfo'),
     # Arity AND width must match fire.jit's definition or the closure
     # gets "conflicting types for 'jit_compile_and_execute'".
-    # `auto_gpu` is the 6th parameter, and the self-host lowers a
-    # DEFAULTED parameter to int64_t, not int — measured: declaring it
-    # `int` gave "have '_Bool(char *, char *, int64_t, int64_t,
-    # int64_t, int64_t)'" against the declaration's `int`. The return is
-    # `_Bool`, not the int64_t this table used to claim.
+    # `auto_gpu` is the 6th parameter and `gcc_extra_flags` the 7th
+    # (added when the extra-gcc-flags wiring threaded them through the
+    # JIT path; the table was not updated with it, which broke the
+    # self-host build with exactly this row's namesake error), and the
+    # self-host lowers a DEFAULTED parameter to int64_t, not int —
+    # measured: declaring `auto_gpu` `int` gave "have '_Bool(char *,
+    # char *, int64_t, int64_t, int64_t, int64_t)'" against the
+    # declaration's `int`. The return is `_Bool`, not the int64_t this
+    # table used to claim.
     'jit_compile_and_execute': (
         '_Bool', ['char *', 'char *', 'int64_t', 'int64_t', 'int64_t',
-                  'int64_t'], None),
+                  'int64_t', 'int64_t'], None),
 }
 
 # Name set only. The lazy auto-stub path (`_lower_named_call`'s
