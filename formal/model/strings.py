@@ -4096,9 +4096,26 @@ def template_member_refusal(expr) -> str:
     reserve for) that has no lowering yet. Reading the struct as though
     a field were a frame slot would answer with the array POINTER or the
     count word dressed as the field, so it is refused by name instead.
+
+    `expr` is the whole read the emitters refused: usually a MemberExpr
+    (`t.interpolations`, `t.interpolations[0].conversion`), but a bare
+    element (`t.interpolations[0]`, refused in `_emit_template_field` with
+    no member read after the subscript) arrives as a SubscriptExpr, which
+    has no `.member` — asking for it crashed the refusal itself with an
+    AttributeError instead of speaking. The field named is then the
+    subscript's own member node's, so the sentence names the whole read
+    and the field it reads (`t.interpolations[0]` ... `interpolations`)
+    whichever shape the caller passes, from the one shared text both
+    emitters use.
     """
+    field = getattr(expr, "member", None)
+    if field is None and isinstance(expr, F.SubscriptExpr) \
+            and isinstance(expr.obj, F.MemberExpr):
+        field = expr.obj.member
+    if field is None:
+        field = "?"
     return (
-        f"{spelled(expr)} reads the field `{expr.member}` of a Template "
+        f"{spelled(expr)} reads the field `{field}` of a Template "
         f"value (a PEP 750 t-string), and this path builds the Template "
         f"but has no lowering for its fields yet: the runtime struct "
         f"holds heap arrays (`strings`, `interpolations`) and a count, "
