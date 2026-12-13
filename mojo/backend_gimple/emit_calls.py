@@ -15389,6 +15389,23 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
             _bd2 = _pb_db2[_as_str(fname)]
         for _bn2 in _bd2:
             _boxed_names.add(_bn2)
+    # The C-slot index of the callee's `**kwargs` slot, when it has one
+    # (`_callee_slot_layout` strips the `**`, so its names cannot say this).
+    # That slot is filled with the forwarded `**` dict ITSELF below, not by
+    # looking the parameter's name up IN that dict: `describe(**extra)` as a
+    # bare statement read `extra["kwargs"]`, missed, and passed NULL, so the
+    # callee saw an empty kwargs (funcs/26 line 15 compiled to `0`, CPython
+    # `2`). Only a root free-function definition carries the `**` spelling;
+    # a hint-named method callee keeps the by-name lookup it had.
+    _kw_slot_pos: int = -1
+    _fd_kw = _root_function_def(gen, fname_raw)
+    if _fd_kw is not None:
+        _ci_kw: int = 0
+        for _pk in (getattr(_fd_kw, 'params', None) or []):
+            _pnk = _as_str(_pk[0] if isinstance(_pk, (tuple, list)) else _pk)
+            if _pnk.startswith('**'):
+                _kw_slot_pos = _ci_kw
+            _ci_kw += 1
     # Surplus positionals against a DEFINED fixed-arity callee (the layout
     # names its slots and it has no `*args` slot for the surplus to pack
     # into): CPython's TypeError, and a runtime fact because the packed
@@ -15485,7 +15502,7 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
         if _has_dflt == 0 and not _has_kwp and not gimple_ctypes.TypeLattice.is_dict(_ptype):
             gen._emit_call('void', '', 'mojo_raise_type_error',
                            [('char *', gen._intern_string(gimple_ctypes._c_escape(_miss_msg)))])
-        if _has_kwp and _kwnames and _pos < len(_kwnames):
+        if _has_kwp and _kwnames and _pos < len(_kwnames) and _pos != _kw_slot_pos:
             # `describe(text, *args, **kwargs)`: the parameter's keyword may
             # come from the FORWARDED dict, which no compile-time binding can
             # see. Ask the dict at run time, and fall back to the default when
@@ -15511,6 +15528,12 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
                 gen._emit_call('void', '', 'mojo_raise_type_error',
                                [('char *', gen._intern_string(gimple_ctypes._c_escape(_miss_msg)))])
         _dt, _dval = gen._default_expr_to_pair(_dv)
+        if _pos == _kw_slot_pos and _has_kwp:
+            # The `**kwargs` slot IS the forwarded dict (copied, as the
+            # expression path's `_pack_kwargs_dict` copy does): a copy, so a
+            # callee mutating its kwargs cannot mutate the caller's dict.
+            _dval = gen._rt_call('MojoDict *', 'mojo_dict_copy',
+                                 [_as_str(_kwp[1])])
         if gimple_ctypes.TypeLattice.is_cstr(_ptype):
             if not gimple_ctypes.TypeLattice.is_cstr(_dt):
                 # No string default: NULL (real Python would have raised
@@ -15528,7 +15551,7 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
                          (f"({_ptype}){_dval}"
                           if not gimple_ctypes.TypeLattice.is_word(_ptype)
                           else f"(int64_t){_dval}"))
-        if _has_kwp and _kwnames and _pos < len(_kwnames):
+        if _has_kwp and _kwnames and _pos < len(_kwnames) and _pos != _kw_slot_pos:
             gen._goto(_bb_done2)
             gen._emit_label(_bb_done2)
         gen._goto(f"{_bb_merge}")
