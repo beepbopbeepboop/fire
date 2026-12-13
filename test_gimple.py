@@ -542,6 +542,60 @@ def main() raises:
         _PASS += 1
 
 
+def test_prelude_sort_scalar_float_reorders():
+    """`sort` on `List[Scalar[DType.float32]]` (and float64) REORDERS.
+
+    The comparator `cmp_fn` is a function VALUE: its call travelled the
+    int64_t word ABI (`mojo_fnptr_call_2` with each float argument cast
+    `(int64_t)` — truncated to its integer part in a GP register) while
+    the callee `__cmp_fn(float, float)` reads FP registers, so every
+    comparison answered from garbage and the sort scrambled instead of
+    ordering. Homogeneous float/double argument lists now take the
+    typed `mojo_fnptr_call_fN`/`_DN` twins, which call with the real
+    signature. Link mode, CPython-identical stdout."""
+    global _PASS, _FAIL
+    cases = [
+        ("""\
+def main() raises:
+    var p = List(length=3, fill=Scalar[DType.float32](2.5))
+    p[0] = Scalar[DType.float32](3.5)
+    p[1] = Scalar[DType.float32](1.5)
+    p[2] = Scalar[DType.float32](2.5)
+    sort(p)
+    print(p[0], p[1], p[2])
+""", '1.5 2.5 3.5\n'),
+        ("""\
+def main() raises:
+    var p = List(length=3, fill=Scalar[DType.float32](0.5))
+    p[0] = Scalar[DType.float32](-1.5)
+    p[1] = Scalar[DType.float32](2.5)
+    p[2] = Scalar[DType.float32](-3.5)
+    sort(p)
+    print(p[0], p[1], p[2])
+""", '-3.5 -1.5 2.5\n'),
+        ("""\
+def main() raises:
+    var p = List(length=3, fill=Scalar[DType.float64](2.5))
+    p[0] = Scalar[DType.float64](3.5)
+    p[1] = Scalar[DType.float64](1.5)
+    p[2] = Scalar[DType.float64](2.5)
+    sort(p)
+    print(p[0], p[1], p[2])
+""", '1.5 2.5 3.5\n'),
+    ]
+    problems = []
+    for src, want in cases:
+        got, _c, err = program_stdout_linked(src)
+        if got != want:
+            problems.append(f'stdout {got!r} != {want!r} ({err or ""})')
+    if problems:
+        print("FAIL  prelude_sort_scalar_float_reorders: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print("PASS  prelude_sort_scalar_float_reorders")
+        _PASS += 1
+
+
 def test_span_param_binds_from_a_proven_bracketed_element_span():
     """`Span[T, origin]` infers `T` from a proven `Span[Scalar[DType.int8],
     MutOrigin]` argument: the proven element is itself bracketed, so the
@@ -18449,6 +18503,8 @@ main()
                   'prelude_sort_scalar_fill_runs_the_real_sort')
     _run_isolated(test_prelude_sort_scalar_fill_reorders,
                   'prelude_sort_scalar_fill_reorders')
+    _run_isolated(test_prelude_sort_scalar_float_reorders,
+                  'prelude_sort_scalar_float_reorders')
     _run_isolated(test_span_param_binds_from_a_proven_bracketed_element_span,
                   'span_param_binds_from_a_proven_bracketed_element_span')
     _run_isolated(test_disproved_struct_method_is_not_in_the_instance,

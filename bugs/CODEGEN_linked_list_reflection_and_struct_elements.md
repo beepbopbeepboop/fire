@@ -37,8 +37,8 @@ failures, Counter pin still PASS).
 correct values but print `check_bounds: unavailable in compiled mode`
 (glued, no newline) to stdout -- `_get_node_ptr` calls the generic
 `@inline` `check_bounds[...]`, which is not elaborated into the instance
-TU (the `links_out` collection gap of
-`CODEGEN_prelude_sort_is_not_resolved`); the stub is a weak
+TU (the elaborated-instance `links_out` collection gap that
+stopped the prelude `sort(p)` chain linking); the stub is a weak
 `mojo_unavailable_callable`. Empty-list `maybe_pop()` prints the erased
 Optional word `0` where real Mojo prints `None` (Optional-of-scalar
 erasure drops `has_value`; pre-existing semantics, pinned as-is).

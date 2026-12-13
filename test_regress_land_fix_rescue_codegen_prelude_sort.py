@@ -37,14 +37,18 @@ superseded) and a measured next step. Assessed against current master:
 Decision: LAND the doc as written (plus today's re-verification entry),
 delete the LAND doc per its own instruction, and leave the original bug
 open under its own doc. This pin holds that decision's end-state facts, so
-a red means the landing was wrong in a way worth re-deciding:
+a red means the landing was wrong in a way worth re-deciding. The bug was
+later FIXED (Scalar-fill proof, disproved-method drop, packed sub-word
+conversion, float funcptr twins) and its doc deleted with the fix, so
+item 2 now pins the fixed end-state instead:
 
 1. the LAND doc stays deleted — its existence means "the decision is
    pending"; this test FAILED while it was in the tree and passes from
    the landing commit;
-2. the original bug doc is present and still records the two measured
-   blockers (the `Scalar[X]` fill proof in `_list_ctor_fill_type`, and the
-   `_conforms_to` link failure from `Span.fill`'s `where` clause);
+2. the original bug doc is DELETED — its presence means the prelude-sort
+   defect (Scalar[X] fill proof in `_list_ctor_fill_type`, the
+   `_conforms_to` link failure from `Span.fill`'s `where` clause, and the
+   int8/float32 reorder chain) reopened or the fix was reverted;
 3. `sort` stays registered as a prelude generic — the landed registration
    the doc's step (d) relies on.
 
@@ -65,11 +69,6 @@ _BUG_DOC = os.path.join(
     HERE, 'bugs', 'CODEGEN_prelude_sort_is_not_resolved' + '.md')
 
 
-def _read(path):
-    with open(path, encoding='utf-8') as f:
-        return f.read()
-
-
 def test_land_doc_is_deleted():
     doc = os.path.join(HERE, 'bugs', _LAND_STEM + '.md')
     assert not os.path.exists(doc), (
@@ -81,19 +80,13 @@ def test_land_doc_is_deleted():
 
 
 def test_original_bug_doc_is_present_with_its_blockers():
-    assert os.path.exists(_BUG_DOC), (
-        'the CODEGEN prelude-sort bug doc is missing — the landing commit '
-        '692ba36a4 carried it onto master and nothing since should have '
-        'deleted it while the bug is still open')
-    src = _read(_BUG_DOC)
-    assert '_list_ctor_fill_type' in src and 'Scalar[X]' in src, (
-        'the bug doc no longer records the Scalar-fill proof gap in '
-        '_list_ctor_fill_type — the measured reason the '
-        'List(length=, fill=Scalar[...](...)) shape still stubs')
-    assert '_conforms_to' in src and 'Span.fill' in src, (
-        'the bug doc no longer records the _conforms_to link failure from '
-        'Span.fill\'s where clause — the second measured blocker, which '
-        'is why the fill proof must not land alone')
+    assert not os.path.exists(_BUG_DOC), (
+        'the CODEGEN prelude-sort bug doc exists again — the defect it '
+        'recorded (the Scalar[X] fill proof gap in _list_ctor_fill_type '
+        'and the _conforms_to link failure from Span.fill\'s where '
+        'clause, with the int8/float32 reorder chain behind them) was '
+        'fixed and the doc deleted with the fix; a resurrected doc means '
+        'the fix regressed or the bug reopened')
 
 
 def test_sort_stays_a_registered_prelude_generic():

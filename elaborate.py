@@ -4433,7 +4433,7 @@ class Elaborator:
         resolves module names, and this method does not). They are registered
         on the isolated unit's generator so a `Span[Int, MutOrigin]` parameter
         can be materialized there instead of erased to the builtin `Span *`
-        (part 5 of CODEGEN_prelude_sort_is_not_resolved), and are folded into
+        (the prelude-`sort` instance-chain work), and are folded into
         the unit's CAS key with their source digests.
 
         `generic_paths` ({name: source path}) are the generic functions the
