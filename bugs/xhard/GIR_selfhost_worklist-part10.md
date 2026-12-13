@@ -172,3 +172,68 @@ Remains (integrator work, unchanged):
 3. On a green harness: delete this doc, drop `GIR_selfhost_worklist-part10` from the SPLIT line and
    the cwd-segfault line in `bugs/hard/GIR_selfhost_worklist.md`, drop its row in
    `bugs/hard/README.md`, and run `python3 tools/dangling_doc_refs.py --ratchet`.
+
+## PARKED (2026-12-13): cold-resume record
+
+Parked by owner directive 2026-12-13; accumulated work lands to master as-is and this task resumes
+later from this section. Resume state, complete:
+
+- **Where:** branch `work/a20cb-gir-selfhost-worklist-`, worktree
+  `/Users/mrs/net/chatgpt/claude/a20-a20cb-gir-selfhost-worklist-`, claim name
+  `a20cb-gir-selfhost-worklist-` (registered via `tools/control.py` by the parent for 24h; NOT
+  released or renewed by this worker — the landing/resume owner handles the claim).
+- **Committed:** `86bba5a6d` "GIR part10 remainder: drop last CWD compiler-source lookups"
+  (parent `a2e69e3f0`; tree clean at park time, so no separate checkpoint commit was needed).
+  This park commit moves this doc `bugs/hard/` → `bugs/xhard/` and appends this section only;
+  README/OPEN_WORK/citations/gates/suite-registry untouched by design (landing stack regenerates
+  the index).
+- **What landed in `86bba5a6d`:**
+  - `mojo/backend_gimple/emit_funcs.py`: `_selfhost_scan_gimplegen_extra_fields` no longer tries
+    the `'.'`/`'..'` CWD candidates (the duplicate part 1 missed); docstring corrected to the
+    `_src_dir` → `_SELFHOST_DIR` order. Static check: `emit_infra.py` already read only
+    `_SELFHOST_DIR` (correct since part 2), so no change there.
+  - `gimple_codegen.py`: `_sh_sibling` bare `os.path.isfile('fire_compiler.py')` CWD fallback
+    deleted; the entry decision is extracted as `_selfhost_entry_src_dir(filename)` — allowlisted
+    basename AND (entry's own dir is `_SELFHOST_DIR`, where a bare filename's `abspath('')` is the
+    CWD, so bare-from-repo-root still qualifies — OR entry's own dir holds a `fire_compiler.py`
+    sibling, preserving pathed, fresh-checkout, and stage2 `'../fire.py'` shapes). Call site and
+    stale comments updated; `_run_pipeline` registers iff the helper returns a directory.
+  - `test_gir_selfhost_worklist_part10_part3.py` (new pin, 8 checks) and this doc's 2026-12-13
+    Status above.
+- **Measured evidence (all this round, pre-park; nothing re-run for the park itself):**
+  - part3 pin: FAIL before (scan decoy field `_part10_decoy_field` leaked via BOTH `'.'` and
+    `'..'`), PASS 8/8 after; part1, part2, part2-bake tests PASS in the same final bundle.
+  - Byte-identical vs pre-fix worktree at `a2e69e3f0`: user-program `--dump-full` `.ci`
+    (101,804 bytes) and bare-`fire_compiler.py` entry compile (546,132 chars, GimpleGen
+    registered both sides) — `cmp` clean both.
+  - `tools/suite.py stdlib`: `stdlib-dylib` DISABLED under its doc (not run); `stdlib-syntax`
+    RESOURCE-capped at the 4 GB ceiling on first run (500/610 files, 0 failed), then PASS exit 0
+    with `MEMLIMIT_GB=8` at 2.6 GB peak (⇒ 0 unexpected failures). `tools/suite.py modcache`:
+    PASS exit 0, peak 1.1 GB.
+- **Blocking item — binary acceptance, still open:**
+  - The self-host build on this branch's base (`a2e69e3f0`) fails in gcc:
+    `conflicting types for 'jit_compile_and_execute'` (6-param declarations vs 7-param
+    definition in `fire.py`). Proven pre-existing: the pre-fix baseline `--dump-full fire.py`
+    generated a `fire.ci` with the identical conflict (evidence in the 2026-12-13 Status above).
+    The matching mine-tree whole-closure dump never completed (shell daemon killed; orphaned
+    memslot child terminated by exact pid) — labelled unverified, baseline dump is the evidence.
+  - The parking directive notes sibling lanes carry identical fixes and that master `fd911352f`
+    ("Self-host: jit_compile_and_execute sig gains gcc_extra_flags param; memo keeps list
+    identity" — subject inspected via `git log` at park time, present on master/integ) addresses
+    the signature. In this repo's history, `git log --all -S _selfhost_entry_src_dir` shows only
+    `86bba5a6d` introducing that helper (checked at park time); do not assume the sibling fixes
+    are in this branch — diff against master at resume.
+  - Exact integrator next steps (unchanged from Status above): on a tree whose self-host build is
+    green, build with `SELFHOST_PROBE_DEBUG=1` via
+    `python3 tools/memslot.py --gb 30 --minutes 45 --label a20cb-gir-selfhost-worklist- -- env
+    SELFHOST_PROBE_DEBUG=1 python3 tools/selfhost_probe.py build <DIR>`; run
+    `SELFHOST_OUT=<DIR> python3 tools/memcap.py --limit-gb 8 -- python3
+    test_gir_selfhost_worklist_part10.py` (ten runs from the program's own directory, MOJO_HOME
+    stripped by the test); run the step-3 trigger split (empty dir / `gimple_codegen.py` decoy /
+    `<module>.py` decoy) and an lldb backtrace (ASLR on, per `tools/selfhost_probe.py`) if anything
+    still crashes. On a green harness: delete this doc, drop `GIR_selfhost_worklist-part10` from
+    the SPLIT line and the cwd-segfault line in `bugs/hard/GIR_selfhost_worklist.md`, drop its row
+    in `bugs/hard/README.md`, run `python3 tools/dangling_doc_refs.py --ratchet`.
+- **Blockers:** none for the landed code. The only open scope is the binary-level acceptance
+  above, gated on a green self-host build on the resume base. Nothing in this park round was
+  re-verified; all measurements are the pre-park ones recorded above.
