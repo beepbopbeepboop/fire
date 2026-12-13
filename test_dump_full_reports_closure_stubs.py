@@ -31,7 +31,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, 'fire.py')
 sys.path.insert(0, HERE)
 from fire import closure_has_stub_definition  # noqa: E402
-from exec_budget import COMPILE_TIMEOUT_S  # noqa: E402
 PHASE = 'unavailable in compiled mode'
 
 # `locals()` is one of the builtins the GIMPLE path cannot lower at all, so a
@@ -68,7 +67,7 @@ def _dump(root: str, src: str):
         f.write(src)
     r = subprocess.run(
         [sys.executable, FIRE, '--dump-full', path],
-        cwd=td, capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
+        cwd=td, capture_output=True, text=True, timeout=120)
     out = (r.stdout or '') + (r.stderr or '')
     ci = os.path.join(td, 'prog.ci')
     with open(ci) as f:

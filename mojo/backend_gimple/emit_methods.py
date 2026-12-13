@@ -3757,7 +3757,6 @@ def _lmc_generator_method(gen, node: gimple_ctypes.CallExpr, _gm_api, _recv_ot_r
     """A call to a compiled generator METHOD: build the generator and record its API.
 
     One arm of `_lower_method_call`, which tests the condition and calls this."""
-    arg_pairs = [gen.lower_expr(a) for a in node.args]
     # A compiled @staticmethod GENERATOR has NO receiver slot: its start
     # signature's slot 0 is the method's first REAL parameter, so
     # prepending the class-ref here (which every other receiver-carrying
@@ -3772,8 +3771,14 @@ def _lmc_generator_method(gen, node: gimple_ctypes.CallExpr, _gm_api, _recv_ot_r
         raise gimple_exprtypes._UnsupportedGeneratorShape(
             f"generator method {method!r} has no recorded `receiver` in "
             "its api entry, so its call arity cannot be determined")
+    # The receiver pair (empty for a staticmethod) is computed FIRST, so a
+    # `**dict` spread can be bound by name below BEFORE any argument is
+    # lowered: the binder lowers each argument itself, exactly once, and
+    # lowering the spread operand here as a positional pair would put the
+    # dict into the `*args` pack (and leave the `**kw` slot null).
+    _gm_recv_pairs: list = []
     if _gm_rcv == '':
-        all_args = list(arg_pairs)
+        pass
     # A compiled @classmethod GENERATOR's start function declares its
     # receiver slot as an opaque, never-read int64_t `cls` placeholder
     # (see gimple_cpp_async.py's param_ctypes cls handling — the unit
@@ -3798,9 +3803,68 @@ def _lmc_generator_method(gen, node: gimple_ctypes.CallExpr, _gm_api, _recv_ot_r
     elif (gimple_ctypes.TypeLattice.is_int_word(_recv_ot_raw)
           and _gm_api.get('params')
           and gimple_ctypes.TypeLattice.is_word(_gm_api['params'][0])):
-        all_args = [('int64_t', _recv_ov_raw)] + arg_pairs
+        _gm_recv_pairs = [('int64_t', _recv_ov_raw)]
     else:
-        all_args = [(ot, ov)] + arg_pairs
+        _gm_recv_pairs = [(ot, ov)]
+    # A call-site `**dict` spread is not a positional argument: bind it by
+    # parameter NAME with the by-name binder, exactly as the free-function
+    # generator-start path does (`_emit_generator_start_call`). This arm
+    # used to lower every argument positionally, so the spread dict rode
+    # into the `*args` pack and the `**kw` slot was left null (`g.gen(2,
+    # 3, **{"a": 1})` on a star-slotted generator method). The binder's
+    # slots EXCLUDE the receiver (prepended below, as for any direct
+    # call), so the api's star/kwargs slot indices — recorded in start-
+    # signature order, receiver first — shift by one when a receiver pair
+    # is present, and the star spellings are stripped from the names (one
+    # name per NAMED slot). A decline falls through to the positional
+    # path unchanged; the binder decides before lowering anything.
+    if ggc._call_has_double_star_spread(node):
+        _gm_exp_b = list(gen.func_param_types.get(f"{_gm_api['base']}_start", []))
+        _gm_kw_b = _gm_api.get('kwargs_slot')
+        _gm_kw_b = -1 if _gm_kw_b is None else _gm_kw_b
+        _gm_star_b = _gm_api.get('star_slot')
+        _gm_star_b = -1 if _gm_star_b is None else _gm_star_b
+        # One name per NAMED slot, receiver first: exclude the star slots
+        # by INDEX as well as by '*' spelling — a C++-path method api
+        # records bare names (`['self', 'n', 'xs', 'kw']`), which the
+        # spelling test alone would bind as ordinary parameters. The
+        # index exclusion applies only to a slot-aligned name list.
+        _gm_pnames_b = list(_gm_api.get('param_names') or [])
+        _gm_aligned_b = len(_gm_pnames_b) == len(_gm_exp_b)
+        _gm_bind_names = []
+        for _gb_i in range(len(_gm_pnames_b)):
+            _gb_pn = _gmm_as_str(_gm_pnames_b[_gb_i])
+            if _gb_pn.startswith('*'):
+                continue
+            if _gm_aligned_b and _gm_star_b >= 0 and _gb_i == _gm_star_b:
+                continue
+            if _gm_aligned_b and _gm_kw_b >= 0 and _gb_i == _gm_kw_b:
+                continue
+            _gm_bind_names.append(_gb_pn)
+        if _gm_recv_pairs:
+            _gm_exp_b = _gm_exp_b[1:]
+            _gm_bind_names = _gm_bind_names[1:]
+            if _gm_kw_b >= 0:
+                _gm_kw_b -= 1
+            if _gm_star_b >= 0:
+                _gm_star_b -= 1
+        _gm_dflts_b = (gen._func_param_defaults.get(f"{_gm_api['base']}_start")
+                       or _gm_api.get('defaults') or [])
+        _gm_spread_pairs = ggc._try_lower_call_with_dict_spreads(
+            gen, node, f"{_gm_api['base']}_start", method,
+            _gm_exp_b, _gm_dflts_b, _gm_bind_names,
+            kwslot=_gm_kw_b, for_generator_start=True, star_slot=_gm_star_b)
+        if _gm_spread_pairs is not None:
+            # The binder owns the pack and the dict slots; the positional
+            # packing below must NOT run again (it would fold them into a
+            # new list and leave the start call short).
+            all_args = _gm_recv_pairs + _gm_spread_pairs
+            t = gen._call_expr('MojoGenerator *', f"{_gm_api['base']}_start", all_args)
+            gen._generator_var_api[t] = _gm_api
+            gen._generator_value_owned[t] = True
+            return 'MojoGenerator *', t
+    arg_pairs = [gen.lower_expr(a) for a in node.args]
+    all_args = _gm_recv_pairs + arg_pairs
     # Pad missing trailing params with keyword args / real
     # defaults — see the identical free-function generator-call
     # padding in _lower_call's `fname_raw in self._generator_api`
@@ -3816,14 +3880,19 @@ def _lmc_generator_method(gen, node: gimple_ctypes.CallExpr, _gm_api, _recv_ot_r
     # ggc._emit_generator_start_call, which this mirrors.
     _gm_star = gen._generator_star_slot(_gm_api, node)
     _gm_nfixed = _gm_star if _gm_star is not None else len(_gm_expected)
+    # The call's keyword arguments are lowered ONCE here, into a name-keyed
+    # dict the pre-pack padding and the post-pack `**kw` fill both consume
+    # from (see the free-function twin in `_emit_generator_start_call`).
+    # Explicit loop, NOT `{kn: gen.lower_expr(ke) for kn, ke in
+    # _gm_kwargs}` — the comprehension's tuple-unpacked key `kn`
+    # erases to int64_t (the pointer-decimal key trap) and the
+    # comprehension itself is the documented self-host hazard.
+    _gm_kwarg_dict = {}
+    for _gm_kn, _gm_ke in _gm_kwargs:
+        _gm_kwarg_dict[_gmm_as_str(_gm_kn)] = gen.lower_expr(_gm_ke)
+    _gm_padded = False
     if _gm_expected and len(all_args) < _gm_nfixed:
-        # Explicit loop, NOT `{kn: gen.lower_expr(ke) for kn, ke in
-        # _gm_kwargs}` — the comprehension's tuple-unpacked key `kn`
-        # erases to int64_t (the pointer-decimal key trap) and the
-        # comprehension itself is the documented self-host hazard.
-        _gm_kwarg_dict = {}
-        for _gm_kn, _gm_ke in _gm_kwargs:
-            _gm_kwarg_dict[_gmm_as_str(_gm_kn)] = gen.lower_expr(_gm_ke)
+        _gm_padded = True
         _gm_kwarg_values = list(_gm_kwarg_dict.values())
         _gm_dflts = gen._func_param_defaults.get(f"{_gm_api['base']}_start", [])
         while len(all_args) < _gm_nfixed:
@@ -3832,6 +3901,7 @@ def _lmc_generator_method(gen, node: gimple_ctypes.CallExpr, _gm_api, _recv_ot_r
             # when there are none -- see ggc._emit_generator_start_call.
             if _gm_api.get('kwargs_slot') is not None and len(all_args) == _gm_api['kwargs_slot']:
                 all_args.append(('MojoDict *', ggc._pack_kwargs_dict(gen, _gm_kwarg_dict)))
+                _gm_kwarg_dict = {}
                 _gm_kwarg_values = []
                 continue
             if _gm_kwarg_values:
@@ -3853,11 +3923,44 @@ def _lmc_generator_method(gen, node: gimple_ctypes.CallExpr, _gm_api, _recv_ot_r
                 all_args.append(ggc._default_expr_to_pair(gen, _dv))
             else:
                 all_args.append(('int', '0'))
-    else:
-        for _, _ke in _gm_kwargs:
-            gen.lower_expr(_ke)
     if _gm_star is not None:
         all_args = gen._pack_generator_star_args(all_args, _gm_star)
+    # Post-pack fill, mirroring `_emit_generator_start_call`: slots
+    # between the pack and the `**kw` dict slot (keyword-only params
+    # after `*args`), then the dict slot itself (an empty dict when no
+    # keyword remains). Without it a star-slotted generator method
+    # called without a spread was one argument short at the start call.
+    # When the pre-pack padding ran, it consumed keyword values by
+    # position, so the dict entries no longer name their unconsumed
+    # remainder reliably: filled slots then take defaults only and the
+    # dict is empty, rather than binding a value twice.
+    _gm_kwslot_post = _gm_api.get('kwargs_slot')
+    if _gm_expected and _gm_kwslot_post is not None and len(all_args) <= _gm_kwslot_post:
+        _gm_pnames_post = list(_gm_api.get('param_names') or [])
+        _gm_dflts_post = list(gen._func_param_defaults.get(f"{_gm_api['base']}_start", []) or [])
+        if not _gm_dflts_post:
+            _gm_dflts_post = list(_gm_api.get('defaults') or [])
+        _gm_dflt_by_name = {}
+        for _gd2 in _gm_dflts_post:
+            if isinstance(_gd2, tuple) and len(_gd2) == 2:
+                _gm_dflt_by_name[_gmm_as_str(_gd2[0])] = _gd2[1]
+        while len(all_args) < _gm_kwslot_post:
+            _pos = len(all_args)
+            _pname2 = (_gmm_as_str(_gm_pnames_post[_pos])
+                       if _pos < len(_gm_pnames_post) else '')
+            if not _gm_padded and len(_pname2) > 0 and _pname2 in _gm_kwarg_dict:
+                all_args.append(_gm_kwarg_dict.pop(_pname2))
+                continue
+            _dv2 = _gm_dflt_by_name.get(_pname2) if len(_pname2) > 0 else None
+            if _dv2 is not None:
+                all_args.append(ggc._default_expr_to_pair(gen, _dv2))
+            else:
+                all_args.append(('int', '0'))
+        if len(all_args) == _gm_kwslot_post:
+            if _gm_padded:
+                all_args.append(('MojoDict *', ggc._pack_kwargs_dict(gen, {})))
+            else:
+                all_args.append(('MojoDict *', ggc._pack_kwargs_dict(gen, _gm_kwarg_dict)))
     t = gen._call_expr('MojoGenerator *', f"{_gm_api['base']}_start", all_args)
     gen._generator_var_api[t] = _gm_api
     # Fresh construction: own the handle, so a direct consumer destroys it
@@ -11559,13 +11662,12 @@ def _lsmc_pad_defaults(gen, _is_cls_receiver: bool, _method_dflt_map: dict, _slo
     return None
 
 
-def _virt_dispatch_plan(gen, struct_name, method, overload_id) -> list[str]:
+def _virt_dispatch_plan(gen, struct_name, method, overload_id):
     """Virtual dispatch for a method call on a receiver whose DECLARED
-    struct type is a base class. Returns [cname, ctype] (a two-element `list[str]`: the helper's C name and
-    its return ctype)
+    struct type is a base class. Returns {'helper': cname, 'ret': ctype}
     for the tag-switch helper `_mojo_virt_<base_csym>` (defined in
     module_gen._emit_reflection_dispatch, prototyped right after
-    _emit_struct_method_prototypes), or an EMPTY list when dispatch is inapplicable
+    _emit_struct_method_prototypes), or None when dispatch is inapplicable
     or impossible, in which case the caller keeps the static binding.
 
     Why: CPython resolves `obj.method(...)` on the runtime object's class.
@@ -11596,23 +11698,23 @@ def _virt_dispatch_plan(gen, struct_name, method, overload_id) -> list[str]:
     method = _gmm_as_str(method)
     overload_id = _gmm_as_str(overload_id)
     if not struct_name:
-        return []
+        return None
     if struct_name not in (gen.struct_field_types or {}):
-        return []
+        return None
     base_csym = _gmm_as_str(_ggf._struct_method_csym(
         gen, struct_name, method, overload_id))
     if base_csym not in (gen.func_return_types or {}):
-        return []
+        return None
     base_ret = _gmm_as_str(gen.func_return_types[base_csym])
     base_p = (gen.func_param_types or {}).get(base_csym)
     if base_p is None:
         base_p = (gen.func_param_types or {}).get(
             struct_name + '_' + method + overload_id)
     if not base_p:
-        return []
+        return None
     self_ctype = _gmm_as_str(base_p[0])
     if not gimple_ctypes.TypeLattice.ends_in_star(self_ctype):
-        return []
+        return None
     # Transitive subclasses from `gen._struct_bases` (bare name -> base
     # names, module_gen): invert to child -> [parents], then DFS the
     # child edges from the receiver's declared type.
@@ -11697,7 +11799,7 @@ def _virt_dispatch_plan(gen, struct_name, method, overload_id) -> list[str]:
         cases.append((_c, _callee, _gmm_as_str(_p[0]),
                       _vk if _api is not None else None, _cpts))
     if not cases:
-        return []
+        return None
     helpers = getattr(gen, '_virt_dispatch_helpers', None)
     if helpers is None:
         helpers = {}
@@ -11719,7 +11821,7 @@ def _virt_dispatch_plan(gen, struct_name, method, overload_id) -> list[str]:
             'cases': cases,
             'default_callee': base_csym,
         }
-    return [helper, base_ret]
+    return {'helper': helper, 'ret': base_ret}
 
 
 def _free_fresh_args_of_static_method_call(gen, struct_name, method: str, node, arg_pairs) -> None:
@@ -12016,22 +12118,13 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
     # (`Cls.method(...)` — the receiver is the class marker, not an
     # instance) and `cls.method(...)` classmethod receivers keep the
     # static binding: there is no object tag to switch on.
-    # Typed `str` slots, not a dict-or-None: an untyped `None` is the word 0
-    # in the self-hosted compiler and `is not None` on it is TRUE, which sent
-    # every virtual call through `_vdp['helper']` (TypeError: object is not
-    # subscriptable) once the plan's return type was inferred as a word.
-    _vdp_helper: str = ''
-    _vdp_ret: str = ''
+    _vdp = None
     if (virtual and not is_class_ref
             and not (isinstance(func.obj, gimple_ctypes.IdentExpr)
                      and _gmm_as_str(func.obj.name) == 'cls')):
-        _vdp_plan: list[str] = _virt_dispatch_plan(gen, struct_name, method, _method_overload_suffix)
-        if len(_vdp_plan) == 2:
-            _vdp_helper = _vdp_plan[0]
-            _vdp_ret = _vdp_plan[1]
-    _vdp_on: bool = _vdp_helper != ''
-    if _vdp_on:
-        mangled = _vdp_helper
+        _vdp = _virt_dispatch_plan(gen, struct_name, method, _method_overload_suffix)
+    if _vdp is not None:
+        mangled = _vdp['helper']
     # Prefer the candidate's own precomputed return type (Pass 2b-bis) over
     # func_return_types[suffixed_key], which is only populated once THAT
     # overload's own body is emitted (Phase 2a, declaration order) — a call
@@ -12092,8 +12185,8 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
     # (the plan refused to build one on any ret-type disagreement), so the
     # heuristic lookups above — which key on the helper name and would miss
     # — must not stand: force the planned type.
-    if _vdp_on:
-        ret_type = _vdp_ret
+    if _vdp is not None:
+        ret_type = _vdp['ret']
     # Bind keyword args to the resolved overload's parameter positions,
     # and (when the overload has a `*args` pack, e.g. DeviceGraphBuilder.
     # add_function's *Ts-typed variadic overloads) box the pack-matched
@@ -12306,7 +12399,7 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
     # qualifies: a virtual-dispatch helper may run an override with a different
     # body, a `Cls.m(...)` / `cls.m(...)` call has no receiver argument to
     # offset from, and a generator method's frame outlives the call.
-    _free_static_args = (not _vdp_on and not is_class_ref and not _is_cls_receiver)
+    _free_static_args = (_vdp is None and not is_class_ref and not _is_cls_receiver)
     if gimple_ctypes.TypeLattice.is_void(ret_type):
         _void_res = gen._void_call(mangled, all_arg_pairs)
         if _free_static_args and (getattr(gen, '_method_returns_generator', None) or {}).get((struct_name, method)) is None:

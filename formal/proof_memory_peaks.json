@@ -3,12 +3,12 @@
     "error": null,
     "lean_version": "Lean (version 4.32.2, arm64-apple-darwin24.6.0, commit f3b06c705e6c85f5314019d5d3baab0fec5b580c, Release)",
     "mem_limit_mb": 8192,
-    "peak_rss_mb": 6246,
-    "ran_at": "2026-12-13T16:51:13+00:00",
+    "peak_rss_mb": 6451,
+    "ran_at": "2026-12-13T09:32:57+00:00",
     "returncode": 0,
     "stem": "bigbody_proof",
-    "text_sha256": "a09ba53a25105ea3ea53add92272f24bb40dbb11db5f7ad7cd1f3b109af0070f",
-    "wall_s": 3086.2
+    "text_sha256": "ec26bdc7d10d8755be9e2d3d91fe794081c44e045d598e3159f6b05d8dad982c",
+    "wall_s": 1012.61
   },
   "list_literal_index": {
     "error": "/Users/mrs/net/chatgpt/claude/work-10049/.tmp/measure-list_literal_index-d9dd759s/list_literal_index.lean:5102:4: error: (deterministic) timeout at `\u00abtactic execution\u00bb`, maximum number of heartbeats (20000000) has been reached",

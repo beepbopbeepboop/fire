@@ -257,6 +257,73 @@ FAMILY_PROGRAMS = {
         'print(g(1, 2, **{"sep": "+"}))\n'
         'print(g(1, **{}))\n'
     ),
+    # The zero-positional collapsed shape: the packer's spread split used
+    # to DECLINE it (`len(pairs) < n_fixed`), so the spread dict rode
+    # downstream as a positional and the missing required `a` took the
+    # null default (measured `0|0|3` where CPython raises). The short
+    # fixed slot is now filled from the spread (or its default), and a
+    # required slot the mapping lacks raises CPython's TypeError.
+    'collapsed_zero_positional_spread': (
+        'def f(a, *xs, b=5):\n'
+        '    return str(a) + "|" + str(len(xs)) + "|" + str(b)\n'
+        '\n'
+        'try:\n'
+        '    print(f(**{"b": 3}))\n'
+        'except TypeError:\n'
+        '    print("TypeError")\n'
+        'print(f(**{"a": 1, "b": 3}))\n'
+        'try:\n'
+        '    print(f(**{}))\n'
+        'except TypeError:\n'
+        '    print("TypeError")\n'
+        'print(f(9, **{"b": 3}))\n'
+    ),
+    # A defaulted fixed slot beside the spread: the spread's entry wins
+    # over the default, and an absent key takes the default.
+    'collapsed_zero_positional_default_spread': (
+        'def f(a=7, *xs, b=5):\n'
+        '    return str(a) + "|" + str(len(xs)) + "|" + str(b)\n'
+        '\n'
+        'print(f(**{"a": 1, "b": 3}))\n'
+        'print(f(**{"b": 3}))\n'
+    ),
+    # A REQUIRED trailing keyword-only slot fed by the spread: absent key
+    # is CPython's TypeError, not the typed zero the pop fell back to.
+    'collapsed_trailing_required_spread': (
+        'def f(a, *xs, b):\n'
+        '    return str(a) + "|" + str(len(xs)) + "|" + str(b)\n'
+        '\n'
+        'try:\n'
+        '    print(f(1, **{}))\n'
+        'except TypeError:\n'
+        '    print("TypeError")\n'
+        'print(f(1, 2, **{"b": 3}))\n'
+    ),
+    # A spread key naming no parameter of the collapsed callee (which has
+    # no `**kwargs` slot to absorb it) is CPython's TypeError, not a key
+    # silently dropped by the packer.
+    'collapsed_spread_unexpected_key': (
+        'def f(a, *xs, b=5):\n'
+        '    return str(a) + "|" + str(len(xs)) + "|" + str(b)\n'
+        '\n'
+        'try:\n'
+        '    print(f(1, 2, **{"zz": 3}))\n'
+        'except TypeError:\n'
+        '    print("TypeError")\n'
+        'print(f(1, 2, **{"b": 3}))\n'
+    ),
+    # The zero-positional collapsed shape as a BARE statement call (the
+    # statement-level twin packer call site).
+    'collapsed_zero_positional_spread_stmt': (
+        'def h(a, *xs, b=5):\n'
+        '    print(a, len(xs), b)\n'
+        '\n'
+        'try:\n'
+        '    h(**{"b": 3})\n'
+        'except TypeError:\n'
+        '    print("TypeError")\n'
+        'h(**{"a": 1, "b": 3})\n'
+    ),
     # A key repeated ACROSS two `**` spreads is CPython's TypeError ("got
     # multiple values for keyword argument 'b'"). The merge used to keep the
     # last value silently (`add3` printed 8 where CPython raises); the
@@ -288,6 +355,112 @@ FAMILY_PROGRAMS = {
         '\n'
         'def main():\n'
         '    for v in gen(2, 3, **{"a": 1}):\n'
+        '        print(v)\n'
+        '\n'
+        'main()\n'
+    ),
+    # A generator METHOD with BOTH a `*args` pack and a `**kw` dict,
+    # started with a spread: the method generator-start arm had its own
+    # positional packing and never called the binder, so the spread dict
+    # rode into the pack and the dict slot was left null. It now binds by
+    # name like the free-function generator start (receiver excluded,
+    # star/kwargs slots shifted for it).
+    'generator_method_star_and_kw_spread': (
+        'class G:\n'
+        '    def gen(self, n: Int, *xs: Int, **kw: Int) -> Int:\n'
+        '        yield n\n'
+        '        for x in xs:\n'
+        '            yield x\n'
+        '        yield len(kw)\n'
+        '\n'
+        'def main():\n'
+        '    g = G()\n'
+        '    for v in g.gen(2, 3, **{"a": 1}):\n'
+        '        print(v)\n'
+        '\n'
+        'main()\n'
+    ),
+    # A NESTED (inner) generator with both star slots, started with a
+    # spread. The inner generator compiles on the C++20-coroutine path,
+    # whose api registration carried NO star/kwargs slot keys and bare
+    # parameter names, so the binder treated `xs`/`kw` as ordinary
+    # required parameters ("missing 1 required positional argument:
+    # 'kw'") and the positional path cast the raw int into the pack
+    # slot (a segfault in the body). The registration now carries the
+    # slots and the binder excludes them by index.
+    'inner_generator_star_and_kw_spread': (
+        'def main():\n'
+        '    def gen(n: Int, *xs: Int, **kw: Int) -> Int:\n'
+        '        yield n\n'
+        '        for x in xs:\n'
+        '            yield x\n'
+        '        yield len(kw)\n'
+        '    for v in gen(2, 3, **{"a": 1}):\n'
+        '        print(v)\n'
+        '\n'
+        'main()\n'
+    ),
+    # The same nested generator started WITHOUT any keyword: the pack
+    # and the empty dict must both be built positionally (measured: the
+    # pack slot took the raw `3` cast to MojoList* and the body segfaulted
+    # in mojo_list_len; with the slots registered it still needed the
+    # post-pack dict fill below).
+    'inner_generator_no_kwarg': (
+        'def main():\n'
+        '    def gen(n: Int, *xs: Int, **kw: Int) -> Int:\n'
+        '        yield n\n'
+        '        for x in xs:\n'
+        '            yield x\n'
+        '        yield len(kw)\n'
+        '    for v in gen(2, 3):\n'
+        '        print(v)\n'
+        '\n'
+        'main()\n'
+    ),
+    # A free generator with both star slots started without keywords
+    # (spread-free): after packing `*xs` the `**kw` slot was never
+    # filled -- gcc "too few arguments to function '__mgco_gen_start';
+    # expected 3, have 2" (measured for free, method and nested alike).
+    'generator_star_kw_no_kwarg': (
+        'def gen(n: Int, *xs: Int, **kw: Int) -> Int:\n'
+        '    yield n\n'
+        '    for x in xs:\n'
+        '        yield x\n'
+        '    yield len(kw)\n'
+        '\n'
+        'def main():\n'
+        '    for v in gen(2, 3):\n'
+        '        print(v)\n'
+        '\n'
+        'main()\n'
+    ),
+    # The same free generator with an explicit keyword for the dict
+    # slot and no spread: the keyword must land in the dict.
+    'generator_star_kw_explicit_kw': (
+        'def gen(n: Int, *xs: Int, **kw: Int) -> Int:\n'
+        '    yield n\n'
+        '    for x in xs:\n'
+        '        yield x\n'
+        '    yield len(kw)\n'
+        '\n'
+        'def main():\n'
+        '    for v in gen(2, 3, a=1):\n'
+        '        print(v)\n'
+        '\n'
+        'main()\n'
+    ),
+    # A generator METHOD with both star slots started without keywords
+    # (the method twin of the post-pack dict fill).
+    'generator_method_no_kwarg': (
+        'class G:\n'
+        '    def gen(self, n: Int, *xs: Int, **kw: Int) -> Int:\n'
+        '        yield n\n'
+        '        for x in xs:\n'
+        '            yield x\n'
+        '        yield len(kw)\n'
+        '\n'
+        'def main():\n'
+        '    for v in G().gen(2, 3):\n'
         '        print(v)\n'
         '\n'
         'main()\n'

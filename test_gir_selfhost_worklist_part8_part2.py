@@ -16,7 +16,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_gimple_runner import compile_mojo_to_gimple_exe
-from exec_budget import run_captured  # noqa: E402
 
 G_DEF = '''
 def g(name, retries=3, *extra, verbose=False):
@@ -71,7 +70,7 @@ main()
 
 def run_case(src: str) -> tuple[int, str, str]:
     exe = compile_mojo_to_gimple_exe(src)
-    r = run_captured([exe],  text=True)
+    r = subprocess.run([exe], capture_output=True, text=True, timeout=30)
     return r.returncode, r.stdout, r.stderr
 
 
