@@ -104,6 +104,24 @@ def test_find_gxx():
     check("g++ --version succeeds", out.returncode == 0, detail=out.stderr)
 
 
+def test_fire_respects_toolchain_path(wd):
+    """Fire chooses both drivers at import time, so probe a fresh process."""
+    # Discovery only needs executable names. Neither stub is run.
+    drivers = [os.path.join(wd, name) for name in ('gcc-15', 'g++-15')]
+    for driver in drivers:
+        os.symlink(sys.executable, driver)
+    env = dict(os.environ, PATH=wd + os.pathsep + os.defpath)
+    code = ("import fire, os, shutil\n"
+            "print(os.environ['PATH'])\n"
+            "print(shutil.which(fire._GCC_BIN))\n"
+            "print(shutil.which(fire._GXX_BIN))\n")
+    probe = run_captured([sys.executable, '-c', code], cwd=HERE, env=env)
+    expected = [env['PATH'], *drivers]
+    check("fire preserves PATH and selects both compilers from it",
+          probe.returncode == 0 and probe.stdout.splitlines() == expected,
+          detail=probe.stderr or f"expected {expected!r}, got {probe.stdout!r}")
+
+
 def test_mixed_compile_link_run(wd):
     cpp_file = os.path.join(wd, 'poc.cpp')
     c_file = os.path.join(wd, 'main.c')
@@ -195,6 +213,7 @@ def main():
     try:
         test_every_run_is_cpu_bounded()
         test_find_gxx()
+        test_fire_respects_toolchain_path(wd)
         test_mixed_compile_link_run(wd)
         test_link_executable_default_still_gcc()
         test_dylink_driver_override()

@@ -552,6 +552,7 @@ MEASURED_PEAK_GB = {
     'llm-reference':       (0.07, 'measured'),   # 31 cases of pure CPython
     'formal-dataclasses':  (0.10, 'measured'),
     'formal-namedtuple':   (0.10, 'measured'),
+    'mixed-cpp-link':      (0.06, 'measured'),   # Linux x86_64, procrun.tree_rss at 10 ms
     # Five that were registered and in NO BUCKET, so nothing ran them; each was
     # measured once, alone, the same way, before being given a class and a
     # bucket. The two at 0.01 are under what a 0.5 s poll resolves across a
@@ -2258,6 +2259,8 @@ test('gimple-lint', [PY, 'test_gimple_lint.py'], cache=True, mem='tiny',
          'ast_rewriter.py', 'fire.py', 'hello.mojo', 'class_jit.mojo',
          'test_struct.mojo', 'array_ops_jit.mojo'],
      desc='typed-IR check of emitted GIMPLE: call arguments, copies, returns (ratchet)')
+test('mixed-cpp-link', [PY, 'test_mixed_cpp_link.py'], mem='tiny',
+     desc='resolve compilers on PATH and link a GIMPLE C object with C++20')
 # The tool prints the name it was INVOKED as (fire / mojoc / stage2/mojo), not a
 # hard-coded one. Registered by the integrator: the test landed with help-rename
 # but in no bucket, which turned `suite-self-test`'s estate check red.
@@ -5861,6 +5864,7 @@ BUCKETS = {
               # a property of the machine, not a defect — so the bucket does
               # not become a claim that every machine has one.
               'metalgpu',
+              'mixed-cpp-link',
               # …and the four that were REGISTERED and in no bucket at all, so
               # the estate check counted them as covered while no run executed
               # them. Measured green one at a time before being named here

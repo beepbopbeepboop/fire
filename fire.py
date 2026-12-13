@@ -23,9 +23,6 @@ import shutil
 import platform
 import threading
 
-# Set PATH to ensure tools like python3-config and gcc-15 can be found
-os.environ['PATH'] = '/opt/homebrew/bin:/Users/mrs/bin:/opt/local/bin:/opt/local/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/X11/bin:/Library/Apple/usr/bin'
-
 # Platform detection for cross-platform build support
 _IS_DARWIN = platform.system() == 'Darwin'
 from build_config import (find_gcc, find_gxx, optional_unit_cc,

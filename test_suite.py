@@ -5462,8 +5462,6 @@ UNREGISTERED = {
     'test_dual_cpp_elaboration.py': "REAL behavioural tests for monomorphize.py's "
         'dual C/C++ output. A silent-wrong-answer shape: a C++ TU emitted where '
         'C was meant links and computes something else.',
-    'test_mixed_cpp_link.py': 'Toolchain plumbing: a mixed -fgimple C and C++20 '
-        'build, link and run. The proof that the dual output actually links.',
     'test_import_integration.py': 'Compiling Mojo with imports and linking '
         'against helper modules, which is the path every multi-file program '
         'takes.',
