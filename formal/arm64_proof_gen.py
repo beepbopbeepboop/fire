@@ -396,6 +396,27 @@ def _range_args_of(for_stmt) -> list:
     return rargs
 
 
+def _effect_only_range_loop(st) -> bool:
+    """True when `st` is a for-range loop whose body changes no model state.
+
+    Bounds are Int/Var only (no side-effecting bound expression to skip
+    past), and every body statement is an ExprStmt or Pass — the forms
+    both folds already skip whole, since a call statement's value never
+    reaches the result.  Such a loop's model term is its continuation:
+    the accumulator pattern (`_range_loop_pattern`) remains the only
+    other stated for shape, and anything else keeps the generic
+    loop-contract refusal by name."""
+    try:
+        rargs = _range_args_of(st)
+    except Exception:
+        return False
+    if not rargs or len(rargs) > 2:
+        return False
+    if not all(isinstance(a, (Int, Var)) for a in rargs):
+        return False
+    return all(isinstance(b, (ExprStmt, Pass)) for b in (st.body or []))
+
+
 def _bind_one(env: dict, st, param: str, render, vtypes: dict = None,
               call_types: dict = None, scope=None, wrap=None) -> dict:
     """`env` extended by ONE binding statement; `env` itself for anything else.
@@ -3001,6 +3022,11 @@ def _stmts_go(stmts, param: str, env: dict, fname: str, loop_counter: list,
         env = _bind_one(env, st, param, _expr_go, vtypes, call_types, scope)
         return _stmts_go(rest, param, env, fname, loop_counter, helpers,
                          vtypes, call_types, scope)
+    if isinstance(st, ForStmt) and _effect_only_range_loop(st):
+        # Effect-only range loop: the body changes no state the fold
+        # carries, so the loop's model term is its continuation.
+        return _stmts_go(rest, param, env, fname, loop_counter, helpers,
+                         vtypes, call_types, scope)
     if isinstance(st, (ForStmt, Break, Continue)):
         raise NotImplementedError(
             f"model: {type(st).__name__} needs the generic loop contract")
@@ -3547,6 +3573,11 @@ def _stmts_go_t(stmts, param: str, env: dict, fname: str, vtypes: dict,
     if isinstance(st, WhileStmt):
         raise NotImplementedError(
             "typed model: while loops not yet supported")
+    if isinstance(st, ForStmt) and _effect_only_range_loop(st):
+        # The typed twin of `_stmts_go`'s effect-only range arm: the
+        # loop's term is its continuation, scope threaded.
+        return _stmts_go_t(rest, param, env, fname, vtypes, call_types,
+                           loop_counter, helpers, scope)
     if isinstance(st, TryStmt):
         return _stmts_go_t(_try_flatten(st) + rest, param, env, fname, vtypes,
                            call_types, loop_counter, helpers, scope)
@@ -12865,10 +12896,46 @@ def _two_path_call_terminals(code: bytes, base: int, func_entry: int,
     selects it (`False` = fall = the source condition holds, `True` = taken =
     its negation).
     """
-    if len(calls) != 2:
-        return None
     cond = set(info.get("cond_branches") or ())
     if not cond:
+        return None
+    if len(calls) == 1:
+        # SINGLE-ARM shape: one out-of-image call in one arm of one
+        # source condition, the other arm call-free to the return.  The
+        # disjunction is reachability-of-the-call OR return-with-model-
+        # value, one terminal per arm through the same forced walks.
+        # Gated on NO live trap stop anywhere in the entry's reach: a
+        # bounded-stop block on either arm (the runtime bound check of
+        # a name-bound Template read is the measured case) makes the
+        # call arm's reachability claim false for the inputs that take
+        # the stop, and closing that arm at its trap is the trap-block
+        # machinery this shape does not reuse — so it refuses here, by
+        # name, rather than emitting a disjunct the walk cannot close.
+        c = calls[0]
+        s = _source_selections_for_pc(code, base, func_entry, c["func_end"],
+                                      c["pc"], cond)
+        if not s or len(s) != 1:
+            return None
+        _words = {base + j: int.from_bytes(code[j:j + 4], "little")
+                  for j in range(0, len(code) - len(code) % 4, 4)}
+        _fend = _walk_range(_words, func_entry)
+        if not _fend:
+            return None
+        if _reachable_trap_stop(_cfg_blocks(_words, func_entry, _fend),
+                                _words):
+            return None
+        (pa, ta), = s
+        return {
+            "pc": pa,
+            "thm": f"{func_name}_call_or_return",
+            "terminals": [
+                {"exit": c["pc"], "taken": ta, "kind": "call",
+                 "thm": f"{func_name}_reaches_call_at_{c['pc']:#x}"},
+                {"exit": base + len(code), "taken": not ta, "kind": "ret",
+                 "thm": f"{func_name}_returns_on_other_arm"},
+            ],
+        }
+    if len(calls) != 2:
         return None
     sels = []
     for c in calls:
@@ -12897,7 +12964,7 @@ def _two_path_call_terminals(code: bytes, base: int, func_entry: int,
 def _two_path_disjunction_text(func_name: str, src: str, terminals: list,
                                stride: int, fuel: str, base: int,
                                func_entry: int, arity: int,
-                               code_name: str) -> str:
+                               code_name: str, thm_name: str = None) -> str:
     """The theorem stating `reaches A ∨ reaches B`, proved from the two
     per-terminal theorems the caller emitted.
 
@@ -12915,6 +12982,16 @@ def _two_path_disjunction_text(func_name: str, src: str, terminals: list,
                 f"pc := {func_entry}, x30 := UInt64.ofNat {exit_pc} }}")
 
     def branch(term):
+        if term.get("kind") == "ret":
+            # The single-arm shape's other disjunct: the call-free arm
+            # walked to the return, stating the model's value — the
+            # ordinary universal terminal, under the premise that
+            # selects this arm (applied by the case split below).
+            _names = " ".join(_entry_arg_names(arity))
+            return (f"    (match arm64_exec_go_exit {init_at(term['exit'])} "
+                    f"{code_name} {term['exit']} ({fuel}) with\n"
+                    f"     | some s => s.x0 = mojo{_names and ' ' + _names}\n"
+                    f"     | none => False)")
         return (f"    (match arm64_exec_go_exit {init_at(term['exit'])} "
                 f"{code_name} {term['exit']} ({fuel}) with\n"
                 f"     | some s => True\n"
@@ -12928,21 +13005,40 @@ def _two_path_disjunction_text(func_name: str, src: str, terminals: list,
     both = "\n    ∨\n".join(branch(t) for t in terminals)
     out = []
     A = out.append
-    A("/-- THE TWO-PATH CALL DISJUNCTION.  This function calls out of the image")
-    A("at two addresses on two different arms of one source condition, so \"the")
-    A("run reaches the call\" is false for half the inputs at either address and")
-    A("one halt address cannot state it.  The statement is therefore the")
-    A("disjunction of the two reachability claims, one per arm:")
+    def _desc(term, when):
+        if term.get("kind") == "ret":
+            return (f"  * the model's value returned (exit {term['exit']:#x}) "
+                    f"when {when},")
+        return f"  * {term['exit']:#x} reached when {when},"
+    if any(t.get("kind") == "ret" for t in terminals):
+        A("/-- THE ONE-ARM CALL DISJUNCTION.  This function calls out of the")
+        A("image on one arm of one source condition only, so \"the run reaches")
+        A("the call\" is false for the inputs on the other arm and one halt")
+        A("address cannot state it.  The statement is therefore the disjunction")
+        A("of the call's reachability on its arm and the model's value on the")
+        A("other:")
+    else:
+        A("/-- THE TWO-PATH CALL DISJUNCTION.  This function calls out of the image")
+        A("at two addresses on two different arms of one source condition, so \"the")
+        A("run reaches the call\" is false for half the inputs at either address and")
+        A("one halt address cannot state it.  The statement is therefore the")
+        A("disjunction of the two reachability claims, one per arm:")
     A("")
-    A(f"  * {fall['exit']:#x} when `{src}` holds (the fall-through arm),")
-    A(f"  * {taken['exit']:#x} when `¬({src})` holds (the taken arm).")
+    A(_desc(fall, f"`{src}` holds (the fall-through arm)"))
+    A(_desc(taken, f"`¬({src})` holds (the taken arm)"))
     A("")
     A("Each disjunct is the single-terminal theorem ABOVE, emitted under the")
     A("premise that selects it; this theorem is the case split that turns the two")
-    A("conditional claims into one about every input.  What is NOT claimed:")
-    A("that the program returns, or what it returns.  The call itself is")
-    A("machine-checked separately, as the `BL` step it is. -/")
-    A(f"theorem {func_name}_reaches_some_call (n : UInt64)")
+    if any(t.get("kind") == "ret" for t in terminals):
+        A("conditional claims into one about every input.  On the call arm what")
+        A("is NOT claimed is what the call returns or what follows it (the halt")
+        A("address is the call); on the other arm the model's value IS claimed.")
+        A("The call itself is machine-checked separately, as the `BL` step it is. -/")
+    else:
+        A("conditional claims into one about every input.  What is NOT claimed:")
+        A("that the program returns, or what it returns.  The call itself is")
+        A("machine-checked separately, as the `BL` step it is. -/")
+    A(f"theorem {thm_name or f'{func_name}_reaches_some_call'} (n : UInt64)")
     A(f"    (hn : {stride} * (n.toNat + 1) + {stride} ≤ 18446744073709551600)")
     A("    :")
     A(both + " := by")
@@ -13813,22 +13909,42 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         # code), so emit the terminals here and the statement after them.
         _tp_texts = []
         for _k, _term in enumerate(two_path["terminals"]):
-            _tp_one = _gen_universal_e2e_cfg(
-                f"{name}_path{_k}", code, base, func_entry,
-                recursive=recursive, go_lemmas=go_lemmas, fn=fn,
-                tw_extra=tw_extra, tc=tc, cond_branches=cond_branches,
-                code_name=code_name, sr_name=sr_name,
-                exit_at=_term["exit"], thm=_term["thm"], prop="True",
-                no_change=True, halt_only=True, entry_arity=entry_arity,
-                forced_branch={"pc": two_path["pc"],
-                               "taken": _term["taken"]})
+            if _term.get("kind") == "ret":
+                # The single-arm shape's other terminal: the call-free
+                # arm walked to the return under the premise that
+                # selects it, stating the model's value — the ordinary
+                # universal theorem restricted by `forced_branch`,
+                # not a reachability claim.  It rides the function's
+                # OWN name (not the path prefix): its value flow cites
+                # `<name>_go`/`mojo`, which exist only under the real
+                # name — a path-prefixed name leaves the simp set
+                # naming a go def nothing defines.
+                _tp_one = _gen_universal_e2e_cfg(
+                    name, code, base, func_entry,
+                    recursive=recursive, go_lemmas=go_lemmas, fn=fn,
+                    tw_extra=tw_extra, tc=tc, cond_branches=cond_branches,
+                    code_name=code_name, sr_name=sr_name,
+                    exit_at=_term["exit"], thm=_term["thm"],
+                    entry_arity=entry_arity,
+                    forced_branch={"pc": two_path["pc"],
+                                   "taken": _term["taken"]})
+            else:
+                _tp_one = _gen_universal_e2e_cfg(
+                    f"{name}_path{_k}", code, base, func_entry,
+                    recursive=recursive, go_lemmas=go_lemmas, fn=fn,
+                    tw_extra=tw_extra, tc=tc, cond_branches=cond_branches,
+                    code_name=code_name, sr_name=sr_name,
+                    exit_at=_term["exit"], thm=_term["thm"], prop="True",
+                    no_change=True, halt_only=True, entry_arity=entry_arity,
+                    forced_branch={"pc": two_path["pc"],
+                                   "taken": _term["taken"]})
             if _tp_one is None:
                 return None
             _tp_texts.append(_tp_one)
         _tp_texts.append(_two_path_disjunction_text(
             name, _forced_src, two_path["terminals"], stride,
             _default_fuel_text(blocks, _tree), base, func_entry, entry_arity,
-            code_name))
+            code_name, thm_name=two_path.get("thm")))
         return "\n\n".join(_tp_texts)
 
     # --- per-block straight-line runs certificates ---
@@ -21723,7 +21839,9 @@ def generate_arm64_proof(prog, code, info) -> str:
                 f"`if n > 100: printf(\"hi\")` before this check. The semantic model "
                 f"is emitted and correct; the disjunction over the paths (one "
                 f"terminal per call, closed where the condition selects it) is "
-                f"emitted for the two-arm `if`/`else` shape "
+                f"emitted for the two-arm `if`/`else` shape and for the "
+                f"single-arm shape (one call, the other arm call-free to "
+                f"the return, no live trap stop) "
                 f"(`_two_path_call_terminals`); what is still refused is every "
                 f"other shape -- a call no path reaches, one condition gating "
                 f"several calls in one arm, or a third call.  A second call AFTER "
@@ -21837,6 +21955,21 @@ def generate_arm64_proof(prog, code, info) -> str:
             f"   What IS proved below is the whole of what the model supports: "
             f"for every\n"
             f"   input the run reaches ONE of the two calls. -/")
+        if any(t.get("kind") == "ret" for t in _two_path["terminals"]):
+            _call_t = next(t for t in _two_path["terminals"]
+                           if t.get("kind") == "call")
+            concrete_test = (
+                f"/- NO CONCRETE RUN TEST for {func_name}: the function "
+                f"calls out of the image once, at {_call_t['exit']:#x} on "
+                f"one arm of ONE source condition, so a concrete run "
+                f"stops at `none` there while the other arm returns the "
+                f"model's value; no single run equality states both.  "
+                f"In place of `{func_name}_compiles_correctly_universal` "
+                f"this file emits `{_two_path['thm']}`: the disjunction "
+                f"of the call's reachability on its arm and the model's "
+                f"value on the other, each under the premise that "
+                f"selects it.  The call is still machine-checked as the "
+                f"`BL` instruction it is. -/")
     elif _opaque is not None:
         concrete_test = (
             f"/- NO CONCRETE RUN TEST, AND NO VALUE THEOREM, for {func_name}: "
@@ -21971,6 +22104,21 @@ def generate_arm64_proof(prog, code, info) -> str:
             f"still\n"
             f"  machine-checked separately as the `BL` instruction it is "
             f"(`extern_<sym>_step[...]`). -/\n")
+        if any(t.get("kind") == "ret" for t in _two_path["terminals"]):
+            _call_t = next(t for t in _two_path["terminals"]
+                           if t.get("kind") == "call")
+            _opaque_note = (
+                f"/- CALL BOUNDARY.  This function calls out of the image "
+                f"once, at {_call_t['exit']:#x} on one arm\n"
+                f"  of ONE source condition; the other arm is call-free and "
+                f"returns.  The statement below is therefore the "
+                f"disjunction -- one terminal per arm -- and each disjunct "
+                f"is the single-terminal theorem under the premise that "
+                f"selects it: `{_two_path['thm']}`.  On the call arm what "
+                f"is NOT claimed is what follows the call; on the other "
+                f"arm the model's value IS claimed.  The call itself is "
+                f"machine-checked separately as the `BL` instruction it "
+                f"is (`extern_<sym>_step[...]`). -/\n")
     elif _opaque is not None:
         _ukw = {
             "exit_at": _opaque["pc"],

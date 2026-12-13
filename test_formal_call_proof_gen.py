@@ -1096,6 +1096,17 @@ class TestGeneratorSource(unittest.TestCase):
             _p, err = _generate(tmp, src_if, "tstring_if_arm64")
             self.assertIsNotNone(err)
             self.assertIn("_two_path_call_terminals", err)
+        # The plain single-arm control proves on arm64 (the shape the
+        # extension above landed for): one call in one arm, the other
+        # arm call-free to the return, no live trap stop.
+        src_plain_if = ('def main(n) -> Int:\n    if n > 0:\n'
+                        '        printf("x")\n    return 0\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src_plain_if, "plain_if_arm64")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("theorem main_call_or_return", text)
+            self.assertIn("theorem main_returns_on_other_arm", text)
         # A while body: the fold now skips ExprStmt body statements
         # (they change no loop state), so the shared model generates
         # on x86_64; arm64 still refuses at its loop-invariant layer,
@@ -1113,18 +1124,29 @@ class TestGeneratorSource(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
             _p, err = _generate(tmp, src_while, "tstring_while_arm64")
             self.assertIsNotNone(err)
-        # A for-range body with no accumulator is not a shape the model
-        # states at all (pre-existing: `_stmts_go` refuses every ForStmt
-        # the accumulator pattern does not claim) — pinned at unit level
-        # so the refusal stays a model refusal, never a placeholder.
-        fns_f = [f for f in parse_module(
-            'def main(n) -> Int:\n    for i in range(2):\n'
-            '        printf("[%s]", (t"n={n}").strings[0])\n'
-            '    return 0\n') if isinstance(f, F.FunctionDef)]
-        with self.assertRaises(NotImplementedError) as caught:
+        # An effect-only for-range body (printf only, no accumulator):
+        # the model states it by skipping the loop — every body
+        # statement is an ExprStmt the folds skip whole, so the loop's
+        # term is its continuation.  x86_64 proves it (readback
+        # present); arm64 still refuses at its loop-invariant layer,
+        # the same UNKNOWN verdict a plain counting loop gets there.
+        src_for = ('def main(n) -> Int:\n    for i in range(2):\n'
+                   '        printf("[%s]", (t"n={n}").strings[0])\n'
+                   '    return 0\n')
+        fns_f = [f for f in parse_module(src_for)
+                 if isinstance(f, F.FunctionDef)]
+        go_defs_f = "\n\n".join(
             G._go_defs_for(SimpleNamespace(functions=fns_f, externs=[]),
-                           fns_f[0], tc)
-        self.assertIn("generic loop contract", str(caught.exception))
+                           fns_f[0], tc))
+        self.assertIn("theorem main_template_read_0_0", go_defs_f)
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src_for, "tstring_for_x86", arch="x86_64")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("theorem main_template_read_0_0", text)
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            _p, err = _generate(tmp, src_for, "tstring_for_arm64")
+            self.assertIsNotNone(err)
 
         # ── 9. Nested-statement BINDINGS ──
         # A t-string bound inside a try/if/while body, read back later
@@ -5531,7 +5553,8 @@ IF_ELSE_MERGES = {
         "        printf(\"hi\\n\")\n"
         "    return 0\n",
         "CONTROL: the call is on ONE arm only, and the other arm reaches the "
-        "return without it, so the refusal must stay"),
+        "return without it -- stated as the one-arm disjunction (call "
+        "reachability on its arm, the model's value on the other)"),
 }
 
 
@@ -5560,12 +5583,22 @@ class TestACallAfterAnIfElseMergeIsReachedOnEveryPath(unittest.TestCase):
             self.assertIsNotNone(self.proofs[name],
                                  f"{name}: no proof was written")
 
-    def test_one_arm_only_call_is_still_refused_as_conditional(self):
+    def test_one_arm_only_call_is_stated_as_a_disjunction(self):
+        # Was: refused as conditional (a single reachability claim is
+        # false for half the inputs).  The one-arm terminal shape now
+        # states it honestly: reachability of the call on its arm OR
+        # the model's value on the call-free arm, one disjunct per arm
+        # under the premise that selects it.
         err = self.errors["one_arm_call_control"]
-        self.assertIsNotNone(err,
-                             "the call is on one arm only, so a proof here "
-                             "would be false for half of the inputs")
-        self.assertIn("behind a CONDITIONAL", err, err)
+        self.assertIsNone(err, err)
+        self.assertIsNotNone(self.proofs["one_arm_call_control"],
+                             "no proof was written")
+        with open(self.proofs["one_arm_call_control"],
+                  encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("theorem main_call_or_return", text)
+        self.assertIn("theorem main_returns_on_other_arm", text)
+        self.assertIn("ONE-ARM CALL DISJUNCTION", text)
 
 
 class TestArityTwoBlockConditionFactBindsItsEntryArgument(unittest.TestCase):

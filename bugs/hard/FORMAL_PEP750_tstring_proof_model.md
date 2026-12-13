@@ -1038,3 +1038,48 @@ provenance-less Template arrivals; `str(t)`/`repr(t)`/`f"{t}"`
 spellings; conversion-text string methods/subscript/containment;
 and the ELF container's own doc.  The doc stays open for this
 remainder; its Done-when remains met.
+
+### 2026-12-13 (sixteenth round): the single-arm terminal shape lands (plain control proves); effect-only for-range bodies term
+
+(1) Arm64 single-arm, attempted boundedly and landed for the
+trap-free shape: `_two_path_call_terminals` now also accepts
+exactly ONE out-of-image call whose single source selection gates
+it on one arm, PROVIDED no live trap stop is reachable in the
+entry (`_reachable_trap_stop` — the bound-check stop of a
+name-bound Template read is live, so those shapes keep the refusal
+below, by name).  The second terminal is the return: the ordinary
+universal walk of the call-free arm under the selecting premise
+(`forced_branch`, the pivot the two-arm shape already had), riding
+the function's own name so its value flow cites the real `main_go`.
+The disjunction machinery is shared, generalized by terminal kind
+(`main_call_or_return`; call disjunct reachability, return
+disjunct model value), and both caller boundary notes conditionalize
+on it.  Measured: the plain single-arm control (`if n > 0:
+printf("x")`) PROVES on arm64 where it refused before (Lean layers
+run, run output verified); the two-arm shapes and walk neighbours
+re-run green.  Precise remaining boundary: a live trap stop on
+either arm (Template bound checks are the measured case) still
+refuses at this gate — closing a trap arm inside a forced walk is
+the trap-block programme named in the refusal at
+`generate_arm64_proof` (bugs/FORMAL_integer_overflow… step 2),
+recorded here rather than widened blindly.
+
+(2) Effect-only for-range bodies: `_effect_only_range_loop` gates
+the shape (range bounds Int/Var, body ExprStmt/Pass only — the
+forms both folds skip whole), and both folds term such a loop as
+its continuation.  Measured: a literal read in a for body proves
+on x86_64 (run `[n=][n=]`); arm64 still refuses at its loop-
+invariant layer (UNKNOWN verdict, identical for a plain counting
+loop — pre-existing).  Tests: readback layer 8's for-range pin
+flips to proved (x86 generation + readback present; arm64 pinned
+refusal), layer 8 gains the plain single-arm arm64 pin, layer 9
+and the dead-binding/neighbour/24-row sets re-run green.
+
+Still open here, in order: the trap-arm terminal in forced walks
+(above — its own programme, the walk's); typed/nested-binding
+breadth beyond width-rendered `.value` fields; provenance-less
+Template arrivals; `str(t)`/`repr(t)`/`f"{t}"` spellings;
+conversion-text string methods/subscript/containment; and the
+ELF container's own doc.  The doc stays open for this remainder;
+its Done-when remains met.
+
