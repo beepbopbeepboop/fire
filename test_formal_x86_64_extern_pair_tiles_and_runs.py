@@ -31,7 +31,25 @@ byte claimed twice). This file pins the parts that test does not:
     the original branch's test (commit ddfd2111d) and never reached
     master; the fire-built-path tests that do run under Rosetta go
     through a different linker, so nothing on master ran this builder's
-    x86-64 output.
+    x86-64 output;
+  * the PAIR's verdict: the real-pair executable CALLS its bound helper
+    through the stub and must exit with the helper's result (7), under
+    `arch -x86_64`. Filed 2026-12-10/12 as
+    FORMAL_x86_64_extern_pair_refused_by_rosetta ("unsupported privilege
+    level: 2", SIGABRT): that probe handed `build_macho_executable(...)`
+    -- a WHOLE Mach-O image -- to `build_macho_executable_extern` as its
+    `code` argument, so the entry point executed mach_header bytes as
+    x86-64 instructions (`cf fa ed fe ...` = iret/cli/in/...), and
+    Rosetta's translator aborted on the privileged sequence before any
+    load command was reached. The shared fixture then also exported the
+    helper at `TEXT_BASE + 16` -- inside the dylib's own mach_header --
+    so a pair built to it could only ever execute header bytes. Neither
+    is an image `build_macho_executable_extern` or `build_macho_dylib`
+    accepts as code; with real helper code at the dylib's code offset
+    and a `call` through the stub, the pair runs and exits 7 (measured:
+    the bogus-inner-image shape reproduces the filed message verbatim,
+    rc -6; the bind-but-never-call shape exits 42, so the pair's load
+    commands, LC_RPATH and chained-fixup ordinal 2 were never refused).
 
 Without the layout fix (`__LINKEDIT` placed after the always-emitted
 `__DATA`), each case here fails: the build raises `two segments claim
@@ -45,7 +63,6 @@ overlap, and Rosetta refuses the runnable image at load.
 
 import os
 import platform
-import subprocess
 import sys
 import tempfile
 
@@ -147,6 +164,25 @@ def test_real_dylib_pair_tiles_with_globals(tmpdir, shared):
         img, "the x86-64 dylib-pair executable (with globals)")
 
 
+def sign_and_run_x86_64(tmpdir, filename, img, what):
+    """Write `img`, ad-hoc sign it, and run it under Rosetta.
+
+    Returns the CompletedProcess. The signature is part of the run, not
+    setup that can fail quietly: these images carry no LC_CODE_SIGNATURE
+    (the extern builder reserves the slack for `codesign` to add one),
+    and an unsigned image is refused before its entry point.
+    """
+    out = os.path.join(tmpdir, filename)
+    with open(out, "wb") as f:
+        f.write(img)
+    os.chmod(out, 0o755)
+    signed = run_captured(["codesign", "-s", "-", out], text=True)
+    check(signed.returncode == 0,
+          f"codesign refused {what}: "
+          f"{(signed.stderr or signed.stdout).strip()[-300:]}")
+    return run_x86_64(out)
+
+
 def test_single_extern_x86_64_runs_exit_42(tmpdir, shared):
     """A runnable reduction exits 42 under Rosetta, not 134."""
     from formal import macho_linker as ML
@@ -155,22 +191,76 @@ def test_single_extern_x86_64_runs_exit_42(tmpdir, shared):
         b"\xb8\x2a\x00\x00\x00\xc3", ["_printf"], "x86_64")  # mov eax,42; ret
     assert_exact_tiling_and_layout(img, "the single-extern x86-64 executable")
 
-    out = os.path.join(tmpdir, "extern42.x86")
-    with open(out, "wb") as f:
-        f.write(img)
-    os.chmod(out, 0o755)
-    signed = run_captured(["codesign", "-s", "-", out],
-                             text=True)
-    check(signed.returncode == 0,
-          f"codesign refused the x86-64 extern executable: "
-          f"{(signed.stderr or signed.stdout).strip()[-300:]}")
-    got = run_x86_64(out)
+    got = sign_and_run_x86_64(tmpdir, "extern42.x86", img,
+                              "the x86-64 extern executable")
     check("overlapping Mach-O segments" not in (got.stderr or ""),
           f"Rosetta refuses the x86-64 extern executable: "
           f"{(got.stderr or got.stdout).strip()[:300]}")
     check(got.returncode == 42,
           f"the x86-64 extern executable exited {got.returncode}, "
           f"expected 42 (the entry point is `mov eax, 42; ret`); "
+          f"stderr {(got.stderr or '').strip()[:300]!r}")
+
+
+def test_real_dylib_pair_runs_under_rosetta(tmpdir, shared):
+    """The pair itself runs: entry `call`s the bound helper, exits 7.
+
+    This is the filed bug's own fixture made runnable, and measured
+    against the shape that filed it. What Rosetta refused with
+    "unsupported privilege level: 2" (rc -6) was never this pair's load
+    commands -- the same pair binding the helper but never calling it
+    exits 42 -- it was code that was not code: a whole
+    `build_macho_executable(...)` image passed as the extern builder's
+    `code`, whose mach_header prefix (`cf fa ed fe ...`) the translator
+    decoded as iret/cli/in. So the code here is six bytes of real
+    instructions: `call rel32` to the helper's stub, then
+    `ret`, whose eax dyld takes as the exit status exactly as in the
+    single-extern case above. The displacement is derived from
+    `externer_layout` at the pair's own entry offset, the same two
+    facts the builder derives its stub placement from, so the target
+    cannot drift from the stub the image emits.
+
+    The chained import is asserted first (ordinal 2 -- libSystem is 1,
+    the formal dylib follows -- naming the Mach-O symbol) because that
+    was one of the filed suspects: if dyld bound against the wrong
+    library the run below would say so, but a wrong ordinal would also
+    be visible here without needing Rosetta to interpret it.
+    """
+    from formal import macho_linker as ML
+
+    dylibs = [{"install_name": shared["dylib_path"],
+               "symbols": {shared["bind"]}}]
+    entryoff = ML.extern_entry_offset(dylibs)
+    layout = ML.externer_layout(6, [shared["bind"]], "x86_64", entryoff)
+    stub_vm = layout["stub_addrs"][shared["bind"]]
+    disp = stub_vm - (ML.TEXT_BASE + entryoff + 5)  # end of `call rel32`
+    code = b"\xe8" + disp.to_bytes(4, "little", signed=True) + b"\xc3"
+    img = ML.build_macho_executable_extern(
+        code, [shared["bind"]], "x86_64", dylibs=dylibs)
+    assert_exact_tiling_and_layout(
+        img, "the x86-64 dylib-pair executable (run case)")
+    check(ML.chained_imports(img) == [(2, shared["bind"])],
+          f"the pair's chained imports are {ML.chained_imports(img)}, "
+          f"expected [(2, {shared['bind']!r})]: ordinal 1 is libSystem, "
+          f"so the formal dylib's symbol must bind at ordinal 2")
+    check(ML.load_dylib_names(img) ==
+          ["/usr/lib/libSystem.B.dylib", shared["dylib_path"]],
+          f"the pair loads {ML.load_dylib_names(img)}, expected libSystem "
+          f"then the dylib at {shared['dylib_path']!r}")
+    check(os.path.dirname(shared["dylib_path"]) in ML.load_rpaths(img),
+          f"the pair's rpaths are {ML.load_rpaths(img)}, expected the "
+          f"dylib's directory {os.path.dirname(shared['dylib_path'])!r} "
+          f"among them")
+
+    got = sign_and_run_x86_64(tmpdir, "pair7.x86", img,
+                              "the x86-64 dylib-pair executable")
+    check("unsupported privilege level" not in (got.stderr or ""),
+          f"Rosetta refused the x86-64 dylib pair: "
+          f"{(got.stderr or got.stdout).strip()[:300]}")
+    check(got.returncode == shared["helper_result"],
+          f"the x86-64 dylib pair exited {got.returncode}, expected "
+          f"{shared['helper_result']} (the entry point calls the bound "
+          f"helper, which is `mov eax, {shared['helper_result']}; ret`); "
           f"stderr {(got.stderr or '').strip()[:300]!r}")
 
 
@@ -181,23 +271,39 @@ TESTS = [
      test_real_dylib_pair_tiles_with_globals),
     ("single-extern x86-64 image runs under Rosetta, exit 42",
      test_single_extern_x86_64_runs_exit_42),
+    ("real x86-64 dylib pair runs under Rosetta, exit 7",
+     test_real_dylib_pair_runs_under_rosetta),
 ]
 
 
 def setup_shared(tmpdir):
-    """A real x86-64 dylib at a tempdir install name, as filed."""
+    """A real x86-64 dylib at a tempdir install name, as filed.
+
+    The dylib carries real code -- `mov eax, 7; ret` -- and exports it at
+    the address that code actually sits at (`TEXT_BASE + code_offset`).
+    It used to carry `b""` and export `TEXT_BASE + 16`, which is inside
+    its own mach_header (the ncmds/sizeofcmds/flags words): harmless for
+    the tiling checks, which never call the symbol, and the reason a
+    RUNNING pair built to that fixture could only execute header bytes.
+    `helper_result` is the eax that code returns, named once here so the
+    run case's expected exit status cannot drift from the bytes.
+    """
     from formal import macho_linker as ML
 
     name = "helper_add_2dbb98"
+    helper_result = 7
+    helper_code = b"\xb8\x07\x00\x00\x00\xc3"  # mov eax, 7; ret
     dylib_path = os.path.join(tmpdir, "x86_helper.dylib")
+    code_offset = ML.dylib_code_offset(dylib_path, False, [], False)
     dylib = ML.build_macho_dylib(
-        b"", ML.TEXT_BASE + ML.dylib_code_offset(dylib_path, False, [], False),
-        [{"symbol": name, "entry": ML.TEXT_BASE + 16}], dylib_path,
-        arch="x86_64")
+        helper_code, ML.TEXT_BASE + code_offset,
+        [{"symbol": name, "entry": ML.TEXT_BASE + code_offset}],
+        dylib_path, arch="x86_64")
     with open(dylib_path, "wb") as f:
         f.write(dylib)
     os.chmod(dylib_path, 0o755)
-    return {"dylib_path": dylib_path, "bind": "_" + name}
+    return {"dylib_path": dylib_path, "bind": "_" + name,
+            "helper_result": helper_result}
 
 
 def main():
