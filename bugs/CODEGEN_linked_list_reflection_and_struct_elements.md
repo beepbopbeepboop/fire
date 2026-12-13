@@ -6,6 +6,52 @@ materialized structs and real calls (pin `test_generic_struct_local_linked_list.
 
 ## Status
 
+### 2026-12-12 partial fix (`check_bounds` emitted at the call site)
+
+**Indexed access is now silent AND actually checked.**
+`_get_node_ptr`/`insert` (and List/Span/Array/Deque indexing) call stdlib
+`check_bounds` -- generic `@inline` whose body is one
+`debug_assert[assert_mode=_AssertMode[cpu_default]]` over
+`UInt(index(idx)) < UInt(size)`. Neither the generic instantiation nor
+the comptime-conditional mode is elaborated into an importing TU (the
+`links_out` gap of `CODEGEN_prelude_sort_is_not_resolved`), so every site
+bound to the weak stub printing `check_bounds: unavailable in compiled
+mode` (stdout, no newline) and checking nothing -- valid and wild indices
+behaved identically. Fix: `emit_calls._lower_check_bounds_call` (value
+path) plus its statement-level twin in `emit_stmts._gen_stmt_ExprStmt`
+(bare statements never reach `_lower_call` -- measured: that is exactly
+the shape in `_get_node_ptr`/`insert`). Arguments are always evaluated;
+with the check on, both words cast to `uint64_t` and compared (a negative
+index fails, as `UInt(-1)` huge does in Mojo), and the trap block prints
+`Assert Error: index X is out of bounds, valid range is 0 to Y` to stderr
+and traps, mirroring `_gen_stmt_AssertStmt`. `cpu_default=False` sites
+evaluate their arguments and emit nothing. Guard: decline on positive
+evidence the name is the program's own (top-level `def check_bounds`,
+local/global binding, non-`std.collections` import record or tier-3
+home); accept otherwise -- measured: inst TUs carry the import record,
+while a stdlib struct body inlined into the client TU carries none in
+any table. Side benefit, measured: a direct user call to `check_bounds`
+previously could fail the LINK with a duplicate
+`_check_bounds_16_cpu_default_4_True` symbol (inst object vs module
+object); the intercept keeps that elaboration from happening at all.
+
+**Pin:** `test_linked_list_check_bounds.py` (suite
+`linked-list-check-bounds`, `tiny`, measured 0.2 GB, `check` bucket):
+`maybe_pop(1)`/`pop(0)`/`insert`/`pop()`/`pop(1)` silent with exact
+stdout, direct `check_bounds(1, 3)` silent, `pop(5)` on a 1-element list
+traps (SIGTRAP, exact stderr), and a user-defined `check_bounds` still
+runs its own body. Verification: the 11 LinkedList suite jobs pass
+(`reg-linked-list-hash-equality` timed out once at 300 s under machine
+contention -- 96 GB held by other lanes -- and passes solo in 10 s of
+work); stdlib FAILED 0 / skip 0; `test_gimple.py` failure set identical
+(503 passed, same 10 pre-existing, Counter pin PASS).
+
+**Observed, not fixed here:** `pop(0)` then `insert(1, x)` then `pop(1)`
+on `LinkedList[String]` raises `Invalid index for pop` (attribution not
+isolated -- the check branch is pure and insert's linking is untouched;
+needs its own diagnosis). The erased-Optional empty `maybe_pop()` print
+and `reversed(LinkedList)` remain (entries below).
+
 ### 2026-12-12 partial fix (`pop`/`maybe_pop` return values)
 
 **`pop()`/`maybe_pop()` (no-arg) now return the popped value for every
@@ -33,13 +79,8 @@ counts unchanged (FAILED 0, skip 0 -- measured with the fix; baseline
 `test_gimple.py`'s failure set: 503 passed, the same 10 pre-existing
 failures, Counter pin still PASS).
 
-**Observed, not fixed here:** indexed `pop(i)`/`maybe_pop(i)` return
-correct values but print `check_bounds: unavailable in compiled mode`
-(glued, no newline) to stdout -- `_get_node_ptr` calls the generic
-`@inline` `check_bounds[...]`, which is not elaborated into the instance
-TU (the `links_out` collection gap of
-`CODEGEN_prelude_sort_is_not_resolved`); the stub is a weak
-`mojo_unavailable_callable`. Empty-list `maybe_pop()` prints the erased
+**Observed, not fixed here:** the `check_bounds` stub noise on indexed
+paths (fixed in the entry above). Empty-list `maybe_pop()` prints the erased
 Optional word `0` where real Mojo prints `None` (Optional-of-scalar
 erasure drops `has_value`; pre-existing semantics, pinned as-is).
 `reversed(LinkedList)` iterates FORWARD: `_lower_builtin_reversed` falls
@@ -109,8 +150,8 @@ the pinned user-struct refusal
 refuses loudly).
 
 **Remaining:** true `Some[Hasher]` monomorphization, Item 2
-(`std.format` reflection stubs), the interpreter path, and the defects
-in the entry above (`check_bounds` stub noise, `reversed()`).
+(`std.format` reflection stubs), the interpreter path, `reversed()`,
+and the defects noted in the entry above.
 
 ### 2026-12-12 partial fix (link-mode builds for non-Int element types)
 
