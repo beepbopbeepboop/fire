@@ -9097,14 +9097,21 @@ def _materialize_as_list(gen, src_type: str, value: str) -> str:
         # char* slots, one per character. Record the element type so consumers
         # that ask (enumerate's pair slot, comprehension element, star-unpack,
         # ...) read the slots with the str accessor rather than as raw ints.
+        # The bound and the element read are CODEPOINT units, the same shape
+        # emit_loops' `_gen_for_cstr` uses: `mojo_strlen` is a byte count and
+        # `mojo_char_at_str` a byte accessor, so on any multi-byte character
+        # (`é`, or the NUL's C0 80 pair) this loop ran one iteration per byte
+        # and split the character into garbage bytes (GIR self-host worklist
+        # part 5). `mojo_char_at_str_cp` also returns the immortal-table
+        # 1-char string, so the elements keep that invariant too.
         res = gen._new_temp('MojoList *')
         gen._rt_into(res, 'mojo_list_new', [])
-        len_t = gen._rt_call('int64_t', 'mojo_strlen', [value])
+        len_t = gen._rt_call('int64_t', 'mojo_str_codepoint_len', [value])
         idx = gen._new_temp('int64_t')
         gen._cast_into(idx, 'int64_t', '0')
         bb_cond = gen._new_bb(); bb_body = gen._new_bb(); bb_after = gen._new_bb()
         gen._loop_head(idx, len_t, bb_cond, bb_body, '', bb_after, False)
-        ch = gen._rt_call('char *', 'mojo_char_at_str', [value, idx])
+        ch = gen._rt_call('char *', 'mojo_char_at_str_cp', [value, idx])
         gen._void_call('mojo_list_append_str',
                        [('MojoList *', res), ('char *', ch)])
         gen._loop_tail(idx, bb_cond, '', bb_after, False)
