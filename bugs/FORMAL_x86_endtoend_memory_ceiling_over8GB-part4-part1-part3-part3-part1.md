@@ -6,7 +6,7 @@ branch classification and the quoted corpus verdict that parts 2 and 3 of this S
 consume. It makes no `tools/suite.py` edit itself. Siblings already on disk and NOT
 repeated here: `bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part1-part1.md`
 (the fit entry in `PROOF_MEMORY_MB`, this part's fit precondition),
-`bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1-part1-part1.md` (the fresh
+`bugs/mid/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1-part1-part1.md` (the fresh
 `wide_expr` measurement), and
 `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part2.md` (the parent
 doc's gap branch).

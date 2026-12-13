@@ -8,7 +8,7 @@ has landed and a fresh peak still misses. Parents, dependencies and siblings, NO
 here:
 
 - the fresh measurement (an integrator Lean run, already filed):
-  `bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1-part1-part1.md`;
+  `bugs/mid/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1-part1-part1.md`;
 - the fit branch (the `PROOF_MEMORY_MB` entry), owned by
   `bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part1-part1.md`;
 - the hoist (the next reduction when it lands):
