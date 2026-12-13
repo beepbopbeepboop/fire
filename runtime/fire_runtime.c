@@ -1123,6 +1123,14 @@ MojoList *mojo_get_argv(void) {
     return _mojo_argv_list;
 }
 
+/* argv[0] as invoked, for the entry module's `__file__` (CPython spells it
+ * exactly as given on the command line). No argv recorded (a dylib host
+ * that never called mojo_set_argv) keeps the historical "<bootstrap>". */
+char *mojo_argv0(void) {
+    if (_mojo_argv && _mojo_argc > 0 && _mojo_argv[0]) return (char *)_mojo_argv[0];
+    return "<bootstrap>";
+}
+
 /* `sys.argv = [...]` — a REBIND of the whole list, which real Python programs
  * genuinely do (mojo.py's own CLI strips its `--dump`/`--dump-full` flags this
  * way before reading `input_file = sys.argv[1]`). Reads lower to
@@ -1969,6 +1977,106 @@ void mojo_struct_tag_register(int64_t tag) {
         _pr_add(&_reg_struct_tag, (uint64_t)tag);
 }
 
+/* Alloc-by-tag registry: a home translation unit registers its
+ * `_alloc_<Struct>` helper for a dict-subclass struct at load, so an
+ * IMPORTING unit can allocate the tagged subclass struct (type-id word
+ * stamped, `_data` dict allocated by the home `_init_<S>`) instead of
+ * the untagged dict its current construction lowering falls back to --
+ * a dict-rep Counter carries no tag, so no tag-based dispatcher can
+ * identify it later (`c.total()` miss). Registration replaces any prior
+ * entry for the tag (one home per struct name); allocation runs the
+ * registered helper and returns its word, 0 when unregistered (the
+ * caller keeps its previous lowering). Registration is load-time only,
+ * before any user code runs, so a plain growing array suffices. */
+typedef void *(*_MojoStructAllocFn)(void);
+static struct { int64_t tag; _MojoStructAllocFn fn; } *_alloc_by_tag_tab;
+static int _n_alloc_by_tag, _cap_alloc_by_tag;
+
+void mojo_register_struct_alloc(int64_t tag, void *fn)
+{
+    if (tag <= 0 || !fn) return;
+    for (int i = 0; i < _n_alloc_by_tag; i++)
+        if (_alloc_by_tag_tab[i].tag == tag) { _alloc_by_tag_tab[i].fn = (_MojoStructAllocFn)fn; return; }
+    if (_n_alloc_by_tag == _cap_alloc_by_tag) {
+        _cap_alloc_by_tag = _cap_alloc_by_tag ? _cap_alloc_by_tag * 2 : 64;
+        _alloc_by_tag_tab = realloc(_alloc_by_tag_tab,
+            (size_t)_cap_alloc_by_tag * sizeof *_alloc_by_tag_tab);
+    }
+    _alloc_by_tag_tab[_n_alloc_by_tag].tag = tag;
+    _alloc_by_tag_tab[_n_alloc_by_tag].fn = (_MojoStructAllocFn)fn;
+    _n_alloc_by_tag++;
+}
+int64_t mojo_struct_alloc_by_tag(int64_t tag)
+{
+    for (int i = 0; i < _n_alloc_by_tag; i++)
+        if (_alloc_by_tag_tab[i].tag == tag)
+            return (int64_t)(intptr_t)_alloc_by_tag_tab[i].fn();
+    return 0;
+}
+
+/* Cross-unit module-global registry: a home TU registers the ADDRESS of
+ * each capitalized global cell in its `_<mod>_globals` struct at load
+ * (classes chiefly -- `argparse.ArgumentParser`), under its full module
+ * name and its last component. An importing TU whose mirror struct has
+ * no field for the name reads the cell here instead of dispatching on
+ * the bare module marker (0), which no dispatcher can answer. Lookup
+ * tries the exact module name, then any dotted component of a
+ * registered name (`collections` finds `std.collections.counter`'s
+ * Counter cell); absent everywhere it answers 0 and the caller raises
+ * the AttributeError CPython raises. Cells are word-sized in this
+ * codegen's representation, so the read is a plain dereference. */
+typedef struct { const char *mod; const char *name; void **cell; } _ModGlobalReg;
+static _ModGlobalReg *_mod_global_tab;
+static int _n_mod_global, _cap_mod_global;
+
+void mojo_register_module_global(const char *mod, const char *name, void *cell)
+{
+    if (!mod || !name || !cell) return;
+    if (_n_mod_global == _cap_mod_global) {
+        _cap_mod_global = _cap_mod_global ? _cap_mod_global * 2 : 256;
+        _mod_global_tab = realloc(_mod_global_tab,
+            (size_t)_cap_mod_global * sizeof *_mod_global_tab);
+    }
+    _mod_global_tab[_n_mod_global].mod = mod;
+    _mod_global_tab[_n_mod_global].name = name;
+    _mod_global_tab[_n_mod_global].cell = (void **)cell;
+    _n_mod_global++;
+}
+static int _mod_name_matches(const char *reg, const char *want)
+{
+    size_t wl = strlen(want);
+    const char *p = reg;
+    for (;;) {
+        const char *dot = strchr(p, '.');
+        size_t cl = dot ? (size_t)(dot - p) : strlen(p);
+        if (cl == wl && strncmp(p, want, wl) == 0) return 1;
+        if (!dot) return 0;
+        p = dot + 1;
+    }
+}
+int64_t mojo_module_global_try_get(const char *mod, const char *name)
+{
+    for (int i = 0; i < _n_mod_global; i++)
+        if (strcmp(_mod_global_tab[i].mod, mod) == 0
+                && strcmp(_mod_global_tab[i].name, name) == 0)
+            return (int64_t)(intptr_t)*_mod_global_tab[i].cell;
+    for (int i = 0; i < _n_mod_global; i++)
+        if (_mod_name_matches(_mod_global_tab[i].mod, mod)
+                && strcmp(_mod_global_tab[i].name, name) == 0)
+            return (int64_t)(intptr_t)*_mod_global_tab[i].cell;
+    return 0;
+}
+/* Store a backing dict into a by-tag-allocated struct at a word offset --
+ * the importing TU's `Counter({...})` construction, whose home `__init__`
+ * overload selection is not visible cross-TU (the dispatcher's `__init__`
+ * arm binds one overload, wrong for the dict shape: `_data` left unset).
+ * The offset is the home layout's `_data` word index (type-id word first;
+ * measured 2 for collections' Counter base instantiation, whose
+ * `__len__` reads `[self+0x10]`). */
+void mojo_struct_set_data_field(void *obj, void *dictv, int64_t word_offset)
+{
+    if (obj) ((void **)obj)[word_offset] = dictv;
+}
 static int _mojo_tagged_addr_ok(int64_t addr);
 static size_t _mojo_heap_block_size(uint64_t u);
 
@@ -1987,8 +2095,14 @@ static int _mojo_is_struct_word(int64_t v);
 
 int mojo_is_struct_instance(int64_t v) { return _mojo_is_struct_word(v); }
 
+static int64_t _mojo_unbox_o_word(int64_t v);
+
 static int _mojo_is_struct_word(int64_t v) {
     if (!_reg_struct_tag.used || !_mojo_tagged_addr_ok(v)) return 0;
+    /* A kind-'o' box carrying a struct instance IS that instance (a tagged
+     * generator yield reaching a dynamic consumer): judge the pointee. */
+    v = _mojo_unbox_o_word(v);
+    if (!_mojo_tagged_addr_ok(v)) return 0;
     int64_t tag = *(int64_t *)(intptr_t)v;
     if (tag <= 0 || tag > 0x7fffffffLL) return 0;
     return _pr_has(&_reg_struct_tag, (uint64_t)tag);
@@ -3372,6 +3486,11 @@ int64_t mojo_box_ptr_word(int64_t w)
     if (!mojo_is_boxed(w)) return w;
     MojoBox *bx = (MojoBox *)(intptr_t)w;
     return bx->kind == 'o' ? bx->bits : w;
+}
+
+static int64_t _mojo_unbox_o_word(int64_t v)
+{
+    return mojo_box_ptr_word(v);
 }
 
 /* None in a TAGGED word (a generator that yields None beside values, read by a
@@ -15491,6 +15610,12 @@ int mojo_isinstance_p(int64_t obj, int type_id) {
  */
 static int64_t _mojo_struct_type_tag(int64_t addr)
 {
+    /* A kind-'o' box (a struct instance carried as a boxed word -- a
+     * mixed-struct generator's tagged yield) IS that instance: read the
+     * tag through the box, or `isinstance`/match on the box answers 0 for
+     * every struct (summarize_stats' Table/Section parts arriving through
+     * `Section.part_iter`). Other box kinds keep the strict read. */
+    addr = _mojo_unbox_o_word(addr);
     if (!_mojo_tagged_addr_ok(addr)) return 0;
     int64_t tag = *(int64_t *)(intptr_t)addr;
     if (tag <= 0 || tag > 0x7fffffff) return 0;
@@ -22696,6 +22821,40 @@ char *int64_t_basename(char *path) {
         if (*p == '/') base = p + 1;
     }
     return (char *)base;
+}
+
+/* pathlib.Path.parents on the char* path representation: the ancestor
+ * sequence PurePosixPath computes (`/a/b/c` -> [/a/b, /a, /]; `a/b` ->
+ * [a, .]; `x.py` -> [.]; `/` -> []). Materialized as a MojoList of
+ * strings, the representation every other path-shaped value here uses. */
+MojoList *mojo_path_parents(char *path) {
+    MojoList *out = mojo_list_new();
+    if (!path || !*path) { mojo_list_append_str(out, "."); return out; }
+    size_t len = strlen(path);
+    while (len > 1 && path[len - 1] == '/') len--;
+    int absolute = (path[0] == '/');
+    char *cur = (char *)malloc(len + 1);
+    memcpy(cur, path, len);
+    cur[len] = '\0';
+    for (;;) {
+        char *slash = strrchr(cur, '/');
+        if (!slash) break;
+        if (slash == cur) {
+            if (absolute && cur[1] != '\0') mojo_list_append_str(out, "/");
+            break;
+        }
+        *slash = '\0';
+        mojo_list_append_str(out, strdup(cur));
+    }
+    if (!absolute) {
+        /* Ran out of separators without reaching a root: the implicit
+         * final ancestor is '.' (PurePosixPath('a/b').parents ends in '.',
+         * and a bare filename's parents is exactly ["."]). */
+        if (out->len == 0 || strcmp((char *)mojo_list_get_str(out, out->len - 1), ".") != 0)
+            mojo_list_append_str(out, ".");
+    }
+    free(cur);
+    return out;
 }
 
 /* pathlib.Path.resolve() (strict=False default) / os.path.realpath: make

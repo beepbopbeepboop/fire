@@ -3588,21 +3588,30 @@ def _emit_reflection_dispatch(self, parts):
         if len(tag_set_literal) == 0:
             tag_set_literal = "0"
         _gr_sym = _ctor_sym(self, '__mojo_register_getattr')
+        # A kind-'o' box (a struct instance as a boxed word, e.g. a tagged
+        # generator yield) dispatches as the instance itself: every
+        # dispatcher below unboxes `obj` on entry (`mojo_box_ptr_word` is
+        # the identity on every non-'o' word), so its tag cases cast the
+        # INSTANCE pointer, never the box header.
+        _unbox_line = "  obj = (void *)(intptr_t)mojo_box_ptr_word((int64_t)(intptr_t)obj);\n"
         asdict_dispatch_part = (
             "static MojoDict * _mojo_dispatch_asdict (void *obj) {\n"
-            "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n"
+            + _unbox_line
+            + "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n"
             + f"{tag_cases_asdict}\n"
             + "  return mojo_dict_new();\n"
             "}\n"
         ) if self._asdict_dispatch_needed else ""
         parts.append(
             ("static int64_t _mojo_dispatch_getattr (void *obj, char *attr) {\n"
-             "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n")
+             + _unbox_line
+             + "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n")
             + f"{tag_cases_get}\n"
             + ("  return mojo_obj_getattr(obj, attr);\n"
                "}\n"
                "static int _mojo_try_setattr (void *obj, char *attr, int64_t val) {\n"
-               "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n")
+               + _unbox_line
+               + "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n")
             + f"{tag_cases_set}\n"
             + ("  return 0;\n"
                "}\n"
@@ -3611,7 +3620,8 @@ def _emit_reflection_dispatch(self, parts):
                "  mojo_setattr(obj, attr, val);\n"
                "}\n"
                "static MojoList * _mojo_dispatch_fields (void *obj) {\n"
-               "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n")
+               + _unbox_line
+               + "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n")
             + f"{tag_cases_fields}\n"
             + ("  return mojo_list_new();\n"
                "}\n")
@@ -3622,7 +3632,8 @@ def _emit_reflection_dispatch(self, parts):
                "  mojo_register_setattr_dispatch(_mojo_try_setattr);\n"
                "}\n")
             + ("static int _mojo_dispatch_is_dataclass (void *obj) {\n"
-               "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n")
+               + _unbox_line
+               + "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n")
             + f"  static const int64_t _known[] = {{{tag_set_literal}}};\n"
             + ("  if (_tag == 0) return 0;\n"
                "  for (size_t _i = 0; _i < sizeof(_known)/sizeof(_known[0]); _i++)\n"
@@ -3633,7 +3644,8 @@ def _emit_reflection_dispatch(self, parts):
             # its tag, a container by its registry, anything else is its own
             # copy (a scalar, a string, a tuple).
             + ("static int64_t _mojo_dispatch_shallow_copy (void *obj) {\n"
-               "  int64_t _w = (int64_t)(intptr_t)obj;\n"
+               + _unbox_line
+               + "  int64_t _w = (int64_t)(intptr_t)obj;\n"
                "  if (!obj) return 0;\n"
                "  if (mojo_is_registered_list(_w))\n"
                "    return mojo_is_tuple((MojoList *)obj) ? _w\n"
@@ -7723,6 +7735,33 @@ def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
             for _gm_sname5 in self._cpp_value_struct_names:
                 if _gm_sname5 not in _gm_struct_names_seen:
                     _gm_struct_names_seen.append(_gm_sname5)
+            # Structs named only by a struct-METHOD reference from a
+            # generator body: the receiver struct (its typedef carries the
+            # extern's parameter list) AND any struct a referenced method
+            # RETURNS (`Stats.get_opcode_stats(...) -> OpcodeStats` in
+            # summarize_stats: the externs and the typed locals name
+            # `OpcodeStats *` but no ctor/param/value set ever seeded it,
+            # so g++ rejected the unit with "'OpcodeStats' was not
+            # declared in this scope").
+            for _gm_ms, _gm_mm in list(getattr(self, '_cpp_struct_method_refs', ()) or ()):
+                for _gm_cand in (_gm_ms,):
+                    if isinstance(_gm_cand, str) and _gm_cand in self.struct_field_types \
+                            and _gm_cand not in _gm_struct_names_seen:
+                        _gm_struct_names_seen.append(_gm_cand)
+                _gm_ret = None
+                try:
+                    _gm_msym = self._struct_method_csym(_gm_ms, _gm_mm, '')
+                except Exception:
+                    _gm_msym = None
+                for _gm_key in (_gm_msym, f"{_gm_ms}__{_gm_mm}", f"{_gm_ms}_{_gm_mm}"):
+                    if _gm_key and _gm_key in self.func_return_types:
+                        _gm_ret = self.func_return_types[_gm_key]
+                        break
+                if isinstance(_gm_ret, str) and gimple_ctypes.TypeLattice.ends_in_star(_gm_ret):
+                    _gm_rsn = _gm_ret[:-2]
+                    if _gm_rsn in self.struct_field_types \
+                            and _gm_rsn not in _gm_struct_names_seen:
+                        _gm_struct_names_seen.append(_gm_rsn)
             _gm_frontier = list(_gm_struct_names_seen)
             while _gm_frontier:
                 _gm_cur = _gm_frontier.pop()
@@ -8544,6 +8583,19 @@ def _gmp_emit_struct_accessors(self, _sa_names: list[str], parts: list[str]) -> 
             f"}}"
         )
         parts.append('')
+        # Every struct's allocator is ALSO registered by tag at load, so an
+        # importing TU (which has no layout for this struct and would
+        # otherwise lower `Counter({...})` to a bare dict literal -- an
+        # untagged MojoDict no dispatcher can identify) can allocate the
+        # tagged struct through the runtime registry and call `__init__`
+        # on it through the home dispatcher. See
+        # `_lower_imported_struct_ctor` in emit_calls.py. System structs
+        # have no tag/layout of ours to register (see _is_system_struct).
+        if not _is_system_struct:
+            parts.append(
+                f"__attribute__((constructor)) static void _mojo_reg_alloc_{sn} (void) "
+                f"{{ mojo_register_struct_alloc ((int64_t){_struct_type_id(sn)}, (void *)_alloc_{sn}); }}")
+            parts.append('')
 
 
 # Struct NAMES that collide with a C system header's struct. The typedef pass
@@ -9903,6 +9955,12 @@ def _gmp_register_from_imports(self, stmts: list) -> None:
                             self._module_alias_names.add(_fb_sym)
                             continue
                         self._unresolved_import_aliases.add(_fb_sym)
+                        # Same gettext-origin record as module_shared's
+                        # _register_sym bail: this scan is the other writer
+                        # of `_unresolved_import_aliases`, and it is the one
+                        # that runs in a standalone (dylib-mode) compile.
+                        if _as_str(s.module) == 'gettext':
+                            self._gettext_alias_fns[_fb_sym] = _as_str(_fb_name)
 
 
 def _gmp_register_struct_fields(self, stmts: list, _xf_own_ctor_params: dict, all_struct_defs: list, imported_stmts: list) -> None:
@@ -28908,6 +28966,30 @@ def gen_module_impl(self, stmts: list):
             globals_struct_lines.append(
                 f'{c_type} {_acc_sym} (void) {{ return {instance_name}.{_c_field_name(gname)}; }}')
         globals_struct_lines.append("")
+        # Cross-unit module-global registry (see mojo_register_module_global
+        # in fire_runtime.c): register each CAPITALIZED global's cell (the
+        # classes an importing TU constructs through the marker, e.g.
+        # `argparse.ArgumentParser(...)`) under this module's full name and
+        # its last component, so the importer's lookup by its own spelling
+        # of the module finds it. Lowercase/value globals keep their
+        # existing mirror/constant paths.
+        _reg_lines = []
+        for _gt in globals_list:
+            _rgname = _as_str(_gt[0])
+            if not _rgname[:1].isupper():
+                continue
+            _rfield = _c_field_name(_rgname)
+            if '.' in current_mod_str:
+                _reg_lines.append(f'  mojo_register_module_global("{current_mod_str}", "{_rgname}", (void *)&{instance_name}.{_rfield});')
+                _reg_lines.append(f'  mojo_register_module_global("{current_mod_str.rsplit(".", 1)[-1]}", "{_rgname}", (void *)&{instance_name}.{_rfield});')
+            else:
+                _reg_lines.append(f'  mojo_register_module_global("{current_mod_str}", "{_rgname}", (void *)&{instance_name}.{_rfield});')
+        if _reg_lines:
+            globals_struct_lines.append(
+                f'__attribute__((constructor)) static void _mojo_reg_modglobals_{safe_name} (void) {{')
+            globals_struct_lines.extend(_reg_lines)
+            globals_struct_lines.append('}')
+            globals_struct_lines.append("")
 
         insert_idx = _module_globals_insert_idx
         if insert_idx is not None and insert_idx <= len(parts):
@@ -28989,6 +29071,23 @@ def gen_module_impl(self, stmts: list):
     for _sx in self._struct_allocs_needed:
         if _ptr_slot_in_range(_sx):
             _sa_names.append(_as_str(_sx))
+    # A LIBRARY unit (dylib module compile: no entry points) must emit the
+    # allocator + alloc-by-tag registration for EVERY struct it defines,
+    # not only the ones constructed inside its own TU: an importing
+    # program allocates the tagged struct through the registry and
+    # dispatches `__init__` (emit_calls._lower_imported_struct_ctor).
+    # Lib/argparse.py's ArgumentParser is never constructed inside its
+    # own TU (subparsers build it through a class VALUE), so it
+    # registered nothing and cross-unit construction fell to the
+    # module-not-compiled raise. Gated on the library shape so executable
+    # TUs keep today's needed-only set; `_emitted_allocs` dedups.
+    if not self.emit_entry_points:
+        for _sdsa in stmts:
+            if isinstance(_sdsa, StructDef) and not _is_enum_class_def(_sdsa):
+                _sdsa_name = _as_str(_sdsa.name)
+                if (_sdsa_name in self.struct_field_types
+                        and _sdsa_name not in _sa_names):
+                    _sa_names.append(_sdsa_name)
     _gmp_emit_struct_accessors(self, _sa_names, parts)
 
     # The StructDefs whose METHODS get a C prototype, and — the same walk —

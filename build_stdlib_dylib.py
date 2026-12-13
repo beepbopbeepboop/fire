@@ -567,8 +567,61 @@ def _excluded_platform(fname: str) -> bool:
     return False
 
 
+# CPython `Lib/` modules compiled into the monolithic dylib alongside the
+# Mojo stdlib's own `.mojo` modules. Each entry is a bare module name whose
+# `<name>.py` is located in the host CPython's library directory (a source
+# checkout's `Lib/` or the running interpreter's stdlib dir); absent there,
+# the entry is simply not added (the old list). `argparse` is the first:
+# `import argparse` in a compiled program otherwise binds a module marker
+# no dylib can answer (the marker raise at construction), because the
+# inline-closure route explodes across the whole CPython Lib graph
+# (bugs/hard/CODEGEN_python_stdlib_closure_compilation.md). Compiled into
+# the dylib, its structs register allocators (round-6 alloc-by-tag) and
+# its methods dispatch through the home TU like any stdlib struct.
+# Companions, not decoration: argparse's TU references `_colorize` entry
+# points as VALUES (`self._cached_decolor = _colorize.decolor`), and a
+# data relocation against an undefined symbol aborts every binary at load
+# (flat namespace), so the defining TUs must be in the same link.
+# `difflib` is deliberately NOT a member: its generator functions refuse
+# the standalone compile, and argparse only calls it on the typo-suggestion
+# error path (a lazy call reference, never load-eager).
+CPYTHON_DYLIB_MODULES = ('argparse', '_colorize', 'warnings')
+
+
+def _cpython_lib_module_path(name: str):
+    """The host CPython library file providing bare module `name`
+    (`<Lib>/argparse.py`), or None. Anchors, in order: a CPython source
+    checkout's `Lib/` found from this tree / the stdlib tree / the CWD
+    (`imports.cpython_lib_root`), then the running interpreter's stdlib
+    directory (`sysconfig`) -- the gate builds under CPython, so the
+    second anchor is the one that fires there."""
+    roots = []
+    try:
+        import imports as _imp_lmod
+        for _anchor in (HERE, STDLIB_PATH, os.getcwd()):
+            _r = _imp_lmod.cpython_lib_root(_anchor)
+            if _r and _r not in roots:
+                roots.append(_r)
+    except Exception:
+        pass
+    try:
+        import sysconfig as _sysconfig_lmod
+        _std = _sysconfig_lmod.get_path('stdlib')
+        if _std and _std not in roots:
+            roots.append(_std)
+    except Exception:
+        pass
+    for _root in roots:
+        _cand = os.path.join(_root, name + '.py')
+        if os.path.exists(_cand):
+            return _cand
+    return None
+
+
 def stdlib_modules() -> list:
-    """All library .mojo files under STDLIB_PATH (no tests, no programs)."""
+    """All library .mojo files under STDLIB_PATH (no tests, no programs),
+    plus each `CPYTHON_DYLIB_MODULES` member locatable in the host
+    CPython's Lib (see above)."""
     modules = []
     std_root = os.path.join(STDLIB_PATH, 'std') if os.path.isdir(
         os.path.join(STDLIB_PATH, 'std')) else STDLIB_PATH
@@ -578,6 +631,10 @@ def stdlib_modules() -> list:
         for fname in filenames:
             if fname.endswith('.mojo') and not _excluded_platform(fname):
                 modules.append(os.path.join(dirpath, fname))
+    for _member in CPYTHON_DYLIB_MODULES:
+        _mp = _cpython_lib_module_path(_member)
+        if _mp:
+            modules.append(_mp)
     return sorted(modules)
 
 # gcc flags that affect the object output — folded into the CAS key.
@@ -1839,6 +1896,21 @@ def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tupl
         except Exception:
             pass
     gcc = gcc or find_gcc()
+    if path.endswith('.py'):
+        # A CPython Lib module compiled standalone (no inlined closure)
+        # carries inference-default types at a handful of sites: a
+        # pointer-typed value stored through an int64_t-defaulted local /
+        # parameter (and the reverse). The values move by bits -- int64_t
+        # is this codegen's universal word -- but GCC 14+'s default-error
+        # `-Wint-conversion` (and `-Wincompatible-pointer-types`)
+        # refuses the TU. Demote those two to warnings FOR `.py` MODULE
+        # COMPILES ONLY: the `.mojo` modules' flags (and CAS keys) are
+        # unchanged, and a site that is wrong-by-value rather than
+        # wrong-by-type still fails loudly elsewhere. Measured on
+        # Lib/argparse.py: 23 such sites, 0 remaining errors after
+        # demotion + the gettext identity lowering.
+        objflags = objflags + ('-Wno-error=int-conversion',
+                               '-Wno-error=incompatible-pointer-types')
     name = _module_name_for(path)
     src = open(path).read()
     try:

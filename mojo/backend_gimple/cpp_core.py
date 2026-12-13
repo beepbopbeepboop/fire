@@ -493,11 +493,35 @@ def _cpp_pad_struct_method_call_args(gen, sym: str, bare: str,
             if dv is None:
                 out.append('0')
             else:
-                _dt, dval = gen._default_expr_to_pair(
-                    dv, cxx=True,
-                    param_ctype=(expected[pos + _recv_slots]
-                                 if pos + _recv_slots < len(expected) else None))
-                out.append(dval)
+                # An enum-member default (`join_mode=JoinMode.SIMPLE`): the
+                # C-unit `_default_expr_to_pair` answers a MemberExpr with an
+                # unavailable-callable stub TEMP whose declaration this
+                # padding text never emits (measured: `(JoinMode *)(_t2)`
+                # with `_t2` undeclared, in summarize_stats' pre_succ unit).
+                # The coroutine-body lowering reads the member as its
+                # `_root_globals.<Enum>__<member>` global directly -- use
+                # that text when the shape resolves to it.
+                _enum_dval = None
+                if (isinstance(dv, gimple_ctypes.MemberExpr)
+                        and isinstance(dv.obj, gimple_ctypes.IdentExpr)):
+                    try:
+                        _enum_txt = gen._cpp_expr(dv)
+                        _enum_txt = _enum_txt.show() if isinstance(_enum_txt, Ex) else str(_enum_txt)
+                    except Exception:
+                        _enum_txt = None
+                    if (_enum_txt
+                            and (f"{dv.obj.name}__{dv.member}" in _enum_txt
+                                 or (_enum_txt.startswith('mojo_class_getattr(')
+                                     and dv.obj.name in gen.struct_field_types))):
+                        _enum_dval = _enum_txt
+                if _enum_dval is not None:
+                    out.append(_enum_dval)
+                else:
+                    _dt, dval = gen._default_expr_to_pair(
+                        dv, cxx=True,
+                        param_ctype=(expected[pos + _recv_slots]
+                                     if pos + _recv_slots < len(expected) else None))
+                    out.append(dval)
     # Cast every supplied argument to its positional parameter's real C
     # type (the SAME registry `expected` comes from — slot 0 is the
     # receiver, hence the +1, except a @staticmethod's entry which has
@@ -514,9 +538,46 @@ def _cpp_pad_struct_method_call_args(gen, sym: str, bare: str,
         casted = []
         for i, a in enumerate(out):
             pt = expected[i + _recv_slots]
-            if (gimple_ctypes.TypeLattice.is_c_scalar(pt)
+            # A lambda VALUE cast to its std::function type, padded into a
+            # word slot (`Table(cols, lambda *_: rows)` -- the calc_rows
+            # slot is the int64_t callable word): `(int64_t)(std::function)`
+            # is not a valid C++ cast. Heap-wrap the std::function (the
+            # closure-factory `_clo` pattern) and pass its address word;
+            # `mojo_maybe_bound_call_N`/`mojo_dyn_call` dispatch on it.
+            _sfm = (re.match(r'^\(\((std::function<.+?>)\)\((.*)\)\)$', a, re.S)
+                    if isinstance(a, str) else None)
+            if (_sfm is not None
+                    and gimple_ctypes.TypeLattice.is_word(pt)):
+                # The word a C-unit caller dispatches is a MojoVarargFn
+                # whose trampoline unpacks the packed args into the
+                # std::function -- a bare heap std::function address is
+                # neither a bound method nor a vararg fn, so
+                # `mojo_maybe_bound_call_N` would call the object bytes
+                # as a function pointer.
+                _lam_t = _sfm.group(1)
+                _has_l = 'MojoList *' in _lam_t
+                _has_d = 'MojoDict *' in _lam_t
+                if _has_l and _has_d:
+                    _vknd, _tramp_sig, _tramp_call = (
+                        '1', 'void * _env, MojoList * _a, MojoDict * _k', '_a, _k')
+                elif _has_d:
+                    _vknd, _tramp_sig, _tramp_call = (
+                        '2', 'void * _env, MojoDict * _k', '_k')
+                else:
+                    _vknd, _tramp_sig, _tramp_call = (
+                        '0', 'void * _env, MojoList * _a', '_a')
+                casted.append(
+                    f"(int64_t)(intptr_t)mojo_vararg_fn_new("
+                    f"(void *)(+[]({_tramp_sig}) -> int64_t "
+                    f"{{ return (*({_lam_t} *)_env)({_tramp_call}); }}), "
+                    f"(void *)(new {_lam_t}({_sfm.group(2)})), 0, {_vknd}, 1)")
+            elif (gimple_ctypes.TypeLattice.is_c_scalar(pt)
                     or (isinstance(pt, str) and gimple_ctypes.TypeLattice.ends_in_star(pt))):
-                casted.append(f"({pt})({a})")
+                # `_Bool` is not a C++ type name (summarize_stats'
+                # `comparative: bool = True` default padded here emitted
+                # `(_Bool)(1)` into the .cpp): spell the cast with the
+                # C++ scalar type, exactly as declarations do.
+                casted.append(f"({gimple_exprtypes._c_to_cpp_scalar_type(pt)})({a})")
             else:
                 casted.append(a)
         return casted
@@ -2745,6 +2806,13 @@ def _cpp_assign_cast_type(gen, val):
         _t = gen.func_return_types.get(_m.group(1))
         if (gimple_ctypes.TypeLattice.is_set(_t) or gimple_ctypes.TypeLattice.is_dict(_t) or gimple_ctypes.TypeLattice.is_cstr(_t) or gimple_ctypes.TypeLattice.is_list(_t)):
             return _t
+        # A struct-method call returning a struct pointer into a word local
+        # (`opcode_head_stats = head_stats.get_opcode_stats(...)` where the
+        # local joined with a None arm is int64_t): g++ rejects the implicit
+        # pointer->integer conversion the assignment below would emit.
+        if (isinstance(_t, str) and _t.endswith(' *')
+                and _t[:-2] in getattr(gen, 'struct_field_types', {})):
+            return _t
     _m = re.match(r'@@CSYM:([A-Za-z0-9_]+)@@\(', val)
     if _m:
         _t = (gen.func_return_types.get(_m.group(1))
@@ -2919,6 +2987,40 @@ def _cpp_reads_unknown_kind_object(gen, value) -> bool:
                 and value.func.obj.name
                     in (getattr(gen, '_cpp_list_word_names', None) or ())
                 and _word_read())
+    if (isinstance(value, gimple_ctypes.CallExpr)
+            and isinstance(value.func, gimple_ctypes.MemberExpr)):
+        # A method call on a KNOWN struct pointer whose return this emitter
+        # types as a bare word (`counts = op.get_counts(name)` where
+        # `get_counts -> collections.Counter[str]` resolves to int64_t --
+        # Counter is another unit's struct, so no layout/signature exists
+        # here): the result is an object word of unknown kind, exactly the
+        # `_cpp_object_word_locals` provenance the dynamic-dispatch arm
+        # below consumes (`counts.total()`), instead of the opaque-scalar
+        # stub that answered 0 (summarize_stats' pre_succ section yielded
+        # nothing: every total read as 0).
+        _recv_ct = _cpp_expr_static_ctype(gen, value.func.obj)
+        _recv_struct = (isinstance(_recv_ct, str)
+                        and gimple_ctypes.TypeLattice.ends_in_star(_recv_ct)
+                        and _recv_ct[:-2] in getattr(gen, 'struct_field_types', {}))
+        if not _recv_struct and isinstance(value.func.obj, gimple_ctypes.IdentExpr):
+            _recv_struct = gen._cpp_struct_ptr_local(value.func.obj.name) is not None
+        if _recv_struct:
+            _ret_ct = gimple_exprtypes._infer_simple_expr_ctype(
+                value, gen._cpp_declared,
+                getattr(gen, '_cpp_gen_self_fields', None),
+                gen._async_api)
+            if _ret_ct is None or gimple_ctypes.TypeLattice.is_word(_ret_ct):
+                return True
+        # A method call on an UNTYPED PARAMETER receiver (`head_stats`
+        # is `Stats | None`, a word here): the call itself lowers through
+        # the dynamic-dispatch arm, so its result is an object word of
+        # unknown kind (`opcode_head_stats = head_stats.get_opcode_stats(..)`
+        # in summarize_stats' specialization generator -- without this mark
+        # a later `opcode_head_stats.get_opcode_names()` hit the opaque
+        # scalar stub and answered 0).
+        if (isinstance(value.func.obj, gimple_ctypes.IdentExpr)
+                and value.func.obj.name in (getattr(gen, '_cpp_param_names', None) or ())):
+            return True
     if isinstance(value, gimple_ctypes.MemberExpr):
         # An attribute read off an object this emitter only knows as a word
         # (`f = cls.__aenter__`, `f = wrapper.callback`): the read dispatches on
@@ -4174,10 +4276,30 @@ def _cpp_build_container_from_iterable(gen, kind: str, iter_node, target_name: s
     res_ctype = 'MojoList *' if kind == 'list' else 'MojoSet *'
     new_fn = 'mojo_list_new' if kind == 'list' else 'mojo_set_new'
     append_member = 'append' if kind == 'list' else 'add'
-    fresh_target = gen._cpp_fresh_name('_mg_it')
-    elem_node = _cpp_rename_ident(elem_node, target_name, fresh_target)
-    cond_nodes = [_cpp_rename_ident(c, target_name, fresh_target)
-                  for c in (cond_nodes or [])]
+    # A tuple target (`for (pred, count) in ...` inside the comprehension):
+    # rename each slot to its own fresh name and hand `_cpp_for_stmt` the
+    # tuple-shaped target string, so its per-slot unpack arms fire instead
+    # of the single-name element binding (which would read pred/count as
+    # outer locals). Summarize_stats' `most_common` rows are this shape.
+    _tslots = None
+    if (isinstance(target_name, str) and target_name.startswith('(')
+            and target_name.endswith(')')):
+        _cand = target_slots(target_name[1:-1].strip())
+        if len(_cand) >= 2 and all(
+                gimple_ctypes.re.match(r'^[A-Za-z_][A-Za-z0-9_]*$', n) for n in _cand):
+            _tslots = _cand
+    if _tslots is not None:
+        _renames = [(slot, gen._cpp_fresh_name('_mg_it')) for slot in _tslots]
+        for _old, _new in _renames:
+            elem_node = _cpp_rename_ident(elem_node, _old, _new)
+            cond_nodes = [_cpp_rename_ident(c, _old, _new)
+                          for c in (cond_nodes or [])]
+        fresh_target = '(' + ', '.join(_new for _old, _new in _renames) + ')'
+    else:
+        fresh_target = gen._cpp_fresh_name('_mg_it')
+        elem_node = _cpp_rename_ident(elem_node, target_name, fresh_target)
+        cond_nodes = [_cpp_rename_ident(c, target_name, fresh_target)
+                      for c in (cond_nodes or [])]
     acc = gen._cpp_fresh_name('_mg_acc')
     append_call = gimple_ctypes.CallExpr(
         func=gimple_ctypes.MemberExpr(
@@ -6418,7 +6540,8 @@ def _cpx_call_member(gen, e) -> Ex:
     # construction, which an untyped receiver cannot supply). NO owner in
     # this unit dispatches at run time (below). Never a 0.
     if (isinstance(e.func.obj, gimple_ctypes.IdentExpr)
-            and e.func.obj.name in (getattr(gen, '_cpp_param_names', None) or ())
+            and (e.func.obj.name in (getattr(gen, '_cpp_param_names', None) or ())
+                 or e.func.obj.name in (getattr(gen, '_cpp_object_word_locals', None) or ()))
             and gen._cpp_declared is not None
             and gimple_ctypes.TypeLattice.is_number_scalar(gen._cpp_declared.get(e.func.obj.name))):
         _u_owners = sorted(_s for _s, _names in gen._struct_method_names.items()
@@ -6591,8 +6714,17 @@ def _cpp_immutable_constant_default(node) -> bool:
     enclosing `def` and so cannot be reproduced at another call site."""
     if isinstance(node, UnaryOp) and node.op in ('-', '+'):
         node = node.operand
-    return isinstance(node, (IntLiteral, FloatLiteral, BoolLiteral, NoneLiteral,
-                             StringLiteral))
+    if isinstance(node, (IntLiteral, FloatLiteral, BoolLiteral, NoneLiteral,
+                         StringLiteral)):
+        return True
+    # A default spelled as a bare name the parser left as an `IdentExpr`
+    # (`den: str | None = None` reaches here as `IdentExpr('None')`, not a
+    # `NoneLiteral`) is still the scope-independent constant the ordinary
+    # lowerer reads it as (`_cpx_ident_expr`: None/True/False spellings).
+    # Any other name reads an enclosing local and stays refused.
+    return (isinstance(node, gimple_ctypes.IdentExpr)
+            and (gimple_ctypes.TypeLattice.is_none_type(node.name)
+                 or node.name in ('True', 'False')))
 
 
 def _cpp_nested_helper_call_args(gen, fname, e, args) -> list:
@@ -8180,10 +8312,19 @@ def _cpx_call_callexpr(gen, e) -> Ex:
     # compiled. Its result is the closure boxed as an int64
     # `MojoBoundMethod` (see `_try_compile_closure_factory`), not a
     # C++ callable, so it is called through the same int64 dispatch a
-    # plain function value uses.
+    # plain function value uses. The same dispatch serves a factory
+    # coro's capture-free lifting moved to module level
+    # (`__lift_<owner>_<m>_<f>`): its result is a `MojoBoundMethod *`,
+    # and the generic `(inner)(args)` fallback below would emit a
+    # direct call on that pointer, which g++ rejects ("expression
+    # cannot be used as a function" -- measured on a literal-default
+    # factory, which lifting now claims, called as `f(1)(2)`).
     _fac = getattr(gen, '_cpp_closure_factory_names', None) or ()
-    if (isinstance(e.func.func, gimple_ctypes.IdentExpr)
-            and e.func.func.name in _fac
+    _inner_name = (e.func.func.name
+                   if isinstance(e.func.func, gimple_ctypes.IdentExpr) else None)
+    _lifted_fac = (getattr(coro_mod, '_LIFTED_CLOSURE_FACTORIES', None) or ())
+    if (_inner_name is not None
+            and (_inner_name in _fac or _inner_name in _lifted_fac)
             and not getattr(e, 'kwargs', None)
             and len(e.args) <= 8):
         factory_name = e.func.func.name
@@ -10445,7 +10586,12 @@ def _cps_expr_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
             _yexpr, declared, getattr(gen, '_cpp_gen_self_fields', None),
             gen._async_api,
             known_structs=frozenset(gen.struct_field_types.keys()),
-            method_return_types=gen.func_return_types) or 'unresolved'
+            method_return_types=gen.func_return_types,
+            # A plain function call (`yield make_section()`, summarize_stats'
+            # `yield pair_count_section(...)`): its return type is in the
+            # trusted table, without which the site tagged 'other' and the
+            # struct-tag join refused the whole generator.
+            fn_return_types=_cpp_trusted_fn_return_types(gen)) or 'unresolved'
         _yexpr_cpp = gen._cpp_expr(_yexpr)
         _ytag = {'char *': 'str', 'double': 'dbl', '_Bool': 'bool',
                  'int64_t': 'int', 'MojoBytes *': 'bytes'}.get(_ysite, 'other')   # no raw `*` in a comment
@@ -11930,13 +12076,43 @@ def _cps_aug_assign(gen, s, declared: dict, indent: str) -> list[Instr]:
             return [_ln]
         raise gimple_exprtypes._UnsupportedGeneratorShape(
             "augmented assignment to an undeclared/non-simple target")
+    from mojo.ir.instr import ex_bin, ex_deref, ex_text, ex_var
+    # `name &= rhs` on a set/list local (summarize_stats' dict-keys view
+    # intersection): a raw C++ `&=` on a MojoList* is invalid, and the
+    # runtime's set intersection (over `mojo_set_from_iterable` conversions
+    # of both words) is the operation Python runs. The result keeps the
+    # local's declared container type -- the intersection's elements are
+    # the same words either way, and consumers (sorted(...)) read them
+    # through the generic iterable protocol.
+    if (s.op == '&='
+            and (gimple_ctypes.TypeLattice.is_set(declared.get(s.target.name))
+                 or gimple_ctypes.TypeLattice.is_list(declared.get(s.target.name)))):
+        _rhs = gen._cpp_expr(s.value)
+        _lhs_t = declared.get(s.target.name)
+        _inter = _cpp_call_ex('mojo_set_intersection', [
+            _cpp_call_ex('mojo_set_from_iterable', [
+                _cpp_cast_ex('int64_t', _cpp_cast_ex(
+                    'intptr_t', _paren_ex(ex_text(s.target.name))))]),
+            _cpp_call_ex('mojo_set_from_iterable', [
+                _cpp_cast_ex('int64_t', _cpp_cast_ex(
+                    'intptr_t', _paren_ex(ex_text(_rhs))))]),
+        ])
+        if gimple_ctypes.TypeLattice.is_list(_lhs_t):
+            # The local's declared type stays the list the keys view
+            # materialized as; the intersection is a set -- convert back
+            # so later reads (sorted(...)) see the container they expect.
+            _inter = _cpp_call_ex('mojo_set_to_list', [_inter])
+        return [_cpp_assign_line(
+            s.target.name,
+            _cpp_cast_ex(_lhs_t, _cpp_cast_ex(
+                'intptr_t', _paren_ex(_inter))),
+            indent)]
     op = gimple_ctypes._GD_BIN_OPS.get(s.op, s.op)
     val = gen._cpp_expr(s.value)
     name = s.target.name
     # `name = name op val;`, built as the stage-2b assignment shape
     # (mojo/ir/instr.py). Same by-reference dereference as AssignStmt just
     # above -- test_locks.mojo's own `rawCounter += 1` shape.
-    from mojo.ir.instr import ex_bin, ex_deref, ex_text, ex_var
     if name in gen._cpp_mut_capture_names:
         lhs = ex_deref(ex_var(name))
         rhs = ex_bin(ex_deref(ex_var(name)), op, ex_text(val))
@@ -15168,6 +15344,33 @@ def _cpf_named_target_iter_expr(gen, s: 'ForStmt', declared: dict, indent: str, 
             _iter_elem = gen._return_elem_types.get(_callee)
     elif (isinstance(s.iterable, gimple_ctypes.CallExpr)
             and isinstance(s.iterable.func, gimple_ctypes.MemberExpr)
+            and gimple_ctypes.TypeLattice.is_list(
+                gimple_exprtypes._infer_simple_expr_ctype(
+                    s.iterable, declared,
+                    getattr(gen, '_cpp_gen_self_fields', None),
+                    gen._async_api,
+                    known_structs=frozenset(gen.struct_field_types.keys()),
+                    method_return_types=gen.func_return_types,
+                    fn_return_types=_cpp_trusted_fn_return_types(gen)))):
+        # `for k in obj.get_names():` -- a METHOD call returning a list
+        # (summarize_stats' `get_opcode_names -> KeysView[str]`, a dict-keys
+        # materialization): the IdentExpr-callee arm above cannot see it, and
+        # the generic range-for emitted `for (auto k : <MojoList*> call)` --
+        # a raw pointer has no ADL begin/end. Route through the same
+        # cached-local indexed loop; element type from the return-elem
+        # registry under any of the method's key spellings, else boxed-int.
+        _iter_list_expr = _cpp_as('MojoList *', gen._cpp_expr_ex(s.iterable))
+        _mrecv_ct = _cpp_receiver_ctype(gen, s.iterable.func.obj)
+        _mbase = gimple_ctypes._base_ctype(_mrecv_ct) if _mrecv_ct else None
+        for _mk in ((_mbase + '_' + s.iterable.func.member if _mbase else None),
+                    (gen._struct_method_csym(_mbase, s.iterable.func.member, '')
+                     if _mbase and hasattr(gen, '_struct_method_csym') else None),
+                    s.iterable.func.member):
+            if _mk and gen._return_elem_types.get(_mk):
+                _iter_elem = gen._return_elem_types[_mk]
+                break
+    elif (isinstance(s.iterable, gimple_ctypes.CallExpr)
+            and isinstance(s.iterable.func, gimple_ctypes.MemberExpr)
             and s.iterable.func.member in ('split', 'rsplit', 'splitlines')
             and len(s.iterable.args) <= 1
             and gimple_ctypes.TypeLattice.is_cstr(_cpp_receiver_ctype(gen, s.iterable.func.obj))):
@@ -16087,6 +16290,51 @@ def _cpp_for_stmt(gen, s: 'ForStmt', declared: dict, indent: str) -> list[Instr]
                          _cpp_as('MojoList *', _cpp_call_ex('mojo_list_get_int', [_items, _ctr])), indent + '    '))
             lines.append(_cpp_assign_line(_names[0], f"mojo_list_get_str({_pair}, 0)", indent + '    '))
             lines.append(_cpp_assign_line(_names[1], f"mojo_list_get_int({_pair}, 1)", indent + '    '))
+            for inner in s.body:
+                lines.extend(gen._cpp_stmt(inner, declared, indent + '    '))
+            lines.append(_cpp_ir_line(indent, 'end'))
+            return lines
+        # `for a, b in <list-returning call>:` -- a tuple target over a call
+        # whose result is a list of per-element tuples (summarize_stats'
+        # `for (pred, count) in counts.most_common(5)`, via the comprehension
+        # synthetic loop): the call is either typed MojoList* by inference or
+        # a dynamic dispatch on a word receiver (its list-ness is the run
+        # time's to answer, and the cast below is the same word->list
+        # reinterpretation every other list-valued iterable here uses).
+        # Cached once, indexed, unpacked per slot by mojo_list_get_int --
+        # the dict.items arm's protocol with a general source expression.
+        if (len(_names) >= 2 and _nested_inner is None
+                and isinstance(s.iterable, gimple_ctypes.CallExpr)
+                and not s.else_body
+                and (gimple_ctypes.TypeLattice.is_list(
+                        gimple_exprtypes._infer_simple_expr_ctype(
+                            s.iterable, declared,
+                            getattr(gen, '_cpp_gen_self_fields', None),
+                            gen._async_api,
+                            known_structs=frozenset(gen.struct_field_types.keys()),
+                            method_return_types=gen.func_return_types,
+                            fn_return_types=_cpp_trusted_fn_return_types(gen)))
+                     or (isinstance(s.iterable.func, gimple_ctypes.MemberExpr)
+                         and isinstance(s.iterable.func.obj, gimple_ctypes.IdentExpr)
+                         and (s.iterable.func.obj.name in (getattr(gen, '_cpp_object_word_locals', None) or ())
+                              or s.iterable.func.obj.name in (getattr(gen, '_cpp_param_names', None) or ()))
+                         and gimple_ctypes.TypeLattice.is_word(
+                             declared.get(s.iterable.func.obj.name))))):
+            _tsrc = gen._cpp_fresh_name("_mg_tsrc")
+            _tctr = gen._cpp_fresh_name("_mg_i")
+            _tpair = gen._cpp_fresh_name("_mg_pair")
+            lines = []
+            for _nm in _names:
+                if _nm not in declared:
+                    declared[_nm] = 'int64_t'
+                    lines.append(_cpp_ir_line(indent, 'decl', f"int64_t {_nm}"))
+            lines.append(_cpp_assign_line(f"MojoList *{_tsrc}",
+                         _cpp_as('MojoList *', gen._cpp_expr(s.iterable)), indent))
+            lines.append(_cpp_ir_line(indent, 'for', f"int64_t {_tctr} = 0; {_tctr} < mojo_list_len({_tsrc}); {_tctr}++"))
+            lines.append(_cpp_assign_line(f"MojoList *{_tpair}",
+                         _cpp_as('MojoList *', _cpp_call_ex('mojo_list_get_int', [_tsrc, _tctr])), indent + '    '))
+            for _si, _nm in enumerate(_names):
+                lines.append(_cpp_assign_line(_nm, f"mojo_list_get_int({_tpair}, {_si})", indent + '    '))
             for inner in s.body:
                 lines.extend(gen._cpp_stmt(inner, declared, indent + '    '))
             lines.append(_cpp_ir_line(indent, 'end'))

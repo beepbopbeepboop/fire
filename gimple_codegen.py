@@ -2124,6 +2124,15 @@ class GimpleGen:
         # the right accessor (get_str vs get_int) instead of the joined elem
         # type ('char *') reading a boxed function pointer as a string.
         self._tuple_slot_types: dict[str, list] = {}
+        # Per-slot types of the TUPLE elements of a list value, recorded when
+        # every element appended/literal-built into it carries the same
+        # `_tuple_slot_types` row (summarize_stats' histogram `rows`: a list
+        # of `(str, Count, Ratio)` tuples built by appends). Propagated onto
+        # the element temp at each subscript read so `rows[i][1]` types by
+        # the tuple's own slots instead of the list's joined element type
+        # ('char *' from slot 0 -- which read slot 1 through the string
+        # accessor and compared a count's bits as a C string).
+        self._elem_tuple_slots: dict[str, list] = {}
         # Loop VARIABLES holding a dict-item PAIR (`for item in d.items():`
         # / the runtime-dispatch list branch) — `.key`/`.value` on such a var
         # reads pair element 0/1, not an identity/field lookup.
@@ -2518,6 +2527,15 @@ class GimpleGen:
         # point. Deliberately kept separate from `imported_symbols` itself
         # (see gen_module's FromImportStmt except-handler for why).
         self._unresolved_import_aliases: set[str] = set()
+        # Local alias -> original function name for `from gettext import
+        # <fn> [as <alias>]` bindings that resolved to nothing (the bare
+        # `_()` idiom): `_unresolved_import_aliases` keeps only the local
+        # name, so without this the identity lowering in emit_calls cannot
+        # tell `gettext.gettext` from `gettext.ngettext` behind an alias.
+        # Recorded probed-only for module 'gettext' at the two
+        # unresolved-registration sites; shared by reference into nested
+        # temp_gens like `_compiled_modules`.
+        self._gettext_alias_fns: dict[str, str] = {}
         # Persists across every gen_module() call for this instance (once per
         # file during whole-program/transitive-closure flattening) so an
         # unresolved-import stub/definition for a given C symbol name is only

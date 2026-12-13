@@ -2095,6 +2095,16 @@ def _cpp_generator_sig_lines(gen, fn: FunctionDef, base, param_ctypes, cpp_value
     if _vk is None:
         if (gimple_ctypes.TypeLattice.is_set(cpp_value_ctype) or gimple_ctypes.TypeLattice.is_dict(cpp_value_ctype) or gimple_ctypes.TypeLattice.is_list(cpp_value_ctype)):
             _vk = 4
+        elif (gimple_ctypes.TypeLattice.ends_in_star(cpp_value_ctype)
+                and cpp_value_ctype[:-2] in gen.struct_field_types):
+            # A struct-pointer yield travels as its pointer word: the
+            # runtime signature's vkind only decides how `_gen_drain`
+            # appends an element (word, like kind 0's int append) and
+            # `_gen_sig_call` ignores it, so kind 0 registers the shape.
+            # Without a registration, a call through the escaping
+            # trampoline (`mojo_gen_call_with`) found no signature and
+            # raised TypeError for every struct-yielding moved generator.
+            _vk = 0
         else:
             return []
     _names = [gimple_ctypes._as_str(_pn) for _pn, _ in param_ctypes]
@@ -2514,9 +2524,25 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
         _dflts = getattr(d, 'param_defaults', None) or {}
         return [(pn, _dflts.get(pn)) for pn, _ in params]
 
+    def _supported_helper_ctype(ct) -> bool:
+        """A ctype a nested helper's parameter or return may carry in its
+        emitted `static` signature: the scalar/string/container set, a
+        pointer to a struct this module has a layout for (`Stats *` --
+        summarize_stats.py's `calc(stats: Stats) -> Rows` closure), or a
+        typed `std::function<...>` callable. Anything else keeps the
+        honest refusal: emitting a guessed type risks a g++ hard-fail
+        with no fallback."""
+        if ct in _HELPER_SCALAR_CTYPES:
+            return True
+        if isinstance(ct, str) and ct.startswith('std::function<'):
+            return True
+        return (isinstance(ct, str) and ct.endswith(' *')
+                and ct[:-2] in _known_structs)
+
     def _infer_helper_param_ctypes(d: gimple_ctypes.FunctionDef):
         """Per-parameter ctype for nested helper `d`: its annotation when
-        that resolves to a supported scalar/string/container ctype, else
+        that resolves to a supported ctype (`_supported_helper_ctype`:
+        scalar/string/container, known-struct pointer, typed callable), else
         the type inferred from EVERY positional call site (in `fn`'s body
         and in the sibling helpers') — all of which must agree. Returns
         None (reject the helper) if any parameter can't be pinned down —
@@ -2542,7 +2568,7 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
             ann = gen._param_ctype(pn, pt, d) if pt is not None else None
             if gimple_ctypes.TypeLattice.is_c_int(ann):
                 ann = 'int64_t'
-            if pt is not None and ann in _HELPER_SCALAR_CTYPES:
+            if pt is not None and _supported_helper_ctype(ann):
                 out.append((pn, ann))
                 continue
             seen: set = set()
@@ -2556,7 +2582,7 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
                     self_struct_ctype=_self_ctype)
                 if gimple_ctypes.TypeLattice.is_c_int(t):
                     t = 'int64_t'
-                seen.add(t if t in _HELPER_SCALAR_CTYPES else None)
+                seen.add(t if _supported_helper_ctype(t) else None)
             if len(seen) == 1 and None not in seen:
                 _only = None
                 for _s in seen:
@@ -2578,7 +2604,7 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
             # unannotated params.
             u = usage.get(pn)
             u = 'int64_t' if gimple_ctypes.TypeLattice.is_c_int(u) else u
-            if u in _HELPER_SCALAR_CTYPES:
+            if _supported_helper_ctype(u):
                 out.append((pn, u))
             else:
                 return None
@@ -2605,7 +2631,7 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
                 self_struct_ctype=_self_ctype)
             if gimple_ctypes.TypeLattice.is_c_int(t):
                 t = 'int64_t'
-            if t not in _HELPER_SCALAR_CTYPES:
+            if not _supported_helper_ctype(t):
                 return None
             if ret_ct is None:
                 ret_ct = t
@@ -2753,10 +2779,34 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
             sig_C_list.append(f"{pct_cpp} {c_kw.get(pn, pn)}")
         sig_C = ', '.join(sig_C_list)
         tramp_args = ''.join(f", int64_t _a{k}" for k in range(len(params_C)))
-        call_args = ', '.join(f"_a{k}" for k in range(len(params_C)))
+        # The trampoline keeps the runtime's int64-word ABI at its boundary
+        # (that is what `mojo_bound_method_new`'s dispatch passes and takes),
+        # but the closure it invokes is typed: a pointer-shaped argument
+        # arrives as its address word and must be cast back to the
+        # parameter's pointer type, and a pointer result must be boxed
+        # back to the word. Passing the raw `_a{k}` int64_t straight to a
+        # `Stats *` parameter (or returning a `MojoList *` as int64_t) is
+        # ill-formed C++ -- measured on summarize_stats.py's
+        # `calc(stats: Stats) -> Rows` histogram closure.
+        _tramp_call_args = []
+        for _k, (_pn, _ct) in enumerate(params_C):
+            _pct = _ct if not gimple_ctypes.TypeLattice.is_c_int(_ct) else 'int64_t'
+            if gimple_ctypes.TypeLattice.ends_with_star(_pct):
+                _pct_cpp = gimple_exprtypes._c_to_cpp_scalar_type(_pct)
+                _tramp_call_args.append(f"({_pct_cpp})(intptr_t)_a{_k}")
+            else:
+                _tramp_call_args.append(f"_a{_k}")
+        call_args = ', '.join(_tramp_call_args)
+        _tramp_call = f"(*({callable_ct} *)env)({call_args})"
+        if gimple_ctypes.TypeLattice.is_void(c_ret_n):
+            _tramp_body = f"{_tramp_call}; return 0;"
+        elif gimple_ctypes.TypeLattice.ends_with_star(c_ret_n):
+            _tramp_body = f"return (int64_t)(intptr_t)({_tramp_call});"
+        else:
+            _tramp_body = f"return {_tramp_call};"
         fwd.append(f"static int64_t {csym} ({sig_F});")
         fwd.append(f"static int64_t {tramp} (void *env{tramp_args}) {{ "
-                   f"return (*({callable_ct} *)env)({call_args}); }}")
+                   f"{_tramp_body} }}")
         block = [f"static int64_t {csym} ({sig_F}) {{"]
         block += [f"    {x}" for x in f_emit[0] + f_emit[1]]
         cpp_ret_c = gimple_exprtypes._c_to_cpp_scalar_type(c_ret_n) if not gimple_ctypes.TypeLattice.is_void(c_ret_n) else 'int64_t'

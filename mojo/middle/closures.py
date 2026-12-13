@@ -911,9 +911,21 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
                     if not isinstance(expr, CallExpr):
                         continue
                     func = expr.func
+                    # Canonical module behind the receiver spelling
+                    # (`import re as _re`): the emit-side `re.sub` arm keys
+                    # on the same resolution (emit_methods' `_canon_mod`),
+                    # so the flag and the arm must agree on aliases or the
+                    # use site writes `_mojo_cb_<lifted>` with no declaration
+                    # (measured on Lib/argparse.py's `_re.sub(fmt, colorize,
+                    # ...)` in the dylib build).
+                    _re_alias_mod = func.obj.name if isinstance(func, MemberExpr) and isinstance(func.obj, IdentExpr) else ''
+                    _re_entry = ctx.imported_symbols.get(_re_alias_mod) if isinstance(getattr(ctx, 'imported_symbols', None), dict) else None
+                    _is_re_recv = (_re_alias_mod == 're'
+                                   or (isinstance(_re_entry, dict)
+                                       and _as_str(_re_entry.get('module') or '') == 're'))
                     if (isinstance(func, MemberExpr)
                             and isinstance(func.obj, IdentExpr)
-                            and func.obj.name == 're'
+                            and _is_re_recv
                             and func.member == 'sub'
                             and len(expr.args) >= 2):
                         cb_arg = expr.args[1]
