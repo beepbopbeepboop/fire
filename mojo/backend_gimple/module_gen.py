@@ -2746,7 +2746,7 @@ def _emit_struct_method_prototypes(self, parts, struct_defs) -> None:
                 # candidates) nothing references it. Emitting the declaration
                 # anyway is what produced the bare
                 # `_std_...___getitem__`/`___eq__` undefined references in
-                # bugs/hard/CODEGEN_stdlib_dylib_lazy_undefined_refs.md. An
+                # the stdlib dylib. An
                 # overloaded ORDINARY method is the case the declaration exists
                 # for (`_lower_bound_method_value`'s unsuffixed fallback), so
                 # only dunders skip it.
@@ -21314,6 +21314,16 @@ def gen_module_impl(self, stmts: list):
         self._register_imported_structs(stmts)
     except Exception:
         pass
+    # `_ProductN.__next__` templates DEFINED in this TU (`std/itertools`)
+    # carry the same `rebind_var[...](_flatten(next(self._inner)))`
+    # return a materialized instantiation does, but `elab_intu.run`
+    # deliberately does not materialize a struct defined in this file
+    # (its own emission serves it), so the template reached the C
+    # calling the bare `_flatten` weak stub and returning 0. Apply the
+    # shared AST flatten rewrite to those templates here, before
+    # `elab_intu.run` appends this TU's materialized instantiations
+    # (which `_materialize` rewrites the same way, on its way in).
+    _elab_intu.rewrite_product_next_templates(stmts)
     stmts = list(stmts) + _elab_intu.run(self, stmts)
 
     for _s in stmts:

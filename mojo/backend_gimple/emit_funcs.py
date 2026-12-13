@@ -3462,10 +3462,28 @@ def _opaque_struct_tags(gen, pts):
     imported function's home module, see `_effective_param_types_hash`)
     replaced by what THIS unit can name: `N *` when the unit really knows the
     struct, else the opaque `int64_t` word every unknown struct is boxed as.
-    Anything else is returned unchanged, and None stays None."""
+    Anything else is returned unchanged, and None stays None.
+
+    The bare spelling `N *` of an imported GENERIC template the unit does
+    NOT otherwise know takes the same erasure: this unit's typedefs for
+    such an `N` are its mangled instantiations (`_Opts_1_T_1_1`), never
+    the bare template name, so spelling `N *` in an extern or a call
+    temp is an unknown-type error (measured: the lazy-undefined-refs p7
+    synthetic, `extern int64_t p7s_def__impl_9f8d69 (_Opts * o)` against
+    a TU spelling only `_Opts_1_T_1_1` — gcc `unknown type name
+    '_Opts'`; `_Opts` absent from `struct_field_types` there). A generic
+    name the unit DOES know (`Span`, present in `struct_field_types`)
+    keeps its bare spelling on every path — the stdlib extern block
+    declares it from the export signature text, and erasing only here
+    made the two declarations of one symbol disagree (`conflicting
+    types ... have 'int64_t(Span *)'`, measured on
+    `std/collections/string/string_span.mojo`). The hash list
+    (`_effective_param_types_hash`) is untouched, so the overload suffix
+    still agrees with the definer."""
     if not pts:
         return pts
     _known = getattr(gen, 'struct_field_types', None)
+    _imp_gen = getattr(gen, '_imported_generic_structs', None) or {}
     _out = []
     for _p in pts:
         _s = _as_str(_p)
@@ -3475,6 +3493,9 @@ def _opaque_struct_tags(gen, pts):
                 _out.append(_base + ' *')
             else:
                 _out.append('int64_t')
+        elif (_s[-2:] == ' *' and _s[:-2].strip() in _imp_gen
+              and not (_known and _s[:-2].strip() in _known)):
+            _out.append('int64_t')
         else:
             _out.append(_p)
     return _out
