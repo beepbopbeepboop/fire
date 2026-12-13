@@ -2998,21 +2998,197 @@ def _where_conformance_bases(module_src: str) -> dict:
 
 def _where_conforms_to_pred(module_src: str, targs: dict):
     bases = _where_conformance_bases(module_src)
-    if not bases:
-        return None
+    # No early None for an empty map: `conforms_to` answers the
+    # builtin-scalar questions (and `Scalar[...]`/`SIMD[...]`) from its own
+    # tables before it consults the map, so a module that declares nothing
+    # can still fold `conforms_to(Int, TrivialRegisterPassable)`. Every
+    # other question over an empty map stays undecided (None per atom),
+    # exactly as a missing predicate read.
     def _resolve_name(n):
         # Map a generic parameter name to its concrete type arg when known.
         if isinstance(n, str) and n in targs:
             c = str(targs[n]).strip()
-            # strip simple qualifiers/generics to base name for lookup
+            # Strip the bracketed argument list FIRST, then any qualifier:
+            # `Scalar[DType.int8]` split on '.' first yields `int8]`, a name
+            # no declaration answers for, so every conformance question
+            # about a bracketed dotted type stayed undecidable.
+            c = c.split('[', 1)[0]
             c = c.split('.')[-1]
-            if '[' in c:
-                c = c.split('[', 1)[0]
             return c
         return n
     def pred(tname, trname):
         return conforms_to(_resolve_name(tname), _resolve_name(trname), bases)
     return pred
+
+
+def _first_struct_def(src: str):
+    """The first `StructDef` statement of `src` (dedented parse), or None
+    when the text does not parse or declares no struct."""
+    try:
+        stmts = Parser(py_tokenize(textwrap.dedent(src or ''))).parse_module()
+    except Exception:
+        return None
+    for s in stmts or []:
+        if isinstance(s, StructDef):
+            return s
+    return None
+
+
+def _disproved_struct_method_indexes(tmpl: str, targs: dict, module_src: str) -> list:
+    """Indexes into the template struct's `methods` whose `where` clause is
+    DISPROVED for `targs`, evaluated on the MONOMORPHIZED text (so `Self.T`
+    and `Self.mut` read as their concrete spellings, exactly as the
+    instance TU will see them) with the instance bindings: module aliases,
+    the concrete Bool/int type arguments, the struct's own foldable
+    `comptime` aliases, and the module's conformance predicate. A clause
+    that folds FALSE for any conjunct disproves its method; a TRUE or
+    UNDECIDED clause keeps it, byte for byte as before — undecided is not
+    evidence, and dropping on it would silently unname live methods.
+    Conservative throughout: any parse/shape surprise (a method count the
+    monomorphized text does not preserve, an alias that does not fold)
+    leaves that method registered."""
+    sd_t = _first_struct_def(tmpl)
+    if sd_t is None:
+        return []
+    methods_t = list(getattr(sd_t, 'methods', None) or [])
+    if not any(getattr(m, 'where_clause', None) is not None for m in methods_t):
+        return []
+    try:
+        _mangled, concrete = mm.monomorphize_source(tmpl, targs or {})
+    except Exception:
+        return []
+    sd_c = _first_struct_def(concrete)
+    if sd_c is None:
+        return []
+    # `Self.<alias>` reads as the bare alias in the clauses the folder
+    # can resolve (a MemberExpr over `Self` folds to nothing); the
+    # alias's own folded value, when it has one, is bound below.
+    _aliases = getattr(sd_c, 'comptime_aliases', None) or {}
+    _eval_src = concrete
+    for _an in _aliases:
+        if isinstance(_an, str):
+            _eval_src = re.sub(rf'\bSelf\.{re.escape(_an)}\b', _an, _eval_src)
+    sd_e = _first_struct_def(_eval_src)
+    if sd_e is None:
+        return []
+    methods_e = list(getattr(sd_e, 'methods', None) or [])
+    if len(methods_e) != len(methods_t):
+        return []
+    bindings = _module_alias_bindings(module_src)
+    bindings.update(_where_bindings(targs or {}))
+    for _an, _av in _aliases.items():
+        if not isinstance(_an, str):
+            continue
+        try:
+            _val = eval_const(_av, bindings)
+        except Exception:
+            _val = None
+        if isinstance(_val, (bool, int, float, str)):
+            bindings[_an] = _val
+    _cpred = _where_conforms_to_pred(module_src, targs or {})
+    _out = []
+    for _i, _m in enumerate(methods_e):
+        _w = getattr(_m, 'where_clause', None)
+        if _w is None:
+            continue
+        _clauses = list(_w) if isinstance(_w, list) else [_w]
+        for _item in _clauses:
+            _cond, _msg = _split_where_message(_item)
+            try:
+                _st = eval_const_bool_state(_cond, bindings,
+                                            conforms_to_pred=_cpred)
+            except Exception:
+                _st = CONST_TRUE
+            if _st == CONST_FALSE:
+                _out.append(_i)
+                break
+    return _out
+
+
+def _drop_disproved_struct_methods(tmpl: str, targs: dict, module_src: str) -> str:
+    """`tmpl` with every method whose `where` clause is disproved for
+    `targs` removed (see `_disproved_struct_method_indexes`), or `tmpl`
+    unchanged when nothing is disproved or the removal cannot be proven
+    faithful. The removal matters beyond registration: the instance object
+    is compiled from this template, so a disproved method merely left
+    unregistered would still be DEFINED by the object and its body's
+    undecided `conforms_to(...)` would still reference the undefined
+    `_conforms_to` symbol at link time (`Span.fill` on a
+    `Span[Scalar[DType.int8], _]` instance). Spans come from the parser's
+    own line numbers (`FunctionDef.line` is the first decorator line, else
+    the `def` line) to the next member at no greater indent, and the
+    filtered text is re-parsed and method-counted before it is returned —
+    any mismatch keeps the original template."""
+    _bad = _disproved_struct_method_indexes(tmpl, targs, module_src)
+    if not _bad:
+        return tmpl
+    sd_t = _first_struct_def(tmpl)
+    if sd_t is None:
+        return tmpl
+    methods_t = list(getattr(sd_t, 'methods', None) or [])
+    _lines = (tmpl or '').splitlines()
+    _spans = []
+    for _i in _bad:
+        _m = methods_t[_i]
+        _name = getattr(_m, 'name', None)
+        _line = getattr(_m, 'line', None)
+        if not isinstance(_name, str) or not isinstance(_line, int):
+            return tmpl
+        if _line < 1 or _line > len(_lines):
+            return tmpl
+        _start = _line - 1
+        _first = _lines[_start]
+        _indent = len(_first) - len(_first.lstrip())
+        # A `def` line (not a decorator line) may still have plain
+        # single-line decorators stacked above it.
+        if not _first.strip().startswith('@'):
+            _j = _start - 1
+            while _j >= 0:
+                _pl = _lines[_j]
+                _pindent = len(_pl) - len(_pl.lstrip())
+                if _pindent == _indent and _pl.strip().startswith('@'):
+                    _start = _j
+                    _j -= 1
+                else:
+                    break
+        # The span must contain this method's own `def`.
+        _found = False
+        for _k in range(_start, len(_lines)):
+            _lk = _lines[_k]
+            if re.match(r'\s*(?:async\s+)?def\s+' + re.escape(_name) + r'\b', _lk):
+                _found = True
+                break
+            _kindent = len(_lk) - len(_lk.lstrip())
+            if _k > _start and _lk.strip() and _kindent <= _indent:
+                break
+        if not _found:
+            return tmpl
+        _end = len(_lines)
+        for _k in range(_line, len(_lines)):
+            _lk = _lines[_k]
+            if not _lk.strip():
+                continue
+            if len(_lk) - len(_lk.lstrip()) <= _indent:
+                _end = _k
+                break
+        _spans.append((_start, _end))
+    _keep = []
+    _drop_set = set()
+    for _s, _e in _spans:
+        for _k in range(_s, _e):
+            _drop_set.add(_k)
+    for _k, _ln in enumerate(_lines):
+        if _k not in _drop_set:
+            _keep.append(_ln)
+    _new = '\n'.join(_keep)
+    if (tmpl or '').endswith('\n'):
+        _new += '\n'
+    sd_new = _first_struct_def(_new)
+    if sd_new is None:
+        return tmpl
+    if len(list(getattr(sd_new, 'methods', None) or [])) != len(methods_t) - len(_bad):
+        return tmpl
+    return _new
 
 
 def check_where_clauses(module_src: str, template_src: str, targs: dict) -> None:
@@ -3383,8 +3559,28 @@ def inferred_ctype_is_specific(ctype) -> bool:
 
 _SCALAR_ANN_RE = re.compile(r'^Scalar\[\s*([^,\[\]]+)\s*\]$')
 _SIMD_ANN_RE = re.compile(r'^SIMD\[\s*([^,\[\]]+)\s*(?:,\s*([^,\[\]]+)\s*)?\]$')
-_SPAN_ANN_RE = re.compile(r'^Span\[\s*([^,\[\]]+?)\s*,\s*([^,\[\]]+?)\s*\]$')
 _LIST_MOJO_RE = re.compile(r'List\[(.+)\]')
+
+
+def _span_ann_parts(text):
+    """`(element, origin)` of a `Span[X, o]` spelling, split at TOP-LEVEL
+    commas, else None. The regex this replaced excluded brackets from both
+    groups, so a proven argument whose ELEMENT is itself bracketed
+    (`Span[Scalar[DType.int8], MutOrigin]` — the prelude `sort[stable=...]`
+    call inside the 1-arg `sort` instance) never matched and the inferred
+    elaboration declined, leaving the call a silent indirect-call-0 while
+    the plain-`Int` spelling inferred fine. Exactly two parts are accepted,
+    as the regex required."""
+    if not isinstance(text, str):
+        return None
+    _t = text.strip()
+    if not (_t.startswith('Span[') and _t.endswith(']')):
+        return None
+    _parts = split_top_level_commas(_t[len('Span['):-1])
+    if len(_parts) != 2:
+        return None
+    _a, _b = _parts[0].strip(), _parts[1].strip()
+    return (_a, _b) if _a and _b else None
 
 
 #: The dtype a literal of a proven Mojo scalar type binds. `Int` is the 64-bit
@@ -3469,8 +3665,9 @@ def _unify_param_ann(ann, pnames: list, arg_ctype, arg_mojo=None) -> dict:
     # annotation's own origin slot is concrete, the proven argument must
     # agree with it — a `Span[Int, MutOrigin]` is not a `Span[Int,
     # ImmOrigin]`.
-    m = _SPAN_ANN_RE.match(ann)
-    if m and m.group(1) in pnames:
+    _sp_parts = _span_ann_parts(ann)
+    if _sp_parts is not None and _sp_parts[0] in pnames:
+        _m_elem, _m_origin = _sp_parts
         # A Span the caller carries in a BOXED slot (`List[Span[X, o]].pop()`
         # lowers to an `int64_t` word) is still a Span: the proof is the
         # caller's Mojo type, and the call site casts the word back to
@@ -3479,25 +3676,25 @@ def _unify_param_ann(ann, pnames: list, arg_ctype, arg_mojo=None) -> dict:
         # `_quicksort`, whose `interval` is popped from a
         # `List[Span[T, origin]]`.
         if arg_ctype in ('Span *', 'int64_t'):
-            sp = _SPAN_ANN_RE.fullmatch((arg_mojo or '').strip())
-            if sp is None:
+            _sp = _span_ann_parts(arg_mojo or '')
+            if _sp is None:
                 return {}
-            _x, _y = sp.group(1).strip(), sp.group(2).strip()
+            _x, _y = _sp
             if not (_is_concrete_type_arg(_x) and _is_concrete_type_arg(_y)):
                 return {}
-            _ao = m.group(2).strip()
+            _ao = _m_origin
             if _ao not in pnames and _ao != _y:
                 return {}
-            out = {m.group(1): _x}
+            out = {_m_elem: _x}
             if _ao in pnames:
                 out[_ao] = _y
             return out
         lst = _LIST_MOJO_RE.fullmatch((arg_mojo or '').strip())
         if lst is None or arg_ctype != 'MojoList *':
             return {}
-        out = {m.group(1): lst.group(1).strip()}
-        if m.group(2) in pnames:
-            out[m.group(2)] = ERASED_TYPE_ARG
+        out = {_m_elem: lst.group(1).strip()}
+        if _m_origin in pnames:
+            out[_m_origin] = ERASED_TYPE_ARG
         return out
     # `Scalar[dtype]` and `SIMD[dtype, width]`. SIMD is erased to `int64_t`, so
     # an `int64_t` argument may be ANY SIMD value or a plain Int64: it binds
@@ -4236,7 +4433,7 @@ class Elaborator:
         resolves module names, and this method does not). They are registered
         on the isolated unit's generator so a `Span[Int, MutOrigin]` parameter
         can be materialized there instead of erased to the builtin `Span *`
-        (part 5 of CODEGEN_prelude_sort_is_not_resolved), and are folded into
+        (the prelude-`sort` instance-chain work), and are folded into
         the unit's CAS key with their source digests.
 
         `generic_paths` ({name: source path}) are the generic functions the
@@ -4379,6 +4576,14 @@ class Elaborator:
         # still locates it. resolve_struct_aliases covers only the struct's
         # OWN `Self.<alias>` members; this covers every other struct mention.
         tmpl = resolve_fn_comptime_refs(tmpl, targs, module_src)
+        # A struct METHOD whose `where` clause is disproved for these
+        # arguments (`where conforms_to(T, Writable)` at a non-Writable T)
+        # is not part of this instance: dropping it from the template
+        # keeps the instance object from defining it (and from referencing
+        # its undecided `conforms_to(...)` body at link time), and keeps it
+        # out of the registered method table the caller builds from the
+        # monomorphized text. Undecided clauses stay, as before.
+        tmpl = _drop_disproved_struct_methods(tmpl, targs, module_src)
         # Slice 6: a bounded type parameter must conform before we instantiate.
         check_bounds(module_src, tmpl, targs)
         _validate_align_decorators_for_struct(module_src, tmpl, struct_name, targs)
