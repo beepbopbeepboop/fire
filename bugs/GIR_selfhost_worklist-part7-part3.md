@@ -569,3 +569,41 @@ docs stay and nothing is deleted.
    do not). The walrus bind is now measured and fixed.
 4. The one-commit closure (step 3 of the 2026-12-11 entry) once all three verdicts are
    `identical`.
+
+## Status (2026-12-13, seventh round): the comprehension-target shape MEASURED — no dict-record leak; the divergence is a separate `is None` bug, filed
+
+Round output: a planning/measurement result, no code change landed. The closure precondition
+is unchanged (no `identical` verdict for funcs/26, funcs/41 or funcs/42), so the three docs stay.
+
+### Measured (reference-compiled vs CPython, 2026-12-13)
+
+- Probe: `x = d["f"]` (stored False) and `n = d["n"]` (stored None), then comprehensions whose
+  targets shadow `x` and `n`: `[1 for x in [0, 5] if x]`, `[x for x in [0, 5]]`,
+  `[1 for n in [0, 7] if n is None]`, followed by the outer `x`/`n` reads after the loop.
+- Compiled output: `comp-truthy: [1]`, `comp-repr: [0, 5]`, `after-repr: False`,
+  `comp-none: [1]` (CPython `[]`), `after-none: None`, `after-none-is: True`.
+- The one wrong line is NOT a dict-record problem: the same `[1]` appears with no dict in the
+  program at all. In the generated C the comprehension's `is None` is the plain word compare
+  `_shadow == mojo_box_word(mojo_box_none())`, and the integer element `0` equals the None word
+  `0`. Filed as `bugs/CODEGEN_is_none_integer_zero_word.md` (its own mechanism, its own fix).
+- The comprehension shape with the outer name's record present and an element that is not 0
+  (`[1 for n in [5, 7] if n is None]`) prints `[]` on the unchanged compiler: no stale record
+  reaches the comprehension body in the measured shapes.
+
+### Tried and backed out (not landed)
+
+- A save/restore of the outer name's dict-read records around a comprehension target (clear on
+  shadow, restore on exit, through `_save_binding`/`_restore_binding`). It was written against
+  the `[1]` line, which the measurement above shows is the integer-zero bug, so the change had no
+  measured effect. A regression case built on the `[5, 7]` shape passed BEFORE the change too,
+  so it pinned nothing. Both were reverted and the case was removed; the tree carries no
+  comprehension-record change.
+
+### Still open
+
+1. Item 3's remaining unmeasured shape: match-statement capture binds, and rebinds UNDER an
+   `_c_names` redirect. Comprehension targets are now measured (no leak).
+2. The closure: the probe (step 1 of the 2026-12-11 entry) and then the one-commit closure.
+3. `bugs/CODEGEN_is_none_integer_zero_word.md` is the next real fix this chain depends on only
+   insofar as the `_shadow == box_word(None)` shape appears in self-host code; it is not part of
+   part 7's closure.
