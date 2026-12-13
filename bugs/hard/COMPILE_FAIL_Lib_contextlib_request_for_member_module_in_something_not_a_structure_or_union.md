@@ -1,3 +1,99 @@
+## 2026-12-13 (continuation round 5) — mixed-mode param callee fixed; capturing closures materialized; parking boundary measured
+
+### (1) Param-callee under the DEFAULT MIXED backend — FIXED (42 == CPython, both backends)
+
+`async def drive(cb): await cb(41)` with `main_async` awaiting
+`drive(work)`: generation always worked; the LINK-mode build failed
+in layers, each measured and fixed at its locus:
+
+* `variable or field '__arun1' declared void` — the SS-rewritten
+  `asyncio.run` temp inferred void because C++ `_start` return types
+  were never registered (`func_return_types[<base>_start]` now set at
+  every cpp registration site, and `_quick_type` gained the
+  `_async_api` arm beside `_generator_api`'s). Single-TU masked it
+  (my first syntax check was vacuous — gcc treats `.ci` as linker
+  input without `-x c`).
+* `cb == 0` at runtime — the `work` value in C++ bodies resolved
+  through registries that only know C++-lowered units:
+  `_cpp_async_value_names` (built from post-hoist stmts, where the
+  SS-lowered `work` no longer appears as async) and
+  `_async_value_api` (no `_generator_api` scan) both missed it.
+  Both now union the stack-switch registrations.
+* `ValueError: a coroutine was expected` — `__mojo_async_run_gen`
+  rejected the C++ handle from the mgen registry check. It (and
+  `__mojo_gen_retval`, `__mojo_async_iscoroutine`) now fall back to
+  the dyn registry: schedule+drain, take_exc staged back into SS
+  exception state, retval read through the ops. Result: **42 on
+  stack-switch and cpp**.
+
+### (2) Capturing/variadic nested defs returned as values — LANDED (SS)
+
+The `emit_c` trampoline now emits, for capturing nested defs, the
+closure constructor the C++ backend has: env struct of int64 box
+handles + `(env, own...)` trampoline forwarding to `_start(own...,
+caps...)` + `{base}_make_closure(caps...)` (bound method, or
+MojoVarargFn wrap when variadic — `_variadic_param_shape` shared).
+`_callable_value_symbol` constructs it at the value site (capture
+reads are the enclosing body's box handles). Measured build+RUN ==
+CPython on stack-switch: int capture (42), str capture (6), variadic
+capture-free (3), variadic+capture (42). The variadic shape still
+**crashes on the cpp backend** (`mojo_list_len` on a non-list) —
+verified identical on the round-4 tree, pre-existing there, not
+this round's locus; named below. Capturing shapes read from C++
+coroutine bodies keep the loud null-word refusal (the env
+construction is a `.ci`-side emission).
+
+### (3) Cross-scheduler parking — bounded attempt measured insufficient; boundary recorded
+
+Smallest shape (`work(fut)` SS awaiting a Future; cpp `inner`
+creates a cpp `setter` task that completes it): with bounded
+SS↔C++ drain alternation in `__mojo_async_run_ss_gen` (drive SS
+loop bypassing `run_gen`'s force-finalize — measured silent wrong
+`0` before — probe completion via `__mojo_coro_resume` return,
+drain the C++ scheduler via dlsym between rounds, ≤9 rounds) the
+shape still refuses loudly ("did not complete"). The precise
+boundary: **duplicate-runtime scheduler state**. The executable
+and `libmojostdlib.dylib` each carry their own SS ready queues,
+futwait tables and timer heaps (measured split binding earlier);
+the C++ setter's `set_result` wakes the waiter in ITS copy's
+futwait table, invisible to the copy driving the SS loop here.
+Interleaving therefore needs a scheduler merge: one ready queue /
+one futwait registry shared by both copies (single runtime link,
+or a shared-memory registry keyed from both), plus wake ordering
+(SS→C++ future completion must schedule the C++ waiter without
+resuming it inline) and cancellation (a parked SS coro whose
+awaiter is abandoned must be closable across schedulers).
+Until that lands this shape stays loudly refused by name — never
+the silent `0` the force-finalize used to produce (fixed here:
+parked handles now read as not-done).
+
+### (4) Round-1 TU errors
+
+Untouched (different loci; the `_fix_exception_context` nested-helper
+and `exc.__cause__` shapes do not intersect this round's files).
+
+### Remaining (named, all loud)
+
+* Cross-scheduler parking above (scheduler merge programme).
+* Variadic capture-free nested closure on the **cpp** backend
+  crashes in `mojo_list_len` (pre-existing on round-4 tree,
+  verified; args/kwds packing at that call site).
+* Capturing nested defs read as values from C++ coroutine bodies:
+  loud null-word refusal.
+* Round-1's 3 full-file TU errors.
+
+### Verification
+
+    test_regress_codegen_contextlib_inner_default_backend.py -> 22/22 PASS
+    sibling part-tests (8 files) -> all PASS; scaffold 11/11
+    test_coro_nested_async_capture.py -> 24/24 PASS
+    test_gimple.py -> 486/10 identical failure set to baseline
+    test_gimple_generator_runner.py -> 567/1 (standing star_args only)
+    test_runtime_header_scan.py -> 77/25 identical on baseline (pre-existing)
+    proxies coro.py / calls_shared.py -> OK
+    compile_stdlib.py -> 610 passed FAILED 0 (0 unexpected) == baseline
+    build_stdlib_dylib.py -> skips 0 == baseline
+
 ## 2026-12-13 (continuation round 4) — C++→SS leg LANDED; cpp wrong-kind print fixed to loud refusal
 
 The remainder scoped in round 3 is closed for every measured shape.

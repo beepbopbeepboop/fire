@@ -432,6 +432,18 @@ void mojo_dyn_async_unregister(void *handle) {
     g_dyn_async_ops.erase(handle);
 }
 
+/* Weak stand-in for the strong definition in fire_coro_gen.c: a link
+ * that includes this TU without fire_coro_gen.c (the scheduler
+ * scaffold's own test, cpp-only test harnesses) still resolves the
+ * symbol the generated DynAwaiter references, and takes the
+ * not-complete refusal there -- such a link compiles no
+ * stack-switch units, so no stack-switch handle can reach the
+ * branch. Weak DEFINITIONS link reliably on this toolchain where
+ * weak-import references measured as ignored. */
+__attribute__((weak)) int64_t __mojo_async_run_ss_gen(int64_t) {
+    return 0;
+}
+
 /* --- Await-through-value for stack-switch bodies ---
  * See the header comment on `__mojo_async_run_dyn_value`. The two
  * handle families are told apart by their OWN registries (never by

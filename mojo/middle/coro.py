@@ -10960,7 +10960,7 @@ def emit_c(meta_entry: dict) -> str:
     # refuses every kind but 'i' loudly, so a multi-char kind ('dict',
     # 'tuple') only needs to differ from 'i' here.
     kind_char = 'g' if meta_entry.get('is_async_gen') else kind[:1]
-    return _C_TRAMPOLINE_TMPL.format(
+    _out = _C_TRAMPOLINE_TMPL.format(
         name=meta_entry['name'], base=meta_entry['base'], last_yield_fn=last_yield_fn,
         body_name=meta_entry['body_name'], new_fn=new_fn, value_kind=kind,
         kind_char=kind_char,
@@ -10968,6 +10968,51 @@ def emit_c(meta_entry: dict) -> str:
         resume_word=resume_word,
         start_params=start_params, arg_fwd=arg_fwd, new_params=new_params,
     )
+    # Capturing nested def used AS A VALUE (`return inner`): the bare
+    # `<base>_start` takes trailing box handles no call through the
+    # value can supply, so emit the closure constructor the value
+    # materialization (`calls_shared._callable_value_symbol`) calls:
+    # an env struct of int64 box handles + a trampoline with the
+    # bound-method shape `(env, own...)` forwarding to `_start`, and
+    # `{base}_make_closure(caps...)` building the bound method (or
+    # the MojoVarargFn wrap for a variadic own signature, mirroring
+    # the C++ backend's make_closure). Capture-free units emit
+    # nothing here -- their `_start` address IS the value.
+    _caps = meta_entry.get('captures') or []
+    if _caps and len(params) >= len(_caps):
+        _base = meta_entry['base']
+        _own_cts = params[:len(params) - len(_caps)]
+        _own_sig = ', '.join([f'{ct} __a{_i}' for _i, ct in enumerate(_own_cts)])
+        _tramp_sig = 'void *_env' + (f', {_own_sig}' if _own_sig else '')
+        _fwd_parts = [f'__a{_i}' for _i in range(len(_own_cts))]
+        for _ci in range(len(_caps)):
+            _fwd_parts.append(f'_e->__cf{_ci}')
+        _env_fields = '\n'.join(f'    int64_t __cf{_ci};' for _ci in range(len(_caps)))
+        _cap_sig = ', '.join(f'int64_t __c{_ci}' for _ci in range(len(_caps)))
+        _cap_assign = '\n'.join(
+            f'  _e->__cf{_ci} = __c{_ci};' for _ci in range(len(_caps)))
+        _own_names = list(meta_entry.get('param_names') or [])[:len(_own_cts)]
+        from mojo.middle.calls_shared import _variadic_param_shape
+        _nf, _vkind = _variadic_param_shape(_own_names)
+        if _vkind >= 0 and _nf <= 4:
+            _mk_ret = (f'mojo_vararg_fn_new ((void *){_base}_tramp, '
+                       f'(void *)_e, {_nf}, {_vkind}, 1)')
+        else:
+            _mk_ret = (f'mojo_bound_method_new ((void *){_base}_tramp, '
+                       f'(void *)_e)')
+        _out += (
+            f'\ntypedef struct {_base}_closure_env {{\n{_env_fields}\n}} {_base}_closure_env;\n'
+            f'static MojoGenerator *{_base}_tramp ({_tramp_sig}) {{\n'
+            f'  {_base}_closure_env *_e = ({_base}_closure_env *)_env;\n'
+            f'  return {_base}_start ({", ".join(_fwd_parts)});\n'
+            f'}}\n'
+            f'void *{_base}_make_closure ({_cap_sig}) {{\n'
+            f'  {_base}_closure_env *_e = ({_base}_closure_env *)calloc (1, sizeof ({_base}_closure_env));\n'
+            f'{_cap_assign}\n'
+            f'  return {_mk_ret};\n'
+            f'}}\n'
+        )
+    return _out
 
 
 def register_abi_externs(gen) -> None:
@@ -11266,6 +11311,24 @@ def register(gen, meta: list) -> None:
             # these trampolines. There is no top-level def with this bare
             # name to skip emitting, so _supported_generators is untouched.
             gen._generator_api[m['base']] = api
+            # A variadic nested def handed out AS A VALUE goes through
+            # the MojoVarargFn wrap in _callable_value_symbol, keyed by
+            # the `_start` target -- register its shape under that key
+            # (own params only: trailing capture handles are not part
+            # of the caller's arity). Capture-free variadic only: a
+            # capturing variadic's value word comes from
+            # `{base}_make_closure` (emit_c), which wraps itself.
+            if (m.get('star_slot') is not None
+                    or m.get('kwargs_slot') is not None) \
+                    and not (m.get('captures') or []):
+                from mojo.middle.calls_shared import _variadic_param_shape
+                _own_names = list(m.get('param_names') or [])
+                _snf, _skind = _variadic_param_shape(_own_names)
+                if _skind >= 0 and _snf <= 4:
+                    _vs = getattr(gen, '_variadic_func_shape', None)
+                    if _vs is None:
+                        _vs = gen._variadic_func_shape = {}
+                    _vs[f"{m['base']}_start"] = (_snf, _skind)
         else:
             gen._generator_api[m['name']] = api
             # skip ordinary emission for the bare name + emit the extern block

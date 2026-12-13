@@ -293,9 +293,7 @@ def _callable_value_symbol(gen, node, cxx: bool = False):
                 if _as_str(_npn).startswith('*'):
                     _nested_a3_variadic = True
                     break
-        if (_nested_a3_api is not None
-                and not _nested_a3_api.get('captures')
-                and not _nested_a3_variadic):
+        if _nested_a3_api is not None:
             _is_gen = True
             _def_name = _nested_a3_base
         if not _is_gen and not _is_async and not _is_agen and _fname not in getattr(gen, 'func_return_types', ()):
@@ -304,7 +302,7 @@ def _callable_value_symbol(gen, node, cxx: bool = False):
         if _fname in gen._c_names:
             _c_name = gen._c_names[_fname]
         _c_name = _as_str(_c_name)
-        if _nested_a3_api is None or _nested_a3_api.get('captures'):
+        if _nested_a3_api is None:
             _def_name = _fname
     # gen_module's `_funcptr_target` rule, reused rather than restated: a
     # supported compiled generator has NO ordinary C definition under its
@@ -345,6 +343,23 @@ def _callable_value_symbol(gen, node, cxx: bool = False):
     # way `_start` wants it — bounded to `_mojo_vararg_invoke`'s
     # 4-fixed-parameter cap, past which the bare address below stays.
     # Anything else keeps the bare-address answer below, unchanged.
+    # Stack-switch nested def WITH captures (`return inner` where
+    # inner closes over enclosing locals): same make_closure word
+    # the C++ backend emits, built by emit_c's trampoline block.
+    # Every capture is an int64 box handle in the enclosing body
+    # (the _apply rewrite repurposed the bare name to hold it), and
+    # copying the handle into the env aliases the same cell -- sound
+    # for mutating captures too, unlike the C++ pointer-threaded
+    # ones below. The C++-TU spelling (`cxx`) keeps the fallthrough:
+    # an A3 nested def read inside a coroutine body keeps its loud
+    # null-word refusal there.
+    if (_nested_a3_api is not None and _nested_a3_api.get('captures')
+            and not _module_member and not cxx):
+        _cap_pairs = []
+        for _cn in _nested_a3_api['captures']:
+            _cap_pairs.append(('int64_t', gen.lower_expr(IdentExpr(name=_cn))[1]))
+        return ('void *', gen._call_expr(
+            'void *', f'{_nested_a3_base}_make_closure', _cap_pairs))
     _cap_api = None
     if _is_closure_async:
         _cap_api = _async_closure_api.get((_as_str(getattr(gen, 'current_func_name', '')), _fname))

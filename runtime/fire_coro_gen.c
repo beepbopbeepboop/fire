@@ -201,6 +201,7 @@ __mojo_gen_set_kind(int64_t h, int64_t kind)
 
 extern void mojo_raise_type_error(char *);
 extern void __mojo_async_run_gen(int64_t);
+extern void __mojo_async_run(MojoCoro *);
 extern int64_t mojo_exc_type_get(void);
 extern char *mojo_exc_msg_get(void);
 extern void *mojo_exc_obj_get(void);
@@ -358,6 +359,43 @@ __mojo_gen_dyn_register(int64_t h, int64_t kind)
     reg_fn((void *)(uintptr_t)h, rec);
 }
 
+/* --- Dyn-registry fallback for the SS-side drivers ---
+ * `__mojo_async_run_gen` / `__mojo_gen_retval` /
+ * `__mojo_async_iscoroutine` below are called from stack-switch .ci
+ * bodies (the `asyncio.run(...)` rewrite) on handles that may be
+ * C++-coroutine handles in mixed-backend compiles -- the mgen
+ * registry alone then answers "not a coroutine" for a real one
+ * (measured: ValueError from asyncio.run over a C++-lowered
+ * main_async). The dyn registry (fire_async_runtime.cpp) is
+ * consulted through dlsym-resolved accessors for the same link
+ * reason as the registration above: this TU also links without the
+ * async runtime, and a hard reference broke those links. */
+typedef const mojo_dyn_async_ops_t *(*mojo_dyn_lookup_fn)(void *);
+typedef void (*mojo_sched_ready_fn)(void *);
+typedef void (*mojo_sched_run_fn)(void);
+static mojo_dyn_lookup_fn p_mojo_dyn_lookup = 0;
+static mojo_sched_ready_fn p_mojo_sched_ready = 0;
+static mojo_sched_run_fn p_mojo_sched_run = 0;
+static int mojo_dyn_tried = 0;
+
+static void
+mojo_dyn_resolve(void)
+{
+    if (mojo_dyn_tried) return;
+    mojo_dyn_tried = 1;
+    p_mojo_dyn_lookup = (mojo_dyn_lookup_fn)dlsym(RTLD_DEFAULT, "mojo_dyn_async_lookup");
+    p_mojo_sched_ready = (mojo_sched_ready_fn)dlsym(RTLD_DEFAULT, "mojo_async_schedule_ready");
+    p_mojo_sched_run = (mojo_sched_run_fn)dlsym(RTLD_DEFAULT, "mojo_async_run_until_complete");
+}
+
+static const mojo_dyn_async_ops_t *
+mojo_dyn_lookup_h(int64_t h)
+{
+    mojo_dyn_resolve();
+    if (!p_mojo_dyn_lookup) return 0;
+    return p_mojo_dyn_lookup((void *)(uintptr_t)h);
+}
+
 /* Drive one stack-switch handle to completion for a C++ awaiter:
  * the pad containment pattern of `__mojo_gen_close` above, around
  * `__mojo_async_run_gen` (the SS scheduler drives timers/waits
@@ -376,9 +414,44 @@ __mojo_async_run_ss_gen(int64_t h)
     mojo_cleanup_pad_checkpoint(_mojo_exc_top, 0);
     volatile int done = 0;
     if (setjmp(_mojo_exc_stack[_mojo_exc_top]) == 0) {
-        __mojo_async_run_gen(h);
-        done = ((MojoGen *)(uintptr_t)h)->done ? 1 : 0;
-    } else {
+        MojoGen *g = (MojoGen *)(uintptr_t)h;
+        /* Bounded alternation: drive the SS scheduler; if the handle
+         * parked on something only the C++ scheduler can resolve (a
+         * Future a C++ task completes), drain that scheduler once
+         * and retry. `__mojo_async_run_gen` cannot be used here: it
+         * force-finalizes `done` even for a parked handle, which
+         * would read a return value that does not exist yet
+         * (measured: silent wrong 0). Driving the coro directly
+         * keeps `done` honest; re-scheduling a parked coro for the
+         * next round only re-parks it, so the loop bounds itself.
+         * Still parked after the last round: return 0 and let the
+         * awaiter refuse loudly -- true interleaving needs the two
+         * schedulers to share a ready queue (see the bug doc). */
+        int round;
+        for (round = 0; round < 9; round++) {
+            __mojo_async_run(g->coro);
+            /* Completion probe: the SS scheduler does not publish
+             * `g->done` (only __mojo_gen_resume / run_gen's finalize
+             * do -- measured: every round read done=0 for a handle
+             * that had in fact returned). A resume call on a DONE
+             * coro returns 0 with the return box and no side effect;
+             * on a parked coro it advances it one step (a WD yield
+             * re-parks it), which the bounded loop absorbs. An exc
+             * staged by the body re-raises here into our pad. */
+            {
+                int64_t out = 0;
+                if (__mojo_coro_resume(g->coro, mojo_box_none(), &out) == 0) {
+                    g->retval = out;
+                    g->done = 1;
+                    break;
+                }
+            }
+            if (round == 8) break;
+            mojo_dyn_resolve();
+            if (!p_mojo_sched_run) break;
+            p_mojo_sched_run();
+        }
+        if (g->done) done = 1;
     }
     _mojo_exc_top = saved_top;
     return done;
@@ -848,7 +921,20 @@ int64_t __mojo_gen_value(int64_t gen)
 { MojoGen *g = (MojoGen *)(uintptr_t)gen; return g ? g->value : 0; }
 
 int64_t __mojo_gen_retval(int64_t gen)
-{ MojoGen *g = (MojoGen *)(uintptr_t)gen; return g ? g->retval : 0; }
+{
+    if (mgen_reg_has(gen)) {
+        MojoGen *g = (MojoGen *)(uintptr_t)gen;
+        return g ? g->retval : 0;
+    }
+    /* A C++-coroutine handle (mixed-backend asyncio.run): its result
+     * word lives behind the dyn ops, not in a MojoGen slot. Reading
+     * the cast pointer blindly returned promise bytes as the value. */
+    {
+        const mojo_dyn_async_ops_t *ops = mojo_dyn_lookup_h(gen);
+        if (ops) return ops->value_word((void *)(uintptr_t)gen);
+    }
+    return 0;
+}
 
 /* The typed readers for the same channel (see __mojo_gen_set_return_d). They
    take the raw int64_t slot read, so one bit-cast serves every awaiting site
@@ -1123,7 +1209,11 @@ __mojo_async_await_sock_recv(int64_t coro, int64_t fd)
 _Bool
 __mojo_async_iscoroutine(int64_t genHandle)
 {
-    return mgen_reg_has(genHandle) ? 1 : 0;
+    if (mgen_reg_has(genHandle)) return 1;
+    /* A C++-coroutine handle is a coroutine too (mixed-backend
+     * `asyncio.iscoroutine(x)` over a C++-lowered async def's result
+     * answered False here, inverting the guard's meaning). */
+    return mojo_dyn_lookup_h(genHandle) ? 1 : 0;
 }
 
 /* `asyncio.run(f())`'s bridge: genHandle is the MojoGenerator f() already
@@ -1151,7 +1241,41 @@ __mojo_async_run_gen(int64_t genHandle)
      * arbitrary memory. Python's own answer for a non-coroutine argument is
      * `ValueError: a coroutine was expected`; match it, so a program that
      * passes the wrong thing fails the same way on both paths. */
-    if (!g || !mgen_reg_has(genHandle)) {
+    if (!mgen_reg_has(genHandle)) {
+        /* Mixed-backend handle: a C++-coroutine handle (registered in
+         * the dyn registry, not this one) driven from stack-switch
+         * code -- `asyncio.run(cpp_async_fn())` in a default-backend
+         * program. Drive it on its own scheduler synchronously; its
+         * exception is staged back into the SS exception state and
+         * re-raised here, so the SS caller's handler sees it exactly
+         * as an SS body's own raise. The dyn record stays registered
+         * afterwards (the caller's __mojo_gen_retval reads through
+         * it), matching the mgen path's no-destroy ownership. */
+        const mojo_dyn_async_ops_t *ops = mojo_dyn_lookup_h(genHandle);
+        if (ops && !ops->is_stackswitch && p_mojo_sched_ready && p_mojo_sched_run) {
+            void *hv = (void *)(uintptr_t)genHandle;
+            p_mojo_sched_ready(hv);
+            p_mojo_sched_run();
+            {
+                int64_t tid = 0;
+                char *msg = 0;
+                void *obj = 0;
+                if (ops->take_exc(hv, &tid, &msg, &obj)) {
+                    mojo_exc_type_set(tid);
+                    mojo_exc_msg_set(msg);
+                    mojo_exc_obj_set(obj);
+                    mojo_exc_pending_set(1);
+                    mojo_raise();
+                    return;
+                }
+            }
+            if (!ops->is_done(hv)) {
+                mojo_raise_type_error(
+                    (char *)"awaited coroutine did not complete");
+                return;
+            }
+            return;
+        }
         /* 663468903 == gimple_codegen's `_exc_type_id('ValueError')` --
            `_crc32_str("ValueError") & 0x7fffffff`. Spelled as the number
            because this file cannot call the codegen's own hash, and the

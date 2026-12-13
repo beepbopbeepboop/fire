@@ -40,6 +40,13 @@ Cases:
     `fire.py build` (the link step is what the capture fix restores;
     generation alone passed with an undeclared `Deco *` in the TU).
 
+Continuation round 5 (2026-12-13) cases, same file: param-callee
+under the default MIXED backend (was a loud build failure); capturing
+and variadic nested closures returned as values composing under
+stack-switch; cross-scheduler parking staying loudly refused
+(bounded alternation measured insufficient -- duplicate-runtime
+scheduler state, see doc Status).
+
 Continuation round 4 (2026-12-13) cases, same file: the C++->SS leg
 landed (A3 dyn-ops registration at the trampolines + DynAwaiter
 stack-switch mode), so the method-nested closure composes on BOTH
@@ -448,6 +455,135 @@ def main():
           f'build_rc={brc} run_rc={rrc} stdout={out!r} err={err!r}')
 
 
+def test_param_callee_mixed_mode():
+    # (5.1) `await cb(x)` through a parameter, called from a
+    # stack-switch `main_async` under the DEFAULT mixed backend:
+    # drive is C++-lowered (its body awaits the parameter), work is
+    # stack-switch-lowered, main_async is C++-lowered, and the
+    # asyncio.run driver is stack-switch code. Measured failures in
+    # layers: void-typed run temps (cpp `_start` return types were
+    # never registered for inference), a null work word (the fnvalue
+    # resolution scanned only C++ registries, and the async-value
+    # name set was built from post-hoist stmts where the A3-lowered
+    # work no longer appears), and run_gen rejecting the C++ handle.
+    # All three fixed; must run 42 == CPython in mixed mode and
+    # under both single backends.
+    src = '''
+import asyncio
+async def drive(cb):
+    r = await cb(41)
+    print(r)
+async def work(x):
+    return x + 1
+async def main_async():
+    await drive(work)
+def main():
+    asyncio.run(main_async())
+'''
+    for mode in ('stackswitch', 'cpp'):
+        brc, rrc, out, err = _fire_build_run(src, mode)
+        check(f'param callee under {mode} matches CPython',
+              brc == 0 and rrc == 0 and out == '42\n',
+              f'build_rc={brc} run_rc={rrc} stdout={out!r} err={err!r}')
+
+
+def test_capturing_nested_closure_composition():
+    # (5.2) A nested async def that CAPTURES enclosing locals,
+    # returned as a value: the stack-switch trampoline now emits the
+    # closure constructor (env struct of box handles + trampoline +
+    # make_closure, vararg-wrapped when variadic) and the value
+    # materialization calls it with the enclosing box handles.
+    src = '''
+import asyncio
+def make(n):
+    async def inner(x):
+        return x + n
+    return inner
+async def main_async():
+    f = make(41)
+    r = await f(1)
+    print(r)
+def main():
+    asyncio.run(main_async())
+'''
+    brc, rrc, out, err = _fire_build_run(src, 'stackswitch')
+    check('capturing nested closure (int capture) composes under stack-switch',
+          brc == 0 and rrc == 0 and out == '42\n',
+          f'build_rc={brc} run_rc={rrc} stdout={out!r} err={err!r}')
+    src2 = '''
+import asyncio
+def make(s):
+    async def inner(x):
+        return len(s) + x
+    return inner
+async def main_async():
+    f = make("hello")
+    r = await f(1)
+    print(r)
+def main():
+    asyncio.run(main_async())
+'''
+    brc, rrc, out, err = _fire_build_run(src2, 'stackswitch')
+    check('capturing nested closure (str capture) composes under stack-switch',
+          brc == 0 and rrc == 0 and out == '6\n',
+          f'build_rc={brc} run_rc={rrc} stdout={out!r} err={err!r}')
+    src3 = '''
+import asyncio
+def make():
+    async def inner(*args, **kwds):
+        return len(args) + len(kwds)
+    return inner
+async def main_async():
+    f = make()
+    r = await f(1, 2, k=3)
+    print(r)
+def main():
+    asyncio.run(main_async())
+'''
+    brc, rrc, out, err = _fire_build_run(src3, 'stackswitch')
+    check('variadic nested closure composes under stack-switch',
+          brc == 0 and rrc == 0 and out == '3\n',
+          f'build_rc={brc} run_rc={rrc} stdout={out!r} err={err!r}')
+
+
+def test_cross_scheduler_parking_stays_loud():
+    # (5.3) Bounded alternation attempt measured: an SS callee parked
+    # on a Future only a C++ task completes does NOT complete -- the
+    # two schedulers' state (ready queues, futwait tables) lives in
+    # duplicate runtime copies (exe vs dylib), so the wakeup the C++
+    # setter lands in its copy is invisible to the SS copy's drive.
+    # True interleaving needs a scheduler merge; until then this
+    # shape MUST fail loudly by name, never return a wrong value.
+    src = '''
+import asyncio
+async def setter(fut, cb):
+    await cb()
+    fut.set_result(0)
+async def noop():
+    return 0
+async def work(fut):
+    await fut
+    return 7
+class Deco:
+    def __call__(self, func):
+        async def inner(fut):
+            asyncio.create_task(setter(fut, noop))
+            return await func(fut)
+        return inner
+async def main_async():
+    fut = asyncio.Future()
+    inner = Deco()(work)
+    r = await inner(fut)
+    print(r)
+def main():
+    asyncio.run(main_async())
+'''
+    brc, rrc, out, err = _fire_build_run(src, 'stackswitch')
+    check('cross-scheduler parking refused loudly under stack-switch',
+          brc == 0 and rrc != 0 and out == '' and 'did not complete' in err,
+          f'build_rc={brc} run_rc={rrc} stdout={out!r} err={err!r}')
+
+
 def run_all():
     test_contextlib_compiles_under_default_backend()
     test_reduced_inner_shape_tag_dispatch()
@@ -456,6 +592,9 @@ def run_all():
     test_returned_closure_composition_stackswitch()
     test_forward_bare_await_still_compiles_stackswitch()
     test_async_with_method_produced_manager_dispatches()
+    test_param_callee_mixed_mode()
+    test_capturing_nested_closure_composition()
+    test_cross_scheduler_parking_stays_loud()
     print(f'\nResults: {_PASS} passed, {_FAIL} failed')
     return _FAIL == 0
 
