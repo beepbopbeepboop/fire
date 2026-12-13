@@ -424,7 +424,6 @@ def test_gate_doc_refs_c57b6813_gains_are_retargeted():
         'plain list-subscript pin is in test_formal_receiver_position.py ' \
         'and the receiver doc it named was already deleted on master) ' \
         '-- a resurrection needs its own decision commit'
-        'the receiver LAND doc no longer names the bug by its symptom'
 
 
 def test_gate_doc_refs_af228_gains_are_retargeted():
