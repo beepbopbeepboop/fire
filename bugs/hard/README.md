@@ -81,3 +81,4 @@ deleted in the same commit, as for any bug.
 | `FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part2.md` | see doc | workers |
 | `GIR_selfhost_worklist-part2-part2.md` | see doc | workers |
 | `FORMAL_seq2_nested_walk_guard_native_decide_free_variables.md` | see doc | workers |
+| `GIR_selfhost_worklist-part7-part1.md` | see doc | workers |
