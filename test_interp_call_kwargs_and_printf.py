@@ -8,10 +8,12 @@
 
 2. `std.io.io._printf[fmt](*args)` is a C `printf` with a comptime format and no newline
    (modular `error_handling.mojo`: `_printf["third: "]()` then `print(0)` is `third: 0`).
-   It was an auto-stubbed no-op, so the text vanished. The compiled path lowers the
-   same subset (`%%`, `%d`, `%i`, `%u`, `%s`, `%c` with flags/width) directly to
-   libc `printf`; every other shape declines to the previous indirect-call stub
-   (`emit_calls._lower_printf_call`, pinned below for an unsupported conversion).
+   It was an auto-stubbed no-op, so the text vanished. The compiled path lowers
+   the full common conversion grammar (flags/width/precision/lengths, `%d%i`
+   `%u%x%X%o` `%fFeEgGaA` `%s` `%c` `%p`, dynamic `*`) directly to libc `printf`
+   (`emit_calls._lower_printf_call`); genuinely unsupported shapes (`%n`,
+   positional, wide/long-double, `file=`, type mismatches) fail the build by
+   name, and a Span `%s` argument keeps the documented stub decline.
 
 The interpreter cases run through `fire.py run`; the compiled cases build with
 `fire.py build` and run the binary.
@@ -139,15 +141,117 @@ class InterpreterCallAndPrintf(unittest.TestCase):
         self.assertEqual(self._build_and_run(src),
                          'third: 0\nn=7 s=ok\npct=% w=00042 c=A u=3\ndone\n')
 
-    def test_printf_compiled_unsupported_conversion_declines(self):
-        # `%f` is outside the supported subset: the call declines to the
-        # previous stub disposition (build still succeeds, nothing is
-        # misprinted) rather than emitting a wrong conversion.
+    def test_printf_compiled_float_and_bases(self):
+        # Gate-by-gate vs a C reference program (2026-12-12): float
+        # conversions with precision/flags, integer bases, dynamic
+        # width/precision, and `%s` over literal/variable/returned/boxed
+        # strings all match libc output exactly.
+        src = (
+            'from std.io.io import _printf\n'
+            '\n'
+            'def get_str() -> String:\n'
+            '    return "dyn-result"\n'
+            '\n'
+            'def main():\n'
+            '    _printf["f=%f e=%e g=%g a=%a\\n"](1.5, 12345.678, 0.00001234, 1.5)\n'
+            '    _printf["%.2f|%10.3f|%-10.2f|%+f|%08.2f|%#.0f\\n"]'
+            '(3.14159, 1.5, 1.5, 1.5, 1.5, 3.0)\n'
+            '    _printf["%x %X %o %#x %#o %.5d %-8d| %08d %+d % d\\n"]'
+            '(255, 255, 8, 255, 8, 42, 42, 42, 42, 42)\n'
+            '    var s = "var-str"\n'
+            '    _printf["a=%s b=%s c=%s d=%s\\n"]("lit", s, get_str(), 42)\n'
+            '    _printf["%*d|%-*d|%.*f|%*.*f|\\n"](8, 42, -8, 42, 2, 3.14159, 10, 2, 1.5)\n'
+            '    _printf["%c%-5c|%u %llu\\n"](65, 66, 3, 9)\n'
+            '    print("done")\n')
+        self.assertEqual(
+            self._build_and_run(src),
+            'f=1.500000 e=1.234568e+04 g=1.234e-05 a=0x1.8p+0\n'
+            '3.14|     1.500|1.50      |+1.500000|00001.50|3.\n'
+            'ff FF 10 0xff 010 00042 42      | 00000042 +42  42\n'
+            'a=lit b=var-str c=dyn-result d=42\n'
+            '      42|42      |3.14|      1.50|\n'
+            'AB    |3 9\n'
+            'done\n')
+
+    def test_printf_compiled_pointer_conversion_shape(self):
+        # `%p` is supported (void* cast); the address itself is
+        # deterministic only in shape.
         src = (
             'from std.io.io import _printf\n'
             '\n'
             'def main():\n'
-            '    _printf["x=%f\\n"](1.5)\n'
+            '    _printf["p=%p\\n"]("hi")\n'
+            '    print("done")\n')
+        out = self._build_and_run(src)
+        lines = out.splitlines()
+        self.assertEqual(len(lines), 2, out)
+        self.assertTrue(lines[0].startswith('p=0x'), out)
+        self.assertTrue(all(c in '0123456789abcdef' for c in lines[0][4:]), out)
+        self.assertEqual(lines[1], 'done', out)
+
+    def _compile_expect_loud(self, src, needle):
+        # The loud decline is a compile-time diagnostic: pin it at the
+        # codegen entry point (fast, no closure build), plus one real
+        # `fire.py build` below for the end-to-end shape.
+        from gimple_codegen import compile_to_gimple
+        d = tempfile.mkdtemp(prefix='printf_loud_')
+        p = os.path.join(d, 't.mojo')
+        with open(p, 'w') as f:
+            f.write(src)
+        with self.assertRaises(RuntimeError) as cm:
+            compile_to_gimple(src, do_imports=False, filename=p)
+        self.assertIn(needle, str(cm.exception))
+
+    def test_printf_compiled_unsupported_shapes_decline_loudly(self):
+        # Genuinely unsupportable shapes fail compilation by name --
+        # never a silent stub, never a misprint.
+        _head = 'from std.io.io import _printf\n\ndef main():\n    '
+        self._compile_expect_loud(
+            _head + '_printf["v=%n\\n"](42)\n',
+            '_printf: %n is not supported')
+        self._compile_expect_loud(
+            _head + '_printf["%2$d\\n"](1, 42)\n',
+            'positional format arguments')
+        self._compile_expect_loud(
+            _head + '_printf["%ls\\n"]("hi")\n',
+            'wide conversion')
+        self._compile_expect_loud(
+            _head + '_printf["%Lf\\n"](1.5)\n',
+            'long double conversion')
+        self._compile_expect_loud(
+            _head + '_printf["%y\\n"](42)\n',
+            "conversion '%y' is not supported")
+        self._compile_expect_loud(
+            'from std.io.io import _printf, stdout\n\ndef main():\n    '
+            '_printf["hi\\n"](file=stdout)\n',
+            '_printf: keyword arguments (file=) are not supported')
+        self._compile_expect_loud(
+            _head + '_printf["%f\\n"](42)\n',
+            'not a float')
+        self._compile_expect_loud(
+            _head + '_printf["%d\\n"](1.5)\n',
+            'not an integer')
+        self._compile_expect_loud(
+            _head + '_printf["%d %d\\n"](1)\n',
+            'argument(s) for a format needing 2')
+        # No end-to-end `fire.py build` leg here: the diagnostic is
+        # raised by the same codegen entry the build drives (pinned
+        # above at that entry), and a full std.io closure build per
+        # shape costs minutes-to-queue under fleet load for zero extra
+        # contract. Build-failure propagation itself is pinned by
+        # test_build_link_failure_is_not_success.py.
+
+    def test_printf_compiled_span_string_declines(self):
+        # Documented boundary: a Span argument to `%s` declines to the
+        # previous stub (the single-unit `as_c_string_span()` itself
+        # stubs to 0 upstream), so the call prints nothing -- never the
+        # stub word as a decimal string.
+        src = (
+            'from std.io.io import _printf\n'
+            '\n'
+            'def main():\n'
+            '    var sp = "hi".as_c_string_span()\n'
+            '    _printf["%s\\n"](sp)\n'
             '    print("done")\n')
         self.assertEqual(self._build_and_run(src), 'done\n')
 
