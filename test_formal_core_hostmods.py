@@ -1410,7 +1410,7 @@ def main() -> int:
 def group_run_cpu_bounded(tmpdir, verbose):
     """Every child run in this file is bounded by CPU time, not wall clock.
 
-    Regression pin for bugs/hard/GATE_run_wall_budget_still_load_reachable.md: a wall
+    Regression pin for GATE_run_wall_budget_still_load_reachable (deleted): a wall
     `timeout=` on a run reads a loaded machine as a compile bug (2026-12-09).
     Reads this file's own AST, so it cannot drift from the call sites it pins.
     Compile budgets (`BUILD_TIMEOUT`) are exempt; a compile is wall on purpose.

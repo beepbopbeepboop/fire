@@ -9,8 +9,8 @@ Python module is still fine (the runtime provides it via importlib); a module
 that is neither on the search path nor importable as Python is a genuine
 missing module and must fail compilation.
 
-Umbrella: bugs/hard/DIAGNOSTICS_missing_validation_modular.md (category A,
-imports).
+Umbrella: the diagnostics missing-validation work (fixed 2026-12-13;
+category A, imports).
 """
 
 import os
@@ -22,6 +22,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from gimple_codegen import compile_to_gimple
+from exec_budget import SWEEP_TIMEOUT_S, run_captured  # noqa: E402
 
 
 def _compile(src, filename='t.mojo'):
@@ -347,9 +348,9 @@ def test_except_arm_import_runs():
         exe = os.path.join(d, 'main.exe')
         b = subprocess.run([sys.executable, os.path.join(HERE, 'fire.py'),
                             'build', '-o', exe, main],
-                           capture_output=True, timeout=900)
+                           capture_output=True, timeout=SWEEP_TIMEOUT_S)
         assert b.returncode == 0, b.stderr[-400:]
-        r = subprocess.run([exe], capture_output=True, timeout=30)
+        r = run_captured([exe],  text=False)
     finally:
         shutil.rmtree(d, ignore_errors=True)
     assert r.returncode == 0, r.stderr[-300:]

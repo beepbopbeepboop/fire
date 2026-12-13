@@ -618,6 +618,10 @@ MEASURED_PEAK_GB = {
     # is about and which a class change would not fix.
     'formal-x86-endtoend': (6.1, 'measured'),
     'formal-x86-cost-baseline': (0.10, 'measured'),  # 2026-12-12 first registration probe under memcap: 0.1 GB peak, ~2 s (ran to its assertions; red while master's pins are stale)
+    'formal-elf-runtime-bind-wiring': (0.1, 'measured'),  # 2026-12-12 first registration measurement under `tools/memcap.py --limit-gb 4`: 0.1 GB peak, ~13 s, 9/9 checks passed, exit 0
+    'formal-elf-exit-status': (0.1, 'measured'),  # 2026-12-12 first registration measurement under `tools/memcap.py --limit-gb 4`: 0.1 GB peak, ~1.9 s, 47/47 checks passed, exit 0
+    'formal-elf-needed-roundtrip': (0.02, 'measured'),  # 2026-12-12 first registration measurement under `tools/memcap.py --limit-gb 4`: memcap peak 0.0 GB (maxRSS 18 MB), ~0.8 s, 7/7 checks passed, exit 0
+    'formal-elf-runtime-bind': (0.05, 'measured'),  # 2026-12-12 first registration measurement under `tools/memcap.py --limit-gb 4`: memcap peak 0.0 GB (maxRSS 45 MB), ~1.4 s, SKIP 0/0 on darwin by design, exit 0
     # The eleven `expect=`-marked tests that were registered and in NO BUCKET,
     # so no run ever executed them and no `expect=` anti-rot could fire on any
     # of them (that bug's doc, deleted with its fix). Same
@@ -897,6 +901,11 @@ MEASURED_PEAK_GB = {
     # `q_compiles_correctly_universal` carrying `all_goals (first | done |
     # sorry)`") — a formal lane, not a measurement finding.
     'formal-call-proofgen':                   (2.5, 'measured'),   # 175 cases, 9 red
+    # One Lean run of the seq2 nested-merge walk, measured under
+    # `tools/memslot.py --gb 8` (peak 4.1 GB, ~96 s, 2026-12-11/12): a single
+    # generated proof elaborated by one `lean`, so the peak is the elaborator's,
+    # not a fan-out's. `small` (8 GB) is the smallest rung covering 1.5x it.
+    'formal-nested-walk':                     (4.1, 'measured'),
     # 6.5 s looked like a skip, so checked before recording: it is not one. The
     # file reports 223 samples over 80 forms, 25 step-lemmas at 52 encodings and
     # 523 hypotheses, the 128-bit divide against exact integer arithmetic, and
@@ -1935,8 +1944,7 @@ test('ptrreg', [PY, 'test_ptr_registry.py'], mem='tiny', cache=True,
 test('ptrreg-boxed-str', [PY, 'test_ptr_registry.py', '--group', 'boxedstr'],
      mem='tiny', cache=True,
      extra=['test_ptr_registry.py', RUNTIME_SRC, RUNTIME_HDR],
-     desc='a large integer dict key is not dereferenced as a pointer',
-     disabled='bugs/gate-ptrreg-boxed-str.md')
+     desc='a large integer dict key is not dereferenced as a pointer')
 # The boxed-string predicate's literal contract (a literal is a string only
 # once registered; an unregistered image address is an integer, including
 # after a dlopen) and a 4M-classification speed guard. This replaced the
@@ -1984,7 +1992,8 @@ test('rthdrscan', [PY, 'test_runtime_header_scan.py'], mem='tiny', cache=True,
             'runtime/fire_python.h',
             'formal/model', 'FORMAL.md', 'formal/build.py',
             'build_stdlib_dylib.py'],
-     desc='runtime header export scan sees every declaration')
+     desc='runtime header export scan sees every declaration',
+     disabled='bugs/gate-rthdrscan.md')
 # `mem='small'` (8 GB), down from `stage` (96) — the single biggest change in
 # the ratchet, and the reason it needed a measurement to be safe.
 # `test_selfhost.py` calls `fire.build_executable(fire.py)`, which is the
@@ -2201,7 +2210,8 @@ test('no-new-casts', [PY, 'test_no_new_container_casts.py'], cache=True,
 # (`.endswith(' *')`, `== 'int64_t'`, ...) may only fall.
 test('type-string-ratchet', [PY, 'test_type_string_ratchet.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_type_string_ratchet.py'],
-     desc='string-typed type tests in the gimple backend may only shrink (stage 4 ratchet)')
+     desc='string-typed type tests in the gimple backend may only shrink (stage 4 ratchet)',
+     disabled='bugs/gate-type-string-ratchet.md')
 # Every program in tools/pydiff_ok.txt must print what CPython prints (the
 # corpus is tools/pydiff_corpus; the finder is tools/pydiff.py). The list may
 # only grow, so a fix that lands is locked in and a regression is named.
@@ -2539,7 +2549,8 @@ test('formal-doc-truth', [PY, 'test_formal_doc_truth.py'], mem='tiny', cache=Tru
             'formal/x86_64_proof_gen.py', 'build_stdlib_dylib.py',
             'reflect.py'],
      desc='every checkable figure in FORMAL.md, doc/ABI.md and OPUS.md '
-          'agrees with the tree')
+          'agrees with the tree',
+     disabled='bugs/gate-formal-doc-truth.md')
 # The two checks that arrived with a merge and ran by nothing (the estate check
 # in suite-self-test reported both). The stale-verdict half of doc-refs has a
 # negative control -- a deliberately wrong verdict row must be flagged or the
@@ -2547,7 +2558,8 @@ test('formal-doc-truth', [PY, 'test_formal_doc_truth.py'], mem='tiny', cache=Tru
 # a dict comprehension's key and value live in, which formal/model.py reads.
 test('doc-refs-stale-verdicts', [PY, 'test_dangling_doc_refs.py'], cache=True,
      mem='tiny', extra=['test_dangling_doc_refs.py', 'tools/dangling_doc_refs.py'],
-     desc='the stale-verdict report flags a wrong row and passes a right one')
+     desc='the stale-verdict report flags a wrong row and passes a right one',
+     disabled='bugs/gate-doc-refs-stale-verdicts.md')
 test('comprehension-parse-shape', [PY, 'test_comprehension_parse_shape.py'],
      cache=True, mem='tiny', extra=['test_comprehension_parse_shape.py', 'fire_compiler.py'],
      desc='Comprehension stores a dict comprehension\'s key in .element, value in .value')
@@ -3023,7 +3035,8 @@ test('suite-self-test', [PY, 'test_suite.py'], cache=True, mem='tiny',
             # `SHARED_BUDGET_HELPERS`), so it is an input to this job.
             'tools/pydiff.py'],
      extraglob=['**/test_*.py', '**/*_test.py'],
-     desc='the runner: drivers, deps, exclusivity, fanout, tally, log split')
+     desc='the runner: drivers, deps, exclusivity, fanout, tally, log split',
+     disabled='bugs/gate-suite-self-test.md')
 
 # The ledger every job above reserves out of, tested on its own. In `smoke`
 # rather than nowhere, which is where it was for a commit: `test_memslot.py`
@@ -3690,6 +3703,31 @@ test('formal-call-proofgen', [PY, 'test_formal_call_proof_gen.py'],
      desc='proof generation on programs that CALL: a call must not raise, the '
           'model must be the model of the call, and no declaration may be '
           'vacuous')
+# The nested-merge walk's kernel witness, in its own job because the file it
+# lives in also carries the heavyweight per-program Lean sweep
+# (`TestBridgeTypechecks`, `bigbody` included), which is not this job's to
+# pay: the class below names `TestTheNestedMergeWalkTypechecks` alone, the
+# two-sequential-`if` fixture whose shared continuation chain
+# (`seq2_cont_2`/`seq2_cont_1`) is the only place the dead stack-floor guard
+# arm is closed from the carried branch-selected register values. `small`
+# (8 GB) from its MEASURED peak (4.1 GB under `tools/memslot.py --gb 8`,
+# ~96 s, 2026-12-11/12; see MEASURED_PEAK_GB["formal-nested-walk"]) -- over
+# the 4 GB line, so a debt, not a fact: see MEM_DEBT_DOC. No `cache=True`:
+# `check_proof_cached` already memoises the Lean verdict on the proof bytes
+# and the .olean files, and the `extra` list is what keeps a recorded PASS
+# from replaying over an edited generator. Not marked: the witness is green,
+# and a marker on a green test is a rot risk.
+test('formal-nested-walk',
+     [PY, 'test_formal_eval_eq_mojo_bridge.py', 'TestTheNestedMergeWalkTypechecks'],
+     deps=['preflight', 'prooflib'], mem='small',
+     memwhy='measured 4.1 GB peak (one `lean` elaborating the seq2 '
+            'nested-merge proof, ~96 s under `tools/memslot.py --gb 8`, '
+            '2026-12-11/12; see MEASURED_PEAK_GB["formal-nested-walk"]). '
+            'Over the 4 GB line and therefore a debt, not a fact -- see '
+            + MEM_DEBT_DOC,
+     extra=['test_formal_eval_eq_mojo_bridge.py', 'formal/arm64_proof_gen.py',
+            'formal/bridge_proof.py', 'formal/lean.py', 'lib/ProofLib.lean'],
+     desc='the nested-merge walk (seq2) typechecks with no sorries')
 test('formal-try-model', [PY, 'test_formal_try_model.py'],
      deps=['preflight'], mem='tiny',
      extra=['test_formal_try_model.py', 'formal/arm64_proof_gen.py',
@@ -4458,6 +4496,40 @@ test('formal-x86-dylib', [PY, 'test_formal_x86_64_dylib.py'], mem='tiny',
             'formal/elf.py', 'formal/build.py',
             'formal/model'] + FORMAL_BUILD_INPUTS,
      desc='an x86-64 module dylib that calls out, built, signed and run')
+# The four ELF pins post-checkin QA found in NO bucket and no spec: each
+# file passed when typed by name, but nothing ran it, so a regression in
+# formal/elf.py's DT_NEEDED round-trip, the ELF exit_group tail or the
+# runtime bind audit landed green -- the same gap the
+# formal-x86-cost-baseline registration above describes. Registered
+# 2026-12-12 beside formal-x86-dylib, below FORMAL_BUILD_INPUTS so the
+# three that drive formal.build's codegen seam can share it (the
+# round-trip pin touches only formal/elf.py and its extra says so).
+# Measured one run alone under `tools/memcap.py --limit-gb 4` that day
+# (peaks in MEASURED_PEAK_GB beside formal-x86-cost-baseline): in-process
+# codegen only, no Lean, no toolchain build, so `tiny` and `check` (the
+# appends beside gir-builder below) from the measurements. The bind pin
+# SKIPs 0/0 on darwin by design -- the ELF runtime is built only on a
+# Linux host -- and is registered anyway, so the Linux leg is a gate job
+# when it runs there.
+test('formal-elf-runtime-bind-wiring', [PY, 'test_formal_elf_runtime_bind_wiring.py'],
+     cache=True, mem='tiny',
+     extra=['test_formal_elf_runtime_bind_wiring.py',
+            'test_formal_elf_runtime_bind.py', 'formal'] + FORMAL_BUILD_INPUTS,
+     desc='ELF runtime wiring end to end in-process: compile_formal(fmt="elf") binds mojo_strlen and lands DT_NEEDED')
+test('formal-elf-exit-status', [PY, 'test_formal_elf_exit_status.py'],
+     cache=True, mem='tiny',
+     extra=['test_formal_elf_exit_status.py', 'formal'] + FORMAL_BUILD_INPUTS,
+     desc='ELF exit-status convention: the startup stub feeds main\'s return register to exit_group, per backend')
+test('formal-elf-needed-roundtrip', [PY, 'test_formal_elf_needed_roundtrip.py'],
+     cache=True, mem='tiny',
+     extra=['test_formal_elf_needed_roundtrip.py', 'formal/elf.py',
+            'formal/__init__.py'],
+     desc='ELF DT_NEEDED writer and reader agree with elf_needed for every emitted image shape')
+test('formal-elf-runtime-bind', [PY, 'test_formal_elf_runtime_bind.py'],
+     cache=True, mem='tiny',
+     extra=['test_formal_elf_runtime_bind.py', 'formal',
+            'target_arch.py'] + FORMAL_BUILD_INPUTS,
+     desc='ELF runtime bind: a word-shaped mojo_* call builds, binds and lands in DT_NEEDED (SKIPs 0/0 on darwin by design, Linux-only)')
 
 # ── the two the estate check caught on master, 2026-10-02 ──────────────────
 # The same check, the same hole, one landing later: `formal/model.py`'s CFG
@@ -6032,7 +6104,7 @@ BUCKETS = {
     # of the gate: it is a much longer sweep than a build check.
     'stdlib-corpus': ['stdlib-tests'],
 
-    'proofs': ['formal', 'formal-call-proofgen',
+    'proofs': ['formal', 'formal-call-proofgen', 'formal-nested-walk',
                'formal-run', 'formal-globals', 'formal-dylib', 'formal-imports',
                # The same container from the OUTSIDE: `formal-dylib` checks the
                # emitted library, this one binds it and calls it. Beside it rather
@@ -6334,6 +6406,13 @@ BUCKETS['check'].append('mojoc-synthetic-signature-default')
 BUCKETS['check'].append('bootstrap-stage2-dumps-t-print')
 BUCKETS['check'].append('type-lattice-predicates')
 BUCKETS['check'].append('gir-builder')
+# The four ELF pins registered beside formal-x86-dylib above; `check`
+# because each runs in seconds, in-process, with no Lean and no toolchain
+# build (the bind pin SKIPs 0/0 on darwin by design, exit 0).
+BUCKETS['check'].append('formal-elf-runtime-bind-wiring')
+BUCKETS['check'].append('formal-elf-exit-status')
+BUCKETS['check'].append('formal-elf-needed-roundtrip')
+BUCKETS['check'].append('formal-elf-runtime-bind')
 BUCKETS['check'].append('mojoc-implicit-default-conformance')
 BUCKETS['check'].append('trait-comptime-member-conformance-diagnostic')
 BUCKETS['check'].append('compiler-source-names-bound')

@@ -15,6 +15,7 @@ import tempfile
 import elaborate
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
+from exec_budget import SWEEP_TIMEOUT_S  # noqa: E402
 FIRE = [sys.executable, os.path.join(ROOT, 'fire.py')]
 
 
@@ -323,7 +324,7 @@ def test_generic_instance_sees_its_home_modules_imports():
         'def main() raises:\n'
         '    fill_it[.int8, "int8"](300)\n'
     )
-    rc, out, r = _build_and_run(src, timeout=1500)
+    rc, out, r = _build_and_run(src, timeout=SWEEP_TIMEOUT_S)
     assert rc == 0, 'generic instance calling an imported function failed to build:\n' + out
     assert 'cannot compile in-process' not in out, 'fell back to the inline path:\n' + out
     assert 'too many arguments to function' not in out, out

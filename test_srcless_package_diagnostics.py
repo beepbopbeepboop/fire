@@ -15,6 +15,8 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+from exec_budget import run_captured  # noqa: E402
+RUN_INTERP_CPU_S = 20  # `fire.py run` interpreter child: ~100x its measured ~0.2 s CPU (exec_budget precedent)
 FIRE = os.path.join(HERE, 'fire.py')
 
 PACKAGE = 'def cf[n: Int]() where n > 0:\n    pass\n\n\ndef og(n: Int):\n    pass\n\n\ndef og(n: Float64, m: Float64):\n    pass\n\n\ntrait Need:\n    comptime K: Int\n\n    def go(self):\n        ...\n'
@@ -35,8 +37,8 @@ def test_diagnostics_from_a_precompiled_package_use_synthetic_signatures():
         shutil.rmtree(pkg)
         m = os.path.join(d, 'm.mojo')
         open(m, 'w').write(MAIN)
-        p = subprocess.run([sys.executable, FIRE, 'run', m],
-                           capture_output=True, text=True, timeout=300)
+        p = run_captured([sys.executable, FIRE, 'run', m],
+                            text=True, cpu_s=RUN_INTERP_CPU_S)
         err = p.stderr.replace(os.path.join(d, 'pk', '__init__.mojo'), 'P').replace(m, 'M')
         assert p.returncode == 1 and err == WANT, err
 

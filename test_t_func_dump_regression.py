@@ -20,6 +20,7 @@ import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+from exec_budget import COMPILE_TIMEOUT_S  # noqa: E402
 FIRE = os.path.join(HERE, 'fire.py')
 
 TEST_FILE = '/Users/mrs/net/chatgpt/claude/work-7951/t_func.mojo'
@@ -33,7 +34,7 @@ class TestFuncDump(unittest.TestCase):
             os.chdir(td)
             r = subprocess.run(
                 [sys.executable, FIRE, '--dump', TEST_FILE],
-                capture_output=True, text=True, timeout=60,
+                capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S,
             )
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 

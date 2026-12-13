@@ -147,6 +147,7 @@ sys.path.insert(0, ROOT)
 import formal.build as B          # noqa: E402
 import formal.x86_64_decode as D  # noqa: E402
 import formal.lean as L           # noqa: E402
+from exec_budget import run_captured  # noqa: E402
 
 #: Where Lean's library and the `X86.olean` this test needs live.
 #:
@@ -5456,9 +5457,8 @@ def main(argv):
             print("  [skip] %-14s does not build (%s)" % (name, exc))
             continue
         try:
-            expected = subprocess.run(["arch", "-x86_64", r["path"]],
-                                      capture_output=True, text=True,
-                                      timeout=60).returncode
+            expected = run_captured(["arch", "-x86_64", r["path"]],
+                                       text=True).returncode
         except Exception as exc:                          # noqa: BLE001
             print("  [skip] %-14s does not run (%s)" % (name, exc))
             continue

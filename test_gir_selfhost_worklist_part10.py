@@ -18,6 +18,7 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+from exec_budget import COMPILE_TIMEOUT_S  # noqa: E402
 RUNS = 10
 PROGRAM = 'print("hello from part 10")\n'
 
@@ -45,7 +46,7 @@ def main() -> int:
         results = []
         for i in range(RUNS):
             p = subprocess.run([exe, '--dump-full', os.path.basename(src)],
-                               cwd=prog_dir, env=env, capture_output=True, timeout=120)
+                               cwd=prog_dir, env=env, capture_output=True, timeout=COMPILE_TIMEOUT_S)
             results.append((p.returncode, p.stdout, p.stderr.decode('utf8', 'replace')))
             if p.returncode != 0:
                 print('FAIL: run %d from the program directory exited %d\n%s'

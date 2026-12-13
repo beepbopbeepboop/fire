@@ -28,6 +28,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from test_gimple_runner import compile_mojo_to_gimple_exe
+from exec_budget import run_captured  # noqa: E402
 
 
 def run_case(name: str, src: str, expected: str | None = None) -> bool:
@@ -40,7 +41,7 @@ def run_case(name: str, src: str, expected: str | None = None) -> bool:
     except Exception as e:
         print(f"FAIL  {name}: compile raised {str(e)[:400]}")
         return False
-    got = subprocess.run([exe], capture_output=True, text=True, timeout=60)
+    got = run_captured([exe],  text=True)
     if expected is not None:
         if got.stdout != expected or got.returncode != 0:
             print(f"FAIL  {name}: expected {expected!r}, "
@@ -48,8 +49,8 @@ def run_case(name: str, src: str, expected: str | None = None) -> bool:
             return False
         print(f"PASS  {name}")
         return True
-    want = subprocess.run([sys.executable, "-c", src], capture_output=True,
-                          text=True, timeout=60)
+    want = run_captured([sys.executable, "-c", src], 
+                          text=True)
     if got.stdout != want.stdout or got.returncode != want.returncode:
         print(f"FAIL  {name}: CPython {want.stdout!r} (rc {want.returncode}), "
               f"compiled {got.stdout!r} (rc {got.returncode})")

@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from exec_budget import SWEEP_TIMEOUT_S  # noqa: E402
 
 FIRE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fire.py')
 MODULAR = ('/Users/mrs/net/chatgpt/claude/modular/mojo/test/mojo-integration/'
@@ -38,7 +39,7 @@ def test_build_reports_the_witness_diagnostic_and_fails():
         f = os.path.join(d, 'invalid_downcast_error.mojo')
         open(f, 'w').write(SRC)
         p = subprocess.run([sys.executable, FIRE, 'build', f, '-o', os.path.join(d, 'o')],
-                           capture_output=True, text=True, timeout=900)
+                           capture_output=True, text=True, timeout=SWEEP_TIMEOUT_S)
         out = p.stdout + p.stderr
         assert p.returncode == 1, (p.returncode, out[-500:])
         assert 'error: function instantiation failed' in out, out[-500:]

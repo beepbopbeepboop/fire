@@ -1858,7 +1858,7 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
     # neither on the search path nor importable as Python is a genuine
     # missing module: modular rejects it at compile time
     # (`error: unable to locate module 'X'`), and so do we (2026-11-09,
-    # bugs/hard/DIAGNOSTICS_missing_validation_modular.md). `loc` is None for
+    # the diagnostics missing-validation work). `loc` is None for
     # a compiler-synthesized name (a `from X import Y` joined candidate, a
     # link-inline module), which is not an import site and must not raise.
     if isinstance(loc, str) and ':' in loc:
@@ -4235,6 +4235,14 @@ def _proven_arg_mojo_type(gen, arg, ctype):
         ann = _param_ann_mojo_type(gen, arg)
         if ann is not None:
             return ann
+        # A local whose one binding proves a generic-struct instantiation
+        # (`var s = S(NotMovable(1))` -> `S[NotMovable]`): the erased
+        # `S *` cannot name it, and it is the only proof a bound check on
+        # the callee can consume (moco_4400).
+        _loc = _generic_instantiation_mojo_type(
+            gen, _proven_local_mojo_type(gen, _as_str(arg.name)) or '')
+        if _loc is not None:
+            return _loc
         if gimple_ctypes.TypeLattice.is_span(ctype):
             return _proven_span_arg_mojo_type(gen, arg)
         return _list_arg_mojo_type(gen, arg, ctype)
@@ -4247,12 +4255,18 @@ def _proven_arg_mojo_type(gen, arg, ctype):
     return _constructed_struct_type(gen, arg, ctype)
 
 
-def _list_ctor_fill_type(call):
-    """The element type of a `List(length=n, fill=<literal>)` constructor
-    call, read from the fill literal its own lowering copies (`_literal_
-    mojo_type` says `0` is an `Int`, so the list is a `List[Int]`), or None
-    when the call is not that shape or the fill is not a literal the syntax
-    can type. Both keywords must be present: that is the `length/fill` arm
+def _list_ctor_fill_type(gen, call):
+    """The element type of a `List(length=n, fill=...)` constructor call,
+    read from the fill its own lowering copies, or None when the call is
+    not that shape or the fill is not a value the syntax can type. Two
+    fill spellings are provable:
+    * a plain numeric literal (`_literal_mojo_type` says `0` is an `Int`,
+      so the list is a `List[Int]`);
+    * a bracketed `Scalar[X](...)` construction, whose type its own
+      bracket names (`Scalar[DType.int8](3)` fills a
+      `List[Scalar[DType.int8]]`) — rendered by the one type-expression
+      renderer, so a nested argument keeps its balanced spelling.
+    Both keywords must be present: that is the `length/fill` arm
     `emit_calls`' own List lowering takes, and the other keyword spellings
     build elements no literal names."""
     if not (isinstance(call, gimple_ctypes.CallExpr)
@@ -4268,7 +4282,16 @@ def _list_ctor_fill_type(call):
             _fill = _kv
     if _length is None or _fill is None:
         return None
-    return _literal_mojo_type(_fill)
+    _lit = _literal_mojo_type(_fill)
+    if _lit is not None:
+        return _lit
+    if (isinstance(_fill, gimple_ctypes.CallExpr)
+            and isinstance(_fill.func, gimple_ctypes.SubscriptExpr)
+            and isinstance(_fill.func.obj, gimple_ctypes.IdentExpr)
+            and _fill.func.obj.name == 'Scalar'):
+        _ann = _type_expr_to_ann(gen, _fill.func)
+        return _ann if _ann else None
+    return None
 
 
 def _list_ctor_mojo_type(gen, call):
@@ -4283,7 +4306,7 @@ def _list_ctor_mojo_type(gen, call):
         return None
     f = call.func
     if isinstance(f, gimple_ctypes.IdentExpr) and f.name == 'List':
-        elem = _list_ctor_fill_type(call)
+        elem = _list_ctor_fill_type(gen, call)
         return 'List[%s]' % elem if elem else None
     if (isinstance(f, gimple_ctypes.SubscriptExpr)
             and isinstance(f.obj, gimple_ctypes.IdentExpr)
@@ -4529,6 +4552,204 @@ def _container_elem_type(mojo_type):
     return None
 
 
+def _generic_instantiation_mojo_type(gen, typ):
+    """`typ` itself when it spells a CONCRETE instantiation `Base[Args]` of a
+    generic struct this compile knows and does not erase to a word/scalar
+    (`S[NotMovable]`), else None. The erased families (`Span`, `Pointer`,
+    `SIMD`, ...) are excluded: their bracket is not a struct instantiation
+    this proof may hand to a bound check, and every other site reads them in
+    the erased form. Non-concrete arguments (a still-generic body's `S[T]`)
+    prove nothing, exactly as the materializers' own guards read them."""
+    if not isinstance(typ, str) or '[' not in typ or not typ.endswith(']'):
+        return None
+    text = typ.strip()
+    base = text.split('[', 1)[0].strip()
+    if base not in (getattr(gen, '_imported_generic_structs', None) or {}):
+        return None
+    if (base in gimple_ctypes.NEVER_MATERIALIZED_STRUCTS
+            or base in gimple_ctypes.ERASED_SPAN_STRUCTS):
+        return None
+    inner = text[text.index('[') + 1:-1].strip()
+    if not inner:
+        return None
+    args = [a.strip() for a in gimple_ctypes._split_top_level_commas(inner)]
+    if not args or not all(gimple_exprtypes._is_concrete_type_arg(a) for a in args):
+        return None
+    return text
+
+
+def _shape_ctype_for_mojo(typ):
+    """A best-effort C spelling for a proven Mojo type, for the shape ctypes
+    a syntax-only inference needs (nothing is lowered here, so the spelling
+    only has to be the one `_unify_param_ann`'s shape arms discriminate on:
+    `Span *` / `MojoList *` for the container shapes, `Base *` for a struct,
+    the scalar maps for literals)."""
+    if not isinstance(typ, str):
+        return 'int64_t'
+    text = typ.strip()
+    if text.startswith('List['):
+        return 'MojoList *'
+    if text.startswith('Span['):
+        return 'Span *'
+    base = text.split('[', 1)[0].strip()
+    _scalars = {'Int': 'int64_t', 'UInt': 'uint64_t', 'Float64': 'double',
+                'Float32': 'float', 'Bool': '_Bool', 'String': 'char *'}
+    if base in _scalars and '[' not in text:
+        return _scalars[base]
+    if base and base[0].isupper():
+        return base + ' *'
+    return 'int64_t'
+
+
+def _bracket_ctor_mojo_type(gen, call):
+    """`Base[Args]` for a bracketed constructor call `Base[Args](...)` of a
+    generic struct this compile knows, else None. The bracket IS the type,
+    so this is a proof, not an inference."""
+    f = call.func
+    if not (isinstance(f, gimple_ctypes.SubscriptExpr)
+            and isinstance(f.obj, gimple_ctypes.IdentExpr)):
+        return None
+    base = _as_str(f.obj.name)
+    if base not in (getattr(gen, '_imported_generic_structs', None) or {}):
+        return None
+    if (base in gimple_ctypes.NEVER_MATERIALIZED_STRUCTS
+            or base in gimple_ctypes.ERASED_SPAN_STRUCTS):
+        return None
+    idx = f.index
+    elems = idx.elements if isinstance(idx, gimple_ctypes.TupleExpr) else [idx]
+    anns = []
+    for e in elems:
+        try:
+            anns.append(gen._type_expr_to_ann(e))
+        except Exception:
+            return None
+    if not anns or not all(a and gimple_exprtypes._is_concrete_type_arg(a)
+                            for a in anns):
+        return None
+    return '%s[%s]' % (base, ', '.join(anns))
+
+
+def _syntax_ctor_arg_proof(gen, expr, resolve, seen):
+    """`(mojo_type, shape_ctype)` for one constructor argument, read from
+    syntax alone (nothing is lowered). The mojo half is the type the
+    expression's own spelling proves -- a literal, a proven local, a
+    parameter annotation, a plain or generic struct construction -- or
+    None; the ctype half is that type's shape spelling (or `_quick_type`'s
+    non-emitting estimate when nothing is proven)."""
+    lit = _literal_mojo_type(expr)
+    if lit is not None:
+        return lit, _shape_ctype_for_mojo(lit)
+    if isinstance(expr, gimple_ctypes.IdentExpr):
+        typ = None
+        if resolve is not None:
+            try:
+                typ = resolve(_as_str(expr.name), seen)
+            except Exception:
+                typ = None
+        if not typ:
+            typ = _param_ann_mojo_type(gen, expr)
+        if typ:
+            return typ, _shape_ctype_for_mojo(typ)
+        try:
+            return None, _quick_type(gen, expr)
+        except Exception:
+            return None, 'int64_t'
+    if isinstance(expr, gimple_ctypes.CallExpr):
+        _br = _bracket_ctor_mojo_type(gen, expr)
+        if _br is not None:
+            return _br, _shape_ctype_for_mojo(_br)
+        if isinstance(expr.func, gimple_ctypes.IdentExpr):
+            _nm = _as_str(expr.func.name)
+            if _nm in (getattr(gen, '_imported_generic_structs', None) or {}):
+                _gst = _generic_struct_ctor_type(gen, expr, resolve, seen)
+                if _gst is not None:
+                    return _gst, _shape_ctype_for_mojo(_gst)
+                return None, _nm + ' *'
+            if _nm in (getattr(gen, 'struct_field_types', None) or {}):
+                return _nm, _nm + ' *'
+        try:
+            return None, _quick_type(gen, expr)
+        except Exception:
+            return None, 'int64_t'
+    try:
+        return None, _quick_type(gen, expr)
+    except Exception:
+        return None, 'int64_t'
+
+
+def _generic_struct_ctor_type(gen, value, resolve, seen):
+    """`Base[Args]` for a bare generic-struct constructor call `Base(args)`
+    whose type arguments the constructor's own annotations bind from the
+    CALL's proven argument types, else None.
+
+    This is the proof `_proven_local_types` was missing for
+    `var s = S(NotMovable(1))`: `S` is a same-module generic struct, so the
+    call lowered against the erased base struct and the local's
+    `S[NotMovable]` was recorded nowhere -- a later `needs_iterator(s)`
+    could not bind its `I` from the erased `S *` and the violated `Iterator`
+    bound was never checked (moco_4400). The inference is the elaborator's
+    own `infer_struct_type_args`, fed the syntax proofs above, so this pass
+    and the elaborator cannot disagree about what the constructor binds.
+    A keyword/spread argument or an unbound parameter declines, exactly as
+    the strict inference declines."""
+    if not isinstance(value, gimple_ctypes.CallExpr):
+        return None
+    if getattr(value, 'kwargs', None):
+        return None
+    _br = _bracket_ctor_mojo_type(gen, value)
+    if _br is not None:
+        return _br
+    if not isinstance(value.func, gimple_ctypes.IdentExpr):
+        return None
+    base = _as_str(value.func.name)
+    _known = getattr(gen, '_imported_generic_structs', None) or {}
+    if base not in _known:
+        return None
+    if (base in gimple_ctypes.NEVER_MATERIALIZED_STRUCTS
+            or base in gimple_ctypes.ERASED_SPAN_STRUCTS):
+        return None
+    _proofs = []
+    _ctypes = []
+    for _a in (value.args or []):
+        if isinstance(_a, gimple_ctypes.UnaryOp) and _as_str(_a.op) in ('*', '**'):
+            return None
+        _mt, _ct = _syntax_ctor_arg_proof(gen, _a, resolve, seen)
+        _proofs.append(_mt)
+        _ctypes.append(_ct)
+    # Per-compile memo on the proven argument shape: the same construction
+    # recurs across a module's bodies, and the inference re-reads the
+    # struct's home module each time (measured stdlib-syntax regression,
+    # 2026-12-12; the elaborator's own single-slot ctor cache covers the
+    # parse, this covers the lookup). Keyed on everything the inference
+    # reads -- base, home path, shape ctypes, proven Mojo types -- so a
+    # hit is the same answer, including a cached decline.
+    _src_path = _known.get(base)
+    _cache = getattr(gen, '_generic_ctor_type_cache', None)
+    if _cache is None:
+        _cache = {}
+        gen._generic_ctor_type_cache = _cache
+    _ckey = (base, _src_path, tuple(_ctypes), tuple(_proofs))
+    if _ckey in _cache:
+        return _cache[_ckey]
+    _result = None
+    try:
+        module_src = gen._generic_source_text(_src_path)
+    except Exception:
+        module_src = None
+    if module_src:
+        try:
+            import elaborate
+            _targs = elaborate.infer_struct_type_args(
+                module_src, base, _ctypes, arg_mojo_types=_proofs)
+        except Exception:
+            _targs = None
+        if _targs and all(_ta and gimple_exprtypes._is_concrete_type_arg(_ta)
+                          for _ta in _targs):
+            _result = '%s[%s]' % (base, ', '.join(_targs))
+    _cache[_ckey] = _result
+    return _result
+
+
 def _proven_local_types(gen) -> dict:
     """{local name: Mojo type} for every local of the function being lowered
     whose type its own binding statement PROVES.
@@ -4620,6 +4841,12 @@ def _proven_local_types(gen) -> dict:
         typ = None
         if isinstance(d.type_ann, str):
             typ = _container_ann_type(d.type_ann)
+            if typ is None:
+                # `var s: S[NotMovable] = ...` names the instantiation in
+                # its own annotation -- as much a proof as a container
+                # annotation, and the same generic-struct family the
+                # constructor inference below produces.
+                typ = _generic_instantiation_mojo_type(gen, d.type_ann)
         if typ is None:
             typ = _projection_type(gen, d.value, _resolve, seen)
         if typ:
@@ -4636,9 +4863,12 @@ def _projection_type(gen, value, resolve, seen):
     """The proven Mojo type of a local's initializer expression: a `List`
     constructor (`_list_ctor_mojo_type`), a POINTER the expression's own
     syntax names (`_pointer_projection_type` — `span.as_ref()`, an identity
-    cast, an `unsafe_offset`), or a ONE-STEP projection out of a proven local
-    container — `.pop()` and a non-slice subscript. Anything else is not a
-    proof, and returns None rather than a guess."""
+    cast, an `unsafe_offset`), a generic-struct constructor whose type
+    arguments the constructor's own annotations bind from proven arguments
+    (`_generic_struct_ctor_type` — `S(NotMovable(1))` is an `S[NotMovable]`),
+    or a ONE-STEP projection out of a proven local container — `.pop()` and
+    a non-slice subscript. Anything else is not a proof, and returns None
+    rather than a guess."""
     ptr_t = _pointer_projection_type(gen, value, resolve, seen)
     if ptr_t:
         return ptr_t
@@ -4651,7 +4881,7 @@ def _projection_type(gen, value, resolve, seen):
                 and f.member == 'pop'
                 and isinstance(f.obj, gimple_ctypes.IdentExpr)):
             return _container_elem_type(resolve(_as_str(f.obj.name), seen))
-        return None
+        return _generic_struct_ctor_type(gen, value, resolve, seen)
     if (isinstance(value, gimple_ctypes.SubscriptExpr)
             and isinstance(value.obj, gimple_ctypes.IdentExpr)
             and not isinstance(value.index, gimple_ctypes.SliceExpr)):
@@ -4735,7 +4965,15 @@ def _inferred_arg_mojo_type(gen, arg, ctype):
     concreteness guard keeps it binding nothing, exactly as before).
     Literal inference is deliberately UNCHANGED on this path (a literal's
     `int64_t` erasure binds nothing here), so no binding an existing inferred
-    call has can move — the List/Span proofs are purely additive."""
+    call has can move — the List/Span proofs are purely additive. The same
+    holds for the generic-struct-local proof below: it binds only where the
+    local's one binding already proved the instantiation, which no inferred
+    call could bind from the erased `S *` before (moco_4400)."""
+    if isinstance(arg, gimple_ctypes.IdentExpr):
+        _loc = _generic_instantiation_mojo_type(
+            gen, _proven_local_mojo_type(gen, _as_str(arg.name)) or '')
+        if _loc is not None:
+            return _loc
     if gimple_ctypes.TypeLattice.is_list(ctype):
         return _list_arg_mojo_type(gen, arg, ctype)
     if (gimple_ctypes.TypeLattice.is_word(ctype) or gimple_ctypes.TypeLattice.is_span(ctype)):
@@ -4747,12 +4985,20 @@ def _constructed_struct_type(gen, arg, ctype):
     """The Mojo type of a call argument that is a direct constructor call of a
     concrete struct of this module (`Foo()` -> `Foo`), or None. The C type
     `Foo *` alone cannot name it (it is equally a `Pointer[Foo]`), so type
-    inference for `x: T` is given the type only where the syntax proves it."""
+    inference for `x: T` is given the type only where the syntax proves it.
+
+    The bracketed form (`S[NotMovable](...)` -> `S[NotMovable]`) proves the
+    same way: the bracket names the instantiation, and the erased `S *`
+    ctype is the one the bare form already answered for."""
     if (isinstance(arg, gimple_ctypes.CallExpr)
             and isinstance(arg.func, gimple_ctypes.IdentExpr)
             and arg.func.name in gen.struct_field_types
             and ctype == f'{arg.func.name} *'):
         return arg.func.name
+    if isinstance(arg, gimple_ctypes.CallExpr):
+        _br = _bracket_ctor_mojo_type(gen, arg)
+        if _br is not None and ctype == _br.split('[', 1)[0].strip() + ' *':
+            return _br
     return None
 
 
@@ -4983,6 +5229,176 @@ def _struct_import_hops(gen, module: str, base: str):
         if gimple_ctypes.name_in_import_list(_fnames, base):
             out.append(_fmod)
     return out
+
+
+def _violated_constraint_diagnostic(_cat, g, _exc_name, _msg):
+    """The `invalid call ... violated constraint` diagnostic for a
+    `ConformanceError` from `check_bounds`, with the missing-requirements
+    sentence as its own `error:` line when the checker's message carries
+    one as a complete quoted sentence (`'S[T]' does not implement all
+    requirements for 'Iterable'` -- modular's standalone diagnostic shape
+    for a failed conformance, and the line its FileCheck tests match).
+    The full checker message stays on the note line either way, so no
+    information moves; only the standalone sentence gains its own line."""
+    _out = f"{_cat}error: invalid call to '{g}': violated constraint\n"
+    _why = _msg.rsplit('): ', 1)[-1] if '): ' in _msg else ''
+    if _why.startswith("'") and ' does not implement all requirements for ' in _why:
+        _out += f"{_cat}error: {_why}\n"
+    _out += f"note: {_exc_name}: {_msg}"
+    return _out
+
+
+def _check_bare_generic_call_bounds(gen, node: gimple_ctypes.CallExpr):
+    """Raise the diagnostic for a bare generic call in STATEMENT position
+    whose inferred type arguments provably violate the callee's bounds --
+    without lowering the call at all.
+
+    The statement fast path (`emit_stmts._gen_stmt_ExprStmt`) routes bare
+    generic calls to `_elaborate_generic_call` only when the compile can
+    carry the instance object (link mode); in the single-unit path the
+    call falls through to a weak stub, so a violated bound was never
+    checked there even when every argument's type was proven
+    (`needs_iterator(s)` with `s: S[NotMovable]`, moco_4400). This check is
+    the diagnostic half of that elaboration with the emission removed:
+    argument types come from `_quick_type` (no emission) and the proven
+    Mojo types `_inferred_arg_mojo_type` already computes, the binding is
+    `elaborate.infer_type_args`'s own, and only a `ConformanceError` from
+    `check_bounds` becomes the same RuntimeError `_elaborate_generic_call`
+    raises for the link-mode route. The check runs only when the proven
+    Mojo types are LOAD-BEARING -- the C types alone bind nothing, or bind
+    different type args: a binding the C types already make is decided by
+    the elaboration route in every mode that carries it, and re-checking
+    it here per statement site cost whole-module parses (measured
+    stdlib-syntax regression, 2026-12-12). Anything unprovable -- an unbound
+    parameter, an argument with neither a specific C type nor a proven
+    Mojo type, a keyword/spread call, a self-call inside the generic's own
+    still-generic body, any checker-internal failure -- declines silently
+    and the call keeps its previous stub lowering byte for byte."""
+    if getattr(node, 'kwargs', None):
+        return
+    if not isinstance(node.func, gimple_ctypes.IdentExpr):
+        return
+    g = _as_str(node.func.name)
+    _cfn = getattr(gen, 'current_func_name', None)
+    if _cfn and (g == _cfn or _cfn.startswith(g + '_')):
+        return
+    source = gen._imported_generics.get(g)
+    if not source:
+        source = (getattr(gen, '_sibling_generic_paths', None) or {}).get(g)
+    if not source:
+        return
+    import elaborate
+    _ctypes = []
+    _mojos = []
+    for _a in (node.args or []):
+        if isinstance(_a, gimple_ctypes.UnaryOp) and _as_str(_a.op) in ('*', '**'):
+            return
+        try:
+            _ct = _quick_type(gen, _a)
+        except Exception:
+            return
+        _ctypes.append(_ct)
+        _amo = _inferred_arg_mojo_type(gen, _a, _ct)
+        if _amo is None and isinstance(_a, gimple_ctypes.CallExpr):
+            # `_inferred_arg_mojo_type`'s bracket-constructor proof keys
+            # on the LOWERED ctype (`S *`); the estimator above answers
+            # its own spelling for a constructor call, so a direct
+            # `S[NotMovable](...)` argument proves nothing here. The
+            # syntax proof needs no ctype at all -- the bracket (or the
+            # constructor's own annotations) names the type.
+            _amo = _generic_struct_ctor_type(
+                gen, _a,
+                lambda _n, _s: _proven_local_mojo_type(gen, _n), set())
+        _mojos.append(_amo)
+    for _ci in range(len(_ctypes)):
+        if (not elaborate.inferred_ctype_is_specific(_ctypes[_ci])
+                and not _mojos[_ci]):
+            return
+    # Per-compile memo, keyed on everything the check reads: the same
+    # (callee, argument shapes) recurs at many statement sites in a
+    # module, and the uncached form re-extracted the template and
+    # re-ran `check_bounds` -- several whole-module parses -- per site
+    # (measured stdlib-syntax regression, 2026-12-12). Three entries per
+    # shape: the inferred type args (`None` cached as `False`), the
+    # C-type-only inference (for the load-bearing test below), and the
+    # passed-bounds mark. The template text itself is cached too, but
+    # only fetched on a shape's first check -- a repeat site, a decline,
+    # and a passed check never re-read the callee's module.
+    _cache = getattr(gen, '_bare_generic_check_cache', None)
+    if _cache is None:
+        _cache = {}
+        gen._bare_generic_check_cache = _cache
+    _ikey = ('infer', g, source, tuple(_ctypes), tuple(_mojos))
+    if _ikey in _cache:
+        _targs_list = _cache[_ikey]
+    else:
+        _tkey = ('tmpl', g, source, len(_ctypes))
+        if _tkey in _cache:
+            tmpl = _cache[_tkey]
+        else:
+            try:
+                tmpl = elaborate.extract_fn_source(
+                    gen._generic_source_text(source), g,
+                    arg_count=len(_ctypes))
+            except Exception:
+                tmpl = None
+            _cache[_tkey] = tmpl
+        if not tmpl:
+            return
+        try:
+            _targs_list = elaborate.infer_type_args(tmpl, _ctypes, _mojos)
+        except Exception:
+            return
+        _cache[_ikey] = _targs_list
+    if not _targs_list:
+        return
+    _pkey = ('plain', g, source, tuple(_ctypes))
+    if _pkey in _cache:
+        _plain = _cache[_pkey]
+    else:
+        _tkey = ('tmpl', g, source, len(_ctypes))
+        tmpl = _cache.get(_tkey) if _tkey in _cache else None
+        if not tmpl:
+            return
+        try:
+            _plain = elaborate.infer_type_args(tmpl, _ctypes, None)
+        except Exception:
+            return
+        _cache[_pkey] = _plain
+    # Load-bearing test: when the C types alone already bind the same
+    # type args, this check adds nothing the elaboration route does not
+    # already decide in the modes that carry it -- and `check_bounds`
+    # (whole-module parses per bound) is the expensive half. Only a
+    # binding the proven Mojo types make possible (or change) is checked
+    # here, which is exactly the moco_4400 shape.
+    if _plain is not None and list(_plain) == list(_targs_list):
+        return
+    _ckey = ('bounds', g, source, tuple(_targs_list))
+    if _ckey in _cache:
+        return
+    _tkey = ('tmpl', g, source, len(_ctypes))
+    tmpl = _cache.get(_tkey) if _tkey in _cache else None
+    if not tmpl:
+        return
+    try:
+        module_src = gen._generic_source_text(source)
+        _params = elaborate.type_param_names(tmpl)
+        if len(_params) != len(_targs_list):
+            return
+        _targs = {}
+        for _pi in range(len(_params)):
+            _targs[_params[_pi]] = _targs_list[_pi]
+        elaborate.check_bounds(module_src, tmpl, _targs)
+    except elaborate.ConformanceError as _ce:
+        _cf = getattr(gen, '_current_filename', '') or ''
+        _cln = getattr(node, 'line', 0) or 0
+        _clc = getattr(node, 'col', 0) or 0
+        _cat = f'{_cf}:{_cln}:{_clc}: ' if _cf else f'{_cln}:{_clc}: '
+        raise RuntimeError(_violated_constraint_diagnostic(
+            _cat, g, 'ConformanceError', str(_ce)))
+    except Exception:
+        return
+    _cache[_ckey] = True
 
 
 def _elaborate_generic_call(gen, node: gimple_ctypes.CallExpr):
@@ -5310,9 +5726,8 @@ def _elaborate_generic_call(gen, node: gimple_ctypes.CallExpr):
             _cln = getattr(node, 'line', 0) or 0
             _clc = getattr(node, 'col', 0) or 0
             _cat = f'{_cfn}:{_cln}:{_clc}: ' if _cfn else f'{_cln}:{_clc}: '
-            raise RuntimeError(
-                f"{_cat}error: invalid call to '{g}': violated constraint\n"
-                f"note: {type(_elab_e).__name__}: {_elab_e}")
+            raise RuntimeError(_violated_constraint_diagnostic(
+                _cat, g, type(_elab_e).__name__, str(_elab_e)))
         gimple_ctypes._debug_note('generic call elaboration failed')
         info = None
     if _bare_in_own_instance and (
@@ -5365,8 +5780,11 @@ def _elaborate_generic_call(gen, node: gimple_ctypes.CallExpr):
         gimple_ctypes.TypeLattice.is_word(ct) and _proven_span_arg_mojo_type(gen, a) is not None
         for a, (ct, _v) in zip(node.args, arg_pairs)
     ]
+    _arg_mojo_types = [_proven_arg_mojo_type(gen, _a, _ct)
+                       for _a, (_ct, _v) in zip(node.args, arg_pairs)]
     return gen._emit_generic_instantiation(info, arg_pairs,
-                                           span_proofs=_span_proofs)
+                                           span_proofs=_span_proofs,
+                                           arg_mojo_types=_arg_mojo_types)
 
 
 
@@ -5931,7 +6349,18 @@ def _register_generic_struct(gen, base_name, info, type_args=None):
     return name
 
 
-def _coerce_span_args(gen, params, arg_pairs, span_proofs=None):
+# Sub-word scalar element C types and their sizes, for the packed
+# List -> Span conversion below. An element whose C type is not listed
+# here (a pointer-carried struct, an 8-byte scalar) strides a word slot
+# exactly as the packed layout does, so it needs no packing.
+_SUBWORD_ELEM_SIZES = {'int8_t': 1, 'uint8_t': 1, '_Bool': 1, 'bool': 1,
+                       'char': 1, 'int16_t': 2, 'uint16_t': 2,
+                       'float': 4, 'int32_t': 4, 'uint32_t': 4}
+_SUBWORD_ELEM_SIGNED = frozenset(('int8_t', 'int16_t', 'int32_t'))
+
+
+def _coerce_span_args(gen, params, arg_pairs, span_proofs=None,
+                      arg_mojo_types=None, writebacks=None):
     """Convert every argument whose instance parameter is a `Span *` into
     the span ABI, in the two spellings a call site produces:
 
@@ -5940,6 +6369,15 @@ def _coerce_span_args(gen, params, arg_pairs, span_proofs=None):
       on: `sort`'s `span: Span[T, origin]` is called with a `List`; a
       `List[X]` is a `Span[X, mut]` over the same data and length). The span
       does not own the storage — it is a view, and the list keeps it alive.
+      EXCEPT when the proven element is a SUB-WORD scalar (`Scalar[DType.int8]`
+      and kin): a MojoList stores one int64_t WORD per element while the
+      Span's pointer arithmetic strides by the element size, so a raw view
+      sorts the first `len` BYTES of the word array (measured:
+      `List[Scalar[DType.int8]]` [3,1,2] -> [196608,1,2]). Those elements
+      are PACKED into a temporary buffer for the call and copied back
+      afterwards (the caller emits the writeback from `writebacks`);
+      partial mutations are lost if the callee raises, the one semantic
+      difference from the shared-storage view.
     * `int64_t` -> a `(Span *)` cast, but ONLY at an index `span_proofs`
       marks (a Span popped/subscripted out of a word-storing
       `List[Span[X, o]]`, proved by `_proven_span_arg_mojo_type`). An
@@ -5982,6 +6420,33 @@ def _coerce_span_args(gen, params, arg_pairs, span_proofs=None):
             build.assign(gen, _data, f"{val}->data")
             _len = gen._new_temp('int64_t')
             build.assign(gen, _len, f"{val}->len")
+            # Sub-word scalar element: pack the word slots into a
+            # temporary packed buffer the Span can stride correctly, and
+            # record the writeback for after the call (see the docstring).
+            _elem = None
+            if isinstance(arg_mojo_types, list) and i < len(arg_mojo_types):
+                _elem = _container_elem_type(arg_mojo_types[i])
+            _elem_ct = (_pointer_elem_ctype(gen, 'Pointer[%s]' % _elem)
+                        if _elem else None)
+            _esz = _SUBWORD_ELEM_SIZES.get(_elem_ct) if _elem_ct else None
+            if _esz is not None:
+                # Mode for the runtime pack/unpack pair: 2 when the word
+                # slot holds the double representation of a float element,
+                # 1 for a signed integer (sign-extend back), else 0.
+                _mode = (2 if _elem_ct == 'float'
+                         else 1 if _elem_ct in _SUBWORD_ELEM_SIGNED else 0)
+                _bytes = gen._binop('int64_t', _len, '*', str(_esz))
+                _buf = gen._new_temp('void *')
+                gen._rt_into(_buf, 'malloc', [_bytes])
+                gen._rt_void('mojo_pack_list_elems',
+                             [_data, _buf, _len, str(_esz), str(_mode)])
+                _data_c = gen._cast('char *', _buf)
+                build.assign(gen, f"{sp}->_data", f'{_data_c}')
+                build.assign(gen, f"{sp}->_len", _len)
+                arg_pairs[i] = ('Span *', sp)
+                if writebacks is not None:
+                    writebacks.append((val, _buf, _len, _esz, _mode))
+                continue
             # The cast must be materialized into its OWN temp before the
             # field store: `-fgimple` rejects a cast expression as the RHS
             # of a COMPONENT_REF store ("non-register as LHS of unary
@@ -6011,7 +6476,8 @@ def _coerce_span_args(gen, params, arg_pairs, span_proofs=None):
     return arg_pairs
 
 
-def _emit_generic_instantiation(gen, info, arg_pairs, span_proofs=None):
+def _emit_generic_instantiation(gen, info, arg_pairs, span_proofs=None,
+                                arg_mojo_types=None):
     """Record an elaborated instantiation (object on the link line, extern in
     the preamble, signature for calls) and emit the concrete call."""
     sym = info['symbol']
@@ -6051,17 +6517,32 @@ def _emit_generic_instantiation(gen, info, arg_pairs, span_proofs=None):
     # so the call stays argument-count-safe against the extern decl.
     if len(arg_pairs) > len(info['params']):
         arg_pairs = arg_pairs[:len(info['params'])]
+    _writebacks: list = []
     arg_pairs = _coerce_span_args(gen, info['params'], arg_pairs,
-                                  span_proofs=span_proofs)
+                                  span_proofs=span_proofs,
+                                  arg_mojo_types=arg_mojo_types,
+                                  writebacks=_writebacks)
     _decl = f"extern {info['ret']} {sym} ({', '.join(info['params']) or 'void'});"
     if _decl not in gen._elaborated_externs:
         gen._elaborated_externs.append(_decl)
+    def _emit_writebacks():
+        # Copy packed sub-word Span mutations back into the list's word
+        # slots and release the packed buffer (see `_coerce_span_args`).
+        for _wb_list, _wb_buf, _wb_len, _wb_esz, _wb_mode in _writebacks:
+            _wb_data = gen._new_temp('int64_t *')
+            build.assign(gen, _wb_data, f"{_wb_list}->data")
+            gen._rt_void('mojo_unpack_list_elems',
+                         [_wb_buf, _wb_data, _wb_len, str(_wb_esz), str(_wb_mode)])
+            gen._rt_void('free', [_wb_buf])
+
     if gimple_ctypes.TypeLattice.is_void(info['ret']):
         gen._emit_call('', '', sym, arg_pairs)
+        _emit_writebacks()
         t = gen._new_temp('int')
         build.assign(gen, t, "0", "  /* void generic call */")
         return 'int', t
     t = gen._call_expr(info['ret'], sym, arg_pairs)
+    _emit_writebacks()
     return info['ret'], t
 
 

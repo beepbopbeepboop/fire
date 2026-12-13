@@ -431,6 +431,272 @@ def main() raises:
         _PASS += 1
 
 
+def test_scalar_fill_list_element_type_is_proven():
+    """A `List(length=n, fill=Scalar[X](...))` local's element type is
+    provable from its own bracket (`List[Scalar[DType.int8]]`), so a
+    `Span[T, origin]` argument can bind `T := Scalar[DType.int8]` — the
+    remaining shape of the prelude-`sort` work, whose fill proof covered
+    only numeric literals before (`_list_ctor_fill_type`). A fill that is
+    a bare name proves nothing and stays unproven, exactly as before."""
+    problems = []
+    got = _proven_local_types("""\
+def f():
+    var p = List(length=5, fill=Scalar[DType.int8](3))
+    return p
+""")
+    if got.get('p') != 'List[Scalar[DType.int8]]':
+        problems.append(f'Scalar fill proven as {got.get("p")!r}, '
+                        f'want List[Scalar[DType.int8]]')
+    got = _proven_local_types("""\
+def f(x):
+    var p = List(length=5, fill=x)
+    return p
+""")
+    if 'p' in got:
+        problems.append(f'ident fill proven as {got["p"]!r}; want unproven')
+    if problems:
+        raise AssertionError('; '.join(problems))
+    print("PASS  scalar_fill_list_element_type_is_proven")
+
+
+def test_prelude_sort_scalar_fill_runs_the_real_sort():
+    """The bug doc's top program: `sort` on a
+    `List(length=5, fill=Scalar[DType.int8](3))` with no import links and
+    runs the REAL sort (no stub, no `_conforms_to`/`_is_defined` link
+    failure from the `Span[Scalar[DType.int8], _]` instance chain) and
+    prints the program's own `5`. Before the fill proof it printed the
+    honest stub; with the fill proof alone it failed to link on
+    `_conforms_to` from `Span.fill`'s `where` clause."""
+    global _PASS, _FAIL
+    name = 'prelude_sort_scalar_fill_runs_the_real_sort'
+    got, c_src, err = program_stdout_linked("""\
+def main() raises:
+    var p = List(length=5, fill=Scalar[DType.int8](3))
+    sort(p)
+    print(len(p))
+""")
+    problems = []
+    if got is None:
+        problems.append(err or 'the program did not build and run')
+    else:
+        if 'unavailable in compiled mode' in got:
+            problems.append(
+                f'the prelude call still reached a stub: stdout {got!r}')
+        if got != '5\n':
+            problems.append(f'compiled stdout {got!r} is not the '
+                            f"program's own `5\\n`")
+    if 'void sort(...);' in c_src:
+        problems.append('the declaration-only `void sort(...)` stub is back')
+    if problems:
+        print(f"FAIL  {name}: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print(f"PASS  {name}  (stdout={got!r})")
+        _PASS += 1
+
+
+def test_prelude_sort_scalar_fill_reorders():
+    """`sort` on a `List[Scalar[DType.int8]]` REORDERS the elements (and
+    sign-extends negative values back into their word slots).
+
+    Two defects stood between the stub-free link and a correct sort,
+    both measured on this program: the 1-arg `sort` body's bracketed
+    call to the 2-arg overload declined inference for a bracketed
+    element type (`_SPAN_ANN_RE` excluded brackets, so a proven
+    `Span[Scalar[DType.int8], MutOrigin]` never matched — the body
+    emitted an indirect-call-0 and returned), and the List->Span
+    conversion viewed word-slot storage as packed bytes, sorting the
+    first `len` bytes of the word array. The conversion now packs
+    sub-word elements for the call and copies them back."""
+    global _PASS, _FAIL
+    cases = [
+        ("""\
+def main() raises:
+    var p = List(length=3, fill=Scalar[DType.int8](2))
+    p[0] = Scalar[DType.int8](3)
+    p[1] = Scalar[DType.int8](1)
+    p[2] = Scalar[DType.int8](2)
+    sort(p)
+    print(p[0], p[1], p[2])
+""", '1 2 3\n'),
+        ("""\
+def main() raises:
+    var p = List(length=3, fill=Scalar[DType.int8](2))
+    p[0] = Scalar[DType.int8](-1)
+    p[1] = Scalar[DType.int8](2)
+    p[2] = Scalar[DType.int8](-3)
+    sort(p)
+    print(p[0], p[1], p[2])
+""", '-3 -1 2\n'),
+    ]
+    problems = []
+    for src, want in cases:
+        got, _c, err = program_stdout_linked(src)
+        if got != want:
+            problems.append(f'stdout {got!r} != {want!r} ({err or ""})')
+    if problems:
+        print("FAIL  prelude_sort_scalar_fill_reorders: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print("PASS  prelude_sort_scalar_fill_reorders")
+        _PASS += 1
+
+
+def test_prelude_sort_scalar_float_reorders():
+    """`sort` on `List[Scalar[DType.float32]]` (and float64) REORDERS.
+
+    The comparator `cmp_fn` is a function VALUE: its call travelled the
+    int64_t word ABI (`mojo_fnptr_call_2` with each float argument cast
+    `(int64_t)` — truncated to its integer part in a GP register) while
+    the callee `__cmp_fn(float, float)` reads FP registers, so every
+    comparison answered from garbage and the sort scrambled instead of
+    ordering. Homogeneous float/double argument lists now take the
+    typed `mojo_fnptr_call_fN`/`_DN` twins, which call with the real
+    signature. Link mode, CPython-identical stdout."""
+    global _PASS, _FAIL
+    cases = [
+        ("""\
+def main() raises:
+    var p = List(length=3, fill=Scalar[DType.float32](2.5))
+    p[0] = Scalar[DType.float32](3.5)
+    p[1] = Scalar[DType.float32](1.5)
+    p[2] = Scalar[DType.float32](2.5)
+    sort(p)
+    print(p[0], p[1], p[2])
+""", '1.5 2.5 3.5\n'),
+        ("""\
+def main() raises:
+    var p = List(length=3, fill=Scalar[DType.float32](0.5))
+    p[0] = Scalar[DType.float32](-1.5)
+    p[1] = Scalar[DType.float32](2.5)
+    p[2] = Scalar[DType.float32](-3.5)
+    sort(p)
+    print(p[0], p[1], p[2])
+""", '-3.5 -1.5 2.5\n'),
+        ("""\
+def main() raises:
+    var p = List(length=3, fill=Scalar[DType.float64](2.5))
+    p[0] = Scalar[DType.float64](3.5)
+    p[1] = Scalar[DType.float64](1.5)
+    p[2] = Scalar[DType.float64](2.5)
+    sort(p)
+    print(p[0], p[1], p[2])
+""", '1.5 2.5 3.5\n'),
+    ]
+    problems = []
+    for src, want in cases:
+        got, _c, err = program_stdout_linked(src)
+        if got != want:
+            problems.append(f'stdout {got!r} != {want!r} ({err or ""})')
+    if problems:
+        print("FAIL  prelude_sort_scalar_float_reorders: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print("PASS  prelude_sort_scalar_float_reorders")
+        _PASS += 1
+
+
+def test_span_param_binds_from_a_proven_bracketed_element_span():
+    """`Span[T, origin]` infers `T` from a proven `Span[Scalar[DType.int8],
+    MutOrigin]` argument: the proven element is itself bracketed, so the
+    split must be at top-level commas. The regex this replaced excluded
+    brackets from both groups and declined every bracketed element, which
+    left the 1-arg prelude `sort[stable=...](span, cmp_fn)` call inside
+    its own instance a silent indirect-call-0 for Scalar elements while
+    the plain-`Int` spelling worked."""
+    import elaborate
+    src = ('def sort[T: Copyable, origin: MutOrigin, //, *, stable: Bool = False]'
+           '(span: Span[T, origin], cmp_fn: Some[def(T, T) -> Bool]):\n    pass\n')
+    problems = []
+    got = elaborate.infer_type_args(
+        src, ['Span *', 'int64_t'],
+        ['Span[Scalar[DType.int8], MutOrigin]', None])
+    want = ['Scalar[DType.int8]', 'MutOrigin', 'False']
+    if got != want:
+        problems.append(f'bracketed element Span: got {got!r}, want {want!r}')
+    got = elaborate.infer_type_args(
+        src, ['Span *', 'int64_t'], ['Span[Int, MutOrigin]', None])
+    if got != ['Int', 'MutOrigin', 'False']:
+        problems.append(f'plain element Span regressed: got {got!r}')
+    if problems:
+        raise AssertionError('; '.join(problems))
+    print("PASS  span_param_binds_from_a_proven_bracketed_element_span")
+
+
+def test_disproved_struct_method_is_not_in_the_instance():
+    """A generic struct METHOD whose `where` clause is DISPROVED for the
+    concrete type arguments is not part of the instance: it is dropped
+    from the template before monomorphization, so it is absent from both
+    the elaborated method table (what `_register_generic_struct` puts in
+    `func_return_types`) and the instance object's own symbols — dropping
+    it only from registration would leave the object defining a body
+    whose undecided `conforms_to(...)` references an undefined symbol at
+    link time. An undecided or proved clause keeps its method:
+    `conforms_to(T, TrivialRegisterPassable)` and the intersection
+    `conforms_to(T, Copyable & Deinitable)` both prove for `Int` and for
+    `Scalar[DType.int8]`, and neither proves for the plain `Blob`."""
+    import elaborate
+    synth = '''
+struct Blob(Copyable):
+    var v: Int
+
+    def __init__(out self):
+        self.v = 0
+
+struct Box[T](Copyable):
+    var v: Int
+
+    def __init__(out self):
+        self.v = 0
+
+    def ok(self) -> Int:
+        return 1
+
+    def never(self) -> Int where False:
+        return 2
+
+    def gated(self) -> Int where conforms_to(T, TrivialRegisterPassable):
+        return 3
+
+    def both(self) -> Int where conforms_to(T, Copyable & Deinitable):
+        return 4
+'''
+    problems = []
+    elab = elaborate.Elaborator(gcc=None, arch=None)
+    for targ, want_methods, want_syms in (
+            ('Int', ('ok', 'gated', 'both'), ('gated', 'both')),
+            ('Blob', ('ok',), ())):
+        info = elab.elaborate_generic_struct(synth, 'Box', [targ])
+        if info is None:
+            problems.append(f'Box[{targ}] elaboration declined')
+            continue
+        got_methods = [m[0] for m in info['methods']]
+        for w in want_methods:
+            if w not in got_methods:
+                problems.append(f'Box[{targ}]: kept method {w!r} missing '
+                                f'from {got_methods!r}')
+        if 'never' in got_methods:
+            problems.append(f'Box[{targ}]: disproved method `never` '
+                            f'still registered in {got_methods!r}')
+        syms = ' '.join(info.get('symbols') or [])
+        if 'never' in syms:
+            problems.append(f'Box[{targ}]: instance object still defines '
+                            f'a `never` symbol')
+        for w in want_syms:
+            if w not in syms:
+                problems.append(f'Box[{targ}]: kept method {w!r} has no '
+                                f'symbol in the instance object')
+    if targ == 'Blob':
+        syms = ' '.join((info or {}).get('symbols') or [])
+        for w in ('gated', 'both'):
+            if w in syms:
+                problems.append(f'Box[Blob]: disproved method {w!r} '
+                                f'still defined by the instance object')
+    if problems:
+        raise AssertionError('; '.join(problems))
+    print("PASS  disproved_struct_method_is_not_in_the_instance")
+
+
 def test_user_generic_struct_parameter_reads_the_instance():
     """A user generic struct as a PARAMETER annotation resolves to the
     monomorphized instance, so its methods and fields read the real value.
@@ -18260,6 +18526,18 @@ main()
 
     _run_isolated(test_prelude_sort_without_import_runs_the_real_sort,
                   'prelude_sort_without_import_runs_the_real_sort')
+    _run_isolated(test_scalar_fill_list_element_type_is_proven,
+                  'scalar_fill_list_element_type_is_proven')
+    _run_isolated(test_prelude_sort_scalar_fill_runs_the_real_sort,
+                  'prelude_sort_scalar_fill_runs_the_real_sort')
+    _run_isolated(test_prelude_sort_scalar_fill_reorders,
+                  'prelude_sort_scalar_fill_reorders')
+    _run_isolated(test_prelude_sort_scalar_float_reorders,
+                  'prelude_sort_scalar_float_reorders')
+    _run_isolated(test_span_param_binds_from_a_proven_bracketed_element_span,
+                  'span_param_binds_from_a_proven_bracketed_element_span')
+    _run_isolated(test_disproved_struct_method_is_not_in_the_instance,
+                  'disproved_struct_method_is_not_in_the_instance')
     _run_isolated(test_user_generic_struct_parameter_reads_the_instance,
                   'user_generic_struct_parameter_reads_the_instance')
     _run_isolated(test_dotted_base_does_not_graft_a_later_local_class,
