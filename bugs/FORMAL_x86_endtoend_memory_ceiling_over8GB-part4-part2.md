@@ -82,7 +82,7 @@ measurement is committed.
   doc was deleted with it; the fresh whole-file measurement is now landed in
   the tree (refused -- heartbeat timeout at step 89 of 98, peak 4813 MB,
   ran_at 2026-12-11T21:00:38Z,
-  `bugs/FORMAL_x86_endtoend_list_literal_index_heartbeat_timeout.md`), and the
+  `bugs/mid/FORMAL_x86_endtoend_list_literal_index_heartbeat_timeout.md`), and the
   part-2 decision removed the refused-peak entry from `PROOF_MEMORY_MB`: a
   refused record cannot back a ceiling regardless of whether its peak "fits",
   so the stem's resolver value is now `LEAN_MEMORY_MB`. The 2026-12-10

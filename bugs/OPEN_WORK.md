@@ -93,7 +93,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 | `bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1-part1-part1.md` | `bug-formal-x86-endtoend-memory-ceiling-o` | FORMAL x86 endtoend memory ceiling: run the wide_expr peak measurement on the split text and commit its record |
 | `bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part1-part1.md` | `bug-formal-x86-endtoend-memory-ceiling-o-5` | FORMAL x86 endtoend memory ceiling: apply the wide_expr ceiling decision from the fresh record |
 | `bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3-part1-part1.md` | **unclaimed** | measure the `bigbody_proof` peak and commit its record to `formal/proof_memory_peaks.json` |
-| `bugs/FORMAL_x86_endtoend_list_literal_index_heartbeat_timeout.md` | **unclaimed** | FORMAL x86 endtoend list_literal_index: the `terminates` walk exhausts `maxHeartbeats` at step 89 |
+| `bugs/mid/FORMAL_x86_endtoend_list_literal_index_heartbeat_timeout.md` | **unclaimed** | FORMAL x86 endtoend list_literal_index: the `terminates` walk exhausts `maxHeartbeats` at step 89 |
 | `bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part3-part1.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling: audit the wide_expr fit prerequisite and record the post-entry corpus verdict |
 | `bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part3-part2.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling: update the formal-x86-endtoend expect= count when the post-entry verdict changed it |
 | `bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part2.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling: re-measure list_literal_index and enter it in PROOF_MEMORY_MB if it fits |

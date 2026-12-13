@@ -3858,7 +3858,7 @@ test('formal-x86-endtoend', [PY, 'formal/x86_64_endtoend_test.py'],
             'and then exhausts the cumulative maxHeartbeats budget at step '
             '89 of 98 (refused, ~4065 s, 4813 MB peak), so the stem fails '
             'the corpus under the wall bound regardless of its -M ceiling -- '
-            'see `bugs/FORMAL_x86_endtoend_list_literal_index_heartbeat_timeout.md`. '
+            'see `bugs/mid/FORMAL_x86_endtoend_list_literal_index_heartbeat_timeout.md`. '
             'Measured 2026-11-19 with the imul ModRM, group3 walk, '
             'fork-state hval cite, prev_defs and maxRecDepth corrections landed: the '
             'other 65 prove or are reported by the harness itself and are not cases.',
