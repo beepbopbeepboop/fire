@@ -41,3 +41,66 @@ instead of deleting a doc whose work is not finished.
   only observables of the two fixes, and deleting them would put the defects back to unobserved.
 - `bugs/hard/GIR_selfhost_worklist.md`'s SPLIT line keeps naming part 7 — do not edit that parent
   worklist here; its own closure is a separate doc.
+
+## Status 2026-12-13 (a20n38 lane, planning round — prerequisites still open, nothing deleted)
+
+This part's own Done-when applies verbatim: it is blocked until parts 1 and 2 have each recorded
+`identical`, and if either is still open, stop instead of deleting a doc whose work is not finished.
+Both are still open on that verdict, so this round lands the closure plan only — no code, no
+deletion. (Branch `work/a20n38-gir-selfhost-worklist-part7-pa`, this commit; ancestors measured
+`254d330b8`, `a17a11b0d`, `ed65308ad` are all ancestors of the base HEAD.)
+
+Measured fresh on this tree today:
+
+- Reference halves: `python3 tools/pydiff.py` on funcs/26, 41, 42 and 43 under an 8 GB memslot
+  prints `4 programs: OK 4` (peak 1.1 GB). funcs/43 is beyond this part's original three verdicts
+  (see the split gap below) and was included so the closing binary run is scoped completely.
+- `python3 test_gir_selfhost_worklist_part7_part1.py` under an 8 GB memslot: PASS (padding lookup
+  uses `ggc._ggc_as_str`; funcs/41 registered and matches CPython), peak 0.2 GB.
+- `python3 test_gir_selfhost_worklist_part7_part2.py` with `SELFHOST_OUT` unset: structural half
+  PASS (1 `kw_name` normalisation before the `'file'` comparison; funcs/42 registered), probe half
+  FAIL naming `SELFHOST_OUT`, exit 1 by design. `test_gir_selfhost_worklist_part7.py` unset likewise
+  fails by design. Neither is evidence about the self-hosted binary either way.
+- `python3 tools/dangling_doc_refs.py --ratchet` at base: exit 0 (its stale-ledger notes name only
+  pre-existing `bugs/xhard/` citers, outside this chain).
+- Current loci: `emit_stmts.py:7693/7699` (kwarg keys), `:7808/:7850` (defaults dict build/lookup),
+  `:7839` (padding LOOKUP) all `ggc._ggc_as_str`; `emit_infra.py:13809` (`kw_name` in `_gen_print`).
+
+Still open, unchanged — the one heavy step, integrator-owned per all three prerequisite docs.
+Build once (do not nest `memcap.py --limit-gb 30` inside the memslot; the a20n14 lane's attempt
+died on that inner 20-min wall, TIME not a verdict):
+
+    python3 tools/memslot.py --gb 24 --minutes 240 --label <lane> -- python3 tools/selfhost_probe.py build <dir>
+
+then, each under an 8 GB memslot and requiring `identical`:
+
+    SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part7.py            # funcs/26 + funcs/41
+    SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part7_part2.py       # funcs/42
+    SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part7_part1_part2.py # funcs/43 (split gap)
+
+Split gap found this round: the Acceptance above predates the later splits. Two further docs now
+sit in the chain and cite the hard part-1 path — `bugs/GIR_selfhost_worklist-part7-part1-part1.md`
+(lines 3, 50, 53; its Done-when is exactly the 26+41 probe) and
+`bugs/GIR_selfhost_worklist-part7-part1-part2.md` (lines 3, 59; its probe is funcs/43, reference
+half landed). Deleting only the three hard docs would leave both citing a deleted path, and
+`bugs/hard/README.md` carries three rows for this chain (part7, part7-part2, part7-part1), not the
+one row named above. The closing commit must therefore also close those two sub-docs on the same
+binary (delete them when their probes are `identical`; if funcs/43 is DIFFERENT, this part does
+not close either — record the diff here and stop).
+
+Exact closing sequence, once all verdicts are `identical` and named in that commit message:
+
+1. `git rm` six docs: the three hard docs (part7, part7-part1, part7-part2), this part-3 doc, and
+   the two `bugs/` sub-docs (part1-part1, part1-part2) — subject to the funcs/43 verdict above.
+2. Remove all three chain rows from `bugs/hard/README.md`.
+3. Rewrite or delete every remaining citation (`grep -rn "GIR_selfhost_worklist-part7"
+   --include=*.py --include=*.md .`): after step 1 the only expected remaining hit is the parent
+   worklist's bare SPLIT line (no `.md`, explicitly not edited here); the pins in step 4 cite
+   test/corpus names, not doc paths. Name the bug in prose
+   (keyword-name erasure on the self-hosted compiled path) instead of any deleted path.
+4. Keep, per Acceptance: `test_gir_selfhost_worklist_part7.py`,
+   `test_gir_selfhost_worklist_part7_part1.py`, `test_gir_selfhost_worklist_part7_part2.py` (and the
+   part1-part2 / stmt_dstar pins) with their docstrings as provenance, unregistered in
+   `tools/suite.py` as today, plus funcs/26/41/42/43 and their `tools/pydiff_ok.txt` lines.
+5. Prove it: `python3 tools/dangling_doc_refs.py --ratchet` exits 0; the structural pins and the
+   four-program pydiff above still pass.
