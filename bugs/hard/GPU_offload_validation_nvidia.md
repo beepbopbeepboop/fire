@@ -25,7 +25,7 @@ Modular test files exercise GPU offload features (kernel launch, device passable
 
 ## Remaining open work (blocked — infrastructure outside this tree)
 - Part 3c **fixed on both paths** (interpreter half 2026-12-08, compiled half 2026-12-09; its bug doc deleted with the fix): the enqueue-time type-encoding and device/host layout checks run before the launch on the interpreter and in the compiled backend's `device_select` pre-pass, pinned by `test_gpu_offload_validation_part3c.py`. The compiled pass runs before import resolution, so `fire.py <file>` and `fire.py build` on the cases exit non-zero with the `constraint failed` diagnostics themselves.
-- Part 4: `sanitize_address.mojo`, `sanitize_address_inlined.mojo`, `end_to_end_thunk_with_direct_compile.mojo` — blocked on MAX host runtime / sanitizer & GPU backend respectively. The compiled CPU side of the inlined-frame case is fixed (part 7: `--sanitize address -O3` keeps the inlined `step_b` frame in the ASan report; pinned by `test_gpu_offload_validation_nvidia_part7.py`, its doc deleted); what still blocks running the Modular GPU cases is the device/MAX runtime, not the sanitizer.
+- Part 4: `sanitize_address.mojo`, `sanitize_address_inlined.mojo`, `end_to_end_thunk_with_direct_compile.mojo` — blocked on MAX host runtime / GPU backend respectively. The compiled CPU side of both sanitizer cases is fixed (part 7: `--sanitize address -O3` keeps the inlined `step_b` frame in the ASan report, pinned by `test_gpu_offload_validation_nvidia_part7.py`; 2026-12-13: the typed `alloc[T]({length = N})` spelling both Modular files use now lowers to a heap buffer, so the exact `sanitize_address.mojo` produces the ASan report — see `## Status (2026-12-13)`); what still blocks running the Modular GPU cases is the device/MAX runtime, not the sanitizer.
 - NVPTX parity for `op_with_unsupported_type_error.mojo` (cross-compile to `--target-accelerator nvidia:sm_90a`).
 - Bundle-order diagnostics for the A100 target (`compile_offload_bundle_order.mojo`): the `constraint failed` refusals and their mangled-name order are fixed on both paths (part 2, 2026-12-09; pinned by `test_gpu_offload_validation_nvidia_part2.py`). Still open: thunk metadata routing and NVPTX emission for that case (parts 3–5).
 
@@ -47,6 +47,29 @@ sanitizer+GPU backend).
 | 7 | fixed 2026-11-16, doc deleted | `compile_info` refuses unsliceable runtime-pointer kernel | `test_regress_gpu_offload_validation_modular_part7.py` |
 | 8 | fixed 2026-11-15 interp + 2026-11-16 compiled host | float8 conversion/operation refusals on both host paths | `test_regress_gpu_offload_validation_modular_part8.py` |
 
+## Status (2026-12-13, branch `work/a20n16-gpu-offload-validation-nvidia`): typed `alloc` spelling lowered; sanitize case fixed on the compiled path
+
+Partial fix landed (this doc stays open for the items under "Remains"):
+
+- **Parser (`fire_compiler.py`):** `{field = value}` struct-initializer fields are preserved on the new `DictExpr.struct_fields` (`[(name, value_expr), ...]`) instead of parsed-and-discarded. `pairs` stays empty for this spelling, so every existing `pairs` consumer (interpreter dict evaluation, default-initializer detection) sees no behaviour change — measured: interpreter `{1: 2}` / `{}` probes unchanged.
+- **Compiled backend (`mojo/backend_gimple/emit_calls.py`):** `_lower_alloc_single_leak` now also lowers `alloc[T]({length = N}).unsafe_leak()` and `alloc[T](Layout[T](length=N)).unsafe_leak()` (via `_alloc_typed_leak_parts`) to the shared `_alloc_n_<T>(N)` heap buffer — the typed spelling Modular's own `sanitize_address.mojo` / `sanitize_address_inlined.mojo` use. The pre-existing `alloc(Layout[S].single())` shape is unchanged (pinned by `test_generic_struct_local_linked_list.py::test_node_allocation_api_is_lowered`, re-run green in-process). A layout with no `length` field does not match (no guessed size).
+- **Pins:** two new tests in `test_gpu_offload_validation_nvidia_part6.py` — in-bounds typed alloc writes/reads back (`42`), and a one-past-the-end typed write is stopped by ASan (`WRITE of size 8`).
+
+Measured on the exact Modular file (compiled path, `--sanitize address -O0`):
+
+- Before this fix: build exits 0 but the run segfaults inside `mojo_list_set_int` — the leaked value was a generic-call stub temp, so `p[unsafe_offset=1] = 4` went through the list-subscript path. No ASan report.
+- After: `ERROR: AddressSanitizer: heap-buffer-overflow`, `WRITE of size 8`, `0 bytes after 8-byte region`, frame at `sanitize_address.mojo:28` (C name `_gimple_main`; Modular's FileCheck spells the frame `sanitize_address::main()` — file/line and report shape match, the name spelling does not).
+- `compile_offload_bundle_order.mojo` (exact file, interpreter): the five `constraint failed:` refusals in mangled-name order (`alpha_kern, bb, middle_kern, yy, zebra_kern`), exit 1, no traceback — re-verified unchanged.
+
+Environment blocker measured (separate from this fix): in a fresh worktree at this HEAD under Python 3.15, the auto-built `build/libmojostdlib.arm64.dylib` carries undefined `_typing_Literal`, `_typing_init`, `_dataclasses_init` and `_py_warnings_*` symbols (it does not link libpython), so every compiled binary dyld-aborts at load with `symbol not found in flat namespace '_typing_Literal'`. This predates the fix above (the same dylib was produced by the unmodified tree) and blocks the run step of every compiled-path pin in a fresh worktree; verification above used the workaround of building first, then swapping in the main tree's 2026-12-12 dylib (`build/` is git-ignored) before running. The two new pins fail at exactly that run step here for that reason alone. Needs its own bug/lane.
+
+Remains (unchanged in kind, now better located):
+
+- `sanitize_address_inlined.mojo` exact file: the typed-`alloc` half is fixed above, but the file drives the offset from `argv()[0].byte_length()` and needs the inlined `step_b` frame at `-O3`; part 7 pins the inlined frame with the `UnsafePointer.alloc` spelling — the exact-file `argv` path at `-O3` is unmeasured.
+- `end_to_end_thunk_with_direct_compile.mojo` exact file: MAX surface beyond the part-5 probe (`with DeviceContext()`, `enqueue_fill`, `Pointer[...]` kernel parameter, `@__name` linkage name and Modular's `.visible .entry shared_kernel_<hash>` FileCheck spelling).
+- NVPTX cross-compile (`--emit asm --target-accelerator nvidia:sm_90a`) of `op_with_unsupported_type_error.mojo`'s exported non-kernel functions; part 4 pins the kernel-shaped refusals, part 8 the host half.
+- Real CUDA-device execution (PTX end-to-end half 2): no toolkit/device in this environment; it skips by design. The host `DeviceContext` remains the CPU-simulated shim — there is still no device backend in this tree.
+
 ## What is NOT a part, and why
 - `compile_offload_bundle_order.mojo` and `end_to_end_thunk_with_direct_compile.mojo` are `modular-target-specific`: need a device toolchain and target model (`A100.target`, NVPTX/PTX emission, offload bundling). No test in this tree can prove them fixed.
 - `sanitize_address.mojo` / `sanitize_address_inlined.mojo`: sanitizer toolchain integration; Modular marks `UNSUPPORTED: asan`.
@@ -65,7 +88,7 @@ sanitizer+GPU backend).
 | `compile_offload_bundle_order.mojo` | 🎯 `max.gpu.host` resolves (part 3a); needs A100 target + NVPTX/bundling. | `modular-target-specific` | 🎯 see this doc |
 | `enqueue_function_device_passable_closure_arg_error.mojo` | ✅ **Fixed on both paths (part 3c, interpreter 2026-12-08, compiled 2026-12-09):** `enqueue_function[kernel](...)` refuses a capture whose device encoding is not the declared parameter type with `constraint failed: argument #N … is not encodable as the declared function argument type …`; pinned by `test_gpu_offload_validation_part3c.py` on both paths. | `feasible-without-gpu-backend` (validation itself is elaboration-side) | ✅ done (part 3c) |
 | `enqueue_function_device_passable_closure_arg_layout_error.mojo` | ✅ **Fixed on both paths (part 3c, interpreter 2026-12-08, compiled 2026-12-09):** a `DevicePassable` capture whose `DeviceTypeEncoder.size_of` differs from `host_layout_size` is refused with `constraint failed: … encodes to N bytes but the host layout is M bytes; host_args=(...)`; pinned by `test_gpu_offload_validation_part3c.py` on both paths. | `feasible-without-gpu-backend` | ✅ done (part 3c) |
-| `sanitize_address.mojo` | 🎯 `fire`: exit 245, no ASAN report. Modular marks `UNSUPPORTED: asan`. | `modular-target-specific` | 🎯 see this doc |
+| `sanitize_address.mojo` | ✅ Fixed on the compiled path (2026-12-13): typed `alloc[Int]({length = 1})` lowers to a heap buffer and `--sanitize address -O0` stops the OOB write with the ASan report (frame name `_gimple_main`, not Modular's `sanitize_address::main()` spelling); pinned by `test_gpu_offload_validation_nvidia_part6.py` (typed-spelling tests). | `feasible-without-gpu-backend` | ✅ done (compiled CPU side) |
 | `sanitize_address_inlined.mojo` | 🎯 `fire`: exit 245, `argv: unavailable in compiled mode`. | `modular-target-specific` | 🎯 see this doc |
 | `op_with_unsupported_type_error.mojo` | ✅ Fixed host paths (part 8): refuses conversion/operation, exit 1, no traceback. 🎯 NVPTX half untested. | host: `feasible-without-gpu-backend`; NVPTX: target-specific | ✅ host done · 🎯 NVPTX |
 | `end_to_end_thunk_with_direct_compile.mojo` | 🎯 `max` import resolves (part 3a); no PTX/offload metadata path. | `modular-target-specific` | 🎯 see this doc |
