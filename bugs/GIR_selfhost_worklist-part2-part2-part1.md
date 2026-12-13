@@ -39,9 +39,11 @@ Measured (this worktree, reference codegen, no binary):
   same codegen the self-hosted binary runs (the binary compiles `emit_calls.py` with itself), so the
   binary inherits this lowering.
 
-Not yet measured: the RUN output of the dumped binary. A `fire.py build` of this file was started
-under `tools/memslot.py --gb 8`; its result goes here if it finished. The dump is enough to fix
-the lowering, and the test checks the dump directly.
+Not yet measured: the RUN output of the compiled program. A `fire.py build` of this file under
+`tools/memslot.py --gb 8` was started, queued behind other lanes' reservations, and then stopped by
+its owner after it ran past 90 s without finishing. So `[1, 2, 3]` is what the runtime's repr
+produces from the dump, not an observed program output. The fixing round must confirm the run output
+before and after the change. The dump check in the Done-when test is enough to fix the lowering.
 
 Next step for the fixing round:
 
