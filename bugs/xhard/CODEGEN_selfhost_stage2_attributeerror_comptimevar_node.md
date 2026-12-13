@@ -190,3 +190,148 @@ sequence; the first two are fixed and the third is the live one.
 A 0-byte `.ci` with exit 0 is the silent shape the dumps fanout's own comment
 warns about, so this must be fixed before criterion 1 can be called met for
 `fire_compiler.py` — the other 33 inputs dump real `.ci` files.
+
+## Status 2026-12-13: PARKED (owner directive) — cold-resume state
+
+Parked by owner directive 2026-12-13; work resumes later from this xhard
+writeup. Claim `a20c-7-codegen` (registered by the parent for 24h via
+`tools/control.py`; NOT released/renewed by this worker). Worktree
+`/Users/mrs/net/chatgpt/claude/a20-a20c-7-codegen`, branch
+`work/a20c-7-codegen`, based on master HEAD `cf4aa5a36` at claim time.
+This doc was moved `bugs/hard/` -> `bugs/xhard/` in the park commit
+(see below); its content above this section is unchanged.
+
+### Commits on this branch (one round, 2026-12-12/13)
+
+- `f2b6d3ad3` CODEGEN stage2 comptimevar: drop duplicate bare-name
+  qualified-ctor branch; pin checks dispatch callsites — the only code/test
+  commit of this round. 2 files, +39/-31:
+  - `mojo/backend_gimple/emit_methods.py`: deleted the 24-line
+    `mod.SystemType(...)` qualified-constructor branch in
+    `_lower_method_call` (added by `e3c638ebe`, 2026-12-03, no test landed
+    with it; `git log -L 5976,6050` over that file shows it). It tested
+    only `func.member in gen.struct_field_types` (the TU-wide bare-name
+    table), bypassing the `module_member_is_struct` guard that the
+    `mod_a.Dialog(...)` branch immediately below it carries (that guard is
+    `111cf3afa`'s fix for exactly this shape). The removed branch was a
+    subset of the guarded branch except for bypassing the guard.
+  - `test_codegen_module_alias_function_value.py`: replaced the
+    dynamic-getattr text check (mere co-presence of
+    `_mojo_dispatch_getattr` — always present in the prelude — and
+    `"double_it"` anywhere in the TU) with a call-site check that resolves
+    `_slit_N = "name"` globals and `_tN = _slit_N;` temps and flags only an
+    actual `_mojo_dispatch_getattr(...)` call carrying a member name
+    (`double_it`/`dt`/`Widget`). Runtime-vs-CPython oracle unchanged.
+- Park commit (this doc move + this section only): see `git log` on this
+  branch for its hash; subject begins `bugs/xhard:`.
+
+### What landed / measured this round
+
+The doc's named quick pin
+(`python3 tools/memslot.py --gb 8 --label a20c-7-codegen -- python3
+test_codegen_module_alias_function_value.py`, 18 shapes):
+
+- **On entry HEAD `cf4aa5a36` it FAILED on 2 of 18 shapes**, contradicting
+  the 2026-11-23 Status above ("PASSES (18 shapes)"): both are Dec-2026
+  regressions landed after that status was written.
+  1. `call_class_shadows_module_function` — REAL codegen regression.
+     Fixture: `import helper as h; class double_it: pass;
+     print(h.double_it(21))`. Generated C called `_alloc_double_it()`
+     (the importer's class constructor) and printed a pointer decimal
+     (`77419296`, varying per run) instead of `42`. Root cause: the
+     `e3c638ebe` branch above, checked before the guarded branch.
+  2. `class_attr_local_function_value` — TEXT-ONLY false positive, program
+     itself correct. Fixture: local `def double_it`, `class C: f =
+     double_it`, `print(C.f(21))`. Generated C stores
+     `_funcptr_main_double_it_9f63a2` into `_classattr_C__f` and calls it
+     (prints 42), but since `ffe8f6b5d` (2026-12-03, function values carry
+     attributes for `functools.wraps`) the store also emits
+     `mojo_func_note(word, "double_it")`, i.e. `_slit_10000 = "double_it"`,
+     which the old co-presence check read as a dynamic-getattr string.
+- **After `f2b6d3ad3`: PASS, 18 shapes** ("a function VALUE read through a
+  module alias is a real function value in the per-file compile (18
+  shapes); each program runs and prints CPython's answer"), peak 0.2 GB,
+  via the memslot-wrapped command above. Probe of the call-shadow fixture
+  after the fix: C now reads `extern int64_t helper_double_it_9f63a2
+  (int64_t x); /* from helper */` and `_t1 = helper_double_it_9f63a2
+  (_t2);` — the module-qualified symbol, no `_alloc_double_it()`.
+- Background `mojoc` build (`python3 tools/suite.py -j1 mojoc`, started
+  2026-12-12 to verify the self-hosted `fire_compiler.py` dump / the
+  `KeyError: 0` chain above): **cancelled unverified** — the server
+  restarted and the shell reported it cancelled; no `mojoc` artifact was
+  produced/confirmed in this worktree by this round. Do not treat any
+  self-hosted result as measured.
+
+### Exact remaining items (in order)
+
+1. **Stdlib + targeted verification of `f2b6d3ad3` (not run; parked first).**
+   This round touched `mojo/backend_gimple/emit_methods.py`, so per
+   CLAUDE.md it owes: `python3 tools/suite.py stdlib` in the worktree
+   (exit 0, `U` not grown, dylib skip count not grown — note `stdlib-dylib`
+   is currently `disabled=` in the registry, so judge by the syntax step
+   and whatever the suite reports), plus targeted runs for the touched
+   path: `test_link_mode.py` (module-qualified construction/call shapes,
+   incl. the same-bare-name `Dialog` collision cases the guarded branch
+   serves), and the gimple suites that exercise `_lower_method_call`
+   (`test_gimple.py` / `test_gimple_runner.py` subsets as time allows).
+   If stdlib regresses, the first suspect is the deleted branch's only
+   non-redundant effect: a genuine `mod.Class(...)` whose struct is
+   inlined under a qualified cname such that `_module_member_home(gen,
+   ..., 'struct')` (`funcs_shared.py:1812`, via
+   `gen._find_struct_home_module`) answers False while the bare name is in
+   `struct_field_types`; the fix then is to restore the branch WITH the
+   `module_member_is_struct(gen, func.obj.name, func.member)` conjunct
+   added, not to restore it bare.
+2. **Self-hosted dump measurement (the `KeyError: 0` chain above).**
+   Build `mojoc` (`python3 tools/suite.py mojoc`, single job; the job is
+   `mem='module'`/excl and CAS-cached by content — our `emit_methods.py`
+   change invalidates the fingerprint), then in a scratch dir run
+   `./mojoc --dump <worktree>/fire_compiler.py` and check: exit code,
+   stderr free of `KeyError`, and `fire_compiler.ci` non-empty (the
+   2026-12-01 status's 0-byte `.ci` is the silent shape). Note
+   `d50a89fe1` (2026-12-12, already on master at claim time) rewrote
+   `_generator_tuple_unify`/`_generator_tuple_slots` in
+   `mojo/middle/coro.py` (typed `_ks: str` reads, `''` unknown sentinel)
+   for the boxed-kind `KeyError('\x01')`/`KeyError: 0` — so the first
+   question on resume is whether that landed fix already clears the dump,
+   or the failure has moved. If it persists, follow the 2026-12-01
+   instruction: `MOJO_DEBUG` note in `_tuple_slot_kind`
+   (`coro.py:1260`) printing the element expression + `_static_env` entry
+   when the kind is not a known string, find the boxed read (suspect
+   loci if the tuple-slot unify is clean: `emit_c`'s
+   `_KIND_CTYPE[kind]` at `coro.py:10623` where `kind` comes from
+   `meta_entry.get('value_kind', 'i')` out of a kind-mixed dict, and
+   `_lower_one_async`'s `_KIND_CTYPE[kind]` at `coro.py:5640`). Do NOT
+   re-land a `.get(k, 'int64_t')` fallback at the lookup — the 2026-12-01
+   status records that was tried, reverted (SIGSEGV deeper), and why.
+3. **Full criterion 2 (`make bootstrap` past `bootstrap-stage2-dumps`,
+   `bootstrap-verify` byte-identical) is NOT met and was not attempted**
+   (agent policy: no `make bootstrap`/gate). It is also currently blocked
+   upstream independent of this doc: `bootstrap-stage1-transitive` and
+   `bootstrap-stage2-dumps` are `disabled=` in `tools/suite.py` under
+   `bugs/gate-bootstrap-stage1-transitive.md` /
+   `bugs/gate-bootstrap-stage2-dumps.md` (the latter's current blockers:
+   `myinterpreter.py` segfault history, `fire.py` dump timeout,
+   `ownership_destruct.py:1446 names |= n` gcc error at HEAD per its
+   2026-12-03 status). Delete THIS doc only in the commit where the full
+   chain goes green; the quick pin passing (now restored) does not close
+   it, per the doc's own Done-when.
+4. On unpark, re-run the pin first (exact command above) to confirm
+   `f2b6d3ad3` still lands green on then-current master after the landing
+   stack moves it; the two Dec-03 regressions are the kind that recur
+   silently because the pin may not be in any suite bucket by that name —
+   check `python3 tools/suite.py --list | grep module_alias` on resume
+   and, if unregistered, register it (the landing stack owns registry
+   regeneration per the park directive; this round did not touch it).
+
+### Blockers / caveats
+
+- Unverified caveats: stdlib suite, `test_link_mode.py`, and any
+  self-hosted (`mojoc`/stage2) measurement of `f2b6d3ad3` — none ran.
+  The only measured evidence is the pin: FAIL (2 shapes) before, PASS
+  (18 shapes) after, both this round on this tree.
+- No other files were changed this round; scratch probes live outside
+  the worktree under the opencode temp dir (`a20c7/probe.py`,
+  `a20c7/case_callshadow`, `a20c7/case_classattr`) and are not committed.
+- Tree was otherwise clean at park time apart from the two checkpointed
+  files and this doc move.
