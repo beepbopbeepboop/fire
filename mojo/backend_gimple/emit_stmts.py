@@ -1974,6 +1974,23 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                 # (test_gimple_runner's gimple_erase_slot_holding_a_string).
                 if _ti in _none_tis and isinstance(targets[_ti], gimple_ctypes.IdentExpr):
                     _dyn_word_locals_add(gen, _as_str(targets[_ti].name))
+                    # The value this slot binds IS the shared None box, so a
+                    # name whose OTHER bindings make it box-holding must read
+                    # this one by kind too, exactly as the single-name
+                    # `x = None` store marks it (`_keep_tagged_box`'s arm
+                    # above). Without the mark `c == in_str` on
+                    # `parts, buf, in_str, depth = [], [], None, 0` reached the
+                    # comparison's may-be-box coercion with the name still
+                    # plain, so the box address was strcmp'd (or handed to
+                    # `mojo_cstr_cmp_word`, which answers "not equal" for any
+                    # box) and a `;` inside a quoted string was never split.
+                    # The mark is the READ side only: which stores box is
+                    # `mixed_box_name`'s answer, unchanged here.
+                    _cust = _as_str(targets[_ti].name)
+                    if ginf.mixed_box_name(gen, _cust):
+                        _cust_cn = gen._cname(_cust)
+                        gen._word_mark_boxed(_cust_cn)
+                        gen._word_mark_tagged(_cust_cn)
         else:
             # RHS is a single iterable — lower it, then index each element
             vtype, v = gen.lower_expr(node.value)
@@ -5760,9 +5777,8 @@ def _gen_stmt_IfStmt(gen, node):
         # key that was present). A name in a WORD local (`int64_t`) cannot be
         # told from 0 at run time, so it stays None when ANY path leaves it
         # None (the lenient rule for a plain word local: a box-holding local,
-        # the representation a None/scalar or None/container reassignment gets,
-        # is answered by its runtime kind instead — see
-        # bugs/CODEGEN_none_held_beside_an_unproven_binding_keeps_a_half_boxed_word.md).
+        # the representation a None/scalar, None/container or None/unproven-
+        # binding reassignment gets, is answered by its runtime kind instead).
         merged = {}
         _vt = getattr(gen, 'var_types', {}) or {}
         for state in _branch_end_states:

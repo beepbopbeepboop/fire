@@ -7522,6 +7522,15 @@ int mojo_cstr_cmp(char *a, char *b)
  * so the word side is always last and each operand order calls this once. */
 int mojo_cstr_cmp_word(char *s, int64_t w)
 {
+    /* A BOX (the tagged word a None/mixed-kind local holds) arrives here raw
+     * from the sites whose static slot type is that word: its PAYLOAD is the
+     * value being compared. A str box's payload is the char*, an int box's is
+     * the byte code, and a None box's is 0, which the byte-code guard below
+     * already answers "not equal". Without this the box ADDRESS was read as
+     * the string, so `c == in_str` never matched after `in_str = c` stored the
+     * box, `fire_compiler.py`'s `_split_on_separators` never left its quoted
+     * state, and the `;` inside a single-quoted string was not split. */
+    if (w && mojo_is_boxed(w)) w = mojo_box_word(w);
     if ((intptr_t)s < 65536) return 1;      /* a NULL/None string: never equal */
     if (w > 0 && w < 256)
         return (s[0] == (char)w && s[1] == '\0') ? 0 : 1;
