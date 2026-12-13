@@ -11339,6 +11339,81 @@ def main():
             print(v + 10)
 """, "x\n11\n12\n")
 
+    # A single-target loop over a tuple-yielding sibling, re-yielded beside
+    # a tuple-literal site: `yield item` is a tuple yield of the sibling's
+    # shape, not an untyped hole beside a tuple (which read as mixed
+    # tuple/non-tuple and refused the enclosing generator). Real shape:
+    # Tools/gdb/libpython.py's `PyDictObjectPtr.iteritems` relaying
+    # `items_from_keys_and_values` items beside its own `(key, value)`
+    # yields (COMPILE_FAIL_Tools_gdb_libpython).
+    test_generator_stdout("gen_tuple_relay_single_target_beside_literal", """\
+def helper():
+    yield (1, "a")
+
+def gen():
+    for item in helper():
+        yield item
+    yield (2, "bb")
+
+def main():
+    for a, b in gen():
+        print(a, b)
+""", "1 a\n2 bb\n")
+
+    # The relay alone, with no tuple-literal site: the enclosing
+    # generator's tuple slots come entirely from the sibling's shape, so
+    # a multi-slot consumer unpacks it (the pipeline's provably-non-tuple
+    # pre-pass must defer to codegen here, not refuse by name).
+    test_generator_stdout("gen_tuple_relay_single_target_only", """\
+def helper():
+    yield (1, "a")
+    yield (2, "b")
+
+def gen():
+    for item in helper():
+        yield item
+
+def main():
+    for a, b in gen():
+        print(a, b)
+""", "1 a\n2 b\n")
+
+    # The relay through a plain copy (`y = item; yield y`) carries the
+    # sibling's tuple shape to the copy.
+    test_generator_stdout("gen_tuple_relay_copy_local", """\
+def helper():
+    yield (1, "a")
+
+def gen():
+    for item in helper():
+        y = item
+        yield y
+
+def main():
+    for a, b in gen():
+        print(a, b)
+""", "1 a\n")
+
+    # The sibling's slot kinds come from its own env at lowering time
+    # (a string-list parameter element is a char* slot): typing the relay
+    # from a sibling slot-kind memo taken during the call-site scan --
+    # before that parameter kind exists -- mismatched the sibling's
+    # slots and segfaulted the consumer.
+    test_generator_stdout("gen_tuple_relay_str_list_param", """\
+def helper(values):
+    for i in range(2):
+        v = values[i]
+        yield (v, i)
+
+def gen():
+    for item in helper(["a", "b"]):
+        yield item
+
+def main():
+    for a, b in gen():
+        print(a, b)
+""", "a 0\nb 1\n")
+
     test_generator_stdout("gen_tuple_mixed_arity_preserves_length", """\
 def pairs(wide):
     if wide:

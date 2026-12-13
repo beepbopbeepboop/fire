@@ -3,11 +3,15 @@
 **Subject:** `/Users/mrs/net/Python-3.14.6/Tools/gdb/libpython.py` (from a full
 Python-3.14.6 source tree, not the `Lib/` sample).
 
-**State:** open for the module as a whole; one root cause of its error family is
-fixed and pinned (below). An earlier doc for this bug was deleted on master by
-`be4be8722` ("Remove gdb_libpython bug (verified compiles)") **without a passing
-test**, and a fresh measurement on 2026-12-08 contradicts that claim
-(`docs/gdb-libpython-plan.md` is the plan this doc's Step 2/3 came from).
+**State:** open for the CPP backend only. On the DEFAULT (stack-switch)
+backend the whole file now compiles (2026-12-12, below: the doc's reproduce
+snippet succeeds and the generated C is gcc-clean), so it no longer falls
+back to source interpretation there. `MOJO_CORO=cpp` still refuses the
+str-keyed-subscript / classmethod-through-class family. An earlier doc for
+this bug was deleted on master by `be4be8722` ("Remove gdb_libpython bug
+(verified compiles)") **without a passing test**, and a fresh measurement on
+2026-12-08 contradicts that claim (`docs/gdb-libpython-plan.md` is the plan
+this doc's Step 2/3 came from).
 
 ## Landed (2026-12-08, rescue of `work/bug-mid-compile-fail-tools-gdb_libpython`)
 
@@ -131,7 +135,113 @@ came to be pinned on C++ that g++ rejects).
 open — item 4's error list now also includes the filed companion dispatch
 bug.
 
-## Remaining work (the original plan, carried over)
+## Landed 2026-12-12 (partial fix: tuple-relay slot typing, default backend)
+
+ROOT CAUSE on the default backend was not the str-keyed subscript itself
+(the stack-switch backend lowers an untyped subscript through
+`mojo_word_subscript`, and every other generator in this file was already
+admitted). `PyDictObjectPtr.iteritems` also yields `item`, relaying tuples
+from `items_from_keys_and_values` through `for item in ...: yield item`,
+beside its own `yield (pyop_key, pyop_value)` sites. The relayed `item`
+had no static kind (`_sibling_gen_kind` deliberately answers None for a
+tuple sibling, since its caller wants a scalar slot kind), so the yield
+read as a mixed tuple/non-tuple yield, `iteritems` was stack-switch-
+ineligible, and it fell to the C++ companion, which refuses its
+`values['values']` / `ep['me_key']` subscripts and its
+`PyObjectPtr.from_pyobject_ptr(...)` classmethod calls.
+
+The fix, all in `mojo/middle/coro.py`:
+
+- A single-target loop over a tuple-yielding top-level sibling binds the
+  target as a `('tuple', slots)` env marker carrying the sibling's
+  per-slot kinds (`_static_env`); `_yield_kind` answers `'tuple'` for it
+  and `_generator_tuple_shapes` expands a `yield <item>` site to the
+  sibling's shape, so the relayed generator's tuple slots unify with its
+  tuple-literal sites (and with the sibling's own slots, which is what
+  the consumer unpacks). Plain copies (`y = item; yield y`) carry the
+  marker (in-walk case plus a post-pass, since the assignment walk runs
+  before the for-loop bindings exist).
+- The pipeline pre-pass `_yields_provably_nontuple` no longer proves a
+  relay-only generator non-tuple: a yield of a name bound by a
+  single-target loop over a tuple-yielding sibling (or a copy of one)
+  defers to codegen, which now types it. A genuinely non-tuple generator
+  under a multi-slot target is still refused by name.
+- `_GEN_SLOT_KINDS` hygiene: the memo is now cleared per module
+  (`_register_generator_defs` and the cpp-path table resets) and again
+  at `_register_generator_value_kinds`. It was never cleared, and a
+  sibling's slot kinds memoized during the call-site scan — before that
+  sibling's parameter kinds exist — are holes where the finished env
+  knows `char *` slots; a relay typed from those holes mismatched the
+  sibling's own slots and segfaulted its consumer (measured:
+  `helper(values)` over a string list relayed through a second
+  generator crashed before this clear, prints correctly after).
+
+Measured 2026-12-12 (memslot 8 GB, peak 0.2 GB):
+
+- **Default backend: the whole file compiles.** The doc's reproduce
+  snippet (`compile_to_gimple(src, do_imports=False)`) succeeds —
+  1,101,404 chars of C — and `gcc -fgimple -fsyntax-only` against
+  `runtime/` accepts it with 0 errors.
+- **CPP backend (`MOJO_CORO=cpp`): still refuses**, now listing
+  `__iter__`, `items_from_keys_and_values`, `iter_locals`, `iteritems`
+  (str-keyed subscripts; `items_from_keys_and_values` also the
+  classmethod-through-class call). Unchanged from 2026-12-08.
+- Build-and-run (compiled vs CPython's answer, via
+  `test_gimple_generator_runner._build_generator_program`): relay-only,
+  relay-beside-literal, relay-copy-local, relay float slot, relay
+  3-slot, relay None slot, relay nested-tuple slot, relay of a
+  string-list-parameter sibling, and a libpython-shaped
+  `int(values)` + `values[k]` + helper-relay program — all print
+  CPython's output. Still honestly refused: a genuinely non-tuple
+  generator under a multi-slot target, and mixed tuple/int yields.
+- Pinned by four new cases in `test_gimple_generator_runner.py`:
+  `gen_tuple_relay_single_target_beside_literal`,
+  `gen_tuple_relay_single_target_only`, `gen_tuple_relay_copy_local`,
+  `gen_tuple_relay_str_list_param` (build-and-run). They pass; the file's
+  suite job (`gimplegenerators`) remains DISABLED by
+  `bugs/gate-gimplegenerators.md` for unrelated pre-existing reds, so
+  they are exercised only when that lane restores the job — same caveat
+  as the 2026-12-08 pin above.
+- Verification: cold-CAS `compile_stdlib.py` (GMOJO_HOME pointed at a
+  fresh dir, 0 hits): `PASSED: 610, FAILED: 0 (0 expected, 0 unexpected)`
+  — U=0, no skip-count change to report (`stdlib-dylib` is DISABLED by
+  `bugs/gate-stdlib-dylib.md`; the suite's own `stdlib-syntax` run was
+  RESOURCE-capped at its 4 GB ceiling under fleet load, hence the direct
+  cold run). `test_regression_str_key_subscript.py` passes. Neighbouring
+  shapes re-run build-and-run: scalar sibling relays (int/str/float
+  chain), `yield from` tuple relay, multi-target `for a, b in helper()`
+  relay — all still correct.
+
+Known boundary of the landed fix (honest refusals, no silent wrong code):
+the relay binding covers a bare-name call to a top-level sibling
+generator only. A method relay (`for item in self.helper(): yield item`)
+and a higher-order-parameter tuple relay still refuse — neither shape is
+in this file (its sibling is the top-level
+`items_from_keys_and_values`).
+
+## Remaining work (the original plan, carried over; narrowed 2026-12-12)
+
+CPP-backend remainder only — items 2 and 3 below are DONE for the
+stack-switch backend by the 2026-12-12 landing above (item 2's struct
+parameters never arise in this file on that backend; item 3's
+tuple-return slots are the relay shapes typed there):
+
+1. **gdb stub (decision B1):** a compile-time `gdb` stub declaring `Value`
+   with `__getitem__(name: String)`, `__int__`, `field(name)`,
+   `dereference`, `cast`, `type`, `is_optimized_out`, so the subject is typed and
+   `ep['me_key']` lowers as field access instead of being refused as an
+   unmodelled mapping lookup. Field RESULT types must be declared on the
+   stub (inferring them from the C struct gives every `ep[...]` the int64_t default).
+   (CPP backend; the default backend lowers these subscripts through
+   `mojo_word_subscript`.)
+2. ~~**Struct-typed generator PARAMETER admission** on the stack-switch backend~~
+   — done/not needed for this file, see above.
+3. ~~**Tuple-return slot types** for `_get_entries(keys)` in the coroutine emitter.~~
+   — done for stack-switch by the 2026-12-12 relay typing, see above.
+4. Re-run the `.cpp` error list (`PyObjectPtr` undeclared, `begin`/`end`,
+   class-qualified call, `0.pointer()`) after 1-3; each gets its own test.
+   (CPP backend. The classmethod-through-class refusal in
+   `items_from_keys_and_values` belongs to this list.)
 
 1. **gdb stub (decision B1):** a compile-time `gdb` stub declaring `Value`
    with `__getitem__(name: String)`, `__int__`, `field(name)`, `dereference`,
