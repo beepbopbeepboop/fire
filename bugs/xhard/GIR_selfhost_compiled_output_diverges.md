@@ -1171,19 +1171,23 @@ this section's move/amend is the following commit on the same branch.
 
 **Build states (self-host):** build #1 (round-2 code minus link fixes): FAIL at link, undefined
 `_mojo_dyn_async_lookup/register/unregister`, `_mojo_async_schedule_ready`. Build #2 (agen prelude fix
-only): same link fail. Build #3 (all fixes): **PENDING/UNVERIFIED at park** — first launch killed by
-the harness daemon while queued for the memslot; restarted identically (shell `sh_270d22e95001pREYPFMwkNS7Gu`,
-wrapper PID 2287 at park time) and still running/queued when parked per owner directive (do not wait was
-instructed; cold resume must check the build #3 log and the `mojo_selfhost` binary in that build's
-output directory, and rerun if the daemon killed it again). Small-program builds on
+only): same link fail. Build #3 (all fixes): **built and linked** — first launch killed by the harness
+daemon while queued for the memslot; restarted identically and completed: the probe child exited 0 and
+produced the `mojo_selfhost` binary in its output directory (the memslot wrapper then took a SIGTERM
+from the park itself, after the child finished; peak 13.2 GB). So the `fire.py`/`driver.py` link fix
+and the `jit_compile_and_execute` sig row are confirmed at link level on checkpoint `36610b9c4`;
+the touched files DO compile self-hosted. What remains unverified is probe-level output equivalence
+(item 2 below) — no reference-vs-self-hosted probe has run yet. Small-program builds on
 the fixed tree (dyntest2/dyntest3 shapes via `fire.build_executable`, in temp dirs): build_ok + run
 rc=0 (dyntest3 prints `3`; dyntest2 prints the
 pre-existing A3 `__mgco_agen_start: unavailable` stub text, unchanged from baseline behaviour class).
 
 **Exact remaining (in order):**
-1. Self-host build #3 verdict: `python3 tools/memslot.py --gb 30 --minutes 240 --label
+1. Self-host build #3 verdict: DONE — built and linked on checkpoint `36610b9c4` (see Build states
+   above). Rerun only if the binary was cleaned up:
+   `python3 tools/memslot.py --gb 30 --minutes 240 --label
    a20by-gir-selfhost-compiled- -- python3 tools/selfhost_probe.py build <build_dir>`
-   (binary lands at `<build_dir>/mojo_selfhost`). If link still fails on dyn symbols, next
+   (binary lands at `<build_dir>/mojo_selfhost`). If a rerun fails at link on dyn symbols, next
    suspects: CAS-stale sibling/root objects (root via `compile_to_gimple_with_cpp` is uncached, but
    sibling companions are CAS-keyed by module source — a stale companion can outlive generator fixes),
    then the driver-route equivalent for link-mode programs.
@@ -1209,8 +1213,9 @@ path (b), cross-module methods beyond what has landed, `analyze_returns_fresh` t
 `encode()` receivers (declined by design above; leak only), and the whole-document scope
 (`native-dumpfull`/bootstrap byte-identity remains the owner's gate).
 
-**Caveats:** every round-2 pin above is reference-path (CPython-driven `compile_to_gimple`); nothing
-round-2 has been compiled BY the compiled compiler yet — `ownership_destruct.py`, `emit_calls.py`,
-`emit_exprs.py`, `emit_methods.py`, `module_gen.py`, `fire.py`, `driver.py`, `gimple_codegen.py` are
-all in the self-host closure, so build #3 + probes (items 1–2) are load-bearing, not ceremony.
+**Caveats:** every round-2 pin above is reference-path (CPython-driven `compile_to_gimple`); build #3
+proves the touched files (`ownership_destruct.py`, `emit_calls.py`, `emit_exprs.py`, `emit_methods.py`,
+`module_gen.py`, `fire.py`, `driver.py`, `gimple_codegen.py` — all in the self-host closure) compile
+self-hosted and link, but probe-level output equivalence (item 2) is still unverified and load-bearing:
+a compiled-compiler divergence in the new code would not change the build's exit code.
 Build artifacts in-tree (`build/suite.log` etc.) are gitignored; the shared CAS store is left alone.
