@@ -29043,6 +29043,95 @@ void mojo_gen_cm_exit_exc(int64_t w)
     ((void (*)(void *))sg->destroy)(h);
 }
 
+/* `__enter__` for a context manager reached as an untyped WORD (a dynamic
+ * call's result, a container-stored manager): dispatch on the word's
+ * runtime class tag through the class table, the ordinary-path analogue
+ * of the coroutine body's tag dispatch. A registered generator handle
+ * delegates to `mojo_gen_cm_enter` unchanged. (contextlib inner part15:
+ * `with managed(21)` over a dyn-call result previously bound the raw
+ * word and never called __enter__ at all.) */
+int64_t mojo_dyn_cm_enter(int64_t w)
+{
+    if (_gen_handle_peek(w)) return mojo_gen_cm_enter(w);
+    /* Instance getattr (bound method) rather than the class table: the
+     * registration constructor files only some method slots there
+     * (__enter__/__exit__ are absent), while the per-TU dispatchers
+     * answer bound methods for every declared method. */
+    int64_t fn = mojo_getattr_default((void *)(intptr_t)w, "__enter__", 0);
+    if (!fn) {
+        mojo_raise_type_error((char *)"object does not support the context manager protocol");
+        return 0;
+    }
+    return mojo_dyn_call(fn, mojo_list_new(), mojo_dict_new());
+}
+
+/* `__exit__` on the normal path for a word-held manager: `__exit__(None,
+ * None, None)` through the class table, result discarded. */
+void mojo_dyn_cm_exit_normal(int64_t w)
+{
+    if (_gen_handle_peek(w)) { mojo_gen_cm_exit_normal(w); return; }
+    int64_t fn = mojo_getattr_default((void *)(intptr_t)w, "__exit__", 0);
+    if (!fn) return;
+    MojoList *a = mojo_list_new();
+    int64_t none = mojo_box_none();
+    mojo_list_append_int(a, none);
+    mojo_list_append_int(a, none);
+    mojo_list_append_int(a, none);
+    (void)mojo_dyn_call(fn, a, mojo_dict_new());
+}
+
+/* `__exit__` on the exception path for a word-held manager: hand the
+ * pending exception's three words to `__exit__(typ, value, tb)`. A
+ * truthy answer with no new exception pending suppresses (pending
+ * stays cleared); a falsy answer restores the pending exception; an
+ * exception raised BY `__exit__` replaces it (already pending).
+ * Returns 1 suppressed, 0 propagate-original, -1 __exit__ raised. */
+int64_t mojo_dyn_cm_exit_exc(int64_t w)
+{
+    if (_gen_handle_peek(w)) { mojo_gen_cm_exit_exc(w); return mojo_exc_pending_get() ? -1 : 1; }
+    int64_t fn = mojo_getattr_default((void *)(intptr_t)w, "__exit__", 0);
+    if (!fn) return 0;
+    int64_t et = mojo_exc_type_get();
+    char *em = mojo_exc_msg_get();
+    void *eo = mojo_exc_obj_get();
+    mojo_exc_pending_set(0);
+    MojoList *a = mojo_list_new();
+    mojo_list_append_int(a, et);
+    mojo_list_append_int(a, (int64_t)(intptr_t)em);
+    mojo_list_append_int(a, (int64_t)(intptr_t)eo);
+    int64_t suppress = mojo_dyn_call(fn, a, mojo_dict_new());
+    if (mojo_exc_pending_get()) return -1;
+    if (mojo_truthy_word(suppress)) return 1;
+    mojo_exc_type_set(et);
+    mojo_exc_msg_set(em);
+    mojo_exc_obj_set(eo);
+    mojo_exc_pending_set(1);
+    return 0;
+}
+
+/* `.throw(exc)` on a generator handle traveling as an untyped word
+ * (dyn-call result, struct field): stage the exception on the handle's
+ * throw channel and resume once — the frame's yield await_resume throws
+ * it at the suspension point, exactly like the async throw arm. Writes
+ * 1/0 to *out_yielded (the generator yielded again vs ended/propagated)
+ * and returns the yielded word (boxed by kind) when it yielded.
+ * A handle with no gensig registration (not a cpp-compiled generator)
+ * is an AttributeError, never a silent no-op (contextlib inner part16). */
+int64_t mojo_dyn_gen_throw(int64_t w, int64_t type, char *msg, void *obj, int64_t *out_yielded)
+{
+    MojoGenSig *sg = _gen_handle_peek(w);
+    if (!sg || !sg->start) {
+        mojo_raise_attribute_error("throw");
+        *out_yielded = 0;
+        return 0;
+    }
+    void *h = (void *)(intptr_t)w;
+    mojo_gen_throw_set(w, type, msg, obj);
+    int yielded = ((bool (*)(void *))sg->resume)(h) ? 1 : 0;
+    *out_yielded = yielded;
+    return yielded ? _gen_sig_value(sg, h, 1) : 0;
+}
+
 /* One non-raising step's VALUE for a compiled generator handle that travels as
  * a word of unknown kind (`for x in <handle>` in emit_loops'
  * `_gen_for_unknown_generator`, whose resume already decided that there IS a

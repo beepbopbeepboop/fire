@@ -1631,6 +1631,12 @@ class GimpleGen:
         # before the generator compile loop (Pass 1.3d-gen) — populated
         # BEFORE _global_var_types (Phase 1.7), which runs later.
         self._cpp_early_global_names: set[str] = set()
+        # Module-level globals every top-level binding of which provably
+        # hands back a closure (infra_infer._build_global_callable_names):
+        # callable WORDS a coroutine body may call through mojo_dyn_call
+        # under their bare name (`g = make(); await g(x)`), like a
+        # callabled-valued parameter. Populated by _prepare_analysis_funcs.
+        self._cpp_global_callable_names: set[str] = set()
         # See _gen_cpp_async_unit's `enclosing_scope` param docstring: the
         # enclosing top-level function name for a bracket-parametrized
         # nested async def currently being compiled, so `_cpp_expr`'s
@@ -6585,6 +6591,8 @@ class GimpleGen:
         self._analysis_funcs = ginf._build_analysis_funcs(stmts)
         self._analysis_structs = ginf._build_analysis_structs(stmts)
         self._closure_returning_methods = ginf._build_closure_returning_methods(stmts)
+        self._cpp_global_callable_names = ginf._build_global_callable_names(
+            stmts, self._closure_returning_methods)
         self._fresh_returning = ginf._build_fresh_returning(self._analysis_funcs, self._analysis_structs)
         # Names whose calls return a FRESH CLOSURE (see infra_infer's
         # returns_fresh_closure): `_lower_call` credits the result temp into
@@ -6895,6 +6903,8 @@ class GimpleGen:
         return ggc._lower_generator_send(self, node, av, api)
     def _lower_generator_throw(self, node: CallExpr, av: str, api: dict) -> tuple[str, str]:
         return ggc._lower_generator_throw(self, node, av, api)
+    def _lower_dyn_generator_throw(self, node: CallExpr, av: str) -> tuple[str, str]:
+        return ggc._lower_dyn_generator_throw(self, node, av)
     def _lower_generator_close(self, node, av: str, api: dict) -> tuple[str, str]:
         return ggc._lower_generator_close(self, node, av, api)
     def _lower_next_iter_cursor(self, node, rec, args) -> tuple[str, str]:

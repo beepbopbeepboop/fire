@@ -9148,6 +9148,11 @@ def _with_emit_exits(gen, _ex_ts, _ex_vs, _ex_sns, _ex_gbases, _ex_gvs, _on_exc=
                 gen._safe_coerce_emit('MojoGenerator *', 'int64_t', _gval, _hw)
                 _exit_fn = 'mojo_gen_cm_exit_exc' if _on_exc else 'mojo_gen_cm_exit_normal'
                 gen._emit_call('void', '', _exit_fn, [('int64_t', _hw)])
+            elif _gbase == '__mojo_dyn_cm':
+                # Word-held manager: runtime class-tag dispatch (also
+                # delegates registered generator handles).
+                _exit_fn = 'mojo_dyn_cm_exit_exc' if _on_exc else 'mojo_dyn_cm_exit_normal'
+                gen._emit_call('void', '', _exit_fn, [('int64_t', _gval)])
             elif _on_exc:
                 _hw = gen._new_temp('int64_t')
                 gen._safe_coerce_emit('MojoGenerator *', 'int64_t', _gval, _hw)
@@ -9440,6 +9445,28 @@ def _gen_stmt_WithStmt(gen, node):
             _ctx_vs.append(ctx_v)
             _ctx_sns.append(None)
             continue
+        # A word-typed manager expression (a dynamic call's result, a
+        # container-stored manager): no static struct to dispatch
+        # __enter__/__exit__ on, so drive the protocol through the
+        # runtime's class-tag dispatch (`mojo_dyn_cm_enter` also
+        # delegates registered generator handles). Without this the
+        # word was bound raw and __enter__ never ran (contextlib inner
+        # part15: `with managed(21)` over a dyn-call result).
+        if struct_name not in gen.struct_field_types and (gimple_ctypes.TypeLattice.is_word(ctx_t)
+                or gimple_ctypes.TypeLattice.ends_in_star(ctx_t)):
+            if item.alias is not None:
+                val_t = gen._call_expr('int64_t', 'mojo_dyn_cm_enter',
+                                       [('int64_t', ctx_v)])
+                _with_bind_alias(gen, item.alias, 'int64_t', val_t)
+            else:
+                gen._emit_call('int64_t', '', 'mojo_dyn_cm_enter',
+                               [('int64_t', ctx_v)])
+            _gctx_bases.append('__mojo_dyn_cm')
+            _gctx_vs.append(ctx_v)
+            _ctx_ts.append(ctx_t)
+            _ctx_vs.append(ctx_v)
+            _ctx_sns.append(None)
+            continue
         enter_fn    = gen._struct_method_csym(struct_name, '__enter__', '')
         has_enter = (enter_fn in gen.func_return_types
                      or f"{struct_name}___enter__" in gen.func_return_types)
@@ -9700,22 +9727,18 @@ def _gen_stmt_WithStmt(gen, node):
             # so the very lines meant to clean up were themselves dead. The
             # teardown has to be emitted BEFORE the statement that leaves.
             #
-            # The `return` is caught at the STATEMENT level rather than in the
-            # emitter interceptor, because `_with_emit_exits`'s own docstring
-            # records that a nested closure in this function emitted NOTHING
-            # once the self-hosted binary compiled the compiler (a real
-            # stage1-vs-stage2 divergence). Anything that must be reliable here
-            # belongs outside the closure. `type(x).__name__` is the
-            # established spelling in this file family (see `_lower_LambdaExpr`'s
-            # `_bound` scan).
-            if type(s).__name__ == 'ReturnStmt':
-                _with_emit_exits(gen, _ctx_ts, _ctx_vs, _ctx_sns,
-                                 _gctx_bases, _gctx_vs)
-                _teardown_done[0] = True
+            # The `return` teardown now lives in the frame itself
+            # (emit_infra._emit_cf's with-ret arm, hoisted module-level
+            # after the nested-closure self-host divergence recorded in
+            # _with_emit_exits's docstring): the value is already lowered
+            # when the frame sees the return, so exits run after the
+            # return expression evaluates — the ordering CPython has.
             # A break/continue out of the body pops the region and runs the
             # teardown first: this region's frame does it (emit_infra.
             # EmitFrame -- a frame, not an emitter override, for the reason
-            # recorded there).
+            # recorded there). The frame is pushed BEFORE the return
+            # pre-evaluation below so the value lowers in the same context
+            # the statement itself would have seen.
             _wframe = ginf.new_emit_frame('with')
             _wframe.ctx_ts = _ctx_ts
             _wframe.ctx_vs = _ctx_vs
@@ -9723,6 +9746,11 @@ def _gen_stmt_WithStmt(gen, node):
             _wframe.gctx_bases = _gctx_bases
             _wframe.gctx_vs = _gctx_vs
             ginf.push_emit_frame(gen, _wframe)
+            # A `return` out of the body is handled by the frame itself
+            # (emit_infra._emit_cf's with-ret arm: value already lowered,
+            # then pop + teardown + deferred return) — no statement-level
+            # pre-emission here, which ran __exit__ before the return
+            # expression evaluated (contextlib inner part15).
             gen.gen_stmt(s)
             ginf.pop_emit_frame(gen)
             if _wframe.teardown_done:
