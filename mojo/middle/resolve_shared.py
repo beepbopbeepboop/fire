@@ -2305,8 +2305,17 @@ def _infer_local_var_types(gen, func: gimple_ctypes.FunctionDef) -> dict[str, st
         gen._local_inference_func = _as_str(func.name)
         try:
             # S6 (FIRE_TSOLVE_LOCALS=1, default off): a local boxed to `int64_t` takes the solver's pointer type.
-            from mojo.middle.funcs_shared import _solver_local_adoption
-            return _solver_local_adoption(gen, func, _infer_local_var_types_core(gen, func))
+            # QUALIFIED local import, reached at the use site: funcs_shared
+            # imports this module (`_aug_assign_value_type`, at its own use
+            # site), so a module-level edge either way is a cycle; and a
+            # function-local `from ... import <gen-helper>` escapes the
+            # import preamble's `inline_defined` skip (built from top-level
+            # imports only), letting the text scan declare the helper beside
+            # its own definition — the shape infra_infer's `_fs` uses for
+            # the same edge. See test_gimple's
+            # `gen_taking_middle_helper_is_never_reached_by_a_local_import`.
+            import mojo.middle.funcs_shared as _funcs_shared
+            return _funcs_shared._solver_local_adoption(gen, func, _infer_local_var_types_core(gen, func))
         finally:
             gen._lambda_call_ret_types = _saved_lr
             gen._local_inference_func = _saved_lif

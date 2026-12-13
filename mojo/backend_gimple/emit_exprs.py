@@ -1206,6 +1206,15 @@ def _closure_value(gen, name: str, _ci) -> tuple:
             gen._callable_tagged.add(_vft)
         return 'void *', _vft
     gen._func_value_names[fp] = _repr_name
+    # The bare-function-pointer twin of the env/variadic branches above
+    # (`_bound_method_ret_types[t]`, `_callable_ret_types[_vft]`): without
+    # this record a factory returning a NON-capturing nested def
+    # (`def mk(): def inner(x: int) -> float: ...; return inner`) never
+    # writes `_return_callable_ret_types[mk]`, so a name bound to `mk()`'s
+    # result keeps the homogenized int64_t answer (`g(0)` printed `0` for a
+    # `2.5` return). Str/bool returns happened to print right through the
+    # runtime's fnptr retkind registry; a `double` has no such arm there.
+    gen._callable_ret_types[fp] = gen.func_return_types.get(lifted, 'int64_t')
     if _ret_boxed:
         gen._callable_tagged.add(fp)
     return 'void *', fp

@@ -1475,6 +1475,19 @@ def _instance_module_object(gen, module: str, gcc: str, flags: tuple,
 
     try:
         _path, _hit = cas.get_or_build(key, '.o', build)
+        if _hit and cas.lookup(key, '.links') is None:
+            # A `.o` with no link record (built before this sidecar existed,
+            # or a crash between the two publishes): rebuild once so the
+            # record exists, the same one-rebuild rule `instantiate` applies
+            # to its own units. A failed rebuild keeps the hit object —
+            # this helper's contract is "yield the object or None", never
+            # fail the instantiation over its bookkeeping.
+            try:
+                _path = cas.publish(key, '.o', build())
+            except Exception:
+                pass
+        if 'deps' in _deps_data:
+            cas.publish(key, '.links', _deps_data['deps'])
     except Exception:
         _INSTANCE_MODULE_OBJECTS[key] = ''
         return None

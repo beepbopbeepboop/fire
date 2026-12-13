@@ -1182,6 +1182,12 @@ class FuncState:
         self.fs_function_ended: bool = False
         self.fsbb_counter: int = 0
         self.fstemp_counter: int = 0
+        # Keyed by temp NAME (`_t20`); `_reset_func` clears it beside the
+        # temp counter it restarts, so a lifted closure's reset would drop
+        # the parent's not-yet-consumed literal-arg records (and the
+        # parent's next `_t20` would then pack its real argument by the
+        # lambda's record — the `self._is_kw("for")` shape in `_reset_func`).
+        self.fs_literal_arg_nodes: dict = {}
         self.fs_fresh_vals: set = set()
         self.fs_fresh_str_tmps: set = set()
         self.fs_func_value_names: dict = {}
@@ -1315,6 +1321,7 @@ def save_func_state(gen) -> FuncState:
     st.fs_opaque_container_locals = gen._opaque_container_locals
     st.fsbb_counter = gen.bb_counter
     st.fstemp_counter = gen.temp_counter
+    st.fs_literal_arg_nodes = gen._literal_arg_nodes
     st.fs_fresh_vals = gen._fresh_vals
     st.fs_fresh_str_tmps = gen._fresh_str_tmps
     st.fs_func_value_names = gen._func_value_names
@@ -1455,6 +1462,7 @@ def restore_func_state(gen, st: FuncState) -> None:
     gen._opaque_container_locals = st.fs_opaque_container_locals
     gen.bb_counter = st.fsbb_counter
     gen.temp_counter = st.fstemp_counter
+    gen._literal_arg_nodes = st.fs_literal_arg_nodes
     gen._fresh_vals = st.fs_fresh_vals
     gen._fresh_str_tmps = st.fs_fresh_str_tmps
     gen._words = st.fs_words
@@ -13487,12 +13495,32 @@ def _note_global_callable_store(gen, gname: str, value_text: str) -> None:
         # whole-program one is the only source. Without this the call fell to
         # the `int64_t` box and a `-> bool` method printed `1` for `True`.
         _rt = gen._bound_method_ret_types.get(value_text)
+    if _rt is None:
+        # A FACTORY RESULT stored into a module global (`g = mk_str("<")` on
+        # the bare-name global-store route): the call-result temp carries no
+        # entry in either value-keyed table, so both lookups above miss and
+        # the whole-program entry kept the type Phase 1.7 recorded for the
+        # global's PREVIOUS value (`g = lambda x: x > 1` -> `_Bool`), which
+        # then won at every later call through the name (`g(">")` printed
+        # `True` for the returned closure's `<>`). The hop that knows the
+        # answer already ran — `carry_callable_ret_from_call`, beside this
+        # call in `_note_global_store_types` — and it records by the global's
+        # NAME, so fall back to that. A miss there leaves any seeded entry
+        # untouched: `_reset_func` seeds these tables from
+        # `_global_callable_ret_types` only for names no local binds, which
+        # is exactly the `global`-declared route, where the seeded value IS
+        # the whole-program one and rewriting it is a no-op.
+        _rt = gen._callable_ret_types.get(gname)
+    if _rt is None:
+        _rt = gen._bound_method_ret_types.get(gname)
     if _rt:
         gen._global_callable_ret_types[gname] = _rt
     _drt = gen._container_callable_ret.get(value_text)
     if _drt is not None:
         gen._global_container_callable_ret[gname] = _drt
     _frn = gen._func_value_names.get(value_text)
+    if _frn is None:
+        _frn = gen._func_value_names.get(gname)
     if _frn is not None:
         gen._global_func_value_names[gname] = _frn
 

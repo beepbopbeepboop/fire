@@ -17785,12 +17785,16 @@ def _gmp_preseed_ast_struct_tables(self, _pseed_claimed: bool) -> None:
             'obj': 'int64_t',
             'index': 'int64_t',
             'attrs': 'MojoList *',
-            # Names aligned with `index` for a bracket with a positional lead
-            # and keyword items (see fire_compiler.py SubscriptExpr.kw_names);
-            # None otherwise, so it is nullable like `attrs`.
-            'kw_names': 'MojoList *',
             'line': 'int64_t',
             'col': 'int64_t',
+            # Names aligned with `index` for a bracket with a positional lead
+            # and keyword items (see fire_compiler.py SubscriptExpr.kw_names);
+            # None otherwise, so it is nullable like `attrs`. LAST, matching
+            # the dataclass's own order (obj, index, attrs, line, col,
+            # kw_names): this seed fixes the typedef field order and the
+            # generated `__repr__` print order, so appending it before
+            # line/col made stage2 `.ast` dumps differ from the reference's.
+            'kw_names': 'MojoList *',
         }
         self.struct_field_types['SliceExpr'] = {
             'obj': 'int64_t',
