@@ -582,6 +582,48 @@ def main():
     print(s.rfind("z"))
     print(s.rindex("b"))
 ''',
+    # A condition that STARTS with a variable named `case` is an ordinary
+    # condition, not Mojo's `if case <pattern> = <value>:` form: `_parse_if_cond`
+    # took the name alone as the discriminator and expected ASSIGN after the
+    # pattern, so every `if case...:` below was refused at its colon with
+    # "Expected ASSIGN got COLON" (step-22 verdicts chunk b, rows 12-16 --
+    # five test drivers, each dead at its first `if case...:`). The form is
+    # now told apart by a depth-0 `=` before the header's colon; the genuine
+    # pattern form is pinned in INTERPRETER_ONLY below.
+    "case_named_variable_in_conditions": '''\
+class Case:
+    oracle = ("value", 1)
+    refusal = ""
+    _raises = None
+    n = 0
+
+
+def main():
+    case = Case()
+    if case.oracle[0] != "value":
+        print("skip")
+    elif case.oracle[0] == "value":
+        print("keep")
+    if case.refusal:
+        print("refused")
+    else:
+        print("clear")
+    if case._raises is not None:
+        print("raises")
+    else:
+        print("no raises")
+    while case.n < 2:
+        case.n = case.n + 1
+    print(case.n)
+    d = {"result": "str"}
+    if d.get("result") == "ptr":
+        print("ptr")
+    elif d.get("result") in ("str", "ptr"):
+        print("in")
+    case = ""
+    if case == "":
+        print("empty")
+''',
 }
 
 # Shapes CPython CANNOT EXPRESS, so the corpus above cannot hold them: a
@@ -857,6 +899,19 @@ def main():
     print(p == q, p in {q})
     print(p != Pair(2, 9))
 ''', 'True False True False\nFalse True\nTrue\nTrue\nTrue False False\nunhashable\nTrue True\nTrue\n'),
+    # The genuine `if case <pattern> = <value>:` form still parses as a
+    # MatchCaseIf after the discriminator stopped keying on the name `case`
+    # alone (see `case_named_variable_in_conditions` in CORPUS): a `_`
+    # pattern matches any value, so the then-body runs. CPython cannot
+    # express the form at all, hence this table.
+    "match_case_if_wildcard_still_parses": ('''\
+def main():
+    x = 3
+    if case _ = x:
+        print("matched")
+    else:
+        print("no")
+''', 'matched\n'),
 }
 
 
