@@ -838,6 +838,15 @@ def _static_env(fn: N.FunctionDef, struct_def=None) -> dict:
                     k = ('list', list(list_elem[_src])[0])
             if isinstance(k, tuple) and k[0] == 'list':
                 list_elem.setdefault(tgt, set()).add(k[1])
+            elif (k == 'tuple' and isinstance(val, N.IdentExpr)
+                    and isinstance(env.get(val.name), tuple) and len(env[val.name]) >= 2
+                    and env[val.name][0] == 'tuple'):
+                # `y = item` where `item` is a tuple-valued loop variable
+                # (see the ('tuple', slots) marker in the for-loop branch
+                # below): the copy carries the sibling generator's slot
+                # kinds, so a later `yield y` is a tuple yield of that
+                # shape, not an untyped hole beside a tuple literal.
+                env.setdefault(tgt, env[val.name])
             elif isinstance(k, tuple) and k[0] == 'dict':
                 # A dict local: recorded directly (there is no per-slot
                 # refinement pass for one). Read only by the coroutine
@@ -977,6 +986,29 @@ def _static_env(fn: N.FunctionDef, struct_def=None) -> dict:
             # and literal paths keep their exact previous reach: a call can
             # never be a list literal, so the two cannot both apply.
             ek = _sibling_gen_kind(it, fn)
+            if ek is None and isinstance(it.func, N.IdentExpr):
+                # A single-target loop over a TUPLE-yielding sibling binds
+                # the whole tuple, not one slot: `for item in helper():
+                # yield item` beside a `yield (a, b)` site is a relay of
+                # helper's tuples (Tools/gdb/libpython.py's
+                # `PyDictObjectPtr.iteritems` over
+                # `items_from_keys_and_values`). `_sibling_gen_kind`
+                # deliberately answers None for 'tuple' (its caller wants
+                # a scalar slot kind), which left `item` untyped, so the
+                # relay read as a mixed tuple/non-tuple yield and the
+                # enclosing generator fell off the stack-switch backend
+                # onto the C++ companion, which refuses its str-keyed
+                # subscripts. Record the sibling's per-slot kinds as a
+                # ('tuple', slots) marker instead: `_yield_kind` answers
+                # 'tuple' for it and `_generator_tuple_shapes` expands it
+                # to the sibling's shape. Direct sibling calls only --
+                # the higher-order-parameter form `_sibling_gen_kind`
+                # resolves stays scalar-only, as before.
+                _tn = _cm_as_str(it.func.name)
+                if _tn in _GEN_DEFS and _resolve_gen_kind(_tn)[0] == 'tuple':
+                    _slots = _generator_slot_kinds(_tn)
+                    if _slots:
+                        ek = ('tuple', tuple(_slots))
             if (ek is None and isinstance(it.func, N.IdentExpr)
                     and it.func.name == getattr(fn, 'name', None)
                     and it.func.name in _GEN_REC_ASSUME):
@@ -998,6 +1030,11 @@ def _static_env(fn: N.FunctionDef, struct_def=None) -> dict:
             # An element of a list of lists IS a list: `for row in rows:`
             # binds `row` to ('list', <inner kind>), so the inner
             # `for cell in row:` (visited after this one) is typed too.
+            env[tname] = ek
+        elif (isinstance(ek, tuple) and len(ek) == 2 and ek[0] == 'tuple'):
+            # `for item in <tuple-yielding sibling>():` binds the whole
+            # tuple: ('tuple', <sibling slot kinds>) -- see the branch
+            # that produced it above.
             env[tname] = ek
     # `for i, x in enumerate(<xs>)`: the two-slot target the loop above
     # skips. Slot 0 is the index, an int by construction, and slot 1 is one
@@ -1046,6 +1083,19 @@ def _static_env(fn: N.FunctionDef, struct_def=None) -> dict:
         for tn, k in zip(tnames, slots):
             if k is not None:
                 env[tn] = k
+    # `y = item` copies of a tuple-marker loop variable carry the marker:
+    # the assignment walk above runs BEFORE the for-loop bindings exist,
+    # so its copy case cannot see them. This pass runs after both, over
+    # the same nodes, and only adds a name the walk left unbound.
+    for n in _fn_nodes:
+        if not (isinstance(n, N.AssignStmt)
+                and isinstance(n.target, N.IdentExpr)
+                and isinstance(n.value, N.IdentExpr)
+                and n.target.name not in env):
+            continue
+        v = env.get(n.value.name)
+        if isinstance(v, tuple) and len(v) >= 2 and v[0] == 'tuple':
+            env[n.target.name] = v
     if struct_def is not None:
         for f in getattr(struct_def, 'fields', []):
             if isinstance(f, N.VarDecl):
@@ -1107,6 +1157,11 @@ def _yield_kind(expr, env: dict | None = None) -> str | None:
         v = env.get(expr.name)
         if isinstance(v, str):
             return v
+        if isinstance(v, tuple) and len(v) >= 1 and v[0] == 'tuple':
+            # A loop variable bound from a tuple-yielding sibling
+            # generator (`for item in helper(): yield item`): the value
+            # IS a tuple, of the sibling's shape (see `_static_env`).
+            return 'tuple'
         if isinstance(v, tuple) and v[0] == 'list':
             return v[1]
         # A dict local yields its POINTER word, typed as the dict: the
@@ -1274,12 +1329,25 @@ def _tuple_slot_kind(expr, env: dict | None = None) -> str | None:
 
 def _generator_tuple_shapes(fn: N.FunctionDef, env: dict | None = None):
     """Per-yield-site slot-KIND tuples, or None for a non-tuple yield."""
+    env = env or {}
     shapes = []
     for n in _walk(fn):
         if isinstance(n, N.YieldExpr):
-            if not isinstance(n.value, N.TupleExpr):
+            if isinstance(n.value, N.TupleExpr):
+                shapes.append(tuple(_tuple_slot_kind(e, env) for e in n.value.elements))
+            elif isinstance(n.value, N.IdentExpr):
+                # `yield item` where `item` was bound by a single-target
+                # loop over a tuple-yielding sibling: the site's shape is
+                # the sibling's slot kinds, carried on the env marker
+                # (see `_static_env`). Any other bare name is not provably
+                # a tuple, so the yield keeps refusing as a non-tuple.
+                v = env.get(n.value.name)
+                if isinstance(v, tuple) and len(v) >= 2 and v[0] == 'tuple':
+                    shapes.append(tuple(v[1]))
+                else:
+                    return None
+            else:
                 return None
-            shapes.append(tuple(_tuple_slot_kind(e, env) for e in n.value.elements))
     return shapes or None
 
 
@@ -1442,7 +1510,7 @@ def _yield_nodes_of(fn: N.FunctionDef) -> list:
     return found
 
 
-def _yields_provably_nontuple(fn: N.FunctionDef) -> bool:
+def _yields_provably_nontuple(fn: N.FunctionDef, defs_by_name: dict | None = None) -> bool:
     """True iff every `yield` DIRECTLY in `fn` yields a provably NON-tuple
     value and there is no `yield from` at all.
 
@@ -1456,13 +1524,57 @@ def _yields_provably_nontuple(fn: N.FunctionDef) -> bool:
     condition under which codegen's `tuple_slot_ctypes` is None for every
     binding of this function (the value slot cannot be tuple-shaped because
     no yield is tuple-shaped), so a caller can refuse on it without ever
-    refusing a program codegen would have accepted."""
+    refusing a program codegen would have accepted.
+
+    A `yield` of a name bound by a single-target loop over a sibling
+    generator that itself yields a tuple literal is NOT provably
+    non-tuple: relaying the loop variable re-yields the sibling's tuples
+    (`for item in helper(): yield item`), which codegen types from the
+    sibling's shape (see the ('tuple', slots) marker in `_static_env`).
+    `defs_by_name` is the module census the caller already built; without
+    it the relay shape is not recognised and the predicate keeps its
+    previous answer."""
+    tuple_bound: set = set()
+    if defs_by_name:
+        for n in _walk(fn):
+            if not (isinstance(n, N.ForStmt)
+                    and isinstance(n.iterable, N.CallExpr)
+                    and isinstance(n.iterable.func, N.IdentExpr)):
+                continue
+            tnames = for_target_names(n.target)
+            if len(tnames) != 1:
+                continue
+            for cand in defs_by_name.get(n.iterable.func.name, ()):
+                if not (getattr(cand, 'is_generator', False)
+                        and not getattr(cand, 'is_async', False)):
+                    continue
+                if any(isinstance(y, N.YieldExpr)
+                       and isinstance(y.value, N.TupleExpr)
+                       for y in _yield_nodes_of(cand)):
+                    tuple_bound.add(tnames[0])
+                    break
+        # A plain copy of a tuple-bound name (`y = item`) carries the
+        # tuple to the copy; grow to a fixpoint over the body's assigns.
+        changed = True
+        while changed:
+            changed = False
+            for n in _walk(fn):
+                if (isinstance(n, N.AssignStmt)
+                        and isinstance(n.target, N.IdentExpr)
+                        and isinstance(n.value, N.IdentExpr)
+                        and n.value.name in tuple_bound
+                        and n.target.name not in tuple_bound):
+                    tuple_bound.add(n.target.name)
+                    changed = True
     saw_yield = False
     for n in _yield_nodes_of(fn):
         if isinstance(n, N.YieldFromExpr):
             return False
         saw_yield = True
         if isinstance(n.value, N.TupleExpr):
+            return False
+        if (isinstance(n.value, N.IdentExpr)
+                and n.value.name in tuple_bound):
             return False
     return saw_yield
 
@@ -1539,7 +1651,7 @@ def _nontuple_generator_callee(defs_by_name: dict, target, iterable,
     candidates = [c for c in defs_by_name.get(iterable.func.name, ())
                   if getattr(c, 'is_generator', False)
                   and not getattr(c, 'is_async', False)]
-    if candidates and all(_yields_provably_nontuple(c) for c in candidates):
+    if candidates and all(_yields_provably_nontuple(c, defs_by_name) for c in candidates):
         return iterable.func.name
     return None
 
@@ -2711,6 +2823,7 @@ def _register_generator_defs(stmts: list) -> None:
     _index_generator_defs(stmts)
     _GEN_VALUE_KINDS.clear()
     _GEN_RESOLVING.clear()
+    _GEN_SLOT_KINDS.clear()
     _LIST_RET_KINDS.clear()
     _PTR_RET_KINDS.clear()
     _MODULE_STMTS[:] = list(stmts)
@@ -2750,9 +2863,12 @@ def _resolve_gen_kind(name):
 # The kinds a for-loop target can carry in `_static_env`: the scalar
 # yield kinds only. A 'tuple' generator packs its value as a `MojoList *`
 # box that the consumer unpacks into SEVERAL targets, so a single loop
-# variable's kind is not 'tuple' — the tuple-unpacking machinery has its
-# own per-slot types (`_generator_tuple_slots`) and is not what a for-loop
-# target's scalar kind is about. 'b' IS in here: a `for v in <bool-
+# variable's SCALAR kind is not 'tuple' — the tuple-unpacking machinery
+# has its own per-slot types (`_generator_tuple_slots`). A single-target
+# loop over a tuple sibling is nevertheless bound, separately in
+# `_static_env`, as a ('tuple', slots) marker so re-yielding that target
+# is a tuple yield of the sibling's shape rather than an untyped hole
+# beside a tuple literal. 'b' IS in here: a `for v in <bool-
 # yielding sibling>():` target is a `_Bool`, and `_sibling_gen_kind`
 # returning 'b' is what lets the re-yielding generator's own value slot
 # keep the bool rather than widening to int64_t.
@@ -2824,6 +2940,13 @@ def _register_generator_value_kinds(stmts: list) -> None:
     memoizing into `_GEN_VALUE_KINDS` for `_generator_value_kind` to
     consult. See `_resolve_gen_kind` for the recursion and the cycle rule.
     """
+    # Drop any slot-kind memo an earlier pass (the call-site scan, which
+    # reaches `_static_env` before its own tables are complete) computed
+    # too early: a sibling's slot kinds read from a half-built env are
+    # holes where the finished env knows char* slots, and a relayed
+    # tuple typed from those holes mismatches the sibling's own slots.
+    # The resolution below runs after the scan, so a fresh memo is sound.
+    _GEN_SLOT_KINDS.clear()
     for _n in _GEN_DEFS:
         _resolve_gen_kind(_n)
 
@@ -8748,6 +8871,7 @@ def lower(stmts: list, closure_stmts: list = (),
         _compute_pointer_evidence(stmts)
         _GEN_VALUE_KINDS.clear()
         _GEN_RESOLVING.clear()
+        _GEN_SLOT_KINDS.clear()
         _LIST_RET_KINDS.clear()
         _PTR_RET_KINDS.clear()
         _scan_unthreadable_nested_async_gens(stmts)
