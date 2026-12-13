@@ -3112,8 +3112,12 @@ def _gmi_nested_struct_defs(body, enclosing, out: list, top: bool = False,
             # `elifs` is a list of (condition, body) PAIRS, so the body is an
             # indexed slot read and not another statement list — the same
             # shape `_gmi_collect_self_assigns` walks.
-            for _nce in range(len(_nc.elifs or [])):
-                _gmi_nested_struct_defs(_nc.elifs[_nce][1], enclosing, out, False, params, frame)
+            # `list(...)` copy, not an index off the field: a list field
+            # that a pass re-stored through an untyped word reads back as a
+            # BOXED list, which `list()` unwraps and `elifs[i]` does not.
+            _nc_elifs: list = list(_nc.elifs or [])
+            for _nce in range(len(_nc_elifs)):
+                _gmi_nested_struct_defs(_nc_elifs[_nce][1], enclosing, out, False, params, frame)
             _gmi_nested_struct_defs(_nc.else_body, enclosing, out, False, params, frame)
             continue
         if isinstance(_nc, MatchStmt):

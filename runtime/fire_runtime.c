@@ -4290,6 +4290,25 @@ int64_t mojo_unbox_keep_none_bool(int64_t v)
     return mojo_unbox_keep_none(v);
 }
 
+/* The payload of a word stored into a POINTER-typed struct field through the
+ * generic `setattr(obj, name, value)` dispatch (`_mojo_setattr_<S>`). That call
+ * site cannot know the field's C type, so it hands the value over as a tagged
+ * word: a `list` value is the kind-'l' BOX around the `MojoList *`, and storing
+ * the box where the field is a `MojoList *` made every later typed read of the
+ * field (`for e in node.elements`, `node.elifs[i]`) index the box header (its
+ * magic word) as the list's data pointer -- a SIGSEGV inside the self-hosted
+ * compiler's own AST rewrites (`coro._rewrite_expr`'s `setattr(node, k, [...])`).
+ * A None box is the NULL pointer; a double box (a type error for a pointer
+ * field) is left alone. */
+int64_t mojo_unbox_ptr(int64_t v)
+{
+    if (!mojo_is_boxed(v)) return v;
+    MojoBox *bx = (MojoBox *)(intptr_t)v;
+    if (bx->kind == 'n') return 0;
+    if (bx->kind == 'd') return v;
+    return bx->bits;
+}
+
 int mojo_word_is_none(int64_t v)
 {
     if (!mojo_is_boxed(v)) return 0;

@@ -86,7 +86,7 @@ Correction (2026-12-11, part-2 round): the `PROOF_MEMORY_MB["list_literal_index"
 record cannot back a ceiling (its peak is how far Lean got before it died, not
 what the proof costs), and the fresh 2026-12-11 measurement of the stem is
 refused too (heartbeat timeout at step 89 of 98, peak 4813 MB, filed as
-`bugs/FORMAL_x86_endtoend_list_literal_index_heartbeat_timeout.md`). The stem
+`bugs/mid/FORMAL_x86_endtoend_list_literal_index_heartbeat_timeout.md`). The stem
 now falls back to `LEAN_MEMORY_MB`; the fit question ("5018 <= 6554") is moot
 while every record of the stem is refused. See that doc's Status.
 
