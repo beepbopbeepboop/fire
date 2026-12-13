@@ -3951,6 +3951,7 @@ def _lmc_generator_method(gen, node: gimple_ctypes.CallExpr, _gm_api, _recv_ot_r
     if _gm_expected and len(all_args) < _gm_nfixed:
         _gm_padded = True
         _gm_kwarg_values = list(_gm_kwarg_dict.values())
+        _gm_pnames = _gm_api.get('param_names') or []
         _gm_dflts = gen._func_param_defaults.get(f"{_gm_api['base']}_start", [])
         while len(all_args) < _gm_nfixed:
             # The callee's own `**kwargs` slot (receiver included in the
@@ -3961,7 +3962,21 @@ def _lmc_generator_method(gen, node: gimple_ctypes.CallExpr, _gm_api, _recv_ot_r
                 _gm_kwarg_dict = {}
                 _gm_kwarg_values = []
                 continue
-            if _gm_kwarg_values:
+            # A keyword argument binds to the slot of its own NAME, not the
+            # next free slot in sequence (the free-function twin in
+            # emit_calls got this right; the method twin popped values in
+            # dict order, so `obj.m(commands='yo')` landed in the first
+            # omitted positional slot).
+            _gm_pos = len(all_args)
+            if (_gm_kwarg_dict and len(_gm_pnames) == len(_gm_expected)
+                    and _gm_pos < len(_gm_pnames)
+                    and _gm_pnames[_gm_pos] in _gm_kwarg_dict):
+                _gm_kv = _gm_kwarg_dict[_gm_pnames[_gm_pos]]
+                all_args.append(_gm_kv)
+                if _gm_kv in _gm_kwarg_values:
+                    _gm_kwarg_values.remove(_gm_kv)
+                continue
+            if _gm_kwarg_values and not (_gm_kwarg_dict and len(_gm_pnames) == len(_gm_expected)):
                 all_args.append(_gm_kwarg_values.pop(0))
                 continue
             # -1 shifts BOTH the total-param count and the missing
@@ -7373,6 +7388,87 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
         if _arm_r is not None:
             return _arm_r
 
+    # ── A coroutine-body container PARAMETER routes by its proven kind ───
+    # A generator's list/dict/set parameter crosses the stack-switch ABI as
+    # an int64_t word (the `_body` prologue's `__mojo_gen_arg` read), and a
+    # LIST kind is deliberately not seeded into `_actual_types`
+    # (emit_funcs.gen_func's note: forcing it broke enumerate). But the
+    # proof exists: `_mark_coro_param_elem_kinds` recorded it and module_gen
+    # folded it into `_param_container_types[this body]`. Without consulting
+    # it, `.index`/`.count` fell into the name-guess's else arm below and
+    # ran `mojo_word_cstr_value` + `mojo_str_find` on the list header bytes
+    # (indexes 0/1 read back 2/7, measured). A one-hop local alias of the
+    # parameter (`l = lst; l.index(x)`) resolves through the cached
+    # bindings table to the same proof.
+    _recv_node = node.func.obj
+    _recv_is_env_member = (isinstance(_recv_node, gimple_ctypes.MemberExpr)
+                           and isinstance(_recv_node.obj, gimple_ctypes.IdentExpr)
+                           and _as_str(_recv_node.obj.name) == '_env')
+    if gimple_ctypes.TypeLattice.is_int_word(ot) and not _get_float_timeout \
+            and (isinstance(_recv_node, gimple_ctypes.IdentExpr)
+                 or _recv_is_env_member):
+        # The proof table is keyed by the OWNING body. A lifted nested def
+        # inside a coro body (`__mgco_g_body_h`) reads its captures as
+        # `_env.<name>` members and its own `_pct` entry is empty; the
+        # enclosing body's entry (a name-prefix of the lifted name — the
+        # same derivation `closure_lifted_name` builds) carries the proof.
+        _pct_all = getattr(gen, '_param_container_types', None) or {}
+        _pct_src = gen.current_func_name
+        if _pct_src not in _pct_all:
+            _best_prefix = ''
+            for _pct_key in _pct_all:
+                _ks = _as_str(_pct_key)
+                if _ks and _ks in _as_str(gen.current_func_name) \
+                        and len(_ks) > len(_best_prefix):
+                    _best_prefix = _ks
+            if _best_prefix:
+                _pct_src = _best_prefix
+        _pct_fn = _pct_all.get(_pct_src, {}) or {}
+        _pct_t = None
+        if _recv_is_env_member:
+            _recv_name = _as_str(_recv_node.member)
+        else:
+            _recv_name = _as_str(_recv_node.name)
+        _seen_names = set()
+        while _recv_name and _recv_name not in _seen_names:
+            _seen_names.add(_recv_name)
+            _hit = None
+            for _pct_key in _pct_fn:
+                if _as_str(_pct_key) == _recv_name:
+                    _hit = _as_str(_pct_fn[_pct_key])
+                    break
+            if _hit in ('MojoList *', 'MojoDict *', 'MojoSet *'):
+                _pct_t = _hit
+                break
+            if _recv_is_env_member:
+                break
+            _rbinds = ginf._local_bindings(gen, _recv_name)
+            if len(_rbinds) != 1 or not isinstance(_rbinds[0], gimple_ctypes.IdentExpr):
+                break
+            _recv_name = _as_str(_rbinds[0].name)
+        if _pct_t is not None:
+            ov = gen._coerce_to_type('int64_t', _pct_t, ov)
+            ot = _pct_t
+            # Carry the parameter's proven ELEMENT type onto the coerced
+            # temp: `_lower_list_method`'s needle-domain selection reads
+            # `_elem_types[ov]`, and the temp is a fresh name the contract
+            # seeding never saw. A capture's element type lives in the
+            # OUTER body's `_param_elem_types` entry, not this function's
+            # `_elem_types` seeding.
+            if _pct_t == 'MojoList *':
+                if _recv_name in gen._elem_types:
+                    gen._elem_types[ov] = gen._elem_types[_recv_name]
+                else:
+                    _pe_src = (getattr(gen, '_param_elem_types', None) or {}).get(
+                        _pct_src, {}) or {}
+                    for _pe_key in _pe_src:
+                        if _as_str(_pe_key) == _recv_name:
+                            _pe_v = _pe_src[_pe_key]
+                            _pe_e = _as_str(_pe_v[0]) if _pe_v else ''
+                            if _pe_e:
+                                gen._elem_types[ov] = _pe_e
+                            break
+
     # ── Opaque int → coerce to appropriate container type FIRST ──────────
     # Must happen before container-type checks so the casted type is seen below.
     if gimple_ctypes.TypeLattice.is_int_word(ot) and not _get_float_timeout and method in (
@@ -7431,6 +7527,48 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
         _res = gen._lower_dict_method(ov, method, node.args, node.kwargs)
         _free_fresh_read_receiver(gen, node, ov, method, is_dict=True)
         return _res
+    if (_recv_is_env_member or isinstance(_recv_node, gimple_ctypes.IdentExpr)) \
+            and gimple_ctypes.TypeLattice.is_list(ot) \
+            and ov not in gen._elem_types:
+        # A captured LOCAL list (its env field is already `MojoList *`, so
+        # the proven-kind routing above never ran): seed the receiver
+        # temp's element type from the enclosing body's folded locals, so
+        # the needle-domain selection in `_lower_list_method` can see it.
+        # The receiver arrives as a plain identifier (the `_env` rewrite
+        # happens at read lowering, not in the AST), so resolve one alias
+        # hop through the bindings table like the routing block does. The
+        # owning body is found by name containment: `current_func_name`
+        # carries a module qualifier the fold keys lack.
+        _pct_all2 = getattr(gen, '_param_elem_types', None) or {}
+        _src2 = gen.current_func_name
+        if _src2 not in _pct_all2:
+            _best2 = ''
+            for _pk2 in _pct_all2:
+                _ks2 = _as_str(_pk2)
+                if _ks2 and _ks2 in _as_str(gen.current_func_name) \
+                        and len(_ks2) > len(_best2):
+                    _best2 = _ks2
+            if _best2:
+                _src2 = _best2
+        _pe_fn = _pct_all2.get(_src2, {}) or {}
+        _mem2 = _as_str(_recv_node.member) if _recv_is_env_member \
+            else _as_str(_recv_node.name)
+        _seen2 = set()
+        while _mem2 and _mem2 not in _seen2 and _mem2 not in _pe_fn:
+            _seen2.add(_mem2)
+            if _recv_is_env_member:
+                break
+            _rb2 = ginf._local_bindings(gen, _mem2)
+            if len(_rb2) != 1 or not isinstance(_rb2[0], gimple_ctypes.IdentExpr):
+                break
+            _mem2 = _as_str(_rb2[0].name)
+        for _pe_key2 in _pe_fn:
+            if _as_str(_pe_key2) == _mem2:
+                _pe_v2 = _pe_fn[_pe_key2]
+                _pe_e2 = _as_str(_pe_v2[0]) if _pe_v2 else ''
+                if _pe_e2:
+                    gen._elem_types[ov] = _pe_e2
+                break
     if gimple_ctypes.TypeLattice.is_list(ot):
         _res = gen._lower_list_method(ov, method, node.args, node.kwargs,
                                       recv_global=_module_global_list_receiver(gen, node.func.obj))
@@ -8900,6 +9038,29 @@ def _module_global_list_receiver(gen, obj) -> str | None:
     return name
 
 
+def _list_needle_as_elem_domain(gen, ov: str, arg_node, at, av):
+    """The needle's (type, value) for a list `remove`/`index`/`count` arm,
+    with the receiver's proven ELEMENT domain applied.
+
+    A needle that arrives as a bare word variable (a coroutine-body
+    parameter crosses the stack-switch ABI as an `int64_t` word) carries no
+    static domain: lowered on its own it reads `int64_t`, and the arms
+    below took the int compare — pointer identity against the char*
+    slots, which misses every equal string. When the receiver's element
+    type is proven `char *` (`gen._elem_types[ov]`, seeded from the
+    call-site container contract), the word IS the char* bits, so the
+    needle takes the str domain. Gated to a bare-identifier needle: a
+    literal/expression needle keeps its own proven domain (an int literal
+    needle over a str list must stay the int compare that raises, never a
+    cast to a NULL char*)."""
+    if (isinstance(arg_node, gimple_ctypes.IdentExpr)
+            and gimple_ctypes.TypeLattice.is_int_word_or_voidp(at)
+            and ov in gen._elem_types
+            and gimple_ctypes.TypeLattice.is_cstr(_as_str(gen._elem_types[ov]))):
+        return 'char *', gen._cast('char *', av)
+    return at, av
+
+
 def _refine_list_elem(gen, ov: str, elem, recv_global=None) -> None:
     """Record `elem` as the element type of list receiver `ov` after an append.
 
@@ -9488,6 +9649,7 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
             # the int 0 that shares its word is not it.
             return gen._void_call('mojo_list_remove_none', [('MojoList *', ov)])
         at, av = gen.lower_expr(args[0])
+        at, av = _list_needle_as_elem_domain(gen, ov, args[0], at, av)
         if (gimple_ctypes.TypeLattice.is_list(at)
                 or gimple_ctypes.TypeLattice.is_dict(at)
                 or gimple_ctypes.TypeLattice.is_set(at)):
@@ -9514,6 +9676,7 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
             return 'int64_t', _index_or_raise(gen, gen._call_expr(
                 'int64_t', 'mojo_list_index_none', [('MojoList *', ov)]), _LIST_MISS)
         at, av = gen.lower_expr(args[0])
+        at, av = _list_needle_as_elem_domain(gen, ov, args[0], at, av)
         # A CONTAINER needle: `index` is `==`, by value for tuples/lists, not
         # the pointer identity `_int` compares (see mojo_list_index_value).
         if (gimple_ctypes.TypeLattice.is_list(at)
@@ -9553,6 +9716,7 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
             # Same kinds-row rule as index: `[0, None].count(None)` is 1.
             return 'int64_t', gen._call_expr('int64_t', 'mojo_list_count_none', [('MojoList *', ov)])
         at, av = gen.lower_expr(args[0])
+        at, av = _list_needle_as_elem_domain(gen, ov, args[0], at, av)
         if (gimple_ctypes.TypeLattice.is_list(at)
                 or gimple_ctypes.TypeLattice.is_dict(at)
                 or gimple_ctypes.TypeLattice.is_set(at)):

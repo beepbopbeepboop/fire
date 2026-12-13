@@ -1524,6 +1524,12 @@ def _infer_simple_expr_ctype(e, known: dict | None=None, self_fields: dict | Non
         if e.func.member in ('lower', 'upper') and len(e.args) == 0:
             return 'char *'
         if e.func.member == 'join' and len(e.args) == 1:
+            # A bytes receiver joins to bytes, not text (mirrors
+            # resolve_shared._quick_type's row): answering char* here
+            # declared bytes-join locals/returns as strings.
+            _jrecv = _infer_simple_expr_ctype(e.func.obj, known, self_fields, async_api, closure_api, known_structs, dict_val_types, method_return_types, fn_return_types, self_struct_ctype=self_struct_ctype, module_global_types=module_global_types)
+            if TypeLattice.is_bytes(_jrecv):
+                return 'MojoBytes *'
             return 'char *'
         if e.func.member in ('split', 'rsplit', 'splitlines') and len(e.args) <= 1:
             return 'MojoList *'
@@ -1653,7 +1659,7 @@ def _c_to_cpp_scalar_type(ctype: str) -> str:
         return 'char *'
     return ctype
 
-def _yield_from_delegate_ctype(n: 'YieldFromExpr', generator_api: dict | None, field_elem_types: dict | None=None, local_elem_types: dict | None=None, generator_method_api: dict | None=None, self_struct_name: str | None=None, nested_generator_api: dict | None=None, outer_fn_name: str | None=None, known: dict | None=None, home_generator_api: dict | None=None, imported_symbols: dict | None=None, module_alias_names=None) -> str | None:
+def _yield_from_delegate_ctype(n: 'YieldFromExpr', generator_api: dict | None, field_elem_types: dict | None=None, local_elem_types: dict | None=None, generator_method_api: dict | None=None, self_struct_name: str | None=None, nested_generator_api: dict | None=None, outer_fn_name: str | None=None, known: dict | None=None, home_generator_api: dict | None=None, imported_symbols: dict | None=None, module_alias_names=None, known_structs: frozenset | None=None) -> str | None:
     """The C type a `yield from <expr>` site contributes to its enclosing
     generator's overall yield-value type, for _generator_yield_ctype's
     same-type-everywhere check — None if `<expr>` isn't a bare call to a
@@ -1682,7 +1688,8 @@ def _yield_from_delegate_ctype(n: 'YieldFromExpr', generator_api: dict | None, f
         _inner_ctype = _yield_from_delegate_ctype(_inner_yf, generator_api,
                                                   nested_generator_api=nested_generator_api,
                                                   outer_fn_name=outer_fn_name,
-                                                  known=known)
+                                                  known=known,
+                                                  known_structs=known_structs)
         return (_inner_ctype if _inner_ctype is not None
             and not TypeLattice.is_cstr(_inner_ctype) else 'int64_t')
     # `yield from cls.<generator>(...)` -- a @classmethod generator
@@ -1754,11 +1761,28 @@ def _yield_from_delegate_ctype(n: 'YieldFromExpr', generator_api: dict | None, f
             return et if (TypeLattice.is_cstr(et) or TypeLattice.is_double(et)) else 'int64_t'
     elif isinstance(call, MemberExpr) and isinstance(call.obj, IdentExpr) and (call.obj.name == 'self'):
         et = (field_elem_types or {}).get(call.member)
+        if et is None:
+            # Unknown field element kind (`yield from self.members` with
+            # no recorded append/annotation evidence): the elements are
+            # boxed words whatever they hold, so the delegate contributes
+            # the word type — the old 'char *' guess here disagreed with
+            # every struct-pointer yield site beside it and refused the
+            # whole generator (tarfile.__iter__ shape).
+            return 'int64_t'
         if et is not None:
+            # A struct-pointer element type (`TarFile.members`:
+            # `list[TarInfo]`) answers itself: collapsing it to the
+            # int64_t word made a following struct-pointer yield site
+            # disagree with the delegate and refused the whole
+            # generator (tarfile.__iter__ shape).
+            if _is_known_struct_ptr_ctype(et, known_structs):
+                return et
             return et if (TypeLattice.is_cstr(et) or TypeLattice.is_double(et)) else 'int64_t'
     elif isinstance(call, IdentExpr):
         et = (local_elem_types or {}).get(call.name)
         if et is not None:
+            if _is_known_struct_ptr_ctype(et, known_structs):
+                return et
             return et if (TypeLattice.is_cstr(et) or TypeLattice.is_double(et)) else 'int64_t'
         # `yield from <opaque word local>` — a local/param this unit holds as
         # a bare `int64_t` word: `items = iter(...)` passed into an escaped
@@ -2382,6 +2406,15 @@ def _generator_yield_ctype(fn: FunctionDef, known: dict | None=None, generator_a
             elif ctype != t:
                 if 'MojoList *' in (ctype, t) and 'char *' in (ctype, t):
                     return None
+                if (_is_known_struct_ptr_ctype(t, known_structs)
+                        and ctype == 'int64_t'):
+                    # A struct yield beside an unresolved word delegate
+                    # (`yield from self.members` + `yield tarinfo`): the
+                    # delegate's elements are boxed words at runtime, so
+                    # they join the tagged-word promise exactly like a
+                    # second struct type would.
+                    _struct_join = True
+                    continue
                 if (_is_known_struct_ptr_ctype(ctype, known_structs)
                         and _is_known_struct_ptr_ctype(t, known_structs)):
                     # Two DIFFERENT struct pointers (`yield Table(..)` beside
@@ -2441,7 +2474,8 @@ def _generator_yield_ctype(fn: FunctionDef, known: dict | None=None, generator_a
                                                known,
                                                home_generator_api,
                                                imported_symbols,
-                                               module_alias_names)
+                                               module_alias_names,
+                                               known_structs)
             if t is None:
                 return None
             if ctype is None:
@@ -2463,6 +2497,13 @@ def _generator_yield_ctype(fn: FunctionDef, known: dict | None=None, generator_a
                     _word_only = False
                 elif 'MojoList *' in (ctype, t) and 'char *' in (ctype, t):
                     return None
+                elif (_is_known_struct_ptr_ctype(ctype, known_structs)
+                        and TypeLattice.is_word(t)):
+                    # Mirror of the YieldExpr arm's promotion: an
+                    # unresolved-word delegate beside an established
+                    # struct-pointer promise joins the tagged word.
+                    ctype = 'int64_t'
+                    _struct_join = True
                 elif TypeLattice.is_cstr(ctype) or TypeLattice.is_cstr(t):
                     # Widen to the common `char *` representation ONLY when
                     # both sides are pointer-shaped — which is all the

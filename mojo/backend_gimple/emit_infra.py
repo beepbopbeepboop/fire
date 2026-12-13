@@ -5318,8 +5318,11 @@ def _local_bindings_table(gen) -> dict:
     stage2/mojo ran for 26 minutes where the reference compiler takes 6 seconds. The entries per name,
     and their order, are exactly what the per-name walk produced."""
     table: dict = {}
+    _has_ternary = False
     for stmt in (gen._cur_func_body or []):
         for n in _iter_ast(stmt):
+            if isinstance(n, gimple_ctypes.TernaryExpr):
+                _has_ternary = True
             if isinstance(n, gimple_ctypes.AssignStmt):
                 if isinstance(n.target, gimple_ctypes.IdentExpr):
                     _lb_add(table, n.target.name, n.value)
@@ -5350,7 +5353,27 @@ def _local_bindings_table(gen) -> dict:
                 _nm = getattr(n, 'name', None)
                 if _nm is not None:
                     _lb_add(table, _nm, None)
+    # Recorded beside the table (this walk already visits every node): whether
+    # THIS body binds any name from a ternary at all, which is one of
+    # `tagged_mixed_name`'s tagged sources and so gates its cheap exit.
+    # Keyed by the body's own id, like the table cache, so a body swap that
+    # bypasses `_reset_func` cannot serve another function's flag.
+    gen._lb_ternary_flag = (id(gen._cur_func_body), _has_ternary)
     return table
+
+
+def _func_has_ternary(gen) -> bool:
+    """Whether the current function body contains a `TernaryExpr` anywhere,
+    from the bindings-table walk's own record (building the table once via
+    `_local_bindings` when the record is stale or absent — the same cached
+    walk every other binding query pays)."""
+    _flag = getattr(gen, '_lb_ternary_flag', None)
+    if _flag is not None and _flag[0] == id(gen._cur_func_body):
+        return bool(_flag[1])
+    _local_bindings(gen, '')
+    _flag = getattr(gen, '_lb_ternary_flag', None)
+    return bool(_flag is not None and _flag[0] == id(gen._cur_func_body)
+                and _flag[1])
 
 
 def _local_bindings(gen, name) -> list:
@@ -5566,11 +5589,61 @@ def is_non_int_c_type(ctype) -> bool:
         ctype in gimple_ctypes._SCALAR_FLOAT_TYPES or gimple_ctypes.TypeLattice.ends_in_star(ctype))
 
 
+def _ternary_arms_need_word(gen, tnode, enode, res_type) -> bool:
+    """Do the two arms of `a if c else b` belong to different VALUE KINDS, so
+    the C type `join` picked would silently reinterpret one of them?
+
+    Measured: `get_count(2) if get_count(2) is not None else "never"`
+    (params/33) joins an `int64_t` arm with a `char *` arm, and the joined
+    type is `char *` — so the integer 0 became a NULL pointer and `print`
+    rendered it `None` where CPython prints `0`. The correct representation is
+    the tagged word: a str/bytes/container arm is boxed by its kind, an
+    integer stays the bare word, and every consumer (print, str, `==`,
+    truthiness) already resolves that word by the kind it carries.
+
+    Deliberately narrow: only a NUMERIC arm beside a TEXT arm (or vice
+    versa) is re-represented. Two pointers of any kind, two numbers, or a
+    container beside anything keep the join's answer, because those are the
+    shapes where the joined C type is already the value's real type —
+    re-representing a container would hand a `for` loop a word where it needs
+    the container itself.
+
+    ONE predicate, two readers, by construction: `_lower_TernaryExpr`
+    (emit_exprs) marks the result bind-tagged exactly when this answers True
+    (or a `None` arm joins to a word), and `tagged_mixed_name` below counts
+    the same shape as a tagged binding of the target name. They cannot drift
+    apart, which is what left Lib/multiprocessing/shared_memory.py's
+    `encoded_value` ternary refused against its `MojoBytes *` declaration."""
+    def _fam(t):
+        t = _as_str(t)
+        if (gimple_ctypes.TypeLattice.is_cstr(t)
+                or gimple_ctypes.TypeLattice.is_bytes(t)):
+            return 'text'
+        if (gimple_ctypes.TypeLattice.is_list(t)
+                or gimple_ctypes.TypeLattice.is_dict(t)
+                or gimple_ctypes.TypeLattice.is_set(t)):
+            return 'container'
+        if (gimple_ctypes.TypeLattice.is_int_word_or_bool(t)
+                or gimple_ctypes.TypeLattice.is_c_int(t)
+                or gimple_ctypes.TypeLattice.is_double(t)):
+            return 'num'
+        return None
+
+    _tf = _fam(gen._quick_type(tnode))
+    _ef = _fam(gen._quick_type(enode))
+    if _tf is None or _ef is None or _tf == _ef:
+        return False
+    return 'num' in (_tf, _ef) and 'text' in (_tf, _ef)
+
+
 def tagged_mixed_name(gen, name) -> bool:
     """True iff `name` is bound to a tagged word somewhere in THIS function
     (a copy of a tagged for-loop target, a copy of a tagged `next()` name,
-    `next(g)` over a tagged generator, or a call to a mixed-return function
-    whose result is the tagged word) AND also to plain values elsewhere, so
+    `next(g)` over a tagged generator, a call to a mixed-return function
+    whose result is the tagged word, a copy / `iter(x)` of an unannotated
+    `= None`-default parameter whose reads `_reset_func` seeds bind-tagged,
+    or a ternary `_lower_TernaryExpr` marks bind-tagged)
+    AND also to plain values elsewhere, so
     `tagged_next_bind_name` answers False for it.
 
     Such a name is a box-holding local whose every store must be a box: a
@@ -5587,15 +5660,32 @@ def tagged_mixed_name(gen, name) -> bool:
     ("also to a tagged generator word here") and the module fell back to a
     stub -- and every consumer of the module then bound against the stub.
     `tagged_next_bind_name` already counts such a call as a tagged binding
-    (its `_ret_may_hold_mixed` arm); this rule is its mixed twin."""
+    (its `_ret_may_hold_mixed` arm); this rule is its mixed twin.
+
+    The parameter shape is Lib/http/client.py's `_send_output` (`chunks`
+    bound to a generator-method call, to `iter(message_body)` and to
+    `(message_body,)`): `message_body=None` is one of this function's
+    `_cur_default_none_params`, so `_reset_func` seeds its read temp
+    bind-tagged and `iter()`'s identity lowering (`_lc_iter` returns the
+    argument's own temp) carries that fact to the store, which met the
+    container-vs-tagged refusal against the `MojoList *` the tuple binding
+    declared. A bare copy of such a parameter is the same store shape."""
     # Cheap exit first: this runs for every int64 simple-name bind, and the
     # body walk below is linear in the function. A module with no tagged
-    # generator (no `mixed_slots` API) and no mixed-return callee
-    # (`_ret_may_hold_mixed`) has no tagged word to mix in.
+    # generator (no `mixed_slots` API), no mixed-return callee
+    # (`_ret_may_hold_mixed`), no `= None`-default parameter seeded
+    # bind-tagged (`_cur_default_none_params`) and no ternary in this body
+    # (`_func_has_ternary`, from the bindings-table walk's own record) has no
+    # tagged word to mix in.
     if not getattr(gen, '_ret_may_hold_mixed', None) \
+            and not getattr(gen, '_cur_default_none_params', None) \
             and not any((api or {}).get('mixed_slots')
-                        for api in (getattr(gen, '_generator_api', None) or {}).values()):
+                        for api in (getattr(gen, '_generator_api', None) or {}).values()) \
+            and not _func_has_ternary(gen):
         return False
+    _dn_params = set()
+    for _dp in (getattr(gen, '_cur_default_none_params', None) or ()):
+        _dn_params.add(_as_str(_dp))
     params = cur_func_param_set(gen)
     if name in params:
         return False
@@ -5606,9 +5696,51 @@ def tagged_mixed_name(gen, name) -> bool:
     for v in values:
         if isinstance(v, gimple_ctypes.IdentExpr):
             if (v.name != name and
-                    (tagged_for_target_name(gen, v.name)
+                    (_as_str(v.name) in _dn_params
+                     or tagged_for_target_name(gen, v.name)
                      or tagged_next_bind_name(gen, v.name))):
+                # A copy of an unannotated `= None`-default parameter: its
+                # read temp is seeded bind-tagged by `_reset_func`, so the
+                # copy store is a tagged bind exactly as a copy of a tagged
+                # loop target is.
                 tagged = True
+        elif (isinstance(v, gimple_ctypes.CallExpr)
+              and isinstance(v.func, gimple_ctypes.IdentExpr)
+              and _as_str(v.func.name) == 'iter' and len(v.args) == 1
+              and 'iter' not in (getattr(gen, 'func_return_types', None) or {})
+              and isinstance(v.args[0], gimple_ctypes.IdentExpr)
+              and (_as_str(v.args[0].name) in _dn_params
+                   or tagged_for_target_name(gen, v.args[0].name)
+                   or tagged_next_bind_name(gen, v.args[0].name))):
+            # `iter(x)` is the identity on its argument (`_lc_iter`), so the
+            # result temp carries the argument's bind facts: a bind-tagged
+            # parameter (or a purely tagged name) read through `iter()` is
+            # still a tagged binding of THIS name.
+            tagged = True
+        elif isinstance(v, gimple_ctypes.TernaryExpr):
+            # A ternary whose result `_lower_TernaryExpr` marks bind-tagged:
+            # the arms need the word (`_ternary_arms_need_word`, the ONE
+            # predicate both sides ask — emit_exprs' lowering and this scan
+            # cannot drift apart), or a `None` arm joined to a word type.
+            # Lib/multiprocessing/shared_memory.py's `encoded_value`
+            # (`value.encode(_encoding) if isinstance(value, str) else
+            # value` beside a `MojoBytes *` declaration) is the measured
+            # shape. `_quick_type` here is the same estimate the lowering
+            # made; if it cannot answer, this scan answers False and the
+            # lowering surfaces its own error when it reaches the expression.
+            try:
+                _joined = gimple_ctypes.TypeLattice.join(
+                    gen._quick_type(v.then_val), gen._quick_type(v.else_val))
+                _is_none = getattr(gen, '_is_none_literal', None)
+                _none_arm = (_is_none is not None
+                             and (_is_none(v.then_val) or _is_none(v.else_val)))
+                if ((_none_arm
+                        and gimple_ctypes.TypeLattice.is_word(_joined))
+                        or _ternary_arms_need_word(gen, v.then_val, v.else_val,
+                                                   _joined)):
+                    tagged = True
+            except Exception:
+                pass
         elif (isinstance(v, gimple_ctypes.CallExpr)
               and isinstance(v.func, gimple_ctypes.IdentExpr)
               and v.func.name == 'next' and v.args

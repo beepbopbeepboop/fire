@@ -4773,9 +4773,17 @@ def _infer_return_type_with_locals(gen, body: list, func_def=None) -> str:
             if len(_fp) > 1 and _ann_absent(_fp[1]) and not _as_str(_fp[0]).startswith('*'):
                 _up.add(_as_str(_fp[0]))
     gen._cur_untyped_params = _up
+    # Same window: `_cur_func_body` is what the estimator's own-body scans
+    # (the mixed-container slice check in resolve_shared._quick_type)
+    # ask about THIS function; without it they scan whichever body was
+    # being emitted when the question came up (or none) and answer for
+    # the wrong function (tarfile _Stream__read slice typing).
+    _saved_cfb = getattr(gen, '_cur_func_body', None)
+    gen._cur_func_body = body
     try:
         return _infer_return_type_core(gen, body)
     finally:
+        gen._cur_func_body = _saved_cfb
         gen._cur_untyped_params = _saved_up
         gen.var_types = _saved
         gen._scan_scratch_top = _scratch_mark_ml

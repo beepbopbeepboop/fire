@@ -16905,6 +16905,20 @@ def _gmp_collect_free_params(self, _free_params: dict, all_functions: list) -> N
                 if _pe_k in _pe_nested:
                     _pe_ne = _as_str(_pe_nested[_pe_k])
                 _pe_d[_as_str(_pe_k)] = (_as_str(_pe_body[_pe_k]), _pe_ne)
+        if getattr(_fp_s, '_mojo_coro_body', False):
+            # A LOCAL list literal of the body (`lst = ['a', 'b']` captured
+            # by a nested def) has no parameter record: its element type
+            # lives only in this body's own emission-time scan, which the
+            # lifted nested function cannot see. Fold the same scan's
+            # locals into the same table under the body's name, so the
+            # nested dispatch's `_env.<name>` receiver finds the proven
+            # element type where it looks for a parameter's.
+            _pe_d = self._param_elem_types.setdefault(_as_str(_fp_s.name), {})
+            _loc_elem = self._scan_container_elems(_fp_s.body)[0]
+            for _lk in _loc_elem:
+                _lks = _as_str(_lk)
+                if _lks not in _pe_d:
+                    _pe_d[_lks] = (_as_str(_loc_elem[_lk]), None)
         # The container-KIND half of the same evidence, folded into the same
         # table a function's own call sites feed: `emit_funcs.gen_func` seeds
         # `_actual_types` from `_param_container_types`, which is what lets a
@@ -18302,7 +18316,8 @@ def _gmp_emit_imported_toplevel_decls(self, all_modules_to_declare: dict, our_mo
             parts.append(f'extern struct {struct_name} {global_var};')
 
 
-def _gmi_register_mutable_default_cells(gen, fd, toplevel_stmts: list) -> None:
+def _gmi_register_mutable_default_cells(gen, fd, toplevel_stmts: list,
+                                        _cell_tag=None) -> None:
     """Give a top-level `def`'s MUTABLE container defaults ONE shared cell,
     filled at the `def` statement.
 
@@ -18337,7 +18352,12 @@ def _gmi_register_mutable_default_cells(gen, fd, toplevel_stmts: list) -> None:
     _safe = _c_field_name(_mod)
     for _pn in _dflts:
         _dv = _dflts[_pn]
-        if isinstance(_dv, gimple_ctypes.ListExpr):
+        if isinstance(_dv, (gimple_ctypes.ListExpr, gimple_ctypes.TupleExpr)):
+            # A tuple display is the same MojoList* container, evaluated
+            # once at def time like every default: without a cell the
+            # padding read fell through to the typed zero and the callee
+            # received None for `def get(prefs=('a', 'ax'))` (measured
+            # 2026-12-13, free function and method alike).
             _ctype = 'MojoList *'
         elif isinstance(_dv, gimple_ctypes.DictExpr):
             _ctype = 'MojoDict *'
@@ -18348,7 +18368,7 @@ def _gmi_register_mutable_default_cells(gen, fd, toplevel_stmts: list) -> None:
         if id(_dv) in gen._dflt_cells:
             continue
         _cell = "_mojo_dflt_%s_%s" % (
-            _as_str(_safe_name(_as_str(fd.name))),
+            _as_str(_safe_name(_as_str(_cell_tag if _cell_tag is not None else fd.name))),
             _as_str(_safe_name(_as_str(_pn))))
         gen._global_var_types[_cell] = _ctype
         # The FIELD is the real pointer type, not the `int64_t` box
@@ -27653,6 +27673,20 @@ def gen_module_impl(self, stmts: list):
 
     for stmt in _flatten_resolved_conditionals(stmts):
         try:
+            if isinstance(stmt, StructDef):
+                # A METHOD's container defaults get their shared cells here
+                # too, initialised at the class statement's own position
+                # (def-time evaluation, as for a top-level def): without
+                # this an omitted method argument padded with the typed
+                # zero and the callee received None for
+                # `def get(self, prefs=['a', 'ax'])` (measured 2026-12-13).
+                # The cell tag carries the struct name so two classes'
+                # same-named methods cannot collide on one cell.
+                for _m in (stmt.methods or []):
+                    if isinstance(_m, FunctionDef):
+                        _gmi_register_mutable_default_cells(
+                            self, _m, toplevel_stmts,
+                            _as_str(stmt.name) + '_' + _as_str(_m.name))
             if isinstance(stmt, FunctionDef):
                 # A top-level `def`'s mutable default literals get their one
                 # shared cell here, initialised in the module body at this

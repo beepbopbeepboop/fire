@@ -2415,47 +2415,6 @@ def _lower_UnaryOp(gen, node) -> tuple[str, str]:
     return actual_ot, t
 
 
-def _ternary_arms_need_word(gen, tnode, enode, res_type) -> bool:
-    """Do the two arms of `a if c else b` belong to different VALUE KINDS, so
-    the C type `join` picked would silently reinterpret one of them?
-
-    Measured: `get_count(2) if get_count(2) is not None else "never"`
-    (params/33) joins an `int64_t` arm with a `char *` arm, and the joined
-    type is `char *` — so the integer 0 became a NULL pointer and `print`
-    rendered it `None` where CPython prints `0`. The correct representation is
-    the tagged word: a str/bytes/container arm is boxed by its kind, an
-    integer stays the bare word, and every consumer (print, str, `==`,
-    truthiness) already resolves that word by the kind it carries.
-
-    Deliberately narrow: only a NUMERIC arm beside a TEXT arm (or vice
-    versa) is re-represented. Two pointers of any kind, two numbers, or a
-    container beside anything keep the join's answer, because those are the
-    shapes where the joined C type is already the value's real type —
-    re-representing a container would hand a `for` loop a word where it needs
-    the container itself.
-    """
-    def _fam(t):
-        t = _as_str(t)
-        if (gimple_ctypes.TypeLattice.is_cstr(t)
-                or gimple_ctypes.TypeLattice.is_bytes(t)):
-            return 'text'
-        if (gimple_ctypes.TypeLattice.is_list(t)
-                or gimple_ctypes.TypeLattice.is_dict(t)
-                or gimple_ctypes.TypeLattice.is_set(t)):
-            return 'container'
-        if (gimple_ctypes.TypeLattice.is_int_word_or_bool(t)
-                or gimple_ctypes.TypeLattice.is_c_int(t)
-                or gimple_ctypes.TypeLattice.is_double(t)):
-            return 'num'
-        return None
-
-    _tf = _fam(gen._quick_type(tnode))
-    _ef = _fam(gen._quick_type(enode))
-    if _tf is None or _ef is None or _tf == _ef:
-        return False
-    return 'num' in (_tf, _ef) and 'text' in (_tf, _ef)
-
-
 def _lower_TernaryExpr(gen, node) -> tuple[str, str]:
     # Real branching, not a C `?:` built from two already-evaluated
     # operands: the previous lowering unconditionally emitted code for
@@ -2485,7 +2444,7 @@ def _lower_TernaryExpr(gen, node) -> tuple[str, str]:
     # The word IS the shared representation here: `box_word_value` below boxes
     # each arm by its own kind and every consumer resolves the result by the
     # kind it carries (see `_ternary_arms_need_word`).
-    _arm_word = _ternary_arms_need_word(gen, node.then_val, node.else_val, res_type)
+    _arm_word = ginf._ternary_arms_need_word(gen, node.then_val, node.else_val, res_type)
     # The scalar/str mix is the case this arm's word representation exists
     # for; the per-arm `box_word_value` below is what records each arm's kind,
     # and the RESULT is marked dynamic so print/str render it by the runtime
