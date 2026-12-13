@@ -3095,7 +3095,8 @@ class MojoFunction:
                         # but the missing raise here fires first.)
                         raise TypeError(
                             f"{self.name}() takes {_pos_i} positional argument"
-                            f"{'' if _pos_i == 1 else 's'} but {len(args)} were given")
+                            f"{'' if _pos_i == 1 else 's'} but {len(args)} "
+                            f"{'was' if len(args) == 1 else 'were'} given")
                     if _is_kwonly:
                         raise TypeError(
                             f"{self.name}() missing 1 required keyword-only "
@@ -3155,7 +3156,8 @@ class MojoFunction:
         if _pos_i < len(args) and not _var_pos_name:
             raise TypeError(
                 f"{self.name}() takes {_pos_i} positional argument"
-                f"{'' if _pos_i == 1 else 's'} but {len(args)} were given")
+                f"{'' if _pos_i == 1 else 's'} but {len(args)} "
+                f"{'was' if len(args) == 1 else 'were'} given")
         # Every keyword must bind exactly once. A keyword that names a
         # parameter a positional already filled is CPython's "multiple values"
         # error (it used to fall through into `**kw` or vanish); a keyword

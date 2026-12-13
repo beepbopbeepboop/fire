@@ -1077,7 +1077,7 @@ def is_python_bool_expr(gen, node) -> bool:
                 and is_python_bool_expr(gen, node.right))
     if isinstance(node, BoolLiteral):
         return True
-    if isinstance(node, IdentExpr) and node.name in getattr(gen, '_bool_valued', ()):
+    if isinstance(node, IdentExpr) and _name_set_has(getattr(gen, '_bool_valued', None), node.name):
         return True
     if isinstance(node, IdentExpr) and bool_param_in_scope(gen, _as_str(node.name)):
         return True
@@ -1116,16 +1116,16 @@ def is_python_bool_expr(gen, node) -> bool:
         # through; a module that shadows the name with its own `def bool`
         # keeps whatever that definition's return says.
         if (isinstance(node.func, IdentExpr)
-                and TypeLattice.is_cpp_bool(node.func.name)
+                and TypeLattice.is_cpp_bool(_as_str(node.func.name))
                 and not gen._locally_binds_name('bool')
                 and 'bool' not in getattr(gen, 'imported_symbols', ())):
             return True
         # The read of a boxed (nested-def captured) local: `__mojo_box_get_i64(n)`
         # holds the bool iff `n` was bound to one (`_record_bool_valued` looks
         # through the `__mojo_box_new_i64(...)` of the first binding).
-        if (isinstance(node.func, IdentExpr) and node.func.name == '__mojo_box_get_i64'
+        if (isinstance(node.func, IdentExpr) and _as_str(node.func.name) == '__mojo_box_get_i64'
                 and len(node.args) == 1 and isinstance(node.args[0], IdentExpr)
-                and node.args[0].name in getattr(gen, '_bool_valued', ())):
+                and _name_set_has(getattr(gen, '_bool_valued', None), node.args[0].name)):
             return True
         # A call to a plain function whose return type is `_Bool`
         # (`def is_pos(n): return n > 0`): its result is a bool VALUE, so

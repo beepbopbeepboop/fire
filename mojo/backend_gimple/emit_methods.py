@@ -11125,8 +11125,14 @@ def _lower_str_method(gen, ov: str, method: str, args: list, kwargs=None) -> tup
             _err_val = gen._intern_string('strict')
         else:
             _err_val = _err[1] if gimple_ctypes.TypeLattice.is_cstr(_err[0]) else gen._coerce_to_type(_err[0], 'char *', _err[1])
-        return 'MojoBytes *', gen._call_expr('MojoBytes *', 'mojo_bytes_from_str',
-                                             [('char *', cstr_ov), ('char *', _enc_val), ('char *', _err_val)])
+        _enc_b = gen._call_expr('MojoBytes *', 'mojo_bytes_from_str',
+                                [('char *', cstr_ov), ('char *', _enc_val), ('char *', _err_val)])
+        # `mojo_bytes_from_str` always allocates: note the result fresh so a
+        # read-once consumer (`len(s.encode())`) releases it behind its read,
+        # the same credit `_lc_bytes_ctor` gives `bytes(s)`. A name or return
+        # claims it through the usual bind path.
+        ginf.note_fresh_result(gen, _enc_b)
+        return 'MojoBytes *', _enc_b
     if method in ('decode', 'readlink'):
         return gen._stub_result('char *', cstr_ov, f'TODO: {method}')
     # Unknown method on char* — stub

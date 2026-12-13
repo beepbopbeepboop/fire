@@ -1,0 +1,264 @@
+"""Regression test: a callee returning a fresh-bytes expression is credited
+fresh by `ownership_destruct.analyze_returns_fresh`, so read-once consumers
+of its result (`len(mk(...))`) release the result temp.
+
+Before this credit, `def mk(s: str) -> bytes: return s.encode()` (and every
+`bytes(...)`/`bytearray(...)`/`b"..."` return shape) was NOT credited: the
+analysis accepted only container displays, fresh-string expressions and
+display-assigned locals, so `len(mk(s))` leaked the MojoBytes temp on every
+call -- measured with `compile_to_gimple` probes (no free emitted) for all
+eight shapes below. The per-site credits of the previous round (`encode`/
+`bytes()` results noted fresh where they are written) do not cross a
+function boundary; this credit is at the analysis locus they substitute for.
+
+The credit is `_is_fresh_bytes_expr` in `ownership_destruct.py`, used at
+`analyze_returns_fresh`'s two sites (a direct return, and the all-display
+fact for a single-assignment local). Its bounds are load-bearing and pinned
+below as negatives:
+
+  - `encode()` is credited only on a provably-string receiver (a
+    `str`/`char *`-annotated parameter, a string literal, a slice/`+` of
+    those). On a bytes receiver the lowering returns the receiver itself,
+    and on a user struct it is the struct's own method, which may return
+    stored storage -- a caller's free of either would be a use-after-free.
+  - `bytes()`/`bytearray()` are credited only when the module defines no
+    function of that name (`funcs`), where the call may be the user's.
+  - a bytes literal is credited because its one lowering allocates
+    `mojo_bytes_new_lit` per evaluation (a plain string literal is pooled
+    and is never credited).
+
+Built on `gimple_codegen.compile_to_gimple(src)` (no build, no link) for the
+shape assertions, and on `test_gimple.program_stdout_linked` for the runtime
+check that credited results are read correctly across a loop and that the
+declined (aliasing) shapes still answer.
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from test_scalar_conv_frees_fresh_operand import (
+    _arg_temp,
+    _assert_freed_once_after_read,
+    _compile,
+    _free_indices,
+    _lines,
+)
+
+
+def _len_result_temp(src):
+    lines = _lines(_compile(src))
+    return lines, _arg_temp(lines, "mojo_bytes_len")
+
+
+def _assert_credited(src):
+    lines, tmp = _len_result_temp(src)
+    _assert_freed_once_after_read(lines, tmp, fn="mojo_bytes_free")
+
+
+def _assert_not_credited(src):
+    lines, tmp = _len_result_temp(src)
+    assert _free_indices(lines, tmp, fn="mojo_bytes_free") == [], "\n".join(lines)
+
+
+# --- credited shapes -----------------------------------------------------------
+
+def test_return_encode_of_str_param_is_credited():
+    _assert_credited(
+        'def mk(s: str) -> bytes:\n'
+        '    return s.encode()\n'
+        '\n'
+        'def f(s: str) -> int:\n'
+        '    return len(mk(s))\n')
+
+
+def test_return_encode_of_slice_of_str_param_is_credited():
+    _assert_credited(
+        'def mk(s: str) -> bytes:\n'
+        '    return s[1:4].encode()\n'
+        '\n'
+        'def f(s: str) -> int:\n'
+        '    return len(mk(s))\n')
+
+
+def test_return_encode_of_literal_is_credited():
+    _assert_credited(
+        'def mk() -> bytes:\n'
+        '    return "abc".encode()\n'
+        '\n'
+        'def f() -> int:\n'
+        '    return len(mk())\n')
+
+
+def test_local_encode_then_return_is_credited():
+    _assert_credited(
+        'def mk(s: str) -> bytes:\n'
+        '    b = s.encode()\n'
+        '    return b\n'
+        '\n'
+        'def f(s: str) -> int:\n'
+        '    return len(mk(s))\n')
+
+
+def test_return_bytes_ctor_of_str_is_credited():
+    _assert_credited(
+        'def mk(s: str) -> bytes:\n'
+        '    return bytes(s, "utf-8")\n'
+        '\n'
+        'def f(s: str) -> int:\n'
+        '    return len(mk(s))\n')
+
+
+def test_return_bytes_copy_is_credited():
+    _assert_credited(
+        'def mk(b: bytes) -> bytes:\n'
+        '    return bytes(b)\n'
+        '\n'
+        'def f(b: bytes) -> int:\n'
+        '    return len(mk(b))\n')
+
+
+def test_return_bytes_from_list_is_credited():
+    _assert_credited(
+        'def mk() -> bytes:\n'
+        '    return bytes([1, 2, 3])\n'
+        '\n'
+        'def f() -> int:\n'
+        '    return len(mk())\n')
+
+
+def test_return_bytes_zeros_is_credited():
+    _assert_credited(
+        'def mk() -> bytes:\n'
+        '    return bytes(3)\n'
+        '\n'
+        'def f() -> int:\n'
+        '    return len(mk())\n')
+
+
+def test_return_bytes_empty_is_credited():
+    _assert_credited(
+        'def mk() -> bytes:\n'
+        '    return bytes()\n'
+        '\n'
+        'def f() -> int:\n'
+        '    return len(mk())\n')
+
+
+def test_return_bytearray_ctor_is_credited():
+    _assert_credited(
+        'def mk(s: str) -> bytes:\n'
+        '    return bytearray(s, "utf-8")\n'
+        '\n'
+        'def f(s: str) -> int:\n'
+        '    return len(mk(s))\n')
+
+
+def test_return_bytes_literal_is_credited():
+    _assert_credited(
+        'def mk() -> bytes:\n'
+        '    return b"ab"\n'
+        '\n'
+        'def f() -> int:\n'
+        '    return len(mk())\n')
+
+
+# --- declined shapes (aliasing receivers / shadowed builtin) -------------------
+
+def test_return_encode_of_bytes_param_is_not_credited():
+    # The lowering returns the receiver itself (`return b;` measured), so
+    # crediting `mk` would let `len(mk(b))` free the caller's `b`.
+    _assert_not_credited(
+        'def mk(b: bytes) -> bytes:\n'
+        '    return b.encode()\n'
+        '\n'
+        'def f(b: bytes) -> int:\n'
+        '    return len(mk(b))\n')
+
+
+def test_return_struct_encode_returning_field_is_not_credited():
+    # `c.encode()` is the struct's own method returning stored storage.
+    _assert_not_credited(
+        'class C:\n'
+        '    def __init__(self, v: bytes):\n'
+        '        self.v = v\n'
+        '    def encode(self) -> bytes:\n'
+        '        return self.v\n'
+        '\n'
+        'def mk(c: C) -> bytes:\n'
+        '    return c.encode()\n'
+        '\n'
+        'def f(c: C) -> int:\n'
+        '    return len(mk(c))\n')
+
+
+def test_return_encode_of_member_is_not_credited():
+    # A member receiver's type is not proved by the annotation bound.
+    _assert_not_credited(
+        'class C:\n'
+        '    def __init__(self, v: str):\n'
+        '        self.v = v\n'
+        '\n'
+        'def mk(c: C) -> bytes:\n'
+        '    return c.v.encode()\n'
+        '\n'
+        'def f(c: C) -> int:\n'
+        '    return len(mk(c))\n')
+
+
+def test_return_encode_of_local_alias_is_not_credited():
+    # `t = s` aliases the parameter; locals are not tracked as provably-str.
+    _assert_not_credited(
+        'def mk(s: str) -> bytes:\n'
+        '    t = s\n'
+        '    return t.encode()\n'
+        '\n'
+        'def f(s: str) -> int:\n'
+        '    return len(mk(s))\n')
+
+
+def test_shadowed_bytes_definition_is_not_credited():
+    # The module defines its own `bytes`: the call inside `mk` may be it.
+    _assert_not_credited(
+        'def bytes(x: str) -> bytes:\n'
+        '    return b"z"\n'
+        '\n'
+        'def mk(s: str) -> bytes:\n'
+        '    return bytes(s)\n'
+        '\n'
+        'def f(s: str) -> int:\n'
+        '    return len(mk(s))\n')
+
+
+def test_runtime_credited_and_declined_shapes_answer():
+    # Credited: len(mk(s)) releases the encode result each pass. Declined:
+    # the struct's encode returns its stored field, which must survive
+    # every call (a wrongful free would release the field's storage).
+    from test_gimple import program_stdout_linked
+    src = ('class C:\n'
+           '    def __init__(self, v: bytes):\n'
+           '        self.v = v\n'
+           '    def encode(self) -> bytes:\n'
+           '        return self.v\n'
+           '\n'
+           'def mk(s: str) -> bytes:\n'
+           '    return s.encode()\n'
+           '\n'
+           'def main():\n'
+           '    total = 0\n'
+           '    for i in range(1000):\n'
+           '        total = total + len(mk("abcd"))\n'
+           '    c = C(b"hello")\n'
+           '    for i in range(1000):\n'
+           '        total = total + len(c.encode())\n'
+           '    print(total)\n')
+    stdout, _c_src, error = program_stdout_linked(src)
+    assert not error, error
+    assert stdout.strip() == str(1000 * 4 + 1000 * 5), stdout
+
+
+if __name__ == "__main__":
+    for _name, _fn in list(globals().items()):
+        if _name.startswith("test_") and callable(_fn):
+            _fn()
+    print("PASS")

@@ -28,7 +28,7 @@ from fire_compiler import (
     GlobalStmt, NonlocalStmt, DelStmt, MatchStmt,
     StructDef, TraitDef,
     YieldExpr, YieldFromExpr, AwaitExpr,
-    _as_str, _pair_key,
+    _as_str, _as_set, _pair_key,
 )
 import regex_compile
 import ownership_destruct
@@ -535,14 +535,26 @@ def _record_bool_valued(gen, name: str, value) -> None:
         # `__mojo_box_new_i64(<init>)`, so look through the box to the value.
         if (isinstance(value, gimple_ctypes.CallExpr)
                 and isinstance(value.func, gimple_ctypes.IdentExpr)
-                and value.func.name == '__mojo_box_new_i64' and len(value.args) == 1):
+                and _as_str(value.func.name) == '__mojo_box_new_i64' and len(value.args) == 1):
             value = value.args[0]
+        # Keyed by the name's TEXT through the same `_as_str` view the lookup
+        # side (`is_python_bool_expr`, via `_name_set_has`) reads with: the
+        # record side's target read and the lookup side's `IdentExpr.name`
+        # read can hand back different erased handles for one name, and only
+        # the text view makes the two sides agree on one key. The set itself
+        # is mutated through the `_as_set` view, the same view the lookup's
+        # membership test goes through (a bare `.add`/`.discard` on an erased
+        # set handle does not dispatch as a set method on the compiled path,
+        # and a bare `in` over it lowers as a list membership over the set
+        # header -- the defect `_name_set_has` was written for).
+        key = _as_str(name)
+        bool_names = _as_set(gen._bool_valued)
         if isinstance(value, gimple_ctypes.BoolLiteral):
-            gen._bool_valued.add(name)
+            bool_names.add(key)
         elif gimple_ctypes.TypeLattice.is_bool(gen._quick_type(value)):
-            gen._bool_valued.add(name)
+            bool_names.add(key)
         else:
-            gen._bool_valued.discard(name)
+            bool_names.discard(key)
     except Exception:
         # _quick_type is best-effort by contract; a node it cannot type
         # simply leaves the name unmarked (the old behaviour).
