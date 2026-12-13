@@ -15093,9 +15093,69 @@ def _spread_missing_message(fname_raw, names) -> str:
     return _msg
 
 
+def _decline_spread_dict_pair(gen, arg_pairs: list, dstar_idx: list):
+    """The `**` keyword-source pair for a call the by-name binder DECLINED.
+
+    `dstar_idx` indexes the `**` operands among `arg_pairs` (the already
+    lowered source-argument pairs, in source order). Returns one
+    `('MojoDict *', value)` pair: a single dict-typed operand passes through
+    unchanged; several operands are merged left to right (`mojo_dict_copy` +
+    `mojo_dict_union_spread`, the binder's own merge, so no caller dict is
+    mutated and a key repeated across spreads raises CPython's TypeError);
+    a statically non-mapping operand raises CPython's "Value after ** must
+    be a mapping, not X" at run time; a word-typed operand (the common
+    dict VARIABLE -- `kwargs = {...}` lowers to a word, not a `MojoDict *`)
+    keeps the binder's runtime `mojo_is_registered_dict` test and is then
+    cast. Before this helper the decline path gated on `is_dict(_kwp[0])`
+    and DECLINED the dict-variable shape outright, handing the args list
+    and the dict itself to the callee's first slots as positional arguments
+    (`add3(*args, **kwargs)` printed a heap pointer, funcs/28 family)."""
+    _dvar = None
+    # `_have_dvar`, not `_dvar is None`: see the binder's identical flag --
+    # a None-literal-initialized local tested with `is None` is the shape
+    # that read wrong for `_kwp` in this decline path (fca35dff2).
+    _have_dvar = False
+    for _si in range(len(dstar_idx)):
+        _spr_t, _spr_v = arg_pairs[dstar_idx[_si]]
+        _v = _spr_v
+        if not gimple_ctypes.TypeLattice.is_dict(_spr_t):
+            _spr_t_s = _as_str(_spr_t)
+            if (gimple_ctypes.TypeLattice.is_list(_spr_t_s)
+                    or gimple_ctypes.TypeLattice.is_set(_spr_t_s)
+                    or gimple_ctypes.TypeLattice.is_bytes(_spr_t_s)
+                    or gimple_ctypes.TypeLattice.is_cstr(_spr_t_s)):
+                _emit_binding_type_error(
+                    gen, 'Value after ** must be a mapping, not %s'
+                    % _spread_operand_type_name(_spr_t_s))
+                _v = gen._cast('MojoDict *', _v)
+            else:
+                _isd = gen._call_expr(
+                    'int', 'mojo_is_registered_dict',
+                    [('int64_t', gen._cast('int64_t', _v))])
+                _bb_isd = gen._new_bb()
+                _bb_nisd = gen._new_bb()
+                gen._cond_goto(f"{_isd} != 0", f"{_bb_isd}", f"{_bb_nisd}")
+                gen._emit_label(_bb_nisd)
+                _emit_binding_type_error(
+                    gen, 'Value after ** must be a mapping')
+                gen._emit_label(_bb_isd)
+                _v = gen._cast('MojoDict *', _v)
+        if not _have_dvar:
+            if len(dstar_idx) == 1:
+                _dvar = _v
+            else:
+                _dvar = gen._rt_call('MojoDict *', 'mojo_dict_copy', [f"{_v}"])
+            _have_dvar = True
+        else:
+            _dvar = gen._rt_call('MojoDict *', 'mojo_dict_union_spread',
+                                 [f"{_dvar}", f"{_v}"])
+    return ('MojoDict *', _dvar)
+
+
 def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fname, fname_raw,
                                           arg_pairs: list, expected_params: list, arg_kinds: list,
-                                          hint_names: list = None, hint_star: int = -2):
+                                          hint_names: list = None, hint_star: int = -2,
+                                          binder_bound=False):
     """`f(*iterable)` against a callee with KNOWN, FIXED positional params
     (no `*args`/`**kwargs` of its own — those forwarding shapes are
     deliberately excluded below): real Python unpacks the iterable's
@@ -15134,6 +15194,14 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
     Narrow shape on purpose: at least one '*'-spread, no '**'-spread, no
     literal keyword args, and only concrete fixed C param types. Returns
     arg_pairs unchanged for every other shape.
+
+    `binder_bound` says `arg_pairs` are the by-name binder's OUTPUT, not
+    lowered source arguments: `_source_arg_kinds` can align them 1:1 with
+    `node.args` by coincidence (a one-parameter `f(**d)`, or
+    `add3(0, *[0], **{"c": 0})`), and re-reading a PARAMETER's bound pair as
+    the spread operand would misbind or spuriously raise. Decline-path
+    pairs (the binder returned None) carry this function's own source
+    operands, read through `_decline_spread_dict_pair`.
 
     Shared by `_lower_named_call` (value-consuming call sites) and
     _gen_stmt_ExprStmt's statement-level twin (bare, value-discarding
@@ -15196,7 +15264,14 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
     _bound_x = _bind_star_callee_spread(gen, node, fname, fname_raw, arg_pairs, expected_params, arg_kinds)
     if _bound_x is not None:
         return _bound_x
-    if not _has_star:
+    if not _has_star and binder_bound:
+        # A binder-bound `**`-only call is already bound by name; its pairs
+        # are parameters, not source operands (see `binder_bound` above).
+        # A DECLINED `**`-only call (a `double` parameter is the binder's
+        # remaining pure-`**` decline with known names) still needs the
+        # by-name fill below: it used to fall through with the dict itself
+        # as positional argument 0 (`f(**{"a": 1.5, "b": 2})` against
+        # `def f(a: float, b: int)` bound `a` to the dict pointer's bits).
         return arg_pairs
     # Pack every argument in source order into one list. A spread contributes
     # its elements, whose own kinds `mojo_args_extend_word` preserves by
@@ -15207,18 +15282,21 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
     # reads below are type-directed (`mojo_list_get_str` / `_get_double` /
     # `_get_int`), which do not need the row.
     _lst_v = gen._rt_call('MojoList *', 'mojo_list_new', [])
-    # The `**` spread (if any) is the KEYWORD source, not a positional: its
-    # pair is set aside and read by parameter name below.
-    _dstar_at = -1
+    # Every `**` spread is the KEYWORD source, not a positional: its pair is
+    # set aside and read by parameter name below. ALL of them, in source
+    # order -- the old single `_dstar_at` kept only the LAST spread aside
+    # and packed any earlier one as a positional element (its pointer bits
+    # into slot 0).
     _kwp = None
     # `_has_kwp` is the presence flag: an untyped `None` is the word 0, so
     # `_kwp is not None` is unreliable in the compiled compiler (it read true
     # for a call with no `**` spread and subscripted the absent pair, funcs/28
     # `add3(*args)` -> "object is not subscriptable").
     _has_kwp = False
+    _dstar_idx: list = []
     for _ai in range(len(arg_kinds)):
         if arg_kinds[_ai] == 'dstar':
-            _dstar_at = _ai
+            _dstar_idx.append(_ai)
             _kwp = arg_pairs[_ai]
             _has_kwp = True
     _kwnames = None
@@ -15228,10 +15306,18 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
             # A method callee has no free-function layout row; the caller
             # (emit_methods) supplies the aligned names it already resolved.
             _kwnames = hint_names
-        if not _kwnames or not gimple_ctypes.TypeLattice.is_dict(_as_str(_kwp[0])):
+        if not _kwnames:
             return arg_pairs
+        if binder_bound:
+            # The pairs are the binder's per-parameter output (see
+            # `binder_bound` above): keep the historical gate that leaves
+            # them untouched unless the aligned pair is itself dict-typed.
+            if not gimple_ctypes.TypeLattice.is_dict(_as_str(_kwp[0])):
+                return arg_pairs
+        else:
+            _kwp = _decline_spread_dict_pair(gen, arg_pairs, _dstar_idx)
     for _ai in range(len(arg_kinds)):
-        if _ai == _dstar_at:
+        if arg_kinds[_ai] == 'dstar':
             continue
         _at = _as_str(arg_pairs[_ai][0])
         _av = _as_str(arg_pairs[_ai][1])
@@ -18830,7 +18916,8 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     # `f(*iterable)` unpacking against a fixed-arity callee — shared with
     # _gen_stmt_ExprStmt's statement-level twin path (see that site).
     arg_pairs = gen._expand_sole_spread_into_fixed_slots(
-        node, fname, fname_raw, arg_pairs, expected_params, arg_kinds)
+        node, fname, fname_raw, arg_pairs, expected_params, arg_kinds,
+        binder_bound=(_spread_bound is not None))
 
     if (_spread_bound is None and len(expected_params) > 0
             and len(arg_pairs) < len(expected_params)):

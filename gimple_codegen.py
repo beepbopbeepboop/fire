@@ -664,6 +664,11 @@ _SELFHOST_SIGS = {
     # `int` gave "have '_Bool(char *, char *, int64_t, int64_t,
     # int64_t, int64_t)'" against the declaration's `int`. The return is
     # `_Bool`, not the int64_t this table used to claim.
+    # `gcc_extra_flags` is the 7th parameter (0380f37fa added it to
+    # fire.py's definition); with only 6 slots here the single-self-host
+    # build failed "conflicting types for 'jit_compile_and_execute'"
+    # (measured by the part9 lane; the row drifted when the definition
+    # grew). All five trailing parameters are defaulted, hence int64_t.
     'jit_compile_and_execute': (
         '_Bool', ['char *', 'char *', 'int64_t', 'int64_t', 'int64_t',
                   'int64_t', 'int64_t'], None),
@@ -5687,8 +5692,8 @@ class GimpleGen:
     def _pack_vararg_trailing_params(self, fname, fname_raw, arg_pairs, kwarg_dict: dict, call_has_spread: bool = False, call_node=None):
         return ggc._pack_vararg_trailing_params(self, fname, fname_raw, arg_pairs, kwarg_dict, call_has_spread, call_node=call_node)
 
-    def _expand_sole_spread_into_fixed_slots(self, node: CallExpr, fname, fname_raw, arg_pairs, expected_params, arg_kinds: list):
-        return ggc._expand_sole_spread_into_fixed_slots(self, node, fname, fname_raw, arg_pairs, expected_params, arg_kinds)
+    def _expand_sole_spread_into_fixed_slots(self, node: CallExpr, fname, fname_raw, arg_pairs, expected_params, arg_kinds: list, binder_bound=False):
+        return ggc._expand_sole_spread_into_fixed_slots(self, node, fname, fname_raw, arg_pairs, expected_params, arg_kinds, binder_bound=binder_bound)
 
     def _lower_named_call(self, fname_raw: str, node: CallExpr) -> tuple[str, str]:
         return ggc._lower_named_call(self, fname_raw, node)
