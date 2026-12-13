@@ -1,4 +1,4 @@
-SPLIT: FORMAL_PEP750_tstring_proof_model-part5 (fixed 2026-12-10, doc deleted), FORMAL_PEP750_tstring_proof_model-part6, FORMAL_PEP750_tstring_proof_model-part7
+SPLIT: FORMAL_PEP750_tstring_proof_model-part5 (fixed 2026-12-10, doc deleted), FORMAL_PEP750_tstring_proof_model-part6 (fixed 2026-12-10 in 2d9c36175, doc deleted), FORMAL_PEP750_tstring_proof_model-part7
 
 # FORMAL: PEP 750 t-strings — proof model lacks Template/Interpolation types
 
@@ -596,3 +596,40 @@ the next round does not re-derive them):
 - The ELF runtime container stays filed on its own at
   bugs/hard/FORMAL_elf_runtime_not_built.md, not as a part (container
   program), as the sixth round decided.
+
+### 2026-12-12: part 6 landed on master — x86_64 mirror verified, doc deleted
+
+- `-part6` (doc deleted): `formal/x86_64_codegen.py` carries the mirror of
+  the arm64 Template loader (`_template_field_parts` / `_is_template_base` /
+  `_template_field_kind` / `_emit_template_field` over the shared
+  `_TSTR_*` offsets and the shared refusal texts), landed in 2d9c36175,
+  which explicitly left the doc deletions out. So `t.strings[i]`,
+  `t.interpolations[i].value` and `.expression` build and evaluate on
+  x86_64 with the same answers as arm64: a name-bound base's literal index
+  is checked at run time against the struct's `count` word (strings
+  `index <= count`, interpolations `index < count`) and stops with the
+  shared out-of-range message and exit 1; a literal base past its own
+  parts is refused at compile time (`template_index_refusal`).
+- This round re-verified the landed mirror against part 6's Done-when
+  rather than re-landing code: the five answered rows
+  (`tstring_strings_index_builds_and_evaluates`,
+  `tstring_strings_last_chunk_builds_and_evaluates`,
+  `tstring_strings_index_on_literal_builds_and_evaluates`,
+  `tstring_strings_out_of_range_stops_before_printing`,
+  `tstring_interpolation_value_and_expression_build_and_evaluate`)
+  are in `both_arch_names` and pass with `-v` showing `arm64: exit=`
+  beside `x86_64: exit=` for each (130 PASS / 0 FAIL with the refusal
+  rows below in the same run, under `tools/memslot.py --gb 8`). The
+  out-of-range row's comment no longer calls it host-only.
+- The refusal half still pins on both backends through `run_case`:
+  `tstring_member_access_is_refused`,
+  `tstring_member_conversion_is_refused`,
+  `tstring_member_bare_strings_is_refused`,
+  `tstring_member_literal_index_past_count_is_refused` and
+  `tstring_literal_member_is_refused_as_a_template` all pass.
+  `tstring_member_format_spec_is_refused` no longer exists: part 7
+  replaced it with answered `.format_spec` rows on both architectures,
+  which ride the same loader part 6 mirrors. `.conversion` stays
+  refused on both, `print(t)` and the proof generator's member refusal
+  are unchanged, and `-part7`'s own docs remain open here to be closed
+  by their own rounds.

@@ -2,7 +2,7 @@
 
 **Branch:** `work/bug-formal-pep750-tstring-proof-model-pa-3` (task `bug-formal-pep750-tstring-proof-model-pa-3`; its tip is also saved as `refs/archive/work/bug-formal-pep750-tstring-proof-model-pa-3`, so dropping it loses nothing).
 **Age:** last commit 2026-12-10, first unlanded commit 2026-12-10; 4 commit(s) ahead of master, 49 behind it; task started 2026-12-10 12:36:52
-**Original work:** Fix the bug in bugs/FORMAL_PEP750_tstring_proof_model-part6.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or 
+**Original work:** Fix the bug in the x86_64 mirror of the arm64 Template field reads (PEP 750 part 6, fixed in 2d9c36175, doc deleted) at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or 
 **Original claims:** bug:FORMAL_PEP750_tstring_proof_model-part6
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
