@@ -191,11 +191,37 @@ typedef struct mojo_dyn_async_ops {
     void (*destroy)(void *handle);
     void (*set_continuation)(void *handle, void *continuation);
     mojo_dyn_bool_t (*take_exc)(void *handle, int64_t *type_id, char **msg, void **obj);
+    /* Result-slot kind of the producing unit ('i'/'b'/'p'/'d'/'v'),
+     * recorded at emission. Trailing so older aggregate initializers
+     * (which zero-fill it) keep meaning the historical 'i' default.
+     * Read by the await-through-value helper
+     * (`__mojo_async_run_dyn_value` below) to refuse result kinds an
+     * int64_t word cannot carry faithfully, loudly, instead of
+     * reinterpreting bits. */
+    char value_kind;
 } mojo_dyn_async_ops_t;
 
 void mojo_dyn_async_register(void *handle, const mojo_dyn_async_ops_t *ops);
 const mojo_dyn_async_ops_t *mojo_dyn_async_lookup(void *handle);
 void mojo_dyn_async_unregister(void *handle);
+
+/* Await-through-value for a STACK-SWITCH coroutine body: call the
+ * callable word through `mojo_dyn_call`, then drive whatever handle
+ * comes back to completion and return its result word. A stack-switch
+ * handle is driven with the native resume loop (wait-descriptors
+ * forwarded on `cvar` exactly as the generated drive loops do); a
+ * C++-coroutine handle is scheduled and the C++ scheduler drained
+ * synchronously. A result kind other than plain int (or void) is
+ * refused with a TypeError instead of reinterpreting its bits, as is
+ * a handle neither registry knows and an async generator awaited as a
+ * coroutine -- never a guessed drive. Declared here so generated
+ * stack-switch bodies can call it; the definition lives below the
+ * dyn-ops registry in fire_async_runtime.cpp. */
+/* Parameters are `void *` (cast to the list/dict pointers at the
+ * definition): this header is included beside fire_runtime.h, whose
+ * anonymous-struct typedefs admit no compatible forward declaration. */
+int64_t __mojo_async_run_dyn_value(int64_t cvar, int64_t fnword,
+                                   void *args, void *kw);
 
 /* --- AsyncRT_DeviceContext_enqueueHostFunction(Range) ---
  *

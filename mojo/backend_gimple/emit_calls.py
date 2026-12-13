@@ -4380,6 +4380,24 @@ def _lc_non_ident_callee(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # bracket-argument case it shares a node type with.
     if isinstance(node.func, (gimple_ctypes.CallExpr, gimple_ctypes.LambdaExpr)):
         _callee_t, _callee_v = gen.lower_expr(node.func)
+        # Chained instance call `factory()(...)` where the factory
+        # returns a callable STRUCT instance: the receiver temp is
+        # already lowered (single evaluation), so rewrite to the
+        # `.__call__(...)` spelling on that temp -- the ident-callee
+        # arm at `_lower_call`'s callable-struct branch handles the
+        # named-local spelling, but a CallExpr callee fell through to
+        # the literal-0 stub below (measured: `Deco()(work)` in a
+        # stack-switch body assigned word 0, so every later use of
+        # the result read a null callable).
+        _callee_sn = gimple_exprtypes._struct_name_of(_callee_t) \
+            if isinstance(_callee_t, str) and gimple_ctypes.TypeLattice.ends_in_star(_callee_t) else None
+        if _callee_sn is not None and _callee_sn in getattr(gen, '_callable_structs', ()):
+            _cm2 = gimple_ctypes.MemberExpr(
+                obj=gimple_ctypes.IdentExpr(name=_callee_v),
+                member='__call__', line=getattr(node, 'line', 0))
+            return gen._lower_method_call(gimple_ctypes.CallExpr(
+                func=_cm2, args=node.args,
+                kwargs=getattr(node, 'kwargs', []), line=getattr(node, 'line', 0)))
         if gimple_ctypes.TypeLattice.is_bound_method(_callee_t):
             # `factory()(...)` where the factory returns a capturing
             # closure: its return type rides on the CallExpr node, the

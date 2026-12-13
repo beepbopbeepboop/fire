@@ -69,6 +69,16 @@ typedef struct MojoGen {
     int       pending_exc;
     int       started_once; /* the body has been entered (its first frame bound to this generator) */
     int64_t   frame;       /* heap frame object handed out as `gi_frame` (0 until asked for) */
+    char      kind;        /* result-slot kind recorded by the producing
+                              unit's `_start` trampoline via
+                              `__mojo_gen_set_kind` -- ALSO mirrored into
+                              the registry entry below. The handle field
+                              is the copy that survives the exe/dylib
+                              duplicate-runtime link (see
+                              `__mojo_async_run_ss_value`): both copies
+                              allocate this struct with the same layout,
+                              so the byte is readable whichever copy's
+                              code asks. 0 = not recorded ('i' default). */
 } MojoGen;
 
 /* The trampoline Layer 2 actually enters (void(MojoCoro*, void*)); it
@@ -108,7 +118,16 @@ mgen_thunk(MojoCoro *c, void *env)
  * and the population is tiny (one node per live coroutine handle).
  */
 #define MGEN_REG_BUCKETS 1024
-typedef struct MGenReg { struct MGenReg *next; int64_t h; } MGenReg;
+/* `kind` is the producing unit's result-slot kind ('i'/'b'/'p'/'d'/'w'/
+ * 'g' for an async GENERATOR), recorded at construction by the unit's
+ * own `_start` trampoline via `__mojo_gen_set_kind` -- the one place
+ * that knows it statically. The cross-backend await-through-value
+ * helper (`__mojo_async_run_dyn_value`, fire_async_runtime.cpp) reads
+ * it to refuse, loudly, a result kind an int64_t word cannot carry
+ * faithfully instead of reinterpret­ing its bits. 0 = never recorded
+ * (a handle minted before this field existed, or by a path that does
+ * not set it): treated as 'i', the historical default kind. */
+typedef struct MGenReg { struct MGenReg *next; int64_t h; char kind; } MGenReg;
 static MGenReg *_mgen_reg[MGEN_REG_BUCKETS];
 
 static void
@@ -153,6 +172,90 @@ mgen_reg_has(int64_t h)
     for (MGenReg *p = _mgen_reg[b]; p; p = p->next)
         if (p->h == h) return 1;
     return 0;
+}
+
+/* Cross-TU face of the registry for the await-through-value helper in
+ * fire_async_runtime.cpp: is this word a live stack-switch handle at
+ * all, and what result kind did its producing unit record? */
+int64_t
+__mojo_gen_registered_kind(int64_t h)
+{
+    if (h <= 0) return 0;
+    unsigned b = (unsigned)(((uint64_t)h >> 4) % MGEN_REG_BUCKETS);
+    for (MGenReg *p = _mgen_reg[b]; p; p = p->next)
+        if (p->h == h) return p->kind ? (int64_t)p->kind : (int64_t)'i';
+    return 0;
+}
+
+void
+__mojo_gen_set_kind(int64_t h, int64_t kind)
+{
+    if (h <= 0) return;
+    ((MojoGen *)(uintptr_t)h)->kind = (char)kind;
+    unsigned b = (unsigned)(((uint64_t)h >> 4) % MGEN_REG_BUCKETS);
+    for (MGenReg *p = _mgen_reg[b]; p; p = p->next)
+        if (p->h == h) { p->kind = (char)kind; return; }
+}
+
+extern void mojo_raise_type_error(char *);
+extern int64_t __mojo_gen_resume(int64_t, int64_t);
+extern int64_t __mojo_gen_value(int64_t);
+extern int64_t __mojo_gen_retval(int64_t);
+extern void __mojo_gen_destroy(int64_t);
+extern int64_t __mojo_gen_last_yield_was_wd(int64_t);
+extern int64_t __mojo_coro_yield_i(int64_t, int64_t);
+
+/* The stack-switch branch of `__mojo_async_run_dyn_value`
+ * (fire_async_runtime.cpp): drive handle `h` to completion on the
+ * caller's wait-descriptor channel `cvar`, storing its result word in
+ * `*out`. Returns 1 when `h` was a stack-switch handle and was driven,
+ * 0 when it is not one this copy can prove (the caller then tries the
+ * C++ dyn-ops registry, and finally refuses by name). A registered
+ * handle whose result kind is not plain int is destroyed and refused
+ * with a TypeError here (return -1 is unreachable past the raise).
+ *
+ * Membership proof, in order: this copy's registry; failing that, the
+ * handle's own `kind` byte with the allocation-shape guards (the
+ * exe/dylib duplicate-runtime link can register a handle in the OTHER
+ * copy's registry -- measured: trampolines bind the executable copy,
+ * the async-runtime helper bound the dylib copy, so a registry-only
+ * check missed every handle the program itself minted). Handles are
+ * calloc'd `MojoGen`s: `coro`/`body` are real pointers, which a heap
+ * word that is not a handle (a list/string header) does not satisfy
+ * at both fields at once in practice. */
+int64_t
+__mojo_async_run_ss_value(int64_t cvar, int64_t h, int64_t *out)
+{
+    int64_t kind = __mojo_gen_registered_kind(h);
+    MojoGen *g = (MojoGen *)(uintptr_t)h;
+    if (!kind) {
+        if (h < 65536 || ((uintptr_t)h & 7)) return 0;
+        if (!g->coro || !g->body) return 0;
+        if ((uintptr_t)g->body < 0x100000) return 0;
+        kind = g->kind ? (int64_t)g->kind : (int64_t)'i';
+        if (kind != 'i' && kind != 'b' && kind != 'p' && kind != 'd'
+                && kind != 'w' && kind != 'g')
+            return 0;
+    }
+    if (kind == 'g') {
+        __mojo_gen_destroy(h);
+        mojo_raise_type_error(
+            (char *)"object async_generator can't be used in 'await' expression");
+        return -1;
+    }
+    if (kind != 'i') {
+        __mojo_gen_destroy(h);
+        mojo_raise_type_error(
+            (char *)"awaiting a callable value whose result is not a plain int is not supported on this backend");
+        return -1;
+    }
+    while (__mojo_gen_resume(h, mojo_box_none())) {
+        if (__mojo_gen_last_yield_was_wd(h))
+            __mojo_coro_yield_i(cvar, __mojo_gen_value(h));
+    }
+    *out = __mojo_gen_retval(h);
+    __mojo_gen_destroy(h);
+    return 1;
 }
 
 static int64_t

@@ -1,3 +1,96 @@
+## 2026-12-13 (continuation round 3) — composition landed where provable; mixed-subtree leg remains loud
+
+Attempted the composition design recorded below. Result: the
+stack-switch -> value leg is LANDED and correct-vs-CPython where
+provable; the C++ -> stack-switch leg (a C++ coroutine awaiting a
+stack-switch coroutine through a value) remains a loud runtime
+TypeError, for the precise reason measured below. Doc stays open
+for that leg (plus round 1's 3 pre-existing full-file TU errors,
+untouched — they do not share this locus).
+
+### Landed
+
+* **Runtime helper** `__mojo_async_run_dyn_value(cvar, fnword, args,
+  kw)` (`runtime/fire_async_runtime.cpp`): calls the callable word
+  through `mojo_dyn_call` (bound-method words unwrapped first --
+  measured: dyn_call alone called the trampoline with the first user
+  argument in the env slot and crashed in the body), then drives the
+  returned handle: stack-switch handles via the native resume loop
+  with wait-descriptors forwarded on `cvar`; C++ handles by
+  scheduling + synchronous scheduler drain, with `take_exc`
+  converted back into the stack-switch exception state. Cross-TU
+  references are `dlsym`-resolved (weak-imports measured ignored by
+  this toolchain; a scaffold-style link without the other runtime
+  TUs must still link). Non-int result kinds are refused with a
+  TypeError BEFORE driving -- never reinterpreted bits (measured
+  why: the C++ side today prints double bits as an integer).
+* **Kind recording**: every stack-switch `_start` trampoline records
+  its result kind (`__mojo_gen_set_kind`, in the handle struct AND
+  the mgen registry); C++ dyn-ops records carry a trailing
+  `value_kind`. The membership proof had to survive the exe/dylib
+  duplicate-runtime link -- measured split binding (trampolines
+  register in the executable copy, the helper bound the dylib copy,
+  registry-only check missed every self-minted handle): the SS
+  branch therefore lives in `fire_coro_gen.c`
+  (`__mojo_async_run_ss_value`: registry first, handle-kind byte
+  with allocation-shape guards second).
+* **Compiler**: await-through-value drive arm in
+  `_await_drive_stmts` (args packed kinded exactly as the C++
+  param-callee arm packs them), eligibility by provenance
+  (`_dyn_value_call_ok`: shadow-bound from a call in the same body,
+  no star spreads, no double-typed names); value materialization
+  for capture-free hoisted nested defs in `_callable_value_symbol`
+  (qualified-base `_funcptr_` arm; capturing/variadic nested defs
+  keep the null word, which the helper refuses loudly); closure-api
+  reads in method bodies no longer lose to the var_types shadow
+  gate; chained instance calls `factory()(...)` dispatch to
+  `__call__` in ordinary bodies (was literal-0 stub).
+
+### Measured (build+RUN vs CPython, both backends unless noted)
+
+| shape | stack-switch | cpp |
+|---|---|---|
+| returned sync-fn closure, int result (sleep inside) | **42 == CPython** | 42 == CPython |
+| returned closure raising ValueError | `caught` == CPython | `caught` |
+| returned closure, double result | loud TypeError rc1, no output (cpp today prints float bits as int -- pre-existing there) | same pre-existing wrong print, untouched |
+| returned closure, str/bool result | loud TypeError rc1 | pre-existing wrong print (`1` / pointer-as-int), untouched |
+| returned method closure (`inner` awaits A3 `work`) | builds; **loud TypeError rc1** (inner's C++ await of the A3 handle finds no dyn record -- the unlanded leg) | refused by name at generation |
+| `await anext(g)` in `__aenter__` | refused by name at async-with check (round 2) | 41 == CPython (round 2) |
+| param callee `await cb(x)` | refused (pre-existing gcc error in mixed mode, loud) | 42 == CPython |
+
+### Remaining gap (precise)
+
+C++ -> stack-switch composition: a C++ coroutine awaiting a value
+that constructs a stack-switch handle needs (a) dyn-ops registration
+for A3 handles at `emit_c` trampoline construction (is_done /
+value_word / destroy / take_exc over `MojoGen`, kind from the new
+handle field -- the wiring now exists on the SS side), and (b) a
+DynAwaiter driving mode for such handles: `await_suspend` must run
+the A3 resume loop forwarding wait-descriptors as its own yields
+instead of scheduling the handle on the C++ ready queue (resuming a
+`MojoGenerator *` as a `coroutine_handle` is corruption). Until
+then any subtree mixing backends through a value boundary refuses
+loudly (compile-time on cpp, converted TypeError on SS) -- never a
+stub, never bits.
+
+### Verification
+
+    test_regress_codegen_contextlib_inner_default_backend.py -> 13/13 PASS
+      (round1/2 pins + composition: sync-fn closure sleep+int runs
+       both backends, exception propagation, double loud, method
+       closure loud-no-wrong-output)
+    sibling part-tests (decorator_shape, aexit_vararg, param_callee,
+      variadic_closure, untyped_manager, return_runs_aexit,
+      vararg_aexit, instance_dunder) -> all PASS
+    test_async_runtime_scaffold.py -> 11/11 PASS (weak/dlsym link discipline)
+    test_coro_nested_async_capture.py -> 24/24 PASS
+    test_gimple.py -> 486/10 == round-2 baseline (identical failure set)
+    test_gimple_generator_runner.py -> 567/1 (standing star_args only)
+    test_runtime_header_scan.py -> 77/25 == baseline (pre-existing census drift, untouched headers)
+    proxies coro.py / calls_shared.py -> OK
+    compile_stdlib.py -> 610 passed, FAILED 0 (0 unexpected) == baseline
+    build_stdlib_dylib.py -> skips 0 == baseline
+
 ## 2026-12-12 (continuation) — (2) fixed correct vs CPython; (1) loud refusal + composition design recorded
 
 The two remainders named in the entry below, in order. Measured shapes

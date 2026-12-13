@@ -40,6 +40,14 @@ Cases:
     `fire.py build` (the link step is what the capture fix restores;
     generation alone passed with an undeclared `Deco *` in the TU).
 
+Continuation round 3 (2026-12-13) cases, same file: await-through-value
+composition where provable (sync-factory nested closures driven by
+`__mojo_async_run_dyn_value` on both backends; exceptions propagate;
+non-int result kinds refused loudly at run time), with the
+method-nested closure keeping its loud refusal under cpp and its
+runtime TypeError under stack-switch (the C++->stack-switch leg of
+the composition does not exist yet).
+
 Continuation round (2026-12-12) cases, same file:
   * (1) awaiting a returned nested closure through its value is refused
     LOUDLY by name on the stack-switch backend (was: `__mgco_inner_start`
@@ -203,7 +211,9 @@ def _fire_build_run(src, mode):
     if r.returncode != 0:
         return r.returncode, None, '', (r.stderr or '')[-400:]
     r2 = subprocess.run([out_path], capture_output=True, text=True, timeout=60)
-    return 0, r2.returncode, r2.stdout, (r2.stderr or '')[-300:]
+    # The exception line leads the stderr (backtraces trail it): keep the
+    # head, where `Unhandled exception: TypeError: ...` lives.
+    return 0, r2.returncode, r2.stdout, (r2.stderr or '')[:1500]
 
 
 def _expect_refused(name, src, mode, needle):
@@ -234,9 +244,14 @@ def test_returned_nested_closure_refused_loudly_stackswitch():
     # (1) A nested closure returned from a factory and awaited through
     # the returned value: the stack-switch drive loop used to emit
     # `__mgco_inner_start` (a symbol no backend defines), stubbing the
-    # call to 0 and printing 0 where CPython prints 42. It must now be
-    # refused by name (the caller is stack-switch-ineligible and the
-    # C++ backend refuses the same shape at generation), never stubbed.
+    # call to 0 and printing 0 where CPython prints 42. Composition
+    # (round 3) now drives it where provable -- see
+    # `test_returned_closure_composition_stackswitch` -- and keeps
+    # every unprovable shape loud: the method-nested closure under
+    # cpp still refuses by name at generation (its awaiter cannot
+    # compose), and under stack-switch it runs into the runtime
+    # composition helper, whose C++->stack-switch leg refuses the
+    # inner A3 await with a TypeError (rc!=0, no wrong output).
     src = '''
 import asyncio
 class Deco:
@@ -253,14 +268,28 @@ async def main_async():
 def main():
     asyncio.run(main_async())
 '''
-    _expect_refused('returned nested closure (method): stack-switch refuses by name',
-                    src, 'stackswitch', 'main_async')
     _expect_refused('returned nested closure (method): cpp refuses by name',
                     src, 'cpp', 'main_async')
-    src2 = '''
+    brc, rrc, out, err = _fire_build_run(src, 'stackswitch')
+    check('returned nested closure (method): stack-switch fails loudly (no wrong output)',
+          brc == 0 and rrc != 0 and out == '' and 'TypeError' in err,
+          f'build_rc={brc} run_rc={rrc} stdout={out!r} err={err!r}')
+
+
+def test_returned_closure_composition_stackswitch():
+    # (1) Composition landed where provable: a sync factory's nested
+    # async closure (hoisted by the stack-switch pass, capture-free)
+    # returned as a value and awaited through it -- the drive arm
+    # packs args and calls `__mojo_async_run_dyn_value`, which drives
+    # the stack-switch handle natively. Int results run as CPython;
+    # exceptions propagate; non-int result kinds are refused LOUDLY
+    # at run time (the word cannot carry them faithfully), never
+    # reinterpreted bits.
+    src = '''
 import asyncio
 def make():
     async def inner(x):
+        await asyncio.sleep(0)
         return x + 1
     return inner
 async def main_async():
@@ -270,8 +299,51 @@ async def main_async():
 def main():
     asyncio.run(main_async())
 '''
-    _expect_refused('returned nested closure (sync fn): stack-switch refuses by name',
-                    src2, 'stackswitch', 'main_async')
+    brc, rrc, out, err = _fire_build_run(src, 'stackswitch')
+    check('returned sync-fn closure (sleep+int) composes under stack-switch',
+          brc == 0 and rrc == 0 and out == '42\n',
+          f'build_rc={brc} run_rc={rrc} stdout={out!r} err={err!r}')
+    brc, rrc, out, err = _fire_build_run(src, 'cpp')
+    check('returned sync-fn closure (sleep+int) composes under cpp',
+          brc == 0 and rrc == 0 and out == '42\n',
+          f'build_rc={brc} run_rc={rrc} stdout={out!r} err={err!r}')
+    src_exc = '''
+import asyncio
+def make():
+    async def inner(x):
+        raise ValueError("boom")
+    return inner
+async def main_async():
+    f = make()
+    try:
+        r = await f(41)
+        print("no-raise", r)
+    except ValueError:
+        print("caught")
+def main():
+    asyncio.run(main_async())
+'''
+    brc, rrc, out, err = _fire_build_run(src_exc, 'stackswitch')
+    check('returned closure exception propagates under stack-switch',
+          brc == 0 and rrc == 0 and out == 'caught\n',
+          f'build_rc={brc} run_rc={rrc} stdout={out!r} err={err!r}')
+    src_dbl = '''
+import asyncio
+def make():
+    async def inner(x):
+        return x + 0.5
+    return inner
+async def main_async():
+    f = make()
+    r = await f(41)
+    print(r)
+def main():
+    asyncio.run(main_async())
+'''
+    brc, rrc, out, err = _fire_build_run(src_dbl, 'stackswitch')
+    check('returned closure double result refused loudly under stack-switch',
+          brc == 0 and rrc != 0 and out == '' and 'TypeError' in err,
+          f'build_rc={brc} run_rc={rrc} stdout={out!r} err={err!r}')
 
 
 def test_forward_bare_await_still_compiles_stackswitch():
@@ -348,6 +420,7 @@ def run_all():
     test_reduced_inner_shape_tag_dispatch()
     test_reduced_inner_shape_builds_links_and_runs()
     test_returned_nested_closure_refused_loudly_stackswitch()
+    test_returned_closure_composition_stackswitch()
     test_forward_bare_await_still_compiles_stackswitch()
     test_async_with_method_produced_manager_dispatches()
     print(f'\nResults: {_PASS} passed, {_FAIL} failed')

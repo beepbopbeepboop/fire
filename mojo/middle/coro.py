@@ -4053,6 +4053,45 @@ def _bare_async_gen_ok(name, nested_names, shadow_names) -> bool:
         _ELIG_CHECKING.discard(name)
 
 
+def _dyn_arg_ok(a, double_names) -> bool:
+    """One argument of an await-through-value call: a literal (packed
+    kinded by the drive arm), or a name whose static kind is not double
+    (a double name packed as an int word would silently truncate; a
+    double LITERAL travels kinded and the runtime refuses it loudly
+    for callees that cannot take a float register)."""
+    if isinstance(a, (N.StringLiteral, N.TstringLiteral, N.FloatLiteral,
+                      N.BoolLiteral, N.IntLiteral)):
+        return True
+    if isinstance(a, N.IdentExpr):
+        return _cm_as_str(a.name) not in double_names
+    return False
+
+
+def _dyn_value_call_ok(inner, name, shadow_names, call_bound_names,
+                       double_names) -> bool:
+    """True iff `await name(...)` is the composition shape: `name` is a
+    local this body bound FROM A CALL (`f = make()`, `inner =
+    Deco()(work)`), so the value it holds at run time is a callable
+    word the runtime composition helper (`__mojo_async_run_dyn_value`)
+    can call and drive on either backend's registry. A parameter (no
+    call binding in this body) or a name bound from a non-call keeps
+    the round-2 loud refusal -- its provenance, and therefore whether
+    the word is callable at all, is not established here. Star spreads
+    keep the refusal too: the composition arm packs positionally only
+    (the C++ param-callee arm remains the fallback for those)."""
+    if name not in shadow_names or name not in call_bound_names:
+        return False
+    for _a in (getattr(inner, 'args', None) or []):
+        if isinstance(_a, N.UnaryOp):
+            return False
+        if not _dyn_arg_ok(_a, double_names):
+            return False
+    for _kn, _kv in (getattr(inner, 'kwargs', None) or []):
+        if not _dyn_arg_ok(_kv, double_names):
+            return False
+    return True
+
+
 def _await_held_handle(node):
     """`await task^` / `await task` -- awaiting an ALREADY-CONSTRUCTED
     coroutine handle (e.g. one held from create_task/create_raising_task),
@@ -4084,13 +4123,17 @@ def _is_async_method_call(node) -> bool:
 
 
 def _await_stmt_ok(s, task_vars: set, nested_names=frozenset(),
-                   shadow_names=frozenset()) -> bool:
+                   shadow_names=frozenset(), call_bound_names=frozenset(),
+                   double_names=frozenset()) -> bool:
     inner = s.value.value
     if _is_asyncio_sleep_call(inner) or _is_asyncio_sock_recv_call(inner):
         return True
     _tn = _await_target_name(inner)
     if _tn is not None:
-        return _bare_async_callable_ok(_tn, nested_names, shadow_names)
+        if _bare_async_callable_ok(_tn, nested_names, shadow_names):
+            return True
+        return _dyn_value_call_ok(inner, _tn, shadow_names,
+                                  call_bound_names, double_names)
     if _is_future_wait_call(inner):
         return True
     if _is_async_method_call(inner):
@@ -4485,15 +4528,26 @@ def _async_awaits_ok(fn: N.FunctionDef) -> bool:
     # def's locals are its own scope, not this body's shadows).
     nested_names = _nested_async_names(fn.body)
     shadow_names = set()
+    call_bound_names = set()
     for _pn, _pa in (fn.params or []):
         shadow_names.add(_cm_as_str(_pn).lstrip('*'))
     for _bs in (fn.body or []):
         for _bn in _walk(_bs, True):
             if isinstance(_bn, N.VarDecl):
                 shadow_names.add(_cm_as_str(_bn.name))
+                if isinstance(getattr(_bn, 'value', None), N.CallExpr):
+                    call_bound_names.add(_cm_as_str(_bn.name))
             elif isinstance(_bn, N.AssignStmt) \
                     and isinstance(_bn.target, N.IdentExpr):
                 shadow_names.add(_cm_as_str(_bn.target.name))
+                if isinstance(getattr(_bn, 'value', None), N.CallExpr):
+                    call_bound_names.add(_cm_as_str(_bn.target.name))
+    # Names this body statically knows are doubles (see `_dyn_arg_ok`).
+    _env = _static_env(fn)
+    double_names = set()
+    for _ek, _ev in _env.items():
+        if _ev == 'd':
+            double_names.add(_cm_as_str(_ek))
     # Scoped walk (nested defs pruned): an await inside a nested def is
     # judged by THAT def's own lowering (`_hoist_nested_async` re-runs
     # eligibility on it), not against this body's name sets -- walking
@@ -4504,7 +4558,8 @@ def _async_awaits_ok(fn: N.FunctionDef) -> bool:
     for s in _walk(fn, True):
         if isinstance(s, (N.ExprStmt, N.AssignStmt, N.VarDecl, N.ReturnStmt)) \
                 and isinstance(getattr(s, 'value', None), N.AwaitExpr) \
-                and _await_stmt_ok(s, task_vars, nested_names, shadow_names):
+                and _await_stmt_ok(s, task_vars, nested_names, shadow_names,
+                                   call_bound_names, double_names):
             ok += 1
     return ok == total
 
@@ -5099,8 +5154,50 @@ def _drive_callee_base(name: str, scope: str | None, nested) -> str:
     return generator_base_name(name, _MODULE_QUALIFIER)
 
 
+def _dyn_value_drive_stmts(cvar: str, inner, name: str):
+    """`await name(args)` where `name` is a callable VALUE bound from a
+    call in this body (eligibility: `_dyn_value_call_ok`): pack the
+    arguments kinded exactly as the C++ param-callee arm packs them
+    (string/double literals kinded, everything else word bits), call
+    the runtime composition helper with the word, and bind its int64
+    result word. The helper drives whichever backend's handle the call
+    returns and refuses non-int result kinds loudly -- see
+    `__mojo_async_run_dyn_value` in fire_async_runtime.cpp."""
+    _AW_COUNTER[0] += 1
+    _av = f'__av{_AW_COUNTER[0]}'
+    _kw = f'__aw{_AW_COUNTER[0]}'
+    _rv = f'__ar{_AW_COUNTER[0]}'
+    stmts = [N.VarDecl(name=_av, type_ann=None, value=_call('mojo_list_new', []))]
+    for _a in (getattr(inner, 'args', None) or []):
+        _ra = _rewrite_async_expr(_a, cvar)
+        if isinstance(_a, (N.StringLiteral, N.TstringLiteral)):
+            _app = 'mojo_list_append_str'
+        elif isinstance(_a, N.FloatLiteral):
+            _app = 'mojo_list_append_double'
+        else:
+            _app = 'mojo_list_append_int'
+        stmts.append(N.ExprStmt(value=_call(_app, [_c_ident(_av), _ra])))
+    stmts.append(N.VarDecl(name=_kw, type_ann=None, value=_call('mojo_dict_new', [])))
+    for _kn, _kv in (getattr(inner, 'kwargs', None) or []):
+        _rk = _rewrite_async_expr(_kv, cvar)
+        _key = N.StringLiteral(value=_cm_as_str(_kn))
+        if isinstance(_kv, (N.StringLiteral, N.TstringLiteral)):
+            _setter = 'mojo_dict_set_str'
+        elif isinstance(_kv, N.FloatLiteral):
+            _setter = 'mojo_dict_set_double'
+        else:
+            _setter = 'mojo_dict_set_int'
+        stmts.append(N.ExprStmt(value=_call(_setter, [_c_ident(_kw), _key, _rk])))
+    stmts.append(N.VarDecl(name=_rv, type_ann=None, value=_call(
+        '__mojo_async_run_dyn_value',
+        [_c_ident(cvar), _rewrite_async_expr(inner.func, cvar),
+         _c_ident(_av), _c_ident(_kw)])))
+    return stmts, _c_ident(_rv)
+
+
 def _await_drive_stmts(cvar: str, inner, forward=_forward_plain,
-                       scope: str | None = None, nested=()) -> tuple[list, object]:
+                       scope: str | None = None, nested=(),
+                       value_names=frozenset()) -> tuple[list, object]:
     """The statement sequence driving one `await <inner>` to completion.
     Returns (stmts, result_expr). `forward` builds the ExprStmt that
     forwards one wait-descriptor upward (plain or tagged channel)."""
@@ -5161,6 +5258,14 @@ def _await_drive_stmts(cvar: str, inner, forward=_forward_plain,
                                _call('__mojo_async_await_task',
                                      [_c_ident(cvar), _c_ident(_hh.name)])))]
         return stmts, _c_ident(rv)
+    # Await-through-value: `await name(args)` where `name` is this
+    # body's own call-bound local (eligibility already gated the shape
+    # via `_dyn_value_call_ok`). Checked before the bare-name arm: the
+    # name here is a VALUE, not a def, so no `_start` symbol of that
+    # spelling exists on either backend.
+    _vn = _await_target_name(inner)
+    if _vn is not None and _vn in value_names and _vn not in nested:
+        return _dyn_value_drive_stmts(cvar, inner, _vn)
     name = _await_target_name(inner)
     if name is not None:
         # fresh `await f(args)` -- construct via f's own _start (the only
@@ -5229,14 +5334,36 @@ def _nested_async_names(stmts: list) -> set:
     return out
 
 
+def _call_bound_names(stmts: list) -> set:
+    """Names `stmts` binds from a CALL value (VarDecl/AssignStmt whose
+    value is a CallExpr), walked one scope deep. The provenance set
+    the await-through-value drive arm keys on (see
+    `_dyn_value_call_ok`): a name the body itself produced by calling
+    something is a callable word at run time by construction."""
+    out = set()
+    for _bs in (stmts or []):
+        for _bn in _walk(_bs, True):
+            if isinstance(_bn, N.VarDecl) \
+                    and isinstance(getattr(_bn, 'value', None), N.CallExpr):
+                out.add(_cm_as_str(_bn.name))
+            elif isinstance(_bn, N.AssignStmt) \
+                    and isinstance(_bn.target, N.IdentExpr) \
+                    and isinstance(getattr(_bn, 'value', None), N.CallExpr):
+                out.add(_cm_as_str(_bn.target.name))
+    return out
+
+
 def _rewrite_async_stmts(stmts: list, cvar: str,
-                         scope: str | None = None, nested: set | None = None) -> list:
+                         scope: str | None = None, nested: set | None = None,
+                         value_names=None) -> list:
     if nested is None:
         nested = _nested_async_names(stmts)
+    if value_names is None:
+        value_names = _call_bound_names(stmts)
     out = []
     for s in stmts:
         if isinstance(s, N.ReturnStmt) and isinstance(s.value, N.AwaitExpr):
-            drive, rv = _await_drive_stmts(cvar, s.value.value, scope=scope, nested=nested)
+            drive, rv = _await_drive_stmts(cvar, s.value.value, scope=scope, nested=nested, value_names=value_names)
             out.extend(drive)
             out.append(N.ExprStmt(value=_call(_ASYNC_SETRET_SHIM[_ASYNC_RET_KIND[0]], [_c_ident(cvar), rv])))
             out.append(N.ReturnStmt(value=None))
@@ -5248,22 +5375,22 @@ def _rewrite_async_stmts(stmts: list, cvar: str,
             out.append(N.ReturnStmt(value=None))
             continue
         if isinstance(s, N.ExprStmt) and isinstance(s.value, N.AwaitExpr):
-            drive, _rv = _await_drive_stmts(cvar, s.value.value, scope=scope, nested=nested)
+            drive, _rv = _await_drive_stmts(cvar, s.value.value, scope=scope, nested=nested, value_names=value_names)
             out.extend(drive)
             continue
         if isinstance(s, N.AssignStmt) and isinstance(s.value, N.AwaitExpr):
-            drive, rv = _await_drive_stmts(cvar, s.value.value, scope=scope, nested=nested)
+            drive, rv = _await_drive_stmts(cvar, s.value.value, scope=scope, nested=nested, value_names=value_names)
             out.extend(drive)
             out.append(N.AssignStmt(target=s.target, value=rv))
             continue
         if isinstance(s, N.VarDecl) and isinstance(s.value, N.AwaitExpr):
-            drive, rv = _await_drive_stmts(cvar, s.value.value, scope=scope, nested=nested)
+            drive, rv = _await_drive_stmts(cvar, s.value.value, scope=scope, nested=nested, value_names=value_names)
             out.extend(drive)
             out.append(N.VarDecl(name=s.name, type_ann=None, value=rv))
             continue
         if (isinstance(s, N.ForStmt) and getattr(s, 'is_async', False)
                 and _await_target_name(s.iterable) is not None):
-            body = _rewrite_async_stmts([_deep_copy_stmt(b) for b in s.body], cvar, scope, nested)
+            body = _rewrite_async_stmts([_deep_copy_stmt(b) for b in s.body], cvar, scope, nested, value_names)
             out.extend(_async_for_drive_stmts(cvar, s.target, s.iterable, body, scope=scope, nested=nested))
             continue
         if isinstance(s, N.WithStmt) and getattr(s, 'is_async', False):
@@ -5274,11 +5401,11 @@ def _rewrite_async_stmts(stmts: list, cvar: str,
             # provable no-op in this strictly single-threaded/cooperative
             # runtime (gated by _lock_withs_ok at eligibility) -- elide
             # the guard, keep the body.
-            out.extend(_rewrite_async_stmts([_deep_copy_stmt(b) for b in s.body], cvar, scope, nested))
+            out.extend(_rewrite_async_stmts([_deep_copy_stmt(b) for b in s.body], cvar, scope, nested, value_names))
             continue
         if isinstance(s, N.TryStmt):
             for h in (s.handlers or []):
-                h.body = _rewrite_async_stmts(h.body, cvar, scope, nested)
+                h.body = _rewrite_async_stmts(h.body, cvar, scope, nested, value_names)
         if _declares_its_own_scope(s):
             # A nested `def` / `class` is its own function scope: pass it
             # through rather than rewriting its body with THIS coroutine's
@@ -5290,7 +5417,7 @@ def _rewrite_async_stmts(stmts: list, cvar: str,
             if k in ('line', 'col'):
                 continue
             if isinstance(v, list) and v and _looks_like_stmt_list(v):
-                setattr(s, k, _rewrite_async_stmts(v, cvar, scope, nested))
+                setattr(s, k, _rewrite_async_stmts(v, cvar, scope, nested, value_names))
             elif isinstance(v, list):
                 setattr(s, k, [_rewrite_async_expr(x, cvar) if hasattr(x, '__dict__') else x for x in v])
             elif hasattr(v, '__dict__'):
@@ -5300,9 +5427,12 @@ def _rewrite_async_stmts(stmts: list, cvar: str,
 
 
 def _rewrite_async_gen_stmts(stmts: list, cvar: str,
-                             scope: str | None = None, nested: set | None = None) -> list:
+                             scope: str | None = None, nested: set | None = None,
+                             value_names=None) -> list:
     if nested is None:
         nested = _nested_async_names(stmts)
+    if value_names is None:
+        value_names = _call_bound_names(stmts)
     """Like _rewrite_async_stmts, but for an ASYNC GENERATOR body: real
     `yield e` goes out on the TAGGED channel with is_wd=0, and every
     await-forward on the SAME channel with is_wd=1 -- see mojo_coro.h."""
@@ -5313,7 +5443,7 @@ def _rewrite_async_gen_stmts(stmts: list, cvar: str,
                                          _rewrite_async_gen_stmts, _forward_tagged))
             continue
         if isinstance(s, N.ReturnStmt) and isinstance(s.value, N.AwaitExpr):
-            drive, rv = _await_drive_stmts(cvar, s.value.value, forward=_forward_tagged, scope=scope, nested=nested)
+            drive, rv = _await_drive_stmts(cvar, s.value.value, forward=_forward_tagged, scope=scope, nested=nested, value_names=value_names)
             out.extend(drive)
             out.append(N.ExprStmt(value=_call(SETRET_SHIM, [_c_ident(cvar), rv])))
             out.append(N.ReturnStmt(value=None))
@@ -5331,31 +5461,31 @@ def _rewrite_async_gen_stmts(stmts: list, cvar: str,
                                               [_c_ident(cvar), val, N.IntLiteral(value=0)])))
             continue
         if isinstance(s, N.ExprStmt) and isinstance(s.value, N.AwaitExpr):
-            drive, _rv = _await_drive_stmts(cvar, s.value.value, forward=_forward_tagged, scope=scope, nested=nested)
+            drive, _rv = _await_drive_stmts(cvar, s.value.value, forward=_forward_tagged, scope=scope, nested=nested, value_names=value_names)
             out.extend(drive)
             continue
         if isinstance(s, N.AssignStmt) and isinstance(s.value, N.AwaitExpr):
-            drive, rv = _await_drive_stmts(cvar, s.value.value, forward=_forward_tagged, scope=scope, nested=nested)
+            drive, rv = _await_drive_stmts(cvar, s.value.value, forward=_forward_tagged, scope=scope, nested=nested, value_names=value_names)
             out.extend(drive)
             out.append(N.AssignStmt(target=s.target, value=rv))
             continue
         if isinstance(s, N.VarDecl) and isinstance(s.value, N.AwaitExpr):
-            drive, rv = _await_drive_stmts(cvar, s.value.value, forward=_forward_tagged, scope=scope, nested=nested)
+            drive, rv = _await_drive_stmts(cvar, s.value.value, forward=_forward_tagged, scope=scope, nested=nested, value_names=value_names)
             out.extend(drive)
             out.append(N.VarDecl(name=s.name, type_ann=None, value=rv))
             continue
         if (isinstance(s, N.ForStmt) and getattr(s, 'is_async', False)
                 and _await_target_name(s.iterable) is not None):
-            body = _rewrite_async_gen_stmts([_deep_copy_stmt(b) for b in s.body], cvar, scope, nested)
+            body = _rewrite_async_gen_stmts([_deep_copy_stmt(b) for b in s.body], cvar, scope, nested, value_names)
             out.extend(_async_for_drive_stmts(cvar, s.target, s.iterable, body, forward=_forward_tagged,
                                     scope=scope, nested=nested))
             continue
         if _is_lock_with(s):
-            out.extend(_rewrite_async_gen_stmts([_deep_copy_stmt(b) for b in s.body], cvar, scope, nested))
+            out.extend(_rewrite_async_gen_stmts([_deep_copy_stmt(b) for b in s.body], cvar, scope, nested, value_names))
             continue
         if isinstance(s, N.TryStmt):
             for h in (s.handlers or []):
-                h.body = _rewrite_async_gen_stmts(h.body, cvar, scope, nested)
+                h.body = _rewrite_async_gen_stmts(h.body, cvar, scope, nested, value_names)
         if _declares_its_own_scope(s):
             # A nested `def` / `class` is its own function scope: pass it
             # through rather than rewriting its body with THIS coroutine's
@@ -5367,7 +5497,7 @@ def _rewrite_async_gen_stmts(stmts: list, cvar: str,
             if k in ('line', 'col'):
                 continue
             if isinstance(v, list) and v and _looks_like_stmt_list(v):
-                setattr(s, k, _rewrite_async_gen_stmts(v, cvar, scope, nested))
+                setattr(s, k, _rewrite_async_gen_stmts(v, cvar, scope, nested, value_names))
             elif isinstance(v, list):
                 setattr(s, k, [_rewrite_async_expr(x, cvar) if hasattr(x, '__dict__') else x for x in v])
             elif hasattr(v, '__dict__'):
@@ -10236,6 +10366,7 @@ def _hoist_nested_sync_generator(s: N.FunctionDef, inner: N.FunctionDef,
         _capture_self_into_generator(inner, s, struct_name)
     body = _lower_one(inner, meta, base=base)
     meta[-1]['nested'] = True
+    meta[-1]['captures'] = list(cap_map.keys()) + (['self'] if uses_self else [])
     return body
 
 
@@ -10385,6 +10516,7 @@ def _hoist_nested_async(stmts: list, meta: list):
                         hoisted.append(body)
                         items.append(body)
                         meta[-1]['nested'] = True
+                        meta[-1]['captures'] = list(cap_map.keys())
                         rename[inner.name] = base
                         continue
                 else:
@@ -10398,6 +10530,7 @@ def _hoist_nested_async(stmts: list, meta: list):
                             hoisted.append(body)
                             items.append(body)
                             meta[-1]['nested'] = True
+                            meta[-1]['captures'] = list(cap_map.keys())
                             rename[inner.name] = base
                             continue
         _finish_sync_hoist(s, sync_rename)
@@ -10722,6 +10855,7 @@ def _deep_copy_stmt(node):
 _C_TRAMPOLINE_TMPL = """
 /* --- stack-switch coroutine trampolines for generator {name!r} --- */
 extern int64_t {new_fn} ({new_params});
+extern void    __mojo_gen_set_kind (int64_t, int64_t);
 extern int64_t __mojo_gen_resume (int64_t, int64_t);
 extern int64_t __mojo_gen_value (int64_t);
 extern void    __mojo_gen_destroy (int64_t);
@@ -10731,6 +10865,7 @@ extern void    {body_name} (int64_t{body_extra});
 
 MojoGenerator *{base}_start ({start_params}) {{
   int64_t __g = {new_fn} ((int64_t)(&{body_name}){arg_fwd});
+  __mojo_gen_set_kind (__g, '{kind_char}');
   return (MojoGenerator *)__g;
 }}
 _Bool {base}_resume (MojoGenerator *__g) {{
@@ -10816,9 +10951,17 @@ def emit_c(meta_entry: dict) -> str:
     # kinds keep 0: their receive slot is a pointer / double / bool, to which a
     # box word would be a wild value.
     resume_word = 'mojo_box_none ()'
+    # The registry kind recorded on every handle this trampoline mints
+    # (see __mojo_gen_set_kind in fire_coro_gen.c): the async-generator
+    # marker 'g' when this unit is one, else the first char of its
+    # statically-known value kind. The await-through-value helper
+    # refuses every kind but 'i' loudly, so a multi-char kind ('dict',
+    # 'tuple') only needs to differ from 'i' here.
+    kind_char = 'g' if meta_entry.get('is_async_gen') else kind[:1]
     return _C_TRAMPOLINE_TMPL.format(
         name=meta_entry['name'], base=meta_entry['base'], last_yield_fn=last_yield_fn,
         body_name=meta_entry['body_name'], new_fn=new_fn, value_kind=kind,
+        kind_char=kind_char,
         value_ctype=vct, value_unbox=value_unbox, body_extra=body_extra,
         resume_word=resume_word,
         start_params=start_params, arg_fwd=arg_fwd, new_params=new_params,
@@ -10974,6 +11117,13 @@ def register(gen, meta: list) -> None:
     gen.func_return_types.setdefault('__mojo_gen_yield_tagged', 'int64_t')
     gen.func_param_types.setdefault('__mojo_async_run_gen', ['int64_t'])
     gen.func_return_types.setdefault('__mojo_async_run_gen', 'void')
+    # Await-through-value (fire_async_runtime.cpp): call a callable VALUE
+    # through mojo_dyn_call and drive the handle it returns, on the
+    # caller's wait-descriptor channel `cvar`. Registered unconditionally
+    # like its siblings so a body using it never falls to a stub extern.
+    gen.func_param_types.setdefault(
+        '__mojo_async_run_dyn_value', ['int64_t', 'int64_t', 'MojoList *', 'MojoDict *'])
+    gen.func_return_types.setdefault('__mojo_async_run_dyn_value', 'int64_t')
     # The predicate half of the same registry (`asyncio.iscoroutine` /
     # `isawaitable`). Registering it here is what stops the call lowering from
     # emitting the generic "unavailable in compiled mode" weak stub, whose
@@ -11049,6 +11199,14 @@ def register(gen, meta: list) -> None:
             # MojoList * -- see _star_slot.
             'star_slot': m.get('star_slot'),
             'kwargs_slot': m.get('kwargs_slot'),
+            # Enclosing-scope captures threaded as trailing hidden
+            # parameters (nested hoists only; recorded at the hoist
+            # sites). The value-materialization arm in calls_shared
+            # reads it to hand out the bare `_start` address ONLY for
+            # capture-free nested defs -- a capturing one's bare
+            # `_start` cannot be called through a value, because no
+            # trampoline supplies the trailing box handles.
+            'captures': m.get('captures') or [],
             'tuple_slot_ctypes': m.get('tuple_slot_ctypes'),
             'tuple_slot_nested': m.get('tuple_slot_nested'),
             'tuple_slot_elems': m.get('tuple_slot_elems'),

@@ -432,6 +432,198 @@ void mojo_dyn_async_unregister(void *handle) {
     g_dyn_async_ops.erase(handle);
 }
 
+/* --- Await-through-value for stack-switch bodies ---
+ * See the header comment on `__mojo_async_run_dyn_value`. The two
+ * handle families are told apart by their OWN registries (never by
+ * guessing from the word): a live stack-switch handle is in the mgen
+ * registry (fire_coro_gen.c), a C++-coroutine handle in `g_dyn_async_ops`
+ * above. An SS handle is driven with the native resume loop (its
+ * wait-descriptors forwarded on the caller's `cvar`, exactly as the
+ * generated drive loops in coro.py do); a C++ handle is scheduled and
+ * the scheduler drained synchronously -- the calling SS coroutine is
+ * stack-switched, not on this scheduler's queues, so the drain cannot
+ * double-resume it. A C++ callee that itself awaits a stack-switch
+ * handle still fails in the DynAwaiter (no dyn record exists for A3
+ * handles): that take_exc surfaces here as its TypeError, converted
+ * below -- loud, never a guessed drive. Result kinds other than plain
+ * int (or void, which rides as the historical 0) are refused the same
+ * way: the word this returns cannot carry them faithfully, and
+ * reinterpreting bits is the silent wrong answer this helper exists
+ * to replace. */
+/* Every cross-TU reference below is resolved lazily with dlsym:
+ * this TU is also linked WITHOUT fire_runtime.c / fire_coro_gen.c
+ * (the scheduler scaffold's own test links this file alone), and a
+ * hard reference made those links fail with undefined symbols for a
+ * helper they never call -- `weak_import` attributes do not survive
+ * this toolchain either (measured: refs stayed strong undefined).
+ * Resolved pointers are null exactly when the piece is absent, and
+ * the guards in `__mojo_async_run_dyn_value` turn each absence into
+ * the same loud refusal instead of a null call. */
+#include <dlfcn.h>
+typedef struct MojoList MojoList;
+typedef struct MojoDict MojoDict;
+typedef int64_t (*mojo_ss_value_fn)(int64_t, int64_t, int64_t *);
+typedef int64_t (*mojo_dyn_call_fn)(int64_t, MojoList *, MojoDict *);
+typedef int (*mojo_is_bound_fn)(void *);
+typedef MojoList *(*mojo_list_new_fn)(void);
+typedef void (*mojo_list_append_int_fn)(MojoList *, int64_t);
+typedef MojoList *(*mojo_args_extend_fn)(MojoList *, int64_t);
+typedef void (*mojo_raise_type_error_fn)(char *);
+typedef void (*mojo_exc_type_set_fn)(int64_t);
+typedef void (*mojo_exc_msg_set_fn)(char *);
+typedef void (*mojo_exc_obj_set_fn)(void *);
+typedef void (*mojo_raise_fn)(void);
+
+static mojo_ss_value_fn p_mojo_ss_value = nullptr;
+static mojo_dyn_call_fn p_mojo_dyn_call = nullptr;
+static mojo_is_bound_fn p_mojo_is_bound = nullptr;
+static mojo_list_new_fn p_mojo_list_new = nullptr;
+static mojo_list_append_int_fn p_mojo_list_append_int = nullptr;
+static mojo_args_extend_fn p_mojo_args_extend = nullptr;
+static mojo_raise_type_error_fn p_mojo_raise_type_error = nullptr;
+static mojo_exc_type_set_fn p_mojo_exc_type_set = nullptr;
+static mojo_exc_msg_set_fn p_mojo_exc_msg_set = nullptr;
+static mojo_exc_obj_set_fn p_mojo_exc_obj_set = nullptr;
+static mojo_raise_fn p_mojo_raise = nullptr;
+static bool mojo_dyn_resolved = false;
+
+static void mojo_dyn_resolve_all(void) {
+    if (mojo_dyn_resolved) return;
+    mojo_dyn_resolved = true;
+    p_mojo_ss_value = (mojo_ss_value_fn)dlsym(RTLD_DEFAULT, "__mojo_async_run_ss_value");
+    p_mojo_dyn_call = (mojo_dyn_call_fn)dlsym(RTLD_DEFAULT, "mojo_dyn_call");
+    p_mojo_is_bound = (mojo_is_bound_fn)dlsym(RTLD_DEFAULT, "mojo_is_bound_method");
+    p_mojo_list_new = (mojo_list_new_fn)dlsym(RTLD_DEFAULT, "mojo_list_new");
+    p_mojo_list_append_int =
+        (mojo_list_append_int_fn)dlsym(RTLD_DEFAULT, "mojo_list_append_int");
+    p_mojo_args_extend =
+        (mojo_args_extend_fn)dlsym(RTLD_DEFAULT, "mojo_args_extend_word");
+    p_mojo_raise_type_error =
+        (mojo_raise_type_error_fn)dlsym(RTLD_DEFAULT, "mojo_raise_type_error");
+    p_mojo_exc_type_set = (mojo_exc_type_set_fn)dlsym(RTLD_DEFAULT, "mojo_exc_type_set");
+    p_mojo_exc_msg_set = (mojo_exc_msg_set_fn)dlsym(RTLD_DEFAULT, "mojo_exc_msg_set");
+    p_mojo_exc_obj_set = (mojo_exc_obj_set_fn)dlsym(RTLD_DEFAULT, "mojo_exc_obj_set");
+    p_mojo_raise = (mojo_raise_fn)dlsym(RTLD_DEFAULT, "mojo_raise");
+}
+/* Bound-method values (a nested async def returned as a value is
+ * materialized as one: `{trampoline, env}`) are NOT function pointers:
+ * `mojo_dyn_call` would call the struct's first field with the first
+ * USER argument in the env slot. Unwrap in the helper -- prepend the
+ * bound self/env word and dispatch on the trampoline pointer itself,
+ * which `mojo_dyn_call`'s vararg/plain arms then handle. The layout
+ * mirrors fire_runtime.h's MojoBoundMethod (this TU deliberately
+ * does not include that header, same as fire_coro_gen.c). */
+typedef struct MojoBoundMethodMirror {
+    void *fn;
+    void *self;
+    void **boxes;
+    int64_t nboxes;
+} MojoBoundMethodMirror;
+
+int64_t __mojo_async_run_dyn_value(int64_t cvar, int64_t fnword,
+                                   void *args_v, void *kw_v) {
+    MojoList *args = (MojoList *)args_v;
+    MojoDict *kw = (MojoDict *)kw_v;
+    mojo_dyn_resolve_all();
+    if (!p_mojo_raise_type_error || !p_mojo_dyn_call) {
+        /* Linked without the runtime pieces this helper composes
+         * (resolved lazily above): there is nothing honest to drive
+         * with, and no way to say so in the program's own terms. */
+        return 0;
+    }
+    if (!fnword) {
+        /* A callable VALUE that materialized as the null word (a nested
+         * def the value lowering could not name): calling through it
+         * would jump to address 0, so name it instead. */
+        p_mojo_raise_type_error(
+            (char *)"object is not awaitable: callable value is null");
+        return 0;
+    }
+    int64_t h;
+    if (p_mojo_is_bound && p_mojo_is_bound((void *)(intptr_t)fnword)) {
+        MojoBoundMethodMirror *bm =
+            (MojoBoundMethodMirror *)(intptr_t)fnword;
+        if (!p_mojo_list_new || !p_mojo_list_append_int) {
+            p_mojo_raise_type_error(
+                (char *)"object is not awaitable: callable value did not produce a coroutine handle");
+            return 0;
+        }
+        MojoList *merged = p_mojo_list_new();
+        p_mojo_list_append_int(merged, (int64_t)(intptr_t)bm->self);
+        if (args && p_mojo_args_extend)
+            p_mojo_args_extend(merged, (int64_t)(intptr_t)args);
+        h = p_mojo_dyn_call((int64_t)(intptr_t)bm->fn, merged, kw);
+    } else {
+        h = p_mojo_dyn_call(fnword, args, kw);
+    }
+    if (!h) {
+        /* The call itself refused and already longjmp'd (e.g. a float
+         * argument through a non-generator callable); a bare 0 here is
+         * a callee that produced no handle at all. Name it. */
+        p_mojo_raise_type_error(
+            (char *)"object is not awaitable: callable value did not produce a coroutine handle");
+        return 0;
+    }
+    /* Stack-switch handle? The branch itself (registry + kind check +
+     * resume loop) lives in fire_coro_gen.c beside the registry it
+     * consults -- see `__mojo_async_run_ss_value` there for why the
+     * membership proof cannot be a registry lookup from THIS TU (the
+     * exe/dylib duplicate-runtime link binds the two copies
+     * separately). Returns 1 when driven (`*out` set), 0 when `h` is
+     * not a stack-switch handle (fall through to the dyn-ops branch),
+     * and never returns on the kind-refusal raises. */
+    int64_t ss_out = 0;
+    if (p_mojo_ss_value && p_mojo_ss_value(cvar, h, &ss_out))
+        return ss_out;
+    void *hv = (void *)(intptr_t)h;
+    const mojo_dyn_async_ops_t *ops_ptr = mojo_dyn_async_lookup(hv);
+    if (ops_ptr) {
+        mojo_dyn_async_ops_t ops = *ops_ptr;
+        char k = ops.value_kind ? ops.value_kind : 'i';
+        if (k != 'i' && k != 'v') {
+            mojo_dyn_async_unregister(hv);
+            ops.destroy(hv);
+            p_mojo_raise_type_error(
+                (char *)"awaiting a callable value whose result is not a plain int is not supported on this backend");
+            return 0;
+        }
+        mojo_async_schedule_ready(hv);
+        mojo_async_run_until_complete();
+        if (!ops.is_done(hv)) {
+            mojo_dyn_async_unregister(hv);
+            ops.destroy(hv);
+            p_mojo_raise_type_error(
+                (char *)"awaited coroutine did not complete");
+            return 0;
+        }
+        int64_t tid = 0;
+        char *msg = nullptr;
+        void *obj = nullptr;
+        if (ops.take_exc(hv, &tid, &msg, &obj)) {
+            mojo_dyn_async_unregister(hv);
+            ops.destroy(hv);
+            if (p_mojo_exc_type_set && p_mojo_exc_msg_set && p_mojo_exc_obj_set
+                    && p_mojo_raise) {
+                p_mojo_exc_type_set(tid);
+                p_mojo_exc_msg_set(msg);
+                p_mojo_exc_obj_set(obj);
+                p_mojo_raise();
+            } else {
+                p_mojo_raise_type_error(
+                    (char *)"awaited coroutine raised an exception this link cannot deliver");
+            }
+            return 0;
+        }
+        int64_t v = ops.value_word(hv);
+        mojo_dyn_async_unregister(hv);
+        ops.destroy(hv);
+        return v;
+    }
+    p_mojo_raise_type_error(
+        (char *)"object is not awaitable: callable value did not produce a coroutine handle");
+    return 0;
+}
+
 /* --- AsyncRT_DeviceContext_enqueueHostFunction(Range) — deliberate
  * synchronous stub, see the doc comment on these two in
  * mojo_async_runtime.h and bugs/CODEGEN_device_context_host_function_
