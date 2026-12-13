@@ -2245,7 +2245,7 @@ GIMPLE_RUNTIME_PREFIX = "mojo_"
 #
 # This is the generalisation of the `GIMPLE_LIST_PREFIX` special case that
 # stood here before, and that constant is gone: a hand-kept list of prefixes is
-# a list that rots, and the shape answers the same question for all 1200 entry
+# a list that rots, and the shape answers the same question for all 1174 entry
 # points the headers declare rather than for the 40-odd names one prefix
 # happened to cover.
 
@@ -2427,7 +2427,7 @@ def _parse_ctype(decl: str, is_param: bool = False) -> tuple:
     because it does in a parameter list and does not in a return type:
     `void *db` is a `void *` with a name, `void *` is not. Getting that backwards
     makes every parameter a type called `void db`, which nothing recognises as a
-    scalar — and a rule that refuses all 1200 entry points for that reason looks
+    scalar — and a rule that refuses all 1174 entry points for that reason looks
     exactly like a rule that has measured them all and found none reachable.
 
     The result is the RESOLVED type, which is what every reader of it wants:
@@ -3340,8 +3340,8 @@ def libc_defines(symbol) -> bool:
 
 
 def comptime_val_kind(vals: dict, name: str):
-    """What the `comptime` binding `name` holds — `STR_KIND`, `INT_KIND`,
-    `FLOAT_KIND`, or None when this says nothing.
+    """What the `comptime` binding `name` holds — `STR_KIND`, `INT_KIND`, or
+    None when this says nothing.
 
     ONE reader, asked by both backends from the two places that must decide
     what a read holds: the read itself (`print`, truthiness, `len`, a string
@@ -3376,22 +3376,10 @@ def comptime_val_kind(vals: dict, name: str):
     (`_substitute_module_constants`), so `print(PW)` classifies; a
     FUNCTION-LOCAL one is not, so `print(PW)` used to refuse while
     `var t = PW; print(t)` answered — the same value, two verdicts, decided by
-    which route reached it.
-
-    The FLOAT arm is the same reading of the same table, and it is asked for a
-    different fact than the string arm: a folded double's word IS its IEEE bit
-    pattern, so every kind-deciding path has to know it is a double rather than
-    an integer.  Without it `comptime c = 1.5` reached `print` unclassified
-    (refused), truthiness used the word's own zeroness (`-0.0` truthy where
-    CPython says falsy), and `print(7 / 2)` in a `comptime` binding printed
-    `%lld` of 3.5's bits.  `_emit_comptime_read` materializes
-    `float_literal_bits` for it — the same reader a `FloatLiteral` goes through
-    — so the classification and the emission name the same word."""
+    which route reached it."""
     val = (vals or {}).get(name)
     if isinstance(val, str):
         return STR_KIND
-    if isinstance(val, float):
-        return FLOAT_KIND
     if isinstance(val, bool):
         return INT_KIND
     if isinstance(val, int):

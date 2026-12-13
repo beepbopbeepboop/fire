@@ -4,9 +4,8 @@ SPLIT: FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1-part1-part1
 
 Part 1 of `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1.md`
 (see its SPLIT line). Siblings already on disk and NOT repeated here:
-the shared-simp hoist (landed 2026-12-12 as `SIMP_HOIST` in
-`formal/x86_64_endtoend_test.py`, its doc deleted with the fix; it was gated
-on the peak missing the fit line) and
+`bugs/mid/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part2.md` (hoist the
+shared simp set, runs only if the peak misses the fit line) and
 `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3.md` (the fit
 decision: `PROOF_MEMORY_MB` entry or gap record).
 

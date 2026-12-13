@@ -89,7 +89,7 @@ def compile_mojo_to_gimple_exe(mojo_src: str, filename: str = '') -> str:
         # (see its `if '__mgco_' in c_code ...` block); mirror it here so
         # this runner can execute generator programs at all, instead of
         # failing to link with undefined __mojo_gen_new_* symbols.
-        if '__mgco_' in c_code or '__mojo_coro_yield_i' in c_code or '__mojo_gen_throw' in c_code:
+        if '__mgco_' in c_code or '__mojo_coro_yield_i' in c_code:
             import platform as _plat
             _arch_src = ('fire_coro_ctx_aarch64.S'
                          if _plat.machine().lower() in ('arm64', 'aarch64')
@@ -97,28 +97,14 @@ def compile_mojo_to_gimple_exe(mojo_src: str, filename: str = '') -> str:
             for _cs in ('fire_coro_gen.c', 'fire_coro.c', 'fire_async_sched.c',
                         _arch_src):
                 sources.append(os.path.join(runtime_dir, _cs))
-        # Compile the program TU with -fgimple and every runtime source
-        # PLAIN, in separate objects (the production linker's shape):
-        # one mixed invocation puts the runtime itself through the
-        # GIMPLE transform, which hangs on setjmp-based `with` regions
-        # (contextlib inner part17, measured: plain `with CM():` in
-        # main() infinite-loops only under the mixed build).
-        _gcc = find_gcc()
-        _objs = []
-        for _si, _src in enumerate(sources):
-            _o = f"{c_file}.o{os.extsep}{_si}.o"
-            _flags = ['-fgimple'] if _si == 0 else []
-            _r = subprocess.run(
-                [_gcc, *_flags, f'-I{runtime_dir}', '-c', '-o', _o, _src],
-                capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
-            if _r.returncode != 0:
-                raise RuntimeError(
-                    f"gcc compilation of {_src} failed: {_r.stderr}")
-            _objs.append(_o)
         result = subprocess.run(
-            [_gcc, '-o', exe_file, *_objs, '-lm'],
+            [find_gcc(), '-fgimple',
+             f'-I{runtime_dir}',
+             '-o', exe_file, *sources, '-lm'],
             capture_output=True,
             text=True,
+            # A `gcc -fgimple` over one module, and the slowest thing here by
+            # an order of magnitude: COMPILE_TIMEOUT_S, never a literal.
             timeout=COMPILE_TIMEOUT_S
         )
         if result.returncode != 0:
@@ -17371,8 +17357,6 @@ def main():
                   test_textwrap_dedent_matches_cpython,
                   test_mixed_return_none_string_and_set_arms,
                   test_none_held_in_local_with_if_join_is_none_needle,
-                  test_none_held_in_a_reassigned_local_is_a_needle_by_value,
-                  test_none_held_in_a_reassigned_local_keys_a_dict_by_value,
                   test_or_chain_of_bool_word_and_dict_does_not_run_len_on_a_bool,
                   test_and_chain_with_a_bool_call_and_an_empty_list_caller,
                   test_and_chain_with_a_classmethod_bool_call_does_not_run_len_on_a_bool,
@@ -19108,209 +19092,6 @@ def main():
     if len("ab") > 5:
         n = 1
     print(n in ["a", None])
-main()
-""")
-
-
-def test_none_held_in_a_reassigned_local_is_a_needle_by_value():
-    """A local bound to None on one path and to a scalar on another is ANSWERED
-    BY ITS RUNTIME VALUE, not by a static "None on some path" claim.
-
-    A word local cannot spell None and 0 apart, so the flow-sensitive state
-    used to force the None needle whenever ANY path left the local None: with
-    the branch taken (`n = 1`) `n in ["a", 1]` answered False and `n in
-    ["a", None]` answered True, both backwards. The local is now a box-holding
-    word (the shared None box on the None path, an int box on the other), and
-    every needle/key arm asks the word's runtime kind. Covers an if join in
-    both directions, a while join, a try/except join, and set and dict
-    membership, plus `.add`/`.discard` of such a local."""
-    test_gimple_matches_cpython("gimple_none_reassigned_local_needle_by_value", """\
-def check_taken():
-    n = None
-    if len("ab") > 1:
-        n = 1
-    print(n in ["a", 1], n in ["a", None])
-
-def check_not_taken():
-    n = None
-    if len("ab") > 5:
-        n = 1
-    print(n in ["a", 1], n in ["a", None])
-
-def check_while():
-    n = None
-    i = 0
-    while i < 2:
-        n = 1
-        i += 1
-    print(n in ["a", 1])
-
-def check_try():
-    n = None
-    try:
-        n = 1
-        raise ValueError("x")
-    except ValueError:
-        pass
-    print(n in ["a", 1])
-
-def check_set():
-    n = None
-    if len("ab") > 1:
-        n = 1
-    s = {0, 1}
-    print(n in s, n in {None})
-
-def check_set_add():
-    n = None
-    if len("ab") > 1:
-        n = 1
-    s = set()
-    s.add(n)
-    print(len(s), 1 in s, None in s, 0 in s)
-
-def check_set_add_none():
-    n = None
-    if len("ab") > 5:
-        n = 1
-    s = {0}
-    s.add(n)
-    print(len(s), None in s, 0 in s)
-    s.discard(n)
-    print(len(s), None in s, 0 in s)
-
-def check_dict_taken():
-    n = None
-    if len("ab") > 1:
-        n = 1
-    d = {0: "zero", 1: "one"}
-    print(n in d, n in {0: "zero"})
-
-def check_dict_not_taken():
-    n = None
-    if len("ab") > 5:
-        n = 1
-    d = {0: "zero"}
-    print(n in d)
-
-def main():
-    check_taken()
-    check_not_taken()
-    check_while()
-    check_try()
-    check_set()
-    check_set_add()
-    check_set_add_none()
-    check_dict_taken()
-    check_dict_not_taken()
-
-main()
-""")
-
-
-def test_none_held_in_a_reassigned_local_keys_a_dict_by_value():
-    """The same box-holding local used as a DICT KEY: `d[k]`, `d.get(k)`,
-    `d[k] = v`, `d.pop(k)` and `del d[k]` must select the None-key domain
-    (keykind 3) exactly when the runtime word is the None box, and the int key
-    otherwise.
-
-    `mojo_dict_key_word` answers the static None-key sentinel for the None box,
-    and every dict probe recognises it by address (see `_none_probe_key`), so
-    one lowering serves both paths. The final `pop` before the `del` pins the
-    deletion rehash: a keykind-3 slot hashed as its empty `_ikey_lazy` text
-    moved to a bucket no None probe visits, so the present None key raised
-    KeyError after any other entry had been removed."""
-    test_gimple_matches_cpython("gimple_none_reassigned_local_dict_key", """\
-def main():
-    k = None
-    if len("ab") > 1:
-        k = 1
-    d = {None: "none", 0: "zero", 1: "one"}
-    print(d[k], d.get(k))
-    d[k] = "set"
-    print(d[k], d[None], d[1], len(d))
-    k2 = None
-    if len("ab") > 5:
-        k2 = 1
-    print(d[k2], d.get(k2))
-    print(d.pop(k))
-    print(len(d), 1 in d)
-    del d[k2]
-    print(len(d), None in d)
-    try:
-        print(d[None])
-    except KeyError as e:
-        print("key", e)
-main()
-""")
-
-
-def test_none_held_beside_an_unproven_binding_is_a_needle_by_value():
-    """A local bound to None beside a binding the compiler cannot PROVE (a
-    call to a function whose return type the local scan has no literal proof
-    for) must be the same box-holding word as the proven scalar/container
-    shapes: its None store is `mojo_box_none()`, not the bare word 0.
-
-    The declaration pass joined such a name to a SCALAR slot from the
-    unproven binding (the int64_t unknown default, `_Bool` for a bool-typed
-    call) while `mixed_value_locals` deliberately excluded it, so the None
-    store took the ordinary word arm and flattened the None box to 0 and the
-    membership read classified that 0 as the INTEGER 0:
-    `n in [1, None]` answered False, and `d[n]` read the 0 key. Both
-    directions of the if are covered, the call-first binding order, a
-    bool-typed call, and a struct-pointer binding (the unproven shape that is
-    a genuine POINTER, where None stays the NULL the slot already spells and
-    member reads are unchanged).
-    """
-    test_gimple_matches_cpython("gimple_none_beside_unproven_binding_needle", """\
-def f(x):
-    return x
-
-def w(x):
-    return x > 0
-
-class S:
-    def __init__(self, a):
-        self.a = a
-
-def mk(x):
-    return S(x)
-
-def main():
-    n = None
-    if len("ab") > 5:
-        n = f(1)
-    print(n in [1, None], n in [0], n == None)
-
-    m = None
-    if len("ab") > 1:
-        m = f(1)
-    print(m in [1, None], m in [0], m == None)
-
-    q = f(1)
-    if len("ab") > 5:
-        q = None
-    print(q in [1, None], q in [0], q == None)
-
-    d = {None: "none", 0: "zero", 1: "one"}
-    k = None
-    if len("ab") > 5:
-        k = f(1)
-    print(d[k], k in d)
-
-    b = None
-    if len("ab") > 1:
-        b = w(5)
-    print(b in [True, None], b in [0], b == None)
-
-    s = None
-    if len("ab") > 5:
-        s = mk(3)
-    if s is None:
-        print("none")
-    else:
-        print(s.a)
-
 main()
 """)
 

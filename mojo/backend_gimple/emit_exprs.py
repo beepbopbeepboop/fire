@@ -1178,6 +1178,15 @@ def _closure_value(gen, name: str, _ci) -> tuple:
             gen._bound_method_tagged.add(t)
         return 'MojoBoundMethod *', t
     gen._func_value_names[fp] = _repr_name
+    # The bare-function-pointer twin of the env/variadic branches above
+    # (`_bound_method_ret_types[t]`, `_callable_ret_types[_vft]`): without
+    # this record a factory returning a NON-capturing nested def
+    # (`def mk(): def inner(x: int) -> float: ...; return inner`) never
+    # writes `_return_callable_ret_types[mk]`, so a name bound to `mk()`'s
+    # result keeps the homogenized int64_t answer (`g(0)` printed `0` for a
+    # `2.5` return). Str/bool returns happened to print right through the
+    # runtime's fnptr retkind registry; a `double` has no such arm there.
+    gen._callable_ret_types[fp] = gen.func_return_types.get(lifted, 'int64_t')
     if _ret_boxed:
         gen._callable_tagged.add(fp)
     return 'void *', fp
@@ -7197,7 +7206,7 @@ def _fw_global_read(gen, name) -> bool:
     return (_owner, _n) in _fwg
 
 
-def _fwg_children(node: object):
+def _fwg_children(node):
     """The child values of a dataclass AST node, or an empty tuple for a
     non-dataclass (scalar / type / plain class). Mirrors
     `exprtypes._walk_ast_into`'s field enumeration (cached per class) —
@@ -7315,7 +7324,7 @@ def _comptime_bindings_fold(node, bindings):
     return _comptime_eval.eval_const_int(node, bindings)
 
 
-def _fwg_walk(node: object, gen, cand, params, bindings, bad, depth,
+def _fwg_walk(node, gen, cand, params, bindings, bad, depth,
               local_mode: bool = False, lists=()) -> None:
     """Decide whether every write of bare `cand` reachable from `node` is
     fw-preserving; set `bad[0]` at the first that is not. Generic descent
@@ -7474,7 +7483,7 @@ def _fwg_walk(node: object, gen, cand, params, bindings, bad, depth,
             return
 
 
-def _fwg_pattern_names(node: object, out, depth=0) -> None:
+def _fwg_pattern_names(node, out, depth=0) -> None:
     if node is None or depth > 50:
         return
     if isinstance(node, IdentExpr):
@@ -7605,7 +7614,7 @@ def _fwl_vardecl_plain(gen, node, cand, params, bindings,
     return _fwg_plain_value(gen, node.value, cand, params, bindings, lists)
 
 
-def _fwl_collect(node: object, decls, comptimes, depth, listdecls) -> None:
+def _fwl_collect(node, decls, comptimes, depth, listdecls) -> None:
     """Collect this function's OWN-scope declarations (never descending
     into a nested FuncDef/Lambda body -- those declarations belong to
     that function when it is lowered) into `decls[name] = [vardecl_count,
@@ -10725,7 +10734,7 @@ def _lower_compare_chain(gen, node: gimple_ctypes.CompareChain) -> tuple[str, st
         if op in ('in', 'not in'):
             cmp_type, cmp_val = gen._lower_in_dispatch(
                 lt, lv, rt, rv, negate=(op == 'not in'),
-                x_is_none=_in_needle_is_none(gen, node.operands[i], lv),
+                x_is_none=gmp.is_none_needle(gen, node.operands[i]),
                 x_is_word=ginf.is_box_word_expr(gen, node.operands[i], lv))
         else:
             cmp_type, cmp_val = gen._lower_binary_tail(op, left_node, lt, lv, right_node, rt, rv)
@@ -11645,25 +11654,6 @@ def _lower_in_range(gen, x_val: str, range_args: list,
     return _in_question_result(gen, res, negate)
 
 
-def _in_needle_is_none(gen, node, lv) -> bool:
-    """Is the `in` needle a STATIC None, for `_lower_in_dispatch`'s None arm?
-
-    A `None` literal is. A local in `_flow_none_state` is, but only when the
-    local's word does not carry a runtime kind: a box-holding word holds the
-    shared None box or another kind's box, so `mojo_in_dispatch_int` answers
-    the None question from the box itself and is exact on every path. Claiming
-    None statically for such a local is what made a reassigned local take the
-    None-needle arm (`n = None; if cond: n = 1; n in ["a", 1]` answered
-    False). Literals keep the static arm: their box is known, and the arm is
-    the one the None-slot list shapes were pinned against.
-    """
-    if not gmp.is_none_needle(gen, node):
-        return False
-    if _is_none_literal(node):
-        return True
-    return not ginf.is_box_word_expr(gen, node, lv)
-
-
 def _lower_in_impl(gen, node: gimple_ctypes.BinaryOp, negate: bool) -> tuple[str, str]:
     xt, xv = gen.lower_expr(node.left)
     # Same boxed-pointer-mistyped-as-int64_t issue as the `rt` resolution
@@ -11683,7 +11673,7 @@ def _lower_in_impl(gen, node: gimple_ctypes.BinaryOp, negate: bool) -> tuple[str
     elif gimple_ctypes.TypeLattice.ends_in_star(xt) and not gimple_ctypes.TypeLattice.is_cstr(xt) and gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, xv)):
         xv = gen._cast(xt, xv)
     return gen._lower_in_impl_values(xt, xv, node.right, negate,
-                                     x_is_none=_in_needle_is_none(gen, node.left, xv),
+                                     x_is_none=gmp.is_none_needle(gen, node.left),
                                      x_is_word=ginf.is_box_word_expr(gen, node.left, xv),
                                      left_node=node.left)
 
@@ -12712,7 +12702,7 @@ def _param_name(p) -> str:
     return _as_str(p[0] if isinstance(p, (tuple, list)) else p)
 
 
-def _names_bound_by(node: object) -> set:
+def _names_bound_by(node) -> set:
     """The names this ONE node binds, rebinds or unbinds in the scope it sits
     in. Sub-expressions are not descended here: the caller walks every node,
     so each binding is seen at its own node. A `None` literal store binds
@@ -12770,9 +12760,9 @@ def _names_bound_by(node: object) -> set:
     return out
 
 
-def _walk_bindings_flow_sensitive(stmts: object, conditional_depth=0) -> set:
+def _walk_bindings_flow_sensitive(stmts, conditional_depth=0):
     """Walk statements and track bindings, being sensitive to control flow."""
-    bound: set = set()
+    bound = set()
     if stmts is None:
         return bound
     if isinstance(stmts, (list, tuple)):
@@ -14055,15 +14045,11 @@ def _lower_comprehension(gen, node: gimple_ctypes.Comprehension) -> tuple[str, s
             if _old_val in gen._nested_elem_types:
                 gen._nested_elem_types[_inner_it_val] = gen._nested_elem_types[_old_val]
         _inner_it_type = _resolved
-        # `''` is "no start": a typed `str` local, never a None that a later
-        # store turns into a box-holding word (the callee's `is not None` then
-        # read the box as a real start and emitted `idx + 0`), and the
-        # one-element list is measured by `len`, not its truthiness.
-        _start_val: str = ''
-        _start_nodes: list = enumerate_start_nodes(gen0.iterable)
-        if len(_start_nodes) > 0:
-            _start_lowered = gen.lower_expr(_start_nodes[0])
-            _start_val = _as_str(gen._cast('int64_t', _as_str(_start_lowered[1])))
+        _start_val = None
+        _start_nodes = enumerate_start_nodes(gen0.iterable)
+        if _start_nodes:
+            _, _start_raw = gen.lower_expr(_start_nodes[0])
+            _start_val = gen._cast('int64_t', _start_raw)
         if not gimple_ctypes.TypeLattice.is_list(_inner_it_type):
             # A dict, set, string or word of unknown kind: the same
             # materialization `enumerate` gets as a `for` statement
