@@ -387,7 +387,7 @@ passed under pytest plus the script-runner pins. `test_gimple.py` 486/10 on both
 `b02161c90` baseline (identical 10 names, none added); `suite.py stdlib` exit 0 (`stdlib-syntax` passed,
 `stdlib-dylib` DISABLED upstream); `compile_stdlib.py` `FAILED: 0 (0 expected, 0 unexpected)` on both.
 NOT verified here, owed to the integrator: the self-host build, the `stdlib-dylib` skip count, and
-`native-dumpfull` itself. Detail in `bugs/hard/GIR_selfhost_compiled_output_diverges.md` Status 2026-12-13.
+`native-dumpfull` itself. Detail in `bugs/xhard/GIR_selfhost_compiled_output_diverges.md` Status 2026-12-13.
 
 Still open: the general bytes subscript receiver (`s.encode()[0]`), bytes concat operands (the `_as_bytes`
 intermediate), the `bytearray()` fresh credit, `analyze_returns_fresh` not crediting a callee that returns
