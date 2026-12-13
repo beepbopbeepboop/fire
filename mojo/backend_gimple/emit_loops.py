@@ -1147,7 +1147,7 @@ def _gen_for_iter(gen, node: gimple_ctypes.ForStmt):
     # run BEFORE the generic lower_expr(node.iterable) below, which would
     # treat `it` as a plain MojoList* and restart the scan from element 0.
     if (isinstance(it, gimple_ctypes.IdentExpr)
-            and itc.cursor_for(gen, gen._cname(it.name)) is not None
+            and itc.has_cursor(gen, gen._cname(it.name))
             and isinstance(var, str) and not for_target_is_tuple(var)
             and not getattr(node, 'else_body', None)):
         _gen_for_iter_cursor(gen, node, var)
@@ -5451,8 +5451,21 @@ def _gen_for_struct_iter(gen, var: str, struct_type: str,
     # `else` branch is right for all of them: `__iter__` returns
     # `Self.IteratorOwnedType`, and `comptime IteratorOwnedType: Iterator =
     # Self`.
+    # The bare branch also requires the registered return to be a struct
+    # POINTER spelling: an iterator struct's own `__iter__` (returning
+    # `Self` by copy) registers `int64_t` here, and taking it poisoned
+    # `iter_base` with 'int64_t' -- `for x in l.__iter__()` and `for x in
+    # l.__reversed__()` then refused as unsupported although the iterator's
+    # `__next__` is compiled (measured on both instances; the container
+    # loop never took this branch because its bare `__iter__` is absent).
+    # Declining it keeps the receiver, whose own `__next__` drives the
+    # loop -- the std/iter family's correct answer for the same reason.
     if (iter_fn in gen.func_return_types
-            and (base, '__iter__') not in gen._ambiguous_struct_methods):
+            and (base, '__iter__') not in gen._ambiguous_struct_methods
+            and gimple_ctypes.TypeLattice.ends_in_star(
+                _as_str(gen.func_return_types.get(iter_fn)))
+            and not gimple_ctypes.TypeLattice.is_voidp(
+                _as_str(gen.func_return_types.get(iter_fn)))):
         iter_type = gen.func_return_types[iter_fn]
         iter_base = gimple_exprtypes._struct_name_of(iter_type)
         # A SELF-iterator (`__iter__` returns the same struct, e.g.

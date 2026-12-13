@@ -185,6 +185,16 @@ def _resolve_type(gen, ann: str | None) -> str:
                     _nsm += 1
             if _nsm < 2:
                 return f"{_bare} *"
+    # Dict views materialize as lists in this runtime (`mojo_dict_keys` /
+    # `mojo_dict_values` / `mojo_dict_items` all build a MojoList), so a
+    # `KeysView[str]` (or Values/Items, bare or module-qualified) annotation
+    # is a list type -- resolving it to the int64_t fallback left a
+    # generator's `for k in obj.get_names():` lowering to a range-for over
+    # an integer (summarize_stats' `get_opcode_names -> KeysView[str]`).
+    if isinstance(ann, str):
+        _view_base = ann.strip().split('[', 1)[0].strip().rsplit('.', 1)[-1]
+        if _view_base in ('KeysView', 'ValuesView', 'ItemsView'):
+            return 'MojoList *'
     # _mojo_type is a stateless module-level function with no access to
     # struct_field_types, so a pointer-to-a-known-struct annotation like
     # `UnsafePointer[MoveOnly_Int, MutExternalOrigin]` would otherwise
@@ -4763,9 +4773,17 @@ def _infer_return_type_with_locals(gen, body: list, func_def=None) -> str:
             if len(_fp) > 1 and _ann_absent(_fp[1]) and not _as_str(_fp[0]).startswith('*'):
                 _up.add(_as_str(_fp[0]))
     gen._cur_untyped_params = _up
+    # Same window: `_cur_func_body` is what the estimator's own-body scans
+    # (the mixed-container slice check in resolve_shared._quick_type)
+    # ask about THIS function; without it they scan whichever body was
+    # being emitted when the question came up (or none) and answer for
+    # the wrong function (tarfile _Stream__read slice typing).
+    _saved_cfb = getattr(gen, '_cur_func_body', None)
+    gen._cur_func_body = body
     try:
         return _infer_return_type_core(gen, body)
     finally:
+        gen._cur_func_body = _saved_cfb
         gen._cur_untyped_params = _saved_up
         gen.var_types = _saved
         gen._scan_scratch_top = _scratch_mark_ml

@@ -3047,12 +3047,134 @@ CASES = [
      "    printf(\"[%s]\", t.interpolations[0])\n"
      "    return 0\n",
      "refuse:reads the field `interpolations` of a Template", None),
-    # Each member the field reads do NOT cover is pinned on its own row, so
-    # the refusal is per member and not a single example standing for all.
-    ("tstring_member_conversion_is_refused",
+    # `.conversion` is the one interpolation field with no `char *` behind
+    # it (one byte at offset 16), so both emitters route the read through
+    # the runtime helper that spells it: no conversion written answers the
+    # text `None`, `{n!r}` answers `r` — the two values CPython renders
+    # for the same fields, by `%s` here and by `print` in the source
+    # language. Both rows ride `both_arch_names`.
+    ("tstring_conversion_none_and_char_build_and_evaluate",
+     "def main(n):\n"
+     "    t = t\"a={n} b={n!r}\"\n"
+     "    printf(\"[%s][%s]\", t.interpolations[0].conversion,\n"
+     "           t.interpolations[1].conversion)\n"
+     "    return 0\n", 0, "[None][r]"),
+    ("tstring_conversion_on_literal_builds_and_evaluates",
+     "def main(n):\n"
+     "    printf(\"[%s]\", (t\"n={n!s}\").interpolations[0].conversion)\n"
+     "    return 0\n", 0, "[s]"),
+    # Bound to a name first: the name holds the same text word, and the
+    # binding mark is what keeps the None-sensitive questions refused for
+    # it below while `%s` still takes it.
+    ("tstring_conversion_via_name_builds_and_evaluates",
+     "def main(n):\n"
+     "    t = t\"n={n!a}\"\n"
+     "    c = t.interpolations[0].conversion\n"
+     "    printf(\"[%s]\", c)\n"
+     "    return 0\n", 0, "[a]"),
+    # A string comparison the TEXT answers correctly: `r` against `r` is
+    # content, and against `s` it is not — the two answers together pin
+    # that the compare reads the character, not the pointer.
+    ("tstring_conversion_equals_its_char_builds_and_evaluates",
+     "def main(n):\n"
+     "    t = t\"n={n!r}\"\n"
+     "    printf(\"%d%d\", 1 if t.interpolations[0].conversion == \"r\" else 0,\n"
+     "           1 if t.interpolations[0].conversion == \"s\" else 0)\n"
+     "    return 0\n", 0, "10"),
+    # The None-sensitive questions, each pinned on its own row so the
+    # refusal is per question and not a single example standing for all:
+    # the text answers every one of them wrongly for the no-conversion
+    # case (`"None"` is truthy, length 4, never identical to `None`, and
+    # strcmp-equal to the string `"None"`), so each refuses by name
+    # (`template_conversion_refusal`) instead of answering from the
+    # spelling. A number conversion is the printf spelling of the same
+    # mistake: `%d` would render the text pointer's low bits.
+    ("tstring_conversion_number_conversion_is_refused",
      "def main(n):\n"
      "    t = t\"n={n}\"\n"
      "    printf(\"%d\", t.interpolations[0].conversion)\n"
+     "    return 0\n",
+     "refuse:Template", None),
+    ("tstring_conversion_truthiness_is_refused",
+     "def main(n):\n"
+     "    t = t\"n={n}\"\n"
+     "    if t.interpolations[0].conversion:\n"
+     "        printf(\"y\")\n"
+     "    return 0\n",
+     "refuse:Template", None),
+    ("tstring_conversion_is_none_is_refused",
+     "def main(n):\n"
+     "    t = t\"n={n}\"\n"
+     "    printf(\"%d\", 1 if t.interpolations[0].conversion is None else 0)\n"
+     "    return 0\n",
+     "refuse:Template", None),
+    ("tstring_conversion_len_is_refused",
+     "def main(n):\n"
+     "    t = t\"n={n}\"\n"
+     "    printf(\"%d\", len(t.interpolations[0].conversion))\n"
+     "    return 0\n",
+     "refuse:Template", None),
+    ("tstring_conversion_none_string_compare_is_refused",
+     "def main(n):\n"
+     "    t = t\"n={n}\"\n"
+     "    printf(\"%d\", 1 if t.interpolations[0].conversion == \"None\" else 0)\n"
+     "    return 0\n",
+     "refuse:Template", None),
+    # `print(t)` renders through the runtime repr walk
+    # (`mojo_template_repr`, the helper the compiled path prints a
+    # Template with): the spelling below is this runtime's, trailing
+    # `self_documenting=False` included, byte-for-byte what the
+    # interpreter and the compiled binary both print for the same
+    # source (`test_tstring_gimple.py` pins that agreement; CPython's
+    # repr omits the trailing field, the runtime's documented
+    # divergence). The value is 10 because the harness calls `main(10)`.
+    # All five rows ride `both_arch_names`.
+    ("tstring_print_template_builds_and_evaluates",
+     "def main(n):\n"
+     "    t = t\"n={n}\"\n"
+     "    print(t)\n"
+     "    return 0\n", 0,
+     "Template(strings=('n=', ''), interpolations=(Interpolation(10, 'n', "
+     "None, '', self_documenting=False),))"),
+    ("tstring_print_template_char_and_spec_builds_and_evaluates",
+     "def main(n):\n"
+     "    t = t\"a={n!r} b={n:04d}\"\n"
+     "    print(t)\n"
+     "    return 0\n", 0,
+     "Template(strings=('a=', ' b=', ''), interpolations=(Interpolation(10, "
+     "'n', 'r', '', self_documenting=False), Interpolation(10, 'n', None, "
+     "'04d', self_documenting=False)))"),
+    ("tstring_print_template_no_field_builds_and_evaluates",
+     "def main(n):\n"
+     "    t = t\"hello\"\n"
+     "    print(t)\n"
+     "    return 0\n", 0,
+     "Template(strings=('hello',), interpolations=())"),
+    ("tstring_print_template_on_literal_builds_and_evaluates",
+     "def main(n):\n"
+     "    print(t\"n={n}\")\n"
+     "    return 0\n", 0,
+     "Template(strings=('n=', ''), interpolations=(Interpolation(10, 'n', "
+     "None, '', self_documenting=False),))"),
+    # Mixed operands: the Template operand composes in the operand list
+    # (its spill, its position) the way a float operand does — a repr
+    # computed by a call in the argument machinery, between a text
+    # fragment and a trailing fragment, with `sep`/`end` honoured.
+    ("tstring_print_template_mixed_operands_build_and_evaluate",
+     "def main(n):\n"
+     "    t = t\"n={n}\"\n"
+     "    print(\"x\", t, \"y\", sep=\"|\", end=\"!\\n\")\n"
+     "    return 0\n", 0,
+     "x|Template(strings=('n=', ''), interpolations=(Interpolation(10, "
+     "'n', None, '', self_documenting=False),))|y!"),
+    # The `print` door is the only one: `%s` of the Template itself
+    # still refuses by name (its word is a struct pointer, not text),
+    # so the repr spelling cannot be reached by dressing the pointer
+    # as a string.
+    ("tstring_printf_text_of_template_is_refused",
+     "def main(n):\n"
+     "    t = t\"n={n}\"\n"
+     "    printf(\"[%s]\", t)\n"
      "    return 0\n",
      "refuse:Template", None),
     ("tstring_member_bare_strings_is_refused",
@@ -27986,7 +28108,24 @@ def main():
                          "tstring_format_spec_is_the_spec_not_the_"
                          "expression",
                          "tstring_format_spec_on_literal_"
-                         "builds_and_evaluates"}) - {
+                         "builds_and_evaluates",
+                         "tstring_conversion_none_and_char_build_and_"
+                         "evaluate",
+                         "tstring_conversion_on_literal_builds_and_"
+                         "evaluate",
+                         "tstring_conversion_via_name_builds_and_"
+                         "evaluate",
+                         "tstring_conversion_equals_its_char_builds_and_"
+                         "evaluate",
+                         "tstring_print_template_builds_and_evaluate",
+                         "tstring_print_template_char_and_spec_builds_and_"
+                         "evaluate",
+                         "tstring_print_template_no_field_builds_and_"
+                         "evaluate",
+                         "tstring_print_template_on_literal_builds_and_"
+                         "evaluate",
+                         "tstring_print_template_mixed_operands_build_and_"
+                         "evaluate"}) - {
         c[0] for c in PRINT_KWARG_CASES
         if isinstance(c[2], str) and c[2].startswith('refuse:')}
     selected = [c for c in everything

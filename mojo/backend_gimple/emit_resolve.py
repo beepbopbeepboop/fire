@@ -1161,6 +1161,7 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 temp_gen._module_source_paths = gen._module_source_paths
                 temp_gen._imported_module_stmts = gen._imported_module_stmts  # share: see GimpleGen._imported_module_stmts
                 temp_gen._compiled_modules = gen._compiled_modules
+                temp_gen._gettext_alias_fns = gen._gettext_alias_fns  # share: gettext-alias origins recorded in any nested unit must reach the root's call sites (see GimpleGen.__init__)
                 temp_gen._inline_module_qualifiers = gen._inline_module_qualifiers
                 temp_gen._compiling_file_paths = gen._compiling_file_paths  # share: path-identity self-import guard (see its own declaration)
                 temp_gen._asdict_dispatch_needed = gen._asdict_dispatch_needed  # share: __dict__/vars() usage flag (see its own declaration)
@@ -1496,6 +1497,7 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 temp_gen._link_objects = gen._link_objects
                 temp_gen._link_dylibs = gen._link_dylibs
                 temp_gen._link_needs_cxx_box = gen._link_needs_cxx_box
+                temp_gen._needs_async_runtime_box = gen._needs_async_runtime_box
                 # Companion .cpp texts this closure built for IMPORTED
                 # modules: shared by reference so a companion discovered at
                 # any nesting depth reaches the ROOT entry point's
@@ -2053,6 +2055,41 @@ def _module_marker_attribute_reads(stmts: list) -> dict:
     return out
 
 
+def _is_cpython_dylib_member_path(mod: str, path: str) -> bool:
+    """True when `path` is the host CPython Lib file for a module compiled
+    into the monolithic stdlib dylib (`build_stdlib_dylib.
+    CPYTHON_DYLIB_MODULES` -- `argparse` today): inlining it into this TU
+    would emit a second definition of symbols the dylib already defines,
+    and its transitive closure is the whole Lib graph besides. The Lib
+    test is path-shaped, not name-shaped, so a project's OWN same-named
+    sibling module still inlines exactly as before: a `<checkout>/Lib`
+    directory, the running interpreter's stdlib directory, or the
+    directory `imports.cpython_lib_root` answers for the file's own dir.
+    Local imports only (this runs inside the self-hosted compiler too,
+    where `build_stdlib_dylib`/`imports` are closure modules)."""
+    try:
+        import build_stdlib_dylib as _bsdm_mbr
+        if mod not in _bsdm_mbr.CPYTHON_DYLIB_MODULES:
+            return False
+    except Exception:
+        return False
+    _dir = os.path.dirname(os.path.abspath(path))
+    if os.path.basename(_dir) == 'Lib':
+        return True
+    try:
+        import sysconfig as _sysconfig_mbr
+        if _dir == _sysconfig_mbr.get_path('stdlib'):
+            return True
+    except Exception:
+        pass
+    try:
+        import imports as _imp_mbr
+        _lib = _imp_mbr.cpython_lib_root(_dir)
+        return bool(_lib) and _lib == _dir
+    except Exception:
+        return False
+
+
 def _inline_bare_import_struct(gen, stmt, marker_reads) -> None:
     """`import M` + a use of `M.<Class>` — inline M, the way the
     `from M import <Class>` spelling already does.
@@ -2131,6 +2168,12 @@ def _inline_bare_import_struct(gen, stmt, marker_reads) -> None:
         if (_mlmod_bis.host_shim_source(_mod) is None
                 and (_path.startswith(_mlmod_bis.STDLIB_PATH)
                      or _path.startswith(_mlmod_bis.TEST_PATH))):
+            continue
+        # A CPython Lib module compiled into the monolithic dylib
+        # (`argparse`): same skip, same reason -- the dylib behind it
+        # defines the symbols, and construction/dispatch reach it through
+        # the alloc-by-tag + tagged-dispatch paths instead.
+        if _is_cpython_dylib_member_path(_mod, _path):
             continue
         _res = gen._parsed_import(_mod)
         if not _res:
@@ -5887,7 +5930,13 @@ def _materialize_generic_struct_mentions(gen, ann: str) -> str:
         _m, _close = _hit
         _base = _m.group(1)
         _inner = _out[_m.end():_close].strip()
-        _args = [a.strip() for a in gimple_ctypes._split_top_level_commas(_inner)] \
+        # Empty pieces dropped (a trailing comma, as a substituted
+        # annotation can carry): the parser accepts that spelling, and an
+        # empty "argument" must not fail the concreteness gate below and
+        # leave the mention unmaterialized -- the twin of elab_intu's
+        # `_mentions` filter.
+        _args = [a.strip() for a in gimple_ctypes._split_top_level_commas(_inner)
+                 if a.strip()] \
             if _inner else []
         if not _args or not all(gimple_exprtypes._is_concrete_type_arg(a)
                                 for a in _args):

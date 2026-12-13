@@ -3588,21 +3588,30 @@ def _emit_reflection_dispatch(self, parts):
         if len(tag_set_literal) == 0:
             tag_set_literal = "0"
         _gr_sym = _ctor_sym(self, '__mojo_register_getattr')
+        # A kind-'o' box (a struct instance as a boxed word, e.g. a tagged
+        # generator yield) dispatches as the instance itself: every
+        # dispatcher below unboxes `obj` on entry (`mojo_box_ptr_word` is
+        # the identity on every non-'o' word), so its tag cases cast the
+        # INSTANCE pointer, never the box header.
+        _unbox_line = "  obj = (void *)(intptr_t)mojo_box_ptr_word((int64_t)(intptr_t)obj);\n"
         asdict_dispatch_part = (
             "static MojoDict * _mojo_dispatch_asdict (void *obj) {\n"
-            "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n"
+            + _unbox_line
+            + "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n"
             + f"{tag_cases_asdict}\n"
             + "  return mojo_dict_new();\n"
             "}\n"
         ) if self._asdict_dispatch_needed else ""
         parts.append(
             ("static int64_t _mojo_dispatch_getattr (void *obj, char *attr) {\n"
-             "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n")
+             + _unbox_line
+             + "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n")
             + f"{tag_cases_get}\n"
             + ("  return mojo_obj_getattr(obj, attr);\n"
                "}\n"
                "static int _mojo_try_setattr (void *obj, char *attr, int64_t val) {\n"
-               "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n")
+               + _unbox_line
+               + "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n")
             + f"{tag_cases_set}\n"
             + ("  return 0;\n"
                "}\n"
@@ -3611,7 +3620,8 @@ def _emit_reflection_dispatch(self, parts):
                "  mojo_setattr(obj, attr, val);\n"
                "}\n"
                "static MojoList * _mojo_dispatch_fields (void *obj) {\n"
-               "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n")
+               + _unbox_line
+               + "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n")
             + f"{tag_cases_fields}\n"
             + ("  return mojo_list_new();\n"
                "}\n")
@@ -3622,7 +3632,8 @@ def _emit_reflection_dispatch(self, parts):
                "  mojo_register_setattr_dispatch(_mojo_try_setattr);\n"
                "}\n")
             + ("static int _mojo_dispatch_is_dataclass (void *obj) {\n"
-               "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n")
+               + _unbox_line
+               + "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n")
             + f"  static const int64_t _known[] = {{{tag_set_literal}}};\n"
             + ("  if (_tag == 0) return 0;\n"
                "  for (size_t _i = 0; _i < sizeof(_known)/sizeof(_known[0]); _i++)\n"
@@ -3633,7 +3644,8 @@ def _emit_reflection_dispatch(self, parts):
             # its tag, a container by its registry, anything else is its own
             # copy (a scalar, a string, a tuple).
             + ("static int64_t _mojo_dispatch_shallow_copy (void *obj) {\n"
-               "  int64_t _w = (int64_t)(intptr_t)obj;\n"
+               + _unbox_line
+               + "  int64_t _w = (int64_t)(intptr_t)obj;\n"
                "  if (!obj) return 0;\n"
                "  if (mojo_is_registered_list(_w))\n"
                "    return mojo_is_tuple((MojoList *)obj) ? _w\n"
@@ -7328,6 +7340,34 @@ def _cpp_generator_param_names(fn, receiver: str = '') -> list:
     return names
 
 
+def _cpp_generator_star_kw_slots(fn):
+    """`(star_slot, kwargs_slot)` of a C++-path generator's SOURCE params,
+    each None when the def declares no such parameter.
+
+    The slot indices are into `fn.params` — which is also the slot order
+    `_gen_cpp_generator_unit`'s `param_ctypes` uses (the receiver lead
+    REPLACES `params[0]`'s slot for a method, and a staticmethod has no
+    lead, so index-in-params == index-in-ctypes either way) and the order
+    `_cpp_generator_param_names` returns. The C++ registrations carried
+    neither key, so the call sites could not pack a `*args` tail or bind
+    a `**` spread by name for a C++-path generator: `_generator_star_slot`
+    answered None (the pack slot took the raw positional, cast to
+    `MojoList *`) and the by-name binder treated the bare `xs`/`kw`
+    names as ordinary required parameters. The stack-switch (coro.py)
+    registrations already carry both keys; this is their twin."""
+    _star = None
+    _kw = None
+    _i = 0
+    for _pn, _pt in (getattr(fn, 'params', None) or []):
+        _pns = _as_str(_pn)
+        if _pns.startswith('**'):
+            _kw = _i
+        elif _pns.startswith('*'):
+            _star = _i
+        _i += 1
+    return _star, _kw
+
+
 def _async_value_api(self, c_name):
     """The registration of the compiled ASYNC function whose bare C symbol is
     `c_name`, or None.
@@ -7387,6 +7427,22 @@ def _async_value_api(self, c_name):
             # Only a word-yielding async generator HAS a `<base>_start`
             # value constructor to redirect to (see the docstring).
             if _gapi.get('agen_word') and self._func_csym(_gfn) == c_name:
+                return _gapi
+        except Exception:
+            continue
+    # Stack-switch-lowered units (the A3 backend's `_generator_api`,
+    # keyed by bare name for top-level defs): in a mixed-backend
+    # compile a C++ coroutine body can name one as a VALUE (passed as
+    # a callable argument: `drive(work)` where work is A3-lowered).
+    # Its value word is the same `<base>_start` address the .ci side
+    # hands out; without this scan the name fell through to its bare
+    # csym -- an unavailable stub word 0 the callee then called
+    # through (measured SIGSEGV in mojo_fnptr_call_1 under the
+    # default backend, while cpp-only mode worked).
+    for _gfn, _gapi in (getattr(self, '_generator_api', None) or {}).items():
+        try:
+            if _as_str(_gapi.get('base') or '').startswith('__mgco_') \
+                    and self._func_csym(_gfn) == c_name:
                 return _gapi
         except Exception:
             continue
@@ -7572,8 +7628,10 @@ def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
         ]
         if (self._supported_async or self._supported_async_gen
                 or self._supported_async_closures or self._nested_async_api):
+            self._needs_async_runtime_box[0] = True
             cpp_parts.append('#include <fire_async_runtime.h>')
             cpp_parts.append('#include <unistd.h>')
+            cpp_parts.append('#include <dlfcn.h>')
             cpp_parts.append('')
             cpp_parts.append('struct _mojoasync_SleepAwaiter {')
             cpp_parts.append('    uint64_t delay_ns;')
@@ -7628,12 +7686,27 @@ def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
             cpp_parts.append('        const mojo_dyn_async_ops_t *ops = mojo_dyn_async_lookup(handle);')
             cpp_parts.append('        return !ops || ops->is_done(handle);')
             cpp_parts.append('    }')
-            cpp_parts.append('    void await_suspend(std::coroutine_handle<> caller_h) const {')
+            cpp_parts.append('    std::coroutine_handle<> await_suspend(std::coroutine_handle<> caller_h) const {')
             cpp_parts.append('        const mojo_dyn_async_ops_t *ops_ptr = mojo_dyn_async_lookup(handle);')
-            cpp_parts.append('        if (!ops_ptr) { mojo_async_schedule_ready(caller_h.address()); return; }')
+            cpp_parts.append('        if (!ops_ptr) { mojo_async_schedule_ready(caller_h.address()); return std::noop_coroutine(); }')
+            # Stack-switch handle: NEVER schedule it on this queue
+            # (resuming a MojoGenerator * as a coroutine_handle is
+            # corruption). Drive it to completion synchronously on
+            # the SS scheduler instead; its exceptions stay staged
+            # for the take_exc below, contained by the SS-side pad.
+            # Then return caller_h: tail-resume the caller NOW (it is
+            # already complete) -- a void return would suspend it
+            # forever, since nothing will ever ring its continuation.
+            # `__mojo_async_run_ss_gen` is a DIRECT reference: its
+            # strong definition lives in fire_coro_gen.c and this TU
+            # carries a weak stand-in returning 0, so links without
+            # fire_coro_gen.c (cpp-only harnesses) still resolve --
+            # and cannot occur here, since they compile no SS units.
+            cpp_parts.append('        if (ops_ptr->is_stackswitch) { __mojo_async_run_ss_gen((int64_t)(intptr_t)handle); return caller_h; }')
             cpp_parts.append('        mojo_dyn_async_ops_t ops = *ops_ptr;')
             cpp_parts.append('        ops.set_continuation(handle, caller_h.address());')
             cpp_parts.append('        mojo_async_schedule_ready(handle);')
+            cpp_parts.append('        return std::noop_coroutine();')
             cpp_parts.append('    }')
             cpp_parts.append('    int64_t await_resume() const {')
             cpp_parts.append('        const mojo_dyn_async_ops_t *ops_ptr = handle ? mojo_dyn_async_lookup(handle) : nullptr;')
@@ -7650,6 +7723,27 @@ def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
             cpp_parts.append('            mojo_dyn_async_unregister(handle);')
             cpp_parts.append('            ops.destroy(handle);')
             cpp_parts.append('            throw _MojoCppExc{ _tid, _msg, _obj };')
+            cpp_parts.append('        }')
+            # A stack-switch handle the synchronous drive left parked
+            # (waiting on something only this scheduler could resolve)
+            # must not read a value word that does not exist yet.
+            cpp_parts.append('        if (ops.is_stackswitch && !ops.is_done(handle)) {')
+            cpp_parts.append('            mojo_dyn_async_unregister(handle);')
+            cpp_parts.append('            ops.destroy(handle);')
+            cpp_parts.append('            throw _MojoCppExc{ (int64_t)%d, (char *)'
+                             '"awaited stack-switch coroutine did not complete (cross-backend scheduling not modelled)", nullptr };'
+                             % int(self._exc_type_id('TypeError')))
+            cpp_parts.append('        }')
+            # Result kinds this word cannot carry faithfully (the same
+            # discipline as the SS-side helper): refuse by name
+            # instead of reinterpreting float/pointer bits as an int
+            # (measured: a double result printed its bit pattern).
+            cpp_parts.append("        if (ops.value_kind && ops.value_kind != 'i' && ops.value_kind != 'v') {")
+            cpp_parts.append('            mojo_dyn_async_unregister(handle);')
+            cpp_parts.append('            ops.destroy(handle);')
+            cpp_parts.append('            throw _MojoCppExc{ (int64_t)%d, (char *)'
+                             '"awaiting a callable value whose result is not a plain int is not supported on this backend", nullptr };'
+                             % int(self._exc_type_id('TypeError')))
             cpp_parts.append('        }')
             cpp_parts.append('        int64_t _v = ops.value_word(handle);')
             cpp_parts.append('        mojo_dyn_async_unregister(handle);')
@@ -7695,6 +7789,33 @@ def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
             for _gm_sname5 in self._cpp_value_struct_names:
                 if _gm_sname5 not in _gm_struct_names_seen:
                     _gm_struct_names_seen.append(_gm_sname5)
+            # Structs named only by a struct-METHOD reference from a
+            # generator body: the receiver struct (its typedef carries the
+            # extern's parameter list) AND any struct a referenced method
+            # RETURNS (`Stats.get_opcode_stats(...) -> OpcodeStats` in
+            # summarize_stats: the externs and the typed locals name
+            # `OpcodeStats *` but no ctor/param/value set ever seeded it,
+            # so g++ rejected the unit with "'OpcodeStats' was not
+            # declared in this scope").
+            for _gm_ms, _gm_mm in list(getattr(self, '_cpp_struct_method_refs', ()) or ()):
+                for _gm_cand in (_gm_ms,):
+                    if isinstance(_gm_cand, str) and _gm_cand in self.struct_field_types \
+                            and _gm_cand not in _gm_struct_names_seen:
+                        _gm_struct_names_seen.append(_gm_cand)
+                _gm_ret = None
+                try:
+                    _gm_msym = self._struct_method_csym(_gm_ms, _gm_mm, '')
+                except Exception:
+                    _gm_msym = None
+                for _gm_key in (_gm_msym, f"{_gm_ms}__{_gm_mm}", f"{_gm_ms}_{_gm_mm}"):
+                    if _gm_key and _gm_key in self.func_return_types:
+                        _gm_ret = self.func_return_types[_gm_key]
+                        break
+                if isinstance(_gm_ret, str) and gimple_ctypes.TypeLattice.ends_in_star(_gm_ret):
+                    _gm_rsn = _gm_ret[:-2]
+                    if _gm_rsn in self.struct_field_types \
+                            and _gm_rsn not in _gm_struct_names_seen:
+                        _gm_struct_names_seen.append(_gm_rsn)
             _gm_frontier = list(_gm_struct_names_seen)
             while _gm_frontier:
                 _gm_cur = _gm_frontier.pop()
@@ -8516,6 +8637,19 @@ def _gmp_emit_struct_accessors(self, _sa_names: list[str], parts: list[str]) -> 
             f"}}"
         )
         parts.append('')
+        # Every struct's allocator is ALSO registered by tag at load, so an
+        # importing TU (which has no layout for this struct and would
+        # otherwise lower `Counter({...})` to a bare dict literal -- an
+        # untagged MojoDict no dispatcher can identify) can allocate the
+        # tagged struct through the runtime registry and call `__init__`
+        # on it through the home dispatcher. See
+        # `_lower_imported_struct_ctor` in emit_calls.py. System structs
+        # have no tag/layout of ours to register (see _is_system_struct).
+        if not _is_system_struct:
+            parts.append(
+                f"__attribute__((constructor)) static void _mojo_reg_alloc_{sn} (void) "
+                f"{{ mojo_register_struct_alloc ((int64_t){_struct_type_id(sn)}, (void *)_alloc_{sn}); }}")
+            parts.append('')
 
 
 # Struct NAMES that collide with a C system header's struct. The typedef pass
@@ -9875,6 +10009,12 @@ def _gmp_register_from_imports(self, stmts: list) -> None:
                             self._module_alias_names.add(_fb_sym)
                             continue
                         self._unresolved_import_aliases.add(_fb_sym)
+                        # Same gettext-origin record as module_shared's
+                        # _register_sym bail: this scan is the other writer
+                        # of `_unresolved_import_aliases`, and it is the one
+                        # that runs in a standalone (dylib-mode) compile.
+                        if _as_str(s.module) == 'gettext':
+                            self._gettext_alias_fns[_fb_sym] = _as_str(_fb_name)
 
 
 def _gmp_register_struct_fields(self, stmts: list, _xf_own_ctor_params: dict, all_struct_defs: list, imported_stmts: list) -> None:
@@ -16819,6 +16959,20 @@ def _gmp_collect_free_params(self, _free_params: dict, all_functions: list) -> N
                 if _pe_k in _pe_nested:
                     _pe_ne = _as_str(_pe_nested[_pe_k])
                 _pe_d[_as_str(_pe_k)] = (_as_str(_pe_body[_pe_k]), _pe_ne)
+        if getattr(_fp_s, '_mojo_coro_body', False):
+            # A LOCAL list literal of the body (`lst = ['a', 'b']` captured
+            # by a nested def) has no parameter record: its element type
+            # lives only in this body's own emission-time scan, which the
+            # lifted nested function cannot see. Fold the same scan's
+            # locals into the same table under the body's name, so the
+            # nested dispatch's `_env.<name>` receiver finds the proven
+            # element type where it looks for a parameter's.
+            _pe_d = self._param_elem_types.setdefault(_as_str(_fp_s.name), {})
+            _loc_elem = self._scan_container_elems(_fp_s.body)[0]
+            for _lk in _loc_elem:
+                _lks = _as_str(_lk)
+                if _lks not in _pe_d:
+                    _pe_d[_lks] = (_as_str(_loc_elem[_lk]), None)
         # The container-KIND half of the same evidence, folded into the same
         # table a function's own call sites feed: `emit_funcs.gen_func` seeds
         # `_actual_types` from `_param_container_types`, which is what lets a
@@ -17632,12 +17786,16 @@ def _gmp_preseed_ast_struct_tables(self, _pseed_claimed: bool) -> None:
             'obj': 'int64_t',
             'index': 'int64_t',
             'attrs': 'MojoList *',
-            # Names aligned with `index` for a bracket with a positional lead
-            # and keyword items (see fire_compiler.py SubscriptExpr.kw_names);
-            # None otherwise, so it is nullable like `attrs`.
-            'kw_names': 'MojoList *',
             'line': 'int64_t',
             'col': 'int64_t',
+            # Names aligned with `index` for a bracket with a positional lead
+            # and keyword items (see fire_compiler.py SubscriptExpr.kw_names);
+            # None otherwise, so it is nullable like `attrs`. LAST, matching
+            # the dataclass's own order (obj, index, attrs, line, col,
+            # kw_names): this seed fixes the typedef field order and the
+            # generated `__repr__` print order, so appending it before
+            # line/col made stage2 `.ast` dumps differ from the reference's.
+            'kw_names': 'MojoList *',
         }
         self.struct_field_types['SliceExpr'] = {
             'obj': 'int64_t',
@@ -18172,6 +18330,9 @@ def _gmp_emit_generator_typedef(self, parts: list[str]) -> None:
             parts.append(f"extern _Bool {_base}_send (MojoGenerator *, int64_t);")
             parts.append(f"extern {_vct} {_base}_value (MojoGenerator *);")
             parts.append(f"extern void {_base}_destroy (MojoGenerator *);")
+            if _api.get('captures'):
+                _mc_sig = ', '.join(['int64_t'] * len(_api['captures']))
+                parts.append(f"extern void *{_base}_make_closure ({_mc_sig});")
             if _api.get('is_async_gen'):
                 parts.append(f"extern _Bool {_base}_last_yield_was_wd (MojoGenerator *);")
         parts.append('')
@@ -18216,7 +18377,8 @@ def _gmp_emit_imported_toplevel_decls(self, all_modules_to_declare: dict, our_mo
             parts.append(f'extern struct {struct_name} {global_var};')
 
 
-def _gmi_register_mutable_default_cells(gen, fd, toplevel_stmts: list) -> None:
+def _gmi_register_mutable_default_cells(gen, fd, toplevel_stmts: list,
+                                        _cell_tag=None) -> None:
     """Give a top-level `def`'s MUTABLE container defaults ONE shared cell,
     filled at the `def` statement.
 
@@ -18251,7 +18413,12 @@ def _gmi_register_mutable_default_cells(gen, fd, toplevel_stmts: list) -> None:
     _safe = _c_field_name(_mod)
     for _pn in _dflts:
         _dv = _dflts[_pn]
-        if isinstance(_dv, gimple_ctypes.ListExpr):
+        if isinstance(_dv, (gimple_ctypes.ListExpr, gimple_ctypes.TupleExpr)):
+            # A tuple display is the same MojoList* container, evaluated
+            # once at def time like every default: without a cell the
+            # padding read fell through to the typed zero and the callee
+            # received None for `def get(prefs=('a', 'ax'))` (measured
+            # 2026-12-13, free function and method alike).
             _ctype = 'MojoList *'
         elif isinstance(_dv, gimple_ctypes.DictExpr):
             _ctype = 'MojoDict *'
@@ -18262,7 +18429,7 @@ def _gmi_register_mutable_default_cells(gen, fd, toplevel_stmts: list) -> None:
         if id(_dv) in gen._dflt_cells:
             continue
         _cell = "_mojo_dflt_%s_%s" % (
-            _as_str(_safe_name(_as_str(fd.name))),
+            _as_str(_safe_name(_as_str(_cell_tag if _cell_tag is not None else fd.name))),
             _as_str(_safe_name(_as_str(_pn))))
         gen._global_var_types[_cell] = _ctype
         # The FIELD is the real pointer type, not the `int64_t` box
@@ -20997,6 +21164,21 @@ def gen_module_impl(self, stmts: list):
         if _avn_id in _struct_method_ids:
             continue
         self._cpp_async_value_names.add(_avn_fn.name)
+    # Stack-switch-lowered async defs are NOT in `_async_fns` (coro.lower
+    # replaced them with `__mgco_*_body` defs before this scan), so a
+    # C++ coroutine body naming one as a VALUE (`drive(work)` where
+    # work is A3-lowered) missed the FNVALUE arm and read literal 0 --
+    # a null callable word the callee then called through (measured
+    # SIGSEGV in mojo_fnptr_call_1 under the default backend; cpp-only
+    # mode worked because there work is a C++ unit in `_async_fns`).
+    # Their bare names are the `_generator_api` keys whose base is a
+    # `__mgco_` trampoline (nested keys are qualified bases, not bare
+    # names, and stay out -- same exclusion as methods above).
+    for _avn_name, _avn_api in (getattr(self, '_generator_api', None) or {}).items():
+        if _as_str(_avn_name).startswith('__mgco_'):
+            continue
+        if _as_str(_avn_api.get('base') or '').startswith('__mgco_'):
+            self._cpp_async_value_names.add(_as_str(_avn_name))
 
     for _s in stmts:
         if isinstance(_s, StructDef) and _s.name in _C_KEYWORDS:
@@ -25746,8 +25928,10 @@ def gen_module_impl(self, stmts: list):
         computation _gen_cpp_generator_unit used to build `base` itself,
         so registry key and emitted symbol always agree."""
         self._supported_generators[s.name] = s
+        _free_star, _free_kw = _cpp_generator_star_kw_slots(s)
         self._generator_api[s.name] = {
             'base': base, 'value_ctype': value_ctype, 'params': param_ctypes,
+            'star_slot': _free_star, 'kwargs_slot': _free_kw,
             # The SOURCE parameter names, one per `params` slot, in order.
             # Every consumer that binds a call's keyword arguments to slots
             # by name reads this (`cpp_core._cpp_generator_call_slot_pairs`);
@@ -25781,6 +25965,7 @@ def gen_module_impl(self, stmts: list):
             for _gqs in generator_home_spellings(self, _gq):
                 self._generator_home_api[_gqs + '::' + s.name] = self._generator_api[s.name]
         self.func_param_types[f"{base}_start"] = param_ctypes
+        self.func_return_types[f"{base}_start"] = 'MojoGenerator *'
         _gen_dflts = getattr(s, 'param_defaults', None) or {}
         if _gen_dflts:
             # Indexed key lookup, NOT `[(pn, dv) for pn, dv in
@@ -25818,6 +26003,111 @@ def gen_module_impl(self, stmts: list):
     # `_global_var_types` itself.
     self._global_literal_slot_ctypes = {}
     _gmp_global_literal_slot_ctypes(self, stmts)
+
+    # Cross-backend protocol bridge: an `async with` in a C++-backend body
+    # (a nested async closure the stack-switch pass does not hoist, e.g.
+    # Lib/contextlib.py's `AsyncContextDecorator.__call__` -> `inner`) is
+    # lowered by `_cpw_async_with`, which resolves the manager's
+    # `__aenter__`/`__aexit__` units by BARE NAME over `_async_api` and, when
+    # several distinct units carry the name, dispatches on the manager's
+    # runtime class tag. Under the default stack-switch backend the
+    # protocol methods themselves were lowered by THAT backend (registered
+    # in `_generator_method_api` under `__mgco_*` bases), so `_async_api`
+    # held no `__aenter__` unit at all and the shape was refused with
+    # "`async with` requires compiled async __aenter__/__aexit__ methods"
+    # -- although the identical module compiles under MOJO_CORO=cpp, where
+    # pass 2 below registers every protocol method. Bridge the gap here,
+    # once, before any C++ unit is generated: for each stack-switch-lowered
+    # `__aenter__`/`__aexit__` METHOD, also generate its C++20-coroutine
+    # unit and register it in `_async_api` under the same `<Struct>.<name>`
+    # keys pass 2 uses (one shared unit per defining FunctionDef, aliased
+    # under every owner struct that lists it -- the merged-inheritance
+    # grouping pass 2 applies). Direct `await obj.m()` needs no bridge: it
+    # resolves by receiver static type at eligibility time and refuses
+    # honestly when unknown; the protocol dispatch is the one place a
+    # C++ body references a method by bare name + runtime tag. A method
+    # the C++ emitter refuses keeps no entry (the refusal is recorded and
+    # the tag dispatch simply has no arm for its class, exactly as a
+    # pass-2 refusal behaves today) -- never a guessed pick.
+    _bridge_groups: dict = {}
+    _bridge_group_owners: dict = {}
+    for _bk in list(self._generator_method_api.keys()):
+        _bstruct = _as_str(_bk[0])
+        _bname = _as_str(_bk[1])
+        if _bname != '__aenter__' and _bname != '__aexit__':
+            continue
+        _bapi = self._generator_method_api.get(_bk) or {}
+        _bfn = _bapi.get('func_node')
+        if _bfn is None or not getattr(_bfn, 'is_async', False):
+            continue
+        if _bapi.get('is_async_gen'):
+            continue
+        _bgid = id(_bfn)
+        if _bgid not in _bridge_groups:
+            _bridge_groups[_bgid] = _bfn
+            _bridge_group_owners[_bgid] = []
+        if _bstruct not in _bridge_group_owners[_bgid]:
+            _bridge_group_owners[_bgid].append(_bstruct)
+    _bridge_pending = list(_bridge_groups.keys())
+    _bridge_pass = 0
+    while _bridge_pending and _bridge_pass <= len(_bridge_groups):
+        _bridge_pass += 1
+        _bridge_left = []
+        _bridge_made = 0
+        for _bgid in _bridge_pending:
+            _bfn = _bridge_groups[_bgid]
+            _bowners = _bridge_group_owners[_bgid]
+            _bname = _as_str(_bfn.name)
+            _bkeys = []
+            _ball_known = True
+            for _bo in _bowners:
+                _bak = async_method_key(_bo, _bname)
+                _bkeys.append(_bak)
+                if _bak not in self._async_api:
+                    _ball_known = False
+            if _ball_known:
+                continue
+            if not _async_quick_eligible(_bfn, frozenset(self._async_api.keys())):
+                _bridge_left.append(_bgid)
+                continue
+            try:
+                _bcpp_text, _bvalue_ctype, _bbase, _bparam_ctypes = self._gen_cpp_async_unit(
+                    _bfn, struct_name=_bowners[0],
+                    base_name_override=f"{_bowners[0]}_{_bname}")
+            except _UnsupportedGeneratorShape as _be:
+                self._cpp_refusal_reasons.setdefault(_bname, str(_be))
+                _debug_note(f'protocol bridge {_bowners[0]}.{_bname!r} not '
+                            'eligible for C++ coroutine path, leaving it to '
+                            'the stack-switch backend', _be)
+                _bridge_left.append(_bgid)
+                continue
+            _bstar = None
+            _bkw = None
+            _bpnames = []
+            for _bi, (_bpn, _bpt) in enumerate(getattr(_bfn, 'params', None) or []):
+                _bpnames.append(_bpn)
+                if _bpn.startswith('**'):
+                    _bkw = _bi
+                elif _bpn.startswith('*'):
+                    _bstar = _bi
+            _bapi_entry = {
+                'base': _bbase, 'value_ctype': _bvalue_ctype,
+                'params': _bparam_ctypes, 'param_names': _bpnames,
+                'star_slot': _bstar, 'kwargs_slot': _bkw,
+                # Defining module -- see pass 2's identical registration:
+                # same-module entries keep the typed awaiter spelling.
+                'module': self.module_name,
+            }
+            for _bak in _bkeys:
+                self._supported_async[_bak] = _bfn
+                self._async_api[_bak] = _bapi_entry
+            self.func_param_types[f"{_bbase}_start"] = _bparam_ctypes
+            self.func_return_types[f"{_bbase}_start"] = 'MojoAsync *'
+            self._generator_cpp_units.append(_bcpp_text)
+            _bridge_made += 1
+        _bridge_pending = _bridge_left
+        if not _bridge_made:
+            break
 
     # Sync generators nested in an ordinary top-level def that read its
     # names are claimed here, BEFORE the generic passes below would refuse
@@ -25938,6 +26228,7 @@ def gen_module_impl(self, stmts: list):
         # ordinary-code agen starts with arguments (`agen(7)` from sync
         # code: _as_str(pair) reached is_double as a tuple).
         self.func_param_types[f"{base}_start"] = [ct for _, ct in param_ctypes]
+        self.func_return_types[f"{base}_start"] = 'int64_t'
         self._generator_cpp_units.append(cpp_text)
         _async_fns.pop(id(s), None)
         _generator_fns.pop(id(s), None)
@@ -25964,6 +26255,7 @@ def gen_module_impl(self, stmts: list):
                 'agen_word': self._cpp_last_agen_word,
             }
             self.func_param_types[f"{base}_start"] = [ct for _, ct in param_ctypes]
+            self.func_return_types[f"{base}_start"] = 'int64_t'
             self._generator_cpp_units.append(cpp_text)
             _async_fns.pop(_gm_id, None)
             _generator_fns.pop(_gm_id, None)
@@ -26031,6 +26323,7 @@ def gen_module_impl(self, stmts: list):
             'module': self.module_name,
         }
         self.func_param_types[f"{base}_start"] = param_ctypes
+        self.func_return_types[f"{base}_start"] = 'MojoAsync *'
         self._generator_cpp_units.append(cpp_text)
         _async_fns.pop(id(s), None)
     _nested_in_fn_ids: set = set()
@@ -26125,6 +26418,7 @@ def gen_module_impl(self, stmts: list):
                 self._supported_async[_ak] = s
                 self._async_api[_ak] = _api_entry
             self.func_param_types[f"{base}_start"] = param_ctypes
+            self.func_return_types[f"{base}_start"] = 'MojoAsync *'
             self._generator_cpp_units.append(cpp_text)
             _async_fns.pop(_gm_id, None)
 
@@ -26195,8 +26489,10 @@ def gen_module_impl(self, stmts: list):
             _gen_method_keys_done.add(key)
             _gen_method_ids_done.add(id(m))
             self._supported_generator_methods[key] = m
+            _meth_star, _meth_kw = _cpp_generator_star_kw_slots(m)
             self._generator_method_api[key] = {
                 'base': base, 'value_ctype': value_ctype, 'params': param_ctypes,
+                'star_slot': _meth_star, 'kwargs_slot': _meth_kw,
                 # Source parameter names, one per `params` slot (see
                 # `_register_free_generator`'s identical key): keyword
                 # arguments at a delegated call bind to their slot by name.
@@ -26212,6 +26508,7 @@ def gen_module_impl(self, stmts: list):
                 'mixed_slots': self._cpp_last_mixed_slots,
             }
             self.func_param_types[f"{base}_start"] = param_ctypes
+            self.func_return_types[f"{base}_start"] = 'MojoGenerator *'
             _gen_dflts = getattr(m, 'param_defaults', None) or {}
             if _gen_dflts:
                 self._func_param_defaults[f"{base}_start"] = param_default_pairs(_gen_dflts)
@@ -26271,6 +26568,7 @@ def gen_module_impl(self, stmts: list):
                     'comptime_params': list(_inner.comptime_params),
                 }
                 self.func_param_types[f"{base}_start"] = param_ctypes
+                self.func_return_types[f"{base}_start"] = 'MojoAsync *'
                 self._generator_cpp_units.append(cpp_text)
                 _async_fns.pop(id(_inner), None)
 
@@ -26350,6 +26648,7 @@ def gen_module_impl(self, stmts: list):
                     'captures': _captures,
                 }
                 self.func_param_types[f"{base}_start"] = param_ctypes
+                self.func_return_types[f"{base}_start"] = 'MojoAsync *'
                 self._generator_cpp_units.append(cpp_text)
                 _ac_ids_done.add(id(_inner))
     for _ac_done in _ac_ids_done:
@@ -27555,6 +27854,20 @@ def gen_module_impl(self, stmts: list):
 
     for stmt in _flatten_resolved_conditionals(stmts):
         try:
+            if isinstance(stmt, StructDef):
+                # A METHOD's container defaults get their shared cells here
+                # too, initialised at the class statement's own position
+                # (def-time evaluation, as for a top-level def): without
+                # this an omitted method argument padded with the typed
+                # zero and the callee received None for
+                # `def get(self, prefs=['a', 'ax'])` (measured 2026-12-13).
+                # The cell tag carries the struct name so two classes'
+                # same-named methods cannot collide on one cell.
+                for _m in (stmt.methods or []):
+                    if isinstance(_m, FunctionDef):
+                        _gmi_register_mutable_default_cells(
+                            self, _m, toplevel_stmts,
+                            _as_str(stmt.name) + '_' + _as_str(_m.name))
             if isinstance(stmt, FunctionDef):
                 # A top-level `def`'s mutable default literals get their one
                 # shared cell here, initialised in the module body at this
@@ -28024,6 +28337,7 @@ def gen_module_impl(self, stmts: list):
             'extern double  __mojo_gen_send_d (int64_t);',
             'extern void    __mojo_gen_destroy (int64_t);',
             'extern void    __mojo_async_run_gen (int64_t);',
+            'extern int64_t __mojo_async_run_dyn_value (int64_t, int64_t, void *, void *);',
             'extern _Bool   __mojo_async_iscoroutine (int64_t);',
             'extern void    __mojo_async_task_schedule (int64_t);',
             'extern int64_t __mojo_async_await_task (int64_t, int64_t);',
@@ -28868,6 +29182,30 @@ def gen_module_impl(self, stmts: list):
             globals_struct_lines.append(
                 f'{c_type} {_acc_sym} (void) {{ return {instance_name}.{_c_field_name(gname)}; }}')
         globals_struct_lines.append("")
+        # Cross-unit module-global registry (see mojo_register_module_global
+        # in fire_runtime.c): register each CAPITALIZED global's cell (the
+        # classes an importing TU constructs through the marker, e.g.
+        # `argparse.ArgumentParser(...)`) under this module's full name and
+        # its last component, so the importer's lookup by its own spelling
+        # of the module finds it. Lowercase/value globals keep their
+        # existing mirror/constant paths.
+        _reg_lines = []
+        for _gt in globals_list:
+            _rgname = _as_str(_gt[0])
+            if not _rgname[:1].isupper():
+                continue
+            _rfield = _c_field_name(_rgname)
+            if '.' in current_mod_str:
+                _reg_lines.append(f'  mojo_register_module_global("{current_mod_str}", "{_rgname}", (void *)&{instance_name}.{_rfield});')
+                _reg_lines.append(f'  mojo_register_module_global("{current_mod_str.rsplit(".", 1)[-1]}", "{_rgname}", (void *)&{instance_name}.{_rfield});')
+            else:
+                _reg_lines.append(f'  mojo_register_module_global("{current_mod_str}", "{_rgname}", (void *)&{instance_name}.{_rfield});')
+        if _reg_lines:
+            globals_struct_lines.append(
+                f'__attribute__((constructor)) static void _mojo_reg_modglobals_{safe_name} (void) {{')
+            globals_struct_lines.extend(_reg_lines)
+            globals_struct_lines.append('}')
+            globals_struct_lines.append("")
 
         insert_idx = _module_globals_insert_idx
         if insert_idx is not None and insert_idx <= len(parts):
@@ -28949,6 +29287,23 @@ def gen_module_impl(self, stmts: list):
     for _sx in self._struct_allocs_needed:
         if _ptr_slot_in_range(_sx):
             _sa_names.append(_as_str(_sx))
+    # A LIBRARY unit (dylib module compile: no entry points) must emit the
+    # allocator + alloc-by-tag registration for EVERY struct it defines,
+    # not only the ones constructed inside its own TU: an importing
+    # program allocates the tagged struct through the registry and
+    # dispatches `__init__` (emit_calls._lower_imported_struct_ctor).
+    # Lib/argparse.py's ArgumentParser is never constructed inside its
+    # own TU (subparsers build it through a class VALUE), so it
+    # registered nothing and cross-unit construction fell to the
+    # module-not-compiled raise. Gated on the library shape so executable
+    # TUs keep today's needed-only set; `_emitted_allocs` dedups.
+    if not self.emit_entry_points:
+        for _sdsa in stmts:
+            if isinstance(_sdsa, StructDef) and not _is_enum_class_def(_sdsa):
+                _sdsa_name = _as_str(_sdsa.name)
+                if (_sdsa_name in self.struct_field_types
+                        and _sdsa_name not in _sa_names):
+                    _sa_names.append(_sdsa_name)
     _gmp_emit_struct_accessors(self, _sa_names, parts)
 
     # The StructDefs whose METHODS get a C prototype, and — the same walk —

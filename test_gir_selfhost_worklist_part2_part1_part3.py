@@ -66,8 +66,12 @@ PAIR_BUILD = re.compile(
 PAIR_APPEND = re.compile(
     r"mojo_list_append_kinded \(out, _t\d+, '([^']+)', '([^']*)'\);")
 
-# The consumer's element read of `arg_pairs`.
-ELEMENT_READ = re.compile(r'(_t\d+) = mojo_list_get_untyped \(arg_pairs, _t\d+\);')
+# The consumer's element read of `arg_pairs`. Since 2026-12-12
+# (281bd6938, inlinable subscript reads) the read is the keep-None load,
+# with the plain untyped word derived by `mojo_word_untyped_from_keep`
+# before the subscript — the same read, one load. Accept both spellings
+# and follow the derivation to the subscripted temp.
+ELEMENT_READ = re.compile(r'(_t\d+) = mojo_list_get_untyped(?:_keep_none)? \(arg_pairs, _t\d+\);')
 
 # How far past the pair build to look for its own append (the build's set_kinds
 # and pointer->int casts sit between; the next unrelated `out` append is far
@@ -91,10 +95,17 @@ def pair_append_kind(c_src):
 
 def consumer_subscripts_an_arg_pairs_read(c_src):
     """True when some `mojo_list_get_untyped(arg_pairs, i)` word is subscripted
-    by `mojo_word_subscript`."""
+    by `mojo_word_subscript` (directly, or after the keep-None spelling's
+    `mojo_word_untyped_from_keep` derivation)."""
     for m in ELEMENT_READ.finditer(c_src):
-        if re.search(r'mojo_word_subscript \(' + re.escape(m.group(1)) + r', ',
+        word = m.group(1)
+        if re.search(r'mojo_word_subscript \(' + re.escape(word) + r', ',
                      c_src):
+            return True
+        dm = re.search(r'(_t\d+) = mojo_word_untyped_from_keep \('
+                       + re.escape(word) + r'\);', c_src)
+        if dm and re.search(r'mojo_word_subscript \(' + re.escape(dm.group(1)) + r', ',
+                            c_src):
             return True
     return False
 

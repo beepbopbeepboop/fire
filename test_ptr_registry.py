@@ -982,6 +982,30 @@ static void test_image_span_integer_is_not_string(void) {
     free(h);
 }
 
+/* Regression: `mojo_is_tuple` dereferenced its argument's flags word
+ * unconditionally, so a word that is not a list allocation at all -- a
+ * small integer (an AST node's line number, as `_fwl_collect`'s generic
+ * field walk recurses over in the self-hosted compiler), a string
+ * literal, a short heap string -- segfaulted (`addr=0xc1`) instead of
+ * answering 0. Compiled `isinstance(x, (list, tuple))` evaluates this
+ * predicate on every word, so it must be total: answer 0 for anything
+ * that is not a live MojoList-sized allocation, and keep answering
+ * correctly for real lists and tuples. */
+static void test_is_tuple_on_non_list_words(void) {
+    assert(mojo_is_tuple((MojoList *)(intptr_t)193) == 0);
+    assert(mojo_is_tuple((MojoList *)(intptr_t)0) == 0);
+    assert(mojo_is_tuple((MojoList *)(intptr_t)"literal") == 0);
+    char *shorty = strdup("x");
+    assert(mojo_is_tuple((MojoList *)(intptr_t)shorty) == 0);
+    free(shorty);
+    MojoList *lst = mojo_list_new();
+    assert(mojo_is_tuple(lst) == 0);
+    mojo_mark_as_tuple(lst);
+    assert(mojo_is_tuple(lst) == 1);
+    mojo_list_unmark_tuple(lst);
+    assert(mojo_is_tuple(lst) == 0);
+}
+
 /* The string predicates must not depend on registration for heap strings, and
  * must still see an unregistered string literal in the image's read-only data
  * as a string. A registry-only rule (the regressed 8016b11a9) answered "not a
@@ -1330,6 +1354,7 @@ int main(int argc, char **argv) {
     GROUP("boxedstr", test_boxed_str_discrimination)
     GROUP("boxedstr", test_str_predicates_heap_and_literal)
     GROUP("boxedstr", test_image_span_integer_is_not_string)
+    GROUP("boxedstr", test_is_tuple_on_non_list_words)
     GROUP("boxkinds", test_box_kinds)
 #undef GROUP
     if (!ran) { fprintf(stderr, "no such group: %s\n", only); return 2; }

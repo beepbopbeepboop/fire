@@ -366,6 +366,34 @@ def _and_or_operand_type(gen, node) -> str:
     return qt
 
 
+def _qt_mixed_container_name(gen, name) -> bool:
+    """Is `name` bound to more than one distinct container kind in the
+    current function (`t = [buf]; t = b"".join(t)`)? Inline scan over
+    this function's bindings: `mixed_container_locals` lives in the
+    backend tier this module cannot import, and its cache is not yet
+    populated when return-type inference runs. Reentrancy-guarded: the
+    scan quick-types binding values, which may slice the same name."""
+    _scanning = getattr(gen, '_qt_slice_scan_names', None)
+    if _scanning is None:
+        _scanning = set()
+        gen._qt_slice_scan_names = _scanning
+    if name in _scanning:
+        return False
+    _mkinds = set()
+    _scanning.add(name)
+    try:
+        for _mn in gimple_exprtypes._walk_own_body(getattr(gen, '_cur_func_body', None) or []):
+            if (isinstance(_mn, gimple_ctypes.AssignStmt)
+                    and isinstance(_mn.target, gimple_ctypes.IdentExpr)
+                    and _as_str(_mn.target.name) == name):
+                _mqt = gen._quick_type(_mn.value)
+                if _mqt in gimple_ctypes._CONTAINER_KIND_TYPES:
+                    _mkinds.add(_mqt)
+    finally:
+        _scanning.discard(name)
+    return len(_mkinds) > 1
+
+
 def _quick_type(gen, node) -> str:
     """Estimate the C type of an expression without emitting code — a SPELLING.
 
@@ -825,6 +853,17 @@ def _quick_type_raw(gen, node) -> str:
         # callee return-type correction.
         if fname in gen._generator_api:
             return 'MojoGenerator *'
+        # A bare call to a compiled C++20-coroutine async function
+        # constructs its handle the same way (`<base>_start`), typed
+        # MojoAsync * here just as MojoGenerator * above. Without this
+        # arm a stack-switch-rewritten `asyncio.run(main_async())`
+        # temp (`__arun1`) inferred void in mixed-backend compiles --
+        # main_async is in `_async_api`, not `_generator_api`, when the
+        # C++ pass lowered it -- and the generated C declared the temp
+        # void (measured gcc error under `fire.py build`, while the
+        # single-TU compile masked it).
+        if fname in (getattr(gen, '_async_api', None) or {}):
+            return 'MojoAsync *'
         # A nested generator reading enclosing names (keyed by its enclosing
         # def, like the nested async closure -- see _nested_generator_api).
         if (getattr(gen, '_local_inference_func', None), fname) in gen._nested_generator_api:
@@ -1216,6 +1255,14 @@ def _quick_type_raw(gen, node) -> str:
         if (node.func.member == 'encode'
                 and gimple_ctypes.TypeLattice.is_cstr(gen._quick_type(node.func.obj))):
             return 'MojoBytes *'
+        if (node.func.member == 'join'
+                and gimple_ctypes.TypeLattice.is_bytes(gen._quick_type(node.func.obj))):
+            # `b"".join(parts)` answers MojoBytes *, not the word: without
+            # this row the estimator fell to int64_t, so a list local
+            # rebound from the join never entered mixed_container_locals
+            # and the store refused MojoBytes*->MojoList* (tarfile
+            # _Stream._read's `t = [...]; t = b"".join(t)` shape).
+            return 'MojoBytes *'
         if (node.func.member in ('expandtabs', 'lstrip', 'rstrip', 'strip', 'lower',
                     'upper', 'title', 'capitalize', 'swapcase',
                     'replace', 'format', 'zfill', 'center', 'ljust', 'rjust',
@@ -1364,6 +1411,17 @@ def _quick_type_raw(gen, node) -> str:
     # A slice's type is the type of the object being sliced (mirrors _lower_slice:
     # list slice -> list, str slice -> str, plain pointer -> same pointer).
     if isinstance(node, gimple_ctypes.SliceExpr):
+        # A box-holding mixed-container local (`t = [buf]; t = b"".join(t)`)
+        # slices by its CURRENT runtime kind: the priming container type
+        # _quick_type(obj) answers would declare the result the wrong
+        # container and refuse the store (tarfile _Stream._read). The
+        # slice result is the box word. (Checked inline over this
+        # function's bindings: `mixed_container_locals` lives in the
+        # backend tier this module cannot import, and its cache is not
+        # yet populated when return-type inference runs.)
+        if isinstance(node.obj, gimple_ctypes.IdentExpr) \
+                and _qt_mixed_container_name(gen, _as_str(node.obj.name)):
+            return 'int64_t'
         _st = gen._quick_type(node.obj)
         if gimple_ctypes.TypeLattice.is_word(_st) and isinstance(node.obj, gimple_ctypes.IdentExpr):
             # The object is a MODULE GLOBAL of this compile, whose semantic
@@ -1391,6 +1449,13 @@ def _quick_type_raw(gen, node) -> str:
         # same side-tables the subscript lowering uses. Covers nested reads
         # (outer[i][j]) via the container's nested element type.
         obj = node.obj
+        # A slice of a box-holding mixed-container local answers the box
+        # word (the SliceExpr arm's rule, at the SubscriptExpr spelling
+        # return inference actually reaches).
+        if (isinstance(node.index, gimple_ctypes.SliceExpr)
+                and isinstance(obj, gimple_ctypes.IdentExpr)
+                and _qt_mixed_container_name(gen, _as_str(obj.name))):
+            return 'int64_t'
         # sys.argv[i]: a real MojoList * of strings (mojo_get_argv(), see
         # the `sys`/`argv` MemberExpr lowering), but `obj` here is a
         # MemberExpr, not a tracked IdentExpr — this pre-pass had no case
@@ -2240,8 +2305,17 @@ def _infer_local_var_types(gen, func: gimple_ctypes.FunctionDef) -> dict[str, st
         gen._local_inference_func = _as_str(func.name)
         try:
             # S6 (FIRE_TSOLVE_LOCALS=1, default off): a local boxed to `int64_t` takes the solver's pointer type.
-            from mojo.middle.funcs_shared import _solver_local_adoption
-            return _solver_local_adoption(gen, func, _infer_local_var_types_core(gen, func))
+            # QUALIFIED local import, reached at the use site: funcs_shared
+            # imports this module (`_aug_assign_value_type`, at its own use
+            # site), so a module-level edge either way is a cycle; and a
+            # function-local `from ... import <gen-helper>` escapes the
+            # import preamble's `inline_defined` skip (built from top-level
+            # imports only), letting the text scan declare the helper beside
+            # its own definition — the shape infra_infer's `_fs` uses for
+            # the same edge. See test_gimple's
+            # `gen_taking_middle_helper_is_never_reached_by_a_local_import`.
+            import mojo.middle.funcs_shared as _funcs_shared
+            return _funcs_shared._solver_local_adoption(gen, func, _infer_local_var_types_core(gen, func))
         finally:
             gen._lambda_call_ret_types = _saved_lr
             gen._local_inference_func = _saved_lif
@@ -2787,8 +2861,13 @@ def _infer_local_var_types_core(gen, func: gimple_ctypes.FunctionDef) -> dict[st
         _kinds: set = set()
         for _ik in _as_list(inferred[vname]):
             _iks = _as_str(_ik)
-            if ((gimple_ctypes.TypeLattice.is_set(_iks) or gimple_ctypes.TypeLattice.is_dict(_iks) or gimple_ctypes.TypeLattice.is_list(_iks))
+            if ((gimple_ctypes.TypeLattice.is_set(_iks) or gimple_ctypes.TypeLattice.is_dict(_iks) or gimple_ctypes.TypeLattice.is_list(_iks) or gimple_ctypes.TypeLattice.is_bytes(_iks))
                     or gimple_exprtypes._is_known_struct_ptr_ctype(_iks, _known_structs)):
+                # Bytes is a container kind here: `bpayload` bound to
+                # `payload.encode(...)` (MojoBytes *) beside `bpayload =
+                # payload` (MojoList * in the subclass compile) joined to
+                # MojoBytes * and refused the copy store as an incompatible
+                # container coercion (Lib/email/message.py get_payload).
                 _kinds.add(_iks)
         # A STRING beside a scalar is the same "no single C type" situation
         # as a container beside a scalar (stage 5c rule 2): the join prefers

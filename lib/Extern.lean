@@ -457,6 +457,42 @@ theorem template_at_agrees {mem : Nat → UInt8} {addr : Nat}
     obtain ⟨hv, hc, he, hs⟩ := interpolation_at_agrees (hrec i hi) (hrec2 i hi2)
     exact ⟨hv, hc, he, hs⟩
 
+/-- READBACK, strings: from a `TemplateAt` fact, the word a machine read of
+    `t.strings[i]` loads — the strings-array pointer word at the struct, the
+    slot word at `8 * i` in that array, and the literal run that slot points
+    at.  This is the heap-read half of the constructor tie: `TemplateAt` pins
+    the array and the runs, and a read of the field is those two loads.  The
+    proof generator's per-read theorems are this lemma instantiated (the
+    chain theorem supplies the `TemplateAt` hypothesis at the constructor's
+    returned state), so the read of a heap array has a stated, proved shape
+    rather than a word the model cannot name. -/
+theorem template_strings_read {mem : Nat → UInt8} {addr : Nat} {t : Template}
+    (h : TemplateAt mem addr t) (i : Nat)
+    (hi : i ≤ t.interpolations.length) :
+    ∃ sa p : UInt64, mem_read_u64 mem addr = sa ∧
+      mem_read_u64 mem (sa.toNat + 8 * i) = p ∧
+      cstringBytes_at mem p.toNat (utf8Bytes (t.strings.getD i "")) := by
+  obtain ⟨⟨sa, hsa, hstr⟩, _, _⟩ := h
+  obtain ⟨p, hp, cp⟩ := hstr i hi
+  exact ⟨sa, p, hsa, hp, cp⟩
+
+/-- READBACK, interpolations: from a `TemplateAt` fact, the record word a
+    machine read of `t.interpolations[i]` loads — the interpolations-array
+    pointer word at the struct, the slot word at `8 * i` in that array, and
+    the `InterpolationAt` record that slot points at.  The field reads
+    (`.value`, `.expression`, `.conversion`, `.format_spec`) are projections
+    of that record (`InterpolationAt`'s own components), which is how the
+    proof generator states them. -/
+theorem template_interpolation_read {mem : Nat → UInt8} {addr : Nat} {t : Template}
+    (h : TemplateAt mem addr t) (i : Nat)
+    (hi : i < t.interpolations.length) :
+    ∃ ia rec : UInt64, mem_read_u64 mem (addr + 8) = ia ∧
+      mem_read_u64 mem (ia.toNat + 8 * i) = rec ∧
+      InterpolationAt mem rec.toNat
+        (t.interpolations.getD i (mojo_interpolation_new 0 "" Conversion.none "")) := by
+  obtain ⟨_, ⟨ia, hia, hrec⟩, _⟩ := h
+  exact ⟨ia, mem_read_u64 mem (ia.toNat + 8 * i), hia, rfl, hrec i hi⟩
+
 /-- The register-level view a constructor contract reads, for one architecture:
     the memory, the `i`-th integer ARGUMENT word (in the ABI's order: AAPCS64
     `x0..x3`, System V `rdi, rsi, rdx, rcx`), and the integer RESULT word
@@ -565,3 +601,47 @@ theorem template_new_returns (s s' : Arm64State)
     (strs : List String) (interps : List Interpolation)
     (h : TemplateNewReturns s s' strs_addr interps_addr strs interps) :
     TemplateAt s'.mem s'.x0.toNat (mojo_template_new strs interps) := h.res
+
+/-- The text an interpolation's `conversion` renders as, in the helper's
+    own spelling: CPython's `Interpolation.conversion` is `None` or the
+    one-character string, and `mojo_interpolation_conversion_str` answers
+    the literal `None` or a one-character `char *`.  The readback theorems
+    state the struct BYTE (`conversionByte`); this is the text the helper
+    hands back for that byte. -/
+def conversionText (c : Conversion) : String :=
+  match c with
+  | Conversion.none => "None"
+  | Conversion.repr => "r"
+  | Conversion.str => "s"
+  | Conversion.ascii => "a"
+
+/-- The memory side of `mojo_interpolation_conversion_str`, over any
+    `CallView`: the argument word is the interpolation record's address,
+    the record at that address in the caller's memory is the model's
+    interpolation, and the result word points at the conversion's text
+    run in the callee's memory.  The helper allocates nothing (it answers
+    an immortal literal or the one-character table), so there is no
+    return-shape field: the result fact is the whole contract. -/
+structure ConversionStrBody {σ : Type} (V : CallView σ) (s s' : σ)
+    (rec : Nat) (i : Interpolation) : Prop where
+  arg_record : (V.arg s 0).toNat = rec
+  in_record : InterpolationAt (V.mem s) rec i
+  res : cstringBytes_at (V.mem s') (V.ret s').toNat
+    (utf8Bytes (conversionText i.conversion))
+
+/-- The `mojo_interpolation_conversion_str` contract as a HYPOTHESIS, in
+    the constructor contracts' shape: the caller hands the record pointer
+    (`x0` on AAPCS64), the record there is the model's interpolation, and
+    the returned word points at its conversion text. -/
+structure ConversionStrReturns (s s' : Arm64State) (rec : Nat)
+    (i : Interpolation) : Prop
+    extends ConversionStrBody arm64CallView s s' rec i
+
+/-- The contract's consequence: a return from
+    `mojo_interpolation_conversion_str` leaves the conversion text run at
+    the returned word, for the interpolation the caller handed it. -/
+theorem conversion_str_returns (s s' : Arm64State) (rec : Nat)
+    (i : Interpolation)
+    (h : ConversionStrReturns s s' rec i) :
+    cstringBytes_at s'.mem s'.x0.toNat
+      (utf8Bytes (conversionText i.conversion)) := h.res

@@ -216,6 +216,9 @@ def _gxx_syntax_ok(cpp_code: str) -> bool:
         os.unlink(cp.name)
 
 
+_EMITTED_C_CACHE = {}
+
+
 def selfhost_emitted_return_type(module: str, struct: str, method: str) -> str:
     """The C return type of `<struct>.<method>`'s DEFINITION, as the codegen
     actually emits it when compiling `module` — or '' if there is none.
@@ -242,8 +245,11 @@ def selfhost_emitted_return_type(module: str, struct: str, method: str) -> str:
     The mangled name (`fire_compiler_Parser__parse_expr`) is matched on its
     tail, so this does not care whether the module qualified it.
     """
-    src = open(module, encoding='utf-8', errors='replace').read()
-    c_src = compile_to_gimple(src, do_imports=False, filename=module)
+    c_src = _EMITTED_C_CACHE.get(module)
+    if c_src is None:
+        src = open(module, encoding='utf-8', errors='replace').read()
+        c_src = compile_to_gimple(src, do_imports=False, filename=module)
+        _EMITTED_C_CACHE[module] = c_src
     head_of = re.compile(r'^([^\n;{}]*?)\b\w*(' + re.escape(method)
                          + r')\s*\([^\n;{}]*\)\s*$', re.M)
     for m in head_of.finditer(c_src):
@@ -13848,7 +13854,10 @@ print(str(a))
         global _PASS, _FAIL
         name = "handwritten_selfhost_signature_tables_match_the_source"
         import inspect
+        import fire
         import fire_compiler
+        import mojo.middle.types
+        import mojo.middle.valueinfo
         import myinterpreter
 
         # bare name -> the real function object it must describe. `py_tokenize`
@@ -13883,8 +13892,61 @@ print(str(a))
                 gimple_codegen._SELFHOST_SIGS,
                 myinterpreter.Interpreter.execute,
                 ('myinterpreter.py', 'Interpreter')),
+            # A free function in fire.py, not a struct method and not in
+            # the header, so neither the return-type half below nor
+            # test_selfhost's pinned-prototype check ever saw it: when
+            # 0380f37fa added `gcc_extra_flags` as its 7th parameter the
+            # _SELFHOST_SIGS row kept 6 and the self-host build failed
+            # with "conflicting types for 'jit_compile_and_execute'".
+            # Arity is the check that must not drift again; home=None
+            # because there is no defining struct to compile for the
+            # return-type half.
+            'jit_compile_and_execute': (
+                gimple_codegen._SELFHOST_SIGS,
+                fire.jit_compile_and_execute,
+                None),
+            # The free-function rows (home=None: arity only, like
+            # `py_tokenize` -- the return-type half needs a struct-method
+            # home). `jit_compile_and_execute` was NOT here until
+            # 2026-12-12, when 0380f37fa added its 7th parameter
+            # (`gcc_extra_flags`) and the table kept declaring 6: the
+            # mojoc build's gcc stopped on "conflicting types for
+            # 'jit_compile_and_execute'" because nothing compared this
+            # row against fire.py's definition.
+            '_merge_struct_inheritance': (
+                gimple_codegen._SELFHOST_SIGS,
+                gimple_codegen._merge_struct_inheritance, None),
+            '_compute_exc_descendants': (
+                gimple_codegen._SELFHOST_SIGS,
+                mojo.middle.types._compute_exc_descendants, None),
+            '_selfhost_syms': (
+                gimple_codegen._SELFHOST_SIGS,
+                gimple_codegen._selfhost_syms, None),
+            '_selfhost_impl_py_files': (
+                gimple_codegen._SELFHOST_SIGS,
+                gimple_codegen._selfhost_impl_py_files, None),
         }
+        # Every WordFacts row, resolved off the class itself so the list
+        # cannot lag the table as rows are added to it.
+        for _bare in list(gimple_codegen._SELFHOST_SIGS):
+            if _bare.startswith('WordFacts_'):
+                subjects[_bare] = (
+                    gimple_codegen._SELFHOST_SIGS,
+                    getattr(mojo.middle.valueinfo.WordFacts,
+                            _bare[len('WordFacts_'):]),
+                    ('mojo/middle/valueinfo.py', 'WordFacts'))
         problems = []
+        # Completeness: every row of the hand-written tables must have a
+        # subject above. A row with none is a row nothing checks against
+        # the source -- exactly how the 6-parameter `jit_compile_and_execute`
+        # declaration survived its definition growing a 7th parameter.
+        _uncovered = sorted((set(gimple_codegen._SELFHOST_SIGS)
+                             | {'py_tokenize'}) - set(subjects))
+        if _uncovered:
+            problems.append(
+                f"drift subjects do not cover signature-table row(s) "
+                f"{_uncovered}: add the defining function object here so "
+                f"the row is checked against the source")
         for bare, (table, fn, home) in subjects.items():
             if bare not in table:
                 problems.append(f"{bare}: absent from its signature table")

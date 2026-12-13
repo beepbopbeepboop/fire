@@ -15,7 +15,9 @@ now carries `disabled='bugs/gate-bootstrap-stage2-dumps.md'`: that parent
 doc records `bootstrap_test_classes.mojo` dumping with exit 0 under a
 hand-built stage2 binary, and the remaining blockers are whole-fanout
 ones, not this item. So the item today is covered by the fanout's own
-DISABLED state, and is not red.
+DISABLED state, and is not red. (2026-12-13: the stage1 closure is stub-
+free and stage2-cc links again, but the fanout's fire.py/myinterpreter.py
+items still fail in the compiled binary -- see the parent doc's Status.)
 
 This pins the resolved state on the REAL registry, without spawning
 anything: the fanout still depends on the (enabled) producer, the fanout

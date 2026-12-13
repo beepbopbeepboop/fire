@@ -3886,3 +3886,19 @@ theorem template_new_returns_x86 (s s' : X86State)
     (strs : List String) (interps : List Interpolation)
     (h : TemplateNewReturnsX86 s s' strs_addr interps_addr strs interps) :
     TemplateAt s'.mem s'.rax.toNat (mojo_template_new strs interps) := h.res
+
+/-- The `mojo_interpolation_conversion_str` contract on x86-64:
+    `ConversionStrBody` over the System V view (`rdi` carries the record
+    pointer, `rax` the result). -/
+structure ConversionStrReturnsX86 (s s' : X86State) (rec : Nat)
+    (i : Interpolation) : Prop
+    extends ConversionStrBody x86CallView s s' rec i
+
+/-- The contract's consequence on x86-64: a return from
+    `mojo_interpolation_conversion_str` leaves the conversion text run
+    at the returned `rax`, for the interpolation the caller handed it. -/
+theorem conversion_str_returns_x86 (s s' : X86State) (rec : Nat)
+    (i : Interpolation)
+    (h : ConversionStrReturnsX86 s s' rec i) :
+    cstringBytes_at s'.mem s'.rax.toNat
+      (utf8Bytes (conversionText i.conversion)) := h.res

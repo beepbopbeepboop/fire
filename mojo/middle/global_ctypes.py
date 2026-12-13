@@ -76,6 +76,22 @@ _DISPATCH_TABLE_GLOBAL_CTYPES = {
     '_COMPTIME_TYPE_FUNCS': 'MojoSet *',
     '_PURE_ITER_CALLS': 'MojoSet *',
     '_COMPILE_TIME_INTRINSICS': 'MojoSet *',
+    # unknown_decl_check.py's remaining frozenset globals, and fire_compiler's
+    # `_BUILTIN_NAMES` (read cross-module by unknown_decl_check's
+    # `_RUNTIME_NAMES` composition): without a row here the module struct
+    # declared them `int64_t`, so `_known_names()`'s unions lowered to integer
+    # OR over pointer words and the self-hosted binary's known-name set came
+    # out EMPTY (measured under lldb: used=0, cap=0) — every name in every
+    # `.mojo` program then read as undeclared. `_BINDING_FIELDS` mistyped the
+    # same way also disabled the check's own binding walk (`f.name in
+    # _BINDING_FIELDS` never true), so bound names were lost too.
+    '_BUILTIN_NAMES': 'MojoSet *',
+    '_BINDING_FIELDS': 'MojoSet *',
+    '_NON_BINDING_STR_FIELDS': 'MojoSet *',
+    '_UNCHECKED_READ_FIELDS': 'MojoSet *',
+    '_KEYWORDS': 'MojoSet *',
+    '_PY_BUILTIN_NAMES': 'MojoSet *',
+    '_RUNTIME_NAMES': 'MojoSet *',
     # ── plain strings ──
     '_CPP_CALLABLE_CTYPE': 'char *',
     '_CPP_CALLABLE_CTYPE_1ARG': 'char *',

@@ -1417,10 +1417,13 @@ def build_executable(input_file: str, src: str, output: str = None,
         # or a false-positive textual match) — same single-.o build below.
         cpp_code = ''
         sibling_cpp_objs = []
+        _async_rt_needed: list = []
         if gimple_codegen.module_may_have_supported_generator(src, filename=input_file):
             c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(
                 src, do_imports=True, filename=input_file,
-                link_objects_out=sibling_cpp_objs, auto_gpu=auto_gpu, gpu_target=gpu_target)
+                link_objects_out=sibling_cpp_objs,
+                async_runtime_out=_async_rt_needed,
+                auto_gpu=auto_gpu, gpu_target=gpu_target)
         else:
             c_code = gimple_codegen.compile_to_gimple_cached(
                 src, do_imports=True, filename=input_file, auto_gpu=auto_gpu, gpu_target=gpu_target)
@@ -1476,36 +1479,6 @@ def build_executable(input_file: str, src: str, output: str = None,
             extra_objs = [gen_o]
             cxx_link = True
 
-            # Step B (compiled-path async/await codegen): this module's
-            # generated .c/.ci preamble includes <fire_async_runtime.h>
-            # exactly when gimple_codegen's async pre-pass actually
-            # compiled at least one `async def` (see GimpleGen.gen_module's
-            # "if self._supported_async:" preamble block) — a reliable
-            # textual proxy for "does this build need Step A's scheduler
-            # linked in", same cheap-textual-check spirit as
-            # module_may_have_supported_generator's own pre-scan, just
-            # applied to the ALREADY-GENERATED C instead of the raw source
-            # (no separate flag threaded out of gen_module needed). Compiled
-            # with g++ (same toolchain as the generator .cpp unit, and for
-            # the same reason: real C++20 coroutines), linked in as its own
-            # object file alongside fire_runtime.o and the generator/async
-            # .cpp unit's own object — mirrors fire_runtime.c always being
-            # linked in for ordinary programs, just conditional on actually
-            # needing it (this repo's own runtime/mojo_async_runtime.cpp has
-            # never been linked into a real fire.py build before this step —
-            # Step A only proved it out via test_async_runtime_scaffold.py's
-            # own hand-written, separately-linked test binary).
-            if 'fire_async_runtime.h' in c_code:
-                async_rt_src = os.path.join(runtime_dir, 'fire_async_runtime.cpp')
-                async_rt_o = f"{basename}_async_runtime.o"
-                art_cmd = ([_GXX_BIN] + cg_flags +
-                           ["-std=c++20", "-I", runtime_dir, "-c", "-o", async_rt_o, async_rt_src])
-                result = subprocess.run(art_cmd, capture_output=True, text=True)
-                if result.returncode != 0:
-                    print(f"Async runtime compilation failed: {result.stderr}", file=sys.stderr)
-                    return False
-                extra_objs.append(async_rt_o)
-
         # The 4th coroutine-code source (see
         # _compile_imported_module's capture in gimple_gen_resolve.py):
         # transitively-imported sibling modules' own top-level generator/
@@ -1523,6 +1496,48 @@ def build_executable(input_file: str, src: str, output: str = None,
             if sibling_obj not in extra_objs:
                 extra_objs.append(sibling_obj)
                 cxx_link = True
+
+        # Step B (compiled-path async/await codegen): the generated
+        # .c/.ci preamble includes <fire_async_runtime.h> exactly when
+        # gimple_codegen's async pre-pass actually compiled at least one
+        # `async def` (see GimpleGen.gen_module's
+        # "if self._supported_async:" preamble block) — a reliable
+        # textual proxy for "does this build need Step A's scheduler
+        # linked in", same cheap-textual-check spirit as
+        # module_may_have_supported_generator's own pre-scan, just
+        # applied to the ALREADY-GENERATED C instead of the raw source
+        # (no separate flag threaded out of gen_module needed). Compiled
+        # with g++ (same toolchain as the generator .cpp unit, and for
+        # the same reason: real C++20 coroutines), linked in as its own
+        # object file alongside fire_runtime.o and the generator/async
+        # .cpp unit's own object.
+        #
+        # This block used to sit inside `if cpp_code:` and test only the
+        # ROOT module's C. That misses a sibling async unit: when the
+        # root module has no generator of its own (`cpp_code` empty, no
+        # header in its C) but a transitively-imported module contributed
+        # a cpp_async sibling object, that object references
+        # `mojo_async_schedule_ready` / `mojo_dyn_async_register` /
+        # `mojo_dyn_async_lookup` / `mojo_dyn_async_unregister` — all
+        # defined in runtime/fire_async_runtime.cpp — and the link died
+        # with them undefined (measured on the self-host build:
+        # undefined symbols from a CAS cpp_async sibling object).
+        # driver.py's link-mode path checks its own module's C at top
+        # level for the same reason; here the sibling objects are the
+        # other place the reference can come from, so their presence
+        # admits the runtime too. Linking it when no sibling actually
+        # references it costs one extra object file and nothing else.
+        if 'fire_async_runtime.h' in c_code or sibling_cpp_objs:
+            async_rt_src = os.path.join(runtime_dir, 'fire_async_runtime.cpp')
+            async_rt_o = f"{basename}_async_runtime.o"
+            art_cmd = ([_GXX_BIN] + cg_flags +
+                       ["-std=c++20", "-I", runtime_dir, "-c", "-o", async_rt_o, async_rt_src])
+            result = subprocess.run(art_cmd, capture_output=True, text=True)
+            if result.returncode != 0:
+                print(f"Async runtime compilation failed: {result.stderr}", file=sys.stderr)
+                return False
+            extra_objs.append(async_rt_o)
+            cxx_link = True
 
         # A3 stack-switch coroutine runtime (doc/COROUTINE.html): the
         # generated .c calls __mgco_<g>_* / __mojo_coro_* / __mojo_gen_*
@@ -2119,12 +2134,32 @@ def main():
             print("✓ Generated " + basename + ".ci (arm64 backend listing)", file=sys.stderr)
             return
         import gimple_codegen
+        _companion_out = []
         c_code = gimple_codegen.compile_to_gimple_parallel_frozen(
-            src, do_imports=True, filename=input_file, auto_gpu=auto_gpu, gpu_target=gpu_target)
+            src, do_imports=True, filename=input_file, auto_gpu=auto_gpu, gpu_target=gpu_target,
+            companion_out=_companion_out)
         f_out = open(basename + ".ci", "w")
         f_out.write(c_code)
         f_out.close()
         print("✓ Generated " + basename + ".ci", file=sys.stderr)
+        # The closure may contain C++20-coroutine units (the contextlib
+        # host shim's nested async callbacks) whose definitions live in a
+        # companion .cpp the single-.ci entry cannot inline -- the .ci
+        # carries extern declarations for them, so bootstrap's stage2 link
+        # (`make stage2/mojo`) compiles this sidecar with g++ and links it
+        # beside the .ci. Written beside the .ci under the link-mode
+        # companion's own name; removed when this dump produced none, so a
+        # stale sidecar from an earlier dump in this directory can never be
+        # linked into a closure that no longer references it.
+        _companion_text = _companion_out[0] if _companion_out else ''
+        _companion_path = basename + "_gen.cpp"
+        if _companion_text.strip():
+            _cf = open(_companion_path, "w")
+            _cf.write(_companion_text)
+            _cf.close()
+            print("✓ Generated " + _companion_path, file=sys.stderr)
+        elif os.path.exists(_companion_path):
+            os.unlink(_companion_path)
         # A weak "unavailable in compiled mode" stub is the emitter's
         # by-design degrade for a call it cannot lower. It is invisible in the
         # artifact's verdict: the dump exits 0 and prints only the line above,

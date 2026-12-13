@@ -1109,6 +1109,26 @@ def _closure_value(gen, name: str, _ci) -> tuple:
     _ret_boxed = _as_str(lifted) in getattr(gen, '_ret_boxed_names', ())
     fp = gen._new_val('void *', f'_funcptr_{lifted}')
     _repr_name = f"{gen.current_func_name or 'root'}.<locals>.{name}"
+    # A VARIADIC nested def is a MojoVarargFn with OR without an env: a call
+    # through the value packs arguments into the list/dict the callee wants
+    # (`_mojo_vararg_invoke` calls a no-env callee without the env slot).
+    # Gating the wrap on `env_struct` answered a capture-free variadic def
+    # (an escaping generator's `def gen(*a, **kw)` trampoline) with its bare
+    # funcptr, whose (MojoList *, MojoDict *) signature a positional call
+    # through the value then filled with raw argument words -- measured on
+    # summarize_stats' no-capture `iter_optimization_tables` trampoline
+    # (`mojo_gen_call_with` saw an empty args list: "missing a required
+    # argument").
+    _vk = -1
+    _vfix = 0
+    for _vpn, _vpa in _ci.inner_def.params:
+        if _vpn.startswith('**'):
+            _vk = 1 if _vk == 0 else 2
+        elif _vpn.startswith('*'):
+            if _vk < 0:
+                _vk = 0
+        elif _vk < 0:
+            _vfix += 1
     if _ci.env_struct:
         _own_env = gen._closure_envs.get(name)
         if _own_env:
@@ -1124,17 +1144,8 @@ def _closure_value(gen, name: str, _ci) -> tuple:
             env_void = gen._new_val('void *', '(void *)0')
         # A VARIADIC nested def (`def gen(*a, **kw)`) is a MojoVarargFn
         # exactly as a variadic lambda is: a call through the value packs
-        # its arguments into the list / dict the callee wants.
-        _vk = -1
-        _vfix = 0
-        for _vpn, _vpa in _ci.inner_def.params:
-            if _vpn.startswith('**'):
-                _vk = 1 if _vk == 0 else 2
-            elif _vpn.startswith('*'):
-                if _vk < 0:
-                    _vk = 0
-            elif _vk < 0:
-                _vfix += 1
+        # its arguments into the list / dict the callee wants. (`_vk`/`_vfix`
+        # were computed above, shared with the no-env arm below.)
         if _vk >= 0 and _vfix <= 4:
             _vnf = gen._new_val('int64_t', str(_vfix))
             _vkd = gen._new_val('int64_t', str(_vk))
@@ -1177,7 +1188,33 @@ def _closure_value(gen, name: str, _ci) -> tuple:
         if _ret_boxed:
             gen._bound_method_tagged.add(t)
         return 'MojoBoundMethod *', t
+    # No env struct: a variadic def still takes the MojoVarargFn wrap (with
+    # `has_env` 0, so the invoke passes no env slot), never the bare funcptr
+    # whose (list, dict) signature a positional call cannot fill.
+    if _vk >= 0 and _vfix <= 4:
+        _vnf = gen._new_val('int64_t', str(_vfix))
+        _vkd = gen._new_val('int64_t', str(_vk))
+        _vhs = gen._new_val('int64_t', '0')
+        _vf = gen._call_expr('MojoVarargFn *', 'mojo_vararg_fn_new',
+                             [('void *', fp), ('void *', '0'),
+                              ('int64_t', _vnf), ('int64_t', _vkd),
+                              ('int64_t', _vhs)])
+        _vft = gen._cast('void *', _vf)
+        gen._callable_ret_types[_vft] = gen.func_return_types.get(lifted, 'int64_t')
+        gen._func_value_names[_vft] = _repr_name
+        if _ret_boxed:
+            gen._callable_tagged.add(_vft)
+        return 'void *', _vft
     gen._func_value_names[fp] = _repr_name
+    # The bare-function-pointer twin of the env/variadic branches above
+    # (`_bound_method_ret_types[t]`, `_callable_ret_types[_vft]`): without
+    # this record a factory returning a NON-capturing nested def
+    # (`def mk(): def inner(x: int) -> float: ...; return inner`) never
+    # writes `_return_callable_ret_types[mk]`, so a name bound to `mk()`'s
+    # result keeps the homogenized int64_t answer (`g(0)` printed `0` for a
+    # `2.5` return). Str/bool returns happened to print right through the
+    # runtime's fnptr retkind registry; a `double` has no such arm there.
+    gen._callable_ret_types[fp] = gen.func_return_types.get(lifted, 'int64_t')
     if _ret_boxed:
         gen._callable_tagged.add(fp)
     return 'void *', fp
@@ -1815,6 +1852,15 @@ def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
         t = gen._new_val(ctype, f'*{gen._cname(name)}')
         return ctype, t
     if name == '__file__':
+        if not gen.module_name:
+            # The ENTRY module: CPython's __file__ is the script path as
+            # invoked (argv[0] here), which Path arithmetic at module init
+            # (`Path(__file__).parents[2]`, summarize_stats' SOURCE_DIR)
+            # depends on. Imported modules keep the "<bootstrap>" sentinel
+            # (the self-hosted compiler detects compiled mode by it in
+            # gimple_codegen.py) -- their own paths are not argv[0].
+            t = gen._call_expr('char *', 'mojo_argv0', [])
+            return 'char *', t
         t = gen._new_val('char *', f'{gen._intern_string("<bootstrap>")}')
         return 'char *', t
     if name == '__name__':
@@ -2378,47 +2424,6 @@ def _lower_UnaryOp(gen, node) -> tuple[str, str]:
     return actual_ot, t
 
 
-def _ternary_arms_need_word(gen, tnode, enode, res_type) -> bool:
-    """Do the two arms of `a if c else b` belong to different VALUE KINDS, so
-    the C type `join` picked would silently reinterpret one of them?
-
-    Measured: `get_count(2) if get_count(2) is not None else "never"`
-    (params/33) joins an `int64_t` arm with a `char *` arm, and the joined
-    type is `char *` — so the integer 0 became a NULL pointer and `print`
-    rendered it `None` where CPython prints `0`. The correct representation is
-    the tagged word: a str/bytes/container arm is boxed by its kind, an
-    integer stays the bare word, and every consumer (print, str, `==`,
-    truthiness) already resolves that word by the kind it carries.
-
-    Deliberately narrow: only a NUMERIC arm beside a TEXT arm (or vice
-    versa) is re-represented. Two pointers of any kind, two numbers, or a
-    container beside anything keep the join's answer, because those are the
-    shapes where the joined C type is already the value's real type —
-    re-representing a container would hand a `for` loop a word where it needs
-    the container itself.
-    """
-    def _fam(t):
-        t = _as_str(t)
-        if (gimple_ctypes.TypeLattice.is_cstr(t)
-                or gimple_ctypes.TypeLattice.is_bytes(t)):
-            return 'text'
-        if (gimple_ctypes.TypeLattice.is_list(t)
-                or gimple_ctypes.TypeLattice.is_dict(t)
-                or gimple_ctypes.TypeLattice.is_set(t)):
-            return 'container'
-        if (gimple_ctypes.TypeLattice.is_int_word_or_bool(t)
-                or gimple_ctypes.TypeLattice.is_c_int(t)
-                or gimple_ctypes.TypeLattice.is_double(t)):
-            return 'num'
-        return None
-
-    _tf = _fam(gen._quick_type(tnode))
-    _ef = _fam(gen._quick_type(enode))
-    if _tf is None or _ef is None or _tf == _ef:
-        return False
-    return 'num' in (_tf, _ef) and 'text' in (_tf, _ef)
-
-
 def _lower_TernaryExpr(gen, node) -> tuple[str, str]:
     # Real branching, not a C `?:` built from two already-evaluated
     # operands: the previous lowering unconditionally emitted code for
@@ -2448,7 +2453,7 @@ def _lower_TernaryExpr(gen, node) -> tuple[str, str]:
     # The word IS the shared representation here: `box_word_value` below boxes
     # each arm by its own kind and every consumer resolves the result by the
     # kind it carries (see `_ternary_arms_need_word`).
-    _arm_word = _ternary_arms_need_word(gen, node.then_val, node.else_val, res_type)
+    _arm_word = ginf._ternary_arms_need_word(gen, node.then_val, node.else_val, res_type)
     # The scalar/str mix is the case this arm's word representation exists
     # for; the per-arm `box_word_value` below is what records each arm's kind,
     # and the RESULT is marked dynamic so print/str render it by the runtime
@@ -2974,9 +2979,11 @@ def _lme_name_member(gen, node, ot: str, ov) -> tuple[str, str] | None:
                     gimple_ctypes.TypeLattice.is_word(_tat)
                     and gimple_ctypes.TypeLattice.is_list(_elem_name(gen._quick_type(_targ)))):
                 _lw = gen._cast('int64_t', _tav)
-                _istup = gen._rt_call(
-                    'int', 'mojo_is_tuple',
-                    [f"(MojoList *)(intptr_t)({_lw})"])
+                # Registry-guarded tuple question (see
+                # `_isinstance_one_type`'s list arm): raw `mojo_is_tuple`
+                # dereferences the word and faults if a list-typed slot
+                # holds a tagged scalar.
+                _istup = gen._rt_call('int', 'mojo_isinstance_p', [_lw, '8'])
                 return 'char *', gen._new_val(
                     'char *', f'{_istup} ? {gen._intern_string("tuple")} : {gen._intern_string("list")}')
             # A WORD of unknown kind (`for x in [0, "", False]: type(x).__name__`):
@@ -3205,8 +3212,10 @@ def _lme_type_call_name(gen, arg) -> tuple[str, str] | None:
         return 'char *', gen._rt_call('char *', '_mojo_type_name_word', [f"{_w}"])
     if gimple_ctypes.TypeLattice.is_list(_at):
         _lw = gen._cast('int64_t', _av)
-        _istup = gen._rt_call('int', 'mojo_is_tuple',
-                              [f"(MojoList *)(intptr_t)({_lw})"])
+        # Registry-guarded tuple question (see `_isinstance_one_type`'s
+        # list arm): raw `mojo_is_tuple` dereferences the word and faults
+        # if a list-typed slot holds a tagged scalar.
+        _istup = gen._rt_call('int', 'mojo_isinstance_p', [_lw, '8'])
         return 'char *', gen._new_val(
             'char *', f'{_istup} ? {gen._intern_string("tuple")} : {gen._intern_string("list")}')
     _tn = _static_type_name(gen, arg)
@@ -4743,7 +4752,13 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
     # model and raised a fatal `AttributeError: name` at runtime (real:
     # Apple/__main__.py's module level `SCRIPT_NAME = Path(__file__).name`,
     # which crashed the whole program before main() ran).
-    if gimple_ctypes.TypeLattice.is_cstr(ot) and node.member in ('name', 'parent'):
+    if gimple_ctypes.TypeLattice.is_cstr(ot) and node.member in ('name', 'parent', 'parents'):
+        if node.member == 'parents':
+            # `Path(__file__).parents[2]` at module init (summarize_stats'
+            # SOURCE_DIR): the ancestor sequence as a list of strings --
+            # subscripting it then goes through the ordinary list arm.
+            return 'MojoList *', gen._call_expr('MojoList *', 'mojo_path_parents',
+                                                [('char *', ov)])
         if node.member == 'name':
             return 'char *', gen._call_expr('char *', 'int64_t_basename',
                                             [('char *', ov)])
@@ -7217,8 +7232,26 @@ def _fwg_children(node: object):
     _out = []
     for _fname in _fnames:
         _child = getattr(node, _fname, None)
-        if _child is not node:
-            _out.append(_child)
+        if _child is node:
+            continue
+        # Scalar field values (name/member/op strings, line/col ints, a
+        # FloatLiteral's float) never need descending into: every caller
+        # below is a node walker whose first act on a scalar is to reject
+        # it. They must not be handed down anyway -- measured: the
+        # compiled binary segfaulted in `mojo_is_tuple` (addr 0x2a, a raw
+        # int field value dereferenced as a list pointer) when
+        # `_fwl_collect`'s `isinstance(node, (list, tuple))` met an int
+        # child in an int64-typed slot, on any `%`/`//` by a literal.
+        # `type(...) is` identity tests are deref-safe on a raw word;
+        # an `isinstance` scalar test is not the tool here (it can
+        # misfire on a boxed node -- see `_walk_ast_into`'s ordering
+        # note), and a tuple test on a scalar is the crash itself.
+        if _child is None:
+            continue
+        _ct = type(_child)
+        if _ct is int or _ct is str or _ct is float or _ct is bool:
+            continue
+        _out.append(_child)
     return _out
 
 
@@ -14088,7 +14121,8 @@ def _lower_comprehension(gen, node: gimple_ctypes.Comprehension) -> tuple[str, s
     # declines it for the `for`-statement form.
     _cur = None
     if (isinstance(gen0.iterable, gimple_ctypes.IdentExpr)
-            and not for_target_is_tuple(_as_str(gen0.target))):
+            and not for_target_is_tuple(_as_str(gen0.target))
+            and itc.has_cursor(gen, gen._cname(gen0.iterable.name))):
         _cur = itc.cursor_for(gen, gen._cname(gen0.iterable.name))
     if _cur is not None:
         gen._compr_cursor_loop(node, gen0, res, res_type, _cur)

@@ -664,6 +664,11 @@ _SELFHOST_SIGS = {
     # `int` gave "have '_Bool(char *, char *, int64_t, int64_t,
     # int64_t, int64_t)'" against the declaration's `int`. The return is
     # `_Bool`, not the int64_t this table used to claim.
+    # `gcc_extra_flags` is the 7th parameter (0380f37fa added it to
+    # fire.py's definition); with only 6 slots here the single-self-host
+    # build failed "conflicting types for 'jit_compile_and_execute'"
+    # (measured by the part9 lane; the row drifted when the definition
+    # grew). All five trailing parameters are defaulted, hence int64_t.
     'jit_compile_and_execute': (
         '_Bool', ['char *', 'char *', 'int64_t', 'int64_t', 'int64_t',
                   'int64_t', 'int64_t'], None),
@@ -2124,6 +2129,15 @@ class GimpleGen:
         # the right accessor (get_str vs get_int) instead of the joined elem
         # type ('char *') reading a boxed function pointer as a string.
         self._tuple_slot_types: dict[str, list] = {}
+        # Per-slot types of the TUPLE elements of a list value, recorded when
+        # every element appended/literal-built into it carries the same
+        # `_tuple_slot_types` row (summarize_stats' histogram `rows`: a list
+        # of `(str, Count, Ratio)` tuples built by appends). Propagated onto
+        # the element temp at each subscript read so `rows[i][1]` types by
+        # the tuple's own slots instead of the list's joined element type
+        # ('char *' from slot 0 -- which read slot 1 through the string
+        # accessor and compared a count's bits as a C string).
+        self._elem_tuple_slots: dict[str, list] = {}
         # Loop VARIABLES holding a dict-item PAIR (`for item in d.items():`
         # / the runtime-dispatch list branch) — `.key`/`.value` on such a var
         # reads pair element 0/1, not an identity/field lookup.
@@ -2518,6 +2532,15 @@ class GimpleGen:
         # point. Deliberately kept separate from `imported_symbols` itself
         # (see gen_module's FromImportStmt except-handler for why).
         self._unresolved_import_aliases: set[str] = set()
+        # Local alias -> original function name for `from gettext import
+        # <fn> [as <alias>]` bindings that resolved to nothing (the bare
+        # `_()` idiom): `_unresolved_import_aliases` keeps only the local
+        # name, so without this the identity lowering in emit_calls cannot
+        # tell `gettext.gettext` from `gettext.ngettext` behind an alias.
+        # Recorded probed-only for module 'gettext' at the two
+        # unresolved-registration sites; shared by reference into nested
+        # temp_gens like `_compiled_modules`.
+        self._gettext_alias_fns: dict[str, str] = {}
         # Persists across every gen_module() call for this instance (once per
         # file during whole-program/transitive-closure flattening) so an
         # unresolved-import stub/definition for a given C symbol name is only
@@ -3560,6 +3583,20 @@ class GimpleGen:
         # level) `_link_needs_cxx = True` write keeps working exactly as
         # before even though it doesn't ALSO reach through this list.
         self._link_needs_cxx_box: list = [False]
+        # Shared-by-reference mirror of "some companion .cpp on the link
+        # line (this module's own, an imported sibling's, or one found at
+        # any deeper nesting) includes <fire_async_runtime.h> and thus
+        # references runtime/fire_async_runtime.cpp's symbols
+        # (mojo_dyn_async_lookup/register/unregister,
+        # mojo_async_schedule_ready, ... )". Same shared-list idiom and
+        # same reason as `_link_needs_cxx_box` above: a sibling-only
+        # async generator's companion is compiled several temp_gen
+        # frames down, and a plain bool set there never reaches the
+        # root. `compile_to_gimple_with_cpp` ORs this box into its
+        # `async_runtime_out` answer; fire.py's build_executable links
+        # fire_async_runtime.o iff that answer (or its own textual
+        # header check) says a companion needs it.
+        self._needs_async_runtime_box: list = [False]
         # Modules imported (for a plain, non-generic struct) in link mode that
         # couldn't be resolved via imports.py's MOJO_PATH-based dylib resolver
         # or module_loader's std/test-only loader — e.g. an ordinary sibling
@@ -5655,8 +5692,8 @@ class GimpleGen:
     def _pack_vararg_trailing_params(self, fname, fname_raw, arg_pairs, kwarg_dict: dict, call_has_spread: bool = False, call_node=None):
         return ggc._pack_vararg_trailing_params(self, fname, fname_raw, arg_pairs, kwarg_dict, call_has_spread, call_node=call_node)
 
-    def _expand_sole_spread_into_fixed_slots(self, node: CallExpr, fname, fname_raw, arg_pairs, expected_params, arg_kinds: list):
-        return ggc._expand_sole_spread_into_fixed_slots(self, node, fname, fname_raw, arg_pairs, expected_params, arg_kinds)
+    def _expand_sole_spread_into_fixed_slots(self, node: CallExpr, fname, fname_raw, arg_pairs, expected_params, arg_kinds: list, binder_bound=False):
+        return ggc._expand_sole_spread_into_fixed_slots(self, node, fname, fname_raw, arg_pairs, expected_params, arg_kinds, binder_bound=binder_bound)
 
     def _lower_named_call(self, fname_raw: str, node: CallExpr) -> tuple[str, str]:
         return ggc._lower_named_call(self, fname_raw, node)
@@ -7214,6 +7251,41 @@ def _selfhost_load_gimplegen_class(_src_dir=None):
     return _cls
 
 
+def _selfhost_entry_src_dir(filename: str) -> str:
+    """The source directory to register GimpleGen from when `filename` is a
+    compiler entry point (`fire.py` / `mojo_main.py` / `fire_compiler.py`),
+    or `''` when it is not — the sole decision behind `_run_pipeline`'s
+    self-host seed (see the long comment at its call site).
+
+    Two signals qualify an entry, either rooted in the entry file's OWN
+    directory or in `_SELFHOST_DIR` (the compiler's own directory, baked at
+    build time in the compiled binary — part 2), never in a bare lookup
+    against the process CWD:
+
+      * the entry's directory IS `_SELFHOST_DIR`. For a bare filename
+        (`'fire.py'`) that directory is `''`, whose `abspath` is the CWD —
+        so a bare entry qualifies exactly when the CWD is the compiler's
+        own tree (the run-from-the-repo-root shape), and not when the CWD
+        merely holds a `fire_compiler.py` copy (part 10 remainder: the old
+        bare `os.path.isfile('fire_compiler.py')` fallback);
+      * the entry's directory holds a `fire_compiler.py` sibling — a
+        compiler-shaped tree at the entry's own path (a fresh checkout, or
+        stage2's `'../fire.py'`), whether or not it is `_SELFHOST_DIR`.
+
+    The returned directory is the entry's own when it holds
+    `gimple_codegen.py`, else `_SELFHOST_DIR` — the directory
+    `_selfhost_register_gimplegen` then loads GimpleGen from.
+    """
+    if not filename or os.path.basename(filename) not in ('fire.py', 'mojo_main.py', 'fire_compiler.py'):
+        return ''
+    _sh_dir = os.path.dirname(filename)
+    _sh_sibling = bool(_sh_dir) and os.path.isfile(os.path.join(_sh_dir, 'fire_compiler.py'))
+    if not (os.path.abspath(_sh_dir) == _SELFHOST_DIR or _sh_sibling):
+        return ''
+    return _sh_dir if (_sh_dir and os.path.isfile(
+        os.path.join(_sh_dir, 'gimple_codegen.py'))) else _SELFHOST_DIR
+
+
 def _selfhost_register_gimplegen(gen):
     """One-time (per top-level compile) GimpleGen self-host registry seed.
 
@@ -7591,6 +7663,7 @@ def _relocate_module_instance_defs(code: str) -> str:
 # Attributes of the returned generator that are compile RESULTS, not working state: the
 # end-of-compile cleanup in `_run_pipeline` must leave them alone.
 _PIPELINE_RESULT_ATTRS = frozenset({'_link_dylibs', '_link_objects', '_link_needs_cxx_box',
+                                    '_needs_async_runtime_box',
                                     '_dropped_companion_cpp'})
 
 
@@ -7826,32 +7899,23 @@ def _run_pipeline(mojo_src: str, *, do_imports: bool = False, filename: str = ""
     # relative-looking filename that happens to share this process's CWD" —
     # restored it, just widened to also cover 'fire_compiler.py' (the
     # actual motivating case for broadening this at all).
-    # `_SELFHOST_DIR` is `dirname(abspath(__file__))` — in the COMPILED
-    # binary `__file__` is `<bootstrap>`, so `_SELFHOST_DIR` resolves to the
-    # process CWD (e.g. `stage2/`), never the real source dir, and the
-    # `== _SELFHOST_DIR` check always failed there. That is why
-    # `MOJO_NO_SHIM=1 make bootstrap` never registered the synthetic
-    # GimpleGen struct and stage2's fire.ci was missing ~1400 lines of
-    # `GimpleGen__*` method externs + the full typedef vs stage1. Accept a
-    # second, path-independent signal: the entry file is one of the
-    # compiler's own named files AND `fire_compiler.py` sits right next to
-    # it (only true for a genuine compiler-source checkout, never for a
-    # user program that happens to be named `fire.py`).
-    _sh_dir = os.path.dirname(filename)
-    _sh_sibling = os.path.isfile(os.path.join(_sh_dir, 'fire_compiler.py')) if _sh_dir else \
-        os.path.isfile('fire_compiler.py')
-    if ((do_imports or link_mode) and filename
-            and os.path.basename(filename) in ('fire.py', 'mojo_main.py', 'fire_compiler.py')
-            and (os.path.abspath(_sh_dir) == _SELFHOST_DIR or _sh_sibling)):
-        # Hand the resolved source dir to `_selfhost_load_gimplegen_class`:
-        # in the compiled binary `_SELFHOST_DIR` (== CWD) is wrong, so its
-        # `os.path.join(_SELFHOST_DIR, 'gimple_codegen.py')` did not exist
-        # and it returned None -> NOTHING registered -> the frozen
-        # GimpleGen signature table was empty and stage2's ~200
-        # `GimpleGen__*` method signatures were re-inferred per temp_gen
-        # (timing-dependent -> `CallExpr *` vs stage1's boxed `int64_t`).
-        gen._selfhost_src_dir = _sh_dir if (_sh_dir and os.path.isfile(
-            os.path.join(_sh_dir, 'gimple_codegen.py'))) else _SELFHOST_DIR
+    # The decision itself is `_selfhost_entry_src_dir` (one answer, part 10
+    # remainder): basename in the allowlist AND (entry's own directory is
+    # `_SELFHOST_DIR`, or it holds a `fire_compiler.py` sibling). It used
+    # to also accept a bare `os.path.isfile('fire_compiler.py')` against
+    # the process CWD when the entry filename had no directory — a user
+    # program named `fire.py` compiled from a directory holding a stray
+    # `fire_compiler.py` copy was then taken as a compiler entry. That
+    # fallback dated from when `_SELFHOST_DIR` resolved to the CWD in the
+    # compiled binary and the `== _SELFHOST_DIR` check always failed there
+    # (which is why `MOJO_NO_SHIM=1 make bootstrap` once never registered
+    # the synthetic GimpleGen struct); since part 2 `_SELFHOST_DIR` is the
+    # baked/MOJO_HOME compiler directory, so the CWD lookup is neither
+    # needed nor safe. Hand the resolved source dir to
+    # `_selfhost_load_gimplegen_class` via `gen._selfhost_src_dir`.
+    _sh_src = _selfhost_entry_src_dir(filename) if (do_imports or link_mode) else ''
+    if _sh_src:
+        gen._selfhost_src_dir = _sh_src
         _selfhost_register_gimplegen(gen)
     # Seed the self-import guard with the ROOT file's own identity — see
     # `_compiling_file_paths`'s declaration for why this is needed (a bare
@@ -8582,9 +8646,31 @@ def compile_to_gimple(mojo_src: str, do_imports: bool = False, filename: str = "
     return _c_client_sanitize_c_text(result)
 
 
+def _joined_companion_cpp(gen) -> str:
+    """Every companion `.cpp` text this compile built, joined: the root
+    module's own (`generated_cpp`) plus each imported module's dropped
+    companion (`_dropped_companion_cpp`, recorded by
+    `_compile_imported_module`). The one join, shared by the dropped-
+    companion guard below and by `--dump-full`'s companion sidecar (fire.py
+    writes this text beside the `.ci` so bootstrap's stage2 link can compile
+    it; see compile_to_gimple_parallel_frozen's companion_out)."""
+    cpp = getattr(gen, 'generated_cpp', '') or ''
+    _dropped = getattr(gen, '_dropped_companion_cpp', None) or ()
+    if _dropped:
+        # Plain append loop, not a list comprehension inside the join: the
+        # self-hosted path's element typing over a list-of-str literal is the
+        # established trap this file's other emission sites avoid.
+        _parts = [cpp]
+        for _t in _dropped:
+            _parts.append(_t)
+        cpp = '\n'.join(_parts)
+    return cpp
+
+
 def compile_to_gimple_parallel_frozen(mojo_src: str, do_imports: bool = False,
                                       filename: str = "", auto_gpu: bool = True,
-                                      gpu_target: str = 'metal') -> str:
+                                      gpu_target: str = 'metal',
+                                      companion_out=None) -> str:
     """Parallel parse + frozen-snapshot emission (option a, steps 1-4).
 
     Phase A (serial): parse all imported modules and build frozen snapshot.
@@ -8602,6 +8688,12 @@ def compile_to_gimple_parallel_frozen(mojo_src: str, do_imports: bool = False,
     result, _gen = _run_pipeline(mojo_src, do_imports=do_imports, filename=filename,
                                  auto_gpu=auto_gpu, gpu_target=gpu_target)
     _refuse_dropped_companion(result, _gen)
+    if companion_out is not None:
+        # The caller asked for the companion sidecar (`--dump-full` writes
+        # it beside the `.ci` for bootstrap's stage2 link, which compiles
+        # the joined text with g++ and links it with the single `.ci`).
+        # Appended even when empty so the caller sees exactly one text.
+        companion_out.append(_joined_companion_cpp(_gen))
     return _c_client_sanitize_c_text(result)
 
 
@@ -8651,7 +8743,6 @@ def _refuse_dropped_companion(code: str, gen) -> None:
     `_dropped_companion_cpp` for this guard to read. `compile_to_gimple`'s
     one-string ABI cannot return those either, so the question is asked of
     every companion in the compile, not only the root's own."""
-    cpp = getattr(gen, 'generated_cpp', '') or ''
     # Companions this closure built for IMPORTED modules are just as
     # unavailable to this entry point as the root's own: `_compile_imported_
     # module` compiles them into `_link_objects` (link mode's link line) and
@@ -8662,15 +8753,7 @@ def _refuse_dropped_companion(code: str, gen) -> None:
     # referenced from `__gimple_main`, defined nowhere). Joining the texts
     # keeps the one question the guard asks — named in the `.ci`, defined in
     # a companion we cannot return — over every companion in the compile.
-    _dropped = getattr(gen, '_dropped_companion_cpp', None) or ()
-    if _dropped:
-        # Plain append loop, not a list comprehension inside the join: the
-        # self-hosted path's element typing over a list-of-str literal is the
-        # established trap this file's other emission sites avoid.
-        _parts = [cpp]
-        for _t in _dropped:
-            _parts.append(_t)
-        cpp = '\n'.join(_parts)
+    cpp = _joined_companion_cpp(gen)
     if not cpp:
         return
     # `_*mojogen_…`: the emitters' own prefix may gain or lose a leading
@@ -8700,6 +8783,7 @@ def _refuse_dropped_companion(code: str, gen) -> None:
 def compile_to_gimple_with_cpp(mojo_src: str, do_imports: bool = False,
                                 filename: str = "",
                                 link_objects_out: list = None,
+                                async_runtime_out: list = None,
                                 auto_gpu: bool = True, gpu_target: str = 'metal') -> tuple[str, str]:
     """Like compile_to_gimple, but ALSO returns the companion .cpp text
     (Milestone B's C++20-coroutine translation of this module's supported
@@ -8724,12 +8808,42 @@ def compile_to_gimple_with_cpp(mojo_src: str, do_imports: bool = False,
     whose OWN generated_cpp is empty but whose imported siblings define
     generators still gets those definitions onto the link line. Every path
     is a C++-compiled object, so a consumer must treat their presence like
-    a non-empty companion .cpp for final-link-driver selection."""
+    a non-empty companion .cpp for final-link-driver selection.
+
+    `async_runtime_out`: optional list the caller owns; when given, it is
+    extended with ONE bool answering "must runtime/fire_async_runtime.cpp
+    be on the link line?" -- True iff any companion unit from this whole
+    compile (root or imported sibling) includes
+    <fire_async_runtime.h> and thus references that TU's symbols
+    (mojo_dyn_async_*, mojo_async_schedule_ready). Keyed on the gens'
+    shared `_needs_async_runtime_box` plus the outputs' own text, so a
+    sibling-only async generator (root generated_cpp == '') is still
+    answered True -- the shape fire.py's build_executable used to miss,
+    linking without the async runtime and failing on exactly those
+    undefined symbols."""
     c_code, gen = _run_pipeline(mojo_src, do_imports=do_imports, filename=filename,
                                 auto_gpu=auto_gpu, gpu_target=gpu_target)
     if link_objects_out is not None:
         link_objects_out.extend(dict.fromkeys(gen._link_objects))
-    return _c_client_sanitize_c_text(c_code), gen.generated_cpp
+    _c_text = _c_client_sanitize_c_text(c_code)
+    if async_runtime_out is not None:
+        # True iff ANY companion unit this compile puts on the link line
+        # (this module's own generated_cpp, an imported sibling's
+        # CAS-compiled companion, or a companion recorded for the
+        # dropped-companion guard) includes <fire_async_runtime.h> --
+        # i.e. references runtime/fire_async_runtime.cpp's symbols.
+        # The gens' shared `_needs_async_runtime_box` is the primary
+        # evidence (set where each companion's prelude is emitted or
+        # compiled); the textual checks cover the root's own outputs
+        # and any companion recorded without passing those sites.
+        _needs_async_rt = bool(
+            getattr(gen, '_needs_async_runtime_box', [False])[0]
+            or 'fire_async_runtime.h' in _c_text
+            or 'fire_async_runtime.h' in gen.generated_cpp
+            or any('fire_async_runtime.h' in _t
+                   for _t in (getattr(gen, '_dropped_companion_cpp', None) or ())))
+        async_runtime_out.append(_needs_async_rt)
+    return _c_text, gen.generated_cpp
 
 
 def module_may_have_supported_generator(mojo_src: str, filename: str = "") -> bool:

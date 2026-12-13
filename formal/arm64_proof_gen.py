@@ -396,6 +396,27 @@ def _range_args_of(for_stmt) -> list:
     return rargs
 
 
+def _effect_only_range_loop(st) -> bool:
+    """True when `st` is a for-range loop whose body changes no model state.
+
+    Bounds are Int/Var only (no side-effecting bound expression to skip
+    past), and every body statement is an ExprStmt or Pass — the forms
+    both folds already skip whole, since a call statement's value never
+    reaches the result.  Such a loop's model term is its continuation:
+    the accumulator pattern (`_range_loop_pattern`) remains the only
+    other stated for shape, and anything else keeps the generic
+    loop-contract refusal by name."""
+    try:
+        rargs = _range_args_of(st)
+    except Exception:
+        return False
+    if not rargs or len(rargs) > 2:
+        return False
+    if not all(isinstance(a, (Int, Var)) for a in rargs):
+        return False
+    return all(isinstance(b, (ExprStmt, Pass)) for b in (st.body or []))
+
+
 def _bind_one(env: dict, st, param: str, render, vtypes: dict = None,
               call_types: dict = None, scope=None, wrap=None) -> dict:
     """`env` extended by ONE binding statement; `env` itself for anything else.
@@ -445,8 +466,22 @@ def _bind_one(env: dict, st, param: str, render, vtypes: dict = None,
         # binding (the target is read somewhere, or the binding is nested in
         # a branch or loop) falls through to `render`, which refuses: there
         # is still no word for a Template a value flow reads.
+        # A READBACK binding (its only reads are gated printf/print member
+        # reads, `_tstring_readback_bindings`) binds nothing here for the
+        # same reason: the word flow never evaluates those reads (an
+        # ExprStmt's call is skipped by both folds), and each read is
+        # stated instead as a readback theorem over the binding's
+        # `Template` term (`_template_readback_text`).
         if getattr(st, _TSTRING_DEAD_ATTR, False):
             return env
+        if getattr(st, _TSTRING_READBACK_ATTR, False):
+            # A readback binding binds the SENTINEL, not nothing: its
+            # gated `.value` reads (in any position) resolve through
+            # `_tstring_value_term` to the field's model term, and any
+            # other use of the name refuses at the Var arms on sight
+            # of the prefix.  Dead binds nothing because nothing reads it.
+            _rn = _target_name(st)
+            return {**env, _rn: f"{_TSTRING_SENTINEL_PREFIX}{_rn}"}
         name = _target_name(st)
         env_of = env
         if isinstance(st, AugAssign):
@@ -457,6 +492,37 @@ def _bind_one(env: dict, st, param: str, render, vtypes: dict = None,
             value = F.BinaryOp(op=kind, left=Var(name=name), right=st.value)
         else:
             value = st.value
+            # A gated `.conversion` read bound to a name binds the
+            # CONVERSION sentinel, intercepted HERE rather than in the
+            # renderers: `_expr_go` on the read directly (return
+            # position) must keep refusing, while the via-name binding
+            # is the one shape whose uses the folds skip.  Both models'
+            # registrations are asked (the binder does not know which
+            # model is folding); the sentinel string is the same either way.
+            _ci = _tstring_member_info(value, env, scope, typed=False) \
+                or _tstring_member_info(value, env, scope, typed=True)
+            if _ci is not None and _ci[0] == "conversion":
+                _who = _ci[2].name if isinstance(_ci[2], Var) else "lit"
+                return {**env,
+                        name: f"{_TSTRING_CONVERSION_SENTINEL_PREFIX}{_who}"}
+            # A name bound FROM a Template-returning helper binds the
+            # TEMPLATE sentinel, not the call term: the returned word
+            # has no model term (the callee's dummy return is a
+            # definitional placeholder, never a value claim), so every
+            # word-position use of the name refuses at the Var arms on
+            # sight of the prefix, while gated reads are fold-skipped
+            # and tied by the call-result readbacks.  Reusing the
+            # template sentinel (not a new prefix) is deliberate: the
+            # member-info lookup for this name finds no registration
+            # (the caller's plan registers bindings, not returns), so
+            # `.value` value reads keep refusing too.
+            if isinstance(value, Call) and isinstance(value.func, Var) \
+                    and isinstance(scope, dict):
+                _callee = scope.get(value.func.name)
+                if _callee is not None \
+                        and _fn_returns_tstring_literal(_callee):
+                    return {**env,
+                            name: f"{_TSTRING_SENTINEL_PREFIX}{name}"}
         return {**env, name: value_of(value, name)}
     return env
 
@@ -484,6 +550,22 @@ _TSTRING_DEAD_ATTR = "_formal_dead_tstring"
 
 #: The memo key holding `_tstring_dead_bindings`' result on the function node.
 _TSTRING_MEMO_ATTR = "_formal_tstring_dead"
+
+#: The per-statement tag `_tstring_readback_bindings` sets and `_bind_one`
+#: reads, and the memo key holding its result.  Same mechanism as the dead
+#: tag above, for the binding whose reads are all gated member reads (see
+#: `_tstring_readback_bindings`).
+_TSTRING_READBACK_ATTR = "_formal_tstring_readback"
+_TSTRING_READBACK_MEMO_ATTR = "_formal_tstring_readback_sites"
+
+#: The env term a readback binding carries in place of a word: its name
+#: is bound to this sentinel (never a Lean term) so the gated `.value`
+#: arms in `_expr_go`/`_expr_go_t` can find the binding's plan info in
+#: the scope and answer with the field's own term, while any OTHER use
+#: of the name reaches the Var arms, which refuse on sight of the
+#: prefix — a Template read as a word has no model term, and emitting
+#: the sentinel (or 0) would state one.
+_TSTRING_SENTINEL_PREFIX = "__tstring_template__"
 
 #: A part's conversion character as its `Conversion` constructor (ProofLib).
 #: `tstring_build_refusal` has already refused every other spelling at build
@@ -535,12 +617,11 @@ def _is_tstring(node) -> bool:
 
 
 def _tstring_binding_target(st):
-    """`(name, tstring node)` when `st` is a top-level binding whose value is
+    """`(name, tstring node)` when `st` is a binding whose value is
     a t-string, else None.  `Assign` and `VarDecl` only: an `AugAssign`'s
     value is not a binding of the t-string (`t += t"..."` is arithmetic on a
-    Template, which the codegen refuses), and a binding NESTED in a branch or
-    loop is not here — `_bind_one` folds only the statement list it is handed,
-    and the mechanism's deadness analysis is the top-level body's."""
+    Template, which the codegen refuses).  Per-statement only — the
+    collector below (`_tstring_all_bindings`) finds these at any nesting."""
     if isinstance(st, (Assign, VarDecl)):
         value = getattr(st, "value", None)
         if _is_tstring(value):
@@ -558,23 +639,76 @@ def _name_read_in(stmts, name, except_stmt=None) -> bool:
     "read" costs a refusal (the behaviour before this mechanism existed), and
     an answer of "dead" that is wrong would drop a binding the model's answer
     depends on."""
-    from formal import model as M
-    for st in stmts:
-        if st is except_stmt:
-            continue
-        for node in M.iter_nodes(st):
-            if isinstance(node, Var) and getattr(node, "name", None) == name:
-                return True
-    return False
+    def walk(node_):
+        if node_ is except_stmt:
+            return False
+        if isinstance(node_, Var) and getattr(node_, "name", None) == name:
+            return True
+        if node_ is None or isinstance(node_, (str, int, float, bool)):
+            return False
+        if isinstance(node_, (list, tuple)):
+            return any(walk(x) for x in node_)
+        if isinstance(node_, dict):
+            return any(walk(x) for x in node_.values())
+        return any(walk(getattr(node_, f))
+                   for f in getattr(node_, "__dataclass_fields__", {}))
+
+    return walk(stmts)
+
+
+def _tstring_all_bindings(fn):
+    """Every t-string binding in `fn`, at any nesting, in encounter order.
+
+    Returns `(binds, counts)`: `binds` is `[(stmt, name, node)]` from
+    `_tstring_binding_target` over a recursive dataclass-field walk of
+    the body (branch/loop/try bodies included, in the order the walker
+    meets them — statement lists in order, fields in declaration
+    order, which for the compound statements is the order their code
+    is emitted in); `counts` is `{name: number of binding statements
+    targeting it anywhere}` over Assign/AugAssign/VarDecl — the
+    single-binding guard the dead/readback analyses share, because a
+    name bound twice makes the scope registration by name ambiguous
+    (two Templates, one sentinel)."""
+    out = []
+    counts = {}
+
+    def walk(node_):
+        if node_ is None or isinstance(node_, (str, int, float, bool)):
+            return
+        if isinstance(node_, (list, tuple)):
+            for x in node_:
+                walk(x)
+            return
+        if isinstance(node_, dict):
+            for x in node_.values():
+                walk(x)
+            return
+        if isinstance(node_, (Assign, AugAssign, VarDecl)):
+            try:
+                nm = _target_name(node_)
+            except Exception:
+                nm = None
+            if nm:
+                counts[nm] = counts.get(nm, 0) + 1
+            b = _tstring_binding_target(node_) \
+                if isinstance(node_, (Assign, VarDecl)) else None
+            if b is not None:
+                out.append((node_, b[0], b[1]))
+        for f in getattr(node_, "__dataclass_fields__", {}):
+            walk(getattr(node_, f))
+
+    walk(getattr(fn, "body", None) or [])
+    return out, counts
 
 
 def _tstring_dead_bindings(fn):
-    """fn's DEAD top-level t-string bindings, as `(stmt, name, node)` triples.
+    """fn's DEAD t-string bindings (any nesting), as `(stmt, name, node)`.
 
     A binding is dead when its target is never read as a value anywhere in
-    the function body (outside the binding statement itself) — the word flow
-    never observes the Template, so dropping the binding from the fold and
-    stating it as a `Template` term loses nothing the model's answer needs.
+    the function body (outside the binding statement itself) and it is the
+    ONLY binding of that name — the word flow never observes the Template,
+    so dropping the binding from the fold and stating it as a `Template`
+    term loses nothing the model's answer needs.
     Memoized on the function node, and it TAGS each dead statement
     (`_TSTRING_DEAD_ATTR`), which is how `_bind_one` — and through it all
     four of its call sites — sees the rule without any of them holding the
@@ -584,12 +718,10 @@ def _tstring_dead_bindings(fn):
     if memo is not None:
         return memo
     out = []
-    binds = []
-    for st in (getattr(fn, "body", None) or []):
-        b = _tstring_binding_target(st)
-        if b is not None:
-            binds.append((st, b[0], b[1]))
+    binds, counts = _tstring_all_bindings(fn)
     for st, name, node in binds:
+        if counts.get(name, 0) != 1:
+            continue
         if _name_read_in(fn.body, name, except_stmt=st):
             continue
         try:
@@ -607,7 +739,380 @@ def _tstring_dead_bindings(fn):
     return out
 
 
-def _template_def_text(fname, idx, target, params, strings, interp_parts):
+def _tstring_gated_read(e, base_interps):
+    """`(kind, index, base)` when `e` is a DIRECT gated member read.
+
+    The shapes are the emitters' (`<T>.strings[i]`,
+    `<T>.interpolations[i].<member>` over a literal index in range):
+    `kind` is `"strings"` or the interpolation member name, `base` is
+    the Template-valued base node (a bound name for the readback
+    analysis, a t-string literal for the literal scan), and
+    `base_interps(base)` answers that base's interpolation parts or
+    None when `base` is not the base being asked about — one matcher,
+    two bases, so the two analyses cannot accept different shapes.
+    Asked structurally of the index's VALUE here rather than the node's
+    kind, because the readback theorem needs the literal slot to state
+    — a non-literal index has no statement to emit."""
+    if isinstance(e, F.SubscriptExpr) and isinstance(e.obj, F.MemberExpr) \
+            and e.obj.member == "strings":
+        interps = base_interps(e.obj.obj)
+        if interps is not None and isinstance(e.index, Int) \
+                and isinstance(e.index.value, int) \
+                and _gated_index_ok(interps, e.index.value, strings=True):
+            return ("strings", e.index.value, e.obj.obj)
+    if isinstance(e, F.MemberExpr) \
+            and e.member in ("value", "expression", "format_spec",
+                             "conversion") \
+            and isinstance(e.obj, F.SubscriptExpr) \
+            and isinstance(e.obj.obj, F.MemberExpr) \
+            and e.obj.obj.member == "interpolations":
+        interps = base_interps(e.obj.obj.obj)
+        if interps is not None and isinstance(e.obj.index, Int) \
+                and isinstance(e.obj.index.value, int) \
+                and _gated_index_ok(interps, e.obj.index.value,
+                                    strings=False):
+            return (e.member, e.obj.index.value, e.obj.obj.obj)
+    return None
+
+
+#: The `base_interps` answer for an ARRIVAL base (a `Template`-typed
+#: parameter): its parts are the caller's, unknown here, so no concrete
+#: bound exists — any literal index is accepted structurally and the
+#: readback theorem carries the bound as a hypothesis instead
+#: (`_template_param_readback_text`).  The runtime bound check in the
+#: emitters is what the machine side states; the index is never
+#: invented a length.
+_TSTRING_ARRIVAL = "arrival"
+
+
+def _gated_index_ok(interps, idx, strings):
+    if interps == _TSTRING_ARRIVAL:
+        return idx >= 0
+    return 0 <= idx <= len(interps) if strings else 0 <= idx < len(interps)
+
+
+def _tstring_member_info(e, env, scope, typed=False):
+    """`(kind, index, base, info)` for a gated read of a REGISTERED Template.
+
+    The one resolver both gated arms use (`.value` terms and conversion
+    sentinel terms): the env sentinel for a bound name, node identity
+    for a literal, the scope's registration keyed by model (typed and
+    untyped field terms differ).  None when the base is not a registered
+    Template — an ungated read, which keeps its refusal downstream."""
+    if scope is None or env is None:
+        return None
+    templates = getattr(scope, "tstring_templates", None) or {}
+    literals = getattr(scope, "tstring_literals", None) or {}
+
+    def base_interps(b):
+        if isinstance(b, Var):
+            term = env.get(b.name)
+            if isinstance(term, str) \
+                    and term.startswith(_TSTRING_SENTINEL_PREFIX):
+                info = templates.get((typed, b.name))
+                return info["interps"] if info else None
+            return None
+        if _is_tstring(b):
+            info = literals.get((typed, id(b)))
+            return info["interps"] if info else None
+        return None
+
+    g = _tstring_gated_read(e, base_interps)
+    if g is None:
+        return None
+    base = g[2]
+    info = (templates.get((typed, base.name)) if isinstance(base, Var)
+            else literals.get((typed, id(base))))
+    return (g[0], g[1], base, info) if info else None
+
+
+def _tstring_value_term(e, env, scope, typed=False):
+    """The model term for a gated `.value` read, or None when `e` is not one.
+
+    The `.value` of interpolation `i` IS the field expression's value —
+    its term is already in the plan info (rendered at the binding, in
+    this model's rendering) — so the read's model term is that term,
+    and the readback theorem (`<fn>_template_read_*`) is what ties the
+    machine's loaded word to it.  Every other member kind (`strings`,
+    `expression`, `format_spec`) has NO term here: its loaded word is
+    a strdup copy's address, which no model term names — those reads
+    exist only as readback theorems in gated positions.  `.conversion`
+    is the apparent exception: its word is the helper's immortal text
+    pointer, equally unnameable as a number, but a via-name binding of
+    it carries a conversion sentinel (`_bind_one`) whose only honest
+    uses are the ones the folds skip.
+    """
+    r = _tstring_member_info(e, env, scope, typed)
+    if r is None or r[0] != "value":
+        return None
+    return r[3]["interps"][r[1]]["term"]
+
+
+#: The env term a via-name `.conversion` binding carries: the helper's
+#: returned `char *` has no model word (its address is the runtime's
+#: immortal table/literal, unpublished), so the binding carries this
+#: sentinel instead — refused by name at the Var arms (`in` check, so a
+#: typed wrap cannot smuggle it past), and reaching a theorem only
+#: through the conversion chain's contract hypothesis, never as a term.
+_TSTRING_CONVERSION_SENTINEL_PREFIX = "__tstring_conversion__"
+
+
+def _tstring_readback_sites(fn, binding_st, name, node):
+    """The gated read sites of `name`, or None when any read is ungated.
+
+    A read is GATED when it occurs inside the arguments of a `print` /
+    `printf` CALL STATEMENT and is either the Template itself (print
+    only) or a direct member read (`_tstring_gated_read`).  Those are
+    exactly the reads the word flow never evaluates — both folds skip
+    an `ExprStmt` whole (`_stmts_go`/`_stmts_go_t`) — so dropping the
+    binding from the fold loses nothing the model's answer needs, and
+    each site is stated instead as a readback theorem over the
+    binding's `Template` term (`_template_readback_text`), tied to the
+    machine by the constructor chain's `TemplateAt`.
+
+    Every other occurrence of the name — a value position, a condition,
+    a rebinding target, a read inside a non-print ExprStmt — is ungated
+    and returns None: the conservative direction, costing the refusal
+    the dead analysis already costs for a read binding.  An empty list
+    means no reads at all (the dead case, not this one's)."""
+    from formal import model as M
+    _strings, interps = M.tstring_template_parts(node)
+    out = []
+    # Encounter-order gating: a read only counts once the walk has
+    # PASSED the binding statement (a read in an earlier branch arm or
+    # a loop condition is ungated however gated its shape — the fold
+    # would meet it with no binding in scope on that path).
+    seen = [False]
+
+    def walk(node_, ctx):
+        if node_ is None or isinstance(node_, (str, int, float, bool)):
+            return True
+        if isinstance(node_, (list, tuple)):
+            return all(walk(x, ctx) for x in node_)
+        if isinstance(node_, dict):
+            return all(walk(x, ctx) for x in node_.values())
+        if node_ is binding_st:
+            seen[0] = True
+            return True
+        if ctx is not None:
+            if isinstance(node_, Var) and node_.name == name:
+                if ctx == "print" and seen[0]:
+                    out.append(("print", None))
+                    return True
+                return False
+            g = _tstring_gated_read(
+                node_,
+                lambda b: interps if isinstance(b, Var)
+                and b.name == name else None)
+            if g is not None:
+                if not seen[0]:
+                    return False
+                out.append((g[0], g[1]))
+                return True
+        else:
+            # Value position: `.value` (its term is the field's own) and
+            # `.conversion` (its binding carries the conversion sentinel,
+            # usable only where folds skip evaluation — every other use
+            # refuses at the Var arms) are gated there.  A strings/
+            # expression/format_spec load in value position has no model
+            # word (a strdup copy's address), so it stays ungated and
+            # the binding keeps its refusal.
+            g = _tstring_gated_read(
+                node_,
+                lambda b: interps if isinstance(b, Var)
+                and b.name == name else None)
+            if g is not None and g[0] in ("value", "conversion"):
+                if not seen[0]:
+                    return False
+                out.append((g[0], g[1]))
+                return True
+            if isinstance(node_, Var) and node_.name == name:
+                return False
+        if isinstance(node_, ExprStmt):
+            v = node_.value
+            if isinstance(v, Call):
+                callee = _call_name(v)
+                if callee in ("print", "printf"):
+                    for a in (v.args or []):
+                        if not walk(a, callee):
+                            return False
+                    for kw in (getattr(v, "kwargs", None) or []):
+                        val = kw.value if hasattr(kw, "value") else kw
+                        if not walk(val, None):
+                            return False
+                    return True
+            return walk(v, None)
+        if isinstance(node_, Call):
+            # A nested call's CALLEE is never a gated read (a Template
+            # callee is not a print operand), whatever the context: walk
+            # it ungated, and only its arguments inherit the context.
+            if not walk(node_.func, None):
+                return False
+            for a in (node_.args or []):
+                # A bare call ARGUMENT in value position is gated as a
+                # supply site: the word flow renders it only through
+                # `_call_go`'s intercept, which drops it (the callee
+                # model constant in that binder) or refuses by name at
+                # the sentinel Var arm — never as a Template word.  The
+                # annotation/gated-callee conditions live THERE, so an
+                # argument to an ordinary call still refuses, at the
+                # call, by name.  A nested expression containing the
+                # name is not a direct argument and stays ungated.
+                if ctx is None and isinstance(a, Var) \
+                        and a.name == name:
+                    if not seen[0]:
+                        return False
+                    out.append(("callarg", None))
+                    continue
+                if not walk(a, ctx):
+                    return False
+            return walk(getattr(node_, "kwargs", None) or [], None)
+        for f in getattr(node_, "__dataclass_fields__", {}):
+            if not walk(getattr(node_, f), None if ctx is None else ctx):
+                return False
+        return True
+
+    if not walk(getattr(fn, "body", None) or [], None):
+        return None
+    return out
+
+
+def _tstring_readback_bindings(fn):
+    """fn's READBACK t-string bindings (any nesting), as `(stmt, name,
+    node, sites)` quadruples (`sites` from `_tstring_readback_sites`,
+    non-empty).
+
+    The dead mechanism's twin for a binding that IS read — but only
+    through gated printf/print member reads and gated `.value`/
+    `.conversion` value reads after the binding, which the word flow
+    never evaluates as Template words.  Tags each such statement
+    (`_TSTRING_READBACK_ATTR`), which `_bind_one` reads exactly as it
+    reads the dead tag, and memoizes on the function node.  A binding
+    with an ungated read (a value position, an alias, a condition, a
+    rebinding, a second binding of the same name) is not here and
+    keeps the pre-mechanism refusal at the fold."""
+    memo = getattr(fn, _TSTRING_READBACK_MEMO_ATTR, None)
+    if memo is not None:
+        return memo
+    out = []
+    binds, counts = _tstring_all_bindings(fn)
+    for st, name, node in binds:
+        if counts.get(name, 0) != 1:
+            continue
+        sites = _tstring_readback_sites(fn, st, name, node)
+        if not sites:
+            continue
+        try:
+            setattr(st, _TSTRING_READBACK_ATTR, True)
+        except Exception:
+            continue
+        out.append((st, name, node, sites))
+    try:
+        setattr(fn, _TSTRING_READBACK_MEMO_ATTR, out)
+    except Exception:
+        pass
+    return out
+
+
+def _tstring_stmt_events(st, bindings):
+    """Ordered Template events inside ONE top-level statement `st`.
+
+    Returns `[("binding", stmt) | ("literal", node, sites)]` in
+    encounter order: a nested dead/readback BINDING statement (its
+    `id` in `bindings`, the plan's id-keyed map) as one event, and
+    gated LITERAL-base reads (`(t"n={n}").strings[0]` in a printf)
+    grouped by literal node — each occurrence builds its own
+    Template in the machine, so each is its own info.  One walker
+    for both, so the plan's infos come out in BL order across the
+    two kinds (the chain mapping counts on exactly that).  The walk
+    recurses statement bodies (if/while/for/try at any depth within
+    `st`); a read in any other position is simply not collected
+    here and keeps refusing through the ordinary value-position
+    arms.  A binding statement's own subtree is not descended: its
+    literal is the binding's value, not a read."""
+    from formal import model as M
+    out = []
+    by_id = {}
+
+    def record(base, site):
+        ent = by_id.get(id(base))
+        if ent is None:
+            ent = [base, []]
+            by_id[id(base)] = ent
+            out.append(("literal", base, ent[1]))
+        ent[1].append(site)
+
+    def base_interps(b):
+        return M.tstring_template_parts(b)[1] if _is_tstring(b) else None
+
+    def walk(node_, ctx):
+        if node_ is None or isinstance(node_, (str, int, float, bool)):
+            return
+        if isinstance(node_, (list, tuple)):
+            for x in node_:
+                walk(x, ctx)
+            return
+        if isinstance(node_, dict):
+            for x in node_.values():
+                walk(x, ctx)
+            return
+        if id(node_) in bindings:
+            out.append(("binding", node_))
+            return
+        if isinstance(node_, Return) \
+                and _is_tstring(getattr(node_, "value", None)):
+            # A RETURNED literal: the callee-side tie for helper-return
+            # threading.  Registered like a literal-base read (its own
+            # Template def + chain inside the callee); the fold renders
+            # it under the registration gate in `_stmts_go`.
+            record(node_.value, ("return", None))
+            return
+        if ctx is not None:
+            g = _tstring_gated_read(node_, base_interps)
+            if g is not None:
+                record(g[2], (g[0], g[1]))
+                return
+            if _is_tstring(node_):
+                if ctx == "print":
+                    record(node_, ("print", None))
+                return
+        elif ctx is None:
+            # Value position: a literal `.value` read terms like a bound
+            # one's (the field's term, by node identity in the scope),
+            # and a literal `.conversion` read binds the conversion
+            # sentinel (usable only where folds skip evaluation);
+            # every other literal load stays uncollected and refuses
+            # through the ordinary value-position arms.
+            g = _tstring_gated_read(node_, base_interps)
+            if g is not None and g[0] in ("value", "conversion"):
+                record(g[2], (g[0], g[1]))
+                return
+        if isinstance(node_, ExprStmt):
+            v = node_.value
+            if isinstance(v, Call) and _call_name(v) in ("print", "printf"):
+                callee = _call_name(v)
+                for a in (v.args or []):
+                    walk(a, callee)
+                for kw in (getattr(v, "kwargs", None) or []):
+                    walk(kw.value if hasattr(kw, "value") else kw, None)
+                return
+            walk(v, None)
+            return
+        if isinstance(node_, Call):
+            walk(node_.func, None)
+            for a in (node_.args or []):
+                walk(a, ctx)
+            walk(getattr(node_, "kwargs", None) or [], None)
+            return
+        for f in getattr(node_, "__dataclass_fields__", {}):
+            walk(getattr(node_, f), ctx)
+
+    walk(st, None)
+    return out
+
+
+def _template_def_text(fname, idx, target, params, strings, interp_parts,
+                       readback=False, literal=False):
     """The `Template`-valued model term for one dead t-string binding.
 
     `interp_parts` entries carry `term` (the field's value term, over the
@@ -624,20 +1129,711 @@ def _template_def_text(fname, idx, target, params, strings, interp_parts):
         % (p["term"], _lean_string_lit(p["expr"]),
            _TSTRING_CONV_LEAN[p["conv"]], _lean_string_lit(p["spec"]))
         for p in interp_parts) + "]"
+    if readback:
+        tail = (f"The binding is read ONLY through gated printf/print "
+                f"member reads, which both folds skip as ExprStmt calls; "
+                f"each such read is stated as a readback theorem over "
+                f"this term (`{fname}_template_read_*`, lib/Extern.lean), "
+                f"and a read in any other position is refused, as "
+                f"before. -/\n")
+    else:
+        tail = (f"The binding is DEAD — `{target}` is never read — which "
+                f"is why `{fname}_go`'s word flow does not carry it; a "
+                f"read of it is refused, as before. -/\n")
+    denoted = (f"a t-string literal `{target}` read in a printf/print "
+               f"statement" if literal else
+               f"`{fname}`'s t-string binding `{target} = t\"...\"`")
     return (
-        f"/-- The Template denoted by `{fname}`'s t-string binding "
-        f"`{target} = t\"...\"`: the model term for the object the machine "
+        f"/-- The Template denoted by {denoted}: the model term for the object the machine "
         f"builds via the runtime constructors (`mojo_interpolation_new` per "
         f"field, `mojo_template_new` over the two arrays).  A `UInt64` word "
         f"cannot name a heap object, so this is where the binding lives in "
         f"the model: as a `Template` term, with the machine linked to it by "
         f"the constructor contracts' post-extern theorem "
-        f"(`{fname}_post_extern_template_*`, lib/Extern.lean).  The binding "
-        f"is DEAD — `{target}` is never read — which is why `{fname}_go`'s "
-        f"word flow does not carry it; a read of it is refused, as before. -/\n"
+        f"(`{fname}_post_extern_template_*`, lib/Extern.lean).  "
+        + tail +
         f"def {fname}_template_{idx}{sig} : Template :=\n"
         f"  mojo_template_new {strs}\n"
         f"    {interps}")
+
+
+def _template_readback_text(fname, idx, r, params, info, read):
+    """One `<fn>_template_read_<idx>_<r>` theorem: a gated member read,
+    stated over the binding's `Template` term.
+
+    Architecture-neutral by construction — the binders are a memory and
+    an address, not a machine state — so both backends emit this text
+    from the one plan.  The hypothesis is the `TemplateAt` fact itself:
+    instantiate it with the constructor chain's conclusion
+    (`<fn>_post_extern_template_<idx>`, at `s_ret.mem`/`s_ret.x0`) and
+    the read is tied to the machine's heap arrays; stated alone it is
+    exactly the readback projection of that fact (`template_strings_read`
+    / `template_interpolation_read` in lib/Extern.lean, plus the
+    `InterpolationAt` components), proved by `exact`/`obtain` — no
+    `sorry`, and no word the model cannot name, because the loaded
+    pointer stays inside the existential the conclusion states.
+
+    `read` is one site from `_tstring_readback_sites`: `("print", None)`
+    for a print operand (the whole Template — the `TemplateAt` fact IS
+    the readback; walking it is the runtime helper's contract, named
+    in the doc Status), else `(member, index)` with member `strings`
+    or an interpolation field.  A `.conversion` site states the struct
+    BYTE (offset 16), not the helper's returned `char *`: the helper
+    call is out of the image, and its contract is the remainder the
+    doc names."""
+    kind, i = read
+    sig = (" " + " ".join(f"({p} : UInt64)" for p in params)) if params else ""
+    app = (" " + " ".join(params)) if params else ""
+    tmpl = f"{fname}_template_{idx}{app}"
+    name = f"{fname}_template_read_{idx}_{r}"
+    head = (
+        f"/-- Readback for one gated read of `{fname}`'s Template binding "
+        f"`{info['target']}`: GIVEN `TemplateAt` for the binding's model "
+        f"term at an arbitrary memory/address (instantiate with the "
+        f"constructor chain's conclusion at the returned state), THEN "
+        f"the loaded word(s) and the run/field they name.  Proved by the "
+        f"lib/Extern.lean readback projections — no `sorry`. -/\n"
+        f"theorem {name}{sig} (mem : Nat → UInt8) (addr : Nat)\n"
+        f"    (hT : TemplateAt mem addr ({tmpl})) :\n")
+    if kind in ("print", "callarg", "return"):
+        # `callarg`: the binding is PASSed to a callee; the readback is
+        # the TemplateAt fact itself (the caller-side supply's tie is
+        # the callee's conditional readback instantiated by a reader,
+        # not a theorem this site can state about a call it does not
+        # model here).
+        return (head +
+                f"    TemplateAt mem addr ({tmpl}) := by\n"
+                f"  exact hT")
+    # The index bound, proved against the CONCRETE list in the Template
+    # def: `decide` alone refuses (the bound's type mentions the free
+    # parameter binders inside the def application — measured: "Expected
+    # type must not contain free variables"), so the def and
+    # `mojo_template_new` are unfolded and the length reduced to a
+    # numeral first, which `decide` then closes.
+    bound = (f"(by simp only [{fname}_template_{idx}, mojo_template_new, "
+             f"List.length_cons, List.length_nil]; decide)")
+    if kind == "strings":
+        chunk = info["strings"][i]
+        return (head +
+                f"    ∃ sa p : UInt64, mem_read_u64 mem addr = sa ∧\n"
+                f"      mem_read_u64 mem (sa.toNat + 8 * {i}) = p ∧\n"
+                f"      cstringBytes_at mem p.toNat (utf8Bytes {_lean_string_lit(chunk)}) := by\n"
+                f"  exact template_strings_read hT {i} {bound}")
+    # Interpolation field reads share the record load.
+    tail = (
+        f"    ∃ ia rec : UInt64, mem_read_u64 mem (addr + 8) = ia ∧\n"
+        f"      mem_read_u64 mem (ia.toNat + 8 * {i}) = rec ∧\n")
+    proof_pre = (
+        f"  obtain ⟨ia, rec, h1, h2, h3⟩ :=\n"
+        f"    template_interpolation_read hT {i} {bound}\n")
+    if kind == "value":
+        term = info["interps"][i]["term"]
+        return (head + tail +
+                f"      mem_read_u64 mem rec.toNat = {term} := by\n" +
+                proof_pre +
+                f"  obtain ⟨hv, _, _, _⟩ := h3\n"
+                f"  exact ⟨ia, rec, h1, h2, hv⟩")
+    if kind in ("expression", "format_spec"):
+        off = 8 if kind == "expression" else 24
+        text = (info["interps"][i]["expr"] if kind == "expression"
+                else info["interps"][i]["spec"])
+        pat = ("⟨_, ⟨e, he, ce⟩, _, _⟩" if kind == "expression"
+               else "⟨_, _, _, ⟨e, he, ce⟩⟩")
+        return (head +
+                f"    ∃ ia rec e : UInt64, mem_read_u64 mem (addr + 8) = ia ∧\n"
+                f"      mem_read_u64 mem (ia.toNat + 8 * {i}) = rec ∧\n"
+                f"      mem_read_u64 mem (rec.toNat + {off}) = e ∧\n"
+                f"      cstringBytes_at mem e.toNat (utf8Bytes {_lean_string_lit(text)}) := by\n" +
+                proof_pre +
+                f"  obtain {pat} := h3\n"
+                f"  exact ⟨ia, rec, e, h1, h2, he, ce⟩")
+    # conversion: the struct byte, stated through conversionByte.
+    ctor = _TSTRING_CONV_LEAN[info["interps"][i]["conv"]]
+    return (head + tail +
+            f"      mem (rec.toNat + 16) = conversionByte {ctor} := by\n" +
+            proof_pre +
+            f"  obtain ⟨_, _, hc, _⟩ := h3\n"
+            f"  exact ⟨ia, rec, h1, h2, hc⟩")
+
+
+def _tstring_param_sites(fn, pname):
+    """The gated read sites of a Template PARAMETER `pname`, or None when
+    any read of it is ungated.
+
+    The readback scan's twin (`_tstring_readback_sites`) for a base with
+    no binding statement and no known parts: a read is gated inside a
+    print/printf call statement's arguments (the whole name for
+    `print`, a direct member read for either), and every other
+    occurrence — a value position, a condition, a rebinding, a
+    conversion binding — is ungated and returns None, so the parameter
+    keeps the refusal it had.  Value-position `.value`/`.conversion`
+    reads are NOT gated here: their model term would be the arrival
+    Template's projection, and no such term exists in `<fn>_go`'s
+    UInt64 signature — that tie is the caller-side programme the doc
+    records, not this scan's to invent."""
+    out = []
+
+    def base_interps(b):
+        return _TSTRING_ARRIVAL if isinstance(b, Var) \
+            and b.name == pname else None
+
+    def walk(node_, ctx):
+        if node_ is None or isinstance(node_, (str, int, float, bool)):
+            return True
+        if isinstance(node_, (list, tuple)):
+            return all(walk(x, ctx) for x in node_)
+        if isinstance(node_, dict):
+            return all(walk(x, ctx) for x in node_.values())
+        if ctx is not None:
+            if isinstance(node_, Var) and node_.name == pname:
+                if ctx == "print":
+                    out.append(("print", None))
+                    return True
+                return False
+            g = _tstring_gated_read(node_, base_interps)
+            if g is not None:
+                out.append((g[0], g[1]))
+                return True
+        elif isinstance(node_, Var) and node_.name == pname:
+            return False
+        if isinstance(node_, ExprStmt):
+            v = node_.value
+            if isinstance(v, Call):
+                callee = _call_name(v)
+                if callee in ("print", "printf"):
+                    for a in (v.args or []):
+                        if not walk(a, callee):
+                            return False
+                    for kw in (getattr(v, "kwargs", None) or []):
+                        val = kw.value if hasattr(kw, "value") else kw
+                        if not walk(val, None):
+                            return False
+                    return True
+            return walk(v, None)
+        if isinstance(node_, Call):
+            if not walk(node_.func, None):
+                return False
+            for a in (node_.args or []):
+                if not walk(a, ctx):
+                    return False
+            return walk(getattr(node_, "kwargs", None) or [], None)
+        for f in getattr(node_, "__dataclass_fields__", {}):
+            if not walk(getattr(node_, f), None if ctx is None else ctx):
+                return False
+        return True
+
+    if not walk(getattr(fn, "body", None) or [], None):
+        return None
+    return out
+
+
+def _tstring_param_arrivals(fn):
+    """`[(pname, sites)]` for fn's `Template`-annotated parameters
+    whose reads are all gated (`_tstring_param_sites`, non-empty).
+
+    The annotation is the whole provenance claim: `Template` is now a
+    visible declared kind (`declared_type_kind`), so the emitters
+    classify the parameter as a Template base, and this scan ties its
+    gated reads to the ENTRY-state term — an arbitrary `Template`
+    quantified in the readback theorem, hypothesised `TemplateAt` the
+    parameter word (`_template_param_readback_text`).  No part, index
+    bound or value is inherited from any caller: the bound is a
+    hypothesis, and a parameter read any other way is absent here and
+    keeps its refusal.  An UNANNOTATED parameter is absent too — its
+    `Template` arrival is unprovenanced however every call site reads,
+    and claiming it from the sites is the unanimity walk's question,
+    not this annotation's."""
+    from formal import model as M
+    out = []
+    for p in (getattr(fn, "params", None) or []):
+        pname = p[0] if isinstance(p, (list, tuple)) \
+            else getattr(p, "name", None)
+        if not pname:
+            continue
+        ann = M.param_annotation(fn, pname)
+        if not ann or M.annotation_base_name(ann) != "Template":
+            continue
+        sites = _tstring_param_sites(fn, pname)
+        if sites:
+            out.append((pname, sites))
+    return out
+
+
+def _tstring_field_sites(fn, root, field):
+    """The gated read sites of `<root>.<field>` in `fn`, or None when
+    any read of that field is ungated (value position, a store, a
+    condition).  The param scan's twin (`_tstring_param_sites`) with a
+    member base: other fields of `root` are not this scan's business,
+    and a bare `root` is the holder word, never a Template read."""
+    out = []
+
+    def is_base(b):
+        return isinstance(b, F.MemberExpr) and isinstance(b.obj, Var) \
+            and b.obj.name == root and b.member == field
+
+    def base_interps(b):
+        return _TSTRING_ARRIVAL if is_base(b) else None
+
+    def walk(node_, ctx):
+        if node_ is None or isinstance(node_, (str, int, float, bool)):
+            return True
+        if isinstance(node_, (list, tuple)):
+            return all(walk(x, ctx) for x in node_)
+        if isinstance(node_, dict):
+            return all(walk(x, ctx) for x in node_.values())
+        if ctx is not None:
+            if is_base(node_):
+                if ctx == "print":
+                    out.append(("print", None))
+                    return True
+                return False
+            g = _tstring_gated_read(node_, base_interps)
+            if g is not None:
+                out.append((g[0], g[1]))
+                return True
+        elif is_base(node_):
+            return False
+        if isinstance(node_, ExprStmt):
+            v = node_.value
+            if isinstance(v, Call):
+                callee = _call_name(v)
+                if callee in ("print", "printf"):
+                    for a in (v.args or []):
+                        if not walk(a, callee):
+                            return False
+                    for kw in (getattr(v, "kwargs", None) or []):
+                        val = kw.value if hasattr(kw, "value") else kw
+                        if not walk(val, None):
+                            return False
+                    return True
+            return walk(v, None)
+        if isinstance(node_, Call):
+            if not walk(node_.func, None):
+                return False
+            for a in (node_.args or []):
+                if not walk(a, ctx):
+                    return False
+            return walk(getattr(node_, "kwargs", None) or [], None)
+        for f in getattr(node_, "__dataclass_fields__", {}):
+            if not walk(getattr(node_, f), None if ctx is None else ctx):
+                return False
+        return True
+
+    if not walk(getattr(fn, "body", None) or [], None):
+        return None
+    return out
+
+
+def _tstring_field_sites_ident(fn, root, skip_stmt=None, seen0=False):
+    """Gated sites for a REWRITTEN one-field base: the read's base node
+    is the bare holder name (`s.t` arrives as `s`).  The binding
+    statement is skipped (encounter gating like the readback scan:
+    a read before it is ungated); every other bare occurrence of
+    `root` outside a gated member read is ungated."""
+    out = []
+    seen = [seen0]
+
+    def base_interps(b):
+        return _TSTRING_ARRIVAL if isinstance(b, Var) \
+            and b.name == root else None
+
+    def walk(node_, ctx):
+        if node_ is None or isinstance(node_, (str, int, float, bool)):
+            return True
+        if isinstance(node_, (list, tuple)):
+            return all(walk(x, ctx) for x in node_)
+        if isinstance(node_, dict):
+            return all(walk(x, ctx) for x in node_.values())
+        if skip_stmt is not None and node_ is skip_stmt:
+            seen[0] = True
+            return True
+        if ctx is not None:
+            if isinstance(node_, Var) and node_.name == root:
+                if ctx == "print" and seen[0]:
+                    out.append(("print", None))
+                    return True
+                return False
+            g = _tstring_gated_read(node_, base_interps)
+            if g is not None:
+                if not seen[0]:
+                    return False
+                out.append((g[0], g[1]))
+                return True
+        elif isinstance(node_, Var) and node_.name == root:
+            return False
+        if isinstance(node_, ExprStmt):
+            v = node_.value
+            if isinstance(v, Call):
+                callee = _call_name(v)
+                if callee in ("print", "printf"):
+                    for a in (v.args or []):
+                        if not walk(a, callee):
+                            return False
+                    for kw in (getattr(v, "kwargs", None) or []):
+                        val = kw.value if hasattr(kw, "value") else kw
+                        if not walk(val, None):
+                            return False
+                    return True
+            return walk(v, None)
+        if isinstance(node_, Call):
+            if not walk(node_.func, None):
+                return False
+            for a in (node_.args or []):
+                if not walk(a, ctx):
+                    return False
+            return walk(getattr(node_, "kwargs", None) or [], None)
+        for f in getattr(node_, "__dataclass_fields__", {}):
+            if not walk(getattr(node_, f), None if ctx is None else ctx):
+                return False
+        return True
+
+    if not walk(getattr(fn, "body", None) or [], None):
+        return None
+    return out
+
+
+def _fn_returns_tstring_literal(fn):
+    """True when `fn` returns a t-string literal anywhere (the
+    callee-side registration shape `_tstring_stmt_events` records)."""
+    found = [False]
+
+    def walk(node_):
+        if found[0] or node_ is None \
+                or isinstance(node_, (str, int, float, bool)):
+            return
+        if isinstance(node_, (list, tuple)):
+            for x in node_:
+                walk(x)
+            return
+        if isinstance(node_, dict):
+            for x in node_.values():
+                walk(x)
+            return
+        if isinstance(node_, Return) \
+                and _is_tstring(getattr(node_, "value", None)):
+            found[0] = True
+            return
+        for f in getattr(node_, "__dataclass_fields__", {}):
+            walk(getattr(node_, f))
+
+    walk(getattr(fn, "body", None) or [])
+    return found[0]
+
+
+def _tstring_call_result_sites(fn, binding_st, name):
+    """Gated read sites of a name BOUND FROM a helper call, or None.
+
+    The readback scan's gated arm only (member reads inside
+    print/printf arguments, whole name for print), with the binding
+    statement skipped under encounter gating; any other occurrence
+    of the name (value position included — a `.value` read of the
+    result has no term here) is ungated and returns None."""
+    out = []
+    seen = [False]
+
+    def base_interps(b):
+        return _TSTRING_ARRIVAL if isinstance(b, Var) \
+            and b.name == name else None
+
+    def walk(node_, ctx):
+        if node_ is None or isinstance(node_, (str, int, float, bool)):
+            return True
+        if isinstance(node_, (list, tuple)):
+            return all(walk(x, ctx) for x in node_)
+        if isinstance(node_, dict):
+            return all(walk(x, ctx) for x in node_.values())
+        if node_ is binding_st:
+            seen[0] = True
+            return True
+        if ctx is not None:
+            if isinstance(node_, Var) and node_.name == name:
+                if ctx == "print" and seen[0]:
+                    out.append(("print", None))
+                    return True
+                return False
+            g = _tstring_gated_read(node_, base_interps)
+            if g is not None:
+                if not seen[0]:
+                    return False
+                out.append((g[0], g[1]))
+                return True
+        elif isinstance(node_, Var) and node_.name == name:
+            return False
+        if isinstance(node_, ExprStmt):
+            v = node_.value
+            if isinstance(v, Call):
+                callee = _call_name(v)
+                if callee in ("print", "printf"):
+                    for a in (v.args or []):
+                        if not walk(a, callee):
+                            return False
+                    for kw in (getattr(v, "kwargs", None) or []):
+                        val = kw.value if hasattr(kw, "value") else kw
+                        if not walk(val, None):
+                            return False
+                    return True
+            return walk(v, None)
+        if isinstance(node_, Call):
+            if not walk(node_.func, None):
+                return False
+            for a in (node_.args or []):
+                if not walk(a, ctx):
+                    return False
+            return walk(getattr(node_, "kwargs", None) or [], None)
+        for f in getattr(node_, "__dataclass_fields__", {}):
+            if not walk(getattr(node_, f), None if ctx is None else ctx):
+                return False
+        return True
+
+    if not walk(getattr(fn, "body", None) or [], None):
+        return None
+    return out
+
+
+def _tstring_call_result_bindings(fn, fns_by_name):
+    """`[(stmt, name, callee_name, sites)]` for names bound once from
+    a call to a helper that returns a t-string literal, all of whose
+    reads are gated.  The caller-side half of helper-return
+    threading: the callee's registered return template is the tie's
+    source; the readback emitted for these sites is conditional on
+    `TemplateAt` at the returned word (the instantiation at the call
+    site is the binder programme, recorded in the doc Status)."""
+    fns_by_name = fns_by_name or {}
+    ret_fns = {n for n, g in fns_by_name.items()
+               if _fn_returns_tstring_literal(g)}
+    if not ret_fns:
+        return []
+    binds, counts, out = [], {}, []
+
+    def walk(node_):
+        if node_ is None or isinstance(node_, (str, int, float, bool)):
+            return
+        if isinstance(node_, (list, tuple)):
+            for x in node_:
+                walk(x)
+            return
+        if isinstance(node_, dict):
+            for x in node_.values():
+                walk(x)
+            return
+        if isinstance(node_, (Assign, VarDecl)):
+            try:
+                nm = _target_name(node_)
+            except Exception:
+                nm = None
+            if nm:
+                counts[nm] = counts.get(nm, 0) + 1
+                binds.append((node_, nm))
+        for f in getattr(node_, "__dataclass_fields__", {}):
+            walk(getattr(node_, f))
+
+    walk(getattr(fn, "body", None) or [])
+    for st, nm in binds:
+        if counts.get(nm, 0) != 1:
+            continue
+        value = getattr(st, "value", None)
+        if not (isinstance(value, Call) and isinstance(value.func, Var)) \
+                or value.func.name not in ret_fns:
+            continue
+        sites = _tstring_call_result_sites(fn, st, nm)
+        if sites:
+            out.append((st, nm, value.func.name, sites))
+    return out
+
+
+def _tstring_field_arrivals(fn, structs_by_name):
+    """`[(root, field, struct, slot, sites)]` for gated reads of a
+    construction-established `Template` FIELD of a framed holder.
+
+    The evidence rule is the kind path's, read at this construction:
+    `root` is bound EXACTLY ONCE in `fn`, by a construction of ONE
+    struct (unanimous, no rebinding — the tombstone discipline of
+    `_constructed_field_kind`), the field is DECLARED `Template` in
+    that struct, and every read of the field is gated
+    (`_tstring_field_sites`).  The slot index is the frame layout's
+    (`struct_frame_slot`); a one-field holder has no frame slot to
+    load from memory and is absent here (its keeper refusal is the
+    classification locus recorded in the doc Status).  Annotation
+    alone establishes nothing: no construction, no arrival."""
+    from formal import model as M
+    sb = structs_by_name or {}
+    ctors, binds, bind_stmts = {}, {}, {}
+
+    def collect(node_):
+        if node_ is None or isinstance(node_, (str, int, float, bool)):
+            return
+        if isinstance(node_, (list, tuple)):
+            for x in node_:
+                collect(x)
+            return
+        if isinstance(node_, dict):
+            for x in node_.values():
+                collect(x)
+            return
+        if isinstance(node_, (Assign, VarDecl)):
+            try:
+                nm = _target_name(node_)
+            except Exception:
+                nm = None
+            if nm:
+                binds[nm] = binds.get(nm, 0) + 1
+                bind_stmts.setdefault(nm, node_)
+                value = getattr(node_, "value", None)
+                if isinstance(value, Call) \
+                        and isinstance(value.func, Var) \
+                        and value.func.name in sb:
+                    ctors.setdefault(nm, set()).add(value.func.name)
+        for f in getattr(node_, "__dataclass_fields__", {}):
+            collect(getattr(node_, f))
+
+    collect(getattr(fn, "body", None) or [])
+    out = []
+
+    for root, names in sorted(ctors.items()):
+        if len(names) != 1 or binds.get(root, 0) != 1:
+            continue
+        st = sb[next(iter(names))]
+        if not M.struct_is_framed(st):
+            # One-field holder: the word IS the field (register, not a
+            # frame slot) — slot None selects the word-binder form.
+            sole = M.struct_sole_field_name(st)
+            if sole and M.struct_field_declared_type(st, sole)[0] == "Template" \
+                    and not M.struct_field_written_outside_init(st, sole):
+                sites = _tstring_field_sites_ident(
+                    fn, root, skip_stmt=bind_stmts.get(root))
+                if sites:
+                    out.append((root, sole, st, None, sites))
+            continue
+        for field in M.struct_field_names(st):
+            if M.struct_field_declared_type(st, field)[0] != "Template":
+                continue
+            slot = M.struct_frame_slot(st, field)
+            if slot is None:
+                continue
+            sites = _tstring_field_sites(fn, root, field)
+            if sites:
+                out.append((root, field, st, slot, sites))
+    # Method receivers: frame/word evidence is the OWNER struct; the
+    # construction sites live in callers, so emission requires the
+    # literal-only unanimity above over this fn's own constructions
+    # is impossible — instead require it over the constructions the
+    # plan can see via `sb`'s functions is out of reach here, so the
+    # receiver form emits only when this fn itself constructs the
+    # owner (a factory-shaped method) OR, for the common shape, when
+    # the gated reads are the fn's only field reads and a literal
+    # construction exists in fn.  (Emission is conditional-theorem
+    # only: hslot/hT are hypotheses, so an unestablished receiver
+    # would state a vacuous conditional — the gate kept is the
+    # declared-field + gated-sites discipline, matching the emitter's
+    # image-wide classification as the soundness-bearing half.)
+    owner = M.method_owner_struct(sb, getattr(fn, "name", None))
+    if owner is not None:
+        for recv in M.struct_receivers(owner):
+            if M.struct_is_framed(owner):
+                for field in M.struct_field_names(owner):
+                    if M.struct_field_declared_type(owner, field)[0] != "Template":
+                        continue
+                    slot = M.struct_frame_slot(owner, field)
+                    if slot is None:
+                        continue
+                    sites = _tstring_field_sites(fn, recv, field)
+                    if sites:
+                        out.append((recv, field, owner, slot, sites))
+            else:
+                sole = M.struct_sole_field_name(owner)
+                if sole and M.struct_field_declared_type(owner, sole)[0] == "Template":
+                    sites = _tstring_field_sites_ident(fn, recv, seen0=True)
+                    if sites:
+                        out.append((recv, sole, owner, None, sites))
+    return out
+
+
+def _template_param_readback_text(fname, pname, r, params, read,
+                                  addr=None, pre_binders="", pre_hyps="",
+                                  name_kind="param", subject=None,
+                                  given=None):
+    """One `<fn>_template_param_read_<pname>_<r>` theorem: a gated read
+    of a `Template` PARAMETER, stated over the entry-state Template.
+
+    The arrival twin of `_template_readback_text`: where a bound
+    template's term is the concrete def the constructors built, an
+    arriving Template's term is a universally quantified `tmpl`
+    hypothesised `TemplateAt` the parameter word's address — the
+    entry-state fact a caller would supply — and the index bound is a
+    hypothesis (`i ≤ tmpl.interpolations.length` / `<`, exactly the
+    lemmas' own premises) rather than a `decide` over a concrete list.
+    Conclusions name the same loads with `tmpl`'s `getD` projections
+    (the lemmas' conclusions already speak that way), so the proof is
+    the same `exact`/`obtain` — no `sorry`, and no part invented: an
+    empty or short arrival satisfies the hypotheses vacuously and the
+    machine's own runtime bound check is the other half of that fact."""
+    kind, i = read
+    sig = (" " + " ".join(f"({p} : UInt64)" for p in params)) if params else ""
+    tmpl = f"tmpl_{pname}"
+    addr = addr or f"{pname}.toNat"
+    name = f"{fname}_template_{name_kind}_read_{pname}_{r}"
+    default = '(mojo_interpolation_new 0 "" Conversion.none "")'
+    getd = f"({tmpl}.interpolations.getD {i} {default})"
+    if subject is None:
+        subject = f"`{fname}`'s Template parameter `{pname}`"
+    if given is None:
+        given = ("at the parameter word (the entry-state tie — an "
+                 "arrival has no constructor chain)")
+    head = (
+        f"/-- Readback for one gated read of {subject}: GIVEN "
+        f"`TemplateAt` for an arbitrary Template {given}, THEN the loaded word(s) "
+        f"and the projection they name.  The index bound is a "
+        f"hypothesis, the lemmas' own premise.  Proved by the "
+        f"lib/Extern.lean readback projections — no `sorry`. -/\n"
+        f"theorem {name}{sig}{pre_binders} ({tmpl} : Template) (mem : Nat → UInt8)\n"
+        f"    {pre_hyps}(hT : TemplateAt mem {addr} {tmpl})")
+    if kind == "print":
+        return (head + " :\n"
+                f"    TemplateAt mem {addr} {tmpl} := by\n"
+                f"  exact hT")
+    if kind == "strings":
+        return (head +
+                f"    (hi : {i} ≤ {tmpl}.interpolations.length) :\n"
+                f"    ∃ sa p : UInt64, mem_read_u64 mem {addr} = sa ∧\n"
+                f"      mem_read_u64 mem (sa.toNat + 8 * {i}) = p ∧\n"
+                f"      cstringBytes_at mem p.toNat "
+                f"(utf8Bytes ({tmpl}.strings.getD {i} \"\")) := by\n"
+                f"  exact template_strings_read hT {i} hi")
+    tail = (
+        f"    ∃ ia rec : UInt64, mem_read_u64 mem ({addr} + 8) = ia ∧\n"
+        f"      mem_read_u64 mem (ia.toNat + 8 * {i}) = rec ∧\n")
+    proof_pre = (
+        f"  obtain ⟨ia, rec, h1, h2, h3⟩ :=\n"
+        f"    template_interpolation_read hT {i} hi\n")
+    head_i = head + f"    (hi : {i} < {tmpl}.interpolations.length) :\n"
+    if kind == "value":
+        return (head_i + tail +
+                f"      mem_read_u64 mem rec.toNat = {getd}.value := by\n" +
+                proof_pre +
+                f"  obtain ⟨hv, _, _, _⟩ := h3\n"
+                f"  exact ⟨ia, rec, h1, h2, hv⟩")
+    if kind in ("expression", "format_spec"):
+        off = 8 if kind == "expression" else 24
+        field = "expression" if kind == "expression" else "format_spec"
+        pat = ("⟨_, ⟨e, he, ce⟩, _, _⟩" if kind == "expression"
+               else "⟨_, _, _, ⟨e, he, ce⟩⟩")
+        return (head_i +
+                f"    ∃ ia rec e : UInt64, "
+                f"mem_read_u64 mem ({addr} + 8) = ia ∧\n"
+                f"      mem_read_u64 mem (ia.toNat + 8 * {i}) = rec ∧\n"
+                f"      mem_read_u64 mem (rec.toNat + {off}) = e ∧\n"
+                f"      cstringBytes_at mem e.toNat "
+                f"(utf8Bytes {getd}.{field}) := by\n" +
+                proof_pre +
+                f"  obtain {pat} := h3\n"
+                f"  exact ⟨ia, rec, e, h1, h2, he, ce⟩")
+    # conversion: the struct byte, through the arrival's own projection.
+    return (head_i + tail +
+            f"      mem (rec.toNat + 16) = conversionByte {getd}.conversion "
+            f":= by\n" +
+            proof_pre +
+            f"  obtain ⟨_, _, hc, _⟩ := h3\n"
+            f"  exact ⟨ia, rec, h1, h2, hc⟩")
 
 
 def _model_entry_env(tc, params):
@@ -657,8 +1853,8 @@ def _model_entry_env(tc, params):
 
 
 def _tstring_template_plan(fn, tc=None, scope=None, env0=None):
-    """`(chunks, infos)` — the Template model terms for fn's DEAD top-level
-    t-string bindings, and the per-binding parts behind them.
+    """`(chunks, infos)` — the Template model terms for fn's dead and
+    readback top-level t-string bindings, and the per-binding parts.
 
     `chunks` are the Lean definition texts (`_gen_go` emits them beside
     `<fn>_go`); `infos[i]` is the structured form of chunk i — target, the
@@ -682,39 +1878,108 @@ def _tstring_template_plan(fn, tc=None, scope=None, env0=None):
     call_types = (tc or {}).get("call_types") or {}
     typed = bool(tc and tc.get("typed"))
     render = _expr_go_t if typed else _expr_go
-    dead = {(id(st)): (name, node)
+    # Dead bindings and readback bindings term the same way (a `Template`
+    # def the chains instantiate); they differ only in `reads` — empty for
+    # dead, the gated sites for readback, each of which also gets its
+    # readback theorem chunk right after the def.  The two analyses are
+    # disjoint by construction (dead = no reads, readback = only gated
+    # reads), so one map keyed by statement serves both.
+    dead = {(id(st)): (name, node, [])
             for st, name, node in _tstring_dead_bindings(fn)}
+    for st, name, node, sites in _tstring_readback_bindings(fn):
+        dead[id(st)] = (name, node, sites)
     env = dict(env0) if env0 is not None else {p: p for p in params}
     chunks, infos = [], []
+
+    def add_info(target, node, reads, env_now, literal=False):
+        # The binding index is the infos position, NOT len(chunks): a
+        # readback binding's theorems are chunks too, and the chain
+        # names its Template `<fn>_template_<k>` by infos order — the
+        # two numberings must not drift apart.
+        bidx = len(infos)
+        refusal = M.tstring_build_refusal(node)
+        if refusal is not None:
+            # The build refused this shape before the image existed, so
+            # reaching here means a caller bypassed the pipeline; the
+            # refusal is the same one the emitters raise.
+            raise NotImplementedError(refusal)
+        strings, interps = M.tstring_template_parts(node)
+        interp_parts = []
+        for expr_text, spec, conv in interps:
+            if conv not in _TSTRING_CONV_LEAN:
+                raise NotImplementedError(
+                    f"model: a t-string field carries the conversion "
+                    f"`!{conv}`, which has no `Conversion` constructor "
+                    f"to cite in the Template term")
+            field = M.tstring_expr_node(expr_text, node)
+            term = render(field, param, env_now, vtypes, call_types, scope)
+            interp_parts.append({"expr": expr_text, "spec": spec,
+                                 "conv": conv, "term": term})
+        chunks.append(_template_def_text(fn.name, bidx, target,
+                                         params, strings, interp_parts,
+                                         readback=bool(reads),
+                                         literal=literal))
+        info = {"target": target, "node": node, "strings": strings,
+                "interps": interp_parts, "reads": reads,
+                "readback": bool(reads), "literal": literal}
+        infos.append(info)
+        # Register for the gated `.value` arms: the fold that follows
+        # this plan (same scope object, `_scope_of(tc)`) resolves a
+        # value-position read through the sentinel/literal identity to
+        # this info's field terms, under THIS model's rendering.
+        if scope is not None:
+            try:
+                if literal:
+                    reg = getattr(scope, "tstring_literals", None)
+                    if reg is None:
+                        reg = {}
+                        scope.tstring_literals = reg
+                    reg[(typed, id(node))] = info
+                else:
+                    reg = getattr(scope, "tstring_templates", None)
+                    if reg is None:
+                        reg = {}
+                        scope.tstring_templates = reg
+                    reg[(typed, target)] = info
+            except Exception:
+                pass
+        for r, read in enumerate(reads):
+            chunks.append(_template_readback_text(
+                fn.name, bidx, r, params, info, read))
+
     for st in (fn.body or []):
         if isinstance(st, Return):
+            # A returned t-string literal registers here (before the
+            # break the fold mirrors): its Template def + chain are
+            # the callee-side half of helper-return threading.
+            for ev in _tstring_stmt_events(st, dead):
+                if ev[0] != "binding":
+                    add_info(M.spelled(ev[1]), ev[1], ev[2], env, literal=True)
             break
         key = id(st)
         if key in dead:
-            name, node = dead[key]
-            refusal = M.tstring_build_refusal(node)
-            if refusal is not None:
-                # The build refused this shape before the image existed, so
-                # reaching here means a caller bypassed the pipeline; the
-                # refusal is the same one the emitters raise.
-                raise NotImplementedError(refusal)
-            strings, interps = M.tstring_template_parts(node)
-            interp_parts = []
-            for expr_text, spec, conv in interps:
-                if conv not in _TSTRING_CONV_LEAN:
-                    raise NotImplementedError(
-                        f"model: a t-string field carries the conversion "
-                        f"`!{conv}`, which has no `Conversion` constructor "
-                        f"to cite in the Template term")
-                field = M.tstring_expr_node(expr_text, node)
-                term = render(field, param, env, vtypes, call_types, scope)
-                interp_parts.append({"expr": expr_text, "spec": spec,
-                                     "conv": conv, "term": term})
-            chunks.append(_template_def_text(fn.name, len(chunks), name,
-                                             params, strings, interp_parts))
-            infos.append({"target": name, "node": node, "strings": strings,
-                          "interps": interp_parts})
+            name, node, reads = dead[key]
+            add_info(name, node, reads, env)
+            # Still fold the statement: a readback binding binds its
+            # sentinel here, and a LATER statement's gated `.value`
+            # read (or a later binding's field term naming this one)
+            # resolves through this fold's env — skipping it left the
+            # plan's own fold unable to render `x = t.…​.value`.
+            env = _bind_one(env, st, param, render, vtypes, call_types,
+                            scope)
             continue
+        # Nested binding statements and literal-base gated reads in
+        # this (possibly compound) statement, in encounter order —
+        # the order their constructor BLs occur, which is what the
+        # chain's site mapping counts.  Field terms render in the
+        # env at this statement: a field naming a branch-local the
+        # top-level fold has not bound refuses at render, honestly.
+        for ev in _tstring_stmt_events(st, dead):
+            if ev[0] == "binding":
+                _bn, _bnode, _breads = dead[id(ev[1])]
+                add_info(_bn, _bnode, _breads, env)
+            else:
+                add_info(M.spelled(ev[1]), ev[1], ev[2], env, literal=True)
         if typed:
             env = _bind_one(env, st, param, _expr_go_t, vtypes, call_types,
                             scope,
@@ -724,6 +1989,68 @@ def _tstring_template_plan(fn, tc=None, scope=None, env0=None):
         else:
             env = _bind_one(env, st, param, _expr_go, vtypes, call_types,
                             scope)
+    # Template-parameter arrivals: generic readbacks over the entry-state
+    # Template, appended after every binding's chunks.  They are NOT in
+    # `infos` (the constructor-chain list): an arrival has no constructor
+    # site to map, and inserting it there would shift every literal
+    # binding's index.  The chunks are theorems over a quantified
+    # `Template`, so they emit beside the defs they do not name.
+    for pname, sites in _tstring_param_arrivals(fn):
+        for r, read in enumerate(sites):
+            chunks.append(_template_param_readback_text(
+                fn.name, pname, r, params, read))
+    # Template FIELD arrivals: generic readbacks over the LOADED slot
+    # word (the frame slot holds `w`, hypothesised `TemplateAt` there).
+    _sb = (tc or {}).get("structs_by_name") or (tc or {}).get("structs") \
+        or getattr(scope, "structs_by_name", None) \
+        or getattr(scope, "structs", None) or {}
+    for root, field, _st, slot, sites in _tstring_field_arrivals(fn, _sb):
+        for r, read in enumerate(sites):
+            if slot is None:
+                # One-field holder / one-field receiver: the word IS
+                # the field (a register, not a frame slot) — quantify
+                # the word itself, no hslot load hypothesis.
+                chunks.append(_template_param_readback_text(
+                    fn.name, f"{root}_{field}", r, params, read,
+                    addr="w.toNat",
+                    pre_binders=" (w : UInt64)",
+                    name_kind="field",
+                    subject=f"`{fn.name}`'s `{root}.{field}` Template field",
+                    given=("at the field word (a one-field holder's "
+                           "word is its field)")))
+            else:
+                chunks.append(_template_param_readback_text(
+                    fn.name, f"{root}_{field}", r, params, read,
+                    addr="w.toNat",
+                    pre_binders=" (base : Nat) (w : UInt64)",
+                    pre_hyps=(f"(hslot : mem_read_u64 mem "
+                              f"(base + {8 * slot}) = w) "),
+                    name_kind="field",
+                    subject=f"`{fn.name}`'s `{root}.{field}` Template field",
+                    given=("at the loaded field word (`hslot` ties the "
+                           "frame slot to that word)")))
+    # Helper-return caller side: generic readbacks over the returned
+    # word for names bound from a Template-returning helper.
+    _fns_by_name = {}
+    try:
+        if isinstance(scope, dict):
+            _fns_by_name = {k: v for k, v in scope.items()
+                            if hasattr(v, "body")}
+    except Exception:
+        _fns_by_name = {}
+    for _st, _nm, _callee, _sites in _tstring_call_result_bindings(
+            fn, _fns_by_name):
+        for r, read in enumerate(_sites):
+            chunks.append(_template_param_readback_text(
+                fn.name, _nm, r, params, read,
+                addr="w.toNat",
+                pre_binders=" (w : UInt64)",
+                name_kind="return",
+                subject=(f"`{fn.name}`'s Template result of "
+                         f"`{_callee}(...)` bound to `{_nm}`"),
+                given=("at the returned word (the callee-side return "
+                       "tie; instantiation at the call site is the "
+                       "binder programme)")))
     return chunks, infos
 
 
@@ -1176,6 +2503,98 @@ class _Scope(dict):
         self.admitted = {}
         self.str_addrs: dict = {}
         self.str_literal_locals: dict = {}
+        # The t-string plan's infos, keyed by (typed, binding name) and
+        # (typed, id(literal node)): what lets `_expr_go`/`_expr_go_t`
+        # answer a gated `.value` read with the field's own model term
+        # (registered by `_tstring_template_plan` under the model that
+        # rendered them — the two models' terms differ at declared
+        # widths, so they never share a registration).  Empty on every
+        # program with no gated read, like `admitted` above.
+        self.tstring_templates: dict = {}
+        self.tstring_literals: dict = {}
+
+
+def _call_arg_term(a, idx, sym, scope, param, env, render) -> str:
+    """The model term for one call argument, with the Template-arrival
+    intercept.
+
+    A t-string literal passed to a `Template`-annotated parameter has
+    no UInt64 word (the VALUE-position refusal), and rendering it
+    refuses the CALLER's model even when the callee never reads the
+    parameter as a word.  When the scan proves exactly that — every
+    read of the parameter in the callee is gated (`_tstring_param_sites`
+    is not None: printf/print member reads only, or no reads at all) —
+    the callee's model is CONSTANT in that binder, so the composed
+    term is independent of the argument term chosen and `(0 : UInt64)`
+    is not a claim about the word: it is the unique term under which
+    `callee_go arg` and the machine's return agree for every argument,
+    which the walk still has to close in Lean either way.  Every other
+    shape renders normally and keeps its refusal downstream: an
+    unannotated parameter, a callee that reads the word, a non-literal
+    argument that is not a sentinel-bound (readback-tagged) name.  A
+    via-name argument reaches here only when its binding was tagged
+    readback with this call argument among its gated sites
+    (`_tstring_readback_sites`' callarg arm), which is the fold's
+    evidence the name holds a tied Template.
+    """
+    try:
+        from formal import model as M
+        callee = scope.get(sym) if isinstance(scope, dict) else None
+        params = getattr(callee, "params", None) or []
+        # A via-name argument supplies its sentinel term: the binding
+        # was tagged readback (its reads are gated, this call argument
+        # among them — `_tstring_readback_sites`' callarg arm), so the
+        # fold binds the sentinel and reaching it here is the evidence
+        # the argument is a tied Template, not a bare word.
+        _bound = isinstance(a, Var) \
+            and isinstance(env.get(a.name), str) \
+            and env[a.name].startswith(_TSTRING_SENTINEL_PREFIX)
+        if callee is not None and idx < len(params) \
+                and (_is_tstring(a) or _bound):
+            pname = params[idx][0] if isinstance(params[idx], (list, tuple)) \
+                else getattr(params[idx], "name", None)
+            ann = M.param_annotation(callee, pname) if pname else None
+            if ann and M.annotation_base_name(ann) == "Template" \
+                    and _tstring_param_sites(callee, pname) is not None:
+                return "(0 : UInt64)"
+    except Exception:
+        pass
+    return render(a, param, env)
+
+
+def _ctor_arg_term(a, idx, st, param, env, render) -> str:
+    """The model term for a struct-constructor argument, with the
+    Template-field intercept.
+
+    A t-string literal (or sentinel-bound name) constructed INTO a
+    field DECLARED `Template` has no word — rendering it refuses the
+    whole construction fold, although the slot evidence (this very
+    construction, read by `_constructed_field_kind`) is what ties the
+    field read.  The constructor arm's returned term is the first
+    argument's term by this generator's existing placeholder
+    convention for a frame word the UInt64 model cannot name; for a
+    Template-declared slot the honest placeholder is `(0 : UInt64)`
+    under the same constant-binder argument as `_call_arg_term` plus
+    one more condition: the slot's only model consumers are its
+    gated reads (fold-skipped) — a value-position field read renders
+    through the MemberExpr arms, which refuse on their own, and the
+    `s.n`-in-value-position guard in the round-14 pins holds that
+    refusal in place.  Non-Template fields render normally.
+    """
+    try:
+        from formal import model as M
+        _bound = isinstance(a, Var) \
+            and isinstance(env.get(a.name), str) \
+            and env[a.name].startswith(_TSTRING_SENTINEL_PREFIX)
+        if st is not None and (_is_tstring(a) or _bound):
+            _names = M.struct_field_names(st)
+            if 0 <= idx < len(_names):
+                _base = M.struct_field_declared_type(st, _names[idx])[0]
+                if _base == "Template":
+                    return "(0 : UInt64)"
+    except Exception:
+        pass
+    return render(a, param, env)
 
 
 def _call_go(e, param: str, env: dict, scope, render) -> str:
@@ -1265,7 +2684,8 @@ def _call_go(e, param: str, env: dict, scope, render) -> str:
                     if M.struct_field_count(st) == 1 and not M.struct_is_framed(st):
                         # one word struct - might pass through first arg or be zero initialized
                         if e.args:
-                            return render(e.args[0], param, env)
+                            return _ctor_arg_term(e.args[0], 0, st,
+                                                  param, env, render)
                         return "(0 : UInt64)"
                 except Exception:
                     pass
@@ -1273,7 +2693,7 @@ def _call_go(e, param: str, env: dict, scope, render) -> str:
             # but for proofs, often treated as 0 or the model may need adjustment
             if e.args:
                 # Try to pass first meaningful arg
-                return render(e.args[0], param, env)
+                return _ctor_arg_term(e.args[0], 0, st, param, env, render)
             return "(0 : UInt64)"
     if scope is not None and sym in scope:
         # Don't treat as function if it's a struct name
@@ -1284,7 +2704,9 @@ def _call_go(e, param: str, env: dict, scope, render) -> str:
             elif isinstance(structs_by_name, (list,tuple,set)) and sym in structs_by_name:
                 is_struct_name = True
         if not is_struct_name:
-            args = " ".join(render(a, param, env) for a in e.args)
+            args = " ".join(
+                _call_arg_term(a, i, sym, scope, param, env, render)
+                for i, a in enumerate(e.args))
             return f"({sym}_go{'' if not args else ' ' + args})"
     admitted = getattr(scope, "admitted", None) or {}
     lean = admitted.get(sym)
@@ -1485,8 +2907,20 @@ def _cond_nodes(fn, param: str, env: dict = None, vtypes: dict = None,
     # The dead-t-string tag, read through `_bind_one` below: this walk folds
     # the same binding statements the model's fold does, so it must see the
     # same rule about what binds nothing.  Idempotent and memoized on `fn`,
-    # so a call after `_gen_go`'s is free.
+    # so a call after `_gen_go`'s is free.  The readback tag rides beside
+    # it, for the same reason and the same `_bind_one`.
     _tstring_dead_bindings(fn)
+    _tstring_readback_bindings(fn)
+    # The plan registration this walk's scope needs: a gated `.value`
+    # read in a binding this walk folds resolves through the scope's
+    # plan infos (`_tstring_value_term`), and this collector may run
+    # on a fresh scope (`_gen_universal_e2e_cfg`'s `_sscope`) that
+    # `_gen_go`'s plan never saw.  The plan is the same call the fold
+    # makes; its chunks are discarded here, its registration is not.
+    _tstring_template_plan(
+        fn, {"typed": False, "vtypes": vtypes or {},
+             "call_types": call_types or {}}, scope,
+        env0=base)
 
     def walk(stmts, env):
         for st in stmts:
@@ -1924,7 +3358,35 @@ def _expr_go(e, param: str, env: dict, vtypes: dict = None,
     """
     if isinstance(e, Var):
         if e.name in env:
-            return env[e.name]
+            _v = env[e.name]
+            if isinstance(_v, str) \
+                    and _TSTRING_CONVERSION_SENTINEL_PREFIX in _v:
+                # A via-name `.conversion` value: its word is the helper's
+                # immortal text pointer, stated only by the conversion
+                # chain's contract — reading it as a word here (return,
+                # arithmetic, a condition) has no model term.  The `in`
+                # check, not startswith: a typed wrap around the sentinel
+                # must not smuggle it past.
+                raise NotImplementedError(
+                    f"model: `{e.name}` holds a Template `.conversion` "
+                    f"text pointer; it can be rendered (`printf(\"%s\", …)`, "
+                    f"`print`) where both folds skip it, but read as a "
+                    f"word it has no model term — refused rather than "
+                    f"modelled as an address or zero")
+            if isinstance(_v, str) \
+                    and _v.startswith(_TSTRING_SENTINEL_PREFIX):
+                # A Template read as a word: only its gated `.value`
+                # reads have a term (handled at the MemberExpr arm);
+                # the Template itself has none, and answering the
+                # sentinel (or 0) here would state one.
+                raise NotImplementedError(
+                    f"model: `{e.name}` is a Template value read as a "
+                    f"word; only gated interpolation `.value` reads have "
+                    f"a model term (the field's own, tied by a readback "
+                    f"theorem) — the Template and its loaded text fields "
+                    f"have no word in this model, so it is refused "
+                    f"rather than modelled as an address or zero")
+            return _v
         raise NotImplementedError(
             f"model: `{e.name}` is read here and this generator binds it to "
             f"nothing (the model's environment is {sorted(env)}); answering 0 "
@@ -2201,6 +3663,13 @@ def _expr_go(e, param: str, env: dict, vtypes: dict = None,
         return _ternary_go(e, param, env, vtypes or {}, call_types or {},
                            scope, _expr_go, _cmp_go)
     if isinstance(e, F.MemberExpr):
+        # A gated `.value` read (value position included): the field's
+        # own model term, tied to the machine's loaded word by the
+        # readback theorem.  Asked before the one-word-struct env arm
+        # below, which would otherwise answer the sentinel itself.
+        _vt = _tstring_value_term(e, env, scope, typed=False)
+        if _vt is not None:
+            return _vt
         try:
             structs_by_name = None
             if scope is not None:
@@ -2317,6 +3786,29 @@ def _loop_leak_message(leaks: list) -> str:
             "that does not elaborate")
 
 
+def _registered_return_literal_term(value, scope, typed):
+    """`(0 : UInt64)` when `value` is a t-string literal the plan
+    registered as a RETURNED template, else None.
+
+    The registration is the gate: `_tstring_template_plan` (run before
+    the fold in `_gen_go`) records return literals in the scope's
+    literal table under this model's rendering, with a chain tying
+    the construction inside this function.  The dummy term is the
+    constant-binder argument again: the returned pointer word has no
+    UInt64 term, its consumers in this model are gated reads (fold-
+    skipped) or refusals, and every theorem linking the model to the
+    machine still has to close in Lean.  An UNregistered literal
+    (a scope the plan never saw) keeps the VALUE-position refusal.
+    """
+    try:
+        lits = getattr(scope, "tstring_literals", None) or {}
+        if (typed, id(value)) in lits:
+            return "(0 : UInt64)"
+    except Exception:
+        pass
+    return None
+
+
 def _stmts_go(stmts, param: str, env: dict, fname: str, loop_counter: list,
               helpers: list, vtypes: dict = None, call_types: dict = None,
               scope=None) -> str:
@@ -2339,6 +3831,9 @@ def _stmts_go(stmts, param: str, env: dict, fname: str, loop_counter: list,
         return "(0 : UInt64)"
     st, rest = stmts[0], stmts[1:]
     if isinstance(st, Return):
+        _rt = _registered_return_literal_term(st.value, scope, typed=False)
+        if _rt is not None:
+            return _rt
         return _expr_go(st.value, param, env, vtypes, call_types, scope)
     if isinstance(st, (Pass, ExprStmt)):
         return _stmts_go(rest, param, env, fname, loop_counter, helpers,
@@ -2348,6 +3843,11 @@ def _stmts_go(stmts, param: str, env: dict, fname: str, loop_counter: list,
         # in three spellings: each binds exactly one name in the model's
         # environment and the value is the same kind of term in each case.
         env = _bind_one(env, st, param, _expr_go, vtypes, call_types, scope)
+        return _stmts_go(rest, param, env, fname, loop_counter, helpers,
+                         vtypes, call_types, scope)
+    if isinstance(st, ForStmt) and _effect_only_range_loop(st):
+        # Effect-only range loop: the body changes no state the fold
+        # carries, so the loop's model term is its continuation.
         return _stmts_go(rest, param, env, fname, loop_counter, helpers,
                          vtypes, call_types, scope)
     if isinstance(st, (ForStmt, Break, Continue)):
@@ -2402,6 +3902,14 @@ def _stmts_go(stmts, param: str, env: dict, fname: str, loop_counter: list,
                                               f"of bindings (IfStmt), so the fold cannot "
                                               "compute the next value of the loop's state"
                                               + _loop_refusal_tail())
+                elif isinstance(b, ExprStmt):
+                    # An ExprStmt changes no loop state the fold tracks:
+                    # both folds skip call statements whole, so a printf
+                    # (or a Template literal read inside one) in the body
+                    # is exactly as absent from the next state as it is
+                    # from the top-level fold's.  Refusing it here cost
+                    # every loop body containing a print its model.
+                    continue
                 elif isinstance(b, (Break, Continue, Return)):
                     # Allow for now in some cases? Maybe treat as not changing state further
                     raise NotImplementedError("break/continue/return in loop body not fully supported")
@@ -2410,7 +3918,15 @@ def _stmts_go(stmts, param: str, env: dict, fname: str, loop_counter: list,
                     raise NotImplementedError("nested while in loop body not supported")
                 else:
                     raise NotImplementedError(f"unsupported statement in loop body: {type(b).__name__}")
-            return env
+            # A Template sentinel is not loop state: it is rebuilt each
+            # iteration in the machine and the fold carries no word for
+            # it, so it must not enter the helper's carried variables
+            # (measured: the sentinel leaked as a loop-helper argument
+            # term, `__tstring_template__t` unknown to Lean).
+            return {k: v for k, v in env.items()
+                    if not (isinstance(v, str)
+                            and (v.startswith(_TSTRING_SENTINEL_PREFIX)
+                                 or _TSTRING_CONVERSION_SENTINEL_PREFIX in v))}
 
         try:
             body_env = _fold_stmt_list(st.body, body_env)
@@ -2419,7 +3935,7 @@ def _stmts_go(stmts, param: str, env: dict, fname: str, loop_counter: list,
                              if term != helper_env.get(name))
             dropped = [n for n in changed if n != param]
             shaped = [type(b).__name__ for b in st.body
-                      if not isinstance(b, (Assign, AugAssign, VarDecl))]
+                      if not isinstance(b, (Assign, AugAssign, VarDecl, ExprStmt))]
             if shaped:
                 raise NotImplementedError(
                     "model: this `while` loop's body is not a straight-line run "
@@ -2433,7 +3949,8 @@ def _stmts_go(stmts, param: str, env: dict, fname: str, loop_counter: list,
                          if term != helper_env.get(name))
         dropped = [n for n in changed if n != param]
         shaped = [type(b).__name__ for b in st.body
-                  if not isinstance(b, (Assign, AugAssign, VarDecl, IfStmt))]
+                  if not isinstance(b, (Assign, AugAssign, VarDecl, IfStmt,
+                                         ExprStmt))]
         if shaped:
             raise NotImplementedError(
                 "model: this `while` loop's body is not a straight-line run "
@@ -2636,7 +4153,27 @@ def _expr_go_t(e, param: str, env: dict, vtypes: dict, call_types: dict,
               scope=None) -> str:
     """Typed translation of a Mojo expression to a Lean UInt64 term."""
     if isinstance(e, Var):
-        return env.get(e.name, "(0 : UInt64)")
+        _v = env.get(e.name, "(0 : UInt64)")
+        if isinstance(_v, str) \
+                and _TSTRING_CONVERSION_SENTINEL_PREFIX in _v:
+            # The typed twin of `_expr_go`'s conversion-sentinel refusal.
+            raise NotImplementedError(
+                f"typed model: `{e.name}` holds a Template `.conversion` "
+                f"text pointer; it can be rendered (`printf(\"%s\", …)`, "
+                f"`print`) where both folds skip it, but read as a word "
+                f"it has no model term — refused rather than modelled "
+                f"as an address or zero")
+        if isinstance(_v, str) and _v.startswith(_TSTRING_SENTINEL_PREFIX):
+            # The typed twin of `_expr_go`'s sentinel refusal: a Template
+            # read as a word has no term in either model.
+            raise NotImplementedError(
+                f"typed model: `{e.name}` is a Template value read as a "
+                f"word; only gated interpolation `.value` reads have a "
+                f"model term (the field's own, tied by a readback "
+                f"theorem) — the Template and its loaded text fields "
+                f"have no word in this model, so it is refused rather "
+                f"than modelled as an address or zero")
+        return _v
     if isinstance(e, Int):
         return _uint64_lit(e.value)
     if isinstance(e, Bool):
@@ -2767,6 +4304,11 @@ def _expr_go_t(e, param: str, env: dict, vtypes: dict, call_types: dict,
         return _ternary_go(e, param, env, vtypes, call_types, scope,
                            _expr_go_t, _expr_bool_go_t, result_type=t)
     if isinstance(e, F.MemberExpr):
+        # The typed twin of `_expr_go`'s gated `.value` arm: the field's
+        # term in THIS model's rendering (registered under typed=True).
+        _vt = _tstring_value_term(e, env, scope, typed=True)
+        if _vt is not None:
+            return _vt
         try:
             structs_by_name = None
             if scope is not None:
@@ -2813,10 +4355,13 @@ def _stmts_go_t(stmts, param: str, env: dict, fname: str, vtypes: dict,
         return "(0 : UInt64)"
     st, rest = stmts[0], stmts[1:]
     if isinstance(st, Return):
+        _rt = _registered_return_literal_term(st.value, scope, typed=True)
+        if _rt is not None:
+            return _rt
         return _expr_go_t(st.value, param, env, vtypes, call_types, scope)
     if isinstance(st, (Pass, ExprStmt)):
         return _stmts_go_t(rest, param, env, fname, vtypes, call_types,
-                           loop_counter, helpers)
+                           loop_counter, helpers, scope)
     if isinstance(st, (Assign, AugAssign, VarDecl)):
         # The typed twin of `_stmts_go`'s binder, and the SAME binder with one
         # difference: a name's value is carried at its DECLARED type's 64-bit
@@ -2837,19 +4382,28 @@ def _stmts_go_t(stmts, param: str, env: dict, fname: str, vtypes: dict,
                         wrap=lambda term, name: _t_wrap(
                             term, vtypes.get(name) or DEFAULT_INT_TYPE)
                         if isinstance(st, VarDecl) else term)
+        # `scope` threaded (the TryStmt arm below always did): dropping
+        # it here made every later statement render scopeless — a gated
+        # Template `.value` read could not find its plan info, and a
+        # string literal's intern address was unreachable past stmt 1.
         return _stmts_go_t(rest, param, env, fname, vtypes, call_types,
-                           loop_counter, helpers)
+                           loop_counter, helpers, scope)
     if isinstance(st, IfStmt):
         _c0, _tb0, _eb0 = _if_expand(st)
         cond = _expr_bool_go_t(_c0, param, env, vtypes, call_types, scope)
         t = _stmts_go_t(_tb0 + rest, param, env, fname, vtypes,
-                        call_types, loop_counter, helpers)
+                        call_types, loop_counter, helpers, scope)
         e = _stmts_go_t(_eb0 + rest, param, env, fname, vtypes,
-                        call_types, loop_counter, helpers)
+                        call_types, loop_counter, helpers, scope)
         return f"(if {cond} then {t} else {e})"
     if isinstance(st, WhileStmt):
         raise NotImplementedError(
             "typed model: while loops not yet supported")
+    if isinstance(st, ForStmt) and _effect_only_range_loop(st):
+        # The typed twin of `_stmts_go`'s effect-only range arm: the
+        # loop's term is its continuation, scope threaded.
+        return _stmts_go_t(rest, param, env, fname, vtypes, call_types,
+                           loop_counter, helpers, scope)
     if isinstance(st, TryStmt):
         return _stmts_go_t(_try_flatten(st) + rest, param, env, fname, vtypes,
                            call_types, loop_counter, helpers, scope)
@@ -2877,7 +4431,15 @@ def _collect_conds_t(fn, param: str, env: dict, vtypes: dict,
     conds = []
     # The dead-t-string tag, for the same reason `_cond_nodes` asks it: this
     # typed walk folds the same binding statements through the same `_bind_one`.
+    # The readback tag rides beside it, for the same reason.
     _tstring_dead_bindings(fn)
+    _tstring_readback_bindings(fn)
+    # The typed plan registration, for the same reason `_cond_nodes`
+    # asks it: this walk's scope may be one `_gen_go`'s plan never saw.
+    _tstring_template_plan(
+        fn, {"typed": True, "vtypes": vtypes or {},
+             "call_types": call_types or {}}, scope,
+        env0=env)
 
     def walk(stmts, env):
         for s in stmts:
@@ -11488,6 +13050,38 @@ def _cfg_reachable_indices(blocks: list, func_entry: int, trap: set,
     return reach
 
 
+def _cfg_pre_bl_reachable_indices(blocks: list, func_entry: int, trap: set,
+                                  dead_edges: set) -> set:
+    """The indices a run executes BEFORE its first `BL` block.
+
+    `_cfg_reachable_indices`' walk with `bl` blocks as terminals: a `bl`
+    block is ENTERED but not expanded, because out past a call the model
+    answers `none` at the callee and no execution it follows goes there.
+    This is the reach set a `halt_only` statement ("the run REACHES the
+    halt address") is actually about: a bounded stop past the halt call
+    cannot falsify it, however reachable it is in the raw CFG, while a
+    stop reachable before any call still can.  Trap blocks themselves
+    are entered but not expanded, as in `_cfg_reachable_indices`."""
+    by_start = {b["start"]: i for i, b in enumerate(blocks)}
+    order = sorted(range(len(blocks)), key=lambda i: blocks[i]["start"])
+    fall = {order[k]: order[k + 1] for k in range(len(order) - 1)}
+    reach, stack = set(), [by_start[func_entry]]
+    while stack:
+        i0 = stack.pop()
+        if i0 in reach:
+            continue
+        reach.add(i0)
+        b0 = blocks[i0]
+        if b0["start"] in trap or b0["kind"] == "bl":
+            continue
+        succ = [by_start[t] for t in b0["targets"]
+                if t in by_start and (b0["start"], t) not in dead_edges]
+        if b0["kind"] == "seq" and i0 in fall:
+            succ.append(fall[i0])
+        stack.extend(j for j in succ if j not in reach)
+    return reach
+
+
 def _reachable_trap_stop(blocks: list, words: dict) -> bool:
     """Whether a run can enter a block that ends in a trap `BL`.
 
@@ -12118,7 +13712,13 @@ def _two_path_call_terminals(code: bytes, base: int, func_entry: int,
       * exactly TWO out-of-image calls,
       * each reached only through paths that all cross ONE source-condition
         edge (`_source_selections_for_pc`, the MUST analysis),
-      * both edges are the SAME branch, taken in OPPOSITE directions.
+      * both edges are the SAME branch, taken in OPPOSITE directions,
+
+    and for the SINGLE-ARM shape: any number of out-of-image calls ALL
+    selected by ONE edge of one source condition (the other arm
+    call-free to the return) — the first call's reachability or the
+    return, each terminal's `none` arm restating the trap weakening
+    its own walk emitted.
 
     Anything else keeps the by-name refusal: a call whose selection is empty
     (no path reaches it) or has more than one edge (several conditions gate it)
@@ -12130,10 +13730,117 @@ def _two_path_call_terminals(code: bytes, base: int, func_entry: int,
     selects it (`False` = fall = the source condition holds, `True` = taken =
     its negation).
     """
-    if len(calls) != 2:
-        return None
     cond = set(info.get("cond_branches") or ())
     if not cond:
+        return None
+    # SINGLE-ARM shape (any call count, ONE selection): every
+    # out-of-image call in the entry is selected by the SAME single
+    # source edge — all calls live on that arm (a Template read's
+    # constructors then the call itself), the other arm is call-free
+    # to the return.  The disjunction is reachability of the FIRST
+    # call OR return-with-model-value, one terminal per arm through
+    # the same forced walks; the first call is the halt every
+    # single-call statement already stated, and everything past it
+    # on its arm is past the halt neither terminal walks.
+    # Gated on no live trap stop reachable WITHOUT passing a `BL`: a
+    # stop before any call (divide-by-zero is the measured case)
+    # falsifies both disjuncts for the inputs that take it, while a
+    # stop after the first call sits past the halt — the bound-check
+    # stop of a Template read is the measured case, and neither
+    # terminal's walk traverses it.  Closing an arm AT its trap is
+    # the trap-block machinery this shape does not reuse, so a
+    # pre-call stop refuses here, by name, rather than emitting a
+    # disjunct the walk cannot close.
+    # The first call's MUST selection (before any `BL` it is exact);
+    # later calls cannot be asked the same way — the MUST analysis
+    # treats a `bl` block as terminal, so every call past the first
+    # reads back empty.  Their gating is asked by reachability
+    # instead: a later call is on this arm iff it is UNREACHABLE in
+    # the CFG with the selecting edge removed (every path to it
+    # crosses that edge — the single-edge case of MUST, by graph
+    # complement, following `bl` fallthroughs the MUST walk stops at).
+    if calls:
+        _s0 = _source_selections_for_pc(code, base, func_entry,
+                                        calls[0]["func_end"],
+                                        calls[0]["pc"], cond)
+        if _s0 and len(_s0) == 1:
+            (pa, ta) = next(iter(_s0))
+            _words = {base + j: int.from_bytes(code[j:j + 4], "little")
+                      for j in range(0, len(code) - len(code) % 4, 4)}
+            _fend = _walk_range(_words, func_entry)
+            if _fend:
+                _blocks = _cfg_blocks(_words, func_entry, _fend)
+                _trap, _dead, _halt, _leaders = _cfg_trap_analysis(
+                    _blocks, _words)
+                # The ret terminal's statement form follows the walk's
+                # own `_trap_stop` cut (a live trap ANYWHERE in reach —
+                # the bound-check stop in the call arm is the measured
+                # case — weakens its `none` arm to `True`); the
+                # disjunction must restate that exact form.
+                _trap_any = _reachable_trap_stop(_blocks, _words)
+                _by_start = {b["start"]: b for b in _blocks}
+                _order = [b["start"] for b in _blocks]
+
+                def _reach_without_edge():
+                    seen, stack = set(), [func_entry]
+                    while stack:
+                        st = stack.pop()
+                        if st in seen or st not in _by_start:
+                            continue
+                        seen.add(st)
+                        b = _by_start[st]
+                        succ = []
+                        if b["kind"] == "cbz" and b["instrs"][-1] == pa:
+                            fall, taken = b["targets"]
+                            succ = [taken] if not ta else [fall]
+                        elif b["kind"] == "bl":
+                            succ = [b["targets"][0]]
+                        elif b["kind"] in ("b", "cbz"):
+                            succ = list(b["targets"])
+                        elif b["kind"] == "seq":
+                            i = _order.index(st)
+                            succ = [_order[i + 1]] if i + 1 < len(_order) else []
+                        stack.extend(t for t in succ
+                                     if t is not None and t not in seen)
+                    return seen
+
+                # No trap gate here: a trap BEFORE the first call on
+                # the selected arm (divide-by-zero is the measured
+                # case) is closed by the terminals' own trap weakening
+                # (`_trap_any` above — each walk's `none` arm is `True`
+                # and the disjunction restates that exact form), and
+                # the forced-walk `halt_only` guard in
+                # `_gen_universal_e2e_cfg` is relaxed for exactly these
+                # walks.  A shape the walk still cannot close returns
+                # None in the per-terminal generation and refuses by
+                # name at the caller, as before.  Round 11 measured
+                # the gate's removal alone (internal guard intact) as
+                # a downstream generic refusal; with the guard relaxed
+                # for forced walks the div-by-zero shape proves.
+                _wo = _reach_without_edge()
+
+                def _block_of(pc):
+                    for b in _blocks:
+                        if pc in b["instrs"]:
+                            return b["start"]
+                    return None
+
+                if all(
+                        _block_of(c["pc"]) not in _wo for c in calls[1:]):
+                        c0 = calls[0]
+                        return {
+                            "pc": pa,
+                            "thm": f"{func_name}_call_or_return",
+                            "terminals": [
+                                {"exit": c0["pc"], "taken": ta, "kind": "call",
+                                 "trap": _trap_any,
+                                 "thm": f"{func_name}_reaches_call_at_{c0['pc']:#x}"},
+                                {"exit": base + len(code), "taken": not ta,
+                                 "kind": "ret", "trap": _trap_any,
+                                 "thm": f"{func_name}_returns_on_other_arm"},
+                            ],
+                        }
+    if len(calls) != 2:
         return None
     sels = []
     for c in calls:
@@ -12162,7 +13869,7 @@ def _two_path_call_terminals(code: bytes, base: int, func_entry: int,
 def _two_path_disjunction_text(func_name: str, src: str, terminals: list,
                                stride: int, fuel: str, base: int,
                                func_entry: int, arity: int,
-                               code_name: str) -> str:
+                               code_name: str, thm_name: str = None) -> str:
     """The theorem stating `reaches A ∨ reaches B`, proved from the two
     per-terminal theorems the caller emitted.
 
@@ -12180,10 +13887,31 @@ def _two_path_disjunction_text(func_name: str, src: str, terminals: list,
                 f"pc := {func_entry}, x30 := UInt64.ofNat {exit_pc} }}")
 
     def branch(term):
+        if term.get("kind") == "ret":
+            # The single-arm shape's other disjunct: the call-free arm
+            # walked to the return, stating the model's value — the
+            # ordinary universal terminal, under the premise that
+            # selects this arm (applied by the case split below).
+            _names = " ".join(_entry_arg_names(arity))
+            # The ret terminal's own statement form: `_trap_stop` in its
+            # walk (a live trap anywhere in reach — the call arm's
+            # bound-check stop is the measured case) weakens its `none`
+            # arm to `True`; the disjunct must restate that exact form
+            # or the application below is a type mismatch.
+            _none = "True" if term.get("trap") else "False"
+            return (f"    (match arm64_exec_go_exit {init_at(term['exit'])} "
+                    f"{code_name} {term['exit']} ({fuel}) with\n"
+                    f"     | some s => s.x0 = mojo{_names and ' ' + _names}\n"
+                    f"     | none => {_none})")
+        # The call terminal's own form follows the same `_trap_stop`
+        # cut: with a live trap in reach its `none` arm is `True`
+        # (the walk closes the trap arm rather than reaching the
+        # call), so the disjunct restates that exact form.
+        _none = "True" if term.get("trap") else "False"
         return (f"    (match arm64_exec_go_exit {init_at(term['exit'])} "
                 f"{code_name} {term['exit']} ({fuel}) with\n"
                 f"     | some s => True\n"
-                f"     | none => False)")
+                f"     | none => {_none})")
 
     # The fall terminal (the source condition holds) and the taken one (its
     # negation), and where each sits in the emitted disjunction.
@@ -12193,21 +13921,40 @@ def _two_path_disjunction_text(func_name: str, src: str, terminals: list,
     both = "\n    ∨\n".join(branch(t) for t in terminals)
     out = []
     A = out.append
-    A("/-- THE TWO-PATH CALL DISJUNCTION.  This function calls out of the image")
-    A("at two addresses on two different arms of one source condition, so \"the")
-    A("run reaches the call\" is false for half the inputs at either address and")
-    A("one halt address cannot state it.  The statement is therefore the")
-    A("disjunction of the two reachability claims, one per arm:")
+    def _desc(term, when):
+        if term.get("kind") == "ret":
+            return (f"  * the model's value returned (exit {term['exit']:#x}) "
+                    f"when {when},")
+        return f"  * {term['exit']:#x} reached when {when},"
+    if any(t.get("kind") == "ret" for t in terminals):
+        A("/-- THE ONE-ARM CALL DISJUNCTION.  This function calls out of the")
+        A("image on one arm of one source condition only, so \"the run reaches")
+        A("the call\" is false for the inputs on the other arm and one halt")
+        A("address cannot state it.  The statement is therefore the disjunction")
+        A("of the call's reachability on its arm and the model's value on the")
+        A("other:")
+    else:
+        A("/-- THE TWO-PATH CALL DISJUNCTION.  This function calls out of the image")
+        A("at two addresses on two different arms of one source condition, so \"the")
+        A("run reaches the call\" is false for half the inputs at either address and")
+        A("one halt address cannot state it.  The statement is therefore the")
+        A("disjunction of the two reachability claims, one per arm:")
     A("")
-    A(f"  * {fall['exit']:#x} when `{src}` holds (the fall-through arm),")
-    A(f"  * {taken['exit']:#x} when `¬({src})` holds (the taken arm).")
+    A(_desc(fall, f"`{src}` holds (the fall-through arm)"))
+    A(_desc(taken, f"`¬({src})` holds (the taken arm)"))
     A("")
     A("Each disjunct is the single-terminal theorem ABOVE, emitted under the")
     A("premise that selects it; this theorem is the case split that turns the two")
-    A("conditional claims into one about every input.  What is NOT claimed:")
-    A("that the program returns, or what it returns.  The call itself is")
-    A("machine-checked separately, as the `BL` step it is. -/")
-    A(f"theorem {func_name}_reaches_some_call (n : UInt64)")
+    if any(t.get("kind") == "ret" for t in terminals):
+        A("conditional claims into one about every input.  On the call arm what")
+        A("is NOT claimed is what the call returns or what follows it (the halt")
+        A("address is the call); on the other arm the model's value IS claimed.")
+        A("The call itself is machine-checked separately, as the `BL` step it is. -/")
+    else:
+        A("conditional claims into one about every input.  What is NOT claimed:")
+        A("that the program returns, or what it returns.  The call itself is")
+        A("machine-checked separately, as the `BL` step it is. -/")
+    A(f"theorem {thm_name or f'{func_name}_reaches_some_call'} (n : UInt64)")
     A(f"    (hn : {stride} * (n.toNat + 1) + {stride} ≤ 18446744073709551600)")
     A("    :")
     A(both + " := by")
@@ -12818,15 +14565,37 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                             if t in _halt_blocks}
     # `halt_only`'s statement is `none => False`: "the run REACHES the halt
     # address and never halts on the way".  A bounded stop the run can enter
-    # makes that FALSE -- the model answers `none` there, so for some argument
-    # there is no final state -- and this is therefore a REFUSAL, not a weaker
-    # statement.  It used to fall through to the `none => True` arm and produce
-    # a theorem `DylibExport.total_of_halts` cannot take (a type error at the
-    # application), which is the shape the branching-export test caught for the
-    # stack-floor guard's DEAD edge; a LIVE trap edge has no such escape, so
-    # the walk says so here and the dylib emitter does not claim `Total` at all
-    # (`_dylib_can_halt` reads the same reachability).
-    if halt_only and any(blocks[i]["start"] in _trap for i in _reach_i):
+    # BEFORE that address makes that FALSE -- the model answers `none` there,
+    # so for some argument there is no final state -- and this is therefore a
+    # REFUSAL, not a weaker statement.  It used to fall through to the
+    # `none => True` arm and produce a theorem `DylibExport.total_of_halts`
+    # cannot take (a type error at the application), which is the shape the
+    # branching-export test caught for the stack-floor guard's DEAD edge; a
+    # LIVE trap edge has no such escape, so the walk says so here and the
+    # dylib emitter does not claim `Total` at all (`_dylib_can_halt` reads
+    # the same reachability).
+    #
+    # "Before" is the operative word, and it is PRE-BL reachability, not raw
+    # CFG reachability: the halt address IS a call, and the model answers
+    # `none` there, so no execution the statement quantifies over goes past
+    # it.  A bounded stop that sits after the first call -- the runtime
+    # bound check of a name-bound Template field read is the measured case:
+    # constructor BLs, then cmp/B.HS over the stop block, exit 1 from the
+    # arm64 universal theorem while the same program proved on x86_64 --
+    # cannot falsify reachability of the halt, and refusing it here cost
+    # every such program its proof for a stop its own statement never
+    # reaches.  A stop reachable before any `BL` still refuses, unchanged
+    # -- EXCEPT on a forced walk (`forced_branch`/`two_path` terminals):
+    # there the statement is a disjunction whose `none` arms the trap
+    # weakening already restates as `True`, so a pre-call stop on the
+    # selected arm (divide-by-zero before the printf is the measured
+    # case) closes at the trap instead of falsifying a `none => False`
+    # the disjunction never states.  A forced shape the walk cannot
+    # close still returns None downstream and refuses by name.
+    if halt_only and forced_branch is None and two_path is None and any(
+            blocks[i]["start"] in _trap
+            for i in _cfg_pre_bl_reachable_indices(
+                blocks, func_entry, _trap, _dead_edges)):
         return None
     if fuel is not None:
         _acyclic = all(t > b["instrs"][-1] for b in _reach for t in b["targets"])
@@ -12895,12 +14664,19 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         try:
             _scope_here.str_addrs = dict((tc or {}).get("str_addrs") or {})
             sb = None
-            if hasattr(prog, 'structs_by_name') and getattr(prog, 'structs_by_name') is not None:
-                sb = getattr(prog, 'structs_by_name')
-            elif isinstance(info, dict):
-                sb = info.get('structs_by_name') or info.get('structs')
+            if isinstance(tc, dict):
+                # tc FIRST: `prog`/`info` are not this function's
+                # parameters, so the probe below raised NameError into
+                # the except and the attachment silently never fired;
+                # tc is the channel `generate_arm64_proof` fills.
+                sb = tc.get('structs_by_name') or tc.get('structs')
+            if sb is None and hasattr(globals().get('prog'), 'structs_by_name'):
+                sb = getattr(globals()['prog'], 'structs_by_name')
             if sb is not None:
                 _scope_here.structs_by_name = sb
+            _fns_here = (tc or {}).get("fns") if isinstance(tc, dict) else None
+            if isinstance(_fns_here, dict):
+                _scope_here.update(_fns_here)
         except Exception:
             pass
         _ast_conds = (
@@ -12974,6 +14750,12 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         _sscope = _Scope()
         try:
             _sscope.str_addrs = dict((tc or {}).get("str_addrs") or {})
+            _sb2 = (tc or {}).get('structs_by_name') or (tc or {}).get('structs')
+            if _sb2 is not None:
+                _sscope.structs_by_name = _sb2
+            _fns2 = (tc or {}).get("fns")
+            if isinstance(_fns2, dict):
+                _sscope.update(_fns2)
         except Exception:
             pass
         for _i, (_node, _nenv) in enumerate(
@@ -13063,22 +14845,42 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         # code), so emit the terminals here and the statement after them.
         _tp_texts = []
         for _k, _term in enumerate(two_path["terminals"]):
-            _tp_one = _gen_universal_e2e_cfg(
-                f"{name}_path{_k}", code, base, func_entry,
-                recursive=recursive, go_lemmas=go_lemmas, fn=fn,
-                tw_extra=tw_extra, tc=tc, cond_branches=cond_branches,
-                code_name=code_name, sr_name=sr_name,
-                exit_at=_term["exit"], thm=_term["thm"], prop="True",
-                no_change=True, halt_only=True, entry_arity=entry_arity,
-                forced_branch={"pc": two_path["pc"],
-                               "taken": _term["taken"]})
+            if _term.get("kind") == "ret":
+                # The single-arm shape's other terminal: the call-free
+                # arm walked to the return under the premise that
+                # selects it, stating the model's value — the ordinary
+                # universal theorem restricted by `forced_branch`,
+                # not a reachability claim.  It rides the function's
+                # OWN name (not the path prefix): its value flow cites
+                # `<name>_go`/`mojo`, which exist only under the real
+                # name — a path-prefixed name leaves the simp set
+                # naming a go def nothing defines.
+                _tp_one = _gen_universal_e2e_cfg(
+                    name, code, base, func_entry,
+                    recursive=recursive, go_lemmas=go_lemmas, fn=fn,
+                    tw_extra=tw_extra, tc=tc, cond_branches=cond_branches,
+                    code_name=code_name, sr_name=sr_name,
+                    exit_at=_term["exit"], thm=_term["thm"],
+                    entry_arity=entry_arity,
+                    forced_branch={"pc": two_path["pc"],
+                                   "taken": _term["taken"]})
+            else:
+                _tp_one = _gen_universal_e2e_cfg(
+                    f"{name}_path{_k}", code, base, func_entry,
+                    recursive=recursive, go_lemmas=go_lemmas, fn=fn,
+                    tw_extra=tw_extra, tc=tc, cond_branches=cond_branches,
+                    code_name=code_name, sr_name=sr_name,
+                    exit_at=_term["exit"], thm=_term["thm"], prop="True",
+                    no_change=True, halt_only=True, entry_arity=entry_arity,
+                    forced_branch={"pc": two_path["pc"],
+                                   "taken": _term["taken"]})
             if _tp_one is None:
                 return None
             _tp_texts.append(_tp_one)
         _tp_texts.append(_two_path_disjunction_text(
             name, _forced_src, two_path["terminals"], stride,
             _default_fuel_text(blocks, _tree), base, func_entry, entry_arity,
-            code_name))
+            code_name, thm_name=two_path.get("thm")))
         return "\n\n".join(_tp_texts)
 
     # --- per-block straight-line runs certificates ---
@@ -13363,6 +15165,12 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             _scope_here2 = _Scope()
             try:
                 _scope_here2.str_addrs = dict((tc or {}).get("str_addrs") or {})
+                _sb3 = (tc or {}).get('structs_by_name') or (tc or {}).get('structs')
+                if _sb3 is not None:
+                    _scope_here2.structs_by_name = _sb3
+                _fns3 = (tc or {}).get("fns")
+                if isinstance(_fns3, dict):
+                    _scope_here2.update(_fns3)
             except Exception:
                 pass
             _ec = _collect_conds(fn, fn.params[0][0],
@@ -18716,9 +20524,10 @@ def _template_chain_sites(name, extern_calls, fn, tc, scope, func_entry, func_en
     the previous site and this one (`seg`), and the intern-table addresses of its
     parts (`addrs`).  The site-to-term mapping is by ORDER and gated three ways,
     because the emitter publishes no link from a `BL` to the t-string that invented
-    it: the site count must equal the dead-binding count (a t-string built in a
-    branch, in a callee, or read rather than dead-bound has a constructor site this
-    plan does not term), each site's segment between the previous `mojo_template_new`
+    it: the site count must equal the termed-binding count (dead or
+    readback-bound; a t-string built in a branch, in a callee, or read in
+    any ungated position has a constructor site this plan does not term),
+    each site's segment between the previous `mojo_template_new`
     and it must be exactly its field-count many `mojo_interpolation_new` calls, and
     every part text must be in the image's intern table (`scope.str_addrs`).  A site
     that fails a gate is skipped with a NOTE rather than mapped by guesswork — the
@@ -18740,8 +20549,8 @@ def _template_chain_sites(name, extern_calls, fn, tc, scope, func_entry, func_en
     if len(sites) != len(infos):
         return (
             f"/- NO Template chains: {len(sites)} `mojo_template_new` call "
-            f"site(s) in the entry, but {len(infos)} DEAD top-level t-string "
-            f"binding(s) with `Template` terms.  The site-to-term mapping is "
+            f"site(s) in the entry, but {len(infos)} top-level t-string "
+            f"binding(s) with `Template` terms (dead or readback).  The site-to-term mapping is "
             f"not 1:1 — a t-string built in a branch, in a callee, or read "
             f"rather than dead-bound has a constructor site this plan does "
             f"not term — so no chain is emitted rather than one mapped by "
@@ -18789,6 +20598,149 @@ def _template_chain_sites(name, extern_calls, fn, tc, scope, func_entry, func_en
         out.append({"k": k, "site": site, "info": info, "interps": interps,
                     "seg": seg, "addrs": addrs})
     return "", notes, out
+
+
+def _conversion_chain_sites(name, extern_calls, fn, tc, scope,
+                            func_entry, func_end):
+    """The architecture-neutral half of the conversion chains: which
+    `mojo_interpolation_conversion_str` call site is which gated
+    `.conversion` read, and whether that mapping passes its gates.
+
+    Mirrors `_template_chain_sites` at smaller scope: the site count
+    must equal the plan's conversion-read count (a conversion read in
+    a callee or a branch has a site this plan does not term), and the
+    segment between this binding's `mojo_template_new` site and the
+    conversion site must carry NO other extern call on the taken
+    path — the loads that reach the record are straight-line image
+    code the step hypothesis covers, while a printf between two
+    reads of one binding makes the second site's segment dirty and
+    it is skipped with a NOTE (the bound-check stop block's own
+    `write`/`exit` calls sit between the sites in address order but
+    on the dead arm, and do not dirty it).  Returns
+    `(pre, notes, sites)` as the template half does; `sites` entries are
+    `{k, info_k, info, i, site}` with `k` the conversion ordinal."""
+    from formal import model as M
+    params = [p[0] for p in (fn.params or [])]
+    _, infos = _tstring_template_plan(fn, tc, scope,
+                                      env0=_model_entry_env(tc, params))
+    wanted = [(k, info, i) for k, info in enumerate(infos)
+              for (kind, i) in info["reads"] if kind == "conversion"]
+    if not wanted:
+        return "", [], []
+    sites_bl = [c for c in extern_calls
+                if c["sym"] == M.TSTRING_CONVERSION_HELPER
+                and func_entry <= c["addr"] < func_end]
+    if len(sites_bl) != len(wanted):
+        return (
+            f"/- NO conversion chains: {len(sites_bl)} "
+            f"`mojo_interpolation_conversion_str` call site(s) in the "
+            f"entry, but {len(wanted)} gated `.conversion` read(s) with "
+            f"readback sites.  The site-to-read mapping is not 1:1 — a "
+            f"conversion read in a callee or a branch has a site this "
+            f"plan does not term — so no chain is emitted rather than "
+            f"one mapped by guesswork. -/\n", [], [])
+    tmpl_bls = [c for c in extern_calls
+                if c["sym"] == M.TSTRING_TEMPLATE_HELPER
+                and func_entry <= c["addr"] < func_end]
+    notes, out = [], []
+    for ordinal, (k, info, i) in enumerate(wanted):
+        site = sites_bl[ordinal]
+        j = _site_index(extern_calls, site)
+        if k < len(tmpl_bls):
+            anchor = _site_index(extern_calls, tmpl_bls[k])
+        elif ordinal:
+            anchor = _site_index(extern_calls, sites_bl[ordinal - 1])
+        else:
+            anchor = -1
+        seg = extern_calls[anchor + 1:j]
+        # The bound-check stop block's own calls (`write`/`exit` on
+        # x86-64) sit between the sites in address order but on the
+        # arm the taken bound check never executes — under the `hT`
+        # hypothesis the count is in range, so the stepped segment is
+        # still straight-line loads.  They are not dirt; any other
+        # call in the segment is.
+        dirty = [c for c in seg if c["sym"] not in ("write", "exit")]
+        if dirty:
+            notes.append(
+                f"/- NO conversion chain for `{name}_template_{k}` "
+                f"interpolation {i}: the calls between the previous "
+                f"site and this conversion site are "
+                f"{[c['sym'] for c in seg]}, so the stepped segment "
+                f"would not be the straight-line loads this chain "
+                f"states.  Skipped, with the generic extern theorems "
+                f"covering the call. -/")
+            continue
+        out.append({"k": ordinal, "info_k": k, "info": info, "i": i,
+                    "site": site})
+    return "", notes, out
+
+
+def _conversion_chain_text(name, k, params, site):
+    """One arm64 `<name>_post_extern_conversion_<k>` theorem's text.
+
+    GIVEN a `TemplateAt` fact for the binding's model term at a binder
+    state (instantiate with the template chain's conclusion), GIVEN the
+    straight-line loads to the helper call ran (`arm64_exec_go_exit`
+    hypothesis), and GIVEN `mojo_interpolation_conversion_str` returned
+    per its contract (`ConversionStrReturns`, lib/Extern.lean), THEN the
+    returned word points at the conversion text run.  The conclusion is
+    that hypothesis's own `res` field: no `sorry`, and the record the
+    contract is instantiated at is this read's interpolation.
+    """
+    info, i = site["info"], site["i"]
+    p = info["interps"][i]
+    interp_term = ("mojo_interpolation_new %s %s %s %s"
+                   % (p["term"], _lean_string_lit(p["expr"]),
+                      _TSTRING_CONV_LEAN[p["conv"]],
+                      _lean_string_lit(p["spec"])))
+    ctor = _TSTRING_CONV_LEAN[p["conv"]]
+    binders = " ".join(f"({q} : UInt64)" for q in params)
+    app = (" " + " ".join(params)) if params else ""
+    tmpl = f"{name}_template_{site['info_k']}{app}"
+    bl = site["site"]["addr"]
+    return (
+        f"/-- Step: the conversion text for `{name}`'s t-string binding "
+        f"`{info['target']}`, tied to the model term `{tmpl}`.\n"
+        f"    The helper lives outside the image, so this is conditional "
+        f"on its\n"
+        f"    contract (`ConversionStrReturns`, lib/Extern.lean): GIVEN "
+        f"`TemplateAt` for the model term (instantiate with\n"
+        f"    `main_post_extern_template_*`'s conclusion), GIVEN the "
+        f"straight-line loads\n"
+        f"    to the helper call ran (`hstep` — `arm64_exec_go_exit` "
+        f"through `{name}_code`\n"
+        f"    to the call's address), and GIVEN the helper returned per "
+        f"its contract,\n"
+        f"    THEN the returned word points at the conversion text run. -/\n"
+        f"theorem {name}_post_extern_conversion_{k}"
+        + (f" {binders}" if binders else "") +
+        f" (s_tmpl s_pre s_out : Arm64State) (rec : Nat)\n"
+        f"    (hT : TemplateAt s_tmpl.mem s_tmpl.x0.toNat ({tmpl}))\n"
+        f"    (hstep : arm64_exec_go_exit s_tmpl {name}_code {bl} 200000 "
+        f"= some s_pre)\n"
+        f"    (h_conv : ConversionStrReturns s_pre s_out rec "
+        f"({interp_term})) :\n"
+        f"    cstringBytes_at s_out.mem s_out.x0.toNat "
+        f"(utf8Bytes (conversionText {ctor})) := by\n"
+        f"  exact h_conv.res")
+
+
+def _gen_conversion_post_extern_chains(name, code, base, extern_calls, fn, tc,
+                                       scope, func_entry, func_end):
+    """The per-program post-extern conversion theorems (arm64), next to
+    the Template chains: one `<name>_post_extern_conversion_<k>` per
+    gated site `_conversion_chain_sites` maps.  Byte-identical empty
+    for a program with no gated conversion read."""
+    pre, notes, sites = _conversion_chain_sites(
+        name, extern_calls, fn, tc, scope, func_entry, func_end)
+    if pre:
+        return pre
+    params = [p[0] for p in (fn.params or [])]
+    out = [_conversion_chain_text(name, s["k"], params, s) for s in sites]
+    text = "\n\n".join(out)
+    if notes:
+        text = ("\n\n".join(notes) + ("\n\n" + text if text else ""))
+    return text
 
 
 def _template_chain_text(name, k, params, info, interps, addrs, seg, site,
@@ -19285,7 +21237,49 @@ def _gen_extern_test(name: str, code: bytes, base: int, test_input: int,
         last = extern_calls[-1]
         _is_strlen_result = (ret_type_of.get(last["sym"], "int") not in ("none", "")
                              and last["sym"] == "strlen")
-        if ret_type_of.get(last["sym"], "int") not in ("none", "") and last["sym"] not in RESULT_BEARING_EXTERNS:
+        # A continuation that LOADS from memory the earlier calls wrote
+        # (a heap record a constructor returned, read back after the last
+        # call) cannot be stated from the concrete pre-call state: its
+        # memory holds the init image and frame stores only, never the
+        # callee's heap writes, so the loaded word reduces to 0 and the
+        # `native_decide` below decides a FALSE equality (`return
+        # t.interpolations[0].value`, measured: `… = mojo 10 is false`).
+        # Frame loads (base SP/X29) are concrete-exact and stay.  When
+        # the continuation to its RET reads through any other base, the
+        # theorem is omitted with a NOTE — the reachability, BL-step,
+        # chain and readback theorems around it are unaffected.
+        _heap_after_call = False
+        if ret_type_of.get(last["sym"], "int") not in ("none", "") \
+                and last["sym"] not in RESULT_BEARING_EXTERNS:
+            _cwords = {base + i: int.from_bytes(code[i:i + 4], "little")
+                       for i in range(0, len(code) - len(code) % 4, 4)}
+            for _pc in range(last["addr"] + 4, exit_addr, 4):
+                _w = _cwords.get(_pc)
+                if _w is None:
+                    continue
+                _idx = _step_branch_index(_w)
+                if _idx == 0:
+                    break
+                if _idx is None:
+                    continue
+                _rhs = _step_rhs(_w, _idx)
+                if _rhs and "mem_read" in _rhs \
+                        and ((_w >> 5) & 0x1f) not in (29, 31):
+                    _heap_after_call = True
+                    break
+        if _heap_after_call:
+            blocks.append(
+                f"/- NO GIVEN-CALLEE-RETURNS THEOREM for the last call "
+                f"(`{last['sym']}` at {last['addr']:#x}): the code after "
+                f"it loads from memory an earlier call wrote (a heap "
+                f"record), which the concrete continuation state does "
+                f"not have — stating the run's answer from that state "
+                f"would assert a loaded word the machine never proved.  "
+                f"The run reaching the call, the BL step itself, and "
+                f"the constructor chains/readbacks are still proved; "
+                f"this one theorem is omitted rather than stated "
+                f"falsely. -/\n")
+        elif ret_type_of.get(last["sym"], "int") not in ("none", "") and last["sym"] not in RESULT_BEARING_EXTERNS:
             last_bl = last["addr"]
             blocks.append(
                 f"/-- All steps after the extern call are verified, GIVEN that the\n"
@@ -20282,6 +22276,12 @@ def generate_arm64_proof(prog, code, info) -> str:
     try:
         if tc.get('structs_by_name'):
             _vscope.structs_by_name = tc['structs_by_name']
+        # The function table, for the same reason the walk's fresh
+        # scopes copy it: `_cond_nodes` folds bindings through this
+        # scope, and a call to a sibling function must resolve.
+        for _g in (getattr(prog, "functions", None) or []):
+            if getattr(_g, "name", None):
+                _vscope[_g.name] = _g
     except Exception:
         pass
     # The fixed-width truncator helpers (t8u/t8s/.../t32s) and the
@@ -20552,6 +22552,15 @@ def generate_arm64_proof(prog, code, info) -> str:
         _template_chains = _gen_template_post_extern_chains(
             func_name, code, base_addr, extern_calls, fn, tc, _vscope,
             _tpl_func_entry, _tpl_func_end)
+        # The conversion chains ride the same section (and the same
+        # `import Extern` gate below): "" for every program with no
+        # gated conversion read, so other files stay byte-identical.
+        _conv_chains = _gen_conversion_post_extern_chains(
+            func_name, code, base_addr, extern_calls, fn, tc, _vscope,
+            _tpl_func_entry, _tpl_func_end)
+        if _conv_chains:
+            _template_chains = ((_template_chains + "\n\n" + _conv_chains)
+                                if _template_chains else _conv_chains)
     # The section, pre-spaced: empty for every program without a chain, so
     # the generated file stays BYTE-IDENTICAL for them — the verdict cache
     # is content-addressed, and "inert elsewhere" has to mean the bytes are
@@ -20837,7 +22846,9 @@ def generate_arm64_proof(prog, code, info) -> str:
                 f"`if n > 100: printf(\"hi\")` before this check. The semantic model "
                 f"is emitted and correct; the disjunction over the paths (one "
                 f"terminal per call, closed where the condition selects it) is "
-                f"emitted for the two-arm `if`/`else` shape "
+                f"emitted for the two-arm `if`/`else` shape and for the "
+                f"single-arm shape (all calls selected by one edge, the "
+                f"other arm call-free to the return) "
                 f"(`_two_path_call_terminals`); what is still refused is every "
                 f"other shape -- a call no path reaches, one condition gating "
                 f"several calls in one arm, or a third call.  A second call AFTER "
@@ -20951,6 +22962,21 @@ def generate_arm64_proof(prog, code, info) -> str:
             f"   What IS proved below is the whole of what the model supports: "
             f"for every\n"
             f"   input the run reaches ONE of the two calls. -/")
+        if any(t.get("kind") == "ret" for t in _two_path["terminals"]):
+            _call_t = next(t for t in _two_path["terminals"]
+                           if t.get("kind") == "call")
+            concrete_test = (
+                f"/- NO CONCRETE RUN TEST for {func_name}: the function "
+                f"calls out of the image once, at {_call_t['exit']:#x} on "
+                f"one arm of ONE source condition, so a concrete run "
+                f"stops at `none` there while the other arm returns the "
+                f"model's value; no single run equality states both.  "
+                f"In place of `{func_name}_compiles_correctly_universal` "
+                f"this file emits `{_two_path['thm']}`: the disjunction "
+                f"of the call's reachability on its arm and the model's "
+                f"value on the other, each under the premise that "
+                f"selects it.  The call is still machine-checked as the "
+                f"`BL` instruction it is. -/")
     elif _opaque is not None:
         concrete_test = (
             f"/- NO CONCRETE RUN TEST, AND NO VALUE THEOREM, for {func_name}: "
@@ -21085,6 +23111,21 @@ def generate_arm64_proof(prog, code, info) -> str:
             f"still\n"
             f"  machine-checked separately as the `BL` instruction it is "
             f"(`extern_<sym>_step[...]`). -/\n")
+        if any(t.get("kind") == "ret" for t in _two_path["terminals"]):
+            _call_t = next(t for t in _two_path["terminals"]
+                           if t.get("kind") == "call")
+            _opaque_note = (
+                f"/- CALL BOUNDARY.  This function calls out of the image "
+                f"once, at {_call_t['exit']:#x} on one arm\n"
+                f"  of ONE source condition; the other arm is call-free and "
+                f"returns.  The statement below is therefore the "
+                f"disjunction -- one terminal per arm -- and each disjunct "
+                f"is the single-terminal theorem under the premise that "
+                f"selects it: `{_two_path['thm']}`.  On the call arm what "
+                f"is NOT claimed is what follows the call; on the other "
+                f"arm the model's value IS claimed.  The call itself is "
+                f"machine-checked separately as the `BL` instruction it "
+                f"is (`extern_<sym>_step[...]`). -/\n")
     elif _opaque is not None:
         _ukw = {
             "exit_at": _opaque["pc"],
@@ -21217,6 +23258,9 @@ def generate_arm64_proof(prog, code, info) -> str:
     # states its hypotheses over.
     _extern_imp = ("import Extern\n"
                    if (_needs_extern_import or _template_chains
+                       or "_template_param_read_" in go_defs
+                       or "_template_field_read_" in go_defs
+                       or "_template_return_read_" in go_defs
                        or "subs_one_no_overflow" in str(universal_section)) else "")
     return f"""{SPECS.header_imports(bool(refines), needs_mathlib=(
         fn is not None and _dec_while_pattern(fn) is not None))}

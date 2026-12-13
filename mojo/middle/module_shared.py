@@ -414,6 +414,7 @@ def _selfhost_homogeneous_tuple_ret_funcs(self, sd: str) -> dict:
 # unresolved-attribute answer rather than risking a wrong number.
 _BUILTIN_MODULE_CONSTANTS = {
     'os': {
+        'name': ('char *', 'posix'),
         'sep': ('char *', '/'),
         'pathsep': ('char *', ':'),
         'curdir': ('char *', '.'),
@@ -877,6 +878,11 @@ def _register_sym(self, s, sym_name: str, orig_name: str, sym_info,
     if _sib_qualifier and not sym_info:
         if not s.wildcard:
             self._unresolved_import_aliases.add(_sk)
+            # The gettext identity lowering (emit_calls) needs the ORIGINAL
+            # name behind an unresolved alias (`_` for `gettext`); record it
+            # here, the one site that still has both, gettext only.
+            if _as_str(s.module) == 'gettext':
+                self._gettext_alias_fns[_sk] = _as_str(orig_name)
         return
     if isinstance(sym_info, str):
         # One writer for the three tables, shared with the bare-`import`

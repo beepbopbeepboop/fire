@@ -3810,6 +3810,41 @@ class FloatPrintOperand:
         self.position = position
 
 
+class TemplatePrintOperand:
+    """A `print` operand that is a Template, rendered by the runtime repr.
+
+    `FloatPrintOperand`'s twin for the PEP 750 value: not an expression
+    the emitter dispatches on its own, but the marker the operand slot
+    of `print_call_spelling`'s answer carries when the operand's kind
+    is `TEMPLATE_KIND`. The emitter's one arm for it evaluates `expr`
+    (the `MojoTStrTemplate *` into the value register) and calls
+    `mojo_template_repr` (`TSTRING_REPR_HELPER`), so the slot the
+    printf's `%s` reads holds the repr text rather than the struct
+    pointer — the two substitute renderings (`%s` walking struct bytes,
+    `%lld` printing the heap address) are both lies this arm exists to
+    not tell.
+
+    Unlike the float twin it needs no `index`/`position`: the helper
+    answers a FRESH allocation each call, so there is no caller buffer
+    to number and no reservation in `_emit_print` to size — the
+    spelling is computed by walking the struct, which is the runtime
+    helper's job on the compiled path too, and both sides of this
+    backend pair call the same symbol for the same bytes.
+
+    The spelling is this runtime's, deliberately: it keeps the
+    trailing `self_documenting=False` CPython's `repr` omits, so
+    compiled output and `fire.py run` agree byte-for-byte
+    (`test_tstring_gimple.py` pins exactly that). A formal image links
+    `fire_runtime`, so its `print(t)` writing the runtime's spelling
+    is the image agreeing with the program the compiled path built
+    from the same source — the divergence from CPython is the
+    runtime's documented one, not a new one invented here.
+    """
+
+    def __init__(self, expr):
+        self.expr = expr
+
+
 
 
 # ── `bytes`: the one kind whose CPython rendering is a QUOTED, ESCAPED word ──
@@ -4681,6 +4716,7 @@ def print_arg_parts(args, *, no_value_callee=None, kind_of=None,
       ("text", escaped)          — a fragment, already through `print_literal`
       ("value", conv, operand)   — a conversion and the expression it converts
       ("float", FloatPrintOperand) — a double the helper renders
+      ("value", "%s", TemplatePrintOperand) — a Template the runtime repr renders
       ("container", ContainerPrintOperand) — the loop, and its plan
 
     The ORDER of the arms is the order of how much is DECIDED, cheapest and
@@ -4763,11 +4799,15 @@ def print_arg_parts(args, *, no_value_callee=None, kind_of=None,
         kind = kind_of(a) if kind_of else None
         if kind == TEMPLATE_KIND:
             # Asked before the string arm and it is not a string: a
-            # Template's repr is a walk of its parts this spelling does
-            # not do (see `template_print_refusal`), and the generic
-            # refusal below would be false about it — the source DOES
-            # say what this operand holds.
-            raise CodegenError(template_print_refusal(a))
+            # Template's word is its struct pointer, so neither the
+            # string arm (`%s` walking struct bytes) nor the number arm
+            # (`%lld` printing the heap address) may take it — both
+            # substitute renderings are lies. It renders through the
+            # runtime repr walk instead (`TemplatePrintOperand`): the
+            # same helper the compiled path prints a Template with.
+            parts.append(("value", "%s", TemplatePrintOperand(a)))
+            n_values += 1
+            continue
         if string_operand_is_string(kind):
             parts.append(("value", "%s", a))
             n_values += 1

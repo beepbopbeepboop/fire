@@ -982,6 +982,11 @@ MEASURED_PEAK_GB = {
     # Added by --apply-peaks from a 1-job run of this job alone, 2026-12-12
     # (not MEASURED_RUN's run; the row's own provenance is this comment).
     'linked-list-reversed':                   (0.7, 'measured'),
+    # (not MEASURED_RUN's run; the row's own provenance is this comment).
+    'linked-list-dunder-reversed':            (0.3, 'measured'),
+    # Added by --apply-peaks from a 1-job run of this job alone, 2026-12-13
+    # (not MEASURED_RUN's run; the row's own provenance is this comment).
+    'linked-list-bracketed-iter':             (0.7, 'measured'),
 }
 
 # How much room above a measured peak a class must leave. 1.5x, and the reason
@@ -3076,8 +3081,8 @@ test('bootstrap-stage2-dumps-t-print', [PY, 'test_bootstrap_stage2_dumps_t_print
      cache=True, mem='tiny',
      extra=['test_bootstrap_stage2_dumps_t_print.py', 'tools/suite.py'],
      extraglob=['**/*.py', 'bugs/gate-bootstrap-stage2-dumps*.md'],
-     desc='bootstrap-stage2-dumps: fanout disabled under its parent doc, per-item '
-          'docs gone, fire_main.py dumps through the reference path')
+     desc='bootstrap-stage2-dumps: per-item docs gone, fire_main.py dumps '
+          'through the reference path')
 # The GIR stage-4 type-lattice predicates over mojo/middle/types.py; the GIR W1
 # tail (landed 2026-11-22) checks its rewrites against this file.
 test('type-lattice-predicates', [PY, 'test_type_lattice_predicates.py'], cache=True,
@@ -3437,7 +3442,9 @@ test('bootstrap-stage1-transitive',
 # 1.9 GB when this job passed; the tree has grown since.
 test('bootstrap-stage2-cc', ['stage2/mojo'], driver='make', mem='small',
      deps=['bootstrap-stage1-transitive'],
-     artifact='stage2/mojo', inputs=['stage1/fire.ci', RUNTIME_SRC, RUNTIME_HDR],
+     artifact='stage2/mojo', inputs=['stage1/fire.ci', 'stage1/fire_gen.cpp',
+                                     'runtime/fire_async_runtime.cpp',
+                                     RUNTIME_SRC, RUNTIME_HDR],
      memwhy='measured 4.1 GB (2026-11-14 bootstrap run, MEMLIMIT_GB=96, gcc '
             'completed): gcc -O0 over the 40 MB translation unit peaks at 4.1 GB; '
             '1.5x = 6.15 GB so `small` (8) is the ratchet class — `mid` (6) covers '
@@ -3956,11 +3963,13 @@ test('formal-x86-endtoend', [PY, 'formal/x86_64_endtoend_test.py'],
 # Lean runs): registered 2026-12-12 on the owner's word after the pins
 # drifted twice while the file sat in no bucket (family-declared only) --
 # the same gap the `gir-builder` registration beside type-lattice-predicates
-# describes. `expect=`-marked while master's pins are stale (measured
-# 525226/308162 vs pinned 525225/308161); the correction is verified on
-# work/a20s2-formal-x86-endtoend-cos (ffa40e5fb) awaiting landing, and a
-# pass under expect= reports as a FAILURE -- drop the marker in the commit
-# that lands the correction. `tiny` from a measurement: memcap peak 0.1 GB,
+# describes. `expect=`-marked while the `list_literal_index` pin is stale
+# (pinned 308161, measured 308162); the `wide_expr` half was corrected by
+# the landed per-path simp-macro hoist (525226 -> 423108 measured), which
+# supersedes that stem's pin on work/a20s2-formal-x86-endtoend-cos
+# (ffa40e5fb, still awaiting landing for the list stem), and a pass under
+# expect= reports as a FAILURE -- drop the marker in the commit that lands
+# the list correction. `tiny` from a measurement: memcap peak 0.1 GB,
 # ~2 s, on the registration-day probe.
 test('formal-x86-cost-baseline', [PY, 'test_formal_x86_endtoend_hval_cost_baseline.py'],
      cache=True, mem='tiny',
@@ -5439,6 +5448,24 @@ test('linked-list-reversed', [PY, 'test_linked_list_reversed.py'], mem='tiny',
      extra=['test_linked_list_reversed.py', 'exec_budget.py',
             'driver.py', 'gimple_codegen.py'],
      desc='link-mode reversed(LinkedList) iterates backward')
+# Direct `l.__reversed__()`: the forward=False instantiation its return
+# annotation names never materialized (bracket kwarg bound positionally,
+# trailing-comma mention pieces), and its brace-literal body lowered as a
+# set literal. One combined program through driver.compile_program,
+# stdout also checked against a CPython twin; bind-locus unit checks for
+# the bracketed mention spellings.
+test('linked-list-dunder-reversed', [PY, 'test_linked_list_dunder_reversed.py'], mem='tiny',
+     extra=['test_linked_list_dunder_reversed.py', 'exec_budget.py',
+            'driver.py', 'gimple_codegen.py', 'elaborate.py'],
+     desc='link-mode direct LinkedList.__reversed__() iterates backward for all element types')
+# Bracketed `_LinkedListIter[...]` construction in user code: the graft
+# enqueued a bogus Pointer[LinkedList[Self.Element]] instance (undefined
+# litref helpers at link). One combined program (Int + struct element)
+# through driver.compile_program, stdout checked against a CPython twin.
+test('linked-list-bracketed-iter', [PY, 'test_linked_list_bracketed_iter.py'], mem='tiny',
+     extra=['test_linked_list_bracketed_iter.py', 'exec_budget.py',
+            'driver.py', 'gimple_codegen.py', 'elaborate.py'],
+     desc='link-mode bracketed _LinkedListIter[...] construction steps backward')
 
 # ── pins the 2026-11-13 estate audit found unregistered ───────────────
 # These test files landed while `suite-self-test` was OFF (the recover-land
@@ -5857,7 +5884,7 @@ test('mojoc-implicit-default-conformance',
 
 BUCKETS = {
     # The everyday green gate — parallel, no exclusive members, minutes.
-    'check': ['ambiguous-import-diagnostic', 'attr-error-messages', 'backtick-import-literals', 'bootstrap-hotspots', 'bootstrap-dylib-toy', 'compile-linked-result', 'comptime-assert-diagnostic', 'comptime-dtype-diagnostic', 'constrained-diagnostic', 'defaulted-trait-method-conformance-diagnostic', 'dict-none-key', 'downcast-witness-diagnostic', 'floatliteral-special', 'foreign-callable-lambda-default', 'implicit-string-concat', 'import-missing-module-diagnostic', 'lexer-double-slash-operator', 'linked-list-link-symbols', 'linked-list-struct-element-step4', 'linked-list-struct-element-step4b', 'linked-list-struct-element-step4c', 'module-loader-stdlib', 'mro', 'out-param-return-type-diagnostic', 'parser-param-for', 'python315-free-threaded-abi', 'python315-frozendict', 'python315-sentinel', 'qualified-member-no-leak', 'reg-conditional-conformance-synthesis-diagnostic', 'reg-formal-ast-bridge-two-arg', 'selfhost-debug-flag', 'selfhost-moduleloader-method-symbols', 'sys-utf8-default-encoding', 'trait-requirement-evidence-diagnostic', 'tuple-enumerate-var-refinement', 'unpacking-in-comprehensions', 'where-clause-call-site-diagnostic', 'modular', 'enum-desugar', 'python3-absolute-imports', 'import-relative-signature', 'logging-shim', 'classattr-module-reader', 'classattr-comprehension', 'unpack-length-error', 'cpp-callable-c-signature', 'closure-return-extern', 'coroutine-decl-agreement', 'relative-compiled-module-global', 'imported-main-call', 'closure-symbol-identity', 'cpp-companion-word-slots', 'imported-generator-alias-binding', 'closure-capture-shadows-function', 'codegen-mixed-kind-local', 'linked-list-hash-step1', 'linked-list-hash-values', 'linked-list-link-mode-builds', 'linked-list-iteration', 'linked-list-pop-values', 'linked-list-check-bounds', 'linked-list-reversed', 'gimple', 'runner', 'modcache', 'selfhost', 'runtimediff',
+    'check': ['ambiguous-import-diagnostic', 'attr-error-messages', 'backtick-import-literals', 'bootstrap-hotspots', 'bootstrap-dylib-toy', 'compile-linked-result', 'comptime-assert-diagnostic', 'comptime-dtype-diagnostic', 'constrained-diagnostic', 'defaulted-trait-method-conformance-diagnostic', 'dict-none-key', 'downcast-witness-diagnostic', 'floatliteral-special', 'foreign-callable-lambda-default', 'implicit-string-concat', 'import-missing-module-diagnostic', 'lexer-double-slash-operator', 'linked-list-link-symbols', 'linked-list-struct-element-step4', 'linked-list-struct-element-step4b', 'linked-list-struct-element-step4c', 'module-loader-stdlib', 'mro', 'out-param-return-type-diagnostic', 'parser-param-for', 'python315-free-threaded-abi', 'python315-frozendict', 'python315-sentinel', 'qualified-member-no-leak', 'reg-conditional-conformance-synthesis-diagnostic', 'reg-formal-ast-bridge-two-arg', 'selfhost-debug-flag', 'selfhost-moduleloader-method-symbols', 'sys-utf8-default-encoding', 'trait-requirement-evidence-diagnostic', 'tuple-enumerate-var-refinement', 'unpacking-in-comprehensions', 'where-clause-call-site-diagnostic', 'modular', 'enum-desugar', 'python3-absolute-imports', 'import-relative-signature', 'logging-shim', 'classattr-module-reader', 'classattr-comprehension', 'unpack-length-error', 'cpp-callable-c-signature', 'closure-return-extern', 'coroutine-decl-agreement', 'relative-compiled-module-global', 'imported-main-call', 'closure-symbol-identity', 'cpp-companion-word-slots', 'imported-generator-alias-binding', 'closure-capture-shadows-function', 'codegen-mixed-kind-local', 'linked-list-hash-step1', 'linked-list-hash-values', 'linked-list-link-mode-builds', 'linked-list-iteration', 'linked-list-pop-values', 'linked-list-check-bounds', 'linked-list-reversed', 'linked-list-dunder-reversed', 'linked-list-bracketed-iter', 'gimple', 'runner', 'modcache', 'selfhost', 'runtimediff',
 
               'reg-conditional-conformance-candidate-diagnostic',
               'interp-tokenizer-oracle',

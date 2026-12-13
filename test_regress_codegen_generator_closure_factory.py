@@ -11,6 +11,7 @@ in mojo/backend_gimple/cpp_async.py).
 
 import os
 import subprocess
+import sys
 import tempfile
 
 import gimple_codegen
@@ -479,15 +480,25 @@ def test_nested_factory_omitted_immutable_default_is_padded():
     import re
     cpp = _compile_cpp(FACTORY_IMMUTABLE_DEFAULT_SRC)
     # The omitted `b` slot is padded with its declared constant at the
-    # call site: `f(1)` becomes `_mojogen_gen_h_f(1, 2)`.
-    assert re.search(r'_mojogen_gen_h_f\(1, 2\)', cpp), cpp
+    # call site. A literal-default factory now lifts to a module-level
+    # `__lift_outer_f_<hash>` (coro._lift_capture_free_nested_scopes admits
+    # literal defaults), so the padded call is that symbol with the
+    # constant word; the cpp nested-helper symbol is the fallback shape
+    # for a factory that does not lift. Either way the slot is padded,
+    # never a short call.
+    assert (re.search(r'_mojogen_gen_h_f\(1, 2\)', cpp)
+            or re.search(r'__lift_outer_f_[a-f0-9]+\(_mj_w\(1\), _mj_w\(2\)\)', cpp)), cpp
     _assert_cpp_syntax_ok(cpp)
+    # And the call-of-call runs: `f(1)(2)` = 2 + captured a(1) = 3.
+    out = _run_program(FACTORY_IMMUTABLE_DEFAULT_SRC)
+    assert out.stdout == '3\n', out.stdout + out.stderr
 
 
 def test_nested_plain_helper_omitted_immutable_default_is_padded():
     import re
     cpp = _compile_cpp(PLAIN_HELPER_IMMUTABLE_DEFAULT_SRC)
-    assert re.search(r'_mojogen_gen_h_h\(1, 2\)', cpp), cpp
+    assert (re.search(r'_mojogen_gen_h_h\(1, 2\)', cpp)
+            or re.search(r'__lift_outer_h_[a-f0-9]+\(_mj_w\(1\), _mj_w\(2\)\)', cpp)), cpp
     _assert_cpp_syntax_ok(cpp)
 
 
@@ -503,10 +514,16 @@ def test_nested_plain_helper_enclosing_name_default_refuses():
     assert "'b'" in msg and 'default' in msg, f"unexpected msg: {msg!r}"
 
 
-def test_nested_plain_helper_keyword_argument_refuses():
-    msg = _refusal(PLAIN_HELPER_KEYWORD_ARG_SRC)
-    assert msg is not None, 'a keyword argument to a nested helper was dropped and still compiled'
-    assert 'keyword' in msg, f"unexpected msg: {msg!r}"
+def test_nested_plain_helper_keyword_argument_compiles_and_binds():
+    # A literal-default helper now lifts to module level
+    # (coro._lift_capture_free_nested_scopes), where the ordinary
+    # module-call keyword binding applies -- `h(1, b=3)` binds b=3
+    # (prints 4), it is not dropped. The cpp nested-helper path still
+    # refuses keyword arguments for a helper that does not lift.
+    cpp = _compile_cpp(PLAIN_HELPER_KEYWORD_ARG_SRC)
+    _assert_cpp_syntax_ok(cpp)
+    out = _run_program(PLAIN_HELPER_KEYWORD_ARG_SRC)
+    assert out.stdout == '4\n', out.stdout + out.stderr
 
 
 # A class pattern in a nested generator's `match` is a TYPE TEST: `case Section():`
@@ -696,3 +713,402 @@ def test_generator_fstring_int_zero_prints_zero():
     assert 'mojo_str((void *)(row->count))' not in cpp, cpp
     out = _run_program(GENERATOR_INT_ZERO_FSTRING_SRC)
     assert out.stdout == GENERATOR_INT_ZERO_FSTRING_OUTPUT, out.stdout + out.stderr
+
+
+# The real summarize_stats.py factory shape (bugs/
+# COMPILE_FAIL_Tools_scripts_summarize_stats blocker 1):
+# `calc_histogram_table(key: str, den: str | None = None)` returning
+# `calc(stats: Stats) -> Rows`, called from a nested generator both with
+# the default omitted and explicit. Before: the factory's literal
+# `= None` default kept it out of coro's capture-free lifting (any
+# `param_defaults` excluded it), and the cpp nested-helper factory path
+# refused the closure's `Stats *` parameter (annotation resolves to a
+# struct pointer, which `_infer_helper_param_ctypes` gated to scalars
+# only) and the `IdentExpr('None')` default spelling at the call site.
+STATS_FACTORY_SRC = (
+    'class Table:\n'
+    '    def __init__(self, title: str, calc):\n'
+    '        self.title = title; self.calc = calc\n'
+    '\n'
+    'class Stats:\n'
+    '    def get(self, key: str) -> int:\n'
+    '        return 10\n'
+    '\n'
+    '    def get_histogram(self, key: str):\n'
+    '        return [(1, 2), (4, 3)]\n'
+    '\n'
+    'def outer():\n'
+    '    def calc_histogram_table(key: str, den: str | None = None):\n'
+    '        def calc(stats: Stats):\n'
+    '            if den:\n'
+    '                denominator = stats.get(den)\n'
+    '            else:\n'
+    '                denominator = 0\n'
+    '                histogram = stats.get_histogram(key)\n'
+    '                for _, v in histogram:\n'
+    '                    denominator += v\n'
+    '            return [denominator]\n'
+    '        return calc\n'
+    '\n'
+    '    def iter_tables(base_stats: Stats):\n'
+    '        yield Table("t", calc_histogram_table("x"))\n'
+    '        yield Table("t2", calc_histogram_table("y", "z"))\n'
+    '\n'
+    '    for t in iter_tables(Stats()):\n'
+    '        rows = t.calc(Stats())\n'
+    '        print(t.title, rows[0])\n'
+    '\n'
+    'outer()\n')
+
+# Omitted den sums the histogram counts (2 + 3); explicit den reads
+# Stats.get instead (10). Both closures run through the compiled
+# program, so the captures (key/den), the Stats* parameter and the
+# padded None default are all exercised at run time, not just emitted.
+STATS_FACTORY_OUTPUT = 't 5\nt2 10\n'
+
+
+def test_stats_param_factory_with_none_default_compiles_and_runs():
+    cpp = _compile_cpp(STATS_FACTORY_SRC)
+    _assert_cpp_syntax_ok(cpp)
+    out = _run_program(STATS_FACTORY_SRC)
+    assert out.stdout == STATS_FACTORY_OUTPUT, out.stdout + out.stderr
+
+
+# Generator VALUES stored on an instance (`Section.part_iter` in
+# summarize_stats.py): a generator function is passed to a constructor,
+# stored as `self.part_iter`, and later called through the attribute in a
+# `for` loop whose body `match`es on the yielded struct kind. Before:
+# the mixed-struct consumer scan could not follow the value through the
+# constructor/attribute (`_struct_tagged_consumers_ok`), a no-capture
+# escaping generator was never moved (no trampoline), a variadic
+# trampoline with no captures was valued as a bare funcptr instead of a
+# MojoVarargFn, a member call on a word receiver was echo-stubbed, and
+# struct-yielding moved generators had no runtime signature registered
+# for `mojo_gen_call_with`. Both shapes below build, link, run, and
+# match CPython.
+STORED_GEN_HEADER = (
+    'class Table:\n'
+    '    def __init__(self, title: str, mode: int):\n'
+    '        self.title = title; self.mode = mode\n'
+    '\n'
+    'class Section:\n'
+    '    def __init__(\n'
+    '        self,\n'
+    '        title: str = "",\n'
+    '        part_iter=None,\n'
+    '    ):\n'
+    '        self.title = title\n'
+    '        if part_iter is None:\n'
+    '            part_iter = []\n'
+    '        if isinstance(part_iter, list):\n'
+    '            def iter_parts(base: int, head: int):\n'
+    '                yield from part_iter\n'
+    '            self.part_iter = iter_parts\n'
+    '        else:\n'
+    '            self.part_iter = part_iter\n'
+    '\n'
+    'def show(obj):\n'
+    '    match obj:\n'
+    '        case Section():\n'
+    '            print("section", obj.title)\n'
+    '            for part in obj.part_iter(0, 0):\n'
+    '                show(part)\n'
+    '        case Table():\n'
+    '            print("table", obj.title, obj.mode)\n'
+    '        case _:\n'
+    '            print("other")\n'
+    '\n')
+
+# The list branch: `iter_parts` is defined inside the `if` in __init__ and
+# captures the `part_iter` list (block-nested escaping lowering).
+ITER_PARTS_SRC = STORED_GEN_HEADER + (
+    'show(Section("outer", [Table("t1", 1), Section("inner", [Table("t2", 2)]), Table("t3", 3)]))\n')
+ITER_PARTS_OUTPUT = 'section outer\ntable t1 1\nsection inner\ntable t2 2\ntable t3 3\n'
+
+# The mixed branch: a capture-free generator yielding Table AND Section,
+# escaped as a value into a Section and consumed through the attribute.
+MIXED_STORED_SRC = STORED_GEN_HEADER + (
+    'def make_section():\n'
+    '    def iter_items(base: int, head: int):\n'
+    '        yield Table("t1", 1)\n'
+    '        yield Section("inner", [Table("t2", 2)])\n'
+    '    return Section("outer", iter_items)\n'
+    '\n'
+    'show(make_section())\n')
+MIXED_STORED_OUTPUT = 'section outer\ntable t1 1\nsection inner\ntable t2 2\n'
+
+
+def test_iter_parts_list_branch_stored_generator_runs():
+    cpp = _compile_cpp(ITER_PARTS_SRC)
+    _assert_cpp_syntax_ok(cpp)
+    out = _run_program(ITER_PARTS_SRC)
+    assert out.stdout == ITER_PARTS_OUTPUT, out.stdout + out.stderr
+
+
+def test_mixed_struct_generator_stored_on_section_runs():
+    cpp = _compile_cpp(MIXED_STORED_SRC)
+    _assert_cpp_syntax_ok(cpp)
+    out = _run_program(MIXED_STORED_SRC)
+    assert out.stdout == MIXED_STORED_OUTPUT, out.stdout + out.stderr
+
+
+def test_mixed_stored_generator_list_consumer_still_refused():
+    # The attribute-flow acceptance is narrow: draining the stored mixed
+    # generator with list() (not a for loop) must keep the honest refusal.
+    src = MIXED_STORED_SRC.replace(
+        '            for part in obj.part_iter(0, 0):\n'
+        '                show(part)\n',
+        '            parts = list(obj.part_iter(0, 0))\n'
+        '            for part in parts:\n'
+        '                show(part)\n')
+    assert src != MIXED_STORED_SRC
+    msg = _refusal(src)
+    assert msg is not None, 'a list() consumer of a stored mixed generator compiled'
+
+
+# Round-3 gates from the same file's pre_succ unit (g++ errors measured on
+# the real file): a `KeysView[str]`-annotated method ranged over in a
+# generator, a `lambda *_:` passed as a Table calc arg with the join-mode
+# default padded, and a `&=` set intersection on a word receiver.
+KEYSVIEW_SRC = (
+    'class Table:\n'
+    '    def __init__(self, title: str, mode: int):\n'
+    '        self.title = title; self.mode = mode\n'
+    '\n'
+    'class Op:\n'
+    '    def __init__(self, data: dict):\n'
+    '        self._data = data\n'
+    '\n'
+    '    def get_names(self) -> KeysView[str]:\n'
+    '        return self._data.keys()\n'
+    '\n'
+    'def outer():\n'
+    '    def iter_tables(op: Op):\n'
+    '        for name in op.get_names():\n'
+    '            yield Table(name, 1)\n'
+    '\n'
+    '    for t in iter_tables(Op({"a": 1, "b": 2})):\n'
+    '        print(t.title, t.mode)\n'
+    '\n'
+    'outer()\n')
+KEYSVIEW_OUTPUT = 'a 1\nb 1\n'
+
+LAMBDA_TABLE_SRC = (
+    'class JoinMode:\n'
+    '    SIMPLE = 0\n'
+    '    CHANGE = 1\n'
+    '\n'
+    'class Table:\n'
+    '    def __init__(self, columns, calc_rows, join_mode=JoinMode.SIMPLE):\n'
+    '        self.columns = columns; self.calc_rows = calc_rows; self.join_mode = join_mode\n'
+    '\n'
+    'class Section:\n'
+    '    def __init__(self, title: str, tables: list):\n'
+    '        self.title = title; self.tables = tables\n'
+    '\n'
+    'def outer():\n'
+    '    def iter_sections(base: int):\n'
+    '        for i in range(2):\n'
+    '            rows = [(i, i + 1)]\n'
+    '            yield Section("s", [\n'
+    '                Table(\n'
+    '                    ("Name", "Count:"),\n'
+    '                    lambda *_: rows,\n'
+    '                ),\n'
+    '            ])\n'
+    '\n'
+    '    for s in iter_sections(0):\n'
+    '        r = s.tables[0].calc_rows(0)\n'
+    '        print(s.title, len(r), r[0][0], r[0][1], s.tables[0].join_mode)\n'
+    '\n'
+    'outer()\n')
+LAMBDA_TABLE_OUTPUT = 's 1 0 1 0\ns 1 1 2 0\n'
+
+INTERSECT_SRC = (
+    'class Table:\n'
+    '    def __init__(self, title: str, mode: int):\n'
+    '        self.title = title; self.mode = mode\n'
+    '\n'
+    'class Op:\n'
+    '    def __init__(self, data: dict):\n'
+    '        self._data = data\n'
+    '\n'
+    '    def get_names(self) -> KeysView[str]:\n'
+    '        return self._data.keys()\n'
+    '\n'
+    'def outer():\n'
+    '    def iter_tables(base_op: Op, head_op):\n'
+    '        names = base_op.get_names()\n'
+    '        if head_op is not None:\n'
+    '            other = head_op.get_names()\n'
+    '            names &= other\n'
+    '        for name in sorted(names):\n'
+    '            yield Table(name, 1)\n'
+    '\n'
+    '    a = Op({"x": 1, "y": 2, "z": 3})\n'
+    '    b = Op({"y": 1, "z": 2, "w": 3})\n'
+    '    for t in iter_tables(a, b):\n'
+    '        print(t.title)\n'
+    '    for t in iter_tables(a, None):\n'
+    '        print(t.title)\n'
+    '\n'
+    'outer()\n')
+INTERSECT_OUTPUT = 'y\nz\nx\ny\nz\n'
+
+
+def test_keysview_method_range_for_in_generator_runs():
+    cpp = _compile_cpp(KEYSVIEW_SRC)
+    _assert_cpp_syntax_ok(cpp)
+    out = _run_program(KEYSVIEW_SRC)
+    assert out.stdout == KEYSVIEW_OUTPUT, out.stdout + out.stderr
+
+
+def _run_via_fire(src):
+    """Build SRC with the real `fire.py build` pipeline (link mode) and run
+    it -- the shape test_nested_generator_str_capture.py uses for programs
+    whose class-attribute/enum globals need the full module build."""
+    os.makedirs(os.path.join(_HERE, '.tmp'), exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=os.path.join(_HERE, '.tmp')) as d:
+        src_path = os.path.join(d, 'prog_src.py')
+        exe_path = os.path.join(d, 'prog')
+        with open(src_path, 'w') as f:
+            f.write(src)
+        r = subprocess.run([sys.executable, os.path.join(_HERE, 'fire.py'),
+                            'build', '-o', exe_path, src_path],
+                           cwd=_HERE, capture_output=True, text=True, timeout=900)
+        assert r.returncode == 0, r.stderr[-3000:]
+        return subprocess.run([exe_path], capture_output=True, text=True, timeout=120)
+
+
+def test_lambda_starargs_table_arg_and_enum_default_runs():
+    cpp = _compile_cpp(LAMBDA_TABLE_SRC)
+    _assert_cpp_syntax_ok(cpp)
+    out = _run_via_fire(LAMBDA_TABLE_SRC)
+    assert out.stdout == LAMBDA_TABLE_OUTPUT, out.stdout + out.stderr
+
+
+def test_augassign_intersection_on_word_receiver_runs():
+    cpp = _compile_cpp(INTERSECT_SRC)
+    _assert_cpp_syntax_ok(cpp)
+    out = _run_program(INTERSECT_SRC)
+    assert out.stdout == INTERSECT_OUTPUT, out.stdout + out.stderr
+
+
+# Round-4 gate (summarize_stats' histogram trim): `rows[start][1] == 0`
+# over a list of (str, int, int) tuples built by appends. The inner
+# subscript used to read slot 1 through the STRING accessor (the list's
+# joined element type is slot 0's char*), so a zero count compared as a
+# nonzero C string and the trim loop never fired. Per-slot tuple types
+# now propagate from the appended tuples onto each read result.
+TRIM_SRC = (
+    'def main():\n'
+    '    rows = []\n'
+    '    for k, v in [(0, 0), (2, 3), (5, 0)]:\n'
+    '        rows.append((f"<= {k}", v, v))\n'
+    '    start = 0\n'
+    '    end = len(rows) - 1\n'
+    '    while start <= end:\n'
+    '        if rows[start][1] == 0:\n'
+    '            start += 1\n'
+    '        elif rows[end][1] == 0:\n'
+    '            end -= 1\n'
+    '        else:\n'
+    '            break\n'
+    '    print(rows[start:end + 1])\n'
+    '\n'
+    'main()\n')
+
+
+def test_list_of_tuples_inner_slot_typed_by_slot_not_joined():
+    out = _run_via_fire(TRIM_SRC)
+    assert out.stdout == "[('<= 2', 3, 3)]\n", out.stdout + out.stderr
+
+
+# Cross-unit allocation/dispatch (summarize_stats round 6): an imported
+# dict-subclass/generic struct constructed in this TU must arrive as the
+# TAGGED home struct (alloc-by-tag registry), not a bare dict, so its
+# methods dispatch. `os.name` is the module-constant sibling: a value
+# fixed by the platform, read through the builtin-constants table.
+COUNTER_XUNIT_SRC = (
+    'from collections import Counter\n'
+    '\n'
+    'class Table:\n'
+    '    def __init__(self, title: str, mode: int):\n'
+    '        self.title = title; self.mode = mode\n'
+    '\n'
+    'class Op:\n'
+    '    def __init__(self, data: dict):\n'
+    '        self._data = data\n'
+    '\n'
+    '    def get_counts(self, name: str) -> Counter[str]:\n'
+    '        return self._data[name]\n'
+    '\n'
+    'def outer():\n'
+    '    def iter_tables(op: Op):\n'
+    '        for name in ["a", "b"]:\n'
+    '            counts = op.get_counts(name)\n'
+    '            yield Table(name, len(counts))\n'
+    '\n'
+    '    op = Op({"a": Counter({"x": 3, "y": 1}), "b": Counter()})\n'
+    '    for t in iter_tables(op):\n'
+    '        print(t.title, t.mode)\n'
+    '\n'
+    'outer()\n')
+# total()/most_common() reach the home implementations but crash inside
+# the dylib's own Counter.values() (_DictEntryIter instantiation stubbed
+# in the dylib build -- pre-existing there, verified with a native
+# Counter program); len() dispatches and reads the stored _data, which
+# is what this pin proves about allocation+dispatch.
+COUNTER_XUNIT_OUTPUT = 'a 2\nb 0\n'
+
+
+def test_counter_tagged_construction_and_len_cross_unit_runs():
+    out = _run_via_fire(COUNTER_XUNIT_SRC)
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert out.stdout == COUNTER_XUNIT_OUTPUT, out.stdout + out.stderr
+
+
+def test_os_name_module_constant_runs():
+    out = _run_via_fire('import os\nprint(os.name)\n')
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert out.stdout == 'posix\n', out.stdout + out.stderr
+
+
+def test_missing_module_attribute_still_raises():
+    out = _run_via_fire('import os\nprint(os.definitely_not_an_attr_xyz)\n')
+    assert out.returncode != 0, out.stdout
+    assert 'AttributeError' in out.stderr, out.stderr[-1000:]
+
+
+# Cross-unit argparse (summarize_stats round 7): `argparse` is compiled
+# into the monolithic stdlib dylib (build_stdlib_dylib.CPYTHON_DYLIB_
+# MODULES), so `argparse.ArgumentParser(...)` in this TU allocates the
+# home tagged struct through the alloc-by-tag registry (round 6) instead
+# of raising "module 'argparse' is not compiled into this binary", and
+# add_argument/parse_args dispatch to the home TU. The gettext pin is
+# the sibling shape: `_(...) % args` with no catalog loaded is the
+# identity (emit_calls._lower_gettext_call), never an int64 0.
+ARGPARSE_XUNIT_SRC = (
+    'import argparse\n'
+    '\n'
+    'def main():\n'
+    '    p = argparse.ArgumentParser(description="x")\n'
+    '    p.add_argument("inp")\n'
+    '    args = p.parse_args(["hello"])\n'
+    '    print(args.inp)\n'
+    '\n'
+    'main()\n')
+
+
+def test_argparse_argumentparser_cross_unit_runs():
+    out = _run_via_fire(ARGPARSE_XUNIT_SRC)
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert out.stdout == 'hello\n', out.stdout + out.stderr
+
+
+def test_gettext_percent_format_identity_runs():
+    out = _run_via_fire(
+        'from gettext import gettext as _\n'
+        'print(_(\'hi %s\') % "there")\n')
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert out.stdout == 'hi there\n', out.stdout + out.stderr

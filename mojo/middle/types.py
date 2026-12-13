@@ -1670,7 +1670,7 @@ _LIBM_FN_RETVALS = {
 # predicate that decides not to raise, so “which modules are compile-time
 # handled” has one answer. A second module only enters by being implemented
 # here and in the recogniser together — which is the point.
-_COMPILE_TIME_CALL_MODULES = frozenset({'re'})
+_COMPILE_TIME_CALL_MODULES = frozenset({'re', 'gettext'})
 
 
 def compile_time_call_module(module: str) -> bool:
@@ -3770,7 +3770,7 @@ def _exc_desc_add(descendants: dict, key: str, val: str) -> None:
 
 
 def _compute_exc_descendants(all_struct_defs: list) -> dict:
-    """For each struct name, the LIST of all struct names that transitively
+    """For each struct name, the sorted LIST of all struct names that transitively
     inherit from it (including itself) — used so a compiled `except
     BaseError:` handler matches any raised subclass of BaseError, not just
     an exact type-tag match (see _gen_stmt_TryStmt's typed-dispatch loop).
@@ -3825,6 +3825,14 @@ def _compute_exc_descendants(all_struct_defs: list) -> dict:
                 if anc not in by_name:
                     _exc_desc_add(descendants, anc, name)
                 anc = _exc_parent_of(anc)
+    # Sorted at the end, as the original descendant-list fix had it (and as
+    # test_gir_selfhost_worklist_part1_part1 pins): the typed-except consumers
+    # sort again before dispatch, but the table itself is sorted, deduplicated
+    # lists so no reader has to know insertion order. The b27 rewrite to
+    # _exc_desc_add dropped this step; `sorted(<list>)` on a descendant list
+    # lowers to mojo_sorted_kind over a MojoList, never mojo_set_sorted.
+    for key in descendants:
+        descendants[key] = sorted(descendants[key])
     return descendants
 
 

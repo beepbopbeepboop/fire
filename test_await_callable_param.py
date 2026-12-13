@@ -94,6 +94,34 @@ def test_await_callable_refused(name: str, src: str, expected_substr: str):
     _FAIL += 1
 
 
+def test_default_backend_emission(name: str, src: str, have_ci, not_have_ci,
+                                  have_cpp):
+    """Emission-only pin under the DEFAULT (stack-switch) backend: the
+    compile must succeed, the .ci must carry the extern C++ unit
+    references (and none of the forbidden stub spellings), and the
+    companion .cpp must carry the units. Scoped with coro.pinned so the
+    process-wide cpp pin above cannot leak into these cases."""
+    global _PASS, _FAIL
+    import gimple_codegen
+    from mojo.middle.coro import pinned
+    try:
+        with pinned('stackswitch'):
+            c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(src)
+    except Exception as e:
+        print(f"FAIL  {name}: compile raised {type(e).__name__}: {e}")
+        _FAIL += 1
+        return
+    bad = [s for s in have_ci if s not in c_code]
+    bad += [s for s in not_have_ci if s in c_code]
+    bad += [s for s in have_cpp if s not in cpp_code]
+    if bad:
+        print(f"FAIL  {name}: emission mismatch: {bad}")
+        _FAIL += 1
+        return
+    print(f"PASS  {name}")
+    _PASS += 1
+
+
 def main():
     # ── The three acceptance shapes ─────────────────────────────────────────
     # Direct callable-valued PARAMETER, fixed argument. `inc` flows in as a
@@ -259,6 +287,74 @@ async def outer():
 def main():
     print(asyncio.run(outer()))
 """, "Unsupported shape(s)")
+
+    # ── Default-backend (stack-switch) emission coherence ─────────────────
+    # The cases above pin MOJO_CORO=cpp for the whole process. Under the
+    # DEFAULT backend a bare-name await of a callable VALUE (parameter)
+    # used to be claimed by the stack-switch lowering and emitted as a
+    # weak `__mgco_<module>_<name>_start` stub -- the contextlib host
+    # shim's `_run_word(w): await w()` shape, which put two weak stub
+    # definitions into the bootstrap stage1 closure and failed
+    # `bootstrap-stage1-transitive`'s reject. The caller chain must fall
+    # to the C++ backend together (its units land in the companion), and
+    # a nested `async def` with no await in its body must still register
+    # its unit (the shim's `AsyncExitStack.callback` shape, which used
+    # to refuse the whole unit over the captured variadic call and then
+    # materialize as the literal 0).
+    # Composed with the a20bu2 dyn construction (2026-12-13 integration):
+    # callable-word callees stay on stack-switch (run_word claims via
+    # evidence, top drives the defined callee by its real trampoline),
+    # so the .ci carries `__mgco_run_word_start` as a DEFINED symbol and
+    # no `_mojoasync_` extern for it; the weak stub name for the word
+    # itself must nowhere appear.
+    test_default_backend_emission("default_backend_param_await_chain", """\
+async def run_word(w):
+    await w()
+
+async def top(cb):
+    await run_word(cb)
+""", ['__mgco_run_word_start'], ['__mgco_w_start', '_mojoasync_run_word'],
+        [])
+
+    test_default_backend_emission("default_backend_nested_async_noawait", """\
+class S:
+    def callback(self, callback, *args, **kwds):
+        async def _run():
+            callback(*args, **kwds)
+        return _run
+
+async def top():
+    s = S()
+    f = s.callback(print, 1)
+    await f()
+""", ['_mojoasync_S_callback__run_make_closure'],
+        ['ct param or undeclared: _run'], ['_mojoasync_S_callback__run'])
+
+    # __aexit__ awaits a C++-only helper, so the __aenter__/__aexit__
+    # pair goes to C++ together and the async-with caller with it --
+    # emission must succeed (no _async_with_check RuntimeError) with no
+    # weak stub for either half.
+    # Composed: _drive claims stack-switch via callable-word evidence,
+    # so the __aenter__/__aexit__ pair claims stack-switch together and
+    # no C++ unit is emitted for CM.
+    test_default_backend_emission("default_backend_async_with_pair", """\
+async def _drive(cb):
+    await cb()
+
+class CM:
+    def __init__(self, cb):
+        self.cb = cb
+    async def __aenter__(self):
+        return self
+    async def __aexit__(self, t, v, tb):
+        await _drive(self.cb)
+        return False
+
+async def main2(cb):
+    async with CM(cb) as cm:
+        pass
+""", ['__mgco_CM___aexit___start', '__mgco_CM___aenter___start'],
+        ['_mojoasync_CM'], [])
 
     print(f"\n{_PASS} passed, {_FAIL} failed")
     return 0 if _FAIL == 0 else 1

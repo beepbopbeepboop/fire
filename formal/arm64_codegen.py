@@ -969,6 +969,16 @@ dylib_exports: list = None, globals_base: int = None,
         # Reset per function, like the sets above: a descriptor opened in one
         # function is not one in the next.
         self._fd_vars = set()
+        # Names bound to a Template interpolation's `.conversion` TEXT this
+        # function (or an alias of one). The word is a `char *` to `None` or
+        # the one character, so the name classifies as a string everywhere a
+        # string is asked — but the None-sensitive questions (truthiness,
+        # `is None`, `len()`, a non-`%s` conversion) must still refuse, and
+        # only this mark knows the text came from a conversion once the
+        # direct read is behind a binding. The descriptor mark's shape,
+        # for the same reason: one fact, its own block in `_note_binding`,
+        # asked by `_is_template_conversion_value`. Reset per function.
+        self._conversion_vars = set()
         # `comptime NAME = value` bindings for the function being emitted:
         # name -> folded constant. These are compile-time constants, NOT
         # locals — nothing is stored, and every read materializes the value
@@ -1977,6 +1987,7 @@ dylib_exports: list = None, globals_base: int = None,
         # order-dependent rule the local marks already implement.
         self._note_global_kinds(f)
         self._fd_vars = set()
+        self._conversion_vars = set()
         self._comptime_vals = {}
         self._comptime_list_asts = {}
         self._str_lit_vals = M.once_bound_string_literals(f)
@@ -4770,6 +4781,9 @@ dylib_exports: list = None, globals_base: int = None,
         if isinstance(expr, M.FloatPrintOperand):
             self._emit_float_print_operand(expr)
             return
+        if isinstance(expr, M.TemplatePrintOperand):
+            self._emit_template_print_operand(expr)
+            return
         if isinstance(expr, F.IntLiteral):
             self._emit_mov_imm("X0", expr.value)
             return
@@ -5454,8 +5468,15 @@ ctor_field_value=self._ctor_field_value_for(name),
 
         def ctor_field_value(struct_name, call, field):
             st = structs.get(struct_name)
-            if st is None or not M.struct_is_framed(st):
+            if st is None:
                 return None
+            # No framed gate: a one-word struct's METHOD receiver is
+            # answered by `_declared_kind_for` from the declaration, but
+            # a plain LOCAL bound to a one-word construction has no
+            # declaration answer -- its construction argument (read by
+            # `struct_ctor_field_value`, unanimity enforced upstream in
+            # `_constructed_field_kind`) is the only evidence, and the
+            # framed-only gate left it artificially unclassified.
             if M.struct_field_written_outside_init(st, field):
                 return None
             return M.struct_ctor_field_value(st, call, field, structs)
@@ -5992,6 +6013,19 @@ ctor_field_value=self._ctor_field_value_for(name),
             self._fd_vars.add(name)
         else:
             self._fd_vars.discard(name)
+        # The CONVERSION mark, beside the descriptor one and for the same
+        # reason: a name bound to a `.conversion` read holds its `char *`
+        # text, which classifies as a string — but the None-sensitive
+        # questions must refuse for it as they refuse for the direct read,
+        # and nothing else in the word says where the text came from. An
+        # alias of a marked name keeps the mark; anything else clears it.
+        if self._is_template_conversion_read(value):
+            self._conversion_vars.add(name)
+        elif isinstance(value, F.IdentExpr) \
+                and value.name in self._conversion_vars:
+            self._conversion_vars.add(name)
+        else:
+            self._conversion_vars.discard(name)
         # `M.is_dict_expr` is the shared spelling of this rule (a dict
         # literal OR a dict comprehension); it used to be written out here
         # and in x86_64_codegen separately, and x86-64's copy was missing
@@ -7353,6 +7387,15 @@ ctor_field_value=self._ctor_field_value_for(name),
                 f"len() takes exactly one argument on this path "
                 f"(got {len(args) + len(e.kwargs)})")
         operand = args[0]
+        # A `.conversion`'s text has no length to answer: `None` has none
+        # in CPython and its spelling is four characters, so the strlen
+        # row below would answer 4 for the no-conversion case (and the
+        # codepoint verdict behind it would refuse with a sentence about
+        # unseen bytes, false about a value this build spelled). Refused
+        # by name, ahead of both.
+        if self._is_template_conversion_value(operand):
+            raise CodegenError(M.template_conversion_refusal(
+                operand, "measured with len()"))
         how = M.len_operand_lowering(self._expr_str_kind(operand), operand)
         if how is None:
             slot = self._slot_declared_annotation(operand)
@@ -7468,6 +7511,17 @@ ctor_field_value=self._ctor_field_value_for(name),
         tkind = self._template_field_kind(expr)
         if tkind is not None:
             return tkind
+        # A name bound to a `.conversion` read holds that read's text:
+        # it classifies as a string (so `%s`, `print` and a string `==`
+        # take it), and `_is_template_conversion_value` is what still
+        # refuses the None-sensitive questions for it. Asked here, ahead
+        # of every other name table, because `_note_binding` clears the
+        # string mark for a MemberExpr RHS — without this arm `c` bound
+        # from a conversion would classify as an integer and `%s` of it
+        # would be refused as a number wrapping an address.
+        if isinstance(expr, F.IdentExpr) \
+                and expr.name in self._conversion_vars:
+            return M.STR_KIND
         try:
             if isinstance(expr, F.SubscriptExpr):
                 try:
@@ -7807,7 +7861,8 @@ ctor_field_value=self._ctor_field_value_for(name),
             args[idx + 1:] if idx is not None else args[1:],
             self._printf_arg_is_text, self._printf_arg_text,
             self._printf_arg_conversion_class,
-            self._printf_arg_container_kind)
+            self._printf_arg_container_kind,
+            conversion_of=self._is_template_conversion_value)
         if reason is not None:
             raise CodegenError(reason)
 
@@ -8398,6 +8453,24 @@ ctor_field_value=self._ctor_field_value_for(name),
         self._float_repr_used = True
         self.asm.emit(encode_bl(0))
         self.asm.emit_label_rel(M.FLOAT_REPR_SYMBOL, here_offset=-4)
+
+    def _emit_template_print_operand(self, tp) -> None:
+        """The `TemplatePrintOperand` arm: the struct pointer to the repr.
+
+        `model.print_call_spelling` made the DECISION — a Template
+        operand renders through the runtime's repr walk — and this is
+        the ARM half: evaluate the Template into X0 (where the helper
+        takes its one argument) and call `mojo_template_repr`
+        (`M.TSTRING_REPR_HELPER`), so X0 comes back holding a fresh
+        `char *` the printf's `%s` reads as text. No buffer arithmetic
+        like the float twin's: the helper allocates its answer, so
+        there is no slot in `_emit_print`'s reservation to number and
+        nothing for a second Template operand in the same print to
+        collide with. x86-64's twin calls the same symbol over the
+        same pointer for the same bytes.
+        """
+        self._emit_expr(tp.expr)            # X0 = the Template pointer
+        self._emit_extern_call(M.TSTRING_REPR_HELPER)
 
     def _emit_debug_assert(self, e: F.CallExpr) -> None:
         """`debug_assert(cond, *messages)` — evaluate `cond`, and on falsy exit.
@@ -10058,12 +10131,17 @@ ctor_field_value=self._ctor_field_value_for(name),
     # at 0, `interpolations` at 8, `count` at 16; an interpolation's `value` at
     # 0, `expression` at 8, `conversion` (one char byte) at 16 and `format_spec`
     # at 24. `lib/Extern.lean` states the same layout (`TemplateAt`,
-    # `InterpolationAt`), and the two are the same numbers.
+    # `InterpolationAt`), and the two are the same numbers. `_TSTR_ICONV`
+    # is named for the layout and read by NOBODY here: a word load at 16
+    # would take the byte plus seven padding bytes, and the `char *` the
+    # read answers is the runtime helper's spelling of that byte (see
+    # `_emit_template_field`).
     _TSTR_STRINGS = 0
     _TSTR_INTERPOLATIONS = 8
     _TSTR_COUNT = 16
     _TSTR_IVALUE = 0
     _TSTR_IEXPR = 8
+    _TSTR_ICONV = 16
     _TSTR_ISPEC = 24
 
     def _template_field_parts(self, expr):
@@ -10100,15 +10178,138 @@ ctor_field_value=self._ctor_field_value_for(name),
         kind map says holds one. The literal is asked by node because
         `_expr_str_kind` does not classify a `TstringLiteral` (the emitter
         builds it, and nothing else on this path needs its kind)."""
-        return isinstance(expr, F.TstringLiteral) \
-            or self._expr_str_kind(expr) == M.TEMPLATE_KIND
+        if isinstance(expr, F.TstringLiteral):
+            return True
+        if self._expr_str_kind(expr) == M.TEMPLATE_KIND:
+            return True
+        return self._template_base_by_construction(expr)
+
+    def _template_base_by_construction(self, expr) -> bool:
+        """Construction-evidence Template bases the kind map cannot see.
+
+        Two shapes, both answered ONLY from construction/store-site
+        evidence (the model helpers say so in their docstrings; an
+        annotation alone classifies nothing here either):
+
+          * a bare name rewritten from a one-field holder's field
+            (`s.t` reaches emission as `s`): exactly one binding, by
+            a construction whose stored expression is Template-kind
+            (`one_word_local_template_base`);
+          * a frame-slot field off a receiver/holder whose EVERY
+            construction in the image stores a Template-kind value
+            (`template_field_base_established` — the image-wide form
+            of `_constructed_field_kind`'s unanimity, for bases whose
+            construction sites live in other functions, notably a
+            method's `self`).
+
+        x86-64's twin carries the same two arms under the same model
+        helpers, so the backends cannot disagree about a base.
+        """
+        try:
+            cur = self._cur_fn
+
+            def _kind_of(fn_, node):
+                return self._vkinds_for(fn_.name, fn_, frozenset()).kind_of(node)
+
+            if isinstance(expr, F.IdentExpr):
+                if M.one_word_local_template_base(
+                        cur, expr.name, self._structs, _kind_of):
+                    return True
+                owner = M.method_owner_struct(
+                    self._structs, getattr(cur, "name", None))
+                if owner is not None \
+                        and expr.name in M.struct_receivers(owner):
+                    sole = M.struct_sole_field_name(owner)
+                    if sole:
+                        return M.template_field_base_established(
+                            self._structs,
+                            list((self._functions or {}).values()),
+                            owner.name, sole, _kind_of)
+                return False
+            if isinstance(expr, F.MemberExpr) \
+                    and isinstance(expr.obj, F.IdentExpr):
+                if self._template_store_established(expr, _kind_of):
+                    return True
+                owner = M.method_owner_struct(
+                    self._structs, getattr(cur, "name", None))
+                if owner is not None \
+                        and expr.obj.name in M.struct_receivers(owner):
+                    cands = [owner]
+                else:
+                    cands = self._frame_candidates.get(expr.obj.name) or ()
+                for st in cands:
+                    if M.template_field_base_established(
+                            self._structs,
+                            list((self._functions or {}).values()),
+                            st.name, expr.member, _kind_of):
+                        return True
+        except Exception:
+            pass
+        return False
+
+    def _template_store_established(self, expr, kind_of) -> bool:
+        """Store-site evidence for a `<root>.<field>` Template base: the
+        nearest PRECEDING store to that field in the current function
+        stores a Template-kind value (encounter order over the body,
+        the order emission visits them).  An augmented store, or a
+        nearest store of any other kind, answers False — the slot
+        word at this read is then not established by a store this
+        function performed.  x86-64's twin is identical in substance.
+        """
+        cur = self._cur_fn
+        if cur is None or not isinstance(expr.obj, F.IdentExpr):
+            return False
+        root, field = expr.obj.name, expr.member
+        nodes = []
+
+        def _walk(node_):
+            if node_ is None or isinstance(node_, (str, int, float, bool)):
+                return
+            if isinstance(node_, (list, tuple)):
+                for _x in node_:
+                    _walk(_x)
+                return
+            if isinstance(node_, dict):
+                for _x in node_.values():
+                    _walk(_x)
+                return
+            nodes.append(node_)
+            for _f in getattr(node_, "__dataclass_fields__", {}):
+                _walk(getattr(node_, _f))
+
+        _walk(getattr(cur, "body", None) or [])
+        read_idx = next((i for i, n in enumerate(nodes) if n is expr), None)
+        if read_idx is None:
+            return False
+        last_kind = None
+        for node in nodes[:read_idx]:
+            tgt = getattr(node, "target", None)
+            if isinstance(node, F.AugAssignStmt) \
+                    and isinstance(tgt, F.MemberExpr) \
+                    and isinstance(tgt.obj, F.IdentExpr) \
+                    and tgt.obj.name == root and tgt.member == field:
+                return False
+            if isinstance(node, F.AssignStmt) \
+                    and isinstance(tgt, F.MemberExpr) \
+                    and isinstance(tgt.obj, F.IdentExpr) \
+                    and tgt.obj.name == root and tgt.member == field:
+                try:
+                    last_kind = kind_of(cur, node.value)
+                except Exception:
+                    return False
+        return last_kind == M.TEMPLATE_KIND
 
     def _template_field_kind(self, expr):
         """The kind a Template field read answers, or None when it is not one.
 
-        `<T>.strings[i]`, `<T>.interpolations[i].expression` and
-        `<T>.interpolations[i].format_spec` are `char *` words, so they are
-        `str`, which is what `printf("%s")` and the string-comparison arms ask. `.value` is the boxed word and has no kind
+        `<T>.strings[i]`, `<T>.interpolations[i].expression`,
+        `<T>.interpolations[i].format_spec` and `.conversion` are `char *`
+        words, so they are `str`, which is what `printf("%s")` and the
+        string-comparison arms ask — `.conversion` is its helper-spelled
+        text (`None` or the one character), which renders and compares
+        exactly as CPython renders that value, and the None-sensitive
+        questions are refused for it by `_is_template_conversion_value`'s
+        readers rather than by the kind. `.value` is the boxed word and has no kind
         of its own here (the value's type is the interpolated expression's,
         which the Template does not carry), so it is answered as None and the
         ordinary integer read decides, as it does for any other word."""
@@ -10118,19 +10319,94 @@ ctor_field_value=self._ctor_field_value_for(name),
         field, _member_node, _index, member = parts
         if field == "strings" and member is None:
             return M.STR_KIND
-        if field == "interpolations" and member in ("expression", "format_spec"):
+        if field == "interpolations" and member in ("expression",
+                                                     "format_spec",
+                                                     "conversion"):
             return M.STR_KIND
         return None
 
+    def _is_template_conversion_read(self, expr) -> bool:
+        """True when `expr` IS a `.conversion` read, directly spelled.
+
+        Structural only (the `_template_field_parts` shape with the
+        `conversion` member): asked by `_note_binding`, where the
+        question is what a name was just bound FROM, and by
+        `_is_template_conversion_value` for the direct spelling."""
+        parts = self._template_field_parts(expr)
+        return parts is not None and parts[3] == "conversion"
+
+    def _is_template_conversion_value(self, expr) -> bool:
+        """True when `expr`'s word is a `.conversion` TEXT value.
+
+        The direct read, or a name `_note_binding` marked when bound
+        from one (aliases keep the mark). This is the test the
+        None-sensitive questions ask — truthiness, a comparison against
+        `None` or the string `"None"`, `len()`, a non-`%s` printf
+        conversion — because those questions answered from the text
+        (`"None"` is truthy, length 4, never identical to `None`) are
+        wrong for the no-conversion case, while rendering and string
+        comparison are exactly right. A conversion value that flows
+        through a call, a list or a frame field loses the mark with its
+        provenance, the same boundary `_fd_vars` states for descriptors;
+        that remainder is the bug doc's, not this predicate's to guess at.
+        """
+        if self._is_template_conversion_read(expr):
+            return True
+        if isinstance(expr, F.WalrusExpr):
+            # `(c := t.interpolations[0].conversion)` binds AND reads in
+            # one spelling: the walrus's value is the read, whatever it
+            # was bound to moments earlier.
+            return self._is_template_conversion_value(expr.value)
+        return isinstance(expr, F.IdentExpr) \
+            and expr.name in self._conversion_vars
+
+    def _refuse_template_conversion_none_compare(self, op, left, right) -> None:
+        """Refuse a `.conversion` compared with `None` (or with `"None"`).
+
+        The word in hand is the conversion's TEXT, so `is None` would
+        compare a pointer against the None word and answer False for the
+        case CPython answers True, and `== "None"` would answer True for
+        it by strcmp. `==`/`!=` against any other string, and against
+        another conversion, are content comparisons the text answers
+        correctly, so they pass. Asked in `_emit_binop` AND in
+        `_emit_branch_unless`: a comparison in a condition never reaches
+        `_emit_binop` on this backend (the branch shortcut decides it
+        from CMP/strcmp flags), so asked only there the same comparison
+        is a build error as a value and a wrong branch as a condition —
+        measured: `1 if conv is None else 0` built on arm64 while the
+        assignment spelling refused.
+        """
+        if op not in ("is", "is not", "==", "!="):
+            return
+        for _side, _other in ((left, right), (right, left)):
+            if not self._is_template_conversion_value(_side):
+                continue
+            if M.is_none_expression(_other):
+                raise CodegenError(M.template_conversion_refusal(
+                    _side, f"compared with None (`{op} None`)"))
+            if op in ("==", "!=") \
+                    and isinstance(_other, F.StringLiteral) \
+                    and F.decoded_literal(_other) == "None":
+                raise CodegenError(M.template_conversion_refusal(
+                    _side,
+                    f"compared with the string `\"None\"` (`{op} \"None\"`)"))
+
     def _emit_template_field(self, expr) -> bool:
-        """Lower `<T>.strings[i]`, `<T>.interpolations[i].value`, `.expression`
-        and `.format_spec`.
+        """Lower `<T>.strings[i]`, `<T>.interpolations[i].value`, `.expression`,
+        `.format_spec` and `.conversion`.
 
         Returns False when `expr` is not a Template array-field read at all.
         Every OTHER Template field read is refused by name here, with the
-        shared `template_member_refusal` text, so a `.conversion`, a bare
-        `.interpolations[i]` or a non-literal index is never read as a word of
-        the struct.
+        shared `template_member_refusal` text, so a bare
+        `.interpolations[i]` or a non-literal index is never read as a word
+        of the struct. `.conversion` is the one member with no word behind
+        it — one char byte at `_TSTR_ICONV` — so its load is the record
+        pointer handed to `mojo_interpolation_conversion_str`
+        (`M.TSTRING_CONVERSION_HELPER`), whose `char *` answer (the text
+        `None`, or the one character) is the read's word: the same helper
+        and the same typing the compiled lowering routes this member
+        through. The None-sensitive questions are refused for that text
+        by their own readers (`_is_template_conversion_value`), not here.
 
         The load: the Template pointer (the base, emitted into X0), then the
         array word at its offset, then the element at `8*i`, then the field.
@@ -10151,11 +10427,12 @@ ctor_field_value=self._ctor_field_value_for(name),
         if not isinstance(index, F.IntLiteral):
             raise CodegenError(M.template_member_refusal(member_node))
         if field == "interpolations":
-            if member not in ("value", "expression", "format_spec"):
+            if member not in ("value", "expression", "format_spec",
+                              "conversion"):
                 raise CodegenError(M.template_member_refusal(expr))
             member_off = {"value": self._TSTR_IVALUE,
                           "expression": self._TSTR_IEXPR,
-                          "format_spec": self._TSTR_ISPEC}[member]
+                          "format_spec": self._TSTR_ISPEC}.get(member)
         base = member_node.obj
         i = index.value
         if isinstance(base, F.TstringLiteral):
@@ -10187,6 +10464,13 @@ ctor_field_value=self._ctor_field_value_for(name),
             return True
         self._emit_blob_load(0, self._TSTR_INTERPOLATIONS, 0)  # X0 = records
         self._emit_blob_load(0, 8 * i, 0)                      # X0 = record i
+        if member == "conversion":
+            # The record pointer is already X0, which is where the helper
+            # takes its argument; its `char *` answer comes back in X0.
+            # No word is loaded at `_TSTR_ICONV`: that byte plus its
+            # padding is not a value anything may read as one.
+            self._emit_extern_call(M.TSTRING_CONVERSION_HELPER)
+            return True
         self._emit_blob_load(0, member_off, 0)                 # the field
         return True
 
@@ -10314,6 +10598,11 @@ ctor_field_value=self._ctor_field_value_for(name),
 
     def _emit_binop(self, e: F.BinaryOp) -> None:
         op = e.op
+        # A Template `.conversion` compared with `None` (or with the string
+        # `"None"`, its own no-conversion spelling) is refused here, ahead
+        # of every compare arm — and in `_emit_branch_unless` too, where a
+        # condition's comparison never reaches this method.
+        self._refuse_template_conversion_none_compare(op, e.left, e.right)
         # `&`, `^` and `-` between two SETS are lowered here; everything else
         # with a blob operand goes to the shared gate below.
         if self._maybe_emit_set_binop(e.left, e.right, op):
@@ -11145,6 +11434,17 @@ ctor_field_value=self._ctor_field_value_for(name),
             self._emit_truthy_word(expr.right)
             self.asm.label(join)
             return
+        # A Template `.conversion`'s TEXT has no truthiness to test: the
+        # no-conversion case is falsy in CPython (`None`) and its spelling
+        # `"None"` is a four-character string, so the strlen lowering below
+        # would call it truthy. Asked here, where every condition — `if`,
+        # `while`, a ternary, `not`, an `and`/`or` operand — arrives, and
+        # refused by name (`template_conversion_refusal`) rather than
+        # answered from the spelling. The `and`/`or` recursion above asks
+        # this per operand, so a chain holding a conversion refuses there.
+        if self._is_template_conversion_value(expr):
+            raise CodegenError(M.template_conversion_refusal(
+                expr, "tested for truthiness"))
         # An `Optional` is the FOURTH lowering, and it is asked before the kind
         # table because the kind cannot carry it: an `Optional[Bool]` is
         # INT_KIND, and `TRUTHY_NONZERO` — "the word itself" — would say that
@@ -11524,6 +11824,13 @@ ctor_field_value=self._ctor_field_value_for(name),
                 fn=self._cur_fn, untyped_callee=self._untyped_callee)
             if reason is not None:
                 raise CodegenError(reason)
+            # The `.conversion`-against-`None` refusal, beside the string
+            # one: this shortcut decides both comparisons from CMP flags
+            # without ever reaching `_emit_binop` or `_emit_branch_unless`'s
+            # own guard, so `conv == "None" and x < 3` in a condition must
+            # be refused here or it branches on a word compare.
+            self._refuse_template_conversion_none_compare(
+                c.op, c.left, c.right)
             self._refuse_frame_order_operand(c.op, c.left)
             self._refuse_frame_order_operand(c.op, c.right)
         # Integer only - check cmp specs
@@ -11596,6 +11903,15 @@ ctor_field_value=self._ctor_field_value_for(name),
             fn=self._cur_fn, untyped_callee=self._untyped_callee)
         if reason is not None:
             raise CodegenError(reason)
+        # The `.conversion`-against-`None` refusal, asked here for the
+        # same reason: a comparison in a condition never reaches
+        # `_emit_binop`, so a check asked only there leaves
+        # `if conv is None:` (and the ternary's branch form) deciding
+        # from a pointer compare while `r = conv is None` refuses.
+        # Ahead of the strcmp arm below, which is where `== "None"`
+        # would otherwise be decided by content.
+        self._refuse_template_conversion_none_compare(
+            cond.op, cond.left, cond.right)
         # A string `==`/`!=` is a `strcmp`, and the strcmp form leaves the flags
         # set, so the branch is the same B.cond on a different compare. Handled
         # here rather than in `_emit_branch_unless_cmp` because that function is
@@ -15040,6 +15356,12 @@ ctor_field_value=self._ctor_field_value_for(name),
         for i, op in enumerate(ops):
             self._refuse_frame_order_operand(op, operands[i])
             self._refuse_frame_order_operand(op, operands[i + 1])
+            # …and the `.conversion`-against-`None` one, for the same
+            # reason: this chain never reaches `_emit_binop`, so a link
+            # like `conv == "None"` decided here would answer from the
+            # text while the plain comparison refuses.
+            self._refuse_template_conversion_none_compare(
+                op, operands[i], operands[i + 1])
 
         self._if_counter += 1
         cid = self._if_counter

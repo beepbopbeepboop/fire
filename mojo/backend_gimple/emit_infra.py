@@ -1182,6 +1182,12 @@ class FuncState:
         self.fs_function_ended: bool = False
         self.fsbb_counter: int = 0
         self.fstemp_counter: int = 0
+        # Keyed by temp NAME (`_t20`); `_reset_func` clears it beside the
+        # temp counter it restarts, so a lifted closure's reset would drop
+        # the parent's not-yet-consumed literal-arg records (and the
+        # parent's next `_t20` would then pack its real argument by the
+        # lambda's record — the `self._is_kw("for")` shape in `_reset_func`).
+        self.fs_literal_arg_nodes: dict = {}
         self.fs_fresh_vals: set = set()
         self.fs_fresh_str_tmps: set = set()
         self.fs_func_value_names: dict = {}
@@ -1315,6 +1321,7 @@ def save_func_state(gen) -> FuncState:
     st.fs_opaque_container_locals = gen._opaque_container_locals
     st.fsbb_counter = gen.bb_counter
     st.fstemp_counter = gen.temp_counter
+    st.fs_literal_arg_nodes = gen._literal_arg_nodes
     st.fs_fresh_vals = gen._fresh_vals
     st.fs_fresh_str_tmps = gen._fresh_str_tmps
     st.fs_func_value_names = gen._func_value_names
@@ -1455,6 +1462,7 @@ def restore_func_state(gen, st: FuncState) -> None:
     gen._opaque_container_locals = st.fs_opaque_container_locals
     gen.bb_counter = st.fsbb_counter
     gen.temp_counter = st.fstemp_counter
+    gen._literal_arg_nodes = st.fs_literal_arg_nodes
     gen._fresh_vals = st.fs_fresh_vals
     gen._fresh_str_tmps = st.fs_fresh_str_tmps
     gen._words = st.fs_words
@@ -1658,6 +1666,8 @@ def _compile_link_inline_cpp_unit(gen, cpp_code: str):
     deliberately identical to driver.py's version so the two draw from
     (and populate) the exact same CAS entries for byte-identical cpp
     text."""
+    if 'fire_async_runtime.h' in cpp_code:
+        gen._needs_async_runtime_box[0] = True
     try:
         import cas
         import subprocess
@@ -5318,8 +5328,11 @@ def _local_bindings_table(gen) -> dict:
     stage2/mojo ran for 26 minutes where the reference compiler takes 6 seconds. The entries per name,
     and their order, are exactly what the per-name walk produced."""
     table: dict = {}
+    _has_ternary = False
     for stmt in (gen._cur_func_body or []):
         for n in _iter_ast(stmt):
+            if isinstance(n, gimple_ctypes.TernaryExpr):
+                _has_ternary = True
             if isinstance(n, gimple_ctypes.AssignStmt):
                 if isinstance(n.target, gimple_ctypes.IdentExpr):
                     _lb_add(table, n.target.name, n.value)
@@ -5350,7 +5363,27 @@ def _local_bindings_table(gen) -> dict:
                 _nm = getattr(n, 'name', None)
                 if _nm is not None:
                     _lb_add(table, _nm, None)
+    # Recorded beside the table (this walk already visits every node): whether
+    # THIS body binds any name from a ternary at all, which is one of
+    # `tagged_mixed_name`'s tagged sources and so gates its cheap exit.
+    # Keyed by the body's own id, like the table cache, so a body swap that
+    # bypasses `_reset_func` cannot serve another function's flag.
+    gen._lb_ternary_flag = (id(gen._cur_func_body), _has_ternary)
     return table
+
+
+def _func_has_ternary(gen) -> bool:
+    """Whether the current function body contains a `TernaryExpr` anywhere,
+    from the bindings-table walk's own record (building the table once via
+    `_local_bindings` when the record is stale or absent — the same cached
+    walk every other binding query pays)."""
+    _flag = getattr(gen, '_lb_ternary_flag', None)
+    if _flag is not None and _flag[0] == id(gen._cur_func_body):
+        return bool(_flag[1])
+    _local_bindings(gen, '')
+    _flag = getattr(gen, '_lb_ternary_flag', None)
+    return bool(_flag is not None and _flag[0] == id(gen._cur_func_body)
+                and _flag[1])
 
 
 def _local_bindings(gen, name) -> list:
@@ -5566,11 +5599,61 @@ def is_non_int_c_type(ctype) -> bool:
         ctype in gimple_ctypes._SCALAR_FLOAT_TYPES or gimple_ctypes.TypeLattice.ends_in_star(ctype))
 
 
+def _ternary_arms_need_word(gen, tnode, enode, res_type) -> bool:
+    """Do the two arms of `a if c else b` belong to different VALUE KINDS, so
+    the C type `join` picked would silently reinterpret one of them?
+
+    Measured: `get_count(2) if get_count(2) is not None else "never"`
+    (params/33) joins an `int64_t` arm with a `char *` arm, and the joined
+    type is `char *` — so the integer 0 became a NULL pointer and `print`
+    rendered it `None` where CPython prints `0`. The correct representation is
+    the tagged word: a str/bytes/container arm is boxed by its kind, an
+    integer stays the bare word, and every consumer (print, str, `==`,
+    truthiness) already resolves that word by the kind it carries.
+
+    Deliberately narrow: only a NUMERIC arm beside a TEXT arm (or vice
+    versa) is re-represented. Two pointers of any kind, two numbers, or a
+    container beside anything keep the join's answer, because those are the
+    shapes where the joined C type is already the value's real type —
+    re-representing a container would hand a `for` loop a word where it needs
+    the container itself.
+
+    ONE predicate, two readers, by construction: `_lower_TernaryExpr`
+    (emit_exprs) marks the result bind-tagged exactly when this answers True
+    (or a `None` arm joins to a word), and `tagged_mixed_name` below counts
+    the same shape as a tagged binding of the target name. They cannot drift
+    apart, which is what left Lib/multiprocessing/shared_memory.py's
+    `encoded_value` ternary refused against its `MojoBytes *` declaration."""
+    def _fam(t):
+        t = _as_str(t)
+        if (gimple_ctypes.TypeLattice.is_cstr(t)
+                or gimple_ctypes.TypeLattice.is_bytes(t)):
+            return 'text'
+        if (gimple_ctypes.TypeLattice.is_list(t)
+                or gimple_ctypes.TypeLattice.is_dict(t)
+                or gimple_ctypes.TypeLattice.is_set(t)):
+            return 'container'
+        if (gimple_ctypes.TypeLattice.is_int_word_or_bool(t)
+                or gimple_ctypes.TypeLattice.is_c_int(t)
+                or gimple_ctypes.TypeLattice.is_double(t)):
+            return 'num'
+        return None
+
+    _tf = _fam(gen._quick_type(tnode))
+    _ef = _fam(gen._quick_type(enode))
+    if _tf is None or _ef is None or _tf == _ef:
+        return False
+    return 'num' in (_tf, _ef) and 'text' in (_tf, _ef)
+
+
 def tagged_mixed_name(gen, name) -> bool:
     """True iff `name` is bound to a tagged word somewhere in THIS function
     (a copy of a tagged for-loop target, a copy of a tagged `next()` name,
-    `next(g)` over a tagged generator, or a call to a mixed-return function
-    whose result is the tagged word) AND also to plain values elsewhere, so
+    `next(g)` over a tagged generator, a call to a mixed-return function
+    whose result is the tagged word, a copy / `iter(x)` of an unannotated
+    `= None`-default parameter whose reads `_reset_func` seeds bind-tagged,
+    or a ternary `_lower_TernaryExpr` marks bind-tagged)
+    AND also to plain values elsewhere, so
     `tagged_next_bind_name` answers False for it.
 
     Such a name is a box-holding local whose every store must be a box: a
@@ -5587,15 +5670,32 @@ def tagged_mixed_name(gen, name) -> bool:
     ("also to a tagged generator word here") and the module fell back to a
     stub -- and every consumer of the module then bound against the stub.
     `tagged_next_bind_name` already counts such a call as a tagged binding
-    (its `_ret_may_hold_mixed` arm); this rule is its mixed twin."""
+    (its `_ret_may_hold_mixed` arm); this rule is its mixed twin.
+
+    The parameter shape is Lib/http/client.py's `_send_output` (`chunks`
+    bound to a generator-method call, to `iter(message_body)` and to
+    `(message_body,)`): `message_body=None` is one of this function's
+    `_cur_default_none_params`, so `_reset_func` seeds its read temp
+    bind-tagged and `iter()`'s identity lowering (`_lc_iter` returns the
+    argument's own temp) carries that fact to the store, which met the
+    container-vs-tagged refusal against the `MojoList *` the tuple binding
+    declared. A bare copy of such a parameter is the same store shape."""
     # Cheap exit first: this runs for every int64 simple-name bind, and the
     # body walk below is linear in the function. A module with no tagged
-    # generator (no `mixed_slots` API) and no mixed-return callee
-    # (`_ret_may_hold_mixed`) has no tagged word to mix in.
+    # generator (no `mixed_slots` API), no mixed-return callee
+    # (`_ret_may_hold_mixed`), no `= None`-default parameter seeded
+    # bind-tagged (`_cur_default_none_params`) and no ternary in this body
+    # (`_func_has_ternary`, from the bindings-table walk's own record) has no
+    # tagged word to mix in.
     if not getattr(gen, '_ret_may_hold_mixed', None) \
+            and not getattr(gen, '_cur_default_none_params', None) \
             and not any((api or {}).get('mixed_slots')
-                        for api in (getattr(gen, '_generator_api', None) or {}).values()):
+                        for api in (getattr(gen, '_generator_api', None) or {}).values()) \
+            and not _func_has_ternary(gen):
         return False
+    _dn_params = set()
+    for _dp in (getattr(gen, '_cur_default_none_params', None) or ()):
+        _dn_params.add(_as_str(_dp))
     params = cur_func_param_set(gen)
     if name in params:
         return False
@@ -5606,9 +5706,51 @@ def tagged_mixed_name(gen, name) -> bool:
     for v in values:
         if isinstance(v, gimple_ctypes.IdentExpr):
             if (v.name != name and
-                    (tagged_for_target_name(gen, v.name)
+                    (_as_str(v.name) in _dn_params
+                     or tagged_for_target_name(gen, v.name)
                      or tagged_next_bind_name(gen, v.name))):
+                # A copy of an unannotated `= None`-default parameter: its
+                # read temp is seeded bind-tagged by `_reset_func`, so the
+                # copy store is a tagged bind exactly as a copy of a tagged
+                # loop target is.
                 tagged = True
+        elif (isinstance(v, gimple_ctypes.CallExpr)
+              and isinstance(v.func, gimple_ctypes.IdentExpr)
+              and _as_str(v.func.name) == 'iter' and len(v.args) == 1
+              and 'iter' not in (getattr(gen, 'func_return_types', None) or {})
+              and isinstance(v.args[0], gimple_ctypes.IdentExpr)
+              and (_as_str(v.args[0].name) in _dn_params
+                   or tagged_for_target_name(gen, v.args[0].name)
+                   or tagged_next_bind_name(gen, v.args[0].name))):
+            # `iter(x)` is the identity on its argument (`_lc_iter`), so the
+            # result temp carries the argument's bind facts: a bind-tagged
+            # parameter (or a purely tagged name) read through `iter()` is
+            # still a tagged binding of THIS name.
+            tagged = True
+        elif isinstance(v, gimple_ctypes.TernaryExpr):
+            # A ternary whose result `_lower_TernaryExpr` marks bind-tagged:
+            # the arms need the word (`_ternary_arms_need_word`, the ONE
+            # predicate both sides ask — emit_exprs' lowering and this scan
+            # cannot drift apart), or a `None` arm joined to a word type.
+            # Lib/multiprocessing/shared_memory.py's `encoded_value`
+            # (`value.encode(_encoding) if isinstance(value, str) else
+            # value` beside a `MojoBytes *` declaration) is the measured
+            # shape. `_quick_type` here is the same estimate the lowering
+            # made; if it cannot answer, this scan answers False and the
+            # lowering surfaces its own error when it reaches the expression.
+            try:
+                _joined = gimple_ctypes.TypeLattice.join(
+                    gen._quick_type(v.then_val), gen._quick_type(v.else_val))
+                _is_none = getattr(gen, '_is_none_literal', None)
+                _none_arm = (_is_none is not None
+                             and (_is_none(v.then_val) or _is_none(v.else_val)))
+                if ((_none_arm
+                        and gimple_ctypes.TypeLattice.is_word(_joined))
+                        or _ternary_arms_need_word(gen, v.then_val, v.else_val,
+                                                   _joined)):
+                    tagged = True
+            except Exception:
+                pass
         elif (isinstance(v, gimple_ctypes.CallExpr)
               and isinstance(v.func, gimple_ctypes.IdentExpr)
               and v.func.name == 'next' and v.args
@@ -13101,6 +13243,22 @@ def _callee_param_is_tagged(gen, csym: str, index: int) -> int:
     return 0
 
 
+def _preserve_tagged_arg_vals(gen, arg_pairs: list) -> None:
+    """Record every already-tagged word among `arg_pairs` in
+    `gen._tagged_call_arg_vals`, so `_emit_call` keeps its box.
+
+    A spread expansion (the vararg binder /
+    `_expand_sole_spread_into_fixed_slots`) puts tagged words in slots
+    with no aligned AST node; the early returns below used to reset the
+    tagged set and lose them, so `_emit_call` unboxed the slot back to
+    the bare word (`calc.show3(*args)` printed `0|0|1` for a tagged
+    method parameter whose free-function twin printed the boxes)."""
+    for _ap in arg_pairs:
+        _av = _as_str(_ap[1])
+        if gen._word_is_tagged(_av):
+            gen._tagged_call_arg_vals.add(_av)
+
+
 def _box_param_call_args(gen, callee: str, arg_pairs: list,
                          arg_nodes: list = None,
                          kwargs: list = None,
@@ -13174,6 +13332,7 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
     # parameter's slot by NAME below, which is the same table the call's own
     # padding used.
     if arg_nodes is None or len(arg_nodes) > len(arg_pairs):
+        _preserve_tagged_arg_vals(gen, arg_pairs)
         return arg_pairs
     for _a in arg_nodes:
         if isinstance(_a, gimple_ctypes.UnaryOp) \
@@ -13187,6 +13346,7 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
             # `configure("g", *[9, 8], **{"x": 1})` padded a bare 0 for
             # `verbose` and printed the integer).
             if _vs is None:
+                _preserve_tagged_arg_vals(gen, arg_pairs)
                 return arg_pairs
     _by_slot: dict = {}
     for _i in range(len(arg_nodes)):
@@ -13206,6 +13366,7 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
         _kv = _kw[1]
         if isinstance(_kv, gimple_ctypes.UnaryOp) \
                 and _as_str(_kv.op) == '**':
+            _preserve_tagged_arg_vals(gen, arg_pairs)
             return arg_pairs
         _ki = -1
         for _j in range(len(_pnames)):
@@ -13220,6 +13381,7 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
             # passed the bare `0` for `verbose` and printed the integer.
             if gen._func_kwargs_slot.get(_as_str(callee)) is not None:
                 continue
+            _preserve_tagged_arg_vals(gen, arg_pairs)
             return arg_pairs
         _by_slot[_ki] = _kv
     out = []
@@ -13269,6 +13431,13 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
                 out.append((_bt, _bv))
                 gen._tagged_call_arg_vals.add(_as_str(_bv))
                 continue
+            # A spread expansion (the vararg binder /
+            # `_expand_sole_spread_into_fixed_slots`) already PUT a tagged
+            # word in this slot: no node aligns here and no tagged default
+            # boxes it, but the word already is the box the callee reads,
+            # so record it or `_emit_call` unboxes it back to the bare
+            # word (`g(*[False])` against a tagged `a` printed 0).
+            _preserve_tagged_arg_vals(gen, [(_at, _av)])
             out.append((_at, _av))
             continue
         # The kind-'v' spelling is only for a value that IS an integer: a
@@ -13355,12 +13524,32 @@ def _note_global_callable_store(gen, gname: str, value_text: str) -> None:
         # whole-program one is the only source. Without this the call fell to
         # the `int64_t` box and a `-> bool` method printed `1` for `True`.
         _rt = gen._bound_method_ret_types.get(value_text)
+    if _rt is None:
+        # A FACTORY RESULT stored into a module global (`g = mk_str("<")` on
+        # the bare-name global-store route): the call-result temp carries no
+        # entry in either value-keyed table, so both lookups above miss and
+        # the whole-program entry kept the type Phase 1.7 recorded for the
+        # global's PREVIOUS value (`g = lambda x: x > 1` -> `_Bool`), which
+        # then won at every later call through the name (`g(">")` printed
+        # `True` for the returned closure's `<>`). The hop that knows the
+        # answer already ran — `carry_callable_ret_from_call`, beside this
+        # call in `_note_global_store_types` — and it records by the global's
+        # NAME, so fall back to that. A miss there leaves any seeded entry
+        # untouched: `_reset_func` seeds these tables from
+        # `_global_callable_ret_types` only for names no local binds, which
+        # is exactly the `global`-declared route, where the seeded value IS
+        # the whole-program one and rewriting it is a no-op.
+        _rt = gen._callable_ret_types.get(gname)
+    if _rt is None:
+        _rt = gen._bound_method_ret_types.get(gname)
     if _rt:
         gen._global_callable_ret_types[gname] = _rt
     _drt = gen._container_callable_ret.get(value_text)
     if _drt is not None:
         gen._global_container_callable_ret[gname] = _drt
     _frn = gen._func_value_names.get(value_text)
+    if _frn is None:
+        _frn = gen._func_value_names.get(gname)
     if _frn is not None:
         gen._global_func_value_names[gname] = _frn
 
@@ -13670,8 +13859,40 @@ def _gen_print(gen, args: list, kwargs: list = None):
     # function-local `from ... import`: the self-hosted C compiler saw the local
     # alias as an undeclared function (implicit declaration, then a conflicting
     # prototype), and a module-level from-import would be a circular import.
+    # A spread argument expands through the shared call-arg lowering:
+    # a literal/tuple-slot spread is already one pair per element there
+    # (`print(*[1, 2])` printed the LIST `[1, 2]` when each source arg was
+    # lowered on its own), while an unknown-arity container stays one
+    # 'star' pair (printed as the list — the runtime-loop shape is a
+    # separate emission this static parts list cannot express).
+    # `part_nodes` stays index-aligned with `parts` for the static-type
+    # and node-shape checks below: the element node for a literal
+    # element, the spread node itself for a tuple-slot element.
+    _lcap_p = ggc.lower_call_arg_pairs(gen, args)
+    _pairs_p = _lcap_p[0]
+    _kinds_p = _lcap_p[1]
+    part_nodes = []
+    _pn_i = 0
+    for _a in args:
+        _els_p = None
+        if isinstance(_a, gimple_ctypes.UnaryOp) and _as_str(_a.op) == '*':
+            _els_p = getattr(_a.operand, 'elements', None)
+            if _els_p is not None and not isinstance(_a.operand, (gimple_ctypes.ListExpr, gimple_ctypes.TupleExpr)):
+                _els_p = None
+        if _els_p is not None:
+            for _el_p in _els_p:
+                part_nodes.append(_el_p)
+                _pn_i += 1
+        else:
+            part_nodes.append(_a)
+            _pn_i += 1
+            while _pn_i < len(_kinds_p) and _kinds_p[_pn_i] == 'elem':
+                part_nodes.append(_a)
+                _pn_i += 1
     parts = []
-    for a in args:
+    for _ppi in range(len(_pairs_p)):
+        _pa = _pairs_p[_ppi]
+        _anode = part_nodes[_ppi] if _ppi < len(part_nodes) else args[-1]
         # A struct-bound `except ... as e` exception INSTANCE: `print(e)` /
         # `str(e)` is the message, not the object's address. CPython's
         # BaseException.__str__ answers args[0], which the class's own
@@ -13679,12 +13900,12 @@ def _gen_print(gen, args: list, kwargs: list = None):
         # recorded in the runtime msg slot (see _lower_method_call). Printing
         # the `LimitError *` receiver fell into the generic `%s` path and
         # printed a pointer (flow/17).
-        if (isinstance(a, gimple_ctypes.IdentExpr)
-                and a.name in getattr(gen, '_exc_obj_names', ())):
+        if (isinstance(_anode, gimple_ctypes.IdentExpr)
+                and _anode.name in getattr(gen, '_exc_obj_names', ())):
             at, av = 'char *', gen._call_expr('char *', 'mojo_exc_msg_get', [])
         else:
-            at, av = gen.lower_expr(a)
-        parts.append(ggc._box_escaping_dict_slot_read(gen, a, at, av))
+            at, av = _pa[0], _pa[1]
+        parts.append(ggc._box_escaping_dict_slot_read(gen, _anode, at, av))
     # The STATIC type of each printed expression, for the dispatch below.
     # Needed because a boolean's C type is often a plain `int`: a BoolLiteral
     # lowers to int, and any/all/isinstance lower to `int` on purpose (they
@@ -13694,7 +13915,14 @@ def _gen_print(gen, args: list, kwargs: list = None):
     # `_quick_type` is best-effort by contract, so a node it cannot type
     # falls back to the lowered C type rather than failing the print.
     arg_static = []
-    for _a in args:
+    for _a in part_nodes:
+        # A spread node standing for tuple-slot elements: `_quick_type`
+        # answers the CONTAINER's type, which routed each element into
+        # the list-repr arm on an int temp (segfault). No static type —
+        # the lowered pair type below dispatch is per-element correct.
+        if isinstance(_a, gimple_ctypes.UnaryOp) and _as_str(_a.op) == '*':
+            arg_static.append('')
+            continue
         try:
             arg_static.append(gen._quick_type(_a))
         except Exception:
@@ -13761,10 +13989,10 @@ def _gen_print(gen, args: list, kwargs: list = None):
         # 0 (params/30). The known-bool answer is more specific than any
         # runtime guess, and it is the same `is_python_bool_expr` predicate the
         # emission loop below and the dict/list stores already consult.
-        if (_pi < len(args)
+        if (_pi < len(part_nodes)
                 and (gimple_ctypes.TypeLattice.is_int_word(atype)
                      or gimple_ctypes.TypeLattice.is_bool(atype))
-                and gimple_exprtypes.is_python_bool_expr(gen, args[_pi])):
+                and gimple_exprtypes.is_python_bool_expr(gen, part_nodes[_pi])):
             if gen._word_may_be_box(_as_str(aval)):
                 # A box-holding parameter (a bool default is one): the value
                 # arrives as a tag box, and the box's kind spells True/False.
@@ -13790,7 +14018,7 @@ def _gen_print(gen, args: list, kwargs: list = None):
             _owned_reprs.append(_rn)
             continue
         if gimple_ctypes.TypeLattice.is_int_word(atype):
-            _arg_node = args[_pi] if _pi < len(args) else None
+            _arg_node = part_nodes[_pi] if _pi < len(part_nodes) else None
             if gen._word_is_struct_union(_as_str(aval)):
                 # A STRUCT-UNION word (see `_struct_union_str`): a raw struct
                 # pointer or the shared None box. The dyn arm below would hand
@@ -13848,8 +14076,8 @@ def _gen_print(gen, args: list, kwargs: list = None):
             # same answer the `_boxed_vals` arm below gives a heterogeneous
             # list slot. Routed through `_own_repr` because the box's
             # `mojo_repr_boxed` result is a fresh buffer on every path.
-            if _pi < len(args) and (_is_may_hold_float_param(gen, args[_pi])
-                                    or _is_float_param_arith(gen, args[_pi])
+            if _pi < len(part_nodes) and (_is_may_hold_float_param(gen, part_nodes[_pi])
+                                    or _is_float_param_arith(gen, part_nodes[_pi])
                                     or gen._word_is_tagged(aval)):
                 _rv = _own_repr(gen, 'mojo_repr_boxed',
                                 gen._call_expr('char *', 'mojo_repr_boxed',
@@ -13862,9 +14090,9 @@ def _gen_print(gen, args: list, kwargs: list = None):
             # unknown kind: `print(bool(x))` must say True/False, and routing
             # it through the word discriminator printed the integer 1
             # (params/33). The bool arm of the emission loop below spells it.
-            if (_pi < len(args) and isinstance(args[_pi], gimple_ctypes.CallExpr)
+            if (_pi < len(part_nodes) and isinstance(part_nodes[_pi], gimple_ctypes.CallExpr)
                     and gimple_ctypes.TypeLattice.is_int_word(atype)
-                    and not gimple_exprtypes.is_python_bool_expr(gen, args[_pi])):
+                    and not gimple_exprtypes.is_python_bool_expr(gen, part_nodes[_pi])):
                 _stat_i = arg_static[_pi] if _pi < len(arg_static) else ''
                 _is_opt_ptr_niche = (isinstance(_stat_i, str)
                                      and _stat_i.startswith('Optional[')
@@ -13873,7 +14101,7 @@ def _gen_print(gen, args: list, kwargs: list = None):
                     # Fallback: `peek()` on a peekable iterator returns
                     # Optional[Pointer[...]] (a nullable pointer word) but the
                     # static type may be erased/unavailable here.
-                    _call_arg = args[_pi]
+                    _call_arg = part_nodes[_pi]
                     _cfunc = getattr(_call_arg, 'func', None)
                     if (isinstance(_cfunc, gimple_ctypes.MemberExpr)
                             and _as_str(getattr(_cfunc, 'member', '')) == 'peek'
@@ -13910,9 +14138,9 @@ def _gen_print(gen, args: list, kwargs: list = None):
                 _cstr_held.append((aval, _rv))
                 resolved_parts.append(('char *', _rv))
                 continue
-            if (_pi < len(args) and _is_may_hold_str_param(gen, args[_pi])) or gen._word_is_dyn(aval) \
-                    or (_pi < len(args) and isinstance(args[_pi], IdentExpr)
-                        and _as_str(args[_pi].name) in gen._dyn_word_locals):
+            if (_pi < len(part_nodes) and _is_may_hold_str_param(gen, part_nodes[_pi])) or gen._word_is_dyn(aval) \
+                    or (_pi < len(part_nodes) and isinstance(part_nodes[_pi], IdentExpr)
+                        and _as_str(part_nodes[_pi].name) in gen._dyn_word_locals):
                 _rv = gen._call_expr('char *', 'mojo_cstr_or_int_str',
                                      [('int64_t', aval)])
                 # CONVERT, do not print. This branch used to emit
@@ -14039,7 +14267,7 @@ def _gen_print(gen, args: list, kwargs: list = None):
     # that reads each value, separators included.
     _fresh_print_args = []
     for _fp_i in range(len(parts)):
-        if _fp_i >= len(args):
+        if _fp_i >= len(part_nodes):
             break
         _fpt = parts[_fp_i][0]
         _fpv = _as_str(parts[_fp_i][1])
@@ -14055,7 +14283,7 @@ def _gen_print(gen, args: list, kwargs: list = None):
                 _fp_skip = True
         if _fp_skip:
             continue
-        if not is_fresh_container_operand(gen, args[_fp_i], _fpv):
+        if not is_fresh_container_operand(gen, part_nodes[_fp_i], _fpv):
             continue
         _fp_dup = False
         for _dp_i in range(len(_fresh_print_args)):
@@ -14095,10 +14323,10 @@ def _gen_print(gen, args: list, kwargs: list = None):
         # predicate, which a dict store now uses too, so the two cannot
         # disagree about the same value (they did: `print(b)` said True while
         # `{'k': b}` printed `{'k': 1}`).
-        if not gimple_ctypes.TypeLattice.is_bool(_stat) and args and i < len(args):
-            if gimple_exprtypes.is_python_bool_expr(gen, args[i]):
+        if not gimple_ctypes.TypeLattice.is_bool(_stat) and part_nodes and i < len(part_nodes):
+            if gimple_exprtypes.is_python_bool_expr(gen, part_nodes[i]):
                 _stat = '_Bool'
-        if i < len(args) and gen._is_none_literal(args[i]):
+        if i < len(part_nodes) and gen._is_none_literal(part_nodes[i]):
             # A literal None lowers to the word 0, which the numeric arm
             # below prints as "0". Python's str(None) is "None" — and the
             # existing NULL-arm of mojo_print already says "None" for a
@@ -14223,8 +14451,8 @@ def _gen_print(gen, args: list, kwargs: list = None):
             _opt_ptr_niche_emit = False
             if isinstance(_stat, str) and _stat.startswith('Optional[') and 'Pointer[' in _stat:
                 _opt_ptr_niche_emit = True
-            if not _opt_ptr_niche_emit and args and i < len(args):
-                _earg = args[i]
+            if not _opt_ptr_niche_emit and part_nodes and i < len(part_nodes):
+                _earg = part_nodes[i]
                 if isinstance(_earg, gimple_ctypes.CallExpr):
                     _efunc = getattr(_earg, 'func', None)
                     if (isinstance(_efunc, gimple_ctypes.MemberExpr)

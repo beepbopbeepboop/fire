@@ -3618,6 +3618,434 @@ def main():
 main()
 """, "the static scan could not type at all")
 
+    # A tuple yield whose elements are a call RECEIVER param and a bare
+    # hole-only param (Lib/email/message.py's `_find_body` shape:
+    # `yield (preferencelist.index(subtype), part)` with recursive
+    # `yield from self._find_body(...)`). Neither sets the scalar value
+    # slot: the receiver's kind is not the call result's, and a hole-only
+    # param (no call site proved any kind) crosses in the tuple word slot.
+    # The self-recursive delegation contributes no second kind. Oracle:
+    # both twins run to completion (the guard stops the recursion before
+    # `index` can raise) and stdout must match CPython's exactly.
+    _find_body_src = """\
+class M:
+    def find(self, part, prefs):
+        if part == 'axx':
+            return
+        yield (prefs.index(part), part)
+        yield from self.find(part + 'x', prefs)
+    def get(self, prefs=('a', 'ax')):
+        best = None
+        bp = len(prefs)
+        for prio, part in self.find('a', prefs):
+            if prio < bp:
+                bp = prio
+                best = part
+        return best
+
+def main():
+    print(M().get())
+main()
+"""
+    test_generator_matches_cpython(
+        "generator_tuple_yield_hole_only_param_and_receiver", _find_body_src, _find_body_src)
+
+    # `.index()` on a generator's list parameter: the parameter crosses the
+    # stack-switch ABI as a word, and the method dispatch must route by its
+    # PROVEN container kind (recorded by the call-site scan), not guess the
+    # str arm — guessing read the list header as text (indexes 0/1 came
+    # back 2/7). The needle likewise takes the receiver's proven element
+    # domain. List site, tuple site, alias, and int-needle shapes all run
+    # to CPython's answers.
+    test_generator_matches_cpython("generator_index_on_list_param", """\
+def g(lst, x):
+    yield lst.index(x)
+
+def main():
+    for v in g(['a', 'b', 'c'], 'a'):
+        print(v)
+    for v in g(['a', 'b', 'c'], 'c'):
+        print(v)
+    for v in g(('a', 'b'), 'b'):
+        print(v)
+main()
+""", """\
+def g(lst, x):
+    yield lst.index(x)
+
+def main():
+    for v in g(['a', 'b', 'c'], 'a'):
+        print(v)
+    for v in g(['a', 'b', 'c'], 'c'):
+        print(v)
+    for v in g(('a', 'b'), 'b'):
+        print(v)
+main()
+""")
+
+    test_generator_matches_cpython("generator_index_int_needle", """\
+def g(lst, x):
+    yield lst.index(x)
+
+def main():
+    for v in g([10, 20, 30], 20):
+        print(v)
+main()
+""", """\
+def g(lst, x):
+    yield lst.index(x)
+
+def main():
+    for v in g([10, 20, 30], 20):
+        print(v)
+main()
+""")
+
+    test_generator_matches_cpython("generator_index_via_local_alias_and_literal", """\
+def g(lst, x):
+    l = lst
+    yield l.index(x)
+
+def h(x):
+    local = ['a', 'b', 'c']
+    yield local.index(x)
+
+def main():
+    for v in g(['a', 'b'], 'b'):
+        print(v)
+    for v in h('b'):
+        print(v)
+main()
+""", """\
+def g(lst, x):
+    l = lst
+    yield l.index(x)
+
+def h(x):
+    local = ['a', 'b', 'c']
+    yield local.index(x)
+
+def main():
+    for v in g(['a', 'b'], 'b'):
+        print(v)
+    for v in h('b'):
+        print(v)
+main()
+""")
+
+    test_generator_matches_cpython("generator_count_on_list_param", """\
+def g(lst, x):
+    yield lst.count(x)
+
+def main():
+    for v in g(['a', 'b', 'b'], 'b'):
+        print(v)
+main()
+""", """\
+def g(lst, x):
+    yield lst.count(x)
+
+def main():
+    for v in g(['a', 'b', 'b'], 'b'):
+        print(v)
+main()
+""")
+
+    # A container CAPTURED from the enclosing generator body into a nested
+    # def: the capture crosses as a word in the env struct, so the nested
+    # body's dispatch routes by the enclosing body's proven container kind
+    # (parameters and folded locals alike), not by the env field's word.
+    test_generator_matches_cpython("generator_nested_capture_index", """\
+def g(lst, x):
+    def h():
+        return lst.index(x)
+    yield h()
+
+def gl(x):
+    lst = ['a', 'b']
+    def h():
+        return lst.index(x)
+    yield h()
+
+def main():
+    for v in g(['a', 'b'], 'b'):
+        print(v)
+    for v in g(('a', 'b'), 'b'):
+        print(v)
+    for v in gl('b'):
+        print(v)
+main()
+""", """\
+def g(lst, x):
+    def h():
+        return lst.index(x)
+    yield h()
+
+def gl(x):
+    lst = ['a', 'b']
+    def h():
+        return lst.index(x)
+    yield h()
+
+def main():
+    for v in g(['a', 'b'], 'b'):
+        print(v)
+    for v in g(('a', 'b'), 'b'):
+        print(v)
+    for v in gl('b'):
+        print(v)
+main()
+""")
+
+    # A nested GENERATOR capturing a container from its enclosing scope:
+    # the captures thread into the nested frame with their proven kinds
+    # (container captures as `list`, str needle captures as `str`), so
+    # `.index`/`.count` dispatch on the typed receiver instead of the
+    # runtime getattr table (AttributeError before).
+    test_generator_matches_cpython("generator_nested_gen_capture_index", """\
+def g(lst, x):
+    def h():
+        yield lst.index(x)
+    yield from h()
+
+def gl(x):
+    lst = ['a', 'b']
+    def h():
+        yield lst.index(x)
+    yield from h()
+
+def main():
+    for v in g(['a', 'b'], 'b'):
+        print(v)
+    for v in g(('a', 'b'), 'b'):
+        print(v)
+    for v in gl('b'):
+        print(v)
+main()
+""", """\
+def g(lst, x):
+    def h():
+        yield lst.index(x)
+    yield from h()
+
+def gl(x):
+    lst = ['a', 'b']
+    def h():
+        yield lst.index(x)
+    yield from h()
+
+def main():
+    for v in g(['a', 'b'], 'b'):
+        print(v)
+    for v in g(('a', 'b'), 'b'):
+        print(v)
+    for v in gl('b'):
+        print(v)
+main()
+""")
+
+    test_generator_matches_cpython("generator_nested_gen_capture_plain_outer", """\
+def f(lst, x):
+    def h():
+        yield lst.index(x)
+    return h()
+
+def main():
+    for v in f(['a', 'b'], 'b'):
+        print(v)
+main()
+""", """\
+def f(lst, x):
+    def h():
+        yield lst.index(x)
+    return h()
+
+def main():
+    for v in f(['a', 'b'], 'b'):
+        print(v)
+main()
+""")
+
+    # A BARE container yield carries the container pointer word in a
+    # `MojoList *` slot (the dict kind's twin), never the element kind's
+    # scalar slot — the elem-kind answer printed the header bytes as text.
+    test_generator_matches_cpython("generator_bare_container_yield", """\
+def g(xs):
+    yield xs
+
+def h():
+    xs = [1, 2]
+    yield xs
+
+def main():
+    for v in g(['a', 'b']):
+        print(v)
+    for v in g(('a', 'b')):
+        print(v)
+    for v in h():
+        print(v)
+main()
+""", """\
+def g(xs):
+    yield xs
+
+def h():
+    xs = [1, 2]
+    yield xs
+
+def main():
+    for v in g(['a', 'b']):
+        print(v)
+    for v in g(('a', 'b')):
+        print(v)
+    for v in h():
+        print(v)
+main()
+""")
+
+    # An awaited async METHOD call may carry keyword arguments: the drive
+    # loop leaves the call in place for the ordinary lowering, which binds
+    # kwargs by name into the _start slots (kwonly params included). The
+    # kwarg-only call shapes the Lib/pdb.py set_trace_async path.
+    test_generator_matches_cpython("generator_await_method_kwarg_binds_by_name", """\
+import asyncio
+
+class A:
+    def __init__(self):
+        self.v = 1
+    async def m(self, frame=None, *, commands=None):
+        print(commands)
+        print(frame)
+
+async def go():
+    a = A()
+    await a.m('FR', commands='hi')
+    await a.m(commands='yo')
+    await a.m()
+
+def main():
+    asyncio.run(go())
+main()
+""", """\
+import asyncio
+
+class A:
+    def __init__(self):
+        self.v = 1
+    async def m(self, frame=None, *, commands=None):
+        print(commands)
+        print(frame)
+
+async def go():
+    a = A()
+    await a.m('FR', commands='hi')
+    await a.m(commands='yo')
+    await a.m()
+
+def main():
+    asyncio.run(go())
+main()
+""")
+
+    # The sync twin: a generator METHOD call with only a keyword argument
+    # binds it to its own slot, not the next free positional slot.
+    test_generator_matches_cpython("generator_method_kwarg_only_binds_by_name", """\
+class M:
+    def m(self, frame=None, *, commands=None):
+        yield commands
+
+def main():
+    m = M()
+    for v in m.m(commands='zz'):
+        print(v)
+main()
+""", """\
+class M:
+    def m(self, frame=None, *, commands=None):
+        yield commands
+
+def main():
+    m = M()
+    for v in m.m(commands='zz'):
+        print(v)
+main()
+""")
+
+    # A list yield beside a scalar yield takes the tagged word (boxed by
+    # kind, dispatched by the consumer), never a silent scalar slot.
+    test_generator_matches_cpython("generator_mixed_list_and_int_yields", """\
+def g(xs, flag):
+    if flag:
+        yield xs
+    else:
+        yield 1
+
+def main():
+    for v in g(['a'], True):
+        print(v)
+    for v in g(['a'], False):
+        print(v)
+main()
+""", """\
+def g(xs, flag):
+    if flag:
+        yield xs
+    else:
+        yield 1
+
+def main():
+    for v in g(['a'], True):
+        print(v)
+    for v in g(['a'], False):
+        print(v)
+main()
+""")
+
+
+    # The control that keeps the tuple-element admission narrow: a bare
+    # tuple element whose call sites PROVE disagreeing kinds (an int here,
+    # a str there) is still refused — the word slot would misread one arm.
+    test_generator_refused("generator_tuple_element_proven_disagreement_refused", """\
+def gen(x):
+    yield (0, x)
+
+def main():
+    for i, v in gen(1):
+        print(v)
+    for i, v in gen('s'):
+        print(v)
+main()
+""", "do not all pass the same statically-known type")
+
+    # The receiver half on its own: the conflicted param is only ever the
+    # receiver of the yielded call, so the slot takes the call result's
+    # kind and the generator compiles. (The yielded INDEX value itself is
+    # a separate emission defect — `.index()` inside a generator body
+    # reads 7 for 1, pre-existing and admission-independent; this pin's
+    # stdout never shows it. Measured 2026-12-13, named in the closure
+    # umbrella doc.)
+    test_generator_matches_cpython("generator_tuple_yield_receiver_param_only", """\
+def gen(lst, x):
+    yield (lst.index(x), x)
+
+def main():
+    out = []
+    for prio, v in gen(['a', 'b'], 'b'):
+        out.append(v)
+    print(out)
+main()
+""", """\
+def gen(lst, x):
+    yield (lst.index(x), x)
+
+def main():
+    out = []
+    for prio, v in gen(['a', 'b'], 'b'):
+        out.append(v)
+    print(out)
+main()
+""")
+
     # A parameter's ELEMENTS reach the yield through a for-loop target, not the
     # parameter itself. The two call sites disagree (a str list and an int
     # list). This was once a silent miscompile (the str printed as its heap
