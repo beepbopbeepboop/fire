@@ -6408,8 +6408,8 @@ def _check_bounds_callee_enabled(gen, node):
     whose body is one `debug_assert[assert_mode=_AssertMode[cpu_default]]`
     over `UInt(index(idx)) < UInt(size)`. Neither the generic instantiation
     nor the comptime-conditional mode is elaborated into an importing
-    instance TU (the `links_out` collection gap of
-    `bugs/CODEGEN_prelude_sort_is_not_resolved.md`), so every call site --
+    instance TU (the `links_out` collection gap of the prelude-sort-is-not-
+    resolved bug, fixed in 7deba0b00), so every call site --
     LinkedList `_get_node_ptr`, List/Span/Array/Deque indexing and insert,
     valid indices included -- bound to the weak stub that printed
     `check_bounds: unavailable in compiled mode` (stdout, no newline) and
