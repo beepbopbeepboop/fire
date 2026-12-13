@@ -3751,6 +3751,119 @@ def main():
 main()
 """)
 
+    # A container CAPTURED from the enclosing generator body into a nested
+    # def: the capture crosses as a word in the env struct, so the nested
+    # body's dispatch routes by the enclosing body's proven container kind
+    # (parameters and folded locals alike), not by the env field's word.
+    test_generator_matches_cpython("generator_nested_capture_index", """\
+def g(lst, x):
+    def h():
+        return lst.index(x)
+    yield h()
+
+def gl(x):
+    lst = ['a', 'b']
+    def h():
+        return lst.index(x)
+    yield h()
+
+def main():
+    for v in g(['a', 'b'], 'b'):
+        print(v)
+    for v in g(('a', 'b'), 'b'):
+        print(v)
+    for v in gl('b'):
+        print(v)
+main()
+""", """\
+def g(lst, x):
+    def h():
+        return lst.index(x)
+    yield h()
+
+def gl(x):
+    lst = ['a', 'b']
+    def h():
+        return lst.index(x)
+    yield h()
+
+def main():
+    for v in g(['a', 'b'], 'b'):
+        print(v)
+    for v in g(('a', 'b'), 'b'):
+        print(v)
+    for v in gl('b'):
+        print(v)
+main()
+""")
+
+    # A BARE container yield carries the container pointer word in a
+    # `MojoList *` slot (the dict kind's twin), never the element kind's
+    # scalar slot — the elem-kind answer printed the header bytes as text.
+    test_generator_matches_cpython("generator_bare_container_yield", """\
+def g(xs):
+    yield xs
+
+def h():
+    xs = [1, 2]
+    yield xs
+
+def main():
+    for v in g(['a', 'b']):
+        print(v)
+    for v in g(('a', 'b')):
+        print(v)
+    for v in h():
+        print(v)
+main()
+""", """\
+def g(xs):
+    yield xs
+
+def h():
+    xs = [1, 2]
+    yield xs
+
+def main():
+    for v in g(['a', 'b']):
+        print(v)
+    for v in g(('a', 'b')):
+        print(v)
+    for v in h():
+        print(v)
+main()
+""")
+
+    # A list yield beside a scalar yield takes the tagged word (boxed by
+    # kind, dispatched by the consumer), never a silent scalar slot.
+    test_generator_matches_cpython("generator_mixed_list_and_int_yields", """\
+def g(xs, flag):
+    if flag:
+        yield xs
+    else:
+        yield 1
+
+def main():
+    for v in g(['a'], True):
+        print(v)
+    for v in g(['a'], False):
+        print(v)
+main()
+""", """\
+def g(xs, flag):
+    if flag:
+        yield xs
+    else:
+        yield 1
+
+def main():
+    for v in g(['a'], True):
+        print(v)
+    for v in g(['a'], False):
+        print(v)
+main()
+""")
+
 
     # The control that keeps the tuple-element admission narrow: a bare
     # tuple element whose call sites PROVE disagreeing kinds (an int here,

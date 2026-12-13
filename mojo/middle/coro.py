@@ -87,9 +87,11 @@ SETRET_SHIM  = '__mojo_gen_set_return'
 # value the callee returned rather than its truncated integer.
 _ASYNC_SETRET_SHIM = {'i': SETRET_SHIM, 'b': SETRET_SHIM,
                       'd': '__mojo_gen_set_return_d', 'p': '__mojo_gen_set_return_p',
-                      'tuple': '__mojo_gen_set_return_p', 'dict': '__mojo_gen_set_return_p'}
+                      'tuple': '__mojo_gen_set_return_p', 'dict': '__mojo_gen_set_return_p',
+                      'list': '__mojo_gen_set_return_p'}
 _ASYNC_BITS_SHIM = {'b': '__mojo_bits_b', 'd': '__mojo_bits_d', 'p': '__mojo_bits_p',
-                    'tuple': '__mojo_bits_p', 'dict': '__mojo_bits_p'}
+                    'tuple': '__mojo_bits_p', 'dict': '__mojo_bits_p',
+                    'list': '__mojo_bits_p'}
 # The value-slot lattice. 'b' is NOT redundant with 'i': the slot's C type IS
 # the type the consumer's loop target / tuple slot / `next()` result is
 # declared with, and `print` dispatches on it (`emit_infra`'s `_Bool` branch
@@ -103,7 +105,7 @@ _ASYNC_BITS_SHIM = {'b': '__mojo_bits_b', 'd': '__mojo_bits_d', 'p': '__mojo_bit
 # the ABI needed a fifth channel -- it does not: see `_yield_shim`, a `_Bool`
 # is already a lossless int64_t 0/1 on the wire, exactly like 'i'.
 _KIND_CTYPE  = {'w': 'int64_t', 'i': 'int64_t', 'b': '_Bool', 'p': 'char *', 'd': 'double',
-                'tuple': 'MojoList *', 'dict': 'MojoDict *'}
+                'tuple': 'MojoList *', 'dict': 'MojoDict *', 'list': 'MojoList *'}
 
 
 def _yield_shim(kind: str) -> str:
@@ -1262,7 +1264,7 @@ def _yield_kind(expr, env: dict | None = None) -> str | None:
 
 
 _KIND_TO_SLOT_CTYPE = {'w': 'int64_t', 'i': 'int64_t', 'b': '_Bool', 'p': 'char *', 'd': 'double',
-                       'dict': 'MojoDict *', None: 'int64_t'}
+                       'dict': 'MojoDict *', 'list': 'MojoList *', None: 'int64_t'}
 
 
 def _tuple_slot_kind(expr, env: dict | None = None) -> str | None:
@@ -2248,6 +2250,15 @@ def _generator_value_kind(fn: N.FunctionDef,
             if _is_none_yield(n):
                 has_none = True
                 k = 'i'
+            elif isinstance(n.value, N.IdentExpr) \
+                    and isinstance((env or {}).get(n.value.name), tuple) \
+                    and (env or {}).get(n.value.name, ('',))[0] == 'list':
+                # A BARE list name yields the list itself, not its element:
+                # `_yield_kind`'s IdentExpr arm answers the ELEMENT kind
+                # (for `yield xs[i]` shapes), which typed a bare-list slot
+                # `char *` and printed the header bytes as text. The dict
+                # twin below owns the same shape for dicts.
+                k = 'list'
             else:
                 k = _yield_kind(n.value, env)
             kinds.add(k)
@@ -2340,7 +2351,7 @@ def _generator_value_kind(fn: N.FunctionDef,
     if has_none:
         _tag_kinds = _tag_kinds | {'n'}
     if (None not in kinds
-            and (_as_set(_tag_kinds) <= {'i', 'p', 'd', 'b', 'w', 'n'})
+            and (_as_set(_tag_kinds) <= {'i', 'p', 'd', 'b', 'w', 'n', 'list'})
             and ('w' in _tag_kinds or (len(_tag_kinds) >= 2 and _tag_kinds != {'i', 'b'}))
             and not any(isinstance(x, N.YieldFromExpr) and delegated is not None
                         and delegated(x.value, fn) in ('d', 'b')
@@ -2368,6 +2379,15 @@ def _generator_value_kind(fn: N.FunctionDef,
         return None, 'mixed dict / non-dict yields (v0)'
     if 'dict' in kinds:
         return 'dict', ''
+    # A bare list yield is its pointer word, typed `MojoList *` by the
+    # consumer — the dict twin above. One kind only, for the same reason:
+    # beside any other value the int64_t fall-through would print the
+    # list's address, and beside a str the elem-kind answer would print
+    # its header bytes as text (measured).
+    if 'list' in kinds and (kinds - {'list'}):
+        return None, 'mixed list / non-list yields (v0)'
+    if 'list' in kinds:
+        return 'list', ''
     # The int/string sibling of the two checks above. The value slot carries
     # ONE kind and `<base>_value`'s accessor is chosen from it, so a
     # generator that yields an int on one path and a string on another sends
@@ -10826,6 +10846,10 @@ def emit_c(meta_entry: dict) -> str:
     elif kind == 'dict':
         # The dict's pointer word, re-typed exactly as `vct` (`MojoDict *`).
         value_unbox = '(MojoDict *)__mojo_gen_value ((int64_t)__g)'
+    elif kind == 'list':
+        # A bare list yield: the pointer word re-typed `MojoList *`, the
+        # dict arm's twin above (and the tuple arm's, below).
+        value_unbox = '(MojoList *)__mojo_gen_value ((int64_t)__g)'
     elif kind == 'tuple':
         # DESIGN.html R3 exception, NOT routed through gen._coerce_to_type:
         # this whole function builds a raw C-source TEMPLATE STRING with no

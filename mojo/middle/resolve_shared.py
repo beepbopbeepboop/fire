@@ -2766,8 +2766,13 @@ def _infer_local_var_types_core(gen, func: gimple_ctypes.FunctionDef) -> dict[st
         _kinds: set = set()
         for _ik in _as_list(inferred[vname]):
             _iks = _as_str(_ik)
-            if ((gimple_ctypes.TypeLattice.is_set(_iks) or gimple_ctypes.TypeLattice.is_dict(_iks) or gimple_ctypes.TypeLattice.is_list(_iks))
+            if ((gimple_ctypes.TypeLattice.is_set(_iks) or gimple_ctypes.TypeLattice.is_dict(_iks) or gimple_ctypes.TypeLattice.is_list(_iks) or gimple_ctypes.TypeLattice.is_bytes(_iks))
                     or gimple_exprtypes._is_known_struct_ptr_ctype(_iks, _known_structs)):
+                # Bytes is a container kind here: `bpayload` bound to
+                # `payload.encode(...)` (MojoBytes *) beside `bpayload =
+                # payload` (MojoList * in the subclass compile) joined to
+                # MojoBytes * and refused the copy store as an incompatible
+                # container coercion (Lib/email/message.py get_payload).
                 _kinds.add(_iks)
         # A STRING beside a scalar is the same "no single C type" situation
         # as a container beside a scalar (stage 5c rule 2): the join prefers

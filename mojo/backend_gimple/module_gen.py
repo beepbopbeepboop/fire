@@ -16708,6 +16708,20 @@ def _gmp_collect_free_params(self, _free_params: dict, all_functions: list) -> N
                 if _pe_k in _pe_nested:
                     _pe_ne = _as_str(_pe_nested[_pe_k])
                 _pe_d[_as_str(_pe_k)] = (_as_str(_pe_body[_pe_k]), _pe_ne)
+        if getattr(_fp_s, '_mojo_coro_body', False):
+            # A LOCAL list literal of the body (`lst = ['a', 'b']` captured
+            # by a nested def) has no parameter record: its element type
+            # lives only in this body's own emission-time scan, which the
+            # lifted nested function cannot see. Fold the same scan's
+            # locals into the same table under the body's name, so the
+            # nested dispatch's `_env.<name>` receiver finds the proven
+            # element type where it looks for a parameter's.
+            _pe_d = self._param_elem_types.setdefault(_as_str(_fp_s.name), {})
+            _loc_elem = self._scan_container_elems(_fp_s.body)[0]
+            for _lk in _loc_elem:
+                _lks = _as_str(_lk)
+                if _lks not in _pe_d:
+                    _pe_d[_lks] = (_as_str(_loc_elem[_lk]), None)
         # The container-KIND half of the same evidence, folded into the same
         # table a function's own call sites feed: `emit_funcs.gen_func` seeds
         # `_actual_types` from `_param_container_types`, which is what lets a

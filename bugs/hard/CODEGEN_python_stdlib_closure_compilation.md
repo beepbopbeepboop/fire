@@ -2,6 +2,66 @@ SPLIT: CODEGEN_python_stdlib_closure_compilation-part1, the part 2 guarded `exce
 
 # CODEGEN: no Python stdlib module is compiled into a linked binary
 
+**Status 2026-12-13 (fourth entry): open — partial fix landed (nested
+captures route by proven container kind; bare container yields print
+correctly).** Round-5 loci, each bisected on minimal repros first:
+
+- **Nested-capture `.index()`** (`emit_methods._lower_method_call`): a
+  lifted nested def reads captures as `_env.<name>` words; dispatch now
+  resolves the enclosing coro body's proven container kind by name
+  containment (`_param_container_types` keyed by the outer body, whose
+  name prefixes the lifted name) and seeds the receiver temp's element
+  type from the outer body's `_param_elem_types`. Coro-body LOCALS
+  captured by nested defs had no record at all: module_gen's collect pass
+  now folds `_scan_container_elems` locals of every coro body into
+  `_param_elem_types[body]`, and `_lower_list_method`'s needle override
+  seeds from the same table for `_env`/identifier receivers. Parameter
+  captures, tuple captures, local-literal captures, and aliases all run
+  to CPython's answers now. Still refused: a nested GENERATOR capturing a
+  container (`AttributeError: index` at runtime — the cpp nested-generator
+  path's capture typing is a separate locus, named).
+- **Bare container yield** (`coro._generator_value_kind` + `_KIND_CTYPE`):
+  a bare list name yielded the ELEMENT kind (`char *` slot, header bytes
+  printed as text). It now takes a `list` kind — the `dict` kind's twin:
+  `MojoList *` slot, `(MojoList *)` unbox arm in the trampoline, mixed
+  list+scalar shapes take the tagged word. Param, local, and tuple
+  containers print correctly; mixed list/int/str yields run boxed.
+
+Verified: `test_codegen_mixed_kind_local.py` 12/12;
+`run_mixed_yield_kind_tests` subset 49/49 (new genuine oracles:
+nested-capture index, bare container yield, mixed list yields);
+**cold `compile_stdlib.py -j8`: PASSED 610, FAILED 0 (0 expected,
+0 unexpected)**, peak 2.9 GB. Suite `stdlib` attempted: queued 48 min
+inside suite admission without ever spawning, then killed; the direct
+cold run is the same script to completion.
+
+Measured and left refused/named:
+
+- **(3) `bpayload` declaration boxing — attempted, still unsound.**
+  Bytes is now a container kind in the pre-pass conflict set
+  (`resolve_shared._infer_local_var_types_core`), so a bytes+list name
+  conflicts in SOME passes — but the declaration-feeding pass
+  (`_inferred_var_types['Sub_get_payload']`) still answers `MojoBytes *`:
+  its scratch types `payload` from the declared `int64_t` field, so the
+  copy contributes no container kind there, while emission-time seeding
+  types `payload` `MojoList *` from container usage. The two passes
+  disagree on the copy's kind; the declaration follows the former.
+  Missing observation: the pre-pass would need payload's emit-time
+  container kind (from `_scan_container_elems`-style usage seeding of
+  the enclosing body), which is exactly the round-5 locals fold — but
+  that fold keys locals of CORO bodies only, and `get_payload` is an
+  ordinary method. Recorded; scan-only admission would box into the
+  `MojoBytes *` slot and dispatch `decode` on box bits.
+- **(4) `pdb` first gate, measured**: `cpp_core._cpx_call_expr`'s
+  unresolved-callee fallthrough for `Pdb(...)` in `set_trace_async`. NOT
+  reproduced by minimal shapes (2-base class, qualified super-`__init__`
+  calls, and the verbatim `Pdb` class + async caller all compile) — the
+  ctor registration is lost only in full-module context (some other
+  `Pdb` method/class-attr shape upstream drops `__init__` to
+  prototype-only). Locus named; upstream dropper not bisected.
+- (2b) `tokenlist`, `unittest.mock`, `asyncio.base_events`: unchanged
+  from the third entry.
+
 **Status 2026-12-13 (third entry): open — partial fix landed (`.index()`
 inside generator bodies reads correctly; container defaults pad with
 their real cells).** The round-3 `.index()` defect had a three-link

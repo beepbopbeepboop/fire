@@ -7104,12 +7104,35 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
     # (indexes 0/1 read back 2/7, measured). A one-hop local alias of the
     # parameter (`l = lst; l.index(x)`) resolves through the cached
     # bindings table to the same proof.
+    _recv_node = node.func.obj
+    _recv_is_env_member = (isinstance(_recv_node, gimple_ctypes.MemberExpr)
+                           and isinstance(_recv_node.obj, gimple_ctypes.IdentExpr)
+                           and _as_str(_recv_node.obj.name) == '_env')
     if gimple_ctypes.TypeLattice.is_int_word(ot) and not _get_float_timeout \
-            and isinstance(node.func.obj, gimple_ctypes.IdentExpr):
-        _pct_fn = (getattr(gen, '_param_container_types', None) or {}).get(
-            gen.current_func_name, {}) or {}
+            and (isinstance(_recv_node, gimple_ctypes.IdentExpr)
+                 or _recv_is_env_member):
+        # The proof table is keyed by the OWNING body. A lifted nested def
+        # inside a coro body (`__mgco_g_body_h`) reads its captures as
+        # `_env.<name>` members and its own `_pct` entry is empty; the
+        # enclosing body's entry (a name-prefix of the lifted name — the
+        # same derivation `closure_lifted_name` builds) carries the proof.
+        _pct_all = getattr(gen, '_param_container_types', None) or {}
+        _pct_src = gen.current_func_name
+        if _pct_src not in _pct_all:
+            _best_prefix = ''
+            for _pct_key in _pct_all:
+                _ks = _as_str(_pct_key)
+                if _ks and _ks in _as_str(gen.current_func_name) \
+                        and len(_ks) > len(_best_prefix):
+                    _best_prefix = _ks
+            if _best_prefix:
+                _pct_src = _best_prefix
+        _pct_fn = _pct_all.get(_pct_src, {}) or {}
         _pct_t = None
-        _recv_name = _as_str(node.func.obj.name)
+        if _recv_is_env_member:
+            _recv_name = _as_str(_recv_node.member)
+        else:
+            _recv_name = _as_str(_recv_node.name)
         _seen_names = set()
         while _recv_name and _recv_name not in _seen_names:
             _seen_names.add(_recv_name)
@@ -7121,6 +7144,8 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
             if _hit in ('MojoList *', 'MojoDict *', 'MojoSet *'):
                 _pct_t = _hit
                 break
+            if _recv_is_env_member:
+                break
             _rbinds = ginf._local_bindings(gen, _recv_name)
             if len(_rbinds) != 1 or not isinstance(_rbinds[0], gimple_ctypes.IdentExpr):
                 break
@@ -7131,9 +7156,22 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
             # Carry the parameter's proven ELEMENT type onto the coerced
             # temp: `_lower_list_method`'s needle-domain selection reads
             # `_elem_types[ov]`, and the temp is a fresh name the contract
-            # seeding never saw.
-            if _pct_t == 'MojoList *' and _recv_name in gen._elem_types:
-                gen._elem_types[ov] = gen._elem_types[_recv_name]
+            # seeding never saw. A capture's element type lives in the
+            # OUTER body's `_param_elem_types` entry, not this function's
+            # `_elem_types` seeding.
+            if _pct_t == 'MojoList *':
+                if _recv_name in gen._elem_types:
+                    gen._elem_types[ov] = gen._elem_types[_recv_name]
+                else:
+                    _pe_src = (getattr(gen, '_param_elem_types', None) or {}).get(
+                        _pct_src, {}) or {}
+                    for _pe_key in _pe_src:
+                        if _as_str(_pe_key) == _recv_name:
+                            _pe_v = _pe_src[_pe_key]
+                            _pe_e = _as_str(_pe_v[0]) if _pe_v else ''
+                            if _pe_e:
+                                gen._elem_types[ov] = _pe_e
+                            break
 
     # ── Opaque int → coerce to appropriate container type FIRST ──────────
     # Must happen before container-type checks so the casted type is seen below.
@@ -7193,6 +7231,48 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
         _res = gen._lower_dict_method(ov, method, node.args, node.kwargs)
         _free_fresh_read_receiver(gen, node, ov, method, is_dict=True)
         return _res
+    if (_recv_is_env_member or isinstance(_recv_node, gimple_ctypes.IdentExpr)) \
+            and gimple_ctypes.TypeLattice.is_list(ot) \
+            and ov not in gen._elem_types:
+        # A captured LOCAL list (its env field is already `MojoList *`, so
+        # the proven-kind routing above never ran): seed the receiver
+        # temp's element type from the enclosing body's folded locals, so
+        # the needle-domain selection in `_lower_list_method` can see it.
+        # The receiver arrives as a plain identifier (the `_env` rewrite
+        # happens at read lowering, not in the AST), so resolve one alias
+        # hop through the bindings table like the routing block does. The
+        # owning body is found by name containment: `current_func_name`
+        # carries a module qualifier the fold keys lack.
+        _pct_all2 = getattr(gen, '_param_elem_types', None) or {}
+        _src2 = gen.current_func_name
+        if _src2 not in _pct_all2:
+            _best2 = ''
+            for _pk2 in _pct_all2:
+                _ks2 = _as_str(_pk2)
+                if _ks2 and _ks2 in _as_str(gen.current_func_name) \
+                        and len(_ks2) > len(_best2):
+                    _best2 = _ks2
+            if _best2:
+                _src2 = _best2
+        _pe_fn = _pct_all2.get(_src2, {}) or {}
+        _mem2 = _as_str(_recv_node.member) if _recv_is_env_member \
+            else _as_str(_recv_node.name)
+        _seen2 = set()
+        while _mem2 and _mem2 not in _seen2 and _mem2 not in _pe_fn:
+            _seen2.add(_mem2)
+            if _recv_is_env_member:
+                break
+            _rb2 = ginf._local_bindings(gen, _mem2)
+            if len(_rb2) != 1 or not isinstance(_rb2[0], gimple_ctypes.IdentExpr):
+                break
+            _mem2 = _as_str(_rb2[0].name)
+        for _pe_key2 in _pe_fn:
+            if _as_str(_pe_key2) == _mem2:
+                _pe_v2 = _pe_fn[_pe_key2]
+                _pe_e2 = _as_str(_pe_v2[0]) if _pe_v2 else ''
+                if _pe_e2:
+                    gen._elem_types[ov] = _pe_e2
+                break
     if gimple_ctypes.TypeLattice.is_list(ot):
         _res = gen._lower_list_method(ov, method, node.args, node.kwargs,
                                       recv_global=_module_global_list_receiver(gen, node.func.obj))
