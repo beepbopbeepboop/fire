@@ -6,7 +6,7 @@ SPLIT: gate-native-dumpfull-part8, gate-native-dumpfull-part9 landed (keyed min/
 **Two states:** this doc exists = the job is red and this is the work. Delete it when the job is green.
 
 The self-hosted `mojoc` now builds, starts and writes valid text (`selfhost` and `mojoc` pass), but its `.ci` is not the
-reference's, so this job fails: see `bugs/xhard/GIR_selfhost_compiled_output_diverges.md` for the measured divergences, the
+reference's, so this job fails: see `bugs/hard/GIR_selfhost_compiled_output_diverges.md` for the measured divergences, the
 debugging method (`tools/selfhost_probe.py`, `lldb` with ASLR on) and the next step. This job was green on 2026-10-25, when the
 bootstrap chain last passed; the changes since that touch what the compiled compiler does are the presence bits (11-01), the IR
 (11-13..11-21), stage 5c tagged parameters (11-20..) and the solver (11-24).
@@ -16,7 +16,7 @@ Not disabled on purpose: the gate should keep saying it is red. Reproduce: `pyth
 ## Status 2026-12-09 — still red; one increment of the root cause landed
 
 The job is red for the reason the hard doc gives: `./mojoc --dump-full fire.py` does not finish under the memory
-ceiling, because the live set is unreclaimed temporaries (`bugs/xhard/GIR_selfhost_compiled_output_diverges.md`,
+ceiling, because the live set is unreclaimed temporaries (`bugs/hard/GIR_selfhost_compiled_output_diverges.md`,
 Status 2026-12-08b/c). This round landed the next increment of design (1): fresh call arguments that a local
 callee does not let escape are freed after the call (`test_call_arg_nonescaping_frees.py`). The job is not green
 and the doc stays. The full `native-dumpfull` run is the integrator's to measure.
@@ -38,7 +38,7 @@ with the three sibling free pins: 38 passed. The job itself is not measured here
 
 The next increment of the hard doc's design (1) is METHOD callees (`obj.m(s[1:4])`). Its implementation map, the
 override hazard (a subclass that stores the argument must block the free), and the tests are in
-`bugs/xhard/GIR_selfhost_compiled_output_diverges.md` Status 2026-12-09d. No code changed this round.
+`bugs/hard/GIR_selfhost_compiled_output_diverges.md` Status 2026-12-09d. No code changed this round.
 
 ## Status 2026-12-09e — design (1) open item (a): METHOD callees are freed (still red)
 
@@ -370,3 +370,25 @@ behaviour rather than fixing a red. Sibling pins (`test_print_frees_fresh_temp.p
 
 Still open from the design-(1) list (not part5): the keyed `sorted(x, key=f)` operand, `min` / `max` inputs, the bytes
 path's `mojo_bytes_from_cstr` intermediate, subscript-of-slice, the raise path (b), and cross-module methods (a).
+
+## Status 2026-12-13 — design (1) consumer classes: scalar conversions of a fresh string, and `len(<fresh bytes>)` (still red)
+
+`hash(s[1:4])`, `int(s[1:4])`, `float(s[1:4])` and `int(s[1:4], 16)` leaked their slice temp: the runtime
+helpers read the characters and answer a scalar, so the temp is dead behind the call. `_lc_hash`'s `char *`
+arm, the generic named-call tail (guarded on the emitted `mojo_make_int`/`mojo_make_float` symbol, so a
+shadowed builtin keeps its argument) and `int(x, base)` now free a fresh operand behind the parse.
+`len(s.encode())` leaked the MojoBytes temp: `str.encode` (`emit_methods.py`) and `bytes()` (`_lc_bytes_ctor`)
+now note their results fresh — every arm allocates a new MojoBytes — and `len`'s `_LEN_FNS` arm releases a
+fresh bytes operand (`mojo_bytes_free`). Named/pooled operands keep their owner (predicate declines);
+probed print/truthiness/`in`/named/return shapes free each temp at most once.
+
+Pin: `test_scalar_conv_frees_fresh_operand.py` (14 cases). RED before, GREEN after; sibling free pins 58
+passed under pytest plus the script-runner pins. `test_gimple.py` 486/10 on both this tree and a clean
+`b02161c90` baseline (identical 10 names, none added); `suite.py stdlib` exit 0 (`stdlib-syntax` passed,
+`stdlib-dylib` DISABLED upstream); `compile_stdlib.py` `FAILED: 0 (0 expected, 0 unexpected)` on both.
+NOT verified here, owed to the integrator: the self-host build, the `stdlib-dylib` skip count, and
+`native-dumpfull` itself. Detail in `bugs/hard/GIR_selfhost_compiled_output_diverges.md` Status 2026-12-13.
+
+Still open: the general bytes subscript receiver (`s.encode()[0]`), bytes concat operands (the `_as_bytes`
+intermediate), the `bytearray()` fresh credit, `analyze_returns_fresh` not crediting a callee that returns
+`encode()`/`bytes(...)`, subscript-of-slice remnants, the raise path (b), and cross-module methods (a).

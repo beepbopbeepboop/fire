@@ -538,60 +538,6 @@ class TestBridgeSimpset(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
-    def test_the_guard_facts_cover_the_chain_that_set_the_flag(self):
-        """A cont_K guard cites the carried values of every block that set
-        the flag it tests, not only its own block's registers.
-
-        `bigbody`'s guard chain (blocks 20/24/28/32/36) tests a flag an
-        earlier block's run set: block 20's `adds` leaves the nzcv block
-        24's cbz reads, over operands from merges 1 and 2.  Citing only
-        the guard block's own registers rewrote `hv_3` at `hguard_24` and
-        left `¬arm64_adds_flags (st.x20 + st.x21) (if …) …` -- a false
-        decidable residual `native_decide` reports as a spurious
-        counterexample, so the whole `bigbody` proof was refused at
-        `-M 8192` (peak record rc=1).  Each guard's `hv` set is therefore
-        cumulative along the chain: guard b<20+4k> cites `hv_1..hv_{k+2}`.
-        The split branch and the cont_K terminal also close their mem
-        reads with the `toNat_sub`-normalizing discharger (over the
-        opaque entry `sp`, plain `omega` treats each `toNat` as an atom
-        and cannot discharge the byte-range side conditions).
-        Generation only (seconds).
-        """
-        text = _read(self.proofs["bigbody"])
-        lines = text.split("\n")
-        expected = {20: [1, 2], 24: [1, 2, 3], 28: [1, 2, 3, 4],
-                    32: [1, 2, 3, 4, 5], 36: [1, 2, 3, 4, 5, 6]}
-        for bi, want in sorted(expected.items()):
-            with self.subTest(guard=bi):
-                start = next(i for i, l in enumerate(lines)
-                             if f"have hguard_{bi} :" in l)
-                block = lines[start:start + 8]
-                m = re.search(r"try simp only \[([^\]]*)\]",
-                              "\n".join(block))
-                self.assertIsNotNone(
-                    m, f"hguard_{bi} cites no hv facts")
-                got = [int(x) for x in
-                       re.findall(r"hv_(\d+)", m.group(1))]
-                self.assertEqual(
-                    got, want,
-                    f"hguard_{bi} cites hv_{got}; the flag it tests was "
-                    f"set along the guard chain, whose carried values are "
-                    f"hv_{want}")
-                body = "\n".join(block)
-                self.assertIn(
-                    "simp (disch := (try simp only [UInt64.toNat_sub, "
-                    "UInt64.toNat_ofNat]; omega)) only "
-                    "[mem_read_after_write_u64", body,
-                    f"hguard_{bi}'s split branch does not close its mem "
-                    "reads with the toNat-normalizing discharger")
-        term = [l for l in lines if "by_cases hc_s1" in l]
-        self.assertTrue(term, "bigbody emitted no cont_K terminal")
-        self.assertIn(
-            "only [mem_read_after_write_u64, mem_read_after_write_u64_ne, "
-            "mem_read_two_writes_same] <;> decide", term[0],
-            "the cont_K terminal's final case split does not close its "
-            "mem reads with the toNat-normalizing simp + decide")
-
     def test_skey_is_in_the_bridge_simpset(self):
         for name, p in sorted(self.proofs.items()):
             if not p:
@@ -1599,110 +1545,19 @@ class TestTheNestedMergeWalkTypechecks(unittest.TestCase):
         self.assertEqual(n, 0, f"the proof admits {n} `sorry`")
 
     def test_the_dead_guard_arm_closes_on_the_path_facts(self):
-        """The dead stack-floor guard's closer restates each carried `hv_k`
-        the guard's flag depends on as a bound lemma `hb_k`, unfolds the
-        flag to bitvector form and closes with `bv_decide` over those
-        bounds -- no case split on the `if`s (two facts here, four leaves;
-        the shape does not scale to `bigbody`'s six) and no bare
-        `native_decide` over the free entry state, which refuses it
-        (`Expected type must not contain free variables`): that refusal is
-        the failure the Lean check above would report.  A text pin, so the
-        regression shows without the Lean run."""
+        """The dead stack-floor guard's closer rewrites with the carried
+        `hv_k` its block reads, then splits the remaining `if`s, and has no
+        bare `native_decide` ahead of the split: that bare closer refuses the
+        free entry state (`Expected type must not contain free variables`),
+        which is the failure the Lean check above would report.  A text pin,
+        so the regression shows without the Lean run."""
         self.assertIsNone(self.err, f"the fixture did not generate: {self.err}")
         text = _read(self.proof)
         start = text.index("have hguard_8 : ¬")
         arm = text[start:text.index("exact absurd hc_8", start)]
-        self.assertIn("have hb_1 : (st).x20 ≤ 1 := by", arm)
-        self.assertIn("rw [hv_1]; split <;> simp", arm)
-        self.assertIn("have hb_2 : (st).x21 ≤ 1 := by", arm)
-        self.assertIn("rw [hv_2]; split <;> simp", arm)
-        self.assertIn("try simp only [arm64_adds_flags, arm64_subs_flags, "
-                      "arm64_matches_condition]; bv_decide", arm)
-        self.assertNotIn("(repeat' split)", arm)
+        self.assertIn("try simp only [hv_1, hv_2]", arm)
+        self.assertIn("(repeat' split) <;>", arm)
         self.assertNotIn("all_goals native_decide", arm)
-
-
-class TestMultiFactDeadGuardBounds(unittest.TestCase):
-    """`bigbody`'s multi-fact dead guards carry per-fact bound lemmas.
-
-    Text only -- no Lean in this class: `bigbody`'s own typecheck is the
-    heavyweight `TestBridgeTypechecks` run, and what this pins is the
-    emitted shape that run depends on.  Guard 36's flag is computed from
-    the running sum spilled and reloaded through blocks 20/24/28/32, so
-    its arm must carry a bound for EVERY carried fact on the path
-    (`hb_1..hb_6`), each before the closer, and -- with six facts -- no
-    `(repeat' split)` closer: that is 2^6 leaves whose proof terms the
-    kernel rejects.  The `facts=()` dead FALL arms (the DFS/terminal
-    walk's `_emit_dead_arm` callers) are untouched by the bounds shape:
-    `condassign`'s guard arm still closes with the bare
-    `all_goals native_decide` and carries no `hb_` at all.
-    """
-
-    @classmethod
-    def setUpClass(cls):
-        cls.tmp = tempfile.mkdtemp(prefix="bridge-multifact-")
-        cls.texts = {}
-        for name in ("bigbody", "condassign"):
-            p, err = _generate(cls.tmp, PROGRAMS[name], name)
-            if err is not None:
-                raise AssertionError(f"{name} did not generate: {err}")
-            cls.texts[name] = _read(p)
-
-    @classmethod
-    def tearDownClass(cls):
-        if hasattr(cls, "tmp"):
-            shutil.rmtree(cls.tmp, ignore_errors=True)
-
-    def _guard_arm(self, text, bi):
-        start = text.index(f"have hguard_{bi} : ¬")
-        return text[start:text.index(f"exact absurd hc_{bi}", start)]
-
-    def test_guard_36_carries_a_bound_per_path_fact_before_the_closer(self):
-        arm = self._guard_arm(self.texts["bigbody"], 36)
-        closer = arm.index("all_goals first | done | native_decide")
-        for k, reg in ((1, 20), (2, 21), (3, 22), (4, 23), (5, 24), (6, 25)):
-            bound = f"have hb_{k} : (st).x{reg} ≤ 1 := by"
-            self.assertIn(bound, arm)
-            self.assertLess(arm.index(bound), closer,
-                            f"hb_{k} is not emitted before the closer")
-        self.assertIn("bv_decide", arm[closer:])
-
-    def test_multi_fact_guards_do_not_split(self):
-        text = self.texts["bigbody"]
-        for bi in (24, 28, 32, 36):
-            arm = self._guard_arm(text, bi)
-            self.assertNotIn("(repeat' split)", arm,
-                             f"guard {bi} still splits on its facts")
-
-    def test_the_terminal_peels_memory_before_the_sp_fold(self):
-        """`bigbody`'s terminal first simp carries no `u64_sub_add` fold:
-        the fold rewrites each guard block boundary's `sp` arithmetic into
-        a different syntactic address form, so the ret epilogue's reads no
-        longer match the guard blocks' writes and the memory peel cannot
-        fire (64 unsolved `mem_read_u64` goals).  The peel -- with the
-        guard arms' `first | decide | omega` discharger, since `decide`
-        alone cannot prove the `(sp-16)+8` wrap -- runs on the
-        block-written forms first, and the value simp set is applied only
-        after it.  A text pin; the Lean verdict is the full-file check."""
-        text = self.texts["bigbody"]
-        term = text[text.index("-- terminal value flow"):]
-        term = term[:term.index("by_cases hc_s1")]
-        first = term[term.index("simp +decide only"):]
-        first = first[:first.index("\n")]
-        self.assertNotIn("u64_sub_add", first)
-        self.assertNotIn("u64_sub_sub", first)
-        peel = term.index("all_goals try simp (disch := first | decide | omega)")
-        self.assertLess(term.index("simp +decide only"), peel)
-        vsp = term.index("try simp only [", peel)
-        self.assertIn("u64_sub_add", term[vsp:term.index("\n", vsp)])
-
-    def test_the_facts_empty_fall_arm_is_unchanged(self):
-        text = self.texts["condassign"]
-        start = text.index("have hguard_0 :")
-        arm = text[start:text.index("exact absurd hguard_0 hc_0", start)]
-        self.assertIn("try simp (disch := first | decide | omega)", arm)
-        self.assertIn("\n      all_goals native_decide\n", arm)
-        self.assertNotIn("hb_", arm)
 
 
 # One program per side of `_eval_eq_conds_tactic`'s split.  `constcond` is a

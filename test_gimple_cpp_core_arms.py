@@ -75,9 +75,8 @@ PARENTS = [
         '_cps_multi_assign_stmt', '_cps_import_stmt',
         '_cps_comptime_var_stmt', '_cps_global_stmt',
     ]),
-    ('_cpp_with_stmt', 'list[Instr]', 254, [
-        '_cpw_async_with', '_cpw_sync_with_dispatch',
-        '_cpw_await_in_guard_refusal',
+    ('_cpp_with_stmt', 'list[Instr]', 256, [
+        '_cpw_async_with',
     ]),
     ('_cpp_yield_from', 'list[Instr]', 595, [
         '_cpy_handle_local', '_cpy_unsupported_shape',

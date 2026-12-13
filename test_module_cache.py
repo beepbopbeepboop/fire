@@ -58,7 +58,7 @@ def check(name, cond, detail=""):
 # clock, which is the second half of the same lesson: the 20 s budget was
 # reached by a child that executes in milliseconds because a LOADED machine had
 # not scheduled it, and no wall number survives that (2026-12-09,
-# `GATE_run_wall_budget_still_load_reachable (deleted)`). A run goes through
+# `bugs/hard/GATE_run_wall_budget_still_load_reachable.md`). A run goes through
 # `run_captured`; the compiles stay on the wall budgets, which is what those
 # numbers were always about.
 _TIMED_OUT_PREFIX = '<<timed out'
@@ -2578,7 +2578,7 @@ def f(a, b):
 
 
 def test_every_run_is_cpu_bounded():
-    """Regression pin for GATE_run_wall_budget_still_load_reachable (deleted).
+    """Regression pin for bugs/hard/GATE_run_wall_budget_still_load_reachable.md.
 
     No child RUN in this file may be bounded by a wall `timeout=` keyword: the
     2026-12-09 gate measured a program that executes in 0.15 s reaching a 120 s
