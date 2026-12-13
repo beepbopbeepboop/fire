@@ -66,12 +66,11 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 | `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part2.md` | **unclaimed** | record the `bigbody_proof` peak with its text fingerprint (part 2-part2 of 3, measurement) |
 | `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part2-part1.md` | **unclaimed** | record the `bigbody_proof` peak with its text fingerprint (replan of part 2-part2-part2) |
 
-### `formal/build` — 6 documents, 3 claimed
+### `formal/build` — 5 documents, 2 claimed
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
 | `bugs/hard/FORMAL_elf_runtime_not_built-part4-part1.md` | `a20bd-formal-elf-runtime-not [opencode-a20]` | FORMAL ELF: a word-shaped runtime call builds and binds as an ELF image (Linux host) |
-| `bugs/hard/FORMAL_elf_runtime_not_built-part4-part1-part2.md` | `a20bb-formal-elf-runtime-not [opencode-a20]` | FORMAL ELF: the runtime-library selection for an ELF ask is pinned (host-independent) |
 | `bugs/mid/FORMAL_elf_runtime_not_built-part4-part2-part2-part2.md` | `a20ao3-formal-elf-runtime-no [opencode-a20]` | FORMAL ELF: a computed value returned through an ordinary formal function from a word-shaped helper exits with the interpreter's value (Linux runner) |
 | `bugs/hard/FORMAL_elf_runtime_not_built.md` | **unclaimed** | no ELF build of `runtime/`, so every `mojo_*` word-shaped call is unprovided on ELF |
 | `bugs/hard/FORMAL_elf_runtime_not_built-part4.md` | **unclaimed** | FORMAL ELF: a word-shaped runtime call builds, binds and runs as an ELF image |
@@ -119,10 +118,11 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 | `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling: re-measure wide_expr and enter it in PROOF_MEMORY_MB if it fits |
 | `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part3.md` | **unclaimed** | FORMAL x86 endtoend memory ceiling: reconcile the formal-x86-endtoend expect= count after wide_expr enters PROOF_MEMORY_MB |
 
-### `unclassified` — 6 documents, 2 claimed
+### `unclassified` — 7 documents, 3 claimed
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
+| `bugs/FORMAL_lambda_capture_refusal_shadowed_by_print_kind.md` | `a20s-formal-lambda-capture-re`, `a20s-formal-lambda-capture-re [opencode-a20]` | Lambda-capture refusals are shadowed: two cases build wrong, two refuse about print() |
 | `bugs/FORMAL_x86_endtoend_cost_baseline_pins_one_low.md` | `a20s2-formal-x86-endtoend-cos`, `a20s2-formal-x86-endtoend-cos [opencode-a20]` | FORMAL x86 endtoend cost baseline: both `chars` pins are one low, so the baseline test is red on a clean tree |
 | `bugs/mid/FORMAL_elf_runtime_not_built-part4-part1-part3-part3.md` | `a20ao2-formal-elf-runtime-no`, `a20ao2-formal-elf-runtime-no [opencode-a20]` | FORMAL ELF: the real runtime builds, binds and is named in DT_NEEDED on a Linux host (Linux runner) |
 | `bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3-part2-part2.md` | **unclaimed** | verify `bigbody_proof` registration boundary logic |
