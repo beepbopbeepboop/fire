@@ -802,6 +802,19 @@ def _tsolve_where(gen) -> str:
     return os.path.abspath(where)
 
 
+def _solver_struct_hint(gen, struct_name: str = '') -> str:
+    """The class a method computation is working for: the caller's `struct_name`
+    first, else the `_tsolve_param_struct` a signature pass set, else
+    `_current_struct_name` while a method body is emitted; '' when none is known."""
+    if struct_name:
+        return _as_str(struct_name)
+    if getattr(gen, '_tsolve_param_struct', ''):
+        return _as_str(gen._tsolve_param_struct)
+    if getattr(gen, '_current_struct_name', ''):
+        return _as_str(gen._current_struct_name)
+    return ''
+
+
 def _solver_param_key(gen, path: str, node, struct_name: str = '') -> str:
     """The solver's key for `node` in module `path`: `Cls.m` for a method being compiled
     (`_current_struct_name`), else the bare name of a free function; '' when the closure does
@@ -809,18 +822,39 @@ def _solver_param_key(gen, path: str, node, struct_name: str = '') -> str:
     set answers by its own key."""
     sol = gen._tsolve
     name = _as_str(node.name)
-    sname = ''
-    if struct_name:
-        sname = _as_str(struct_name)
-    elif getattr(gen, '_tsolve_param_struct', ''):
-        sname = _as_str(gen._tsolve_param_struct)
-    elif getattr(gen, '_current_struct_name', ''):
-        sname = _as_str(gen._current_struct_name)
+    sname = _solver_struct_hint(gen, struct_name)
     if sname and sol.knows(path, sname + '.' + name):
         return sname + '.' + name
     if sol.knows(path, name):
         return name
     return ''
+
+
+def _solver_param_lookup(gen, apath: str, node, struct_name: str = '') -> tuple:
+    """`(path, key)` of `node`'s solver summary: `apath` when the closure defines it
+    there (the definer's own compile), else — an IMPORTER resolving another module's
+    method, whose `_current_filename` is its own — the unique path defining
+    `Cls.m` (then the bare name), via `Solution.path_of`. `('', '')` when neither
+    file answers. The importer-miss is S4's cross-module gap (the free-function
+    twin names the definer's file in `_home_signature_ctypes`; a method's several
+    signature passes have no such snapshot, so the unique-name route is the one
+    place they can all share): a name defined in two files answers nothing from
+    either route, and the caller's parameter name/index match below still has to
+    agree before anything is adopted."""
+    sol = gen._tsolve
+    key = _solver_param_key(gen, apath, node, struct_name)
+    if key:
+        return (apath, key)
+    name = _as_str(node.name)
+    sname = _solver_struct_hint(gen, struct_name)
+    if sname:
+        _p2 = _as_str(sol.path_of(sname + '.' + name))
+        if _p2:
+            return (_p2, sname + '.' + name)
+    _p3 = _as_str(sol.path_of(name))
+    if _p3:
+        return (_p3, name)
+    return ('', '')
 
 
 def _solver_param_adoption(gen, pname: str, node, measured: str, struct_name: str = '') -> str:
@@ -835,7 +869,9 @@ def _solver_param_adoption(gen, pname: str, node, measured: str, struct_name: st
     The parameter must sit at the same index under the same name in the solver's summary and in
     `node`, or the solver is not talking about this function and `measured` stands.
     `struct_name` is the class of a method when the caller knows it (`_signature_ctypes`'
-    `self_struct`); otherwise `_current_struct_name` stands in. One ledger
+    `self_struct`); otherwise `_current_struct_name` stands in. A method with no
+    snapshot naming its definer's file (every importer-side signature pass) falls
+    back to the unique defining path (`_solver_param_lookup`). One ledger
     line per parameter (`adopted <key>#<i> solver=<ctype>`)."""
     if not _tsolve_params_enabled():
         return measured
@@ -845,7 +881,9 @@ def _solver_param_adoption(gen, pname: str, node, measured: str, struct_name: st
     apath = _tsolve_where(gen)
     if not apath:
         return measured
-    key = _solver_param_key(gen, apath, node, struct_name)
+    _lkp = _solver_param_lookup(gen, apath, node, struct_name)
+    apath = _as_str(_lkp[0])
+    key = _as_str(_lkp[1])
     if not key:
         return measured
     names = sol.param_names(apath, key)

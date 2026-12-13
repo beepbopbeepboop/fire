@@ -1159,3 +1159,66 @@ S4-S6 unchanged.
   decision 4 are unchanged.
 - **Next step.** Write a two-module test (a class defined in `a.py`, its methods/fields used from `main.py`) with all three flags on and
   compare prototypes/layouts against CPython via `link mode`; then the owner's `bootstrap-verify` with the flags on; then flip.
+
+### 2026-12-13 (S4/S5/S6 cross-module: the importer side of a METHOD wired and measured; branch `work/a20n44-gir-type-solver`)
+- **What the probe found (the 2026-12-12 items (2)/(3), measured, not assumed).** A two-module
+  program (`a.Node` with `link`/`find_in`/`sum_chain`/`sum_two`/`chain_total`, `main.py` importing
+  `a`, compiled `do_imports=True` with all three flags on) showed: S5's field adopted
+  (`struct Node * next`), S6's locals adopted in BOTH the definer's methods and the importer's
+  free function, S4's free-function parameter adopted — but NO method parameter adopted in the
+  emitted definition or prototype, although the ledger read `adopted Node.sum_two#1 solver=Node *
+  measured=int64_t`. Two distinct causes, both instrumented (wrapper traces on
+  `_solver_param_adoption`/`_gen_struct_method`/`param_boxed_names`):
+  1. **Definer:** `_param_box_names` was EMPTY for these methods (not the deliberate stage-5c box),
+     and the Pass 2b-bis table (`_mangled_signature_ctypes`) DID hold the adopted `Node *`. The
+     table `_gen_struct_method`'s hardcoded-params arm reads, `func_param_types[Cls_m]`, was
+     written by the registration loop in `module_gen` (the `_mipt`/`_param_ctype` loop after
+     `_gmp_refresh_signature_ctypes`) calling `_param_ctype` with NO struct context, so
+     `_solver_param_key` missed `Cls.m` and recorded `int64_t` — which then won in the definition.
+  2. **Importer:** every importer-side signature pass answered at its own file (`_current_filename`
+     is the root's in the root gen; temp gens carry the definer's, which is why cause 1 was the
+     definer-side half), where `Node.sum_two` is not defined. The free-function twin names the
+     definer's file (`_home_signature_ctypes`/`_tsolve_param_path`); methods had no snapshot, so
+     their passes could not name it.
+- **What landed (all behind the existing flags, default OFF unchanged).**
+  - `mojo/backend_gimple/module_gen.py`, that registration loop: the `_param_ctype` arm now sets
+    `_tsolve_param_struct` (try/finally, mirroring `_infer_method_locals`), and the usage-inferred
+    `_mipt` arm now passes through `funcs_shared._solver_param_adoption` — the same decision
+    `_signature_ctypes`' `_msig_ct` arm makes. `tools/suite.py`: the `tsolve` job's cache-key
+    `extra` gains `module_gen.py`/`funcs_shared.py`, so a backend-only change re-runs it.
+  - `mojo/middle/funcs_shared.py`: `_solver_struct_hint` (extracted from `_solver_param_key`) and
+    `_solver_param_lookup`, which falls back to the unique defining path when the caller's file
+    does not define the key; the adoption's existing parameter name/index/arity match still has
+    to agree, so a same-named other function cannot be adopted by accident.
+  - `mojo/tsolve/__init__.py`: `Solution.path_of(name)` — the unique path defining `Cls.m` or a
+    bare name, `''` when zero or several files define it (index built once in `__init__`).
+- **Tests (`test_tsolve.py::AdoptCrossModule`, 5 rows).** `path_of` on a real two-file solve
+  (definer answers, unknown answers `''`, a second file defining the same `Node.sum_two` makes
+  it `''`); the decision from an importer-side fake (adopts by unique path incl. the bare-name
+  route, flag-off and ambiguous keep `int64_t`); generated C with all flags on vs off (method
+  parameters adopted in BOTH definition and prototype for `sum_two`/`link`, `struct Node * next`,
+  `Node * cur` locals in definer and importer); and the flagged program compiled with
+  `gcc -fgimple` + `runtime/fire_runtime.c` printing exactly what CPython prints. Before the fix
+  the C rows read `int64_t start`/`int64_t other` in definition and prototype while the ledger
+  claimed adoption.
+- **Checked.** `AdoptCrossModule` 5/5, `AdoptParameters` + `AdoptFieldsAndLocals` green;
+  flags-off generated C for the probe program is **byte-identical** to the pre-change tree
+  (baseline worktree at the branch base, paths normalized). Corpus report
+  (`tools/tsolve_report.py --corpus tools/pydiff_corpus`, flags off): **CONFLICT 0**, exit 0.
+  `python3 tools/suite.py stdlib` under `MEMLIMIT_GB=8`: `stdlib-syntax` PASS (`stdlib-dylib`
+  remains DISABLED on its own doc). Full `test_tsolve.py`: 210/214 — the 4 failures are the
+  pre-existing `fire.py build` e2e rows (`MethodAdoption`, `ErasedAdoption`,
+  `ErasedMethodAdoption`, `ErasedGetitemAdoption`), whose binaries abort at dyld load
+  (`_typing_Literal` not found) because the stdlib dylib is red on master (that job is disabled
+  on its doc); reproduced identically at the unchanged branch base for
+  `ErasedMethodAdoption`, so not this change — the new cross-module run row deliberately uses
+  the dylib-free gcc+runtime path instead.
+- **Still open (unchanged in kind).** (1) Flipping the three defaults still waits on the owner's
+  `bootstrap-verify` with the flags on and the self-host closure `--params|--fields|--locals`
+  reports (no artifact here). (2) The 7 S4 METHOD-parameter rows that `_param_box_names`
+  deliberately boxes still need the nullable bit on `STy`. (3) S6's 4 CONFLICT locals rows (loop
+  variables over an erased container) are still untyped. (4) The S3 `_gmp_infer_return_types`
+  deletion decision (A vs B) is still open. Cross-module `fire.py build` (link mode through the
+  dylib) end-to-end for the flagged program is blocked by the same red dylib and should be
+  re-run once it is green; the generated-C + gcc rows above cover definition/prototype/layout
+  agreement and stdout in the meantime. This doc is NOT deleted: S6 has not landed by default.

@@ -23709,9 +23709,34 @@ def gen_module_impl(self, stmts: list):
                                         getattr(self, '_xf_own_ctor_params', None))
                                     if _mipt_ev:
                                         _mipt = _mipt_ev
-                            param_ctypes.append(
-                                _mipt if _mipt is not None
-                                else self._param_ctype(pname, ptype, m))
+                            if _mipt is not None:
+                                # S4 (FIRE_TSOLVE_PARAMS=1): the usage-inferred
+                                # answer bypasses `_param_ctype`, so ask the
+                                # solver here too — the same decision
+                                # `_signature_ctypes`' `_msig_ct` arm makes.
+                                # Only a boxed word is refined, and only for an
+                                # unannotated parameter (the `_mipt` reads above
+                                # are already under that guard).
+                                param_ctypes.append(
+                                    funcs_shared._solver_param_adoption(
+                                        self, pname, m, _as_str(_mipt), _as_str(s.name)))
+                            else:
+                                # S4: name the class for `_param_ctype`'s solver
+                                # adoption (the solver keys a method `Cls.m`;
+                                # `_current_struct_name` is unset in this
+                                # registration loop). Without it this table —
+                                # the one `_gen_struct_method`'s hardcoded-params
+                                # arm reads — held the struct-less `int64_t`
+                                # while the Pass 2b-bis table held the solver's
+                                # pointer, so the definition never adopted
+                                # (measured on a two-module Node probe: the
+                                # ledger read `adopted Node.sum_two#1` and the
+                                # emitted definition stayed `int64_t start`).
+                                self._tsolve_param_struct = _as_str(s.name)
+                                try:
+                                    param_ctypes.append(self._param_ctype(pname, ptype, m))
+                                finally:
+                                    self._tsolve_param_struct = ''
                     self.func_param_types[method_full_name] = param_ctypes
                 # Struct-METHOD parameter defaults, keyed by the same bare
                 # mangled name func_param_types just used — the coroutine-
