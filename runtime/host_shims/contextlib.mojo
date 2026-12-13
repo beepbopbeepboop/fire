@@ -79,13 +79,24 @@ WHAT IS DELIBERATELY NOT HERE — AND WHY EACH OMISSION IS HONEST
   `callback` are likewise documented "cannot suppress exceptions").
   Omitting the names makes a program that uses them refuse at compile time
   rather than run with a silently wrong unwind.
-* `contextmanager` / `ContextDecorator` /
-  `AbstractContextManager` / `aclosing` / `redirect_stdout` /
-  `redirect_stderr` / `chdir` — the sync twin's decorator shape and
-  stream/filesystem redirection are separate compiler shapes (the
-  `@contextlib.contextmanager` spelling is already special-cased by name in
-  the coroutine eligibility pass and does not consult this module). Adding
-  inert versions here would shadow those working spellings with stubs.
+* `ContextDecorator` + `contextmanager` (with `_GeneratorContextManager`):
+  the synchronous twins of the async pair above, same documented
+  simplifications (no `@wraps`; subset `__exit__` without the
+  `__traceback__`/`__cause__`/`__context__` branches). A sync CM used
+  inside an async body drives through the runtime's dyn-cm dispatch
+  (`mojo_dyn_cm_enter`/`exit_*`), which reaches these classes by tag.
+  KNOWN DIVERGENCE (contextlib inner part16): throwing into the sync
+  generator on the `__exit__` exception path (`self.gen.throw(value)`)
+  does not land in the generator body on the compiled path — the
+  generator's `except`/`finally` around the yield never run and the
+  trailing RuntimeError fires instead of suppression. Normal-path
+  enter/exit are exact.
+* `AbstractContextManager` / `aclosing` / `redirect_stdout` /
+  `redirect_stderr` / `chdir` — stream/filesystem redirection shapes are
+  separate compiler shapes (the `@contextlib.contextmanager` spelling is
+  already special-cased by name in the coroutine eligibility pass and
+  does not consult this module). Adding inert versions here would shadow
+  those working spellings with stubs.
 * `_BaseExitStack`, `_create_*_cb_wrapper`, `_push_exit_callback`,
   `_lookup_special`, `_sentinel` — CPython's internal structure. The
   semantics above do not need them; the two stacks are written flat here
@@ -337,4 +348,75 @@ def asynccontextmanager(func):
     function is `setup; <variable> = <value>; body; cleanup`."""
     def helper(*args, **kwds):
         return _AsyncGeneratorContextManager(func, args, kwds)
+    return helper
+
+
+class ContextDecorator:
+    """A base class or mixin that enables context managers to work as
+    decorators (no `@wraps` on `inner`, see module docstring)."""
+
+    def _recreate_cm(self):
+        return self
+
+    def __call__(self, func):
+        def inner(*args, **kwds):
+            with self._recreate_cm():
+                return func(*args, **kwds)
+        return inner
+
+
+class _GeneratorContextManager(_GeneratorContextManagerBase, ContextDecorator):
+    """Helper for @contextmanager decorator (subset `__exit__`, mirroring
+    `_AsyncGeneratorContextManager`'s documented omissions)."""
+
+    def __enter__(self):
+        # do not keep args and kwds alive unnecessarily
+        del self.args, self.kwds, self.func
+        try:
+            return next(self.gen)
+        except StopIteration:
+            raise RuntimeError("generator didn't yield") from None
+
+    def __exit__(self, typ, value, traceback):
+        if typ is None:
+            try:
+                next(self.gen)
+            except StopIteration:
+                return False
+            else:
+                try:
+                    raise RuntimeError("generator didn't stop")
+                finally:
+                    self.gen.close()
+        else:
+            if value is None:
+                # Need to force instantiation so we can reliably
+                # tell if we get the same exception back
+                value = typ()
+            try:
+                self.gen.throw(value)
+            except StopIteration as exc:
+                # Suppress StopIteration *unless* it's the same exception
+                # that was passed to throw().
+                return exc is not value
+            except RuntimeError as exc:
+                if exc is value:
+                    return False
+                raise
+            except BaseException as exc:
+                if exc is not value:
+                    raise
+                return False
+            try:
+                raise RuntimeError("generator didn't stop after throw()")
+            finally:
+                self.gen.close()
+
+
+def contextmanager(func):
+    """@contextmanager decorator (no `@wraps` on `helper`, see the module
+    docstring): `with func(...)` over a generator function is
+    `setup; <variable> = <value>; body; cleanup`."""
+    def helper(*args, **kwds):
+        return _GeneratorContextManager(func, args, kwds)
     return helper

@@ -3011,6 +3011,33 @@ def _emit_cf(gen, kind: str, line: str, val: str, level: int) -> None:
             _emit_cf(gen, kind, line, val, level - 1)
         gen._last_was_terminal = True
         return
+    if fr.frame_kind == 'with' and (kind == 'ret' or kind == 'retv'):
+        # A `return` out of the with body: the value is already lowered
+        # into `val` by _gen_stmt_ReturnStmt (CPython evaluates the return
+        # expression BEFORE __exit__), so stash it, pop the region, run
+        # the items' teardown, then deliver the stashed value through
+        # the outer frames — the try frame's pattern with _with_emit_exits
+        # in place of a finally jump (contextlib inner part15: Dec's
+        # inner printed dec exit before foo ran when the statement-level
+        # interceptor emitted exits before the return lowering).
+        if kind == 'ret':
+            if not fr.has_return_value:
+                _rt = gen.func_ret_type if gen.func_ret_type else 'int64_t'
+                fr.return_value = gen._new_temp(_rt)
+                fr.has_return_value = True
+            _emit_raw(gen, f"  {fr.return_value} = {val};")
+        if fr.region_open:
+            _emit_raw(gen, "  mojo_exc_pop ();")
+        gen._with_emit_exits(fr.ctx_ts, fr.ctx_vs, fr.ctx_sns,
+                             fr.gctx_bases, fr.gctx_vs)
+        fr.teardown_done = True
+        if kind == 'ret':
+            _emit_cf(gen, kind, '  return ' + fr.return_value + ';',
+                     fr.return_value, level - 1)
+        else:
+            _emit_cf(gen, kind, line, val, level - 1)
+        gen._last_was_terminal = True
+        return
     if (fr.frame_kind == 'with' and kind == 'goto' and len(gen.loop_stack) > 0
             and (val == gen._loop_continue_bb() or val == gen._loop_break_bb())):
         # a `break` / `continue` out of the `with` body: pop the stack and

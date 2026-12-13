@@ -13299,6 +13299,102 @@ def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
     return lines
 
 
+def _cpw_sync_with(gen, s, declared: dict, indent: str) -> list[Instr]:
+    """Synchronous `with` inside a compiled coroutine body (part15):
+    the manager's `__enter__`/`__exit__` are sync calls dispatched at
+    run time by the runtime's dyn-cm helpers (class-tag dispatch for
+    struct managers, delegation for registered generator handles), so
+    no co_await is involved. Mirrors `_cpw_async_with`'s shape: manager
+    evaluated once into a word slot, try/catch staging the body
+    exception into `mojo_dyn_cm_exit_exc` (suppress/propagate/new-exc
+    three-way result), fallthrough `mojo_dyn_cm_exit_normal`, and
+    returns routed through the awaiting-finally region whose finally
+    copy is the normal exit — so `return` runs `__exit__` after its
+    value evaluates, exactly as CPython orders it."""
+    if len(getattr(s, 'items', []) or []) != 1:
+        raise gimple_exprtypes._UnsupportedAsyncShape(
+            "synchronous `with` with multiple context managers inside "
+            "an async function body is not supported")
+    item = s.items[0]
+    mgr_expr = item.expr
+    alias = item.alias
+    alias_name = None
+    if isinstance(alias, str):
+        alias_name = alias
+    elif isinstance(alias, gimple_ctypes.IdentExpr):
+        alias_name = alias.name
+    mgr_tmp = gen._cpp_fresh_name('_mg_scm')
+    mgr_ctype = gimple_exprtypes._infer_simple_expr_ctype(
+        mgr_expr, declared, getattr(gen, '_cpp_gen_self_fields', None),
+        getattr(gen, '_async_api', None))
+    if mgr_ctype is None and isinstance(mgr_expr, gimple_ctypes.CallExpr) \
+            and isinstance(mgr_expr.func, gimple_ctypes.IdentExpr) \
+            and mgr_expr.func.name in getattr(gen, 'struct_field_types', {}):
+        mgr_ctype = f"{mgr_expr.func.name} *"
+    if not mgr_ctype:
+        mgr_ctype = 'int64_t'
+    declared[mgr_tmp] = mgr_ctype
+    if gen._cpp_func_scope_decls is not None:
+        gen._cpp_func_scope_decls.append(
+            f"{gimple_exprtypes._c_to_cpp_scalar_type(mgr_ctype)} {mgr_tmp};")
+    _staged = gen._cpp_fresh_name('_mg_sstaged')
+    _exc_var = gen._cpp_fresh_name('_mg_se')
+    _src = gen._cpp_fresh_name('_mg_ssrc')
+    lines = [_cpp_assign_line(
+        mgr_tmp,
+        f"({gimple_exprtypes._c_to_cpp_scalar_type(mgr_ctype)})"
+        f"({gen._cpp_expr(mgr_expr)})", indent)]
+    if alias_name and alias_name not in declared:
+        declared[alias_name] = 'int64_t'
+        if gen._cpp_func_scope_decls is not None:
+            gen._cpp_func_scope_decls.append(f"int64_t {alias_name};")
+        lines.append(_cpp_assign_line(
+            alias_name,
+            f"mojo_dyn_cm_enter((int64_t)(intptr_t)({mgr_tmp}))", indent))
+    else:
+        lines.append(_cpp_ir_line(
+            indent, 'expr',
+            f"(void)(mojo_dyn_cm_enter((int64_t)(intptr_t)({mgr_tmp})))"))
+    _exit_normal = [_cpp_ir_line(
+        indent, 'expr',
+        f"mojo_dyn_cm_exit_normal((int64_t)(intptr_t)({mgr_tmp}))")]
+    _run_flag = gen._cpp_fresh_name('_mg_srun')
+    lines.append(_cpp_ir_line(indent, 'decl', f"bool {_run_flag} = false"))
+    lines.append(_cpp_ir_line(indent, 'decl', f"_MojoCppExc {_staged}{{}}"))
+    lines.append(_cpp_ir_line(indent, 'decl', f"int64_t {_src} = 0"))
+    _finally_stmt = gimple_ctypes.ExprStmt(value=gimple_ctypes.CallExpr(
+        func=gimple_ctypes.IdentExpr('mojo_dyn_cm_exit_normal'),
+        args=[gimple_ctypes.IdentExpr(mgr_tmp)], kwargs=[]))
+    _regions = _finally_regions(gen)
+    _regions.append({'kind': 'await', 'run_flag': _run_flag,
+                     'finally_body': [_finally_stmt], 'declared': declared})
+    lines.append(_cpp_ir_line(indent, 'try'))
+    try:
+        for st in s.body:
+            lines.extend(gen._cpp_stmt(st, declared, indent + '    '))
+    finally:
+        _regions.pop()
+    lines.extend(_exit_normal)
+    lines.append(_cpp_ir_line(indent, 'end'))
+    lines.append(_cpp_ir_line(indent, 'catch', f"_MojoCppExc &{_exc_var}"))
+    lines.append(_cpp_assign_line(_staged, _exc_var, indent + '    '))
+    lines.append(_cpp_assign_line(
+        _src,
+        f"mojo_dyn_cm_exit_exc((int64_t)(intptr_t)({mgr_tmp}))",
+        indent + '    '))
+    lines.append(_cpp_ir_line(indent + '    ', 'if', f"{_src} == 0"))
+    lines.append(_cpp_ir_line(indent + '        ', 'throw', _staged))
+    lines.append(_cpp_ir_line(indent + '    ', 'end'))
+    lines.append(_cpp_ir_line(indent + '    ', 'elseif', f"{_src} < 0"))
+    lines.append(_cpp_ir_line(
+        indent + '        ', 'throw',
+        "_MojoCppExc{ mojo_exc_type_get(), mojo_exc_msg_get(), "
+        "mojo_exc_obj_get() }"))
+    lines.append(_cpp_ir_line(indent + '    ', 'end'))
+    lines.append(_cpp_ir_line(indent, 'end'))
+    return lines
+
+
 def _cpp_with_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
     """`with` / `async with` inside a compiled coroutine body.
 
@@ -13315,6 +13411,15 @@ def _cpp_with_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
     # `async with` protocol lowering for async coroutine bodies.
     if getattr(s, 'is_async', False) and gen._cpp_emit_kind in ('async', 'async_gen'):
         return _cpw_async_with(gen, s, declared, indent)
+
+    # Synchronous `with` in an async body (part15): runtime dyn-cm
+    # dispatch (the recognized no-op guards keep the elision below).
+    if gen._cpp_emit_kind in ('async', 'async_gen') \
+            and len(getattr(s, 'items', []) or []) == 1:
+        _g0 = gen._cpp_with_guard_type_name(s.items[0].expr)
+        if _g0 not in gen._ASYNC_NOOP_LOCK_GUARD_TYPES \
+                and _g0 != 'tempfile.TemporaryDirectory':
+            return _cpw_sync_with(gen, s, declared, indent)
 
     # --- synchronous with handling (existing behavior) ---
     _alias_decl_lines: list[Instr] = []

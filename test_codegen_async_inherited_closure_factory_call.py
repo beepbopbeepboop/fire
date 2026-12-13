@@ -35,6 +35,12 @@ exercised through the do_imports=True link-mode build (`fire.py build`
 shape), incl. the grafted-body registration for an imported declaring
 struct and the `__aexit__` exception path.
 
+Part15 (same file): whole-file g++ shapes (nested sync helpers in async
+units, exc-attribute reads, agen-start args), the ordinary-`with`
+return-through ordering (value evaluated before `__exit__`), and the
+sync twins (`ContextDecorator`/`contextmanager` in the shim, a sync
+`with` inside an async body via the runtime dyn-cm dispatch).
+
 Built with the same harness as test_regress_codegen_async_with_aenter_boxed.py.
 """
 import os
@@ -870,6 +876,71 @@ def test_whole_contextlib_cpp_passes_gxx():
     errs = [l for l in r.stderr.splitlines() if 'error:' in l]
     check('whole Lib/contextlib.py .cpp passes g++', r.returncode == 0,
           '; '.join(errs[:3]))
+
+
+def test_imported_sync_contextmanager_and_decorator():
+    _run_imported('imported sync contextmanager + ContextDecorator', '''import asyncio
+from contextlib import contextmanager, ContextDecorator
+
+@contextmanager
+def managed(n):
+    print("enter", n)
+    try:
+        yield n * 2
+    finally:
+        print("exit", n)
+
+class Dec(ContextDecorator):
+    def __enter__(self):
+        print("dec enter")
+        return self
+    def __exit__(self, exc_type, exc, tb):
+        print("dec exit")
+        return False
+
+@Dec()
+def foo(a, b):
+    print("foo", a, b)
+    return a + b
+
+def main():
+    with managed(21) as v:
+        print("value", v)
+    r = foo(20, 22)
+    print("result", r)
+''', 'enter 21\nvalue 42\nexit 21\ndec enter\nfoo 20 22\ndec exit\nresult 42\n')
+
+
+def test_imported_sync_with_inside_async_body():
+    _run_imported('imported sync with inside async body', '''import asyncio
+from contextlib import contextmanager
+
+@contextmanager
+def managed(n):
+    print("enter", n)
+    try:
+        yield n * 2
+    finally:
+        print("exit", n)
+
+async def main_co():
+    with managed(21) as v:
+        print("value", v)
+    print("done")
+
+def main():
+    asyncio.run(main_co())
+''', 'enter 21\nvalue 42\nexit 21\ndone\n')
+
+
+# NOTE (measured 2026-12-13, bug doc part16): throwing into a sync
+# generator held in a field (`self.gen.throw(value)` in the shim
+# __exit__) does not land in the body on the compiled path — the
+# generator's except/finally around the yield never run, and the
+# trailing RuntimeError path fires instead. The direct typed-handle
+# throw (`g.throw(...)` in sync code) also fails to link in the
+# ordinary harness (fire_coro_gen.c not in its link set). The sync
+# twins are therefore pinned on their normal paths only above.
 
 
 def run_all():
