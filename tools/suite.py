@@ -618,6 +618,10 @@ MEASURED_PEAK_GB = {
     # is about and which a class change would not fix.
     'formal-x86-endtoend': (6.1, 'measured'),
     'formal-x86-cost-baseline': (0.10, 'measured'),  # 2026-12-12 first registration probe under memcap: 0.1 GB peak, ~2 s (ran to its assertions; red while master's pins are stale)
+    'formal-elf-runtime-bind-wiring': (0.1, 'measured'),  # 2026-12-12 first registration measurement under `tools/memcap.py --limit-gb 4`: 0.1 GB peak, ~13 s, 9/9 checks passed, exit 0
+    'formal-elf-exit-status': (0.1, 'measured'),  # 2026-12-12 first registration measurement under `tools/memcap.py --limit-gb 4`: 0.1 GB peak, ~1.9 s, 47/47 checks passed, exit 0
+    'formal-elf-needed-roundtrip': (0.02, 'measured'),  # 2026-12-12 first registration measurement under `tools/memcap.py --limit-gb 4`: memcap peak 0.0 GB (maxRSS 18 MB), ~0.8 s, 7/7 checks passed, exit 0
+    'formal-elf-runtime-bind': (0.05, 'measured'),  # 2026-12-12 first registration measurement under `tools/memcap.py --limit-gb 4`: memcap peak 0.0 GB (maxRSS 45 MB), ~1.4 s, SKIP 0/0 on darwin by design, exit 0
     # The eleven `expect=`-marked tests that were registered and in NO BUCKET,
     # so no run ever executed them and no `expect=` anti-rot could fire on any
     # of them (that bug's doc, deleted with its fix). Same
@@ -4458,6 +4462,40 @@ test('formal-x86-dylib', [PY, 'test_formal_x86_64_dylib.py'], mem='tiny',
             'formal/elf.py', 'formal/build.py',
             'formal/model'] + FORMAL_BUILD_INPUTS,
      desc='an x86-64 module dylib that calls out, built, signed and run')
+# The four ELF pins post-checkin QA found in NO bucket and no spec: each
+# file passed when typed by name, but nothing ran it, so a regression in
+# formal/elf.py's DT_NEEDED round-trip, the ELF exit_group tail or the
+# runtime bind audit landed green -- the same gap the
+# formal-x86-cost-baseline registration above describes. Registered
+# 2026-12-12 beside formal-x86-dylib, below FORMAL_BUILD_INPUTS so the
+# three that drive formal.build's codegen seam can share it (the
+# round-trip pin touches only formal/elf.py and its extra says so).
+# Measured one run alone under `tools/memcap.py --limit-gb 4` that day
+# (peaks in MEASURED_PEAK_GB beside formal-x86-cost-baseline): in-process
+# codegen only, no Lean, no toolchain build, so `tiny` and `check` (the
+# appends beside gir-builder below) from the measurements. The bind pin
+# SKIPs 0/0 on darwin by design -- the ELF runtime is built only on a
+# Linux host -- and is registered anyway, so the Linux leg is a gate job
+# when it runs there.
+test('formal-elf-runtime-bind-wiring', [PY, 'test_formal_elf_runtime_bind_wiring.py'],
+     cache=True, mem='tiny',
+     extra=['test_formal_elf_runtime_bind_wiring.py',
+            'test_formal_elf_runtime_bind.py', 'formal'] + FORMAL_BUILD_INPUTS,
+     desc='ELF runtime wiring end to end in-process: compile_formal(fmt="elf") binds mojo_strlen and lands DT_NEEDED')
+test('formal-elf-exit-status', [PY, 'test_formal_elf_exit_status.py'],
+     cache=True, mem='tiny',
+     extra=['test_formal_elf_exit_status.py', 'formal'] + FORMAL_BUILD_INPUTS,
+     desc='ELF exit-status convention: the startup stub feeds main\'s return register to exit_group, per backend')
+test('formal-elf-needed-roundtrip', [PY, 'test_formal_elf_needed_roundtrip.py'],
+     cache=True, mem='tiny',
+     extra=['test_formal_elf_needed_roundtrip.py', 'formal/elf.py',
+            'formal/__init__.py'],
+     desc='ELF DT_NEEDED writer and reader agree with elf_needed for every emitted image shape')
+test('formal-elf-runtime-bind', [PY, 'test_formal_elf_runtime_bind.py'],
+     cache=True, mem='tiny',
+     extra=['test_formal_elf_runtime_bind.py', 'formal',
+            'target_arch.py'] + FORMAL_BUILD_INPUTS,
+     desc='ELF runtime bind: a word-shaped mojo_* call builds, binds and lands in DT_NEEDED (SKIPs 0/0 on darwin by design, Linux-only)')
 
 # ── the two the estate check caught on master, 2026-10-02 ──────────────────
 # The same check, the same hole, one landing later: `formal/model.py`'s CFG
@@ -6334,6 +6372,13 @@ BUCKETS['check'].append('mojoc-synthetic-signature-default')
 BUCKETS['check'].append('bootstrap-stage2-dumps-t-print')
 BUCKETS['check'].append('type-lattice-predicates')
 BUCKETS['check'].append('gir-builder')
+# The four ELF pins registered beside formal-x86-dylib above; `check`
+# because each runs in seconds, in-process, with no Lean and no toolchain
+# build (the bind pin SKIPs 0/0 on darwin by design, exit 0).
+BUCKETS['check'].append('formal-elf-runtime-bind-wiring')
+BUCKETS['check'].append('formal-elf-exit-status')
+BUCKETS['check'].append('formal-elf-needed-roundtrip')
+BUCKETS['check'].append('formal-elf-runtime-bind')
 BUCKETS['check'].append('mojoc-implicit-default-conformance')
 BUCKETS['check'].append('trait-comptime-member-conformance-diagnostic')
 BUCKETS['check'].append('compiler-source-names-bound')

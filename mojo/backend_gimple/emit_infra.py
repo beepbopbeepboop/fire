@@ -10188,7 +10188,11 @@ def _elaborate_overload_call(gen, node: gimple_ctypes.CallExpr):
         info = None
     if not info:
         return None
-    return gen._emit_generic_instantiation(info, arg_pairs)
+    import mojo.backend_gimple.emit_resolve as _er_oc
+    _arg_mojo_types = [_er_oc._proven_arg_mojo_type(gen, _a, _ct)
+                       for _a, (_ct, _v) in zip(node.args, arg_pairs)]
+    return gen._emit_generic_instantiation(info, arg_pairs,
+                                           arg_mojo_types=_arg_mojo_types)
 
 
 def _emit_inline_asm(gen, asm_template, constraints: str, has_side_effect, result_type: str,
@@ -14275,7 +14279,15 @@ def _comptime_call_probe(gen, name: str, argvals: list) -> list:
     folded 0 are the same word."""
     if not argvals and _is_gpu_target_query_false(name):
         _imported_from = (gen.imported_symbols.get(name) or {}).get('module')
-        if _imported_from is not None and _defining_module_of(gen, _imported_from, name) == _GPU_TARGET_QUERY_MODULE:
+        # The re-export walk (`_defining_module_of`) needs import-home state
+        # an isolated instance unit does not carry, so there it falls back
+        # to the import spelling itself — and `std.sys` IS the package
+        # whose `__init__` re-exports exactly these queries from
+        # `std.sys.info`, so the fallback spelling identifies the same
+        # defining module. A walk that DID place the name in some other
+        # module still wins over the shortcut.
+        if _imported_from is not None and _defining_module_of(gen, _imported_from, name) in (
+                _GPU_TARGET_QUERY_MODULE, 'std.sys'):
             return [1, 0]
     cache = getattr(gen, '_comptime_call_hook_cache', None)
     if cache is None:

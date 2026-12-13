@@ -13613,8 +13613,30 @@ def _lower_fnptr_call_value(gen, fp_type: str, fp_raw: str, node: gimple_ctypes.
                      _as_str(gen.current_func_name)) or ()))
     _node_args = list(getattr(node, 'args', None) or [])
     _aligned = len(_node_args) == len(arg_pairs)
+    # Float/double ARGUMENTS cannot travel the int64_t word ABI: the
+    # widening below casts each to `(int64_t)` (truncating a float to its
+    # integer part) and the callee reads FP registers the GP-register call
+    # never wrote — measured on std.builtin.sort's comparator for
+    # `List[Scalar[DType.float32]]`, where every comparison answered from
+    # garbage. When EVERY argument is `float` (or every one `double`) and
+    # the result is not itself a double (the `_d` family owns that), the
+    # typed `mojo_fnptr_call_fN`/`_DN` twins carry the values as-is.
+    _fnptr_family = None
+    if (1 <= n <= 4 and not _kt_slots and not _kind_fwd
+            and not (getattr(node, 'kwargs', None) or [])):
+        _ret_probe = ret_type
+        if gimple_ctypes.TypeLattice.is_word(_ret_probe):
+            _ret_probe = gen._callable_ret_types.get(fp_raw, _ret_probe)
+        if not gimple_ctypes.TypeLattice.is_double(_ret_probe):
+            _arg_cts = [_as_str(_ap[0]) for _ap in arg_pairs]
+            if all(gimple_ctypes.TypeLattice.is_c_float(_ct) for _ct in _arg_cts):
+                _fnptr_family = 'f'
+            elif all(gimple_ctypes.TypeLattice.is_double(_ct) for _ct in _arg_cts):
+                _fnptr_family = 'D'
     widened = []
-    for _ai in range(len(arg_pairs)):
+    if _fnptr_family is not None:
+        widened = [_as_str(_ap[1]) for _ap in arg_pairs]
+    for _ai in range(len(arg_pairs) if _fnptr_family is None else 0):
         _ap = arg_pairs[_ai]
         at, av = _as_str(_ap[0]), _as_str(_ap[1])
         _anode = _node_args[_ai] if (_aligned and _ai < len(_node_args)) else None
@@ -13707,7 +13729,10 @@ def _lower_fnptr_call_value(gen, fp_type: str, fp_raw: str, node: gimple_ctypes.
         helper = f'mojo_fnptr_call_kw_{min(n, 8)}'
         call_args = [fp_void, _kw] + widened[:8]
     else:
-        helper = f'mojo_fnptr_call_{min(n, 8)}'
+        if _fnptr_family is not None:
+            helper = f'mojo_fnptr_call_{_fnptr_family}{min(n, 4)}'
+        else:
+            helper = f'mojo_fnptr_call_{min(n, 8)}'
         call_args = [fp_void] + widened[:8]
     if gimple_ctypes.TypeLattice.is_void(ret_type):
         # `void` still has to be CALLED, so it goes through the int64_t
@@ -17478,7 +17503,7 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
         # empty, and every keyword argument used to be dropped — the call was
         # emitted as the bare `unsafe_memcpy ()` of a variadic extern, a
         # silent miscompile and one of the undefined symbols that stopped
-        # `sort(p)` linking (CODEGEN_prelude_sort_is_not_resolved, part 5).
+        # `sort(p)` linking (the prelude-`sort` link failure).
         # Pass the values in the order WRITTEN: a call written out of the
         # callee's declaration order then fails at gcc (visible), which is
         # strictly better than silently passing nothing.

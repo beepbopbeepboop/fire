@@ -83,12 +83,12 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 | `bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part3-part2.md` | `a20s7-formal-x86-endtoend-mem`, `a20s7-formal-x86-endtoend-mem [opencode-a20]` | FORMAL x86 endtoend memory ceiling: update the formal-x86-endtoend expect= count when the post-entry verdict changed it |
 | `bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part2.md` | `a20s9-formal-x86-endtoend-mem`, `a20s9-formal-x86-endtoend-mem [opencode-a20]` | FORMAL x86 endtoend memory ceiling: re-measure list_literal_index and enter it in PROOF_MEMORY_MB if it fits |
 | `bugs/hard/FORMAL_x86_endtoend_memory_ceiling.md` | `a20bn-formal-x86-endtoend-me`, `a20bn-formal-x86-endtoend-me [opencode-a20]` | three generated proofs exceed the per-process `-M 6144` memory ceiling |
-| `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4.md` | `a20bs2-formal-x86-endtoend-m [opencode-a20]` | FORMAL x86 endtoend memory ceiling over 8GB: re-measure both stems and enter the fits in PROOF_MEMORY_MB |
+| `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4.md` | `a20bs2-formal-x86-endtoend-m`, `a20bs2-formal-x86-endtoend-m [opencode-a20]` | FORMAL x86 endtoend memory ceiling over 8GB: re-measure both stems and enter the fits in PROOF_MEMORY_MB |
 | `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3.md` | `a20bq2-formal-x86-endtoend-m`, `a20bq2-formal-x86-endtoend-m [opencode-a20]` | FORMAL x86 endtoend memory ceiling: enter wide_expr in PROOF_MEMORY_MB if the current peak fits, else record the gap |
 | `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part1.md` | `a20bp-formal-x86-endtoend-me`, `a20bp-formal-x86-endtoend-me [opencode-a20]` | FORMAL x86 endtoend memory ceiling: enter wide_expr in PROOF_MEMORY_MB if its fresh peak fits (fit branch) |
 | `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part2.md` | `a20bq-formal-x86-endtoend-me`, `a20bq-formal-x86-endtoend-me [opencode-a20]` | FORMAL x86 endtoend memory ceiling: record the wide_expr gap and file the next reduction if its fresh peak does not fit (gap branch) |
 | `bugs/mid/FORMAL_x86_endtoend_list_literal_index_heartbeat_timeout.md` | `a20au-formal-x86-endtoend-li [opencode-a20]` | FORMAL x86 endtoend list_literal_index: the `terminates` walk exhausts `maxHeartbeats` at step 89 |
-| `bugs/mid/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1-part1-part1.md` | `a20ap-formal-x86-endtoend-me [opencode-a20]` | FORMAL x86 endtoend memory ceiling: run the wide_expr peak measurement on the split text and commit its record |
+| `bugs/mid/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1-part1-part1.md` | `a20ap-formal-x86-endtoend-me`, `a20ap-formal-x86-endtoend-me [opencode-a20]` | FORMAL x86 endtoend memory ceiling: run the wide_expr peak measurement on the split text and commit its record |
 
 ### `formal/x86_64_endtoend_test` — 6 documents, 6 claimed
 
@@ -105,7 +105,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB.md` | `a20bt-formal-x86-endtoend-me [opencode-a20]` | two proofs still exceed the 8192 MB ceiling |
+| `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB.md` | `a20bt-formal-x86-endtoend-me`, `a20bt-formal-x86-endtoend-me [opencode-a20]` | two proofs still exceed the 8192 MB ceiling |
 | `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1.md` | `a20bo2-formal-x86-endtoend-m`, `a20bo2-formal-x86-endtoend-m [opencode-a20]` | FORMAL x86 endtoend memory ceiling: measure the split wide_expr text and commit its record |
 | `bugs/mid/FORMAL_elf_runtime_not_built-part4-part1-part3-part3.md` | `a20ao2-formal-elf-runtime-no`, `a20ao2-formal-elf-runtime-no [opencode-a20]` | FORMAL ELF: the real runtime builds, binds and is named in DT_NEEDED on a Linux host (Linux runner) |
 | `bugs/FORMAL_seq2_nested_walk_guard_native_decide_free_variables-part1.md` | **unclaimed** | register the seq2 nested-merge witness in the suite registry |
