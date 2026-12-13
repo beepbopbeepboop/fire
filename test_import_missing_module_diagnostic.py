@@ -22,7 +22,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from gimple_codegen import compile_to_gimple
-from exec_budget import SWEEP_TIMEOUT_S, run_captured  # noqa: E402
 
 
 def _compile(src, filename='t.mojo'):
@@ -348,9 +347,9 @@ def test_except_arm_import_runs():
         exe = os.path.join(d, 'main.exe')
         b = subprocess.run([sys.executable, os.path.join(HERE, 'fire.py'),
                             'build', '-o', exe, main],
-                           capture_output=True, timeout=SWEEP_TIMEOUT_S)
+                           capture_output=True, timeout=900)
         assert b.returncode == 0, b.stderr[-400:]
-        r = run_captured([exe],  text=False)
+        r = subprocess.run([exe], capture_output=True, timeout=30)
     finally:
         shutil.rmtree(d, ignore_errors=True)
     assert r.returncode == 0, r.stderr[-300:]

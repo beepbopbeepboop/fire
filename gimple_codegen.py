@@ -3933,11 +3933,6 @@ class GimpleGen:
         # `_nid(body)` of every function body whose return type was widened to the tagged word
         # (infra_infer records, emit_stmts and module_gen read).
         self._mixed_return_bodies: set = set()
-        # `_nid(body)` -> the names of that body that the local-type DECLARATION
-        # pass forced to the `int64_t` box because they hold `None` beside a
-        # binding it cannot prove is a pointer (`resolve_shared._infer_local_var_types_core`
-        # records, `emit_infra.mixed_value_locals` reads; the two halves of one decision).
-        self._none_box_bodies: dict = {}
         # Names (`f`, `Struct_method`) whose returns mix UNRELATED struct pointers
         # (`funcs_shared.returns_struct_union`): a call result is a RAW struct
         # pointer in a word, marked `_word_mark_struct_union`.
