@@ -657,6 +657,69 @@ def test_land_fix_replan_formal_eval_eq_mojo_decision_is_recorded():
             f'(header: {header!r})'
 
 
+def test_land_fix_replan_formal_eval_eq_mojo_2_decision_is_recorded():
+    """The second LAND doc for the finished
+    `fix-proof-bug-land-fix-replan-formal-eval-eq-mojo-2` branch asked
+    whether that branch should land. Decision: DROP, recorded here.
+    The branch is a parallel redo of the consolidation the predecessor
+    pin above records: its substantive tip (the ADAPT merge of the
+    replan commits, plus two empty review commits) already landed on
+    master in improved form (the `1705c0e68` ADAPT landing, integrated
+    as `fdc7960c3`) -- the consolidated one-doc-per-job measurement
+    part exists, the retired duplicate is gone, both chain SPLIT
+    lines name the consolidated part, and master's wording also
+    carries the mid->hard path corrections, the regenerated index
+    and the hard README row the branch predates. A verbatim merge of
+    the branch would regress those, and it changes no code under
+    test, so there is nothing left to land from it. The heavy
+    `bigbody_proof` measurement itself remains open in the
+    consolidated doc; that doc is not this pin's subject. A
+    resurrection of the -2 LAND doc, a return of the retired
+    duplicate, or a SPLIT line pointing away from the consolidated
+    part (while a chain doc still SPLITs) is noticed here. The stems
+    are assembled below so this file does not itself become a
+    citation of any deleted doc."""
+    result = subprocess.run(
+        [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
+        capture_output=True, text=True, cwd=HERE)
+    assert result.returncode == 0, \
+        f'ratchet red after the -2 LAND decision (DROP) landed:\n' \
+        f'{result.stdout}{result.stderr}'
+
+    stable = 'FORMAL_eval_eq_mojo_bridge_red_on_head'
+    retired = stable + '-part2-part2-part2-part1-part1'
+    consolidated = stable + '-part2-part2-part3-part1-part1'
+    land2 = 'LAND-fix-replan-formal-eval-eq-mojo' + '-2'
+    bugs = os.path.join(HERE, 'bugs')
+
+    assert not os.path.exists(os.path.join(bugs, land2 + '.md')), \
+        'the -2 bigbody measurement LAND doc is back; its decision ' \
+        '(DROP: the branch is already landed on master in improved ' \
+        'form, with nothing left to merge) is recorded -- a re-file ' \
+        'needs its own decision commit'
+    assert not glob.glob(os.path.join(bugs, '**', retired + '.md'), recursive=True), \
+        'the retired bigbody measurement duplicate is back; the job is filed ' \
+        'once, as the consolidated part, and everything still true in the ' \
+        'duplicate was carried into it'
+    with open(os.path.join(bugs, 'OPEN_WORK.md'), encoding='utf-8') as f:
+        index = f.read()
+    assert retired not in index, \
+        'bugs/OPEN_WORK.md still offers the retired bigbody measurement ' \
+        'duplicate as work; regenerate it with formal_doc_index.py --write'
+    for chain_suffix in ('-part2-part2-part3-part1', '-part2-part2-part2-part1'):
+        chain = stable + chain_suffix
+        chain_path = os.path.join(bugs, 'hard', chain + '.md')
+        if os.path.exists(chain_path):
+            with open(chain_path, encoding='utf-8') as f:
+                header = f.readline().strip()
+            assert header.startswith('SPLIT: ') and consolidated in header, \
+                f'{chain} no longer SPLITs into the consolidated part ' \
+                f'(header: {header!r})'
+            assert os.path.exists(os.path.join(bugs, consolidated + '.md')), \
+                f'{chain} SPLITs into the consolidated part but that ' \
+                f'doc is gone; the measurement job must be filed once'
+
+
 def test_gate_doc_refs_688759c0_gains_are_retargeted():
     """The 688759c0f gate filing (first bad 8a7219b851, last good
     6239255672): the ratchet was red for three gains, and all three are
@@ -1457,6 +1520,7 @@ if __name__ == '__main__':
     test_gate_doc_refs_2026_12_10_gains_are_retargeted()
     test_land_pep750_tstring_proof_mod_decision_is_recorded()
     test_land_fix_replan_formal_eval_eq_mojo_decision_is_recorded()
+    test_land_fix_replan_formal_eval_eq_mojo_2_decision_is_recorded()
     test_gate_doc_refs_90778e01_gains_are_retargeted()
     test_gate_doc_refs_2026_12_11_gains_are_retargeted()
     test_gate_doc_refs_e2263d592_gain_is_retargeted()
