@@ -967,6 +967,9 @@ MEASURED_PEAK_GB = {
     # Added by --apply-peaks from a 1-job run of this job alone, 2026-12-12
     # (not MEASURED_RUN's run; the row's own provenance is this comment).
     'linked-list-check-bounds':               (0.2, 'measured'),
+    # 2026-12-12, the pin's own one-job run (~1050 files parsed, a few
+    # seconds): memcap's poll of the whole process tree, 0.1 GB.
+    'exec-budget-check':                      (0.1, 'measured'),
 }
 
 # How much room above a measured peak a class must leave. 1.5x, and the reason
@@ -6335,6 +6338,22 @@ BUCKETS['check'].append('int64-native-arith')
 # The fp16-parameter pin; its registration above says why `check` (2.1 s, no
 # Lean, no build) as well as `x86`.
 BUCKETS['check'].append('runtime-fp16-param-x86-64')
+# The tree-wide run-budget pin (GATE_run_wall_budget_still_load_reachable
+# part23-part10): a run bounded by a WALL clock is a timeout the machine's load
+# can reach, which is how a correct compiler got reported as a miscompile, so
+# a run site belongs on `exec_budget.run_captured`/`run_program` (CPU-bounded).
+# `--check-tree` is `exec_budget.py --check` over every `test_*.py` and
+# `tools/*.py` -- the same corpus as `--census --run-budget`, through the one
+# shared `census_paths()`, so the pin and the census cannot disagree about
+# what a run site is. The census reached 0 in 2026-12-12's conversions, so
+# this is the strict prohibition, not a ratchet: any site fails. Not cached:
+# the input IS the whole tree's call sites, and a recorded PASS would replay
+# over exactly the new site this pin exists to catch. ~1050 files parsed,
+# a few seconds, 0.1 GB: a `check` member, not a heavy one.
+test('exec-budget-check', [PY, 'exec_budget.py', '--check-tree'], mem='tiny',
+     desc='every run site in test_*.py and tools/*.py is bounded by CPU time, '
+          'not a wall clock (`exec_budget.run_captured`/`run_program`)')
+BUCKETS['check'].append('exec-budget-check')
 
 # A name that is both a bucket and a test would make `suite.py <name>` mean
 # whichever one won the lookup, silently. There is no good reason to want one,
