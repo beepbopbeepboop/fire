@@ -19542,20 +19542,28 @@ def _lower_subscript(gen, node: gimple_ctypes.SubscriptExpr) -> tuple[str, str]:
         # a heap pointer), so it outlives the free and is never freed here.
         # The parser hands the slice over as `node.obj` itself (a
         # `SliceExpr`), not as a `SubscriptExpr` wrapping one.
+        _elem = None
         if isinstance(node.obj, gimple_ctypes.SliceExpr):
             gen._fresh_vals.add(ov)
             _elem = _ls_list(gen, node, iv, ov)
             _free_subscripted_fresh_list(gen, node.obj, ot, ov)
-            return _elem
         # `make()[i]` (part 11): a call result the callee provably returns
         # fresh is in `_fresh_vals` (`note_fresh_result` at the call), and
         # nothing else names it. Only a call whose callee is fresh-returning
         # is registered, so the free is gated by that, never by the shape.
-        if isinstance(node.obj, gimple_ctypes.CallExpr):
+        elif isinstance(node.obj, gimple_ctypes.CallExpr):
             _elem = _ls_list(gen, node, iv, ov)
             _free_subscripted_fresh_list(gen, node.obj, ot, ov)
-            return _elem
-        return _ls_list(gen, node, iv, ov)
+        else:
+            _elem = _ls_list(gen, node, iv, ov)
+        # A list of tuples (`rows[i]` below): carry the elements' per-slot
+        # types onto the result temp so the NESTED subscript (`rows[i][1]`)
+        # types by the tuple's own slots instead of the list's joined
+        # element type (see `_elem_tuple_slots` in gimple_codegen.py).
+        _ets = (getattr(gen, '_elem_tuple_slots', None) or {}).get(_as_str(ov))
+        if _ets and _elem is not None:
+            gen._tuple_slot_types[_as_str(_elem[1])] = list(_ets)
+        return _elem
 
     if gimple_ctypes.TypeLattice.is_str(ot):
         idx64 = gen._new_val('int64_t', f"(int64_t) {iv}")

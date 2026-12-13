@@ -992,3 +992,33 @@ def test_augassign_intersection_on_word_receiver_runs():
     _assert_cpp_syntax_ok(cpp)
     out = _run_program(INTERSECT_SRC)
     assert out.stdout == INTERSECT_OUTPUT, out.stdout + out.stderr
+
+
+# Round-4 gate (summarize_stats' histogram trim): `rows[start][1] == 0`
+# over a list of (str, int, int) tuples built by appends. The inner
+# subscript used to read slot 1 through the STRING accessor (the list's
+# joined element type is slot 0's char*), so a zero count compared as a
+# nonzero C string and the trim loop never fired. Per-slot tuple types
+# now propagate from the appended tuples onto each read result.
+TRIM_SRC = (
+    'def main():\n'
+    '    rows = []\n'
+    '    for k, v in [(0, 0), (2, 3), (5, 0)]:\n'
+    '        rows.append((f"<= {k}", v, v))\n'
+    '    start = 0\n'
+    '    end = len(rows) - 1\n'
+    '    while start <= end:\n'
+    '        if rows[start][1] == 0:\n'
+    '            start += 1\n'
+    '        elif rows[end][1] == 0:\n'
+    '            end -= 1\n'
+    '        else:\n'
+    '            break\n'
+    '    print(rows[start:end + 1])\n'
+    '\n'
+    'main()\n')
+
+
+def test_list_of_tuples_inner_slot_typed_by_slot_not_joined():
+    out = _run_via_fire(TRIM_SRC)
+    assert out.stdout == "[('<= 2', 3, 3)]\n", out.stdout + out.stderr

@@ -2117,6 +2117,15 @@ class GimpleGen:
         # the right accessor (get_str vs get_int) instead of the joined elem
         # type ('char *') reading a boxed function pointer as a string.
         self._tuple_slot_types: dict[str, list] = {}
+        # Per-slot types of the TUPLE elements of a list value, recorded when
+        # every element appended/literal-built into it carries the same
+        # `_tuple_slot_types` row (summarize_stats' histogram `rows`: a list
+        # of `(str, Count, Ratio)` tuples built by appends). Propagated onto
+        # the element temp at each subscript read so `rows[i][1]` types by
+        # the tuple's own slots instead of the list's joined element type
+        # ('char *' from slot 0 -- which read slot 1 through the string
+        # accessor and compared a count's bits as a C string).
+        self._elem_tuple_slots: dict[str, list] = {}
         # Loop VARIABLES holding a dict-item PAIR (`for item in d.items():`
         # / the runtime-dispatch list branch) — `.key`/`.value` on such a var
         # reads pair element 0/1, not an identity/field lookup.

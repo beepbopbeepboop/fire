@@ -6,6 +6,51 @@ The earlier doc (`bugs/hard/` and `bugs/mid/` copies) was deleted on master by
 11ce12c18 with the message "closure factory shapes verified", but the real file
 still refuses. It is restored here because the bug is open.
 
+## Status (2026-12-12, fourth round — PARTIAL: trim typing fixed; runtime blocked by the cross-unit dispatch gap)
+
+Landed this round:
+
+- Histogram trim typing (the round-1 finding, now fixed at its locus):
+  a list of tuples built by appends records its elements' per-slot types
+  (`_elem_tuple_slots`, agree-or-drop on disagreement, in the append and
+  refine arms), subscript reads propagate them onto the element temp
+  (`_tuple_slot_types`), and the scalar-word subscript then routes
+  through `_ls_list`'s per-slot arm. `rows[start][1] == 0` now reads slot
+  1 through the int accessor; the plain trim repro prints
+  `[('<= 2', 3, 3)]` matching CPython (new pin
+  `test_list_of_tuples_inner_slot_typed_by_slot_not_joined`).
+
+Root-caused but NOT fixed (pre-existing, ordinary-path verified):
+
+- Cross-unit attribute dispatch. Measured with a runtime probe in
+  `mojo_getattr_any`: 515 dispatchers register, the lookup for
+  `Counter.total` reaches the loop with the receiver word pointing at a
+  plain `MojoDict` (used=2, cap=8 -- Counter instances constructed from
+  another TU materialize as dicts with no type tag), so no tag-based
+  dispatcher can identify it and every lookup misses. The in-unit
+  `_mojo_dispatch_getattr` miss path likewise never consults other
+  units, which is why `print(os.name)` raises `AttributeError: name` in
+  any compiled program (module-variable reads have no cross-unit path
+  at all). A depth-guarded fallback from the in-unit miss path to
+  `mojo_getattr_any` was implemented, measured (both repros still miss:
+  os has no dispatcher arm for module variables, Counter has no tag to
+  match), and reverted as no-benefit risk. Next step: make imported
+  dict-subclass construction allocate the tagged subclass struct
+  (`__alloc_Counter` + `__init__` through the imported-class registry
+  instead of the dict-base allocation), and/or give the runtime a
+  cross-unit module-global read; then `Counter.total/most_common` and
+  `os.name` resolve through the existing dispatchers.
+- The compiled binary currently dies at module init on that same
+  `os.name` read (`if os.name == "nt"` at summarize_stats top level),
+  before any section runs -- so CPython-identical end-to-end output
+  waits on the item above, not on anything generator-shaped.
+
+Tests: factory suite **28 passed** (trim pin added). Neighbour suite
+jobs pass (8/8 incl. `nested-async-generic`). `tools/suite.py stdlib`:
+stdlib-syntax PASSED (one wrapped attempt RESOURCE-capped at the job's
+own 4 GB ceiling under fleet load; passed on retry); stdlib-dylib
+DISABLED by its own doc, as before.
+
 ## Status (2026-12-12, third round — PARTIAL: real file builds and links; runtime blocked by two pre-existing cross-unit gaps)
 
 Measured: `python3 fire.py build .tmp/summarize_stats.py` now exits 0 --

@@ -8962,6 +8962,16 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
             # grid[0][0] reading through the int accessor and returning raw int bits.
             if gimple_ctypes.TypeLattice.is_list(at) and av in gen._elem_types:
                 gen._nested_elem_types[ov] = gen._elem_types[av]
+            # Per-slot tuple types of the appended element (see
+            # `_elem_tuple_slots` in gimple_codegen.py): recorded when every
+            # append so far agrees, dropped on disagreement.
+            _ets = gen._tuple_slot_types.get(av)
+            if _ets:
+                _prev_ets = gen._elem_tuple_slots.get(ov)
+                if _prev_ets is None or _prev_ets == _ets:
+                    gen._elem_tuple_slots[ov] = list(_ets)
+                else:
+                    gen._elem_tuple_slots.pop(ov, None)
             # A CALLABLE appended to a list, so a later `lst[0](...)` can
             # dispatch. The list literal records through the same helper (see
             # `_lower_list_literal`), and this is the `append` half: without
@@ -8987,6 +8997,13 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
                 _refine_list_elem(gen, ov, actual_elem, recv_global)
                 if gimple_ctypes.TypeLattice.is_list(actual_elem) and av in gen._elem_types:
                     gen._nested_elem_types[ov] = gen._elem_types[av]
+                _ets = gen._tuple_slot_types.get(av)
+                if _ets:
+                    _prev_ets = gen._elem_tuple_slots.get(ov)
+                    if _prev_ets is None or _prev_ets == _ets:
+                        gen._elem_tuple_slots[ov] = list(_ets)
+                    else:
+                        gen._elem_tuple_slots.pop(ov, None)
                 # Propagate to _field_elem_types when ov originated from a
                 # struct field (e.g. self.errors / self.blocks). The
                 # field-access read path in _lower_MemberExpr checks
