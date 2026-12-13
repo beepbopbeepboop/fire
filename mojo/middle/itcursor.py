@@ -68,10 +68,17 @@ def cursor_for(gen, cname):
     box's magic word was read as the dict header (`mojo_dict_subscript_boxed`
     crashed on 0x4d4a424f58311b01 compiling `len(it)`)."""
     _all = _as_dict(getattr(gen, '_list_iter_cursor', None) or {})
-    _rec = _all.get(cname)
-    if _rec is None:
+    # Membership, not `.get()` + `is None`: on the self-hosted path a
+    # `.get()` miss on an untyped value domain hands back the boxed None
+    # (a nonzero word), so `_rec is None` is false, `_as_dict` of the box
+    # is a null dict pointer, and `remaining` then KeyErrors on
+    # `rec['full']` for an ordinary `len(<list>)` (lldb: rec=0x0 at
+    # itcursor.py:179 from _lower_builtin_len). Dict membership hashes
+    # the key text on both paths, so it agrees with the registry's own
+    # stores.
+    if cname not in _all:
         return None
-    return _as_dict(_rec)
+    return _as_dict(_all.get(cname))
 
 
 def slot_ctype(elem):

@@ -2388,6 +2388,8 @@ STALE_PER_CHILD_BUDGETS = {
     # SWEEP_TIMEOUT_S, and deliberate subject bounds to named locals).
     # A new literal `timeout=` in any test file now fails
     # `budgets: the residue census is the residue` against this empty ratchet.
+    # Stack xhard (a20ca): this branch's new test file carries one literal.
+    'test_gir_selfhost_worklist_part1.py': 1,            # selfhost probe (900 s)
 }
 
 #: Files where a per-child literal is the SUBJECT rather than residue, with the
