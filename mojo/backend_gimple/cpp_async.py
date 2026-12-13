@@ -3697,6 +3697,23 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
         f"{base}_promise", f"{base}_handle", f"{base}_Task", f"{base}_impl")
     final_awaiter, awaiter = f"{base}_FinalAwaiter", f"{base}_Awaiter"
     cpp_value_ctype = gimple_exprtypes._c_to_cpp_scalar_type(value_ctype)
+    # The dyn-ops record's result-kind tag (see `mojo_dyn_async_ops_t`
+    # in fire_async_runtime.h): the stack-switch await-through-value
+    # helper reads it to refuse non-int results loudly instead of
+    # reinterpreting their bits. 'i' is the only kind that word carries
+    # faithfully end-to-end (void rides as 0, the known-fn behaviour).
+    if gimple_ctypes.TypeLattice.is_void(value_ctype):
+        _dyn_kind = 'v'
+    elif (gimple_ctypes.TypeLattice.is_double(value_ctype)
+            or gimple_ctypes.TypeLattice.is_c_float(value_ctype)
+            or gimple_ctypes.TypeLattice.is_fp16(value_ctype)):
+        _dyn_kind = 'd'
+    elif gimple_ctypes.TypeLattice.ends_in_star(value_ctype):
+        _dyn_kind = 'p'
+    elif value_ctype in ('_Bool', 'bool'):
+        _dyn_kind = 'b'
+    else:
+        _dyn_kind = 'i'
     # Dynamic-await value word (see the `{base}_dyn_ops` record emitted
     # beside `{base}_start` below): the erased awaiter returns ONE
     # int64_t word, so a pointer result travels as its bits (the same
@@ -3956,7 +3973,7 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
         f"}}",
         f"static const mojo_dyn_async_ops_t {base}_dyn_ops = {{",
         f"    &{base}_dyn_is_done, &{base}_dyn_value_word, &{base}_dyn_destroy,",
-        f"    &{base}_dyn_set_continuation, &{base}_dyn_take_exc }};",
+        f"    &{base}_dyn_set_continuation, &{base}_dyn_take_exc, '{_dyn_kind}', 0 }};",
         f'extern "C" MojoAsync *{base}_start ({cpp_sig}) {{',
         f"    {task} __task = {impl} ({call_args});",
         f"    MojoAsync *__h = reinterpret_cast<MojoAsync *>(__task.h.address());",

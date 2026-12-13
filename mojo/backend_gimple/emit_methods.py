@@ -3810,6 +3810,114 @@ def _lmc_unbound_class_receiver(gen, node: gimple_ctypes.CallExpr, func, method:
     return ret_type, t
 
 
+def _gm_api_via_mro(gen, struct_name, method):
+    """(owner_struct, api) for `struct_name.method` resolved through the
+    MRO, or None. The stack-switch pass registers a compiled async method
+    under its DEFINING struct only, so an inherited protocol method
+    (`CM(Deco, ACM)` calling `self.__aenter__()`, defined on ACM) misses
+    the direct `(CM, method)` key and used to fall through to the
+    unavailable-stub — silently wrong where CPython dispatches to the
+    inherited method. Walks `_struct_bases` depth-first in declaration
+    order (the same order `_merge_struct_inheritance` copies methods
+    in); the first registered owner wins, which is the MRO answer for
+    the single-inheritance protocol shapes this reaches."""
+    _api = gen._generator_method_api.get((struct_name, method))
+    if _api is not None:
+        return (struct_name, _api)
+    _bases_map = getattr(gen, '_struct_bases', None) or {}
+    _seen = set()
+    _seen.add(struct_name)
+    _stack = []
+    for _b in reversed(list(_bases_map.get(struct_name) or ())):
+        _stack.append(_as_str(_b))
+    while _stack:
+        _cur = _stack.pop()
+        if _cur in _seen:
+            continue
+        _seen.add(_cur)
+        _api = gen._generator_method_api.get((_cur, method))
+        if _api is not None:
+            return (_cur, _api)
+        for _b in reversed(list(_bases_map.get(_cur) or ())):
+            _stack.append(_as_str(_b))
+    return None
+
+
+def _lmc_async_protocol_tag_dispatch(gen, node: gimple_ctypes.CallExpr, _recv_ot_raw: str, _recv_ov_raw, method: str, ot: str, ov):
+    """Runtime-tag dispatch for `recv.__aenter__()` / `recv.__aexit__(...)`
+    when the receiver's STATIC type owns no compiled protocol unit --
+    the `async with self._recreate_cm():` shape, where the declared
+    return type is the decorator base (which defines no protocol) but
+    the runtime object is a subclass that does. One arm per struct
+    whose MRO resolves the method (`_gm_api_via_mro`), selected on
+    `mojo_read_type_tag_safe(recv)` -- the same keying the C++ backend's
+    `_cpw_async_with` table uses, mirrored here for the stack-switch
+    call path. No arm -> a catchable TypeError at run time, never a
+    guessed pick and never the unavailable-stub.
+
+    Restricted to the two protocol names with side-effect-free
+    arguments (literals/names only, no kwargs): each arm re-lowers the
+    argument expressions through `_lmc_generator_method`, which is
+    exact for pure operands and would double-evaluate a call -- those
+    keep the previous fall-through behaviour instead of being widened
+    silently. The fabricated protocol calls `_async_with_stmts` emits
+    (`__aenter__()` / `__aexit__(0, 0, 0)`) are exactly this shape."""
+    if method != '__aenter__' and method != '__aexit__':
+        return None
+    if getattr(node, 'kwargs', None):
+        return None
+    for _a in (getattr(node, 'args', None) or []):
+        for _n in _walk_ast(_a):
+            if isinstance(_n, gimple_ctypes.CallExpr):
+                return None
+    _arms = []
+    for _tname in sorted(gen.struct_field_types):
+        _tname = _as_str(_tname)
+        _hit = _gm_api_via_mro(gen, _tname, method)
+        if _hit is not None:
+            _arms.append((_tname, _hit[0], _hit[1]))
+    if not _arms or len(_arms) > 64:
+        return None
+    if isinstance(ot, str) and gimple_ctypes.TypeLattice.ends_in_star(ot):
+        _recv_word = gen._cast('int64_t', ov)
+    elif gimple_ctypes.TypeLattice.is_int_word(ot):
+        _recv_word = ov
+    else:
+        _recv_word = gen._cast('int64_t', ov)
+    _tag = gen._call_expr('int64_t', 'mojo_read_type_tag_safe',
+                          [('int64_t', _recv_word)])
+    _h = gen._new_temp('MojoGenerator *')
+    gen._cast_into(_h, 'MojoGenerator *', '0')
+    _bb_done = gen._new_bb()
+    for _tname, _owner, _api in _arms:
+        _bb_arm = gen._new_bb()
+        _bb_next = gen._new_bb()
+        _eq = gen._new_temp('_Bool')
+        gen._binop_into(_eq, _tag, '==',
+                        str(gimple_exprtypes._struct_type_id(_tname)))
+        gen._cond_goto(_eq, _bb_arm, _bb_next)
+        gen._emit_label(_bb_arm)
+        # An explicit cast, not _ensure_local: when the receiver is a
+        # typed local of a DIFFERENT struct pointer (`self` is `CM *`,
+        # the arm's owner is `ACM *`) _ensure_local reuses it uncast and
+        # gcc rejects the incompatible-pointer assignment; the cast is
+        # the bit-preserving reinterpretation the start ABI expects.
+        _recv_typed = gen._cast(f"{_owner} *", ov)
+        _rt, _rtext = _lmc_generator_method(
+            gen, node, _api, _recv_ot_raw, _recv_ov_raw, method,
+            f"{_owner} *", _recv_typed)
+        gen._cast_into(_h, 'MojoGenerator *', _rtext)
+        gen._goto(_bb_done)
+        gen._emit_label(_bb_next)
+    gen._emit_call('void', '', 'mojo_raise_type_error',
+                   [('char *', gen._intern_string(gimple_ctypes._c_escape(
+                       f"async with: the manager's runtime class has no compiled {method} method")))])
+    gen._cast_into(_h, 'MojoGenerator *', '0')
+    gen._emit_label(_bb_done)
+    gen._generator_value_owned[_h] = True
+    return 'MojoGenerator *', _h
+
+
 def _lmc_generator_method(gen, node: gimple_ctypes.CallExpr, _gm_api, _recv_ot_raw: str, _recv_ov_raw, method: str, ot: str, ov) -> tuple[str, str]:
     """A call to a compiled generator METHOD: build the generator and record its API.
 
@@ -7227,6 +7335,29 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
         _gm_api = gen._generator_method_api.get((func.obj.name, method))
     if _gm_api is not None:
         return _lmc_generator_method(gen, node, _gm_api, _recv_ot_raw, _recv_ov_raw, method, ot, ov)
+    # Inherited compiled generator/async method: the receiver's concrete
+    # struct lists no unit of its own (the stack-switch pass registers
+    # the DEFINING struct only), so resolve through the MRO -- CPython's
+    # answer for `cm.__aenter__()` on a subclass instance is the base's
+    # method, and the miss here used to stub it as unavailable.
+    if _gm_struct_name is not None:
+        _gm_mro = _gm_api_via_mro(gen, _gm_struct_name, method)
+        if _gm_mro is not None:
+            _gm_owner = _gm_mro[0]
+            # Explicit cast (see the tag-dispatch arm): a typed receiver
+            # local of the subclass pointer must convert to the owner
+            # pointer explicitly or gcc rejects the assignment.
+            _gm_recv = gen._cast(f"{_gm_owner} *", ov)
+            return _lmc_generator_method(gen, node, _gm_mro[1], _recv_ot_raw, _recv_ov_raw, method, f"{_gm_owner} *", _gm_recv)
+    # Async-context-manager protocol on a receiver whose STATIC type is a
+    # base that defines no protocol (`async with self._recreate_cm():`
+    # -- declared return the decorator base, runtime object a subclass
+    # with one): dispatch on the runtime class tag, mirroring the C++
+    # backend's `_cpw_async_with` table. See
+    # `_lmc_async_protocol_tag_dispatch`.
+    _pd = _lmc_async_protocol_tag_dispatch(gen, node, _recv_ot_raw, _recv_ov_raw, method, ot, ov)
+    if _pd is not None:
+        return _pd
 
     # ── Builtin-`dict` subclass container delegation ─────────────────────
     # A user struct whose transitive bases bottom out at builtin `dict`

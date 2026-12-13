@@ -7430,6 +7430,22 @@ def _async_value_api(self, c_name):
                 return _gapi
         except Exception:
             continue
+    # Stack-switch-lowered units (the A3 backend's `_generator_api`,
+    # keyed by bare name for top-level defs): in a mixed-backend
+    # compile a C++ coroutine body can name one as a VALUE (passed as
+    # a callable argument: `drive(work)` where work is A3-lowered).
+    # Its value word is the same `<base>_start` address the .ci side
+    # hands out; without this scan the name fell through to its bare
+    # csym -- an unavailable stub word 0 the callee then called
+    # through (measured SIGSEGV in mojo_fnptr_call_1 under the
+    # default backend, while cpp-only mode worked).
+    for _gfn, _gapi in (getattr(self, '_generator_api', None) or {}).items():
+        try:
+            if _as_str(_gapi.get('base') or '').startswith('__mgco_') \
+                    and self._func_csym(_gfn) == c_name:
+                return _gapi
+        except Exception:
+            continue
     return None
 
 
@@ -7614,6 +7630,7 @@ def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
                 or self._supported_async_closures or self._nested_async_api):
             cpp_parts.append('#include <fire_async_runtime.h>')
             cpp_parts.append('#include <unistd.h>')
+            cpp_parts.append('#include <dlfcn.h>')
             cpp_parts.append('')
             cpp_parts.append('struct _mojoasync_SleepAwaiter {')
             cpp_parts.append('    uint64_t delay_ns;')
@@ -7668,12 +7685,27 @@ def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
             cpp_parts.append('        const mojo_dyn_async_ops_t *ops = mojo_dyn_async_lookup(handle);')
             cpp_parts.append('        return !ops || ops->is_done(handle);')
             cpp_parts.append('    }')
-            cpp_parts.append('    void await_suspend(std::coroutine_handle<> caller_h) const {')
+            cpp_parts.append('    std::coroutine_handle<> await_suspend(std::coroutine_handle<> caller_h) const {')
             cpp_parts.append('        const mojo_dyn_async_ops_t *ops_ptr = mojo_dyn_async_lookup(handle);')
-            cpp_parts.append('        if (!ops_ptr) { mojo_async_schedule_ready(caller_h.address()); return; }')
+            cpp_parts.append('        if (!ops_ptr) { mojo_async_schedule_ready(caller_h.address()); return std::noop_coroutine(); }')
+            # Stack-switch handle: NEVER schedule it on this queue
+            # (resuming a MojoGenerator * as a coroutine_handle is
+            # corruption). Drive it to completion synchronously on
+            # the SS scheduler instead; its exceptions stay staged
+            # for the take_exc below, contained by the SS-side pad.
+            # Then return caller_h: tail-resume the caller NOW (it is
+            # already complete) -- a void return would suspend it
+            # forever, since nothing will ever ring its continuation.
+            # `__mojo_async_run_ss_gen` is a DIRECT reference: its
+            # strong definition lives in fire_coro_gen.c and this TU
+            # carries a weak stand-in returning 0, so links without
+            # fire_coro_gen.c (cpp-only harnesses) still resolve --
+            # and cannot occur here, since they compile no SS units.
+            cpp_parts.append('        if (ops_ptr->is_stackswitch) { __mojo_async_run_ss_gen((int64_t)(intptr_t)handle); return caller_h; }')
             cpp_parts.append('        mojo_dyn_async_ops_t ops = *ops_ptr;')
             cpp_parts.append('        ops.set_continuation(handle, caller_h.address());')
             cpp_parts.append('        mojo_async_schedule_ready(handle);')
+            cpp_parts.append('        return std::noop_coroutine();')
             cpp_parts.append('    }')
             cpp_parts.append('    int64_t await_resume() const {')
             cpp_parts.append('        const mojo_dyn_async_ops_t *ops_ptr = handle ? mojo_dyn_async_lookup(handle) : nullptr;')
@@ -7690,6 +7722,27 @@ def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
             cpp_parts.append('            mojo_dyn_async_unregister(handle);')
             cpp_parts.append('            ops.destroy(handle);')
             cpp_parts.append('            throw _MojoCppExc{ _tid, _msg, _obj };')
+            cpp_parts.append('        }')
+            # A stack-switch handle the synchronous drive left parked
+            # (waiting on something only this scheduler could resolve)
+            # must not read a value word that does not exist yet.
+            cpp_parts.append('        if (ops.is_stackswitch && !ops.is_done(handle)) {')
+            cpp_parts.append('            mojo_dyn_async_unregister(handle);')
+            cpp_parts.append('            ops.destroy(handle);')
+            cpp_parts.append('            throw _MojoCppExc{ (int64_t)%d, (char *)'
+                             '"awaited stack-switch coroutine did not complete (cross-backend scheduling not modelled)", nullptr };'
+                             % int(self._exc_type_id('TypeError')))
+            cpp_parts.append('        }')
+            # Result kinds this word cannot carry faithfully (the same
+            # discipline as the SS-side helper): refuse by name
+            # instead of reinterpreting float/pointer bits as an int
+            # (measured: a double result printed its bit pattern).
+            cpp_parts.append("        if (ops.value_kind && ops.value_kind != 'i' && ops.value_kind != 'v') {")
+            cpp_parts.append('            mojo_dyn_async_unregister(handle);')
+            cpp_parts.append('            ops.destroy(handle);')
+            cpp_parts.append('            throw _MojoCppExc{ (int64_t)%d, (char *)'
+                             '"awaiting a callable value whose result is not a plain int is not supported on this backend", nullptr };'
+                             % int(self._exc_type_id('TypeError')))
             cpp_parts.append('        }')
             cpp_parts.append('        int64_t _v = ops.value_word(handle);')
             cpp_parts.append('        mojo_dyn_async_unregister(handle);')
@@ -18272,6 +18325,9 @@ def _gmp_emit_generator_typedef(self, parts: list[str]) -> None:
             parts.append(f"extern _Bool {_base}_send (MojoGenerator *, int64_t);")
             parts.append(f"extern {_vct} {_base}_value (MojoGenerator *);")
             parts.append(f"extern void {_base}_destroy (MojoGenerator *);")
+            if _api.get('captures'):
+                _mc_sig = ', '.join(['int64_t'] * len(_api['captures']))
+                parts.append(f"extern void *{_base}_make_closure ({_mc_sig});")
             if _api.get('is_async_gen'):
                 parts.append(f"extern _Bool {_base}_last_yield_was_wd (MojoGenerator *);")
         parts.append('')
@@ -21103,6 +21159,21 @@ def gen_module_impl(self, stmts: list):
         if _avn_id in _struct_method_ids:
             continue
         self._cpp_async_value_names.add(_avn_fn.name)
+    # Stack-switch-lowered async defs are NOT in `_async_fns` (coro.lower
+    # replaced them with `__mgco_*_body` defs before this scan), so a
+    # C++ coroutine body naming one as a VALUE (`drive(work)` where
+    # work is A3-lowered) missed the FNVALUE arm and read literal 0 --
+    # a null callable word the callee then called through (measured
+    # SIGSEGV in mojo_fnptr_call_1 under the default backend; cpp-only
+    # mode worked because there work is a C++ unit in `_async_fns`).
+    # Their bare names are the `_generator_api` keys whose base is a
+    # `__mgco_` trampoline (nested keys are qualified bases, not bare
+    # names, and stay out -- same exclusion as methods above).
+    for _avn_name, _avn_api in (getattr(self, '_generator_api', None) or {}).items():
+        if _as_str(_avn_name).startswith('__mgco_'):
+            continue
+        if _as_str(_avn_api.get('base') or '').startswith('__mgco_'):
+            self._cpp_async_value_names.add(_as_str(_avn_name))
 
     for _s in stmts:
         if isinstance(_s, StructDef) and _s.name in _C_KEYWORDS:
@@ -25897,6 +25968,7 @@ def gen_module_impl(self, stmts: list):
             for _gqs in generator_home_spellings(self, _gq):
                 self._generator_home_api[_gqs + '::' + s.name] = self._generator_api[s.name]
         self.func_param_types[f"{base}_start"] = param_ctypes
+        self.func_return_types[f"{base}_start"] = 'MojoGenerator *'
         _gen_dflts = getattr(s, 'param_defaults', None) or {}
         if _gen_dflts:
             # Indexed key lookup, NOT `[(pn, dv) for pn, dv in
@@ -25934,6 +26006,111 @@ def gen_module_impl(self, stmts: list):
     # `_global_var_types` itself.
     self._global_literal_slot_ctypes = {}
     _gmp_global_literal_slot_ctypes(self, stmts)
+
+    # Cross-backend protocol bridge: an `async with` in a C++-backend body
+    # (a nested async closure the stack-switch pass does not hoist, e.g.
+    # Lib/contextlib.py's `AsyncContextDecorator.__call__` -> `inner`) is
+    # lowered by `_cpw_async_with`, which resolves the manager's
+    # `__aenter__`/`__aexit__` units by BARE NAME over `_async_api` and, when
+    # several distinct units carry the name, dispatches on the manager's
+    # runtime class tag. Under the default stack-switch backend the
+    # protocol methods themselves were lowered by THAT backend (registered
+    # in `_generator_method_api` under `__mgco_*` bases), so `_async_api`
+    # held no `__aenter__` unit at all and the shape was refused with
+    # "`async with` requires compiled async __aenter__/__aexit__ methods"
+    # -- although the identical module compiles under MOJO_CORO=cpp, where
+    # pass 2 below registers every protocol method. Bridge the gap here,
+    # once, before any C++ unit is generated: for each stack-switch-lowered
+    # `__aenter__`/`__aexit__` METHOD, also generate its C++20-coroutine
+    # unit and register it in `_async_api` under the same `<Struct>.<name>`
+    # keys pass 2 uses (one shared unit per defining FunctionDef, aliased
+    # under every owner struct that lists it -- the merged-inheritance
+    # grouping pass 2 applies). Direct `await obj.m()` needs no bridge: it
+    # resolves by receiver static type at eligibility time and refuses
+    # honestly when unknown; the protocol dispatch is the one place a
+    # C++ body references a method by bare name + runtime tag. A method
+    # the C++ emitter refuses keeps no entry (the refusal is recorded and
+    # the tag dispatch simply has no arm for its class, exactly as a
+    # pass-2 refusal behaves today) -- never a guessed pick.
+    _bridge_groups: dict = {}
+    _bridge_group_owners: dict = {}
+    for _bk in list(self._generator_method_api.keys()):
+        _bstruct = _as_str(_bk[0])
+        _bname = _as_str(_bk[1])
+        if _bname != '__aenter__' and _bname != '__aexit__':
+            continue
+        _bapi = self._generator_method_api.get(_bk) or {}
+        _bfn = _bapi.get('func_node')
+        if _bfn is None or not getattr(_bfn, 'is_async', False):
+            continue
+        if _bapi.get('is_async_gen'):
+            continue
+        _bgid = id(_bfn)
+        if _bgid not in _bridge_groups:
+            _bridge_groups[_bgid] = _bfn
+            _bridge_group_owners[_bgid] = []
+        if _bstruct not in _bridge_group_owners[_bgid]:
+            _bridge_group_owners[_bgid].append(_bstruct)
+    _bridge_pending = list(_bridge_groups.keys())
+    _bridge_pass = 0
+    while _bridge_pending and _bridge_pass <= len(_bridge_groups):
+        _bridge_pass += 1
+        _bridge_left = []
+        _bridge_made = 0
+        for _bgid in _bridge_pending:
+            _bfn = _bridge_groups[_bgid]
+            _bowners = _bridge_group_owners[_bgid]
+            _bname = _as_str(_bfn.name)
+            _bkeys = []
+            _ball_known = True
+            for _bo in _bowners:
+                _bak = async_method_key(_bo, _bname)
+                _bkeys.append(_bak)
+                if _bak not in self._async_api:
+                    _ball_known = False
+            if _ball_known:
+                continue
+            if not _async_quick_eligible(_bfn, frozenset(self._async_api.keys())):
+                _bridge_left.append(_bgid)
+                continue
+            try:
+                _bcpp_text, _bvalue_ctype, _bbase, _bparam_ctypes = self._gen_cpp_async_unit(
+                    _bfn, struct_name=_bowners[0],
+                    base_name_override=f"{_bowners[0]}_{_bname}")
+            except _UnsupportedGeneratorShape as _be:
+                self._cpp_refusal_reasons.setdefault(_bname, str(_be))
+                _debug_note(f'protocol bridge {_bowners[0]}.{_bname!r} not '
+                            'eligible for C++ coroutine path, leaving it to '
+                            'the stack-switch backend', _be)
+                _bridge_left.append(_bgid)
+                continue
+            _bstar = None
+            _bkw = None
+            _bpnames = []
+            for _bi, (_bpn, _bpt) in enumerate(getattr(_bfn, 'params', None) or []):
+                _bpnames.append(_bpn)
+                if _bpn.startswith('**'):
+                    _bkw = _bi
+                elif _bpn.startswith('*'):
+                    _bstar = _bi
+            _bapi_entry = {
+                'base': _bbase, 'value_ctype': _bvalue_ctype,
+                'params': _bparam_ctypes, 'param_names': _bpnames,
+                'star_slot': _bstar, 'kwargs_slot': _bkw,
+                # Defining module -- see pass 2's identical registration:
+                # same-module entries keep the typed awaiter spelling.
+                'module': self.module_name,
+            }
+            for _bak in _bkeys:
+                self._supported_async[_bak] = _bfn
+                self._async_api[_bak] = _bapi_entry
+            self.func_param_types[f"{_bbase}_start"] = _bparam_ctypes
+            self.func_return_types[f"{_bbase}_start"] = 'MojoAsync *'
+            self._generator_cpp_units.append(_bcpp_text)
+            _bridge_made += 1
+        _bridge_pending = _bridge_left
+        if not _bridge_made:
+            break
 
     # Sync generators nested in an ordinary top-level def that read its
     # names are claimed here, BEFORE the generic passes below would refuse
@@ -26054,6 +26231,7 @@ def gen_module_impl(self, stmts: list):
         # ordinary-code agen starts with arguments (`agen(7)` from sync
         # code: _as_str(pair) reached is_double as a tuple).
         self.func_param_types[f"{base}_start"] = [ct for _, ct in param_ctypes]
+        self.func_return_types[f"{base}_start"] = 'int64_t'
         self._generator_cpp_units.append(cpp_text)
         _async_fns.pop(id(s), None)
         _generator_fns.pop(id(s), None)
@@ -26080,6 +26258,7 @@ def gen_module_impl(self, stmts: list):
                 'agen_word': self._cpp_last_agen_word,
             }
             self.func_param_types[f"{base}_start"] = [ct for _, ct in param_ctypes]
+            self.func_return_types[f"{base}_start"] = 'int64_t'
             self._generator_cpp_units.append(cpp_text)
             _async_fns.pop(_gm_id, None)
             _generator_fns.pop(_gm_id, None)
@@ -26147,6 +26326,7 @@ def gen_module_impl(self, stmts: list):
             'module': self.module_name,
         }
         self.func_param_types[f"{base}_start"] = param_ctypes
+        self.func_return_types[f"{base}_start"] = 'MojoAsync *'
         self._generator_cpp_units.append(cpp_text)
         _async_fns.pop(id(s), None)
     _nested_in_fn_ids: set = set()
@@ -26241,6 +26421,7 @@ def gen_module_impl(self, stmts: list):
                 self._supported_async[_ak] = s
                 self._async_api[_ak] = _api_entry
             self.func_param_types[f"{base}_start"] = param_ctypes
+            self.func_return_types[f"{base}_start"] = 'MojoAsync *'
             self._generator_cpp_units.append(cpp_text)
             _async_fns.pop(_gm_id, None)
 
@@ -26330,6 +26511,7 @@ def gen_module_impl(self, stmts: list):
                 'mixed_slots': self._cpp_last_mixed_slots,
             }
             self.func_param_types[f"{base}_start"] = param_ctypes
+            self.func_return_types[f"{base}_start"] = 'MojoGenerator *'
             _gen_dflts = getattr(m, 'param_defaults', None) or {}
             if _gen_dflts:
                 self._func_param_defaults[f"{base}_start"] = param_default_pairs(_gen_dflts)
@@ -26389,6 +26571,7 @@ def gen_module_impl(self, stmts: list):
                     'comptime_params': list(_inner.comptime_params),
                 }
                 self.func_param_types[f"{base}_start"] = param_ctypes
+                self.func_return_types[f"{base}_start"] = 'MojoAsync *'
                 self._generator_cpp_units.append(cpp_text)
                 _async_fns.pop(id(_inner), None)
 
@@ -26468,6 +26651,7 @@ def gen_module_impl(self, stmts: list):
                     'captures': _captures,
                 }
                 self.func_param_types[f"{base}_start"] = param_ctypes
+                self.func_return_types[f"{base}_start"] = 'MojoAsync *'
                 self._generator_cpp_units.append(cpp_text)
                 _ac_ids_done.add(id(_inner))
     for _ac_done in _ac_ids_done:
@@ -28156,6 +28340,7 @@ def gen_module_impl(self, stmts: list):
             'extern double  __mojo_gen_send_d (int64_t);',
             'extern void    __mojo_gen_destroy (int64_t);',
             'extern void    __mojo_async_run_gen (int64_t);',
+            'extern int64_t __mojo_async_run_dyn_value (int64_t, int64_t, void *, void *);',
             'extern _Bool   __mojo_async_iscoroutine (int64_t);',
             'extern void    __mojo_async_task_schedule (int64_t);',
             'extern int64_t __mojo_async_await_task (int64_t, int64_t);',

@@ -853,6 +853,17 @@ def _quick_type_raw(gen, node) -> str:
         # callee return-type correction.
         if fname in gen._generator_api:
             return 'MojoGenerator *'
+        # A bare call to a compiled C++20-coroutine async function
+        # constructs its handle the same way (`<base>_start`), typed
+        # MojoAsync * here just as MojoGenerator * above. Without this
+        # arm a stack-switch-rewritten `asyncio.run(main_async())`
+        # temp (`__arun1`) inferred void in mixed-backend compiles --
+        # main_async is in `_async_api`, not `_generator_api`, when the
+        # C++ pass lowered it -- and the generated C declared the temp
+        # void (measured gcc error under `fire.py build`, while the
+        # single-TU compile masked it).
+        if fname in (getattr(gen, '_async_api', None) or {}):
+            return 'MojoAsync *'
         # A nested generator reading enclosing names (keyed by its enclosing
         # def, like the nested async closure -- see _nested_generator_api).
         if (getattr(gen, '_local_inference_func', None), fname) in gen._nested_generator_api:

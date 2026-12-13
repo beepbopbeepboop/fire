@@ -202,6 +202,8 @@ def _callable_value_symbol(gen, node, cxx: bool = False):
     # bare-name tables below (`struct_field_types`, `var_types`,
     # `func_return_types`, `_func_csym`) are TU-wide, so consulting them here
     # is how a same-named class made `h.double_it` read as the class typedef.
+    _nested_a3_api = None
+    _nested_a3_variadic = False
     _module_member = (
         isinstance(node, gimple_ctypes.MemberExpr)
         and isinstance(node.obj, gimple_ctypes.IdentExpr)
@@ -223,7 +225,18 @@ def _callable_value_symbol(gen, node, cxx: bool = False):
         # A struct/class name is a type, not a callable.
         if _fname in getattr(gen, 'struct_field_types', ()):
             return None
-        if (_fname in getattr(gen, 'var_types', ())
+        # The closure-api determination comes FIRST: a nested async def
+        # in a struct METHOD is registered in this body's var_types as
+        # a local (it was never hoisted out), so the shadow gate below
+        # would refuse exactly the reading it exists to answer
+        # (`return inner` in AsyncContextDecorator.__call__ materialized
+        # as word 0). The `(current_func_name, name)` key is scoped to
+        # THIS enclosing body, so a hit means the binding being read
+        # is that nested def -- the same answer the direct-call lowering
+        # gives. A plain local that merely shares the name in a body
+        # with no such nested def still hits the gate unchanged.
+        _is_closure_async_pre = (_as_str(getattr(gen, 'current_func_name', '')), _fname) in _async_closure_api
+        if not _is_closure_async_pre and (_fname in getattr(gen, 'var_types', ())
                 or _fname in getattr(gen, '_global_var_types', ())):
             return None
         _is_gen = _fname in _gen_api
@@ -259,13 +272,38 @@ def _callable_value_symbol(gen, node, cxx: bool = False):
             _is_async = True
         _is_agen = (_fname in _async_gen_api
                     and bool(_async_gen_api[_fname].get('agen_word')))
+        # A stack-switch-HOISTED nested def (async or async generator)
+        # read as a value in its enclosing body (`return inner`): the
+        # hoist registers it in `_generator_api` under its qualified
+        # base `__mgco_<enclosing>_<name>`, never under the bare name
+        # this read spells, so without this lookup the value word was
+        # a literal 0 -- a NULL callable the consumer then called
+        # through (measured: `def make(): async def inner(x): ...;
+        # return inner` materialized `(int64_t)0 /* undeclared: inner
+        # */`). Capture-free only: a capturing nested def's `_start`
+        # takes trailing box handles no call through the bare address
+        # can supply (the make_closure trampoline is a C++-backend
+        # shape; the stack-switch backend emits none), so those keep
+        # the fallthrough and the caller's loud refusal paths.
+        _nested_a3_base = f"__mgco_{_as_str(getattr(gen, 'current_func_name', ''))}_{_fname}"
+        _nested_a3_api = _gen_api.get(_nested_a3_base)
+        _nested_a3_variadic = False
+        if _nested_a3_api is not None:
+            for _npn in (_nested_a3_api.get('param_names') or []):
+                if _as_str(_npn).startswith('*'):
+                    _nested_a3_variadic = True
+                    break
+        if _nested_a3_api is not None:
+            _is_gen = True
+            _def_name = _nested_a3_base
         if not _is_gen and not _is_async and not _is_agen and _fname not in getattr(gen, 'func_return_types', ()):
             return None
         _c_name = gen._func_csym(_fname)
         if _fname in gen._c_names:
             _c_name = gen._c_names[_fname]
         _c_name = _as_str(_c_name)
-        _def_name = _fname
+        if _nested_a3_api is None:
+            _def_name = _fname
     # gen_module's `_funcptr_target` rule, reused rather than restated: a
     # supported compiled generator has NO ordinary C definition under its
     # bare csym (only `<base>_start/_resume/_value/_destroy`), so the
@@ -305,6 +343,23 @@ def _callable_value_symbol(gen, node, cxx: bool = False):
     # way `_start` wants it — bounded to `_mojo_vararg_invoke`'s
     # 4-fixed-parameter cap, past which the bare address below stays.
     # Anything else keeps the bare-address answer below, unchanged.
+    # Stack-switch nested def WITH captures (`return inner` where
+    # inner closes over enclosing locals): same make_closure word
+    # the C++ backend emits, built by emit_c's trampoline block.
+    # Every capture is an int64 box handle in the enclosing body
+    # (the _apply rewrite repurposed the bare name to hold it), and
+    # copying the handle into the env aliases the same cell -- sound
+    # for mutating captures too, unlike the C++ pointer-threaded
+    # ones below. The C++-TU spelling (`cxx`) keeps the fallthrough:
+    # an A3 nested def read inside a coroutine body keeps its loud
+    # null-word refusal there.
+    if (_nested_a3_api is not None and _nested_a3_api.get('captures')
+            and not _module_member and not cxx):
+        _cap_pairs = []
+        for _cn in _nested_a3_api['captures']:
+            _cap_pairs.append(('int64_t', gen.lower_expr(IdentExpr(name=_cn))[1]))
+        return ('void *', gen._call_expr(
+            'void *', f'{_nested_a3_base}_make_closure', _cap_pairs))
     _cap_api = None
     if _is_closure_async:
         _cap_api = _async_closure_api.get((_as_str(getattr(gen, 'current_func_name', '')), _fname))
@@ -376,6 +431,20 @@ def _callable_value_symbol(gen, node, cxx: bool = False):
                               ('int64_t', _kdv),
                               ('int64_t', _hsv)])
         return 'void *', gen._cast('void *', _vf)
+    if (_nested_a3_api is not None and _is_gen
+            and not _nested_a3_variadic
+            and not _nested_a3_api.get('captures')):
+        # The nested-A3 arm above: hand out the `_funcptr_` static for
+        # the QUALIFIED base, not the bare name -- `_funcptr_target`
+        # redirects a generator api's csym to its `<base>_start`, and
+        # under the bare name (`inner`) no api matches, leaving an
+        # undeclared-identifier initializer. Under the base the loop
+        # in `_funcptr_target` matches (`_func_csym` is the identity on
+        # the mangled base) and the static initializes from `_start`.
+        if cxx:
+            return ('void *', f'(void *){_target}')
+        gen._funcptr_builtins_needed.add(_nested_a3_base)
+        return ('void *', f'_funcptr_{_nested_a3_base}')
     if cxx:
         if _is_agen:
             # The direct `(void *)<base>_start` spelling inside a

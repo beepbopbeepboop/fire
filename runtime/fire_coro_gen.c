@@ -19,7 +19,9 @@
    at __mgco_g_{start,resume,value,destroy} exactly as today.
 */
 #include "fire_coro.h"
+#include "fire_async_runtime.h"
 
+#include <dlfcn.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -69,6 +71,16 @@ typedef struct MojoGen {
     int       pending_exc;
     int       started_once; /* the body has been entered (its first frame bound to this generator) */
     int64_t   frame;       /* heap frame object handed out as `gi_frame` (0 until asked for) */
+    char      kind;        /* result-slot kind recorded by the producing
+                              unit's `_start` trampoline via
+                              `__mojo_gen_set_kind` -- ALSO mirrored into
+                              the registry entry below. The handle field
+                              is the copy that survives the exe/dylib
+                              duplicate-runtime link (see
+                              `__mojo_async_run_ss_value`): both copies
+                              allocate this struct with the same layout,
+                              so the byte is readable whichever copy's
+                              code asks. 0 = not recorded ('i' default). */
 } MojoGen;
 
 /* The trampoline Layer 2 actually enters (void(MojoCoro*, void*)); it
@@ -108,7 +120,16 @@ mgen_thunk(MojoCoro *c, void *env)
  * and the population is tiny (one node per live coroutine handle).
  */
 #define MGEN_REG_BUCKETS 1024
-typedef struct MGenReg { struct MGenReg *next; int64_t h; } MGenReg;
+/* `kind` is the producing unit's result-slot kind ('i'/'b'/'p'/'d'/'w'/
+ * 'g' for an async GENERATOR), recorded at construction by the unit's
+ * own `_start` trampoline via `__mojo_gen_set_kind` -- the one place
+ * that knows it statically. The cross-backend await-through-value
+ * helper (`__mojo_async_run_dyn_value`, fire_async_runtime.cpp) reads
+ * it to refuse, loudly, a result kind an int64_t word cannot carry
+ * faithfully instead of reinterpret­ing its bits. 0 = never recorded
+ * (a handle minted before this field existed, or by a path that does
+ * not set it): treated as 'i', the historical default kind. */
+typedef struct MGenReg { struct MGenReg *next; int64_t h; char kind; } MGenReg;
 static MGenReg *_mgen_reg[MGEN_REG_BUCKETS];
 
 static void
@@ -153,6 +174,287 @@ mgen_reg_has(int64_t h)
     for (MGenReg *p = _mgen_reg[b]; p; p = p->next)
         if (p->h == h) return 1;
     return 0;
+}
+
+/* Cross-TU face of the registry for the await-through-value helper in
+ * fire_async_runtime.cpp: is this word a live stack-switch handle at
+ * all, and what result kind did its producing unit record? */
+int64_t
+__mojo_gen_registered_kind(int64_t h)
+{
+    if (h <= 0) return 0;
+    unsigned b = (unsigned)(((uint64_t)h >> 4) % MGEN_REG_BUCKETS);
+    for (MGenReg *p = _mgen_reg[b]; p; p = p->next)
+        if (p->h == h) return p->kind ? (int64_t)p->kind : (int64_t)'i';
+    return 0;
+}
+
+void
+__mojo_gen_set_kind(int64_t h, int64_t kind)
+{
+    if (h <= 0) return;
+    ((MojoGen *)(uintptr_t)h)->kind = (char)kind;
+    unsigned b = (unsigned)(((uint64_t)h >> 4) % MGEN_REG_BUCKETS);
+    for (MGenReg *p = _mgen_reg[b]; p; p = p->next)
+        if (p->h == h) { p->kind = (char)kind; return; }
+}
+
+extern void mojo_raise_type_error(char *);
+extern void __mojo_async_run_gen(int64_t);
+extern void __mojo_async_run(MojoCoro *);
+extern int64_t mojo_exc_type_get(void);
+extern char *mojo_exc_msg_get(void);
+extern void *mojo_exc_obj_get(void);
+extern int mojo_exc_pending_get(void);
+extern int64_t __mojo_gen_resume(int64_t, int64_t);
+extern int64_t __mojo_gen_value(int64_t);
+extern int64_t __mojo_gen_retval(int64_t);
+extern void __mojo_gen_destroy(int64_t);
+extern int64_t __mojo_gen_last_yield_was_wd(int64_t);
+extern int64_t __mojo_coro_yield_i(int64_t, int64_t);
+
+/* The stack-switch branch of `__mojo_async_run_dyn_value`
+ * (fire_async_runtime.cpp): drive handle `h` to completion on the
+ * caller's wait-descriptor channel `cvar`, storing its result word in
+ * `*out`. Returns 1 when `h` was a stack-switch handle and was driven,
+ * 0 when it is not one this copy can prove (the caller then tries the
+ * C++ dyn-ops registry, and finally refuses by name). A registered
+ * handle whose result kind is not plain int is destroyed and refused
+ * with a TypeError here (return -1 is unreachable past the raise).
+ *
+ * Membership proof, in order: this copy's registry; failing that, the
+ * handle's own `kind` byte with the allocation-shape guards (the
+ * exe/dylib duplicate-runtime link can register a handle in the OTHER
+ * copy's registry -- measured: trampolines bind the executable copy,
+ * the async-runtime helper bound the dylib copy, so a registry-only
+ * check missed every handle the program itself minted). Handles are
+ * calloc'd `MojoGen`s: `coro`/`body` are real pointers, which a heap
+ * word that is not a handle (a list/string header) does not satisfy
+ * at both fields at once in practice. */
+int64_t
+__mojo_async_run_ss_value(int64_t cvar, int64_t h, int64_t *out)
+{
+    int64_t kind = __mojo_gen_registered_kind(h);
+    MojoGen *g = (MojoGen *)(uintptr_t)h;
+    if (!kind) {
+        if (h < 65536 || ((uintptr_t)h & 7)) return 0;
+        if (!g->coro || !g->body) return 0;
+        if ((uintptr_t)g->body < 0x100000) return 0;
+        kind = g->kind ? (int64_t)g->kind : (int64_t)'i';
+        if (kind != 'i' && kind != 'b' && kind != 'p' && kind != 'd'
+                && kind != 'w' && kind != 'g')
+            return 0;
+    }
+    if (kind == 'g') {
+        __mojo_gen_destroy(h);
+        mojo_raise_type_error(
+            (char *)"object async_generator can't be used in 'await' expression");
+        return -1;
+    }
+    if (kind != 'i') {
+        __mojo_gen_destroy(h);
+        mojo_raise_type_error(
+            (char *)"awaiting a callable value whose result is not a plain int is not supported on this backend");
+        return -1;
+    }
+    while (__mojo_gen_resume(h, mojo_box_none())) {
+        if (__mojo_gen_last_yield_was_wd(h))
+            __mojo_coro_yield_i(cvar, __mojo_gen_value(h));
+    }
+    *out = __mojo_gen_retval(h);
+    __mojo_gen_destroy(h);
+    return 1;
+}
+
+/* --- Dyn-ops registration for C++-side awaits of stack-switch handles ---
+ * A C++ coroutine awaiting a value that constructs a stack-switch
+ * coroutine drives it through the generic DynAwaiter, which needs a
+ * `mojo_dyn_async_ops_t` record for the handle. The record's
+ * operations are kind-independent (one record per result kind, for
+ * the kind tag), so they live here beside the registry they read.
+ * Registration itself goes through `mojo_dyn_async_register` in
+ * fire_async_runtime.cpp, resolved with dlsym: that TU is absent
+ * from pure stack-switch links, and a hard reference broke them
+ * (weak-import attributes do not survive this toolchain -- measured).
+ * The registry copy that matters is the one in the binary doing the
+ * awaiting: a handle minted by a trampoline in this binary registers
+ * here, and the DynAwaiter in the same binary looks it up there. */
+typedef mojo_dyn_bool_t (*mojo_dyn_bool_fn)(void *);
+static mojo_dyn_bool_t
+__mojo_gen_dyn_is_done(void *h)
+{
+    return ((MojoGen *)(uintptr_t)h)->done ? 1 : 0;
+}
+
+static int64_t
+__mojo_gen_dyn_value(void *h)
+{
+    return __mojo_gen_retval((int64_t)(intptr_t)h);
+}
+
+static void
+__mojo_gen_dyn_destroy(void *h)
+{
+    __mojo_gen_destroy((int64_t)(intptr_t)h);
+}
+
+static void
+__mojo_gen_dyn_setcont(void *h, void *cont)
+{
+    (void)h;
+    (void)cont;
+}
+
+static mojo_dyn_bool_t
+__mojo_gen_dyn_take_exc(void *h, int64_t *tid, char **msg, void **obj)
+{
+    (void)h;
+    /* Staged means: pending flag OR a nonzero type tag. A raise that
+     * longjmp'd into `__mojo_async_run_ss_gen`'s pad stages type/msg
+     * (and obj) without necessarily setting the pending flag the
+     * generated try machinery maintains -- measured: pending read 0
+     * with a ValueError staged, and the awaiter then reported
+     * "did not complete" instead of converting the exception. */
+    if (!mojo_exc_pending_get() && !mojo_exc_type_get()) return 0;
+    *tid = mojo_exc_type_get();
+    *msg = mojo_exc_msg_get();
+    *obj = mojo_exc_obj_get();
+    mojo_exc_type_set(0);
+    mojo_exc_msg_set(0);
+    mojo_exc_obj_set(0);
+    mojo_exc_pending_set(0);
+    return 1;
+}
+
+#define MOJO_GEN_DYN_OPS(K) \
+    { __mojo_gen_dyn_is_done, __mojo_gen_dyn_value, \
+      __mojo_gen_dyn_destroy, __mojo_gen_dyn_setcont, \
+      __mojo_gen_dyn_take_exc, (K), 1 }
+static const mojo_dyn_async_ops_t __mojo_gen_dyn_ops_i = MOJO_GEN_DYN_OPS('i');
+static const mojo_dyn_async_ops_t __mojo_gen_dyn_ops_b = MOJO_GEN_DYN_OPS('b');
+static const mojo_dyn_async_ops_t __mojo_gen_dyn_ops_p = MOJO_GEN_DYN_OPS('p');
+static const mojo_dyn_async_ops_t __mojo_gen_dyn_ops_d = MOJO_GEN_DYN_OPS('d');
+static const mojo_dyn_async_ops_t __mojo_gen_dyn_ops_w = MOJO_GEN_DYN_OPS('w');
+static const mojo_dyn_async_ops_t __mojo_gen_dyn_ops_v = MOJO_GEN_DYN_OPS('v');
+#undef MOJO_GEN_DYN_OPS
+
+void
+__mojo_gen_dyn_register(int64_t h, int64_t kind)
+{
+    if (h <= 0 || kind == 'g') return;
+    static void (*reg_fn)(void *, const mojo_dyn_async_ops_t *) = 0;
+    static int reg_tried = 0;
+    if (!reg_tried) {
+        reg_tried = 1;
+        reg_fn = (void (*)(void *, const mojo_dyn_async_ops_t *))
+            dlsym(RTLD_DEFAULT, "mojo_dyn_async_register");
+    }
+    if (!reg_fn) return;
+    const mojo_dyn_async_ops_t *rec = &__mojo_gen_dyn_ops_i;
+    if (kind == 'b') rec = &__mojo_gen_dyn_ops_b;
+    else if (kind == 'p') rec = &__mojo_gen_dyn_ops_p;
+    else if (kind == 'd') rec = &__mojo_gen_dyn_ops_d;
+    else if (kind == 'w') rec = &__mojo_gen_dyn_ops_w;
+    else if (kind == 'v') rec = &__mojo_gen_dyn_ops_v;
+    reg_fn((void *)(uintptr_t)h, rec);
+}
+
+/* --- Dyn-registry fallback for the SS-side drivers ---
+ * `__mojo_async_run_gen` / `__mojo_gen_retval` /
+ * `__mojo_async_iscoroutine` below are called from stack-switch .ci
+ * bodies (the `asyncio.run(...)` rewrite) on handles that may be
+ * C++-coroutine handles in mixed-backend compiles -- the mgen
+ * registry alone then answers "not a coroutine" for a real one
+ * (measured: ValueError from asyncio.run over a C++-lowered
+ * main_async). The dyn registry (fire_async_runtime.cpp) is
+ * consulted through dlsym-resolved accessors for the same link
+ * reason as the registration above: this TU also links without the
+ * async runtime, and a hard reference broke those links. */
+typedef const mojo_dyn_async_ops_t *(*mojo_dyn_lookup_fn)(void *);
+typedef void (*mojo_sched_ready_fn)(void *);
+typedef void (*mojo_sched_run_fn)(void);
+static mojo_dyn_lookup_fn p_mojo_dyn_lookup = 0;
+static mojo_sched_ready_fn p_mojo_sched_ready = 0;
+static mojo_sched_run_fn p_mojo_sched_run = 0;
+static int mojo_dyn_tried = 0;
+
+static void
+mojo_dyn_resolve(void)
+{
+    if (mojo_dyn_tried) return;
+    mojo_dyn_tried = 1;
+    p_mojo_dyn_lookup = (mojo_dyn_lookup_fn)dlsym(RTLD_DEFAULT, "mojo_dyn_async_lookup");
+    p_mojo_sched_ready = (mojo_sched_ready_fn)dlsym(RTLD_DEFAULT, "mojo_async_schedule_ready");
+    p_mojo_sched_run = (mojo_sched_run_fn)dlsym(RTLD_DEFAULT, "mojo_async_run_until_complete");
+}
+
+static const mojo_dyn_async_ops_t *
+mojo_dyn_lookup_h(int64_t h)
+{
+    mojo_dyn_resolve();
+    if (!p_mojo_dyn_lookup) return 0;
+    return p_mojo_dyn_lookup((void *)(uintptr_t)h);
+}
+
+/* Drive one stack-switch handle to completion for a C++ awaiter:
+ * the pad containment pattern of `__mojo_gen_close` above, around
+ * `__mojo_async_run_gen` (the SS scheduler drives timers/waits
+ * internally). An uncaught exception in the body longjmps to THIS
+ * pad -- never across the C++ frame that called us -- and stays
+ * staged in the global exception state for the caller's take_exc.
+ * Returns 1 when the handle completed (exc staged or value ready),
+ * 0 when it parked on something the synchronous SS loop drained
+ * without finishing (the awaiter then refuses loudly). */
+int64_t
+__mojo_async_run_ss_gen(int64_t h)
+{
+    int saved_top = _mojo_exc_top;
+    if (saved_top + 1 >= MOJO_EXC_STACK_MAX) return 0;
+    _mojo_exc_top = saved_top + 1;
+    mojo_cleanup_pad_checkpoint(_mojo_exc_top, 0);
+    volatile int done = 0;
+    if (setjmp(_mojo_exc_stack[_mojo_exc_top]) == 0) {
+        MojoGen *g = (MojoGen *)(uintptr_t)h;
+        /* Bounded alternation: drive the SS scheduler; if the handle
+         * parked on something only the C++ scheduler can resolve (a
+         * Future a C++ task completes), drain that scheduler once
+         * and retry. `__mojo_async_run_gen` cannot be used here: it
+         * force-finalizes `done` even for a parked handle, which
+         * would read a return value that does not exist yet
+         * (measured: silent wrong 0). Driving the coro directly
+         * keeps `done` honest; re-scheduling a parked coro for the
+         * next round only re-parks it, so the loop bounds itself.
+         * Still parked after the last round: return 0 and let the
+         * awaiter refuse loudly -- true interleaving needs the two
+         * schedulers to share a ready queue (see the bug doc). */
+        int round;
+        for (round = 0; round < 9; round++) {
+            __mojo_async_run(g->coro);
+            /* Completion probe: the SS scheduler does not publish
+             * `g->done` (only __mojo_gen_resume / run_gen's finalize
+             * do -- measured: every round read done=0 for a handle
+             * that had in fact returned). A resume call on a DONE
+             * coro returns 0 with the return box and no side effect;
+             * on a parked coro it advances it one step (a WD yield
+             * re-parks it), which the bounded loop absorbs. An exc
+             * staged by the body re-raises here into our pad. */
+            {
+                int64_t out = 0;
+                if (__mojo_coro_resume(g->coro, mojo_box_none(), &out) == 0) {
+                    g->retval = out;
+                    g->done = 1;
+                    break;
+                }
+            }
+            if (round == 8) break;
+            mojo_dyn_resolve();
+            if (!p_mojo_sched_run) break;
+            p_mojo_sched_run();
+        }
+        if (g->done) done = 1;
+    }
+    _mojo_exc_top = saved_top;
+    return done;
 }
 
 static int64_t
@@ -619,7 +921,20 @@ int64_t __mojo_gen_value(int64_t gen)
 { MojoGen *g = (MojoGen *)(uintptr_t)gen; return g ? g->value : 0; }
 
 int64_t __mojo_gen_retval(int64_t gen)
-{ MojoGen *g = (MojoGen *)(uintptr_t)gen; return g ? g->retval : 0; }
+{
+    if (mgen_reg_has(gen)) {
+        MojoGen *g = (MojoGen *)(uintptr_t)gen;
+        return g ? g->retval : 0;
+    }
+    /* A C++-coroutine handle (mixed-backend asyncio.run): its result
+     * word lives behind the dyn ops, not in a MojoGen slot. Reading
+     * the cast pointer blindly returned promise bytes as the value. */
+    {
+        const mojo_dyn_async_ops_t *ops = mojo_dyn_lookup_h(gen);
+        if (ops) return ops->value_word((void *)(uintptr_t)gen);
+    }
+    return 0;
+}
 
 /* The typed readers for the same channel (see __mojo_gen_set_return_d). They
    take the raw int64_t slot read, so one bit-cast serves every awaiting site
@@ -894,7 +1209,11 @@ __mojo_async_await_sock_recv(int64_t coro, int64_t fd)
 _Bool
 __mojo_async_iscoroutine(int64_t genHandle)
 {
-    return mgen_reg_has(genHandle) ? 1 : 0;
+    if (mgen_reg_has(genHandle)) return 1;
+    /* A C++-coroutine handle is a coroutine too (mixed-backend
+     * `asyncio.iscoroutine(x)` over a C++-lowered async def's result
+     * answered False here, inverting the guard's meaning). */
+    return mojo_dyn_lookup_h(genHandle) ? 1 : 0;
 }
 
 /* `asyncio.run(f())`'s bridge: genHandle is the MojoGenerator f() already
@@ -922,7 +1241,41 @@ __mojo_async_run_gen(int64_t genHandle)
      * arbitrary memory. Python's own answer for a non-coroutine argument is
      * `ValueError: a coroutine was expected`; match it, so a program that
      * passes the wrong thing fails the same way on both paths. */
-    if (!g || !mgen_reg_has(genHandle)) {
+    if (!mgen_reg_has(genHandle)) {
+        /* Mixed-backend handle: a C++-coroutine handle (registered in
+         * the dyn registry, not this one) driven from stack-switch
+         * code -- `asyncio.run(cpp_async_fn())` in a default-backend
+         * program. Drive it on its own scheduler synchronously; its
+         * exception is staged back into the SS exception state and
+         * re-raised here, so the SS caller's handler sees it exactly
+         * as an SS body's own raise. The dyn record stays registered
+         * afterwards (the caller's __mojo_gen_retval reads through
+         * it), matching the mgen path's no-destroy ownership. */
+        const mojo_dyn_async_ops_t *ops = mojo_dyn_lookup_h(genHandle);
+        if (ops && !ops->is_stackswitch && p_mojo_sched_ready && p_mojo_sched_run) {
+            void *hv = (void *)(uintptr_t)genHandle;
+            p_mojo_sched_ready(hv);
+            p_mojo_sched_run();
+            {
+                int64_t tid = 0;
+                char *msg = 0;
+                void *obj = 0;
+                if (ops->take_exc(hv, &tid, &msg, &obj)) {
+                    mojo_exc_type_set(tid);
+                    mojo_exc_msg_set(msg);
+                    mojo_exc_obj_set(obj);
+                    mojo_exc_pending_set(1);
+                    mojo_raise();
+                    return;
+                }
+            }
+            if (!ops->is_done(hv)) {
+                mojo_raise_type_error(
+                    (char *)"awaited coroutine did not complete");
+                return;
+            }
+            return;
+        }
         /* 663468903 == gimple_codegen's `_exc_type_id('ValueError')` --
            `_crc32_str("ValueError") & 0x7fffffff`. Spelled as the number
            because this file cannot call the codegen's own hash, and the
