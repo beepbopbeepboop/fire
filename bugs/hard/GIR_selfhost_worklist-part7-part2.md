@@ -59,3 +59,41 @@ probe test under `python3 tools/memcap.py --limit-gb 8 -- ...`.
   is why the program prints to both streams.
 - If only the corpus program and its reference half can land here (the probe needs the integrator's
   binary), commit that and finish `CONTROL-STATUS: PARTIAL` naming the probe command above.
+
+## Status 2026-12-13 (a20n14 lane, planning round — probe blocked on build admission)
+
+Everything except the self-hosted `identical` verdict is landed and was re-measured on this tree
+today; the remaining step is exactly one build + probe run, owned by the integrator per Done-when.
+
+- Landed already (ancestors of this branch's base): the fix itself,
+  `kw_name = ggc._ggc_as_str(kw_name)` at `mojo/backend_gimple/emit_infra.py:13809` (inside
+  `_gen_print`, now at line 13783; the 13324 above is where it sat on 2026-12-11), corpus program
+  `tools/pydiff_corpus/funcs/42_print_file_stderr.py` + its `tools/pydiff_ok.txt` line, and
+  `test_gir_selfhost_worklist_part7_part2.py` (structural half + probe half). The two split
+  sub-docs were deleted with those landings; this parent doc is the one left carrying the probe
+  requirement, and the part-3 doc closes the chain once both parts record `identical`.
+- `python3 tools/pydiff.py tools/pydiff_corpus/funcs/42_print_file_stderr.py` under an 8 GB
+  memslot: `1 programs: OK 1` (peak 0.3 GB). CPython runs the program cleanly (exit 0; stdout gets
+  the plain and sep/end lines, stderr gets the two `file=sys.stderr` lines).
+- `python3 test_gir_selfhost_worklist_part7_part2.py` (SELFHOST_OUT unset): structural half PASS
+  (1 kw_name normalisation via `ggc._ggc_as_str` before the `'file'` comparison; funcs/42
+  registered), probe half FAIL naming `SELFHOST_OUT` — exit 1 by design, as Acceptance requires.
+- Fresh reference dump today (`fire.py --dump-full` on funcs/42): a 1,579-line `.ci` (the
+  28,022-line figure above is the 2026-12-11 measurement's context; the helper distinction is the
+  same and the probe compares same-method artifacts, so the verdict is unaffected). Per statement:
+  line 5 (stdout) → `mojo_print` ×8; line 6 (`file=sys.stderr`) → `mojo_print_stderr` ×4;
+  line 7 (sep/end control) → `mojo_print` ×2; line 13 in `main` → `mojo_print`; line 14
+  (`file=sys.stderr` in `main`) → `mojo_print_stderr` ×2. A missed `'file'` comparison flips the
+  six stderr calls to `mojo_print`, i.e. a `DIFFERENT` verdict — the probe is not vacuous.
+- Build attempt today, for the record: queued in memslot from 13:15, admitted, then killed at
+  20.0 min by the *inner* `memcap.py --limit-gb 30` default wall-clock limit (peak 9.5 GB,
+  exit 124; memcap itself calls this a TIME failure, not a verdict). The nesting was the mistake:
+  memslot already sets the ceiling and the time limit. Corrected build command (the form sibling
+  self-host lanes use):
+  `python3 tools/memslot.py --gb 24 --minutes 240 --label <lane> -- python3 tools/selfhost_probe.py build <dir>`
+  then `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part7_part2.py` under an 8 GB
+  memslot, requiring `42_print_file_stderr identical`.
+- Ratchet at base today: `python3 tools/dangling_doc_refs.py --ratchet` exits 0. When the probe
+  records `identical`, delete this doc in that commit and fix the only two citations of it (the
+  `bugs/hard/README.md` table row and the part-3 doc's prose path) to name the bug — keyword-name
+  erasure on the self-hosted compiled path — instead of the deleted path; re-run the ratchet to 0.
