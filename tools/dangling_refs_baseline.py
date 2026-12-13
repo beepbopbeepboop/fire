@@ -32,13 +32,6 @@ honestly bound.
 """
 BASELINE = {
     'OPUS.md': 2,
-    'bugs/xhard/CODEGEN_selfhost_stage2_attributeerror_comptimevar_node.md': 1,
-    'bugs/xhard/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md': 1,
-    'bugs/xhard/FORMAL_elf_runtime_not_built-part4-part2-part2-part2.md': 6,
-    'bugs/xhard/GATE_recover_land_remainder.md': 1,
-    'bugs/xhard/GATE_red_recover-land_2026-11-02-part5-part2.md': 1,
-    'bugs/xhard/LAND-mid-formal-x86-endtoend-memory-ceili-6.md': 2,
-    'bugs/xhard/gate-gimple.md': 1,
     'build_stdlib_dylib.py': 1,
     'consolidate_string_pool.py': 1,
     'doc/ABI.md': 7,
@@ -134,6 +127,7 @@ BASELINE = {
     'test_formal_x86_64_parity.py': 3,
     'test_getattr_default_miss_reg.py': 1,
     'test_gimple.py': 8,
+    'test_gir_selfhost_worklist_part4_part3_part3.py': 1,
     'test_imported_decorator_regression.py': 1,
     'test_nonlocal.py': 1,
     'test_path_word_runtime.py': 1,
@@ -188,8 +182,6 @@ BASELINE = {
 # .py` is out of the walk entirely, and `test_suite.py` is in both tables for the
 # reason the header above gives for its prefixed entry.
 BARE_BASELINE = {
-    'bugs/xhard/FORMAL_elf_runtime_not_built-part4-part2-part2-part2.md': 1,
-    'bugs/xhard/GIR_selfhost_worklist-part2.md': 1,
     'fire.py': 1,
     'formal/arm64_codegen.py': 1,
     'formal/arm64_proof_gen.py': 1,
