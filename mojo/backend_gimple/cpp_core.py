@@ -13474,6 +13474,32 @@ def _cpw_sync_with(gen, s, declared: dict, indent: str) -> list[Instr]:
     return lines
 
 
+def _cpw_sync_with_dispatch(gen, s, declared: dict, indent: str) -> list[Instr] | None:
+    """Route a single-item synchronous `with` in an async body to
+    `_cpw_sync_with` (runtime dyn-cm dispatch, part15). Returns None for a
+    recognized no-op guard, so `_cpp_with_stmt` falls through to the elision
+    path. The caller has already checked the async emit kind and item count."""
+    _g0 = gen._cpp_with_guard_type_name(s.items[0].expr)
+    if _g0 not in gen._ASYNC_NOOP_LOCK_GUARD_TYPES \
+            and _g0 != 'tempfile.TemporaryDirectory':
+        return _cpw_sync_with(gen, s, declared, indent)
+    return None
+
+
+def _cpw_await_in_guard_refusal(gen) -> list[Instr]:
+    """Refuse an `await` inside a `with`-guarded body whose guard `_cpp_with_stmt`
+    would elide: eliding it across a real suspension point is unsafe. Always
+    raises; `_cpp_with_stmt` returns its result only to reach the raise."""
+    raise gimple_exprtypes._UnsupportedAsyncShape(
+        "`await` inside a `with`-guarded body is not supported "
+        "-- eliding the guard (this codegen's own no-op "
+        "optimization, safe only because nothing else can "
+        "interleave BETWEEN statements in this runtime's "
+        "single-threaded cooperative scheduler) would be UNSAFE "
+        "across a real suspension point, where another coroutine "
+        "genuinely could run")
+
+
 def _cpp_with_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
     """`with` / `async with` inside a compiled coroutine body.
 
@@ -13495,10 +13521,9 @@ def _cpp_with_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
     # dispatch (the recognized no-op guards keep the elision below).
     if gen._cpp_emit_kind in ('async', 'async_gen') \
             and len(getattr(s, 'items', []) or []) == 1:
-        _g0 = gen._cpp_with_guard_type_name(s.items[0].expr)
-        if _g0 not in gen._ASYNC_NOOP_LOCK_GUARD_TYPES \
-                and _g0 != 'tempfile.TemporaryDirectory':
-            return _cpw_sync_with(gen, s, declared, indent)
+        _arm_r = _cpw_sync_with_dispatch(gen, s, declared, indent)
+        if _arm_r is not None:
+            return _arm_r
 
     # --- synchronous with handling (existing behavior) ---
     _alias_decl_lines: list[Instr] = []
@@ -13678,14 +13703,7 @@ def _cpp_with_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
             declared[item.alias.name] = 'int64_t'
     # Intrinsic guard (Real RAII): cleanup survives await inside body.
     if not _intrinsic and not _open_manager and any(isinstance(n, gimple_ctypes.AwaitExpr) for st in s.body for n in gimple_exprtypes._walk_ast(st)):
-        raise gimple_exprtypes._UnsupportedAsyncShape(
-            "`await` inside a `with`-guarded body is not supported "
-            "-- eliding the guard (this codegen's own no-op "
-            "optimization, safe only because nothing else can "
-            "interleave BETWEEN statements in this runtime's "
-            "single-threaded cooperative scheduler) would be UNSAFE "
-            "across a real suspension point, where another coroutine "
-            "genuinely could run")
+        return _cpw_await_in_guard_refusal(gen)
     lines: list[Instr] = list(_alias_decl_lines)
     guard_var = ''
     body_indent = indent
