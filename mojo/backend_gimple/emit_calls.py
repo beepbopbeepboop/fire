@@ -398,15 +398,35 @@ def _spread_operand_type_name(ctype: str) -> str:
     return 'object'
 
 
-def _pop_spread_param(gen, dvar, name_s, pct, dv_pair, fname_raw):
+def _pop_spread_param(gen, dvar, name_s, pct, dv_pair, fname_raw,
+                      tagged=False):
     """Bind ONE parameter from a `**` spread's working dict by name: pop the
     key (so a later slot cannot see it again) or take the default pair when
     the key is absent. Shared by the by-name binder and the trailing
     keyword-only packer -- the two places a spread's keys become parameters.
 
     `dv_pair` is the fallback as a `(ctype, value)` pair. Returns the bound
-    pair, typed as the parameter `pct`."""
+    pair, typed as the parameter `pct`.
+
+    `tagged` = the parameter's `int64_t` slot is the TAGGED word
+    (`infra_infer.param_boxed_names` / `param_default_none_names`). The plain
+    `mojo_dict_pop_int` hands back the slot's bare value, so a `False` stored
+    in the mapping arrived as the integer 0 and a `None` as 0; a static call
+    boxes the argument it passes by its node's kind, but a spread's value is
+    only known at run time, so the pop itself must preserve the kind:
+    `mojo_dict_pop_tagged` answers every non-int kind boxed by its own (`None`
+    -> the None box, a bool -> `mojo_box_from_bool`), and answers the
+    already-boxed fallback on a miss. A plain int is still its bare word, which
+    is exactly what the callee reads."""
     _key = f'"{name_s}"'
+    if tagged and gimple_ctypes.TypeLattice.is_word(pct):
+        _dcv = dv_pair[1]
+        if not gimple_ctypes.TypeLattice.is_word(dv_pair[0]):
+            _dcv = gen._cast('int64_t', _raw_gimple_operand(gen, dv_pair[0], _dcv))
+        _val = gen._call_expr('int64_t', 'mojo_dict_pop_tagged',
+                              [('MojoDict *', dvar), ('char *', _key),
+                               ('int64_t', _dcv)])
+        return ('int64_t', _val)
     if gimple_ctypes.TypeLattice.is_cstr(pct):
         _dcv = dv_pair[1]
         if not gimple_ctypes.TypeLattice.is_cstr(dv_pair[0]):
@@ -515,8 +535,27 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
     # keyword argument" TypeError; `mojo_dict_union_spread` raises that
     # TypeError (the runtime text carries no callee name), matching the
     # interpreter's merge in myinterpreter.py's eval_CallExpr.
+    # A KNOWN zero-parameter callee (`def f(): ...; f(**{})`) also arrives
+    # with both lists empty, indistinguishable from an unknown callee by the
+    # lists alone. Admit only the known shape: `_root_function_def` finds the
+    # one top-level (or imported) definition this call reaches, and a def
+    # with no parameters at all (hence no pack and no `**kwargs` slot) is a
+    # complete signature -- the fill loop below binds nothing and the
+    # leftover-key check raises CPython's unexpected-keyword TypeError for a
+    # non-empty mapping. Declining it passed the mapping as a positional
+    # argument instead ("too many arguments to function 'f'; expected 0,
+    # have 1", measured). An unfound def (an imported/unresolved callee, an
+    # overload set, a generic) keeps the decline. The kwslot test keeps a
+    # caller that knows a dict slot from ever reaching the empty fill with
+    # one to write.
+    _known_zero_params = False
     if not param_names and not expected_params:
-        return None
+        if kwslot is not None and kwslot >= 0:
+            return None
+        _zdef = _root_function_def(gen, _as_str(fname_raw))
+        if _zdef is None or (getattr(_zdef, 'params', None) or []):
+            return None
+        _known_zero_params = True
     # `_func_param_names` STRIPS the `*`/`**` spellings (module_gen's
     # registration loop keeps only the ordinary names) while
     # `expected_params` keeps every emitted C slot, so a callee with a
@@ -576,7 +615,7 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
         for _ep in expected_params:
             if '...' in _as_str(_ep):
                 return None
-    if not expected_params:
+    if not expected_params and not _known_zero_params:
         return None
     # The `*args` pack's C slot: -1 means "no pack" -- ALWAYS an int. A
     # None-literal-initialized local tested with `is None` is the shape that
@@ -833,6 +872,47 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
                 for _kwn in (getattr(_afn, 'kwonly', None) or []):
                     _spread_kwonly.add(_as_str(_kwn))
 
+    # The callee's parameters whose slot is the TAGGED word by DEFAULT
+    # evidence (`= None`, a bool default, or a call site's bool/None literal):
+    # `infra_infer.param_default_none_names` / `_param_box_defaults`. The pop
+    # below hands `mojo_dict_pop_int` a fallback word, and a raw `1` for a
+    # `flag=True` default is the INTEGER 1, not the bool the declaration
+    # promised: `def f(a, flag=True); f(**{"a": 5})` printed `5|1` where
+    # CPython prints `5|True` (the ordinary call path boxes the same omitted
+    # default in `_box_param_call_args`; this binder must spell it the same
+    # way). `_param_none_defaults` is the flat flag for the `= None` half --
+    # the default's AST node read back as a non-node under the self-hosted
+    # compiler, exactly as `_box_param_call_args` documents.
+    _spread_box_defaults = {}
+    _spread_box_names = set()
+    _spread_box_key = ''
+    _box_defaults_map = getattr(gen, '_param_box_defaults', None) or {}
+    _box_names_map = getattr(gen, '_param_box_names', None) or {}
+    # Prefer the spelling that carries the defaults table: both tables are
+    # keyed by the DEFINING name (a free function's source name, a method's
+    # `Struct_method`), and the default's NODE is needed to box an omitted one.
+    for _cand in (fname_raw, fname):
+        _cand_s = _as_str(_cand)
+        if _cand_s in _box_defaults_map:
+            _spread_box_key = _cand_s
+            _spread_box_defaults = _box_defaults_map[_cand_s] or {}
+            break
+    if not _spread_box_key:
+        for _cand in (fname_raw, fname):
+            _cand_s = _as_str(_cand)
+            if _cand_s in _box_names_map:
+                _spread_box_key = _cand_s
+                break
+    if _spread_box_key and _spread_box_key in _box_names_map:
+        for _bn in _box_names_map[_spread_box_key]:
+            _spread_box_names.add(_as_str(_bn))
+    # The pop choice needs only the NAME (every tagged slot keeps its kind
+    # whatever its default); the defaults table additionally supplies the
+    # default NODE to box.
+    if not _spread_box_names and _spread_box_defaults:
+        for _bn2 in _spread_box_defaults:
+            _spread_box_names.add(_as_str(_bn2))
+
     # Fill remaining slots by name from spread dict or defaults.
     # For kwslot, build a kwargs dict: start with copy? easier to merge remaining
     # explicit extras (none expected now except if kwslot exists) and any unconsumed
@@ -850,6 +930,21 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
         # Compute default value expression/pair.
         if _dflt_expr is not None:
             _dv_pair = gen._default_expr_to_pair(_dflt_expr, param_ctype=_pct)
+            if _name_s in _spread_box_defaults:
+                # This parameter's slot is the TAGGED word (see the table's
+                # comment above). Box the fallback by its own kind exactly as
+                # `_box_param_call_args`'s omitted arm does: a `= True`
+                # default is `mojo_box_from_bool(1)`, not the integer 1, and
+                # `= None` is `mojo_box_none()`, not the bare word 0.
+                if ((_spread_box_key + '\x1f' + _name_s)
+                        in _as_dict(getattr(gen, '_param_none_defaults', None) or {})):
+                    _dv_pair = ('int64_t',
+                                gen._call_expr('int64_t', 'mojo_box_none', []))
+                else:
+                    _bw, _bt = ginf.box_word_value(
+                        gen, _spread_box_defaults[_name_s],
+                        _as_str(_dv_pair[0]), _as_str(_dv_pair[1]))
+                    _dv_pair = (_bt, _bw)
         else:
             # No static default: the typed zero is only the pop's fallback
             # word for the present case below. When the dict does NOT carry
@@ -890,7 +985,7 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
             # `_ensure_local` declared `0 _tN` and emitted `(0)0`).
             _dv_pair = (_as_str(_pct) if _is_pointer_ctype(_pct) else 'int', '0')
         bound[_i] = _pop_spread_param(gen, _dvar, _name_s, _pct, _dv_pair,
-                                      fname_raw)
+                                      fname_raw, tagged=(_name_s in _spread_box_names))
 
     # Fill **kwargs slot if present: merge remaining spread keys with explicit extra kwargs.
     if kwslot is not None and kwslot >= 0:
@@ -18228,8 +18323,15 @@ def _direct_call_binding_message(gen, fname_raw: str, node: gimple_ctypes.CallEx
     if fname_raw not in gen._func_param_names:
         return ''
     _names: list = gen._func_param_names[fname_raw]
-    if not _names:
-        return ''
+    # An EMPTY entry is a known callee with no ordinary named parameters
+    # (a zero-parameter def, a `*args`-only def, a `**kwargs`-only def --
+    # the registration loop strips the star spellings), not an unknown one:
+    # the presence test above already separated those. Judging it is what
+    # the arms below are built for (`_has_star` accepts any surplus for a
+    # pack, `_has_kwargs` any keyword for a dict slot), and bailing here
+    # left `f(1, **{})` on `def f()` to the positional path, which emitted
+    # two arguments to a zero-parameter function and failed the build
+    # instead of raising CPython's surplus TypeError.
     # `_func_param_names` is built from THIS module's `all_functions`, so a
     # hit already means "a definition of this translation unit"; its key is
     # the SOURCE name while `func_return_types` is keyed by the mangled
