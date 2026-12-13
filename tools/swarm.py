@@ -476,8 +476,7 @@ def survey_dead_work(st, dry_run=False):
         if key in running_claims or branch in running_branches or ('"%s"' % key) in qtext:
             continue
         if key.startswith("bug:") and bug_docs(base):
-            continue                      # the doc IS on master (bugs/xhard/ parked records count here by
-                                          # design, owner 2026-12-13: parked families are never re-rescued)
+            continue                      # the doc IS on master: the feed/continue path owns it
         head = branch_head(branch)
         marker = st["rescued"].get(key)
         if marker and marker.get("head") == head:
