@@ -452,10 +452,7 @@ def needs_memwhy(spec) -> bool:
 # next full `make gate` replaces this table wholesale, and the floor check in
 # test_suite.py (a class must cover its recorded peak) is what notices if
 # somebody adds a measurement and forgets to move the class.
-MEASURED_RUN = ('a 10-job targeted run (the stdlib/codegen/test set, not a '
-                'full gate), 2026-12-06, master af7bab711, per-job peaks from '
-                'that run\'s log (--apply-peaks); rows outside that run keep '
-                'their earlier provenance')
+MEASURED_RUN = ('tools/suite.py stdlib-syntax, 1 test, 2026-12-13, master c900de5f8')
 
 # `measured`: read off that run for this job.
     # The two `selfhost-memory*` rows are DELIBERATELY absent rather than
@@ -492,7 +489,7 @@ MEASURED_PEAK_GB = {
     # (24 GB), under which the job completes: measured peak 9.5 GB across the
     # process tree (550.7 s; an earlier partial run read 9.2 GB).
     'mojoc':                       (9.5, 'measured'),
-    'stdlib-syntax':               (2.6, 'measured'),
+    'stdlib-syntax':               (4.4, 'measured'),
     # 2026-11-28: a pure-Python `symtable` read of the compiler's own sources,
     # no build and no subprocess; 0.1 GB, 2.5 s.
     'compiler-source-names-bound': (0.1,  'measured'),
@@ -3367,7 +3364,8 @@ test('sqliteruntime', [PY, 'test_sqlite3_runtime.py'],
 # as the A/B sweep below. A fan-out is bounded by its total, and its
 # per-process bound is each child's own. Measured peak 1.5 GB (all 18 at once,
 # on a 96 GB budget), so the ratchet assigns 2.25 GB and the floor covers it.
-test('stdlib-syntax', [PY, 'compile_stdlib.py'], j=True, mem='tiny',
+test('stdlib-syntax', [PY, 'compile_stdlib.py'], j=True, mem='small',
+     memwhy='measured 4.4 GB (2026-12-13, MEMLIMIT_GB=8 pass; was 2.6 GB) -- over the 4 GB standard, see doc/POLICY_memory_over_4gb.md',
      timeout=7200,
      desc='gcc -fsyntax-only on the generated GIMPLE, whole stdlib tree')
 
