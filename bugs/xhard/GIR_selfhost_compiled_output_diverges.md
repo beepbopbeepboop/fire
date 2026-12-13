@@ -1133,9 +1133,9 @@ This doc was moved `bugs/hard/` → `bugs/xhard/` by the park commit carrying th
 above is intact through the 2026-12-13 round-1 entry (whose still-open list is superseded by round 2
 below where noted). Landing stack regenerates indexes/citations; do not hand-fix citations from here.
 
-**Where:** worktree `/Users/mrs/net/chatgpt/claude/a20-a20by-gir-selfhost-compiled-`, branch
-`work/a20by-gir-selfhost-compiled-`, claim `a20by-gir-selfhost-compiled-` (parent-registered; do not
-release/renew from the worker). Base `b02161c90`. Commits: `daf668522` (round 1: hash/int/float/len
+**Where:** branch `work/a20by-gir-selfhost-compiled-` for claim
+`a20by-gir-selfhost-compiled-` (parent-registered; do not release/renew from the worker).
+Base `b02161c90`. Commits: `daf668522` (round 1: hash/int/float/len
 fresh-operand frees + pin + the Status entry above) and `36610b9c4` (round-2 PARK checkpoint, below);
 this section's move/amend is the following commit on the same branch.
 
@@ -1165,7 +1165,7 @@ this section's move/amend is the following commit on the same branch.
   `c_code or cpp_code or sibling_cpp_objs`; `driver.py` condition widened to
   `c_code or cpp_code or needs_cxx`. Measured root cause on the closure: root `cpp_code == ''` and
   root C (267 MB generated) contains the include, while the single sibling CAS companion
-  (`~/.gmojo/cas/module/29afc89579115ddf9ca32647b4d3526af18ad7f8.o`, contextlib AsyncExitStack)
+  (the contextlib AsyncExitStack sibling CAS companion, content-hash `29afc895…`)
   references `mojo_dyn_async_*`; the block was nested under `if cpp_code:`, so the runtime object was
   never linked.
 
@@ -1174,23 +1174,22 @@ this section's move/amend is the following commit on the same branch.
 only): same link fail. Build #3 (all fixes): **PENDING/UNVERIFIED at park** — first launch killed by
 the harness daemon while queued for the memslot; restarted identically (shell `sh_270d22e95001pREYPFMwkNS7Gu`,
 wrapper PID 2287 at park time) and still running/queued when parked per owner directive (do not wait was
-instructed; cold resume must check `/private/var/folders/bt/pjzl0n_w8xn64y008k907xch0000gs/T/opencode/selfhost_build3.log`
-and `.../selfhost-a20by/mojo_selfhost`, and rerun if the daemon killed it again). Small-program builds on
-the fixed tree (dyntest2/dyntest3 shapes via `fire.build_executable`, temp dirs under the same
-`/private/var/.../T/opencode/` root): build_ok + run rc=0 (dyntest3 prints `3`; dyntest2 prints the
+instructed; cold resume must check the build #3 log and the `mojo_selfhost` binary in that build's
+output directory, and rerun if the daemon killed it again). Small-program builds on
+the fixed tree (dyntest2/dyntest3 shapes via `fire.build_executable`, in temp dirs): build_ok + run
+rc=0 (dyntest3 prints `3`; dyntest2 prints the
 pre-existing A3 `__mgco_agen_start: unavailable` stub text, unchanged from baseline behaviour class).
 
 **Exact remaining (in order):**
 1. Self-host build #3 verdict: `python3 tools/memslot.py --gb 30 --minutes 240 --label
-   a20by-gir-selfhost-compiled- -- python3 tools/selfhost_probe.py build
-   /private/var/folders/bt/pjzl0n_w8xn64y008k907xch0000gs/T/opencode/selfhost-a20by`
-   (binary lands at `.../selfhost-a20by/mojo_selfhost`). If link still fails on dyn symbols, next
+   a20by-gir-selfhost-compiled- -- python3 tools/selfhost_probe.py build <build_dir>`
+   (binary lands at `<build_dir>/mojo_selfhost`). If link still fails on dyn symbols, next
    suspects: CAS-stale sibling/root objects (root via `compile_to_gimple_with_cpp` is uncached, but
    sibling companions are CAS-keyed by module source — a stale companion can outlive generator fixes),
    then the driver-route equivalent for link-mode programs.
-2. Reference-vs-self-hosted probes on the round-1/2 pin shapes: probe programs already written at
-   `/private/var/folders/bt/pjzl0n_w8xn64y008k907xch0000gs/T/opencode/selfhost-a20by-probes/`
-   (`p_hash_int_slice`, `p_len_encode`, `p_mk_encode_len`, `p_bytes_ops`, `p_float_base` `.mojo`):
+2. Reference-vs-self-hosted probes on the round-1/2 pin shapes: five probe programs were prepared at
+   park time in the temp probe dir (`p_hash_int_slice`, `p_len_encode`, `p_mk_encode_len`, `p_bytes_ops`,
+   `p_float_base` `.mojo`; recreate them from the pin-test sources if the temp dir is gone):
    `python3 tools/selfhost_probe.py probe <build_dir> <those files>` expecting `identical`. Any
    DIFFERENT localizes a compiled-compiler divergence in the touched files — prime suspects are the
    self-host traps documented in those files (indexed pair reads in emit_calls' generic tail,
@@ -1214,5 +1213,4 @@ path (b), cross-module methods beyond what has landed, `analyze_returns_fresh` t
 round-2 has been compiled BY the compiled compiler yet — `ownership_destruct.py`, `emit_calls.py`,
 `emit_exprs.py`, `emit_methods.py`, `module_gen.py`, `fire.py`, `driver.py`, `gimple_codegen.py` are
 all in the self-host closure, so build #3 + probes (items 1–2) are load-bearing, not ceremony.
-Build artifacts in-tree (`build/suite.log` etc.) are gitignored; CAS store under `~/.gmojo/cas` is
-shared — leave it.
+Build artifacts in-tree (`build/suite.log` etc.) are gitignored; the shared CAS store is left alone.
