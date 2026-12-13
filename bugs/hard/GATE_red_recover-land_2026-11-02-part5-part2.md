@@ -6,7 +6,7 @@ SPLIT: GATE_red_recover-land_2026-11-02-part5-part2-part2 (part1 — the functio
 
 With `bootstrap-stage1-transitive` green, make the bootstrap dump/compile chain that depends on it pass: `bootstrap-stage2-cc`, `bootstrap-stage2-dumps`, `bootstrap-stage2-transitive`, `bootstrap-stage3-dumps`, and `bootstrap-stage3-transitive`.
 
-This is a follow-up replan part of `bugs/hard/GATE_red_recover-land_2026-11-02-part5.md` and depends on part 1 establishing a complete stage1 closure. The jobs must pass on their real outputs with the existing reject/expectations in `tools/suite.py` unchanged.
+This is a follow-up replan part of the retired GATE_red_recover-land part-5 activation; part 1 (a complete stage1 closure) has since landed and re-enabled `bootstrap-stage1-transitive`. The jobs must pass on their real outputs with the existing reject/expectations in `tools/suite.py` unchanged.
 
 ## Acceptance
 

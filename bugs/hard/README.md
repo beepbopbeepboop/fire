@@ -9,7 +9,6 @@ deleted in the same commit, as for any bug.
 | `CODEGEN_python_stdlib_closure_compilation.md` | see doc | workers |
 | `COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md` | see doc | workers |
 | `GATE_recover_land_remainder.md` | see doc | workers |
-| `GATE_red_recover-land_2026-11-02-part5.md` | see doc | workers |
 | `GATE_red_recover-land_2026-11-02-part5-part2.md` | see doc | workers |
 | `GPU_offload_validation_modular.md` | see doc | workers |
 | `GPU_offload_validation_nvidia.md` | see doc | workers |
@@ -60,3 +59,4 @@ deleted in the same commit, as for any bug.
 | `GIR_selfhost_worklist-part2-part2.md` | see doc | workers |
 | `GIR_selfhost_worklist-part7-part1.md` | see doc | workers |
 | `GIR_selfhost_worklist.md` | see doc | workers |
+| `GIR_selfhost_worklist-part9-part3.md` | see doc | workers |
