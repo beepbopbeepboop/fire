@@ -299,3 +299,114 @@ funcs/42 — so the three docs stay and nothing is deleted.
    correct: `mojo_dict_get_or_tagged` answers the miss and the hit by kind).
 4. The one-commit closure (step 3 of the 2026-12-11 entry) once all three verdicts are
    `identical`.
+## Status (2026-12-12, fourth round): item 3's shapes MEASURED — for-targets and augassign left BOTH records stale; the rebind fix landed
+
+Round output: a real partial fix — item 3's measurement ("Binding shapes other than
+statement-level: for-loop targets, function parameters, augassign ... no measurement
+pins one"), done at the reference level where it can be done without the integrator's
+binary, plus the defect it measured, fixed. The closure precondition is unchanged — no
+`identical` verdict exists for funcs/26, funcs/41 or funcs/42 — so the three docs stay
+and nothing is deleted.
+
+### Measured (reference-compiled vs CPython, this worktree, 2026-12-12)
+
+- **For-loop targets, every path**: a recorded name rebound by a for-loop target kept
+  BOTH per-name records (`_dict_read_src` and its sibling `_dict_slot_reads`), and every
+  consumer plus the repr answered off the OLD entry: `x = d["f"]; for x in [1, 2]: pass;
+  if x:` printed falsy where CPython says truthy (x is 2); `print(x)` printed the entry
+  instead of the element; `n = d["n"]; for n in [7]: ... if n is None:` printed yes
+  where CPython says no; the same staleness broke `not`, `==` and the repr after the
+  loop, on the generic, range, enumerate, zip and dict/`.values()` iterables alike.
+- **Augassign**: `z = d["f"]; z += 1` — the `mojo_add_words` result is correct on the
+  word (1), but the un-cleared record made every consumer plus the repr answer off the
+  OLD entry: `if z:` printed falsy and `print(z)` printed False where CPython says 1.
+  The in-place arms (list `+=`, set `|=`, a struct `__iOP__`) rebind nothing and keep
+  the name's value.
+- **Function parameters**: safe by construction — `_dict_read_src`, `_dict_slot_reads`,
+  WordFacts and `_dyn_word_locals` are all reset per function (emit_infra.py's
+  carry_value_info + the save/restore pair), so a caller's record cannot leak into a
+  callee's same-named parameter (measured: a same-named parameter answers correctly for
+  both a False and a True argument).
+- **The empty-loop cases were correct only by coincidence**: `w = d["f"]; for w in [];
+  if w:` printed falsy because the stale record re-read the entry the name still holds —
+  and that coincidence is itself wrong when the dict is mutated between the read and
+  the loop (the re-read answers the entry's CURRENT value, not the value the name took).
+  A fix that merely cleared the records regresses these (the stale word is a BOX; the
+  raw `!= 0` test reads its address as truthy), so the clear is paired with the marks
+  the consumers need (below).
+
+### Landed (this branch)
+
+- **One implementation of the binding rule**: `_note_dict_read_src`
+  (`mojo/middle/stmts_shared.py`) now propagates-or-clears BOTH per-name records — the
+  read-source pair and the slot-read mapping — each table on its own membership test
+  (they are recorded at slightly different subscript sites, so one read can be in one
+  and not the other). The two inline `_dsr` propagate-or-clear blocks it subsumes
+  (emit_stmts.py's AssignStmt site, `_assign_target`'s unpack site) are removed. The
+  folded helper stores under `_as_str(name)` — the key the `_dict_slot_reads` consumers
+  actually query (the two-stage `_dsr.get(<word>)` then `_dsr.get(_as_str(enode.name))`
+  lookup in emit_infra/emit_resolve/emit_calls), where the inline blocks stored the raw
+  name. Behaviour-preserving on the reference: the byte-identical corpus dump below.
+- **`_note_dict_rebind(gen, name)`** — the rebind rule: a name whose value is not (yet)
+  a lowered expression word (a for-loop target, bound to iteration elements the loop
+  machinery reads inside the loop) cannot keep either record; both are CLEARED. A name
+  that CARRIED a record also gets the marks its consumers need after the clear:
+  `_word_mark_maybe_none` (the is-None/==None gate — the dyn marks are deliberately
+  excluded from it, an erased pointer's NULL IS None while a container slot's None is
+  the shared box, `_lbt_boxed_none_compare`'s NOTE) and `_dyn_word_locals` (the
+  truthiness arm's "word of unknown kind" — the generic for path already gives its
+  target this for word-kind element lists; the range/zip paths do not, and their raw
+  `!= 0` read the stale box as truthy). `mojo_word_is_none` / `mojo_truthy_word` answer
+  a plain element word correctly, so the marks are right for a loop that runs and one
+  that does not.
+- **Call sites**: `_gen_stmt_ForStmt`'s dispatcher — the one point before any path
+  binds, after the single-name normalization, so every for path (range / enumerate /
+  zip / zip_longest / generic / unrolled / regex) is covered and any record a path
+  itself makes for element reads (made after this) stands; a starred leaf binds its
+  name without the star. `_gen_stmt_AugAssignStmt`'s IdentExpr store chokepoint (after
+  `_safe_coerce_emit`, with the final boxed value) — the in-place arms return before
+  it and rebind nothing, so they keep their record.
+- Pin: `test_dict_read_source_propagation.py` tests 4-6 — the for-target rebind
+  (executed loop off the element, empty loop off the stale word, every consumer), the
+  other for paths (empty range/enumerate/zip) plus the augassign rebind, and the
+  augassign consumers (`not`, `==`, repr). Measured: fails on the pre-fix source with
+  the measured wrong answers (`for-bool: falsy`, `for-repr: False`, `for-isnone: yes`,
+  `aug-truthy: falsy`, `aug-repr: False`, `aug-not: true`, `aug-val: False`), passes
+  after (peak 0.2 GB under `tools/memslot.py --gb 8`). Tests 1-3 (the landed
+  statement-level fix) pass before and after. Not registered in `tools/suite.py`, like
+  the other area pins.
+- Reference identity (the behavior-preserving standard, `cmp`): the
+  `compile_to_gimple_with_cpp` output is BYTE-IDENTICAL before vs after for 7 corpus
+  programs (funcs/26, funcs/41, funcs/42, containers/05, containers/14, params/23,
+  params/40) — the blast radius is exactly the record+rebind shape; every other
+  program's C is unchanged.
+- Verified: `test_dict_slot_read_regression.py` all pass;
+  `test_gir_selfhost_worklist_part7_part3.py` all 6 PASS;
+  `test_gir_selfhost_worklist_part7_part1.py` PASS; `tools/pydiff.py` on funcs/26,
+  funcs/41, funcs/42 → `3 programs: OK 3`; `python3 fire.py run test_kwargs_stmt.py`
+  exit 0.
+
+### Filed (not fixed here — outside this doc's measured class)
+
+- `bugs/CODEGEN_generic_iter_for_target_shadow.md` — the generic-iter (untyped-
+  iterable) for-target path: the dispatch branches and the post-loop consumer resolve
+  the target to DIFFERENT identifiers (`x` vs `_shadowN_x`, minted by
+  `_declare_var(force=...)` re-typing; the consumer reads a raw `_shadow2_x != 0`), and
+  the empty-iterable case prints a value where CPython raises NameError. Measured
+  broken identically BEFORE this round's fix (this path's consumers never consult the
+  record — G1 carries no record at all) — a pre-existing bug the item-3 measurement
+  found, with the exact next step in the doc.
+
+### Still open
+
+1. The compiled-path proof — the probe (step 1 of the 2026-12-11 entry: build, then
+   both probe tests; funcs/26, funcs/41 and funcs/42 each `identical`). This round's
+   fix rides along in the same binary.
+2. The binary's OWN compiled resolution of the rebind shapes — same probe.
+3. Binding shapes still unmeasured: ComptimeForStmt targets (bind via
+   `_safe_coerce_emit` directly, emit_funcs.py:1168 — a record would go stale there
+   too, no measurement pins it), with-statement aliases (`_with_bind_alias`) and
+   except-handler targets. Item 3's three named shapes are now measured; the
+   for-target and augassign ones are fixed, the parameter one is safe by construction.
+4. The one-commit closure (step 3 of the 2026-12-11 entry) once all three verdicts are
+   `identical`.
