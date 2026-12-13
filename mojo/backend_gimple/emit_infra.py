@@ -10145,7 +10145,11 @@ def _elaborate_overload_call(gen, node: gimple_ctypes.CallExpr):
         info = None
     if not info:
         return None
-    return gen._emit_generic_instantiation(info, arg_pairs)
+    import mojo.backend_gimple.emit_resolve as _er_oc
+    _arg_mojo_types = [_er_oc._proven_arg_mojo_type(gen, _a, _ct)
+                       for _a, (_ct, _v) in zip(node.args, arg_pairs)]
+    return gen._emit_generic_instantiation(info, arg_pairs,
+                                           arg_mojo_types=_arg_mojo_types)
 
 
 def _emit_inline_asm(gen, asm_template, constraints: str, has_side_effect, result_type: str,

@@ -7104,9 +7104,11 @@ class GimpleGen:
         return grsl._materialize_generic_struct_mentions(self, ann)
     def _elaborate_generic_struct_call(self, node: CallExpr) -> tuple:
         return grsl._elaborate_generic_struct_call(self, node)
-    def _emit_generic_instantiation(self, info, arg_pairs, span_proofs=None):
+    def _emit_generic_instantiation(self, info, arg_pairs, span_proofs=None,
+                                    arg_mojo_types=None):
         return grsl._emit_generic_instantiation(self, info, arg_pairs,
-                                               span_proofs=span_proofs)
+                                                span_proofs=span_proofs,
+                                                arg_mojo_types=arg_mojo_types)
     def _as_ptr(self, ctype: str, val: str) -> tuple[str, str]:
         return grsl._as_ptr(self, ctype, val)
     def _is_none_literal(self, el) -> bool:

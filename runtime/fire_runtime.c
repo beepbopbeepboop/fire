@@ -5900,6 +5900,53 @@ MojoList *mojo_list_new(void)
     return l;
 }
 
+/* See the declarations in fire_runtime.h. Integer modes copy each word
+ * slot's low `elem_size` bytes (little-endian host layout, matching the
+ * packed element layout a Span walks), so pack and unpack are exact
+ * inverses for every element payload; mode 2 converts through double. */
+void mojo_pack_list_elems(int64_t *src, void *dst, int64_t n, int64_t elem_size, int64_t mode)
+{
+    int64_t i;
+    if (!src || !dst || elem_size <= 0) return;
+    for (i = 0; i < n; i++) {
+        if (mode == 2) {
+            double d;
+            float f;
+            memcpy(&d, &src[i], sizeof(d));
+            f = (float)d;
+            memcpy((char *)dst + i * elem_size, &f, (size_t)elem_size);
+        } else {
+            memcpy((char *)dst + i * elem_size, &src[i], (size_t)elem_size);
+        }
+    }
+}
+
+void mojo_unpack_list_elems(void *src, int64_t *dst, int64_t n, int64_t elem_size, int64_t mode)
+{
+    int64_t i;
+    if (!src || !dst || elem_size <= 0) return;
+    for (i = 0; i < n; i++) {
+        if (mode == 2) {
+            float f;
+            double d;
+            memcpy(&f, (char *)src + i * elem_size, (size_t)elem_size);
+            d = (double)f;
+            memcpy(&dst[i], &d, sizeof(d));
+            continue;
+        }
+        {
+            uint64_t w = 0;
+            memcpy(&w, (char *)src + i * elem_size, (size_t)elem_size);
+            if (mode == 1 && elem_size < 8) {
+                int shift = (int)(64 - elem_size * 8);
+                dst[i] = (int64_t)(w << shift) >> shift;
+            } else {
+                dst[i] = (int64_t)w;
+            }
+        }
+    }
+}
+
 void mojo_list_free(MojoList *l)
 {
     /* Ownership cleanup frees every list local at scope exit; a lazy

@@ -5380,8 +5380,11 @@ def _elaborate_generic_call(gen, node: gimple_ctypes.CallExpr):
         gimple_ctypes.TypeLattice.is_word(ct) and _proven_span_arg_mojo_type(gen, a) is not None
         for a, (ct, _v) in zip(node.args, arg_pairs)
     ]
+    _arg_mojo_types = [_proven_arg_mojo_type(gen, _a, _ct)
+                       for _a, (_ct, _v) in zip(node.args, arg_pairs)]
     return gen._emit_generic_instantiation(info, arg_pairs,
-                                           span_proofs=_span_proofs)
+                                           span_proofs=_span_proofs,
+                                           arg_mojo_types=_arg_mojo_types)
 
 
 
@@ -5946,7 +5949,18 @@ def _register_generic_struct(gen, base_name, info, type_args=None):
     return name
 
 
-def _coerce_span_args(gen, params, arg_pairs, span_proofs=None):
+# Sub-word scalar element C types and their sizes, for the packed
+# List -> Span conversion below. An element whose C type is not listed
+# here (a pointer-carried struct, an 8-byte scalar) strides a word slot
+# exactly as the packed layout does, so it needs no packing.
+_SUBWORD_ELEM_SIZES = {'int8_t': 1, 'uint8_t': 1, '_Bool': 1, 'bool': 1,
+                       'char': 1, 'int16_t': 2, 'uint16_t': 2,
+                       'float': 4, 'int32_t': 4, 'uint32_t': 4}
+_SUBWORD_ELEM_SIGNED = frozenset(('int8_t', 'int16_t', 'int32_t'))
+
+
+def _coerce_span_args(gen, params, arg_pairs, span_proofs=None,
+                      arg_mojo_types=None, writebacks=None):
     """Convert every argument whose instance parameter is a `Span *` into
     the span ABI, in the two spellings a call site produces:
 
@@ -5955,6 +5969,15 @@ def _coerce_span_args(gen, params, arg_pairs, span_proofs=None):
       on: `sort`'s `span: Span[T, origin]` is called with a `List`; a
       `List[X]` is a `Span[X, mut]` over the same data and length). The span
       does not own the storage — it is a view, and the list keeps it alive.
+      EXCEPT when the proven element is a SUB-WORD scalar (`Scalar[DType.int8]`
+      and kin): a MojoList stores one int64_t WORD per element while the
+      Span's pointer arithmetic strides by the element size, so a raw view
+      sorts the first `len` BYTES of the word array (measured:
+      `List[Scalar[DType.int8]]` [3,1,2] -> [196608,1,2]). Those elements
+      are PACKED into a temporary buffer for the call and copied back
+      afterwards (the caller emits the writeback from `writebacks`);
+      partial mutations are lost if the callee raises, the one semantic
+      difference from the shared-storage view.
     * `int64_t` -> a `(Span *)` cast, but ONLY at an index `span_proofs`
       marks (a Span popped/subscripted out of a word-storing
       `List[Span[X, o]]`, proved by `_proven_span_arg_mojo_type`). An
@@ -5997,6 +6020,33 @@ def _coerce_span_args(gen, params, arg_pairs, span_proofs=None):
             build.assign(gen, _data, f"{val}->data")
             _len = gen._new_temp('int64_t')
             build.assign(gen, _len, f"{val}->len")
+            # Sub-word scalar element: pack the word slots into a
+            # temporary packed buffer the Span can stride correctly, and
+            # record the writeback for after the call (see the docstring).
+            _elem = None
+            if isinstance(arg_mojo_types, list) and i < len(arg_mojo_types):
+                _elem = _container_elem_type(arg_mojo_types[i])
+            _elem_ct = (_pointer_elem_ctype(gen, 'Pointer[%s]' % _elem)
+                        if _elem else None)
+            _esz = _SUBWORD_ELEM_SIZES.get(_elem_ct) if _elem_ct else None
+            if _esz is not None:
+                # Mode for the runtime pack/unpack pair: 2 when the word
+                # slot holds the double representation of a float element,
+                # 1 for a signed integer (sign-extend back), else 0.
+                _mode = (2 if _elem_ct == 'float'
+                         else 1 if _elem_ct in _SUBWORD_ELEM_SIGNED else 0)
+                _bytes = gen._new_val('int64_t', f'{_len} * {_esz}')
+                _buf = gen._new_temp('void *')
+                gen._rt_into(_buf, 'malloc', [_bytes])
+                gen._rt_void('mojo_pack_list_elems',
+                             [_data, _buf, _len, str(_esz), str(_mode)])
+                _data_c = gen._cast('char *', _buf)
+                build.assign(gen, f"{sp}->_data", f'{_data_c}')
+                build.assign(gen, f"{sp}->_len", _len)
+                arg_pairs[i] = ('Span *', sp)
+                if writebacks is not None:
+                    writebacks.append((val, _buf, _len, _esz, _mode))
+                continue
             # The cast must be materialized into its OWN temp before the
             # field store: `-fgimple` rejects a cast expression as the RHS
             # of a COMPONENT_REF store ("non-register as LHS of unary
@@ -6026,7 +6076,8 @@ def _coerce_span_args(gen, params, arg_pairs, span_proofs=None):
     return arg_pairs
 
 
-def _emit_generic_instantiation(gen, info, arg_pairs, span_proofs=None):
+def _emit_generic_instantiation(gen, info, arg_pairs, span_proofs=None,
+                                arg_mojo_types=None):
     """Record an elaborated instantiation (object on the link line, extern in
     the preamble, signature for calls) and emit the concrete call."""
     sym = info['symbol']
@@ -6066,17 +6117,32 @@ def _emit_generic_instantiation(gen, info, arg_pairs, span_proofs=None):
     # so the call stays argument-count-safe against the extern decl.
     if len(arg_pairs) > len(info['params']):
         arg_pairs = arg_pairs[:len(info['params'])]
+    _writebacks: list = []
     arg_pairs = _coerce_span_args(gen, info['params'], arg_pairs,
-                                  span_proofs=span_proofs)
+                                  span_proofs=span_proofs,
+                                  arg_mojo_types=arg_mojo_types,
+                                  writebacks=_writebacks)
     _decl = f"extern {info['ret']} {sym} ({', '.join(info['params']) or 'void'});"
     if _decl not in gen._elaborated_externs:
         gen._elaborated_externs.append(_decl)
+    def _emit_writebacks():
+        # Copy packed sub-word Span mutations back into the list's word
+        # slots and release the packed buffer (see `_coerce_span_args`).
+        for _wb_list, _wb_buf, _wb_len, _wb_esz, _wb_mode in _writebacks:
+            _wb_data = gen._new_temp('int64_t *')
+            build.assign(gen, _wb_data, f"{_wb_list}->data")
+            gen._rt_void('mojo_unpack_list_elems',
+                         [_wb_buf, _wb_data, _wb_len, str(_wb_esz), str(_wb_mode)])
+            gen._rt_void('free', [_wb_buf])
+
     if gimple_ctypes.TypeLattice.is_void(info['ret']):
         gen._emit_call('', '', sym, arg_pairs)
+        _emit_writebacks()
         t = gen._new_temp('int')
         build.assign(gen, t, "0", "  /* void generic call */")
         return 'int', t
     t = gen._call_expr(info['ret'], sym, arg_pairs)
+    _emit_writebacks()
     return info['ret'], t
 
 

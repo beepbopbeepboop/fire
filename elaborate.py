@@ -3559,8 +3559,28 @@ def inferred_ctype_is_specific(ctype) -> bool:
 
 _SCALAR_ANN_RE = re.compile(r'^Scalar\[\s*([^,\[\]]+)\s*\]$')
 _SIMD_ANN_RE = re.compile(r'^SIMD\[\s*([^,\[\]]+)\s*(?:,\s*([^,\[\]]+)\s*)?\]$')
-_SPAN_ANN_RE = re.compile(r'^Span\[\s*([^,\[\]]+?)\s*,\s*([^,\[\]]+?)\s*\]$')
 _LIST_MOJO_RE = re.compile(r'List\[(.+)\]')
+
+
+def _span_ann_parts(text):
+    """`(element, origin)` of a `Span[X, o]` spelling, split at TOP-LEVEL
+    commas, else None. The regex this replaced excluded brackets from both
+    groups, so a proven argument whose ELEMENT is itself bracketed
+    (`Span[Scalar[DType.int8], MutOrigin]` — the prelude `sort[stable=...]`
+    call inside the 1-arg `sort` instance) never matched and the inferred
+    elaboration declined, leaving the call a silent indirect-call-0 while
+    the plain-`Int` spelling inferred fine. Exactly two parts are accepted,
+    as the regex required."""
+    if not isinstance(text, str):
+        return None
+    _t = text.strip()
+    if not (_t.startswith('Span[') and _t.endswith(']')):
+        return None
+    _parts = split_top_level_commas(_t[len('Span['):-1])
+    if len(_parts) != 2:
+        return None
+    _a, _b = _parts[0].strip(), _parts[1].strip()
+    return (_a, _b) if _a and _b else None
 
 
 #: The dtype a literal of a proven Mojo scalar type binds. `Int` is the 64-bit
@@ -3645,8 +3665,9 @@ def _unify_param_ann(ann, pnames: list, arg_ctype, arg_mojo=None) -> dict:
     # annotation's own origin slot is concrete, the proven argument must
     # agree with it — a `Span[Int, MutOrigin]` is not a `Span[Int,
     # ImmOrigin]`.
-    m = _SPAN_ANN_RE.match(ann)
-    if m and m.group(1) in pnames:
+    _sp_parts = _span_ann_parts(ann)
+    if _sp_parts is not None and _sp_parts[0] in pnames:
+        _m_elem, _m_origin = _sp_parts
         # A Span the caller carries in a BOXED slot (`List[Span[X, o]].pop()`
         # lowers to an `int64_t` word) is still a Span: the proof is the
         # caller's Mojo type, and the call site casts the word back to
@@ -3655,25 +3676,25 @@ def _unify_param_ann(ann, pnames: list, arg_ctype, arg_mojo=None) -> dict:
         # `_quicksort`, whose `interval` is popped from a
         # `List[Span[T, origin]]`.
         if arg_ctype in ('Span *', 'int64_t'):
-            sp = _SPAN_ANN_RE.fullmatch((arg_mojo or '').strip())
-            if sp is None:
+            _sp = _span_ann_parts(arg_mojo or '')
+            if _sp is None:
                 return {}
-            _x, _y = sp.group(1).strip(), sp.group(2).strip()
+            _x, _y = _sp
             if not (_is_concrete_type_arg(_x) and _is_concrete_type_arg(_y)):
                 return {}
-            _ao = m.group(2).strip()
+            _ao = _m_origin
             if _ao not in pnames and _ao != _y:
                 return {}
-            out = {m.group(1): _x}
+            out = {_m_elem: _x}
             if _ao in pnames:
                 out[_ao] = _y
             return out
         lst = _LIST_MOJO_RE.fullmatch((arg_mojo or '').strip())
         if lst is None or arg_ctype != 'MojoList *':
             return {}
-        out = {m.group(1): lst.group(1).strip()}
-        if m.group(2) in pnames:
-            out[m.group(2)] = ERASED_TYPE_ARG
+        out = {_m_elem: lst.group(1).strip()}
+        if _m_origin in pnames:
+            out[_m_origin] = ERASED_TYPE_ARG
         return out
     # `Scalar[dtype]` and `SIMD[dtype, width]`. SIMD is erased to `int64_t`, so
     # an `int64_t` argument may be ANY SIMD value or a plain Int64: it binds

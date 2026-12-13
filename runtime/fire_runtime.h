@@ -826,6 +826,20 @@ MojoExc *mojo_exc_new(int64_t type, char *msg, MojoList *args);
 MojoList *mojo_exc_args(void *obj);
 
 MojoList *mojo_list_new(void);
+/* Pack/unpack helpers for the List -> Span conversion of SUB-WORD elements
+ * (see emit_resolve._coerce_span_args): a MojoList stores one int64_t WORD
+ * per element whatever the Mojo element type, while a Span's pointer
+ * arithmetic strides by the ELEMENT's C size. For elements smaller than a
+ * word the conversion copies each word slot into a packed buffer (pack),
+ * lets the callee work on the packed layout, then copies back (unpack).
+ * `mode` selects the slot representation: 0 = integer bits (low bytes,
+ * zero-extended back), 1 = signed integer (sign-extended back, so a
+ * stored int8_t -1 reads back as the word -1, not 255), 2 = float32
+ * whose word slot holds the DOUBLE representation (pack narrows to
+ * float, unpack widens back — a byte copy would pack the double's low
+ * word, which is zero for every normal float). */
+void mojo_pack_list_elems(int64_t *src, void *dst, int64_t n, int64_t elem_size, int64_t mode);
+void mojo_unpack_list_elems(void *src, int64_t *dst, int64_t n, int64_t elem_size, int64_t mode);
 int mojo_is_registered_list(int64_t addr);
 /* Open-file words the runtime handed out (`mojo_open`/`mojo_open_file`/
  * `mojo_open_file_ex`). Positive evidence only, so a `for` over an untyped

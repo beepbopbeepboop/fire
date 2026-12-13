@@ -495,6 +495,80 @@ def main() raises:
         _PASS += 1
 
 
+def test_prelude_sort_scalar_fill_reorders():
+    """`sort` on a `List[Scalar[DType.int8]]` REORDERS the elements (and
+    sign-extends negative values back into their word slots).
+
+    Two defects stood between the stub-free link and a correct sort,
+    both measured on this program: the 1-arg `sort` body's bracketed
+    call to the 2-arg overload declined inference for a bracketed
+    element type (`_SPAN_ANN_RE` excluded brackets, so a proven
+    `Span[Scalar[DType.int8], MutOrigin]` never matched — the body
+    emitted an indirect-call-0 and returned), and the List->Span
+    conversion viewed word-slot storage as packed bytes, sorting the
+    first `len` bytes of the word array. The conversion now packs
+    sub-word elements for the call and copies them back."""
+    global _PASS, _FAIL
+    cases = [
+        ("""\
+def main() raises:
+    var p = List(length=3, fill=Scalar[DType.int8](2))
+    p[0] = Scalar[DType.int8](3)
+    p[1] = Scalar[DType.int8](1)
+    p[2] = Scalar[DType.int8](2)
+    sort(p)
+    print(p[0], p[1], p[2])
+""", '1 2 3\n'),
+        ("""\
+def main() raises:
+    var p = List(length=3, fill=Scalar[DType.int8](2))
+    p[0] = Scalar[DType.int8](-1)
+    p[1] = Scalar[DType.int8](2)
+    p[2] = Scalar[DType.int8](-3)
+    sort(p)
+    print(p[0], p[1], p[2])
+""", '-3 -1 2\n'),
+    ]
+    problems = []
+    for src, want in cases:
+        got, _c, err = program_stdout_linked(src)
+        if got != want:
+            problems.append(f'stdout {got!r} != {want!r} ({err or ""})')
+    if problems:
+        print("FAIL  prelude_sort_scalar_fill_reorders: " + '; '.join(problems))
+        _FAIL += 1
+    else:
+        print("PASS  prelude_sort_scalar_fill_reorders")
+        _PASS += 1
+
+
+def test_span_param_binds_from_a_proven_bracketed_element_span():
+    """`Span[T, origin]` infers `T` from a proven `Span[Scalar[DType.int8],
+    MutOrigin]` argument: the proven element is itself bracketed, so the
+    split must be at top-level commas. The regex this replaced excluded
+    brackets from both groups and declined every bracketed element, which
+    left the 1-arg prelude `sort[stable=...](span, cmp_fn)` call inside
+    its own instance a silent indirect-call-0 for Scalar elements while
+    the plain-`Int` spelling worked."""
+    import elaborate
+    src = ('def sort[T: Copyable, origin: MutOrigin, //, *, stable: Bool = False]'
+           '(span: Span[T, origin], cmp_fn: Some[def(T, T) -> Bool]):\n    pass\n')
+    problems = []
+    got = elaborate.infer_type_args(
+        src, ['Span *', 'int64_t'],
+        ['Span[Scalar[DType.int8], MutOrigin]', None])
+    want = ['Scalar[DType.int8]', 'MutOrigin', 'False']
+    if got != want:
+        problems.append(f'bracketed element Span: got {got!r}, want {want!r}')
+    got = elaborate.infer_type_args(
+        src, ['Span *', 'int64_t'], ['Span[Int, MutOrigin]', None])
+    if got != ['Int', 'MutOrigin', 'False']:
+        problems.append(f'plain element Span regressed: got {got!r}')
+    if problems:
+        raise AssertionError('; '.join(problems))
+    print("PASS  span_param_binds_from_a_proven_bracketed_element_span")
+
+
 def test_disproved_struct_method_is_not_in_the_instance():
     """A generic struct METHOD whose `where` clause is DISPROVED for the
     concrete type arguments is not part of the instance: it is dropped
@@ -18373,6 +18447,10 @@ main()
                   'scalar_fill_list_element_type_is_proven')
     _run_isolated(test_prelude_sort_scalar_fill_runs_the_real_sort,
                   'prelude_sort_scalar_fill_runs_the_real_sort')
+    _run_isolated(test_prelude_sort_scalar_fill_reorders,
+                  'prelude_sort_scalar_fill_reorders')
+    _run_isolated(test_span_param_binds_from_a_proven_bracketed_element_span,
+                  'span_param_binds_from_a_proven_bracketed_element_span')
     _run_isolated(test_disproved_struct_method_is_not_in_the_instance,
                   'disproved_struct_method_is_not_in_the_instance')
     _run_isolated(test_user_generic_struct_parameter_reads_the_instance,
