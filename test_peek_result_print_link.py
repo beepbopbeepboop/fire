@@ -16,7 +16,6 @@ discriminator. The user-`peek()` cases below pin the other direction, so a
 """
 import os, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
-from exec_budget import SWEEP_TIMEOUT_S, run_captured  # noqa: E402
 
 CASES = [
     ("""\
@@ -75,12 +74,12 @@ def main():
                 f.write(program)
             b = subprocess.run(
                 [sys.executable, os.path.join(HERE, "fire.py"), "build", src, "-o", exe],
-                capture_output=True, text=True, cwd=HERE, timeout=SWEEP_TIMEOUT_S)
+                capture_output=True, text=True, cwd=HERE, timeout=1200)
             if b.returncode != 0 or not os.path.exists(exe):
                 print("FAIL peek_result_print_link[%d]: fire.py build did not produce a binary (exit %d)" % (i, b.returncode))
                 print((b.stdout + b.stderr).strip().splitlines()[-1][:300] if (b.stdout + b.stderr).strip() else "")
                 return 1
-            r = run_captured([exe],  text=True)
+            r = subprocess.run([exe], capture_output=True, text=True, timeout=60)
             if r.returncode != 0 or r.stdout != expected:
                 print("FAIL peek_result_print_link[%d]: exit %d, stdout %r, stderr %r"
                       % (i, r.returncode, r.stdout, r.stderr.strip()[:200]))

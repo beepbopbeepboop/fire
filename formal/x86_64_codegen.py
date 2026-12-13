@@ -60,15 +60,6 @@ _TEMP_SLACK = 256
 # high 8 are padding.
 _SLOT = 16
 
-#: Linux `__NR_exit_group` on x86-64 (asm/unistd_64.h): the syscall the ELF
-#: startup stub ends with. `exit_group` rather than `exit` (60) because it
-#: is what the C library's `exit` issues on glibc — every thread of the
-#: process leaves, which is the semantics the Mach-O `ret` path gets from
-#: dyld calling `exit` on the way out. A named constant for the same reason
-#: as arm64's `DARWIN_SYS_EXIT`: a raw `syscall` has no symbol to catch a
-#: wrong number written out twice.
-LINUX_SYS_EXIT_GROUP = 231
-
 # How many incoming arguments this backend passes IN TOTAL — six in registers
 # plus a stack area for the rest.  SysV AMD64 passes arguments 0..5 in
 # RDI/RSI/RDX/RCX/R8/R9 and arguments 6 and up in the CALLER's frame at
@@ -1255,18 +1246,7 @@ class X86_64Codegen:
             self.asm.emit(encode_call_rel32(0))
             self.asm.emit_label_rel32(first_func_name, here_offset=-4)
             self.asm.emit(encode_pop_r64(Reg.RBP))
-            if self._target_fmt == "elf":
-                # An ELF image has no dyld to return to: the process entry
-                # is JUMPED to (by ld.so, ultimately by the kernel), so the
-                # stub's `ret` would jump to whatever word sits on top of
-                # the entry stack. The ELF tail ends the process itself,
-                # with the entry's result as the exit status — see
-                # `_emit_elf_exit_tail`. The Mach-O stub keeps its `ret`:
-                # dyld calls the entry point as a function and exits with
-                # its return value, which is the contract that path runs on.
-                self._emit_elf_exit_tail()
-            else:
-                self.asm.emit(encode_ret())
+            self.asm.emit(encode_ret())
 
         # Emit functions with ellipsis/pass-only bodies first to catch
         # ellipsis refusals before returnless-call checks in other functions
@@ -3335,24 +3315,11 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         comptime strings, so it materializes the interned literal for the text —
         which is what the value *is* everywhere else a string is on this
         backend (see the `StringLiteral` case in `_emit_expr`, a LEA of the
-        same interned data).
-
-        A FLOAT binding is the folded double's IEEE bit pattern, which is
-        exactly what the `FloatLiteral` arm of `_emit_expr` materializes (and
-        `_emit_mov_imm` picks the ten-byte `MOVABS` form a pattern with the high
-        bit set needs).  It used to reach the `int(val)` word path below, so
-        `comptime c = 1.5` read back the integer 1 — truncation toward zero,
-        which is what a C cast does and what the folder's value is not.
-        `isinstance(val, float)` is asked before the word path and not instead
-        of it: an int or a bool (which is not a `float`) is still a word.
-        """
+        same interned data)."""
         val = self._comptime_vals[name]
         if isinstance(val, str):
             self.asm.emit(encode_lea_r64_rip(Reg.RAX, 0))
             self.asm.emit_label_rip(self._intern_string(val), here_offset=-4)
-            return
-        if isinstance(val, float):
-            self._emit_mov_imm(Reg.RAX, M.float_literal_bits(val))
             return
         self._emit_mov_imm(Reg.RAX, int(val))
 
@@ -3534,48 +3501,6 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         else:
             self.asm.emit_extern_call(name)
         return self.asm.extern_refs[-1][1]
-
-    def _emit_elf_exit_tail(self) -> None:
-        """End an ELF process with the entry function's result, in RAX.
-
-        Reached only from the startup stub, immediately after the `pop rbp`
-        that follows the call to the entry function, so RAX still holds
-        that call's return value and RSP is back at its entry alignment
-        (16-byte aligned, which is what the `call fflush` below needs).
-
-        The sequence, and why each step is there:
-
-        * `and rax, 0xff` — the exit status is a byte. This is the same
-          mask `_emit_call_exit(computed=True)` applies before `mov rdi,
-          rax`, for the same measured reason: `exit(3)` truncates, so a
-          computed `-1` must leave 255 on either spelling.
-        * `mov rbx, rax` — park the status in a callee-saved register
-          across the flush. RBX is free here: the stub saved nothing of
-          its own in it (the entry function's prologue pushes and pops
-          its own callee-saved set), the process is about to end, and
-          `fflush` preserves RBX by the ABI it is called under.
-        * `fflush(NULL)` — a raw `exit_group` syscall does not touch
-          stdio, and stdout is block-buffered whenever it is not a
-          terminal, so without this a program that printed and returned
-          would leave its output in the buffer. This is the arm64
-          `_emit_exit` flush for the same reason, and the call is recorded
-          in `_compiler_trap_addrs` exactly as the stack-floor trap's is,
-          so the proof generator subtracts a call the program never made
-          (the stub is below `func_offset` in any case, but the record is
-          the same shape either way).
-        * `mov rdi, rbx ; mov eax, LINUX_SYS_EXIT_GROUP ; syscall` — the
-          Linux exit_group syscall, first integer argument RDI carrying
-          the entry's byte-masked result. Nothing is emitted after the
-          `syscall`: it does not return.
-        """
-        self.asm.emit(encode_and_r64_imm32(Reg.RAX, 0xFF))
-        self.asm.emit(encode_mov_r64_r64(Reg.RBX, Reg.RAX))
-        self._emit_mov_imm(Reg.RDI, 0)
-        self._emit_mov_imm(Reg.RAX, 0)   # AL = 0 vector registers (varargs)
-        self._compiler_trap_addrs.append(self._emit_extern_call("fflush"))
-        self.asm.emit(encode_mov_r64_r64(Reg.RDI, Reg.RBX))
-        self._emit_mov_imm(Reg.RAX, LINUX_SYS_EXIT_GROUP)
-        self.asm.emit(encode_syscall())
 
     def _emit_call_exit(self, status: int, computed: bool = False) -> int:
         """Call the C library's `exit(status)`.
@@ -5574,7 +5499,7 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
     # ── what a value is, for the paths that must decide before emitting ──
 
     def _expr_str_kind(self, expr):
-        """What `expr` holds: "str", "int", "float64", or None if undecidable.
+        """What `expr` holds: "str", "int", or None if undecidable.
 
         Three sources, and `_string_vars` WINS where they disagree: it is
         flow-sensitive and tracks what the emission of this very function has
@@ -11016,39 +10941,18 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         operation itself; between statements a double lives in a general
         register like any other word, which is why nothing about this backend's
         frame layout, spill code or register allocator changes.
-
-        ONE of the two words is not always a double: `float_comparison` answers
-        "is this pair a double comparison" for a MIXED one too (`2.0 == 2`),
-        and an integer's word is a VALUE that `CVTSI2SD` must convert, where a
-        double's word is a bit pattern that `MOVQ` moves.  Moving an integer's
-        word compares its bits against a double — `2.0 == 2` was FALSE on both
-        backends — and `model.float_comparison_promotes` is the one reader of
-        which side is which.
         """
         self._emit_expr(l)
         self._push_slot(Reg.RAX)
         self._emit_expr(r)
-        # R11 keeps the RIGHT operand's raw word, which is the bit pattern the
-        # divide-by-zero guard tests as an integer (`_emit_float_op_on_xmm`);
-        # XMM1 gets the CONVERTED value and stays filled across the pop, since
-        # a stack pop into RAX does not touch the XMM file.
+        self.asm.emit(encode_movq_xmm_rm64(1, Reg.RAX))
         self.asm.emit(encode_mov_r64_r64(Reg.R11, Reg.RAX))
-        self._to_xmm_double(1, r)
         self._pop_slot(Reg.RAX)
-        self._to_xmm_double(0, l)
-
-    def _to_xmm_double(self, xmm: int, operand) -> None:
-        """XMM`xmm` = `operand`, whose word is in RAX, as a double.
-
-        A double's word is its bit pattern and MOVES; an integer's word is a
-        value and is CONVERTED.  Which one this is comes from the operand's
-        kind, through the same reader the compare itself uses — an integer is
-        `CVTSI2SD`, and anything else keeps the bit-pattern move.
-        """
-        if M.float_comparison_promotes(self._expr_str_kind(operand)):
-            self.asm.emit(encode_cvtsi2sd_xmm_r64(xmm, Reg.RAX))
-        else:
-            self.asm.emit(encode_movq_xmm_rm64(xmm, Reg.RAX))
+        self.asm.emit(encode_movq_xmm_rm64(0, Reg.RAX))
+        # XMM1 came out of R11's copy rather than RAX: the pop overwrote RAX
+        # with the left operand's word, and re-reading RAX there would load the
+        # LEFT double into both registers.
+        self.asm.emit(encode_movq_xmm_rm64(1, Reg.R11))
 
     def _emit_float_cmp_or_none(self, e: F.BinaryOp, op: str) -> bool:
         """`e` as a floating comparison, or False to leave it to the integer path.

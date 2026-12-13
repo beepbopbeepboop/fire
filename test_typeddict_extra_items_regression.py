@@ -12,8 +12,6 @@ import subprocess
 import sys
 
 import fire_compiler as N
-from exec_budget import run_captured  # noqa: E402
-RUN_INTERP_CPU_S = 20  # `fire.py run` interpreter child: ~100x its measured ~0.2 s CPU (exec_budget precedent)
 
 
 def _parse_one(source):
@@ -48,10 +46,10 @@ def test_interpreter_typed_dict_extra_items():
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as f:
         f.write(src)
-    r = run_captured(
+    r = subprocess.run(
         [sys.executable, os.path.join(os.path.dirname(__file__), "fire.py"),
          "run", path],
-         text=True, cpu_s=RUN_INTERP_CPU_S,
+        capture_output=True, text=True, timeout=60,
         cwd=os.path.dirname(__file__) or ".")
     out = (r.stdout + r.stderr).strip()
     assert r.returncode == 0, f"fire.py run failed ({r.returncode}):\n{out}"
