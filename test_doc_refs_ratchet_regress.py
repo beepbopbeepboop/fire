@@ -1143,7 +1143,9 @@ def test_gate_doc_refs_fb6edb74_gain_is_retargeted():
     to bugs/hard/ (2fefeee31) and the pin follows it there. This filing
     carries no disabled= marker
     and no gate doc. Deleted stems are assembled below so this file
-    does not itself become a citation."""
+    does not itself become a citation. The frame-carry part-3 doc itself
+    has since landed (2cd60b206, b1c903927, 29925024b) and been deleted
+    with its fix, so the pin below now asserts that it stays gone."""
     result = subprocess.run(
         [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
         capture_output=True, text=True, cwd=HERE)
@@ -1151,37 +1153,29 @@ def test_gate_doc_refs_fb6edb74_gain_is_retargeted():
         f'ratchet red after the fb6edb74 gain was retargeted:\n' \
         f'{result.stdout}{result.stderr}'
     bridge = 'FORMAL_eval_eq_mojo_bridge_red_on_head'
-    with open(os.path.join(
-            HERE, 'bugs', 'hard', bridge + '-part2-part1-part3' + '.md'),
-            encoding='utf-8') as f:
-        text = f.read()
-    deleted_part1 = 'bugs/' + bridge + '-part2-part1-part2-part1' + '.md'
-    assert deleted_part1 not in text, \
-        'the frame-carry part-3 doc cites the ret-block part-1 doc that ' \
-        '77621612a deleted, by path again'
-    assert '77621612a' in text, \
-        'the frame-carry part-3 doc no longer names the ret-block ' \
-        'part-1 fix commit 77621612a'
-    # The ret-block part-2 doc LANDED and was deleted with its fix
-    # (2026-12-12). The part-3 doc used to point at it; now that the fix is
-    # in `_ret_and_terminal`/`_gen_win_frame`, the pointer names the fix and
-    # every spelling of the deleted path stays out of the text.
-    ret_part2_mid = 'bugs/mid/' + bridge + '-part2-part1-part2-part2' + '.md'
+    # The frame-carry part-3 doc LANDED and was deleted with its fix: its
+    # three sub-parts are on master (per-arm `{S}_arm<k>_frame` lemmas
+    # 2cd60b206, cont arm carries citing them b1c903927, uncited
+    # `{S}_mem_frame` emission removed 29925024b), and the named pin
+    # `test_the_frame_carries_are_named_not_inline_simps` passes. The
+    # assertions that used to read that doc -- no citation of the
+    # ret-block part-1 doc that 77621612a deleted, no spelling of the
+    # ret-block part-2 path -- cannot see a doc that is gone; what is
+    # pinned instead is that it stays gone, and that the landed window
+    # emitter it named is still in the generator.
+    part3_doc = 'bugs/hard/' + bridge + '-part2-part1-part3' + '.md'
+    assert not os.path.exists(os.path.join(HERE, part3_doc)), \
+        f'{part3_doc} is back after its frame-carry fix landed and ' \
+        'deleted it with its sub-parts (2cd60b206, b1c903927, 29925024b)'
     ret_part2_hard = 'bugs/hard/' + bridge + '-part2-part1-part2-part2' + '.md'
-    ret_part2_root = 'bugs/' + bridge + '-part2-part1-part2-part2' + '.md'
     assert not os.path.exists(os.path.join(HERE, ret_part2_hard)), \
         f'{ret_part2_hard} is back after its fix landed and deleted it'
-    for stale in (ret_part2_mid, ret_part2_hard, ret_part2_root):
-        assert stale not in text, \
-            f'the frame-carry part-3 doc cites {stale} again; that doc ' \
-            f'left with its fix'
-    assert '_gen_win_frame' in text, \
-        'the frame-carry part-3 doc no longer names the landed window ' \
-        'emitter `_gen_win_frame`'
-    assert '..._part2-part1-part2-part2' not in text, \
-        'the frame-carry part-3 doc abbreviates the ret-block part-2 ' \
-        'name with a literal `...` again; the finder reads that as a ' \
-        'deleted doc'
+    with open(os.path.join(HERE, 'formal', 'arm64_proof_gen.py'),
+              encoding='utf-8') as f:
+        gen = f.read()
+    assert '_gen_win_frame' in gen, \
+        'the generator no longer names the landed window emitter ' \
+        '`_gen_win_frame` the frame-carry part-3 doc pointed at'
     assert not os.path.exists(
         os.path.join(HERE, 'bugs', 'gate-doc-refs' + '.md')), \
         'the gate-doc-refs doc is back in the queue after its fix'
