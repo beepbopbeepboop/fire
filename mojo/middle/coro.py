@@ -1895,7 +1895,18 @@ def _struct_tagged_consumers_ok(name: str, module_stmts=None) -> bool:
     `next()`, a comprehension, `yield from` and a bound handle would each read
     the box's address as if it were the value, so a generator reached any other
     way keeps its refusal. Stricter than `_tagged_consumers_ok`, which accepts
-    those boxed-word consumers because scalar boxes render themselves."""
+    those boxed-word consumers because scalar boxes render themselves.
+
+    A generator that ESCAPED as a value (a MOVED escaping generator's
+    `_ESC_MOVED` trampoline `def inner(*__esc_a, **__esc_kw)`, or a nested
+    generator that stayed nested because it reads sibling helpers) additionally
+    accepts: references to the moved name inside that trampoline
+    (plumbing), and bare value references to the generator/trampoline name
+    that flow -- constructor argument -> `__init__` parameter ->
+    `self.<attr>` -- into an attribute whose every read in the module is
+    the callable of a `for` loop's iterable (`for part in
+    obj.part_iter(...)`, summarize_stats' shape). Anything else keeps the
+    refusal."""
     mod = _MODULE_STMTS if module_stmts is None else module_stmts
     nodes = [n for st in mod for n in _walk(st)]
     ok_refs = set()
@@ -1904,8 +1915,143 @@ def _struct_tagged_consumers_ok(name: str, module_stmts=None) -> bool:
                 and isinstance(n.iterable.func, N.IdentExpr)
                 and n.iterable.func.name == name):
             ok_refs.add(id(n.iterable.func))
-    return all(id(n) in ok_refs for n in nodes
-               if isinstance(n, N.IdentExpr) and n.name == name)
+    if all(id(n) in ok_refs for n in nodes
+           if isinstance(n, N.IdentExpr) and n.name == name):
+        return True
+    moved = _ESC_MOVED.get(name)
+    if moved is not None:
+        outer_id, outer_name, inner_name = moved
+    else:
+        # Not moved (a nested generator the escaping lowering left in place,
+        # e.g. one reading sibling helpers as values): its own name is the
+        # value consumers store, so the flow check below runs on it with no
+        # enclosing-def constraint.
+        outer_id, outer_name, inner_name = None, None, name
+    # Scoped walk: (node, enclosing FunctionDef tuple).
+    scoped: list = []
+
+    def _is_node(v) -> bool:
+        return getattr(type(v), '__dataclass_fields__', None) is not None
+
+    def _visit(node, scope):
+        if not _is_node(node):
+            return
+        scoped.append((node, scope))
+        if isinstance(node, N.FunctionDef):
+            scope = scope + (node,)
+        for v in vars(node).values():
+            if isinstance(v, list):
+                for e in v:
+                    if _is_node(e):
+                        _visit(e, scope)
+            elif _is_node(v):
+                _visit(v, scope)
+
+    for st in mod:
+        _visit(st, ())
+
+    def _is_trampoline(fn) -> bool:
+        return [pn for pn, _ in (fn.params or [])] == ['*__esc_a', '**__esc_kw']
+
+    for_ok_funcs = set()
+    for n, _sc in scoped:
+        if (isinstance(n, N.ForStmt) and isinstance(n.iterable, N.CallExpr)
+                and isinstance(n.iterable.func, (N.IdentExpr, N.MemberExpr))):
+            for_ok_funcs.add(id(n.iterable.func))
+    # Constructor flow: struct -> {param name: attr} for `self.<attr> = <param>`.
+    struct_attr_of_param: dict = {}
+    for st in mod:
+        if not isinstance(st, N.StructDef):
+            continue
+        amap: dict = {}
+        for m in (st.methods or []):
+            if not isinstance(m, N.FunctionDef):
+                continue
+            pnames = [pn.lstrip('*') for pn, _ in (m.params or [])]
+            selfname = pnames[0] if pnames else 'self'
+            for n2, _sc2 in scoped:
+                if (isinstance(n2, N.AssignStmt)
+                        and isinstance(n2.target, N.MemberExpr)
+                        and isinstance(n2.target.obj, N.IdentExpr)
+                        and n2.target.obj.name == selfname
+                        and isinstance(n2.value, N.IdentExpr)
+                        and n2.value.name in pnames[1:]):
+                    amap.setdefault(n2.value.name, set()).add(n2.target.member)
+        if amap:
+            struct_attr_of_param[st.name] = amap
+    # Enclosing-def identity of the trampoline binding: the `outer` node
+    # (None for a non-moved generator, whose name binds at module level).
+    def _in_outer(scope) -> bool:
+        if outer_id is None:
+            return True
+        return any(id(d) == outer_id for d in scope)
+
+    def _shadowed(scope) -> bool:
+        # A def nested inside `outer` (after it in the scope tuple) that
+        # binds the trampoline name as a parameter shadows it; with no
+        # recorded outer, any enclosing def binding it as a parameter does.
+        seen_outer = outer_id is None
+        for d in scope:
+            if outer_id is not None and id(d) == outer_id:
+                seen_outer = True
+                continue
+            if seen_outer and inner_name in [pn.lstrip('*') for pn, _ in (d.params or [])]:
+                return True
+        return False
+
+    flow_refs = set()
+    flow_attrs = set()
+    for n, sc in scoped:
+        if not (isinstance(n, N.CallExpr) and isinstance(n.func, N.IdentExpr)
+                and n.func.name in struct_attr_of_param):
+            continue
+        amap = struct_attr_of_param[n.func.name]
+        # Method parameters in declaration order (self first for methods).
+        _mparams = []
+        for _st in mod:
+            if isinstance(_st, N.StructDef) and _st.name == n.func.name:
+                for _m in (_st.methods or []):
+                    if isinstance(_m, N.FunctionDef) and _m.name == '__init__':
+                        _mparams = [pn.lstrip('*') for pn, _ in (_m.params or [])]
+        for _ai, _arg in enumerate(n.args or []):
+            if _ai + 1 >= len(_mparams):
+                break
+            _pn = _mparams[_ai + 1]
+            if (_pn in amap and isinstance(_arg, N.IdentExpr)
+                    and _arg.name == inner_name and _in_outer(sc)):
+                flow_refs.add(id(_arg))
+                flow_attrs |= amap[_pn]
+        for _kn, _kv in (getattr(n, 'kwargs', None) or []):
+            if (_kn in amap and isinstance(_kv, N.IdentExpr)
+                    and _kv.name == inner_name and _in_outer(sc)):
+                flow_refs.add(id(_kv))
+                flow_attrs |= amap[_kn]
+    if not flow_attrs:
+        return False
+    assign_targets = set()
+    for n, _sc in scoped:
+        if isinstance(n, N.AssignStmt) and isinstance(n.target, N.MemberExpr):
+            assign_targets.add(id(n.target))
+    for n, sc in scoped:
+        if isinstance(n, N.MemberExpr) and n.member in flow_attrs:
+            if id(n) in assign_targets or id(n) in for_ok_funcs:
+                continue
+            return False
+        if isinstance(n, N.IdentExpr) and n.name == name:
+            if sc and _is_trampoline(sc[-1]):
+                continue
+            if id(n) in ok_refs or id(n) in for_ok_funcs:
+                continue
+            if id(n) in flow_refs and not _shadowed(sc):
+                continue
+            return False
+        if isinstance(n, N.IdentExpr) and n.name == inner_name and _in_outer(sc):
+            if _shadowed(sc):
+                return False
+            if id(n) in for_ok_funcs or id(n) in flow_refs:
+                continue
+            return False
+    return True
 
 
 def _tagged_consumers_ok(name: str, module_stmts=None) -> bool:
@@ -8171,6 +8317,41 @@ def _desugar_attr_tuple_assign(stmts: list) -> None:
                         _walk_ast_invalidate(n)
 
 
+def _collect_scoped_inner_gens(body: list) -> list:
+    """Every sync generator `def` in `body`'s OWN scope, at any block depth
+    (inside `if`/`for`/`try`/`with`/`match` statement lists, but not inside
+    another `def`), as `(container_list, index, node, path)` where `path`
+    is the list of `(list, index)` pairs from `body` itself down to the
+    containing list -- the "statements after this def" a rebound check
+    needs at every level. summarize_stats' `iter_parts` (`def` inside
+    `if isinstance(part_iter, list):` in `Section.__init__`) is the shape
+    the direct-statements-only scan missed."""
+    out: list = []
+
+    def _is_node(v) -> bool:
+        return getattr(type(v), '__dataclass_fields__', None) is not None
+
+    def _visit_list(lst, path):
+        for ix, e in enumerate(lst):
+            if isinstance(e, N.FunctionDef):
+                if getattr(e, 'is_generator', False) and not getattr(e, 'is_async', False):
+                    out.append((lst, ix, e, path + [(lst, ix)]))
+                continue
+            if _is_node(e):
+                _visit_node(e, path + [(lst, ix)])
+
+    def _visit_node(node, path):
+        for v in vars(node).values():
+            if isinstance(v, list):
+                if v and all(_is_node(e) for e in v):
+                    _visit_list(v, path)
+            elif _is_node(v):
+                _visit_node(v, path)
+
+    _visit_list(body, [])
+    return out
+
+
 def _lower_escaping_generators(stmts: list, closure_stmts: list = ()) -> None:
     """A SYNC generator defined inside a plain function or method that reads the
     enclosing scope and cannot stay nested -- it ESCAPES as a value
@@ -8211,10 +8392,7 @@ def _lower_escaping_generators(stmts: list, closure_stmts: list = ()) -> None:
             _structs[_st.name] = _st
 
     def _has_nested_gen(_fn):
-        for _x in _fn.body:
-            if isinstance(_x, N.FunctionDef) and getattr(_x, 'is_generator', False):
-                return True
-        return False
+        return bool(_collect_scoped_inner_gens(_fn.body))
 
     def _descendants(_base_name):
         out = []
@@ -8256,12 +8434,14 @@ def _lower_escaping_generators(stmts: list, closure_stmts: list = ()) -> None:
         for _d in outer.body:
             if isinstance(_d, N.FunctionDef):
                 sibling_defs[_d.name] = _d
-        # name -> {'node', 'ix', 'escapes', 'caps'}
+        # name -> {'node', 'ix', 'container', 'path', 'escapes', 'caps'}
+        # Generators in `outer`'s own scope at any block depth (a `def`
+        # inside an `if` in a method, summarize_stats' `iter_parts`), not
+        # only direct statements: the trampoline replaces the def in its
+        # containing statement list, and the rebound check walks every
+        # level of `path`.
         allgens = {}
-        for ix, inner in enumerate(list(outer.body)):
-            if not (isinstance(inner, N.FunctionDef) and getattr(inner, 'is_generator', False)
-                    and not getattr(inner, 'is_async', False)):
-                continue
+        for _cont, ix, inner, _path in _collect_scoped_inner_gens(outer.body):
             _starred = False
             for _pn, _pa in inner.params:
                 if _pn.startswith('*'):
@@ -8280,7 +8460,8 @@ def _lower_escaping_generators(stmts: list, closure_stmts: list = ()) -> None:
             for _b in _capture_scan_body(inner.body):
                 _used |= gimple_ctypes._used_idents_node(_b)
             caps = set(((_used | _fs) - _own) & _bound)
-            allgens[inner.name] = {'node': inner, 'ix': ix, 'escapes': escapes,
+            allgens[inner.name] = {'node': inner, 'ix': ix, 'container': _cont,
+                                   'path': _path, 'escapes': escapes,
                                    'caps': caps, 'own': _own}
         # Bool evidence for this owner's captures, computed once (the
         # call-site scan walks the whole module, so only when a capture is
@@ -8371,12 +8552,24 @@ def _lower_escaping_generators(stmts: list, closure_stmts: list = ()) -> None:
         for nm in list(cand):
             c = cand[nm]
             caps = sorted(c['caps'])
-            after = outer.body[c['ix'] + 1:]
+            # Statements after the def at EVERY level of its containing
+            # path (a block-nested def's later siblings, then whatever
+            # follows the enclosing blocks in `outer`): a rebinding at any
+            # of them would make the trampoline's snapshot stale.
+            after = [s for _lst, _ix in c['path'] for s in _lst[_ix + 1:]]
             rebound = False
             for cn in caps:
                 if any(cn in gimple_exprtypes._binding_node_names(n) for n in gimple_exprtypes._walk_ast(after)):
                     rebound = True
-            if not caps or rebound:
+            # A capture-free generator that ESCAPES as a value still moves:
+            # the variadic trampoline left at its def site is the callable
+            # value callers dispatch through (`mojo_gen_call_with`), and
+            # without the move the nested def was lifted as an ordinary
+            # closure whose call returned a handle no consumer could drive
+            # (summarize_stats' `iter_optimization_tables`, stored as
+            # `Section.part_iter`). A non-escaping capture-free candidate
+            # stays with the hoist/nested-claim machinery, as before.
+            if rebound or (not caps and not c['escapes']):
                 del cand[nm]
                 continue
             c['caps'] = caps
@@ -8396,6 +8589,7 @@ def _lower_escaping_generators(stmts: list, closure_stmts: list = ()) -> None:
             continue
         for nm, c in cand.items():
             c['base'] = (f'{owner_struct}__' if owner_struct else '') + f'{outer.name}__{nm}__esc'
+            _ESC_MOVED[c['base']] = (id(outer), outer.name, nm)
 
         def _mk(nm0, ln0, col0):
             return N.IdentExpr(name=nm0, line=ln0, col=col0)
@@ -8485,7 +8679,7 @@ def _lower_escaping_generators(stmts: list, closure_stmts: list = ()) -> None:
                 gen_def._mojo_dynamic_params = _dyn_word_params
             moved.append(gen_def)
             if not c['escapes']:
-                outer.body[c['ix']] = N.PassStmt(line=ln, col=col)
+                c['container'][c['ix']] = N.PassStmt(line=ln, col=col)
                 continue
 
             def _id(nm0):
@@ -8506,7 +8700,7 @@ def _lower_escaping_generators(stmts: list, closure_stmts: list = ()) -> None:
             body.append(N.ReturnStmt(value=_call('mojo_gen_call_with', _id('__esc_start'),
                                                  _id('__esc_pre'), _id('__esc_a'), _id('__esc_kw')),
                                      line=ln, col=col))
-            outer.body[c['ix']] = N.FunctionDef(
+            c['container'][c['ix']] = N.FunctionDef(
                 name=orig,
                 params=[('*__esc_a', None), ('**__esc_kw', None)],
                 return_type=None,
@@ -8526,6 +8720,14 @@ _PY_SRC: list = [False]
 # dispatch through `mojo_fnptr_call_N` rather than `(result)(args)`.
 # Cleared per module in `lower()`, beside the other registries there.
 _LIFTED_CLOSURE_FACTORIES: set = set()
+
+# Moved escaping generators: moved base name -> (outer def name, inner
+# (trampoline) name). `_struct_tagged_consumers_ok` reads it to follow a
+# mixed-struct generator that escaped as a VALUE: references to the moved
+# name inside its `def inner(*__esc_a, **__esc_kw)` trampoline are plumbing,
+# and references to the trampoline name are consumers of the moved
+# generator. Cleared per module in `lower()`, beside the registries there.
+_ESC_MOVED: dict = {}
 
 
 def _is_literal_default(node) -> bool:
@@ -8730,6 +8932,7 @@ def lower(stmts: list, closure_stmts: list = (),
     _MODULE_QUALIFIER = module_qualifier(module_name or '')
     _PARAM_NAMES.clear()
     _LIFTED_CLOSURE_FACTORIES.clear()
+    _ESC_MOVED.clear()
     _ASYNC_METHOD_NAMES.clear()
     _ASYNC_FN_NAMES.clear()
     _STRUCT_NAMES.clear()

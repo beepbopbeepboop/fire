@@ -2091,6 +2091,16 @@ def _cpp_generator_sig_lines(gen, fn: FunctionDef, base, param_ctypes, cpp_value
     if _vk is None:
         if (gimple_ctypes.TypeLattice.is_set(cpp_value_ctype) or gimple_ctypes.TypeLattice.is_dict(cpp_value_ctype) or gimple_ctypes.TypeLattice.is_list(cpp_value_ctype)):
             _vk = 4
+        elif (gimple_ctypes.TypeLattice.ends_in_star(cpp_value_ctype)
+                and cpp_value_ctype[:-2] in gen.struct_field_types):
+            # A struct-pointer yield travels as its pointer word: the
+            # runtime signature's vkind only decides how `_gen_drain`
+            # appends an element (word, like kind 0's int append) and
+            # `_gen_sig_call` ignores it, so kind 0 registers the shape.
+            # Without a registration, a call through the escaping
+            # trampoline (`mojo_gen_call_with`) found no signature and
+            # raised TypeError for every struct-yielding moved generator.
+            _vk = 0
         else:
             return []
     _names = [gimple_ctypes._as_str(_pn) for _pn, _ in param_ctypes]

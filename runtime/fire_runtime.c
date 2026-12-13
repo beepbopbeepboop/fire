@@ -1986,8 +1986,14 @@ static int _mojo_is_struct_word(int64_t v);
 
 int mojo_is_struct_instance(int64_t v) { return _mojo_is_struct_word(v); }
 
+static int64_t _mojo_unbox_o_word(int64_t v);
+
 static int _mojo_is_struct_word(int64_t v) {
     if (!_reg_struct_tag.used || !_mojo_tagged_addr_ok(v)) return 0;
+    /* A kind-'o' box carrying a struct instance IS that instance (a tagged
+     * generator yield reaching a dynamic consumer): judge the pointee. */
+    v = _mojo_unbox_o_word(v);
+    if (!_mojo_tagged_addr_ok(v)) return 0;
     int64_t tag = *(int64_t *)(intptr_t)v;
     if (tag <= 0 || tag > 0x7fffffffLL) return 0;
     return _pr_has(&_reg_struct_tag, (uint64_t)tag);
@@ -3364,6 +3370,11 @@ int64_t mojo_box_ptr_word(int64_t w)
     if (!mojo_is_boxed(w)) return w;
     MojoBox *bx = (MojoBox *)(intptr_t)w;
     return bx->kind == 'o' ? bx->bits : w;
+}
+
+static int64_t _mojo_unbox_o_word(int64_t v)
+{
+    return mojo_box_ptr_word(v);
 }
 
 /* None in a TAGGED word (a generator that yields None beside values, read by a
@@ -15340,6 +15351,12 @@ int mojo_isinstance_p(int64_t obj, int type_id) {
  */
 static int64_t _mojo_struct_type_tag(int64_t addr)
 {
+    /* A kind-'o' box (a struct instance carried as a boxed word -- a
+     * mixed-struct generator's tagged yield) IS that instance: read the
+     * tag through the box, or `isinstance`/match on the box answers 0 for
+     * every struct (summarize_stats' Table/Section parts arriving through
+     * `Section.part_iter`). Other box kinds keep the strict read. */
+    addr = _mojo_unbox_o_word(addr);
     if (!_mojo_tagged_addr_ok(addr)) return 0;
     int64_t tag = *(int64_t *)(intptr_t)addr;
     if (tag <= 0 || tag > 0x7fffffff) return 0;

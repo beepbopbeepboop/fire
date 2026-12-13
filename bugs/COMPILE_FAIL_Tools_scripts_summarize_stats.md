@@ -6,6 +6,93 @@ The earlier doc (`bugs/hard/` and `bugs/mid/` copies) was deleted on master by
 11ce12c18 with the message "closure factory shapes verified", but the real file
 still refuses. It is restored here because the bug is open.
 
+## Status (2026-12-12, second round — PARTIAL: both part_iter shapes compile and run; real file now fails only in the pre_succ unit's C++)
+
+Measured with `MOJO_DEBUG=1 python3 fire.py build .tmp/summarize_stats.py`:
+the module now **text-compiles whole** (no refusal), reaches g++, and
+g++ rejects exactly three sites, all in `iter_pre_succ_pairs_tables`' unit
+(gen.cpp lines 362/372 in the measured build):
+
+1. `for opcode in opcode_stats.get_opcode_names():` lowers to a range-for
+   over an `int64_t` -- `get_opcode_names -> KeysView[str]` resolves to the
+   word in the C unit, so the extern says `int64_t`. Next step: resolve
+   dict-view annotations (`KeysView`/`ItemsView`/`ValuesView`) to their
+   materialized container type in `_resolve_type` (`mojo/middle/types.py`)
+   and check the view iteration lowering against CPython.
+2. `Table(cols, lambda *_: pred_rows)` in that unit: the lambda is emitted
+   as `((std::function<int64_t(MojoList *)>)(lambda))` and the ctor-arg
+   padder casts it to the `int64_t` slot -- an invalid C++ cast; and the
+   `JoinMode.CHANGE` enum temps (`_t2`/`_t4`) are referenced inside the
+   nested ctor lambdas without a declaration in scope. Next step: word
+   lambdas (`*args`) passed into word slots must heap-wrap the
+   `std::function` (the factory `_clo` pattern in
+   `_try_compile_closure_factory`) instead of casting it, and enum-member
+   temps must be hoisted to the coroutine frame scope.
+   Even past g++, that unit is semantically stubbed today
+   (`Counter.total()`/`most_common()` on opaque locals answer 0/empty),
+   so CPython-matching output for the pre/succ section needs the
+   `collections.Counter` return typing (`get_predecessors -> Counter[str]`
+   also resolves to `int64_t`) -- same `_resolve_type` neighbourhood as (1).
+
+`iter_optimization_tables` (mixed gate + its own unit) and `iter_parts`
+(capture) are clean: no refusal, no g++ error in their units.
+
+What landed this round (the shared root: generator values stored in
+instance attributes), each gate measured with a minimal repro first:
+
+- Escaping lowering (`mojo/middle/coro.py`): inner generators are now
+  collected at any block depth in the owner's own scope
+  (`_collect_scoped_inner_gens`; trampoline replaces the def in its
+  containing statement list; the rebound check walks every level of the
+  def's path), and a capture-free generator that ESCAPES as a value now
+  moves too (trampoline for all escaping candidates). This is what closed
+  `iter_parts` in the real file.
+- Consumer scan (`_struct_tagged_consumers_ok`): moved-name references
+  inside the trampoline are plumbing; bare value references (moved or
+  nested) that flow constructor-arg -> `__init__` param -> `self.<attr>`
+  are accepted when every read of that attribute is a `for`-loop member
+  call. A `list()` consumer of the same stored generator still refuses
+  (new test).
+- Closure values (`emit_exprs._closure_value`): a variadic nested def
+  takes the `MojoVarargFn` wrap with or without an env (`has_env` 0/1);
+  a capture-free trampoline previously answered as a bare funcptr whose
+  (list, dict) signature positional calls cannot fill.
+- Runtime signatures (`cpp_async._cpp_generator_sig_lines`): struct-pointer
+  yields register vkind 0, so `mojo_gen_call_with` finds a signature for
+  struct-yielding moved generators (previously TypeError at run time).
+- Member calls on word receivers (`emit_methods._lower_method_call`): a
+  plain int-word receiver now takes the runtime-kind split
+  (`_lmc_dyn_object_call` dispatch vs ordinary lowering), excluding
+  module-alias receivers whose specialized arms lower arguments themselves
+  (`asyncio.run` -- a regression there was caught and fixed by gating).
+  Previously `obj.part_iter(...)` on a word receiver was echo-stubbed
+  (arguments dropped, receiver answered unchanged).
+- Box transparency (`runtime/fire_runtime.c`, `module_gen` dispatchers):
+  `_mojo_struct_type_tag` and `_mojo_is_struct_word` follow kind-'o' boxes,
+  and every generated `_mojo_dispatch_*` unboxes `obj` on entry, so a
+  tagged struct word matches `case Section():` and reads fields through
+  the real instance in the C unit (previously cast the box header).
+- C++ emission nits found by g++ on the real file: `_Bool`->`bool` in
+  `_cpp_pad_struct_method_call_args` casts; trusted function return types
+  at yield sites (a `yield helper()` returning a struct now tags `obj:`);
+  struct-pointer call returns in `_cpp_assign_cast_type` (word locals get
+  the reinterpret cast); preamble typedef BFS seeded from struct-method
+  refs' receiver+return structs (`OpcodeStats` was used undeclared).
+
+Tests: `test_regress_codegen_generator_closure_factory.py` **24 passed**
+(new: `test_iter_parts_list_branch_stored_generator_runs`,
+`test_mixed_struct_generator_stored_on_section_runs` -- both build, link,
+run, and match CPython; `test_mixed_stored_generator_list_consumer_still_refused`).
+Neighbour suite jobs pass (`coro-nested-capture`, `nested-async-generic`
+-- after the module-alias gating fix above --,
+`reg-nested-generator-for-in-coroutine`, `imported-generator-alias-binding`,
+`closure-return-extern`, `imported-default-padding`,
+`closure-symbol-identity`); `reg-nested-generator-yield-from-in-coroutine`'s
+negative case and `test_nested_generator_str_capture.py`'s escape case fail
+identically on the round-1 commit (verified on clean worktrees, pre-existing).
+`tools/suite.py stdlib`: stdlib-syntax PASSED (348s under load, peak 4.0 GB);
+stdlib-dylib DISABLED as before.
+
 ## Status (2026-12-12 — PARTIAL: histogram factory blocker closed; two part_iter blockers remain)
 
 Measured with `MOJO_DEBUG=1 python3 fire.py build .tmp/summarize_stats.py`

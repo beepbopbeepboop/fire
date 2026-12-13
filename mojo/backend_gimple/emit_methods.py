@@ -5883,6 +5883,34 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
         if gimple_ctypes.TypeLattice.is_int_word(_sp_ot) and not _sp_float_get:
             return _lmc_dyn_word_container_split(gen, node, func.member, _sp_ot, _sp_ov)
 
+    # ANY other method call on a plain int-word receiver decides the
+    # receiver's kind at run time the same way (`_lmc_dyn_word_container_split`
+    # is generic over the method name: struct instance -> tag dispatch
+    # through `_lmc_dyn_object_call`, anything else -> the ordinary lowering
+    # below with the split switched off). Without it, a word that holds a
+    # struct instance -- an unannotated parameter, e.g. summarize_stats'
+    # `output_markdown(obj)` calling `obj.part_iter(...)` where part_iter is
+    # a generator function stored on the instance -- reached the scalar
+    # receiver's echo stub (`int64_t.part_iter() stubbed`: the receiver
+    # answered unchanged, arguments dropped), and a for loop over the call
+    # then iterated the receiver's own bits as a boxed list. A genuine
+    # integer receiver takes the else arm and every arm below it unchanged;
+    # tagged words are excluded (their arm at `_lmc_tagged_word_receiver`
+    # dispatches on the box kind first).
+    if (not _no_dyn_split and isinstance(func, gimple_ctypes.MemberExpr)
+            and isinstance(func.obj, gimple_ctypes.IdentExpr)
+            # A module-alias receiver (`asyncio.run(...)`, `sys._getframe()`):
+            # its specialized arm below lowers the arguments under its own
+            # composition rules (driving the inner call directly), while this
+            # split's object arm would lower them generically first -- and
+            # refuse shapes the specialized arm accepts.
+            and _as_str(func.obj.name) not in getattr(gen, 'imported_symbols', {})
+            and not getattr(node, 'kwargs', None) and len(node.args) <= 8):
+        _sp2_ot, _sp2_ov = gen.lower_expr(func.obj)
+        if (gimple_ctypes.TypeLattice.is_int_word(_sp2_ot)
+                and not gen._word_is_tagged(_sp2_ov)):
+            return _lmc_dyn_word_container_split(gen, node, func.member, _sp2_ot, _sp2_ov)
+
     # `recv^.consume_elements(handler)` on a variadic receiver collapsed
     # to `MojoList *` (every container's `__init__` variadic arm):
     # `_lower_variadic_consume_elements` lowers the method's own loop

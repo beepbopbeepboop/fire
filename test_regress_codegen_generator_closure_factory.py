@@ -771,3 +771,95 @@ def test_stats_param_factory_with_none_default_compiles_and_runs():
     _assert_cpp_syntax_ok(cpp)
     out = _run_program(STATS_FACTORY_SRC)
     assert out.stdout == STATS_FACTORY_OUTPUT, out.stdout + out.stderr
+
+
+# Generator VALUES stored on an instance (`Section.part_iter` in
+# summarize_stats.py): a generator function is passed to a constructor,
+# stored as `self.part_iter`, and later called through the attribute in a
+# `for` loop whose body `match`es on the yielded struct kind. Before:
+# the mixed-struct consumer scan could not follow the value through the
+# constructor/attribute (`_struct_tagged_consumers_ok`), a no-capture
+# escaping generator was never moved (no trampoline), a variadic
+# trampoline with no captures was valued as a bare funcptr instead of a
+# MojoVarargFn, a member call on a word receiver was echo-stubbed, and
+# struct-yielding moved generators had no runtime signature registered
+# for `mojo_gen_call_with`. Both shapes below build, link, run, and
+# match CPython.
+STORED_GEN_HEADER = (
+    'class Table:\n'
+    '    def __init__(self, title: str, mode: int):\n'
+    '        self.title = title; self.mode = mode\n'
+    '\n'
+    'class Section:\n'
+    '    def __init__(\n'
+    '        self,\n'
+    '        title: str = "",\n'
+    '        part_iter=None,\n'
+    '    ):\n'
+    '        self.title = title\n'
+    '        if part_iter is None:\n'
+    '            part_iter = []\n'
+    '        if isinstance(part_iter, list):\n'
+    '            def iter_parts(base: int, head: int):\n'
+    '                yield from part_iter\n'
+    '            self.part_iter = iter_parts\n'
+    '        else:\n'
+    '            self.part_iter = part_iter\n'
+    '\n'
+    'def show(obj):\n'
+    '    match obj:\n'
+    '        case Section():\n'
+    '            print("section", obj.title)\n'
+    '            for part in obj.part_iter(0, 0):\n'
+    '                show(part)\n'
+    '        case Table():\n'
+    '            print("table", obj.title, obj.mode)\n'
+    '        case _:\n'
+    '            print("other")\n'
+    '\n')
+
+# The list branch: `iter_parts` is defined inside the `if` in __init__ and
+# captures the `part_iter` list (block-nested escaping lowering).
+ITER_PARTS_SRC = STORED_GEN_HEADER + (
+    'show(Section("outer", [Table("t1", 1), Section("inner", [Table("t2", 2)]), Table("t3", 3)]))\n')
+ITER_PARTS_OUTPUT = 'section outer\ntable t1 1\nsection inner\ntable t2 2\ntable t3 3\n'
+
+# The mixed branch: a capture-free generator yielding Table AND Section,
+# escaped as a value into a Section and consumed through the attribute.
+MIXED_STORED_SRC = STORED_GEN_HEADER + (
+    'def make_section():\n'
+    '    def iter_items(base: int, head: int):\n'
+    '        yield Table("t1", 1)\n'
+    '        yield Section("inner", [Table("t2", 2)])\n'
+    '    return Section("outer", iter_items)\n'
+    '\n'
+    'show(make_section())\n')
+MIXED_STORED_OUTPUT = 'section outer\ntable t1 1\nsection inner\ntable t2 2\n'
+
+
+def test_iter_parts_list_branch_stored_generator_runs():
+    cpp = _compile_cpp(ITER_PARTS_SRC)
+    _assert_cpp_syntax_ok(cpp)
+    out = _run_program(ITER_PARTS_SRC)
+    assert out.stdout == ITER_PARTS_OUTPUT, out.stdout + out.stderr
+
+
+def test_mixed_struct_generator_stored_on_section_runs():
+    cpp = _compile_cpp(MIXED_STORED_SRC)
+    _assert_cpp_syntax_ok(cpp)
+    out = _run_program(MIXED_STORED_SRC)
+    assert out.stdout == MIXED_STORED_OUTPUT, out.stdout + out.stderr
+
+
+def test_mixed_stored_generator_list_consumer_still_refused():
+    # The attribute-flow acceptance is narrow: draining the stored mixed
+    # generator with list() (not a for loop) must keep the honest refusal.
+    src = MIXED_STORED_SRC.replace(
+        '            for part in obj.part_iter(0, 0):\n'
+        '                show(part)\n',
+        '            parts = list(obj.part_iter(0, 0))\n'
+        '            for part in parts:\n'
+        '                show(part)\n')
+    assert src != MIXED_STORED_SRC
+    msg = _refusal(src)
+    assert msg is not None, 'a list() consumer of a stored mixed generator compiled'

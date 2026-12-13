@@ -3588,21 +3588,30 @@ def _emit_reflection_dispatch(self, parts):
         if len(tag_set_literal) == 0:
             tag_set_literal = "0"
         _gr_sym = _ctor_sym(self, '__mojo_register_getattr')
+        # A kind-'o' box (a struct instance as a boxed word, e.g. a tagged
+        # generator yield) dispatches as the instance itself: every
+        # dispatcher below unboxes `obj` on entry (`mojo_box_ptr_word` is
+        # the identity on every non-'o' word), so its tag cases cast the
+        # INSTANCE pointer, never the box header.
+        _unbox_line = "  obj = (void *)(intptr_t)mojo_box_ptr_word((int64_t)(intptr_t)obj);\n"
         asdict_dispatch_part = (
             "static MojoDict * _mojo_dispatch_asdict (void *obj) {\n"
-            "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n"
+            + _unbox_line
+            + "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n"
             + f"{tag_cases_asdict}\n"
             + "  return mojo_dict_new();\n"
             "}\n"
         ) if self._asdict_dispatch_needed else ""
         parts.append(
             ("static int64_t _mojo_dispatch_getattr (void *obj, char *attr) {\n"
-             "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n")
+             + _unbox_line
+             + "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n")
             + f"{tag_cases_get}\n"
             + ("  return mojo_obj_getattr(obj, attr);\n"
                "}\n"
                "static int _mojo_try_setattr (void *obj, char *attr, int64_t val) {\n"
-               "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n")
+               + _unbox_line
+               + "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n")
             + f"{tag_cases_set}\n"
             + ("  return 0;\n"
                "}\n"
@@ -3611,7 +3620,8 @@ def _emit_reflection_dispatch(self, parts):
                "  mojo_setattr(obj, attr, val);\n"
                "}\n"
                "static MojoList * _mojo_dispatch_fields (void *obj) {\n"
-               "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n")
+               + _unbox_line
+               + "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n")
             + f"{tag_cases_fields}\n"
             + ("  return mojo_list_new();\n"
                "}\n")
@@ -3622,7 +3632,8 @@ def _emit_reflection_dispatch(self, parts):
                "  mojo_register_setattr_dispatch(_mojo_try_setattr);\n"
                "}\n")
             + ("static int _mojo_dispatch_is_dataclass (void *obj) {\n"
-               "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n")
+               + _unbox_line
+               + "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n")
             + f"  static const int64_t _known[] = {{{tag_set_literal}}};\n"
             + ("  if (_tag == 0) return 0;\n"
                "  for (size_t _i = 0; _i < sizeof(_known)/sizeof(_known[0]); _i++)\n"
@@ -3633,7 +3644,8 @@ def _emit_reflection_dispatch(self, parts):
             # its tag, a container by its registry, anything else is its own
             # copy (a scalar, a string, a tuple).
             + ("static int64_t _mojo_dispatch_shallow_copy (void *obj) {\n"
-               "  int64_t _w = (int64_t)(intptr_t)obj;\n"
+               + _unbox_line
+               + "  int64_t _w = (int64_t)(intptr_t)obj;\n"
                "  if (!obj) return 0;\n"
                "  if (mojo_is_registered_list(_w))\n"
                "    return mojo_is_tuple((MojoList *)obj) ? _w\n"
@@ -7603,6 +7615,33 @@ def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
             for _gm_sname5 in self._cpp_value_struct_names:
                 if _gm_sname5 not in _gm_struct_names_seen:
                     _gm_struct_names_seen.append(_gm_sname5)
+            # Structs named only by a struct-METHOD reference from a
+            # generator body: the receiver struct (its typedef carries the
+            # extern's parameter list) AND any struct a referenced method
+            # RETURNS (`Stats.get_opcode_stats(...) -> OpcodeStats` in
+            # summarize_stats: the externs and the typed locals name
+            # `OpcodeStats *` but no ctor/param/value set ever seeded it,
+            # so g++ rejected the unit with "'OpcodeStats' was not
+            # declared in this scope").
+            for _gm_ms, _gm_mm in list(getattr(self, '_cpp_struct_method_refs', ()) or ()):
+                for _gm_cand in (_gm_ms,):
+                    if isinstance(_gm_cand, str) and _gm_cand in self.struct_field_types \
+                            and _gm_cand not in _gm_struct_names_seen:
+                        _gm_struct_names_seen.append(_gm_cand)
+                _gm_ret = None
+                try:
+                    _gm_msym = self._struct_method_csym(_gm_ms, _gm_mm, '')
+                except Exception:
+                    _gm_msym = None
+                for _gm_key in (_gm_msym, f"{_gm_ms}__{_gm_mm}", f"{_gm_ms}_{_gm_mm}"):
+                    if _gm_key and _gm_key in self.func_return_types:
+                        _gm_ret = self.func_return_types[_gm_key]
+                        break
+                if isinstance(_gm_ret, str) and gimple_ctypes.TypeLattice.ends_in_star(_gm_ret):
+                    _gm_rsn = _gm_ret[:-2]
+                    if _gm_rsn in self.struct_field_types \
+                            and _gm_rsn not in _gm_struct_names_seen:
+                        _gm_struct_names_seen.append(_gm_rsn)
             _gm_frontier = list(_gm_struct_names_seen)
             while _gm_frontier:
                 _gm_cur = _gm_frontier.pop()

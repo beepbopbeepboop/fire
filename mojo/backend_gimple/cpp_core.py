@@ -507,7 +507,11 @@ def _cpp_pad_struct_method_call_args(gen, sym: str, bare: str,
             pt = expected[i + 1]
             if (gimple_ctypes.TypeLattice.is_c_scalar(pt)
                     or (isinstance(pt, str) and gimple_ctypes.TypeLattice.ends_in_star(pt))):
-                casted.append(f"({pt})({a})")
+                # `_Bool` is not a C++ type name (summarize_stats'
+                # `comparative: bool = True` default padded here emitted
+                # `(_Bool)(1)` into the .cpp): spell the cast with the
+                # C++ scalar type, exactly as declarations do.
+                casted.append(f"({gimple_exprtypes._c_to_cpp_scalar_type(pt)})({a})")
             else:
                 casted.append(a)
         return casted
@@ -2704,6 +2708,13 @@ def _cpp_assign_cast_type(gen, val):
     if _m:
         _t = gen.func_return_types.get(_m.group(1))
         if (gimple_ctypes.TypeLattice.is_set(_t) or gimple_ctypes.TypeLattice.is_dict(_t) or gimple_ctypes.TypeLattice.is_cstr(_t) or gimple_ctypes.TypeLattice.is_list(_t)):
+            return _t
+        # A struct-method call returning a struct pointer into a word local
+        # (`opcode_head_stats = head_stats.get_opcode_stats(...)` where the
+        # local joined with a None arm is int64_t): g++ rejects the implicit
+        # pointer->integer conversion the assignment below would emit.
+        if (isinstance(_t, str) and _t.endswith(' *')
+                and _t[:-2] in getattr(gen, 'struct_field_types', {})):
             return _t
     _m = re.match(r'@@CSYM:([A-Za-z0-9_]+)@@\(', val)
     if _m:
@@ -10344,7 +10355,12 @@ def _cps_expr_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
             _yexpr, declared, getattr(gen, '_cpp_gen_self_fields', None),
             gen._async_api,
             known_structs=frozenset(gen.struct_field_types.keys()),
-            method_return_types=gen.func_return_types) or 'unresolved'
+            method_return_types=gen.func_return_types,
+            # A plain function call (`yield make_section()`, summarize_stats'
+            # `yield pair_count_section(...)`): its return type is in the
+            # trusted table, without which the site tagged 'other' and the
+            # struct-tag join refused the whole generator.
+            fn_return_types=_cpp_trusted_fn_return_types(gen)) or 'unresolved'
         _yexpr_cpp = gen._cpp_expr(_yexpr)
         _ytag = {'char *': 'str', 'double': 'dbl', '_Bool': 'bool',
                  'int64_t': 'int', 'MojoBytes *': 'bytes'}.get(_ysite, 'other')   # no raw `*` in a comment
