@@ -240,3 +240,50 @@ enforced at every byte-to-str boundary (see step 5).
 - Done-when is unchanged: `test_gir_selfhost_worklist_part5.py` with `SELFHOST_OUT` unset
   still FAILS as required (checked this round). The doc stays open until the integrator's
   `tools/selfhost_probe.py build` run makes that test pass.
+
+### Materialize-as-list round (2026-12-13, lane a20n44-gir-selfhost-worklist-part5)
+
+- Found the remaining byte-indexed sibling of the part5-part2 for-loop fix:
+  `_materialize_as_list`'s char* arm in `mojo/backend_gimple/emit_infra.py`
+  bounded its loop by `mojo_strlen` (bytes) and read each element with the byte
+  accessor `mojo_char_at_str`, so every form that materializes a string into a
+  list through that chokepoint (`list(s)`, `tuple(s)`, `"".join(s)`, `sorted(s)`,
+  enumerate/all/any over a str) split a multi-byte character -- and the NUL's
+  C0 80 pair -- into one garbage element per byte.
+- Landed: that arm now uses `mojo_str_codepoint_len` (bound) +
+  `mojo_char_at_str_cp` (element), mirroring `emit_loops._gen_for_cstr` and the
+  bytes arm directly above it. This was the last `mojo_char_at_str` emission in
+  the backend; the runtime function itself is unchanged (declared, no caller).
+- Measured before/after on the reference codegen (`fire.py --dump-full` of a
+  list/tuple/join/sorted program): before, the generated C spelled
+  `mojo_strlen` + `mojo_char_at_str` in the materialize arms; after, no byte
+  accessor remains and `mojo_char_at_str_cp` count rises 5 -> 7. Build-and-run
+  through the single-TU path (`_run_pipeline` + gcc + `fire_runtime.c`) against
+  CPython: `list(t)`, `len(list(t))`, `repr(list(t))`, `list(u)`, `tuple(t)`,
+  `"".join(t)` all match byte for byte (`t = "a\x00b"`, `u = "é\x00x"`, NUL
+  included), pinned as `MATERIALIZE_PROGRAM` in
+  `test_gimple_string_char_at_nul.py`. That file's own harness builds via
+  `fire.py build` (stdlib dylib), which on this master state aborts at load
+  (`dyld: symbol not found in flat namespace '_typing_Literal'` in the freshly
+  built `build/libmojostdlib.arm64.dylib`, reproduced after deleting the local
+  dylib -- a current-tree dylib defect outside this doc); hence the single-TU
+  verdict above rather than the file's harness this round.
+- New measured divergence, NOT fixed here (separate compare locus):
+  `sorted("a\x00b")` orders the NUL character after `'b'` on the compiled path
+  but first under CPython (['a', 'b', '\\x00'] vs ['\\x00', 'a', 'b']), because
+  string comparison is `strcmp` over the modified-UTF-8 bytes and C0 sorts
+  above ASCII. `sorted` is therefore excluded from the pinned program. Fixing
+  it means a codepoint-aware compare at every `strcmp` compare site (sorted,
+  `<`/`>` on str, min/max) -- its own round; noted so nobody re-derives it.
+- Still open, unchanged: acceptance #1 (self-hosted binary) -- the Done-when
+  test `test_gir_selfhost_worklist_part5.py` still needs the integrator's
+  `tools/selfhost_probe.py build`; and the
+  `mojo_str_char_at` note from part5-part2 is now moot for emission (no emitter
+  remains; the Mojo-`Str` subscript already lowers via `mojo_char_at_str_cp`).
+- Verification this round: `python3 tools/suite.py stdlib` PASS, exit 0
+  (stdlib-syntax ok, peak 2.6 GB; stdlib-dylib DISABLED by its own doc switch)
+  on a `MEMLIMIT_GB=8` rerun after a first RESOURCE cap at the 4 GB ceiling
+  under machine load -- the cap is a load fact, not a verdict. The pinned
+  `MATERIALIZE_PROGRAM` matches CPython byte for byte through the single-TU
+  path above; it will run through the file's `fire.py build` harness once the
+  dylib load defect noted above is fixed.
