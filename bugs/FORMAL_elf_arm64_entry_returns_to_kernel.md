@@ -5,15 +5,16 @@ startup stub now calls `exit` on ELF).
 
 ## What is wrong
 
-- `formal/arm64_codegen.py` startup stub (`compile`, `emit_startup` branch, ~line 1136-1150) ends
+- `formal/arm64_codegen.py` startup stub (`compile`, `emit_startup` branch, lines 1137-1194) ends
   `ldp x29, x30, [sp], #16 ; ret`. On a Linux arm64 ELF the entry is entered like `_start` with no
   caller to return to, so the `ret` jumps to whatever the kernel left in x30 and the process faults
-  instead of exiting with `main`'s value. The x86-64 stub had the same defect and is fixed.
-- `ARM64Codegen._emit_exit` (~line 3647) traps with `movz x16, #1 ; svc #0x80`. `x16 = 1` is Darwin's
+  instead of exiting with `main`'s value. The x86-64 stub had the same defect and is fixed
+  (`formal/x86_64_codegen.py`, ELF branch calls `_emit_call_exit`).
+- `ARM64Codegen._emit_exit` (line 3628) traps with `movz x16, #1 ; svc #0x80`. `x16 = 1` is Darwin's
   `SYS_exit`; Linux aarch64 exits with `x8 = 93` and `svc #0`. So even a raw exit on ELF is the wrong
   syscall.
 - Root cause of both: `ARM64Codegen.__init__` does not receive the target container. `_make_codegen`
-  (formal/build.py ~1130) passes `x86_64` `target_fmt=fmt` but not arm64.
+  (formal/build.py, arm64 branch ~line 1145) passes `x86_64` `target_fmt=fmt` but not arm64.
 
 ## Decision needed
 
