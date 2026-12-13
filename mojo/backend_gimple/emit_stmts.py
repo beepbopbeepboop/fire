@@ -4891,34 +4891,7 @@ def _gen_stmt_ReturnStmt(gen, node: gimple_ctypes.ReturnStmt):
         # returns a non-literal.
         vtype: str = ''
         v: str = ''
-        # Brace-init in return position (`return {Pointer(to=self)}` in
-        # `LinkedList.__reversed__`): Mojo elides the constructor name when
-        # the expected type is a struct, but a `{...}` literal otherwise
-        # lowers as a SET — `__reversed__` built a `MojoSet` of its own
-        # list and returned the set's address as an int64_t (measured in
-        # the linked client C: `mojo_set_new` + `mojo_set_add_struct` in
-        # every `___reversed__` body). When the declared return type is a
-        # materialized struct, the brace's elements ARE the constructor
-        # arguments, so lower the call the elided name denotes. A real set
-        # return keeps the set lowering (`MojoSet *` is not a member of
-        # `struct_field_types`), as does any unresolved return type.
-        _brace = None
-        if isinstance(node.value, SetExpr):
-            _ret_brace = _as_str(gen.func_ret_type)
-            _rbase_brace = (gimple_exprtypes._struct_name_of(_ret_brace)
-                            if _ret_brace else None)
-            _elems_brace = getattr(node.value, 'elements', None) or []
-            if (_rbase_brace and _elems_brace
-                    and _rbase_brace in (getattr(gen, 'struct_field_types', {})
-                                         or {})):
-                _brace = gen.lower_expr(gimple_ctypes.CallExpr(
-                    func=gimple_ctypes.IdentExpr(name=_rbase_brace),
-                    args=list(_elems_brace),
-                    line=getattr(node.value, 'line', 0) or 0))
-        if _brace is not None:
-            vtype, v = _brace
-        else:
-            vtype, v = gen.lower_expr(node.value)
+        vtype, v = gen.lower_expr(node.value)
         _check_float_arm_into_annotated_pointer(gen, vtype, node.value)
         # A dict slot read whose runtime kind is on the slot: box it so the
         # kind survives a return (callers cannot see this frame's dict/key
@@ -7305,12 +7278,9 @@ def _gen_stmt_ExprStmt(gen, node):
             return
         if raw_name in gen._async_api:
             api = gen._async_api[raw_name]
-            # Own name: `arg_pairs` below is bound to tagged words (tuple
-            # unpacks of untyped helper results), and one name cannot hold a
-            # container ctype in one branch and a tagged word in another.
-            _async_pairs = [_lower_stmt_arg(gen, a) for a in node.value.args]
+            arg_pairs = [_lower_stmt_arg(gen, a) for a in node.value.args]
             base = api['base']
-            handle = gen._call_expr('MojoAsync *', f"{base}_start", _async_pairs)
+            handle = gen._call_expr('MojoAsync *', f"{base}_start", arg_pairs)
             gen._rt_void(f"{base}_destroy", [f"{handle}"])
             return
         if raw_name in ('strided_load', 'strided_store') and node.value.args:
@@ -7413,9 +7383,9 @@ def _gen_stmt_ExprStmt(gen, node):
         if raw_name == gen._inner_func_name and gen._env_param:
             lifted   = gen.current_func_name
             env_var  = gen._env_param
-            _clos_pairs = [_lower_stmt_arg(gen, a) for a in node.value.args]
+            arg_pairs = [_lower_stmt_arg(gen, a) for a in node.value.args]
             env_type = gen.func_param_types.get(lifted, ['void *'])[0]
-            full_arg_pairs = [(env_type, env_var)] + _clos_pairs
+            full_arg_pairs = [(env_type, env_var)] + arg_pairs
             fname_c  = gimple_ctypes._safe_name(lifted)
             gen._emit_call('void', '', fname_c, full_arg_pairs)
             return

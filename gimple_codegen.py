@@ -6864,9 +6864,9 @@ class GimpleGen:
     # yet and the call becomes a weak "unavailable in compiled mode" stub in the
     # self-hosted closure (`bootstrap-stage1-transitive` rejects that). A
     # GimpleGen method is registered with the class, before any body is lowered.
-    def _open_block_scope(self) -> list:
+    def _open_block_scope(self):
         return ginf._open_block_scope(self)
-    def _close_block_scope(self, scope: list):
+    def _close_block_scope(self, scope):
         return ginf._close_block_scope(self, scope)
     def _boxed_capture_applies(self, name: str) -> bool:
         return ggc._boxed_capture_applies(self, name)
