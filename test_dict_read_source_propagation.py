@@ -34,6 +34,17 @@ name (measured 2026-12-12: the un-cleared record made every consumer plus the
 repr answer off the OLD entry after `for x in [1, 2]` and after `z += 1`;
 the empty-loop guards are the stale-word cases). See the comment above
 `SRC_FOR_REBIND` for the measured wrong answers.
+
+Tests 7-13 (2026-12-13) extend it to the remaining binding shapes item 3 of
+the part7-part3 doc named -- comptime-for targets (bind through
+`_safe_coerce_emit` per unrolled iteration, bypassing every assignment
+chokepoint), `with ... as` aliases (the `_with_bind_leaf` store), and
+except-handler targets -- plus the rebind-to-0 `is None` answers the
+clearing binding sites shared. Measured pre-fix wrong answers are recorded
+above each SRC. The except BIND's own consumers (test 12) were measured
+correct before the fix and are pinned as a guard; a handler-body rebind's
+truthiness is broken by a different mechanism (the forced exception type)
+and is filed separately, not pinned here.
 """
 
 import subprocess
@@ -334,6 +345,402 @@ EXPECT_AUG_CONSUMERS = (
 )
 
 
+# The comptime-for shapes (tests 7-8), measured 2026-12-13
+# (reference-compiled vs CPython): the unroll binds its targets through
+# `_safe_coerce_emit` directly, so a record the target carried survived
+# every arm and re-read the OLD entry after the loop:
+#
+#     x = d["f"]; comptime for x in range(2): pass
+#     if x: ...              # printed falsy; print(x) printed False (x is 1)
+#     comptime for b, c in [(0, 9), (3, 4)]: pass   # both printed False
+#     comptime for x in reversed(range(3)): pass   # repr False (x is 0)
+#
+# The empty arms were correct only by the stale record re-reading the
+# entry the name still holds -- the same coincidence as the empty
+# for-loop, guarded below. The fix clears both records at
+# `_gen_stmt_ComptimeForStmt`'s entry (the ForStmt dispatcher's twin).
+SRC_CT_RANGE = '''
+d = {}
+d["f"] = False
+d["n"] = None
+
+def probes():
+    x = d["f"]
+    comptime for x in range(2):
+        pass
+    if x:
+        print("ct-range: truthy")
+    else:
+        print("ct-range: falsy")
+    print("ct-range-repr:", x)
+    if x is None:
+        print("ct-range-isnone: yes")
+    else:
+        print("ct-range-isnone: no")
+    n = d["n"]
+    comptime for n in range(0):
+        pass
+    if n is None:
+        print("ct-empty-none: yes")
+    else:
+        print("ct-empty-none: no")
+    if n:
+        print("ct-empty-none-truthy: truthy")
+    else:
+        print("ct-empty-none-truthy: falsy")
+    print("ct-empty-none-repr:", n)
+    w = d["f"]
+    comptime for w in range(0):
+        pass
+    if w:
+        print("ct-empty-bool: truthy")
+    else:
+        print("ct-empty-bool: falsy")
+    if w is None:
+        print("ct-empty-bool-isnone: yes")
+    else:
+        print("ct-empty-bool-isnone: no")
+    print("ct-empty-bool-repr:", w)
+
+probes()
+'''
+
+EXPECT_CT_RANGE = (
+    "ct-range: truthy\n"
+    "ct-range-repr: 1\n"
+    "ct-range-isnone: no\n"
+    "ct-empty-none: yes\n"
+    "ct-empty-none-truthy: falsy\n"
+    "ct-empty-none-repr: None\n"
+    "ct-empty-bool: falsy\n"
+    "ct-empty-bool-isnone: no\n"
+    "ct-empty-bool-repr: False\n"
+)
+
+SRC_CT_LIST = '''
+d = {}
+d["f"] = False
+
+def probes():
+    x = d["f"]
+    comptime for x in [5, 6]:
+        pass
+    if x:
+        print("ct-list: truthy")
+    else:
+        print("ct-list: falsy")
+    print("ct-list-repr:", x)
+    a = d["f"]
+    comptime for a in []:
+        pass
+    if a:
+        print("ct-list-empty: truthy")
+    else:
+        print("ct-list-empty: falsy")
+    print("ct-list-empty-repr:", a)
+    b = d["f"]
+    c = d["f"]
+    comptime for b, c in [(0, 9), (3, 4)]:
+        pass
+    if b:
+        print("ct-tuple: truthy")
+    else:
+        print("ct-tuple: falsy")
+    print("ct-tuple-repr:", b, c)
+    r = d["f"]
+    comptime for r in reversed(range(3)):
+        pass
+    if r:
+        print("ct-rev: truthy")
+    else:
+        print("ct-rev: falsy")
+    print("ct-rev-repr:", r)
+
+probes()
+'''
+
+EXPECT_CT_LIST = (
+    "ct-list: truthy\n"
+    "ct-list-repr: 6\n"
+    "ct-list-empty: falsy\n"
+    "ct-list-empty-repr: False\n"
+    "ct-tuple: truthy\n"
+    "ct-tuple-repr: 3 4\n"
+    "ct-rev: falsy\n"
+    "ct-rev-repr: 0\n"
+)
+
+# The with-alias shapes (tests 9-10), measured 2026-12-13: `_with_bind_leaf`
+# stored through `_safe_coerce_emit` without touching either record, and
+# the starred tree slot bypassed the leaf entirely:
+#
+#     x = d["f"]; with Ctx(7) as x: if x: ...   # printed falsy / False (x is 7)
+#     n = d["n"]; with Ctx(0) as n: if n is None: ...  # printed yes (n is 0)
+#     with Ctx() as (x, y): ...                 # both re-read their entries
+#     with Ctx() as (x, *y): print(y)           # printed False (y is [8, 9])
+SRC_WITH = '''
+class Ctx:
+    def __init__(self, n):
+        self.n = n
+    def __enter__(self):
+        return self.n
+    def __exit__(self, a, b, c):
+        pass
+
+d = {}
+d["f"] = False
+d["n"] = None
+
+def probes():
+    x = d["f"]
+    with Ctx(7) as x:
+        if x:
+            print("with: truthy")
+        else:
+            print("with: falsy")
+        print("with-repr:", x)
+        if x is None:
+            print("with-isnone: yes")
+        else:
+            print("with-isnone: no")
+    if x:
+        print("with-after: truthy")
+    else:
+        print("with-after: falsy")
+    print("with-after-repr:", x)
+    n = d["n"]
+    with Ctx(0) as n:
+        if n is None:
+            print("with-zero-isnone: yes")
+        else:
+            print("with-zero-isnone: no")
+        if n:
+            print("with-zero: truthy")
+        else:
+            print("with-zero: falsy")
+    print("with-zero-repr:", n)
+
+probes()
+'''
+
+EXPECT_WITH = (
+    "with: truthy\n"
+    "with-repr: 7\n"
+    "with-isnone: no\n"
+    "with-after: truthy\n"
+    "with-after-repr: 7\n"
+    "with-zero-isnone: no\n"
+    "with-zero: falsy\n"
+    "with-zero-repr: 0\n"
+)
+
+SRC_WITH_SHAPES = '''
+class CtxT:
+    def __enter__(self):
+        return (7, 0)
+    def __exit__(self, a, b, c):
+        pass
+
+class CtxS:
+    def __enter__(self):
+        return (7, 8, 9)
+    def __exit__(self, a, b, c):
+        pass
+
+d = {}
+d["f"] = False
+d["n"] = None
+
+def probes():
+    x = d["f"]
+    y = d["n"]
+    with CtxT() as (x, y):
+        if x:
+            print("wtuple-x: truthy")
+        else:
+            print("wtuple-x: falsy")
+        print("wtuple-x-repr:", x)
+        if y is None:
+            print("wtuple-y-isnone: yes")
+        else:
+            print("wtuple-y-isnone: no")
+        print("wtuple-y-repr:", y)
+    a = d["f"]
+    b = d["f"]
+    with CtxS() as (a, *b):
+        print("wstar-x:", a)
+        print("wstar-y:", b)
+        if b:
+            print("wstar-y-truthy: truthy")
+        else:
+            print("wstar-y-truthy: falsy")
+
+probes()
+'''
+
+EXPECT_WITH_SHAPES = (
+    "wtuple-x: truthy\n"
+    "wtuple-x-repr: 7\n"
+    "wtuple-y-isnone: no\n"
+    "wtuple-y-repr: 0\n"
+    "wstar-x: 7\n"
+    "wstar-y: [8, 9]\n"
+    "wstar-y-truthy: truthy\n"
+)
+
+# The rebind-to-0 `is None` answers (test 11), measured 2026-12-13: clearing
+# a carried record at the assignment / call-result / augassign binding
+# left the `is None` consumer on its plain word compare against the `0`
+# None word, so every spelling answered yes for the plain word 0:
+# `n = d["n"]; n = 0; if n is None:` printed yes (likewise `n = zero()`
+# and `c = d["t"]; c -= 1`). The fix marks a name whose binding clears a
+# carried record (`_mark_dict_word_unknown`), so the consumer asks the
+# runtime by kind. (The with-alias spelling is test 9's `with-zero`.)
+SRC_REBIND_ZERO = '''
+d = {}
+d["n"] = None
+d["t"] = True
+
+def zero():
+    return 0
+
+def probes():
+    a = d["n"]
+    a = 0
+    if a is None:
+        print("assign0-isnone: yes")
+    else:
+        print("assign0-isnone: no")
+    if a:
+        print("assign0: truthy")
+    else:
+        print("assign0: falsy")
+    print("assign0-repr:", a)
+    b = d["n"]
+    b = zero()
+    if b is None:
+        print("call0-isnone: yes")
+    else:
+        print("call0-isnone: no")
+    print("call0-repr:", b)
+    c = d["t"]
+    c -= 1
+    if c is None:
+        print("aug0-isnone: yes")
+    else:
+        print("aug0-isnone: no")
+    if c:
+        print("aug0: truthy")
+    else:
+        print("aug0: falsy")
+    print("aug0-repr:", c)
+
+probes()
+'''
+
+EXPECT_REBIND_ZERO = (
+    "assign0-isnone: no\n"
+    "assign0: falsy\n"
+    "assign0-repr: 0\n"
+    "call0-isnone: no\n"
+    "call0-repr: 0\n"
+    "aug0-isnone: no\n"
+    "aug0: falsy\n"
+    "aug0-repr: 0\n"
+)
+
+# The except-bind guard (test 12): consuming the caught object in its own
+# handler answers off the exception even when the same name carried a dict
+# record before the try. Measured correct BEFORE the fifth-round fix
+# (the handler binds through a fresh temp the word-keyed consumers miss
+# the stale name record on) -- pinned so the dual-key records change
+# cannot regress it. A handler-BODY rebind's truthiness is a different,
+# filed defect (see the module docstring).
+SRC_EXCEPT_BIND = '''
+d = {}
+d["f"] = False
+d["n"] = None
+
+def probes():
+    e = d["f"]
+    try:
+        raise ValueError("boom")
+    except ValueError as e:
+        if e:
+            print("exc: truthy")
+        else:
+            print("exc: falsy")
+        print("exc-repr:", e)
+        if e is None:
+            print("exc-isnone: yes")
+        else:
+            print("exc-isnone: no")
+    n = d["n"]
+    try:
+        raise ValueError("boom2")
+    except ValueError as n:
+        if n is None:
+            print("exc2-isnone: yes")
+        else:
+            print("exc2-isnone: no")
+        print("exc2-repr:", n)
+
+probes()
+'''
+
+EXPECT_EXCEPT_BIND = (
+    "exc: truthy\n"
+    "exc-repr: boom\n"
+    "exc-isnone: no\n"
+    "exc2-isnone: no\n"
+    "exc2-repr: boom2\n"
+)
+
+# A renamed-word local bound from a dict read (test 13), measured
+# 2026-12-13: a parameter named `int` is declared under `_kw_int`
+# (`_param_safe_name`) and every read of it presents that word, while the
+# record was keyed by the name `int` alone -- so `if int:` missed the
+# record and read the stored False's box as truthy (the repr, with its
+# name second-stage lookup, answered correctly). Plain locals named
+# `new`/`delete` are NOT renamed (C, not C++, identifiers) and answered
+# correctly before the fix as well; the parameter spelling is the
+# presented-word shape. The fix keys both records by the name AND the
+# presented word (`_dict_record_keys`).
+SRC_KW = '''
+d = {}
+d["f"] = False
+d["n"] = None
+
+def probes(int):
+    int = d["f"]
+    if int:
+        print("kwint: truthy")
+    else:
+        print("kwint: falsy")
+    print("kwint-repr:", int)
+    if int is None:
+        print("kwint-isnone-after-bool: yes")
+    else:
+        print("kwint-isnone-after-bool: no")
+    int = d["n"]
+    if int is None:
+        print("kwint-none: yes")
+    else:
+        print("kwint-none: no")
+    print("kwint-none-repr:", int)
+
+probes(0)
+'''
+
+EXPECT_KW = (
+    "kwint: falsy\n"
+    "kwint-repr: False\n"
+    "kwint-isnone-after-bool: no\n"
+    "kwint-none: yes\n"
+    "kwint-none-repr: None\n"
+)
+
+
 def run_case(name: str, src: str, expected: str) -> bool:
     print(f"{name}:")
     try:
@@ -375,6 +782,27 @@ def main() -> int:
     ok = run_case("Test 6: the augmented-assignment consumers "
                   "(`not`, `==`, repr)",
                   SRC_AUG_CONSUMERS, EXPECT_AUG_CONSUMERS) and ok
+    ok = run_case("Test 7: the comptime-for range rebind (executed loop "
+                  "off the element, empty loops off the stale word)",
+                  SRC_CT_RANGE, EXPECT_CT_RANGE) and ok
+    ok = run_case("Test 8: the comptime-for list / tuple-unpack / "
+                  "reversed-range rebinds",
+                  SRC_CT_LIST, EXPECT_CT_LIST) and ok
+    ok = run_case("Test 9: the with-alias rebind (inside the block, "
+                  "after it, and the bound-0 `is None`)",
+                  SRC_WITH, EXPECT_WITH) and ok
+    ok = run_case("Test 10: the with tuple-target and starred-slot "
+                  "rebinds",
+                  SRC_WITH_SHAPES, EXPECT_WITH_SHAPES) and ok
+    ok = run_case("Test 11: the rebind-to-0 `is None` (assignment, "
+                  "call result, augassign)",
+                  SRC_REBIND_ZERO, EXPECT_REBIND_ZERO) and ok
+    ok = run_case("Test 12: the except-bind guard (caught-object "
+                  "consumers over a previously recorded name)",
+                  SRC_EXCEPT_BIND, EXPECT_EXCEPT_BIND) and ok
+    ok = run_case("Test 13: a renamed-word parameter (`int` -> `_kw_int`) "
+                  "bound from dict reads",
+                  SRC_KW, EXPECT_KW) and ok
     print("\n" + "=" * 60)
     if ok:
         print("All read-source propagation cases passed.")

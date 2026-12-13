@@ -9739,6 +9739,18 @@ def _with_bind_leaf(gen, name: str, val_type, val) -> None:
     # so the central discard cannot see it. Clear any stale provenance.
     ginf._fw_set_local(gen, name, False)
     gen._safe_coerce_emit(val_type, _elem_name(gen.var_types[name]), val, name)
+    # The `as` store REBINDS the name to `__enter__`'s result -- a value
+    # that is never a copy of a recorded `d[k]` read -- so both per-name
+    # dict records must not survive it: an un-cleared record made every
+    # consumer plus the repr answer off the OLD entry (measured
+    # 2026-12-12, reference-compiled vs CPython: `x = d["f"]; with Ctx(7)
+    # as x: if x:` printed falsy and `print(x)` printed False for 7, and
+    # `n = d["n"]; with Ctx(0) as n: if n is None:` printed yes). This
+    # leaf is the one store every with-target spelling funnels through
+    # (plain, tuple-tree leaves via `_with_bind_tree`), and it takes the
+    # same propagate-or-clear `_note_dict_read_src` the assignment and
+    # augassign stores take, keyed by the word reads present.
+    _note_dict_read_src(gen, name, val)
 
 
 def _with_bind_tree(gen, tree, val_type, val) -> None:
@@ -9765,6 +9777,15 @@ def _with_bind_tree(gen, tree, val_type, val) -> None:
             elif _i == _star:
                 _start = gen._new_val('int64_t', gen._cast('int64_t', f"{_i}"))
                 _stop = f"({_ln} - {_after})" if _after else f"{_ln}"
+                # The starred slot bypasses `_with_bind_leaf` (it binds a
+                # fresh remainder list inside `_emit_starred_slot_list`),
+                # so it takes the rebind clear itself: a record the name
+                # carried (`y = d["f"]; with Ctx() as (x, *y): print(y)`)
+                # re-read the old entry for the list (measured 2026-12-12:
+                # printed False). The fresh list's word is minted inside
+                # the helper -- not a lowered expression word available
+                # here -- which is `_note_dict_rebind`'s exact case.
+                _note_dict_rebind(gen, starred_slot_name(_child))
                 _emit_starred_slot_list(gen, _lp, starred_slot_name(_child),
                                         f"{_start}", _stop,
                                         gen._elem_of(_lp))

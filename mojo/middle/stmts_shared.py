@@ -307,6 +307,58 @@ def _note_rtobj_binding(gen, name, vtype, val):
     else:
         gen._rtobj_kinds.pop(('l', name), None)
 
+def _dict_record_keys(gen, name):
+    """The keys a per-name dict record for `name` must live under: the name
+    itself AND the word a read of the name currently presents
+    (`gen._c_names`' redirect -- `_cname`'s own one-line rule).
+
+    The consumers key their lookup by the OPERAND WORD (`_as_str(lv)` in the
+    `==` twin, `_ensure_bool_cond`'s truthiness arm), which for a plain local
+    IS the name -- one key suffices there. Under a redirect the presented
+    word is a different string: a parameter named `int` is declared under
+    `_kw_int` (`_param_safe_name`), so `int = d["f"]; if int:` stored its
+    record under `'int'` while consumers presented `_kw_int` -- the
+    truthiness arm missed and read the stored False's box as truthy
+    (measured 2026-12-13, reference-compiled vs CPython; the repr answered
+    correctly through its name second-stage lookup, which hid the gap).
+    An `except ... as e:` handler binds through a fresh temp the same
+    way; its consumers are word-keyed too (a handler-forced `char *`
+    name's truthiness arm precedes the dict-src arm -- a separate filed
+    defect, CODEGEN_except_as_handler_body_rebind_truthiness).
+    Storing under both keys makes the record reachable in both spellings;
+    the word-keyed entry simply orphans when a redirect ends (temps are
+    never re-presented). Without a redirect the two keys are equal and
+    every store/pop below is idempotent."""
+    _n = _as_str(name)
+    _cn = getattr(gen, '_c_names', None)
+    _w = _as_str(_cn.get(_n, _n)) if _cn is not None else _n
+    return (_n, _w)
+
+def _dict_record_carried(gen, keys):
+    """True when `keys` (from `_dict_record_keys`) names a live entry in
+    either per-name dict record -- the name currently holds a recorded
+    `d[k]` read's value under one of its spellings."""
+    _drsrc = getattr(gen, '_dict_read_src', None)
+    if _drsrc is not None and (keys[0] in _drsrc or keys[1] in _drsrc):
+        return True
+    _dsr = getattr(gen, '_dict_slot_reads', None)
+    return _dsr is not None and (keys[0] in _dsr or keys[1] in _dsr)
+
+def _mark_dict_word_unknown(gen, name):
+    """Mark `name`'s word as a runtime kind for the consumers that ask
+    (`_word_is_maybe_none` for the `is None` / `== None` gate,
+    `_dyn_word_locals` for the truthiness arm): the marks a name gets when
+    a binding CLEARS a record it carried. Without them the cleared name's
+    consumers fall to the plain word compare against the None word `0`,
+    so a rebind to the plain word `0` answered `is None` yes (measured
+    2026-12-12: `n = d["n"]; n = 0; if n is None:` -- and the call-result
+    and augassign spellings of the same rebind). The runtime answers both
+    questions by kind (`mojo_word_is_none` / `mojo_truthy_word`), which
+    is correct for a plain element word and for the box a carried read
+    left behind alike."""
+    gen._word_mark_maybe_none(_as_str(name))
+    gen._dyn_word_locals.add(_as_str(name))
+
 def _note_dict_read_src(gen, name, val):
     """`name` is being bound to the lowered value word `val`: BOTH per-name
     dict records travel with the copy, and a binding that is NOT a recorded
@@ -335,33 +387,63 @@ def _note_dict_read_src(gen, name, val):
     always correct; the two blocks are now this one implementation, each
     table propagating or clearing on its own membership test (the tables
     are recorded at slightly different subscript sites, so one read can be
-    in one and not the other). One implementation, every binding site."""
+    in one and not the other). One implementation, every binding site.
+    Both records are keyed by the name AND by the word a read of it
+    presents (`_dict_record_keys`): under an `_c_names` redirect (a
+    C-keyword parameter's `_kw_` spelling) the consumers present the
+    redirect, not the name, and a name-only key was unreachable there
+    (measured 2026-12-13: `def probes(int): int = d["f"]; if int:` read
+    the box's address as truthy while the repr -- which has a name
+    second-stage lookup -- answered correctly).
+
+    A binding that CLEARS a record the name carried also marks the name's
+    word unknown (`_mark_dict_word_unknown`): the clear alone left the
+    `is None` consumer on its plain word compare against the `0` None
+    word, so `n = d["n"]; n = 0; if n is None:` (likewise a call-result
+    rebind, an augassign to `0`, and a `with ... as n` binding `0`)
+    answered yes where CPython says no -- measured 2026-12-12. A binding
+    that PROPAGATES a fresh read needs no mark (the read-source arm
+    answers those consumers by re-reading the entry)."""
+    _keys = _dict_record_keys(gen, name)
     _drsrc = getattr(gen, '_dict_read_src', None)
+    _carried = _dict_record_carried(gen, _keys)
+    _propagated_src = _drsrc is not None and _as_str(val) in _drsrc
     if _drsrc is not None:
         _k = _as_str(val)
         if _k in _drsrc:
-            _drsrc[_as_str(name)] = _drsrc[_k]
+            for _key in _keys:
+                _drsrc[_key] = _drsrc[_k]
         else:
-            _drsrc.pop(_as_str(name), None)
+            for _key in _keys:
+                _drsrc.pop(_key, None)
     _dsr = getattr(gen, '_dict_slot_reads', None)
     if _dsr is not None:
         if val in _dsr:
-            _dsr[_as_str(name)] = _dsr[val]
+            for _key in _keys:
+                _dsr[_key] = _dsr[val]
         else:
-            _dsr.pop(_as_str(name), None)
+            for _key in _keys:
+                _dsr.pop(_key, None)
+    if _carried and not _propagated_src:
+        _mark_dict_word_unknown(gen, _keys[0])
 
 def _note_dict_rebind(gen, name):
     """`name` is being rebound by a site whose value is not a lowered
-    expression word -- a for-loop target, bound to iteration elements the
-    loop machinery reads inside the loop. Neither record can survive the
-    rebind: the name's value from the loop on is an element of whatever the
-    iterable holds, never a copy of a recorded `d[k]` read, so both are
-    CLEARED here -- the one point in `_gen_stmt_ForStmt` before any path
-    binds, which covers every for path and leaves any record the path
-    itself makes for element reads (made after this) standing. The
-    consumers then answer off the name's own word through the marks the
-    loop machinery already sets for a target (`_dyn_word_locals`, the
-    boxed/slot-kinds marks) -- the same arms an unrecorded for-target takes.
+    expression word -- a for-loop target (or a comptime-for target, or a
+    `with ... as` starred slot), bound to iteration elements / a fresh
+    remainder list the binding machinery reads inside the loop. Neither
+    record can survive the rebind: the name's value from the loop on is an
+    element of whatever the iterable holds, never a copy of a recorded
+    `d[k]` read, so both are CLEARED here -- the one point in
+    `_gen_stmt_ForStmt` before any path binds, which covers every for path
+    and leaves any record the path itself makes for element reads (made
+    after this) standing; `_gen_stmt_ComptimeForStmt`'s entry is the same
+    one point for its arms. The consumers then answer off the name's own
+    word through the marks the loop machinery already sets for a target
+    (`_dyn_word_locals`, the boxed/slot-kinds marks) -- the same arms an
+    unrecorded for-target takes. Both records are cleared under the name
+    AND under the word a read of it presents (`_dict_record_keys`) -- a
+    rebind inside an `except ... as e:` handler presents the bound temp.
 
     Measured 2026-12-12 (reference-compiled vs CPython, this worktree):
     the un-cleared record made `x = d["f"]; for x in [1, 2]: pass; if x:`
@@ -385,25 +467,26 @@ def _note_dict_rebind(gen, name):
     for exactly that question, and `mojo_word_is_none` answers a plain
     element word "not None", so the mark is correct for a loop that runs and
     one that does not."""
-    _n = _as_str(name)
+    _keys = _dict_record_keys(gen, name)
+    _n = _keys[0]
     _drsrc = getattr(gen, '_dict_read_src', None)
     _dsr = getattr(gen, '_dict_slot_reads', None)
-    if ((_drsrc is not None and _n in _drsrc)
-            or (_dsr is not None and _n in _dsr)):
-        gen._word_mark_maybe_none(_n)
+    if _dict_record_carried(gen, _keys):
         # The generic for path already declares its target a word of unknown
         # kind (`_dyn_word_locals`, so the truthiness arm asks
         # `mojo_truthy_word`); the range/zip paths do not, and their raw
         # `!= 0` read the stale box as truthy (measured: `x = d["f"]; for x
         # in range(0): pass; if x:` printed truthy for the stored False).
-        # A recorded name gets the same mark the generic path gives every
+        # A recorded name gets the same marks the generic path gives every
         # target -- the name's value from here on is an element or the old
-        # box, a runtime kind in both cases.
-        gen._dyn_word_locals.add(_n)
+        # box, a runtime kind in both cases (see `_mark_dict_word_unknown`).
+        _mark_dict_word_unknown(gen, _n)
     if _drsrc is not None:
-        _drsrc.pop(_n, None)
+        for _key in _keys:
+            _drsrc.pop(_key, None)
     if _dsr is not None:
-        _dsr.pop(_n, None)
+        for _key in _keys:
+            _dsr.pop(_key, None)
 
 def _assign_target(gen, tgt, et, ev):
     """Assign a lowered value (et, ev) to one unpack target, which may be a
