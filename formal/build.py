@@ -15745,6 +15745,27 @@ def _export_rule_for(module: str, name: str, link_line):
         return excluded[name]
     if name in reflect.declared_names(text):
         return M.EXPORT_RULE_DECLARED
+    # A package `__init__.mojo` defines nothing and re-exports its API:
+    # `declared_names` over `std.pwd`'s `__init__` has no `getpwnam`, so
+    # this reader used to return ABSENT about a name the file binds by
+    # re-export -- the same false answer `model.export_rule_for` gave.
+    # The two readers answer one question, so they take the same sixth
+    # answer (`model/module.py::export_rule_for` is the live one).
+    try:
+        _parsed = reflect.Parser(reflect.py_tokenize(text)).parse_module()
+    except Exception:
+        _parsed = []
+    for _s in _parsed:
+        if not isinstance(_s, F.FromImportStmt):
+            continue
+        for _pair in (getattr(_s, "names", None) or []):
+            if isinstance(_pair, (tuple, list)):
+                _orig = _pair[0] if _pair else None
+                _bound = _pair[1] if len(_pair) > 1 and _pair[1] else _orig
+            else:
+                _orig = _bound = _pair
+            if name in (_bound, _orig):
+                return M.EXPORT_RULE_REEXPORTED
     return M.EXPORT_RULE_ABSENT
 
 

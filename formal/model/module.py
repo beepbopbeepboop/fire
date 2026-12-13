@@ -1955,6 +1955,11 @@ def export_rule_for(name: str, module: str, link_line=None,
       * `(None, False)`   -- the module declares no function or struct by that
         name at all (the `now` in `runtime/stdlib_wrapper.mojo`, and an alias
         spelled as its target's name);
+      * `(EXPORT_RULE_REEXPORTED, True)` -- the module's source binds `name`
+        only by re-exporting it (`from … import name`, the package
+        `__init__.mojo` shape): it defines no function or struct of that
+        name itself, so neither ABSENT nor an exclusion stated in its own
+        source is true of it;
       * `(None, True)`    -- declared and NOT excluded, which cannot be why a call
         reached a refusal (see `(None, None)` in the caller);
       * `(None, None)`    -- no source could be read, so nothing is claimed.
@@ -1992,7 +1997,29 @@ def export_rule_for(name: str, module: str, link_line=None,
     declared = any(
         isinstance(s, (reflect.FunctionDef, reflect.StructDef))
         and getattr(s, "name", None) == name for s in parsed)
-    return None, declared
+    if declared:
+        return None, True
+    # A package `__init__.mojo` defines nothing: its whole API is
+    # `from .sub import name` re-exports. Reading that source for a
+    # FunctionDef answered `(None, False)` -- "declares no such name at
+    # all" -- about `std.pwd`/`getpwnam` (re-exported from `.pwd`) and
+    # `std.memory`/`Pointer`, and the refusal sent the reader after a
+    # misspelling in a file whose re-export line is right there. A name
+    # bound by a top-level from-import in the defining module's own source
+    # is named by that module (under either spelling of an aliased
+    # re-export), so it gets the REEXPORTED answer instead of ABSENT.
+    for s in parsed:
+        if not isinstance(s, F.FromImportStmt):
+            continue
+        for pair in (getattr(s, "names", None) or []):
+            if isinstance(pair, (tuple, list)):
+                original = pair[0] if pair else None
+                bound = pair[1] if len(pair) > 1 and pair[1] else original
+            else:
+                original = bound = pair
+            if name in (bound, original):
+                return EXPORT_RULE_REEXPORTED, True
+    return None, False
 
 
 #: The one-line gloss of each export rule the refusal names, keyed by
@@ -2146,6 +2173,31 @@ def _imported_callee_refusal(name: str, sym, fn_name: str,
     # is not sent to look for an underscore, a bracket, a second definition and
     # a C name in a file that has none of them.
     if rule is not None:
+        if rule == EXPORT_RULE_REEXPORTED:
+            # The defining module BINDS the name by re-export and defines
+            # nothing itself (a package `__init__.mojo`): `std.pwd`/
+            # `getpwnam` and `std.memory`/`Pointer` were read from that
+            # source as "declares no such name at all", which sent the
+            # reader after a misspelling in the importer. The symbol this
+            # call needs is the defining submodule's, forwarded under this
+            # module's name; why no library on the line publishes it is a
+            # fact about that submodule's build, not about this spelling.
+            return (f"{who}`{name}` is called, and it is imported from "
+                    f"`{mod}`, so the call has to bind a symbol `{mod}` "
+                    f"exports. **`{mod}` binds `{name}` only by re-export**: "
+                    f"its own source declares no function or struct of that "
+                    f"name, it re-exports it (`from … import {name}` in "
+                    f"`{mod}`'s source), so the definition -- and the symbol "
+                    f"this call binds -- is the submodule it re-exports "
+                    f"from, forwarded under `{mod}`'s name. No library on "
+                    f"this link line publishes it under either spelling. "
+                    f"That is not one of `doc/ABI.md`'s four export rules "
+                    f"applied to a declaration in `{mod}` -- a leading `_`, "
+                    f"a generic template, an overload and a C library name "
+                    f"are all statements about the DEFINING submodule -- so "
+                    f"check that submodule's build (the module named on "
+                    f"`{mod}`'s re-export line) before changing the call "
+                    f"or its spelling.")
         why = _export_rule_why().get(rule) or f"it is excluded as `{rule}`"
         import reflect
         if rule == reflect.EXCL_GENERIC:

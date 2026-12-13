@@ -4079,6 +4079,58 @@ def test_the_refusal_says_a_module_declares_no_such_name(tmpdir, _shared):
           "an unreadable source must answer (None, None), not (None, False)")
 
 
+def test_a_reexported_name_is_not_reported_absent(tmpdir, _shared):
+    """A name a package BINDS by re-export is not "declared nowhere".
+
+    A package `__init__.mojo` defines no function or struct: its API is
+    `from .sub import name`, so `export_rule_for` reading that source for a
+    FunctionDef answered `(None, False)` and the refusal claimed the module
+    "declares no function or struct named `name` at all" -- about
+    `std.pwd`/`getpwnam` (`std/os/path/path.mojo`'s `_user_home_path`,
+    step-22 verdicts-d row 38) and `std.memory`/`Pointer`, both re-exported
+    and both falsely denied, sending the reader after a misspelling in the
+    importer. The re-export is a sixth answer, and the refusal says the
+    symbol is the defining submodule's. Checked directly, like
+    `test_the_refusal_says_a_module_declares_no_such_name` above, because
+    the subject is the sentence `export_rule_for` feeds.
+    """
+    import formal.model as M
+    root = os.path.join(tmpdir, "reexported_pkg")
+    os.makedirs(root)
+    source = os.path.join(root, "__init__.mojo")
+    with open(source, "w") as f:
+        f.write("from .sub import getpwnam, other as alias\n"
+                "def present() -> Int:\n  return 1\n")
+    rule, declared = M.export_rule_for("getpwnam", "pkg", source=source)
+    check(rule == M.EXPORT_RULE_REEXPORTED and declared is True,
+          f"export_rule_for says ({rule!r}, {declared!r}) about a re-exported "
+          f"name in a package `__init__`, want REEXPORTED/True")
+
+    class _Sym:
+        module = "pkg"
+
+    text = M.imported_callee_refusal("getpwnam", _Sym(), "_user_home_path",
+                                     rule=rule, declared=declared)
+    check("`pkg` binds `getpwnam` only by re-export" in text,
+          f"the refusal does not say the module binds the name by "
+          f"re-export: {text.strip()[-400:]}")
+    check("declares no function or struct named `getpwnam` at all" not in text
+          and "or a misspelling -- so check the" not in text,
+          f"the refusal still reports a re-exported name as absent: "
+          f"{text.strip()[-400:]}")
+    # Either spelling of an aliased re-export is the module's binding.
+    for alias_name in ("alias", "other"):
+        rule, declared = M.export_rule_for(alias_name, "pkg", source=source)
+        check(rule == M.EXPORT_RULE_REEXPORTED and declared is True,
+              f"export_rule_for says ({rule!r}, {declared!r}) about "
+              f"{alias_name!r} in `from .sub import other as alias`")
+    # ...and a name the package neither defines nor re-exports is still
+    # absent, under the same reader.
+    check(M.export_rule_for("nope", "pkg", source=source) == (None, False),
+          "a name a package neither defines nor re-exports must still "
+          "answer (None, False)")
+
+
 DECLARES_NOTHING_ELSE_MODULE = (
     "def present() -> Int:\n  return 1\n")
 
@@ -5692,6 +5744,8 @@ TESTS = [
      test_a_bare_call_to_a_template_is_refused_by_the_export_rule),
     ("the refusal says a module declares no such name",
      test_the_refusal_says_a_module_declares_no_such_name),
+     ("a re-exported name is not reported absent",
+      test_a_reexported_name_is_not_reported_absent),
     ("the bare-call refusal names the method the call is in",
      test_the_bare_call_refusal_names_the_method_the_call_is_in),
     ("the enclosing-scope reader names a trait method and a module store",
