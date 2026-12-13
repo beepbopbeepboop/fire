@@ -2,7 +2,7 @@
 
 **Area:** formal/ (the `_emit_comptime_read` path of both code generators)
 **Filed:** 2026-12-13, found while fixing `mojo/middle/comptime.py`'s int true
-division (`bugs/gate-pydiff-ratchet.md`, deleted with its fix). Not fixed there:
+division (the `pydiff-ratchet` failure on `tools/pydiff_corpus/flow/23_mixed_int_float.py`, fixed in d1f8af0d4). Not fixed there:
 it is the formal backends' own read path, not the folder.
 
 ## What I ran
