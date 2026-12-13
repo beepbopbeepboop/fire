@@ -305,13 +305,45 @@ def _run_case(files, entry, want, value_read, gcc):
                 # The defect itself: a function VALUE must be the registered
                 # function's address, not a runtime attribute read on the
                 # alias's placeholder module marker.
-                # `mojo_class_register(..., "double_it")` names a class the
-                # importer DEFINES, which is legitimate; only a member name
-                # reaching a dynamic getattr is the defect.
-                _dyn_text = '\n'.join(ln for ln in c_text.splitlines()
-                                      if 'mojo_class_register' not in ln)
-                if '_mojo_dispatch_getattr' in _dyn_text and re.search(
-                        r'"(double_it|dt|Widget)"', _dyn_text):
+                #
+                # The check is on a dispatch-getattr CALL SITE carrying the
+                # member name, not on co-presence in the TU: the prelude
+                # always defines `_mojo_dispatch_getattr`, `mojo_class_register`
+                # legitimately names a class the importer defines, and since
+                # `ffe8f6b5d` a function value stored anywhere (a class body
+                # included) is noted with `mojo_func_note(word, "double_it")`
+                # — a string literal `_slit_N = "double_it"` that has nothing
+                # to do with a getattr. The old co-presence check failed
+                # `class_attr_local_function_value` on that note alone (the
+                # program itself printed CPython's answer). Resolve the
+                # emitted temps (`_t104 = _slit_10199;`) so the two-step
+                # shape the defect actually emitted —
+                # `_t103 = _mojo_dispatch_getattr (_t102, _t104)` — is caught.
+                _member_names = ('double_it', 'dt', 'Widget')
+                _slit_names = {}
+                for _m in re.finditer(r'(_slit_\d+)\s*=\s*"([^"]*)"', c_text):
+                    _slit_names[_m.group(1)] = _m.group(2)
+                _temp_slits = {}
+                for _ln in c_text.splitlines():
+                    _tm = re.match(r'\s*(_t\d+)\s*=\s*(_slit_\d+)\s*;', _ln)
+                    if _tm:
+                        _temp_slits[_tm.group(1)] = _tm.group(2)
+                _dyn_call = False
+                for _ln in c_text.splitlines():
+                    if 'mojo_register_getattr_dispatch' in _ln \
+                            or re.search(r'static\s+int64_t\s+_mojo_dispatch_getattr\b', _ln):
+                        continue
+                    for _cm in re.finditer(r'_mojo_dispatch_getattr\s*\(([^)]*)\)', _ln):
+                        _args = _cm.group(1)
+                        if '"double_it"' in _args or '"dt"' in _args \
+                                or '"Widget"' in _args:
+                            _dyn_call = True
+                        for _tok in re.findall(r'[_a-zA-Z]\w*', _args):
+                            _slit = _tok if _tok in _slit_names \
+                                else _temp_slits.get(_tok)
+                            if _slit and _slit_names.get(_slit) in _member_names:
+                                _dyn_call = True
+                if _dyn_call:
                     failures.append(
                         "the importer's C still carries a member NAME as a "
                         "dynamic-getattr string — the read fell through to "

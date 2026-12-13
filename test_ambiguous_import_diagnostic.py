@@ -6,8 +6,8 @@ Modular reports `error: import of 'X' is ambiguous` at the second import,
 with notes naming where each module declares it
 (import_fn_scope_ambiguous.mojo).
 
-Umbrella: the diagnostics missing-validation work (fixed 2026-12-13;
-category A, imports).
+Umbrella: bugs/hard/DIAGNOSTICS_missing_validation_modular.md (category A,
+imports).
 """
 
 import os
