@@ -663,9 +663,13 @@ _SELFHOST_SIGS = {
     # `int` gave "have '_Bool(char *, char *, int64_t, int64_t,
     # int64_t, int64_t)'" against the declaration's `int`. The return is
     # `_Bool`, not the int64_t this table used to claim.
+    # `gcc_extra_flags` is the 7th (added to the definition by 0380f37fa
+    # without updating this row — the self-host build then failed with
+    # exactly the conflicting-types error above: 6 declared parameters
+    # against the definition's 7).
     'jit_compile_and_execute': (
         '_Bool', ['char *', 'char *', 'int64_t', 'int64_t', 'int64_t',
-                  'int64_t'], None),
+                  'int64_t', 'int64_t'], None),
 }
 
 # Name set only. The lazy auto-stub path (`_lower_named_call`'s

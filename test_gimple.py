@@ -13553,6 +13553,7 @@ print(str(a))
         global _PASS, _FAIL
         name = "handwritten_selfhost_signature_tables_match_the_source"
         import inspect
+        import fire
         import fire_compiler
         import myinterpreter
 
@@ -13588,6 +13589,16 @@ print(str(a))
                 gimple_codegen._SELFHOST_SIGS,
                 myinterpreter.Interpreter.execute,
                 ('myinterpreter.py', 'Interpreter')),
+            # Arity only (home=None skips the emitted-return half): this
+            # row drifted 6 -> 7 params when 0380f37fa added
+            # `gcc_extra_flags` to the definition without updating the
+            # table, and the self-host build died with "conflicting
+            # types for 'jit_compile_and_execute'" — invisible here
+            # until it joined `subjects`.
+            'jit_compile_and_execute': (
+                gimple_codegen._SELFHOST_SIGS,
+                fire.jit_compile_and_execute,
+                None),
         }
         problems = []
         for bare, (table, fn, home) in subjects.items():
