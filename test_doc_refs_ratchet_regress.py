@@ -676,9 +676,22 @@ def test_land_fix_replan_formal_eval_eq_mojo_2_decision_is_recorded():
     consolidated doc; that doc is not this pin's subject. A
     resurrection of the -2 LAND doc, a return of the retired
     duplicate, or a SPLIT line pointing away from the consolidated
-    part (while a chain doc still SPLITs) is noticed here. The stems
-    are assembled below so this file does not itself become a
-    citation of any deleted doc."""
+    part (while a chain doc still SPLITs) is noticed here.
+
+    The integrator re-filed the -2 LAND doc on 2026-12-12 17:12
+    (`33f48ef8c`) because the branch had gained two commits after
+    the DROP above: `4ae5337be` took master's versions of the three
+    files the merge of the branch conflicts on, and `2fb9668ea`
+    records the sibling bridge-doc decision and adds its pin. Neither
+    changes the verdict: the convergence is a no-op against master's
+    own content, and the sibling pin asserts that the bridge LAND doc
+    is gone -- false on master today, where that doc still stands and
+    is being resolved under its own claim -- so landing the branch
+    here would carry a red test and race another worker's deletion.
+    The re-file therefore gets its own decision commit (the same
+    DROP), and this pin is the regression test for it. The stems are
+    assembled below so this file does not itself become a citation of
+    any deleted doc."""
     result = subprocess.run(
         [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
         capture_output=True, text=True, cwd=HERE)
@@ -997,9 +1010,10 @@ def test_gate_doc_refs_2026_12_11_gains_are_retargeted():
         f'{ret_part2} is back after its fix landed and deleted it'
     # The wide_expr gap-branch doc: the planned part 4 is a stem in prose,
     # never a `bugs/` path, because the file does not exist yet. It too
-    # moved from the bugs/ root to bugs/mid/; the pin follows it there.
+    # moved from the bugs/ root to bugs/mid/, and on to bugs/hard/
+    # (9e897e472); the pin follows it to its current class directory.
     with open(os.path.join(
-            HERE, 'bugs', 'mid', 'FORMAL_x86_endtoend_memory_ceiling_over8GB'
+            HERE, 'bugs', 'hard', 'FORMAL_x86_endtoend_memory_ceiling_over8GB'
             '-part4-part1-part3-part2' + '.md'), encoding='utf-8') as f:
         text = f.read()
     planned = ('bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB'
