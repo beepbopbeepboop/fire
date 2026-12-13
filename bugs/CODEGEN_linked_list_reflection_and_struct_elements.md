@@ -6,6 +6,64 @@ materialized structs and real calls (pin `test_generic_struct_local_linked_list.
 
 ## Status
 
+### 2026-12-13 partial fix (bracketed `_LinkedListIter[...]` construction links)
+
+**Constructing `_LinkedListIter[...](...)` directly in user code now
+links and steps backward in link mode** (kwarg short form, full
+positional form, and forward-default form; `Int` and `String` struct
+elements; `__next__` stepping plus resumed iteration). Measured
+pre-fix: the graft walked `_LinkedListIter`'s sites and enqueued its
+`__init__` parameter mention `Pointer[LinkedList[Self.Element],
+MutAnyOrigin]` -- the plain `comptime Element = Int` alias evaluation
+leaves `Self.Element` standing, `_is_concrete` passes it (head before
+`[` only), and an explicit user `Pointer` import opened the gate --
+grafting a bogus `Pointer[LinkedList[Self.Element]]` instance (1304
+mangled mentions) whose bodies reference undefined
+`___get_litref_as_mvalue` helpers at link. The direct-`__reversed__()`
+program never hit it (no explicit `Pointer` import in its main
+module).
+
+Fix (`elab_intu._collect_inner` enqueue gate, same decline discipline
+as the round-2 brace arm): skip NEVER-materialized bases
+(`Pointer`/`Optional`/... -- the sibling route in `emit_resolve`
+already declines them; this gate did not) and any argument still
+carrying a residual `Self.` mention (unresolvable at this locus;
+alias pairing enqueues its own resolved keys, annotation resolvers
+read `Self.<alias>` through `comptime_aliases`). Decline = do not
+enqueue; the mention keeps its existing erased/resolver path.
+
+**Pin:** `test_linked_list_bracketed_iter.py` (suite
+`linked-list-bracketed-iter`, `tiny`, measured 0.2 GB, `check`
+bucket): one combined link-mode program through
+`driver.compile_program`; stdout equals both the pinned text and a
+CPython twin. Fails pre-fix (link: undefined litref helpers), passes
+post-fix.
+**Verification:** suite battery 9 passed, 0 failed
+(`linked-list-iteration`, `linked-list-pop-values`,
+`linked-list-link-mode-builds`, `linked-list-hash-values`,
+`linked-list-reversed`, `linked-list-dunder-reversed`, `silentnoop`,
+`stdlib-syntax` at `MEMLIMIT_GB=12`, `preflight`); standalone
+`test_generic_struct_local_linked_list.py` passes; direct
+`compile_stdlib.py` FAILED 0 (0 expected, 0 unexpected); direct
+`build_stdlib_dylib.py --no-cache` rc 0, skip 0; `test_gimple.py`
+486 passed / 10 failed both ways with identical failure sets (this
+tree vs a temp worktree at the round-2 commit `fdbd89d32`).
+
+**Remaining:** a NON-erased struct element (`CopyCounter`, a local
+struct, `Optional[Int]`) in `LinkedList[T]` still does not link in
+either mode -- measured identical at baseline `fdbd89d32` (undefined
+`_int64_t_unsafe_value` from the instance TU's `_mojo_index` helper;
+single-TU additionally a bare `_CopyCounter` alloc): the instance-TU
+dependency family `CODEGEN_prelude_sort_is_not_resolved` owns, not
+duplicated here; the `check_bounds` stub noise on indexed
+`pop(i)`/`maybe_pop(i)` (same family, out of scope this round); the
+erased-Optional empty `maybe_pop()` print (prints the word `0` where
+real Mojo prints `None` -- needs a `has_value` carrier the erased
+Optional model deliberately does not materialize, measured regression
+guard `test_erased_word_structs_not_materialized`; not a print-site
+special case); true `Some[Hasher]` monomorphization; Item 2
+(`std.format` reflection stubs); and the interpreter path.
+
 ### 2026-12-13 partial fix (direct `l.__reversed__()` works)
 
 **A direct `l.__reversed__()` call now yields a working backward

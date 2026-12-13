@@ -3310,8 +3310,23 @@ def _collect_inner(work, rec, queue):
             # REAL struct too: a field annotated `Optional[Int64]` whose type
             # erased to `int64_t` is a boxed integer, which is the failure this
             # whole pass exists to remove.
+            # Two declines, both measured on `_LinkedListIter`'s `__init__`
+            # parameter `Pointer[LinkedList[Self.Element], MutAnyOrigin]`
+            # (the plain `comptime Element = Int` alias evaluation leaves
+            # `Self.Element` standing): a NEVER-materialized base
+            # (`Pointer`/`Optional`/... -- erased-word structs every other
+            # route declines, and this gate did not) grafted a bogus
+            # `Pointer[LinkedList[Self.Element]]` instance whose bodies
+            # reference undefined litref helpers at link; and ANY residual
+            # `Self.` in an argument is unresolvable at this locus (alias
+            # pairing enqueues its own resolved keys; the annotation
+            # resolvers read `Self.<alias>` through `comptime_aliases`).
+            # `_is_concrete` alone passes `LinkedList[Self.Element]` --
+            # it only inspects the head before `[`.
             if (base in gen._imported_generic_structs and args
-                    and all(_is_concrete(a) for a in args)):
+                    and base not in _NEVER_MATERIALIZED_STRUCTS
+                    and all(_is_concrete(a) for a in args)
+                    and not any('Self.' in a for a in args)):
                 key = ('struct', base, tuple(args))
                 work.enqueue(key, depth + 1, queue)
 
