@@ -1538,6 +1538,14 @@ def _infer_simple_expr_ctype(e, known: dict | None=None, self_fields: dict | Non
                     return rt
                 if _is_known_struct_ptr_ctype(rt, known_structs):
                     return rt
+                # A container/string return recorded for the method is the
+                # call's type too (summarize_stats' `get_opcode_names ->
+                # KeysView[str]`, a MojoList* materialization): without it a
+                # generator's `for k in obj.get_names():` inferred no type
+                # for the iterable and fell to a range-for over a pointer.
+                if (TypeLattice.is_list(rt) or TypeLattice.is_dict(rt)
+                        or TypeLattice.is_set(rt) or TypeLattice.is_cstr(rt)):
+                    return rt
         if e.func.member == 'group' and len(e.args or []) <= 1 and not getattr(e, 'kwargs', None):
             # `m.group(...)` on a regex match answers the captured text --
             # a str for a str subject (the runtime records a bytes subject

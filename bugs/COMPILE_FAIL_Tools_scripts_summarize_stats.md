@@ -6,6 +6,67 @@ The earlier doc (`bugs/hard/` and `bugs/mid/` copies) was deleted on master by
 11ce12c18 with the message "closure factory shapes verified", but the real file
 still refuses. It is restored here because the bug is open.
 
+## Status (2026-12-12, third round — PARTIAL: real file builds and links; runtime blocked by two pre-existing cross-unit gaps)
+
+Measured: `python3 fire.py build .tmp/summarize_stats.py` now exits 0 --
+text compile, g++ and link all clean, no refusals. The three round-2 g++
+sites are fixed:
+
+- KeysView range-for: dict-view annotations (`KeysView`/`ValuesView`/
+  `ItemsView`, bare or qualified) resolve to `MojoList *` in
+  `mojo/middle/infra_infer.py` (views materialize as lists here), struct
+  method calls returning containers now type through
+  `_infer_simple_expr_ctype` (`mojo/middle/exprtypes.py`), and a method
+  call returning `MojoList *` as a `for` iterable takes the cached-local
+  indexed loop in `_cpp_for_stmt` instead of a range-for over a pointer.
+- `lambda *_:` Table arg: the padder heap-wraps the lambda's
+  `std::function` behind a `mojo_vararg_fn_new` trampoline (the word a
+  C-unit caller dispatches), and enum-member defaults pad through the
+  coroutine body's own enum-read lowering instead of the C-unit
+  unavailable-callable stub temp (`_t2` undeclared). Tuple-target
+  comprehensions over list-returning calls unpack per slot
+  (`_cpp_for_stmt` list-call arm + comprehension slot renaming), and
+  `&=` on a set/list local lowers to `mojo_set_intersection` (+
+  `mojo_set_to_list` back-conversion for list locals). Word locals bound
+  from struct-method calls on untyped/struct receivers are recorded as
+  object-word locals, so their later method calls dispatch dynamically
+  instead of stubbing to 0.
+
+What still blocks CPython-identical RUNNING (both verified pre-existing
+on the ordinary C-unit path, independent of generators):
+
+1. Cross-unit attribute dispatch: `collections.Counter` methods
+   (`total`/`most_common`) raise `AttributeError` at run time even in a
+   plain non-generator program (`c.total()` on a word receiver). The
+   dylib's `_mojo_getattr_Counter` has the arms, 515 dispatchers register,
+   yet `mojo_getattr_any` misses with the receiver's tag reading 0 (its
+   first word is neither a type tag nor a box -- Counter's runtime
+   representation across units is not the tagged struct the dispatcher
+   expects). The in-unit `_mojo_dispatch_getattr` miss path also never
+   consults other units, so `os.name` fails the same way in any compiled
+   program (`print(os.name)` repro). A depth-guarded fallback to
+   `mojo_getattr_any` was tried and reverted: it changed no measured
+   outcome (both still miss) while widening miss semantics for every
+   program. Next step: identify Counter's cross-unit representation
+   (dict-erased subclass?) and teach the lookup/dispatcher to recognize
+   it, or provide the module-global cross-unit read `os.name` needs.
+2. The round-1 histogram trim bug (`rows[start][1] == 0` typed as a
+   string read over `list[tuple]`), still present, still ordinary-path.
+
+Tests: `test_regress_codegen_generator_closure_factory.py` **27 passed**
+(new round-3 pins: `test_keysview_method_range_for_in_generator_runs`,
+`test_lambda_starargs_table_arg_and_enum_default_runs` (via `fire.py`
+link-mode build), `test_augassign_intersection_on_word_receiver_runs` --
+all build-and-run against CPython). Neighbour suite jobs pass
+(`coro-nested-capture`, `nested-async-generic`,
+`reg-nested-generator-for-in-coroutine`, `imported-generator-alias-binding`,
+`closure-return-extern`, `imported-default-padding`,
+`closure-symbol-identity`); the yield-from negative case and the
+str/bool-capture escape cases fail identically on the round-1 commit
+(verified on clean worktrees). `tools/suite.py stdlib`: stdlib-syntax
+PASSED (one RESOURCE-capped attempt under fleet load, passed on retry);
+stdlib-dylib DISABLED by its own doc, as before.
+
 ## Status (2026-12-12, second round — PARTIAL: both part_iter shapes compile and run; real file now fails only in the pre_succ unit's C++)
 
 Measured with `MOJO_DEBUG=1 python3 fire.py build .tmp/summarize_stats.py`:

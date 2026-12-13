@@ -11,6 +11,7 @@ in mojo/backend_gimple/cpp_async.py).
 
 import os
 import subprocess
+import sys
 import tempfile
 
 import gimple_codegen
@@ -863,3 +864,131 @@ def test_mixed_stored_generator_list_consumer_still_refused():
     assert src != MIXED_STORED_SRC
     msg = _refusal(src)
     assert msg is not None, 'a list() consumer of a stored mixed generator compiled'
+
+
+# Round-3 gates from the same file's pre_succ unit (g++ errors measured on
+# the real file): a `KeysView[str]`-annotated method ranged over in a
+# generator, a `lambda *_:` passed as a Table calc arg with the join-mode
+# default padded, and a `&=` set intersection on a word receiver.
+KEYSVIEW_SRC = (
+    'class Table:\n'
+    '    def __init__(self, title: str, mode: int):\n'
+    '        self.title = title; self.mode = mode\n'
+    '\n'
+    'class Op:\n'
+    '    def __init__(self, data: dict):\n'
+    '        self._data = data\n'
+    '\n'
+    '    def get_names(self) -> KeysView[str]:\n'
+    '        return self._data.keys()\n'
+    '\n'
+    'def outer():\n'
+    '    def iter_tables(op: Op):\n'
+    '        for name in op.get_names():\n'
+    '            yield Table(name, 1)\n'
+    '\n'
+    '    for t in iter_tables(Op({"a": 1, "b": 2})):\n'
+    '        print(t.title, t.mode)\n'
+    '\n'
+    'outer()\n')
+KEYSVIEW_OUTPUT = 'a 1\nb 1\n'
+
+LAMBDA_TABLE_SRC = (
+    'class JoinMode:\n'
+    '    SIMPLE = 0\n'
+    '    CHANGE = 1\n'
+    '\n'
+    'class Table:\n'
+    '    def __init__(self, columns, calc_rows, join_mode=JoinMode.SIMPLE):\n'
+    '        self.columns = columns; self.calc_rows = calc_rows; self.join_mode = join_mode\n'
+    '\n'
+    'class Section:\n'
+    '    def __init__(self, title: str, tables: list):\n'
+    '        self.title = title; self.tables = tables\n'
+    '\n'
+    'def outer():\n'
+    '    def iter_sections(base: int):\n'
+    '        for i in range(2):\n'
+    '            rows = [(i, i + 1)]\n'
+    '            yield Section("s", [\n'
+    '                Table(\n'
+    '                    ("Name", "Count:"),\n'
+    '                    lambda *_: rows,\n'
+    '                ),\n'
+    '            ])\n'
+    '\n'
+    '    for s in iter_sections(0):\n'
+    '        r = s.tables[0].calc_rows(0)\n'
+    '        print(s.title, len(r), r[0][0], r[0][1], s.tables[0].join_mode)\n'
+    '\n'
+    'outer()\n')
+LAMBDA_TABLE_OUTPUT = 's 1 0 1 0\ns 1 1 2 0\n'
+
+INTERSECT_SRC = (
+    'class Table:\n'
+    '    def __init__(self, title: str, mode: int):\n'
+    '        self.title = title; self.mode = mode\n'
+    '\n'
+    'class Op:\n'
+    '    def __init__(self, data: dict):\n'
+    '        self._data = data\n'
+    '\n'
+    '    def get_names(self) -> KeysView[str]:\n'
+    '        return self._data.keys()\n'
+    '\n'
+    'def outer():\n'
+    '    def iter_tables(base_op: Op, head_op):\n'
+    '        names = base_op.get_names()\n'
+    '        if head_op is not None:\n'
+    '            other = head_op.get_names()\n'
+    '            names &= other\n'
+    '        for name in sorted(names):\n'
+    '            yield Table(name, 1)\n'
+    '\n'
+    '    a = Op({"x": 1, "y": 2, "z": 3})\n'
+    '    b = Op({"y": 1, "z": 2, "w": 3})\n'
+    '    for t in iter_tables(a, b):\n'
+    '        print(t.title)\n'
+    '    for t in iter_tables(a, None):\n'
+    '        print(t.title)\n'
+    '\n'
+    'outer()\n')
+INTERSECT_OUTPUT = 'y\nz\nx\ny\nz\n'
+
+
+def test_keysview_method_range_for_in_generator_runs():
+    cpp = _compile_cpp(KEYSVIEW_SRC)
+    _assert_cpp_syntax_ok(cpp)
+    out = _run_program(KEYSVIEW_SRC)
+    assert out.stdout == KEYSVIEW_OUTPUT, out.stdout + out.stderr
+
+
+def _run_via_fire(src):
+    """Build SRC with the real `fire.py build` pipeline (link mode) and run
+    it -- the shape test_nested_generator_str_capture.py uses for programs
+    whose class-attribute/enum globals need the full module build."""
+    os.makedirs(os.path.join(_HERE, '.tmp'), exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=os.path.join(_HERE, '.tmp')) as d:
+        src_path = os.path.join(d, 'prog_src.py')
+        exe_path = os.path.join(d, 'prog')
+        with open(src_path, 'w') as f:
+            f.write(src)
+        r = subprocess.run([sys.executable, os.path.join(_HERE, 'fire.py'),
+                            'build', '-o', exe_path, src_path],
+                           cwd=_HERE, capture_output=True, text=True, timeout=900)
+        assert r.returncode == 0, r.stderr[-3000:]
+        return subprocess.run([exe_path], capture_output=True, text=True, timeout=120)
+
+
+def test_lambda_starargs_table_arg_and_enum_default_runs():
+    cpp = _compile_cpp(LAMBDA_TABLE_SRC)
+    _assert_cpp_syntax_ok(cpp)
+    out = _run_via_fire(LAMBDA_TABLE_SRC)
+    assert out.stdout == LAMBDA_TABLE_OUTPUT, out.stdout + out.stderr
+
+
+def test_augassign_intersection_on_word_receiver_runs():
+    cpp = _compile_cpp(INTERSECT_SRC)
+    _assert_cpp_syntax_ok(cpp)
+    out = _run_program(INTERSECT_SRC)
+    assert out.stdout == INTERSECT_OUTPUT, out.stdout + out.stderr

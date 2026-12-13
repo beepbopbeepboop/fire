@@ -185,6 +185,16 @@ def _resolve_type(gen, ann: str | None) -> str:
                     _nsm += 1
             if _nsm < 2:
                 return f"{_bare} *"
+    # Dict views materialize as lists in this runtime (`mojo_dict_keys` /
+    # `mojo_dict_values` / `mojo_dict_items` all build a MojoList), so a
+    # `KeysView[str]` (or Values/Items, bare or module-qualified) annotation
+    # is a list type -- resolving it to the int64_t fallback left a
+    # generator's `for k in obj.get_names():` lowering to a range-for over
+    # an integer (summarize_stats' `get_opcode_names -> KeysView[str]`).
+    if isinstance(ann, str):
+        _view_base = ann.strip().split('[', 1)[0].strip().rsplit('.', 1)[-1]
+        if _view_base in ('KeysView', 'ValuesView', 'ItemsView'):
+            return 'MojoList *'
     # _mojo_type is a stateless module-level function with no access to
     # struct_field_types, so a pointer-to-a-known-struct annotation like
     # `UnsafePointer[MoveOnly_Int, MutExternalOrigin]` would otherwise
