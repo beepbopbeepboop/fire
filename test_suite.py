@@ -2477,6 +2477,8 @@ STALE_PER_CHILD_BUDGETS = {
     'test_gir_selfhost_worklist_part10.py': 1,           # --dump-full of the built binary (120 s)
     'test_gir_selfhost_worklist_part2_part1_part1.py': 2,  # fire.py run 300 s, python ref 60 s
     'test_gir_selfhost_worklist_part2_part2.py': 3,      # selfhost probe 900 s, fire.py run 300 s, python ref 60 s
+    'test_gir_selfhost_worklist_part2_part2_part1.py': 1,  # fire.py --dump-full 300 s
+    'test_gir_selfhost_worklist_part2_part2_part2.py': 1,  # fire.py --dump-full 300 s
     'test_gir_selfhost_worklist_part2_part3.py': 3,      # probe 900 s, oracle 120 s, fire.py run 600 s
     'test_gir_selfhost_worklist_part4.py': 1,            # selfhost probe (900 s)
     'test_gir_selfhost_worklist_part5.py': 1,            # subprocess run (1200 s)
@@ -3128,13 +3130,16 @@ def test_a_disabled_test_is_registered_but_never_runs():
     # suite-self-test was itself off; suite-self-test leaves this census as
     # this fix re-enables it, and each name below leaves when its own gate
     # doc is deleted with its fix.
+    # Later on 2026-12-12 five of the seventeen came back on -- `linkmode`
+    # (a20-gate-linkmode, in the a20 stack landing) and `doc-refs-stale-verdicts`,
+    # `formal-doc-truth`, `formal-read-before-store` and `rthdrscan` (the
+    # census-duo and read-before-store integrator landings) -- each passing
+    # and each gate doc deleted with its fix, so the census is twelve.
     expected_disabled = [
         'bootstrap-stage1-transitive', 'bootstrap-stage2-dumps',
-        'doc-refs-stale-verdicts', 'formal-doc-truth', 'formal-optional',
-        'formal-os', 'formal-read-before-store', 'formal-receiver-position',
+        'formal-optional', 'formal-os', 'formal-receiver-position',
         'formal-sweep-truth', 'formal-time', 'gimple', 'gimplegenerators',
-        'gimplerunner', 'linkmode', 'rthdrscan', 'sqliteruntime',
-        'stdlib-dylib',
+        'gimplerunner', 'sqliteruntime', 'stdlib-dylib',
     ]
     check('disabled: the real registry has no job that is not run',
           sorted(real) == sorted(expected_disabled),
@@ -3344,16 +3349,17 @@ def test_the_disabled_markers_in_the_registry_are_honest():
     # its census was already synced and the job passes) and `stdlib-dylib`
     # left it (its monomorphized `_ldexp_impl` skip is fixed by
     # 244efdbef, pinned by test_stdlib_dylib_degraded_module.py).
-    # 2026-12-12: the same seventeen-name census as the `disabled:` section
-    # above (the gate ledger's switches, each with its gate doc in bugs/);
-    # suite-self-test leaves it as this fix re-enables it.
+    # 2026-12-12: the same census as the `disabled:` section above (the
+    # gate ledger's switches, each with its gate doc in bugs/); suite-self-test
+    # leaves it as this fix re-enables it, and the five jobs re-enabled
+    # later that day (`linkmode`, `doc-refs-stale-verdicts`,
+    # `formal-doc-truth`, `formal-read-before-store`, `rthdrscan`) leave
+    # it the same way, taking the census from seventeen names to twelve.
     expected_disabled = [
         'bootstrap-stage1-transitive', 'bootstrap-stage2-dumps',
-        'doc-refs-stale-verdicts', 'formal-doc-truth', 'formal-optional',
-        'formal-os', 'formal-read-before-store', 'formal-receiver-position',
+        'formal-optional', 'formal-os', 'formal-receiver-position',
         'formal-sweep-truth', 'formal-time', 'gimple', 'gimplegenerators',
-        'gimplerunner', 'linkmode', 'rthdrscan', 'sqliteruntime',
-        'stdlib-dylib',
+        'gimplerunner', 'sqliteruntime', 'stdlib-dylib',
     ]
     check('disabled markers: the state the section is written for is stated, '
           'not assumed',
@@ -5816,6 +5822,8 @@ UNREGISTERED = {
     'test_gir_selfhost_worklist_part2_part1_part2.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part2_part1_part3.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part2_part2.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part2_part2_part1.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part2_part2_part2.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part2_part3.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part2_part4.py': _GIR_WORKLIST_PART_REASON,
     'test_gir_selfhost_worklist_part4.py': _GIR_WORKLIST_PART_REASON,
