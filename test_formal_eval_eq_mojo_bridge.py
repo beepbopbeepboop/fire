@@ -1621,6 +1621,28 @@ class TestMultiFactDeadGuardBounds(unittest.TestCase):
             self.assertNotIn("(repeat' split)", arm,
                              f"guard {bi} still splits on its facts")
 
+    def test_the_terminal_peels_memory_before_the_sp_fold(self):
+        """`bigbody`'s terminal first simp carries no `u64_sub_add` fold:
+        the fold rewrites each guard block boundary's `sp` arithmetic into
+        a different syntactic address form, so the ret epilogue's reads no
+        longer match the guard blocks' writes and the memory peel cannot
+        fire (64 unsolved `mem_read_u64` goals).  The peel -- with the
+        guard arms' `first | decide | omega` discharger, since `decide`
+        alone cannot prove the `(sp-16)+8` wrap -- runs on the
+        block-written forms first, and the value simp set is applied only
+        after it.  A text pin; the Lean verdict is the full-file check."""
+        text = self.texts["bigbody"]
+        term = text[text.index("-- terminal value flow"):]
+        term = term[:term.index("by_cases hc_s1")]
+        first = term[term.index("simp +decide only"):]
+        first = first[:first.index("\n")]
+        self.assertNotIn("u64_sub_add", first)
+        self.assertNotIn("u64_sub_sub", first)
+        peel = term.index("all_goals try simp (disch := first | decide | omega)")
+        self.assertLess(term.index("simp +decide only"), peel)
+        vsp = term.index("try simp only [", peel)
+        self.assertIn("u64_sub_add", term[vsp:term.index("\n", vsp)])
+
     def test_the_facts_empty_fall_arm_is_unchanged(self):
         text = self.texts["condassign"]
         start = text.index("have hguard_0 :")

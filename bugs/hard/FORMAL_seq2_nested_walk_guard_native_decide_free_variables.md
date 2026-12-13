@@ -306,3 +306,56 @@ above is not met; this doc stays. **Next step:** the terminal discharger
 bigbody + seq2), and the kernel-excessive proof-term size in the arm
 frames — separate defects, both pre-existing. The guards themselves are
 done: do not re-split them.
+
+### Status 2026-12-13 (seventh round): PARTIAL — cont_6 terminal leaves closed (64 → 0); kernel-excessive class dispositioned as independent and pre-existing
+
+**Landed** (`formal/arm64_proof_gen.py`, `_emit_nested_terminal`): the
+terminal's first simp no longer carries `_VSP`, and the memory peel after
+it carries the guard arms' discharger `(disch := first | decide | omega)`;
+`_VSP` is applied after the peel (`try simp only [{_VSP}]`), so its
+value-flow lemmas still reach whatever goal remains.
+
+Measured, by bisection on a standalone replica of cont_6's terminal
+(verbatim hsids + ret exit state, three discharger variants × simp-set
+variants): the discharger alone changed nothing (64 unsolved
+`mem_read_u64` goals in every variant). The peel never fired because
+`_VSP`'s `u64_sub_sub` / `u64_sub_add` folds — bisected from the full
+`_VALUE_SIMP` list down to exactly those two — rewrite each guard block
+boundary's `sp` arithmetic into a different syntactic address form
+(`sp - (0 + 16)`, `sp - (0 + 16 - 8)`, ...), so the ret epilogue's reads
+no longer match the guard blocks' writes. `seq2` never diverged (one
+guard block). With the folds moved after the peel, the peel fires on the
+address forms the block definitions write.
+
+**Before → after** (bigbody full-file `check_proof_cached`, 8 GB slot, one
+run each): unsolved goals **64 → 0** (no `case pos` terminal failure; the
+guard spurious-counterexample errors remain 0); errors now 100×
+`(kernel) excessive memory consumption` + the `maxErrors` cutoff line.
+
+**Kernel class — independent, pre-existing, not chased.** Distribution in
+the after-run, mapped to declarations: `bigbody_cont_6` 1 (at its theorem
+line), `bigbody_b40_arm{1..8}_frame` 8 each, `bigbody_cont_{3,4,5}` 12
+each (`cont_2`/`cont_1` fall past the 100-error cutoff). The arm-frame
+theorems are `_gen_win_frame` simp proofs with untouched emitters and
+simp sets, and the same class with the same shape is on master (91
+errors, first at `bigbody_b40_arm3_frame`): it is the kernel rejecting
+proof terms that embed the fully unfolded 40-field state expressions
+repeatedly, in declarations this round does not touch. One nuance,
+recorded honestly: `cont_6` itself carries 1 kernel error in the
+after-run and none was reported for it on master within the cutoff —
+its proof term is now complete (master's had holes where the guards and
+terminal failed), so the kernel now checks all of it and exceeds its
+bound. Same class, same remedy (proof-term size in the continuation /
+frame emitters), which is a separate program from the terminal address
+forms. `TestBridgeTypechecks`'s bigbody subtest therefore still fails on
+the kernel class alone, and the Done-when above is still not met; this
+doc stays for that class only. The guards and the terminal are done:
+do not re-split them, and do not move `_VSP` back into the first simp.
+
+**Passes:** seq2 fresh Lean (`TestTheNestedMergeWalkTypechecks`, in the
+32-test run with the pins); the registered `formal-nested-walk` suite job
+(3/3 with preflight+prooflib, Lean verdict content-cached from the fresh
+run); `TestBridgeSimpset` and `TestMultiFactDeadGuardBounds`, including a
+new pin asserting the terminal's first simp carries no `u64_sub_add`
+fold, the peel carries the guard discharger, and `_VSP` is applied only
+after it. Formal-only touches; no stdlib gate step applies.

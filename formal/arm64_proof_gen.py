@@ -16938,7 +16938,22 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             """The ONE terminal value flow: unfold the guard fold and the
             ret projection over `st`, rewrite with the carried
             branch-selected values, then decide the model's nested ifs case
-            by case -- the `eval_eq_mojo` bridge's shape."""
+            by case -- the `eval_eq_mojo` bridge's shape.
+
+            `_VSP` is NOT in the first simp set: its `u64_sub_sub` /
+            `u64_sub_add` folds rewrite each block boundary's `sp`
+            arithmetic into a different syntactic address form
+            (`sp - (0 + 16)`, `sp - (0 + 16 - 8)`, ...), so the reads the
+            ret epilogue makes no longer match the writes the guard blocks
+            made and the memory peel below cannot fire at all -- measured
+            on `bigbody` (five guard blocks; `seq2`'s single guard happens
+            not to diverge): 64 unsolved `mem_read_u64` goals, one per
+            terminal case.  The peel runs first, on the address forms the
+            block definitions write (the dead guard arms' shape, discharger
+            included: `decide` alone cannot prove the `(sp-16)+8` wrap),
+            and `_VSP` is applied after it, where its value-flow lemmas
+            (cset/fdiv bridges, slot read-through) still reach whatever
+            goal remains."""
             A(f"{IND}-- terminal value flow: the guard fold over `st`, the "
               f"carried branch-selected values, the model's nested ifs")
             A(f"{IND}have h8 : (8 : UInt64) = UInt64.ofNat 8 := rfl")
@@ -16947,10 +16962,12 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                           + (go_lemmas or [])
                           + [f"hv_{k}" for k in range(1, K + 1)])
             A(f"{IND}simp +decide only [h8, mojo, {name}_go, "
-              f"{', '.join(simp_names)}, {_VSP}]")
-            A(f"{IND}all_goals try simp [mem_read_after_write_u64, "
+              f"{', '.join(simp_names)}]")
+            A(f"{IND}all_goals try simp (disch := first | decide | omega) "
+              f"[mem_read_after_write_u64, "
               f"mem_read_after_write_u64_ne, mem_read_two_writes_same]")
             A(f"{IND}all_goals try rfl")
+            A(f"{IND}try simp only [{_VSP}]")
             _bcs = " <;> ".join(
                 f"by_cases hc_s{k} : {_src_of(Cs[k - 1])}"
                 for k in range(1, K + 1))
