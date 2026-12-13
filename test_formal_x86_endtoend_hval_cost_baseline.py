@@ -49,6 +49,15 @@ STEMS = ("wide_expr", "list_literal_index")
 #: chars move and `hcnt` is 3.  `by_decide` does NOT move: the fact is proved
 #: by `_BYTES` (`native_decide`), like every other closed fact about `rc`.
 #: `wide_expr` has no shift step at all, which its 0 pins.
+#: 2026-12-10, the per-path step macros (`_step_simp` in
+#: `formal/x86_64_endtoend_test.py`, split form only): each step's `simp` list
+#: no longer spells its path's definition names, which move into one macro per
+#: distinct tuple. `wide_expr`'s text shrinks 525226 -> 423108 chars
+#: (measured on master 2026-12-12, one char above the subject branch's
+#: hand-read 525225 -> 423107; the `list_literal_index` pin's own one-char
+#: drift is a separate, already-filed correction and is not this change), and
+#: `x86_eff_addr` (a definition in every such list) drops 1075 -> 190 because
+#: its occurrences are now in the macro bodies. Every other pin is unchanged.
 PINNED = {
     "wide_expr": {
         "chars": 408831,

@@ -3963,11 +3963,13 @@ test('formal-x86-endtoend', [PY, 'formal/x86_64_endtoend_test.py'],
 # Lean runs): registered 2026-12-12 on the owner's word after the pins
 # drifted twice while the file sat in no bucket (family-declared only) --
 # the same gap the `gir-builder` registration beside type-lattice-predicates
-# describes. `expect=`-marked while master's pins are stale (measured
-# 525226/308162 vs pinned 525225/308161); the correction is verified on
-# work/a20s2-formal-x86-endtoend-cos (ffa40e5fb) awaiting landing, and a
-# pass under expect= reports as a FAILURE -- drop the marker in the commit
-# that lands the correction. `tiny` from a measurement: memcap peak 0.1 GB,
+# describes. `expect=`-marked while the `list_literal_index` pin is stale
+# (pinned 308161, measured 308162); the `wide_expr` half was corrected by
+# the landed per-path simp-macro hoist (525226 -> 423108 measured), which
+# supersedes that stem's pin on work/a20s2-formal-x86-endtoend-cos
+# (ffa40e5fb, still awaiting landing for the list stem), and a pass under
+# expect= reports as a FAILURE -- drop the marker in the commit that lands
+# the list correction. `tiny` from a measurement: memcap peak 0.1 GB,
 # ~2 s, on the registration-day probe.
 test('formal-x86-cost-baseline', [PY, 'test_formal_x86_endtoend_hval_cost_baseline.py'],
      cache=True, mem='tiny',

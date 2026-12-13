@@ -112,12 +112,25 @@ class TestSplitChain(unittest.TestCase):
         self.assertRegex(self.split, r"have hblk0 : x86_exec_go_exit i0 rc \d+ "
                                      r"\(100000\) = x86_exec_go_exit s2 ")
         self.assertIn("rw [hblk0", self.split)
-        # Every step rewrite the unsplit chain cites is still cited, once.
-        for line in self.plain.splitlines():
-            line = line.strip()
-            if line.startswith("rw [x86_exec_go_exit_step") or \
-                    line.startswith("x86_exec_go_exit_step"):
-                self.assertIn(line.rstrip(",").strip(), self.split)
+        # Every step rewrite the unsplit chain cites is still cited, once: the
+        # split changes how each step's simp proof is spelled, not how many
+        # steps there are.
+        step = "x86_exec_go_exit_step"
+        self.assertEqual(self.split.count(step), self.plain.count(step))
+
+    def test_steps_cite_a_path_macro_not_a_literal_simp_list(self):
+        # Regression: the split form moved each step's definition names into a
+        # per-path macro (`_step_simp`).  Before that, every step's side
+        # condition spelled `simp [hs, defs...]` literally, so this literal
+        # form is present in the split text exactly when the macro is not.
+        self.assertNotIn(
+            "x86_exec_go_exit_step (by decide) (by simp [", self.split)
+        self.assertRegex(self.split, r'macro "x86_simp0" hs:Lean\.Parser\.Tactic'
+                                     r"\.simpLemma,\+ : tactic =>")
+        self.assertRegex(self.split, r"\(by x86_simp0 hs\d+")
+        # The macro is defined before the theorem that cites it.
+        self.assertLess(self.split.index('macro "x86_simp0"'),
+                        self.split.index("theorem terminates"))
 
     def test_split_chain_elaborates_in_lean(self):
         for block in BLOCKS:
