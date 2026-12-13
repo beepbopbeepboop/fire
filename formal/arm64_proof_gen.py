@@ -2981,6 +2981,14 @@ def _stmts_go(stmts, param: str, env: dict, fname: str, loop_counter: list,
                                               f"of bindings (IfStmt), so the fold cannot "
                                               "compute the next value of the loop's state"
                                               + _loop_refusal_tail())
+                elif isinstance(b, ExprStmt):
+                    # An ExprStmt changes no loop state the fold tracks:
+                    # both folds skip call statements whole, so a printf
+                    # (or a Template literal read inside one) in the body
+                    # is exactly as absent from the next state as it is
+                    # from the top-level fold's.  Refusing it here cost
+                    # every loop body containing a print its model.
+                    continue
                 elif isinstance(b, (Break, Continue, Return)):
                     # Allow for now in some cases? Maybe treat as not changing state further
                     raise NotImplementedError("break/continue/return in loop body not fully supported")
@@ -2998,7 +3006,7 @@ def _stmts_go(stmts, param: str, env: dict, fname: str, loop_counter: list,
                              if term != helper_env.get(name))
             dropped = [n for n in changed if n != param]
             shaped = [type(b).__name__ for b in st.body
-                      if not isinstance(b, (Assign, AugAssign, VarDecl))]
+                      if not isinstance(b, (Assign, AugAssign, VarDecl, ExprStmt))]
             if shaped:
                 raise NotImplementedError(
                     "model: this `while` loop's body is not a straight-line run "
@@ -3012,7 +3020,8 @@ def _stmts_go(stmts, param: str, env: dict, fname: str, loop_counter: list,
                          if term != helper_env.get(name))
         dropped = [n for n in changed if n != param]
         shaped = [type(b).__name__ for b in st.body
-                  if not isinstance(b, (Assign, AugAssign, VarDecl, IfStmt))]
+                  if not isinstance(b, (Assign, AugAssign, VarDecl, IfStmt,
+                                         ExprStmt))]
         if shaped:
             raise NotImplementedError(
                 "model: this `while` loop's body is not a straight-line run "

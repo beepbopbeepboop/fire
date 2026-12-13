@@ -946,3 +946,47 @@ spellings; conversion-text string methods/subscript/containment
 (the sentinel refuses those by name today); and the ELF
 container's own doc.  The doc stays open for this remainder; its
 Done-when remains met.
+
+### 2026-12-13 (fourteenth round): nested literal reads emit today; the arm64 limits are the walk's and the loop layer's, measured template-independent
+
+Measured first (proof level, both backends): a literal read in a
+try body proves on both; in an if arm it proves on x86_64 and
+refuses on arm64 at the universal walk's two-path call boundary;
+in while/for bodies it refuses at the loop layers.  Non-template
+controls measured the same round refuse IDENTICALLY (a plain
+printf in one if arm; a plain counting while loop) — every one of
+those refusals is a pre-existing walk/loop limit, not a readback
+gap: the literal scanner already recurses statement bodies, so
+nested literal Templates term and read back wherever the layers
+above them admit the program (correcting the eleventh round's
+"top-level only" — that was the binding restriction, and literal
+collection was never statement-outer).
+
+Landed:
+- The while-body fold now skips ExprStmt body statements (they
+  change no loop state; both folds skip call statements whole
+  everywhere else): a while body containing a printf — plain or
+  a literal Template read — generates its model instead of
+  refusing "not a straight-line run of bindings".  Measured:
+  lit_while proves on x86_64 (run `[n=][n=]`), plain_while
+  unchanged there; arm64 still refuses at its loop-invariant
+  layer for the plain counting loop too (pre-existing).
+- Readback test layer 8 pins the nested shapes: try (both arch,
+  generation + readback present), if (x86 proved; arm64 pinned
+  two-path refusal), while (x86 proved; arm64 pinned refusal),
+  and a unit pin that an effect-only for-range body still refuses
+  by name at the model (the accumulator pattern is the only
+  for-range shape stated; widening it is a loop-model programme,
+  not a literal one).
+
+Still open here, in order: the arm64 universal walk's two-path
+limit for single-arm calls (a plain printf in one arm refuses
+the same way — the walk programme, not this bug's); effect-only
+for-range bodies in the shared model; nested-statement BINDINGS
+(a t-string bound inside a branch/loop keeps the fold refusal —
+the analysis is top-level by construction); typed/nested-binding
+breadth beyond width-rendered `.value` fields; provenance-less
+Template arrivals; `str(t)`/`repr(t)`/`f"{t}"` spellings;
+conversion-text string methods/subscript/containment; and the
+ELF container's own doc.  The doc stays open for this remainder;
+its Done-when remains met.

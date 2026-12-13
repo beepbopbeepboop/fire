@@ -1064,6 +1064,68 @@ class TestGeneratorSource(unittest.TestCase):
                 "the conversion proof was admitted rather than proved: "
                 + detail[-400:])
 
+        # ── 8. Nested-statement literal reads ──
+        # A literal read inside a compound statement (try/if arm above
+        # the top level) terms exactly like a statement-level one: the
+        # scanner recurses statement bodies, so the Template def and
+        # readback theorem are emitted wherever the read sits.  The
+        # arm64 if refusal below is the universal walk's pre-existing
+        # two-path call limit (a plain printf in one arm refuses the
+        # same way — measured control), not a readback gap.
+        src_try = ('def main(n) -> Int:\n    try:\n'
+                   '        printf("[%s]", (t"n={n}").strings[0])\n'
+                   '    except:\n        printf("x")\n    return 0\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, src_try, f"tstring_try_{arch}",
+                                   arch=arch)
+                self.assertIsNone(err, err)
+                text = open(p).read()
+                self.assertIn("def main_template_0", text)
+                self.assertIn("theorem main_template_read_0_0", text)
+        src_if = ('def main(n) -> Int:\n    if n > 0:\n'
+                  '        printf("[%s]", (t"n={n}").strings[0])\n'
+                  '    return 0\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src_if, "tstring_if_x86", arch="x86_64")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("theorem main_template_read_0_0", text)
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            _p, err = _generate(tmp, src_if, "tstring_if_arm64")
+            self.assertIsNotNone(err)
+            self.assertIn("_two_path_call_terminals", err)
+        # A while body: the fold now skips ExprStmt body statements
+        # (they change no loop state), so the shared model generates
+        # on x86_64; arm64 still refuses at its loop-invariant layer,
+        # the same UNKNOWN verdict a plain counting loop gets there.
+        src_while = ('def main(n) -> Int:\n    i = 0\n'
+                     '    while i < 2:\n'
+                     '        printf("[%s]", (t"n={n}").strings[0])\n'
+                     '        i += 1\n    return 0\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src_while, "tstring_while_x86",
+                               arch="x86_64")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("theorem main_template_read_0_0", text)
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            _p, err = _generate(tmp, src_while, "tstring_while_arm64")
+            self.assertIsNotNone(err)
+        # A for-range body with no accumulator is not a shape the model
+        # states at all (pre-existing: `_stmts_go` refuses every ForStmt
+        # the accumulator pattern does not claim) — pinned at unit level
+        # so the refusal stays a model refusal, never a placeholder.
+        fns_f = [f for f in parse_module(
+            'def main(n) -> Int:\n    for i in range(2):\n'
+            '        printf("[%s]", (t"n={n}").strings[0])\n'
+            '    return 0\n') if isinstance(f, F.FunctionDef)]
+        with self.assertRaises(NotImplementedError) as caught:
+            G._go_defs_for(SimpleNamespace(functions=fns_f, externs=[]),
+                           fns_f[0], tc)
+        self.assertIn("generic loop contract", str(caught.exception))
+
     def test_model_shape_reader_handles_all_three_shapes(self):
         import formal.arm64_proof_gen as G
         cases = [
