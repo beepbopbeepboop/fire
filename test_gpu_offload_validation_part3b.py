@@ -30,6 +30,8 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+from exec_budget import run_captured  # noqa: E402
+RUN_INTERP_CPU_S = 20  # `fire.py run` interpreter child: ~100x its measured ~0.2 s CPU (exec_budget precedent)
 
 # The doc's Done-when program, plus the size queries its Follow-up names.
 DONE_WHEN_SRC = """\
@@ -140,7 +142,7 @@ class TestDevicePassablePart3b(unittest.TestCase):
             f.write(DONE_WHEN_SRC)
             path = Path(f.name)
         try:
-            r = subprocess.run(
+            r = run_captured(
                 [
                     sys.executable,
                     "tools/memslot.py",
@@ -155,9 +157,9 @@ class TestDevicePassablePart3b(unittest.TestCase):
                     str(path),
                 ],
                 cwd=ROOT,
-                capture_output=True,
+                
                 text=True,
-                timeout=120,
+                cpu_s=RUN_INTERP_CPU_S,
             )
         finally:
             path.unlink(missing_ok=True)

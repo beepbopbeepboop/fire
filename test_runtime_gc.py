@@ -18,6 +18,7 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+from exec_budget import run_captured  # noqa: E402
 RUNTIME_DIR = os.path.join(HERE, 'runtime')
 
 PRELUDE = ('#include "fire_runtime.c"\n'
@@ -185,7 +186,7 @@ def run_case(body, env, td):
     for k in ('MOJO_GC', 'MOJO_GC_STRESS', 'MOJO_GC_MB', 'MOJO_GC_STATS'):
         e.pop(k, None)
     e.update(env)
-    r = subprocess.run([exe], capture_output=True, text=True, env=e, timeout=120)
+    r = run_captured([exe],  text=True, env=e)
     if r.returncode != 0 or not r.stdout.startswith('OK'):
         return 'exit %d: %s %s' % (r.returncode, r.stdout.strip()[:300], r.stderr.strip()[-300:])
     return None

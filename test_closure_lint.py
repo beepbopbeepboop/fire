@@ -22,6 +22,7 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
 
 from mojo.ir import verify  # noqa: E402
+from exec_budget import SWEEP_TIMEOUT_S  # noqa: E402
 
 OUT = os.path.join(ROOT, 'build', 'closure_lint')
 
@@ -41,7 +42,7 @@ def dump_closure() -> str:
     env = dict(os.environ, PYTHONPATH=ROOT)
     fire_py = os.path.join(ROOT, 'fire.py')
     r = subprocess.run([sys.executable, fire_py, fire_py, '--dump-full'],
-                       cwd=OUT, env=env, timeout=1800)
+                       cwd=OUT, env=env, timeout=SWEEP_TIMEOUT_S)
     if r.returncode != 0 or not os.path.exists(fire_ci):
         print(f'closure-lint: the --dump-full of fire.py failed (exit {r.returncode})')
         sys.exit(1)

@@ -25,7 +25,7 @@ import tempfile
 
 # A RUN (the built image) is bounded by CPU time (`run_captured` ->
 # `exec_budget.run_program`), not by a wall clock
-# (`bugs/hard/GATE_run_wall_budget_still_load_reachable.md`). A COMPILE keeps its wall
+# (`GATE_run_wall_budget_still_load_reachable (deleted)`). A COMPILE keeps its wall
 # budget, `BUILD_TIMEOUT`.
 from exec_budget import run_captured, wall_run_lines
 
@@ -90,7 +90,7 @@ def run(binary):
 
 
 def test_every_run_is_cpu_bounded():
-    """Regression pin for `bugs/hard/GATE_run_wall_budget_still_load_reachable.md`.
+    """Regression pin for `GATE_run_wall_budget_still_load_reachable (deleted)`.
 
     The built image is a RUN, and a wall budget reads a loaded machine as a
     compiler defect, so no call in this file may pass a wall `timeout=` that

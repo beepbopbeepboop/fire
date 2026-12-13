@@ -23,6 +23,7 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+from exec_budget import COMPILE_TIMEOUT_S  # noqa: E402
 PY = sys.executable
 
 ADD3 = 'def add3(a, b, c):\n    return a + 10 * b + 100 * c\n\n'
@@ -43,7 +44,7 @@ def dump_text(work: str, name: str, src: str) -> str:
         f.write(src)
     # `--dump-full` writes `<basename>.ci` into the current directory, so run it in `work`.
     p = subprocess.run([PY, os.path.join(HERE, 'fire.py'), '--dump-full', mojo],
-                       cwd=work, capture_output=True, text=True, timeout=300)
+                       cwd=work, capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
     if p.returncode != 0:
         raise SystemExit('FAIL: fire.py --dump-full %s exited %d\n%s'
                          % (name, p.returncode, p.stderr[-1500:]))

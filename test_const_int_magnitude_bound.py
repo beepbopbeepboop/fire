@@ -32,6 +32,7 @@ sys.path.insert(0, HERE)
 
 import fire_compiler as N  # noqa: E402
 from mojo.middle import comptime  # noqa: E402
+from exec_budget import COMPILE_TIMEOUT_S  # noqa: E402
 
 FIRE = os.path.join(HERE, 'fire.py')
 MEMSLOT = os.path.join(HERE, 'tools', 'memslot.py')
@@ -132,7 +133,7 @@ def check_dump_completes(tmp):
     cmd = [sys.executable, MEMSLOT, '--gb', '4', '--label', 'const-tower',
            '--', sys.executable, FIRE, '--dump', src]
     try:
-        d = subprocess.run(cmd, capture_output=True, text=True, timeout=600,
+        d = subprocess.run(cmd, capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S,
                            cwd=tmp)
     except subprocess.TimeoutExpired:
         return 'fire.py --dump of the power tower hung (>600 s)'
