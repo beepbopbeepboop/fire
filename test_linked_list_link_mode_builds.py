@@ -30,9 +30,8 @@ values pinned in `test_linked_list_hash_values.py` (same program shapes).
 
 FAILS before the fix (link error: duplicate symbols for String/Float/
 Bool/narrow types, `var_decl` conversion error for UInt64) and passes
-after it. Iteration (`for x in l`) is deliberately not exercised: it is
-broken in link mode for every element type including Int (a separate
-pre-existing defect, recorded in the bug doc).
+after it. Iteration (`for x in l`) is exercised by
+`test_linked_list_iteration.py`.
 
 Run: `python3 test_linked_list_link_mode_builds.py`
 """

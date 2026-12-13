@@ -9447,7 +9447,35 @@ def _gmp_register_method_sigs(self, all_structs_for_methods: list) -> None:
                     if _self_ptr_ct is not None:
                         _ret_ct = _self_ptr_ct
                     else:
-                        _ret_ct = self._resolve_type(m.return_type)
+                        # `-> Self.Element`: resolve through the struct's
+                        # comptime_aliases first (see the Pass-2b-bis fix at
+                        # ~22439). `_resolve_type` has no struct context and
+                        # erases 'Self.Element' to int64_t.
+                        _ret_ann2 = m.return_type
+                        if isinstance(_ret_ann2, str):
+                            _ret_trim2 = _ret_ann2.strip()
+                            _self_attr2 = ''
+                            if _ret_trim2.startswith('Self.'):
+                                _self_attr2 = _ret_trim2[5:]
+                            elif _ret_trim2.startswith(f"{s.name}."):
+                                _self_attr2 = _ret_trim2[len(s.name) + 1:]
+                            if _self_attr2.isidentifier():
+                                _aliases2 = getattr(s, 'comptime_aliases', None) or {}
+                                _seen2 = set()
+                                _res2 = None
+                                while _self_attr2 in _aliases2 and _self_attr2 not in _seen2:
+                                    _seen2.add(_self_attr2)
+                                    _an2 = _aliases2[_self_attr2]
+                                    _at2 = _an2.name if isinstance(_an2, IdentExpr) else ''
+                                    if _at2.startswith('Self.'):
+                                        _self_attr2 = _at2[5:]
+                                        continue
+                                    if _at2:
+                                        _res2 = _at2
+                                    break
+                                if _res2:
+                                    _ret_ann2 = _res2
+                        _ret_ct = self._resolve_type(_ret_ann2)
                     if isinstance(_ret_ct, str) and _ret_ct.startswith(
                             'MojoTuple_'):
                         # A `Tuple[...]` return resolves to the synthesized
@@ -22436,7 +22464,42 @@ def gen_module_impl(self, stmts: list):
                             and s.name in ('UnsafePointer', 'OwnedPointer', 'ArcPointer', 'Pointer')):
                         _ret_type = f"{s.name} *"
                     else:
-                        _ret_type = self._resolve_type(m.return_type)
+                        # `-> Self.Element` (the iterator protocol's element
+                        # alias): elaboration substitutes type PARAMETERS in
+                        # annotations but not comptime MEMBER aliases, so the
+                        # return annotation reaches here literally as
+                        # 'Self.Element' and `_resolve_type` -- which has no
+                        # struct context -- erases it to int64_t. Measured on
+                        # `_LinkedListIter[Float64].__next__`: registered
+                        # int64_t, body cast `double -> int64_t`, iterating a
+                        # Float64 list printed 1/2 for 1.5/2.5 (Int/String
+                        # elements masked it -- word-preserving casts). The
+                        # materialized structdef DOES carry the substituted
+                        # alias (`comptime_aliases={'Element': Float64}`), so
+                        # resolve `Self.<alias>` (or `<own name>.<alias>`)
+                        # through it first; anything else -- a non-name alias
+                        # value, a cycle, an unknown alias -- keeps the
+                        # `_resolve_type` answer unchanged.
+                        _ret_ann_name = m.return_type.strip() if isinstance(m.return_type, str) else ''
+                        _self_attr = ''
+                        if _ret_ann_name.startswith('Self.'):
+                            _self_attr = _ret_ann_name[5:]
+                        elif _ret_ann_name.startswith(f"{s.name}."):
+                            _self_attr = _ret_ann_name[len(s.name) + 1:]
+                        _alias_ann = ''
+                        if _self_attr.isidentifier():
+                            _aliases = getattr(s, 'comptime_aliases', None) or {}
+                            _seen_alias = set()
+                            while _self_attr in _aliases and _self_attr not in _seen_alias:
+                                _seen_alias.add(_self_attr)
+                                _anode = _aliases[_self_attr]
+                                _atxt = _anode.name if isinstance(_anode, IdentExpr) else ''
+                                if _atxt.startswith('Self.'):
+                                    _self_attr = _atxt[5:]
+                                    continue
+                                _alias_ann = _atxt
+                                break
+                        _ret_type = self._resolve_type(_alias_ann or m.return_type)
                 else:
                     _saved_var_types = self.var_types
                     _scratch_mark_sm: int = self._scan_scratch_top

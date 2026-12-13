@@ -7086,7 +7086,37 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
         if _self_ptr is not None:
             ret_type = _self_ptr
         else:
-            ret_type = gen._resolve_type(node.return_type)
+            # `-> Self.Element`: resolve through the struct's comptime_aliases
+            # first (see module_gen's Pass-2b-bis and _gmp_register_method_sigs
+            # fixes). `_resolve_type` has no struct context and erases
+            # 'Self.Element' to int64_t.
+            _ret_ann_m = node.return_type
+            if isinstance(_ret_ann_m, str):
+                _ret_trim_m = _ret_ann_m.strip()
+                _self_attr_m = ''
+                if _ret_trim_m.startswith('Self.'):
+                    _self_attr_m = _ret_trim_m[5:]
+                elif _ret_trim_m.startswith(f"{struct_name}."):
+                    _self_attr_m = _ret_trim_m[len(struct_name) + 1:]
+                if _self_attr_m.isidentifier():
+                    _sd_m = getattr(gen, '_struct_name_owner', {}).get(_as_str(struct_name))
+                    if _sd_m is not None:
+                        _aliases_m = getattr(_sd_m, 'comptime_aliases', None) or {}
+                        _seen_m = set()
+                        _res_m = None
+                        while _self_attr_m in _aliases_m and _self_attr_m not in _seen_m:
+                            _seen_m.add(_self_attr_m)
+                            _an_m = _aliases_m[_self_attr_m]
+                            _at_m = _an_m.name if isinstance(_an_m, IdentExpr) else ''
+                            if _at_m.startswith('Self.'):
+                                _self_attr_m = _at_m[5:]
+                                continue
+                            if _at_m:
+                                _res_m = _at_m
+                            break
+                        if _res_m:
+                            _ret_ann_m = _res_m
+            ret_type = gen._resolve_type(_ret_ann_m)
             # Part 4: a `Tuple[...]` return needs the SAME body-sensitive
             # decision the signature pass made — the `bounds()` family
             # builds its tuple as a runtime (list-backed) tuple literal

@@ -6,6 +6,71 @@ materialized structs and real calls (pin `test_generic_struct_local_linked_list.
 
 ## Status
 
+### 2026-12-12 partial fix (link-mode iteration `for x in l` works)
+
+**`for x in l` in link mode now iterates `LinkedList[T]` for String,
+Float64, Bool, UInt64 and Int (values, empty list, sum, break/continue,
+re-iteration all correct).** Four defects, all stash-verified pre-existing:
+
+1. **Routing.** The for-loop dispatch gate in `emit_loops._gen_for_iter`
+   keyed on `__has_next__`/`__next__` (or the bare `__iter__`) being in
+   `func_return_types`; for a generic container the bare alias is absent --
+   only the overload-suffixed symbols exist -- so every loop hit
+   `mojo_unsupported_iter` and ran zero times. Fix: the gate also accepts
+   the signature table, and `_gen_for_struct_iter` resolves the overloaded
+   `__iter__`, preferring the ref overload (`self_owned=False`), confined
+   to a different iterator struct whose `__next__`/`__has_next__` is
+   compiled.
+2. **Return-position generic ctor.** `LinkedList.__iter__`'s body returns
+   `_LinkedListIter(self)` (the generic BASE name); the ctor gate resolves
+   only materialized names, so the call fell to the weak "unavailable in
+   compiled mode" stub, returned NULL, and `__next__` segfaulted on
+   `self->curr`. Fix (`emit_calls._lower_call`): resolve the called name
+   against the enclosing function's signature-table `ret_type` (the bare
+   `func_return_types` alias points at the WRONG overload), trusting only
+   a candidate whose composed symbol round-trips to the current function.
+   (With a `for` in the program this fired only for String; loop-free
+   programs elaborated the body correctly -- measured.)
+3. **`-> Self.Element` return erasure.** `_LinkedListIter[T].__next__` is
+   annotated `-> Self.Element`; elaboration substitutes type PARAMETERS
+   but not comptime MEMBER aliases, so the annotation reached every
+   resolver literally and all erased it to `int64_t` -- declaration,
+   definition and caller agreed on the wrong word, so it linked, and a
+   Float64 list iterated as `1`, `2` for `1.5`, `2.5` (Int/String/Bool
+   masked it: word-preserving casts). Fix: resolve `Self.<alias>` (and
+   `<own name>.<alias>`) through the struct's `comptime_aliases` at all
+   three registration/emission sites (`module_gen` Pass-2b-bis and
+   `_gmp_register_method_sigs`, `emit_funcs._gen_struct_method`,
+   `elaborate._struct_layout_anns`).
+4. **Latent invalid GIMPLE in the no-condition fallback.**
+   `_gen_for_struct_iter`'s refusal path emitted `_t = 0;` into a `_Bool`
+   temp; GCC's verifier rejects the unconverted `int` constant
+   ("non-trivial conversion in 'integer_cst'"). Unreachable for
+   gcc-checked TUs until defect 1's widening routed loops whose iterator
+   cannot be resolved (e.g. `List[String]`'s in-TU `__eq__`, whose
+   `_ListIter` is unmaterialized) into this fallback -- stdlib syntax went
+   to 5 unexpected failures and dylib skipped 3 modules. Fix: emit
+   `(_Bool)0`. (Materializing `_ListIter` in the inst TU is a separate,
+   pre-existing gap; baseline behaviour there was the gate-level refusal,
+   which the fixed fallback now reproduces.)
+
+**Pin:** `test_linked_list_iteration.py` (registered as
+`linked-list-iteration`, `mem='tiny'`, measured peak 0.5 GB, `check`
+bucket) builds one combined program through `driver.compile_program`.
+Fails on the clean tree (body never runs), passes with the fix. Stdlib
+before/after (stash): `compile_stdlib.py` FAILED 0 (0 unexpected) and
+`build_stdlib_dylib.py` skip 0 both ways; `test_gimple.py` failure set
+identical (503 passed, 10 pre-existing failures) before/after, including
+the pinned user-struct refusal
+`next_on_a_user_struct_lowers_and_its_for_loop_says_why_not` (a user
+`class Counter` is not in `_intu_prereg_structs`, so its loop still
+refuses loudly).
+
+**Remaining:** true `Some[Hasher]` monomorphization, Item 2
+(`std.format` reflection stubs), `maybe_pop`'s `Optional` value in link
+mode (below), and the interpreter path. `reversed(LinkedList)` not yet
+probed.
+
 ### 2026-12-12 partial fix (link-mode builds for non-Int element types)
 
 **Link mode (`fire.py build`) now builds `LinkedList[T]` for String,
@@ -42,16 +107,15 @@ for seven element types. Fails on the clean tree (duplicate symbols /
 skip 0 both ways; `test_gimple.py` failure set identical (485 passed,
 11 pre-existing failures) before/after.
 
-**Observed, not fixed here:** iteration (`for x in l`) in link mode prints
-`mojo_unsupported_iter` and runs zero times for every element type including
-Int (stash-verified pre-existing on this master); `maybe_pop`'s `Optional`
-value in link mode prints an `check_bounds: unavailable in compiled mode`
-notice and `0.0` for a `Float64(1.5)` element (observed with this fix;
-attribution not yet isolated). Both are separate defects.
+**Observed, not fixed here:** `maybe_pop`'s `Optional` value in link mode
+prints an `check_bounds: unavailable in compiled mode` notice and `0.0`
+for a `Float64(1.5)` element (observed with this fix; attribution not yet
+isolated). Iteration (`for x in l`), also observed broken here for every
+element type, is fixed in the entry above this one.
 
 **Remaining:** true `Some[Hasher]` monomorphization (custom `HasherType`
-still cannot be honoured), Item 2 (`std.format` reflection stubs), the two
-link-mode defects above, and the separately-broken interpreter path
+still cannot be honoured), Item 2 (`std.format` reflection stubs), the
+`maybe_pop` defect above, and the separately-broken interpreter path
 (`fire.py run` prints zeros for this program shape).
 
 ### 2026-12-12 partial fix (decision B runtime replication landed)

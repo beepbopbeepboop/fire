@@ -4071,7 +4071,43 @@ def _struct_layout_anns(concrete_src: str, name: str):
                 fields.append((f.target.value, _mojo_type(f.type_ann)))
                 anns.append((f.target.value, 'field', 0, f.type_ann))
         for m in getattr(s, 'methods', []):
-            ret = _mojo_type(m.return_type) if m.return_type else 'void'
+            # `-> Self.Element` (the iterator protocol's element alias):
+            # elaboration substitutes type PARAMETERS in annotations but not
+            # comptime MEMBER aliases, so the return annotation reaches here
+            # literally as 'Self.Element' and `_mojo_type` -- which is
+            # stateless and has no struct context -- erases it to int64_t.
+            # Measured on `_LinkedListIter[Float64].__next__`: registered
+            # int64_t, body cast `double -> int64_t`, iterating a Float64
+            # list printed 1/2 for 1.5/2.5 (Int/String elements masked it --
+            # word-preserving casts). The materialized structdef DOES carry
+            # the substituted alias (`comptime_aliases={'Element': Float64}`),
+            # so resolve `Self.<alias>` (or `<own name>.<alias>`) through it
+            # first; anything else keeps the `_mojo_type` answer unchanged.
+            _ret_ann = m.return_type
+            if isinstance(_ret_ann, str):
+                _ret_trim = _ret_ann.strip()
+                _self_attr = ''
+                if _ret_trim.startswith('Self.'):
+                    _self_attr = _ret_trim[5:]
+                elif _ret_trim.startswith(f"{s.name}."):
+                    _self_attr = _ret_trim[len(s.name) + 1:]
+                if _self_attr.isidentifier():
+                    _aliases = getattr(s, 'comptime_aliases', None) or {}
+                    _seen_alias = set()
+                    _resolved_ann = None
+                    while _self_attr in _aliases and _self_attr not in _seen_alias:
+                        _seen_alias.add(_self_attr)
+                        _anode = _aliases[_self_attr]
+                        _atxt = _anode.name if isinstance(_anode, IdentExpr) else ''
+                        if _atxt.startswith('Self.'):
+                            _self_attr = _atxt[5:]
+                            continue
+                        if _atxt:
+                            _resolved_ann = _atxt
+                        break
+                    if _resolved_ann:
+                        _ret_ann = _resolved_ann
+            ret = _mojo_type(_ret_ann) if _ret_ann else 'void'
             ps = [_mojo_type(t) for n, t in m.params if n != 'self']
             methods.append((m.name, ret, ps))
             anns.append((m.name, 'ret', 0, m.return_type))

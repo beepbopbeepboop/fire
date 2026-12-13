@@ -1314,6 +1314,20 @@ def _gen_for_iter(gen, node: gimple_ctypes.ForStmt):
             base = gimple_exprtypes._struct_name_of(it_type)
             has_next = f"{base}___has_next__"
             nxt      = f"{base}___next__"
+            # A container whose iterator is a SEPARATE struct (LinkedList:
+            # `_LinkedListIter`/`_LinkedListIterOwned`, reached only through
+            # overloaded `__iter__`s) has neither method on the container
+            # itself, so the two name checks below miss it and the loop was
+            # dropped with `mojo_unsupported_iter` although every piece --
+            # both `__iter__` bodies, the iterator's `__next__`, its raise
+            # protocol -- was compiled into the TU. The signature table is
+            # the record that an `__iter__` exists at all (bare or
+            # overloaded); `_gen_for_struct_iter` resolves it and still
+            # refuses loudly when the resolved iterator has no
+            # `__next__`/`__has_next__`, so routing on it here invents no
+            # loop the driver cannot drive.
+            _has_iter_sms = _gll_sms_key(base, '__iter__') in (
+                getattr(gen, '_struct_method_signatures', {}) or {})
             # A builtin-`dict` subclass instance with no iterator-protocol
             # override: `for k in d` iterates the hidden `_data` backing
             # store's keys, exactly like a plain dict. A subclass defining
@@ -1324,7 +1338,8 @@ def _gen_for_iter(gen, node: gimple_ctypes.ForStmt):
                     and f"{base}___iter__" not in gen.func_return_types):
                 _dsub_dp = gen._new_val('MojoDict *', f"{it_val}->_data")
                 gen._gen_for_dict(var, _dsub_dp, node.body, shadow_name=shadow_name)
-            elif has_next in gen.func_return_types or nxt in gen.func_return_types:
+            elif (has_next in gen.func_return_types
+                    or nxt in gen.func_return_types or _has_iter_sms):
                 gen._gen_for_struct_iter(var, it_type, it_val, node.body,
                                          shadow_name=shadow_name, node=node)
             else:
@@ -5255,6 +5270,57 @@ def _gen_for_struct_iter(gen, var: str, struct_type: str,
         iter_type = struct_type
         iter_var  = obj_val
         iter_base = base
+        # An OVERLOADED `__iter__` whose iterator is a SEPARATE struct:
+        # `LinkedList.__iter__` exists only as the var-self overload
+        # (`_0120be` -> `_LinkedListIterOwned`) and the ref-self overload
+        # (`_0120be_2` -> `_LinkedListIter`), the bare name is ambiguous
+        # (above), and neither iterator is the container -- so the
+        # keep-the-receiver default just taken can drive nothing (the
+        # container has no `__next__`). Resolve through the signature
+        # table, whose `self_owned` flag is the var/ref discriminator:
+        # prefer the ref overload, which is the one Mojo's for-loop picks
+        # for an lvalue container (iterating must not consume it); an
+        # owned overload is taken only when no ref one is registered.
+        # Confined to a DIFFERENT iterator struct: when the resolved
+        # return type is the container itself (the std/iter family, whose
+        # `IteratorOwnedType` is `Self`), the keep-the-receiver default
+        # above stands untouched and no `__iter__` call is invented.
+        _iter_cands = (getattr(gen, '_struct_method_signatures', {}) or {}).get(
+            _gll_sms_key(base, '__iter__'))
+        if _iter_cands:
+            _chosen = None
+            for _want_owned in (False, True):
+                for _cand in _iter_cands:
+                    if bool(_cand.get('self_owned')) == _want_owned:
+                        _chosen = _cand
+                        break
+                if _chosen is not None:
+                    break
+            if _chosen is not None:
+                _ifn = gen._struct_method_csym(
+                    base, '__iter__', _chosen.get('overload_id') or '')
+                # NOT gated on `func_return_types`: that table registers only
+                # the BARE method name (here an alias of the ref overload's
+                # return type), never the overloaded symbols -- measured:
+                # `LinkedList___iter___0120be_2` is DEFINED in the TU but
+                # absent from the table, which is exactly why the bare path
+                # above needed its ambiguity guard. The signature's
+                # `ret_type` is authoritative for the iterator type, and
+                # drivability is the iterator's own `__next__`/`__has_next__`
+                # being compiled (the bare names, which ARE registered) --
+                # the same condition the raise-exhaustion gate below
+                # re-checks before driving anything.
+                _itype = _chosen.get('ret_type')
+                _ibase = gimple_exprtypes._struct_name_of(_itype) if _itype else None
+                if _ibase and _ibase != base:
+                    _inxt = gen._struct_method_csym(_ibase, '__next__', '')
+                    _ihn = gen._struct_method_csym(_ibase, '__has_next__', '')
+                    if (_inxt in gen.func_return_types
+                            or _ihn in gen.func_return_types):
+                        iter_type = _itype
+                        iter_var = gen._new_temp(iter_type)
+                        gen._rt_into(iter_var, f"{_ifn}", [obj_val])
+                        iter_base = _ibase
 
     # If __iter__ returned a generator object, iterate it as a generator
     if gimple_ctypes.TypeLattice.is_generator(iter_type) or iter_type.endswith('*MojoGenerator*') or iter_type == 'MojoGenerator':
@@ -5367,7 +5433,17 @@ def _gen_for_struct_iter(gen, var: str, struct_type: str,
         gimple_ctypes._debug_note('iterator loop has no __has_next__/__next__ (no expressible loop condition)', iter_base)
         gen._emit_unsupported_iter(f'{iter_base} (no __has_next__)', node)
         cond_t = gen._new_temp('_Bool')
-        build.assign(gen, f'{cond_t}', f'0')
+        # The cast is load-bearing: a bare `0` is an `int` integer_cst, and
+        # the GIMPLE verifier rejects `int -> _Bool` without a conversion
+        # ("non-trivial conversion in 'integer_cst'") -- plain C would
+        # accept it, GIMPLE does not. Latent until the dispatch gate widened
+        # to the signature table (the LinkedList iteration fix): a loop
+        # whose iterator resolution fails HERE (List[String]'s in-TU
+        # `__eq__` over an unmaterialized `_ListIter`) now reaches this
+        # fallback, and every such TU died at gcc with the four
+        # `integer_cst` errors while the gate-level refusal (the same
+        # diagnostic, no condition temp) compiled clean.
+        build.assign(gen, f'{cond_t}', f'(_Bool)0')
         gen._cond_goto(cond_t, bb_body, bb_after)
 
     gen._loop_depth += 1

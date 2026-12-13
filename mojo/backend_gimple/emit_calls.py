@@ -7820,6 +7820,49 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         if (_homed_ctor and _homed_ctor != _fname_ctor
                 and _homed_ctor in gen.struct_field_types):
             _fname_ctor = _homed_ctor
+    if _fname_ctor not in gen.struct_field_types:
+        # Return-position generic ctor (`return _LinkedListIter(Pointer(
+        # to=self))` inside `LinkedList.__iter__`): the source name is the
+        # generic BASE name, `struct_field_types` is keyed by the
+        # materialized instantiation, and the elaboration route that
+        # rewrites the one to the other does not fire for every TU shape --
+        # measured: with a `for x in l` loop in the program, String's
+        # `__iter__` body fell through to a weak `unavailable in compiled
+        # mode` stub call `_LinkedListIter(self)` (NULL iterator, SIGSEGV
+        # in `__next__`), while the same body in a loop-free program
+        # correctly allocated the materialized struct. The enclosing
+        # function's declared return type names the materialization. It
+        # cannot come from `func_return_types`: that table registers only
+        # a bare alias and, measured, points it at the WRONG overload
+        # (the owned `__iter__` for in-TU types, the ref one for
+        # instantiated ones). The signature table carries each overload's
+        # own `ret_type`; parse (struct, method) out of the current
+        # symbol, look the candidates up, and trust only the one whose
+        # composed symbol round-trips to the current function -- a wrong
+        # parse simply finds no candidate and keeps today's behaviour.
+        # Taken only when the return struct starts with the called name,
+        # so an unrelated return-position ctor is untouched.
+        _cfn_ctor = getattr(gen, 'current_func_name', '') or ''
+        _ret_ctor = ''
+        _cut_ctor = _cfn_ctor.find('___')
+        if _cut_ctor > 0:
+            _struct_ctor = _cfn_ctor[:_cut_ctor]
+            _rest_ctor = _cfn_ctor[_cut_ctor + 3:]
+            _mend_ctor = _rest_ctor.find('__')
+            if _mend_ctor > 0:
+                _meth_ctor = '__' + _rest_ctor[:_mend_ctor] + '__'
+                for _cand_ctor in (gen._struct_method_signatures.get(
+                        _sms_key(_struct_ctor, _meth_ctor)) or []):
+                    if gen._struct_method_csym(
+                            _struct_ctor, _meth_ctor,
+                            _cand_ctor.get('overload_id') or '') == _cfn_ctor:
+                        _ret_ctor = _cand_ctor.get('ret_type') or ''
+                        break
+        _retn_ctor = gimple_exprtypes._struct_name_of(_ret_ctor) if _ret_ctor else None
+        if (_retn_ctor and _retn_ctor in gen.struct_field_types
+                and (_retn_ctor == _fname_ctor
+                     or _retn_ctor.startswith(_fname_ctor + '_'))):
+            _fname_ctor = _retn_ctor
     if _fname_ctor in gen.struct_field_types:
         # `node.kwargs` (a direct CallExpr field read) NOT
         # `getattr(node, 'kwargs', None)` — the 3-arg getattr lowers to a
