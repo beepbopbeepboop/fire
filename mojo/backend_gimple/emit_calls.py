@@ -16980,6 +16980,14 @@ def _pack_kwargs_slot_call(gen, fname, fname_raw, arg_pairs, kwarg_dict,
                 _kind_bytes.append(_append_vararg_element(gen, _lst, _at, _av))
             if _kind_bytes:
                 _pack_vararg_kinds(gen, _lst, ''.join(_kind_bytes))
+            # Mark the pack as a tuple, AFTER the fills (a marked list
+            # refuses mutation): every other pack site does so
+            # (`_pack_vararg_trailing_params`, the spread binders,
+            # `_emit_call`'s sentinel arms), and without it this one --
+            # the plain-call route for a `*args`+`**kwargs` callee --
+            # handed the callee a LIST where CPython hands a tuple, so
+            # params/30 printed `extra 0 []` and `extra 2 [2, 3]`.
+            _mark_varargs_pack(gen, _lst)
             arg_pairs = _fixed_pairs + [('MojoList *', _lst)] \
                 + _trailing_pairs + [_packed_dict_pair]
         else:
@@ -17524,8 +17532,16 @@ def _lnc_pad_args(gen, fname_raw: str, node: gimple_ctypes.CallExpr, _call_has_s
             and 0 <= len(arg_pairs) - 1 < _kw_slot):
         _fwd_kw_pair = arg_pairs.pop()
     _kwn_names = _kwarg_param_names(gen, fname_raw, fname, len(expected_params), kwarg_dict)
-    # Parameter names aligned with the C slots (see the default lookup below).
-    _slot_names_p, _ = _callee_slot_layout(gen, fname_raw, len(expected_params))
+    # Parameter names aligned with the C slots (see the default lookup below),
+    # and the C index of the `*args` slot when the layout knows it. The
+    # registration table (`_func_vararg_slot`, keyed by raw name and by C
+    # symbol) is the fallback for a callee whose definition this compile
+    # cannot lay out but whose vararg slot was still registered.
+    _slot_names_p, _star_p = _callee_slot_layout(gen, fname_raw, len(expected_params))
+    if _star_p < 0:
+        _star_p = gen._func_vararg_slot.get(fname, -1)
+        if _star_p < 0:
+            _star_p = gen._func_vararg_slot.get(fname_raw, -1)
     _pos = len(arg_pairs)
     while _pos < len(expected_params):
         # A `'...'` packing sentinel is not a fillable parameter: the vararg
@@ -17538,6 +17554,24 @@ def _lnc_pad_args(gen, fname_raw: str, node: gimple_ctypes.CallExpr, _call_has_s
         # varargs_count_wrong_and_star_elements_unboxed). Skip the slot and
         # keep padding the trailing keyword-only params that follow it.
         if _as_str(expected_params[_pos]) == '...':
+            _pos += 1
+            continue
+        if _pos == _star_p and gimple_ctypes.TypeLattice.is_list(
+                _as_str(expected_params[_pos])):
+            # The CONCRETE `*args` slot (`MojoList *`, the `*args`+`**kwargs`
+            # spelling): neither packer ran for this call (a spread the
+            # binders declined, or a packer table the self-hosted binary
+            # reads differently), so the slot is still unfilled and the
+            # generic pad below would bind it to a typed NULL -- the callee
+            # then reads a zero word as its `*extra` tuple
+            # (GIR_selfhost_worklist-part8: "`*extra` slot padded with 0").
+            # CPython passes the EMPTY tuple here. The keyword that names
+            # the pack (`extra=...`) is not consumed into this slot: it
+            # belongs to the `**kwargs` slot below, exactly as CPython
+            # routes it.
+            _empty_pack = gen._rt_call('MojoList *', 'mojo_list_new', [])
+            _mark_varargs_pack(gen, _empty_pack)
+            arg_pairs.append(('MojoList *', _empty_pack))
             _pos += 1
             continue
         if _kw_slot >= 0 and _pos == _kw_slot:
