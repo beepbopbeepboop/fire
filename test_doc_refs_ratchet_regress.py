@@ -1237,8 +1237,7 @@ def test_gate_doc_refs_02ba526c_gains_are_retargeted():
     # `a9334fe05`, and part 2 (the measured clang-fallback seam that makes
     # a foreign-arch dylib build define its generic-instance objects
     # end-to-end — case 2c PASSes on a Darwin host) as `26427f0be` +
-    # `b179b19c0`. Neither doc can come back, and the parent doc names
-    # both fixes' commits, never the deleted paths. (Part 2's old
+    # `b179b19c0`. Neither doc can come back. (Part 2's old
     # citations of the fp16 runtime doc — `dbf65dd72` — and of the dylib
     # gate doc, whose job `b08331bf9` re-enabled, went with the part 2
     # doc itself.)
@@ -1248,17 +1247,31 @@ def test_gate_doc_refs_02ba526c_gains_are_retargeted():
     part2_deleted = 'CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3-part1-part2'
     assert not os.path.exists(os.path.join(HERE, 'bugs', part2_deleted + '.md')), \
         f'the deleted {part2_deleted} doc is back; its fix deleted it'
-    parent_rel = 'bugs/hard/CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3-part1.md'
-    with open(os.path.join(HERE, parent_rel), encoding='utf-8') as f:
+    # The parent doc also left the queue with its fix: `0c2181b70` deleted
+    # the host-only gate (`_inst_ok`/`_inst_cross`) so generic-instance
+    # objects link for every arch, and the seam above (`26427f0be` +
+    # `b179b19c0`, on `a9334fe05`) makes case 2c PASS end-to-end on a
+    # Darwin host. Its doc cannot come back, and the grandparent doc
+    # names those fix commits, never the deleted path.
+    parent_deleted = 'CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3-part1'
+    assert not os.path.exists(
+        os.path.join(HERE, 'bugs', 'hard', parent_deleted + '.md')), \
+        f'the deleted {parent_deleted} doc is back; its fix deleted it'
+    grandparent_rel = os.path.join(
+        'bugs', 'hard',
+        'CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3.md')
+    with open(os.path.join(HERE, grandparent_rel), encoding='utf-8') as f:
         text = f.read()
-    assert part1_deleted not in text, \
-        f'{parent_rel} cites the deleted part 1 doc again'
-    assert part2_deleted not in text, \
-        f'{parent_rel} cites the deleted part 2 doc again'
+    assert parent_deleted not in text, \
+        f'{grandparent_rel} cites the deleted parent doc again'
+    assert part1_deleted not in text and part2_deleted not in text, \
+        f'{grandparent_rel} cites a deleted child doc again'
+    assert '0c2181b70' in text, \
+        f'{grandparent_rel} no longer names the gate-removal commit 0c2181b70'
     assert 'a9334fe05' in text, \
-        f'{parent_rel} no longer names the part 1 fix commit a9334fe05'
+        f'{grandparent_rel} no longer names the part 1 fix commit a9334fe05'
     assert '26427f0be' in text and 'b179b19c0' in text, \
-        f'{parent_rel} no longer names the part 2 fix commits'
+        f'{grandparent_rel} no longer names the part 2 fix commits'
     dylib_gate_deleted = 'gate-dylib-generic-instances'
     assert not os.path.exists(os.path.join(HERE, 'bugs', dylib_gate_deleted + '.md')), \
         f'the deleted {dylib_gate_deleted} doc is back; it left with the ' \
