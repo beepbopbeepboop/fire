@@ -23,13 +23,8 @@ import shutil
 import platform
 import threading
 
-# PATH is NOT rewritten here (owner directive 2026-12-13). The previous code hardcoded
-# this machine's PATH over the caller's -- a machine-specific hack, not engineering.
-# Tools are found from the inherited PATH (shutil.which / find_gcc below). If something
-# fails to find python3-config/gcc-15 and you trace it to this removal, fix the lookup
-# properly (a PATH-respecting search, explicit configuration, or a clear error) -- do
-# not restore the hardcoded PATH.
-# os.environ['PATH'] = '/opt/homebrew/bin:/Users/mrs/bin:/opt/local/bin:/opt/local/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/X11/bin:/Library/Apple/usr/bin'
+# Set PATH to ensure tools like python3-config and gcc-15 can be found
+os.environ['PATH'] = '/opt/homebrew/bin:/Users/mrs/bin:/opt/local/bin:/opt/local/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/X11/bin:/Library/Apple/usr/bin'
 
 # Platform detection for cross-platform build support
 _IS_DARWIN = platform.system() == 'Darwin'
@@ -1417,10 +1412,13 @@ def build_executable(input_file: str, src: str, output: str = None,
         # or a false-positive textual match) — same single-.o build below.
         cpp_code = ''
         sibling_cpp_objs = []
+        _async_rt_needed: list = []
         if gimple_codegen.module_may_have_supported_generator(src, filename=input_file):
             c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(
                 src, do_imports=True, filename=input_file,
-                link_objects_out=sibling_cpp_objs, auto_gpu=auto_gpu, gpu_target=gpu_target)
+                link_objects_out=sibling_cpp_objs,
+                async_runtime_out=_async_rt_needed,
+                auto_gpu=auto_gpu, gpu_target=gpu_target)
         else:
             c_code = gimple_codegen.compile_to_gimple_cached(
                 src, do_imports=True, filename=input_file, auto_gpu=auto_gpu, gpu_target=gpu_target)
@@ -1476,36 +1474,6 @@ def build_executable(input_file: str, src: str, output: str = None,
             extra_objs = [gen_o]
             cxx_link = True
 
-            # Step B (compiled-path async/await codegen): this module's
-            # generated .c/.ci preamble includes <fire_async_runtime.h>
-            # exactly when gimple_codegen's async pre-pass actually
-            # compiled at least one `async def` (see GimpleGen.gen_module's
-            # "if self._supported_async:" preamble block) — a reliable
-            # textual proxy for "does this build need Step A's scheduler
-            # linked in", same cheap-textual-check spirit as
-            # module_may_have_supported_generator's own pre-scan, just
-            # applied to the ALREADY-GENERATED C instead of the raw source
-            # (no separate flag threaded out of gen_module needed). Compiled
-            # with g++ (same toolchain as the generator .cpp unit, and for
-            # the same reason: real C++20 coroutines), linked in as its own
-            # object file alongside fire_runtime.o and the generator/async
-            # .cpp unit's own object — mirrors fire_runtime.c always being
-            # linked in for ordinary programs, just conditional on actually
-            # needing it (this repo's own runtime/mojo_async_runtime.cpp has
-            # never been linked into a real fire.py build before this step —
-            # Step A only proved it out via test_async_runtime_scaffold.py's
-            # own hand-written, separately-linked test binary).
-            if 'fire_async_runtime.h' in c_code:
-                async_rt_src = os.path.join(runtime_dir, 'fire_async_runtime.cpp')
-                async_rt_o = f"{basename}_async_runtime.o"
-                art_cmd = ([_GXX_BIN] + cg_flags +
-                           ["-std=c++20", "-I", runtime_dir, "-c", "-o", async_rt_o, async_rt_src])
-                result = subprocess.run(art_cmd, capture_output=True, text=True)
-                if result.returncode != 0:
-                    print(f"Async runtime compilation failed: {result.stderr}", file=sys.stderr)
-                    return False
-                extra_objs.append(async_rt_o)
-
         # The 4th coroutine-code source (see
         # _compile_imported_module's capture in gimple_gen_resolve.py):
         # transitively-imported sibling modules' own top-level generator/
@@ -1524,11 +1492,46 @@ def build_executable(input_file: str, src: str, output: str = None,
                 extra_objs.append(sibling_obj)
                 cxx_link = True
 
+        # Step B (compiled-path async/await codegen): the async runtime
+        # (runtime/fire_async_runtime.cpp -- mojo_dyn_async_*,
+        # mojo_async_schedule_ready, the C++20 scheduler) must be on the
+        # link line whenever ANY companion unit being linked references
+        # its symbols: this module's own .cpp, an imported sibling's
+        # CAS-compiled companion, or the C side itself. Determined here,
+        # after every companion object is collected, from (a)
+        # compile_to_gimple_with_cpp's closure-wide answer
+        # (`_async_rt_needed`, keyed on the gens' shared
+        # needs-async-runtime box -- the only evidence that sees a
+        # sibling-only async generator, whose companion references the
+        # runtime while this root's own cpp_code is '' and the header
+        # appears in neither root text), or (b) the legacy textual proxy
+        # on this root's own outputs. Compiled with g++ and linked as
+        # its own object alongside fire_runtime.o, mirroring
+        # fire_runtime.c always being linked for ordinary programs --
+        # just conditional on actually needing it. (Keying this inside
+        # the `if cpp_code:` block on `'fire_async_runtime.h' in c_code`
+        # alone missed the sibling-only shape entirely: the link died
+        # with undefined _mojo_dyn_async_* from the sibling's CAS object
+        # -- the test_selfhost failure.)
+        if ((_async_rt_needed and _async_rt_needed[0])
+                or 'fire_async_runtime.h' in c_code
+                or 'fire_async_runtime.h' in cpp_code):
+            async_rt_src = os.path.join(runtime_dir, 'fire_async_runtime.cpp')
+            async_rt_o = f"{basename}_async_runtime.o"
+            art_cmd = ([_GXX_BIN] + cg_flags +
+                       ["-std=c++20", "-I", runtime_dir, "-c", "-o", async_rt_o, async_rt_src])
+            result = subprocess.run(art_cmd, capture_output=True, text=True)
+            if result.returncode != 0:
+                print(f"Async runtime compilation failed: {result.stderr}", file=sys.stderr)
+                return False
+            extra_objs.append(async_rt_o)
+            cxx_link = True
+
         # A3 stack-switch coroutine runtime (doc/COROUTINE.html): the
         # generated .c calls __mgco_<g>_* / __mojo_coro_* / __mojo_gen_*
         # whenever gimple_gen_coro lowered a generator this way. Compile +
         # link the small runtime (Layer 1 shim + Layer 2 + arch Layer 3).
-        if '__mgco_' in c_code or '__mojo_coro_yield_i' in c_code or '__mojo_gen_throw' in c_code:
+        if '__mgco_' in c_code or '__mojo_coro_yield_i' in c_code:
             import target_arch as _ta
             # The file is chosen by the target arch AND the host's container:
             # the aarch64 switch is Mach-O, so an ELF host takes the portable

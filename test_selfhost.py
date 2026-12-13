@@ -38,7 +38,7 @@ linked. Both are two-line programs, measured at 0.0045-0.0050 s of child CPU
 `RUN_CPU_BUDGET_S` (10 s) is over 2000x the healthy case and a wall budget is
 not: under the gate's load a runnable child that fast was reported as a
 timeout, i.e. as a compiler bug
-(`GATE_run_wall_budget_still_load_reachable (deleted)`).
+(`bugs/hard/GATE_run_wall_budget_still_load_reachable.md`).
 """
 import os
 import re
@@ -138,6 +138,49 @@ def build_scratch_is_private_and_removed() -> bool:
                       f"(rc={r.returncode}), want {want!r} — the two "
                       "same-basename builds crossed")
                 return False
+    return True
+
+
+def sibling_async_gen_links_async_runtime() -> bool:
+    """An async generator defined ONLY in an imported sibling module must
+    still link: its CAS-compiled companion .cpp references
+    runtime/fire_async_runtime.cpp's symbols (mojo_dyn_async_*,
+    mojo_async_schedule_ready), while the root module has no companion
+    of its own (generated_cpp == '') and neither root text names the
+    runtime header. build_executable used to decide "link the async
+    runtime?" inside its own-companion block keyed on the root C text,
+    so exactly that shape linked without fire_async_runtime.o and died
+    with undefined _mojo_dyn_async_* from the sibling's object -- the
+    test_selfhost whole-closure link failure (the closure's async
+    generators live in imported siblings, not in fire.py itself).
+    Pinned to the cpp coroutine backend because that is the backend
+    whose agen units are separate companion objects; the stack-switch
+    backend lowers them inline and never produced the shape.
+    """
+    sys.path.insert(0, REPO)
+    import fire
+    from mojo.middle import coro as _coro
+    with tempfile.TemporaryDirectory() as td:
+        with open(os.path.join(td, "helper.py"), "w") as f:
+            f.write("async def f():\n    yield 1\n    yield 2\n")
+        main_src = "import helper\n\ndef main():\n    g = helper.f()\n    print(42)\n"
+        mod = os.path.join(td, "main.py")
+        with open(mod, "w") as f:
+            f.write(main_src)
+        out = os.path.join(td, "out")
+        with _coro.pinned("cpp"):
+            ok = fire.build_executable(mod, main_src, output=out, quiet=True)
+        if not ok or not os.path.exists(out):
+            print("  ✗ sibling-async-generator build failed to link "
+                  "(undefined mojo_dyn_async_* / mojo_async_schedule_ready "
+                  "from the sibling companion: fire_async_runtime.o was "
+                  "not on the link line)")
+            return False
+        r = run_captured([out])
+        if r.returncode != 0 or not r.stdout.strip().endswith("42"):
+            print(f"  ✗ sibling-async-generator binary printed "
+                  f"{r.stdout.strip()!r} (rc={r.returncode})")
+            return False
     return True
 
 
@@ -574,7 +617,8 @@ def run() -> tuple:
     static_ok = closure_coroutines_are_lowerable() and \
         coro_module_compiles_to_c() and \
         dylib_module_path_refuses_a_generated_cpp() and \
-        pinned_prototypes_match_their_definitions()
+        pinned_prototypes_match_their_definitions() and \
+        sibling_async_gen_links_async_runtime()
     scratch_ok = build_scratch_is_private_and_removed()
     if not scratch_ok:
         return static_ok, False, False

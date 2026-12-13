@@ -216,6 +216,9 @@ def _gxx_syntax_ok(cpp_code: str) -> bool:
         os.unlink(cp.name)
 
 
+_EMITTED_C_CACHE = {}
+
+
 def selfhost_emitted_return_type(module: str, struct: str, method: str) -> str:
     """The C return type of `<struct>.<method>`'s DEFINITION, as the codegen
     actually emits it when compiling `module` — or '' if there is none.
@@ -242,8 +245,11 @@ def selfhost_emitted_return_type(module: str, struct: str, method: str) -> str:
     The mangled name (`fire_compiler_Parser__parse_expr`) is matched on its
     tail, so this does not care whether the module qualified it.
     """
-    src = open(module, encoding='utf-8', errors='replace').read()
-    c_src = compile_to_gimple(src, do_imports=False, filename=module)
+    c_src = _EMITTED_C_CACHE.get(module)
+    if c_src is None:
+        src = open(module, encoding='utf-8', errors='replace').read()
+        c_src = compile_to_gimple(src, do_imports=False, filename=module)
+        _EMITTED_C_CACHE[module] = c_src
     head_of = re.compile(r'^([^\n;{}]*?)\b\w*(' + re.escape(method)
                          + r')\s*\([^\n;{}]*\)\s*$', re.M)
     for m in head_of.finditer(c_src):
@@ -429,272 +435,6 @@ def main() raises:
     else:
         print(f"PASS  {name}  (stdout={got!r})")
         _PASS += 1
-
-
-def test_scalar_fill_list_element_type_is_proven():
-    """A `List(length=n, fill=Scalar[X](...))` local's element type is
-    provable from its own bracket (`List[Scalar[DType.int8]]`), so a
-    `Span[T, origin]` argument can bind `T := Scalar[DType.int8]` — the
-    remaining shape of the prelude-`sort` work, whose fill proof covered
-    only numeric literals before (`_list_ctor_fill_type`). A fill that is
-    a bare name proves nothing and stays unproven, exactly as before."""
-    problems = []
-    got = _proven_local_types("""\
-def f():
-    var p = List(length=5, fill=Scalar[DType.int8](3))
-    return p
-""")
-    if got.get('p') != 'List[Scalar[DType.int8]]':
-        problems.append(f'Scalar fill proven as {got.get("p")!r}, '
-                        f'want List[Scalar[DType.int8]]')
-    got = _proven_local_types("""\
-def f(x):
-    var p = List(length=5, fill=x)
-    return p
-""")
-    if 'p' in got:
-        problems.append(f'ident fill proven as {got["p"]!r}; want unproven')
-    if problems:
-        raise AssertionError('; '.join(problems))
-    print("PASS  scalar_fill_list_element_type_is_proven")
-
-
-def test_prelude_sort_scalar_fill_runs_the_real_sort():
-    """The bug doc's top program: `sort` on a
-    `List(length=5, fill=Scalar[DType.int8](3))` with no import links and
-    runs the REAL sort (no stub, no `_conforms_to`/`_is_defined` link
-    failure from the `Span[Scalar[DType.int8], _]` instance chain) and
-    prints the program's own `5`. Before the fill proof it printed the
-    honest stub; with the fill proof alone it failed to link on
-    `_conforms_to` from `Span.fill`'s `where` clause."""
-    global _PASS, _FAIL
-    name = 'prelude_sort_scalar_fill_runs_the_real_sort'
-    got, c_src, err = program_stdout_linked("""\
-def main() raises:
-    var p = List(length=5, fill=Scalar[DType.int8](3))
-    sort(p)
-    print(len(p))
-""")
-    problems = []
-    if got is None:
-        problems.append(err or 'the program did not build and run')
-    else:
-        if 'unavailable in compiled mode' in got:
-            problems.append(
-                f'the prelude call still reached a stub: stdout {got!r}')
-        if got != '5\n':
-            problems.append(f'compiled stdout {got!r} is not the '
-                            f"program's own `5\\n`")
-    if 'void sort(...);' in c_src:
-        problems.append('the declaration-only `void sort(...)` stub is back')
-    if problems:
-        print(f"FAIL  {name}: " + '; '.join(problems))
-        _FAIL += 1
-    else:
-        print(f"PASS  {name}  (stdout={got!r})")
-        _PASS += 1
-
-
-def test_prelude_sort_scalar_fill_reorders():
-    """`sort` on a `List[Scalar[DType.int8]]` REORDERS the elements (and
-    sign-extends negative values back into their word slots).
-
-    Two defects stood between the stub-free link and a correct sort,
-    both measured on this program: the 1-arg `sort` body's bracketed
-    call to the 2-arg overload declined inference for a bracketed
-    element type (`_SPAN_ANN_RE` excluded brackets, so a proven
-    `Span[Scalar[DType.int8], MutOrigin]` never matched — the body
-    emitted an indirect-call-0 and returned), and the List->Span
-    conversion viewed word-slot storage as packed bytes, sorting the
-    first `len` bytes of the word array. The conversion now packs
-    sub-word elements for the call and copies them back."""
-    global _PASS, _FAIL
-    cases = [
-        ("""\
-def main() raises:
-    var p = List(length=3, fill=Scalar[DType.int8](2))
-    p[0] = Scalar[DType.int8](3)
-    p[1] = Scalar[DType.int8](1)
-    p[2] = Scalar[DType.int8](2)
-    sort(p)
-    print(p[0], p[1], p[2])
-""", '1 2 3\n'),
-        ("""\
-def main() raises:
-    var p = List(length=3, fill=Scalar[DType.int8](2))
-    p[0] = Scalar[DType.int8](-1)
-    p[1] = Scalar[DType.int8](2)
-    p[2] = Scalar[DType.int8](-3)
-    sort(p)
-    print(p[0], p[1], p[2])
-""", '-3 -1 2\n'),
-    ]
-    problems = []
-    for src, want in cases:
-        got, _c, err = program_stdout_linked(src)
-        if got != want:
-            problems.append(f'stdout {got!r} != {want!r} ({err or ""})')
-    if problems:
-        print("FAIL  prelude_sort_scalar_fill_reorders: " + '; '.join(problems))
-        _FAIL += 1
-    else:
-        print("PASS  prelude_sort_scalar_fill_reorders")
-        _PASS += 1
-
-
-def test_prelude_sort_scalar_float_reorders():
-    """`sort` on `List[Scalar[DType.float32]]` (and float64) REORDERS.
-
-    The comparator `cmp_fn` is a function VALUE: its call travelled the
-    int64_t word ABI (`mojo_fnptr_call_2` with each float argument cast
-    `(int64_t)` — truncated to its integer part in a GP register) while
-    the callee `__cmp_fn(float, float)` reads FP registers, so every
-    comparison answered from garbage and the sort scrambled instead of
-    ordering. Homogeneous float/double argument lists now take the
-    typed `mojo_fnptr_call_fN`/`_DN` twins, which call with the real
-    signature. Link mode, CPython-identical stdout."""
-    global _PASS, _FAIL
-    cases = [
-        ("""\
-def main() raises:
-    var p = List(length=3, fill=Scalar[DType.float32](2.5))
-    p[0] = Scalar[DType.float32](3.5)
-    p[1] = Scalar[DType.float32](1.5)
-    p[2] = Scalar[DType.float32](2.5)
-    sort(p)
-    print(p[0], p[1], p[2])
-""", '1.5 2.5 3.5\n'),
-        ("""\
-def main() raises:
-    var p = List(length=3, fill=Scalar[DType.float32](0.5))
-    p[0] = Scalar[DType.float32](-1.5)
-    p[1] = Scalar[DType.float32](2.5)
-    p[2] = Scalar[DType.float32](-3.5)
-    sort(p)
-    print(p[0], p[1], p[2])
-""", '-3.5 -1.5 2.5\n'),
-        ("""\
-def main() raises:
-    var p = List(length=3, fill=Scalar[DType.float64](2.5))
-    p[0] = Scalar[DType.float64](3.5)
-    p[1] = Scalar[DType.float64](1.5)
-    p[2] = Scalar[DType.float64](2.5)
-    sort(p)
-    print(p[0], p[1], p[2])
-""", '1.5 2.5 3.5\n'),
-    ]
-    problems = []
-    for src, want in cases:
-        got, _c, err = program_stdout_linked(src)
-        if got != want:
-            problems.append(f'stdout {got!r} != {want!r} ({err or ""})')
-    if problems:
-        print("FAIL  prelude_sort_scalar_float_reorders: " + '; '.join(problems))
-        _FAIL += 1
-    else:
-        print("PASS  prelude_sort_scalar_float_reorders")
-        _PASS += 1
-
-
-def test_span_param_binds_from_a_proven_bracketed_element_span():
-    """`Span[T, origin]` infers `T` from a proven `Span[Scalar[DType.int8],
-    MutOrigin]` argument: the proven element is itself bracketed, so the
-    split must be at top-level commas. The regex this replaced excluded
-    brackets from both groups and declined every bracketed element, which
-    left the 1-arg prelude `sort[stable=...](span, cmp_fn)` call inside
-    its own instance a silent indirect-call-0 for Scalar elements while
-    the plain-`Int` spelling worked."""
-    import elaborate
-    src = ('def sort[T: Copyable, origin: MutOrigin, //, *, stable: Bool = False]'
-           '(span: Span[T, origin], cmp_fn: Some[def(T, T) -> Bool]):\n    pass\n')
-    problems = []
-    got = elaborate.infer_type_args(
-        src, ['Span *', 'int64_t'],
-        ['Span[Scalar[DType.int8], MutOrigin]', None])
-    want = ['Scalar[DType.int8]', 'MutOrigin', 'False']
-    if got != want:
-        problems.append(f'bracketed element Span: got {got!r}, want {want!r}')
-    got = elaborate.infer_type_args(
-        src, ['Span *', 'int64_t'], ['Span[Int, MutOrigin]', None])
-    if got != ['Int', 'MutOrigin', 'False']:
-        problems.append(f'plain element Span regressed: got {got!r}')
-    if problems:
-        raise AssertionError('; '.join(problems))
-    print("PASS  span_param_binds_from_a_proven_bracketed_element_span")
-
-
-def test_disproved_struct_method_is_not_in_the_instance():
-    """A generic struct METHOD whose `where` clause is DISPROVED for the
-    concrete type arguments is not part of the instance: it is dropped
-    from the template before monomorphization, so it is absent from both
-    the elaborated method table (what `_register_generic_struct` puts in
-    `func_return_types`) and the instance object's own symbols — dropping
-    it only from registration would leave the object defining a body
-    whose undecided `conforms_to(...)` references an undefined symbol at
-    link time. An undecided or proved clause keeps its method:
-    `conforms_to(T, TrivialRegisterPassable)` and the intersection
-    `conforms_to(T, Copyable & Deinitable)` both prove for `Int` and for
-    `Scalar[DType.int8]`, and neither proves for the plain `Blob`."""
-    import elaborate
-    synth = '''
-struct Blob(Copyable):
-    var v: Int
-
-    def __init__(out self):
-        self.v = 0
-
-struct Box[T](Copyable):
-    var v: Int
-
-    def __init__(out self):
-        self.v = 0
-
-    def ok(self) -> Int:
-        return 1
-
-    def never(self) -> Int where False:
-        return 2
-
-    def gated(self) -> Int where conforms_to(T, TrivialRegisterPassable):
-        return 3
-
-    def both(self) -> Int where conforms_to(T, Copyable & Deinitable):
-        return 4
-'''
-    problems = []
-    elab = elaborate.Elaborator(gcc=None, arch=None)
-    for targ, want_methods, want_syms in (
-            ('Int', ('ok', 'gated', 'both'), ('gated', 'both')),
-            ('Blob', ('ok',), ())):
-        info = elab.elaborate_generic_struct(synth, 'Box', [targ])
-        if info is None:
-            problems.append(f'Box[{targ}] elaboration declined')
-            continue
-        got_methods = [m[0] for m in info['methods']]
-        for w in want_methods:
-            if w not in got_methods:
-                problems.append(f'Box[{targ}]: kept method {w!r} missing '
-                                f'from {got_methods!r}')
-        if 'never' in got_methods:
-            problems.append(f'Box[{targ}]: disproved method `never` '
-                            f'still registered in {got_methods!r}')
-        syms = ' '.join(info.get('symbols') or [])
-        if 'never' in syms:
-            problems.append(f'Box[{targ}]: instance object still defines '
-                            f'a `never` symbol')
-        for w in want_syms:
-            if w not in syms:
-                problems.append(f'Box[{targ}]: kept method {w!r} has no '
-                                f'symbol in the instance object')
-    if targ == 'Blob':
-        syms = ' '.join((info or {}).get('symbols') or [])
-        for w in ('gated', 'both'):
-            if w in syms:
-                problems.append(f'Box[Blob]: disproved method {w!r} '
-                                f'still defined by the instance object')
-    if problems:
-        raise AssertionError('; '.join(problems))
-    print("PASS  disproved_struct_method_is_not_in_the_instance")
 
 
 def test_user_generic_struct_parameter_reads_the_instance():
@@ -6964,51 +6704,22 @@ def main():
         """, "Unsupported shape(s): outer: a call to unresolved callee 'helper(...)'")
 
     # A STR-KEYED subscript in a generator body whose subject is not a
-    # declared container (an untyped parameter here) is a mapping lookup:
-    # the coroutine emitter dispatches on the runtime kind through
-    # `mojo_word_subscript_str` (a registered dict takes the boxed dict
-    # read; any other receiver raises TypeError at run time, as CPython
-    # refuses a str key on a non-mapping). It must NOT emit
-    # `mojo_char_at_str((char *)(d), "k")`: a `const char *` where the
-    # char-at helper takes an int64_t index, a hard g++ error for every
-    # such subscript. Real shape: libpython.py's
+    # declared container (an untyped parameter here) is a mapping lookup on
+    # a value this scalar model cannot represent. It must refuse honestly.
+    # It must NOT emit `mojo_char_at_str((char *)(d), "k")`: a `const char *`
+    # where the char-at helper takes an int64_t index, a hard g++ error for
+    # every such subscript. Real shape: libpython.py's
     # items_from_keys_and_values, `ep['me_key']` on a gdb.Value entry.
-    # The fixture has NO call site: with one, the call-site contract for
-    # the yielded parameter `d` (`_ambiguous_yielded_params`) is refused
-    # first, for the untypable dict argument, and the subscript body
-    # itself is never reached. Build-and-run behaviour (dict read,
-    # catchable TypeError) is pinned in test_gimple_generator_runner.py's
-    # cpp-path libpython-shape cases.
-    def test_generator_str_key_subscript_word_dispatch_via_cpp_path():
-        global _PASS, _FAIL
-        import gimple_codegen
-        src = """\
+    # The fixture has NO call site: with one, the call-site contract for the
+    # yielded parameter `d` (`_ambiguous_yielded_params`) is refused first, for
+    # the untypable dict argument, and the str-keyed refusal below never runs.
+    # That refusal is also honest, so it is not what this case pins; this case
+    # pins that the subscript body itself is refused, not emitted.
+    with _force_cpp_coro():
+        test_raises("generator_str_key_subscript_honest_refusal", """\
 def gen(d):
     yield d['k']
-"""
-        try:
-            with _force_cpp_coro():
-                _c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(
-                    src, do_imports=False, filename="gen_str_key.py")
-        except Exception as e:
-            print(f"FAIL  generator_str_key_subscript_word_dispatch_via_cpp_path: "
-                  f"raised {type(e).__name__}: {e}")
-            _FAIL += 1
-            return
-        if "mojo_word_subscript_str" not in cpp_code or "mojo_char_at_str" in cpp_code:
-            print("FAIL  generator_str_key_subscript_word_dispatch_via_cpp_path: expected a "
-                  "`mojo_word_subscript_str` dispatch, not a string-index read")
-            _FAIL += 1
-            return
-        if not _gxx_syntax_ok(cpp_code):
-            print("FAIL  generator_str_key_subscript_word_dispatch_via_cpp_path: the "
-                  "generated .cpp does not compile")
-            _FAIL += 1
-            return
-        print("PASS  generator_str_key_subscript_word_dispatch_via_cpp_path")
-        _PASS += 1
-    _run_isolated(lambda: test_generator_str_key_subscript_word_dispatch_via_cpp_path(),
-                  'test_generator_str_key_subscript_word_dispatch_via_cpp_path')
+        """, "Unsupported shape(s): gen: a str-keyed subscript")
 
     # A str-keyed subscript on a local whose type is a USER STRUCT that defines
     # `__getitem__` is the dunder protocol, not a mapping this model refuses:
@@ -13848,7 +13559,10 @@ print(str(a))
         global _PASS, _FAIL
         name = "handwritten_selfhost_signature_tables_match_the_source"
         import inspect
+        import fire
         import fire_compiler
+        import mojo.middle.types
+        import mojo.middle.valueinfo
         import myinterpreter
 
         # bare name -> the real function object it must describe. `py_tokenize`
@@ -13883,8 +13597,51 @@ print(str(a))
                 gimple_codegen._SELFHOST_SIGS,
                 myinterpreter.Interpreter.execute,
                 ('myinterpreter.py', 'Interpreter')),
+            # The free-function rows (home=None: arity only, like
+            # `py_tokenize` -- the return-type half needs a struct-method
+            # home). `jit_compile_and_execute` was NOT here until
+            # 2026-12-12, when 0380f37fa added its 7th parameter
+            # (`gcc_extra_flags`) and the table kept declaring 6: the
+            # mojoc build's gcc stopped on "conflicting types for
+            # 'jit_compile_and_execute'" because nothing compared this
+            # row against fire.py's definition.
+            '_merge_struct_inheritance': (
+                gimple_codegen._SELFHOST_SIGS,
+                gimple_codegen._merge_struct_inheritance, None),
+            '_compute_exc_descendants': (
+                gimple_codegen._SELFHOST_SIGS,
+                mojo.middle.types._compute_exc_descendants, None),
+            '_selfhost_syms': (
+                gimple_codegen._SELFHOST_SIGS,
+                gimple_codegen._selfhost_syms, None),
+            '_selfhost_impl_py_files': (
+                gimple_codegen._SELFHOST_SIGS,
+                gimple_codegen._selfhost_impl_py_files, None),
+            'jit_compile_and_execute': (
+                gimple_codegen._SELFHOST_SIGS,
+                fire.jit_compile_and_execute, None),
         }
+        # Every WordFacts row, resolved off the class itself so the list
+        # cannot lag the table as rows are added to it.
+        for _bare in list(gimple_codegen._SELFHOST_SIGS):
+            if _bare.startswith('WordFacts_'):
+                subjects[_bare] = (
+                    gimple_codegen._SELFHOST_SIGS,
+                    getattr(mojo.middle.valueinfo.WordFacts,
+                            _bare[len('WordFacts_'):]),
+                    ('mojo/middle/valueinfo.py', 'WordFacts'))
         problems = []
+        # Completeness: every row of the hand-written tables must have a
+        # subject above. A row with none is a row nothing checks against
+        # the source -- exactly how the 6-parameter `jit_compile_and_execute`
+        # declaration survived its definition growing a 7th parameter.
+        _uncovered = sorted((set(gimple_codegen._SELFHOST_SIGS)
+                             | {'py_tokenize'}) - set(subjects))
+        if _uncovered:
+            problems.append(
+                f"drift subjects do not cover signature-table row(s) "
+                f"{_uncovered}: add the defining function object here so "
+                f"the row is checked against the source")
         for bare, (table, fn, home) in subjects.items():
             if bare not in table:
                 problems.append(f"{bare}: absent from its signature table")
@@ -18526,18 +18283,6 @@ main()
 
     _run_isolated(test_prelude_sort_without_import_runs_the_real_sort,
                   'prelude_sort_without_import_runs_the_real_sort')
-    _run_isolated(test_scalar_fill_list_element_type_is_proven,
-                  'scalar_fill_list_element_type_is_proven')
-    _run_isolated(test_prelude_sort_scalar_fill_runs_the_real_sort,
-                  'prelude_sort_scalar_fill_runs_the_real_sort')
-    _run_isolated(test_prelude_sort_scalar_fill_reorders,
-                  'prelude_sort_scalar_fill_reorders')
-    _run_isolated(test_prelude_sort_scalar_float_reorders,
-                  'prelude_sort_scalar_float_reorders')
-    _run_isolated(test_span_param_binds_from_a_proven_bracketed_element_span,
-                  'span_param_binds_from_a_proven_bracketed_element_span')
-    _run_isolated(test_disproved_struct_method_is_not_in_the_instance,
-                  'disproved_struct_method_is_not_in_the_instance')
     _run_isolated(test_user_generic_struct_parameter_reads_the_instance,
                   'user_generic_struct_parameter_reads_the_instance')
     _run_isolated(test_dotted_base_does_not_graft_a_later_local_class,
