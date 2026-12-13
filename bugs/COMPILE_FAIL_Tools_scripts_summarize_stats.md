@@ -6,6 +6,42 @@ The earlier doc (`bugs/hard/` and `bugs/mid/` copies) was deleted on master by
 11ce12c18 with the message "closure factory shapes verified", but the real file
 still refuses. It is restored here because the bug is open.
 
+## Status (2026-12-12, fifth round — PARTIAL: allocation locus root-caused; fix needs dylib-visible alloc registration)
+
+Trim typing (round-4 item 1) is fixed and pinned. Item 2 (cross-unit
+dispatch) is root-caused to the allocation side, measured this round:
+
+- `Counter({...})` in an importing TU lowers to a bare dict literal
+  (`mojo_dict_new` + sets, measured in the generated C): the ctor gate
+  at `emit_calls.py` (`func_return_types.get(fname) == f'{fname} *'`)
+  routes to `_lower_imported_struct_ctor`, a stub that answers its first
+  argument unchanged -- the dict. No `_alloc_Counter`, no `__init__`
+  call, no type tag, no `_data` wrapper struct. The home TU's
+  `_alloc_Counter`/`__init_Counter` are TU-local symbols in the dylib
+  (`t`, not exported; only the hashed `__init__` overloads are `T`), and
+  the importing TU has no layout for Counter in `struct_field_types`
+  (dylib modules are opaque there), so it cannot synthesize the
+  allocation either. That is why the receiver arrives at every
+  dispatcher as a plain `MojoDict` (tag reads 0) and `total` misses in
+  the ordinary path too (verified: `c.total()` in a plain program).
+- Exact next step: (a) runtime alloc-by-tag registry
+  (`mojo_register_struct_alloc(tag, fn)` + `mojo_struct_alloc_by_tag`)
+  in `runtime/fire_runtime.{c,h}`; (b) home-TU emission registering
+  `_alloc_<S>` for `_dict_subclass_structs` (module_gen struct emission)
+  so the dylib exports the registration; (c) `_lower_imported_struct_ctor`
+  allocates via the registry when the class is a registered
+  dict-subclass, stores the dict argument at offset 8 (`_data`, the
+  synthesized first field after the type-id header), and calls the home
+  `__init__` extern selected through `_struct_method_signatures`.
+  Needs a dylib rebuild (stdlib-dylib is DISABLED by its own doc --
+  coordinate there). `os.name` is the sibling gap: module-variable
+  reads have no cross-unit path at all (no module-global lookup in the
+  runtime); do not widen miss semantics to chase it.
+
+Tests: factory suite 28 passed (trim pin added). Neighbours 8/8.
+stdlib-syntax PASSED (one load RESOURCE cap, passed on retry);
+stdlib-dylib DISABLED as before.
+
 ## Status (2026-12-12, fourth round — PARTIAL: trim typing fixed; runtime blocked by the cross-unit dispatch gap)
 
 Landed this round:
