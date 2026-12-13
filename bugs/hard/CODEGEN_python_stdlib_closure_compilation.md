@@ -2,6 +2,68 @@ SPLIT: CODEGEN_python_stdlib_closure_compilation-part1, the part 2 guarded `exce
 
 # CODEGEN: no Python stdlib module is compiled into a linked binary
 
+**Status 2026-12-13 (second entry): open — partial fix landed (the
+`_find_body` polymorphic-parameter gate cleared; email.message's next gate
+and the `.index()`-in-generator emission defect named).** Three loci, each
+measured on a minimal reproducer first (`mojo/middle/coro.py`):
+
+- **Call-receiver exemption** (`_ambiguous_yielded_params`): a conflicted
+  param that appears in a yield value only as the receiver of a member
+  access (`preferencelist.index(subtype)`) never sets the slot's kind — the
+  access result does. The scan's `passed_through` already exempted such
+  calls' ARGUMENTS; the receiver is the same fact on the other side.
+- **Hole-only bare-tuple-element admission**: `_classify` now records
+  `_CALLSITE_PARAM_HOLE_ONLY` — params whose every observing call site was
+  a hole (`kinds == {None}`), i.e. no site proved ANY scalar kind. A bare
+  tuple element of such a param crosses in the pointer-bits word slot
+  `_generator_tuple_slots` gives an unknown-kind element (the same slot a
+  `'list:<elem>'` element crosses in), and there is no proven kind for it
+  to misread. A direct yield of the same param, and any PROVEN disagreement
+  (int site vs str site), stay refused — pinned by
+  `generator_tuple_element_proven_disagreement_refused`.
+- **Method-recursion self-delegation** (`_is_self_delegation`): only the
+  bare-name spelling (`yield from find(...)`) counted; `yield from
+  self._find_body(...)` delegated to None and read as a non-tuple yield
+  beside tuple yields ("mixed tuple / non-tuple"). `self.`/`cls.` receivers
+  with the same member name now count as self-delegation.
+
+Verified: `test_codegen_mixed_kind_local.py` 10/10;
+`run_mixed_yield_kind_tests` subset 42/42 (new pins:
+`generator_tuple_yield_hole_only_param_and_receiver` (compile pin),
+`generator_tuple_yield_receiver_param_only` (oracle),
+`generator_tuple_element_proven_disagreement_refused`);
+**cold `compile_stdlib.py -j8`: PASSED 610, FAILED 0 (0 expected,
+0 unexpected)**, peak 3.0 GB. Suite `stdlib` attempted honestly: queued
+47 min inside suite admission on a saturated machine without ever being
+spawned, then killed; the direct cold run above is the same script to
+completion (round-1 entry has the earlier RESOURCE-cap history).
+
+Measured this round and left refused/named, NOT admitted:
+
+- **`.index()` inside a generator body returns wrong values** (reads 2/7
+  for indexes 0/1; deterministic per binary). Ordinary functions are
+  correct; `count`/`len`/`upper` yields are correct; via-local is equally
+  wrong, so the defect is the call's lowering in coro bodies (param
+  container typing at `_start` unpacking is the suspect locus), not the
+  yield crossing. Pre-existing: the sole-site shape compiles identically
+  at the round-2 base (both gates above are inert there). This blocks
+  runtime correctness of `_find_body` consumers even where admission now
+  succeeds — the email-shape pin above is compile-only for exactly this
+  reason. Next round's first target.
+- **`email/message.py` next gate**: `MIMEPart_get_payload` /
+  `EmailMessage_get_payload` refuse `bpayload = payload` (line 323) — the
+  round-1 container-vs-tagged refusal for a copy of a dyn local bound from
+  a mixed field read, in subclass compiles of the inherited method (the
+  base-class compile's decl is `char *` and passes that store). The scan
+  mirror (bound-from-mixed-field-read) is identifiable, but the declared
+  slot stays `MojoBytes *` (pre-pass confidence rule), so admission without
+  declaration-side boxing risks a wrong runtime — left refused.
+- **`email/_header_value_parser`**: unchanged refusal, locus
+  `module_gen._infer_param_types`'s polymorphic-struct-parameter raise
+  (`tokenlist`: `ContentDisposition *`/`ContentType *`). Boxing the param
+  as a word needs the same dynamic-dispatch soundness the `.index()`
+  defect above shows is not there yet; not forced.
+
 **Status 2026-12-13: open — partial fix landed (`tarfile` compiles
 standalone; the bytes-join / mixed-container / yield-delegate typing
 gates below).** What landed, gate by gate on tarfile reproducers:

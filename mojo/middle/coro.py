@@ -2831,12 +2831,25 @@ def _register_generator_value_kinds(stmts: list) -> None:
 def _is_self_delegation(value, fn: N.FunctionDef | None) -> bool:
     """True for `yield from fn(...)` / `yield from fn` where `fn` is the
     generator whose kind is being computed (a recursive generator's own
-    delegation). Matched by name, the same resolution `_delegated` uses."""
+    delegation). Matched by name, the same resolution `_delegated` uses.
+
+    The method-recursion spelling counts too: `yield from self._find_body(...)`
+    (Lib/email/message.py) re-yields exactly this generator's own yields, so
+    it contributes no second kind — but `_delegated` answers None for a
+    member call, which read as a non-tuple delegation beside tuple yields
+    and refused the whole generator as "mixed tuple / non-tuple". Restricted
+    to a `self`/`cls` receiver: a same-named method on another receiver is a
+    DIFFERENT generator whose kind must still be contributed."""
     if fn is None:
         return False
     target = value.func if isinstance(value, N.CallExpr) else value
-    return (isinstance(target, N.IdentExpr)
-            and _cm_as_str(target.name) == _cm_as_str(fn.name))
+    if isinstance(target, N.IdentExpr):
+        return _cm_as_str(target.name) == _cm_as_str(fn.name)
+    if isinstance(target, N.MemberExpr):
+        return (_cm_as_str(target.member) == _cm_as_str(fn.name)
+                and isinstance(target.obj, N.IdentExpr)
+                and _cm_as_str(target.obj.name) in ('self', 'cls'))
+    return False
 
 
 def _delegated(value, fn: N.FunctionDef = None):
@@ -3565,10 +3578,22 @@ def _ambiguous_yielded_params(fn: N.FunctionDef,
     agree on a statically-known kind was already resolved by
     `_scan_callsite_param_kinds` into `_CALLSITE_PARAM_KINDS` and typed
     correctly by `_static_env`. Only the genuinely ambiguous remainder — a
-    provable disagreement OR a single untypable call site — is reported."""
+    provable disagreement OR a single untypable call site — is reported.
+
+    Two appearances inside a yield value never set the slot's kind and are
+    not reported: an ident that is only the RECEIVER of a member access
+    (`preferencelist.index(subtype)` — the call's result kind is the slot's,
+    measured on Lib/email/message.py's `_find_body`), and a bare tuple
+    ELEMENT whose param is hole-only (`_CALLSITE_PARAM_HOLE_ONLY`: no call
+    site proved any kind, so the element crosses in the pointer-bits word
+    slot `_generator_tuple_slots` gives an unknown-kind element — the same
+    slot a `'list:<elem>'` element crosses in — and there is no proven
+    scalar kind for it to misread). A direct yield of the same param, and
+    any appearance of a param with a PROVEN disagreement, stay refused."""
     bad = _CALLSITE_PARAM_CONFLICTS.get(getattr(fn, 'name', None)) or set()
     if not bad:
         return set()
+    hole_only = _CALLSITE_PARAM_HOLE_ONLY.get(getattr(fn, 'name', None)) or set()
     params = fn.params
     if struct_name is not None and params and _cm_as_str(params[0][0]) in ('self', 'cls'):
         params = params[1:]
@@ -3619,15 +3644,42 @@ def _ambiguous_yielded_params(fn: N.FunctionDef,
                 for a in c.args:
                     for sub in _walk(a):
                         passed_through.add(id(sub))
+        # Receivers: the `obj` at the root of a member-access chain inside
+        # the yield value (`preferencelist` in `preferencelist.index(x)`).
+        # The slot takes the ACCESS's result kind, never the receiver's, so
+        # a conflicted receiver param is not an ambiguous slot.
+        recv_ids = set()
+        for m in _walk(n.value):
+            if not isinstance(m, N.MemberExpr):
+                continue
+            _o = m.obj
+            while isinstance(_o, N.MemberExpr):
+                _o = _o.obj
+            if isinstance(_o, N.IdentExpr):
+                recv_ids.add(id(_o))
+        # Bare tuple elements: a direct `yield (k, part)` element crosses in
+        # its tuple slot, not the scalar value slot. Admitted only for a
+        # hole-only param (see the docstring); a proven disagreement there
+        # is exactly the misread this gate refuses.
+        bare_elem_ids = set()
+        if isinstance(n.value, N.TupleExpr):
+            for _e in n.value.elements:
+                if isinstance(_e, N.IdentExpr):
+                    bare_elem_ids.add(id(_e))
         for ident in _walk(n.value):
             if not isinstance(ident, N.IdentExpr):
                 continue
-            if id(ident) in passed_through:
+            if id(ident) in passed_through or id(ident) in recv_ids:
                 continue
             if ident.name in bad and ident.name in names:
-                out.add(ident.name)
+                _resolved = ident.name
             elif ident.name in via:
-                out.add(via[ident.name])
+                _resolved = via[ident.name]
+            else:
+                continue
+            if id(ident) in bare_elem_ids and _resolved in hole_only:
+                continue
+            out.add(_resolved)
     return out
 
 
@@ -3691,6 +3743,23 @@ _PLAIN_CALLSITE_PARAM_KINDS: dict[str, dict[str, str]] = {}
 # took `_KIND_TO_SLOT_CTYPE[None]`. It is implemented now; the doc is kept
 # only for its two narrower contributing causes and its stdlib measurements.
 _CALLSITE_PARAM_CONFLICTS: dict[str, set] = {}
+
+# Generator name -> set of unannotated param names whose call-site evidence
+# is HOLES ONLY: every observing call site contributed `None` (the static
+# scan could not type the argument at all) and NO site proved any scalar or
+# container kind. The hole-vs-disagreement distinction `_classify` already
+# computes when it records a conflict: a param in BOTH registries had no
+# proven kind anywhere, while a param only in `_CALLSITE_PARAM_CONFLICTS`
+# had at least one site prove a kind the others contradict (or a hole beside
+# a proven kind). `_ambiguous_yielded_params` admits exactly one shape for
+# the hole-only half — a bare tuple element, whose slot is the pointer-bits
+# word slot (`''` -> `int64_t` in `_generator_tuple_slots`, the same slot a
+# `'list:<elem>'` element crosses in) — because no proven scalar kind exists
+# for the slot to misread; a direct yield or a proven disagreement stays
+# refused. Lib/email/message.py's `_find_body(part, preferencelist)` (every
+# site passes `self` / a subpart / a candidate the scalar scan cannot type)
+# is the measured shape. Populated fresh by `_classify`, like its twin.
+_CALLSITE_PARAM_HOLE_ONLY: dict[str, set] = {}
 
 # Generator/async-def name -> {unannotated-param-name: (container C type,
 # dict value C type or None)} (`MojoList *` / `MojoDict *`), from the same
@@ -7563,6 +7632,7 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         # resolved by the later pass stays refused by the earlier one.
         _CALLSITE_PARAM_KINDS.clear()
         _CALLSITE_PARAM_CONFLICTS.clear()
+        _CALLSITE_PARAM_HOLE_ONLY.clear()
         _PLAIN_CALLSITE_PARAM_KINDS.clear()
         _CALLSITE_PARAM_CONTAINERS.clear()
         # The generator-kind memo (`_GEN_VALUE_KINDS`) is a function of these
@@ -7578,6 +7648,7 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         for gname, slot in seen.items():
             resolved = {}
             conflicted = set()
+            hole_only = set()
             for pname, kinds in slot.items():
                 kinds = _merge_list_holes(kinds)
                 # A `None` in the evidence is a HOLE, not a kind: `_argkind`
@@ -7609,6 +7680,13 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                     continue
                 if None in kinds:
                     conflicted.add(pname)
+                    if len(kinds) == 1:
+                        # Holes only: no observing site proved ANY kind (a
+                        # lone `None` after `_merge_list_holes`), so there is
+                        # no proven scalar kind for a word slot to misread --
+                        # the admission `_ambiguous_yielded_params` grants a
+                        # bare tuple element of such a param.
+                        hole_only.add(pname)
                     continue
                 # avoid `next(iter(...))` -- a known self-host miscompile
                 # trigger (see _generator_tuple_slots' identical note /
@@ -7648,6 +7726,8 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                 _CALLSITE_PARAM_KINDS[gname] = resolved
             if conflicted:
                 _CALLSITE_PARAM_CONFLICTS[gname] = conflicted
+            if hole_only:
+                _CALLSITE_PARAM_HOLE_ONLY[gname] = hole_only
         # The container half: a slot is recorded only when every OBSERVING
         # call site agrees. A site that contributed no container (an
         # untracked local, a result) is silence, not dissent — the same rule
@@ -7694,6 +7774,7 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         _tables = (
             {k: dict(v) for k, v in _CALLSITE_PARAM_KINDS.items()},
             {k: set(v) for k, v in _CALLSITE_PARAM_CONFLICTS.items()},
+            {k: set(v) for k, v in _CALLSITE_PARAM_HOLE_ONLY.items()},
             {k: dict(v) for k, v in _PLAIN_CALLSITE_PARAM_KINDS.items()},
         )
         if _prev_tables is not None and _tables == _prev_tables:
@@ -7704,6 +7785,7 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         _CALLSITE_PARAM_KINDS.clear()
         _PLAIN_CALLSITE_PARAM_KINDS.clear()
         _CALLSITE_PARAM_CONFLICTS.clear()
+        _CALLSITE_PARAM_HOLE_ONLY.clear()
         for _gname, _params in gen_params.items():
             _unann = {_pn for _pn, _pa in _params if _unannotated(_pa)}
             if _unann:

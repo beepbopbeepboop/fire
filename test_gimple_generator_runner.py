@@ -3618,6 +3618,82 @@ def main():
 main()
 """, "the static scan could not type at all")
 
+    # A tuple yield whose elements are a call RECEIVER param and a bare
+    # hole-only param (Lib/email/message.py's `_find_body` shape:
+    # `yield (preferencelist.index(subtype), part)` with recursive
+    # `yield from self._find_body(...)`). Neither sets the scalar value
+    # slot: the receiver's kind is not the call result's, and a hole-only
+    # param (no call site proved any kind) crosses in the tuple word slot.
+    # The self-recursive delegation contributes no second kind. This pin is
+    # compile-only: the yielded `.index()` VALUE is wrong inside generator
+    # bodies today (reads 2/7 for 0/1 — a pre-existing emission defect,
+    # named in the closure umbrella doc), so no stdout claim is made here.
+    test_generator_c_compiles("generator_tuple_yield_hole_only_param_and_receiver", """\
+class M:
+    def find(self, part, prefs):
+        if part == 'stop':
+            return
+        yield (prefs.index(part), part)
+        yield from self.find(part + 'x', prefs)
+    def get(self, prefs=('a', 'ax')):
+        best = None
+        bp = len(prefs)
+        for prio, part in self.find('a', prefs):
+            if prio < bp:
+                bp = prio
+                best = part
+        return best
+
+def main():
+    m = M()
+    print(m.get())
+main()
+""")
+
+    # The control that keeps the tuple-element admission narrow: a bare
+    # tuple element whose call sites PROVE disagreeing kinds (an int here,
+    # a str there) is still refused — the word slot would misread one arm.
+    test_generator_refused("generator_tuple_element_proven_disagreement_refused", """\
+def gen(x):
+    yield (0, x)
+
+def main():
+    for i, v in gen(1):
+        print(v)
+    for i, v in gen('s'):
+        print(v)
+main()
+""", "do not all pass the same statically-known type")
+
+    # The receiver half on its own: the conflicted param is only ever the
+    # receiver of the yielded call, so the slot takes the call result's
+    # kind and the generator compiles. (The yielded INDEX value itself is
+    # a separate emission defect — `.index()` inside a generator body
+    # reads 7 for 1, pre-existing and admission-independent; this pin's
+    # stdout never shows it. Measured 2026-12-13, named in the closure
+    # umbrella doc.)
+    test_generator_matches_cpython("generator_tuple_yield_receiver_param_only", """\
+def gen(lst, x):
+    yield (lst.index(x), x)
+
+def main():
+    out = []
+    for prio, v in gen(['a', 'b'], 'b'):
+        out.append(v)
+    print(out)
+main()
+""", """\
+def gen(lst, x):
+    yield (lst.index(x), x)
+
+def main():
+    out = []
+    for prio, v in gen(['a', 'b'], 'b'):
+        out.append(v)
+    print(out)
+main()
+""")
+
     # A parameter's ELEMENTS reach the yield through a for-loop target, not the
     # parameter itself. The two call sites disagree (a str list and an int
     # list). This was once a silent miscompile (the str printed as its heap
