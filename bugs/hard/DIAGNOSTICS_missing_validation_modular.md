@@ -780,3 +780,36 @@ changed anywhere else.
 via SubscriptExpr */` -- the call and its arguments are dropped silently
 (the interpreter shim in `myinterpreter.py` already implements the
 subset `%d/%i/%u/%s/%c` + `%%`).
+
+## Status (2026-12-12, continuation): compiled `_printf` subset landed
+
+* `emit_calls._lower_printf_call` lowers `std.io.io._printf[fmt](*args)`
+  directly to libc `printf` for the interpreter shim's subset (`%%`,
+  `%d`, `%i`, `%u`, `%s`, `%c` with `-`/`0` flags and width; integer
+  conversions rewritten to `ll` form to match the widened arguments).
+  The arm sits before the generic arms (the elaborated body is a
+  variadic pack forwarded to an external fprintf, not instantiable
+  here) and declines BEFORE lowering anything for every other shape --
+  locally bound `_printf`, non-literal format, unsupported conversion
+  (precision, `%f`, `%p`, ...), argument/ctype mismatch, keyword or
+  spread arguments -- keeping the previous indirect-call stub byte for
+  byte. Regressions in `test_interp_call_kwargs_and_printf.py`:
+  compiled build+run reproduces `third: 0\nn=7 s=ok\npct=% w=00042
+  c=A u=3\ndone\n` exactly; an unsupported `%f` call declines (build
+  succeeds, nothing misprinted).
+* Verification: cold `compile_stdlib.py` again **610 passed, 0 failed**,
+  peak 4.2 GB (stdlib's own internal `_printf["%s"](...)` uses now take
+  the arm where their argument type fits, and compile clean).
+
+**Still open in this file (why the doc stays):**
+
+* `_printf` subset boundary: conversions outside the subset above
+  (floats, precision, `%p`, `MojoStr *` for `%s`, `file=` by name)
+  still decline to the silent indirect-call stub on the compiled path,
+  where the interpreter writes `str(value)` through. Same silent-drop
+  class, narrower scope.
+* Builtin-iteration synthesis fires only for DECLARED conformances: a
+  struct that never declares `Iterator`/`Iterable` still accepts a
+  builtin-bound call (the checker's historical conservative accept for
+  unresolved traits). Modular rejects it; closing that means deciding
+  declared-vs-structural conformance for builtin traits checker-wide.

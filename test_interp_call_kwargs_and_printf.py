@@ -8,9 +8,13 @@
 
 2. `std.io.io._printf[fmt](*args)` is a C `printf` with a comptime format and no newline
    (modular `error_handling.mojo`: `_printf["third: "]()` then `print(0)` is `third: 0`).
-   It was an auto-stubbed no-op, so the text vanished.
+   It was an auto-stubbed no-op, so the text vanished. The compiled path lowers the
+   same subset (`%%`, `%d`, `%i`, `%u`, `%s`, `%c` with flags/width) directly to
+   libc `printf`; every other shape declines to the previous indirect-call stub
+   (`emit_calls._lower_printf_call`, pinned below for an unsupported conversion).
 
-Both run through `fire.py run` (the interpreter).
+The interpreter cases run through `fire.py run`; the compiled cases build with
+`fire.py build` and run the binary.
 
 Run budgets: `fire.py run` (the interpreter) is CPU-bounded by
 `RUN_INTERP_CPU_S`, measured at HEAD on 2026-12-11 at 0.16 s of CPU warm
@@ -20,6 +24,7 @@ Compile budgets stay wall-clock.
 """
 
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -104,6 +109,47 @@ class InterpreterCallAndPrintf(unittest.TestCase):
         rc, out = _run(src, '.mojo')
         self.assertEqual(rc, 0, out)
         self.assertEqual(out, 'third: 0\nn=7 s=ok\ndone\n')
+
+    def _build_and_run(self, src):
+        d = tempfile.mkdtemp(prefix='printf_compiled_')
+        p = os.path.join(d, 't.mojo')
+        with open(p, 'w') as f:
+            f.write(src)
+        out = os.path.join(d, 'out')
+        b = subprocess.run([sys.executable, FIRE, 'build', '-o', out, p],
+                           capture_output=True, text=True, timeout=1800)
+        self.assertEqual(b.returncode, 0, b.stdout + b.stderr)
+        r = subprocess.run([out], capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r.stdout
+
+    def test_printf_compiled_writes_its_format_with_no_newline(self):
+        # The compiled twin of the interpreter case above: `_printf[...]`
+        # used to lower to `(int64_t)0 /* indirect call via SubscriptExpr */`
+        # -- the call and its arguments vanished. Measured 2026-12-12.
+        src = (
+            'from std.io.io import _printf\n'
+            '\n'
+            'def main():\n'
+            '    _printf["third: "]()\n'
+            '    print(0)\n'
+            '    _printf["n=%d s=%s\\n"](7, "ok")\n'
+            '    _printf["pct=%% w=%05d c=%c u=%u\\n"](42, 65, 3)\n'
+            '    print("done")\n')
+        self.assertEqual(self._build_and_run(src),
+                         'third: 0\nn=7 s=ok\npct=% w=00042 c=A u=3\ndone\n')
+
+    def test_printf_compiled_unsupported_conversion_declines(self):
+        # `%f` is outside the supported subset: the call declines to the
+        # previous stub disposition (build still succeeds, nothing is
+        # misprinted) rather than emitting a wrong conversion.
+        src = (
+            'from std.io.io import _printf\n'
+            '\n'
+            'def main():\n'
+            '    _printf["x=%f\\n"](1.5)\n'
+            '    print("done")\n')
+        self.assertEqual(self._build_and_run(src), 'done\n')
 
     def test_other_names_in_std_io_io_still_resolve(self):
         # The shim is an auto-stub with ONE real name; importing anything else from the

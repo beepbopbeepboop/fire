@@ -3177,6 +3177,129 @@ def _lower_bitcast_call(gen, node):
     return _emit_bits_to_float(gen, target, at, av)
 
 
+def _printf_rewritten_format(fmt):
+    """(rewritten_format, [conversion, ...]) for the subset of C printf
+    conversions the compiled `_printf` lowering supports (`%%`, `%d`,
+    `%i`, `%u`, `%s`, `%c` with `-`/`0` flags and a width; an existing
+    length modifier is normalized away), or None for any other shape.
+    Integer conversions are rewritten to their `ll` form so the widened
+    `(long long)` arguments below match the format -- the interpreter's
+    `_c_printf_text` covers the same subset."""
+    _specs = []
+    _out = []
+    _i = 0
+    _n = len(fmt)
+    while _i < _n:
+        _ch = fmt[_i]
+        if _ch != '%':
+            _out.append(_ch)
+            _i = _i + 1
+            continue
+        _i = _i + 1
+        _flags = ''
+        while _i < _n and fmt[_i] in '-0':
+            _flags = _flags + fmt[_i]
+            _i = _i + 1
+        _width = ''
+        while _i < _n and '0' <= fmt[_i] and fmt[_i] <= '9':
+            _width = _width + fmt[_i]
+            _i = _i + 1
+        if _i < _n and fmt[_i] == '.':
+            return None
+        while _i < _n and fmt[_i] in 'lhz':
+            _i = _i + 1
+        if _i >= _n:
+            return None
+        _conv = fmt[_i]
+        _i = _i + 1
+        if _conv == '%':
+            _out.append('%%')
+        elif _conv == 'd' or _conv == 'i':
+            _out.append('%' + _flags + _width + 'll' + _conv)
+            _specs.append(_conv)
+        elif _conv == 'u':
+            _out.append('%' + _flags + _width + 'llu')
+            _specs.append(_conv)
+        elif _conv == 'c' or _conv == 's':
+            _out.append('%' + _flags + _width + _conv)
+            _specs.append(_conv)
+        else:
+            return None
+    return ''.join(_out), _specs
+
+
+def _lower_printf_call(gen, node):
+    """`std.io.io._printf[fmt](*args)`: a C `printf` with a comptime format
+    and no newline (the stdlib's `_printf_cpu` calls
+    `KGEN_CompilerRT_fprintf`). The elaborated generic body -- a variadic
+    pack forwarded to an external fprintf -- is not instantiable here, so
+    the call fell to the indirect-call catch-all and silently vanished,
+    arguments included (measured: `(int64_t)0 /* indirect call via
+    SubscriptExpr */`, modular `error_handling.mojo`). Lower the supported
+    subset directly to libc `printf` with the format rewritten to match
+    the widened arguments. Every other shape -- a locally bound
+    `_printf`, a non-literal format, a conversion outside the subset, an
+    argument whose estimated type does not fit its conversion, a keyword
+    (`file=`) or spread argument -- declines BEFORE anything is lowered,
+    and the call keeps its previous path byte for byte."""
+    if not (isinstance(node.func, gimple_ctypes.SubscriptExpr)
+            and isinstance(node.func.obj, gimple_ctypes.IdentExpr)
+            and _as_str(node.func.obj.name) == '_printf'):
+        return None
+    if node.kwargs:
+        return None
+    if '_printf' in (getattr(gen, 'var_types', None) or {}):
+        return None
+    if '_printf' in (getattr(gen, '_local_def_nodes', None) or {}):
+        return None
+    _idx = node.func.index
+    if not isinstance(_idx, gimple_ctypes.StringLiteral):
+        return None
+    _parsed = _printf_rewritten_format(_as_str(_idx.value))
+    if _parsed is None:
+        return None
+    _new_fmt = _parsed[0]
+    _specs = _parsed[1]
+    _args = node.args or []
+    if len(_args) != len(_specs):
+        return None
+    _int_ctypes = ('int64_t', 'int32_t', 'int16_t', 'int8_t', 'int',
+                   'uint64_t', 'uint32_t', 'uint16_t', 'uint8_t',
+                   'unsigned int', '_Bool', 'char')
+    for _ai in range(len(_args)):
+        _a = _args[_ai]
+        if isinstance(_a, gimple_ctypes.UnaryOp) and _as_str(_a.op) in ('*', '**'):
+            return None
+        _qt = _as_str(gen._quick_type(_a) or '')
+        if _specs[_ai] == 's':
+            if _qt != 'char *':
+                return None
+        elif _qt not in _int_ctypes:
+            return None
+    _fmt_node = gimple_ctypes.StringLiteral(value=_new_fmt,
+                                             line=node.line, col=node.col)
+    _fmt_ct, _fmt_val = gen.lower_expr(_fmt_node)
+    _arg_texts = []
+    for _ai in range(len(_args)):
+        _at, _av = gen.lower_expr(_args[_ai])
+        _conv = _specs[_ai]
+        if _conv == 'd' or _conv == 'i':
+            _arg_texts.append('(long long)' + _av)
+        elif _conv == 'u':
+            _arg_texts.append('(unsigned long long)' + _av)
+        elif _conv == 'c':
+            _arg_texts.append('(int)' + _av)
+        else:
+            _arg_texts.append(_av)
+    _t = gen._new_temp('int64_t')
+    _rhs = '(int64_t)printf(' + _fmt_val
+    for _txt in _arg_texts:
+        _rhs = _rhs + ', ' + _txt
+    _rhs = _rhs + ')'
+    build.assign(gen, f'{_t}', _rhs, '  /* _printf */')
+    return 'int64_t', _t
+
+
 def _emit_bits_to_float(gen, target, at, av):
     """Reinterpret the integer word `av` (C type `at`) as a `target` float or
     double: the one lowering behind `bitcast[...]` and `SIMD[...](from_bits=)`.
@@ -6408,6 +6531,13 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
                 _lc = _lower_siter_collect_list(gen, _av0)
                 if _lc:
                     return _lc
+    # `std.io.io._printf[fmt](*args)`: a C printf whose elaborated body is a
+    # variadic pack forwarded to an external fprintf. Lower the supported
+    # subset directly (see `_lower_printf_call`); every other shape declines
+    # here and keeps the paths below unchanged.
+    _pf = _lower_printf_call(gen, node)
+    if _pf:
+        return _pf
     # A `.mojoc` struct record carries no template, but a `Struct[Args](...)`
     # naming one still has a bracket bound to check — route it through the
     # same arm so `_ensure_generic_struct` can refuse a non-conforming type
