@@ -4378,6 +4378,27 @@ def _lc_non_ident_callee(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # runtime callable value) are value-lowered here. A
     # SubscriptExpr callee is handled further down, after the generic
     # bracket-argument case it shares a node type with.
+    # `Dec()(x)` — a callable struct instance constructed inline and
+    # immediately called through its `__call__` (the desugared `@Dec()`
+    # decorator application `foo = Dec()(foo__undecorated)` at module
+    # level): the same rewrite the local-instance spelling takes in
+    # `_lower_call` (`obj(args)` -> `obj.__call__(args)`), with the
+    # constructor call as the receiver. Without it the value-lowered
+    # receiver is a struct pointer matching neither dispatch below and
+    # the whole application stubbed to a literal 0 word. The
+    # `_struct_method_names` arm covers an INHERITED `__call__` (post-merge
+    # table), which `_callable_structs` — computed pre-merge from own
+    # methods only — cannot see (`class Dec(AsyncContextDecorator)`).
+    if (isinstance(node.func, gimple_ctypes.CallExpr)
+            and isinstance(node.func.func, gimple_ctypes.IdentExpr)
+            and (_as_str(node.func.func.name) in getattr(gen, '_callable_structs', set())
+                 or '__call__' in getattr(gen, '_struct_method_names', {}).get(
+                     _as_str(node.func.func.name), ()))):
+        _cm_chain = gimple_ctypes.MemberExpr(obj=node.func, member='__call__',
+                         line=getattr(node, 'line', 0))
+        return gen._lower_method_call(gimple_ctypes.CallExpr(
+            func=_cm_chain, args=node.args,
+            kwargs=getattr(node, 'kwargs', []), line=getattr(node, 'line', 0)))
     if isinstance(node.func, (gimple_ctypes.CallExpr, gimple_ctypes.LambdaExpr)):
         _callee_t, _callee_v = gen.lower_expr(node.func)
         if gimple_ctypes.TypeLattice.is_bound_method(_callee_t):

@@ -21,6 +21,14 @@ when the subclass's MRO resolves the method to that same declaring body
 methods): an override in the subclass shadows the base factory and gets
 no inherited key.
 
+Part11 (same file): calls through MODULE-GLOBAL callable words inside a
+compiled coroutine body (`g(41)`, `await g(41)`, `gg = g; await gg(...)`,
+`async with managed(21)`, a module-level `@Dec()`-decorated async fn
+awaited directly) dispatch through `mojo_dyn_call` like word locals,
+admitted only when every top-level binding of the global is proven
+closure-returning (`_build_global_callable_names`); a proven-int global
+stays refused.
+
 Built with the same harness as test_regress_codegen_async_with_aenter_boxed.py.
 """
 import os
@@ -208,6 +216,212 @@ async def main_co():
 def main():
     asyncio.run(main_co())
 ''', '42\n')
+
+
+def test_global_sync_factory_call_in_async_body():
+    # Part11: `g(41)` where `g` is a module-global bound from a
+    # closure-returning factory — a dynamic-word call like a callable
+    # parameter, not an unresolved callee.
+    _run('module-global sync factory called in coroutine body', '''import asyncio
+
+def make():
+    def inner(a):
+        return a + 1
+    return inner
+
+g = make()
+
+async def main_co():
+    v = g(41)
+    print(v)
+
+def main():
+    asyncio.run(main_co())
+''', '42\n')
+
+
+def test_global_async_factory_await_in_async_body():
+    _run('module-global async factory awaited in coroutine body', '''import asyncio
+
+def make():
+    async def inner(a):
+        return a + 1
+    return inner
+
+g = make()
+
+async def main_co():
+    v = await g(41)
+    print(v)
+
+def main():
+    asyncio.run(main_co())
+''', '42\n')
+
+
+def test_global_callable_rebound_to_local():
+    _run('module-global async factory rebound to a local', '''import asyncio
+
+def make():
+    async def inner(a):
+        return a + 1
+    return inner
+
+g = make()
+
+async def main_co():
+    gg = g
+    v = await gg(41)
+    print(v)
+
+def main():
+    asyncio.run(main_co())
+''', '42\n')
+
+
+def test_global_cm_helper_async_with():
+    _run('module-global cm helper as async-with manager', '''import asyncio
+
+class Ctx:
+    async def __aenter__(self):
+        print("enter")
+        return self
+    async def __aexit__(self, exc_type, exc, tb):
+        print("exit")
+        return False
+
+def make_cm():
+    def helper(n):
+        return Ctx()
+    return helper
+
+managed = make_cm()
+
+async def main_co():
+    async with managed(21):
+        print("body")
+
+def main():
+    asyncio.run(main_co())
+''', 'enter\nbody\nexit\n')
+
+
+def test_module_level_decorated_async_fn_awaited():
+    _run('module-level decorated async fn awaited in coroutine body', '''import asyncio
+
+class Ctx:
+    async def __aenter__(self):
+        print("enter")
+        return self
+    async def __aexit__(self, exc_type, exc, tb):
+        print("exit")
+        return False
+
+class Dec:
+    def _recreate_cm(self):
+        return Ctx()
+    def __call__(self, func):
+        async def inner(*args, **kwds):
+            async with self._recreate_cm():
+                return await func(*args, **kwds)
+        return inner
+
+@Dec()
+async def foo(a, b):
+    print("foo", a, b)
+    return a + b
+
+async def main_co():
+    v = await foo(20, 22)
+    print("value", v)
+
+def main():
+    asyncio.run(main_co())
+''', 'enter\nfoo 20 22\nexit\nvalue 42\n')
+
+
+def test_unproven_global_int_not_callable():
+    # Guard: a module-global bound to a plain int stays a refusal (a
+    # dynamic call through it would be a wild call, not a TypeError).
+    import gimple_codegen
+    src = '''import asyncio
+
+g = 41
+
+async def main_co():
+    v = g(1)
+    print(v)
+
+def main():
+    asyncio.run(main_co())
+'''
+    try:
+        gimple_codegen.compile_to_gimple_with_cpp(src, filename='int_global.mojo')
+        check('unproven int global call still refused', False,
+              'compiled without refusal')
+    except Exception as e:
+        check('unproven int global call still refused',
+              'unresolved callee' in str(e), f'{str(e)[:200]}')
+
+
+def test_real_contextlib_single_module_usage_compiles():
+    # Compile-only (the part5 convention): the whole of CPython's
+    # Lib/contextlib.py in one TU plus the usage shapes this part admits
+    # (`@asynccontextmanager` helper called as a manager by bare global
+    # name, subclass-decorated async fn awaited directly) must compile
+    # with no refusal. Runtime build of the whole file still hits
+    # pre-existing g++ defects in unrelated units (AsyncExitStack
+    # nested-sync `_fix_exception_context`, exc typing — measured on
+    # the pre-part10 tree too), so this asserts the compile verdict
+    # only; the minimal shapes above carry the runtime proof.
+    import gimple_codegen
+    src_path = os.environ.get(
+        'CONTEXTLIB_SRC', '/Users/mrs/net/Python-3.14.6/Lib/contextlib.py')
+    if not os.path.exists(src_path):
+        check('real Lib/contextlib.py usage compiles single-module', False,
+              f'source not found: {src_path} (set CONTEXTLIB_SRC)')
+        return
+    with open(src_path) as f:
+        src = f.read()
+    src += '''
+
+@asynccontextmanager
+async def managed(n):
+    print("enter", n)
+    try:
+        yield n * 2
+    finally:
+        print("exit", n)
+
+class Dec(AsyncContextDecorator):
+    async def __aenter__(self):
+        print("dec enter")
+        return self
+    async def __aexit__(self, exc_type, exc, tb):
+        print("dec exit")
+        return False
+
+@Dec()
+async def foo(a, b):
+    print("foo", a, b)
+    return a + b
+
+async def main_co():
+    async with managed(21) as v:
+        print("value", v)
+    r = await foo(20, 22)
+    print("result", r)
+'''
+    try:
+        _c, cpp = gimple_codegen.compile_to_gimple_with_cpp(
+            src, do_imports=False, filename='contextlib_usage.py')
+    except Exception as e:
+        import re
+        check('real Lib/contextlib.py usage compiles single-module', False,
+              re.sub(r'\s+', ' ', str(e))[:300])
+        return
+    check('real Lib/contextlib.py usage compiles single-module',
+          bool(cpp) and 'co_await' in cpp and 'requires compiled async' not in cpp)
 
 
 def run_all():

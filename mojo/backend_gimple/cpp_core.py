@@ -2898,6 +2898,22 @@ def _cpp_reads_unknown_kind_object(gen, value) -> bool:
     return False
 
 
+def _cpp_global_callable_word(gen, name) -> bool:
+    """Is bare `name` a proven module-global callable WORD in this unit:
+    not a local/parameter of the current body, recorded by
+    `_build_global_callable_names` (every top-level binding provably
+    closure-returning), and readable through the module-globals mirror
+    (the `_cpp_expr` IdentExpr global arm's own predicate). Such a name
+    dispatches through `mojo_dyn_call` exactly like a callable-valued
+    parameter (`g = make(); await g(x)` — contextlib inner part11)."""
+    if gen._cpp_declared is None or name in gen._cpp_declared:
+        return False
+    if name not in getattr(gen, '_cpp_global_callable_names', ()):
+        return False
+    return (name in getattr(gen, '_global_var_types', ())
+            or name in getattr(gen, '_cpp_early_global_names', ()))
+
+
 def _cpp_callee_is_dynamic_word(gen, func) -> bool:
     """`func` names a VALUE this unit holds as a bare word, so a call through it
     is a dynamic call: the one admission test for `_cpp_dyn_call_expr`.
@@ -2934,6 +2950,8 @@ def _cpp_callee_is_dynamic_word(gen, func) -> bool:
     if gen._cpp_declared is None:
         return False
     name = func.name
+    if _cpp_global_callable_word(gen, name):
+        return True
     decl = gen._cpp_declared.get(name)
     if gimple_ctypes.TypeLattice.is_word(decl):
         return (name in getattr(gen, '_cpp_object_word_locals', ())
@@ -3078,8 +3096,15 @@ def _cpp_dyn_call_expr(gen, e):
         _cpp_note_str_literal(gen, _kn)
         parts.append(f'mojo_dict_set_int(_k, (char *)"{_kn}", '
                      f"(int64_t)(intptr_t)({_kv_txt})); ")
-    _cpp_fname = gen._cpp_kw_param_renames.get(_fname, _fname)
-    return _cpp_dyn_word_lambda(gen, f"(int64_t)(intptr_t)({_cpp_fname})", parts)
+    if _cpp_global_callable_word(gen, _fname):
+        # A module-global callable word has no bare-name C++ spelling in
+        # this TU — read it through the module-globals mirror field the
+        # ordinary `_cpp_expr` IdentExpr global arm emits (which also
+        # registers the mirror ref for the preamble).
+        _callee_txt = gen._cpp_expr(e.func)
+    else:
+        _callee_txt = gen._cpp_kw_param_renames.get(_fname, _fname)
+    return _cpp_dyn_word_lambda(gen, f"(int64_t)(intptr_t)({_callee_txt})", parts)
 
 
 def _cpp_resolve_generator_call_api(gen, func):
@@ -11366,6 +11391,15 @@ def _cps_assign_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
             # call through a callable word (`_cpp_dyn_call_expr`'s gate).
             ctype = 'int64_t'
             gen._cpp_word_locals.add(name)
+        elif (isinstance(s.value, gimple_ctypes.IdentExpr)
+                and s.value.name not in declared
+                and _cpp_global_callable_word(gen, s.value.name)):
+            # `gg = g`: a proven module-global callable word rebound to a
+            # local (contextlib inner part11) — same word treatment, so
+            # `await gg(...)` / `gg(...)` dispatch through mojo_dyn_call
+            # like a callable parameter instead of refusing.
+            ctype = 'int64_t'
+            gen._cpp_word_locals.add(name)
         elif gen._cpp_is_callable_value_expr(s.value):
             # An admitted-shape `lambda` / bound-method-as-value RHS
             # (see `_cpp_is_callable_value_expr`'s docstring) — give
@@ -12802,8 +12836,16 @@ def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
                 return api
         return None
     if struct_name:
-        aenter_api = _find_async([f"{struct_name}___aenter__", f"{struct_name}__aenter__", "__aenter__"])
-        aexit_api = _find_async([f"{struct_name}___aexit__", f"{struct_name}__aexit__", "__aexit__"])
+        # Registration keys are `<Struct>.<method>` (exprtypes.
+        # async_method_key); the mangled spellings are kept for TUs that
+        # alias a bare entry. Without the dot form a statically-typed
+        # manager in a multi-class module (Lib/contextlib.py's several
+        # __aenter__ definers — no bare entry survives) missed every
+        # candidate and refused despite its own unit being registered.
+        aenter_api = _find_async([gimple_exprtypes.async_method_key(struct_name, '__aenter__'),
+                                  f"{struct_name}___aenter__", f"{struct_name}__aenter__", "__aenter__"])
+        aexit_api = _find_async([gimple_exprtypes.async_method_key(struct_name, '__aexit__'),
+                                 f"{struct_name}___aexit__", f"{struct_name}__aexit__", "__aexit__"])
     else:
         aenter_api = _find_async(["__aenter__"])
         aexit_api = _find_async(["__aexit__"])
@@ -12839,8 +12881,16 @@ def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
     if len(_enter_vcts) == 1:
         aenter_vct = _enter_vcts.pop()
     elif alias_name:
-        raise gimple_exprtypes._UnsupportedAsyncShape(
-            "`async with ... as`: the manager's __aenter__ overrides return different value types")
+        # Disagreeing overrides (Lib/contextlib.py: `__aenter__` returns
+        # `self` on some classes, a yielded value on others): the alias
+        # is a WORD and each dispatch arm casts its own unit's result to
+        # it — pointer/int results reinterpret losslessly. A `double`
+        # result would truncate through the word, so that mix (and only
+        # that mix) keeps the honest refusal.
+        if any(gimple_ctypes.TypeLattice.is_double(_v) for _v in _enter_vcts):
+            raise gimple_exprtypes._UnsupportedAsyncShape(
+                "`async with ... as`: the manager's __aenter__ overrides return different value types")
+        aenter_vct = 'int64_t'
     else:
         aenter_vct = 'int64_t'
     if aenter_table is not None or aexit_table is not None:

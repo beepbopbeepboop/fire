@@ -21716,6 +21716,26 @@ def gen_module_impl(self, stmts: list):
                          for _s in _own_struct_stmts
                          if isinstance(_s, StructDef)}
     _merge_struct_inheritance(all_struct_defs, _own_struct_names)
+    # Cross-module half of the global-callable proof (contextlib inner
+    # part11): `_prepare_analysis_funcs` ran pre-merge over THIS module's
+    # stmts only, so a decorator factory inherited from an imported base
+    # (`class Dec(AsyncContextDecorator)` + `@Dec()`) had no
+    # `(Dec, '__call__')` key. Post-merge every struct's method list is
+    # the grafted view, so rebuild the closure-returning method table
+    # from `_struct_def_nodes` and union the proven globals computed
+    # against it (the pre-merge set is kept: it also covers shapes whose
+    # methods this table keys under a subclass name only).
+    import mojo.backend_gimple.emit_infra as _ginf_pm
+    _pm_methods = {}
+    for _pm_sname in self._struct_def_nodes:
+        _pm_sd = self._struct_def_nodes[_pm_sname]
+        for _pm_m in _pm_sd.methods:
+            if _ginf_pm._fn_def_returns_closure(_pm_m):
+                _pm_methods[(_as_str(_pm_sname), _as_str(_pm_m.name))] = _pm_m
+    if _pm_methods:
+        self._cpp_global_callable_names = (
+            getattr(self, '_cpp_global_callable_names', set())
+            | _ginf_pm._build_global_callable_names(stmts, _pm_methods))
     # @dataclass value equality/hash: synthesized here, AFTER the merge, so
     # every dataclass's `fields` is the merged base-first layout (a base in
     # another module is only visible at this point). See
