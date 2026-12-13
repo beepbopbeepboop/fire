@@ -201,7 +201,8 @@ def _compile_optional_unit(unit, src, plain, gcc):
 
 def compile_program(input_file, src, output=None, run=True,
                     opt_flag=None, debug_flag=None, program_args=None,
-                    auto_gpu=True, gpu_target="metal", sanitize=None):
+                    auto_gpu=True, gpu_target="metal", sanitize=None,
+                    gcc_extra_flags=None):
     """Compile (and optionally run) a Mojo program through the module-cache system.
     Returns the program's exit code when run / 0 on a successful build.
 
@@ -219,10 +220,16 @@ def compile_program(input_file, src, output=None, run=True,
     and link flags and in every CAS key, so an ASan build and a plain build of
     the same source never share an artifact."""
     gcc = find_gcc()
-    flags = (opt_flag or '-O0', debug_flag or '-g3')
+    # Whitelisted extra gcc flags (-march=native, -flto, -fno-math-errno, ...):
+    # they join `flags`, so they reach every compile below AND every CAS key
+    # derived from _plain/objflags -- a -march=native build can never serve a
+    # plain object's cache entry. The -flto subset also goes to the final
+    # link (`link_flags` is keyed by _prog_key too).
+    _extra = tuple(gcc_extra_flags or ())
+    flags = (opt_flag or '-O0', debug_flag or '-g3') + _extra
     objflags = ('-fgimple', '-fPIC', f'-I{RUNTIME}') + flags
     asan_cc = ''
-    link_flags = ()
+    link_flags = tuple(f for f in _extra if f.startswith('-flto'))
     if sanitize:
         if sanitize != 'address':
             raise ValueError(f"unsupported sanitizer: {sanitize!r}")
@@ -239,7 +246,16 @@ def compile_program(input_file, src, output=None, run=True,
         # the frame-pointer requirement so the report has a usable stack.
         objflags = ('-fPIC', f'-I{RUNTIME}') + flags + (
             '-fsanitize=address', '-fno-omit-frame-pointer')
-        link_flags = ('-fsanitize=address',)
+        link_flags = link_flags + ('-fsanitize=address',)
+        if _extra:
+            # The ASan path mixes clang-built client objects with gcc-built
+            # runtime units; a whitelisted flag meant for one compiler (above
+            # all -flto, whose objects are compiler-private) must not silently
+            # reach the other. Refuse the combination by name.
+            print("error: extra gcc flags (%s) are not supported together "
+                  "with --sanitize address" % ' '.join(_extra),
+                  file=sys.stderr)
+            return None
 
     # `import` resolves dylibs and elaboration produces instantiation objects,
     # both recorded as a side effect of compiling. `cpp_code`/`needs_cxx`:

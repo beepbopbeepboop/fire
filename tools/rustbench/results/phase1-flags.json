@@ -1,0 +1,185 @@
+{
+ "env": {
+  "date": "2026-12-12T18:48:55-0800",
+  "git_commit": "61c82f071",
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25) (Homebrew)",
+  "gcc": "gcc-mp-15 (MacPorts gcc15 15.3.0_0+stdlib_flag) 15.3.0",
+  "python": "3.15.2",
+  "machine": "arm64",
+  "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+  "loadavg_at_start": [
+   12.60400390625,
+   17.8076171875,
+   18.3232421875
+  ],
+  "rust_profiles": {
+   "debug": [
+    "-C",
+    "opt-level=0",
+    "-C",
+    "debug-assertions=on",
+    "-C",
+    "overflow-checks=on"
+   ],
+   "R2": [
+    "-C",
+    "opt-level=2",
+    "-C",
+    "codegen-units=1"
+   ],
+   "R3": [
+    "-C",
+    "opt-level=3",
+    "-C",
+    "codegen-units=1",
+    "-C",
+    "overflow-checks=off"
+   ],
+   "best": [
+    "-C",
+    "opt-level=3",
+    "-C",
+    "codegen-units=1",
+    "-C",
+    "lto=fat",
+    "-C",
+    "panic=abort",
+    "-C",
+    "target-cpu=native",
+    "-C",
+    "overflow-checks=off"
+   ]
+  },
+  "fire_profiles": {
+   "debug": "-O0",
+   "G2": "-O2",
+   "G3": "-O3",
+   "Gs": "-Os",
+   "G3n": "-O3 -march=native -fno-math-errno",
+   "G3l": "-O3 -march=native -fno-math-errno -flto"
+  },
+  "ghz_calibration_est": 3.869268,
+  "ghz_assumption": "LCG dependent mul-add chain, assumed 4 cycles/iter; cycles_est only"
+ },
+ "headline": "R3:G3",
+ "rows": [
+  {
+   "id": "arith/f64_sqrt_sum",
+   "size": 1024,
+   "equiv": "EXACT",
+   "op": "f64 sqrt + sequential sum",
+   "checksums": {
+    "rust-R3": 64190139341,
+    "fire-G3": 64190139341,
+    "fire-G3n": 64190139341,
+    "fire-G3l": 64190139341
+   },
+   "build_s": {
+    "rust-R3": 0.0,
+    "fire-G3": 0.0,
+    "fire-G3n": 0.72,
+    "fire-G3l": 1.15
+   },
+   "errors": {},
+   "correct_headline": true,
+   "fire_timing": {
+    "method": "runner-process",
+    "reps": 262144,
+    "baseline_s": 0.017700333148241043
+   },
+   "stats": {
+    "rust-R3": {
+     "ns_per_op_median": 0.6084482421875,
+     "spread_pct_p90_p10": 0.6312324352260116,
+     "procs": [
+      0.6170015625,
+      0.60490087890625,
+      0.6087416015625,
+      0.6084482421875,
+      0.60654677734375
+     ],
+     "cycles_est_per_op": 2.354249313152344
+    },
+    "fire-G3": {
+     "ns_per_op_median": 0.7119835354965631,
+     "spread_pct_p90_p10": 1.343668936234889,
+     "procs": [
+      0.7118623104179767,
+      0.7193771515978664,
+      0.7188157204879309,
+      0.7092490188903566,
+      0.7119835354965631
+     ]
+    }
+   },
+   "rust_allocs_per_rep": {
+    "R3": [
+     2.5431315104166665e-06,
+     0.00037977430555555556
+    ]
+   },
+   "ratio_fire_over_rust": 1.1701628604215073,
+   "verdict": "LOSE",
+   "cycles_est_delta_per_op": 0.40060579727137186
+  },
+  {
+   "id": "data/index_sum",
+   "size": 1024,
+   "equiv": "EXACT",
+   "op": "indexed sum over Vec/list (bounds-checked both sides)",
+   "checksums": {
+    "rust-R3": 5389381507738536741,
+    "fire-G3": 5389381507738536741,
+    "fire-G3n": 5389381507738536741,
+    "fire-G3l": 5389381507738536741
+   },
+   "build_s": {
+    "rust-R3": 0.0,
+    "fire-G3": 0.0,
+    "fire-G3n": 0.71,
+    "fire-G3l": 1.0
+   },
+   "errors": {},
+   "correct_headline": true,
+   "fire_timing": {
+    "method": "runner-process",
+    "reps": 524288,
+    "baseline_s": 0.01760004204697907
+   },
+   "stats": {
+    "rust-R3": {
+     "ns_per_op_median": 0.0702484375,
+     "spread_pct_p90_p10": 1.0164816833114634,
+     "procs": [
+      0.070812109375,
+      0.07023056640625,
+      0.0702484375,
+      0.07092783203125,
+      0.070098046875
+     ],
+     "cycles_est_per_op": 0.27181003126875
+    },
+    "fire-G3": {
+     "ns_per_op_median": 0.5156771129902205,
+     "spread_pct_p90_p10": 3.0041617398980964,
+     "procs": [
+      0.5189341027202199,
+      0.5032531917234517,
+      0.5156771129902205,
+      0.518744966253315,
+      0.5091547483106196
+     ]
+    }
+   },
+   "rust_allocs_per_rep": {
+    "R3": [
+     3.178914388020833e-07,
+     4.7471788194444445e-05
+    ]
+   },
+   "ratio_fire_over_rust": 7.340762746363155,
+   "verdict": "LOSE-BIG",
+   "cycles_est_delta_per_op": 1.7234829203566944
+  }
+ ]
+}
