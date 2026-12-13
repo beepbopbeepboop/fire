@@ -9,8 +9,8 @@ Python module is still fine (the runtime provides it via importlib); a module
 that is neither on the search path nor importable as Python is a genuine
 missing module and must fail compilation.
 
-Umbrella: bugs/hard/DIAGNOSTICS_missing_validation_modular.md (category A,
-imports).
+Umbrella: the diagnostics missing-validation work (fixed 2026-12-13;
+category A, imports).
 """
 
 import os

@@ -1523,10 +1523,204 @@ def _trait_method_requirements(trait_def, struct_name, methods_by_name,
                 return
 
 
+# -- Builtin iteration traits, synthesized -----------------------------------
+# `Iterable` / `IterableOwned` / `Iterator` are builtin traits: a module
+# that names them in a bound or a base list almost never defines them, so
+# `_extract_trait_def` finds nothing and the conformance check accepted
+# every binding -- including one whose conditional conformance is provably
+# false (`S[NotMovable]` for `I: Iterator`, moco_4400; modular reports it
+# as `'S[T]' does not implement all requirements for 'Iterable'`). For
+# these three traits ONLY, the checker synthesizes the definition from the
+# builtin source below and runs the ordinary method-requirement machinery
+# against it, and it evaluates a struct's DECLARED conditional conformance
+# to them with declared-bases semantics: `conforms_to(T, Movable)` is true
+# only when the concrete type's declared bases (closed over the builtin
+# hierarchy) name `Movable`. The shared comptime folder auto-derives
+# `Movable`/`Copyable` for any struct in its bases map -- load-bearing for
+# comptime folding elsewhere (`LinkedList[CopyCountedStruct]`, 2026-11-12)
+# -- so that rule is NOT changed here; it is bypassed only inside this
+# builtin-iteration synthesis, where modular's answer is the declared one.
+# An undecidable condition accepts, and an unresolvable struct (not
+# defined in the source at hand) keeps the historical conservative
+# accept; synthesis can only turn a PROVABLY false declared condition,
+# or a missing/mismatched required method on a resolvable struct, into
+# the diagnostic -- never invent one for an unknown shape. Extending
+# the requirement machinery to undeclared conformances was measured,
+# not assumed (full battery identical, cold stdlib 610/0, 2026-12-13).
+_BUILTIN_ITERATION_TRAITS = ('Iterable', 'IterableOwned', 'Iterator')
+
+_BUILTIN_ITERATION_TRAIT_SRC = '''
+trait Iterable:
+    comptime IteratorType[iterable_mut: Bool, iterable_origin: Origin[mut=iterable_mut]]: Iterator
+    def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
+        ...
+
+trait IterableOwned:
+    comptime IteratorOwnedType: Iterator
+    def __iter__(var self) -> Self.IteratorOwnedType:
+        ...
+
+trait Iterator(Deinitable, Movable):
+    comptime Element: Movable
+    def __next__(mut self) raises StopIteration -> Self.Element:
+        ...
+'''
+
+_BUILTIN_SYNTH_TRAITS: dict = {}
+
+# Builtin trait hierarchy edges (stdlib `std/traits`, `std/builtin/value`):
+# the parent an explicitly declared trait carries with it.
+_BUILTIN_TRAIT_PARENTS = {
+    'Copyable': ('Movable',),
+    'ImplicitlyCopyable': ('Copyable',),
+    'Iterator': ('Deinitable', 'Movable'),
+    'TrivialRegisterPassable': ('Deinitable', 'ImplicitlyCopyable',
+                                'Movable', 'RegisterPassable'),
+}
+
+
+def _synthesized_builtin_trait(name: str):
+    """The parsed builtin `TraitDef` for `name`, synthesized once from
+    `_BUILTIN_ITERATION_TRAIT_SRC`, or None when `name` is not one."""
+    if name in _BUILTIN_SYNTH_TRAITS:
+        return _BUILTIN_SYNTH_TRAITS[name]
+    try:
+        _stmts = Parser(py_tokenize(_BUILTIN_ITERATION_TRAIT_SRC)).parse_module()
+    except Exception:
+        return None
+    for _s in _stmts:
+        if isinstance(_s, TraitDef):
+            _BUILTIN_SYNTH_TRAITS[_as_str(_s.name)] = _s
+    if name in _BUILTIN_SYNTH_TRAITS:
+        return _BUILTIN_SYNTH_TRAITS[name]
+    return None
+
+
+def _declared_conforms(struct_name, trait_name, bases_map):
+    """`conforms_to` under DECLARED-bases semantics: True/False when the
+    declaration map decides it, None when it cannot (an unknown struct
+    name -- its declarations live in a module this map never read).
+    Unlike `mojo.middle.comptime.conforms_to`, no trait is auto-derived
+    for a declared struct: `Movable`/`Copyable` count only when declared
+    or reached through the builtin hierarchy above. Compiler-synthesized
+    scalar conformances keep the folder's answer, exactly as there."""
+    if not isinstance(struct_name, str) or not isinstance(trait_name, str):
+        return None
+    def _base_of(t):
+        return t.strip().split('.')[-1].split('[', 1)[0].strip()
+    _x = _base_of(struct_name)
+    _y = _base_of(trait_name)
+    if _y == 'AnyType':
+        return True
+    if _x == _y:
+        return True
+    if _x in (_comptime.TRIVIAL_REGISTER_PASSABLE_TYPES or ()):
+        return conforms_to(_x, _y, bases_map)
+    if not bases_map or _x not in bases_map:
+        return None
+    _seen = set()
+    _queue = [_x]
+    while _queue:
+        _cur = _queue.pop()
+        if _cur in _seen:
+            continue
+        _seen.add(_cur)
+        for _b in (bases_map.get(_cur) or ()):
+            _bn = _base_of(_b if isinstance(_b, str) else '')
+            if _bn and _bn not in _seen:
+                _queue.append(_bn)
+        for _b in (_BUILTIN_TRAIT_PARENTS.get(_cur) or ()):
+            if _b not in _seen:
+                _queue.append(_b)
+    return _y in _seen
+
+
+def _declared_condition_verdict(module_src, cond_text, bindings):
+    """True/False for a base-list condition (`conforms_to(T, Movable)`)
+    under declared semantics with `bindings` substituted, None when the
+    condition is not a plain conjunction of `conforms_to` terms or a term
+    is undecidable. Only a provably-false verdict may fail a conformance."""
+    _text = _substitute_constraint_text(cond_text or '', bindings).strip()
+    if not _text:
+        return True
+    _bases = _where_conformance_bases(module_src)
+    _verdicts = []
+    for _part in _text.split(' and '):
+        _m = re.fullmatch(
+            r'\(?\s*conforms_to\(\s*([A-Za-z_][\w.]*)\s*,\s*([A-Za-z_][\w.]*)\s*\)\s*\)?',
+            _part.strip())
+        if _m is None:
+            return None
+        _verdicts.append(_declared_conforms(_m.group(1), _m.group(2), _bases))
+    if any(_v is False for _v in _verdicts):
+        return False
+    if _verdicts and all(_v is True for _v in _verdicts):
+        return True
+    return None
+
+
+def _generic_struct_spelling(sd) -> str:
+    """The generic spelling of a struct definition (`S[T]`), the name form
+    the existing 'default' requirement failure reports."""
+    _nm = _as_str(getattr(sd, 'name', ''))
+    _params = _sd_bracket_param_names(sd)
+    if _params:
+        return '%s[%s]' % (_nm, ', '.join(_params))
+    return _nm
+
+
+def _builtin_iteration_condition_failure(module_src, type_name, trait_base):
+    """The failure list for a provably-false DECLARED conditional
+    conformance of `type_name`'s struct to a builtin iteration trait, or
+    None when no declared condition decides against it. An `Iterator`
+    bound checks the struct's `Iterable` conformance first: modular's
+    diagnostic for the false condition names `Iterable` (the
+    `IteratorType` member's trait), and `S` declares both conditions on
+    the same predicate, so the first false one in that order is the
+    reported requirement."""
+    _sd, _info = _find_struct_def(module_src, type_name)
+    if _sd is None:
+        return None
+    _conds = _struct_conformance_conditions(module_src, _as_str(_sd.name))
+    if not _conds:
+        return None
+    _bindings = _struct_targ_bindings(
+        module_src, _sd, _info.get('targs_list') or [])
+    _order = ['Iterable', 'Iterator'] if trait_base == 'Iterator' else [trait_base]
+    for _tr in _order:
+        if _tr not in _conds:
+            continue
+        _cond = _conds[_tr]
+        if _cond is None:
+            continue
+        if _declared_condition_verdict(module_src, _cond, _bindings) is False:
+            return ["'%s' does not implement all requirements for '%s'"
+                    % (_generic_struct_spelling(_sd), _tr)]
+    return None
+
+
 def check_conformance(module_src: str, type_name: str, trait_name: str) -> tuple:
     """Does concrete `type_name` satisfy `trait_name`? Returns (ok, missing)."""
     trait_base, trait_args = _split_base_type_args(trait_name)
     trait_def = _extract_trait_def(module_src, trait_base)
+    if trait_def is None and trait_base in _BUILTIN_ITERATION_TRAITS:
+        # Builtin iteration trait this module does not define: a declared
+        # conditional conformance whose condition is provably false under
+        # declared semantics fails here, with modular's diagnostic;
+        # otherwise the synthesized definition runs the ordinary
+        # requirement machinery below -- for an UNDECLARED conformance
+        # too (missing `__next__`/`__iter__` is a real failure, as
+        # modular answers). Measured safe rather than assumed:
+        # extending synthesis past declared conformances kept the full
+        # conformance battery identical and cold compile_stdlib at
+        # 610/0 (2026-12-13). Only an unresolvable struct (`sd is None`
+        # below -- defined in a module this source cannot read) keeps
+        # the historical conservative accept.
+        _bfail = _builtin_iteration_condition_failure(
+            module_src, type_name, trait_base)
+        if _bfail is not None:
+            return False, _bfail
+        trait_def = _synthesized_builtin_trait(trait_base)
     if trait_def is None:
         return True, []
     sd, info = _find_struct_def(module_src, type_name)
@@ -4114,8 +4308,41 @@ def complete_explicit_type_args(template_src: str, explicit_args, arg_ctypes,
     return out
 
 
+# Single-slot memo for one module's constructor parameter annotations, the
+# same shape as `extract_struct_source`'s `_ESS_MEMO`: constructor
+# inference asks for the same struct's `__init__` annotations repeatedly
+# (once per construction shape in a compile), and re-parsing the whole
+# module per ask measured as the stdlib-syntax memory/time regression of
+# the proven-local inference that feeds this function (2026-12-12). One
+# slot retains one module's annotations, never a growing corpus.
+_CTOR_ANN_SRC: list = ['']
+_CTOR_ANN_CACHE: dict = {}
+
+
+def _struct_ctor_anns(module_src: str, struct_name: str) -> list:
+    """`[[ann, ...], ...]` -- the parameter annotation list of each
+    `__init__` of `struct_name` in `module_src` (self and variadic
+    parameters excluded, as the inference has always read them)."""
+    if _as_str(_CTOR_ANN_SRC[0]) != module_src:
+        _CTOR_ANN_CACHE.clear()
+        _CTOR_ANN_SRC[0] = module_src
+    if struct_name in _CTOR_ANN_CACHE:
+        return _CTOR_ANN_CACHE[struct_name]
+    _out = []
+    for s in Parser(py_tokenize(module_src)).parse_module():
+        if not (isinstance(s, StructDef) and s.name == struct_name):
+            continue
+        for m in (getattr(s, 'methods', []) or []):
+            if m.name == '__init__' or m.name.startswith('__init__'):
+                _out.append([ann for pn, ann in m.params
+                             if pn != 'self' and not pn.startswith('*')])
+        break
+    _CTOR_ANN_CACHE[struct_name] = _out
+    return _out
+
+
 def infer_struct_type_args(module_src: str, struct_name: str, arg_ctypes,
-                           fill_defaults: bool = False):
+                           fill_defaults: bool = False, arg_mojo_types=None):
     """Type args for a `Struct(...)` CONSTRUCTOR call from that call's argument
     C types, or None if they cannot all be bound.
 
@@ -4149,13 +4376,6 @@ def infer_struct_type_args(module_src: str, struct_name: str, arg_ctypes,
     params = type_param_names(tmpl) if tmpl else []
     if not params:
         return None
-    ctors = []
-    for s in Parser(py_tokenize(module_src)).parse_module():
-        if not (isinstance(s, StructDef) and s.name == struct_name):
-            continue
-        ctors = [m for m in getattr(s, 'methods', [])
-                 if m.name == '__init__' or m.name.startswith('__init__')]
-        break
     resolved = []
     # PART 6 (2026-10-23, family D piece 2): `fill_defaults` fills the
     # still-unbound bracket parameters from their OWN provable defaults
@@ -4171,14 +4391,25 @@ def infer_struct_type_args(module_src: str, struct_name: str, arg_ctypes,
     # materialization exists to take over, and widening it here would
     # double-define what the seed already owns).
     _d2_defaults = (type_param_defaults(tmpl) if fill_defaults else {})
-    for ctor in ctors:
-        anns = [ann for pn, ann in ctor.params
-                if pn != 'self' and not pn.startswith('*')]
+    for anns in _struct_ctor_anns(module_src, struct_name):
         if len(anns) != len(arg_ctypes):
             continue
         binding = {}
-        for ann, ct in zip(anns, arg_ctypes):
-            for k, v in _unify_param_ann(ann, params, ct).items():
+        for _ai in range(len(anns)):
+            ann = anns[_ai]
+            ct = arg_ctypes[_ai]
+            # A caller-proven Mojo type for this argument (`_unify_param_ann`'s
+            # `arg_mojo`): a constructor argument that is itself a struct
+            # construction (`S(NotMovable(1))`) has C type `NotMovable *`,
+            # which `c_to_mojo` cannot name, so without the proof the
+            # parameter annotation `Self.T` binds nothing and the whole
+            # inference declines -- the local's `S[NotMovable]` type is then
+            # unprovable downstream (DIAGNOSTICS_missing_validation_modular,
+            # moco_4400). None entries keep the C-type-only reading.
+            _amojo = None
+            if arg_mojo_types and _ai < len(arg_mojo_types):
+                _amojo = arg_mojo_types[_ai]
+            for k, v in _unify_param_ann(ann, params, ct, _amojo).items():
                 binding.setdefault(k, v)
         # A fill_defaults-mode constructor earns a VOTE only when it bound at
         # least one parameter FROM THE CALL itself. CopyCounter's copy ctor
@@ -4767,7 +4998,26 @@ class Elaborator:
             # argument's C type is a placeholder, decline: the caller falls
             # through to its nominal stub exactly as when no instantiation
             # could be inferred.
-            if any(not inferred_ctype_is_specific(ct) for ct in arg_ctypes):
+            #
+            # The exception to that decline is an argument whose MOJO type
+            # the caller proved from syntax (`arg_mojo_types`): the binding
+            # then came from a proof, not from an erased C spelling, so a
+            # violation is a fact about the source. `S *` is not specific
+            # (a bare struct pointer names no Mojo type to `c_to_mojo`), but
+            # a local proven `S[NotMovable]` binds `I` exactly, and declining
+            # here accepted `needs_iterator(s)` silently (moco_4400). An
+            # argument with neither proof still declines, as above.
+            _unproven = False
+            for _ci in range(len(arg_ctypes)):
+                if inferred_ctype_is_specific(arg_ctypes[_ci]):
+                    continue
+                _camo = None
+                if arg_mojo_types and _ci < len(arg_mojo_types):
+                    _camo = arg_mojo_types[_ci]
+                if not _camo:
+                    _unproven = True
+                    break
+            if _unproven:
                 return None
             raise
 

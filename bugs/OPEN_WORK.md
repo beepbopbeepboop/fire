@@ -87,7 +87,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 | `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3.md` | `a20bq2-formal-x86-endtoend-m`, `a20bq2-formal-x86-endtoend-m [opencode-a20]` | FORMAL x86 endtoend memory ceiling: enter wide_expr in PROOF_MEMORY_MB if the current peak fits, else record the gap |
 | `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part1.md` | `a20bp-formal-x86-endtoend-me`, `a20bp-formal-x86-endtoend-me [opencode-a20]` | FORMAL x86 endtoend memory ceiling: enter wide_expr in PROOF_MEMORY_MB if its fresh peak fits (fit branch) |
 | `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part2.md` | `a20bq-formal-x86-endtoend-me`, `a20bq-formal-x86-endtoend-me [opencode-a20]` | FORMAL x86 endtoend memory ceiling: record the wide_expr gap and file the next reduction if its fresh peak does not fit (gap branch) |
-| `bugs/mid/FORMAL_x86_endtoend_list_literal_index_heartbeat_timeout.md` | `a20au-formal-x86-endtoend-li [opencode-a20]` | FORMAL x86 endtoend list_literal_index: the `terminates` walk exhausts `maxHeartbeats` at step 89 |
+| `bugs/mid/FORMAL_x86_endtoend_list_literal_index_heartbeat_timeout.md` | `a20au-formal-x86-endtoend-li`, `a20au-formal-x86-endtoend-li [opencode-a20]` | FORMAL x86 endtoend list_literal_index: the `terminates` walk exhausts `maxHeartbeats` at step 89 |
 | `bugs/mid/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1-part1-part1.md` | `a20ap-formal-x86-endtoend-me`, `a20ap-formal-x86-endtoend-me [opencode-a20]` | FORMAL x86 endtoend memory ceiling: run the wide_expr peak measurement on the split text and commit its record |
 
 ### `formal/x86_64_endtoend_test` — 6 documents, 6 claimed

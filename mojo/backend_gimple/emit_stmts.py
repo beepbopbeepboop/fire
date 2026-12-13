@@ -7183,6 +7183,17 @@ def _gen_stmt_ExprStmt(gen, node):
                 and _carry and not _stmt_shadowed:
             gen._lower_call(node.value)
             return
+        # The single-unit half of that routing: the instance object cannot
+        # be carried here (see `_carry` above), so the call keeps its stub
+        # lowering -- but a PROVEN bound violation is a diagnostic, not an
+        # emission, and checking it costs nothing when the call is valid.
+        # `_check_bare_generic_call_bounds` lowers nothing and declines
+        # every unprovable shape silently (moco_4400: `needs_iterator(s)`
+        # with `s: S[NotMovable]`).
+        if (_stmt_gen_name in gen._imported_generics
+                or _stmt_gen_name in (getattr(gen, '_sibling_generic_paths', None) or {})) \
+                and not _stmt_shadowed:
+            gen._check_bare_generic_call_bounds(node.value)
         # A bare, value-discarding call to an offloaded DEVICE function.
         # This handler has its own fast path for statement-position calls and
         # never reaches _lower_call, so without this the launch hook only
