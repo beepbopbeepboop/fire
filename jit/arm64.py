@@ -93,12 +93,15 @@ class ARM64JIT:
 
     def __init__(self, opt_flag: str = _DEFAULT_OPT_FLAG,
                  debug_flag: str | None = _DEFAULT_DEBUG_FLAG,
-                 auto_gpu: bool = True):
+                 auto_gpu: bool = True, gcc_extra_flags=None):
         self.temp_dir = None
         self.loaded_libs = []
         # Codegen flags forwarded to gcc and mixed into the cache key.
         self.opt_flag = opt_flag or _DEFAULT_OPT_FLAG
         self.debug_flag = debug_flag
+        # Whitelisted extra gcc flags (-march=native, -flto, ...); like -O/-g
+        # they change the produced binary, so they belong in the cache key.
+        self.gcc_extra_flags = list(gcc_extra_flags or [])
         # `--no-gpu`. Kept on the instance because it belongs in the BINARY
         # CACHE KEY below, which is computed from instance state.
         self.auto_gpu = auto_gpu
@@ -107,11 +110,11 @@ class ARM64JIT:
         os.makedirs(self.cache_dir, exist_ok=True)
 
     def _codegen_flags(self) -> list[str]:
-        """Optimization/debug flags passed to every gcc invocation."""
+        """Optimization/debug/extra flags passed to every gcc invocation."""
         flags = [self.opt_flag]
         if self.debug_flag:
             flags.append(self.debug_flag)
-        return flags
+        return flags + list(self.gcc_extra_flags)
 
     def _get_cache_filename(self, source_code: str, filename: str = "") -> tuple[str, str]:
         """Get cache filename and hash for source code.
@@ -128,6 +131,7 @@ class ARM64JIT:
             f"filename={filename}",          # feeds module-name derivation + #line
             f"opt={self.opt_flag}",
             f"debug={self.debug_flag or ''}",
+            f"gccflags={' '.join(self.gcc_extra_flags)}",
             f"coro={os.environ.get('MOJO_CORO', 'stackswitch')}",
             # auto_gpu changes the produced BINARY, so it belongs in the key
             # exactly as -O* does. Without it a --no-gpu run executes the
@@ -252,7 +256,7 @@ int main() {{
                 if not build_executable(
                         filename, mojo_src, output=exe_file,
                         opt_flag=self.opt_flag, debug_flag=self.debug_flag or '-g0',
-                        quiet=True,
+                        quiet=True, gcc_extra_flags=self.gcc_extra_flags,
                         auto_gpu=self.auto_gpu):
                     print('JIT compilation failed: executable build failed', file=sys.stderr)
                     return False

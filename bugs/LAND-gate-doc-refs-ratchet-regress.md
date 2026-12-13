@@ -1,9 +1,9 @@
-# Land: should finished branch fix-rescue-gate-stdlib-syntax land?
+# Land: should finished branch bug-gate-doc-refs-ratchet-regress land?
 
-**Branch:** `work/fix-rescue-gate-stdlib-syntax` (task `fix-rescue-gate-stdlib-syntax`; its tip is also saved as `refs/archive/work/fix-rescue-gate-stdlib-syntax`, so dropping it loses nothing).
-**Age:** last commit 2026-11-15, first unlanded commit 2026-11-15; 1 commit(s) ahead of master, 6371 behind it; task started 2026-12-12 16:34:59
-**Original work:** You are RESCUING work a dead attempt left behind: branch work/bug-gate-stdlib-syntax carries 1 commit(s) master does not (its worktree was /Users/mrs/net/chatgpt/claude/work-7176). Its origin doc is n
-**Original claims:** bug:gate-stdlib-syntax
+**Branch:** `work/bug-gate-doc-refs-ratchet-regress` (task `bug-gate-doc-refs-ratchet-regress`; its tip is also saved as `refs/archive/work/bug-gate-doc-refs-ratchet-regress`, so dropping it loses nothing).
+**Age:** last commit 2026-12-12, first unlanded commit 2026-12-12; 1 commit(s) ahead of master, 10 behind it; task started 2026-12-12 17:24:21
+**Original work:** Fix the bug in bugs/gate-doc-refs-ratchet-regress.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or report). Q
+**Original claims:** bug:gate-doc-refs-ratchet-regress, gate:doc-refs-ratchet-regress
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,5 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-12 16:35:49: worker says nothing, not DONE, and no bug doc is left to continue it on (last commit 2026-11-15, first unlanded commit 2026-11-15; 1 commit(s) ahead of master, 6371 behind it; task started 2026-12-12 16:34:59)
-  Branch: work/fix-rescue-gate-stdlib-syntax
+- 2026-12-12 18:20:28: conflicts with master (last commit 2026-12-12, first unlanded commit 2026-12-12; 1 commit(s) ahead of master, 10 behind it; task started 2026-12-12 17:24:21)
+  Branch: work/bug-gate-doc-refs-ratchet-regress
+  Conflicting files: test_doc_refs_ratchet_regress.py

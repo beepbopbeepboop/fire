@@ -1549,6 +1549,49 @@ def main():
     print(r[0])
 ''',
      '-3\n5\n27\n3\n', [], []),
+    ("int_bit_count_plain", '''\
+def pop(a: UInt64) -> UInt64:
+    return a.bit_count()
+
+def main():
+    x = 255
+    print(x.bit_count())
+    print((-5).bit_count())
+    var n: Int8 = -128
+    print(n.bit_count())
+    var m: Int8 = -5
+    print(m.bit_count())
+    print(pop(UInt64(-1)))
+''',
+     '8\n2\n1\n2\n64\n', ['__builtin_popcountll'], []),
+    ("int_bit_count_struct_shadow", '''\
+class Counter:
+    def __init__(self, v):
+        self.v = v
+    def bit_count(self):
+        return 999
+
+def main():
+    print(Counter(5).bit_count())
+''',
+     '999\n', ['Counter_bit_count'], []),
+    ("int_bit_count_list_elem", '''\
+def total(xs: List[UInt64]) -> UInt64:
+    var acc: UInt64 = 0
+    var i: UInt64 = 0
+    while i < len(xs):
+        var v: UInt64 = xs[i]
+        acc = acc + v.bit_count()
+        i = i + 1
+    return acc
+
+def main():
+    var xs: List[UInt64] = []
+    xs.append(UInt64(255))
+    xs.append(UInt64(-1))
+    print(total(xs))
+''',
+     '72\n', ['__builtin_popcountll'], []),
 ]
 
 

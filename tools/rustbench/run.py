@@ -13,6 +13,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import statistics
 import subprocess
 import sys
@@ -33,8 +34,13 @@ RUST_PROFILES = {
     "best": ["-C", "opt-level=3", "-C", "codegen-units=1", "-C", "lto=fat",
              "-C", "panic=abort", "-C", "target-cpu=native", "-C", "overflow-checks=off"],
 }
-# fire.py forwards only -O/-g today (Phase 0 finding): no -flto/-march yet.
-FIRE_PROFILES = {"debug": "-O0", "G2": "-O2", "G3": "-O3", "Gs": "-Os"}
+# fire.py forwards -O/-g plus the whitelisted -march/-mcpu/-mtune/-flto/
+# -fmath-errno set (flag-forwarding fix); profiles are argv strings, split
+# with shlex at the call site. G3n/G3l are the exploratory flag legs --
+# the headline stays R3:G3 (release-vs-release, no native/LTO on either side).
+FIRE_PROFILES = {"debug": "-O0", "G2": "-O2", "G3": "-O3", "Gs": "-Os",
+                 "G3n": "-O3 -march=native -fno-math-errno",
+                 "G3l": "-O3 -march=native -fno-math-errno -flto"}
 
 
 def hash8(*paths):
@@ -133,8 +139,8 @@ def build_fire(manifest, profile):
         out.write(open(manifest["_fire"]).read())
         out.write("\n")
         out.write(open(os.path.join(HARNESS, "bench_fire_main.py")).read())
-    argv = [PY, os.path.join(REPO, "fire.py"), "build", FIRE_PROFILES[profile],
-            "-o", binp, src]
+    argv = ([PY, os.path.join(REPO, "fire.py"), "build"]
+            + shlex.split(FIRE_PROFILES[profile]) + ["-o", binp, src])
     r, dt = run_cmd(argv)
     if r.returncode != 0 or not os.path.exists(binp):
         return None, dt, ((r.stderr or "") + (r.stdout or ""))[-2000:]
