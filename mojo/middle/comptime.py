@@ -184,22 +184,34 @@ def fold_arith(op: str, left: int, right: int):
 
     `//` is here because the RUNTIME already lowers it on every compiled path
     (arm64 UDIV/SDIV through `_emit_div_shift_pow`, x86-64 IDIV through
-    `_emit_div_mod`, and both spell it as integer division — the same
-    instruction sequence `/` gets), and because the reference interpreter
-    folds it (`myinterpreter.py`'s binary-op table: `elif op == '//': return
-    left // right`). Its absence here was a three-way divergence for one
-    source: `comptime c = 7 // 2` printed `3` under `python3 fire.py run`,
-    ran at RUNTIME as `3` when the same `//` sat outside the `comptime`, and
-    was REFUSED by every compiled backend as "does not fold to a compile-time
-    constant". A folder that declines an operator the same build emits for it
-    is not being conservative, it is answering a different question from the
-    one it is asked.
+    `_emit_div_mod`, and both spell it as integer division), and because the
+    reference interpreter folds it (`myinterpreter.py`'s binary-op table:
+    `elif op == '//': return left // right`). Its absence here was a
+    three-way divergence for one source: `comptime c = 7 // 2` printed `3`
+    under `python3 fire.py run`, ran at RUNTIME as `3` when the same `//` sat
+    outside the `comptime`, and was REFUSED by every compiled backend as
+    "does not fold to a compile-time constant". A folder that declines an
+    operator the same build emits for it is not being conservative, it is
+    answering a different question from the one it is asked.
 
-    The DIVISION-BY-ZERO guard is the other half of the same repair and was
-    already missing for `/`: `left // right` with a literal-zero divisor raised
-    out of here, out of `eval_const`, and out of the backend — measured, and it
-    is a CRASH rather than a refusal, which is the worst of the three answers
-    because a crash has no message to act on:
+    `/` is deliberately NOT here, and it is the one member of that family
+    this folder must decline. On two integers `/` is TRUE division, whose
+    answer is a Float64 (`7 / 2` is 3.5, in Python and in Mojo: the gimple
+    backend lowers it through `mojo_div_double`, and
+    `test_codegen_int_div_zero.py::test_int_true_division_is_float` pins
+    that), so it belongs to `fold_arith_float`, whose contract is a float —
+    `eval_const` routes it there. Answering `left // right` here (as this
+    function did until 2026-12-13) folded `10 / 4 * 2` to the integer `4`
+    while the same expression over locals printed `5.0`, and the int-literal
+    fold path emitted that `4` as `4LL`
+    (`tools/pydiff_corpus/flow/23_mixed_int_float.py`, the red
+    `pydiff-ratchet` gate).
+
+    The DIVISION-BY-ZERO guard is the other half of the same repair and `/`
+    carries it in `fold_arith_float`: `left // right` with a literal-zero
+    divisor raised out of here, out of `eval_const`, and out of the backend —
+    measured, and it is a CRASH rather than a refusal, which is the worst of
+    the three answers because a crash has no message to act on:
 
         $ python3 fire.py build --formal --no-prove -o t t.mojo   # comptime c = 1 / 0
         build: division by zero
@@ -214,7 +226,7 @@ def fold_arith(op: str, left: int, right: int):
     if op == '+':   return left + right
     if op == '-':   return left - right
     if op == '*':   return left * right
-    if op in ('/', '//'):
+    if op == '//':
         if right == 0:
             return None
         return left // right
@@ -235,11 +247,13 @@ def fold_arith_float(op: str, left: float, right: float):
     `eval_const_int` can never answer a float expression, so without this
     fold the whole condition was declined and `eval_const_bool_state` read
     the decline as CONST_FALSE: a module-level `if 1.5 * 2:` — and even
-    `if not -0.0:` — deleted its then-arm before emission. The operators are
-    `eval_const_int`'s own arithmetic set plus `/` (true division on floats),
-    and the result is checked to be a real number (`(-2.0) ** 0.5` is a
-    `complex`, not a condition) and a raising fold answers None, like every
-    other unanswerable shape here.
+    `if not -0.0:` — deleted its then-arm before emission. `/` is here and
+    not in `fold_arith` because on two integers it is true division, a float
+    (`10 / 4` is 2.5), and `eval_const` routes an int/int `/` to this body;
+    `/` and `%` keep the zero-divisor guard (`None`, so the build refuses and
+    the program's own run is what raises). The result is checked to be a real
+    number (`(-2.0) ** 0.5` is a `complex`, not a condition) and a raising
+    fold answers None, like every other unanswerable shape here.
     """
     try:
         l = float(left)
@@ -1857,7 +1871,18 @@ def eval_const(node, bindings: dict, platform: str = None, conforms_to_pred=None
         # errors simply move down a few lines instead of going away.
         if (isinstance(l, (int, bool)) and not isinstance(l, str)
                 and isinstance(r, (int, bool)) and not isinstance(r, str)):
-            folded = fold_arith(op, l, r)
+            # `/` on two integers is TRUE division — a Float64, not an int
+            # quotient — so the int folder declines it (see `fold_arith`'s
+            # `/` paragraph) and the answer has to come from the float
+            # folder. Routing it here rather than widening `fold_arith`'s
+            # answer keeps each folder's return one type, and keeps what
+            # the int-literal fold path may consume an INT: `10 / 4 * 2` is
+            # 5.0, and it is the runtime lowering (`mojo_div_double`) that
+            # produces it, not the `*`-fold's `4LL`.
+            if op == '/':
+                folded = fold_arith_float(op, l, r)
+            else:
+                folded = fold_arith(op, l, r)
             if folded is not None:
                 return folded
         # A float operand makes the expression float-valued, and no integer

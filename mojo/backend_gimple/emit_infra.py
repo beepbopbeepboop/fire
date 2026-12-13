@@ -13551,34 +13551,7 @@ def _peek_is_user_method(gen, call) -> bool:
     return False
 
 
-def _splice_known_arity_spreads(args: list) -> list:
-    """Expand `*<list or tuple literal>` arguments of a print call into their
-    elements, so `print(*[1, 2, 3])` is `print(1, 2, 3)`.
-
-    CPython unpacks the starred container into separate positional arguments,
-    and `print` then joins them with `sep` and ends the line once. Left as one
-    argument, the literal was packed into a single MojoList and printed by its
-    repr (`[1, 2, 3]`), which is not what the reference prints (`1 2 3`).
-
-    Only a literal operand has a known arity here, so only a `ListExpr` or
-    `TupleExpr` spread is spliced; a spread of a name or call keeps its
-    single-argument shape, as before. Nested spreads inside the literal are
-    spliced by the same recursion. Every element is still lowered once, and
-    `_gen_print` lowers all its arguments before the first write, so the order
-    of side effects matches CPython's."""
-    out: list = []
-    for _a in args:
-        if (isinstance(_a, gimple_ctypes.UnaryOp)
-                and ggc._ggc_as_str(_a.op) == '*'
-                and isinstance(_a.operand, (gimple_ctypes.ListExpr, gimple_ctypes.TupleExpr))):
-            out.extend(_splice_known_arity_spreads(_a.operand.elements))
-        else:
-            out.append(_a)
-    return out
-
-
 def _gen_print(gen, args: list, kwargs: list = None):
-    args = _splice_known_arity_spreads(args)
     # print(..., file=sys.stderr): kwargs used to be silently dropped
     # entirely (the file= expression was never even inspected), so every
     # print(..., file=sys.stderr) — the standard error-reporting idiom
