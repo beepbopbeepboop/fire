@@ -1293,14 +1293,14 @@ def test_gate_doc_refs_02ba526c_gains_are_retargeted():
         'the peak-record doc no longer names the landed `{S}_win_frame` ' \
         'lemmas it waits on'
     sib2 = bridge + '-part2-part2-part3-part2'
-    assert os.path.exists(os.path.join(HERE, 'bugs', 'mid', sib2 + '.md')), \
-        f'bugs/mid/{sib2}.md is not where the sibling part 2 lives'
+    assert os.path.exists(os.path.join(HERE, 'bugs', 'hard', sib2 + '.md')), \
+        f'bugs/hard/{sib2}.md is not where the sibling part 2 lives'
     assert 'bugs/' + sib2 + '.md' not in text, \
         'the peak-record doc cites the sibling part 2 at the bugs/ root ' \
         'again, where it no longer lives'
-    assert 'bugs/mid/' + sib2 + '.md' in text, \
+    assert 'bugs/hard/' + sib2 + '.md' in text, \
         'the peak-record doc lost its pointer to the sibling part 2 in ' \
-        'bugs/mid/'
+        'bugs/hard/'
     # The bracketed-method-field-set registration pin's two gate-doc
     # citations: the doc left with the job's re-enable (cd0d35ba3), so the
     # pin text names that commit instead of the path.
