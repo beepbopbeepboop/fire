@@ -7628,6 +7628,7 @@ def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
         ]
         if (self._supported_async or self._supported_async_gen
                 or self._supported_async_closures or self._nested_async_api):
+            self._needs_async_runtime_box[0] = True
             cpp_parts.append('#include <fire_async_runtime.h>')
             cpp_parts.append('#include <unistd.h>')
             cpp_parts.append('#include <dlfcn.h>')

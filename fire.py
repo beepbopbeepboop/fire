@@ -1412,10 +1412,13 @@ def build_executable(input_file: str, src: str, output: str = None,
         # or a false-positive textual match) — same single-.o build below.
         cpp_code = ''
         sibling_cpp_objs = []
+        _async_rt_needed: list = []
         if gimple_codegen.module_may_have_supported_generator(src, filename=input_file):
             c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(
                 src, do_imports=True, filename=input_file,
-                link_objects_out=sibling_cpp_objs, auto_gpu=auto_gpu, gpu_target=gpu_target)
+                link_objects_out=sibling_cpp_objs,
+                async_runtime_out=_async_rt_needed,
+                auto_gpu=auto_gpu, gpu_target=gpu_target)
         else:
             c_code = gimple_codegen.compile_to_gimple_cached(
                 src, do_imports=True, filename=input_file, auto_gpu=auto_gpu, gpu_target=gpu_target)

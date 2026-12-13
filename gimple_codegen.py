@@ -3578,6 +3578,20 @@ class GimpleGen:
         # level) `_link_needs_cxx = True` write keeps working exactly as
         # before even though it doesn't ALSO reach through this list.
         self._link_needs_cxx_box: list = [False]
+        # Shared-by-reference mirror of "some companion .cpp on the link
+        # line (this module's own, an imported sibling's, or one found at
+        # any deeper nesting) includes <fire_async_runtime.h> and thus
+        # references runtime/fire_async_runtime.cpp's symbols
+        # (mojo_dyn_async_lookup/register/unregister,
+        # mojo_async_schedule_ready, ... )". Same shared-list idiom and
+        # same reason as `_link_needs_cxx_box` above: a sibling-only
+        # async generator's companion is compiled several temp_gen
+        # frames down, and a plain bool set there never reaches the
+        # root. `compile_to_gimple_with_cpp` ORs this box into its
+        # `async_runtime_out` answer; fire.py's build_executable links
+        # fire_async_runtime.o iff that answer (or its own textual
+        # header check) says a companion needs it.
+        self._needs_async_runtime_box: list = [False]
         # Modules imported (for a plain, non-generic struct) in link mode that
         # couldn't be resolved via imports.py's MOJO_PATH-based dylib resolver
         # or module_loader's std/test-only loader — e.g. an ordinary sibling
@@ -7644,6 +7658,7 @@ def _relocate_module_instance_defs(code: str) -> str:
 # Attributes of the returned generator that are compile RESULTS, not working state: the
 # end-of-compile cleanup in `_run_pipeline` must leave them alone.
 _PIPELINE_RESULT_ATTRS = frozenset({'_link_dylibs', '_link_objects', '_link_needs_cxx_box',
+                                    '_needs_async_runtime_box',
                                     '_dropped_companion_cpp'})
 
 
@@ -8763,6 +8778,7 @@ def _refuse_dropped_companion(code: str, gen) -> None:
 def compile_to_gimple_with_cpp(mojo_src: str, do_imports: bool = False,
                                 filename: str = "",
                                 link_objects_out: list = None,
+                                async_runtime_out: list = None,
                                 auto_gpu: bool = True, gpu_target: str = 'metal') -> tuple[str, str]:
     """Like compile_to_gimple, but ALSO returns the companion .cpp text
     (Milestone B's C++20-coroutine translation of this module's supported
@@ -8787,12 +8803,42 @@ def compile_to_gimple_with_cpp(mojo_src: str, do_imports: bool = False,
     whose OWN generated_cpp is empty but whose imported siblings define
     generators still gets those definitions onto the link line. Every path
     is a C++-compiled object, so a consumer must treat their presence like
-    a non-empty companion .cpp for final-link-driver selection."""
+    a non-empty companion .cpp for final-link-driver selection.
+
+    `async_runtime_out`: optional list the caller owns; when given, it is
+    extended with ONE bool answering "must runtime/fire_async_runtime.cpp
+    be on the link line?" -- True iff any companion unit from this whole
+    compile (root or imported sibling) includes
+    <fire_async_runtime.h> and thus references that TU's symbols
+    (mojo_dyn_async_*, mojo_async_schedule_ready). Keyed on the gens'
+    shared `_needs_async_runtime_box` plus the outputs' own text, so a
+    sibling-only async generator (root generated_cpp == '') is still
+    answered True -- the shape fire.py's build_executable used to miss,
+    linking without the async runtime and failing on exactly those
+    undefined symbols."""
     c_code, gen = _run_pipeline(mojo_src, do_imports=do_imports, filename=filename,
                                 auto_gpu=auto_gpu, gpu_target=gpu_target)
     if link_objects_out is not None:
         link_objects_out.extend(dict.fromkeys(gen._link_objects))
-    return _c_client_sanitize_c_text(c_code), gen.generated_cpp
+    _c_text = _c_client_sanitize_c_text(c_code)
+    if async_runtime_out is not None:
+        # True iff ANY companion unit this compile puts on the link line
+        # (this module's own generated_cpp, an imported sibling's
+        # CAS-compiled companion, or a companion recorded for the
+        # dropped-companion guard) includes <fire_async_runtime.h> --
+        # i.e. references runtime/fire_async_runtime.cpp's symbols.
+        # The gens' shared `_needs_async_runtime_box` is the primary
+        # evidence (set where each companion's prelude is emitted or
+        # compiled); the textual checks cover the root's own outputs
+        # and any companion recorded without passing those sites.
+        _needs_async_rt = bool(
+            getattr(gen, '_needs_async_runtime_box', [False])[0]
+            or 'fire_async_runtime.h' in _c_text
+            or 'fire_async_runtime.h' in gen.generated_cpp
+            or any('fire_async_runtime.h' in _t
+                   for _t in (getattr(gen, '_dropped_companion_cpp', None) or ())))
+        async_runtime_out.append(_needs_async_rt)
+    return _c_text, gen.generated_cpp
 
 
 def module_may_have_supported_generator(mojo_src: str, filename: str = "") -> bool:

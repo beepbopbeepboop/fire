@@ -1666,6 +1666,8 @@ def _compile_link_inline_cpp_unit(gen, cpp_code: str):
     deliberately identical to driver.py's version so the two draw from
     (and populate) the exact same CAS entries for byte-identical cpp
     text."""
+    if 'fire_async_runtime.h' in cpp_code:
+        gen._needs_async_runtime_box[0] = True
     try:
         import cas
         import subprocess

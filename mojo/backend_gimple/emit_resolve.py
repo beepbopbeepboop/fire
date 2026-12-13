@@ -1497,6 +1497,7 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 temp_gen._link_objects = gen._link_objects
                 temp_gen._link_dylibs = gen._link_dylibs
                 temp_gen._link_needs_cxx_box = gen._link_needs_cxx_box
+                temp_gen._needs_async_runtime_box = gen._needs_async_runtime_box
                 # Companion .cpp texts this closure built for IMPORTED
                 # modules: shared by reference so a companion discovered at
                 # any nesting depth reaches the ROOT entry point's
