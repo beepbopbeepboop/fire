@@ -4247,12 +4247,18 @@ def _proven_arg_mojo_type(gen, arg, ctype):
     return _constructed_struct_type(gen, arg, ctype)
 
 
-def _list_ctor_fill_type(call):
-    """The element type of a `List(length=n, fill=<literal>)` constructor
-    call, read from the fill literal its own lowering copies (`_literal_
-    mojo_type` says `0` is an `Int`, so the list is a `List[Int]`), or None
-    when the call is not that shape or the fill is not a literal the syntax
-    can type. Both keywords must be present: that is the `length/fill` arm
+def _list_ctor_fill_type(gen, call):
+    """The element type of a `List(length=n, fill=...)` constructor call,
+    read from the fill its own lowering copies, or None when the call is
+    not that shape or the fill is not a value the syntax can type. Two
+    fill spellings are provable:
+    * a plain numeric literal (`_literal_mojo_type` says `0` is an `Int`,
+      so the list is a `List[Int]`);
+    * a bracketed `Scalar[X](...)` construction, whose type its own
+      bracket names (`Scalar[DType.int8](3)` fills a
+      `List[Scalar[DType.int8]]`) — rendered by the one type-expression
+      renderer, so a nested argument keeps its balanced spelling.
+    Both keywords must be present: that is the `length/fill` arm
     `emit_calls`' own List lowering takes, and the other keyword spellings
     build elements no literal names."""
     if not (isinstance(call, gimple_ctypes.CallExpr)
@@ -4268,7 +4274,16 @@ def _list_ctor_fill_type(call):
             _fill = _kv
     if _length is None or _fill is None:
         return None
-    return _literal_mojo_type(_fill)
+    _lit = _literal_mojo_type(_fill)
+    if _lit is not None:
+        return _lit
+    if (isinstance(_fill, gimple_ctypes.CallExpr)
+            and isinstance(_fill.func, gimple_ctypes.SubscriptExpr)
+            and isinstance(_fill.func.obj, gimple_ctypes.IdentExpr)
+            and _fill.func.obj.name == 'Scalar'):
+        _ann = _type_expr_to_ann(gen, _fill.func)
+        return _ann if _ann else None
+    return None
 
 
 def _list_ctor_mojo_type(gen, call):
@@ -4283,7 +4298,7 @@ def _list_ctor_mojo_type(gen, call):
         return None
     f = call.func
     if isinstance(f, gimple_ctypes.IdentExpr) and f.name == 'List':
-        elem = _list_ctor_fill_type(call)
+        elem = _list_ctor_fill_type(gen, call)
         return 'List[%s]' % elem if elem else None
     if (isinstance(f, gimple_ctypes.SubscriptExpr)
             and isinstance(f.obj, gimple_ctypes.IdentExpr)
@@ -6202,7 +6217,7 @@ def _compr_enumerate_loop(gen, node, gen0, res: str, res_type: str, it_val: str,
             int_ptr = gen._cast('int64_t', temp_str)
             gen._copy(f"{val_c}", f"{int_ptr}")
     else:
-        raw64 = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [it_val, idx64])
+        raw64 = gen._rt_call('int64_t', 'mojo_list_get_int', [it_val, idx64])
         target_type = gen._type_of(val_var)
         if target_type and not gimple_ctypes.TypeLattice.is_word(target_type):
             gen._safe_coerce_emit('int64_t', target_type, raw64, val_c)
@@ -6230,7 +6245,7 @@ def _compr_enumerate_loop(gen, node, gen0, res: str, res_type: str, it_val: str,
                     gen._copy(f"{_vc}", f"{_bv}")
                     gen._actual_types[_vn] = 'char *'
             else:
-                _iv = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [_pair_ptr, f"{_vi}"])
+                _iv = gen._rt_call('int64_t', 'mojo_list_get_int', [_pair_ptr, f"{_vi}"])
                 if gimple_ctypes.TypeLattice.is_word(_vt):
                     gen._copy(f"{_vc}", _iv)
                 else:

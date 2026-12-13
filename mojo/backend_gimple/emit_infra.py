@@ -10724,7 +10724,7 @@ def _compr_list_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
         bb_cond = gen._new_bb(); bb_body = gen._new_bb()
         bb_post = gen._new_bb(); bb_after = gen._new_bb()
         gen._loop_head(idx64, len64, bb_cond, bb_body, bb_post, bb_after, False)
-        raw_elem = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [_iv, idx64])
+        raw_elem = gen._rt_call('int64_t', 'mojo_list_get_int', [_iv, idx64])
         sub_list = gen._coerce_to_type('int64_t', 'MojoList *', raw_elem)
 
         def _emit_slot_assign(ptr, vn, i, se, boxed_slots):
@@ -10740,7 +10740,7 @@ def _compr_list_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
             # — a stage2-vs-stage3 non-determinism source.
             _p = _as_str(ptr)
             if vn.startswith('(') and vn.endswith(')'):
-                raw_n = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [_p, f"{i}"])
+                raw_n = gen._rt_call('int64_t', 'mojo_list_get_int', [_p, f"{i}"])
                 nested_ptr = gen._coerce_to_type('int64_t', 'MojoList *', raw_n)
                 nested_names = _split_top_level_comma(vn[1:-1].strip())
                 for j, nn in enumerate(nested_names):
@@ -10774,7 +10774,7 @@ def _compr_list_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
                     gen._word_mark_boxed_container(cv)
                     build.assign(gen, f'{cv}', f'{raw}')
                 else:
-                    raw = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [_p, f"{i}"])
+                    raw = gen._rt_call('int64_t', 'mojo_list_get_int', [_p, f"{i}"])
                     if gimple_ctypes.TypeLattice.is_word(vt):
                         gen._copy(f"{cv}", raw)
                     else:
@@ -10904,7 +10904,7 @@ def _compr_list_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
             int_ptr = gen._cast('int64_t', temp_str)
             gen._copy(f"{_tgt}", f"{int_ptr}")
     else:
-        raw64 = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [_iv, idx64])
+        raw64 = gen._rt_call('int64_t', 'mojo_list_get_int', [_iv, idx64])
         # The loop variable may have been first declared elsewhere in this
         # function with a non-int64_t C type (e.g. `f` used as a string in
         # one branch and as a node handle in `for f in node.fields` later —
@@ -14232,7 +14232,15 @@ def _comptime_call_probe(gen, name: str, argvals: list) -> list:
     folded 0 are the same word."""
     if not argvals and _is_gpu_target_query_false(name):
         _imported_from = (gen.imported_symbols.get(name) or {}).get('module')
-        if _imported_from is not None and _defining_module_of(gen, _imported_from, name) == _GPU_TARGET_QUERY_MODULE:
+        # The re-export walk (`_defining_module_of`) needs import-home state
+        # an isolated instance unit does not carry, so there it falls back
+        # to the import spelling itself — and `std.sys` IS the package
+        # whose `__init__` re-exports exactly these queries from
+        # `std.sys.info`, so the fallback spelling identifies the same
+        # defining module. A walk that DID place the name in some other
+        # module still wins over the shortcut.
+        if _imported_from is not None and _defining_module_of(gen, _imported_from, name) in (
+                _GPU_TARGET_QUERY_MODULE, 'std.sys'):
             return [1, 0]
     cache = getattr(gen, '_comptime_call_hook_cache', None)
     if cache is None:
