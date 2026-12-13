@@ -10724,7 +10724,7 @@ def _compr_list_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
         bb_cond = gen._new_bb(); bb_body = gen._new_bb()
         bb_post = gen._new_bb(); bb_after = gen._new_bb()
         gen._loop_head(idx64, len64, bb_cond, bb_body, bb_post, bb_after, False)
-        raw_elem = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [_iv, idx64])
+        raw_elem = gen._rt_call('int64_t', 'mojo_list_get_int', [_iv, idx64])
         sub_list = gen._coerce_to_type('int64_t', 'MojoList *', raw_elem)
 
         def _emit_slot_assign(ptr, vn, i, se, boxed_slots):
@@ -10740,7 +10740,7 @@ def _compr_list_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
             # — a stage2-vs-stage3 non-determinism source.
             _p = _as_str(ptr)
             if vn.startswith('(') and vn.endswith(')'):
-                raw_n = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [_p, f"{i}"])
+                raw_n = gen._rt_call('int64_t', 'mojo_list_get_int', [_p, f"{i}"])
                 nested_ptr = gen._coerce_to_type('int64_t', 'MojoList *', raw_n)
                 nested_names = _split_top_level_comma(vn[1:-1].strip())
                 for j, nn in enumerate(nested_names):
@@ -10774,7 +10774,7 @@ def _compr_list_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
                     gen._word_mark_boxed_container(cv)
                     build.assign(gen, f'{cv}', f'{raw}')
                 else:
-                    raw = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [_p, f"{i}"])
+                    raw = gen._rt_call('int64_t', 'mojo_list_get_int', [_p, f"{i}"])
                     if gimple_ctypes.TypeLattice.is_word(vt):
                         gen._copy(f"{cv}", raw)
                     else:
@@ -10904,7 +10904,7 @@ def _compr_list_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
             int_ptr = gen._cast('int64_t', temp_str)
             gen._copy(f"{_tgt}", f"{int_ptr}")
     else:
-        raw64 = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [_iv, idx64])
+        raw64 = gen._rt_call('int64_t', 'mojo_list_get_int', [_iv, idx64])
         # The loop variable may have been first declared elsewhere in this
         # function with a non-int64_t C type (e.g. `f` used as a string in
         # one branch and as a node handle in `for f in node.fields` later —

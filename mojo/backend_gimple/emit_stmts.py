@@ -7180,6 +7180,17 @@ def _gen_stmt_ExprStmt(gen, node):
                 and _carry and not _stmt_shadowed:
             gen._lower_call(node.value)
             return
+        # The single-unit half of that routing: the instance object cannot
+        # be carried here (see `_carry` above), so the call keeps its stub
+        # lowering -- but a PROVEN bound violation is a diagnostic, not an
+        # emission, and checking it costs nothing when the call is valid.
+        # `_check_bare_generic_call_bounds` lowers nothing and declines
+        # every unprovable shape silently (moco_4400: `needs_iterator(s)`
+        # with `s: S[NotMovable]`).
+        if (_stmt_gen_name in gen._imported_generics
+                or _stmt_gen_name in (getattr(gen, '_sibling_generic_paths', None) or {})) \
+                and not _stmt_shadowed:
+            gen._check_bare_generic_call_bounds(node.value)
         # A bare, value-discarding call to an offloaded DEVICE function.
         # This handler has its own fast path for statement-position calls and
         # never reaches _lower_call, so without this the launch hook only
@@ -7203,14 +7214,6 @@ def _gen_stmt_ExprStmt(gen, node):
         # in compiled mode" stub). See emit_infra.is_typing_cast_call.
         if ginf.is_typing_cast_call(gen, node.value):
             gen.lower_expr(node.value.args[1])
-            return
-        # std.collections `check_bounds` as a bare statement: this fast
-        # path never reaches `_lower_call`, so route through the shared
-        # call-site lowering before the generic direct-call path below
-        # binds the weak "unavailable in compiled mode" stub -- the
-        # statement-level twin of `_lower_call`'s identical interception
-        # (see `emit_calls._lower_check_bounds_call`).
-        if ggc._lower_check_bounds_call(gen, node.value):
             return
         # `fut.add_done_callback(cb)` / `.remove_done_callback(cb)` as a
         # bare statement (the async-body hook in gimple_gen_coro lowers

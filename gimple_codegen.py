@@ -4183,6 +4183,16 @@ class GimpleGen:
         self._intu_func_args: dict = {}
         self._intu_struct_args: dict = {}
         self._intu_factory_records: dict = {}
+        # Proven-local generic-struct inference and the bare generic
+        # statement-call bounds check memoize per compile on these
+        # (emit_resolve._generic_struct_ctor_type /
+        # _check_bare_generic_call_bounds): the same construction shape and
+        # the same bound check recur per call site, and re-deriving either
+        # re-parses whole modules per site (measured stdlib-syntax
+        # regression, 2026-12-12). Declared here, not lazy-created, for the
+        # compiled compiler (see elab_intu.run's note).
+        self._generic_ctor_type_cache: dict = {}
+        self._bare_generic_check_cache: dict = {}
         # Front-end refusals, re-raised by gen_module for LSP/error recovery.
         self._lsp_recovery_errors: list = []
         self._reset_func()
@@ -7096,6 +7106,8 @@ class GimpleGen:
         return grsl._static_generic_return_ctype(self, func_name)
     def _elaborate_generic_call(self, node: CallExpr) -> tuple:
         return grsl._elaborate_generic_call(self, node)
+    def _check_bare_generic_call_bounds(self, node: CallExpr) -> None:
+        return grsl._check_bare_generic_call_bounds(self, node)
     def _refine_generic_return_type(self, info: dict, module_src: str, g: str, mangled_type_args: list, arg_count: int, materialize=None) -> None:
         return grsl._refine_generic_return_type(self, info, module_src, g, mangled_type_args, arg_count, materialize=materialize)
     def _ensure_generic_struct(self, base_name: str, type_args: list) -> str | None:

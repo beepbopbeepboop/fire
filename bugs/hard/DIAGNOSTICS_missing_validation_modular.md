@@ -638,3 +638,97 @@ pointers. Not done: the same `_printf` on the COMPILED path.
 
 Remaining real work in this umbrella: `moco_4400` (record the type arguments of a same-module generic struct
 local; the expected text names `'S[T]'`) and a `_printf` for the compiled path.
+
+## Status (2026-12-12): `moco_4400` whole-program chain landed (partial -- the real modular file still needs builtin-trait resolution)
+
+Landed, measured on the whole program (`compile_to_gimple` alone, no
+direct-elaborate trigger):
+
+* **The type of a same-module generic struct local is now recorded.**
+  `emit_resolve._proven_local_types`' projection arm infers a bare generic
+  constructor's type arguments (`var s = S(NotMovable(1))` proves
+  `s: S[NotMovable]`) through the elaborator's own
+  `infer_struct_type_args`, now fed caller-proven argument Mojo types
+  (`arg_mojo_types=`; a direct struct construction's `NotMovable *` names
+  no Mojo type to `c_to_mojo`). An annotation naming the instantiation
+  (`var s: S[NotMovable] = ...`) proves it the same way, as does a direct
+  bracketed argument (`needs_iterator(S[NotMovable](...))`, via
+  `_constructed_struct_type`). Proven generic-instantiation locals feed
+  `_proven_arg_mojo_type` / `_inferred_arg_mojo_type`, so
+  `elaborate_generic_call_inferred` binds `I := S[NotMovable]` instead of
+  declining on the erased `S *`.
+* **The inferred-path swallow no longer discards a proven binding.**
+  `elaborate_generic_call_inferred`'s `ConformanceError` handler declines
+  only when an argument has neither a specific C type nor a proven Mojo
+  type; a syntax-proven `S[NotMovable]` raises the real diagnostic in
+  link/value position.
+* **Statement position in the single-unit path checks bounds without
+  emitting.** `_gen_stmt_ExprStmt`'s `_carry` gate keeps its stub lowering
+  (the six-stdlib-reds reason stands), but a bare generic call whose
+  proven-Mojo binding is load-bearing (the C types alone bind nothing, or
+  bind differently) now runs `check_bounds` check-only
+  (`emit_resolve._check_bare_generic_call_bounds`, memoized per compile;
+  a valid call's lowering is byte-identical -- see verification below).
+  The probe chain that pinned the gap is now complete in one line each:
+  the call never reached `_elaborate_generic_call` in single-unit mode
+  because `_gen_stmt_ExprStmt`'s fast path stubs it when `_carry` is
+  false (2026-11-22's "neither is entered" -- measured again today), and
+  in link mode it declined at `infer_type_args` on `S *` (2026-11-20).
+* Regressions: `test_moco_4400_whole_program_local` and
+  `test_moco_4400_whole_program_annotated_and_direct` in
+  `test_trait_requirement_evidence_diagnostic.py` (13/13 pass), plus the
+  positive control: the same program with a `MovableT` payload compiles.
+  One existing test was corrected, not weakened:
+  `test_positive_moco_compile_returns_normally` used `S[Int]` as its
+  conforming payload, but the pre-existing checker itself rejects it
+  (`check_conformance(src, 'S[Int]', 'Iterable')` is False -- the
+  `conforms_to(Int, MovableT)` evidence is not implied; measured today);
+  it passed only via the silent stub. It now uses a genuinely conforming
+  payload.
+* Verification: `fire.py build` on the negative repro exits 1 with
+  `error: invalid call to 'needs_iterator': violated constraint` /
+  `type 'S[NotMovable]' does not conform to trait 'Iterable' ... does not
+  implement all requirements for 'Iterable'` (link mode, discriminator
+  route); linked in-process compiles of the positive and builtin repros
+  finish in 1.5s/0.1s (full `fire.py build` of those two timed out in the
+  memslot queue -- ledger over-committed by other lanes that day, no
+  stray processes; pre-existing, the same timeout occurred on this tree
+  before this change). Cold full `compile_stdlib.py`: **610 passed,
+  0 failed (0 unexpected)** on both this tree and a clean-HEAD baseline
+  worktree, peaks 4.2 vs 4.3 GB at `-j18` -- under the suite's 4 GB
+  `tiny` ceiling both cold runs breach (550 files in), reproduced on
+  HEAD identically, so `suite.py stdlib-syntax` reports RESOURCE on a
+  fingerprint-cold tree with or without this change; the verdict above
+  is from the same cold runs under a raised cap. Generated C for five
+  sampled stdlib modules is byte-identical before/after. The first cut
+  of this change re-parsed whole modules per call site and was caught by
+  exactly that cold comparison; the per-compile memos and the
+  single-slot ctor-annotation cache in `elaborate.py` are what brought
+  the cold peak back to baseline.
+
+**Still open in this file:**
+
+* The real modular file still passes silently
+  (`tools/modular_filecheck.py`: `FAIL rc=0`). Measured today: direct
+  `elaborate_generic_call(src, 'needs_iterator', ['S[NotMovable]'])`
+  SUCCEEDS (returns the instance), and
+  `check_conformance(src, 'S[NotMovable]', 'Iterator')` is `(True, [])`.
+  Two gaps, both in the checker, not the plumbing above: (1) the file
+  names only builtin traits (`Iterator`, `Iterable`, `Movable`,
+  `Copyable`) -- no trait definitions exist in its source, so
+  `check_conformance` answers True for an unresolved trait; modular's
+  diagnostic (`'S[T]' does not implement all requirements for
+  'Iterable'`) comes from the builtin `Iterator`/`Iterable`
+  requirements and `S`'s conditional conformances. (2) Even the
+  conditional-conformance reduction would not fire as-is:
+  `comptime.conforms_to` auto-derives `Movable` for every struct in the
+  bases map (`_AUTO_DERIVED_TRAITS`), where modular answers False for
+  `NotMovable(Deinitable)`. Next step is a decision, not a patch:
+  synthesize the builtin `Iterator`/`Iterable` requirement set in
+  `check_conformance` when the trait is unresolved (the
+  `_validate_inherited_default` path already produces the `'S[T]'`
+  detail spelling), and decide whether the auto-derived-`Movable` rule
+  or modular's declared-bases rule governs a *bound check* -- they
+  currently disagree, and the comptime folder's rule is load-bearing
+  elsewhere (2026-11-12, `LinkedList[CopyCountedStruct]`).
+* A `_printf` for the compiled path (unchanged from the entry above).

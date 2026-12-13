@@ -3917,8 +3917,41 @@ def complete_explicit_type_args(template_src: str, explicit_args, arg_ctypes,
     return out
 
 
+# Single-slot memo for one module's constructor parameter annotations, the
+# same shape as `extract_struct_source`'s `_ESS_MEMO`: constructor
+# inference asks for the same struct's `__init__` annotations repeatedly
+# (once per construction shape in a compile), and re-parsing the whole
+# module per ask measured as the stdlib-syntax memory/time regression of
+# the proven-local inference that feeds this function (2026-12-12). One
+# slot retains one module's annotations, never a growing corpus.
+_CTOR_ANN_SRC: list = ['']
+_CTOR_ANN_CACHE: dict = {}
+
+
+def _struct_ctor_anns(module_src: str, struct_name: str) -> list:
+    """`[[ann, ...], ...]` -- the parameter annotation list of each
+    `__init__` of `struct_name` in `module_src` (self and variadic
+    parameters excluded, as the inference has always read them)."""
+    if _as_str(_CTOR_ANN_SRC[0]) != module_src:
+        _CTOR_ANN_CACHE.clear()
+        _CTOR_ANN_SRC[0] = module_src
+    if struct_name in _CTOR_ANN_CACHE:
+        return _CTOR_ANN_CACHE[struct_name]
+    _out = []
+    for s in Parser(py_tokenize(module_src)).parse_module():
+        if not (isinstance(s, StructDef) and s.name == struct_name):
+            continue
+        for m in (getattr(s, 'methods', []) or []):
+            if m.name == '__init__' or m.name.startswith('__init__'):
+                _out.append([ann for pn, ann in m.params
+                             if pn != 'self' and not pn.startswith('*')])
+        break
+    _CTOR_ANN_CACHE[struct_name] = _out
+    return _out
+
+
 def infer_struct_type_args(module_src: str, struct_name: str, arg_ctypes,
-                           fill_defaults: bool = False):
+                           fill_defaults: bool = False, arg_mojo_types=None):
     """Type args for a `Struct(...)` CONSTRUCTOR call from that call's argument
     C types, or None if they cannot all be bound.
 
@@ -3952,13 +3985,6 @@ def infer_struct_type_args(module_src: str, struct_name: str, arg_ctypes,
     params = type_param_names(tmpl) if tmpl else []
     if not params:
         return None
-    ctors = []
-    for s in Parser(py_tokenize(module_src)).parse_module():
-        if not (isinstance(s, StructDef) and s.name == struct_name):
-            continue
-        ctors = [m for m in getattr(s, 'methods', [])
-                 if m.name == '__init__' or m.name.startswith('__init__')]
-        break
     resolved = []
     # PART 6 (2026-10-23, family D piece 2): `fill_defaults` fills the
     # still-unbound bracket parameters from their OWN provable defaults
@@ -3974,14 +4000,25 @@ def infer_struct_type_args(module_src: str, struct_name: str, arg_ctypes,
     # materialization exists to take over, and widening it here would
     # double-define what the seed already owns).
     _d2_defaults = (type_param_defaults(tmpl) if fill_defaults else {})
-    for ctor in ctors:
-        anns = [ann for pn, ann in ctor.params
-                if pn != 'self' and not pn.startswith('*')]
+    for anns in _struct_ctor_anns(module_src, struct_name):
         if len(anns) != len(arg_ctypes):
             continue
         binding = {}
-        for ann, ct in zip(anns, arg_ctypes):
-            for k, v in _unify_param_ann(ann, params, ct).items():
+        for _ai in range(len(anns)):
+            ann = anns[_ai]
+            ct = arg_ctypes[_ai]
+            # A caller-proven Mojo type for this argument (`_unify_param_ann`'s
+            # `arg_mojo`): a constructor argument that is itself a struct
+            # construction (`S(NotMovable(1))`) has C type `NotMovable *`,
+            # which `c_to_mojo` cannot name, so without the proof the
+            # parameter annotation `Self.T` binds nothing and the whole
+            # inference declines -- the local's `S[NotMovable]` type is then
+            # unprovable downstream (DIAGNOSTICS_missing_validation_modular,
+            # moco_4400). None entries keep the C-type-only reading.
+            _amojo = None
+            if arg_mojo_types and _ai < len(arg_mojo_types):
+                _amojo = arg_mojo_types[_ai]
+            for k, v in _unify_param_ann(ann, params, ct, _amojo).items():
                 binding.setdefault(k, v)
         # A fill_defaults-mode constructor earns a VOTE only when it bound at
         # least one parameter FROM THE CALL itself. CopyCounter's copy ctor
@@ -4562,7 +4599,26 @@ class Elaborator:
             # argument's C type is a placeholder, decline: the caller falls
             # through to its nominal stub exactly as when no instantiation
             # could be inferred.
-            if any(not inferred_ctype_is_specific(ct) for ct in arg_ctypes):
+            #
+            # The exception to that decline is an argument whose MOJO type
+            # the caller proved from syntax (`arg_mojo_types`): the binding
+            # then came from a proof, not from an erased C spelling, so a
+            # violation is a fact about the source. `S *` is not specific
+            # (a bare struct pointer names no Mojo type to `c_to_mojo`), but
+            # a local proven `S[NotMovable]` binds `I` exactly, and declining
+            # here accepted `needs_iterator(s)` silently (moco_4400). An
+            # argument with neither proof still declines, as above.
+            _unproven = False
+            for _ci in range(len(arg_ctypes)):
+                if inferred_ctype_is_specific(arg_ctypes[_ci]):
+                    continue
+                _camo = None
+                if arg_mojo_types and _ci < len(arg_mojo_types):
+                    _camo = arg_mojo_types[_ci]
+                if not _camo:
+                    _unproven = True
+                    break
+            if _unproven:
                 return None
             raise
 
