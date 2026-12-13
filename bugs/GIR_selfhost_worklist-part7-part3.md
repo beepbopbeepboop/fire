@@ -607,3 +607,90 @@ is unchanged (no `identical` verdict for funcs/26, funcs/41 or funcs/42), so the
 3. `bugs/CODEGEN_is_none_integer_zero_word.md` is the next real fix this chain depends on only
    insofar as the `_shadow == box_word(None)` shape appears in self-host code; it is not part of
    part 7's closure.
+
+## Status (2026-12-13, eighth round): item 3's last two shapes MEASURED — match captures and redirect-rebind marks fixed; the keyword-named `with` store fixed; a comptime-subject match bug filed
+
+Round output: a real partial fix — item 3's remaining unmeasured shapes ("match-statement
+capture binds, and rebinds UNDER an `_c_names` redirect where the marks are keyed by name
+while consumers present the redirect temp") measured at the reference level and fixed where
+broken, plus the `with ... as <C keyword>` store the redirect shape exposed (it did not
+compile at all). The closure precondition is unchanged — no `identical` verdict exists for
+funcs/26, funcs/41 or funcs/42 — so the three docs stay and nothing is deleted.
+
+### Measured (reference-compiled vs CPython, this worktree, 2026-12-13)
+
+- **Match class-pattern positional captures**: `x = d["f"]; match o: case C(x): if x:`
+  printed falsy, `print(x)` printed False and `x is None` printed no where CPython says
+  truthy / 7 / no for the captured 7; `n = d["n"]; case C(n): if n is None:` printed yes
+  for the captured 7. The capture store (`_safe_coerce_emit`) bound without touching either
+  record, so every consumer plus the repr re-read the OLD entry.
+- **Bare captures**: `match o: case y:` did not compile at all — the store went to a C name
+  the function never declared (`'y' undeclared`). With the declaration fix alone,
+  `match d["f"]: case y: if y:` printed truthy (the capture held the box whose address is
+  non-zero), so the record propagation is load-bearing as well (measured by neutering only
+  that site's `_note_dict_read_src` call).
+- **Rebind marks under an `_c_names` redirect**: a parameter named `int` is presented as
+  `_kw_int`, and the marks a clearing binding writes (`_word_mark_maybe_none`,
+  `_dyn_word_locals`) were keyed by the source name only, while the consumers ask by the
+  presented word. `def probes(int): int = d["n"]; if (int := 0) is None:` printed yes (the
+  plain `0` vs `0` word compare; the walrus operand is not an IdentExpr, so the
+  untyped-parameter arm does not cover it) and `int = d["f"]; for int in []: pass; if int:`
+  printed truthy (the stale box's address read by the raw `!= 0`). The assignment-to-0 guard
+  answered correctly (its operand IS the IdentExpr, covered by the untyped-parameter arm).
+- **`with Ctx() as int:`** did not compile (`expected identifier or '(' before '='`): the
+  with leaf stored through the source spelling, not the `_kw_int` C name.
+
+### Landed (this branch)
+
+- `mojo/middle/stmts_shared.py`: `_mark_dict_word_unknown` now marks EVERY word a read of
+  the name presents (`_dict_record_keys`) — the same pair the records live under — instead
+  of the source name alone; both callers pass the name. One implementation of the marks,
+  shared by the propagate-or-clear and rebind paths, unchanged in every non-redirected case.
+- `mojo/backend_gimple/emit_stmts.py` `_gen_stmt_MatchStmt`: the class pattern's positional
+  capture store goes through `gen._cname(cname)` and takes `_note_dict_read_src`; the bare
+  capture path declares an unbound capture name (`_declare_var`, the missing declaration),
+  stores through `_cname`, and takes the same propagate-or-clear. The subject's own
+  recorded read travels into the capture name, which is the propagation half the subject
+  shape needs.
+- `mojo/backend_gimple/emit_stmts.py` `_with_bind_leaf`: the store's lvalue is
+  `gen._cname(name)` (a C-keyword target was declared `_kw_<name>` and written as its source
+  spelling, which emitted invalid C).
+- Pin: tests 15-18 in `test_dict_read_source_propagation.py` (match class-pattern capture,
+  bare capture over a recorded subject, redirect marks with the assignment guard, keyword
+  `with` alias). Measured by reverse-applying the source patch: 15 fails with
+  `cap-truthy: falsy` / `cap-repr: False` / `cap-none: yes` / `cap-none-repr: None`,
+  16 and 18 fail to compile, 17 fails with `redir-walrus: yes` / `redir-for: truthy`;
+  tests 1-14 pass before and after. All 18 pass with the fix (peak 0.2 GB under
+  `tools/memslot.py --gb 8`).
+- Reference identity (the behavior-preserving standard, `cmp`): `compile_to_gimple_with_cpp`
+  output is BYTE-IDENTICAL before vs after for 4 corpus programs (funcs/26, funcs/41,
+  containers/05, params/23) — the blast radius is exactly the binding sites above.
+- Verified: `test_dict_read_source_propagation.py` 18/18; `test_dict_slot_read_regression.py`
+  all pass; `test_gir_selfhost_worklist_part7_part3.py` all 6 PASS;
+  `test_match_class_pattern_positional.py` 4/4 (interpreter and compiled, the class-pattern
+  path this round touched); `python3 fire.py run test_kwargs_stmt.py` exit 0.
+
+### Filed (not fixed here — measured in this round, separate mechanism)
+
+- `bugs/CODEGEN_match_comptime_propagated_subject_capture.md` — a bare capture is DROPPED
+  when the `match` subject is a plain local with a foldable literal: the compiled fast path
+  resolves the subject through `gen._comptime_vals` (where `_gen_stmt_AssignStmt` caches
+  runtime locals, marked `_comptime_propagated`) and its fallback emits the wildcard arm.
+  The interpreter prints the capture; the compiled path prints `rest`. Found while probing
+  this round's capture shape; it does not affect the shapes pinned here (a lone capture case
+  falls through to the runtime lowering).
+
+### Still open
+
+1. The compiled-path proof — the probe (step 1 of the 2026-12-11 entry: build, then both
+   probe tests; funcs/26, funcs/41 and funcs/42 each `identical`). This round's fixes ride
+   along in the same binary.
+2. The binary's OWN compiled resolution of the rebind, match-capture and redirect shapes —
+   same probe.
+3. Binding shapes still unmeasured: none of the three named in item 3 remain — for-targets,
+   augassign, parameters, comptime-for, with-alias, except-bind, walrus, comprehensions and
+   match captures are all measured; the redirect mark gap found here is fixed. The only
+   remaining capture-shape defect is the filed comptime-subject bug above (a dispatch bug,
+   not a binding one).
+4. The one-commit closure (step 3 of the 2026-12-11 entry) once all three verdicts are
+   `identical`.
