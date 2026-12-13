@@ -561,3 +561,115 @@ per-part pins `test_parse_table_consumer_runtime.py` and
 Progress is a falling refusal count with **0 c-analyzer errors**, and the
 first target is `argparse` (with `gettext`/`shutil`), because the entry
 cannot run until `argparse.ArgumentParser(...)` resolves.
+
+## PARKED 2026-12-13 — cold-resume state record
+
+Owner parked this claim 2026-12-13. This section is the complete resume
+record; everything above it (six dated Status entries, rounds 1–7) is the
+detailed history and stays authoritative for measurements. Resume here.
+
+**Where:** worktree `/Users/mrs/net/chatgpt/claude/a20-a20c-6-codegen`,
+branch `work/a20c-6-codegen`, claim `a20c-6-codegen` (do not release/renew
+without owner direction). Base: master HEAD at branch creation
+`cf4aa5a36`. Tree was CLEAN at park time (last commit `64390a25b`); the
+only uncommitted change at park time is this doc move + this section.
+
+**Commits on the branch (oldest first):**
+
+- `3f25927fe` — round 1: `tagged_mixed_name` counts default-`None`-param
+  copies/`iter()` and word-ternaries as tagged bindings
+  (`emit_infra.py`); `_ternary_arms_need_word` moved emit_exprs→emit_infra.
+  `http/client.py` + `multiprocessing/shared_memory.py` compile standalone.
+- `d8a831532` — round 2 (sibling session, accepted): tarfile compiles
+  standalone (presence-set crash `cpp_core._cps_assign_stmt`; bytes-join
+  typing in `_quick_type`/`_infer_simple_expr_ctype`; slice-of-mixed-local
+  typing; yield-delegate struct elems). Also recorded there: a
+  yield-from-field-beside-struct-yield shape compiles but reads wrong
+  (named runtime defect, still open — see fifth entry below).
+- `583db37a8` — round 3: `_find_body` gate cleared at three loci in
+  `coro.py` (call-receiver exemption, hole-only bare-tuple-element
+  admission via new `_CALLSITE_PARAM_HOLE_ONLY`, `self.`/`cls.`
+  self-delegation in `_is_self_delegation`).
+- `ab2ac1f2f` — round 4: `.index()` in generator bodies fixed (receiver
+  routing by proven container kind in `emit_methods`, needle-domain
+  override `_list_needle_as_elem_domain`, tuple-literal kinds in
+  `_literal_kind`, default-evidence + identity-forwarding in the
+  call-site scan); container defaults pad real shared cells (tuple +
+  method registration in `module_gen`).
+- `826bb35fd` — round 5: nested-def captures route by proven container
+  kind (enclosing-body `_param_container_types` resolution by name
+  containment, coro-body locals folded at collect); bare container yield
+  prints correctly (`list` kind twin of `dict` in `coro.py`:
+  `_KIND_CTYPE`, `_generator_value_kind`, trampoline unbox arm, async
+  shims).
+- `63c5e4a40` — round 6: nested-GENERATOR captures type by proven kind
+  (`cpp_async._enclosing_scope_with_locals` overrides + coro
+  `_container_param_callsites`/`_str_param_callsites`/
+  `_container_capture_kind` + moved-generator own-param literal kinds);
+  typed-list `index`/`count`/`remove` arms in `cpp_core`.
+- `64390a25b` — round 7: pdb dropper fixed (`_is_async_method_call`
+  kwargs restriction lifted in `coro.py`; generator-method kwargs bind
+  by name in `emit_methods._lmc_generator_method`).
+
+**Measured evidence at park (all genuine both-twins-run oracles unless
+noted):** mixed-kind pins 12/12 (`test_codegen_mixed_kind_local.py`);
+mixed-yield subset 53/53 (`run_mixed_yield_kind_tests`); cold
+`compile_stdlib.py -j8` PASSED 610 / FAILED 0 (U=0) in rounds 5–7
+(peak 2.8–3.1 GB). `tools/suite.py stdlib` was attempted every round
+3–7 and never spawned (fleet saturation; 47–48 min queued inside suite
+admission each time, killed by exact pid) — the direct cold run is the
+same script to completion; suite PASS is UNVERIFIED for rounds 3–7
+(round 2 reported suite PASS on a lighter fleet). Standalone-clean
+modules at last survey: tarfile, http.client,
+multiprocessing.shared_memory, random, argparse, re, enum, runpy,
+getopt, quopri, shutil, gettext (cpp), pydoc, bisect, operator.
+(`statistics` correction in round-2 entry stands: refuses at base too,
+nested-generator capture gate, pre-existing.)
+
+**Unverified caveats:** (a) a mid-round-7 harness daemon stop rolled
+`cpp_async.py`/`cpp_core.py`/`module_gen.py` back to HEAD; round-6
+equivalents were already committed there, and the nested-gen matrix +
+pdb gate were re-verified on the restored tree before the final commit —
+but the 53/53 subset and cold-610 runs of round 7 were measured on the
+pre-rollback tree (functionally superset-identical for those paths).
+Re-run subset + cold sweep on resume before trusting them blindly.
+(b) No full inline closure build was ever re-measured (still >50 min);
+all closure progress evidence is per-module standalone compiles.
+
+**Remaining items, in resume order (loci from the Status entries above):**
+
+1. **`bpayload` declaration agreement** (`email/message.py`
+   `MIMEPart_get_payload`/`EmailMessage_get_payload` line 323 store):
+   module-pass scratch types `payload` from its declared `int64_t`
+   field (copy contributes no container kind) while emission-time
+   seeding types it `MojoList *` from container usage; declaration
+   follows the former (`MojoBytes *`), so the copy store refuses.
+   Next step: plumb the emit-time container observation into the
+   module-pass scratch for exactly this shape (dyn local bound from a
+   mixed field read and used as a container), land only with
+   build+run pins (subclass `get_payload` decode on real bytes walks).
+   Bytes-as-container-kind in the pre-pass conflict set is already in
+   (round 5) and fires only where the scratch already sees both kinds.
+2. **`pdb.py` mapping-pattern `case`** (`_PdbServer`, line 2759+):
+   parser reads pattern as dict display; match lowering refuses
+   honestly. Needs mapping-pattern lowering in the match emitter.
+   (The `Pdb(...)` ctor gate above it is FIXED — round-7 entry.)
+3. **`tokenlist` polymorphic struct param**
+   (`email/_header_value_parser.py`, `module_gen._infer_param_types`
+   raise): needs proven-container routing for ordinary-body params or
+   a boxed-param representation with proven dispatch soundness.
+4. **`unittest.mock` first gates**: nested generator capturing `_state`
+   (capture model), unresolved `_Call(...)` in `_execute_mock_call`,
+   sync `with` in async `patched`. **`asyncio.base_events`**: `async
+   with` on an uncompiled manager. **`email.headerregistry`**: 3-arg
+   `type()` runtime class creation (separate feature; do not force).
+5. **Round-2 leftover**: `yield from self.<field>` beside a
+   struct-pointer yield compiles (tagged-word join) but consumer reads
+   wrong values (compiled 0 vs CPython 6) — delegate emission under a
+   struct-join promise. **Round-5 leftover**: nested GENERATOR capture
+   via cpp nested path was fixed round 6; the remaining named item is
+   the round-2 yield-delegate runtime defect only.
+
+**Blockers:** none technical for resume; fleet saturation is the only
+recurring friction (suite admission starves; direct cold
+`compile_stdlib.py -j8` is the accepted fallback per rounds 3–7).
