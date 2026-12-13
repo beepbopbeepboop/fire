@@ -1,5 +1,3 @@
-SPLIT: FORMAL_seq2_nested_walk_guard_native_decide_free_variables-part1, FORMAL_seq2_nested_walk_guard_native_decide_free_variables-part2, FORMAL_seq2_nested_walk_guard_native_decide_free_variables-part3
-
 # FORMAL: seq2 nested walk's `cont_2` dead-guard arm fails Lean (`native_decide` on a goal with free variables)
 
 Found 2026-12-11 while verifying the `{S}_ret_frame` part
@@ -245,3 +243,66 @@ from the deleted duplicate (reviewer, 2026-12-11):
 `tools/suite.py` (no `eval_eq_mojo_bridge` / `NestedMergeWalk` entry), so
 registering it — or marking it `expect=` pointing at this doc — remains part
 of closing this doc.
+
+### Status 2026-12-13 (sixth round): PARTIAL — the three replan parts landed; the guards close; bigbody is still red on pre-existing terminal/kernel failures
+
+The SPLIT parts are deleted with this landing. What landed, measured:
+
+- **Part 1 (registration):** `formal-nested-walk` in `tools/suite.py`'s
+  `proofs` bucket runs `TestTheNestedMergeWalkTypechecks` alone, `deps=
+  ['preflight', 'prooflib']`, `mem='small'` from the measured 4.1 GB peak
+  (row in `MEASURED_PEAK_GB`, `memwhy` naming the debt), no marker. The
+  file's whole-file `UNREGISTERED` excuse in `test_suite.py` is deleted
+  (the estate anti-rot requires it once a spec names the file);
+  `test_suite.py` shows no new failure from the registration (549 passed /
+  5 failed on the finished tree, the same 5 as clean HEAD — the 5 are pre-existing:
+  two `test_gir_selfhost_worklist` estate/budget rows and the disabled
+  census, measured identical on a clean HEAD worktree).
+- **Part 2 (bounds):** `_emit_dead_arm` emits `hb_k : (st).xR ≤ bound`
+  per fact (`rw [hv_k]; split <;> simp`), where the fact set is now
+  path-wide cumulative (`_path_guard_facts`: guard `gi`'s own facts plus
+  every earlier guard's and fall chain's, each `(k, register, max vT vF)`).
+  Guard 36 carries `hb_1..hb_6`.
+- **Part 3 (closer):** `all_goals first | done | native_decide |
+  (try simp only [arm64_adds_flags, arm64_subs_flags,
+  arm64_matches_condition]; bv_decide)`, with NO `(repeat' split)` for
+  ≥2 facts (a single-fact guard keeps the split behind the deciders).
+  Two measured spellings matter: the bounds are numerals (`≤ 1`), because
+  `≤ UInt64.ofNat 1` makes `bv_decide` abstract the inner numeral as an
+  opaque variable and the bound stops constraining ("potentially spurious
+  counterexample … abstracted [1]"); and `bv_decide` does use the `hb_k`
+  hypotheses (the `arm64_slt_iff_lt` precedent in `lib/ProofLib.lean`).
+  `facts=()` arms keep the bare `all_goals native_decide` byte-identical
+  (pinned on `condassign`).
+- **Pins:** the seq2 pin now asserts the `hb_` lines, the bv closer, and
+  no split; new `TestMultiFactDeadGuardBounds` (no Lean: guard-36 bounds
+  before the closer, no split on guards 24–36, FALL arm unchanged) passes.
+  `TestBridgeSimpset` (30 tests with the pin classes) passes; bigbody
+  generates 1,144,355 bytes, under the 1,149,819 ceiling.
+- **Seq2 Lean (the named quick test):** `TestTheNestedMergeWalkTypechecks`
+  passes on the new text (2 tests OK, peak 4.1 GB — the registry row's
+  figure, re-measured).
+
+**Bigbody, measured this round** (`check_proof_cached` on the generated
+file, 8 GB slot, once): the guards close. Master's run shows 8 "potentially
+spurious counterexample" `bv_decide` errors at the four guard closers
+(24/28/32/36); the new run shows none. The residual goals, measured
+standalone per guard, are `¬arm64_adds_flags (st.x20 + … + st.x24) st.x25
+>>> 3 &&& 1 = 1` (guard 36) and its prefixes — closed by the bounds.
+
+**Still red on bigbody, both pre-existing on master** (same classes and
+counts on the master-generated file, run the same way):
+1. `cont_6`'s terminal leaves 64 unsolved `mem_read_u64` goals. The
+   terminal emitter is unchanged by this fix; its second simp lacks the
+   `(disch := first | decide | omega)` the guard arms carry, and the
+   `(sp-16)+8` disjointness side conditions are the round-2 lesson.
+2. `(kernel) excessive memory consumption` in the arm-frame / continuation
+   theorems after `cont_6` (91 on master, 99 here before the `maxErrors`
+   cutoff — same class, cutoff ordering).
+
+So `TestBridgeTypechecks`'s bigbody subtest still fails and the Done-when
+above is not met; this doc stays. **Next step:** the terminal discharger
+(one line in `_emit_nested_terminal`'s second simp, then re-measure
+bigbody + seq2), and the kernel-excessive proof-term size in the arm
+frames — separate defects, both pre-existing. The guards themselves are
+done: do not re-split them.
