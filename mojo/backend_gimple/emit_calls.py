@@ -8827,7 +8827,40 @@ def _lower_builtin_len(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
             and itc.has_cursor(gen, gen._cname(node.args[0].name))):
         return 'int64_t', itc.remaining(
             gen, itc.cursor_for(gen, gen._cname(node.args[0].name)))
-    at, av = gen.lower_expr(node.args[0])
+    # `len(*xs)`: the spread's elements are len's arguments. Exactly one
+    # element is legal (CPython's TypeError otherwise — a statically
+    # counted spread answers here, an unknown-arity container through the
+    # run-time count check below, whose element 0 is a boxed word the
+    # generic dispatch further down answers through `mojo_len_word`).
+    # Lowering the UnaryOp directly bound the CONTAINER (`len(*[[1, 2]])`
+    # answered 1, the outer list's length).
+    _a0 = node.args[0]
+    if (isinstance(_a0, gimple_ctypes.UnaryOp) and _as_str(_a0.op) == '*'
+            and not getattr(node, 'kwargs', None)):
+        _lpairs, _lkinds = lower_call_arg_pairs(gen, node.args)
+        if len(_lpairs) != 1:
+            gen._emit_call('void', '', 'mojo_raise_type_error',
+                           [('char *', gen._intern_string(gimple_ctypes._c_escape(f"len() takes exactly one argument ({len(_lpairs)} given)")))])
+            return 'int64_t', gen._new_val('int64_t', '0')
+        at, av = _lpairs[0]
+        if _lkinds[0] == 'star' and (gimple_ctypes.TypeLattice.is_list(at)
+                                      or gimple_ctypes.TypeLattice.is_word(at)):
+            _sat, _sav = at, av
+            _sw = _sav if gimple_ctypes.TypeLattice.is_word(_sat) else gen._cast('int64_t', f"{_sav}")
+            if gimple_ctypes.TypeLattice.is_word(_sat):
+                _sw = _as_str(gen._materialize_as_list('int64_t', _sw))
+            _slp = gen._coerce_to_type('int64_t', 'MojoList *', _sw)
+            _slen = gen._call_expr('int64_t', 'mojo_list_len', [('MojoList *', _slp)])
+            _ne1 = gen._cmp(f"{_slen}", '!=', gen._cast('int64_t', '1'))
+            _bb_raise, _bb_ok = gen._new_bb(), gen._new_bb()
+            gen._cond_goto(_ne1, f"{_bb_raise}", f"{_bb_ok}")
+            gen._emit_label(_bb_raise)
+            gen._emit_call('void', '', 'mojo_raise_type_error',
+                           [('char *', gen._intern_string(gimple_ctypes._c_escape("len() takes exactly one argument")))])
+            gen._emit_label(_bb_ok)
+            at, av = 'int64_t', gen._rt_call('int64_t', 'mojo_list_get_boxed', [_sw, gen._cast('int64_t', '0')])
+    else:
+        at, av = gen.lower_expr(node.args[0])
     _refuse_namedtuple_tuple_use(gen, at, 'calling len on')
     # An in-TU iterator-factory wrapper (`z = enumerate(x)` / `take(x, n)`
     # / ... after the lift — the pre-pass's builtin table still types the
@@ -14887,7 +14920,12 @@ def lower_call_arg_pairs(gen, args: list) -> tuple:
             # incomplete typedef 'MojoGenerator'"). It is materialized as a
             # list below and that list is unpacked.
             _qt = _as_str(gen._quick_type(a.operand) or '')
-            if (gimple_ctypes.TypeLattice.ends_in_star(_qt) and not (gimple_ctypes.TypeLattice.is_voidp(_qt) or gimple_ctypes.TypeLattice.is_list(_qt) or gimple_ctypes.TypeLattice.is_cstr(_qt) or gimple_ctypes.TypeLattice.is_dict(_qt) or gimple_ctypes.TypeLattice.is_generator(_qt) or gimple_ctypes.TypeLattice.is_set(_qt))):
+            # `MojoBytes *` belongs with the container exclusions: a bytes
+            # operand is an iterable of ints (`pair2(*b"ab")` -> 97, 98),
+            # not a pointer to dereference — the deref arm emitted
+            # `_t = *s` on the bytes STRUCT ("aggregate value used where
+            # an integer was expected" at gcc).
+            if (gimple_ctypes.TypeLattice.ends_in_star(_qt) and not (gimple_ctypes.TypeLattice.is_voidp(_qt) or gimple_ctypes.TypeLattice.is_list(_qt) or gimple_ctypes.TypeLattice.is_cstr(_qt) or gimple_ctypes.TypeLattice.is_dict(_qt) or gimple_ctypes.TypeLattice.is_generator(_qt) or gimple_ctypes.TypeLattice.is_set(_qt) or gimple_ctypes.TypeLattice.is_bytes(_qt))):
                 _lt, _lv = gen.lower_expr(a)
                 out.append(_box_escaping_dict_slot_read(gen, a, _lt, _lv))
                 kinds.append('pos')
@@ -15029,8 +15067,35 @@ def _bind_star_callee_spread(gen, node: CallExpr, fname, fname_raw, arg_pairs: l
                                     arg_kinds)
 
 
+def _spread_missing_message(fname_raw, names) -> str:
+    """CPython's missing-required text for the `names` a spread call did
+    not supply: `f() missing 1 required positional argument: 'c'`, `...
+    2 required positional arguments: 'b' and 'c'`, `...: 'a', 'b', and
+    'c'`. Compile-time string building only (explicit loop, no genexpr —
+    the compiled compiler has no generators)."""
+    _n = len(names)
+    _msg = (f"{_as_str(fname_raw)}() missing {_n} required positional "
+            f"argument{'' if _n == 1 else 's'}")
+    if _n == 1:
+        _msg += f": '{_as_str(names[0])}'"
+    elif _n == 2:
+        _msg += f": '{_as_str(names[0])}' and '{_as_str(names[1])}'"
+    elif _n > 2:
+        _join = ''
+        for _mi in range(_n):
+            if _mi == _n - 1:
+                _join += f", and '{_as_str(names[_mi])}'"
+            elif _mi == 0:
+                _join += f"'{_as_str(names[_mi])}'"
+            else:
+                _join += f", '{_as_str(names[_mi])}'"
+        _msg += ': ' + _join
+    return _msg
+
+
 def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fname, fname_raw,
-                                          arg_pairs: list, expected_params: list, arg_kinds: list):
+                                          arg_pairs: list, expected_params: list, arg_kinds: list,
+                                          hint_names: list = None, hint_star: int = -2):
     """`f(*iterable)` against a callee with KNOWN, FIXED positional params
     (no `*args`/`**kwargs` of its own — those forwarding shapes are
     deliberately excluded below): real Python unpacks the iterable's
@@ -15050,10 +15115,11 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
     fixed slots, each guarded by an in-range check: slot i past the list's
     end falls back to the callee's own recorded parameter DEFAULT (same
     _func_param_defaults source the missing-argument padding loops use),
-    else a typed zero — mirroring `convertdir(dir)` leaving dirprefix/
-    nameprefix/comments at their defaults. Surplus elements beyond the fixed
-    slots are ignored, matching _lower_named_call's documented surplus-drop
-    convention.
+    else — a REQUIRED slot — CPython's missing-required TypeError at run
+    time — mirroring `convertdir(dir)` leaving dirprefix/nameprefix/comments
+    at their defaults. Surplus elements beyond the fixed slots of a DEFINED
+    fixed-arity callee raise the too-many-positional TypeError the same
+    way; only an unlaid-out callee keeps the surplus-drop.
 
     The packing is what makes MORE THAN ONE spread work: the old shape was
     "some leading positionals, then exactly one `*`", so `add3(*[1], *[2,
@@ -15158,6 +15224,10 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
     _kwnames = None
     if _has_kwp:
         _kwnames, _ = _callee_slot_layout(gen, fname_raw, len(expected_params))
+        if not _kwnames and hint_names:
+            # A method callee has no free-function layout row; the caller
+            # (emit_methods) supplies the aligned names it already resolved.
+            _kwnames = hint_names
         if not _kwnames or not gimple_ctypes.TypeLattice.is_dict(_as_str(_kwp[0])):
             return arg_pairs
     for _ai in range(len(arg_kinds)):
@@ -15175,6 +15245,82 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
             gen._rt_void('mojo_args_extend_word', [_lst_v, f"{_w}"])
         else:
             _append_vararg_element(gen, _lst_v, _at, _av)
+    # Slot names and the callee's boxed (tagged-word) parameters, for the
+    # expansion below. A boxed parameter's slot must carry the element's
+    # tagged word — a None/bool/str element read back as its box — not the
+    # bare int word `mojo_list_get_int` answers for it: `show3(*[None,
+    # False, True])` printed `0|0|1` where CPython prints
+    # `None|False|True`, while the same call written out kept the kinds
+    # (measured on the reference compiler). `_box_param_call_args` boxes a
+    # direct call's arguments by their AST nodes and leaves a spread
+    # expansion alone ("left alone rather than boxed blind"), so the
+    # tagging is this function's to do, keyed by the same two tables
+    # (`_param_box_names`, `_param_box_defaults`) that boxing pass reads.
+    # Presence tests into typed locals — the `_pdefs_for` pattern — never a
+    # `.get(...) or <default>` chain, which stops at the truthy None box in
+    # the compiled compiler.
+    # The layout tuple is subscripted into the typed locals (the
+    # `_bind_star_callee_spread` pattern), never destructured into them:
+    # a destructure copies the element as a tagged word, and a name bound
+    # both to that word and to a container is refused when this file is
+    # itself compiled.
+    _slot_names: list = []
+    _layout_star_x: int = -1
+    _have_layout: int = 0
+    _layout_x2 = _callee_slot_layout(gen, fname_raw, len(expected_params))
+    if _layout_x2[0]:
+        _slot_names = _layout_x2[0]
+        _layout_star_x = _layout_x2[1]
+        _have_layout = 1
+    elif hint_names:
+        # Caller-supplied aligned names (a method callee, whose layout
+        # `_callee_slot_layout` cannot see): the surplus/missing judgments
+        # below are exactly as certain as with a free-function layout.
+        _slot_names = hint_names
+        _layout_star_x = hint_star
+        _have_layout = 1
+    else:
+        _pn_tbl2: dict = gen._func_param_names
+        if _as_str(fname_raw) in _pn_tbl2:
+            _slot_names = _pn_tbl2[_as_str(fname_raw)]
+        elif _as_str(fname) in _pn_tbl2:
+            _slot_names = _pn_tbl2[_as_str(fname)]
+    _boxed_names: set = set()
+    _pb_tbl2 = getattr(gen, '_param_box_names', None)
+    if _pb_tbl2 is not None:
+        # A COPY: the defaults union below adds to this set, and the
+        # table's own row must not grow as a side effect of one call.
+        if _as_str(fname_raw) in _pb_tbl2:
+            _boxed_names = set(_pb_tbl2[_as_str(fname_raw)])
+        elif _as_str(fname) in _pb_tbl2:
+            _boxed_names = set(_pb_tbl2[_as_str(fname)])
+    _pb_db2 = getattr(gen, '_param_box_defaults', None)
+    if _pb_db2 is not None:
+        _bd2: set = set()
+        if _as_str(fname_raw) in _pb_db2:
+            _bd2 = _pb_db2[_as_str(fname_raw)]
+        elif _as_str(fname) in _pb_db2:
+            _bd2 = _pb_db2[_as_str(fname)]
+        for _bn2 in _bd2:
+            _boxed_names.add(_bn2)
+    # Surplus positionals against a DEFINED fixed-arity callee (the layout
+    # names its slots and it has no `*args` slot for the surplus to pack
+    # into): CPython's TypeError, and a runtime fact because the packed
+    # length is one — `add3(*[1, 2, 3, 4])` printed the sum of the first
+    # three where CPython raises. An unlaid-out callee (not defined in this
+    # compile, or a layout disagreement) keeps the surplus-drop below
+    # rather than guess which shape it is.
+    if _have_layout and _layout_star_x < 0:
+        _n_given = gen._call_expr('int64_t', 'mojo_list_len', [('MojoList *', _lst_v)])
+        _too_many = gen._cmp(f"{_n_given}", '>', gen._cast('int64_t', f"{len(expected_params)}"))
+        _bb_many, _bb_many_done = gen._new_bb(), gen._new_bb()
+        gen._cond_goto(_too_many, f"{_bb_many}", f"{_bb_many_done}")
+        gen._emit_label(_bb_many)
+        gen._emit_call('void', '', 'mojo_raise_too_many_positional',
+                       [('char *', gen._intern_string(gimple_ctypes._c_escape(_as_str(fname_raw)))),
+                        ('int64_t', gen._cast('int64_t', f"{len(expected_params)}")),
+                        ('int64_t', f"{_n_given}")])
+        gen._emit_label(_bb_many_done)
     _dflts = _pdefs_for(gen, fname, fname_raw)
     _first_dflt = len(expected_params) - len(_dflts)
     _expanded: list = []
@@ -15188,12 +15334,54 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
         # Result slot declared once, assigned in both branches (GIMPLE:
         # no phi nodes / no ternaries across divergent types).
         _slot = gen._new_temp(_ptype if not gimple_ctypes.TypeLattice.is_voidp(_ptype) else 'int64_t')
+        _pn_slot = ''
+        if _pos < len(_slot_names):
+            _pn_slot = _as_str(_slot_names[_pos])
+        _dv = None
+        _has_dflt: int = 0
+        if _dflts and 0 <= _pos - _first_dflt < len(_dflts):
+            _dv = _dflts[_pos - _first_dflt][1]
+            _has_dflt = 1
+        # A boxed (tagged-word) parameter reads its element tagged and its
+        # default tagged (below); every other word slot keeps the plain
+        # int read, so an arithmetic `int64_t` parameter never receives a
+        # box pointer to do arithmetic on. The mark tells
+        # `_box_param_call_args` the slot already holds the tagged word.
+        _boxed_slot: int = 0
+        if gimple_ctypes.TypeLattice.is_word(_ptype):
+            if _pn_slot and _pn_slot in _boxed_names:
+                _boxed_slot = 1
+            elif _has_dflt and _is_bool_default(_dv):
+                _boxed_slot = 1
+        if _boxed_slot:
+            gen._word_mark_tagged(_slot)
+        # CPython's missing-required message for this slot, a compile-time
+        # string: reaching the out-of-range branch means every earlier
+        # required slot was in range, so the missing required parameters
+        # are exactly `_pos .. _first_dflt - 1`.
+        _miss_msg = ''
+        if _has_dflt == 0:
+            _n_miss = _first_dflt - _pos
+            if _n_miss < 1:
+                _n_miss = 1
+            _miss_msg = (f"{_as_str(fname_raw)}() missing {_n_miss} required positional "
+                         f"argument{'' if _n_miss == 1 else 's'}")
+            _miss_list: list = []
+            for _mi in range(_pos, _first_dflt):
+                if _mi < len(_slot_names):
+                    _mn_m = _as_str(_slot_names[_mi])
+                    if not _mn_m.startswith('**'):
+                        _miss_list.append(_mn_m)
+            if _miss_list:
+                _miss_msg = _spread_missing_message(fname_raw, _miss_list)
         gen._cond_goto(_inrange, f"{_bb_in}", f"{_bb_out}")
         gen._emit_label(_bb_in)
         if gimple_ctypes.TypeLattice.is_cstr(_ptype):
             gen._rt_into(_slot, 'mojo_list_get_str', [_lst_v, _idx64])
         elif gimple_ctypes.TypeLattice.is_double(_ptype):
             gen._rt_into(_slot, 'mojo_list_get_double', [_lst_v, _idx64])
+        elif _boxed_slot:
+            gen._rt_into(_slot, 'mojo_list_get_boxed_tagged', [_lst_v, _idx64])
         else:
             _raw = gen._rt_call('int64_t', 'mojo_list_get_int', [_lst_v, _idx64])
             build.assign(gen, _slot,
@@ -15202,9 +15390,15 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
                           else f"{_raw}"))
         gen._goto(f"{_bb_merge}")
         gen._emit_label(_bb_out)
-        _dv = None
-        if _dflts and 0 <= _pos - _first_dflt < len(_dflts):
-            _dv = _dflts[_pos - _first_dflt][1]
+        # A required slot the packed list does not reach, with no `**`
+        # dict to supply it by name: CPython's TypeError (`add3(*[1, 2])`
+        # printed the typed-zero sum `21` where CPython raises). A slot
+        # WITH a default keeps the default-or-zero fill below. A dict
+        # slot (`**kwargs`, reachable here only on a hint-named method
+        # signature) is never a required positional.
+        if _has_dflt == 0 and not _has_kwp and not gimple_ctypes.TypeLattice.is_dict(_ptype):
+            gen._emit_call('void', '', 'mojo_raise_type_error',
+                           [('char *', gen._intern_string(gimple_ctypes._c_escape(_miss_msg)))])
         if _has_kwp and _kwnames and _pos < len(_kwnames):
             # `describe(text, *args, **kwargs)`: the parameter's keyword may
             # come from the FORWARDED dict, which no compile-time binding can
@@ -15221,21 +15415,15 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
                                               gen._new_bb())
             gen._cond_goto(f"{_has2} != 0", _bb_read2, _bb_def2)
             gen._emit_label(_bb_read2)
-            if gimple_ctypes.TypeLattice.is_cstr(_ptype):
-                gen._rt_into(_slot, 'mojo_dict_get_str',
-                             [_as_str(_kwp[1]), gen._intern_string(_pn2)])
-            elif gimple_ctypes.TypeLattice.is_double(_ptype):
-                gen._rt_into(_slot, 'mojo_dict_get_double',
-                             [_as_str(_kwp[1]), gen._intern_string(_pn2)])
-            else:
-                _raw2 = gen._rt_call('int64_t', 'mojo_dict_get_int',
-                                     [_as_str(_kwp[1]), gen._intern_string(_pn2)])
-                build.assign(gen, _slot,
-                             (f"({_ptype}){_raw2}"
-                              if not gimple_ctypes.TypeLattice.is_word(_ptype)
-                              else f"{_raw2}"))
+            _read_dict_slot_into(gen, _slot, _ptype, _as_str(_kwp[1]), _pn2,
+                                 boxed=bool(_boxed_slot))
             gen._goto(_bb_done2)
             gen._emit_label(_bb_def2)
+            # The dict does not name this required parameter either:
+            # CPython's missing-required TypeError, not the typed zero.
+            if _has_dflt == 0 and not gimple_ctypes.TypeLattice.is_dict(_ptype):
+                gen._emit_call('void', '', 'mojo_raise_type_error',
+                               [('char *', gen._intern_string(gimple_ctypes._c_escape(_miss_msg)))])
         _dt, _dval = gen._default_expr_to_pair(_dv)
         if gimple_ctypes.TypeLattice.is_cstr(_ptype):
             if not gimple_ctypes.TypeLattice.is_cstr(_dt):
@@ -15245,6 +15433,10 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
             gen._copy(_slot, f"{_dval}")
         elif gimple_ctypes.TypeLattice.is_double(_ptype):
             gen._cast_into(_slot, 'double', f"{_dval}")
+        elif _boxed_slot and _has_dflt and _is_bool_default(_dv):
+            build.assign(gen, _slot, f"{_spread_default_value(gen, _dv, _ptype)}")
+        elif _boxed_slot and _has_dflt and gen._is_none_literal(_dv):
+            build.assign(gen, _slot, f"{gen._call_expr('int64_t', 'mojo_box_none', [])}")
         else:
             build.assign(gen, _slot,
                          (f"({_ptype}){_dval}"
@@ -16297,7 +16489,8 @@ def _kwonly_slot_from_dict_or_default(gen, ptype: str, pn: str, kwv, dflt):
 
 def _bind_spread_vararg_call(gen, fname, fname_raw, node: CallExpr, arg_pairs: list,
                              kwslot: int, slot_names: list, star_slot: int,
-                             arg_kinds: list, kwarg_exprs=None):
+                             arg_kinds: list, kwarg_exprs=None,
+                             ptypes_override: list = None):
     """`f(..., *xs, **kw)` against a callee that declares `*args` and/or
     `**kwargs`, bound to its own C slots; returns the new `arg_pairs` (with
     the trailing `**kwargs` dict last), or None when the shape is not one
@@ -16320,10 +16513,18 @@ def _bind_spread_vararg_call(gen, fname, fname_raw, node: CallExpr, arg_pairs: l
     Every branch assigns the SAME slot temp and converges, because this
     target has no phi nodes.
     """
-    _ptypes_raw = _callee_expected_params(gen, fname, fname_raw)
+    # `ptypes_override` is the method-callee arm (`emit_methods`): the
+    # callee's C list there carries the receiver at slot 0, which this
+    # binder's slot indices do not include, so the caller hands its
+    # non-self slice directly. Same alignment contract as the lookup.
+    _ptypes_raw = ptypes_override
+    if _ptypes_raw is None:
+        _ptypes_raw = _callee_expected_params(gen, fname, fname_raw)
     if not _ptypes_raw:
         return None
-    _ptypes: list = _ptypes_raw
+    _ptypes: list = []
+    for _pp in _ptypes_raw:
+        _ptypes.append(_as_str(_pp))
     if len(_ptypes) != len(slot_names):
         return None
     # Locate the `**` spread among the lowered pairs (`arg_kinds` marks it).
@@ -16377,6 +16578,26 @@ def _bind_spread_vararg_call(gen, fname, fname_raw, node: CallExpr, arg_pairs: l
     for _dp in _pdefs_for(gen, fname, fname_raw):
         if isinstance(_dp, tuple) and len(_dp) == 2:
             _dflt_by_name[_as_str(_dp[0])] = _dp[1]
+    # The callsite-tagged defaults (`_param_box_defaults`): a parameter a
+    # direct call site tagged with a None/bool literal (`g(None)`) is a
+    # tagged-word parameter even though no declared default and no body
+    # conflict records it in `_param_box_names` — the fact
+    # `_callee_param_is_tagged` cannot see, and `_box_param_call_args`
+    # unions in. Presence tests into a typed local, `_pdefs_for` style.
+    _tagdflt_names: set = set()
+    _td_tbl = getattr(gen, '_param_box_defaults', None)
+    if _td_tbl is not None:
+        if _as_str(fname_raw) in _td_tbl:
+            _tagdflt_names = set(_td_tbl[_as_str(fname_raw)].keys())
+        elif _as_str(fname) in _td_tbl:
+            _tagdflt_names = set(_td_tbl[_as_str(fname)].keys())
+    _boxnames_b: set = set()
+    _pb_tbl_b = getattr(gen, '_param_box_names', None)
+    if _pb_tbl_b is not None:
+        if _as_str(fname_raw) in _pb_tbl_b:
+            _boxnames_b = _pb_tbl_b[_as_str(fname_raw)]
+        elif _as_str(fname) in _pb_tbl_b:
+            _boxnames_b = _pb_tbl_b[_as_str(fname)]
     _n_fixed = star_slot if star_slot >= 0 else kwslot
     # `kwslot < 0` means the callee has a `*args` but NO `**kwargs`: its C
     # parameter list ends at the packed list (plus any keyword-only params),
@@ -16404,6 +16625,19 @@ def _bind_spread_vararg_call(gen, fname, fname_raw, node: CallExpr, arg_pairs: l
         _boxed_slot = (_pn in _dflt_by_name
                        and _is_bool_default(_dflt_by_name[_pn])
                        and gimple_ctypes.TypeLattice.is_word(_ptype))
+        # A tagged-word parameter beyond the bool-default case (the
+        # `_param_box_names` / `_param_box_defaults` facts
+        # `_box_param_call_args` boxes a direct call by, looked up by NAME
+        # here because this binder's `fname` arrives as the raw name at
+        # some sites and the csym at others): its packed element must
+        # arrive tagged too, or `g(*[None, 1])` against `def g(a, *xs)`
+        # hands `a` the bare word 0 where the written-out call hands it
+        # the None box.
+        if not _boxed_slot and gimple_ctypes.TypeLattice.is_word(_ptype):
+            if _pn in _boxnames_b:
+                _boxed_slot = True
+            elif _pn in _tagdflt_names:
+                _boxed_slot = True
         if _boxed_slot:
             gen._word_mark_tagged(_slot)
         gen._cond_goto(f"{_idx64} < {_len64}", _bb_in, _bb_kw)
@@ -16420,9 +16654,20 @@ def _bind_spread_vararg_call(gen, fname, fname_raw, node: CallExpr, arg_pairs: l
             build.assign(gen, _slot,
                          (f"({_ptype}){_raw}" if not gimple_ctypes.TypeLattice.is_word(_ptype)
                           else f"{_raw}"))
+        # The same name in the `**` dict is CPython's multiple-values
+        # TypeError, not a silent positional win.
+        if _has_kw == 1:
+            _dup_b = gen._rt_call('int', 'mojo_dict_contains',
+                                  [_kwv, gen._intern_string(_pn)])
+            _bb_dup, _bb_nodup = gen._new_bb(), gen._new_bb()
+            gen._cond_goto(f"{_dup_b} != 0", f"{_bb_dup}", f"{_bb_nodup}")
+            gen._emit_label(_bb_dup)
+            gen._emit_call('void', '', 'mojo_raise_type_error',
+                           [('char *', gen._intern_string(gimple_ctypes._c_escape(f"{_as_str(fname_raw)}() got multiple values for argument '{_pn}'")))])
+            gen._emit_label(_bb_nodup)
         gen._goto(_bb_done)
         gen._emit_label(_bb_kw)
-        if _has_kw == 1 and _pn in _dflt_by_name:
+        if _has_kw == 1:
             _has = gen._rt_call('int', 'mojo_dict_contains',
                                 [_kwv, gen._intern_string(_pn)])
             gen._cond_goto(f"{_has} != 0", _bb_read, _bb_dflt)
@@ -16430,7 +16675,7 @@ def _bind_spread_vararg_call(gen, fname, fname_raw, node: CallExpr, arg_pairs: l
             # `_kwv` is empty and `mojo_dict_get_*(, …)` is not C.
             gen._emit_label(_bb_read)
             _read_dict_slot_into(gen, _slot, _ptype, _kwv, _pn,
-                                 boxed=_is_bool_default(_dflt_by_name[_pn]))
+                                 boxed=_boxed_slot)
             gen._goto(_bb_done)
         else:
             gen._goto(_bb_dflt)
@@ -16438,6 +16683,17 @@ def _bind_spread_vararg_call(gen, fname, fname_raw, node: CallExpr, arg_pairs: l
         if _pn in _dflt_by_name:
             _dval = _spread_default_value(gen, _dflt_by_name[_pn], _ptype)
         else:
+            # No element, no default, and the `**` dict (consulted above)
+            # does not name it either: CPython's missing-required
+            # TypeError, not the typed zero (`g(*[])` against
+            # `def g(a, *xs)` printed `0|0`).
+            _miss_b: list = []
+            for _mj in range(_pos, _n_fixed):
+                _mn = _as_str(slot_names[_mj])
+                if _mn not in _dflt_by_name:
+                    _miss_b.append(_mn)
+            gen._emit_call('void', '', 'mojo_raise_type_error',
+                           [('char *', gen._intern_string(gimple_ctypes._c_escape(_spread_missing_message(fname_raw, _miss_b))))])
             _dval = '0'
         gen._copy(_slot, f"{_dval}")
         gen._goto(_bb_done)
@@ -16463,6 +16719,26 @@ def _bind_spread_vararg_call(gen, fname, fname_raw, node: CallExpr, arg_pairs: l
                 return None
             _trailing.append(_kwonly_slot_from_dict_or_default(
                 gen, _ptype, _pn, _kwv if _has_kw == 1 else None, _dflt_by_name[_pn]))
+    # Leftover keys against a callee with no `**kwargs` slot: CPython's
+    # unexpected-keyword TypeError for the first unconsumed key (the
+    # by-name binder's own leftover arm, mirrored on a copy so the
+    # caller's dict is never mutated by the pops).
+    if _has_kw == 1 and not _has_kwdict:
+        _left_b = gen._rt_call('MojoDict *', 'mojo_dict_copy', [_kwv])
+        _zero_b = gen._new_val('int64_t', '0')
+        for _pos3 in range(_trail_end):
+            _pn3 = _as_str(slot_names[_pos3])
+            gen._rt_void('mojo_dict_pop_int',
+                         [_left_b, gen._intern_string(_pn3), _zero_b])
+        _left_n = gen._rt_call('int64_t', 'mojo_dict_len', [_left_b])
+        _has_left_b = gen._cmp(f"{_left_n}", '!=', gen._cast('int64_t', '0'))
+        _bb_left, _bb_left_done = gen._new_bb(), gen._new_bb()
+        gen._cond_goto(_has_left_b, f"{_bb_left}", f"{_bb_left_done}")
+        gen._emit_label(_bb_left)
+        gen._emit_call('void', '', 'mojo_raise_unexpected_keyword',
+                       [('char *', gen._intern_string(gimple_ctypes._c_escape(_as_str(fname_raw)))),
+                        ('MojoDict *', _left_b)])
+        gen._emit_label(_bb_left_done)
     if not _has_kwdict:
         return _expanded + _trailing
     if _has_kw == 1:

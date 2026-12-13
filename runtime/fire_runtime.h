@@ -2458,6 +2458,11 @@ void        mojo_raise_type_error(char *detail);
  * raises `TypeError: <fname>() got an unexpected keyword argument '<key>'`
  * for the first key left in `left` (non-empty). See fire_runtime.c. */
 void        mojo_raise_unexpected_keyword(char *fname, MojoDict *left);
+/* Surplus positionals against a fixed-arity callee whose argument count is a
+ * run-time fact (a `*args` container of unknown length spread into it):
+ * raises `TypeError: <fname>() takes <expected> positional argument(s) but
+ * <given> was/were given`, CPython's wording. See fire_runtime.c. */
+void        mojo_raise_too_many_positional(char *fname, int64_t expected, int64_t given);
 /* Raises a real, catchable ValueError for `detail` — the same mechanism and
  * the same tag derivation (crc32("ValueError") & 0x7fffffff) as
  * mojo_raise_attribute_error / mojo_raise_key_error / mojo_raise_type_error

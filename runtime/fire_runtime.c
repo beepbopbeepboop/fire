@@ -18447,6 +18447,19 @@ void mojo_raise_unexpected_keyword(char *fname, MojoDict *left) {
     mojo_raise_type_error(msg);
 }
 
+/* Surplus positionals against a fixed-arity callee, for the spread whose
+ * length is a run-time fact (a variable `*args` container packed by
+ * `_expand_sole_spread_into_fixed_slots`): raises CPython's
+ * `TypeError: f() takes N positional argument(s) but M was/were given`.
+ * The caller tests the packed length first; `given` is that length. */
+void mojo_raise_too_many_positional(char *fname, int64_t expected, int64_t given) {
+    char msg[512];
+    snprintf(msg, sizeof msg, "%s() takes %lld positional argument%s but %lld %s given",
+             fname, (long long)expected, expected == 1 ? "" : "s",
+             (long long)given, given == 1 ? "was" : "were");
+    mojo_raise_type_error(msg);
+}
+
 /* `ZeroDivisionError` with the bare detail `division by zero` — the raiser
  * behind mojo_int_divisor (fire_runtime.h) and the boxed `/ // %` answers
  * below. Same sequence and tag derivation as the siblings here. */

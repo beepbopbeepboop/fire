@@ -3736,12 +3736,50 @@ def _lmc_unbound_class_receiver(gen, node: gimple_ctypes.CallExpr, func, method:
         _decl_ret = _declared_method_return(gen, struct_name, method)
         if _decl_ret is not None:
             ret_type = _as_str(_decl_ret)
-    actual_args = [gen.lower_expr(a) for a in node.args]
-    # Keyword arguments (e.g. TestReport.skipped(name=...)) are real
-    # parameters — append their values after the positional ones so the
-    # call arity matches the definition.
-    for _kn, _kexpr in (getattr(node, 'kwargs', None) or []):
-        actual_args.append(gen.lower_expr(_kexpr))
+    # An unknown-arity spread expands across the method's slots (the
+    # `_expand_method_unknown_spread` consumer the instance path uses);
+    # per-arg `lower_expr` bound the container itself as parameter 0
+    # (`Calc.make3(*args)` computed with the list as `a`). A real
+    # classmethod's receiver pair prepends AFTER expansion over the
+    # non-self slots; a staticmethod / unbound instance method supplies
+    # every slot from the call arguments. Written kwargs keep the old
+    # append-after-positionals lowering below.
+    _is_cm_u: int = 0
+    if bare_mangled in gen._classmethod_names:
+        _is_cm_u = 1
+    _ptypes_u = (gen.func_param_types.get(_gmm_as_str(mangled))
+                 or gen.func_param_types.get(f"{struct_name}_{method}"))
+    # No `arg_pairs = None` sentinel: a name bound to a container here and
+    # to the None word is refused when this file is itself compiled.
+    _have_exp_u: int = 0
+    arg_pairs: list = []
+    if not getattr(node, 'kwargs', None) and _ptypes_u:
+        _has_spread_u: int = 0
+        for _au in node.args:
+            if isinstance(_au, gimple_ctypes.UnaryOp) and _as_str(_au.op) in ('*', '**'):
+                _has_spread_u = 1
+        if _has_spread_u:
+            _cand_u = None
+            _cands_u = gen._struct_method_signatures.get(_gmm_sms_key(struct_name, method))
+            if _cands_u is not None and len(_cands_u) == 1:
+                _cand_u = _cands_u[0]
+            _lcap_u = ggc.lower_call_arg_pairs(gen, node.args)
+            _exp_u = _expand_method_unknown_spread(
+                gen, node, mangled, struct_name, method, _lcap_u[0],
+                _lcap_u[1], _ptypes_u, bool(_is_cm_u), _cand_u)
+            if _exp_u is not None:
+                _have_exp_u = 1
+                if _is_cm_u:
+                    arg_pairs.append((ot, ov))
+                for _eu in _exp_u:
+                    arg_pairs.append(_eu)
+    if not _have_exp_u:
+        actual_args = [gen.lower_expr(a) for a in node.args]
+        # Keyword arguments (e.g. TestReport.skipped(name=...)) are real
+        # parameters — append their values after the positional ones so the
+        # call arity matches the definition.
+        for _kn, _kexpr in (getattr(node, 'kwargs', None) or []):
+            actual_args.append(gen.lower_expr(_kexpr))
     # Only a REAL classmethod (`self._classmethod_names`, populated
     # from an explicit `@classmethod` decorator or the two dunders
     # Python makes implicit classmethods) gets the class-ref value
@@ -3763,10 +3801,11 @@ def _lmc_unbound_class_receiver(gen, node: gimple_ctypes.CallExpr, func, method:
     # mutually-exclusive checks — see their construction beside
     # Pass 1b), so it already falls into the `else` (no-prepend)
     # branch, same end result as before for that case.
-    if bare_mangled in gen._classmethod_names:
-        arg_pairs = [(ot, ov)] + actual_args
-    else:
-        arg_pairs = actual_args
+    if not _have_exp_u:
+        if bare_mangled in gen._classmethod_names:
+            arg_pairs = [(ot, ov)] + actual_args
+        else:
+            arg_pairs = actual_args
     # A call that omits a trailing DEFAULTED parameter (e.g.
     # `P.call(func)` where `P.call(func, args=None)`) must still pass
     # the full arity — P_call's C signature expects every param. Fill
@@ -3775,6 +3814,43 @@ def _lmc_unbound_class_receiver(gen, node: gimple_ctypes.CallExpr, func, method:
     _ptypes = (gen.func_param_types.get(_gmm_as_str(mangled))
                or gen.func_param_types.get(f"{struct_name}_{method}"))
     if _ptypes and len(arg_pairs) < len(_ptypes):
+        # A slot with NO recorded default is required: CPython raises for
+        # it, and the zero fill below bound it silently. Raise (by name
+        # when the aligned candidate names resolve) before padding.
+        _miss_u: list = []
+        _cand_u2 = None
+        _cands_u2 = gen._struct_method_signatures.get(_gmm_sms_key(struct_name, method))
+        if _cands_u2 is not None and len(_cands_u2) == 1:
+            _cand_u2 = _cands_u2[0]
+        _names_u: list = []
+        if _cand_u2 is not None:
+            _names_u = _slot_param_names(_cand_u2)
+            _recv_name_u = ''
+            if _is_cm_u:
+                _recv_name_u = 'cls'
+            elif bare_mangled not in gen._static_methods:
+                _recv_name_u = 'self'
+            if _recv_name_u:
+                _prefixed_u: list = []
+                _prefixed_u.append(_recv_name_u)
+                for _nu in _names_u:
+                    _prefixed_u.append(_nu)
+                _names_u = _prefixed_u
+        _dflt_u: dict = {}
+        _gpd_u = gen._func_param_defaults.get(mangled) or gen._func_param_defaults.get(f"{struct_name}_{method}") or []
+        for _dpu in _gpd_u:
+            if isinstance(_dpu, tuple) and len(_dpu) == 2:
+                _dflt_u[_as_str(_dpu[0])] = _dpu[1]
+        for _pad_i in range(len(arg_pairs), len(_ptypes)):
+            if _gmm_as_str(_ptypes[_pad_i]) == '...':
+                continue
+            if _pad_i < len(_names_u):
+                _nm_u = _gmm_as_str(_names_u[_pad_i])
+                if _nm_u != '*' and _nm_u not in _dflt_u:
+                    _miss_u.append(_nm_u)
+        if _miss_u:
+            gen._emit_call('void', '', 'mojo_raise_type_error',
+                           [('char *', gen._intern_string(gimple_ctypes._c_escape(ggc._spread_missing_message(f"{struct_name}.{method}", _miss_u))))])
         for _pad_i in range(len(arg_pairs), len(_ptypes)):
             arg_pairs.append(('int64_t', gen._new_val('int64_t', '(int64_t)0')))
     _mret_api = None
@@ -12020,7 +12096,7 @@ def _lsmc_dict_spread_pairs(gen, mangled, struct_name, method, node,
         kwslot=_kwslot, kwonly=_kwonly_src, star_slot=-1)
 
 
-def _lsmc_pad_defaults(gen, _is_cls_receiver: bool, _method_dflt_map: dict, _slot_names: list, arg_pairs: list, expected_non_self, full_param_list, is_class_ref: bool) -> tuple | None:
+def _lsmc_pad_defaults(gen, _is_cls_receiver: bool, _method_dflt_map: dict, _slot_names: list, arg_pairs: list, expected_non_self, full_param_list, is_class_ref: bool, callee_label: str = '') -> tuple | None:
     """call that omits trailing method arguments: appends each missing slot's recorded default, or a typed NULL for a pointer parameter, so the emitted call matches the method's C signature.
 
     One arm of `_lower_struct_method_call`, which tests the condition and calls this.
@@ -12071,12 +12147,46 @@ def _lsmc_pad_defaults(gen, _is_cls_receiver: bool, _method_dflt_map: dict, _slo
             continue
         _dv = _method_dflt_map.get(_pname) if _pname is not None else None
         if _dv is not None:
-            arg_pairs.append(ggc._default_expr_to_pair(gen, _dv,
+            # A bool/None default into a word parameter fills TAGGED, the
+            # same convention `_expand_sole_spread_into_fixed_slots` uses
+            # for a spread that does not reach the slot: the bare word
+            # printed `1`/`0` where CPython prints `True`/`None`.
+            if gimple_ctypes.TypeLattice.is_word(_pct) and ggc._is_bool_default(_dv):
+                _bv_pad = ggc._spread_default_value(gen, _dv, _pct)
+                gen._word_mark_tagged(_bv_pad)
+                arg_pairs.append(('int64_t', _bv_pad))
+            elif gimple_ctypes.TypeLattice.is_word(_pct) and gen._is_none_literal(_dv):
+                _nv_pad = gen._call_expr('int64_t', 'mojo_box_none', [])
+                gen._word_mark_tagged(_nv_pad)
+                arg_pairs.append(('int64_t', _nv_pad))
+            else:
+                arg_pairs.append(ggc._default_expr_to_pair(gen, _dv,
                                                        param_ctype=_pct))
-        elif _is_pointer_ctype(_pct):
-            arg_pairs.append((_pct, '0'))
         else:
-            arg_pairs.append(('int', '0'))
+            # No recorded default for this slot: CPython raises TypeError
+            # for the missing required argument. The typed zero this arm
+            # used to append bound it silently (a literal-spread too-few
+            # call computed with 0). Raise when the slot is NAMED (a
+            # resolved signature); an unnamed slot keeps the zero fill.
+            # The `**kwargs` slot is neither: it pads with an empty dict.
+            if _pname is not None and _pname.startswith('**'):
+                arg_pairs.append(('MojoDict *', ggc._pack_kwargs_dict(gen, {})))
+                _pos += 1
+                continue
+            if _pname is not None:
+                _miss_m: list = []
+                for _mi3 in range(_pos, expected_non_self):
+                    if 0 <= _mi3 < len(_slot_names):
+                        _mn3 = _as_str(_slot_names[_mi3])
+                        if _mn3 != '*' and not _mn3.startswith('**') and _mn3 not in _method_dflt_map:
+                            _miss_m.append(_mn3)
+                if _miss_m:
+                    gen._emit_call('void', '', 'mojo_raise_type_error',
+                                   [('char *', gen._intern_string(gimple_ctypes._c_escape(ggc._spread_missing_message(callee_label, _miss_m))))])
+            if _is_pointer_ctype(_pct):
+                arg_pairs.append((_pct, '0'))
+            else:
+                arg_pairs.append(('int', '0'))
         _pos += 1
     return None
 
@@ -12278,6 +12388,62 @@ def _free_fresh_args_of_static_method_call(gen, struct_name, method: str, node, 
         return
     ginf.free_fresh_nonescaping_call_args(gen, callee, node, arg_pairs, row,
                                           callee_in_unit=False)
+
+
+def _expand_method_unknown_spread(gen, node, mangled, struct_name, method,
+                                  arg_pairs, arg_kinds, full_param_list,
+                                  has_receiver, cand):
+    """`obj.m(*args)` (and `**kw` beside it) against an ordinary method: expand
+    the unknown-arity spread across the method's non-self slots.
+
+    The ordinary arg path lowered each source argument to ONE pair, so a
+    `*args` container pair went to the C call as parameter 0 (`calc.add3(*args)`
+    bound the LIST itself to `a` — measured `[1, 2, 3]` for CPython's `321` —
+    and `str` parameters then crash printing a list pointer as a string).
+    `_repack_method_call_spread_args` only fires for the hardcoded
+    `_func_kwargs_slot` methods, so ordinary methods had no expansion at all.
+
+    Fixed-arity methods go through `_expand_sole_spread_into_fixed_slots`
+    with the aligned candidate names as the layout hint (tagged reads,
+    missing/surplus TypeErrors — the same judgments as a free function).
+    `*args` methods go through `_bind_spread_vararg_call` with the non-self
+    parameter types as the override (its slot indices carry no receiver).
+    Returns the expanded pairs, or None to keep `arg_pairs` as they were
+    (no signature, no aligned names, or a binder decline)."""
+    _exp: list = []
+    _start0: int = 1 if has_receiver else 0
+    for _ei in range(_start0, len(full_param_list)):
+        _exp.append(_gmm_as_str(full_param_list[_ei]))
+    if not _exp:
+        return None
+    _names_m: list = []
+    _star_m: int = -1
+    if cand is not None:
+        _names_m = _slot_param_names(cand)
+        for _ni in range(len(_names_m)):
+            if _gmm_as_str(_names_m[_ni]) == '*':
+                _star_m = _ni
+    if _star_m < 0:
+        for _ei2 in range(len(_exp)):
+            if _exp[_ei2] == '...':
+                _star_m = _ei2
+    _fname_raw_m = f"{struct_name}.{method}"
+    if _star_m >= 0:
+        if not _names_m or len(_names_m) != len(_exp):
+            return None
+        _kw_m: int = -1
+        for _ni2 in range(len(_names_m)):
+            if _gmm_as_str(_names_m[_ni2]).startswith('**'):
+                _kw_m = _ni2
+        return ggc._bind_spread_vararg_call(
+            gen, mangled, _fname_raw_m, node, arg_pairs, _kw_m, _names_m,
+            _star_m, arg_kinds, ptypes_override=_exp)
+    if _names_m and len(_names_m) == len(_exp):
+        return ggc._expand_sole_spread_into_fixed_slots(
+            gen, node, mangled, _fname_raw_m, arg_pairs, _exp, arg_kinds,
+            hint_names=_names_m, hint_star=-1)
+    return ggc._expand_sole_spread_into_fixed_slots(
+        gen, node, mangled, _fname_raw_m, arg_pairs, _exp, arg_kinds)
 
 
 def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
@@ -12667,7 +12833,13 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
     _recv_expect = f"{struct_name} *"
     if _erased_inst:
         _recv_expect = _erased_inst + ' *'
+    # A REAL classmethod's slot 0 is the `cls` placeholder (`int64_t`), not
+    # the struct pointer, so this heuristic must not read it as a static:
+    # the receiver is still prepended (as `cls`), and flipping here shifted
+    # every instance-classmethod call by one slot (`calc.make3(1, 2, 3)`
+    # reached the body as cls=1, a=2, b=3, c=pad-0).
     if (not is_class_ref and not _is_cls_receiver
+            and f"{struct_name}_{gimple_ctypes._safe_name(method)}" not in gen._classmethod_names
             and full_param_list and full_param_list[0] != _recv_expect):
         is_class_ref = True
     # A @staticmethod called THROUGH AN INSTANCE (`obj.my_staticmethod()`
@@ -12700,15 +12872,88 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
     if _dict_spread_pairs is not None:
         arg_pairs = _dict_spread_pairs
     elif _chosen_method is not None:
-        arg_pairs = ggc._build_call_args_for_candidate(
-            gen, _chosen_method, _cnode.args, _cnode.kwargs, defaults=_method_dflt_map)
+        # An unknown-arity spread bypasses the candidate builder (it binds
+        # the container pair as parameter 0 and zero-pads): expand across
+        # the chosen overload's slots instead, with the same judgments as
+        # the ordinary path. Written kwargs keep the builder (its overlay
+        # by name is the only correct handling there), as do ref-scalar
+        # parameters (the builder's per-arg conv dispatch).
+        _use_spread_c: int = 0
+        if not _cnode.kwargs:
+            for _ac in _cnode.args:
+                if isinstance(_ac, gimple_ctypes.UnaryOp) and _as_str(_ac.op) in ('*', '**'):
+                    _use_spread_c = 1
+            _convs_c = _chosen_method.get('param_convs') or []
+            for _cv_c in _convs_c:
+                if _cv_c is not None and _cv_c != 'owned':
+                    _use_spread_c = 0
+        if _use_spread_c and full_param_list:
+            _lcap_c = ggc.lower_call_arg_pairs(gen, _cnode.args)
+            _bound_c = _expand_method_unknown_spread(
+                gen, _cnode, mangled, struct_name, method, _lcap_c[0],
+                _lcap_c[1], full_param_list,
+                (not is_class_ref) or _is_cls_receiver, _chosen_method)
+            if _bound_c is None:
+                _bound_c = _lcap_c[0]
+            arg_pairs = _bound_c
+        else:
+            arg_pairs = ggc._build_call_args_for_candidate(
+                gen, _chosen_method, _cnode.args, _cnode.kwargs, defaults=_method_dflt_map)
     else:
         # Explicit accumulation loop, NOT `[gen.lower_expr(a) for a in
         # _cnode.args]` — a list comprehension is the established
         # self-hosted trap (result erased to the garbage non-list 1).
-        arg_pairs = gen._lower_call_args(_cnode.args)
+        _lcap_m = ggc.lower_call_arg_pairs(gen, _cnode.args)
+        arg_pairs = _lcap_m[0]
+        _arg_kinds_m = _lcap_m[1]
         arg_pairs = _repack_method_call_spread_args(
             gen, mangled, struct_name, method, _cnode.args, arg_pairs)
+        # An ordinary method (no hardcoded kwargs slot — the repack above
+        # is a no-op for those) never expanded an unknown-arity spread:
+        # the container pair bound as parameter 0. Expand it across the
+        # non-self slots with the free-function consumer, including its
+        # tagged reads and runtime arity judgments.
+        _kw_i_m = gen._func_kwargs_slot.get(
+            mangled, gen._func_kwargs_slot.get(f"{struct_name}_{method}", -1))
+        if _kw_i_m < 0 and full_param_list:
+            _has_unknown_m: int = 0
+            for _ak_m in _arg_kinds_m:
+                if _ak_m == 'star' or _ak_m == 'dstar':
+                    _has_unknown_m = 1
+            if _has_unknown_m:
+                _cand_m = None
+                if _method_candidates is not None and len(_method_candidates) == 1:
+                    _cand_m = _method_candidates[0]
+                _bound_m = _expand_method_unknown_spread(
+                    gen, _cnode, mangled, struct_name, method, arg_pairs,
+                    _arg_kinds_m, full_param_list,
+                    (not is_class_ref) or _is_cls_receiver, _cand_m)
+                if _bound_m is not None:
+                    arg_pairs = _bound_m
+    # Static surplus judgment: a literal/elem-expanded spread (or a plain
+    # over-arity call) has a compile-time argument count, and a fixed
+    # method has nowhere for the surplus to go — CPython's TypeError,
+    # emitted here because the alternative is a gcc "too many arguments"
+    # hard error (`calc.add3(*[1, 2, 3, 4])` did not compile at all).
+    # The raise diverges at run time; truncating afterwards only keeps
+    # the unreachable emission gcc-valid. A vararg callee packs the
+    # surplus instead and is exempt.
+    if full_param_list and len(arg_pairs) > expected_non_self:
+        _has_var_m: int = 0
+        for _ft_m in full_param_list:
+            if _gmm_as_str(_ft_m) == '...':
+                _has_var_m = 1
+        _cand_v = _chosen_method
+        if _cand_v is None and _method_candidates is not None and len(_method_candidates) == 1:
+            _cand_v = _method_candidates[0]
+        if _cand_v is not None and _cand_v.get('has_varargs'):
+            _has_var_m = 1
+        if not _has_var_m:
+            gen._emit_call('void', '', 'mojo_raise_too_many_positional',
+                           [('char *', gen._intern_string(gimple_ctypes._c_escape(f"{struct_name}.{method}"))),
+                            ('int64_t', gen._cast('int64_t', f"{expected_non_self}")),
+                            ('int64_t', gen._cast('int64_t', f"{len(arg_pairs)}"))])
+            arg_pairs = arg_pairs[:expected_non_self]
     if full_param_list and len(arg_pairs) < expected_non_self:
         # Slot names for the by-name default lookup: the resolved overload's, or
         # the sole candidate's when there was no overload resolution (a
@@ -12717,7 +12962,7 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
         if _slot_cand is None and _method_candidates is not None and len(_method_candidates) == 1:
             _slot_cand = _method_candidates[0]
         _slot_names = _slot_param_names(_slot_cand) if _slot_cand is not None else []
-        _arm_r = _lsmc_pad_defaults(gen, _is_cls_receiver, _method_dflt_map, _slot_names, arg_pairs, expected_non_self, full_param_list, is_class_ref)
+        _arm_r = _lsmc_pad_defaults(gen, _is_cls_receiver, _method_dflt_map, _slot_names, arg_pairs, expected_non_self, full_param_list, is_class_ref, callee_label=f"{struct_name}.{method}")
         if _arm_r is not None:
             return _arm_r
     # Auto-stub if the mangled method name has no known declaration. Check
