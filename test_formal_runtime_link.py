@@ -769,9 +769,9 @@ def test_link_line_is_the_dylibs_exports():
         #    (`scan_expr`, `note_list_literal`, `compile_to_gimple`, the
         #    CPython-facing `MojoParser` / `Python` / `PythonObject` /
         #    `int64_t_as_unsafe_any_origin`) — internal to the compiled path.
-        #  * `mojo_csv_reader_w`, a global DATA symbol (the csv reader's word
-        #    handle) declared as a VARIABLE in fire_runtime.h, which a function
-        #    scanner never sees.
+        #  * `mojo_csv_reader_w` and `mojo_open_w`, global DATA symbols (the
+        #    csv reader's and the builtin open's word handles) declared as
+        #    VARIABLES in fire_runtime.h, which a function scanner never sees.
         #
         # They are all on the link line (`amap`), which is the point of reading
         # the map out of the artifact rather than out of the header: the formal
@@ -793,8 +793,8 @@ def test_link_line_is_the_dylibs_exports():
             # the compiled path's C shims in the runtime translation unit
             'MojoParser', 'Python', 'PythonObject', 'compile_to_gimple',
             'int64_t_as_unsafe_any_origin', 'note_list_literal', 'scan_expr',
-            # a data symbol, declared as a variable
-            'mojo_csv_reader_w',
+            # data symbols, declared as variables
+            'mojo_csv_reader_w', 'mojo_open_w',
         ])
         check(sorted(extra) == expected_extra,
               f'{arch}: the set of names the dylib exports outside '
@@ -929,18 +929,21 @@ shared cas the other groups use. All three leaks are per cold build; the
     workdir has its own case below as well, at 4c.
     """
     # Whether `build()` can build FOR an arch here is measured, not assumed:
-    # its module objects need the configured GIMPLE driver to target the
-    # arch (`gimple_driver_for`), which gcc-mp-15 cannot do for the other
-    # Darwin arch — it ignores `-arch` and emits a host object the foreign
-    # link discards, so `build()` now refuses instead. The leak assertions
-    # below are the point of this case and hold on the refusal path too.
+    # its module objects need a driver that targets the arch, measured through
+    # the seam `build()` actually uses (`_module_toolchain_for` with the same
+    # `find_gcc()` driver `build` passes) — the gimple driver first
+    # (`gimple_driver_for`), then on a Darwin host the measured clang fallback.
+    # Probing only `gimple_driver_for` would expect a refusal on exactly the
+    # hosts where the clang fallback is what builds the foreign module.
+    # The leak assertions below are the point of this case and hold on the
+    # refusal path too.
     import build_stdlib_dylib as _dylib
     for arch in ('arm64', 'x86_64'):
         try:
-            _dylib.gimple_driver_for(arch)
-            gimple_can = True
+            _dylib._module_toolchain_for(arch, _dylib.find_gcc())
+            toolchain_can = True
         except _dylib.ArchError:
-            gimple_can = False
+            toolchain_can = False
         home = tempfile.mkdtemp(prefix='rtstage_home_')
         tmp = tempfile.mkdtemp(prefix='rtstage_tmp_')
         out = os.path.join(home, 'onemod.dylib')
@@ -958,7 +961,7 @@ shared cas the other groups use. All three leaks are per cold build; the
                 f'            jobs=1, track_local_deps=False, arch={arch!r}))\n')
         proc = subprocess.run([sys.executable, '-c', code], cwd=HERE, env=env,
                               capture_output=True, text=True)
-        if gimple_can:
+        if toolchain_can:
             check(proc.returncode == 0,
                   f'{arch}: a cold runtime + one-module stdlib build succeeds',
                   (proc.stderr or proc.stdout)[-400:])
@@ -969,7 +972,7 @@ shared cas the other groups use. All three leaks are per cold build; the
         else:
             check(proc.returncode != 0 and arch in proc.stderr,
                   f'{arch}: a cold one-module stdlib build REFUSES, naming '
-                  f'the arch no gimple driver here can target',
+                  f'the arch no measured module toolchain here can target',
                   (proc.stderr or proc.stdout)[-400:])
             check(not os.path.exists(out),
                   f'{arch}: …and the refusal wrote no dylib', out)
@@ -1000,16 +1003,17 @@ def test_a_cold_stdlib_build_leaves_no_work_directory():
     reflection table; this pins the cleanup for one module, which is the same
     `_staging_dir` block.
     """
-    # As in 4b: for an arch the configured gimple driver cannot target,
+    # As in 4b: for an arch no measured module toolchain can target (the
+    # seam `_module_toolchain_for`, gimple first then the clang fallback),
     # `build()` refuses before staging anything instead of linking a dylib
     # without its module — the leak assertion below must hold either way.
     import build_stdlib_dylib as _dylib
     for arch in ('arm64', 'x86_64'):
         try:
-            _dylib.gimple_driver_for(arch)
-            gimple_can = True
+            _dylib._module_toolchain_for(arch, _dylib.find_gcc())
+            toolchain_can = True
         except _dylib.ArchError:
-            gimple_can = False
+            toolchain_can = False
         home = tempfile.mkdtemp(prefix='stdlibstage_home_')
         tmp = tempfile.mkdtemp(prefix='stdlibstage_tmp_')
         env = dict(os.environ, GMOJO_HOME=home, TMPDIR=tmp)
@@ -1022,7 +1026,7 @@ def test_a_cold_stdlib_build_leaves_no_work_directory():
                 "print('built')\n")
         proc = subprocess.run([sys.executable, '-c', code], cwd=HERE, env=env,
                               capture_output=True, text=True)
-        if gimple_can:
+        if toolchain_can:
             check(proc.returncode == 0,
                   f'{arch}: a cold one-module stdlib build succeeds',
                   (proc.stderr or proc.stdout)[-400:])
