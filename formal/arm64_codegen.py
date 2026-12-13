@@ -10123,7 +10123,8 @@ ctor_field_value=self._ctor_field_value_for(name),
         return None
 
     def _emit_template_field(self, expr) -> bool:
-        """Lower `<T>.strings[i]`, `<T>.interpolations[i].value` and `.expression`.
+        """Lower `<T>.strings[i]`, `<T>.interpolations[i].value`, `.expression`
+        and `.format_spec`.
 
         Returns False when `expr` is not a Template array-field read at all.
         Every OTHER Template field read is refused by name here, with the

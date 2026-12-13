@@ -4124,8 +4124,10 @@ def template_subscript_refusal(expr) -> str:
         f"and index into the struct. Refused rather than read; the "
         f"parts of a Template are reached through its fields in the "
         f"source language (`t.strings[i]`, "
-        f"`t.interpolations[i].value`), which are refused by name on "
-        f"this path for now (`template_member_refusal`)")
+        f"`t.interpolations[i].value`/`.expression`/`.format_spec`), "
+        f"which this path lowers for those members; the members it "
+        f"does not lower (`.conversion`, a bare `.strings`) are "
+        f"refused by name there (`template_member_refusal`)")
 
 
 def template_index_refusal(expr, field: str, index: int, limit: int) -> str:

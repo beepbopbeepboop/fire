@@ -1,4 +1,4 @@
-SPLIT: FORMAL_PEP750_tstring_proof_model-part5 (fixed 2026-12-10, doc deleted), FORMAL_PEP750_tstring_proof_model-part6, FORMAL_PEP750_tstring_proof_model-part7
+SPLIT: FORMAL_PEP750_tstring_proof_model-part5 (fixed 2026-12-10, doc deleted), FORMAL_PEP750_tstring_proof_model-part6, FORMAL_PEP750_tstring_proof_model-part7 (fixed 2026-12-10 in dca2f6357 + 2d9c36175, doc deleted 2026-12-12)
 
 # FORMAL: PEP 750 t-strings — proof model lacks Template/Interpolation types
 
@@ -596,3 +596,32 @@ the next round does not re-derive them):
 - The ELF runtime container stays filed on its own at
   bugs/hard/FORMAL_elf_runtime_not_built.md, not as a part (container
   program), as the sixth round decided.
+
+### 2026-12-12: part 7 umbrella closed — `.format_spec` verified on both architectures, doc deleted
+
+- `-part7` (doc deleted): the `.format_spec` read (the `char *` at offset
+  24) landed on arm64 in dca2f6357 and on x86_64 with part 6's mirrored
+  loader in 2d9c36175; the refusal row
+  `tstring_member_format_spec_is_refused` is gone, replaced by
+  `tstring_format_spec_builds_and_evaluates` (`[]` for `t"n={n}"`) and
+  `tstring_format_spec_is_the_spec_not_the_expression` (`[04d][n]`,
+  telling offset 24 from `expression`'s offset 8), both in
+  `both_arch_names`. This round re-verified the umbrella's Done-when
+  rather than re-landing code: under `tools/memslot.py --gb 8`,
+  `test_formal_run.py -v` on those two rows plus
+  `tstring_member_conversion_is_refused` shows `arm64: exit=0` beside
+  `x86_64: exit=0` for each answered row and identical refusals for
+  `.conversion` (123 PASS / 0 FAIL).
+- The umbrella's refusal-text audit found two sentences claiming fields
+  part 6/7 made readable are still refused, now corrected:
+  `template_subscript_refusal`'s parenthetical (formal/model/strings.py)
+  and the `len()` refusal's closing clause (formal/model/cfg.py) now say
+  the lowered members (`strings[i]`,
+  `interpolations[i].value`/`.expression`/`.format_spec`) go through the
+  field loader and only the unlowered members refuse by name.
+  `template_member_refusal` itself is unchanged (per-member, as the
+  umbrella left it), and arm64's `_emit_template_field` docstring now
+  lists `.format_spec` beside its x86 twin's.
+- Still open here, unchanged: `.conversion` reads (semantics decision,
+  above), `print(t)` repr walk, the proof generator's member refusal,
+  typed/nested-binding breadth, and the ELF runtime container.

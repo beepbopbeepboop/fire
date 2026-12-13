@@ -1,7 +1,9 @@
 # FORMAL PEP 750 x86_64: lower the Template `.format_spec` read, and route both `.format_spec` rows through the both-arch runner
 
-Part 2 of bugs/hard/FORMAL_PEP750_tstring_proof_model-part7.md (see that doc's
-SPLIT line); part 7 is itself a part of the parent PEP 750 proof-model doc.
+Part 2 of the part-7 umbrella — lower the Template `.format_spec` read on
+both architectures (fixed 2026-12-10 in dca2f6357 + 2d9c36175, its doc
+deleted); part 7 is itself a part of the parent PEP 750 proof-model doc
+(bugs/hard/FORMAL_PEP750_tstring_proof_model.md).
 This is the x86_64 half of the `.format_spec` read, plus the row routing that
 makes the read a claim about BOTH architectures.
 
