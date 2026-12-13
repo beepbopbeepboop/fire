@@ -233,7 +233,7 @@ def test_variadic_init_consumes_elements_into_handler():
     body = _fn_definition(
         _compile(), 'LinkedList_11_ElementType_3_Int___init___bacc2c')
     assert 'mojo_list_len (' in body, body
-    assert 'mojo_list_get_int_fast_lenient (' in body, body
+    assert 'mojo_list_get_int (' in body, body
     assert '_init_elt (_env_init_elt' in body, body
 
 
