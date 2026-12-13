@@ -1145,6 +1145,11 @@ def _make_codegen(arch: str, fmt: str, test_input,
                             comptime_hook=comptime_hook,
                             dylib_exports=dylib_exports,
                             globals_base=gbase,
+                            # The container, for the same startup-stub reason
+                            # x86-64 receives it below: only the ELF tail
+                            # ends the process with a syscall instead of
+                            # returning to its loader.
+                            target_fmt=fmt,
                             import_aliases=import_aliases,
                             extern_decls=extern_decls,
                             entry_args=entry_args,
