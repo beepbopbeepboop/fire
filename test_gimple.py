@@ -13848,6 +13848,7 @@ print(str(a))
         global _PASS, _FAIL
         name = "handwritten_selfhost_signature_tables_match_the_source"
         import inspect
+        import fire
         import fire_compiler
         import myinterpreter
 
@@ -13883,6 +13884,19 @@ print(str(a))
                 gimple_codegen._SELFHOST_SIGS,
                 myinterpreter.Interpreter.execute,
                 ('myinterpreter.py', 'Interpreter')),
+            # A free function in fire.py, not a struct method and not in
+            # the header, so neither the return-type half below nor
+            # test_selfhost's pinned-prototype check ever saw it: when
+            # 0380f37fa added `gcc_extra_flags` as its 7th parameter the
+            # _SELFHOST_SIGS row kept 6 and the self-host build failed
+            # with "conflicting types for 'jit_compile_and_execute'".
+            # Arity is the check that must not drift again; home=None
+            # because there is no defining struct to compile for the
+            # return-type half.
+            'jit_compile_and_execute': (
+                gimple_codegen._SELFHOST_SIGS,
+                fire.jit_compile_and_execute,
+                None),
         }
         problems = []
         for bare, (table, fn, home) in subjects.items():

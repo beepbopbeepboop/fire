@@ -1053,11 +1053,6 @@ int mojo_gen_cm_is_handle(int64_t w);
 int64_t mojo_gen_cm_enter(int64_t w);
 void mojo_gen_cm_exit_normal(int64_t w);
 void mojo_gen_cm_exit_exc(int64_t w);
-int64_t __mojo_gen_throw(int64_t gen, int64_t exc_type, int64_t exc_msg, int64_t exc_obj);
-int64_t mojo_dyn_gen_throw(int64_t w, int64_t type, char *msg, void *obj, int64_t *out_yielded);
-int64_t mojo_dyn_cm_enter(int64_t w);
-void mojo_dyn_cm_exit_normal(int64_t w);
-int64_t mojo_dyn_cm_exit_exc(int64_t w);
 /* `x in <boxed container>`: resolves list/dict/set at runtime instead of
  * the old hardcoded-false fallback. See mojo_in_dispatch_str's definition. */
 int mojo_in_dispatch_str(int64_t container, char *needle);
@@ -1236,7 +1231,6 @@ int64_t     mojo_box_word(int64_t v);
 int         mojo_word_is_none(int64_t v);
 int         mojo_word_is_bool(int64_t v, int64_t want);   /* `v is True`/`v is False` on a tagged word: a bool box with that payload */
 int64_t     mojo_unbox_plain(int64_t v);
-int64_t     mojo_box_none_if_null(int64_t v);   /* a container pointer word stored into a box-holding local: NULL (a callee's `return None`) becomes the shared None box, any other word is unchanged */
 int64_t     mojo_unbox_ptr(int64_t v);   /* the payload of a possibly-boxed word headed for a pointer-typed struct field (generic setattr) */
 /* `mojo_unbox_plain` for a word read out of a kind-carrying container
  * (`mojo_list_get_boxed`), except a None box stays the box so a destructured

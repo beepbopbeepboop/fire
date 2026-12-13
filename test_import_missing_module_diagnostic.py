@@ -22,7 +22,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from gimple_codegen import compile_to_gimple
-from exec_budget import SWEEP_TIMEOUT_S, run_captured  # noqa: E402
 
 
 def _compile(src, filename='t.mojo'):
@@ -107,7 +106,7 @@ def test_platform_only_module_is_not_a_typo():
     it after their own resolution fails, so "this host's build does not carry
     it" stays a run-time ImportError instead of a compile-time refusal. The
     compiler-side wiring is the next step in
-    bugs/xhard/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md
+    bugs/hard/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md
     (2026-12-02 entry); this pins the table itself so it cannot drift into
     "every name this compiler cannot resolve", which would silence real typos.
     """
@@ -348,9 +347,9 @@ def test_except_arm_import_runs():
         exe = os.path.join(d, 'main.exe')
         b = subprocess.run([sys.executable, os.path.join(HERE, 'fire.py'),
                             'build', '-o', exe, main],
-                           capture_output=True, timeout=SWEEP_TIMEOUT_S)
+                           capture_output=True, timeout=900)
         assert b.returncode == 0, b.stderr[-400:]
-        r = run_captured([exe],  text=False)
+        r = subprocess.run([exe], capture_output=True, timeout=30)
     finally:
         shutil.rmtree(d, ignore_errors=True)
     assert r.returncode == 0, r.stderr[-300:]

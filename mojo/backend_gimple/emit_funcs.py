@@ -861,10 +861,10 @@ def _gen_stmt_ComptimeIfStmt(gen, node):
     # latter cannot tell "unknown" from "false" (comptime.CONST_UNKNOWN).
     val = gen._eval_const_bool_state(node.condition)
     if val == 1:
-        _bscope = ginf._open_block_scope(gen)
+        _bscope = gen._open_block_scope()
         for s in node.then_body:
             gen.gen_stmt(s)
-        ginf._close_block_scope(gen, _bscope)
+        gen._close_block_scope(_bscope)
         # If the taken branch has a top-level ReturnStmt, the function ends here
         if any(isinstance(s, ReturnStmt) for s in node.then_body):
             gen._function_ended = True
@@ -874,10 +874,10 @@ def _gen_stmt_ComptimeIfStmt(gen, node):
         for elif_cond, elif_body in (getattr(node, 'elifs', None) or []):
             elif_val = gen._eval_const_bool_state(elif_cond)
             if elif_val == 1:
-                _bscope = ginf._open_block_scope(gen)
+                _bscope = gen._open_block_scope()
                 for s in elif_body:
                     gen.gen_stmt(s)
-                ginf._close_block_scope(gen, _bscope)
+                gen._close_block_scope(_bscope)
                 # If the taken elif branch has a top-level ReturnStmt, the function ends here
                 if any(isinstance(s, ReturnStmt) for s in elif_body):
                     gen._function_ended = True
@@ -891,20 +891,20 @@ def _gen_stmt_ComptimeIfStmt(gen, node):
             gen._emit_label(bb_t)
             gen._comptime_runtime_depth = getattr(gen, '_comptime_runtime_depth', 0) + 1
             try:
-                _bscope = ginf._open_block_scope(gen)
+                _bscope = gen._open_block_scope()
                 for s in elif_body:
                     gen.gen_stmt(s)
-                ginf._close_block_scope(gen, _bscope)
+                gen._close_block_scope(_bscope)
             finally:
                 gen._comptime_runtime_depth -= 1
             gen._goto(bb_m)
             gen._emit_label(bb_m)
             return
         if node.else_body:
-            _bscope = ginf._open_block_scope(gen)
+            _bscope = gen._open_block_scope()
             for s in node.else_body:
                 gen.gen_stmt(s)
-            ginf._close_block_scope(gen, _bscope)
+            gen._close_block_scope(_bscope)
         return
     # Condition unknown at compile time: emit full runtime if-elif-else chain
     _, cond_v = gen.lower_expr(node.condition)
@@ -921,10 +921,10 @@ def _gen_stmt_ComptimeIfStmt(gen, node):
         bb_true = gen._new_bb()
         gen._cond_goto(cond_v, bb_true, f"{bb_false}")
         gen._emit_label(bb_true)
-        _bscope = ginf._open_block_scope(gen)
+        _bscope = gen._open_block_scope()
         for s in node.then_body:
             gen.gen_stmt(s)
-        ginf._close_block_scope(gen, _bscope)
+        gen._close_block_scope(_bscope)
         gen._goto(bb_merge)
         # elif chains
         for _elif_idx, (elif_cond, elif_body) in enumerate(elifs):
@@ -938,17 +938,17 @@ def _gen_stmt_ComptimeIfStmt(gen, node):
                 bb_false = bb_merge
             gen._cond_goto(f"{elif_cv}", bb_elif_true, f"{bb_false}")
             gen._emit_label(bb_elif_true)
-            _bscope = ginf._open_block_scope(gen)
+            _bscope = gen._open_block_scope()
             for _elif_stmt in elif_body:
                 gen.gen_stmt(_elif_stmt)
-            ginf._close_block_scope(gen, _bscope)
+            gen._close_block_scope(_bscope)
             gen._goto(bb_merge)
         if has_else:
             gen._emit_label(bb_false)
-            _bscope = ginf._open_block_scope(gen)
+            _bscope = gen._open_block_scope()
             for s in node.else_body:
                 gen.gen_stmt(s)
-            ginf._close_block_scope(gen, _bscope)
+            gen._close_block_scope(_bscope)
             gen._goto(bb_merge)
         gen._emit_label(bb_merge)
     finally:
@@ -1167,10 +1167,10 @@ def _gen_stmt_ComptimeForStmt(gen, node):
             while (step > 0 and i < stop) or (step < 0 and i > stop):
                 gen._safe_coerce_emit('int', dst, str(i), node.target)
                 gen._comptime_vals[node.target] = i
-                _bscope = ginf._open_block_scope(gen)
+                _bscope = gen._open_block_scope()
                 for s in node.body:
                     gen.gen_stmt(s)
-                ginf._close_block_scope(gen, _bscope)
+                gen._close_block_scope(_bscope)
                 i += step
             if _ct_saved[0]:
                 gen._comptime_vals[node.target] = _ct_saved[1]
@@ -1212,10 +1212,10 @@ def _gen_stmt_ComptimeForStmt(gen, node):
             for i in _rvals:
                 gen._safe_coerce_emit('int', dst, str(i), node.target)
                 gen._comptime_vals[node.target] = i
-                _bscope = ginf._open_block_scope(gen)
+                _bscope = gen._open_block_scope()
                 for s in node.body:
                     gen.gen_stmt(s)
-                ginf._close_block_scope(gen, _bscope)
+                gen._close_block_scope(_bscope)
             if _ct_saved[0]:
                 gen._comptime_vals[node.target] = _ct_saved[1]
             else:
@@ -1300,10 +1300,10 @@ def _gen_stmt_ComptimeForStmt(gen, node):
                             gen._safe_coerce_emit(
                                 'int', _dst, str(_v), _t)
                             gen._comptime_vals[_t] = _v
-                        _bscope = ginf._open_block_scope(gen)
+                        _bscope = gen._open_block_scope()
                         for s in node.body:
                             gen.gen_stmt(s)
-                        ginf._close_block_scope(gen, _bscope)
+                        gen._close_block_scope(_bscope)
                     for _n, _had, _old in _ct_saved:
                         if _had:
                             gen._comptime_vals[_n] = _old
@@ -1369,10 +1369,10 @@ def _gen_stmt_ComptimeForStmt(gen, node):
                         gen._safe_coerce_emit('char *', 'char *', _sv, node.target)
                     except Exception:
                         pass
-                _bscope = ginf._open_block_scope(gen)
+                _bscope = gen._open_block_scope()
                 for s in node.body:
                     gen.gen_stmt(s)
-                ginf._close_block_scope(gen, _bscope)
+                gen._close_block_scope(_bscope)
             if _ct_saved[0]:
                 gen._comptime_vals[node.target] = _ct_saved[1]
             else:
@@ -1432,10 +1432,10 @@ def _gen_stmt_ComptimeForStmt(gen, node):
                                 gen._safe_coerce_emit('char *', 'char *', _sv, _t)
                             except Exception:
                                 pass
-                    _bscope = ginf._open_block_scope(gen)
+                    _bscope = gen._open_block_scope()
                     for s in node.body:
                         gen.gen_stmt(s)
-                    ginf._close_block_scope(gen, _bscope)
+                    gen._close_block_scope(_bscope)
                 for _n, _had, _old in _ct_saved:
                     if _had:
                         gen._comptime_vals[_n] = _old
@@ -1483,10 +1483,10 @@ def _gen_stmt_ComptimeForStmt(gen, node):
                             gen._safe_coerce_emit('char *', 'char *', _sv, node.target)
                         except Exception:
                             pass
-                    _bscope = ginf._open_block_scope(gen)
+                    _bscope = gen._open_block_scope()
                     for s in node.body:
                         gen.gen_stmt(s)
-                    ginf._close_block_scope(gen, _bscope)
+                    gen._close_block_scope(_bscope)
                 if _ct_saved[0]:
                     gen._comptime_vals[node.target] = _ct_saved[1]
                 else:
@@ -1532,10 +1532,10 @@ def _gen_stmt_ComptimeForStmt(gen, node):
                                     gen._safe_coerce_emit('char *', 'char *', _sv, _t)
                                 except Exception:
                                     pass
-                        _bscope = ginf._open_block_scope(gen)
+                        _bscope = gen._open_block_scope()
                         for s in node.body:
                             gen.gen_stmt(s)
-                        ginf._close_block_scope(gen, _bscope)
+                        gen._close_block_scope(_bscope)
                     for _n, _had, _old in _ct_saved:
                         if _had:
                             gen._comptime_vals[_n] = _old
@@ -3050,10 +3050,10 @@ def _home_def_return_type(gen, qualifier: str, bare_name: str):
     if name is not None:
         bare_name = name
     key = _pair_key(qualifier, bare_name)
-    _hrt: dict = _as_dict(store)
-    if key not in _hrt:
+    got = store.get(key)
+    if got is None:
         return _early_return_decision(gen, qualifier, bare_name)
-    return _hrt[key]
+    return got
 
 
 def _effective_def_name(gen, module: str, declared_name, symbol) -> str:
@@ -3112,12 +3112,8 @@ def _home_def_return_type_by_module(gen, module: str, bare_name: str):
     if _store is None or not _mod or not _name or _mod == 'unknown':
         return None
     from mojo.middle.module_shared import module_qualifier
-    _hrt: dict = _as_dict(_store)
-    _hkey: str = _pair_key(module_qualifier(_mod),
-                           _effective_def_name(gen, _mod, _name, _name))
-    if _hkey not in _hrt:
-        return None
-    return _hrt[_hkey]
+    return _store.get(_pair_key(module_qualifier(_mod),
+                                _effective_def_name(gen, _mod, _name, _name)))
 
 
 def _definer_name(gen, qualifier: str, sym: str):
@@ -3344,14 +3340,12 @@ def _imported_def_pts(gen, bare_name: str) -> list | None:
     which has no call sites and freezes int64_t. Preferring the definer's
     truth keeps both halves of one mangled symbol on one suffix regardless
     of which module's inference saw what."""
-    _def_store: dict = _as_dict(
-        getattr(gen, '_home_def_param_types', None) or {})
-    store: dict = _as_dict(
-        getattr(gen, '_imported_home_param_types', None) or {})
+    _def_store = getattr(gen, '_home_def_param_types', None)
+    store = getattr(gen, '_imported_home_param_types', None)
     if not store and not _def_store:
         return None
 
-    def _sanitize(_qref: str) -> str:
+    def _sanitize(q):
         # `module_qualifier`, not a fourth spelling of the rule: this half
         # receives an ALREADY-sanitized FromImportStmt home (`_common`), so
         # its own lstrip is a no-op here — but keeping it means the read
@@ -3360,12 +3354,12 @@ def _imported_def_pts(gen, bare_name: str) -> list | None:
         # write side from ever matching this one (see
         # _record_home_def_pts).
         from mojo.middle.module_shared import module_qualifier
-        return module_qualifier(_qref)
+        return module_qualifier(q)
 
     # Tier order deliberately mirrors _func_qualifier (scope stack, then
     # _own_imported_func_home, then shared _imported_func_home) so both
     # halves of one mangled symbol resolve the same binding.
-    candidate_quals: list[str] = []
+    candidate_quals = []
     # Typed views (`_as_list` / `_as_dict`), not the bare `getattr` word: the
     # self-hosted path indexes an untyped word through `mojo_word_subscript`,
     # which refuses a container it has not registered (TypeError: object is
@@ -3381,17 +3375,15 @@ def _imported_def_pts(gen, bare_name: str) -> list | None:
                 candidate_quals.append(frame[bare_name])
                 break
     if not candidate_quals:
-        own_home: dict = _as_dict(
-            getattr(gen, '_own_imported_func_home', None) or {})
+        own_home = getattr(gen, '_own_imported_func_home', None)
         if own_home and bare_name in own_home:
-            _own_q: str = _as_str(own_home[bare_name])
-            if _own_q != gimple_codegen._AMBIGUOUS_FUNC_HOME:
-                candidate_quals.append(_own_q)
+            q = own_home[bare_name]
+            if q != gimple_codegen._AMBIGUOUS_FUNC_HOME:
+                candidate_quals.append(q)
     if not candidate_quals:
-        shared_home: dict = _as_dict(
-            getattr(gen, '_imported_func_home', None) or {})
+        shared_home = getattr(gen, '_imported_func_home', None)
         if shared_home and bare_name in shared_home:
-            candidate_quals.append(_as_str(shared_home[bare_name]))
+            candidate_quals.append(shared_home[bare_name])
     if not candidate_quals:
         # Last-resort candidate: the symbol's OWN import entry, the exact
         # mirror of _func_qualifier's tier 4 (same guards: a 'signature' is
@@ -3417,8 +3409,8 @@ def _imported_def_pts(gen, bare_name: str) -> list | None:
             _entry_mod = _idp_str(_imp_entry, 'module')
             if _entry_mod and _entry_mod != 'unknown':
                 candidate_quals.append(_entry_mod)
-    for _cq in candidate_quals:
-        _sq: str = _sanitize(_cq)
+    for q in candidate_quals:
+        _sq = _sanitize(q)
         _be = _idp_entry(gen, bare_name)
         _bon = _idp_str(_be, 'original_name')
         _bmod = _idp_str(_be, 'module')
@@ -3452,10 +3444,10 @@ def _imported_def_pts(gen, bare_name: str) -> list | None:
         # FunctionDef (`_home_signature_ctypes`), which for an unannotated
         # parameter can freeze a different type and hash a different suffix
         # (the per-file `undefined symbol _helper_f_9f63a2` against the
-        # definition's `helper_f_815e8f`). `_cq` is the UNsanitized ref
+        # definition's `helper_f_815e8f`). `q` is the UNsanitized ref
         # `_parsed_import` opens — the sanitizer is a display rule for the
         # store keys, not part of file resolution.
-        pts = _published_def_pts(gen, _cq, bare_name)
+        pts = _published_def_pts(gen, q, bare_name)
         if pts is not None:
             return pts
         if store and _pk in store:
@@ -3509,31 +3501,6 @@ def _opaque_struct_tags(gen, pts):
     return _out
 
 
-_PTS_MEMO_NONE = '\x01none'
-
-
-def _pts_memo_put(memo: dict, key: str, have: bool, pts: list) -> None:
-    """Store an answer in a per-gen memo dict: `pts` when `have`, else the
-    "no answer" marker.
-
-    "No answer" is a flag, not `pts is None`: the self-hosted backend has two
-    spellings of None (word 0 and the shared box), so `is None` on an untyped
-    local that was initialised `= None` is not reliable there (mojoc86 iterated
-    the word 0 in `list(pts)`)."""
-    if have:
-        memo[key] = pts  # same object, NOT a copy: callers pad it in place and the memo must see that
-    else:
-        memo[key] = [_PTS_MEMO_NONE]
-
-
-def _pts_memo_get(memo: dict, key: str) -> list | None:
-    """The inverse of `_pts_memo_put` (the caller checked `key in memo`)."""
-    hit: list = _as_list(memo[key])
-    if len(hit) == 1 and _as_str(hit[0]) == _PTS_MEMO_NONE:
-        return None
-    return hit
-
-
 def _imported_src_def_pts(gen, bare_name: str) -> list | None:
     """Parameter ctypes from the DEFINING module's own source, for an imported
     name whose textual import signature was unusable.
@@ -3563,15 +3530,19 @@ def _imported_src_def_pts(gen, bare_name: str) -> list | None:
     and re-parsing a module per call site is the thing this cache exists to
     avoid. Returns None when the module or the declaration cannot be found,
     leaving the previous fallbacks untouched."""
-    mod0: dict = _idp_entry(gen, bare_name)
-    mod: str = _idp_str(mod0, 'module')
+    _isyms = _as_dict(getattr(gen, 'imported_symbols', None))
+    mod0 = _as_dict(_isyms[bare_name]) if bare_name in _isyms else {}
+    mod = _as_str(_as_dict(mod0).get('module')) if mod0 else ''
     if not mod or mod == 'unknown':
         return None
-    memo: dict = gen._imported_src_param_types
+    memo = getattr(gen, '_imported_src_param_types', None)
+    if memo is None:
+        memo = {}
+        gen._imported_src_param_types = memo
     _key = _as_str(mod) + '::' + _as_str(bare_name)
     if _key in memo:
-        return _pts_memo_get(memo, _key)
-    src_name: str = _idp_str(mod0, 'original_name') or bare_name
+        return memo[_key]
+    src_name = _as_str(_as_dict(mod0).get('original_name')) or bare_name
     home = mod
     try:
         found = _find_symbol_home_module(gen, mod, src_name, 'fn')
@@ -3579,8 +3550,7 @@ def _imported_src_def_pts(gen, bare_name: str) -> list | None:
             home = found
     except Exception:
         pass
-    pts: list = []
-    have: bool = False
+    pts = None
     try:
         _pi = _parsed_import(gen, home)
         _src = _as_str(_pi[1]) if _pi else ''
@@ -3606,14 +3576,11 @@ def _imported_src_def_pts(gen, bare_name: str) -> list | None:
                     # fall to `int64_t` and hash a suffix the definer
                     # never emits.
                     pts = gen._home_signature_ctypes(home, _fs)
-                    have = True
                     break
     except Exception:
-        have = False
-    _pts_memo_put(memo, _key, have, pts)
-    if have:
-        return pts
-    return None
+        pts = None
+    memo[_key] = pts
+    return pts
 
 
 def _imported_alias_def_pts(gen, bare_name: str) -> list | None:
@@ -3621,17 +3588,21 @@ def _imported_alias_def_pts(gen, bare_name: str) -> list | None:
     read from its defining module's own source. The local-name store key can
     belong to a DIFFERENT function of that module (`get_preprocessor as
     _get_preprocessor` vs the module's own `_get_preprocessor`)."""
-    info: dict = _idp_entry(gen, bare_name)
-    orig: str = _idp_str(info, 'original_name')
+    _isyms = _as_dict(getattr(gen, 'imported_symbols', None))
+    info = _as_dict(_isyms[bare_name]) if bare_name in _isyms else {}
+    orig = _as_str(info.get('original_name')) if info else ''
     if not orig or orig == bare_name:
         return None
-    mod: str = _idp_str(info, 'module')
+    mod = _as_str(info.get('module')) if info else ''
     if not mod or mod == 'unknown':
         return None
-    memo: dict = gen._imported_alias_pts
+    memo = getattr(gen, '_imported_alias_pts', None)
+    if memo is None:
+        memo = {}
+        gen._imported_alias_pts = memo
     _key = mod + '::' + orig
     if _key in memo:
-        return _pts_memo_get(memo, _key)
+        return memo[_key]
     home = mod
     try:
         found = _find_symbol_home_module(gen, mod, orig, 'fn')
@@ -3639,22 +3610,18 @@ def _imported_alias_def_pts(gen, bare_name: str) -> list | None:
             home = found
     except Exception:
         pass
-    pts: list = []
-    have: bool = False
+    pts = None
     try:
         for _fs in (_parsed_import(gen, home)[2] or []):
             if (isinstance(_fs, gimple_ctypes.FunctionDef)
                     and _as_str(_fs.name) == orig
                     and not (getattr(_fs, 'comptime_params', None) or [])):
                 pts = gen._home_signature_ctypes(home, _fs)
-                have = True
                 break
     except Exception:
-        have = False
-    _pts_memo_put(memo, _key, have, pts)
-    if have:
-        return pts
-    return None
+        pts = None
+    memo[_key] = pts
+    return pts
 
 
 def _effective_param_types(gen, bare_name: str) -> list | None:
@@ -3699,9 +3666,7 @@ def _effective_param_types_hash(gen, bare_name: str) -> list | None:
         # textual import signature was unusable (two overloads -> `(...)`).
         pts = _imported_src_def_pts(gen, bare_name)
     if pts is None:
-        _fpt: dict = _as_dict(gen.func_param_types)
-        if bare_name in _fpt:
-            pts = _fpt[bare_name]
+        pts = gen.func_param_types.get(bare_name)
     if pts is None:
         pts = _import_entry_param_types(gen, bare_name)
     if pts:
@@ -3719,8 +3684,8 @@ def _home_private_struct_pts(gen, info: dict) -> list | None:
     parse, the name is not defined exactly once (overloads share a name and the
     extern is variadic), or the entry is a re-export (the FunctionDef is not in
     that file)."""
-    _mod = _idp_str(info, 'module')
-    _name = _idp_str(info, 'original_name')
+    _mod = _as_str(info.get('module'))
+    _name = _as_str(info.get('original_name'))
     if not _mod or not _name:
         return None
     _stmts = gen._parsed_import(_mod)[2] or []
@@ -3767,11 +3732,11 @@ def _imported_private_struct_pts(gen, bare_name: str) -> list | None:
     per generator (every reference to the name asks, and the home module's
     statements are scanned each time otherwise). The cache holds `[]` for
     "no home-private struct" so the typed field never holds None."""
-    _info: dict = _idp_entry(gen, bare_name)
-    if not _info or not _idp_str(_info, 'signature'):
+    _info = _as_dict(_as_dict(getattr(gen, 'imported_symbols', None)).get(bare_name))
+    if not _info or not _as_str(_info.get('signature')):
         return None
-    _kmod = _idp_str(_info, 'module')
-    _kname = _idp_str(_info, 'original_name')
+    _kmod = _as_str(_info.get('module'))
+    _kname = _as_str(_info.get('original_name'))
     if not _kmod or not _kname:
         return None
     _key = _kmod + '\x00' + _kname
@@ -3804,13 +3769,11 @@ def _import_entry_param_types(gen, bare_name: str) -> list | None:
     entry (`{module, return_type: 'unknown'}`) can never be hashed as a
     function.
     """
-    _info: dict = _idp_entry(gen, bare_name)
-    if not _info or not _idp_str(_info, 'signature'):
+    _info = _as_dict(_as_dict(getattr(gen, 'imported_symbols', None)).get(bare_name))
+    if not _info or not _as_str(_info.get('signature')):
         return None
-    if 'c_parameters' not in _info:
-        return None
-    _cps: list = _as_list(_info['c_parameters'])
-    if not _cps:
+    _cps = _info.get('c_parameters')
+    if not isinstance(_cps, list) or not _cps:
         return None
     _out = []
     for _cp in _cps:
