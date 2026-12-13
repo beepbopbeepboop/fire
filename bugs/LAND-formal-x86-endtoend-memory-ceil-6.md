@@ -2,7 +2,7 @@
 
 **Branch:** `work/bug-land-formal-x86-endtoend-memory-ceil-6` (task `bug-land-formal-x86-endtoend-memory-ceil-6`; its tip is also saved as `refs/archive/work/bug-land-formal-x86-endtoend-memory-ceil-6`, so dropping it loses nothing).
 **Age:** last commit 2026-12-10, first unlanded commit 2026-12-10; 1 commit(s) ahead of master, 20 behind it; task started 2026-12-10 03:08:19
-**Original work:** Fix the bug in bugs/LAND-formal-x86-endtoend-memory-ceil-4.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or r
+**Original work:** Fix the bug in the x86-endtoend-memory-ceil-4 LAND doc (dropped as obsolete: master adjudicated the same work in 077fc9afd and reverted the ceil-3 LAND attempt in cf295739c, recorded by 899e06a32) at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or r
 **Original claims:** bug:LAND-formal-x86-endtoend-memory-ceil-4
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:

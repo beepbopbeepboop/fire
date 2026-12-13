@@ -481,7 +481,11 @@ def test_gate_doc_refs_9f6376bc_gains_are_retargeted():
         quoted the deleted ceil-3 path verbatim in its own text, so the
         report itself was a second gain from its first commit.
     The ceil-4 line now names the bug and its deleting commits instead of
-    the path; the ceil-4 doc itself stays, its LAND decision still open.
+    the path. The ceil-4 doc's own LAND decision has since landed as a DROP
+    (its branch content was reverted by cf295739c and adjudicated by
+    077fc9afd, so the doc leaves with that decision), and the ceil-6 doc's
+    generated line, which cited the ceil-4 doc by path, was retargeted the
+    same way -- to the bug and its adjudicating commits, not the path.
     The finding doc was the report of this exact red, so it leaves with
     the fix, the way a fixed bug's doc does -- a new occurrence takes a
     new doc name, it does not resurrect this one. This pin asserts the
@@ -495,19 +499,26 @@ def test_gate_doc_refs_9f6376bc_gains_are_retargeted():
         f'ratchet red after the 9f6376bc37 gains were retargeted:\n' \
         f'{result.stdout}{result.stderr}'
     deleted = 'LAND-formal-x86-endtoend-memory-ceil-3'
-    ceil4 = os.path.join(HERE, 'bugs',
-                         'LAND-formal-x86-endtoend-memory-ceil-4' + '.md')
-    assert os.path.exists(ceil4), \
-        'the ceil-4 LAND doc is gone; its decision is still open, so the ' \
-        'citation should have been retargeted, not the doc deleted'
-    with open(ceil4, encoding='utf-8') as f:
-        ceil4_text = f.read()
-    assert deleted + '.md' not in ceil4_text, \
-        'the ceil-4 LAND doc cites the deleted ceil-3 doc again'
-    assert 'bugs/' + deleted not in ceil4_text, \
-        'the ceil-4 LAND doc cites the deleted ceil-3 doc by path again'
-    assert '899e06a32' in ceil4_text and '077fc9afd' in ceil4_text, \
-        'the ceil-4 LAND doc no longer names the ceil-3 deleting and ' \
+    ceil4_stem = 'LAND-formal-x86-endtoend-memory-ceil-4'
+    ceil4 = os.path.join(HERE, 'bugs', ceil4_stem + '.md')
+    assert not os.path.exists(ceil4), \
+        'the ceil-4 LAND doc is back; it left with its own DROP decision ' \
+        '(branch content reverted by cf295739c, adjudicated by 077fc9afd)'
+    ceil6 = os.path.join(HERE, 'bugs',
+                         'LAND-formal-x86-endtoend-memory-ceil-6' + '.md')
+    assert os.path.exists(ceil6), \
+        'the ceil-6 LAND doc is gone; its own decision owns it now'
+    with open(ceil6, encoding='utf-8') as f:
+        ceil6_text = f.read()
+    assert ceil4_stem + '.md' not in ceil6_text, \
+        'the ceil-6 LAND doc cites the deleted ceil-4 doc again'
+    assert 'bugs/' + ceil4_stem not in ceil6_text, \
+        'the ceil-6 LAND doc cites the deleted ceil-4 doc by path again'
+    assert deleted + '.md' not in ceil6_text, \
+        'the ceil-6 LAND doc cites the deleted ceil-3 doc again'
+    assert '899e06a32' in ceil6_text and '077fc9afd' in ceil6_text \
+        and 'cf295739c' in ceil6_text, \
+        'the ceil-6 LAND doc no longer names the ceil-4 deleting and ' \
         'adjudicating commits'
     assert not os.path.exists(
         os.path.join(HERE, 'bugs', 'GATE_doc_refs_ratchet_red' + '.md')), \
