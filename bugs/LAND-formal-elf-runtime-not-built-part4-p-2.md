@@ -1,9 +1,9 @@
-# Land: should finished branch a20v-land-formal-lambda-captu land?
+# Land: should finished branch bug-formal-elf-runtime-not-built-part4-p-2 land?
 
-**Branch:** `work/a20v-land-formal-lambda-captu` (task `a20v-land-formal-lambda-captu`; its tip is also saved as `refs/archive/work/a20v-land-formal-lambda-captu`, so dropping it loses nothing).
-**Age:** last commit 2026-12-12, first unlanded commit 2026-12-11; 4 commit(s) ahead of master, 21 behind it; task started 2026-12-11 06:24:07
-**Original work:** a20 external worker a20v-land-formal-lambda-captu: full (LAND by merge) at 38d83298a
-**Original claims:** bug:LAND-formal-lambda-capture-refusal-shadow
+**Branch:** `work/bug-formal-elf-runtime-not-built-part4-p-2` (task `bug-formal-elf-runtime-not-built-part4-p-2`; its tip is also saved as `refs/archive/work/bug-formal-elf-runtime-not-built-part4-p-2`, so dropping it loses nothing).
+**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 2 commit(s) ahead of master, 92 behind it; task started 2026-12-11 11:57:42
+**Original work:** An earlier attempt left 1 commit(s) on branch work/bug-formal-elf-runtime-not-built-part4-p, which you start from. Read `git log master..HEAD` and `git diff master...HEAD` first. That branch deleted t
+**Original claims:** bug:FORMAL_elf_runtime_not_built-part4-part2-part1
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-12 21:19:10: conflicts with master (last commit 2026-12-12, first unlanded commit 2026-12-11; 4 commit(s) ahead of master, 21 behind it; task started 2026-12-11 06:24:07)
-  Branch: work/a20v-land-formal-lambda-captu
+- 2026-12-11 12:10:50: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 2 commit(s) ahead of master, 92 behind it; task started 2026-12-11 11:57:42)
+  Branch: work/bug-formal-elf-runtime-not-built-part4-p-2
   Conflicting files: bugs/OPEN_WORK.md
