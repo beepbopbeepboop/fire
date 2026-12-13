@@ -1366,6 +1366,44 @@ def _emit_generator_start_call(gen, node: gimple_ctypes.CallExpr, api: dict,
     _gen_pnames = list(api.get('param_names')
                        or gen._func_param_names.get(fname_raw) or [])
 
+    # Capturing nested generators: coro's capture rewrite appends the
+    # enclosing locals' box handles as trailing hidden parameters
+    # (`__cap_<name>`, `_apply_nested_async_capture`) and a matching
+    # trailing argument -- the captured NAME itself -- at every call site
+    # in the enclosing body. Those trailing slots/args are not user
+    # arguments: the binder's trailing-stars guard declines the call
+    # (`gen(2, 3, **{"a": 1})` on a capturing nested gen reached gcc with
+    # "too few arguments to function '__mgco_main_gen_start'; expected 4,
+    # have 3"), and the positional path packed the box handle into
+    # `*args`. Split the capture args off here, bind/pad/pack the USER
+    # call against the user slots only, then append the capture pairs
+    # (lowered where they stand, the same IdentExpr materialization
+    # `_emit_nested_generator_start_call` uses for its captures).
+    _gen_cap_nodes: list = []
+    _gen_user_expected = _gen_expected
+    _gen_cap_pnames = []
+    for _cpn in _gen_pnames:
+        _cpns = _as_str(_cpn)
+        if _cpns.startswith('__cap_'):
+            _gen_cap_pnames.append(_cpns)
+    if _gen_cap_pnames and len(_gen_expected) > len(_gen_cap_pnames):
+        _gargs_all = list(getattr(node, 'args', None) or [])
+        _ncap = len(_gen_cap_pnames)
+        _cap_tail_ok = len(_gargs_all) >= _ncap
+        _cap_i = 0
+        while _cap_tail_ok and _cap_i < _ncap:
+            _ta = _gargs_all[len(_gargs_all) - _ncap + _cap_i]
+            _want = _gen_cap_pnames[_cap_i][len('__cap_'):]
+            if not isinstance(_ta, gimple_ctypes.IdentExpr) or _as_str(_ta.name) != _want:
+                _cap_tail_ok = False
+            _cap_i += 1
+        if _cap_tail_ok:
+            _gen_cap_nodes = _gargs_all[len(_gargs_all) - _ncap:]
+            node.args = _gargs_all[:len(_gargs_all) - _ncap]
+            _gen_user_expected = list(_gen_expected[:len(_gen_expected) - _ncap])
+            if _gen_star is None:
+                _gen_nfixed = len(_gen_user_expected)
+
     # A call-site `**dict` spread is not a positional argument: bind by
     # parameter name with runtime lookups. A positional guess is never correct.
     # (call-site **dict spread miscompile)
@@ -1391,6 +1429,8 @@ def _emit_generator_start_call(gen, node: gimple_ctypes.CallExpr, api: dict,
         _gb_pn = _as_str(_gen_pnames[_gb_i])
         if _gb_pn.startswith('*'):
             continue
+        if _gb_pn.startswith('__cap_'):
+            continue
         if _gen_aligned and _gen_star_api is not None and _gb_i == _gen_star_api:
             continue
         if _gen_aligned and _gen_kwslot is not None and _gen_kwslot >= 0 and _gb_i == _gen_kwslot:
@@ -1398,7 +1438,7 @@ def _emit_generator_start_call(gen, node: gimple_ctypes.CallExpr, api: dict,
         _gen_bind_names.append(_gb_pn)
     _spread_pairs = _try_lower_call_with_dict_spreads(
         gen, node, f"{api['base']}_start", fname_raw,
-        _gen_expected, _gen_dflts, _gen_bind_names,
+        _gen_user_expected, _gen_dflts, _gen_bind_names,
         kwslot=_gen_kwslot, for_generator_start=True,
         star_slot=(-1 if api.get('star_slot') is None else api['star_slot']))
     if _spread_pairs is not None:
@@ -1408,6 +1448,8 @@ def _emit_generator_start_call(gen, node: gimple_ctypes.CallExpr, api: dict,
         # would fold the pack and the dict into one new list and leave the
         # start call one argument short ("expected 3, have 2").
         arg_pairs = _spread_pairs
+        for _cap_node2 in _gen_cap_nodes:
+            arg_pairs.append(gen.lower_expr(_cap_node2))
         arg_pairs = _box_generator_start_args(gen, node, api, fname_raw,
                                               arg_pairs, _gen_pnames,
                                               _gen_expected)
@@ -1540,6 +1582,11 @@ def _emit_generator_start_call(gen, node: gimple_ctypes.CallExpr, api: dict,
         if len(arg_pairs) == _gen_kwslot:
             arg_pairs.append(('MojoDict *', gen._pack_kwargs_dict(_gen_kwarg_dict)))
             _gen_kwarg_dict = {}
+    # Capturing nested generator: the box-handle slots trail the user
+    # slots, so their pairs go last, after pack/dict filling (see the
+    # split at the top of this function).
+    for _cap_node3 in _gen_cap_nodes:
+        arg_pairs.append(gen.lower_expr(_cap_node3))
     arg_pairs = _box_generator_start_args(gen, node, api, fname_raw,
                                           arg_pairs, _gen_pnames,
                                           _gen_expected)
