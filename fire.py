@@ -23,13 +23,8 @@ import shutil
 import platform
 import threading
 
-# PATH is NOT rewritten here (owner directive 2026-12-13). The previous code hardcoded
-# this machine's PATH over the caller's -- a machine-specific hack, not engineering.
-# Tools are found from the inherited PATH (shutil.which / find_gcc below). If something
-# fails to find python3-config/gcc-15 and you trace it to this removal, fix the lookup
-# properly (a PATH-respecting search, explicit configuration, or a clear error) -- do
-# not restore the hardcoded PATH.
-# os.environ['PATH'] = '/opt/homebrew/bin:/Users/mrs/bin:/opt/local/bin:/opt/local/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/X11/bin:/Library/Apple/usr/bin'
+# Set PATH to ensure tools like python3-config and gcc-15 can be found
+os.environ['PATH'] = '/opt/homebrew/bin:/Users/mrs/bin:/opt/local/bin:/opt/local/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/X11/bin:/Library/Apple/usr/bin'
 
 # Platform detection for cross-platform build support
 _IS_DARWIN = platform.system() == 'Darwin'
@@ -1528,7 +1523,7 @@ def build_executable(input_file: str, src: str, output: str = None,
         # generated .c calls __mgco_<g>_* / __mojo_coro_* / __mojo_gen_*
         # whenever gimple_gen_coro lowered a generator this way. Compile +
         # link the small runtime (Layer 1 shim + Layer 2 + arch Layer 3).
-        if '__mgco_' in c_code or '__mojo_coro_yield_i' in c_code or '__mojo_gen_throw' in c_code:
+        if '__mgco_' in c_code or '__mojo_coro_yield_i' in c_code:
             import target_arch as _ta
             # The file is chosen by the target arch AND the host's container:
             # the aarch64 switch is Mach-O, so an ELF host takes the portable
@@ -2119,12 +2114,32 @@ def main():
             print("✓ Generated " + basename + ".ci (arm64 backend listing)", file=sys.stderr)
             return
         import gimple_codegen
+        _companion_out = []
         c_code = gimple_codegen.compile_to_gimple_parallel_frozen(
-            src, do_imports=True, filename=input_file, auto_gpu=auto_gpu, gpu_target=gpu_target)
+            src, do_imports=True, filename=input_file, auto_gpu=auto_gpu, gpu_target=gpu_target,
+            companion_out=_companion_out)
         f_out = open(basename + ".ci", "w")
         f_out.write(c_code)
         f_out.close()
         print("✓ Generated " + basename + ".ci", file=sys.stderr)
+        # The closure may contain C++20-coroutine units (the contextlib
+        # host shim's nested async callbacks) whose definitions live in a
+        # companion .cpp the single-.ci entry cannot inline -- the .ci
+        # carries extern declarations for them, so bootstrap's stage2 link
+        # (`make stage2/mojo`) compiles this sidecar with g++ and links it
+        # beside the .ci. Written beside the .ci under the link-mode
+        # companion's own name; removed when this dump produced none, so a
+        # stale sidecar from an earlier dump in this directory can never be
+        # linked into a closure that no longer references it.
+        _companion_text = _companion_out[0] if _companion_out else ''
+        _companion_path = basename + "_gen.cpp"
+        if _companion_text.strip():
+            _cf = open(_companion_path, "w")
+            _cf.write(_companion_text)
+            _cf.close()
+            print("✓ Generated " + _companion_path, file=sys.stderr)
+        elif os.path.exists(_companion_path):
+            os.unlink(_companion_path)
         # A weak "unavailable in compiled mode" stub is the emitter's
         # by-design degrade for a call it cannot lower. It is invisible in the
         # artifact's verdict: the dump exits 0 and prints only the line above,

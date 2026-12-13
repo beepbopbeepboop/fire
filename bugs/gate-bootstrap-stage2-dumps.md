@@ -70,6 +70,55 @@ and `:1537` `if names & _captured`. Either the 2026-12-02 fix does not cover thi
 regressed. Not yet reproduced in isolation. Filed alongside the cross-module
 vararg call-packing errors in the same log, since fixed upstream (f1955324f).
 
+## Status 2026-12-13 (stage1 closure stub-free and stage2-cc links; two fanout items still fail in the compiled binary)
+
+Landed in the a20bv round (see `bugs/hard/GATE_red_recover-land_2026-11-02-part5-part2.md`):
+
+- `bootstrap-stage1-transitive` is green again and its marker/doc are gone:
+  the Python `--dump-full` closure of `fire.py` completes with no weak stub
+  definitions and no `# ERROR` (measured directly, memcap peak 15.0 GB).
+  The stubs were the Dec-10 contextlib host shim's stack-switch shapes:
+  `_run_word`'s `await w()` on a parameter (now refused by A3 eligibility
+  in `mojo/middle/coro.py` and claimed by the C++ backend, with caller/
+  pair backend coherence in the same fixpoint), and
+  `AsyncExitStack.callback`'s nested async `_run` (its unit refused the
+  captured variadic call in `cpp_core.py`'s statement arm; now declined to
+  the packing expression path). Dump-full also writes the joined C++
+  companion (`fire_gen.cpp`) and `make stage2/mojo` compiles and links it,
+  which the shim's cpp units require (extern-only in the .ci otherwise).
+- Also fixed en route: a stale `_SELFHOST_SIGS` row for
+  `jit_compile_and_execute` (6 vs the definition's 7 parameters — the
+  stage2-cc "conflicting types" error), `mojo_is_tuple` dereferencing
+  non-list words (segfault in `_fwl_collect` on line-number ints), and
+  `_kinds_row_for_write` dereferencing the ptrreg harness's synthetic
+  addresses for its mirror bit (both now allocation-guarded; the
+  `kinds_table` tripwire's stale 40 B header assert updated to 48 B).
+
+Still red in this fanout, measured with the rebuilt `stage2/mojo`
+(single-file `--dump`, per-item reject shapes):
+
+- `fire.py`: `compile_to_gimple failed: object is not subscriptable`.
+  Prefix bisection (top-level defs): prefix through def 19 fails earlier
+  with `generator expression could not be compiled into a generator:
+  __genexp_0 — a captured value the synthesized generator cannot take`;
+  the only genexp in defs 8-19 is `_first_input_index`'s
+  `next((i for i in range(1, len(argv)) if argv[i].endswith(...) or
+  os.path.isfile(argv[i])), len(argv))` (fire.py:552), capturing the
+  `argv` list parameter. The full file reaches a different error first
+  (`object is not subscriptable`, defs 20-39 not yet bisected).
+- `myinterpreter.py`: `compile_to_gimple failed: object is not an
+  iterator`. Prefixes through def 40 dump clean; culprit is later
+  (a `next(...)`/`for` over a word the compiled cursor routing does not
+  claim — check `itc.has_cursor` callers against reference behaviour
+  once bisected).
+
+Next step: bisect both to a single function each (prefix dumps with the
+stage2 binary, one memslot session for the loop), fix the compiled-only
+divergence in the reference codegen, and re-measure with the fanout.
+Each compiled-codegen fix costs a stage1 dump + relink cycle (~40 min
+plus memslot queue), which is why this round lands the stage1/stage2-cc
+half and leaves the fanout disabled under this doc.
+
 ## Gate ledger
 
 - **Last known working:** none recorded (no earlier full-gate run covered this job)

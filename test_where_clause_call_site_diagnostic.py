@@ -8,8 +8,8 @@ instantiation without checking, so `_elaborate_generic_call` declined (its
 name was in `_intu_func_args`) and the `.o` route's own check was bypassed.
 
 Plan: docs/diagnostics-missing-validation-plan.md §1.
-Umbrella: the diagnostics missing-validation work (fixed 2026-12-13;
-category A, constraints).
+Umbrella: bugs/hard/DIAGNOSTICS_missing_validation_modular.md (category A,
+constraints).
 """
 
 import os

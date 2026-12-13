@@ -15,7 +15,7 @@ The rule this pins: an INFERRED conformance failure is only surfaced when
 every argument's C type really names its Mojo type. A caller that writes the
 type arguments explicitly (`f[Int32](...)`) still gets the diagnostic.
 
-Umbrella: the diagnostics missing-validation work (fixed 2026-12-13).
+Umbrella: bugs/hard/DIAGNOSTICS_missing_validation_modular.md.
 """
 
 import os

@@ -2,8 +2,8 @@ SPLIT: FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part1, FORMAL_eval_eq_
 
 # FORMAL: nested-walk frame carries are inline frame-step simps; name them per block (part 1 of 3)
 
-Part of the split of the eval-eq bridge part2 doc (step 4's remainder after
-rounds 11-15 landed the walk in 896c5aea9; that doc is deleted with its fix).
+Part of the split of `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md`
+(step 4's remainder after rounds 11-15 landed the walk). Depends on nothing.
 Part 2 (peak measurement + ceiling registration) depends on this part.
 
 ## Goal

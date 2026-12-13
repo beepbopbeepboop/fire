@@ -68,6 +68,12 @@ SELFHOST_INPUTS = $(shell python3 -c 'import cas; print(" ".join(cas.selfhost_in
 
 GCC_MP15     = /opt/local/bin/gcc-mp-15
 BOOTSTRAP_CC = $(shell command -v gcc-15 >/dev/null 2>&1 && echo gcc-15 || (test -x $(GCC_MP15) && echo $(GCC_MP15)) || echo gcc)
+# The C++ twin of BOOTSTRAP_CC, mirroring build_config.find_gxx()'s fallback
+# chain. Only the stage2/mojo recipe's companion step names it (g++-15 /
+# g++-mp-15 / g++): the dump-full companion (stage1/fire_gen.cpp) is C++20
+# coroutine code, which no C frontend compiles.
+GXX_MP15     = /opt/local/bin/g++-mp-15
+BOOTSTRAP_GXX = $(shell command -v g++-15 >/dev/null 2>&1 && echo g++-15 || (test -x $(GXX_MP15) && echo $(GXX_MP15)) || echo g++)
 BOOTSTRAP_OPT ?= -O0
 MOJO_OPT ?= -O2 -g0
 # The `python3` that builds everything here. Overridable so the memcap wrapper
@@ -465,15 +471,42 @@ stage1/fire.ci:
 # runner admits that job for its class and a recipe asking for more deadlocks
 # against its own parent. `MEMLIMIT_GB=96` raises it, `MEMLIMIT_GB=0` removes
 # the wrapper.
+#
+# Companion branch: when stage1/fire_gen.cpp is present (dump-full writes it
+# beside fire.ci whenever the closure contains C++20-coroutine units -- the
+# contextlib host shim's nested async callbacks are the current instance),
+# the .ci carries extern declarations for those units and the link must
+# include their definitions. Two-step, mirroring driver.py's link-mode
+# build: gcc compiles the .ci and the C runtime sources to objects, g++
+# compiles the companion and runtime/fire_async_runtime.cpp, and g++ is the
+# final link driver (a one-shot g++ invocation would compile the runtime
+# .c sources as C++). The object compiles run sequentially under ONE
+# memslot reservation (a shell loop inside the wrapper): one reservation
+# per object would re-queue behind the fleet for every runtime file.
+# No companion -> the legacy one-shot gcc link below, byte-for-byte the
+# recipe this replaces.
 stage2/mojo: stage1/fire.ci $(RUNTIME_SRC) $(RUNTIME_HDR) $(CORO_RUNTIME_SRC)
 	@mkdir -p stage2
 	@echo "=== Compiling stage2/mojo from stage1/fire.ci ==="
+	@_done=""; \
+	if [ -s stage1/fire_gen.cpp ]; then \
+	  echo "=== Compiling stage1/fire_gen.cpp companion (C++20 coroutine units) ==="; \
+	  $(call memslot,stage2/mojo,small) sh -c '$(BOOTSTRAP_GXX) -std=c++20 $(BOOTSTRAP_OPT) -fPIC -I runtime -c stage1/fire_gen.cpp -o stage1/fire_gen.o && $(BOOTSTRAP_GXX) -std=c++20 $(BOOTSTRAP_OPT) -fPIC -I runtime -c runtime/fire_async_runtime.cpp -o stage1/fire_async_runtime.o && $(BOOTSTRAP_CC) $(BOOTSTRAP_OPT) -fgimple -ftrivial-auto-var-init=zero -I runtime -c -x c stage1/fire.ci -o stage1/fire.o && for _src in $(RUNTIME_SRC) $(CORO_RUNTIME_SRC); do $(BOOTSTRAP_CC) $(BOOTSTRAP_OPT) -I runtime -c $$_src -o stage1/rt_$$(basename $$_src).o || exit 1; done' || exit 1; \
+	  _rtobjs="stage1/fire.o"; \
+	  for _src in $(RUNTIME_SRC) $(CORO_RUNTIME_SRC); do \
+	    _rtobjs="$$_rtobjs stage1/rt_$$(basename $$_src).o"; \
+	  done; \
+	  $(call memslot,stage2/mojo,small) $(BOOTSTRAP_GXX) $(BIG_STACK_LDFLAGS) -o stage2/mojo $$_rtobjs stage1/fire_gen.o stage1/fire_async_runtime.o || exit 1; \
+	  _done="1"; \
+	fi; \
+	if [ -z "$${_done}" ]; then \
 	$(call memslot,stage2/mojo,small) $(BOOTSTRAP_CC) $(BOOTSTRAP_OPT) -fgimple -ftrivial-auto-var-init=zero -I runtime \
 	    $(BIG_STACK_LDFLAGS) \
 	    -o stage2/mojo \
 	    -x c stage1/fire.ci \
 	    -x none $(RUNTIME_SRC) \
-	    $(CORO_RUNTIME_SRC)
+	    $(CORO_RUNTIME_SRC); \
+	fi
 	@chmod +x stage2/mojo
 	@echo "✓ stage2/mojo ready"
 

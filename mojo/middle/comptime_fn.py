@@ -637,7 +637,8 @@ _ALIAS_LINE = re.compile(r'^    comptime ([A-Za-z_]\w*) = (.+)$', re.M)
 #: value `_Evaluator` can fold nor a type mention, so `Self._PointerType`
 #: survived into the instance and erased to
 #: `(int64_t)0 /* ct param or undeclared: Self */` — measured on std's `Span`,
-#: whose `as_ref` then returned 0 (the prelude-`sort` work).
+#: whose `as_ref` then returned 0 (part 5 of
+#: CODEGEN_prelude_sort_is_not_resolved).
 _ALIAS_HEAD = re.compile(r'^    comptime ([A-Za-z_]\w*) = ', re.M)
 
 #: A TYPE mention: a capital-initial name and one bracketed argument list that

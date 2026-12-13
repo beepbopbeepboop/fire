@@ -1970,6 +1970,7 @@ void mojo_struct_tag_register(int64_t tag) {
 }
 
 static int _mojo_tagged_addr_ok(int64_t addr);
+static size_t _mojo_heap_block_size(uint64_t u);
 
 /* Defined far below, beside the class-dispatch tables they ask
  * (`_struct_word_eq`/`_struct_word_lt`'s own comment has the measured
@@ -2173,10 +2174,17 @@ static _KindRow *_kinds_row_for_write(uint64_t addr, int *fresh)
     /* The per-list mirror (MOJO_LIST_HAS_KINDS): set here, the only
      * place a kinds row is created, so _list_append_described can
      * skip the registry probe on every int push to a rowless list.
-     * Every caller passes a MojoList address (the table is keyed by
-     * list), so the cast back is safe; a stale set bit after
+     * Every production caller passes a MojoList address (the table is
+     * keyed by list), so the cast back is safe there; but the table's
+     * own unit test drives this function with synthetic addresses that
+     * are not allocations at all, and dereferencing those for the
+     * mirror bit segfaulted (`kinds_table`, addr=0x100006388) the day
+     * the bit was added. Set it only on a live MojoList-sized heap
+     * block (the mojo_is_tuple guard's shape); a stale set bit after
      * _kinds_forget only costs the slow lookup. */
-    if (addr) ((MojoList *)(uintptr_t)addr)->flags |= MOJO_LIST_HAS_KINDS;
+    if (addr && _mojo_tagged_addr_ok((int64_t)addr)
+            && _mojo_heap_block_size(addr) >= sizeof(MojoList))
+        ((MojoList *)(uintptr_t)addr)->flags |= MOJO_LIST_HAS_KINDS;
     if (!_reg_kinds.cap) _kinds_grow();
     for (;;) {
         uint64_t mask = _reg_kinds.cap - 1;
@@ -3382,15 +3390,6 @@ int64_t mojo_box_none(void)
     _pr_add(&_reg_box, (uint64_t)(uintptr_t)bx);
     none_word = (int64_t)(uintptr_t)bx;
     return none_word;
-}
-
-/* A container pointer word headed for a box-holding local (`box_word_value`'s
- * container arm). A callee returning `dict | None` as its container type
- * spells None as NULL; the local answers `is None` by the BOX's kind
- * (`mojo_word_is_none`), for which the bare word 0 is not None. */
-int64_t mojo_box_none_if_null(int64_t v)
-{
-    return v ? v : mojo_box_none();
 }
 
 /* Append a TAGGED word (see mojo_box_from_bool / mojo_box_from_double) to a list
@@ -5130,6 +5129,22 @@ void mojo_mark_as_tuple(MojoList *l) {
 
 int mojo_is_tuple(MojoList *l) {
     if (!l) return 0;
+    /* A word that is not a live MojoList-sized allocation must not be
+     * dereferenced for its flags word: compiled `isinstance(x, (list,
+     * tuple))` evaluates this predicate on EVERY word it is handed --
+     * including the scalar field values (line numbers, names) a generic
+     * AST walk recurses over -- and reading `flags` at offset 40 of a
+     * small integer word segfaulted the self-hosted compiler in
+     * `_fwl_collect` (addr 0xc1, a line number) while dumping fire.py.
+     * `_mojo_tagged_addr_ok` (pointer-shaped, 8-aligned, a live heap
+     * block) plus the block-size floor answers "not a list allocation"
+     * for small ints, string literals and short strings without probing
+     * the tuple registry; a longer heap string that passes both still
+     * answers 0 at the registry probe below, its flags read landing
+     * inside its own allocation. Legitimate lists pay one malloc_size
+     * query (the fast path's mirror bit still skips the registry). */
+    if (!_mojo_tagged_addr_ok((int64_t)(uintptr_t)l)) return 0;
+    if (_mojo_heap_block_size((uint64_t)(uintptr_t)l) < sizeof(MojoList)) return 0;
     /* Fast path: a clear mirror bit guarantees no tuple registration
      * (set only in mojo_mark_as_tuple, cleared at init), so the
      * registry probe runs only for lists that may be tuples. */
@@ -5907,53 +5922,6 @@ MojoList *mojo_list_new(void)
     MojoList *l = malloc(sizeof(MojoList));
     mojo_list_init(l);
     return l;
-}
-
-/* See the declarations in fire_runtime.h. Integer modes copy each word
- * slot's low `elem_size` bytes (little-endian host layout, matching the
- * packed element layout a Span walks), so pack and unpack are exact
- * inverses for every element payload; mode 2 converts through double. */
-void mojo_pack_list_elems(int64_t *src, void *dst, int64_t n, int64_t elem_size, int64_t mode)
-{
-    int64_t i;
-    if (!src || !dst || elem_size <= 0) return;
-    for (i = 0; i < n; i++) {
-        if (mode == 2) {
-            double d;
-            float f;
-            memcpy(&d, &src[i], sizeof(d));
-            f = (float)d;
-            memcpy((char *)dst + i * elem_size, &f, (size_t)elem_size);
-        } else {
-            memcpy((char *)dst + i * elem_size, &src[i], (size_t)elem_size);
-        }
-    }
-}
-
-void mojo_unpack_list_elems(void *src, int64_t *dst, int64_t n, int64_t elem_size, int64_t mode)
-{
-    int64_t i;
-    if (!src || !dst || elem_size <= 0) return;
-    for (i = 0; i < n; i++) {
-        if (mode == 2) {
-            float f;
-            double d;
-            memcpy(&f, (char *)src + i * elem_size, (size_t)elem_size);
-            d = (double)f;
-            memcpy(&dst[i], &d, sizeof(d));
-            continue;
-        }
-        {
-            uint64_t w = 0;
-            memcpy(&w, (char *)src + i * elem_size, (size_t)elem_size);
-            if (mode == 1 && elem_size < 8) {
-                int shift = (int)(64 - elem_size * 8);
-                dst[i] = (int64_t)(w << shift) >> shift;
-            } else {
-                dst[i] = (int64_t)w;
-            }
-        }
-    }
 }
 
 void mojo_list_free(MojoList *l)
@@ -7578,15 +7546,6 @@ int mojo_cstr_cmp(char *a, char *b)
  * so the word side is always last and each operand order calls this once. */
 int mojo_cstr_cmp_word(char *s, int64_t w)
 {
-    /* A BOX (the tagged word a None/mixed-kind local holds) arrives here raw
-     * from the sites whose static slot type is that word: its PAYLOAD is the
-     * value being compared. A str box's payload is the char*, an int box's is
-     * the byte code, and a None box's is 0, which the byte-code guard below
-     * already answers "not equal". Without this the box ADDRESS was read as
-     * the string, so `c == in_str` never matched after `in_str = c` stored the
-     * box, `fire_compiler.py`'s `_split_on_separators` never left its quoted
-     * state, and the `;` inside a single-quoted string was not split. */
-    if (w && mojo_is_boxed(w)) w = mojo_box_word(w);
     if ((intptr_t)s < 65536) return 1;      /* a NULL/None string: never equal */
     if (w > 0 && w < 256)
         return (s[0] == (char)w && s[1] == '\0') ? 0 : 1;
@@ -14368,30 +14327,6 @@ int64_t mojo_word_subscript(int64_t w, int64_t i)
         return mojo_dict_subscript_boxed((MojoDict *)(intptr_t)w, (char *)(intptr_t)i);
     if (mojo_boxed_is_str(w))
         return (int64_t)(intptr_t)mojo_char_at_str_cp((char *)(intptr_t)w, i);
-    mojo_raise_type_error((char *)"object is not subscriptable");
-    return 0;
-}
-
-/* `w[<str>]` where the receiver is a WORD of unknown kind (the
- * C++20-coroutine emitter's str-keyed-subscript arm, for a subject with
- * no declared container type: `ep['me_key']` on a gdb.Value entry,
- * `d['k']` on an untyped parameter). A str key subscripts exactly one
- * thing in Python -- a mapping -- so the answer is the boxed dict read
- * when the word (or the pointer behind its box) is a registered dict,
- * and a TypeError for every other receiver: a list, str or bytes word
- * indexed by a string, a struct pointer, a scalar. Routing those
- * through `mojo_word_subscript` instead would read the key's pointer
- * bits as an integer index (a garbage char_at / out-of-range list read)
- * and answer silently wrong or with the wrong exception. */
-int64_t mojo_word_subscript_str(int64_t w, char *key)
-{
-    if (mojo_is_registered_dict(w))
-        return mojo_dict_subscript_boxed((MojoDict *)(intptr_t)w, key);
-    if (mojo_is_boxed(w)) {
-        MojoBox *bx = (MojoBox *)(intptr_t)w;
-        if (mojo_is_registered_dict(bx->bits))
-            return mojo_dict_subscript_boxed((MojoDict *)(intptr_t)bx->bits, key);
-    }
     mojo_raise_type_error((char *)"object is not subscriptable");
     return 0;
 }
@@ -29059,106 +28994,6 @@ void mojo_gen_cm_exit_exc(int64_t w)
      * generator handled/suppressed the exception. If it set pending, that's
      * the exception to propagate (possibly the same one re-raised). */
     ((void (*)(void *))sg->destroy)(h);
-}
-
-/* `__enter__` for a context manager reached as an untyped WORD (a dynamic
- * call's result, a container-stored manager): dispatch on the word's
- * runtime class tag through the class table, the ordinary-path analogue
- * of the coroutine body's tag dispatch. A registered generator handle
- * delegates to `mojo_gen_cm_enter` unchanged. (contextlib inner part15:
- * `with managed(21)` over a dyn-call result previously bound the raw
- * word and never called __enter__ at all.) */
-int64_t mojo_dyn_cm_enter(int64_t w)
-{
-    if (_gen_handle_peek(w)) return mojo_gen_cm_enter(w);
-    /* An open-file word (`with open(path) as f:` where `open`'s result is an
-     * untyped word, as in the self-hosted compiler's own `fire.py`): the
-     * file's `__enter__` is itself, and it has no class-table entry for the
-     * getattr below to find -- which turned every such `with` into "object
-     * does not support the context manager protocol". The exit twins close
-     * it. */
-    if (mojo_is_registered_file(w)) return w;
-    /* Instance getattr (bound method) rather than the class table: the
-     * registration constructor files only some method slots there
-     * (__enter__/__exit__ are absent), while the per-TU dispatchers
-     * answer bound methods for every declared method. */
-    int64_t fn = mojo_getattr_default((void *)(intptr_t)w, "__enter__", 0);
-    if (!fn) {
-        mojo_raise_type_error((char *)"object does not support the context manager protocol");
-        return 0;
-    }
-    return mojo_dyn_call(fn, mojo_list_new(), mojo_dict_new());
-}
-
-/* `__exit__` on the normal path for a word-held manager: `__exit__(None,
- * None, None)` through the class table, result discarded. */
-void mojo_dyn_cm_exit_normal(int64_t w)
-{
-    if (_gen_handle_peek(w)) { mojo_gen_cm_exit_normal(w); return; }
-    if (mojo_is_registered_file(w)) { mojo_close((MojoFileHandle)(intptr_t)w); return; }
-    int64_t fn = mojo_getattr_default((void *)(intptr_t)w, "__exit__", 0);
-    if (!fn) return;
-    MojoList *a = mojo_list_new();
-    int64_t none = mojo_box_none();
-    mojo_list_append_int(a, none);
-    mojo_list_append_int(a, none);
-    mojo_list_append_int(a, none);
-    (void)mojo_dyn_call(fn, a, mojo_dict_new());
-}
-
-/* `__exit__` on the exception path for a word-held manager: hand the
- * pending exception's three words to `__exit__(typ, value, tb)`. A
- * truthy answer with no new exception pending suppresses (pending
- * stays cleared); a falsy answer restores the pending exception; an
- * exception raised BY `__exit__` replaces it (already pending).
- * Returns 1 suppressed, 0 propagate-original, -1 __exit__ raised. */
-int64_t mojo_dyn_cm_exit_exc(int64_t w)
-{
-    if (_gen_handle_peek(w)) { mojo_gen_cm_exit_exc(w); return mojo_exc_pending_get() ? -1 : 1; }
-    /* A file's `__exit__` closes it and never suppresses: propagate the
-     * original exception (0), leaving it pending. */
-    if (mojo_is_registered_file(w)) { mojo_close((MojoFileHandle)(intptr_t)w); return 0; }
-    int64_t fn = mojo_getattr_default((void *)(intptr_t)w, "__exit__", 0);
-    if (!fn) return 0;
-    int64_t et = mojo_exc_type_get();
-    char *em = mojo_exc_msg_get();
-    void *eo = mojo_exc_obj_get();
-    mojo_exc_pending_set(0);
-    MojoList *a = mojo_list_new();
-    mojo_list_append_int(a, et);
-    mojo_list_append_int(a, (int64_t)(intptr_t)em);
-    mojo_list_append_int(a, (int64_t)(intptr_t)eo);
-    int64_t suppress = mojo_dyn_call(fn, a, mojo_dict_new());
-    if (mojo_exc_pending_get()) return -1;
-    if (mojo_truthy_word(suppress)) return 1;
-    mojo_exc_type_set(et);
-    mojo_exc_msg_set(em);
-    mojo_exc_obj_set(eo);
-    mojo_exc_pending_set(1);
-    return 0;
-}
-
-/* `.throw(exc)` on a generator handle traveling as an untyped word
- * (dyn-call result, struct field): stage the exception on the handle's
- * throw channel and resume once — the frame's yield await_resume throws
- * it at the suspension point, exactly like the async throw arm. Writes
- * 1/0 to *out_yielded (the generator yielded again vs ended/propagated)
- * and returns the yielded word (boxed by kind) when it yielded.
- * A handle with no gensig registration (not a cpp-compiled generator)
- * is an AttributeError, never a silent no-op (contextlib inner part16). */
-int64_t mojo_dyn_gen_throw(int64_t w, int64_t type, char *msg, void *obj, int64_t *out_yielded)
-{
-    MojoGenSig *sg = _gen_handle_peek(w);
-    if (!sg || !sg->start) {
-        mojo_raise_attribute_error("throw");
-        *out_yielded = 0;
-        return 0;
-    }
-    void *h = (void *)(intptr_t)w;
-    mojo_gen_throw_set(w, type, msg, obj);
-    int yielded = ((bool (*)(void *))sg->resume)(h) ? 1 : 0;
-    *out_yielded = yielded;
-    return yielded ? _gen_sig_value(sg, h, 1) : 0;
 }
 
 /* One non-raising step's VALUE for a compiled generator handle that travels as
