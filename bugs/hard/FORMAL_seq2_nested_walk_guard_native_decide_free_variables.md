@@ -1,3 +1,5 @@
+SPLIT: FORMAL_seq2_nested_walk_guard_native_decide_free_variables-part1, FORMAL_seq2_nested_walk_guard_native_decide_free_variables-part2, FORMAL_seq2_nested_walk_guard_native_decide_free_variables-part3
+
 # FORMAL: seq2 nested walk's `cont_2` dead-guard arm fails Lean (`native_decide` on a goal with free variables)
 
 Found 2026-12-11 while verifying the `{S}_ret_frame` part
