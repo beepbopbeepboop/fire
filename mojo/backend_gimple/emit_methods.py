@@ -4032,6 +4032,16 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
     One arm of `_lower_method_call`, which tests the condition and calls this."""
     module_name = func.obj.name
     method_name = func.member
+    # The CANONICAL module behind an aliased spelling (`import re as _re`):
+    # the compile-time module arms below key on it, so `_re.compile(...)`
+    # reaches the runtime-re lowering instead of an extern symbol nothing
+    # defines (`_re_compile_2dbb98`, measured undefined in the argparse
+    # dylib TU). `module_name` itself stays raw: the self-host sibling arm
+    # below keys on the alias spelling.
+    _canon_mod = module_name
+    _mod_entry = gen.imported_symbols.get(module_name) if isinstance(getattr(gen, 'imported_symbols', None), dict) else None
+    if isinstance(_mod_entry, dict):
+        _canon_mod = _as_str(_mod_entry.get('module') or module_name) or module_name
 
     # `struct` module (binary pack/unpack). Guarded so a local variable
     # named `struct` (or a real Mojo `struct` type used as a value)
@@ -4120,7 +4130,16 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
         # `os.fspath(p)` of a str / bytes path is the path itself (a path-like object's
         # `__fspath__` is not modelled); evaluated once, type kept.
         return gen.lower_expr(node.args[0])
-    if module_name == 're' and method_name == 'escape' and len(node.args) == 1:
+    # `gettext.gettext(msg)` / `gettext.ngettext(s, p, n)` (module-qualified
+    # twin of emit_calls' bare arm): identity with no catalog loaded. Gated
+    # off when this TU compiled gettext itself, so real definitions answer.
+    _gt_mod = _as_str(gen.imported_symbols.get(module_name, {}).get('module') or module_name)
+    if (_gt_mod.lstrip('.') == 'gettext'
+            and method_name in ('gettext', 'dgettext', 'pgettext',
+                                  'ngettext', 'dngettext', 'npgettext')
+            and 'gettext' not in (getattr(gen, '_compiled_modules', None) or ())):
+        return ggc._lower_gettext_call(gen, node, method_name)
+    if _canon_mod == 're' and method_name == 'escape' and len(node.args) == 1:
         # re.escape(p) — escape regex metacharacters so `p` can be embedded
         # as a literal in a larger pattern. Previously there was NO
         # lowering at all, so the call fell to the generic
@@ -4140,10 +4159,10 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
             arg_type, arg_val = 'char *', arg_cast
         t = gen._call_expr('char *', 'mojo_re_escape', [(arg_type, arg_val)])
         return 'char *', t
-    if module_name == 're' and method_name in ('compile', 'match', 'search', 'fullmatch', 'findall', 'finditer') \
+    if _canon_mod == 're' and method_name in ('compile', 'match', 'search', 'fullmatch', 'findall', 'finditer') \
             and not getattr(node, 'kwargs', None) and node.args:
         return _lower_re_module_call(gen, node, method_name)
-    if module_name == 're' and method_name == 'sub':
+    if _canon_mod == 're' and method_name == 'sub':
         # re.sub(pattern, callback, src) → mojo_re_sub_fn(pattern, callback, env, src)
         if len(node.args) >= 3:
             cb_arg  = node.args[1]
@@ -6673,6 +6692,33 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
             'int64_t', 'mojo_str_first_codepoint', [('char *', _ord_av)])
 
     ot, ov = gen.lower_expr(func.obj)
+    # `self._decolor(x)` where `_decolor` is a @property RETURNING a callable
+    # (Lib/argparse.py >= 3.15: the getter returns `self._cached_decolor`):
+    # the call is (read the property)(x), not a call ON the getter. Direct
+    # struct dispatch passed x into the getter, whose signature has no slot
+    # for it -- "too many arguments to function '...__decolor'; expected 1,
+    # have 2" at all 63 sites, the whole module refused by the dylib build.
+    # Read the property value (the ordinary MemberExpr lowering, whose
+    # 0-arg re-dispatch still reaches the getter below -- hence the >= 1
+    # guard) and call THAT through the maybe-bound helpers. A 0-arg call
+    # spelling stays on the old path: it is indistinguishable from the
+    # property read itself.
+    _precv_struct = gimple_exprtypes._struct_name_of(ot)
+    if (_precv_struct
+            and _as_str(func.member) in gen._struct_property_names.get(_precv_struct, ())
+            and not getattr(node, 'kwargs', None)
+            and 1 <= len(node.args) <= 8):
+        _pt, _pv = gen.lower_expr(func)
+        _pwords = []
+        for _pa in node.args:
+            _pat, _pav = gen.lower_expr(_pa)
+            _pwords.append(_pav if gimple_ctypes.TypeLattice.is_word(_pat)
+                           else gen._cast('int64_t', _pav))
+        _pres = gen._call_expr('int64_t', f'mojo_maybe_bound_call_{len(_pwords)}',
+                               [('void *', gen._cast('void *', f"{_pv}"))]
+                               + [('int64_t', _pw) for _pw in _pwords])
+        gen._word_mark_dyn(_pres)
+        return 'int64_t', _pres
     # `o.m(args)` on an instance of a class made at run time (or `Foo.m(args)` on the class):
     # the method is in the class table (found through the bases), never a container/struct
     # method of an untyped word.

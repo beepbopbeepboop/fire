@@ -9835,6 +9835,12 @@ def _gmp_register_from_imports(self, stmts: list) -> None:
                             self._module_alias_names.add(_fb_sym)
                             continue
                         self._unresolved_import_aliases.add(_fb_sym)
+                        # Same gettext-origin record as module_shared's
+                        # _register_sym bail: this scan is the other writer
+                        # of `_unresolved_import_aliases`, and it is the one
+                        # that runs in a standalone (dylib-mode) compile.
+                        if _as_str(s.module) == 'gettext':
+                            self._gettext_alias_fns[_fb_sym] = _as_str(_fb_name)
 
 
 def _gmp_register_struct_fields(self, stmts: list, _xf_own_ctor_params: dict, all_struct_defs: list, imported_stmts: list) -> None:
@@ -28816,6 +28822,23 @@ def gen_module_impl(self, stmts: list):
     for _sx in self._struct_allocs_needed:
         if _ptr_slot_in_range(_sx):
             _sa_names.append(_as_str(_sx))
+    # A LIBRARY unit (dylib module compile: no entry points) must emit the
+    # allocator + alloc-by-tag registration for EVERY struct it defines,
+    # not only the ones constructed inside its own TU: an importing
+    # program allocates the tagged struct through the registry and
+    # dispatches `__init__` (emit_calls._lower_imported_struct_ctor).
+    # Lib/argparse.py's ArgumentParser is never constructed inside its
+    # own TU (subparsers build it through a class VALUE), so it
+    # registered nothing and cross-unit construction fell to the
+    # module-not-compiled raise. Gated on the library shape so executable
+    # TUs keep today's needed-only set; `_emitted_allocs` dedups.
+    if not self.emit_entry_points:
+        for _sdsa in stmts:
+            if isinstance(_sdsa, StructDef) and not _is_enum_class_def(_sdsa):
+                _sdsa_name = _as_str(_sdsa.name)
+                if (_sdsa_name in self.struct_field_types
+                        and _sdsa_name not in _sa_names):
+                    _sa_names.append(_sdsa_name)
     _gmp_emit_struct_accessors(self, _sa_names, parts)
 
     # The StructDefs whose METHODS get a C prototype, and — the same walk —

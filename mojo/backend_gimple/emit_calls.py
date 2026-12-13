@@ -6038,6 +6038,96 @@ def _lc_type_arm(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     return 'int64_t', _tn
 
 
+# `gettext` message-lookup family with no translation domain loaded: the
+# identity (CPython's default-locale answer), modelled like `re` as a
+# compile-time-answered module (`_COMPILE_TIME_CALL_MODULES`). A compiled
+# program never loads a `.mo` catalog, so `gettext(msg)` IS `msg` and
+# `ngettext(s, p, n)` is `s if n == 1 else p` -- while an UNRESOLVED
+# binding stubbed the call to int64_t 0, which made every
+# `_(...) % args` format site in Lib/argparse.py uncompilable C
+# (`invalid operands to binary % (int64_t, char *)` in the dylib build).
+# Index maps name -> (singular_idx, plural_idx|None, count_idx|None).
+_GETTEXT_FNS = {
+    'gettext': (0, None, None),
+    'dgettext': (1, None, None),
+    'pgettext': (1, None, None),
+    'ngettext': (0, 1, 2),
+    'dngettext': (1, 2, 3),
+    'npgettext': (1, 2, 3),
+}
+
+
+def _gettext_fn_for_bare(gen, node) -> str:
+    """The gettext-family function a bare `name(...)` call names, else ''.
+
+    Keyed on the origin record `_gettext_alias_fns` (the unresolved
+    from-import registrations) with the signature-resolved
+    `imported_symbols` entry as the second source. Gated OFF when this TU
+    actually compiled gettext (the real definitions then answer, catalogs
+    included), when the name is a local binding or a same-module def, so
+    only the never-resolved idiom (`from gettext import gettext as _`)
+    takes the identity."""
+    if not isinstance(node.func, gimple_ctypes.IdentExpr):
+        return ''
+    if 'gettext' in (getattr(gen, '_compiled_modules', None) or ()):
+        return ''
+    name = _as_str(node.func.name)
+    # NOT `_locally_binds_name`: that predicate is True for the import
+    # itself whenever the binding resolved far enough to register
+    # (measured on Lib/argparse.py's `_`: sibling-resolved signature,
+    # `_own_imported_func_home` tier) -- it answers "may a BUILTIN of this
+    # name be applied", the opposite question. A same-module def (the
+    # shadowing shape that matters) is `_global_inline_defs`.
+    if name in (getattr(gen, '_global_inline_defs', None) or ()):
+        return ''
+    _alias_fns = getattr(gen, '_gettext_alias_fns', None) or {}
+    _fn = _as_str(_alias_fns.get(name) or '')
+    if _fn in _GETTEXT_FNS:
+        return _fn
+    _info = gen.imported_symbols.get(name) if isinstance(getattr(gen, 'imported_symbols', None), dict) else None
+    if isinstance(_info, dict) and _as_str(_info.get('module') or '') == 'gettext':
+        _orig = _as_str(_info.get('original_name') or name)
+        if _orig in _GETTEXT_FNS:
+            return _orig
+    return ''
+
+
+def _lower_gettext_call(gen, node, fn_name) -> tuple[str, str]:
+    """Identity lowering of the gettext family (see `_GETTEXT_FNS`).
+
+    Every argument is lowered for its side effects; the message argument
+    is returned as `char *`, selecting by the count for the plural forms.
+    A missing argument (CPython would TypeError) answers the empty string
+    rather than refusing the module."""
+    _fn = _as_str(fn_name)
+    _si, _pi, _ni = _GETTEXT_FNS.get(_fn, (0, None, None))
+    _lowered = []
+    for _a in node.args:
+        _lowered.append(gen.lower_expr(_a))
+
+    def _cstr_at(_idx):
+        if _idx is None or _idx >= len(_lowered):
+            return gen._intern_string('')
+        _t, _v = _lowered[_idx]
+        if gimple_ctypes.TypeLattice.is_cstr(_t):
+            return _v
+        _cast = gen._new_temp('char *')
+        gen._cast_into(_cast, 'char *', f"{_v}")
+        return _cast
+
+    if _pi is None:
+        return 'char *', _cstr_at(_si)
+    _sing = _cstr_at(_si)
+    _plur = _cstr_at(_pi)
+    if _ni is None or _ni >= len(_lowered):
+        return 'char *', _sing
+    _nt, _nv = _lowered[_ni]
+    _nw = gen._to_int64(_nt, _nv)
+    _cond = gen._new_temp('int')
+    gen._binop_into(_cond, _nw, '==', '1')
+    return 'char *', gen._select_val('char *', 'int', _cond, _sing, _plur)
+
+
 def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # Truthiness, not `is not None`: in the self-hosted binary an untyped
     # None return is the erased word 0, which `is not None` takes for a value
@@ -6073,6 +6163,13 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # precise bound.
     if ginf.is_typing_cast_call(gen, node):
         return ginf.lower_typing_cast_call(gen, node)
+    # `from gettext import gettext as _` (the Lib idiom): identity with no
+    # catalog loaded -- see `_lower_gettext_call`. Before the generic
+    # dispatch below, which stubbed it to int64_t 0 and made every
+    # `_(...) % args` site uncompilable.
+    _gt_fn = _gettext_fn_for_bare(gen, node)
+    if _gt_fn:
+        return _lower_gettext_call(gen, node, _gt_fn)
     _c = _try_lower_constrained(gen, node)
     if _c:
         return _c

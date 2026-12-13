@@ -1670,7 +1670,7 @@ _LIBM_FN_RETVALS = {
 # predicate that decides not to raise, so “which modules are compile-time
 # handled” has one answer. A second module only enters by being implemented
 # here and in the recogniser together — which is the point.
-_COMPILE_TIME_CALL_MODULES = frozenset({'re'})
+_COMPILE_TIME_CALL_MODULES = frozenset({'re', 'gettext'})
 
 
 def compile_time_call_module(module: str) -> bool:

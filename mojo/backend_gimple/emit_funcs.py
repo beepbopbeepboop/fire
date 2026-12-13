@@ -5793,8 +5793,15 @@ def _gen_toplevel(gen, toplevel_stmts: list) -> str:
     if not gen.emit_entry_points and not gen.do_imports:
         for _dep_mod in gen._toplevel_dep_init_modules:
             _dep_init_fn = gimple_ctypes._module_init_name(_dep_mod)
-            _dep_init_lines.append(f"extern void {_dep_init_fn} (void);")
-    _dep_init_calls = [f"  {gimple_ctypes._module_init_name(_dep_mod)} ();"
+            # WEAK: a dep resolved for typing (a CPython Lib sibling of a
+            # `.py` library module) need not be IN this link at all --
+            # Lib/argparse.py's TU calls `_gettext_init`, which no TU in
+            # the monolithic dylib defines, and a hard reference crashed
+            # every binary at load (`symbol not found in flat namespace`).
+            # Weak-undefined resolves to 0 and the guarded call below is
+            # the no-op it should be; a dep that IS linked runs as before.
+            _dep_init_lines.append(f"extern void {_dep_init_fn} (void) __attribute__((weak));")
+    _dep_init_calls = [f"  if ({gimple_ctypes._module_init_name(_dep_mod)}) {gimple_ctypes._module_init_name(_dep_mod)} ();"
                         for _dep_mod in gen._toplevel_dep_init_modules] \
         if (not gen.emit_entry_points and not gen.do_imports) else []
 

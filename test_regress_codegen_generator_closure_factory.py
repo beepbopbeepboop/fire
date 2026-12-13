@@ -1078,3 +1078,37 @@ def test_missing_module_attribute_still_raises():
     out = _run_via_fire('import os\nprint(os.definitely_not_an_attr_xyz)\n')
     assert out.returncode != 0, out.stdout
     assert 'AttributeError' in out.stderr, out.stderr[-1000:]
+
+
+# Cross-unit argparse (summarize_stats round 7): `argparse` is compiled
+# into the monolithic stdlib dylib (build_stdlib_dylib.CPYTHON_DYLIB_
+# MODULES), so `argparse.ArgumentParser(...)` in this TU allocates the
+# home tagged struct through the alloc-by-tag registry (round 6) instead
+# of raising "module 'argparse' is not compiled into this binary", and
+# add_argument/parse_args dispatch to the home TU. The gettext pin is
+# the sibling shape: `_(...) % args` with no catalog loaded is the
+# identity (emit_calls._lower_gettext_call), never an int64 0.
+ARGPARSE_XUNIT_SRC = (
+    'import argparse\n'
+    '\n'
+    'def main():\n'
+    '    p = argparse.ArgumentParser(description="x")\n'
+    '    p.add_argument("inp")\n'
+    '    args = p.parse_args(["hello"])\n'
+    '    print(args.inp)\n'
+    '\n'
+    'main()\n')
+
+
+def test_argparse_argumentparser_cross_unit_runs():
+    out = _run_via_fire(ARGPARSE_XUNIT_SRC)
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert out.stdout == 'hello\n', out.stdout + out.stderr
+
+
+def test_gettext_percent_format_identity_runs():
+    out = _run_via_fire(
+        'from gettext import gettext as _\n'
+        'print(_(\'hi %s\') % "there")\n')
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert out.stdout == 'hi there\n', out.stdout + out.stderr
