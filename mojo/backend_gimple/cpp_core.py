@@ -2098,7 +2098,9 @@ def _cpp_expr_static_ctype(gen, e):
     the small intersection of shapes this emitter types reliably:
     declared locals/params, string literals, subscript/slice results
     (always char * here), char*-method calls on char*-typed receivers
-    (strip family/lower/upper/replace), and an `and`/`or` whose two
+    (strip family/lower/upper/replace), the two run-time `re` result
+    shapes `_cpp_expr` itself spells as `char *` (`m.group(...)` on a
+    word receiver and the `lastgroup` read), and an `and`/`or` whose two
     operands have one common ctype (the operator yields an operand).
     Returns None for anything else.
     Consumed by `not`-truthiness lowering (a char* operand must test
@@ -2133,6 +2135,38 @@ def _cpp_expr_static_ctype(gen, e):
         return 'MojoList *'
     if isinstance(e, gimple_ctypes.DictExpr):
         return 'MojoDict *'
+    # A run-time `re` result that `_cpp_expr` itself spells as a `char *`:
+    # `mo.group(k)` on a word pattern/match (`_cpp_re_dynamic_call_ex`'s
+    # `group` arm returns `(char *)(intptr_t)mojo_re_call(...)` from its
+    # IIFE) and the `lastgroup` member read (`_cpp_expr`'s
+    # `_CPP_RE_MATCH_ATTRS` arm casts `mojo_re_getattr`'s answer to
+    # `char *`). Without the answer the comparison path saw ONE statically
+    # typed side (the string literal) and took the mixed-pointerness guard,
+    # whose `(char *)(...)` cast then compared POINTERS: an INLINE
+    # `if mo.group(0) == '22': break` never fired (always false; `!=`
+    # always true) while the same comparison via a local bound first
+    # (`kind = mo.group(0)`) was already content-based, because the
+    # assignment path types that local through
+    # `_infer_simple_expr_ctype`'s own `group`/`lastgroup` answers.
+    #
+    # The answer is the TYPE OF THE EMITTED TEXT, not a guess: the group
+    # arm and the lastgroup read are both already `char *` C++ values.
+    # Only those two result kinds are answered -- `groups`/`findall`/
+    # `finditer`/`span` are `MojoList *` and every other method answers a
+    # word, so claiming `char *` for them would corrupt the very
+    # lowerings this function feeds. The receiver gate is
+    # `_cpp_re_dyn_receiver_ok`, i.e. exactly the one `_cpp_expr`'s
+    # lowering arm uses, so a struct-typed / char* / module receiver
+    # never reaches these answers.
+    if (isinstance(e, gimple_ctypes.CallExpr)
+            and isinstance(e.func, gimple_ctypes.MemberExpr)
+            and e.func.member == 'group'
+            and _cpp_re_dyn_receiver_ok(gen, e.func.obj)):
+        return 'char *'
+    if (isinstance(e, gimple_ctypes.MemberExpr)
+            and e.member == 'lastgroup'
+            and _cpp_re_dyn_receiver_ok(gen, e.obj)):
+        return 'char *'
     if (isinstance(e, gimple_ctypes.CallExpr)
             and isinstance(e.func, gimple_ctypes.IdentExpr)
             and e.func.name in ('set', 'frozenset', 'list', 'tuple', 'dict')
