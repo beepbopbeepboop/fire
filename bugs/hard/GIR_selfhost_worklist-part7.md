@@ -132,3 +132,47 @@ No code change; the self-host build and probe are the integrator's to run (a lig
 - Still open: step 1 above (build `mojo_selfhost`, run the probe and the test with `SELFHOST_OUT`, expect
   `identical` for funcs/26). The doc stays open until that runs. The fail-before confirmation on master
   also still needs that build.
+
+### 2026-12-13 round (a20n21): bare-statement `f(**extra)` misbound in the reference path — fixed, probe still open
+
+Landed on branch `work/a20n21-gir-selfhost-worklist-part7`, commit a17a11b0d. Partial fix; the doc stays.
+
+- New measured defect, in the reference compiled path (not only the self-hosted one):
+  `tools/pydiff.py` on `funcs/26_kwargs_sorted_items.py` was WRONG at output line 15
+  (compiled `0`, CPython `2`, from `describe(**extra)`), although the interpreter matched
+  CPython and the minimal expression-level `keys_of(**extra)` compiled correctly.
+- Root cause: `_expand_sole_spread_into_fixed_slots` (`mojo/backend_gimple/emit_calls.py`).
+  `_bind_star_callee_spread` declines a `**kwargs`-only callee (no `*args` slot), and the
+  expansion fallback then looked the keywords parameter's NAME up inside the forwarded dict
+  (`mojo_dict_contains(extra, "kwargs")` in the generated C), missed, and filled the
+  `MojoDict *` slot with NULL. The expression path never took this route
+  (`_pack_kwargs_dict` copies the dict), which is why only the statement shape failed.
+- Fix: the expansion marks the callee's `**` C slot (`_kw_slot_pos`, from
+  `_root_function_def` params — `_callee_slot_layout` strips the `**`) and fills that slot
+  with `mojo_dict_copy` of the forwarded dict instead of the by-name lookup. Hint-named
+  method callees (no root definition) keep the previous lookup.
+- Pin: `test_gir_selfhost_worklist_part7_stmt_dstar.py` (structural guard + pydiff on
+  funcs/26; fail-before is the measured WRONG above), registered in `test_suite.py`'s
+  UNREGISTERED table like the sibling part7 pins.
+- Measured after the fix: pydiff `funcs/26` OK (was WRONG); neighbours funcs/25, 27, 28, 29,
+  41, 42 and params/07, 20, 30, 31 all OK (`8 programs: OK 8` and the 26+41+42 batch);
+  `test_gir_selfhost_worklist_part7_stmt_dstar.py` and `..._part1.py` PASS;
+  `fire.py run test_kwargs_stmt.py` exit 0. `python3 tools/suite.py stdlib`: RESOURCE-capped
+  at the 4 GB tiny ceiling under load, then PASS with `MEMLIMIT_GB=8`
+  (1 passed, `stdlib-dylib` disabled by its own pre-existing doc switch).
+  Tiny pydiff runs were memcap-capped at 8 GB after a memslot queue wait stalled behind
+  24–30 GB self-host builds (measured peaks 0.2–1.5 GB).
+
+**Still missing (unchanged next step):**
+
+1. The self-host probe, with a binary built from THIS tree: `python3 tools/memcap.py
+   --limit-gb 30 -- python3 tools/selfhost_probe.py build <dir>`, then
+   `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part7.py` must print `identical`
+   for funcs/26 and funcs/41. Not run here: a copied sibling binary (built clean at
+   40f5fc509 in its own lane's tree) produced corrupt `.ci` (`BAD-UTF8`, plus a
+   `KeyError: 'full'` crash on funcs/26) in both trees, so it is broken independently and
+   is evidence neither way; the fresh sibling builds in flight come from trees without
+   commit a17a11b0d, so they cannot verify this fix either.
+2. On a green probe, `git rm` this doc and run `python3 tools/dangling_doc_refs.py --ratchet`.
+3. Untouched, separate docs: the padding loop's default-name `_as_str` sites
+   (part7-part1-part2) and the part3 bookkeeping deletion of the three hard docs.
