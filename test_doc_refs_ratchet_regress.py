@@ -405,17 +405,20 @@ def test_gate_doc_refs_c57b6813_gains_are_retargeted():
         'the mach-O LAND doc cites the deleted load-routines doc by path again'
     assert '498a18992' in macho_text, \
         'the mach-O LAND doc no longer names the LC_ROUTINES_64 fix commit'
-    receiver_deleted = 'FORMAL_receiver_position'
-    with open(os.path.join(HERE, 'bugs',
-                           'LAND-formal-receiver-position.md'),
-              encoding='utf-8') as f:
-        receiver_text = f.read()
-    assert receiver_deleted + '.md' not in receiver_text, \
-        'the receiver LAND doc cites the deleted receiver-position doc again'
-    assert 'bugs/' + receiver_deleted not in receiver_text, \
-        'the receiver LAND doc cites the deleted doc by path again'
-    assert 'instead of the element' in receiver_text, \
-        'the receiver LAND doc no longer names the bug by its symptom'
+    # The receiver LAND doc has since been deleted by its own landing
+    # decision (the a20aa-land-formal-receiver-p round): the subject
+    # branch's only still-unlanded content was its pinning test, the
+    # receiver doc it named was already deleted on master, and the
+    # `DBG LOWSUB` print it removed was already gone. The pin now asserts
+    # the deletion; the stem is assembled so this file does not itself
+    # become a citation.
+    receiver_land = os.path.join(
+        HERE, 'bugs', 'LAND-formal-receiver-position' + '.md')
+    assert not os.path.exists(receiver_land), \
+        'the receiver LAND doc is back; its LAND decision landed (the ' \
+        'plain list-subscript pin is in test_formal_receiver_position.py ' \
+        'and the receiver doc it named was already deleted on master) ' \
+        '-- a resurrection needs its own decision commit'
 
 
 def test_gate_doc_refs_af228_gains_are_retargeted():
