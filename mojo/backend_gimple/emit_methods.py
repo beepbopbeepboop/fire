@@ -3182,7 +3182,7 @@ def _lmc_word_update(gen, node: gimple_ctypes.CallExpr, ot: str, ov) -> tuple[st
             _elv = gen._rt_call('char *', 'mojo_list_get_str', [lv, _idx])
             gen._rt_void('mojo_set_add_str', [sp, _elv])
         else:
-            _elv = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [lv, _idx])
+            _elv = gen._rt_call('int64_t', 'mojo_list_get_int', [lv, _idx])
             gen._rt_void('mojo_set_add_int', [sp, _elv])
         gen._loop_tail(_idx, bb_cond, '', bb_loop_after, False)
 
@@ -4950,18 +4950,52 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
                 # non-fnptr unexported value keeps today's placeholder
                 # behavior), and first-wins on the accessor table, the
                 # same policy as the other two registration sites.
+                #
+                # The S3-erased twin of the `void *` field (the linkmode
+                # gate regression, measured 2026-12-12): a factory the
+                # solver answers `dyn` (`def _mk(): def f(x): ...; return f`
+                # — the nested-def binding is `dyn` in the summarizer) now
+                # RETURNS THE TAGGED WORD (`emit_funcs._solver_erased_word`),
+                # so `_mk` is `int64_t`, the global it binds (`f = _mk()`)
+                # is declared `int64_t` by every global scan that keys on
+                # the callee's return type, and the definer's accessor is
+                # `int64_t ..._mojo_global_get_f`. The word is the RAW
+                # fnptr bits (`_box_mixed_return_arm`'s fallthrough for a
+                # pointer with no box kind), so the accessor read is a
+                # callable value `_lower_fnptr_call_value` casts to
+                # `void *` — but only under evidence it IS callable: a
+                # plain `int64_t` field with no callable store on record
+                # keeps the placeholder behavior above. The evidence is
+                # `_global_callable_ret_types`, the whole-program table
+                # `_note_global_callable_store` writes for exactly a
+                # callable stored into a module global (keyed by bare
+                # name, the same key `_lower_fnptr_call` already trusts
+                # for a global callee) — plus, for a factory-bound global
+                # like this one, the Phase-1.7 pre-scan's syntactic
+                # record (`module_gen._factory_returns_defined_callable`),
+                # because the runtime carry at the toplevel store runs
+                # before the factory's body is emitted and records
+                # nothing there. The accessor is registered under
+                # the FIELD's own ctype, not a hardcoded `void *`: the
+                # definer's accessor is generated from the same
+                # `_module_globals` triple, so the importer's extern and
+                # the definition cannot disagree.
                 _mg_ft = None
                 if (not _mgc_raw
                         and method_name not in gen.imported_symbols
                         and _mgc_sub_ref in getattr(gen, '_compiled_modules', ())):
                     _mg_ft = gen._module_global_field_type(
                         _mgc_sub_ref, method_name)
-                if (_mg_ft is not None and gimple_ctypes.TypeLattice.is_voidp(_mg_ft[0])
+                if (_mg_ft is not None
+                        and (gimple_ctypes.TypeLattice.is_voidp(_mg_ft[0])
+                             or (gimple_ctypes.TypeLattice.is_word(_mg_ft[0])
+                                 and method_name in (getattr(
+                                     gen, '_global_callable_ret_types', None) or {})))
                         and method_name not in gen._imported_global_accessors):
                     _mg_csym = (f"{gimple_ctypes._c_field_name(str(_mgc_sub_ref))}"
                                 f"__mojo_global_get_"
                                 f"{gimple_ctypes._c_field_name(method_name)}")
-                    gen._imported_global_accessors[method_name] = ('void *', _mg_csym)
+                    gen._imported_global_accessors[method_name] = (_mg_ft[0], _mg_csym)
                 _bare_node = gimple_ctypes.CallExpr(
                     func=gimple_ctypes.IdentExpr(
                         name=_mgc_callee, line=getattr(node, 'line', 0)),
@@ -5586,7 +5620,7 @@ def _lmc_taskgroup_wait(gen, _wait_obj) -> tuple[str, str]:
         idx64 = gen._new_val('int64_t', "(int64_t)0")
         bb_cond = gen._new_bb(); bb_body = gen._new_bb(); bb_after = gen._new_bb()
         gen._loop_head(idx64, len64, bb_cond, bb_body, '', bb_after, False)
-        raw_h = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [f"{list_expr}", idx64])
+        raw_h = gen._rt_call('int64_t', 'mojo_list_get_int', [f"{list_expr}", idx64])
         gen._rt_void('__mojo_async_run_gen', [raw_h])
         gen._rt_void('__mojo_gen_destroy', [raw_h])
         gen._loop_tail(idx64, bb_cond, '', bb_after, False)
@@ -5599,7 +5633,7 @@ def _lmc_taskgroup_wait(gen, _wait_obj) -> tuple[str, str]:
         bb_cond = gen._new_bb(); bb_body = gen._new_bb()
         bb_post = gen._new_bb(); bb_after = gen._new_bb()
         gen._loop_head(idx64, len64, bb_cond, bb_body, bb_post, bb_after, False)
-        raw_h = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [f"{list_expr}", idx64])
+        raw_h = gen._rt_call('int64_t', 'mojo_list_get_int', [f"{list_expr}", idx64])
         h_expr = gen._cast('MojoAsync *', raw_h)
         gen._rt_void(f"{base}_translate_pending_exc", [f"{h_expr}"])
         # 'int', not '_Bool' -- see the identical comment on this
@@ -5849,12 +5883,7 @@ def _lower_variadic_consume_elements(gen, node):
         _raw_t = 'double'
     else:
         _raw_t = 'int64_t'
-    if _suf == 'int':
-        # The loop-controlled int fetch: the lenient inlinable twin (the
-        # load stays in this TU instead of a registry-probing call).
-        _raw = gen._rt_call(_raw_t, 'mojo_list_get_int_fast_lenient', [_lv, _idx])
-    else:
-        _raw = gen._rt_call(_raw_t, 'mojo_list_get_' + _suf, [_lv, _idx])
+    _raw = gen._rt_call(_raw_t, 'mojo_list_get_' + _suf, [_lv, _idx])
     _elt = _raw
     if _raw_t != _elt_t:
         _elt = gen._new_temp(_elt_t)
@@ -8910,20 +8939,6 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
                     ginf.mark_runtime_kinded_container(gen, ov)
                     ginf.note_field_slot_kinds(gen, ov)
                 else:
-                    # A value whose static type is a non-word fixed-width
-                    # integer (uint64_t &c.) is a PLAIN word by its C type --
-                    # no 'v' box can be held in it -- so its append may take
-                    # the inlinable mojo_list_append_int_fast, which stores
-                    # in the caller's TU when the list has capacity, no
-                    # kinds row and no tuple marker, and defers to
-                    # mojo_list_append_int for every other shape (row
-                    # extension, tuple refusal, growth). Captured HERE,
-                    # before the c_int/_Bool coercion below retypes `at` to
-                    # the word: word-typed values keep the kinded arm (an
-                    # int64_t word may be a box). Mirrors the bit_count
-                    # guard's non-word arm (_INT_TYPE_INFO).
-                    _append_fw_plain = (_elem_name(at) in _INT_TYPE_INFO
-                                        and not gimple_ctypes.TypeLattice.is_int_word(at))
                     if (gimple_ctypes.TypeLattice.is_c_int(at) or gimple_ctypes.TypeLattice.is_bool(at)):
                         av = gen._coerce_to_type(at, 'int64_t', av)
                         at = 'int64_t'
@@ -8944,13 +8959,6 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
                                         ('char', "'" + _prior_i + "'")])
                         gen._word_mark_slot_kinds(ov)
                         ginf.note_field_slot_kinds(gen, ov)
-                    elif _append_fw_plain:
-                        # Explicit int64_t coercion, as the c_int arm above:
-                        # the self-hosted compiler has no sig entry to widen
-                        # by (see that arm's comment).
-                        gen._emit_call('void', '', 'mojo_list_append_int_fast',
-                                       [('MojoList *', ov),
-                                        ('int64_t', gen._coerce_to_type(at, 'int64_t', av))])
                     else:
                         gen._emit_call('void', '', 'mojo_list_append_int', [('MojoList *', ov), (at, av)])
             # If the appended value was a list literal, record its element type
@@ -9347,7 +9355,7 @@ def _lower_set_method(gen, ov: str, method: str, args: list) -> tuple:
             _elv = gen._rt_call('char *', 'mojo_list_get_str', [lv, _idx])
             gen._rt_void('mojo_set_add_str', [ov, _elv])
         else:
-            _elv = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [lv, _idx])
+            _elv = gen._rt_call('int64_t', 'mojo_list_get_int', [lv, _idx])
             gen._rt_void('mojo_set_add_int', [ov, _elv])
         gen._loop_tail(_idx, bb_cond, '', bb_after, False)
         return 'int', gen._new_val('int', '0')
@@ -10900,7 +10908,7 @@ def _lower_bytes_method(gen, ov: str, method: str, args: list, kwargs=None) -> t
             gen._cond_goto(_jc, _bb, _ba)
             gen._emit_label(_bb)
             _raw = gen._cast(
-                _je, gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [f"{it}", f"{_ji}"]))
+                _je, gen._rt_call('int64_t', 'mojo_list_get_int', [f"{it}", f"{_ji}"]))
             _pl = gen._new_val('int64_t', f"(int64_t) {_raw}->_data")
             gen._emit_call('void', '', 'mojo_list_append_int',
                            [('MojoList *', _conv), ('int64_t', _pl)])
