@@ -183,3 +183,99 @@ only as a chain cross-check (also all-identical) and then discarded; build6
    `python3 tools/dangling_doc_refs.py --ratchet`. The parent
    `test_gir_selfhost_worklist_part9.py` and parent doc stay until part 3's
    binary probe passes too (same downstream crash blocks it).
+
+## PARKED (2026-12-13, owner directive): cold-resume state — read this first
+
+Parked by owner directive 2026-12-13; accumulated work lands to master as-is
+and this task resumes later from this writeup. Claim
+`a20-gir-selfhost-worklist-part9-part2` (parent-registered, do not release or
+renew from the resumed session without the parent). Worktree
+`/Users/mrs/net/chatgpt/claude/a20-a20-gir-selfhost-worklist-part9-part2`,
+branch `work/a20-gir-selfhost-worklist-part9-part2`.
+
+### Commits on this branch (in order)
+
+- `9cca6c7ca` — round 1: chain measured identical; `_SELFHOST_SIGS` 7-param
+  fix (`gimple_codegen.py`, dup of master's `fd911352f` — dedupes at landing,
+  leave it) + `test_gimple.py` arity subject; `fire.py` async-runtime link
+  hoist in `build_executable`; Done-when test
+  `test_gir_selfhost_worklist_part9_funcs32.py` landed; this doc's first
+  Status (the section above). Verified there: stdlib-syntax PASS
+  (MEMLIMIT_GB=8), part1/part2/part3-regression/chain 27/27, reference
+  funcs/32 `.ci` byte-identical, ratchet clean.
+- `776a762fc` — checkpoint: `unknown_decl_check.py` v2 fix (build8-verified,
+  below) + `emit_exprs.py` `_fwg_children` scalar filter (**unverified** —
+  no rebuild has run with it yet).
+- (park commit) — this doc move to `bugs/xhard/` + this section, alone.
+
+### What is proven (do not redo)
+
+- **Chain identical.** `tools/selfhost_probe.py chain <dir> digits:acc` on a
+  compiled binary built from this tree: all four steps equal reference
+  (`['MojoList *']` / `['n']` / `'MojoList *'` / `'MojoList *'`);
+  `flatten:acc`, `flatten:items`, `sum_to:acc` also identical. No chain
+  step differs; landed part1+part3 already carry the typing.
+- **Self-host build links** after the two round-1 enabler fixes
+  (`selfhost_probe build`, absolute output path required — relative paths
+  resolve inside the probe temp dir; peak ~15 GB, memslot --gb 30,
+  --minutes 120 under load).
+- **Unknown-declaration crash fixed (build8).** Ladder on build8 binary,
+  2 runs each, deterministic: empty/literal/assign/`print(1)`/`print(x)`/
+  `return a`/`return a + 1`/def+call/`y=x` after `x=1`/import/global/local/
+  `return len`/for-loop all rc=0; truly missing name still rc=1 rejected.
+  Loci were all in `unknown_decl_check.py` compiled lowering: set `|`
+  unions → `mojo_or_word` on pointers; `f.name` on a tagged-box loop var →
+  `mojo_box_int` garbage; list iteration → `mojo_list_get_str` on tuple
+  elements; final-filter membership on an int64-word node. Fix v2 is
+  committed in `776a762fc`; regenerated C has zero
+  `mojo_or_word`/`mojo_in_dispatch_int` on this path; reference
+  `test_unknown_decl_check.py` passes. (v1 `_as_str(f.name)` hoist alone
+  was wrong and caused segfaults on import shapes — superseded by v2's
+  per-type field-name cache mirroring `exprtypes._walk_ast_into`.)
+
+### Next crash (the resume starting point)
+
+`probe` on funcs/32 still reports DIFFERENT: build8 binary segfaults in
+`mojo_is_tuple` (BACKTRACE signal=11, addr=0x2a) before emitting C. Full
+backtrace captured: `_fwl_collect` (recursive, frames 1–6) ←
+`_fw_annotated_locals` ← `_fw_census_local` ← `_fw_evidenced_operand` ←
+`_fw_lit_divmod` ← `lower_binary_tail` ← `lower_binary` ←
+`_lower_list_method` ← `_lower_method_call` ← `gen_stmt_ExprStmt` ←
+`gen_func`. Minimal repros (all rc139, addr 0x2a, on build8):
+`return n % 10`, `return n // 10`, `acc.append(n % 10)` — i.e. the fw
+census walk recursing into raw int field values (line/col) where compiled
+`isinstance(node,(list,tuple))` on an int64 word calls `mojo_is_tuple`
+directly and dereferences the integer as a list pointer.
+`776a762fc`'s `_fwg_children` scalar filter (`type() is int/str/float/bool`
+skip, in `mojo/backend_gimple/emit_exprs.py`) is the candidate fix at that
+locus; reference-side filter behaviour verified by snippet (BinOp children
+= [IdentExpr, IntLiteral] only), **binary-side unverified — no rebuild has
+run since**.
+
+Candidate constructs if the segfault survives the filter (bisect funcs/32
+by deletion on the binary): `flatten` + `isinstance(x, list)`, list
+equality `digits(10, []) == digits(10, [])` in `main`, recursion
+`digits(n // 10, acc)`, `shared = []` local forwarding.
+
+### Exact resume steps
+
+1. Rebuild: `python3 tools/memslot.py --gb 30 --minutes 120 --label
+   a20-gir-selfhost-worklist-part9-part2 -- python3 tools/selfhost_probe.py
+   build /Users/mrs/net/chatgpt/claude/a20-a20-gir-selfhost-worklist-part9-part2/build/selfhost-p9p2`
+   (absolute path; ~35–90 min under load).
+2. Ladder the divmod shapes (`n % 10`, `n // 10`, `acc.append(n % 10)`,
+   funcs/32) — all must rc=0 deterministically (run key shapes twice).
+   If still rc139 in `mojo_is_tuple`, bisect funcs/32 by construct above
+   and fix at the new locus the same way (generated-C evidence first).
+3. Acceptance: `chain digits:acc flatten:acc flatten:items sum_to:acc` all
+   identical; `probe` on funcs/32 reports `identical`;
+   `SELFHOST_OUT=<dir> python3 -m unittest
+   test_gir_selfhost_worklist_part9_funcs32` passes; targeted
+   part1/part2/part3-regression + `test_unknown_decl_check.py` +
+   sig-types-declared pass; `python3 tools/suite.py stdlib` exit 0
+   (MEMLIMIT_GB=8 if RESOURCE-capped, and say so).
+4. On `identical`: delete this doc (from `bugs/xhard/`) in the same commit
+   and run `python3 tools/dangling_doc_refs.py --ratchet` clean. Parent
+   doc/test stay until part 3 also lands. If the segfault proves to need
+   a programme beyond the round, land only the proven locus fix with
+   ladder pins and append a dated Status here instead of forcing it.
