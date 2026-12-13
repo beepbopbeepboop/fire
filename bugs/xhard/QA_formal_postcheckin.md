@@ -1,11 +1,6 @@
 # QA formal post-checkin lane — PARKED 2026-12-13
 
 Status: PARKED (owner directive 2026-12-13). All QA work stopped.
-
-- Branch: park/qa-formal-postcheckin-2026-12-13
-- Worktree: park/qa-formal-postcheckin-2026-12-13
-- Claim/lane: (post-checkin QA formal) session ses_d91fcac03ffeQxdnUvpbkY7iwW
-- Base: ab32955919abd19062393228790f2a820e5c894a (master HEAD at park-branch creation)
 This record was written at park time in the qa-park worktree on branch
 `park/qa-formal-postcheckin-2026-12-13` (based on master `ab3295591`);
 the lane's own fixes were committed directly on master in the main
