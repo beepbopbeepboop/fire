@@ -1,4 +1,4 @@
-SPLIT: CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3-part1
+SPLIT: (its part1 landed and its doc left the queue with the fix: `0c2181b70` links generic-instance objects for every arch, on `a9334fe05`'s clang-compatible emitted C, and `26427f0be` + `b179b19c0`'s measured clang-fallback seam makes case 2c PASS end-to-end on a Darwin host)
 
 # CODEGEN: build() drops generic-instance objects for a cross-arch dylib (cross-arch dylib part3)
 
