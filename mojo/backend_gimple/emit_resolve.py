@@ -5469,7 +5469,13 @@ def _materialize_generic_struct_mentions(gen, ann: str) -> str:
         _m, _close = _hit
         _base = _m.group(1)
         _inner = _out[_m.end():_close].strip()
-        _args = [a.strip() for a in gimple_ctypes._split_top_level_commas(_inner)] \
+        # Empty pieces dropped (a trailing comma, as a substituted
+        # annotation can carry): the parser accepts that spelling, and an
+        # empty "argument" must not fail the concreteness gate below and
+        # leave the mention unmaterialized -- the twin of elab_intu's
+        # `_mentions` filter.
+        _args = [a.strip() for a in gimple_ctypes._split_top_level_commas(_inner)
+                 if a.strip()] \
             if _inner else []
         if not _args or not all(gimple_exprtypes._is_concrete_type_arg(a)
                                 for a in _args):

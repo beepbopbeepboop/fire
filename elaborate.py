@@ -651,7 +651,26 @@ def unbound_param_is_inferable(template_src: str, name: str) -> bool:
 #: The origin aliases whose `mut` is fixed, and that value. `Origin[mut=mut]`
 #: is the only annotation a deduced `mut` is read from in the stdlib; a
 #: `MutOrigin`/`ImmOrigin` argument pins it, anything else leaves it unknown.
-_ORIGIN_ALIAS_MUT = {'MutOrigin': 'True', 'ImmOrigin': 'False'}
+#: `MutAnyOrigin` is this compiler's erased-origin spelling (the in-TU
+#: route's `_ERASED_ORIGIN`, and the origin every materialized
+#: `_LinkedListIter` instance carries), so it pins `True` here too --
+#: without it a mention spelling the erased origin deduced nothing and
+#: the whole bracket declined.
+_ORIGIN_ALIAS_MUT = {'MutOrigin': 'True', 'ImmOrigin': 'False',
+                     'MutAnyOrigin': 'True'}
+#: An origin EXPRESSION in an origin-annotated slot (`origin_of(self)` in
+#: `_LinkedListIter[..., origin_of(self), forward=False]`, `value.origin`
+#: in `_SpanIter[T, value.origin, forward=False]`): no alias names its
+#: `mut`, so deduction refused the whole bracket. This compiler erases
+#: every origin to `MutAnyOrigin` (see `_ORIGIN_ALIAS_MUT` above), so such
+#: an argument is normalized to that spelling with `mut` deduced `True`
+#: -- the same full-prefix binding the in-TU alias route builds
+#: (`elab_intu._struct_bind_args`), which is what lets the mention route
+#: and the alias route name ONE instantiation. Only shapes that today
+#: refuse outright are rescued; a named alias (`MutOrigin`) binds as
+#: written, untouched.
+_ORIGIN_EXPR_RE = re.compile(r'^(origin_of\s*\(.*\)|[A-Za-z_][\w.]*\.origin)$',
+                             re.S)
 _ORIGIN_MUT_ANNOT = re.compile(r'^\s*Origin\s*\[\s*mut\s*=\s*(\w+)\s*\]')
 
 
@@ -679,15 +698,23 @@ def _deduce_prefix_from_rest(template_src: str, params, supplied, k: int):
         head = _partition_top_level_eq(p)[0]
         name, _colon, annot = head.partition(':')
         annots[name.strip()] = annot
+    supplied = list(supplied)
     deduced = {}
     for i, arg in enumerate(supplied):
         m = _ORIGIN_MUT_ANNOT.match(annots.get(rest[i], ''))
         mut_name = m.group(1) if m else None
-        if mut_name in params[:k] and arg.strip() in _ORIGIN_ALIAS_MUT:
+        if mut_name not in params[:k]:
+            continue
+        if arg.strip() in _ORIGIN_ALIAS_MUT:
             value = _ORIGIN_ALIAS_MUT[arg.strip()]
-            if deduced.get(mut_name, value) != value:
-                return None  # two origins that disagree about one `mut`
-            deduced[mut_name] = value
+        elif _ORIGIN_EXPR_RE.match(arg.strip()):
+            value = 'True'
+            supplied[i] = 'MutAnyOrigin'
+        else:
+            continue
+        if deduced.get(mut_name, value) != value:
+            return None  # two origins that disagree about one `mut`
+        deduced[mut_name] = value
     defaults = type_param_defaults(template_src)
     for p in params[:k]:
         if p not in deduced:
@@ -724,6 +751,7 @@ def _named_bracket_bindings(template_src, params, supplied, names,
     falls back to taken-as-written when the deduction cannot be read."""
     bound = {}
     pos = 0
+    _norm_pos = None
     k = deduced_param_count(template_src)
     if k and not full_prefix and len(supplied) < len(params):
         _pos_vals = [_a for _a, _kw in zip(supplied, names) if not _kw]
@@ -732,6 +760,11 @@ def _named_bracket_bindings(template_src, params, supplied, names,
             for _i in range(k):
                 bound[params[_i]] = _ded[_i]
             pos = k
+            # The deduction's normalized positional values (an origin
+            # expression rewritten to `MutAnyOrigin`): bind those, not the
+            # written text, so this route mangles the same instantiation
+            # the positional route's deduced list names.
+            _norm_pos = iter(_ded[k:])
     for _arg, _kw in zip(supplied, names):
         if _kw:
             if _kw not in params or _kw in bound:
@@ -742,7 +775,7 @@ def _named_bracket_bindings(template_src, params, supplied, names,
                 pos += 1
             if pos >= len(params):
                 return None
-            bound[params[pos]] = _arg
+            bound[params[pos]] = next(_norm_pos) if _norm_pos is not None else _arg
             pos += 1
     return bound
 
@@ -837,6 +870,53 @@ def bind_type_args(template_src: str, type_args, full_prefix: bool = False,
     if not params:
         return None
     supplied = list(type_args or ())
+    if any(isinstance(_a, str) and not _a.strip() for _a in supplied):
+        # A trailing-comma piece (`forward=False,` in a substituted
+        # annotation flattened to text) is not an argument -- no parameter
+        # can bind '' -- and must not shift every later binding or fail
+        # concreteness upstream of this function. The parser never
+        # produces one; the text-mention routes can.
+        if kw_names:
+            _pairs = [(a, k) for a, k in zip(
+                supplied, list(kw_names) + [None] * len(supplied))
+                if not (isinstance(a, str) and not a.strip())]
+            supplied = [a for a, _k in _pairs]
+            kw_names = [k for _a, k in _pairs]
+        else:
+            supplied = [_a for _a in supplied
+                        if not (isinstance(_a, str) and not _a.strip())]
+    if not kw_names and not any(p.startswith('*') for p in params):
+        # A mention flattened to annotation TEXT (`_LinkedListIter[Int,
+        # origin_of(self), forward=False]` in a return annotation, read by
+        # the mention routes) carries its keyword bracket argument as the
+        # VALUE `forward=False`, where the parser path hands this function
+        # the split (`kw_names` parallel to the elements, stripped
+        # values). Bind the flattened spelling the same way: an entry
+        # whose top-level `name=` names a declared parameter is a keyword
+        # argument, exactly the parser's split. Without it the value
+        # bound POSITIONALLY (`origin='forward=False'`, `forward` taking
+        # its default) and the instantiation was refused downstream --
+        # measured on `_LinkedListIter[..., forward=False]`, whose
+        # instance then never materialized. An `=` whose head names no
+        # parameter (or opens a comparison) is not synthesized, so every
+        # spelling that binds today binds byte-identically.
+        _kw = []
+        _stripped = []
+        _synth = False
+        for _a in supplied:
+            _name, _eq, _val = (_partition_top_level_eq(_a)
+                                if isinstance(_a, str) else ('', '', ''))
+            _name = _name.strip()
+            if _eq and _name in params and not _val.strip().startswith('='):
+                _kw.append(_name)
+                _stripped.append(_val.strip())
+                _synth = True
+            else:
+                _kw.append(None)
+                _stripped.append(_a)
+        if _synth:
+            kw_names = _kw
+            supplied = _stripped
     if kw_names is not None and any(kw_names) \
             and not any(p.startswith('*') for p in params):
         # Arguments supplied BY NAME (`address_space=.SHARED`): bind by name

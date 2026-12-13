@@ -4795,6 +4795,61 @@ def _note_repr_return(gen, fresh: bool) -> None:
         _rf[_cur] = False
 
 
+def _lower_return_brace_struct(gen, value):
+    """A brace literal in RETURN position whose declared return type is a
+    struct: `return {Pointer(to=self)}` in `LinkedList.__reversed__`,
+    `return {self^, 0}` in the owned iterators, `return {unsafe_ptr =
+    data, length = len(self)}` in Span. In Mojo that spelling is a struct
+    construction (the return type is the expected type), but the parser
+    has no node for it -- it arrives as a `SetExpr` (positional) or a
+    `DictExpr` (field=value) -- so it lowered as a SET/DICT literal: the
+    `__reversed__` body built a `MojoSet *` by hashing `self` and
+    returned it cast to the iterator pointer. Measured on
+    `LinkedList.__reversed__` (its `forward=False` instantiation
+    materialized by the bracket-kwarg binding fix, its body still a set).
+
+    Gated before anything is emitted: the function's declared return
+    type must be a registered struct pointer and an `__init__` overload
+    must resolve for the element count/names (side-effect-free
+    `_resolve_overload`, the same gate `_lower_struct_constructor`
+    applies). Anything else declines (None) and the caller lowers the
+    literal exactly as before -- a genuine set/dict return declares
+    `MojoSet *`/`MojoDict *`, never a struct pointer, so it is never
+    diverted."""
+    if not isinstance(value, (SetExpr, DictExpr)):
+        return None
+    ret = _as_str(getattr(gen, 'func_ret_type', '') or '')
+    if not gimple_ctypes.TypeLattice.ends_in_star(ret):
+        return None
+    base = gimple_exprtypes._struct_name_of(ret)
+    if not base or base not in (getattr(gen, 'struct_field_types', None) or {}):
+        return None
+    args = []
+    kwargs = []
+    if isinstance(value, SetExpr):
+        for _el in value.elements:
+            if isinstance(_el, UnaryOp) and _as_str(_el.op) == '*':
+                return None
+            args.append(_el)
+    else:
+        for _k, _v in (value.pairs or []):
+            if isinstance(_k, IdentExpr):
+                _kn = _as_str(_k.name)
+            elif isinstance(_k, StringLiteral):
+                _kn = _as_str(_k.value)
+            else:
+                return None
+            kwargs.append((_kn, _v))
+    from mojo.backend_gimple.emit_methods import _gmm_sms_key
+    _cands = (getattr(gen, '_struct_method_signatures', None) or {}).get(
+        _gmm_sms_key(base, '__init__'))
+    if not _cands:
+        return None
+    if gen._resolve_overload(_cands, args, kwargs) is None:
+        return None
+    return gen._lower_struct_constructor(base, args, kwargs)
+
+
 def _gen_stmt_ReturnStmt(gen, node: gimple_ctypes.ReturnStmt):
     # doc/OWNERSHIP_MODEL.md Phase 3 codegen wiring (TODO item 1) — see
     # gimple_gen_infra.py's "Public entry points" section for the whole
@@ -4874,7 +4929,11 @@ def _gen_stmt_ReturnStmt(gen, node: gimple_ctypes.ReturnStmt):
         # returns a non-literal.
         vtype: str = ''
         v: str = ''
-        vtype, v = gen.lower_expr(node.value)
+        _brace = _lower_return_brace_struct(gen, node.value)
+        if _brace is not None:
+            vtype, v = _brace
+        else:
+            vtype, v = gen.lower_expr(node.value)
         _check_float_arm_into_annotated_pointer(gen, vtype, node.value)
         # A dict slot read whose runtime kind is on the slot: box it so the
         # kind survives a return (callers cannot see this frame's dict/key

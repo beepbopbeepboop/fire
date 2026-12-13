@@ -6,6 +6,82 @@ materialized structs and real calls (pin `test_generic_struct_local_linked_list.
 
 ## Status
 
+### 2026-12-13 partial fix (direct `l.__reversed__()` works)
+
+**A direct `l.__reversed__()` call now yields a working backward
+iterator in link mode for Int, Float64, Float32, String, Bool and
+UInt64** (`it.__next__()` stepping, resuming `for x in it` after
+stepping, `for x in l.__reversed__()`, empty list, container intact
+afterwards). Three defects, measured pre-fix on the single-TU C
+(`forward_5_False` 0 occurrences; `__reversed__` returning a `MojoSet *`
+cast to `int64_t`):
+
+1. **Materialization.** The `forward=False` instantiation its return
+   annotation names was never enqueued: the substituted annotation
+   carries a trailing comma (`_LinkedListIter[Int,origin_of(self),
+   forward=False,]`) whose empty piece failed the concreteness gate in
+   both mention splitters (`elab_intu._mentions`,
+   `emit_resolve._materialize_generic_struct_mentions` -- now drop empty
+   pieces, as the parser accepts the spelling), AND the bracket kwarg
+   bound positionally in `bind_type_args` (`origin='forward=False'`).
+   `bind_type_args` now synthesizes the parser's `kw_names` split from
+   embedded top-level `name=value` entries naming a declared parameter
+   (the compiler path's guard, mirrored at the bind locus; also drops
+   empty pieces), and `_deduce_prefix_from_rest` learns `MutAnyOrigin`
+   and normalizes an origin EXPRESSION (`origin_of(...)`, `x.origin`)
+   to it -- only shapes that previously refused outright are rescued
+   (`MutOrigin` still binds as written, measured). Post-fix the mention
+   binds `{mut: True, ElementType: Int, origin: MutAnyOrigin,
+   forward: False}` on every route, the same instantiation the alias
+   route builds.
+2. **Body.** `return {Pointer(to=self)}` lowered as a set literal.
+   `emit_stmts._lower_return_brace_struct`: a brace literal in return
+   position whose declared return type is a registered struct pointer
+   constructs that struct (positional `SetExpr` / `field=value`
+   `DictExpr` through `_lower_struct_constructor`, gated on a
+   resolvable `__init__` overload before any emission). Genuine
+   set/dict returns declare `MojoSet *`/`MojoDict *` and are untouched.
+3. **Direct-iterator loop.** `for x in l.__reversed__()` refused as
+   unsupported -- and so did the control `for x in l.__iter__()`
+   (pre-existing): an iterator's own `__iter__` registers an `int64_t`
+   return and poisoned `_gen_for_struct_iter`'s `iter_base`. The bare
+   branch now requires a struct-pointer return spelling; the receiver's
+   own `__next__` drives the loop.
+   (Supporting guard: `_bind_simd_mentions` declines on an unparseable
+   template instead of crashing the compile -- measured on a `scatter`
+   call in a newly grafted body; mirrors the guarded parse beside it.)
+
+**Pin:** `test_linked_list_dunder_reversed.py` (suite
+`linked-list-dunder-reversed`, `tiny`, measured 0.3 GB, `check`
+bucket): one combined link-mode program through
+`driver.compile_program` plus bind-locus unit checks for the bracketed
+mention spellings; stdout must equal both the pinned text and a
+CPython twin mirroring the shapes. Fails pre-fix (set cast to
+`int64_t`, `__next__` prints 0), passes post-fix.
+**Verification:** suite battery 8 passed, 0 failed
+(`linked-list-iteration`, `linked-list-pop-values`,
+`linked-list-link-mode-builds`, `linked-list-hash-values`,
+`linked-list-reversed`, `silentnoop`, `stdlib-syntax` at
+`MEMLIMIT_GB=12`, `preflight`); standalone
+`test_generic_struct_local_linked_list.py` passes; direct
+`compile_stdlib.py` FAILED 0 (0 expected, 0 unexpected);
+`test_gimple.py` 486 passed / 10 failed both ways with identical
+failure sets (this tree vs a temp worktree at the round-1 commit
+`4d7a35a9d`).
+
+**Remaining:** constructing `_LinkedListIter[...](...)` directly in
+user code still fails to link (measured: a bogus grafted
+`Pointer[LinkedList[Self.Element]]` instance references undefined
+`___get_litref_as_mvalue`/`___get_mvalue_as_litref`; the same failure
+in the single-TU link) -- the bracketed MENTION binds and materializes
+(above), the bracketed CONSTRUCTION call does not; the `check_bounds`
+stub noise on indexed `pop(i)`/`maybe_pop(i)` (weak stub still in the
+C, measured; locus is `CODEGEN_prelude_sort_is_not_resolved` steps
+1-2, `links_out`/`_instance_import_text`, whose lane is active -- not
+duplicated here); the erased-Optional empty `maybe_pop()` print; true
+`Some[Hasher]` monomorphization; Item 2 (`std.format` reflection
+stubs); and the interpreter path.
+
 ### 2026-12-12 partial fix (`reversed(LinkedList)` iterates backward)
 
 **`for x in reversed(l)` (and `reversed(l)` in value position) now

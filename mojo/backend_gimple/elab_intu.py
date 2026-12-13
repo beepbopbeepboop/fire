@@ -246,7 +246,13 @@ def _mentions(ann: str):
     out = []
     for base, bs, open_at, close in found:
         inner = ann[open_at + 1:close].strip()
-        args = ([a.strip() for a in gimple_exprtypes._split_top_level_commas(inner)]
+        # Empty pieces dropped: a substituted annotation can carry a
+        # trailing comma (`_LinkedListIter[Int,origin_of(self),
+        # forward=False,]` in a concrete `__reversed__` return), and the
+        # parser accepts that spelling -- an empty "argument" must not
+        # fail the concreteness gate and silently un-enqueue the mention.
+        args = ([a.strip() for a in gimple_exprtypes._split_top_level_commas(inner)
+                 if a.strip()]
                 if inner else [])
         out.append((base, args, bs, close + 1))
     return out
@@ -520,11 +526,21 @@ def _bind_simd_mentions(tmpl, mojos):
     monomorphized body fails gcc, and a bfloat16 SIMD instantiation that
     trips a comptime assertion — both surfaced as stdlib dylib skips)."""
     params = None
-    for s in Parser(py_tokenize(tmpl)).parse_module():
-        if isinstance(s, FunctionDef):
-            params = [p[0] for p in (s.params or [])]
-            anns = [p[1] for p in (s.params or [])]
-            break
+    try:
+        for s in Parser(py_tokenize(tmpl)).parse_module():
+            if isinstance(s, FunctionDef):
+                params = [p[0] for p in (s.params or [])]
+                anns = [p[1] for p in (s.params or [])]
+                break
+    except Exception:
+        # `extract_fn_source` can hand back an indented fragment (a
+        # method-shaped `scatter` template, measured when a grafted
+        # `_LinkedListIter[...]` body that calls it was walked): no SIMD
+        # mention can be read from it, so decline -- the caller then
+        # takes its old path instead of the whole compile dying on a
+        # parse error in a template it only meant to peek at. Mirrors
+        # the guarded parse just above (_fn_has_comptime_bodies).
+        return {}
     if not params:
         return {}
     import elaborate as el

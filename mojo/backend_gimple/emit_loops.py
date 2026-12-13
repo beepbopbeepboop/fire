@@ -5260,8 +5260,21 @@ def _gen_for_struct_iter(gen, var: str, struct_type: str,
     # `else` branch is right for all of them: `__iter__` returns
     # `Self.IteratorOwnedType`, and `comptime IteratorOwnedType: Iterator =
     # Self`.
+    # The bare branch also requires the registered return to be a struct
+    # POINTER spelling: an iterator struct's own `__iter__` (returning
+    # `Self` by copy) registers `int64_t` here, and taking it poisoned
+    # `iter_base` with 'int64_t' -- `for x in l.__iter__()` and `for x in
+    # l.__reversed__()` then refused as unsupported although the iterator's
+    # `__next__` is compiled (measured on both instances; the container
+    # loop never took this branch because its bare `__iter__` is absent).
+    # Declining it keeps the receiver, whose own `__next__` drives the
+    # loop -- the std/iter family's correct answer for the same reason.
     if (iter_fn in gen.func_return_types
-            and (base, '__iter__') not in gen._ambiguous_struct_methods):
+            and (base, '__iter__') not in gen._ambiguous_struct_methods
+            and gimple_ctypes.TypeLattice.ends_in_star(
+                _as_str(gen.func_return_types.get(iter_fn)))
+            and not gimple_ctypes.TypeLattice.is_voidp(
+                _as_str(gen.func_return_types.get(iter_fn)))):
         iter_type = gen.func_return_types[iter_fn]
         iter_var  = gen._new_temp(iter_type)
         gen._rt_into(iter_var, f"{iter_fn}", [obj_val])
