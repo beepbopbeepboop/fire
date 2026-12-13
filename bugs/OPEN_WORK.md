@@ -124,7 +124,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 
 | doc | claim | what it is (its own title) |
 |---|---|---|
-| `bugs/FORMAL_elf_runtime_not_built-part4-part1-part3-part3.md` | `bug-formal-elf-runtime-not-built-part4-p-9` | FORMAL ELF: the real runtime builds, binds and is named in DT_NEEDED on a Linux host (Linux runner) |
+| `bugs/mid/FORMAL_elf_runtime_not_built-part4-part1-part3-part3.md` | `bug-formal-elf-runtime-not-built-part4-p-9` | FORMAL ELF: the real runtime builds, binds and is named in DT_NEEDED on a Linux host (Linux runner) |
 | `bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3-part2-part2.md` | **unclaimed** | verify `bigbody_proof` registration boundary logic |
 | `bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3-part2-part3.md` | **unclaimed** | cleanup `bigbody_proof` registration bug docs and citations |
 | `bugs/FORMAL_lambda_capture_refusal_shadowed_by_print_kind.md` | **unclaimed** | Lambda-capture refusals are shadowed: two cases build wrong, two refuse about print() |
