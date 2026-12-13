@@ -2974,9 +2974,11 @@ def _lme_name_member(gen, node, ot: str, ov) -> tuple[str, str] | None:
                     gimple_ctypes.TypeLattice.is_word(_tat)
                     and gimple_ctypes.TypeLattice.is_list(_elem_name(gen._quick_type(_targ)))):
                 _lw = gen._cast('int64_t', _tav)
-                _istup = gen._rt_call(
-                    'int', 'mojo_is_tuple',
-                    [f"(MojoList *)(intptr_t)({_lw})"])
+                # Registry-guarded tuple question (see
+                # `_isinstance_one_type`'s list arm): raw `mojo_is_tuple`
+                # dereferences the word and faults if a list-typed slot
+                # holds a tagged scalar.
+                _istup = gen._rt_call('int', 'mojo_isinstance_p', [_lw, '8'])
                 return 'char *', gen._new_val(
                     'char *', f'{_istup} ? {gen._intern_string("tuple")} : {gen._intern_string("list")}')
             # A WORD of unknown kind (`for x in [0, "", False]: type(x).__name__`):
@@ -3205,8 +3207,10 @@ def _lme_type_call_name(gen, arg) -> tuple[str, str] | None:
         return 'char *', gen._rt_call('char *', '_mojo_type_name_word', [f"{_w}"])
     if gimple_ctypes.TypeLattice.is_list(_at):
         _lw = gen._cast('int64_t', _av)
-        _istup = gen._rt_call('int', 'mojo_is_tuple',
-                              [f"(MojoList *)(intptr_t)({_lw})"])
+        # Registry-guarded tuple question (see `_isinstance_one_type`'s
+        # list arm): raw `mojo_is_tuple` dereferences the word and faults
+        # if a list-typed slot holds a tagged scalar.
+        _istup = gen._rt_call('int', 'mojo_isinstance_p', [_lw, '8'])
         return 'char *', gen._new_val(
             'char *', f'{_istup} ? {gen._intern_string("tuple")} : {gen._intern_string("list")}')
     _tn = _static_type_name(gen, arg)
