@@ -530,44 +530,6 @@ keeps "gcc's fault" from becoming an excuse category.
   in-program timing is impossible today; rustbench times the Fire
   side from the runner instead. A `time.monotonic_ns` lowering to
   `clock_gettime`/`mach_absolute_time` closes it.
-- **G9 Loop vectorisation blocked by deferral calls** (measured
-  2026-12-12): gcc's tree vectorizer refuses every loop whose body
-  contains the conditional slow-path call in our int-read inlines
-  (`mojo_list_get_int_checked` / `mojo_list_get_int`), even in plain C
-  with a `for` loop; direct `data[i]` loops vectorize in the same
-  nests. Evidence, flag matrix and residual in
-  `docs/gcc-limitations.md` GCC-LIMIT-1. Fix is emitter loop
-  versioning (guard outside, raw-`data[]` fast clone) in
-  `_gen_for_list`, or proven-real-list tracking from the
-  `_materialize_as_list` sites; counted-subscript spellings
-  additionally need a body-mutation proof.
-  **Proven-real half landed:** `_gen_for_list(proven_real=True)` from
-  audited materialized/registry-dispatched sites (fresh lists, drained
-  handles, registered-list and `mojo_iter_word` arms) now emits the raw
-  reload-`data` read behind the len==0→0 select, via the strict-GIMPLE-
-  safe `_mojo_at_int64_t` helper; the direct site (range variables
-  included) and the element-evidence coercion keep the lenient call by
-  design. **Loop-shape remainder landed (2026-12-13):** the earlier
-  claim that call-free emitter while loops are refused for shape alone
-  does not survive controlled dissection (GCC-LIMIT-1 addendum,
-  experiments E1–E6): the emitted while/`_loop_head` shapes vectorize
-  for call-free int bodies at base flags, the `f64_sqrt_sum` loops do
-  contain the checked subscript call, and double-accumulator loops
-  refuse in *every* spelling for want of FP-reassociation permission
-  (`-ffast-math`, deliberately unpassed — a semantics boundary, not
-  shape). The one real shape gap was `for`-over-`range`: its
-  runtime-decided bignum arms (two backedges, in-loop
-  `mojo_range_big_*` calls, `latch block not empty`) plus word-dispatch
-  arithmetic on the loop variable. `_gen_for_range` now emits the
-  plain single-backedge shape with no calls when all bounds are
-  `_fw_evidenced_operand`-proven native words, and fw-marks the loop
-  variable for the body (dropped at loop close; demoting stores
-  re-decide through `_write_dest`); unproven bounds keep the dispatch
-  byte-identically. A proven-bound int range loop vectorizes at base
-  flags (16-byte). Still open: dispatch-arm body calls (list loop-var
-  fw provenance needs its own proof — an element word may be a box),
-  range-vs-list discrimination at the direct site, the subscript
-  body-mutation proof, and the FP-reassociation boundary.
 - **G5 Hash determinism/perf** — dict hashing cost vs Rust fixed-seed
   `SipHash` (declared mode) and vs `FxHash`-style (labelled variant):
   algorithm choice is *our* runtime decision, benchmarked honestly

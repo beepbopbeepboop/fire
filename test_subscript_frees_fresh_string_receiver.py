@@ -5,7 +5,7 @@ temp that exists only to be indexed. `mojo_char_at_str_cp` reads its receiver
 and never returns it (its result is a new one-character string or a static
 table entry), so the receiver temp was leaked on every evaluation -- the
 containers-and-strings live set of the 2026-12-08c census
-(`bugs/xhard/GIR_selfhost_compiled_output_diverges.md`, design (1)).
+(`bugs/hard/GIR_selfhost_compiled_output_diverges.md`, design (1)).
 
 The free goes through `emit_infra.free_fresh_read_operand`, the same predicate
 every other read-and-discard consumer uses: a named receiver

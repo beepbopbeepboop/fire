@@ -59,7 +59,6 @@ EXAMPLES = os.path.join(HERE, "formal", "examples")
 SPECS_LEAN = os.path.join(LIB, "Specs.lean")
 
 from formal import specs as SPECS                # noqa: E402
-from exec_budget import SWEEP_TIMEOUT_S  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -291,7 +290,7 @@ def _build_formal_backend(source_text: str, stem: str, tmpdir: str,
     proc = subprocess.run(
         [sys.executable, FIRE, "build", "--formal", "-o", out,
          f"--backend={backend}", src],
-        cwd=HERE, capture_output=True, text=True, timeout=SWEEP_TIMEOUT_S)
+        cwd=HERE, capture_output=True, text=True, timeout=900)
     return proc.returncode, (proc.stdout or "") + (proc.stderr or ""), \
         os.path.join(tmpdir, stem + "_proof.lean")
 

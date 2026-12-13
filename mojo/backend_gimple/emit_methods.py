@@ -3182,7 +3182,7 @@ def _lmc_word_update(gen, node: gimple_ctypes.CallExpr, ot: str, ov) -> tuple[st
             _elv = gen._rt_call('char *', 'mojo_list_get_str', [lv, _idx])
             gen._rt_void('mojo_set_add_str', [sp, _elv])
         else:
-            _elv = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [lv, _idx])
+            _elv = gen._rt_call('int64_t', 'mojo_list_get_int', [lv, _idx])
             gen._rt_void('mojo_set_add_int', [sp, _elv])
         gen._loop_tail(_idx, bb_cond, '', bb_loop_after, False)
 
@@ -4950,52 +4950,18 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
                 # non-fnptr unexported value keeps today's placeholder
                 # behavior), and first-wins on the accessor table, the
                 # same policy as the other two registration sites.
-                #
-                # The S3-erased twin of the `void *` field (the linkmode
-                # gate regression, measured 2026-12-12): a factory the
-                # solver answers `dyn` (`def _mk(): def f(x): ...; return f`
-                # — the nested-def binding is `dyn` in the summarizer) now
-                # RETURNS THE TAGGED WORD (`emit_funcs._solver_erased_word`),
-                # so `_mk` is `int64_t`, the global it binds (`f = _mk()`)
-                # is declared `int64_t` by every global scan that keys on
-                # the callee's return type, and the definer's accessor is
-                # `int64_t ..._mojo_global_get_f`. The word is the RAW
-                # fnptr bits (`_box_mixed_return_arm`'s fallthrough for a
-                # pointer with no box kind), so the accessor read is a
-                # callable value `_lower_fnptr_call_value` casts to
-                # `void *` — but only under evidence it IS callable: a
-                # plain `int64_t` field with no callable store on record
-                # keeps the placeholder behavior above. The evidence is
-                # `_global_callable_ret_types`, the whole-program table
-                # `_note_global_callable_store` writes for exactly a
-                # callable stored into a module global (keyed by bare
-                # name, the same key `_lower_fnptr_call` already trusts
-                # for a global callee) — plus, for a factory-bound global
-                # like this one, the Phase-1.7 pre-scan's syntactic
-                # record (`module_gen._factory_returns_defined_callable`),
-                # because the runtime carry at the toplevel store runs
-                # before the factory's body is emitted and records
-                # nothing there. The accessor is registered under
-                # the FIELD's own ctype, not a hardcoded `void *`: the
-                # definer's accessor is generated from the same
-                # `_module_globals` triple, so the importer's extern and
-                # the definition cannot disagree.
                 _mg_ft = None
                 if (not _mgc_raw
                         and method_name not in gen.imported_symbols
                         and _mgc_sub_ref in getattr(gen, '_compiled_modules', ())):
                     _mg_ft = gen._module_global_field_type(
                         _mgc_sub_ref, method_name)
-                if (_mg_ft is not None
-                        and (gimple_ctypes.TypeLattice.is_voidp(_mg_ft[0])
-                             or (gimple_ctypes.TypeLattice.is_word(_mg_ft[0])
-                                 and method_name in (getattr(
-                                     gen, '_global_callable_ret_types', None) or {})))
+                if (_mg_ft is not None and gimple_ctypes.TypeLattice.is_voidp(_mg_ft[0])
                         and method_name not in gen._imported_global_accessors):
                     _mg_csym = (f"{gimple_ctypes._c_field_name(str(_mgc_sub_ref))}"
                                 f"__mojo_global_get_"
                                 f"{gimple_ctypes._c_field_name(method_name)}")
-                    gen._imported_global_accessors[method_name] = (_mg_ft[0], _mg_csym)
+                    gen._imported_global_accessors[method_name] = ('void *', _mg_csym)
                 _bare_node = gimple_ctypes.CallExpr(
                     func=gimple_ctypes.IdentExpr(
                         name=_mgc_callee, line=getattr(node, 'line', 0)),
@@ -5620,7 +5586,7 @@ def _lmc_taskgroup_wait(gen, _wait_obj) -> tuple[str, str]:
         idx64 = gen._new_val('int64_t', "(int64_t)0")
         bb_cond = gen._new_bb(); bb_body = gen._new_bb(); bb_after = gen._new_bb()
         gen._loop_head(idx64, len64, bb_cond, bb_body, '', bb_after, False)
-        raw_h = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [f"{list_expr}", idx64])
+        raw_h = gen._rt_call('int64_t', 'mojo_list_get_int', [f"{list_expr}", idx64])
         gen._rt_void('__mojo_async_run_gen', [raw_h])
         gen._rt_void('__mojo_gen_destroy', [raw_h])
         gen._loop_tail(idx64, bb_cond, '', bb_after, False)
@@ -5633,7 +5599,7 @@ def _lmc_taskgroup_wait(gen, _wait_obj) -> tuple[str, str]:
         bb_cond = gen._new_bb(); bb_body = gen._new_bb()
         bb_post = gen._new_bb(); bb_after = gen._new_bb()
         gen._loop_head(idx64, len64, bb_cond, bb_body, bb_post, bb_after, False)
-        raw_h = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [f"{list_expr}", idx64])
+        raw_h = gen._rt_call('int64_t', 'mojo_list_get_int', [f"{list_expr}", idx64])
         h_expr = gen._cast('MojoAsync *', raw_h)
         gen._rt_void(f"{base}_translate_pending_exc", [f"{h_expr}"])
         # 'int', not '_Bool' -- see the identical comment on this
@@ -5883,12 +5849,7 @@ def _lower_variadic_consume_elements(gen, node):
         _raw_t = 'double'
     else:
         _raw_t = 'int64_t'
-    if _suf == 'int':
-        # The loop-controlled int fetch: the lenient inlinable twin (the
-        # load stays in this TU instead of a registry-probing call).
-        _raw = gen._rt_call(_raw_t, 'mojo_list_get_int_fast_lenient', [_lv, _idx])
-    else:
-        _raw = gen._rt_call(_raw_t, 'mojo_list_get_' + _suf, [_lv, _idx])
+    _raw = gen._rt_call(_raw_t, 'mojo_list_get_' + _suf, [_lv, _idx])
     _elt = _raw
     if _raw_t != _elt_t:
         _elt = gen._new_temp(_elt_t)
@@ -6154,14 +6115,6 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
             if func.member == 'throw':
                 return gen._lower_generator_throw(node, av, api)
             return gen._lower_generator_close(node, av, api)
-        if func.member == 'throw' and gimple_ctypes.TypeLattice.is_word(at):
-            # A generator handle traveling as an untyped word (a struct
-            # field from a dyn construction — the shim __exit__'s
-            # `self.gen.throw(value)`): stage + resume through the
-            # runtime's gensig peek instead of falling through to a
-            # generic method stub that silently dropped the throw
-            # (contextlib inner part16).
-            return gen._lower_dyn_generator_throw(node, av)
 
     # `UnsafePointer[T].alloc(n)` / `OwnedPointer[T].alloc(n)` etc. — the
     # static heap-allocation constructor, whose receiver is the type
@@ -8952,20 +8905,6 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
                     ginf.mark_runtime_kinded_container(gen, ov)
                     ginf.note_field_slot_kinds(gen, ov)
                 else:
-                    # A value whose static type is a non-word fixed-width
-                    # integer (uint64_t &c.) is a PLAIN word by its C type --
-                    # no 'v' box can be held in it -- so its append may take
-                    # the inlinable mojo_list_append_int_fast, which stores
-                    # in the caller's TU when the list has capacity, no
-                    # kinds row and no tuple marker, and defers to
-                    # mojo_list_append_int for every other shape (row
-                    # extension, tuple refusal, growth). Captured HERE,
-                    # before the c_int/_Bool coercion below retypes `at` to
-                    # the word: word-typed values keep the kinded arm (an
-                    # int64_t word may be a box). Mirrors the bit_count
-                    # guard's non-word arm (_INT_TYPE_INFO).
-                    _append_fw_plain = (_elem_name(at) in _INT_TYPE_INFO
-                                        and not gimple_ctypes.TypeLattice.is_int_word(at))
                     if (gimple_ctypes.TypeLattice.is_c_int(at) or gimple_ctypes.TypeLattice.is_bool(at)):
                         av = gen._coerce_to_type(at, 'int64_t', av)
                         at = 'int64_t'
@@ -8986,13 +8925,6 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
                                         ('char', "'" + _prior_i + "'")])
                         gen._word_mark_slot_kinds(ov)
                         ginf.note_field_slot_kinds(gen, ov)
-                    elif _append_fw_plain:
-                        # Explicit int64_t coercion, as the c_int arm above:
-                        # the self-hosted compiler has no sig entry to widen
-                        # by (see that arm's comment).
-                        gen._emit_call('void', '', 'mojo_list_append_int_fast',
-                                       [('MojoList *', ov),
-                                        ('int64_t', gen._coerce_to_type(at, 'int64_t', av))])
                     else:
                         gen._emit_call('void', '', 'mojo_list_append_int', [('MojoList *', ov), (at, av)])
             # If the appended value was a list literal, record its element type
@@ -9389,7 +9321,7 @@ def _lower_set_method(gen, ov: str, method: str, args: list) -> tuple:
             _elv = gen._rt_call('char *', 'mojo_list_get_str', [lv, _idx])
             gen._rt_void('mojo_set_add_str', [ov, _elv])
         else:
-            _elv = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [lv, _idx])
+            _elv = gen._rt_call('int64_t', 'mojo_list_get_int', [lv, _idx])
             gen._rt_void('mojo_set_add_int', [ov, _elv])
         gen._loop_tail(_idx, bb_cond, '', bb_after, False)
         return 'int', gen._new_val('int', '0')
@@ -9523,28 +9455,16 @@ def _lower_set_method(gen, ov: str, method: str, args: list) -> tuple:
 
 
 def is_none_needle(gen, e) -> bool:
-    """Is the set/dict membership or element NEEDLE `e` STATICALLY `None`?
-    True for a `None` literal, and for a plain word local that holds `None` at
-    join points (flow-sensitive). The one predicate every static None arm
-    (`in` / `add` / `discard` / `remove` / dict key) asks: a None needle owns
-    the tag-3 slot, and the bare word 0 it would otherwise lower to is the int
-    0 slot.
-
-    A BOX-HOLDING local (`mixed_box_name`: None beside a provable scalar or
-    container, or every binding None) is deliberately NOT answered here. Its
-    word carries the runtime kind -- the shared None box or an int/str/float/
-    bool/container word -- so the word-aware helpers (`mojo_in_dispatch_int`,
-    `mojo_set_add_word`, `mojo_dict_key_word`) answer the None question
-    exactly on every path. Claiming None statically for such a local is what
-    made `n = None; if cond: n = 1` take the None arm on the path where `n`
-    was 1."""
+    """Is the set/dict membership or element NEEDLE `e` the value `None`?
+    True for a `None` literal, and for a local that holds `None` at join points
+    (flow-sensitive). The one predicate every `in` / `add` / `discard` /
+    `remove` arm asks: a None needle owns the tag-3 slot, and the bare word
+    0 it would otherwise lower to is the int 0 slot."""
     if isinstance(e, NoneLiteral) or _is_none_literal(e):
         return True
     if isinstance(e, IdentExpr):
         name = _as_str(_as_ident_node(e).name)
         try:
-            if ginf.mixed_box_name(gen, name):
-                return False
             flow_state = getattr(gen, '_flow_none_state', {}) or {}
             if flow_state.get(name) is True:
                 return True
@@ -10954,7 +10874,7 @@ def _lower_bytes_method(gen, ov: str, method: str, args: list, kwargs=None) -> t
             gen._cond_goto(_jc, _bb, _ba)
             gen._emit_label(_bb)
             _raw = gen._cast(
-                _je, gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [f"{it}", f"{_ji}"]))
+                _je, gen._rt_call('int64_t', 'mojo_list_get_int', [f"{it}", f"{_ji}"]))
             _pl = gen._new_val('int64_t', f"(int64_t) {_raw}->_data")
             gen._emit_call('void', '', 'mojo_list_append_int',
                            [('MojoList *', _conv), ('int64_t', _pl)])
@@ -11559,13 +11479,12 @@ def _lsmc_pad_defaults(gen, _is_cls_receiver: bool, _method_dflt_map: dict, _slo
     return None
 
 
-def _virt_dispatch_plan(gen, struct_name, method, overload_id) -> list[str]:
+def _virt_dispatch_plan(gen, struct_name, method, overload_id):
     """Virtual dispatch for a method call on a receiver whose DECLARED
-    struct type is a base class. Returns [cname, ctype] (a two-element `list[str]`: the helper's C name and
-    its return ctype)
+    struct type is a base class. Returns {'helper': cname, 'ret': ctype}
     for the tag-switch helper `_mojo_virt_<base_csym>` (defined in
     module_gen._emit_reflection_dispatch, prototyped right after
-    _emit_struct_method_prototypes), or an EMPTY list when dispatch is inapplicable
+    _emit_struct_method_prototypes), or None when dispatch is inapplicable
     or impossible, in which case the caller keeps the static binding.
 
     Why: CPython resolves `obj.method(...)` on the runtime object's class.
@@ -11596,23 +11515,23 @@ def _virt_dispatch_plan(gen, struct_name, method, overload_id) -> list[str]:
     method = _gmm_as_str(method)
     overload_id = _gmm_as_str(overload_id)
     if not struct_name:
-        return []
+        return None
     if struct_name not in (gen.struct_field_types or {}):
-        return []
+        return None
     base_csym = _gmm_as_str(_ggf._struct_method_csym(
         gen, struct_name, method, overload_id))
     if base_csym not in (gen.func_return_types or {}):
-        return []
+        return None
     base_ret = _gmm_as_str(gen.func_return_types[base_csym])
     base_p = (gen.func_param_types or {}).get(base_csym)
     if base_p is None:
         base_p = (gen.func_param_types or {}).get(
             struct_name + '_' + method + overload_id)
     if not base_p:
-        return []
+        return None
     self_ctype = _gmm_as_str(base_p[0])
     if not gimple_ctypes.TypeLattice.ends_in_star(self_ctype):
-        return []
+        return None
     # Transitive subclasses from `gen._struct_bases` (bare name -> base
     # names, module_gen): invert to child -> [parents], then DFS the
     # child edges from the receiver's declared type.
@@ -11697,7 +11616,7 @@ def _virt_dispatch_plan(gen, struct_name, method, overload_id) -> list[str]:
         cases.append((_c, _callee, _gmm_as_str(_p[0]),
                       _vk if _api is not None else None, _cpts))
     if not cases:
-        return []
+        return None
     helpers = getattr(gen, '_virt_dispatch_helpers', None)
     if helpers is None:
         helpers = {}
@@ -11719,7 +11638,7 @@ def _virt_dispatch_plan(gen, struct_name, method, overload_id) -> list[str]:
             'cases': cases,
             'default_callee': base_csym,
         }
-    return [helper, base_ret]
+    return {'helper': helper, 'ret': base_ret}
 
 
 def _free_fresh_args_of_static_method_call(gen, struct_name, method: str, node, arg_pairs) -> None:
@@ -12016,22 +11935,13 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
     # (`Cls.method(...)` — the receiver is the class marker, not an
     # instance) and `cls.method(...)` classmethod receivers keep the
     # static binding: there is no object tag to switch on.
-    # Typed `str` slots, not a dict-or-None: an untyped `None` is the word 0
-    # in the self-hosted compiler and `is not None` on it is TRUE, which sent
-    # every virtual call through `_vdp['helper']` (TypeError: object is not
-    # subscriptable) once the plan's return type was inferred as a word.
-    _vdp_helper: str = ''
-    _vdp_ret: str = ''
+    _vdp = None
     if (virtual and not is_class_ref
             and not (isinstance(func.obj, gimple_ctypes.IdentExpr)
                      and _gmm_as_str(func.obj.name) == 'cls')):
-        _vdp_plan: list[str] = _virt_dispatch_plan(gen, struct_name, method, _method_overload_suffix)
-        if len(_vdp_plan) == 2:
-            _vdp_helper = _vdp_plan[0]
-            _vdp_ret = _vdp_plan[1]
-    _vdp_on: bool = _vdp_helper != ''
-    if _vdp_on:
-        mangled = _vdp_helper
+        _vdp = _virt_dispatch_plan(gen, struct_name, method, _method_overload_suffix)
+    if _vdp is not None:
+        mangled = _vdp['helper']
     # Prefer the candidate's own precomputed return type (Pass 2b-bis) over
     # func_return_types[suffixed_key], which is only populated once THAT
     # overload's own body is emitted (Phase 2a, declaration order) — a call
@@ -12092,8 +12002,8 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
     # (the plan refused to build one on any ret-type disagreement), so the
     # heuristic lookups above — which key on the helper name and would miss
     # — must not stand: force the planned type.
-    if _vdp_on:
-        ret_type = _vdp_ret
+    if _vdp is not None:
+        ret_type = _vdp['ret']
     # Bind keyword args to the resolved overload's parameter positions,
     # and (when the overload has a `*args` pack, e.g. DeviceGraphBuilder.
     # add_function's *Ts-typed variadic overloads) box the pack-matched
@@ -12306,7 +12216,7 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
     # qualifies: a virtual-dispatch helper may run an override with a different
     # body, a `Cls.m(...)` / `cls.m(...)` call has no receiver argument to
     # offset from, and a generator method's frame outlives the call.
-    _free_static_args = (not _vdp_on and not is_class_ref and not _is_cls_receiver)
+    _free_static_args = (_vdp is None and not is_class_ref and not _is_cls_receiver)
     if gimple_ctypes.TypeLattice.is_void(ret_type):
         _void_res = gen._void_call(mangled, all_arg_pairs)
         if _free_static_args and (getattr(gen, '_method_returns_generator', None) or {}).get((struct_name, method)) is None:

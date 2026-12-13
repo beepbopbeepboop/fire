@@ -1876,16 +1876,7 @@ def _lower_generator_throw(gen, node: gimple_ctypes.CallExpr, av: str, api: dict
         mt, mv = gen.lower_expr(exc_node.args[0])
         msg = gen._to_int64(mt, mv)
     vct = api['value_ctype']
-    if _as_str(api.get('base', '')).startswith('_mojogen_'):
-        # A C++20-coroutine generator: the test-generator runtime is not
-        # in this module's link at all (and __mojo_gen_throw would hand a
-        # stack-switch throw to a C++20 frame). Stage the exception on
-        # the handle's throw channel — the yield await_resume throws it
-        # at the suspension point — then resume.
-        gen._rt_void('mojo_gen_throw_set', [handle, f"{gen._exc_type_id(exc_name)}", msg, '0'])
-        thrown = gen._rt_call('_Bool', f"{api['base']}_resume", [av])
-    else:
-        thrown = gen._rt_call('_Bool', '__mojo_gen_throw', [handle, f"{gen._exc_type_id(exc_name)}", msg, '0'])
+    thrown = gen._rt_call('_Bool', '__mojo_gen_throw', [handle, f"{gen._exc_type_id(exc_name)}", msg, '0'])
     bb_ok = gen._new_bb(); bb_exhausted = gen._new_bb(); bb_merge = gen._new_bb()
     bb_stopiter = gen._new_bb()
     gen._cond_goto(thrown, bb_ok, bb_exhausted)
@@ -1906,61 +1897,6 @@ def _lower_generator_throw(gen, node: gimple_ctypes.CallExpr, av: str, api: dict
     gen._goto(bb_merge)
     gen._emit_label(bb_merge)
     return vct, result
-
-
-def _lower_dyn_generator_throw(gen, node: gimple_ctypes.CallExpr, av: str) -> tuple[str, str]:
-    """`g.throw(exc)` where `g` travels as an untyped WORD (a struct field
-    holding a dyn-constructed handle): stage + resume through the
-    runtime's gensig peek (`mojo_dyn_gen_throw`), whose yielded flag
-    drives the same ok/exhausted branching `_lower_generator_throw`
-    uses. The exception tag comes from a syntactic constructor/class
-    when spelled, else the lenient untagged(0) an exc-valued variable
-    already injects with — the generator's first matching typed handler
-    catches it, exactly as a held exception does on the typed path."""
-    if not node.args:
-        _r = gen._rt_call('int64_t', 'mojo_next_word', [av, '0', '0'])
-        return 'int64_t', _r
-    exc_node = node.args[0]
-    exc_name = None
-    if isinstance(exc_node, gimple_ctypes.IdentExpr):
-        exc_name = exc_node.name
-    elif isinstance(exc_node, gimple_ctypes.CallExpr) and \
-            isinstance(exc_node.func, gimple_ctypes.IdentExpr):
-        exc_name = exc_node.func.name
-    if exc_name is not None and exc_name in gen._KNOWN_EXCEPTION_NAMES:
-        _tag = f"{gen._exc_type_id(exc_name)}"
-        _msg = '0'
-        if isinstance(exc_node, gimple_ctypes.CallExpr) and exc_node.args:
-            _mt, _mv = gen.lower_expr(exc_node.args[0])
-            _msg = gen._to_int64(_mt, _mv)
-    else:
-        _tag = '0'
-        _mt, _mv = gen.lower_expr(exc_node)
-        _msg = gen._to_int64(_mt, _mv)
-    _flag = gen._new_temp('int64_t')
-    result = gen._rt_call('int64_t', 'mojo_dyn_gen_throw',
-                          [av, _tag, _msg, '0', f"&{_flag}"])
-    bb_ok = gen._new_bb(); bb_exhausted = gen._new_bb(); bb_merge = gen._new_bb()
-    bb_stopiter = gen._new_bb(); bb_reraise = gen._new_bb()
-    _flagged = gen._new_temp('_Bool')
-    gen._binop_into(_flagged, _flag, '!=', '0')
-    gen._cond_goto(_flagged, bb_ok, bb_exhausted)
-    gen._emit_label(bb_exhausted)
-    _pend = gen._call_expr('int', 'mojo_exc_pending_get', [])
-    _has_pend = gen._new_temp('_Bool')
-    gen._binop_into(_has_pend, _pend, '!=', '0')
-    gen._cond_goto(_has_pend, bb_reraise, bb_stopiter)
-    gen._emit_label(bb_reraise)
-    gen._rt_void('mojo_raise', [])
-    gen._goto(bb_merge)
-    gen._emit_label(bb_stopiter)
-    gen._rt_void('mojo_exc_set_empty', [f"{gen._exc_type_id('StopIteration')}"])
-    gen._rt_void('mojo_raise', [])
-    gen._goto(bb_merge)
-    gen._emit_label(bb_ok)
-    gen._goto(bb_merge)
-    gen._emit_label(bb_merge)
-    return 'int64_t', result
 
 
 def _lower_generator_close(gen, node, av: str, api: dict):
@@ -3241,280 +3177,6 @@ def _lower_bitcast_call(gen, node):
     return _emit_bits_to_float(gen, target, at, av)
 
 
-def _printf_rewritten_format(fmt):
-    """(rewritten_format, entries) for the format string of a compiled
-    `_printf` call, or a loud `RuntimeError` naming the unsupported shape.
-
-    `entries` names every consumed argument in order: `'*'` for a dynamic
-    width/precision argument, else the conversion class (`int`, `uint`,
-    `float`, `str`, `char`, `ptr`). Integer conversions are rewritten to
-    their `ll` form so the widened arguments match the format; float
-    conversions are read as `double`; `s`/`c`/`p` carry no length (a wide
-    `%ls`/`%lc` or a long-double `%Lf` is loud-unsupported, as are `%n`,
-    positional `%2$d`, and any unknown conversion -- never a silent
-    misprint). Flags, width and precision otherwise pass through to libc
-    `printf` verbatim, so the output is libc's by construction."""
-    _specs = []
-    _out = []
-    _i = 0
-    _n = len(fmt)
-    while _i < _n:
-        _ch = fmt[_i]
-        if _ch != '%':
-            _out.append(_ch)
-            _i = _i + 1
-            continue
-        _i = _i + 1
-        _flags = ''
-        while _i < _n and fmt[_i] in '-+ #0\'':
-            _flags = _flags + fmt[_i]
-            _i = _i + 1
-        _width = ''
-        _width_star = False
-        if _i < _n and fmt[_i] == '*':
-            _width = '*'
-            _width_star = True
-            _i = _i + 1
-        else:
-            while _i < _n and '0' <= fmt[_i] and fmt[_i] <= '9':
-                _width = _width + fmt[_i]
-                _i = _i + 1
-            if _i < _n and fmt[_i] == '$':
-                raise RuntimeError(
-                    '_printf: positional format arguments (%2$d) are not '
-                    'supported by the compiled lowering')
-        _prec = None
-        _prec_star = False
-        if _i < _n and fmt[_i] == '.':
-            _i = _i + 1
-            if _i < _n and fmt[_i] == '*':
-                _prec = '*'
-                _prec_star = True
-                _i = _i + 1
-            else:
-                _prec = ''
-                while _i < _n and '0' <= fmt[_i] and fmt[_i] <= '9':
-                    _prec = _prec + fmt[_i]
-                    _i = _i + 1
-        _length = ''
-        if _i < _n and fmt[_i] in 'hljzL':
-            if fmt[_i] == 'l' and _i + 1 < _n and fmt[_i + 1] == 'l':
-                _length = 'll'
-                _i = _i + 2
-            elif fmt[_i] == 'h' and _i + 1 < _n and fmt[_i + 1] == 'h':
-                _length = 'hh'
-                _i = _i + 2
-            else:
-                _length = fmt[_i]
-                _i = _i + 1
-        if _i >= _n:
-            raise RuntimeError(
-                '_printf: incomplete conversion at end of format string '
-                'is not supported by the compiled lowering')
-        _conv = fmt[_i]
-        _i = _i + 1
-        _spec = '%' + _flags + _width
-        if _prec is not None:
-            _spec = _spec + '.' + _prec
-        if _conv == '%':
-            _out.append('%%')
-            continue
-        if _width_star:
-            _specs.append('*')
-        if _prec_star:
-            _specs.append('*')
-        if _conv == 'd' or _conv == 'i':
-            _out.append(_spec + 'll' + _conv)
-            _specs.append('int')
-        elif _conv == 'u' or _conv == 'x' or _conv == 'X' or _conv == 'o':
-            _out.append(_spec + 'll' + _conv)
-            _specs.append('uint')
-        elif _conv in 'fFeEgGaA':
-            if _length == 'L':
-                raise RuntimeError(
-                    '_printf: long double conversion (%' + _conv +
-                    ') is not supported by the compiled lowering')
-            _out.append(_spec + _conv)
-            _specs.append('float')
-        elif _conv == 's' or _conv == 'c':
-            if _length == 'l' or _length == 'L':
-                raise RuntimeError(
-                    '_printf: wide conversion (%l' + _conv +
-                    ') is not supported by the compiled lowering')
-            _out.append(_spec + _conv)
-            _specs.append('str' if _conv == 's' else 'char')
-        elif _conv == 'p':
-            _out.append(_spec + 'p')
-            _specs.append('ptr')
-        elif _conv == 'n':
-            raise RuntimeError(
-                '_printf: %n is not supported by the compiled lowering')
-        else:
-            raise RuntimeError(
-                "_printf: conversion '%" + _conv +
-                "' is not supported by the compiled lowering")
-    return ''.join(_out), _specs
-
-
-def _printf_arg_is_span(gen, expr):
-    """Whether `expr` demonstrably produces a Span: a direct
-    `as_c_string_span()` call, or a local bound exactly once to such a
-    call / a `Span[...]` annotation. A Span lowered through the
-    single-unit stub is an `int64_t` 0 word, indistinguishable by type
-    from a boxed string -- provenance is the only proof available, and
-    `%s` on it must decline rather than print the stub word."""
-    if isinstance(expr, gimple_ctypes.CallExpr):
-        _f = expr.func
-        return (isinstance(_f, gimple_ctypes.MemberExpr)
-                and _as_str(_f.member) == 'as_c_string_span')
-    if not isinstance(expr, gimple_ctypes.IdentExpr):
-        return False
-    _body = getattr(gen, '_cur_func_body', None)
-    if _body is None:
-        return False
-    _name = _as_str(expr.name)
-    _hits = []
-    try:
-        _nodes = gimple_exprtypes._walk_ast(_body)
-    except Exception:
-        return False
-    for _n in _nodes:
-        if isinstance(_n, gimple_ctypes.VarDecl) and _as_str(_n.name) == _name:
-            _hits.append(_n)
-    if len(_hits) != 1:
-        return False
-    _decl = _hits[0]
-    if isinstance(_decl.type_ann, str) and _decl.type_ann.strip().startswith('Span['):
-        return True
-    return _printf_arg_is_span(gen, _decl.value)
-
-
-def _lower_printf_call(gen, node):
-    """`std.io.io._printf[fmt](*args)`: a C `printf` with a comptime format
-    and no newline (the stdlib's `_printf_cpu` calls
-    `KGEN_CompilerRT_fprintf`). The elaborated generic body -- a variadic
-    pack forwarded to an external fprintf -- is not instantiable here, so
-    the call fell to the indirect-call catch-all and silently vanished,
-    arguments included (measured: `(int64_t)0 /* indirect call via
-    SubscriptExpr */`, modular `error_handling.mojo`). Lower the supported
-    directly to libc `printf` with the format rewritten to match the
-    widened arguments; the conversion grammar and loud-decline policy
-    live in `_printf_rewritten_format`. Argument/ctype mismatches are
-    loud too, with ONE documented exception: a `Span *` argument to
-    `%s` declines silently to the previous stub, because in the
-    single-unit path `as_c_string_span()` itself stubs to 0 (measured
-    2026-12-12) -- the data is already lost upstream of this call, and
-    the stdlib's own `debug_assert` relies on the decline;
-    Span-to-char* extraction is the named remainder there, not a
-    silent misprint here. A locally bound `_printf` and a non-literal
-    format decline silently (not demonstrably the builtin). A `file=`
-    keyword is loud-unsupported: this lowering writes stdout only."""
-    if not (isinstance(node.func, gimple_ctypes.SubscriptExpr)
-            and isinstance(node.func.obj, gimple_ctypes.IdentExpr)
-            and _as_str(node.func.obj.name) == '_printf'):
-        return None
-    if '_printf' in (getattr(gen, 'var_types', None) or {}):
-        return None
-    if '_printf' in (getattr(gen, '_local_def_nodes', None) or {}):
-        return None
-    _idx = node.func.index
-    if not isinstance(_idx, gimple_ctypes.StringLiteral):
-        return None
-    if node.kwargs:
-        raise RuntimeError(
-            '_printf: keyword arguments (file=) are not supported by '
-            'the compiled lowering, which writes stdout only')
-    _parsed = _printf_rewritten_format(_as_str(_idx.value))
-    _new_fmt = _parsed[0]
-    _specs = _parsed[1]
-    _args = node.args or []
-    if len(_args) != len(_specs):
-        raise RuntimeError(
-            '_printf: %d argument(s) for a format needing %d is not '
-            'supported by the compiled lowering'
-            % (len(_args), len(_specs)))
-    _int_ctypes = ('int64_t', 'int32_t', 'int16_t', 'int8_t', 'int',
-                   'uint64_t', 'uint32_t', 'uint16_t', 'uint8_t',
-                   'unsigned int', '_Bool', 'char')
-    _float_ctypes = ('double', 'float')
-    for _ai in range(len(_args)):
-        _a = _args[_ai]
-        if isinstance(_a, gimple_ctypes.UnaryOp) and _as_str(_a.op) in ('*', '**'):
-            raise RuntimeError(
-                '_printf: spread arguments are not supported by the '
-                'compiled lowering')
-        _qt = _as_str(gen._quick_type(_a) or '')
-        _cls = _specs[_ai]
-        if _cls == '*':
-            if _qt not in _int_ctypes:
-                raise RuntimeError(
-                    '_printf: dynamic width/precision argument %d has '
-                    'estimated type %s, not an integer' % (_ai, _qt))
-        elif _cls == 'str':
-            if _qt == 'Span *' or _printf_arg_is_span(gen, _a):
-                return None
-            if _qt not in ('char *', 'MojoStr *', 'int64_t') \
-                    and not _qt.endswith(' *'):
-                raise RuntimeError(
-                    '_printf: %%s argument %d has estimated type %s, '
-                    'not a string' % (_ai, _qt))
-        elif _cls == 'float':
-            if _qt not in _float_ctypes:
-                raise RuntimeError(
-                    '_printf: floating conversion argument %d has '
-                    'estimated type %s, not a float' % (_ai, _qt))
-        elif _cls == 'ptr':
-            if not (_qt.endswith(' *') or _qt == 'int64_t'):
-                raise RuntimeError(
-                    '_printf: %%p argument %d has estimated type %s, '
-                    'not a pointer' % (_ai, _qt))
-        elif _qt not in _int_ctypes:
-            raise RuntimeError(
-                '_printf: integer conversion argument %d has '
-                'estimated type %s, not an integer' % (_ai, _qt))
-    _fmt_node = gimple_ctypes.StringLiteral(value=_new_fmt,
-                                             line=node.line, col=node.col)
-    _fmt_ct, _fmt_val = gen.lower_expr(_fmt_node)
-    _arg_texts = []
-    _releases = []
-    for _ai in range(len(_args)):
-        _at, _av = gen.lower_expr(_args[_ai])
-        _cls = _specs[_ai]
-        if _cls == '*':
-            _arg_texts.append('(int)' + _av)
-        elif _cls == 'int':
-            _arg_texts.append('(long long)' + _av)
-        elif _cls == 'uint':
-            _arg_texts.append('(unsigned long long)' + _av)
-        elif _cls == 'float':
-            _arg_texts.append('(double)' + _av)
-        elif _cls == 'char':
-            _arg_texts.append('(int)' + _av)
-        elif _cls == 'ptr':
-            _arg_texts.append('(void *)' + _av)
-        elif _cls == 'str' and _at == 'MojoStr *':
-            _arg_texts.append('mojo_str_data(' + _av + ')')
-        elif _cls == 'str' and _at in _int_ctypes:
-            _ts = gen._new_temp('char *')
-            build.assign(gen, f'{_ts}',
-                         f'mojo_cstr_or_int_str({_av})')
-            _arg_texts.append(_ts)
-            _releases.append((_av, _ts))
-        elif _cls == 'str' and _at.endswith(' *'):
-            _arg_texts.append('(char *)' + _av)
-        else:
-            _arg_texts.append(_av)
-    _t = gen._new_temp('int64_t')
-    _rhs = '(int64_t)printf(' + _fmt_val
-    for _txt in _arg_texts:
-        _rhs = _rhs + ', ' + _txt
-    _rhs = _rhs + ')'
-    build.assign(gen, f'{_t}', _rhs, '  /* _printf */')
-    for _orig_word, _str_temp in _releases:
-        gen._rt_void('mojo_cstr_or_int_release', [_orig_word, _str_temp])
-    return 'int64_t', _t
-
-
 def _emit_bits_to_float(gen, target, at, av):
     """Reinterpret the integer word `av` (C type `at`) as a `target` float or
     double: the one lowering behind `bitcast[...]` and `SIMD[...](from_bits=)`.
@@ -4716,27 +4378,6 @@ def _lc_non_ident_callee(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # runtime callable value) are value-lowered here. A
     # SubscriptExpr callee is handled further down, after the generic
     # bracket-argument case it shares a node type with.
-    # `Dec()(x)` — a callable struct instance constructed inline and
-    # immediately called through its `__call__` (the desugared `@Dec()`
-    # decorator application `foo = Dec()(foo__undecorated)` at module
-    # level): the same rewrite the local-instance spelling takes in
-    # `_lower_call` (`obj(args)` -> `obj.__call__(args)`), with the
-    # constructor call as the receiver. Without it the value-lowered
-    # receiver is a struct pointer matching neither dispatch below and
-    # the whole application stubbed to a literal 0 word. The
-    # `_struct_method_names` arm covers an INHERITED `__call__` (post-merge
-    # table), which `_callable_structs` — computed pre-merge from own
-    # methods only — cannot see (`class Dec(AsyncContextDecorator)`).
-    if (isinstance(node.func, gimple_ctypes.CallExpr)
-            and isinstance(node.func.func, gimple_ctypes.IdentExpr)
-            and (_as_str(node.func.func.name) in getattr(gen, '_callable_structs', set())
-                 or '__call__' in getattr(gen, '_struct_method_names', {}).get(
-                     _as_str(node.func.func.name), ()))):
-        _cm_chain = gimple_ctypes.MemberExpr(obj=node.func, member='__call__',
-                         line=getattr(node, 'line', 0))
-        return gen._lower_method_call(gimple_ctypes.CallExpr(
-            func=_cm_chain, args=node.args,
-            kwargs=getattr(node, 'kwargs', []), line=getattr(node, 'line', 0)))
     if isinstance(node.func, (gimple_ctypes.CallExpr, gimple_ctypes.LambdaExpr)):
         _callee_t, _callee_v = gen.lower_expr(node.func)
         if gimple_ctypes.TypeLattice.is_bound_method(_callee_t):
@@ -6397,132 +6038,6 @@ def _lc_type_arm(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     return 'int64_t', _tn
 
 
-def _check_bounds_callee_enabled(gen, node):
-    """Whether `node` is a call of stdlib `check_bounds` whose CPU bounds
-    check is ON (bare call, or `check_bounds[cpu_default=True](...)`):
-    returns True. `check_bounds[cpu_default=False](...)` returns False (the
-    check is compiled out; the call still evaluates its arguments). Anything
-    else returns None -- not this helper, lower it the ordinary way.
-
-    `std.collections.check_bounds` is a generic `@inline(.always)` function
-    whose body is one `debug_assert[assert_mode=_AssertMode[cpu_default]]`
-    over `UInt(index(idx)) < UInt(size)`. Neither the generic instantiation
-    nor the comptime-conditional mode is elaborated into an importing
-    instance TU (the `links_out` collection gap of the prelude-sort-is-not-
-    resolved bug, fixed in 7deba0b00), so every call site --
-    LinkedList `_get_node_ptr`, List/Span/Array/Deque indexing and insert,
-    valid indices included -- bound to the weak stub that printed
-    `check_bounds: unavailable in compiled mode` (stdout, no newline) and
-    checked nothing. The check is emitted at the call site instead
-    (`_lower_check_bounds_call`); the semantics are exactly that one
-    unsigned compare.
-
-    Provenance guard, so a program's own same-named helper is never
-    hijacked. Measured shapes (2026-12-12, LinkedList indexed pops):
-    an elaborated inst TU carries `imported_symbols['check_bounds'] ==
-    {'module': 'std.collections'}`; a stdlib struct's method body inlined
-    into the CLIENT TU (`_get_node_ptr` in a `fire.py build` client unit)
-    carries NO record at all -- not in `imported_symbols`, not in
-    `_imported_func_home`, not in the struct-home tables -- and binds by
-    bare name alone. So the rule is: decline on any POSITIVE evidence the
-    name is the program's own (a top-level `def check_bounds` in this
-    module; a local/parameter/global binding of the name; an import
-    record naming a module other than std.collections; a tier-3 home
-    naming a non-stdlib module), accept otherwise. A program's own
-    helper always leaves one of those records in the TU that calls it
-    (its def, or its import); the stdlib helper, elaborated or inlined,
-    leaves none that contradicts. Any other bracket shape (a
-    non-literal `cpu_default`, extra comptime arguments) or a kwarg
-    spelling declines rather than guessing.
-    """
-    fn = node.func
-    if isinstance(fn, gimple_ctypes.IdentExpr):
-        name = _as_str(fn.name)
-        enabled = True
-    elif (isinstance(fn, gimple_ctypes.SubscriptExpr)
-          and isinstance(getattr(fn, 'obj', None), gimple_ctypes.IdentExpr)):
-        name = _as_str(fn.obj.name)
-        idx = fn.index
-        elems = idx.elements if isinstance(idx, gimple_ctypes.TupleExpr) else [idx]
-        if len(elems) != 1 or not isinstance(elems[0], gimple_ctypes.BoolLiteral):
-            return None
-        enabled = bool(elems[0].value)
-    else:
-        return None
-    if name != 'check_bounds':
-        return None
-    if 'check_bounds' in getattr(gen, '_local_top_level_func_names', ()):
-        return None
-    if 'check_bounds' in gen.var_types \
-            or 'check_bounds' in getattr(gen, '_global_var_types', {}):
-        return None
-    _imp = gen.imported_symbols.get('check_bounds')
-    if _imp is not None:
-        _mod = _as_str(_imp.get('module') or '')
-        if _mod not in ('std.collections', 'collections') \
-                and not _mod.endswith('.check_bounds'):
-            return None
-    else:
-        _home = _as_str(getattr(gen, '_imported_func_home', {}).get('check_bounds') or '')
-        if _home and _home != 'std.collections.check_bounds' \
-                and not (_home.startswith('std.') and _home.endswith('.check_bounds')):
-            return None
-    if getattr(node, 'kwargs', None):
-        return None
-    if len(node.args) not in (2, 3):
-        return None
-    return enabled
-
-
-def _lower_check_bounds_call(gen, node: gimple_ctypes.CallExpr):
-    """`check_bounds(idx, size[, location])` from std.collections, lowered
-    at the call site (see `_check_bounds_callee_enabled` for why the call
-    cannot reach the helper's own body). Both arguments -- and the
-    location, when present -- are always evaluated, in order, so side
-    effects are preserved either way; with the check on, the branch is the
-    source's own `UInt(idx) < UInt(size)`: both words cast to `uint64_t`
-    first, so a negative index fails, exactly as `UInt(-1)` huge does in
-    Mojo. The trap block reports to stderr and traps, mirroring
-    `_gen_stmt_AssertStmt`'s runtime-assert shape."""
-    enabled = _check_bounds_callee_enabled(gen, node)
-    if enabled is None:
-        return None
-    it, iv = gen.lower_expr(node.args[0])
-    st, sv = gen.lower_expr(node.args[1])
-    for _extra in node.args[2:]:
-        gen.lower_expr(_extra)
-    if enabled:
-        iw = gen._to_int64(it, iv)
-        sw = gen._to_int64(st, sv)
-        iu = gen._cast('uint64_t', iw)
-        su = gen._cast('uint64_t', sw)
-        cond = gen._cmp(iu, '<', su)
-        bb_ok = gen._new_bb()
-        bb_trap = gen._new_bb()
-        gen._cond_goto(cond, bb_ok, bb_trap)
-        gen._emit_label(bb_trap)
-
-        def _cb_msg(text: str) -> None:
-            gen._emit_call('void', '', 'mojo_print_stderr',
-                           [('char *', gen._new_val(
-                               'char *', gen._intern_string(
-                                   gimple_ctypes._c_escape(text))))])
-
-        _cb_msg('Assert Error: index ')
-        gen._emit_call('void', '', 'mojo_print_stderr',
-                       [('char *', gen._stringify_value(it, iv, node.args[0]))])
-        _cb_msg(' is out of bounds, valid range is 0 to ')
-        _hi = gen._binop('int64_t', sw, '-', gen._new_val('int64_t', '1'))
-        gen._emit_call('void', '', 'mojo_print_stderr',
-                       [('char *', gen._stringify_value('int64_t', _hi,
-                                                        node.args[1]))])
-        _cb_msg('\n')
-        gen._rt_void('__builtin_trap', [])
-        gen._goto(bb_ok)
-        gen._emit_label(bb_ok)
-    return 'int64_t', gen._new_val('int64_t', '0')
-
-
 def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # Truthiness, not `is not None`: in the self-hosted binary an untyped
     # None return is the erased word 0, which `is not None` takes for a value
@@ -6530,13 +6045,6 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     _out_call = _lower_out_param_call(gen, node)
     if _out_call:
         return _out_call
-    # std.collections `check_bounds`: the generic @inline helper is never
-    # elaborated into an importing instance TU, so without this every
-    # indexed access bound to the weak "unavailable in compiled mode" stub
-    # (noise on stdout, no check at all). Emitted at the call site instead.
-    _cb_call = _lower_check_bounds_call(gen, node)
-    if _cb_call:
-        return _cb_call
     if (isinstance(node.func, gimple_ctypes.IdentExpr)
             and re.match(r'^__mojo_tuple_box_\d+$', _as_str(node.func.name))):
         return _lower_tuple_box_call(gen, node)
@@ -6900,13 +6408,6 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
                 _lc = _lower_siter_collect_list(gen, _av0)
                 if _lc:
                     return _lc
-    # `std.io.io._printf[fmt](*args)`: a C printf whose elaborated body is a
-    # variadic pack forwarded to an external fprintf. Lower the supported
-    # subset directly (see `_lower_printf_call`); every other shape declines
-    # here and keeps the paths below unchanged.
-    _pf = _lower_printf_call(gen, node)
-    if _pf:
-        return _pf
     # A `.mojoc` struct record carries no template, but a `Struct[Args](...)`
     # naming one still has a bracket bound to check — route it through the
     # same arm so `_ensure_generic_struct` can refuse a non-conforming type
@@ -11011,47 +10512,6 @@ def _lower_builtin_reversed(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str
         if _n:
             gen._nested_elem_types[cp] = _n
         return 'MojoList *', cp
-    # A struct with its OWN `__reversed__` (LinkedList): dispatch through
-    # it, exactly as `_gen_for_struct_iter` resolves an overloaded
-    # `__iter__` through the signature table — preferring the ref-self
-    # overload (`self_owned=False`), since `reversed(x)` must not consume
-    # `x`. Confined to a return type that is a materialized struct OTHER
-    # than the container itself (an iterator struct): the bare-name
-    # alias in `func_return_types` points at whichever overload
-    # registered last and cannot be trusted for the choice, and a
-    # same-struct return keeps the fallthrough below (the consuming
-    # `for` then drives the container's own protocol as it always has).
-    # Before this arm, `for x in reversed(ll)` lowered `reversed(ll)` to
-    # `ll` unchanged and the loop drove `__iter__` — silently FORWARD
-    # (measured on LinkedList[Int/String]: `1 2 3` / `a b c`).
-    if (gimple_ctypes.TypeLattice.ends_in_star(at)
-            and not gimple_ctypes.TypeLattice.is_voidp(at)):
-        _rbase = gimple_exprtypes._struct_name_of(at)
-        _rcands = (getattr(gen, '_struct_method_signatures', {}) or {}).get(
-            _sms_key(_rbase, '__reversed__'))
-        if _rcands:
-            _rchosen = None
-            for _want_owned in (False, True):
-                for _cand in _rcands:
-                    if bool(_cand.get('self_owned')) == _want_owned:
-                        _rchosen = _cand
-                        break
-                if _rchosen is not None:
-                    break
-            _rtype = _rchosen.get('ret_type') if _rchosen is not None else None
-            _rret_base = (gimple_exprtypes._struct_name_of(_rtype)
-                          if _rtype else None)
-            if (_rret_base and _rret_base != _rbase
-                    and _rret_base in (getattr(gen, 'struct_field_types', {})
-                                       or {})):
-                _rres = gen._new_temp(_rtype)
-                gen._rt_into(
-                    _rres,
-                    gen._struct_method_csym(
-                        _rbase, '__reversed__',
-                        _rchosen.get('overload_id') or ''),
-                    [av])
-                return _rtype, _rres
     # An unrecognized argument type (a Mojo container struct with its own
     # `__reversed__`, a struct pointer, …). A real general fix is
     # `__reversed__` dispatch + the struct iterator protocol (see
@@ -14020,30 +13480,8 @@ def _lower_fnptr_call_value(gen, fp_type: str, fp_raw: str, node: gimple_ctypes.
                      _as_str(gen.current_func_name)) or ()))
     _node_args = list(getattr(node, 'args', None) or [])
     _aligned = len(_node_args) == len(arg_pairs)
-    # Float/double ARGUMENTS cannot travel the int64_t word ABI: the
-    # widening below casts each to `(int64_t)` (truncating a float to its
-    # integer part) and the callee reads FP registers the GP-register call
-    # never wrote — measured on std.builtin.sort's comparator for
-    # `List[Scalar[DType.float32]]`, where every comparison answered from
-    # garbage. When EVERY argument is `float` (or every one `double`) and
-    # the result is not itself a double (the `_d` family owns that), the
-    # typed `mojo_fnptr_call_fN`/`_DN` twins carry the values as-is.
-    _fnptr_family = None
-    if (1 <= n <= 4 and not _kt_slots and not _kind_fwd
-            and not (getattr(node, 'kwargs', None) or [])):
-        _ret_probe = ret_type
-        if gimple_ctypes.TypeLattice.is_word(_ret_probe):
-            _ret_probe = gen._callable_ret_types.get(fp_raw, _ret_probe)
-        if not gimple_ctypes.TypeLattice.is_double(_ret_probe):
-            _arg_cts = [_as_str(_ap[0]) for _ap in arg_pairs]
-            if all(gimple_ctypes.TypeLattice.is_c_float(_ct) for _ct in _arg_cts):
-                _fnptr_family = 'f'
-            elif all(gimple_ctypes.TypeLattice.is_double(_ct) for _ct in _arg_cts):
-                _fnptr_family = 'D'
     widened = []
-    if _fnptr_family is not None:
-        widened = [_as_str(_ap[1]) for _ap in arg_pairs]
-    for _ai in range(len(arg_pairs) if _fnptr_family is None else 0):
+    for _ai in range(len(arg_pairs)):
         _ap = arg_pairs[_ai]
         at, av = _as_str(_ap[0]), _as_str(_ap[1])
         _anode = _node_args[_ai] if (_aligned and _ai < len(_node_args)) else None
@@ -14136,10 +13574,7 @@ def _lower_fnptr_call_value(gen, fp_type: str, fp_raw: str, node: gimple_ctypes.
         helper = f'mojo_fnptr_call_kw_{min(n, 8)}'
         call_args = [fp_void, _kw] + widened[:8]
     else:
-        if _fnptr_family is not None:
-            helper = f'mojo_fnptr_call_{_fnptr_family}{min(n, 4)}'
-        else:
-            helper = f'mojo_fnptr_call_{min(n, 8)}'
+        helper = f'mojo_fnptr_call_{min(n, 8)}'
         call_args = [fp_void] + widened[:8]
     if gimple_ctypes.TypeLattice.is_void(ret_type):
         # `void` still has to be CALLED, so it goes through the int64_t
@@ -14407,15 +13842,13 @@ def lower_call_args(gen, args: list) -> list:
     return lower_call_arg_pairs(gen, args)[0]
 
 
-def _source_arg_kinds(args, arg_pairs) -> list:
+def _source_arg_kinds(args, arg_pairs):
     """The `arg_kinds` of pairs that were lowered 1:1 with `args` (a `**`
     keyword-source dict-spread path): each `*` is a container, each `**` the
-    keyword source, everything else a positional. An EMPTY list when the counts
-    differ, which tells the expander to leave the pairs alone (a NULL list read
-    through the compiled compiler's untyped `arg_kinds is None` was not None:
-    `len()` of it raised, params/20)."""
+    keyword source, everything else a positional. None when the counts
+    differ, which tells the expander to leave the pairs alone."""
     if len(args) != len(arg_pairs):
-        return []
+        return None
     out: list = []
     for _a in args:
         if isinstance(_a, gimple_ctypes.UnaryOp) and _as_str(_a.op) == '**':
@@ -14490,8 +13923,68 @@ def _bind_star_callee_spread(gen, node: CallExpr, fname, fname_raw, arg_pairs: l
                                     arg_kinds)
 
 
+def _decline_spread_dict_pair(gen, arg_pairs: list, dstar_idx: list):
+    """The `**` keyword-source pair for a call the by-name binder DECLINED.
+
+    `dstar_idx` indexes the `**` operands among `arg_pairs` (the already
+    lowered source-argument pairs, in source order). Returns one
+    `('MojoDict *', value)` pair: a single dict-typed operand passes through
+    unchanged; several operands are merged left to right (`mojo_dict_copy` +
+    `mojo_dict_union_spread`, the binder's own merge, so no caller dict is
+    mutated and a key repeated across spreads raises CPython's TypeError);
+    a statically non-mapping operand raises CPython's "Value after ** must
+    be a mapping, not X" at run time; a word-typed operand (the common
+    dict VARIABLE -- `kwargs = {...}` lowers to a word, not a `MojoDict *`)
+    keeps the binder's runtime `mojo_is_registered_dict` test and is then
+    cast. Before this helper the decline path gated on `is_dict(_kwp[0])`
+    and DECLINED the dict-variable shape outright, handing the args list
+    and the dict itself to the callee's first slots as positional arguments
+    (`add3(*args, **kwargs)` printed a heap pointer, funcs/28 family)."""
+    _dvar = None
+    # `_have_dvar`, not `_dvar is None`: see the binder's identical flag --
+    # a None-literal-initialized local tested with `is None` is the shape
+    # that read wrong for `_kwp` in this decline path (fca35dff2).
+    _have_dvar = False
+    for _si in range(len(dstar_idx)):
+        _spr_t, _spr_v = arg_pairs[dstar_idx[_si]]
+        _v = _spr_v
+        if not gimple_ctypes.TypeLattice.is_dict(_spr_t):
+            _spr_t_s = _as_str(_spr_t)
+            if (gimple_ctypes.TypeLattice.is_list(_spr_t_s)
+                    or gimple_ctypes.TypeLattice.is_set(_spr_t_s)
+                    or gimple_ctypes.TypeLattice.is_bytes(_spr_t_s)
+                    or gimple_ctypes.TypeLattice.is_cstr(_spr_t_s)):
+                _emit_binding_type_error(
+                    gen, 'Value after ** must be a mapping, not %s'
+                    % _spread_operand_type_name(_spr_t_s))
+                _v = gen._cast('MojoDict *', _v)
+            else:
+                _isd = gen._call_expr(
+                    'int', 'mojo_is_registered_dict',
+                    [('int64_t', gen._cast('int64_t', _v))])
+                _bb_isd = gen._new_bb()
+                _bb_nisd = gen._new_bb()
+                gen._cond_goto(f"{_isd} != 0", f"{_bb_isd}", f"{_bb_nisd}")
+                gen._emit_label(_bb_nisd)
+                _emit_binding_type_error(
+                    gen, 'Value after ** must be a mapping')
+                gen._emit_label(_bb_isd)
+                _v = gen._cast('MojoDict *', _v)
+        if not _have_dvar:
+            if len(dstar_idx) == 1:
+                _dvar = _v
+            else:
+                _dvar = gen._rt_call('MojoDict *', 'mojo_dict_copy', [f"{_v}"])
+            _have_dvar = True
+        else:
+            _dvar = gen._rt_call('MojoDict *', 'mojo_dict_union_spread',
+                                 [f"{_dvar}", f"{_v}"])
+    return ('MojoDict *', _dvar)
+
+
 def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fname, fname_raw,
-                                          arg_pairs: list, expected_params: list, arg_kinds: list):
+                                          arg_pairs: list, expected_params: list, arg_kinds,
+                                          binder_bound=False):
     """`f(*iterable)` against a callee with KNOWN, FIXED positional params
     (no `*args`/`**kwargs` of its own — those forwarding shapes are
     deliberately excluded below): real Python unpacks the iterable's
@@ -14530,6 +14023,14 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
     literal keyword args, and only concrete fixed C param types. Returns
     arg_pairs unchanged for every other shape.
 
+    `binder_bound` says `arg_pairs` are the by-name binder's OUTPUT, not
+    lowered source arguments: `_source_arg_kinds` can align them 1:1 with
+    `node.args` by coincidence (a one-parameter `f(**d)`, or
+    `add3(0, *[0], **{"c": 0})`), and re-reading a PARAMETER's bound pair as
+    the spread operand would misbind or spuriously raise. Decline-path
+    pairs (the binder returned None) carry this function's own source
+    operands, read through `_decline_spread_dict_pair`.
+
     Shared by `_lower_named_call` (value-consuming call sites) and
     _gen_stmt_ExprStmt's statement-level twin (bare, value-discarding
     calls — which never reach _lower_named_call at all)."""
@@ -14537,7 +14038,7 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
     # container still to be spread, which are already-expanded positional
     # values, and which is the `**` keyword source. None when the caller has
     # no kinds for these pairs: nothing can be read out of them safely.
-    if len(arg_kinds) == 0 or len(arg_kinds) != len(arg_pairs):
+    if arg_kinds is None or len(arg_kinds) != len(arg_pairs):
         return arg_pairs
     _nargs = len(node.args)
     # A spread against a callee that declares `*args` is bound by name HERE,
@@ -14591,7 +14092,14 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
     _bound_x = _bind_star_callee_spread(gen, node, fname, fname_raw, arg_pairs, expected_params, arg_kinds)
     if _bound_x is not None:
         return _bound_x
-    if not _has_star:
+    if not _has_star and binder_bound:
+        # A binder-bound `**`-only call is already bound by name; its pairs
+        # are parameters, not source operands (see `binder_bound` above).
+        # A DECLINED `**`-only call (a `double` parameter is the binder's
+        # remaining pure-`**` decline with known names) still needs the
+        # by-name fill below: it used to fall through with the dict itself
+        # as positional argument 0 (`f(**{"a": 1.5, "b": 2})` against
+        # `def f(a: float, b: int)` bound `a` to the dict pointer's bits).
         return arg_pairs
     # Pack every argument in source order into one list. A spread contributes
     # its elements, whose own kinds `mojo_args_extend_word` preserves by
@@ -14602,27 +14110,38 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
     # reads below are type-directed (`mojo_list_get_str` / `_get_double` /
     # `_get_int`), which do not need the row.
     _lst_v = gen._rt_call('MojoList *', 'mojo_list_new', [])
-    # The `**` spread (if any) is the KEYWORD source, not a positional: its
-    # pair is set aside and read by parameter name below.
-    _dstar_at = -1
+    # Every `**` spread is the KEYWORD source, not a positional: its pair is
+    # set aside and read by parameter name below. ALL of them, in source
+    # order -- the old single `_dstar_at` kept only the LAST spread aside
+    # and packed any earlier one as a positional element (its pointer bits
+    # into slot 0).
     _kwp = None
     # `_has_kwp` is the presence flag: an untyped `None` is the word 0, so
     # `_kwp is not None` is unreliable in the compiled compiler (it read true
     # for a call with no `**` spread and subscripted the absent pair, funcs/28
     # `add3(*args)` -> "object is not subscriptable").
     _has_kwp = False
+    _dstar_idx: list = []
     for _ai in range(len(arg_kinds)):
         if arg_kinds[_ai] == 'dstar':
-            _dstar_at = _ai
+            _dstar_idx.append(_ai)
             _kwp = arg_pairs[_ai]
             _has_kwp = True
     _kwnames = None
     if _has_kwp:
         _kwnames, _ = _callee_slot_layout(gen, fname_raw, len(expected_params))
-        if not _kwnames or not gimple_ctypes.TypeLattice.is_dict(_as_str(_kwp[0])):
+        if not _kwnames:
             return arg_pairs
+        if binder_bound:
+            # The pairs are the binder's per-parameter output (see
+            # `binder_bound` above): keep the historical gate that leaves
+            # them untouched unless the aligned pair is itself dict-typed.
+            if not gimple_ctypes.TypeLattice.is_dict(_as_str(_kwp[0])):
+                return arg_pairs
+        else:
+            _kwp = _decline_spread_dict_pair(gen, arg_pairs, _dstar_idx)
     for _ai in range(len(arg_kinds)):
-        if _ai == _dstar_at:
+        if arg_kinds[_ai] == 'dstar':
             continue
         _at = _as_str(arg_pairs[_ai][0])
         _av = _as_str(arg_pairs[_ai][1])
@@ -14854,7 +14373,7 @@ def _pdefs_for(gen, k1, k2) -> list:
 
 
 def _bind_vararg_spread_call(gen, node: CallExpr, fname, fname_raw, arg_pairs: list, kwarg_dict: dict,
-                             kwarg_exprs=None) -> list:
+                             kwarg_exprs=None):
     """`f(a, *xs, **kw)` for a callee that declares BOTH a real `*args` pack
     and `**kwargs`: bind the spread's elements where a positional list of them
     would go, put whatever overflows the named slots in the PACK, and the
@@ -14881,24 +14400,23 @@ def _bind_vararg_spread_call(gen, node: CallExpr, fname, fname_raw, arg_pairs: l
         expressible when the positional prefix already fills every named slot
         before it (otherwise the split point is a run-time fact).
 
-    The narrow shaped refusals are all "return []" (a success is the bound
-    pair list, never empty, with an empty keyword dict): several `*` or `**`
+    The narrow shaped refusals are all "return None": several `*` or `**`
     spreads, a spread after the `**`, positional args after the spread, an
     unknown-length spread that cannot be placed, and a callee whose two
     variadic slots were never registered.
     """
     if not (getattr(node, 'args', None) and arg_pairs):
-        return []
+        return None
     _kwslot = gen._func_kwargs_slot.get(fname)
     if _kwslot is None:
         _kwslot = gen._func_kwargs_slot.get(fname_raw, -1)
     if _kwslot < 0:
-        return []
+        return None
     _vslot = gen._func_vararg_slot.get(fname)
     if _vslot is None:
         _vslot = gen._func_vararg_slot.get(fname_raw)
     if _vslot is None:
-        return []
+        return None
     # `lower_call_args` expands a `*<literal>` into ONE PAIR PER ELEMENT, so
     # the node -> pair mapping is a span per argument node, not 1:1.
     _spans = []
@@ -14916,7 +14434,7 @@ def _bind_vararg_spread_call(gen, node: CallExpr, fname, fname_raw, arg_pairs: l
         _spans.append((_ai, _pi, _n))
         _pi += _n
     if _pi != len(arg_pairs):
-        return []
+        return None
     _star_i = -1
     _star_start = -1
     _dstar_i = -1
@@ -14927,27 +14445,27 @@ def _bind_vararg_spread_call(gen, node: CallExpr, fname, fname_raw, arg_pairs: l
         _an = _nargs[_ai]
         if isinstance(_an, gimple_ctypes.UnaryOp) and _as_str(_an.op) == '*':
             if _star_i >= 0:
-                return []
+                return None
             _star_i = _ai
             _star_start = _st0
         elif isinstance(_an, gimple_ctypes.UnaryOp) and _as_str(_an.op) == '**':
             if _dstar_i >= 0:
-                return []
+                return None
             _dstar_i = _ai
             _dstar_start = _st0
     if _star_i < 0:
-        return []
+        return None
     if _dstar_i >= 0 and _dstar_i < _star_i:
-        return []
+        return None
     for _ci in range(len(_nargs)):
         if _ci > _star_i and _ci != _dstar_i:
-            return []
+            return None
     if _dstar_i >= 0:
         _dt = _as_str(arg_pairs[_dstar_start][0])
         if not (gimple_ctypes.TypeLattice.is_dict(_dt)
                 or gimple_ctypes.TypeLattice.is_voidp(_dt)
                 or gimple_ctypes.TypeLattice.is_word(_dt)):
-            return []
+            return None
     # The callee's concrete parameter names (`*args`/`**kwargs` removed) sit
     # at C slots 0.._vslot-1 and then one slot LATER than their index, because
     # the pack owns a slot of its own.
@@ -15004,7 +14522,7 @@ def _bind_vararg_spread_call(gen, node: CallExpr, fname, fname_raw, arg_pairs: l
         # before it — otherwise which element goes to which slot is a runtime
         # fact this binder cannot split.
         if len(_pre) != _vslot:
-            return []
+            return None
         _pack_v = _star_pairs[0][1]
     else:
         _seq = _pre + list(_star_pairs)
@@ -15046,7 +14564,7 @@ def _bind_vararg_spread_call(gen, node: CallExpr, fname, fname_raw, arg_pairs: l
             gen._rt_void('mojo_dict_update', [_kd, _lit])
     if _kd is None:
         _kd = gen._rt_call('MojoDict *', 'mojo_dict_new', [])
-    return _pre + [('MojoList *', _pack_v)] + _tail + [('MojoDict *', _kd)]
+    return _pre + [('MojoList *', _pack_v)] + _tail + [('MojoDict *', _kd)], {}
 
 
 def _pack_vararg_kinds(gen, lst: str, kinds: str) -> None:
@@ -17842,18 +17360,13 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
         # pack and the mapping are each at a known slot, so the spread can be
         # bound rather than falling through to positional padding (see
         # `_bind_vararg_spread_call`).
-        # A typed list (`[]` = refused), not `None` + `is not None` + a tuple
-        # unpack of the result: the binder's refusal reached the unpack as a
-        # NULL word the compiled compiler read as "not None" (TypeError: object
-        # is not iterable on every `f(*xs)`-free call it lowered).
-        _vsb: list = []
+        _vsb = None
         if _call_has_spread:
             _vsb = _bind_vararg_spread_call(
                 gen, node, fname, fname_raw, arg_pairs, kwarg_dict,
                 {_ggc_as_str(_kn): _ke for _kn, _ke in kwargs})
-        if len(_vsb) > 0:
-            arg_pairs = _vsb
-            kwarg_dict = {}
+        if _vsb is not None:
+            arg_pairs, kwarg_dict = _vsb
             _call_has_spread = False
         else:
             arg_pairs, kwarg_dict = gen._pack_kwargs_slot_call(
@@ -17898,7 +17411,8 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     # `f(*iterable)` unpacking against a fixed-arity callee — shared with
     # _gen_stmt_ExprStmt's statement-level twin path (see that site).
     arg_pairs = gen._expand_sole_spread_into_fixed_slots(
-        node, fname, fname_raw, arg_pairs, expected_params, arg_kinds)
+        node, fname, fname_raw, arg_pairs, expected_params, arg_kinds,
+        binder_bound=(_spread_bound is not None))
 
     if (_spread_bound is None and len(expected_params) > 0
             and len(arg_pairs) < len(expected_params)):
@@ -17918,7 +17432,7 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
         # empty, and every keyword argument used to be dropped — the call was
         # emitted as the bare `unsafe_memcpy ()` of a variadic extern, a
         # silent miscompile and one of the undefined symbols that stopped
-        # `sort(p)` linking (the prelude-`sort` link failure).
+        # `sort(p)` linking (CODEGEN_prelude_sort_is_not_resolved, part 5).
         # Pass the values in the order WRITTEN: a call written out of the
         # callee's declaration order then fails at gcc (visible), which is
         # strictly better than silently passing nothing.
