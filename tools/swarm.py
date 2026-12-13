@@ -909,7 +909,7 @@ def _sync_hard_index(body, moves):
     """`body` (bugs/hard/README.md) updated for `moves` [(base, old, new)]: a doc moving INTO bugs/hard/ gains its
     index row, a doc moving OUT loses it. This is the one keeper of the invariant the move itself breaks: a reclass
     commits only the doc's move (and its path citations), so a doc landing in bugs/hard/ arrived unindexed and
-    `doc-refs-stale-verdicts` went red on master (f26e815e52 moved LAND-codegen-bignum-coercion-site-gaps.md into
+    `doc-refs-stale-verdicts` went red on master (f26e815e52 moved a LAND doc into
     bugs/hard/ with no row; the same class of breakage, hand-fixed four times before). Rows are the table's own
     first-cell spelling, `| `<base>.md` | see doc | workers |`, appended at the end as the hand fixes did."""
     lines = body.splitlines()
