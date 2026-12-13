@@ -2653,16 +2653,30 @@ def _cpp_method_call_returns_closure(gen, call) -> bool:
         _member = '__call__'
         _obj = _func
         _instance_spelling = True
+    elif isinstance(_func, gimple_ctypes.CallExpr):
+        # Chained instance call `Deco()(work)`: the outer call's callee
+        # is a constructor call producing the instance inline. Same
+        # `__call__` resolution, receiver struct = the constructor's.
+        _member = '__call__'
+        _obj = _func
+        _instance_spelling = True
     else:
-        return False
-    if not isinstance(_obj, gimple_ctypes.IdentExpr):
         return False
     _struct = None
-    if not _instance_spelling and _obj.name in getattr(gen, 'struct_field_types', ()):
+    if isinstance(_obj, gimple_ctypes.CallExpr):
+        _ctor = getattr(_obj, 'func', None)
+        if isinstance(_ctor, gimple_ctypes.IdentExpr) \
+                and _ctor.name in getattr(gen, 'struct_field_types', ()):
+            _struct = _ctor.name
+        else:
+            return False
+    elif not isinstance(_obj, gimple_ctypes.IdentExpr):
+        return False
+    if _struct is None and not _instance_spelling and _obj.name in getattr(gen, 'struct_field_types', ()):
         _struct = _obj.name
-    elif _obj.name == 'self' and getattr(gen, '_cpp_gen_self_struct', None):
+    elif isinstance(_obj, gimple_ctypes.IdentExpr) and _obj.name == 'self' and getattr(gen, '_cpp_gen_self_struct', None):
         _struct = gen._cpp_gen_self_struct
-    else:
+    elif isinstance(_obj, gimple_ctypes.IdentExpr):
         _ct = (getattr(gen, '_cpp_declared', None) or {}).get(_obj.name)
         if _ct and gimple_ctypes.TypeLattice.ends_in_star(_ct) and gimple_ctypes._base_ctype(_ct) in getattr(gen, 'struct_field_types', ()):
             _struct = gimple_ctypes._base_ctype(_ct)
@@ -8069,6 +8083,38 @@ def _cpx_call_callexpr(gen, e) -> Ex:
     """The CallExpr-callee arm of _cpx_call_expr (extracted, unchanged body).
 
     One arm of `_cpx_call_expr`, which tests the condition and calls this."""
+    # Chained instance call `Deco()(work)`: the inner call is a struct
+    # CONSTRUCTOR and the outer call applies the instance's `__call__`
+    # -- the same dispatch `_cpx_call_ident`'s struct-ptr-local arm
+    # performs for the named spelling `d(work)`, with the constructor
+    # expression (an IIFE) as the receiver, evaluated exactly once as
+    # the method call's first argument. Without this arm the generic
+    # fallback below emitted `(ctor_result)(args)` -- a struct pointer
+    # called as a function (hard g++ error, measured).
+    if (isinstance(e.func, gimple_ctypes.CallExpr)
+            and isinstance(e.func.func, gimple_ctypes.IdentExpr)
+            and e.func.func.name in getattr(gen, 'struct_field_types', ())
+            and '__call__' in gen._struct_method_names.get(e.func.func.name, ())
+            and '__call__' not in gen._struct_generator_method_names.get(
+                e.func.func.name, ())):
+        _cps = e.func.func.name
+        _call_args = [gen._cpp_expr(a) for a in e.args]
+        _call_sym = gen._struct_method_csym(_cps, '__call__', '')
+        gen._cpp_struct_method_refs.add((_cps, '__call__'))
+        _cpp_note_dynamic_word_args(gen, _cps, '__call__', e.args)
+        _bare_call = f"{_cps}_{gimple_ctypes._safe_name('__call__')}"
+        _packed_call = _cpp_variadic_method_call_args(
+            gen, e, _call_sym, _bare_call, f"{_cps}___call__",
+            _call_args)
+        if _packed_call is not None:
+            _call_args = _packed_call
+        else:
+            _call_args = _cpp_pad_struct_method_call_args(
+                gen, _call_sym, _bare_call, _call_args)
+        _recv = gen._cpp_expr(e.func)
+        if f"{_cps}___call__" in gen._static_methods:
+            return _cpp_call_ex(_call_sym, list(_call_args))
+        return _cpp_call_ex(_call_sym, [_recv] + list(_call_args))
     # A call through a closure factory's RESULT — `make(k)(x)`, where
     # `make` is a nested factory `_cpp_compile_nested_sync_helpers`
     # compiled. Its result is the closure boxed as an int64

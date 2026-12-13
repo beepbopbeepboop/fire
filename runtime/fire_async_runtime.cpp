@@ -564,20 +564,13 @@ int64_t __mojo_async_run_dyn_value(int64_t cvar, int64_t fnword,
             (char *)"object is not awaitable: callable value did not produce a coroutine handle");
         return 0;
     }
-    /* Stack-switch handle? The branch itself (registry + kind check +
-     * resume loop) lives in fire_coro_gen.c beside the registry it
-     * consults -- see `__mojo_async_run_ss_value` there for why the
-     * membership proof cannot be a registry lookup from THIS TU (the
-     * exe/dylib duplicate-runtime link binds the two copies
-     * separately). Returns 1 when driven (`*out` set), 0 when `h` is
-     * not a stack-switch handle (fall through to the dyn-ops branch),
-     * and never returns on the kind-refusal raises. */
-    int64_t ss_out = 0;
-    if (p_mojo_ss_value && p_mojo_ss_value(cvar, h, &ss_out))
-        return ss_out;
     void *hv = (void *)(intptr_t)h;
     const mojo_dyn_async_ops_t *ops_ptr = mojo_dyn_async_lookup(hv);
-    if (ops_ptr) {
+    /* Stack-switch records exist in this registry too (round-4
+     * trampoline registration, for C++-side awaits): they are NOT
+     * C++ coroutines and must never be scheduled here -- the SS
+     * branch below drives them. */
+    if (ops_ptr && !ops_ptr->is_stackswitch) {
         mojo_dyn_async_ops_t ops = *ops_ptr;
         char k = ops.value_kind ? ops.value_kind : 'i';
         if (k != 'i' && k != 'v') {
@@ -619,6 +612,15 @@ int64_t __mojo_async_run_dyn_value(int64_t cvar, int64_t fnword,
         ops.destroy(hv);
         return v;
     }
+    /* Stack-switch handle? LAST, after the dyn-ops registry above:
+     * that registry is exact (pointer-keyed, this TU), while the
+     * SS membership proof includes a shape fallback (see
+     * `__mojo_async_run_ss_value` in fire_coro_gen.c) that a C++
+     * coroutine frame can satisfy by bytes -- measured SIGBUS
+     * when it ran first on a C++ handle. */
+    int64_t ss_out = 0;
+    if (p_mojo_ss_value && p_mojo_ss_value(cvar, h, &ss_out))
+        return ss_out;
     p_mojo_raise_type_error(
         (char *)"object is not awaitable: callable value did not produce a coroutine handle");
     return 0;

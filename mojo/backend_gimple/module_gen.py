@@ -7482,6 +7482,7 @@ def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
                 or self._supported_async_closures or self._nested_async_api):
             cpp_parts.append('#include <fire_async_runtime.h>')
             cpp_parts.append('#include <unistd.h>')
+            cpp_parts.append('#include <dlfcn.h>')
             cpp_parts.append('')
             cpp_parts.append('struct _mojoasync_SleepAwaiter {')
             cpp_parts.append('    uint64_t delay_ns;')
@@ -7536,12 +7537,32 @@ def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
             cpp_parts.append('        const mojo_dyn_async_ops_t *ops = mojo_dyn_async_lookup(handle);')
             cpp_parts.append('        return !ops || ops->is_done(handle);')
             cpp_parts.append('    }')
-            cpp_parts.append('    void await_suspend(std::coroutine_handle<> caller_h) const {')
+            cpp_parts.append('    std::coroutine_handle<> await_suspend(std::coroutine_handle<> caller_h) const {')
             cpp_parts.append('        const mojo_dyn_async_ops_t *ops_ptr = mojo_dyn_async_lookup(handle);')
-            cpp_parts.append('        if (!ops_ptr) { mojo_async_schedule_ready(caller_h.address()); return; }')
+            cpp_parts.append('        if (!ops_ptr) { mojo_async_schedule_ready(caller_h.address()); return std::noop_coroutine(); }')
+            # Stack-switch handle: NEVER schedule it on this queue
+            # (resuming a MojoGenerator * as a coroutine_handle is
+            # corruption). Drive it to completion synchronously on
+            # the SS scheduler instead; its exceptions stay staged
+            # for the take_exc below, contained by the SS-side pad.
+            # Then return caller_h: tail-resume the caller NOW (it is
+            # already complete) -- a void return would suspend it
+            # forever, since nothing will ever ring its continuation.
+            # The SS driver is resolved with dlsym, not linked: this
+            # TU is also linked without fire_coro_gen.c (cpp-only
+            # test harnesses link this runtime alone), and a hard
+            # reference fails those links for a branch they cannot
+            # take (they compile no stack-switch units). Absent ->
+            # the not-complete refusal in await_resume below.
+            cpp_parts.append('        if (ops_ptr->is_stackswitch) {')
+            cpp_parts.append('            static int64_t (*p_ss_gen)(int64_t) = (int64_t (*)(int64_t))dlsym(RTLD_DEFAULT, "__mojo_async_run_ss_gen");')
+            cpp_parts.append('            if (p_ss_gen) p_ss_gen((int64_t)(intptr_t)handle);')
+            cpp_parts.append('            return caller_h;')
+            cpp_parts.append('        }')
             cpp_parts.append('        mojo_dyn_async_ops_t ops = *ops_ptr;')
             cpp_parts.append('        ops.set_continuation(handle, caller_h.address());')
             cpp_parts.append('        mojo_async_schedule_ready(handle);')
+            cpp_parts.append('        return std::noop_coroutine();')
             cpp_parts.append('    }')
             cpp_parts.append('    int64_t await_resume() const {')
             cpp_parts.append('        const mojo_dyn_async_ops_t *ops_ptr = handle ? mojo_dyn_async_lookup(handle) : nullptr;')
@@ -7558,6 +7579,27 @@ def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
             cpp_parts.append('            mojo_dyn_async_unregister(handle);')
             cpp_parts.append('            ops.destroy(handle);')
             cpp_parts.append('            throw _MojoCppExc{ _tid, _msg, _obj };')
+            cpp_parts.append('        }')
+            # A stack-switch handle the synchronous drive left parked
+            # (waiting on something only this scheduler could resolve)
+            # must not read a value word that does not exist yet.
+            cpp_parts.append('        if (ops.is_stackswitch && !ops.is_done(handle)) {')
+            cpp_parts.append('            mojo_dyn_async_unregister(handle);')
+            cpp_parts.append('            ops.destroy(handle);')
+            cpp_parts.append('            throw _MojoCppExc{ (int64_t)%d, (char *)'
+                             '"awaited stack-switch coroutine did not complete (cross-backend scheduling not modelled)", nullptr };'
+                             % int(self._exc_type_id('TypeError')))
+            cpp_parts.append('        }')
+            # Result kinds this word cannot carry faithfully (the same
+            # discipline as the SS-side helper): refuse by name
+            # instead of reinterpreting float/pointer bits as an int
+            # (measured: a double result printed its bit pattern).
+            cpp_parts.append("        if (ops.value_kind && ops.value_kind != 'i' && ops.value_kind != 'v') {")
+            cpp_parts.append('            mojo_dyn_async_unregister(handle);')
+            cpp_parts.append('            ops.destroy(handle);')
+            cpp_parts.append('            throw _MojoCppExc{ (int64_t)%d, (char *)'
+                             '"awaiting a callable value whose result is not a plain int is not supported on this backend", nullptr };'
+                             % int(self._exc_type_id('TypeError')))
             cpp_parts.append('        }')
             cpp_parts.append('        int64_t _v = ops.value_word(handle);')
             cpp_parts.append('        mojo_dyn_async_unregister(handle);')

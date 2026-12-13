@@ -40,6 +40,13 @@ Cases:
     `fire.py build` (the link step is what the capture fix restores;
     generation alone passed with an undeclared `Deco *` in the TU).
 
+Continuation round 4 (2026-12-13) cases, same file: the C++->SS leg
+landed (A3 dyn-ops registration at the trampolines + DynAwaiter
+stack-switch mode), so the method-nested closure composes on BOTH
+backends (value + exception propagation), and the cpp side's
+pre-existing silent wrong print for non-int await-through-value
+results is now a loud TypeError by name, matching the SS leg.
+
 Continuation round 3 (2026-12-13) cases, same file: await-through-value
 composition where provable (sync-factory nested closures driven by
 `__mojo_async_run_dyn_value` on both backends; exceptions propagate;
@@ -241,17 +248,13 @@ class ACM:
 
 
 def test_returned_nested_closure_refused_loudly_stackswitch():
-    # (1) A nested closure returned from a factory and awaited through
-    # the returned value: the stack-switch drive loop used to emit
-    # `__mgco_inner_start` (a symbol no backend defines), stubbing the
-    # call to 0 and printing 0 where CPython prints 42. Composition
-    # (round 3) now drives it where provable -- see
-    # `test_returned_closure_composition_stackswitch` -- and keeps
-    # every unprovable shape loud: the method-nested closure under
-    # cpp still refuses by name at generation (its awaiter cannot
-    # compose), and under stack-switch it runs into the runtime
-    # composition helper, whose C++->stack-switch leg refuses the
-    # inner A3 await with a TypeError (rc!=0, no wrong output).
+    # (1) The method-nested closure (contextlib's `inner` shape) now
+    # COMPOSES on both backends (round 4): the SS leg drives the C++
+    # closure handle through the drain helper, and the C++ body's
+    # await of the stack-switch `work` drives it through the
+    # DynAwaiter's stack-switch mode (dyn-ops registered by the A3
+    # trampolines). Pinned build+RUN == CPython on both backends,
+    # exception propagation included.
     src = '''
 import asyncio
 class Deco:
@@ -268,12 +271,35 @@ async def main_async():
 def main():
     asyncio.run(main_async())
 '''
-    _expect_refused('returned nested closure (method): cpp refuses by name',
-                    src, 'cpp', 'main_async')
-    brc, rrc, out, err = _fire_build_run(src, 'stackswitch')
-    check('returned nested closure (method): stack-switch fails loudly (no wrong output)',
-          brc == 0 and rrc != 0 and out == '' and 'TypeError' in err,
-          f'build_rc={brc} run_rc={rrc} stdout={out!r} err={err!r}')
+    for mode in ('stackswitch', 'cpp'):
+        brc, rrc, out, err = _fire_build_run(src, mode)
+        check(f'returned nested closure (method): composes under {mode}',
+              brc == 0 and rrc == 0 and out == '42\n',
+              f'build_rc={brc} run_rc={rrc} stdout={out!r} err={err!r}')
+    src_exc = '''
+import asyncio
+class Deco:
+    def __call__(self, func):
+        async def inner(x):
+            return await func(x)
+        return inner
+async def work(x):
+    raise ValueError("boom")
+async def main_async():
+    inner = Deco()(work)
+    try:
+        r = await inner(41)
+        print("no-raise", r)
+    except ValueError:
+        print("caught")
+def main():
+    asyncio.run(main_async())
+'''
+    for mode in ('stackswitch', 'cpp'):
+        brc, rrc, out, err = _fire_build_run(src_exc, mode)
+        check(f'returned nested closure exception propagates under {mode}',
+              brc == 0 and rrc == 0 and out == 'caught\n',
+              f'build_rc={brc} run_rc={rrc} stdout={out!r} err={err!r}')
 
 
 def test_returned_closure_composition_stackswitch():
@@ -342,6 +368,13 @@ def main():
 '''
     brc, rrc, out, err = _fire_build_run(src_dbl, 'stackswitch')
     check('returned closure double result refused loudly under stack-switch',
+          brc == 0 and rrc != 0 and out == '' and 'TypeError' in err,
+          f'build_rc={brc} run_rc={rrc} stdout={out!r} err={err!r}')
+    # The cpp side measured the same silent wrong answer (float bits
+    # printed as an integer) before round 4; its DynAwaiter now
+    # refuses non-int kinds by name too.
+    brc, rrc, out, err = _fire_build_run(src_dbl, 'cpp')
+    check('returned closure double result refused loudly under cpp',
           brc == 0 and rrc != 0 and out == '' and 'TypeError' in err,
           f'build_rc={brc} run_rc={rrc} stdout={out!r} err={err!r}')
 

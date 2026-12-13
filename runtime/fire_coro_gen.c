@@ -19,7 +19,9 @@
    at __mgco_g_{start,resume,value,destroy} exactly as today.
 */
 #include "fire_coro.h"
+#include "fire_async_runtime.h"
 
+#include <dlfcn.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -198,6 +200,11 @@ __mojo_gen_set_kind(int64_t h, int64_t kind)
 }
 
 extern void mojo_raise_type_error(char *);
+extern void __mojo_async_run_gen(int64_t);
+extern int64_t mojo_exc_type_get(void);
+extern char *mojo_exc_msg_get(void);
+extern void *mojo_exc_obj_get(void);
+extern int mojo_exc_pending_get(void);
 extern int64_t __mojo_gen_resume(int64_t, int64_t);
 extern int64_t __mojo_gen_value(int64_t);
 extern int64_t __mojo_gen_retval(int64_t);
@@ -256,6 +263,125 @@ __mojo_async_run_ss_value(int64_t cvar, int64_t h, int64_t *out)
     *out = __mojo_gen_retval(h);
     __mojo_gen_destroy(h);
     return 1;
+}
+
+/* --- Dyn-ops registration for C++-side awaits of stack-switch handles ---
+ * A C++ coroutine awaiting a value that constructs a stack-switch
+ * coroutine drives it through the generic DynAwaiter, which needs a
+ * `mojo_dyn_async_ops_t` record for the handle. The record's
+ * operations are kind-independent (one record per result kind, for
+ * the kind tag), so they live here beside the registry they read.
+ * Registration itself goes through `mojo_dyn_async_register` in
+ * fire_async_runtime.cpp, resolved with dlsym: that TU is absent
+ * from pure stack-switch links, and a hard reference broke them
+ * (weak-import attributes do not survive this toolchain -- measured).
+ * The registry copy that matters is the one in the binary doing the
+ * awaiting: a handle minted by a trampoline in this binary registers
+ * here, and the DynAwaiter in the same binary looks it up there. */
+typedef mojo_dyn_bool_t (*mojo_dyn_bool_fn)(void *);
+static mojo_dyn_bool_t
+__mojo_gen_dyn_is_done(void *h)
+{
+    return ((MojoGen *)(uintptr_t)h)->done ? 1 : 0;
+}
+
+static int64_t
+__mojo_gen_dyn_value(void *h)
+{
+    return __mojo_gen_retval((int64_t)(intptr_t)h);
+}
+
+static void
+__mojo_gen_dyn_destroy(void *h)
+{
+    __mojo_gen_destroy((int64_t)(intptr_t)h);
+}
+
+static void
+__mojo_gen_dyn_setcont(void *h, void *cont)
+{
+    (void)h;
+    (void)cont;
+}
+
+static mojo_dyn_bool_t
+__mojo_gen_dyn_take_exc(void *h, int64_t *tid, char **msg, void **obj)
+{
+    (void)h;
+    /* Staged means: pending flag OR a nonzero type tag. A raise that
+     * longjmp'd into `__mojo_async_run_ss_gen`'s pad stages type/msg
+     * (and obj) without necessarily setting the pending flag the
+     * generated try machinery maintains -- measured: pending read 0
+     * with a ValueError staged, and the awaiter then reported
+     * "did not complete" instead of converting the exception. */
+    if (!mojo_exc_pending_get() && !mojo_exc_type_get()) return 0;
+    *tid = mojo_exc_type_get();
+    *msg = mojo_exc_msg_get();
+    *obj = mojo_exc_obj_get();
+    mojo_exc_type_set(0);
+    mojo_exc_msg_set(0);
+    mojo_exc_obj_set(0);
+    mojo_exc_pending_set(0);
+    return 1;
+}
+
+#define MOJO_GEN_DYN_OPS(K) \
+    { __mojo_gen_dyn_is_done, __mojo_gen_dyn_value, \
+      __mojo_gen_dyn_destroy, __mojo_gen_dyn_setcont, \
+      __mojo_gen_dyn_take_exc, (K), 1 }
+static const mojo_dyn_async_ops_t __mojo_gen_dyn_ops_i = MOJO_GEN_DYN_OPS('i');
+static const mojo_dyn_async_ops_t __mojo_gen_dyn_ops_b = MOJO_GEN_DYN_OPS('b');
+static const mojo_dyn_async_ops_t __mojo_gen_dyn_ops_p = MOJO_GEN_DYN_OPS('p');
+static const mojo_dyn_async_ops_t __mojo_gen_dyn_ops_d = MOJO_GEN_DYN_OPS('d');
+static const mojo_dyn_async_ops_t __mojo_gen_dyn_ops_w = MOJO_GEN_DYN_OPS('w');
+static const mojo_dyn_async_ops_t __mojo_gen_dyn_ops_v = MOJO_GEN_DYN_OPS('v');
+#undef MOJO_GEN_DYN_OPS
+
+void
+__mojo_gen_dyn_register(int64_t h, int64_t kind)
+{
+    if (h <= 0 || kind == 'g') return;
+    static void (*reg_fn)(void *, const mojo_dyn_async_ops_t *) = 0;
+    static int reg_tried = 0;
+    if (!reg_tried) {
+        reg_tried = 1;
+        reg_fn = (void (*)(void *, const mojo_dyn_async_ops_t *))
+            dlsym(RTLD_DEFAULT, "mojo_dyn_async_register");
+    }
+    if (!reg_fn) return;
+    const mojo_dyn_async_ops_t *rec = &__mojo_gen_dyn_ops_i;
+    if (kind == 'b') rec = &__mojo_gen_dyn_ops_b;
+    else if (kind == 'p') rec = &__mojo_gen_dyn_ops_p;
+    else if (kind == 'd') rec = &__mojo_gen_dyn_ops_d;
+    else if (kind == 'w') rec = &__mojo_gen_dyn_ops_w;
+    else if (kind == 'v') rec = &__mojo_gen_dyn_ops_v;
+    reg_fn((void *)(uintptr_t)h, rec);
+}
+
+/* Drive one stack-switch handle to completion for a C++ awaiter:
+ * the pad containment pattern of `__mojo_gen_close` above, around
+ * `__mojo_async_run_gen` (the SS scheduler drives timers/waits
+ * internally). An uncaught exception in the body longjmps to THIS
+ * pad -- never across the C++ frame that called us -- and stays
+ * staged in the global exception state for the caller's take_exc.
+ * Returns 1 when the handle completed (exc staged or value ready),
+ * 0 when it parked on something the synchronous SS loop drained
+ * without finishing (the awaiter then refuses loudly). */
+int64_t
+__mojo_async_run_ss_gen(int64_t h)
+{
+    int saved_top = _mojo_exc_top;
+    if (saved_top + 1 >= MOJO_EXC_STACK_MAX) return 0;
+    _mojo_exc_top = saved_top + 1;
+    mojo_cleanup_pad_checkpoint(_mojo_exc_top, 0);
+    volatile int done = 0;
+    if (setjmp(_mojo_exc_stack[_mojo_exc_top]) == 0) {
+        __mojo_async_run_gen(h);
+        done = ((MojoGen *)(uintptr_t)h)->done ? 1 : 0;
+    } else {
+    }
+    _mojo_exc_top = saved_top;
+    return done;
 }
 
 static int64_t

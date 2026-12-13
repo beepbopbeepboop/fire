@@ -10856,6 +10856,7 @@ _C_TRAMPOLINE_TMPL = """
 /* --- stack-switch coroutine trampolines for generator {name!r} --- */
 extern int64_t {new_fn} ({new_params});
 extern void    __mojo_gen_set_kind (int64_t, int64_t);
+extern void    __mojo_gen_dyn_register (int64_t, int64_t);
 extern int64_t __mojo_gen_resume (int64_t, int64_t);
 extern int64_t __mojo_gen_value (int64_t);
 extern void    __mojo_gen_destroy (int64_t);
@@ -10866,6 +10867,7 @@ extern void    {body_name} (int64_t{body_extra});
 MojoGenerator *{base}_start ({start_params}) {{
   int64_t __g = {new_fn} ((int64_t)(&{body_name}){arg_fwd});
   __mojo_gen_set_kind (__g, '{kind_char}');
+  __mojo_gen_dyn_register (__g, '{kind_char}');
   return (MojoGenerator *)__g;
 }}
 _Bool {base}_resume (MojoGenerator *__g) {{

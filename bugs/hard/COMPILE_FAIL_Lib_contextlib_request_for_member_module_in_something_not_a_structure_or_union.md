@@ -1,3 +1,91 @@
+## 2026-12-13 (continuation round 4) — C++→SS leg LANDED; cpp wrong-kind print fixed to loud refusal
+
+The remainder scoped in round 3 is closed for every measured shape.
+The method-nested closure (`inner` awaiting stack-switch `work`)
+now runs **CPython-correct on BOTH backends** (42; exception
+propagates as `caught`; sleep inside the callee completes), and the
+cpp side's silent wrong print for non-int await-through-value
+results is a loud TypeError by name on both backends.
+
+### (1) C++→SS leg
+
+* **Registration**: every stack-switch `_start` trampoline now also
+  calls `__mojo_gen_dyn_register(h, kind)` (fire_coro_gen.c), which
+  builds a per-kind `mojo_dyn_async_ops_t` record (new trailing
+  `is_stackswitch` flag) and registers it in the dyn registry via a
+  `dlsym`-resolved `mojo_dyn_async_register` (weak-import measured
+  ignored by this toolchain; the registry stays in
+  fire_async_runtime.cpp). Async generators are not registered
+  (kind 'g' skipped inside).
+* **Driving**: the generated `_mojoasync_DynAwaiter` gained a
+  stack-switch mode — `await_suspend` drives the handle
+  synchronously via `__mojo_async_run_ss_gen` (SS scheduler under a
+  local exc landing pad, the `__mojo_gen_close` containment
+  pattern, so a body exception can never longjmp across the C++
+  frame) and tail-resumes the caller (`return caller_h`; a void
+  return would suspend it forever, since nothing rings its
+  continuation). The SS driver is `dlsym`-resolved in the awaiter
+  so cpp-only links without `fire_coro_gen.c` still link
+  (measured regression there first, fixed). `await_resume` refuses
+  a still-parked SS handle by name instead of reading a value word
+  that does not exist (the cross-backend scheduling deadlock case:
+  SS callee waiting on something only a C++ task can resolve).
+* **Provenance admission** (cpp side): chained instance calls
+  `Deco()(work)` now dispatch to `__call__` in C++ bodies
+  (`_cpx_call_callexpr`), and `_cpp_method_call_returns_closure`
+  resolves the constructor-chained spelling, so the factory result
+  is an admitted callable word there too (was: `(ctor_result)(args)`
+  hard g++ error / generation refusal).
+
+### (2) Cpp wrong-kind silent print — fixed to loud refusal
+
+The DynAwaiter now refuses non-int/non-void result kinds by name
+(same discipline and message as the SS helper) before reading the
+value word: double and bool await-through-value results that
+printed bit patterns (`4631037423076245504`, `1`) now raise
+`TypeError: awaiting a callable value whose result is not a plain
+int is not supported on this backend` on BOTH backends. Typed
+awaiters (known callees) are unaffected.
+
+### Measured (build+RUN vs CPython)
+
+| shape | stack-switch | cpp |
+|---|---|---|
+| returned method closure awaiting A3 work | **42 == CPython** | **42 == CPython** (was generation refusal) |
+| same, work raises ValueError | `caught` == CPython | `caught` == CPython |
+| same, work sleeps first | **42 == CPython** | **42 == CPython** |
+| sync-fn closure int (round 3) | 42 | 42 |
+| double / bool result closures | loud TypeError rc1, no output | loud TypeError rc1 (was silent wrong print) |
+
+### Remaining (named, not silent)
+
+* SS callee parked on a C++-only event/future/task: the synchronous
+  SS drive returns incomplete and the await refuses loudly
+  ("did not complete (cross-backend scheduling not modelled)").
+  True interleaving needs the SS scheduler + C++ scheduler to share
+  a ready queue -- the actual remaining design item.
+* Param-callee shape (`await cb(x)` on a parameter) under the
+  default mixed backend: pre-existing loud gcc build failure
+  (cpp-only mode runs it correctly) -- a direct-await construction
+  gap for C++ units from SS bodies, separate locus.
+* Capturing/variadic stack-switch nested defs returned as values:
+  word 0 at materialization -> helper's loud null refusal.
+* Round 1's 3 full-file TU errors (different locus, untouched).
+
+### Verification
+
+    test_regress_codegen_contextlib_inner_default_backend.py -> 16/16 PASS
+    sibling part-tests (8 files incl. variadic closure, instance
+      dunder, return-runs-aexit) -> all PASS
+    test_async_runtime_scaffold.py -> 11/11 PASS
+    test_coro_nested_async_capture.py -> 24/24 PASS
+    test_gimple.py -> 486/10 identical failure set to baseline
+    test_gimple_generator_runner.py -> 567/1 (standing star_args only)
+    test_runtime_header_scan.py -> 77/25 identical on baseline (pre-existing)
+    proxies coro.py / module_gen.py -> OK (new symbols present)
+    compile_stdlib.py -> 610 passed FAILED 0 (0 unexpected) == baseline
+    build_stdlib_dylib.py -> skips 0 == baseline
+
 ## 2026-12-13 (continuation round 3) — composition landed where provable; mixed-subtree leg remains loud
 
 Attempted the composition design recorded below. Result: the

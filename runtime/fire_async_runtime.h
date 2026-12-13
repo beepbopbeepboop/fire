@@ -199,6 +199,12 @@ typedef struct mojo_dyn_async_ops {
      * int64_t word cannot carry faithfully, loudly, instead of
      * reinterpreting bits. */
     char value_kind;
+    /* 1 when the handle is a STACK-SWITCH coroutine (registered by
+     * fire_coro_gen.c's trampolines): the generic DynAwaiter must not
+     * schedule it on the C++ ready queue (resuming a MojoGenerator *
+     * as a coroutine_handle is corruption) -- it drives it
+     * synchronously via `__mojo_async_run_ss_gen` instead. */
+    char is_stackswitch;
 } mojo_dyn_async_ops_t;
 
 void mojo_dyn_async_register(void *handle, const mojo_dyn_async_ops_t *ops);
@@ -222,6 +228,15 @@ void mojo_dyn_async_unregister(void *handle);
  * anonymous-struct typedefs admit no compatible forward declaration. */
 int64_t __mojo_async_run_dyn_value(int64_t cvar, int64_t fnword,
                                    void *args, void *kw);
+
+/* Drive one stack-switch handle to completion from C++-coroutine
+ * code (the DynAwaiter's stack-switch mode): the SS scheduler runs
+ * it (timers included) under a local exception landing pad, so an
+ * uncaught exception in the body is STAGED in the global exception
+ * state for the caller's take_exc instead of longjmp-ing across the
+ * C++ frame. Returns 1 when the handle completed, 0 when it parked
+ * on something this synchronous drive cannot resolve. */
+int64_t __mojo_async_run_ss_gen(int64_t handle);
 
 /* --- AsyncRT_DeviceContext_enqueueHostFunction(Range) ---
  *

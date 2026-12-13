@@ -3806,7 +3806,7 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
         f"}}",
         f"static const mojo_dyn_async_ops_t {base}_dyn_ops = {{",
         f"    &{base}_dyn_is_done, &{base}_dyn_value_word, &{base}_dyn_destroy,",
-        f"    &{base}_dyn_set_continuation, &{base}_dyn_take_exc, '{_dyn_kind}' }};",
+        f"    &{base}_dyn_set_continuation, &{base}_dyn_take_exc, '{_dyn_kind}', 0 }};",
         f'extern "C" MojoAsync *{base}_start ({cpp_sig}) {{',
         f"    {task} __task = {impl} ({call_args});",
         f"    MojoAsync *__h = reinterpret_cast<MojoAsync *>(__task.h.address());",
