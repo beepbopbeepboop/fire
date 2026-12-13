@@ -80,3 +80,4 @@ deleted in the same commit, as for any bug.
 | `FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3-part2.md` | see doc | workers |
 | `FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part2.md` | see doc | workers |
 | `GIR_selfhost_worklist-part2-part2.md` | see doc | workers |
+| `FORMAL_seq2_nested_walk_guard_native_decide_free_variables.md` | see doc | workers |

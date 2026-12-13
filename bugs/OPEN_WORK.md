@@ -57,7 +57,7 @@ are — so the old "not here" paragraph is gone with the table it belonged to.
 | `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md` | **unclaimed** | FORMAL_eval_eq_mojo_bridge_red_on_head-part2: Compositional universal walk over the block sequence in `_gen_universal_e2e_cfg` |
 | `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1.md` | **unclaimed** | nested-walk frame carries are inline frame-step simps; name them per block (part 1 of 3) |
 | `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3.md` | **unclaimed** | the nested-merge arm frame carries are named, and the unused `_mem_frame` lemmas are cited or removed (part 3 of 3 of the frame-carry split) |
-| `bugs/mid/FORMAL_seq2_nested_walk_guard_native_decide_free_variables.md` | **unclaimed** | seq2 nested walk's `cont_2` dead-guard arm fails Lean (`native_decide` on a goal with free variables) |
+| `bugs/hard/FORMAL_seq2_nested_walk_guard_native_decide_free_variables.md` | **unclaimed** | seq2 nested walk's `cont_2` dead-guard arm fails Lean (`native_decide` on a goal with free variables) |
 
 ### `formal/bridge_proof` — 2 documents, 0 claimed
 
