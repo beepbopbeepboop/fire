@@ -817,8 +817,8 @@ def _d2_ctor_args(work, base, node):
 # `emit_resolve._materialize_generic_struct_mentions` (the `.o` route's
 # annotation hook) must decline the same bases, or the two materialization
 # routes disagree about what a mention means. The second reader was added when
-# the 2-argument `Pointer[T, origin]` bracket started binding (the
-# prelude-`sort` work): `std/memory/pointer.mojo`'s own
+# the 2-argument `Pointer[T, origin]` bracket started binding (part 2 of
+# CODEGEN_prelude_sort_is_not_resolved): `std/memory/pointer.mojo`'s own
 # `Pointer[Bool, MutOrigin]` annotation then materialized a REAL struct
 # (`_mlir_value` a struct field) in an instance TU where every other site reads
 # the erased word, and the instance died on `int64_t _Bool * _t3 = _t4;`

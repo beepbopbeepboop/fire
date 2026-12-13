@@ -1102,17 +1102,9 @@ def _static_env(fn: N.FunctionDef, struct_def=None) -> dict:
                 k = _ann_kind(getattr(f, 'type_ann', None))
                 if k is not None:
                     env[f'self.{f.name}'] = k
-        # An explicit loop + flag, not `next(<genexp>, None)`: the compiled
-        # compiler raised `'init'` while compiling this module (mojoc88), and
-        # a word-0 None never satisfies `is not None` anyway.
-        init = None
-        _have_init: bool = False
-        for _m in getattr(struct_def, 'methods', []):
-            if isinstance(_m, N.FunctionDef) and _m.name == '__init__':
-                init = _m
-                _have_init = True
-                break
-        if _have_init:
+        init = next((m for m in getattr(struct_def, 'methods', [])
+                     if isinstance(m, N.FunctionDef) and m.name == '__init__'), None)
+        if init is not None:
             # Plain unpack loop, NOT `{p: a for p, a in init.params}` —
             # same comprehension-target-unpack trap as elsewhere in this
             # file.
@@ -2303,16 +2295,7 @@ def _specialize_mixed_generator_callers(stmts: list) -> list:
                 nf.name = clone_name
                 c.func = nf
                 _walk_ast_invalidate(c)
-            # An explicit loop, not `next(<genexp>)`: the compiled compiler
-            # raised `'pos'` here (the desugared generator's result slot) while
-            # compiling mojo.middle.coro itself (mojoc87).
-            pos: int = -1
-            for _ti in range(len(trial)):
-                if trial[_ti] is fd:
-                    pos = _ti
-                    break
-            if pos < 0:
-                raise StopIteration
+            pos = next(i for i, s in enumerate(trial) if s is fd)
             trial.insert(pos + 1, clone)
             _walk_ast_invalidate(trial)
             added.append(clone)
@@ -7019,16 +7002,8 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         gname = callee if callee is not None else (
             fn.name if isinstance(fn, N.IdentExpr) else
             (fn.member if isinstance(fn, N.MemberExpr) else None))
-        # `_have_*` flags, not `x is None` on a local initialised `= None`: an
-        # untyped None is the word 0 in the self-hosted compiler, which
-        # `is None` (compared against the shared None box) never matches, so
-        # the 'callee is not a registered def' early return below was taken
-        # never and `_star_slot(0, 0)` iterated the integer 0 (`object is not
-        # iterable` while compiling mojo.ir.instr, mojoc87).
         fd = None
-        _have_fd: bool = False
-        pinfo: list = []
-        _have_pinfo: bool = False
+        pinfo = None
         if callee is None and isinstance(fn, N.IdentExpr):
             # A call through a callable VALUE (`callback(...)`, `w(...)`):
             # resolve through the caller scope's facts, when they name
@@ -7048,17 +7023,11 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                 gname = _r
         if gname in gen_names:
             pinfo = gen_params[gname]
-            _have_pinfo = True
-            if gname in gen_fdefs:
-                fd = gen_fdefs[gname]
-                _have_fd = True
+            fd = gen_fdefs.get(gname)
         elif gname in plain_names:
             pinfo = plain_params[gname]
-            _have_pinfo = True
-            if gname in plain_fdefs:
-                fd = plain_fdefs[gname]
-                _have_fd = True
-        if not _have_pinfo and gname in _foreign_gen_params:
+            fd = plain_fdefs.get(gname)
+        if pinfo is None and gname in _foreign_gen_params:
             # The callee was resolved through a callable VALUE to a def in
             # an importing module (`await callback(*args)` where `callback`
             # was handed this module's `on_exit`): its parameters are the
@@ -7067,17 +7036,11 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
             # publishes it to `_CALLSITE_PARAM_KINDS` for the defining
             # module's own `_param_ctype`.
             pinfo = _foreign_gen_params[gname]
-            _have_pinfo = True
-            if gname in _foreign_fdefs:
-                fd = _foreign_fdefs[gname]
-                _have_fd = True
-        elif not _have_pinfo and gname in _foreign_plain_params:
+            fd = _foreign_fdefs.get(gname)
+        elif pinfo is None and gname in _foreign_plain_params:
             pinfo = _foreign_plain_params[gname]
-            _have_pinfo = True
-            if gname in _foreign_fdefs:
-                fd = _foreign_fdefs[gname]
-                _have_fd = True
-        if not _have_pinfo:
+            fd = _foreign_fdefs.get(gname)
+        if pinfo is None:
             return
         cenv = caller_env
         slot = seen[gname]
@@ -7107,12 +7070,12 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         #     is why the explicit-keyword observations must be KEPT below:
         #     they are real evidence for the parameters they bind.
         _n_positional = len(pinfo)
-        if _have_fd:
+        if fd is not None:
             _n_positional = len(pinfo) - len(getattr(fd, 'kwonly', []) or [])
         _kw_names = set()
         for _p, _a in getattr(node, 'kwargs', []) or []:
             _kw_names.add(_p)
-        _star_i: int = -1
+        _star_i = None
         _has_kwargs_spread = False
         # The `*args` parameter's index, if any. Every positional argument
         # from there on is one ELEMENT of that list, not a parameter of its
@@ -7121,14 +7084,7 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         # so the body's loop target and yield slot are typed from the
         # unanimous element kind. A container element, or one whose kind is
         # not statically known, poisons the slot (a refusal, not a guess).
-        # Int sentinels (-1 = none), not `int | None`/`= None` locals compared
-        # with `is None`: see the `_have_pinfo` note at the top of this function.
-        _star_pi: int = -1
-        for _spi in range(len(pinfo)):
-            _spn: str = _cm_as_str(pinfo[_spi][0])
-            if _spn.startswith('*') and not _spn.startswith('**'):
-                _star_pi = _spi
-                break
+        _star_pi = _star_slot(pinfo, 0)
         # Covered spreads: a `*<name>` / `**<name>` argument whose operand is
         # a `*args` / `**kwargs` PARAMETER of the enclosing scope (recorded
         # in the caller env's facts) whose contents this scan knows exactly
@@ -7138,8 +7094,6 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         # below, unchanged.
         _star_cov = None   # (arg index, (fnname, star pname)) when covered
         _kw_cov = None     # (fnname, kw pname) when covered
-        _have_star_cov: bool = False   # flags: `x is None` on a word-0 None never matches
-        _have_kw_cov: bool = False
         _varfacts = _scan_var_facts(caller_env, _FNFACT_KEY)
         for _ci, _ca in enumerate(node.args):
             if not (isinstance(_ca, N.UnaryOp) and _ca.op in ('*', '**')):
@@ -7152,16 +7106,14 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                 continue
             _vent = _varfacts[_vname]
             _vkey = (_vent[0], _vent[1])
-            if _ca.op == '*' and _vent[2] == 'star' and not _have_star_cov \
+            if _ca.op == '*' and _vent[2] == 'star' and _star_cov is None \
                     and _vkey in _star_clean and _vkey not in _star_spread:
                 _star_cov = (_ci, _vkey)
-                _have_star_cov = True
-            elif _ca.op == '**' and _vent[2] == 'kw' and not _have_kw_cov \
+            elif _ca.op == '**' and _vent[2] == 'kw' and _kw_cov is None \
                     and _vkey in _kw_clean and _vkey not in _kw_spread:
                 _kw_cov = _vkey
-                _have_kw_cov = True
         for i, a in enumerate(node.args):
-            if _star_pi >= 0 and i >= _star_pi:
+            if _star_pi is not None and i >= _star_pi:
                 pname, pann = pinfo[_star_pi]
                 if not _unannotated(pann):
                     break
@@ -7197,7 +7149,7 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
             _rc = _resolve_callee_expr(a, cenv)
             if _rc is not None:
                 _param_callables.setdefault((gname, pname), set()).add(_rc)
-        if _have_star_cov:
+        if _star_cov is not None:
             # A covered `*args` spread: each positional parameter from the
             # spread's index takes the per-position element kinds observed
             # at the definer's call sites (the headline shape:
@@ -7230,7 +7182,7 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                                 slot.setdefault(_pn, set()).add(_k)
                 if not _ek_ok:
                     slot.setdefault(_pn, set()).add(None)
-        elif _star_i >= 0:
+        elif _star_i is not None:
             # From the spread's own index to the end of the POSITIONAL
             # parameters, every one is now untypable.
             for _j in range(_star_i, _n_positional):
@@ -7241,9 +7193,9 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                     slot.setdefault(_pn, set()).add(None)
         kw = {p: a for p, a in getattr(node, 'kwargs', []) or []}
         by_name = {p: pa for p, pa in pinfo}
-        _kw_pi: int = -1
-        for _kpi in range(len(pinfo)):
-            if _cm_as_str(pinfo[_kpi][0]).startswith('**'):
+        _kw_pi = None
+        for _kpi, (_kpn, _kpa) in enumerate(pinfo):
+            if _kpn.startswith('**'):
                 _kw_pi = _kpi
                 break
         for pname, a in kw.items():
@@ -7255,7 +7207,7 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                 _rc = _resolve_callee_expr(a, cenv)
                 if _rc is not None:
                     _param_callables.setdefault((gname, pname), set()).add(_rc)
-            elif pname not in by_name and _kw_pi >= 0 \
+            elif pname not in by_name and _kw_pi is not None \
                     and pname not in ('**', '*'):
                 # An explicit keyword no named parameter binds: one entry
                 # of the callee's `**kwargs` dict, by name -- the fact a
@@ -7264,7 +7216,7 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                 _kw_elem_kinds.setdefault(
                     (gname, pinfo[_kw_pi][0]), {}).setdefault(
                         pname, set()).add(_call_observation(a, cenv))
-        if _have_kw_cov:
+        if _kw_cov is not None:
             # A covered `**kwargs` spread: parameters the known dict
             # provably does not carry are NOT holes (the generic rule's
             # whole point is an opaque spread's unknown contents); each
@@ -7291,10 +7243,10 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         _any_kwsp = any(isinstance(_a, N.UnaryOp) and _a.op == '**'
                         for _a in node.args) or any(
             _p in ('**', '*') for _p, _v in (getattr(node, 'kwargs', []) or []))
-        if _star_pi >= 0:
+        if _star_pi is not None:
             (_star_spread if _any_star else _star_clean).add(
                 (gname, pinfo[_star_pi][0]))
-        if _kw_pi >= 0:
+        if _kw_pi is not None:
             (_kw_spread if _any_kwsp else _kw_clean).add(
                 (gname, pinfo[_kw_pi][0]))
 

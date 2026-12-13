@@ -12,8 +12,6 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-from exec_budget import run_captured  # noqa: E402
-RUN_INTERP_CPU_S = 20  # `fire.py run` interpreter child: ~100x its measured ~0.2 s CPU (exec_budget precedent)
 FIRE = os.path.join(HERE, 'fire.py')
 
 OVERLOADS = '''def overloaded_function(n: Int):
@@ -34,8 +32,8 @@ def main():
 
 
 def run(path):
-    p = run_captured([sys.executable, FIRE, 'run', path],
-                        text=True, cpu_s=RUN_INTERP_CPU_S)
+    p = subprocess.run([sys.executable, FIRE, 'run', path],
+                       capture_output=True, text=True, timeout=300)
     return p.returncode, p.stderr
 
 

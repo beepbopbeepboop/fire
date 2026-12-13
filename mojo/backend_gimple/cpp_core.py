@@ -2110,27 +2110,6 @@ def _cpp_ternary_word_join(then_t, else_t) -> str | None:
     return None
 
 
-_CPP_EXC_ATTR_NAMES = ('__cause__', '__context__', '__traceback__')
-
-
-def _cpp_is_exc_attr_read(gen, e) -> bool:
-    """Is `e` an exception-attribute read (`exc.__cause__` and kin) on a
-    handler-bound exception variable? Except-bound names are declared
-    `char *` (the message word — `_cpp_except_handler_body`), and this
-    model carries no cause/context graph on a message, so such reads are
-    the None word below. Without this arm the generic member fallthrough
-    emitted `exc.__cause__` on a `char *` — invalid C++ (measured:
-    Lib/contextlib.py's `__aexit__` `exc.__cause__ is value` checks)."""
-    if not isinstance(e, gimple_ctypes.MemberExpr) or e.member not in _CPP_EXC_ATTR_NAMES:
-        return False
-    _root = e
-    while isinstance(_root, gimple_ctypes.MemberExpr):
-        _root = _root.obj
-    return (isinstance(_root, gimple_ctypes.IdentExpr)
-            and gen._cpp_declared is not None
-            and gimple_ctypes.TypeLattice.is_cstr(gen._cpp_declared.get(_root.name)))
-
-
 def _cpp_expr_static_ctype(gen, e):
     """Best-effort static C type of an expression in a coroutine body —
     the small intersection of shapes this emitter types reliably:
@@ -2205,8 +2184,6 @@ def _cpp_expr_static_ctype(gen, e):
             and e.member == 'lastgroup'
             and _cpp_re_dyn_receiver_ok(gen, e.obj)):
         return 'char *'
-    if _cpp_is_exc_attr_read(gen, e):
-        return 'int64_t'
     if (isinstance(e, gimple_ctypes.CallExpr)
             and isinstance(e.func, gimple_ctypes.IdentExpr)
             and e.func.name in ('set', 'frozenset', 'list', 'tuple', 'dict')
@@ -2938,22 +2915,6 @@ def _cpp_reads_unknown_kind_object(gen, value) -> bool:
     return False
 
 
-def _cpp_global_callable_word(gen, name) -> bool:
-    """Is bare `name` a proven module-global callable WORD in this unit:
-    not a local/parameter of the current body, recorded by
-    `_build_global_callable_names` (every top-level binding provably
-    closure-returning), and readable through the module-globals mirror
-    (the `_cpp_expr` IdentExpr global arm's own predicate). Such a name
-    dispatches through `mojo_dyn_call` exactly like a callable-valued
-    parameter (`g = make(); await g(x)` — contextlib inner part11)."""
-    if gen._cpp_declared is None or name in gen._cpp_declared:
-        return False
-    if name not in getattr(gen, '_cpp_global_callable_names', ()):
-        return False
-    return (name in getattr(gen, '_global_var_types', ())
-            or name in getattr(gen, '_cpp_early_global_names', ()))
-
-
 def _cpp_callee_is_dynamic_word(gen, func) -> bool:
     """`func` names a VALUE this unit holds as a bare word, so a call through it
     is a dynamic call: the one admission test for `_cpp_dyn_call_expr`.
@@ -2990,8 +2951,6 @@ def _cpp_callee_is_dynamic_word(gen, func) -> bool:
     if gen._cpp_declared is None:
         return False
     name = func.name
-    if _cpp_global_callable_word(gen, name):
-        return True
     decl = gen._cpp_declared.get(name)
     if gimple_ctypes.TypeLattice.is_word(decl):
         return (name in getattr(gen, '_cpp_object_word_locals', ())
@@ -3136,15 +3095,8 @@ def _cpp_dyn_call_expr(gen, e):
         _cpp_note_str_literal(gen, _kn)
         parts.append(f'mojo_dict_set_int(_k, (char *)"{_kn}", '
                      f"(int64_t)(intptr_t)({_kv_txt})); ")
-    if _cpp_global_callable_word(gen, _fname):
-        # A module-global callable word has no bare-name C++ spelling in
-        # this TU — read it through the module-globals mirror field the
-        # ordinary `_cpp_expr` IdentExpr global arm emits (which also
-        # registers the mirror ref for the preamble).
-        _callee_txt = gen._cpp_expr(e.func)
-    else:
-        _callee_txt = gen._cpp_kw_param_renames.get(_fname, _fname)
-    return _cpp_dyn_word_lambda(gen, f"(int64_t)(intptr_t)({_callee_txt})", parts)
+    _cpp_fname = gen._cpp_kw_param_renames.get(_fname, _fname)
+    return _cpp_dyn_word_lambda(gen, f"(int64_t)(intptr_t)({_cpp_fname})", parts)
 
 
 def _cpp_resolve_generator_call_api(gen, func):
@@ -4773,10 +4725,6 @@ def _cpx_member_expr(gen, e) -> Ex:
             return _cpp_cast_ex('char *',
                                 _cpp_cast_ex('intptr_t', _paren_ex(_mget)))
         return _mget
-    # An exception-attribute read on a handler-bound exc var: the None
-    # word (see `_cpp_is_exc_attr_read` — a message carries no cause).
-    if _cpp_is_exc_attr_read(gen, e):
-        return ex_text('(int64_t)0')
     # A member READ rooted at a DECLARED local typed as a plain
     # scalar — including multi-level chains like
     # `cm.unraisable.exc_value` (test_ctypes/test_random_things.py),
@@ -6623,16 +6571,6 @@ def _cpp_nested_helper_call_args(gen, fname, e, args) -> list:
             f"a call to the nested helper {fname!r} passes {len(args)} "
             f"positional arguments but it takes {len(slots)}")
     out = list(args)
-    # Word-pack pointer-typed arguments into int64_t helper slots (an
-    # except-bound `char *` message passed where the unified helper
-    # parameter is the word type — Lib/contextlib.py's
-    # `_fix_exception_context(new_exc, exc)`): the bits travel unchanged.
-    _ptypes = (getattr(gen, '_cpp_nested_helper_param_types', None) or {}).get(fname) or []
-    for _ai in range(len(args)):
-        if _ai < len(_ptypes) and gimple_ctypes.TypeLattice.is_word(_ptypes[_ai]):
-            _act = _cpp_expr_static_ctype(gen, e.args[_ai])
-            if isinstance(_act, str) and gimple_ctypes.TypeLattice.ends_in_star(_act):
-                out[_ai] = ex_cat('(int64_t)(intptr_t)(', args[_ai], ')')
     for pn, dflt in slots[len(args):]:
         if dflt is None:
             raise gimple_exprtypes._UnsupportedGeneratorShape(
@@ -10703,17 +10641,7 @@ def _cps_expr_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
     # which this .cpp translation unit already #includes) rather
     # than inventing a second indirect-call convention.
     if (isinstance(s.value, gimple_ctypes.CallExpr) and isinstance(s.value.func, gimple_ctypes.IdentExpr)
-            and s.value.func.name not in (getattr(gen, '_cpp_nested_helper_syms', None) or {})
             and not getattr(s.value, 'kwargs', None)):
-        # A registered nested sync helper (compiled ahead of this unit by
-        # _cpp_compile_nested_sync_helpers) is NOT a captured callable
-        # value: its name in `declared` is the seeding return-type slot,
-        # and treating it as a word callable emitted a bare-name
-        # fnptr_call to a symbol nothing declares (measured:
-        # Lib/contextlib.py AsyncExitStack.__aexit__ calling its nested
-        # _fix_exception_context from an except handler). Fall through
-        # to the expression path, whose nested-helper arm resolves the
-        # real symbol and threads captures.
         fname = s.value.func.name
         dct = declared.get(fname) if declared else None
         # If it's a typed std::function (not int64_t boxed), prefer direct call.
@@ -11515,15 +11443,6 @@ def _cps_assign_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
             # `w = mul` binds a compiled ASYNC function as a value: the local
             # holds its `<base>_start` word, so a later `await w(...)` is a
             # call through a callable word (`_cpp_dyn_call_expr`'s gate).
-            ctype = 'int64_t'
-            gen._cpp_word_locals.add(name)
-        elif (isinstance(s.value, gimple_ctypes.IdentExpr)
-                and s.value.name not in declared
-                and _cpp_global_callable_word(gen, s.value.name)):
-            # `gg = g`: a proven module-global callable word rebound to a
-            # local (contextlib inner part11) — same word treatment, so
-            # `await gg(...)` / `gg(...)` dispatch through mojo_dyn_call
-            # like a callable parameter instead of refusing.
             ctype = 'int64_t'
             gen._cpp_word_locals.add(name)
         elif gen._cpp_is_callable_value_expr(s.value):
@@ -12962,16 +12881,8 @@ def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
                 return api
         return None
     if struct_name:
-        # Registration keys are `<Struct>.<method>` (exprtypes.
-        # async_method_key); the mangled spellings are kept for TUs that
-        # alias a bare entry. Without the dot form a statically-typed
-        # manager in a multi-class module (Lib/contextlib.py's several
-        # __aenter__ definers — no bare entry survives) missed every
-        # candidate and refused despite its own unit being registered.
-        aenter_api = _find_async([gimple_exprtypes.async_method_key(struct_name, '__aenter__'),
-                                  f"{struct_name}___aenter__", f"{struct_name}__aenter__", "__aenter__"])
-        aexit_api = _find_async([gimple_exprtypes.async_method_key(struct_name, '__aexit__'),
-                                 f"{struct_name}___aexit__", f"{struct_name}__aexit__", "__aexit__"])
+        aenter_api = _find_async([f"{struct_name}___aenter__", f"{struct_name}__aenter__", "__aenter__"])
+        aexit_api = _find_async([f"{struct_name}___aexit__", f"{struct_name}__aexit__", "__aexit__"])
     else:
         aenter_api = _find_async(["__aenter__"])
         aexit_api = _find_async(["__aexit__"])
@@ -13007,16 +12918,8 @@ def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
     if len(_enter_vcts) == 1:
         aenter_vct = _enter_vcts.pop()
     elif alias_name:
-        # Disagreeing overrides (Lib/contextlib.py: `__aenter__` returns
-        # `self` on some classes, a yielded value on others): the alias
-        # is a WORD and each dispatch arm casts its own unit's result to
-        # it — pointer/int results reinterpret losslessly. A `double`
-        # result would truncate through the word, so that mix (and only
-        # that mix) keeps the honest refusal.
-        if any(gimple_ctypes.TypeLattice.is_double(_v) for _v in _enter_vcts):
-            raise gimple_exprtypes._UnsupportedAsyncShape(
-                "`async with ... as`: the manager's __aenter__ overrides return different value types")
-        aenter_vct = 'int64_t'
+        raise gimple_exprtypes._UnsupportedAsyncShape(
+            "`async with ... as`: the manager's __aenter__ overrides return different value types")
     else:
         aenter_vct = 'int64_t'
     if aenter_table is not None or aexit_table is not None:
@@ -13129,15 +13032,6 @@ def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
         return (f"co_await _mojoasync_DynAwaiter"
                 f"{{(void *)(intptr_t){_base}_start({_args})}}")
 
-    # Exception-path slots (part13, declared at the body site below):
-    # fresh names hoisted above the arm defs so the nested arm closures
-    # capture already-bound locals on the self-hosted path too.
-    _mg_staged = gen._cpp_fresh_name('_mg_astaged')
-    _mg_suppress = gen._cpp_fresh_name('_mg_asuppress')
-    _mg_exited = gen._cpp_fresh_name('_mg_aexited')
-    _mg_hasexc = gen._cpp_fresh_name('_mg_ahasexc')
-    _mg_exc_var = gen._cpp_fresh_name('_mg_e')
-
     def _enter_arm(api, ind):
         _call = _protocol_await(api, [])
         if alias_name:
@@ -13147,31 +13041,6 @@ def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
     def _exit_arm(api, ind):
         return [_cpp_ir_line(ind, 'expr',
                              f"(void)({_protocol_await(api, ['0', '0', '0'])})")]
-
-    def _exit_arm_exc(api, ind):
-        # The exception path's `__aexit__` (part13): receives the staged
-        # exception's words (type tag / message-as-value / no traceback —
-        # the same three words `_MojoCppExc` carries, which is what an
-        # `__aexit__` body consumes: `athrow(value)` re-derives tag/msg
-        # from the value word untagged, the established lenient shape)
-        # and its result lands in `_mg_suppress` (declared by the caller
-        # below): truthy suppresses the staged exception, falsy rethrows.
-        _call = _protocol_await(api, [f"(int64_t)({_mg_staged}.type_id)",
-                                      f"(int64_t)(intptr_t)({_mg_staged}.msg)",
-                                      '0'])
-        if gimple_ctypes.TypeLattice.is_void(api.get('value_ctype')):
-            # A void __aexit__ (returns None implicitly) can never
-            # suppress: await it for effect and leave the suppress flag
-            # at its initialized false — casting a void await_resume to
-            # int64_t is invalid C++.
-            return [_cpp_ir_line(ind, 'expr', f"(void)({_call})")]
-        return [_cpp_assign_line(_mg_suppress,
-                                 f"(int64_t)(intptr_t)({_call})", ind)]
-
-    def _exit_lines_exc(ind):
-        if aexit_table is None:
-            return _exit_arm_exc(aexit_api, ind)
-        return _tag_dispatch(aexit_table, _exit_arm_exc, ind, '__aexit__')
 
     def _tag_dispatch(table, arm, ind, proto):
         """`if`/`else if` over the manager's runtime class tag: the arm of the
@@ -13210,12 +13079,8 @@ def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
             gen._cpp_func_scope_decls.append(f"{gimple_exprtypes._c_to_cpp_scalar_type(aenter_vct)} {alias_name};")
     lines.extend(_enter_lines(indent))
 
-    # Body + __aexit__ on normal path, plus the exception path (part13):
-    # the body runs inside a try whose catch stages the exception and
-    # calls __aexit__ with its words, suppressing on a truthy result —
-    # mirroring CPython's `async with` protocol (this is what lets a
-    # @asynccontextmanager generator's except/finally around its yield
-    # ever see a body exception, via `athrow`).
+    # Body + __aexit__ on normal path. (Exceptions in body not fully
+    # propagated to __aexit__ args in this narrow lowering.)
     #
     # A `return` inside the body must run __aexit__ first (real shape:
     # Lib/contextlib.py's inner(): `async with self._recreate_cm(): return
@@ -13322,18 +13187,6 @@ def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
             else:
                 _rewritten.append(_ln)
         _body_lines = _rewritten
-    # Exception path (part13): the body and its return tail run inside
-    # a try; a body exception is staged and delivered to __aexit__ with
-    # the exc words, suppressing iff __aexit__ answers truthy — exactly
-    # CPython's protocol. `_mg_exited` marks that __aexit__ already ran
-    # (the return tail below): an exception escaping THAT call is not
-    # delivered to a second __aexit__, it propagates as-is. The normal
-    # fallthrough __aexit__ runs once, in the `else` arm.
-    lines.append(_cpp_ir_line(indent, 'decl', f"bool {_mg_exited} = false"))
-    lines.append(_cpp_ir_line(indent, 'decl', f"bool {_mg_hasexc} = false"))
-    lines.append(_cpp_ir_line(indent, 'decl', f"bool {_mg_suppress} = false"))
-    lines.append(_cpp_ir_line(indent, 'decl', f"_MojoCppExc {_mg_staged}{{}}"))
-    lines.append(_cpp_ir_line(indent, 'try'))
     if _has_ret:
         lines.append(_cpp_ir_line(indent, 'block'))
     lines.extend(_body_lines)
@@ -13347,7 +13200,6 @@ def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
         _lbl.label = _done_label
         lines.append(_lbl)
         lines.append(_cpp_ir_line(indent, 'if', _pend))
-        lines.append(_cpp_assign_line(_mg_exited, 'true', indent + '    '))
         lines.extend(_exit_lines(indent + '    '))
         _co = Instr('coreturn')
         if _stash is not None:
@@ -13355,122 +13207,7 @@ def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
         _co.indent = len(indent) + 4
         lines.append(_co)
         lines.append(_cpp_ir_line(indent, 'end'))
-    lines.append(_cpp_ir_line(indent, 'end'))
-    lines.append(_cpp_ir_line(indent, 'catch', f"_MojoCppExc &{_mg_exc_var}"))
-    lines.append(_cpp_ir_line(indent + '    ', 'if', _mg_exited))
-    lines.append(_cpp_ir_line(indent + '        ', 'throw', _mg_exc_var))
-    lines.append(_cpp_ir_line(indent + '    ', 'end'))
-    lines.append(_cpp_assign_line(_mg_staged, _mg_exc_var, indent + '    '))
-    lines.append(_cpp_assign_line(_mg_hasexc, 'true', indent + '    '))
-    lines.append(_cpp_ir_line(indent, 'end'))
-    lines.append(_cpp_ir_line(indent, 'if', _mg_hasexc))
-    lines.extend(_exit_lines_exc(indent + '    '))
-    lines.append(_cpp_ir_line(indent + '    ', 'if', f"!{_mg_suppress}"))
-    lines.append(_cpp_ir_line(indent + '        ', 'throw', _mg_staged))
-    lines.append(_cpp_ir_line(indent + '    ', 'end'))
-    # Close the `_mg_hasexc` if before its `else` (else binds the nearest
-    # open if — dangling-else would attach the fallthrough exit to the
-    # suppress check and it would never run on the normal path).
-    lines.append(_cpp_ir_line(indent, 'end'))
-    lines.append(_cpp_ir_line(indent, 'else'))
-    lines.extend(_exit_lines(indent + '    '))
-    lines.append(_cpp_ir_line(indent, 'end'))
-    return lines
-
-
-def _cpw_sync_with(gen, s, declared: dict, indent: str) -> list[Instr]:
-    """Synchronous `with` inside a compiled coroutine body (part15):
-    the manager's `__enter__`/`__exit__` are sync calls dispatched at
-    run time by the runtime's dyn-cm helpers (class-tag dispatch for
-    struct managers, delegation for registered generator handles), so
-    no co_await is involved. Mirrors `_cpw_async_with`'s shape: manager
-    evaluated once into a word slot, try/catch staging the body
-    exception into `mojo_dyn_cm_exit_exc` (suppress/propagate/new-exc
-    three-way result), fallthrough `mojo_dyn_cm_exit_normal`, and
-    returns routed through the awaiting-finally region whose finally
-    copy is the normal exit — so `return` runs `__exit__` after its
-    value evaluates, exactly as CPython orders it."""
-    if len(getattr(s, 'items', []) or []) != 1:
-        raise gimple_exprtypes._UnsupportedAsyncShape(
-            "synchronous `with` with multiple context managers inside "
-            "an async function body is not supported")
-    item = s.items[0]
-    mgr_expr = item.expr
-    alias = item.alias
-    alias_name = None
-    if isinstance(alias, str):
-        alias_name = alias
-    elif isinstance(alias, gimple_ctypes.IdentExpr):
-        alias_name = alias.name
-    mgr_tmp = gen._cpp_fresh_name('_mg_scm')
-    mgr_ctype = gimple_exprtypes._infer_simple_expr_ctype(
-        mgr_expr, declared, getattr(gen, '_cpp_gen_self_fields', None),
-        getattr(gen, '_async_api', None))
-    if mgr_ctype is None and isinstance(mgr_expr, gimple_ctypes.CallExpr) \
-            and isinstance(mgr_expr.func, gimple_ctypes.IdentExpr) \
-            and mgr_expr.func.name in getattr(gen, 'struct_field_types', {}):
-        mgr_ctype = f"{mgr_expr.func.name} *"
-    if not mgr_ctype:
-        mgr_ctype = 'int64_t'
-    declared[mgr_tmp] = mgr_ctype
-    if gen._cpp_func_scope_decls is not None:
-        gen._cpp_func_scope_decls.append(
-            f"{gimple_exprtypes._c_to_cpp_scalar_type(mgr_ctype)} {mgr_tmp};")
-    _staged = gen._cpp_fresh_name('_mg_sstaged')
-    _exc_var = gen._cpp_fresh_name('_mg_se')
-    _src = gen._cpp_fresh_name('_mg_ssrc')
-    lines = [_cpp_assign_line(
-        mgr_tmp,
-        f"({gimple_exprtypes._c_to_cpp_scalar_type(mgr_ctype)})"
-        f"({gen._cpp_expr(mgr_expr)})", indent)]
-    if alias_name and alias_name not in declared:
-        declared[alias_name] = 'int64_t'
-        if gen._cpp_func_scope_decls is not None:
-            gen._cpp_func_scope_decls.append(f"int64_t {alias_name};")
-        lines.append(_cpp_assign_line(
-            alias_name,
-            f"mojo_dyn_cm_enter((int64_t)(intptr_t)({mgr_tmp}))", indent))
-    else:
-        lines.append(_cpp_ir_line(
-            indent, 'expr',
-            f"(void)(mojo_dyn_cm_enter((int64_t)(intptr_t)({mgr_tmp})))"))
-    _exit_normal = [_cpp_ir_line(
-        indent, 'expr',
-        f"mojo_dyn_cm_exit_normal((int64_t)(intptr_t)({mgr_tmp}))")]
-    _run_flag = gen._cpp_fresh_name('_mg_srun')
-    lines.append(_cpp_ir_line(indent, 'decl', f"bool {_run_flag} = false"))
-    lines.append(_cpp_ir_line(indent, 'decl', f"_MojoCppExc {_staged}{{}}"))
-    lines.append(_cpp_ir_line(indent, 'decl', f"int64_t {_src} = 0"))
-    _finally_stmt = gimple_ctypes.ExprStmt(value=gimple_ctypes.CallExpr(
-        func=gimple_ctypes.IdentExpr('mojo_dyn_cm_exit_normal'),
-        args=[gimple_ctypes.IdentExpr(mgr_tmp)], kwargs=[]))
-    _regions = _finally_regions(gen)
-    _regions.append({'kind': 'await', 'run_flag': _run_flag,
-                     'finally_body': [_finally_stmt], 'declared': declared})
-    lines.append(_cpp_ir_line(indent, 'try'))
-    try:
-        for st in s.body:
-            lines.extend(gen._cpp_stmt(st, declared, indent + '    '))
-    finally:
-        _regions.pop()
-    lines.extend(_exit_normal)
-    lines.append(_cpp_ir_line(indent, 'end'))
-    lines.append(_cpp_ir_line(indent, 'catch', f"_MojoCppExc &{_exc_var}"))
-    lines.append(_cpp_assign_line(_staged, _exc_var, indent + '    '))
-    lines.append(_cpp_assign_line(
-        _src,
-        f"mojo_dyn_cm_exit_exc((int64_t)(intptr_t)({mgr_tmp}))",
-        indent + '    '))
-    lines.append(_cpp_ir_line(indent + '    ', 'if', f"{_src} == 0"))
-    lines.append(_cpp_ir_line(indent + '        ', 'throw', _staged))
-    lines.append(_cpp_ir_line(indent + '    ', 'end'))
-    lines.append(_cpp_ir_line(indent + '    ', 'elseif', f"{_src} < 0"))
-    lines.append(_cpp_ir_line(
-        indent + '        ', 'throw',
-        "_MojoCppExc{ mojo_exc_type_get(), mojo_exc_msg_get(), "
-        "mojo_exc_obj_get() }"))
-    lines.append(_cpp_ir_line(indent + '    ', 'end'))
-    lines.append(_cpp_ir_line(indent, 'end'))
+    lines.extend(_exit_lines(indent))
     return lines
 
 
@@ -13490,15 +13227,6 @@ def _cpp_with_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
     # `async with` protocol lowering for async coroutine bodies.
     if getattr(s, 'is_async', False) and gen._cpp_emit_kind in ('async', 'async_gen'):
         return _cpw_async_with(gen, s, declared, indent)
-
-    # Synchronous `with` in an async body (part15): runtime dyn-cm
-    # dispatch (the recognized no-op guards keep the elision below).
-    if gen._cpp_emit_kind in ('async', 'async_gen') \
-            and len(getattr(s, 'items', []) or []) == 1:
-        _g0 = gen._cpp_with_guard_type_name(s.items[0].expr)
-        if _g0 not in gen._ASYNC_NOOP_LOCK_GUARD_TYPES \
-                and _g0 != 'tempfile.TemporaryDirectory':
-            return _cpw_sync_with(gen, s, declared, indent)
 
     # --- synchronous with handling (existing behavior) ---
     _alias_decl_lines: list[Instr] = []
@@ -16410,25 +16138,6 @@ def _cpp_athrow_exc_parts(gen, arg):
         return (f"(int64_t){gen._exc_type_id(arg.func.name)}", _msg)
     if isinstance(arg, gimple_ctypes.IdentExpr) and gen._is_exc_class_name(arg.name):
         return (f"(int64_t){gen._exc_type_id(arg.name)}", _as_ex('nullptr'))
-    # The held value's tag survives in exactly one more shape: the
-    # context-manager protocol body `__aexit__(self, typ, value, tb)`
-    # doing `await g.athrow(value)` — `value`'s companion `typ` parameter
-    # IS its tag (the async-with lowering staged the real type_id there).
-    # Injecting tag 0 instead makes the generator's first typed handler
-    # match leniently AND makes `athrow_result`'s rethrow match the
-    # consumer's first `except StopAsyncIteration` — both wrong
-    # (contextlib inner part13, measured: finally-around-yield
-    # suppressed instead of propagating).
-    if isinstance(arg, gimple_ctypes.IdentExpr):
-        _cfn = getattr(gen, '_cpp_current_fn_node', None)
-        _params = getattr(_cfn, 'params', None) or []
-        for _pi in range(len(_params)):
-            if _as_str(_params[_pi][0]) == arg.name and _pi > 0:
-                _prev = _as_str(_params[_pi - 1][0])
-                if _prev in ('typ', 'exc_type', 'exception_type'):
-                    _tag_txt = gen._cpp_kw_param_renames.get(_prev, _prev) \
-                        if getattr(gen, '_cpp_kw_param_renames', None) else _prev
-                    return (f"(int64_t)({_tag_txt})", _cpp_exc_msg_cpp(gen, arg))
     return ("(int64_t)0", _cpp_exc_msg_cpp(gen, arg))
 
 
@@ -16497,13 +16206,6 @@ def _cpp_raise_stmt(gen, s, indent: str) -> list[Instr]:
                                  f'const_cast<char *>("{_ne}"), (void *)const_cast<char *>("{_ne}") }}')]
         if isinstance(val, gimple_ctypes.IdentExpr):
             msg_cpp = gen._cpp_expr(val)
-            # A word-typed held exception (an exc-details slot, not a
-            # handler-bound char* message): the throw's msg field is
-            # char*, so reinterpret the word bits explicitly instead of
-            # emitting an invalid int64->char* conversion (measured:
-            # Lib/contextlib.py AsyncExitStack.__aexit__ `raise exc`).
-            if gimple_ctypes.TypeLattice.is_word(_cpp_expr_static_ctype(gen, val)):
-                msg_cpp = ex_cat('(char *)(intptr_t)(', msg_cpp, ')')
             return [_cpp_ir_line(indent, 'throw', ex_cat('_MojoCppExc{ (int64_t)0, ', msg_cpp, ', (void *)', msg_cpp, ' }'))]
         # `raise cls.errors[0]` / `raise self.<field>[<idx>]` — a
         # previously-caught exception VALUE pulled back out of a list

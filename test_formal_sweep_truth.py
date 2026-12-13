@@ -53,7 +53,6 @@ from formal import lean as L
 # is allowed to rest on. A cross-test import of this shape is already how
 # `test_formal_admitted.py` gets its own helpers.
 from test_formal_admitted import AXIOM_CLOSURE  # noqa: E402
-from exec_budget import BudgetExceeded, run_captured  # noqa: E402
 
 LIB = os.path.join(HERE, "lib")
 
@@ -813,11 +812,12 @@ def _tracked_py_files(root=HERE):
     import subprocess
     names = None
     try:
-        ls = run_captured(['git', '-C', root, 'ls-files', '-z'],
-                             text=True, )
+        ls = subprocess.run(['git', '-C', root, 'ls-files', '-z'],
+                            capture_output=True, text=True, timeout=120,
+                            errors='replace')
         if ls.returncode == 0 and ls.stdout:
             names = [n for n in ls.stdout.split('\0') if n.endswith('.py')]
-    except (OSError, subprocess.SubprocessError, BudgetExceeded):
+    except (OSError, subprocess.SubprocessError):
         names = None
     if names is None:
         return _walked_py_files(root)

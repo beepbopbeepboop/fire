@@ -17,6 +17,7 @@ Each build goes through `tools/memslot.py --gb 8`, so running this file under
 its own reservation reuses the inherited slot rather than queueing behind
 itself. Skipped (with the reason) only when clang is absent.
 """
+import ast
 import os
 import shutil
 import subprocess
@@ -25,9 +26,9 @@ import tempfile
 
 # A RUN (the built image) is bounded by CPU time (`run_captured` ->
 # `exec_budget.run_program`), not by a wall clock
-# (`GATE_run_wall_budget_still_load_reachable (deleted)`). A COMPILE keeps its wall
+# (`bugs/hard/GATE_run_wall_budget_still_load_reachable.md`). A COMPILE keeps its wall
 # budget, `BUILD_TIMEOUT`.
-from exec_budget import run_captured, wall_run_lines
+from exec_budget import RUN_BUDGET_NAMES, run_captured, wall_timeout_sites
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, 'fire.py')
@@ -90,20 +91,21 @@ def run(binary):
 
 
 def test_every_run_is_cpu_bounded():
-    """Regression pin for `GATE_run_wall_budget_still_load_reachable (deleted)`.
+    """Regression pin for `bugs/hard/GATE_run_wall_budget_still_load_reachable.md`.
 
     The built image is a RUN, and a wall budget reads a loaded machine as a
-    compiler defect, so no call in this file may pass a wall `timeout=` that
-    is not a compile budget exempt by name. The walk is
-    `exec_budget.wall_run_lines`,
-    the one shared walk every per-file pin uses, so the open/parse cannot
-    drift between pins.
+    compiler defect, so no call in this file may bound a run by a run-budget
+    name (`RUN_TIMEOUT`, `RUN_TIMEOUT_S`, ...) on a wall `timeout=`. Compile
+    budgets are exempt by name. This is `exec_budget`'s census definition
+    (`--census --run-budget`), read from this file's own AST.
     """
-    wall_lines = wall_run_lines(__file__)
-    assert not wall_lines, (
-        f"wall-clock timeout= at line(s) {wall_lines}; route runs through "
-        f"run_captured / exec_budget.run_program and spell compile budgets "
-        f"by name")
+    with open(os.path.abspath(__file__)) as f:
+        sites = wall_timeout_sites(ast.parse(f.read()))
+    wall_runs = [(line, call) for line, call, budget in sites
+                 if budget.split('.')[-1] in RUN_BUDGET_NAMES]
+    assert not wall_runs, (
+        f"wall-clock run budget at line(s) {wall_runs}; route the run "
+        f"through run_captured / exec_budget.run_program")
 
 
 def assert_asan_report(r):

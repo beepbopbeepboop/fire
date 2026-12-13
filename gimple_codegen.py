@@ -658,15 +658,14 @@ _SELFHOST_SIGS = {
     'WordFacts_restore_snapshot': ('void', ['WordFacts *', 'MojoDict *'], 'mojo_middle_valueinfo'),
     # Arity AND width must match fire.jit's definition or the closure
     # gets "conflicting types for 'jit_compile_and_execute'".
-    # `auto_gpu` is the 6th parameter (`gcc_extra_flags`, the 7th, was
-    # added by fire.py's -march/-flto flag wiring), and the self-host lowers a
+    # `auto_gpu` is the 6th parameter, and the self-host lowers a
     # DEFAULTED parameter to int64_t, not int — measured: declaring it
     # `int` gave "have '_Bool(char *, char *, int64_t, int64_t,
     # int64_t, int64_t)'" against the declaration's `int`. The return is
     # `_Bool`, not the int64_t this table used to claim.
     'jit_compile_and_execute': (
         '_Bool', ['char *', 'char *', 'int64_t', 'int64_t', 'int64_t',
-                  'int64_t', 'int64_t'], None),
+                  'int64_t'], None),
 }
 
 # Name set only. The lazy auto-stub path (`_lower_named_call`'s
@@ -1632,12 +1631,6 @@ class GimpleGen:
         # before the generator compile loop (Pass 1.3d-gen) — populated
         # BEFORE _global_var_types (Phase 1.7), which runs later.
         self._cpp_early_global_names: set[str] = set()
-        # Module-level globals every top-level binding of which provably
-        # hands back a closure (infra_infer._build_global_callable_names):
-        # callable WORDS a coroutine body may call through mojo_dyn_call
-        # under their bare name (`g = make(); await g(x)`), like a
-        # callabled-valued parameter. Populated by _prepare_analysis_funcs.
-        self._cpp_global_callable_names: set[str] = set()
         # See _gen_cpp_async_unit's `enclosing_scope` param docstring: the
         # enclosing top-level function name for a bracket-parametrized
         # nested async def currently being compiled, so `_cpp_expr`'s
@@ -3868,8 +3861,6 @@ class GimpleGen:
         # never disagree about which entry they mean.
         self._imported_home_param_types: dict[str, list] = {}  # _pair_key(sanitized-home-qualifier, fn-name) -> [param ctypes]
         self._private_struct_pts_cache: dict[str, list] = {}  # '<home module>\x00<fn name>' -> home-private-struct param ctypes, or [] (see _imported_private_struct_pts)
-        self._imported_src_param_types: dict = {}  # '<module>::<name>' -> home-source param ctypes or None (see _imported_src_def_pts)
-        self._imported_alias_pts: dict = {}  # '<module>::<orig>' -> aliased import's param ctypes or None (see _imported_alias_def_pts)
         # _pair_key(sanitized home-module qualifier, fn name) -> [param ctypes] —
         # the WHOLE-PROGRAM-SHARED definition-side truth for free-function
         # signatures, written ONLY by a unit that actually defines the name
@@ -3933,11 +3924,6 @@ class GimpleGen:
         # `_nid(body)` of every function body whose return type was widened to the tagged word
         # (infra_infer records, emit_stmts and module_gen read).
         self._mixed_return_bodies: set = set()
-        # `_nid(body)` -> the names of that body that the local-type DECLARATION
-        # pass forced to the `int64_t` box because they hold `None` beside a
-        # binding it cannot prove is a pointer (`resolve_shared._infer_local_var_types_core`
-        # records, `emit_infra.mixed_value_locals` reads; the two halves of one decision).
-        self._none_box_bodies: dict = {}
         # Names (`f`, `Struct_method`) whose returns mix UNRELATED struct pointers
         # (`funcs_shared.returns_struct_union`): a call result is a RAW struct
         # pointer in a word, marked `_word_mark_struct_union`.
@@ -4197,16 +4183,6 @@ class GimpleGen:
         self._intu_func_args: dict = {}
         self._intu_struct_args: dict = {}
         self._intu_factory_records: dict = {}
-        # Proven-local generic-struct inference and the bare generic
-        # statement-call bounds check memoize per compile on these
-        # (emit_resolve._generic_struct_ctor_type /
-        # _check_bare_generic_call_bounds): the same construction shape and
-        # the same bound check recur per call site, and re-deriving either
-        # re-parses whole modules per site (measured stdlib-syntax
-        # regression, 2026-12-12). Declared here, not lazy-created, for the
-        # compiled compiler (see elab_intu.run's note).
-        self._generic_ctor_type_cache: dict = {}
-        self._bare_generic_check_cache: dict = {}
         # Front-end refusals, re-raised by gen_module for LSP/error recovery.
         self._lsp_recovery_errors: list = []
         self._reset_func()
@@ -6599,8 +6575,6 @@ class GimpleGen:
         self._analysis_funcs = ginf._build_analysis_funcs(stmts)
         self._analysis_structs = ginf._build_analysis_structs(stmts)
         self._closure_returning_methods = ginf._build_closure_returning_methods(stmts)
-        self._cpp_global_callable_names = ginf._build_global_callable_names(
-            stmts, self._closure_returning_methods)
         self._fresh_returning = ginf._build_fresh_returning(self._analysis_funcs, self._analysis_structs)
         # Names whose calls return a FRESH CLOSURE (see infra_infer's
         # returns_fresh_closure): `_lower_call` credits the result temp into
@@ -6739,7 +6713,7 @@ class GimpleGen:
         # `None` is the shared None box (non-zero), so every caller's
         # `_ci is not None` was true for a plain local.
         return ginf._closure_info_for_ident(self, name)
-    def _generator_value_ctype_for_next(self, arg) -> str:
+    def _generator_value_ctype_for_next(self, arg):
         return ginf._generator_value_ctype_for_next(self, arg)
     def _collect_return_types(self, stmts: list, acc: list, arms: list = None):
         return ginf._collect_return_types(self, stmts, acc, arms)
@@ -6911,8 +6885,6 @@ class GimpleGen:
         return ggc._lower_generator_send(self, node, av, api)
     def _lower_generator_throw(self, node: CallExpr, av: str, api: dict) -> tuple[str, str]:
         return ggc._lower_generator_throw(self, node, av, api)
-    def _lower_dyn_generator_throw(self, node: CallExpr, av: str) -> tuple[str, str]:
-        return ggc._lower_dyn_generator_throw(self, node, av)
     def _lower_generator_close(self, node, av: str, api: dict) -> tuple[str, str]:
         return ggc._lower_generator_close(self, node, av, api)
     def _lower_next_iter_cursor(self, node, rec, args) -> tuple[str, str]:
@@ -7125,8 +7097,6 @@ class GimpleGen:
         return grsl._static_generic_return_ctype(self, func_name)
     def _elaborate_generic_call(self, node: CallExpr) -> tuple:
         return grsl._elaborate_generic_call(self, node)
-    def _check_bare_generic_call_bounds(self, node: CallExpr) -> None:
-        return grsl._check_bare_generic_call_bounds(self, node)
     def _refine_generic_return_type(self, info: dict, module_src: str, g: str, mangled_type_args: list, arg_count: int, materialize=None) -> None:
         return grsl._refine_generic_return_type(self, info, module_src, g, mangled_type_args, arg_count, materialize=materialize)
     def _ensure_generic_struct(self, base_name: str, type_args: list) -> str | None:
@@ -7135,11 +7105,9 @@ class GimpleGen:
         return grsl._materialize_generic_struct_mentions(self, ann)
     def _elaborate_generic_struct_call(self, node: CallExpr) -> tuple:
         return grsl._elaborate_generic_struct_call(self, node)
-    def _emit_generic_instantiation(self, info, arg_pairs, span_proofs=None,
-                                    arg_mojo_types=None):
+    def _emit_generic_instantiation(self, info, arg_pairs, span_proofs=None):
         return grsl._emit_generic_instantiation(self, info, arg_pairs,
-                                                span_proofs=span_proofs,
-                                                arg_mojo_types=arg_mojo_types)
+                                               span_proofs=span_proofs)
     def _as_ptr(self, ctype: str, val: str) -> tuple[str, str]:
         return grsl._as_ptr(self, ctype, val)
     def _is_none_literal(self, el) -> bool:

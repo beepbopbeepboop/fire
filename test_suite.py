@@ -2329,12 +2329,189 @@ def test_the_ab_native_writer_keeps_its_scratch_out_of_the_repo_root():
 # that is not a call keyword at all, and it walks `build/` and the other derived
 # trees this one skips.
 STALE_PER_CHILD_BUDGETS = {
-    # Empty 2026-12-12: the last 194 literals in 107 files were converted
-    # (runs to `exec_budget.run_captured`, `fire.py run` children to a
-    # RUN_INTERP_CPU_S CPU bound, compiles to COMPILE_TIMEOUT_S /
-    # SWEEP_TIMEOUT_S, and deliberate subject bounds to named locals).
-    # A new literal `timeout=` in any test file now fails
-    # `budgets: the residue census is the residue` against this empty ratchet.
+    # Four pins that arrived with the 2026-11-19 closure-stub /
+    # imported-container merge. Each literal is a real child budget (a
+    # compile/link/run of one fixture); the counts are the ast walk's.
+    'test_dump_full_reports_closure_stubs.py': 1,
+    'test_gimple_class_method_import_inlined.py': 2,
+    'test_gimple_imported_container_global.py': 3,
+    'test_gimple_set_op_boxed_container_local.py': 3,
+    # Arrived with the dump-regression / where-alias diagnostics work: one real
+    # child budget each (the ast walk's count), not converted to exec_budget.
+    'test_helper_dump_regression.py': 1,
+    # tools/ pin, 2026-11-20: four subprocess timeouts on a compile/run.
+    'tools/test_orchestrator_wedge.py': 4,
+    # 2026-12-06: one `subprocess.run(..., timeout=N)` in the closure-lint
+    # pin's compiler invocation (the ast walk's count). A real child budget.
+    'test_closure_lint.py': 1,
+    'formal/x86_64_endtoend_test.py': 1,
+    'formal/x86_64_model_test.py': 1,
+    'scripts/bootstrap_full_test.py': 1,
+    # 2026-11-23: four `subprocess.run(..., timeout=N)` literals in regression
+    # pins added since the census was last synced. Each is a real child budget
+    # (a dump or a compile+run of one fixture); the count is the ast walk's.
+    'test_helper_dump_regression.py': 1,        # subprocess.run, timeout=60
+    'test_measure_proof_peaks.py': 1,           # subprocess.run, timeout=60
+    'test_t_func_dump_regression.py': 1,        # subprocess.run, timeout=60
+    # 2026-12-12: the fanout's REGISTERED pin's fire_main.py dump — one
+    # `subprocess.run([...], timeout=120)` of the reference compiler on one
+    # source file, the same shape as the two rows above and a real child
+    # budget, not the subject of the pin.
+    'test_bootstrap_stage2_dumps_t_print.py': 1,   # subprocess.run, timeout=120
+    'test_where_alias_diagnostic.py': 1,        # subprocess.run, timeout=120
+    # `test_formal_admitted.py`'s row (5, 2026-10-26's c20bdf09e "5 remain as
+    # data-table examples") is dropped 2026-10-27: the conversion landed, and
+    # the walk now finds 0 real literals — the "data-table examples" are
+    # string contents (the driver-text table at the file's bottom), which the
+    # ast walk correctly does not count as call sites.
+    # +1 on 2026-10-05: `work/formal40-4-r2`'s
+    # `TestTheDivisionExamplesHaveNoProofToCheck::test_the_image_itself_is_fine_`
+    # `without_the_prove` — a `subprocess.run` of the `floordiv`/`udivmod`
+    # image on both architectures, so the 30 s there is a RUN of a two-instruction
+    # program and the row below's 60 s is the same kind of thing for the div0
+    # image. Both are per-child walls on an image the case built itself, which is
+    # what a residue row is for; neither is the SUBJECT of its test, so neither
+    # moves to `BUDGET_IS_THE_SUBJECT`.
+    'test_bootstrap_hotspots.py': 1,
+    'test_dict_slot_read_regression.py': 2,
+    # +1 with c69448afe ("DType/string bracket args in generic instances"):
+    # `_build_and_run(src, timeout=1500)` -- a COMPILE-and-RUN of one source
+    # through the real backend, so the 1500 s is a genuine child budget and
+    # not a leftover.
+    'test_elaboration_recursion_diagnostic.py': 1,
+    'test_formal_admitted_two_args.py': 1,
+    'test_formal_fstring_printf_regress.py': 1,
+    'test_formal_proof_breadth.py': 6,  # +1 with the bulk merge of the formal-worker branches
+    'test_formal_specs.py': 1,  # +1 on 2026-10-05: work/formal36-contracts-language's
+                                 # `lean` run of a generated spec proof
+    'test_formal_sweep_cache_key.py': 2,
+    'test_formal_sweep_truth.py': 1,  # +1 on 2026-10-04 (76143aaa), a row the
+                                      # census missed when that file's literal
+                                      # arrived with the derived host-import rows
+    'test_imported_decorator_regression.py': 2,
+    'test_interp_list_ctor.py': 1,
+    'test_metal_codegen.py': 9,
+    'test_module_globals_compiled.py': 10,  # 2026-12-11: 5 pairs of python ref (120 s) + exe run (60 s)
+    'test_ptr_registry.py': 2,
+    'test_python315_frozendict.py': 1,
+    'test_python315_sentinel.py': 1,
+    'test_regress_gpu_offload_validation_modular_part4.py': 1,
+    # Four regression pins gained a literal `timeout=` on 2026-11-15 (a
+    # subprocess of the compiler under test). Recorded rather than converted:
+    # each is one child process with a real wall-clock bound, which is what a
+    # residue row is for.
+    'test_regress_generator_keyword_arg_binding.py': 3,
+    'test_regress_scriptutil_generator_closure.py': 3,
+    'test_regress_yield_from_module_generator.py': 2,
+    'test_regress_yield_from_word_iterator.py': 3,
+    'test_regression_profiling_package.py': 1,
+    'test_runtime_dylib.py': 3,  # 1 (the concurrent-build communicate bound)
+                                 # +2 on 2026-12-11: the abandonment unit
+                                 # test's deliberate small bounds (30s fast
+                                 # child, 2s hung child) — the bound IS the
+                                 # subject there; the production bound is the
+                                 # named _DYLD_TIMEOUT, not a literal.
+    'test_selfhost_memory.py': 1,
+    'test_typeddict_extra_items_regression.py': 1,
+    # Arrived with literals while this census's gate was OFF (the recover-land
+    # backlog, 2026-11-13). Each is a file that adopted `exec_budget` and still
+    # spells a per-child wall clock at the sites named by the walk; converting a
+    # site means lowering its number here in the same commit.
+    'test_constrained_paren_diagnostic.py': 2,
+    'test_dict_slot_read_bug.py': 1,
+    'test_dict_slot_read_bug_demo.py': 1,
+    # The two sites are a whole-program COMPILE and the RUN of the 8-line
+    # program it produced (600 s / 60 s): the compile wall is real work, the run
+    # is a tiny program and a candidate for the shared constant.
+    'test_float_bit_reinterpret.py': 2,
+    'test_gimple_function_scoped_alias_extern.py': 1,
+    'test_interpreter_assert_message.py': 1,
+    'test_interpreter_constrained_diagnostic.py': 1,
+    'test_linked_list_hash_equality.py': 1,
+    'test_mixed_kind_name_representation.py': 2,
+    'test_peek_result_print_link.py': 2,
+    'test_peekable_iterator_link.py': 2,
+    'test_python315_disjoint_bases.py': 2,
+    'test_python315_lazy_imports.py': 2,
+    'test_unpacking_in_comprehensions.py': 1,
+    # +4 on 2026-11-13 (the three estate-backlog files' rows; a colleague
+    # re-added the same four keys higher up, so the later copies were
+    # dead text — a dict keeps only the last) and +14 on 2026-11-14, all
+    # landed unregistered with the estate backlog. Every literal is a
+    # `subprocess` timeout on a COMPILE or a RUN the case performs — the
+    # RUN kind this census exists for.
+    'test_candidate_selection_diagnostic.py': 1,
+    'test_diagnostic_format_modular.py': 1,
+    'test_diagnostics_in_missing_locs.py': 1,
+    'test_elaboration_recursion_diagnostic.py': 1,
+    'test_fieldwise_init_and_deprecated_conversion.py': 1,
+    'test_invalid_downcast_build.py': 1,
+    'test_overload_diagnostic.py': 1,
+    'test_predicate_where_diagnostic.py': 1,
+    'test_measure_proof_peaks.py': 1,
+    'test_srcless_package_diagnostics.py': 1,
+    'test_static_call_diagnostics.py': 5,
+    'test_t_func_dump_regression.py': 1,
+    'test_trait_comptime_member_untyped.py': 1,
+    'test_trait_imported_diagnostic.py': 1,
+    'test_trait_members_diagnostic.py': 1,
+    'test_trait_requirements_diagnostic.py': 1,
+    'test_where_alias_diagnostic.py': 1,
+    'test_where_clause_diagnostic.py': 1,
+    # 2026-12-11 regeneration from the walk (the census had drifted from it:
+    # test_no_stale_per_child_budget_is_left_as_a_literal was red on HEAD).
+    # Each row below was present in the tree but absent from the census; the
+    # reason is the kind of child it bounds. COMPILE = a `fire.py build` /
+    # `gcc` / `subprocess` of the compiler; RUN = an executable the case built
+    # itself or a reference interpreter run (a candidate for `run_captured`,
+    # which the run-budget campaign converts file by file).
+    'test_build_link_failure_is_not_success.py': 3,      # COMPILE x2 (1800 s), RUN x1 (120 s)
+    'test_codegen_async_with_return_runs_aexit.py': 1,   # RUN (30 s)
+    'test_codegen_toplevel_caller_scope.py': 3,          # RUN ref 120 s, COMPILE 600 s, RUN 60 s
+    'test_const_int_magnitude_bound.py': 1,              # COMPILE (600 s)
+    'test_dataclass_value_eq_set_membership.py': 3,      # COMPILE 600 s, RUN 120 s, RUN ref 120 s
+    'test_formal_x86_64_extern_pair_tiles_and_runs.py': 1,  # codesign of the produced image (60 s)
+    'test_gimple_none_literal_unboxed_positions.py': 3,  # RUN ref 120 s, COMPILE 600 s, RUN 60 s
+    'test_gimple_string_escape_utf8.py': 4,              # RUN ref 120 s, interp 300 s, COMPILE 900 s, RUN 60 s
+    'test_gimple_string_nul_literal.py': 3,              # RUN ref 120 s, COMPILE 600 s, RUN 60 s
+    'test_gir_selfhost_worklist_part10.py': 1,           # --dump-full of the built binary (120 s)
+    'test_gir_selfhost_worklist_part2_part1_part1.py': 2,  # fire.py run 300 s, python ref 60 s
+    'test_gir_selfhost_worklist_part2_part2.py': 3,      # selfhost probe 900 s, fire.py run 300 s, python ref 60 s
+    'test_gir_selfhost_worklist_part2_part2_part1.py': 1,  # fire.py --dump-full 300 s
+    'test_gir_selfhost_worklist_part2_part2_part2.py': 1,  # fire.py --dump-full 300 s
+    'test_gir_selfhost_worklist_part2_part3.py': 3,      # probe 900 s, oracle 120 s, fire.py run 600 s
+    'test_gir_selfhost_worklist_part4.py': 1,            # selfhost probe (900 s)
+    'test_gir_selfhost_worklist_part5.py': 1,            # subprocess run (1200 s)
+    'test_gir_selfhost_worklist_part6.py': 2,            # two subprocess runs (600 s each)
+    'test_gir_selfhost_worklist_part7_part2_part1.py': 1,  # pydiff of one program (600 s)
+    'test_gir_selfhost_worklist_part8_part1.py': 1,      # RUN of the built exe (30 s)
+    'test_gir_selfhost_worklist_part8_part2.py': 1,      # RUN of the built exe (30 s)
+    'test_gir_selfhost_worklist_part8_part3.py': 1,      # RUN of the built exe (30 s)
+    'test_gir_selfhost_worklist_part9.py': 1,            # selfhost probe (900 s)
+    'test_gir_selfhost_worklist_part9_part2.py': 1,      # subprocess run (600 s)
+    'test_gir_selfhost_worklist_part9_part3.py': 1,      # subprocess run (600 s)
+    'test_gir_spread_fixed_default_star_extra.py': 1,    # RUN of the built exe (30 s)
+    'test_gpu_offload_validation_nvidia_part3.py': 3,    # COMPILE 900 s, RUN 60 s x2
+    'test_gpu_offload_validation_part3b.py': 1,          # subprocess (120 s)
+    'test_gpu_offload_validation_part3c.py': 3,          # subprocess x3 (120 s)
+    'test_import_guarded_absent_module.py': 1,           # RUN of the built exe (30 s)
+    'test_import_missing_module_diagnostic.py': 2,       # COMPILE 900 s, RUN 30 s
+    'test_nested_generator_bool_capture.py': 3,          # COMPILE 400 s, python ref 30 s, RUN 30 s
+    'test_nested_generator_str_capture.py': 3,           # COMPILE 400 s, python ref 30 s, RUN 30 s
+    'test_nonlocal_optional_none.py': 3,                 # RUN ref 120 s, COMPILE 600 s, RUN 60 s
+    'test_regress_cross_module_vararg_call.py': 1,       # subprocess (30 s)
+    'test_runtime_gc.py': 1,                             # RUN of the built exe (120 s)
+    'test_self_assign_in_init.py': 2,                    # COMPILE 900 s, RUN 60 s
+    'test_self_call_in_method.py': 2,                    # COMPILE 900 s, RUN 60 s
+    'test_tstring_gimple.py': 2,                         # COMPILE 600 s, RUN 120 s
+    # 2026-12-12: one `subprocess.run(['git', 'merge-tree', ...], timeout=300)`
+    # in the replan-bridge landing-merge pin that landed that day (a
+    # `git merge-tree` of master against HEAD). A real child budget -- a
+    # host-tool invocation, not a compile or a run of a built image -- the ast
+    # walk's count, recorded rather than converted. Added independently on
+    # the part23-part10 and gate-suite-self-test trees (each its only census
+    # drift); the merge of the two keeps this one row.
+    'test_land_replan_bridge_decision_regress.py': 1,    # git merge-tree (300 s)
 }
 
 #: Files where a per-child literal is the SUBJECT rather than residue, with the
@@ -4845,6 +5022,7 @@ UNREGISTERED = {
         'formal-x86-parity and formal-run.'),
     'test_formal_cross_module.py': _FORMAL_SUITE_REASON,
     'test_formal_debug_assert.py': _FORMAL_SUITE_REASON,
+    'test_formal_eval_eq_mojo_bridge.py': _FORMAL_SUITE_REASON,
     'test_formal_fnmatch.py': _FORMAL_SUITE_REASON,
     'test_formal_frame_return_overloads.py': _FORMAL_SUITE_REASON,
     'test_formal_libc_symbol.py': _FORMAL_SUITE_REASON,

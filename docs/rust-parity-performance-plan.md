@@ -547,11 +547,27 @@ keeps "gcc's fault" from becoming an excuse category.
   reload-`data` read behind the len==0→0 select, via the strict-GIMPLE-
   safe `_mojo_at_int64_t` helper; the direct site (range variables
   included) and the element-evidence coercion keep the lenient call by
-  design. Still open: no Fire TU vectorizes yet — dispatch-arm bodies
-  carry word-add calls, and call-free emitter loops are refused for
-  loop shape alone (`f64_sqrt_sum` evidence in GCC-LIMIT-1), so the
-  remaining work is loop-shape/body-call removal plus range-vs-list
-  discrimination at the direct site.
+  design. **Loop-shape remainder landed (2026-12-13):** the earlier
+  claim that call-free emitter while loops are refused for shape alone
+  does not survive controlled dissection (GCC-LIMIT-1 addendum,
+  experiments E1–E6): the emitted while/`_loop_head` shapes vectorize
+  for call-free int bodies at base flags, the `f64_sqrt_sum` loops do
+  contain the checked subscript call, and double-accumulator loops
+  refuse in *every* spelling for want of FP-reassociation permission
+  (`-ffast-math`, deliberately unpassed — a semantics boundary, not
+  shape). The one real shape gap was `for`-over-`range`: its
+  runtime-decided bignum arms (two backedges, in-loop
+  `mojo_range_big_*` calls, `latch block not empty`) plus word-dispatch
+  arithmetic on the loop variable. `_gen_for_range` now emits the
+  plain single-backedge shape with no calls when all bounds are
+  `_fw_evidenced_operand`-proven native words, and fw-marks the loop
+  variable for the body (dropped at loop close; demoting stores
+  re-decide through `_write_dest`); unproven bounds keep the dispatch
+  byte-identically. A proven-bound int range loop vectorizes at base
+  flags (16-byte). Still open: dispatch-arm body calls (list loop-var
+  fw provenance needs its own proof — an element word may be a box),
+  range-vs-list discrimination at the direct site, the subscript
+  body-mutation proof, and the FP-reassociation boundary.
 - **G5 Hash determinism/perf** — dict hashing cost vs Rust fixed-seed
   `SipHash` (declared mode) and vs `FxHash`-style (labelled variant):
   algorithm choice is *our* runtime decision, benchmarked honestly
