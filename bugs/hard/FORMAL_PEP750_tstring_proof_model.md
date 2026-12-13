@@ -1131,3 +1131,52 @@ conversion-text string methods/subscript/containment; and the
 ELF container's own doc.  The doc stays open for this remainder;
 its Done-when remains met.
 
+### 2026-12-13 (eighteenth round): trap-arm attempt measured and bounded; provenance-less arrivals refuse by name, pinned
+
+(1) Trap-arm terminal, attempted boundedly and NOT landed: the
+pre-BL trap gate from round 10 was removed experimentally and
+the smallest live-trap shape measured — divide-by-zero stop
+before the printf call in one arm (`if n > 0: printf("%d", 10 // n)`).
+Generation then proceeds to the per-terminal forced walks and
+returns None there (the call terminal's walk cannot close the
+trap arm under the halt statement form; the caller refuses with
+the generic CFG message).  No theorem was proved and no unsound
+statement emitted — the safe fallback held — but no acceptance
+either, and the only gain would have been a worse refusal
+message.  The gate is restored: the precise remaining programme
+is a forced walk that TERMINATES at a trap block with its own
+terminal theorem (`_gen_universal_e2e_cfg`'s forced-branch walk
+emission + `_cfg_decomposition_refusal` at `generate_arm64_proof`
+— the in-tree FORMAL_integer_overflow step-2 note names the same
+missing trap-block terminal), after which the gate falls.  The
+post-call trap shapes (bound-check stop after the halt) already
+prove via the trap-flag restatements; nothing else in this round
+depends on the gate's removal.
+
+(2) Provenance-less arrivals, measured per shape (both backends
+unless noted): a `Template` typed PARAMETER and a `Template`
+struct FIELD refuse even earlier, at formal type visibility (no
+declaration this image can see — `Template` is not a visible
+param/field type in the formal pipeline); a helper-RETURNED
+Template refuses at the fold (the return read is ungated; a
+cross-function Template term would need callee-plan threading
+through the call term, which the UInt64-returning go model does
+not carry); a container-element Template refuses at the ListExpr
+model itself.  No sound tie exists for any of these today without
+inventing provenance, so none was invented: all refuse by name,
+pinned in readback layer 11 (generation refusals for param/field,
+unit refusals for helper-return/container), and the div-trap
+pre-BL guard is pinned in its single-arm form beside them.  A
+sound future tie needs, per shape: a visible `Template` type for
+params/fields plus an entry-state Template binder in the typed
+model (parameter), callee plan-info threading through call terms
+(helper return), and a list-element model (container) — each a
+programme of its own, recorded here rather than forced.
+
+Still open here, in order: the trap-arm terminal in forced walks
+(above); provenance ties for parameter/helper-return/field/
+container arrivals (above); `str(t)`/`repr(t)`/`f"{t}"` spellings;
+conversion-text string methods/subscript/containment; and the
+ELF container's own doc.  The doc stays open for this remainder;
+its Done-when remains met.
+

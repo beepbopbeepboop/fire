@@ -1261,6 +1261,53 @@ class TestGeneratorSource(unittest.TestCase):
                            fns_t[0], tc_t)
         self.assertIn("`.conversion` text pointer", str(caught.exception))
 
+        # ── 11. Provenance-less arrivals refuse by name ──
+        # A Template arriving with no binding/literal provenance in
+        # this function has no plan info and no sound tie: as a typed
+        # parameter or struct field it is refused even earlier (the
+        # formal type visibility for `Template` declarations); returned
+        # from a helper it refuses at the fold (the return read is
+        # ungated and the callee's Template term is not threaded
+        # through the call); from a container the ListExpr itself has
+        # no model value.  None of these may fall through to the
+        # sentinel guards as if provenance existed.
+        src_param = ('def f(t: Template) -> Int:\n'
+                     '    printf("[%s]", t.strings[0])\n    return 0\n'
+                     'def main(n) -> Int:\n    return f(t"n={n}")\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            _p, err = _generate(tmp, src_param, "tstring_param_tmpl")
+            self.assertIsNotNone(err)
+        src_field = ('struct S:\n    var t: Template\n'
+                     'def main(n) -> Int:\n    s = S(t"n={n}")\n'
+                     '    printf("[%s]", s.t.strings[0])\n    return 0\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            _p, err = _generate(tmp, src_field, "tstring_field_tmpl")
+            self.assertIsNotNone(err)
+        fns_h = [f for f in parse_module(
+            'def mk(n) -> Int:\n    t = t"n={n}"\n    return t\n'
+            'def main(n) -> Int:\n    u = mk(n)\n'
+            '    printf("[%s]", u.strings[0])\n    return 0\n')
+            if isinstance(f, F.FunctionDef)]
+        with self.assertRaises(NotImplementedError):
+            G._go_defs_for(SimpleNamespace(functions=fns_h, externs=[]),
+                           fns_h[0], tc)
+        fns_c2 = [f for f in parse_module(
+            'def main(n) -> Int:\n    xs = [t"n={n}"]\n'
+            '    printf("[%s]", xs[0].strings[0])\n    return 0\n')
+            if isinstance(f, F.FunctionDef)]
+        with self.assertRaises(NotImplementedError):
+            G._go_defs_for(SimpleNamespace(functions=fns_c2, externs=[]),
+                           fns_c2[0], tc)
+        # The div-trap pre-BL guard: a trap before any call in one arm
+        # still refuses by name at the terminals gate (layer 5's
+        # straight-line pin is the same guard without the branch).
+        src_divif = ('def main(n) -> Int:\n    if n > 0:\n'
+                     '        printf("%d", 10 // n)\n    return 0\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            _p, err = _generate(tmp, src_divif, "tstring_div_if_arm64")
+            self.assertIsNotNone(err)
+            self.assertIn("_two_path_call_terminals", err)
+
     def test_model_shape_reader_handles_all_three_shapes(self):
         import formal.arm64_proof_gen as G
         cases = [

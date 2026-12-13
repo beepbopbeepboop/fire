@@ -12888,8 +12888,9 @@ def _two_path_call_terminals(code: bytes, base: int, func_entry: int,
 
     and for the SINGLE-ARM shape: any number of out-of-image calls ALL
     selected by ONE edge of one source condition (the other arm
-    call-free to the return), with no live trap stop reachable before
-    the first call — the first call's reachability or the return.
+    call-free to the return) — the first call's reachability or the
+    return, each terminal's `none` arm restating the trap weakening
+    its own walk emitted.
 
     Anything else keeps the by-name refusal: a call whose selection is empty
     (no path reaches it) or has more than one edge (several conditions gate it)
@@ -12949,10 +12950,6 @@ def _two_path_call_terminals(code: bytes, base: int, func_entry: int,
                 # case — weakens its `none` arm to `True`); the
                 # disjunction must restate that exact form.
                 _trap_any = _reachable_trap_stop(_blocks, _words)
-                _pre_trap = any(
-                    _blocks[i]["start"] in _trap
-                    for i in _cfg_pre_bl_reachable_indices(
-                        _blocks, func_entry, _trap, _dead))
                 _by_start = {b["start"]: b for b in _blocks}
                 _order = [b["start"] for b in _blocks]
 
@@ -12979,16 +12976,32 @@ def _two_path_call_terminals(code: bytes, base: int, func_entry: int,
                                      if t is not None and t not in seen)
                     return seen
 
-                if not _pre_trap:
-                    _wo = _reach_without_edge()
+                # The pre-BL trap gate (restored after measurement): a
+                # trap reachable WITHOUT passing a BL (divide-by-zero
+                # before the printf is the measured case) refuses here
+                # by name — removing the gate only moved the refusal
+                # downstream into the forced walk's generic CFG
+                # message, whose trap arm it cannot close under the
+                # halt statement form.  A trap AFTER the first call
+                # sits past the halt and neither terminal traverses it
+                # (the call terminal halts at the first BL; the return
+                # terminal walks the other arm) — post-BL traps pass
+                # this gate and weaken the terminals' `none` arms,
+                # restated exactly in the disjunction by trap flag.
+                _pre_trap = any(
+                    _blocks[i]["start"] in _trap
+                    for i in _cfg_pre_bl_reachable_indices(
+                        _blocks, func_entry, _trap, _dead))
+                _wo = _reach_without_edge()
 
-                    def _block_of(pc):
-                        for b in _blocks:
-                            if pc in b["instrs"]:
-                                return b["start"]
-                        return None
+                def _block_of(pc):
+                    for b in _blocks:
+                        if pc in b["instrs"]:
+                            return b["start"]
+                    return None
 
-                    if all(_block_of(c["pc"]) not in _wo for c in calls[1:]):
+                if not _pre_trap and all(
+                        _block_of(c["pc"]) not in _wo for c in calls[1:]):
                         c0 = calls[0]
                         return {
                             "pc": pa,
@@ -21919,8 +21932,7 @@ def generate_arm64_proof(prog, code, info) -> str:
                 f"terminal per call, closed where the condition selects it) is "
                 f"emitted for the two-arm `if`/`else` shape and for the "
                 f"single-arm shape (all calls selected by one edge, the "
-                f"other arm call-free to the return, no live trap stop "
-                f"before the first call) "
+                f"other arm call-free to the return) "
                 f"(`_two_path_call_terminals`); what is still refused is every "
                 f"other shape -- a call no path reaches, one condition gating "
                 f"several calls in one arm, or a third call.  A second call AFTER "
