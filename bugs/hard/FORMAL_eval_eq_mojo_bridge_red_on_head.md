@@ -1,4 +1,4 @@
-SPLIT: FORMAL_eval_eq_mojo_bridge_red_on_head-part1, FORMAL_eval_eq_mojo_bridge_red_on_head-part2
+SPLIT: FORMAL_eval_eq_mojo_bridge_red_on_head-part1, FORMAL_eval_eq_mojo_bridge_red_on_head-part2 (part2 landed: the compositional universal walk, 896c5aea9; its doc deleted with its fix)
 
 # FORMAL: `test_formal_eval_eq_mojo_bridge.py` is red on head (5 failures)
 

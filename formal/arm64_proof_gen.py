@@ -277,8 +277,8 @@ def no_admission_fallback(proof_text: str) -> str:
 # different rather than silently relabelled.
 _DEFAULT_TERM_PROP = "s.x0 = mojo n"
 
-# The compositional walk's switchover (part2 step 4 of
-# `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md`).  Off, the walk
+# The compositional walk's switchover (part2 step 4; landed by 896c5aea9).
+# Off, the walk
 # planner below plans nothing and `_gen_universal_e2e_cfg` emits exactly the
 # per-leaf DFS it emits today, byte for byte; on, a program whose shape the
 # planner covers gets the shared-continuation walk instead, and every shape
@@ -8025,8 +8025,8 @@ def _gen_block_cond_fact(name: str, tag: str, words: dict, block: dict,
                          run_pcs: list, exit_expr: str, src: str,
                          var_regs: dict, tw_defs: str,
                          narrow_bounds: dict = None) -> str:
-    """Emit one block's GENERIC condition fact, `{S}_cond` (step 2 of
-    `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md`).
+    """Emit one block's GENERIC condition fact, `{S}_cond` (part2 step 2;
+    landed 2026-12-08, rounds 5-7 of the eval-eq bridge part2 doc).
 
     The per-visit `hcond_<bi>` is stated about the path's state and closed per
     path by `rw [hsid_<bi>]`.  When the branch's own block decides it -- the
@@ -8129,8 +8129,8 @@ def _gen_block_state_summaries(name: str, words: dict, tag: str,
                                regs=(0,)) -> str:
     """Emit one `{S}_sum_x{r}` theorem per register the block writes.
 
-    The per-block state summary the compositional walk composes (step 1 of
-    `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md`): a fact about the
+    The per-block state summary the compositional walk composes (part2 step 1;
+    landed 2026-12-08): a fact about the
     value the block leaves in a register, generic in the entry state, proved
     from the block's OWN `_qS/_qT` defs -- no path, no `hsid` chain.  A
     summary the terminal value flow can cite is a constant-size fact about
@@ -8195,8 +8195,8 @@ def _gen_block_state_summaries(name: str, words: dict, tag: str,
 
 def _gen_block_frame_facts(name: str, tag: str, words: dict, run_pcs: list,
                            exit_expr: str, regs, svc_assumed: bool) -> str:
-    """Emit one block's generic FRAME facts, `{S}_frame_x{r}` (step 2, rest, of
-    `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md`).
+    """Emit one block's generic FRAME facts, `{S}_frame_x{r}` (part2 step 2,
+    rest; landed 2026-12-08).
 
     A condition's register hypothesis `hx_<v> : st.x<R> = <v>` is about the
     state a branch is decided in, which is generally a LATER block's entry
@@ -15938,8 +15938,8 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
 
     # --- the compositional walk over the block sequence (part2 step 4) ------
     #
-    # `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md` step 4, FIRST
-    # INCREMENT -- the one-merge "terminal-at-merge" shape.  The DFS above
+    # part2 step 4, FIRST INCREMENT -- the one-merge "terminal-at-merge"
+    # shape (landed by 896c5aea9).  The DFS above
     # emits the whole continuation below a `cbz` once per CFG path through it,
     # so every block below the branch is re-visited per leaf (the Done-when
     # test's measurement: `bigbody`'s `hcond`/`h_adv` counts 1/2/4/8/16/32

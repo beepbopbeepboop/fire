@@ -912,8 +912,7 @@ class TestBridgeSimpset(unittest.TestCase):
     def test_the_state_summaries_are_declared_per_block_for_x0(self):
         """One `{S}_sum_x0` per certified block that writes x0, and nothing else.
 
-        The compositional walk (step 1 of
-        bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md) composes the
+        The compositional walk (part2 step 1, landed 2026-12-08) composes the
         value flow from per-block facts, not from the path's re-spelled chain.
         The fact it needs is the block's x0 effect: `arm64_reg 0 (exit state)
         = <the last writer of x0, over the block's own defs>`.  It is generic
@@ -984,7 +983,7 @@ class TestBridgeSimpset(unittest.TestCase):
     def test_the_branch_facts_are_declared_per_block_where_the_block_decides_them(self):
         """One `{S}_cond` per source branch whose own block decides it.
 
-        Step 2 of bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md: the
+        Part2 step 2 (landed 2026-12-08): the
         per-visit `hcond_<bi>` is about the path's state and is closed per path
         by `rw [hsid_<bi>]`.  When the branch's own run writes the flags (a
         `B.cond` after a `cmp`) or the tested register (a `CBZ`/`CBNZ` on a
@@ -1043,7 +1042,7 @@ class TestBridgeSimpset(unittest.TestCase):
     def test_the_frame_facts_are_declared_per_block_for_the_condition_registers(self):
         """One `{S}_frame_x{R}` per block that leaves a condition register alone.
 
-        Step 2, rest, of bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md:
+        Part2 step 2, rest (landed 2026-12-08):
         a condition's hypothesis `hx_<v> : st.x<R> = <v>` is about a later
         block's entry state, so the walk must carry `x<R>` across every block
         in between.  The carrying fact is the frame: a block whose own run does
