@@ -6435,7 +6435,7 @@ def _coerce_span_args(gen, params, arg_pairs, span_proofs=None,
                 # 1 for a signed integer (sign-extend back), else 0.
                 _mode = (2 if _elem_ct == 'float'
                          else 1 if _elem_ct in _SUBWORD_ELEM_SIGNED else 0)
-                _bytes = gen._new_val('int64_t', f'{_len} * {_esz}')
+                _bytes = gen._binop('int64_t', _len, '*', str(_esz))
                 _buf = gen._new_temp('void *')
                 gen._rt_into(_buf, 'malloc', [_bytes])
                 gen._rt_void('mojo_pack_list_elems',
