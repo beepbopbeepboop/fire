@@ -76,48 +76,6 @@ as fallback — which needs safe body-generation duplication in
 the `_materialize_as_list` sites. Both are recorded as future work in
 the plan's loop-lowering item; neither is a flag.
 
-**Partial landing (G9, this round):** the proven-real half landed.
-`_gen_for_list` takes a `proven_real` fact threaded only from call
-sites audited to hand it a real `MojoList` by construction — fresh
-runtime-built lists (findall result, `mojo_dict_keys`/`mojo_dict_items`/
-`mojo_set_to_list`/`mojo_file_lines` results, a drained generator
-handle's list, each reached only on its non-NULL branch) and the
-registry-dispatched arms whose guard is the proof (`mojo_is_registered_list`
-— lazy ranges register only in the range registry — and
-`mojo_iter_word`/`mojo_iter_boxed_list`, every arm of which returns a
-real list or raises). There the plain-int and tuple reads are a raw
-field load (`data` reloaded per iteration) behind the lenient
-semantics select `len != 0 ? slot : 0` — identical element values to
-the lenient twin for loop indexes, including stale slots past a
-shrunk list and 0 past an emptied one (`mojo_list_clear` zeroes no
-slots, so the select is load-bearing). Two shape findings: the
-named-temp select vectorizes in plain C where the direct ternary is
-refused ("unsupported data-type", experiment D extended); and a
-textual `data[idx]` subscript is rejected by `-fgimple`'s strict
-parser in `__GIMPLE`-tagged bodies (monomorphized generics), so the
-load goes through the backend's `_mojo_at_int64_t` helper + deref,
-which gcc inlines at `-O3`. The direct `is_list` site (range
-variables are typed `MojoList *` there) and the element-evidence
-`_boxed_list_ptr` coercion deliberately keep the lenient call.
-
-**What still blocks vectorisation in Fire TUs (measured after the
-landing):** no seed case exercises a proven arm (`vec_push`'s consume
-loop is the direct site — re-measured 2.94× under loadavg ~38, inside
-its recorded ~2.3–3.6× band, unchanged by construction). On a TU that
-does reach a proven arm (cross-module generator handle), the read is
-no longer the blocker — gcc's verdict there is now "statement
-clobbers memory: `mojo_add_words`" for the dispatch arms' word-add
-body calls, and call-free emitter loops are still refused
-("unsupported control flow in loop" on `f64_sqrt_sum`'s while+sqrt
-loops, which contain no call at all). So experiment A's attribution
-needs a correction: the goto-BB loop *shape* is a second, independent
-refusal that the plain-C experiments (native `for` loops) cannot see.
-Closing GCC-LIMIT-1 now needs (a) loop-shape work (or body-call
-removal via fw provenance in dispatch arms) and (b) range-vs-list
-discrimination at the direct site so plain list-variable loops can
-take the raw read; the checked-subscript spellings (`index_sum`,
-`popcount64`) additionally need a body-mutation proof.
-
 **Residual:** index_sum Δcyc_est 1.37–2.24/op and popcount64
 2.00–2.15/op remain until loop versioning lands. `vec_push`'s consume
 phase (a `for` loop) is in the same class but already improved by the

@@ -37,7 +37,6 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, 'tools'))
 import suite
-from exec_budget import COMPILE_TIMEOUT_S  # noqa: E402
 
 STALE_DOC = 'bugs/gate-bootstrap-stage2-dumps:t_print.mojo.md'
 FIRE_MAIN_DOC = 'bugs/gate-bootstrap-stage2-dumps:fire_main.py.md'
@@ -109,7 +108,7 @@ class TestBootstrapStage2DumpsTPrint(unittest.TestCase):
             r = subprocess.run(
                 [sys.executable, FIRE, '--dump',
                  os.path.join(HERE, 'fire_main.py')],
-                cwd=td, capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
+                cwd=td, capture_output=True, text=True, timeout=120)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
             artifacts = ('fire_main.tok', 'fire_main.ast',

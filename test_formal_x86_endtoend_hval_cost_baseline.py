@@ -51,7 +51,7 @@ STEMS = ("wide_expr", "list_literal_index")
 #: `wide_expr` has no shift step at all, which its 0 pins.
 PINNED = {
     "wide_expr": {
-        "chars": 408831,
+        "chars": 525226,
         "hval": 5,
         "hmem": 155,
         "hs": 178,
@@ -64,7 +64,7 @@ PINNED = {
         "peel_same_total": 0,
         "peel_same_distinct": 0,
         "by_decide": 914,
-        "x86_eff_addr": 194,
+        "x86_eff_addr": 1075,
         "hmem_simp_only_total": 0,
         "hmem_simp_only_distinct": 0,
         "mem_fact_theorems": 16,

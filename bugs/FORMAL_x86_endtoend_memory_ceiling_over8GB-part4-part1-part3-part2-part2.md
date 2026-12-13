@@ -10,8 +10,7 @@ has not landed, part 1 names it as the next reduction and this part is inapplica
 Parents and siblings, NOT repeated here:
 `bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part2-part1.md` (the
 verdict, the gap record and the decision tree),
-the shared-simp hoist part of the parent bug (landed 2026-12-12 as
-`SIMP_HOIST` in `formal/x86_64_endtoend_test.py`; doc deleted with the fix),
+`bugs/mid/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part2.md` (the hoist),
 `bugs/mid/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1-part1-part1.md` (the
 fresh measurement, an integrator run), and
 `bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part1-part1.md`

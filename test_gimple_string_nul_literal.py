@@ -26,7 +26,6 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-from exec_budget import COMPILE_TIMEOUT_S, run_captured  # noqa: E402
 SCRATCH = os.path.join(HERE, '.tmp')
 os.makedirs(SCRATCH, exist_ok=True)
 
@@ -107,7 +106,7 @@ def run_program(tmp: str, name: str, text: str) -> int:
     with open(src, 'w') as fh:
         fh.write(text)
 
-    ref = run_captured([sys.executable, '-I', src],  text=False)
+    ref = subprocess.run([sys.executable, '-I', src], capture_output=True, timeout=120)
     if ref.returncode != 0:
         print(f'FAIL  test_gimple_string_nul_literal[{name}]  CPython exit '
               f'{ref.returncode}: {ref.stderr[:500]!r}')
@@ -118,7 +117,7 @@ def run_program(tmp: str, name: str, text: str) -> int:
         [sys.executable, os.path.join(HERE, 'tools', 'memslot.py'), '--gb', '8',
          '--label', 'string-nul-literal-build', '--',
          sys.executable, os.path.join(HERE, 'fire.py'), 'build', '-o', exe, src],
-        capture_output=True, text=True, cwd=HERE, timeout=COMPILE_TIMEOUT_S)
+        capture_output=True, text=True, cwd=HERE, timeout=600)
     # The build's own verdict is its exit code and the binary it writes.
     # `error:` lines are not checked: the stdlib's skip-and-fall-back
     # notices print gcc diagnostics for modules this program never imports.
@@ -127,7 +126,7 @@ def run_program(tmp: str, name: str, text: str) -> int:
               f'{build.returncode}: {(build.stdout + build.stderr)[-500:]!r}')
         return 1
 
-    got = run_captured([exe],  text=False)
+    got = subprocess.run([exe], capture_output=True, timeout=60)
     if got.returncode != 0:
         print(f'FAIL  test_gimple_string_nul_literal[{name}]  binary exit '
               f'{got.returncode}: {(got.stdout + got.stderr)[:500]!r}')

@@ -38,7 +38,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import formal.build as B                                    # noqa: E402
 import formal.lean as L                                     # noqa: E402
-from exec_budget import run_captured  # noqa: E402
 
 INPUTS = (10, 0, 3, 5)
 """The build's own test_input first (so it lines up with the binary), then
@@ -80,8 +79,9 @@ def _build_cases():
             continue
         real = None
         try:
-            real = run_captured(["arch", "-x86_64", r["path"]],
-                                   text=True).returncode
+            real = subprocess.run(["arch", "-x86_64", r["path"]],
+                                  capture_output=True, text=True,
+                                  timeout=60).returncode
         except Exception as e:                              # noqa: BLE001
             real = "RUN-FAIL: %s" % type(e).__name__
         cases.append((name, r["code"],

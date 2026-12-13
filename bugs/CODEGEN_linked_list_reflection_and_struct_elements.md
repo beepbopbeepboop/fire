@@ -6,6 +6,66 @@ materialized structs and real calls (pin `test_generic_struct_local_linked_list.
 
 ## Status
 
+### 2026-12-13 partial fix (`reversed(LinkedList)` iterates backward)
+
+**`for x in reversed(ll)` now iterates backward for Int/Float64/String
+(values, sum, iterator-variable loop, empty list all correct); forward
+iteration intact.** Four defects, all stash-verified pre-existing:
+
+1. **No dispatch.** `_lower_builtin_reversed` fell through unchanged for
+   struct arguments, so the consuming `for` drove `__iter__` and printed
+   FORWARD (`1 2 3`). Fix (`emit_calls._lower_builtin_reversed`): a struct
+   arm dispatches `__reversed__` through `_struct_method_signatures`,
+   preferring `self_owned=False`, gated on a materialized different-struct
+   return (the bare `func_return_types` alias points at the wrong overload).
+2. **No instantiation.** `__reversed__`'s return annotation
+   (`_LinkedListIter[..., forward=False,]`) is a DIRECT mention, never
+   enqueued (measured pre-fix: 0 `forward_4_False` in the linked C), so the
+   signature erased to `int64_t`. Fix: `elab_intu.
+   _eval_direct_annotation_mentions` materializes direct mentions
+   (positional via `_struct_bind_args` plus `name=value` overlays by
+   declaration position; `_IN_TU_LIST_BASES` skipped like the sibling
+   helpers). Gates measured this round: only TOP-LEVEL LEAF mentions are
+   rewritten -- rewriting an inner component split test_map into two
+   spellings of one instantiation (emit route mangled the raw
+   `_ListIterOwned[CopyCounter[NoneType]]` to a typedef-less name; the
+   nested shape stays with the `_rewrite_annotations` mangled_raw bridge);
+   struct-header mentions stay raw (constraint atoms are matched textually
+   by `check_copy_move_synthesis` -- test_drop/test_take).
+3. **Brace-init.** `__reversed__`'s body `return {Pointer(to=self)}`
+   lowered as a SET literal. Fix (`emit_stmts._gen_stmt_ReturnStmt`):
+   return-position brace-init with a declared materialized-struct return
+   lowers as the elided constructor call.
+4. **Drive-self.** Driving the returned iterator through
+   `_LinkedListIter.__iter__` (`return self.copy()`) crashed: `copy()`
+   deep-copies pointer fields with no NULL guard and walks `curr._prev`
+   past the head. Fix (`emit_loops._gen_for_struct_iter`): a self-iterator
+   (or the unresolved-`int64_t`-annotation spelling) with compiled
+   `__next__`/`__has_next__` is driven directly. Accepted divergence,
+   deliberately not pinned: re-looping one exhausted iterator variable
+   continues exhausted instead of copy-restarting (Python semantics; the
+   general cure is `copy()`'s pointer handling).
+
+**Observed, not fixed here:** `copy()`'s NULL-guard gap above (general
+cure, out of scope); a parallel implementation of this same fix exists on
+`origin/work/a20c-1-codegen` (`4d7a35a9d` eager-copy arm, `fdbd89d32`
+direct) -- not on master at time of writing; consolidation is the
+integrator's call.
+
+**Pin:** `test_linked_list_reversed.py` (suite `linked-list-reversed`,
+`tiny`, measured 0.7 GB, `check` bucket). Fails pre-fix (forward output),
+passes post-fix. Verification: `compile_stdlib.py` FAILED 0 (610 passed);
+`build_stdlib_dylib.py` skip 0; `test_gimple.py` 503 PASS with the same 10
+pre-existing failures (fail set identical, stash-baseline diff clean,
+incl. `next_on_a_user_struct...` and `flagged_re_compile...` PASS); suite
+LinkedList battery 11/12 (`reg-linked-list-hash-equality` hit its inner
+300 s memslot timeout under other-lane contention -- direct run prints
+`True` in 0.5 s).
+
+**Remaining:** true `Some[Hasher]` monomorphization, Item 2
+(`std.format`), the interpreter path, the `pop(0)`/`insert`/`pop(1)`
+anomaly, and `copy()`'s NULL guard. `reversed()` leaves Remaining.
+
 ### 2026-12-12 partial fix (`check_bounds` emitted at the call site)
 
 **Indexed access is now silent AND actually checked.**

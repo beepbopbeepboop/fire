@@ -2746,7 +2746,7 @@ def _emit_struct_method_prototypes(self, parts, struct_defs) -> None:
                 # candidates) nothing references it. Emitting the declaration
                 # anyway is what produced the bare
                 # `_std_...___getitem__`/`___eq__` undefined references in
-                # the stdlib dylib. An
+                # bugs/hard/CODEGEN_stdlib_dylib_lazy_undefined_refs.md. An
                 # overloaded ORDINARY method is the case the declaration exists
                 # for (`_lower_bound_method_value`'s unsuffixed fallback), so
                 # only dunders skip it.
@@ -21406,16 +21406,6 @@ def gen_module_impl(self, stmts: list):
         self._register_imported_structs(stmts)
     except Exception:
         pass
-    # `_ProductN.__next__` templates DEFINED in this TU (`std/itertools`)
-    # carry the same `rebind_var[...](_flatten(next(self._inner)))`
-    # return a materialized instantiation does, but `elab_intu.run`
-    # deliberately does not materialize a struct defined in this file
-    # (its own emission serves it), so the template reached the C
-    # calling the bare `_flatten` weak stub and returning 0. Apply the
-    # shared AST flatten rewrite to those templates here, before
-    # `elab_intu.run` appends this TU's materialized instantiations
-    # (which `_materialize` rewrites the same way, on its way in).
-    _elab_intu.rewrite_product_next_templates(stmts)
     stmts = list(stmts) + _elab_intu.run(self, stmts)
 
     for _s in stmts:
@@ -21818,40 +21808,6 @@ def gen_module_impl(self, stmts: list):
                          for _s in _own_struct_stmts
                          if isinstance(_s, StructDef)}
     _merge_struct_inheritance(all_struct_defs, _own_struct_names)
-    # Cross-module half of the global-callable proof (contextlib inner
-    # part11): `_prepare_analysis_funcs` ran pre-merge over THIS module's
-    # stmts only, so a decorator factory inherited from an imported base
-    # (`class Dec(AsyncContextDecorator)` + `@Dec()`) had no
-    # `(Dec, '__call__')` key. Post-merge every struct's method list is
-    # the grafted view, so rebuild the closure-returning method table
-    # from `_struct_def_nodes` and union the proven globals computed
-    # against it (the pre-merge set is kept: it also covers shapes whose
-    # methods this table keys under a subclass name only).
-    import mojo.backend_gimple.emit_infra as _ginf_pm
-    _pm_methods = {}
-    for _pm_sname in self._struct_def_nodes:
-        _pm_sd = self._struct_def_nodes[_pm_sname]
-        for _pm_m in _pm_sd.methods:
-            if _ginf_pm._fn_def_returns_closure(_pm_m):
-                _pm_methods[(_as_str(_pm_sname), _as_str(_pm_m.name))] = _pm_m
-    if _pm_methods:
-        # Imported factory defs for the builder's fn table (an imported
-        # `asynccontextmanager` proving an own-module `managed = ...`
-        # binding): top-level FunctionDefs of the imported stmts, unique
-        # names only (None marks a duplicate, dropped by the builder).
-        _pm_extra_fns = {}
-        if self.do_imports or self.link_imports:
-            for _pm_stmt in imported_stmts:
-                if isinstance(_pm_stmt, FunctionDef):
-                    _pm_nm = _as_str(_pm_stmt.name)
-                    if _pm_nm in _pm_extra_fns:
-                        _pm_extra_fns[_pm_nm] = None
-                    else:
-                        _pm_extra_fns[_pm_nm] = _pm_stmt
-        self._cpp_global_callable_names = (
-            getattr(self, '_cpp_global_callable_names', set())
-            | _ginf_pm._build_global_callable_names(
-                stmts, _pm_methods, _pm_extra_fns))
     # @dataclass value equality/hash: synthesized here, AFTER the merge, so
     # every dataclass's `fields` is the merged base-first layout (a base in
     # another module is only visible at this point). See
@@ -23359,7 +23315,8 @@ def gen_module_impl(self, stmts: list):
                 # len()/slice as list ops while self._val stayed char*, so
                 # `self._val += data[...]` emitted raw `char * + MojoList *`
                 # pointer addition and gcc -fgimple died with "internal
-                # compiler error: in build2, at tree.cc".
+                # compiler error: in build2, at tree.cc" (bugs/
+                # COMPILE_FAIL_Tools_gdb_libpython).
                 if not cur or gimple_ctypes.TypeLattice.is_int_word_or_none(cur) \
                         or (gimple_ctypes.TypeLattice.is_list(cur) and not types_is_double):
                     self._inferred_param_types.setdefault(key, {})[pname] = (
@@ -25897,12 +25854,7 @@ def gen_module_impl(self, stmts: list):
             # see _gen_cpp_async_generator_unit.
             'agen_word': self._cpp_last_agen_word,
         }
-        # func_param_types holds BARE ctypes (the _emit_call coercion
-        # loop reads strings); api['params'] above keeps the (name, ctype)
-        # pairs the cpp side packs from. Storing the pairs here crashed
-        # ordinary-code agen starts with arguments (`agen(7)` from sync
-        # code: _as_str(pair) reached is_double as a tuple).
-        self.func_param_types[f"{base}_start"] = [ct for _, ct in param_ctypes]
+        self.func_param_types[f"{base}_start"] = param_ctypes
         self._generator_cpp_units.append(cpp_text)
         _async_fns.pop(id(s), None)
         _generator_fns.pop(id(s), None)
@@ -25928,7 +25880,7 @@ def gen_module_impl(self, stmts: list):
                 'mixed_slots': self._cpp_last_mixed_slots,
                 'agen_word': self._cpp_last_agen_word,
             }
-            self.func_param_types[f"{base}_start"] = [ct for _, ct in param_ctypes]
+            self.func_param_types[f"{base}_start"] = param_ctypes
             self._generator_cpp_units.append(cpp_text)
             _async_fns.pop(_gm_id, None)
             _generator_fns.pop(_gm_id, None)
@@ -26239,38 +26191,12 @@ def gen_module_impl(self, stmts: list):
                 self._generator_cpp_units.append(cpp_text)
                 _async_fns.pop(id(_inner), None)
 
-    # Per-receiver-class registration, mirroring the generator-method loop
-    # above: `_merge_struct_inheritance` grafts the SAME method FunctionDef
-    # (and with it the same nested async def node) into every subclass, so
-    # popping `id(_inner)` from `_async_fns` at the DEFINING struct's turn
-    # left the subclass's grafted copy unregistered — its body then read
-    # the nested def as `(int64_t)0 /* ct param or undeclared: inner */`
-    # (Lib/contextlib.py's AsyncContextDecorator shape: `__call__` defined on
-    # the base, applied on a subclass instance). The ids come out only
-    # after EVERY struct has had its turn, and the key guard keeps a
-    # duplicate (struct, method) definition from emitting the unit twice.
-    _ac_ids_done: set = set()
-    # Declaring struct per OWN method node (pre-merge provenance,
-    # `_own_method_ids`): a grafted copy's nested async def was never
-    # collected into `_async_fns` by the own-stmts walk when the
-    # declaring struct is IMPORTED (its inner node lives in the imported
-    # module's stmts, compiled by a sibling gen) — the grafted turn below
-    # must still register its per-receiver-class key, or the grafted
-    # body reads the nested def as a literal 0 (measured: prog TU's
-    # `Dec___call__` for `class Dec(AsyncContextDecorator)` over the
-    # host shim, whose `inner` lives in the shim TU).
-    _ac_declaring = {}
-    for _ac_s in all_struct_defs:
-        _ac_s_node = _as_structdef_node(_ac_s)
-        for _ac_mid in _own_method_ids.get(id(_ac_s_node), ()):
-            _ac_declaring[_ac_mid] = _as_str(_ac_s_node.name)
     for _sd in stmts:
         if not isinstance(_sd, StructDef):
             continue
         _moids_ac = self._struct_method_overload_ids(_sd)
         for _zmi in range(len(_sd.methods)):
             _m = _as_funcdef_node(_sd.methods[_zmi]); _oid = _as_str(_moids_ac[_zmi]) if _zmi < len(_moids_ac) else ""
-            _ac_grafted = _ac_declaring.get(id(_m)) not in (None, _sd.name)
             _outer_scope = {_sd.name.lower(): f"{_sd.name} *",
                              'self': f"{_sd.name} *"}
             for _pname, _ptype in _m.params:
@@ -26280,13 +26206,7 @@ def gen_module_impl(self, stmts: list):
                     (_sd.name, _m.name), {}).get(_oid, []):
                 _outer_scope[_cp_name] = 'int64_t'
             for _inner in _m.body:
-                if not isinstance(_inner, FunctionDef):
-                    continue
-                if id(_inner) not in _async_fns and not _ac_grafted:
-                    continue
-                outer_ctx = f"{_sd.name}_{_m.name}{_oid}"
-                key = (outer_ctx, _inner.name)
-                if key in self._async_closure_api:
+                if not (isinstance(_inner, FunctionDef) and id(_inner) in _async_fns):
                     continue
                 if not _async_quick_eligible(_inner, frozenset(self._async_api.keys())):
                     continue
@@ -26303,6 +26223,8 @@ def gen_module_impl(self, stmts: list):
                                 'coroutine path, falling back to honest '
                                 'refusal', e)
                     continue
+                outer_ctx = f"{_sd.name}_{_m.name}{_oid}"
+                key = (outer_ctx, _inner.name)
                 self._supported_async_closures[key] = _inner
                 _apnames3 = []
                 for _pn4, _pt4 in (_inner.params or []):
@@ -26316,9 +26238,7 @@ def gen_module_impl(self, stmts: list):
                 }
                 self.func_param_types[f"{base}_start"] = param_ctypes
                 self._generator_cpp_units.append(cpp_text)
-                _ac_ids_done.add(id(_inner))
-    for _ac_done in _ac_ids_done:
-        _async_fns.pop(_ac_done, None)
+                _async_fns.pop(id(_inner), None)
 
     _gen_only_names: list = []
     for _gm_id, _gm_fn in sorted(_generator_fns.items(), key=lambda _x: (_as_str(getattr(_x[1], 'name', '')), _x[0])):
