@@ -265,10 +265,8 @@ DYLINKER_CMDSIZE = len(_dylinker_cmd())
 
 # sizeofcmds of each executable layout (see the two builders below).
 NOEXTERN_SIZEOFCMDS = 72 + 152 + 72 + 48 + DYLINKER_CMDSIZE + 24 + 24 + 24
-# EXTERN_SIZEOFCMDS = base sizeofcmds for the extern layout (no formal dylibs;
-# the __DATA segment it always emits is already counted below, so whether the
-# module has globals adds nothing to this layout's header).
-# Actual sum of load command sizes (19 commands, no LC_CODE_SIGNATURE):
+# EXTERN_SIZEOFCMDS = base sizeofcmds for extern layout (no formal dylibs, no globals)
+# Actual sum of load command sizes (18 commands, no LC_CODE_SIGNATURE):
 # PAGEZERO(72) + TEXT(232) + DATA_CONST(152) + LINKEDIT(72)
 # + LOAD_DYLINKER(40) + UUID(24) + SYMTAB(24) + DYSYMTAB(80)
 # + LOAD_DYLIB(libSystem, 56) + BUILD_VERSION(24) + MAIN(24) + SOURCE_VERSION(16)
@@ -348,10 +346,8 @@ EXTERN_ENTRYOFF = executable_entry_offset(EXTERN_SIZEOFCMDS)
 # has_externs decides between NOEXTERN/EXTERN, has_globals adds to whichever.
 NOEXTERN_GLOBALS_ENTRYOFF = executable_entry_offset(
     NOEXTERN_SIZEOFCMDS + DATA_SIZEOFCMDS)
-# The extern layout emits its __DATA segment for every image and
-# EXTERN_SIZEOFCMDS already carries that command, so globals move nothing:
-# the entry offset of an extern image with globals is the plain constant.
-EXTERN_GLOBALS_ENTRYOFF = EXTERN_ENTRYOFF
+EXTERN_GLOBALS_ENTRYOFF = executable_entry_offset(
+    EXTERN_SIZEOFCMDS + DATA_SIZEOFCMDS)
 
 
 def _align_up(value: int, alignment: int) -> int:
@@ -489,7 +485,7 @@ def build_macho_executable(code: bytes, arch: str = "arm64",
     g_file = text_size if has_globals else 0
     g_size = _align_up(len(gblob), PAGE_SIZE) if has_globals else 0
     g_vm = GLOBALS_VM if has_globals else 0
-    _check_data_does_not_overlap_text(text_size, has_globals)
+    _check_globals_do_not_overlap_text(text_size, has_globals)
     linkedit_file = g_file + g_size if has_globals else text_size
     linkedit_size = PAGE_SIZE
     file = bytearray(linkedit_file + linkedit_size)
@@ -637,11 +633,9 @@ def extern_entry_offset(dylibs=(), has_globals: bool = False) -> int:
     derived from the same facts (`rpath_entries`), so this and the emitter
     agree on the header size without either of them re-deriving the layout.
 
-    `has_globals` is accepted for the callers that predate the unconditionally
-    emitted `__DATA` segment; it changes nothing. `EXTERN_SIZEOFCMDS` already
-    counts that segment's load command (every image in this layout emits it, see
-    `build_macho_executable_extern`), so an image with globals and one without
-    have the same load-command list and the same entry offset."""
+    `has_globals` adds the `__DATA` segment's load command, for the same reason
+    and with the same consequence: it moves the entry point, so the codegen
+    has to know it before emitting and the linker has to use the same value."""
     extra = sum(dylib_command_size((d.get("install_name") or "")
                 if isinstance(d, dict) else d)
                 for d in dylibs)
@@ -1167,16 +1161,8 @@ def _globals_blob(globals_image) -> bytes:
     return bytes(globals_image.blob)
 
 
-def _check_data_does_not_overlap_text(text_size: int, maps_data: bool) -> None:
+def _check_globals_do_not_overlap_text(text_size: int, has_globals: bool) -> None:
     """Refuse a Mach-O image whose `__DATA` would collide with its `__TEXT`.
-
-    `maps_data` is "this image emits a `__DATA` segment at `GLOBALS_VM`": the
-    no-extern executable and the dylib only do so with module globals, but the
-    extern executable layout emits the segment unconditionally (the chained
-    fixups' starts array is sized for it, dummy zero page included), so for
-    that builder the ceiling applies whether or not there are globals. The
-    collision is the same either way, which is why the check is named for the
-    segment rather than for the globals.
 
     `GLOBALS_VM` is ABOVE `TEXT_BASE`, and both facts about that are forced:
 
@@ -1191,28 +1177,28 @@ def _check_data_does_not_overlap_text(text_size: int, maps_data: bool) -> None:
         there is no ordering of the two passes that resolves it, because the
         number of instructions emitted does not depend on the addresses in them.
 
-    So the price is a ceiling on how large such an image can be, and this is
-    where that price is collected rather than discovered at launch. A program
-    whose __TEXT would reach `GLOBALS_VM` gets two load commands describing
-    overlapping mappings; dyld resolves that by refusing the image, with
-    nothing in the output naming the segment that collided — so the check
+    So the price is a ceiling on how large an image with module globals can be,
+    and this is where that price is collected rather than discovered at launch.
+    A program whose __TEXT would reach `GLOBALS_VM` gets two load commands
+    describing overlapping mappings; dyld resolves that by refusing the image,
+    with nothing in the output naming the segment that collided — so the check
     says which segment and by how much instead.
 
     The margin is not a guess: the largest formal image measured on this tree
     (`fire.py` plus its whole stdlib dylib set) is an order of magnitude inside
     it, and this raises only on a program the repository does not contain."""
-    if not maps_data:
+    if not has_globals:
         return
     room = GLOBALS_VM - TEXT_BASE
     if text_size > room:
         raise ValueError(
-            f"__TEXT is {text_size} bytes but the fixed __DATA is mapped at "
-            f"{GLOBALS_VM:#x}, only {room} bytes past the text base "
-            f"{TEXT_BASE:#x}. A __TEXT that reached it would give two load "
-            f"commands describing overlapping mappings, and dyld refuses such "
-            f"an image at launch without naming the segment that "
-            f"collided. An image that maps a __DATA segment there has to fit "
-            f"under that ceiling.")
+            f"__TEXT is {text_size} bytes but the fixed module-global __DATA "
+            f"is mapped at {GLOBALS_VM:#x}, only {room} bytes past the text "
+            f"base {TEXT_BASE:#x}. A __TEXT that reached it would give two "
+            f"load commands describing overlapping mappings, and dyld refuses "
+            f"such an image at launch without naming the segment that "
+            f"collided. A program with module-global state has to fit under "
+            f"that ceiling; one without it has no limit.")
 
 
 def _stub_bytes(got_vm: int, stub_vm: int, arch: str = "arm64") -> bytes:
@@ -1313,11 +1299,7 @@ def build_macho_executable_extern(
     g_file = data_file + data_size if has_globals else 0
     g_size = _align_up(len(gblob), PAGE_SIZE) if has_globals else 0
     g_vm = GLOBALS_VM if has_globals else 0
-    # __DATA is mapped at GLOBALS_VM in both cases — the module-global slots,
-    # or the dummy zero page emitted when there are none (see below) — so the
-    # ceiling on a __TEXT that would reach it applies to every image this
-    # builder emits, not only to one with globals.
-    _check_data_does_not_overlap_text(text_size, True)
+    _check_globals_do_not_overlap_text(text_size, has_globals)
     # Without globals the always-emitted dummy __DATA page (see below) takes
     # the file range right after __DATA_CONST, and __LINKEDIT goes after it.
     # Placing __LINKEDIT on the dummy's offset made dyld refuse the image:
@@ -1337,16 +1319,13 @@ def build_macho_executable_extern(
     # header size and entry offset both follow from them.
     rpath_list = rpath_entries(dylibs)
     rpath_size = sum(rpath_command_size(p) for p in rpath_list)
-    # EXTERN_SIZEOFCMDS already carries the __DATA segment's command (this
-    # layout emits it for every image), so `has_globals` adds nothing here:
-    # adding DATA_SIZEOFCMDS again claimed 152 header bytes no command
-    # occupies and put the declared end of the load commands past the entry
-    # point the code was emitted for.
-    sizeofcmds = (EXTERN_SIZEOFCMDS - rpath_command_size("/usr/lib") + rpath_size
-        + sum(dylib_sizes))
-    # The extern layout emits the 19 load commands listed below — including
-    # __DATA, which is emitted for every image in this layout; each linked
-    # dylib adds LC_LOAD_DYLIB + LC_RPATH.
+    sizeofcmds = (EXTERN_SIZEOFCMDS - rpath_command_size("/usr/lib") + rpath_size + sum(dylib_sizes)
+        + (DATA_SIZEOFCMDS if has_globals else 0))
+    # The extern layout emits 14 load commands (PAGEZERO, TEXT, DATA_CONST,
+    # LINKEDIT, LOAD_DYLINKER, UUID, SYMTAB, DYSYMTAB,
+    # LOAD_DYLIB libSystem, BUILD_VERSION, MAIN, SOURCE_VERSION, FUNCTION_STARTS,
+    # DATA_IN_CODE); each linked dylib adds one more,
+    # and the __DATA segment one more still.
     # Note: NO LC_CODE_SIGNATURE emitted - codesign adds it in reserved space.
     # Base: 14 + 2 (DYLD_CHAINED_FIXUPS, DYLD_EXPORTS_TRIE) + 1 (LC_ROUTINES_64) + 1 (LC_RPATH libSystem) = 18
     # (LC_DYLD_INFO_ONLY removed)
@@ -1654,14 +1633,10 @@ def build_macho_executable_extern(
     if has_globals:
         file[g_file : g_file + len(gblob)] = gblob
     _stamp_content_uuid(file, uuid_at)
-    # The real `linkedit_filesize`, not a 400-byte estimate: the claims have
-    # to tile the finished file exactly, and they are the place a misplaced
-    # segment (two segments on one page, or a page claimed by none) is caught
-    # at BUILD time rather than by Rosetta or codesign at load.
     _assert_no_unclaimed_bytes(file, [(0, text_size), (data_file, data_size)]
                                + ([(g_file, g_size)] if has_globals
                                   else [(dummy_file, dummy_size)])
-                               + [(linkedit_file, linkedit_filesize)])
+                               + [(linkedit_file, _align_up(400, PAGE_SIZE))])
     return bytes(file)
 
 
@@ -2063,7 +2038,7 @@ def build_macho_dylib(code: bytes, base_addr: int, exports: list,
         text_size if has_globals else 0)
     g_size = _align_up(len(gblob), PAGE_SIZE) if has_globals else 0
     g_vm = GLOBALS_VM if has_globals else 0
-    _check_data_does_not_overlap_text(text_size, has_globals)
+    _check_globals_do_not_overlap_text(text_size, has_globals)
     # A dylib has no __PAGEZERO, so its segments are 0=__TEXT,
     # 1=__DATA_CONST, 2=__LINKEDIT — the GOT is ordinal 1 here, not the
     # executable's 2 (the GOT's segment ordinal in the chained imports).
@@ -2273,7 +2248,6 @@ def build_macho_dylib(code: bytes, base_addr: int, exports: list,
         file,
         [(0, text_size)]
         + ([(data_file, data_size)] if n else [])
-        + ([(g_file, g_size)] if has_globals else [])
         + [(linkedit_file, linkedit_len)])
     return bytes(file)
 

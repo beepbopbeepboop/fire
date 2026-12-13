@@ -1,4 +1,4 @@
-SPLIT: FORMAL_elf_runtime_not_built-part4-part1-part1, FORMAL_elf_runtime_not_built-part4-part1-part2 (landed: the ELF runtime-library selection is pinned host-independently by test_formal_runtime_elf_select_1.py, _2.py and _3.py; its doc is deleted), FORMAL_elf_runtime_not_built-part4-part1-part3
+SPLIT: FORMAL_elf_runtime_not_built-part4-part1-part1, FORMAL_elf_runtime_not_built-part4-part1-part2, FORMAL_elf_runtime_not_built-part4-part1-part3
 
 # FORMAL ELF: a word-shaped runtime call builds and binds as an ELF image (Linux host)
 

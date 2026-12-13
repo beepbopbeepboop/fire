@@ -3384,15 +3384,6 @@ int64_t mojo_box_none(void)
     return none_word;
 }
 
-/* A container pointer word headed for a box-holding local (`box_word_value`'s
- * container arm). A callee returning `dict | None` as its container type
- * spells None as NULL; the local answers `is None` by the BOX's kind
- * (`mojo_word_is_none`), for which the bare word 0 is not None. */
-int64_t mojo_box_none_if_null(int64_t v)
-{
-    return v ? v : mojo_box_none();
-}
-
 /* Append a TAGGED word (see mojo_box_from_bool / mojo_box_from_double) to a list
  * under the kind it carries, so the list's per-slot kinds render it right: a
  * float box appends a double, a bool box a bool, a str box or a live heap
@@ -5909,53 +5900,6 @@ MojoList *mojo_list_new(void)
     return l;
 }
 
-/* See the declarations in fire_runtime.h. Integer modes copy each word
- * slot's low `elem_size` bytes (little-endian host layout, matching the
- * packed element layout a Span walks), so pack and unpack are exact
- * inverses for every element payload; mode 2 converts through double. */
-void mojo_pack_list_elems(int64_t *src, void *dst, int64_t n, int64_t elem_size, int64_t mode)
-{
-    int64_t i;
-    if (!src || !dst || elem_size <= 0) return;
-    for (i = 0; i < n; i++) {
-        if (mode == 2) {
-            double d;
-            float f;
-            memcpy(&d, &src[i], sizeof(d));
-            f = (float)d;
-            memcpy((char *)dst + i * elem_size, &f, (size_t)elem_size);
-        } else {
-            memcpy((char *)dst + i * elem_size, &src[i], (size_t)elem_size);
-        }
-    }
-}
-
-void mojo_unpack_list_elems(void *src, int64_t *dst, int64_t n, int64_t elem_size, int64_t mode)
-{
-    int64_t i;
-    if (!src || !dst || elem_size <= 0) return;
-    for (i = 0; i < n; i++) {
-        if (mode == 2) {
-            float f;
-            double d;
-            memcpy(&f, (char *)src + i * elem_size, (size_t)elem_size);
-            d = (double)f;
-            memcpy(&dst[i], &d, sizeof(d));
-            continue;
-        }
-        {
-            uint64_t w = 0;
-            memcpy(&w, (char *)src + i * elem_size, (size_t)elem_size);
-            if (mode == 1 && elem_size < 8) {
-                int shift = (int)(64 - elem_size * 8);
-                dst[i] = (int64_t)(w << shift) >> shift;
-            } else {
-                dst[i] = (int64_t)w;
-            }
-        }
-    }
-}
-
 void mojo_list_free(MojoList *l)
 {
     /* Ownership cleanup frees every list local at scope exit; a lazy
@@ -7578,15 +7522,6 @@ int mojo_cstr_cmp(char *a, char *b)
  * so the word side is always last and each operand order calls this once. */
 int mojo_cstr_cmp_word(char *s, int64_t w)
 {
-    /* A BOX (the tagged word a None/mixed-kind local holds) arrives here raw
-     * from the sites whose static slot type is that word: its PAYLOAD is the
-     * value being compared. A str box's payload is the char*, an int box's is
-     * the byte code, and a None box's is 0, which the byte-code guard below
-     * already answers "not equal". Without this the box ADDRESS was read as
-     * the string, so `c == in_str` never matched after `in_str = c` stored the
-     * box, `fire_compiler.py`'s `_split_on_separators` never left its quoted
-     * state, and the `;` inside a single-quoted string was not split. */
-    if (w && mojo_is_boxed(w)) w = mojo_box_word(w);
     if ((intptr_t)s < 65536) return 1;      /* a NULL/None string: never equal */
     if (w > 0 && w < 256)
         return (s[0] == (char)w && s[1] == '\0') ? 0 : 1;
@@ -10905,24 +10840,6 @@ static char *_fmt_int(int64_t v, char *tmp) {
  * integer therefore allocates no key strings at all. */
 static char _ikey_lazy[1] = {0};
 
-/* The probe text for the None KEY domain (keykind 3). A None key stored in a
- * slot is keykind 3, and every read of it (`d[None]`, `None in d`, `d.get(None)`)
- * goes through `mojo_dict_get_none_key_*` / `mojo_dict_contains_none`, which
- * pass keykind 3 explicitly. A key held in a VARIABLE, however, reaches the
- * ordinary text-key entry points: a local that is None on one path and an
- * int/str on another is a box-holding word (see `mixed_value_locals`), and
- * `mojo_dict_key_word` renders it by kind. For the None box that rendering
- * must NOT be the text "None" — the None key is not a str key of those four
- * characters, and keying by it missed the entry the store wrote.
- *
- * So `mojo_dict_key_word` hands back this static sentinel instead, and the two
- * probe chokepoints below (`_dict_find_k`, `_dict_lookup_k`) recognise it by
- * ADDRESS and switch the probe to keykind 3. Address identity, not `strcmp`,
- * is what keeps an ordinary user key spelled "\x01None" in the str domain.
- * The sentinel is never owned by anyone: both release hooks return early for
- * it, exactly as they do for a borrowed boxed string. */
-static char _none_probe_key[7] = {1, 'N', 'o', 'n', 'e', 0, 0};
-
 static char *_slot_key(_DictSlot *sl)
 {
     if (sl->keykind == 3) {
@@ -11161,10 +11078,6 @@ static _DictSlot *_dict_lookup_ik(MojoDict *d, int64_t k)
 static _DictSlot *_dict_find_k(MojoDict *d, char *key, int64_t keykind)
 {
     int64_t iv;
-    /* The None KEY domain: `mojo_dict_key_word` spells a None-box key as this
-     * sentinel (see `_none_probe_key`), and the probe must ask the keykind-3
-     * arm below rather than look for a str key of its bytes. */
-    if (key == _none_probe_key) keykind = 3;
     /* Only text the INT-key conversion produced enters the integer domain: a
      * STR key that happens to spell a decimal is its own key (`"5"` is not
      * `5`), which is Python's rule and what keeps `{1: 'one', '1': 1}` two
@@ -11210,9 +11123,6 @@ static void _dict_set_raw_seq_kind_k(MojoDict *d, char *key, int64_t val,
         return;
     }
     if (d->used * 2 >= d->cap) _dict_grow(d);
-    /* A None-box key arrives as `mojo_dict_key_word`'s sentinel: store it in
-     * the keykind-3 domain, the same entry `mojo_dict_set_none_key_*` writes. */
-    if (key == _none_probe_key) keykind = 3;
     if (keykind == 2) keykind = 0;   /* a re-insert of an integer slot: the string domain, re-normalised below */
     _DictSlot *sl = _dict_find_k(d, key, keykind);
     if (!sl->key) {
@@ -11589,9 +11499,6 @@ char *mojo_dict_repr_val(MojoDict *d, int64_t v)
 static _DictSlot *_dict_lookup_k(MojoDict *d, char *key, int64_t keykind)
 {
     if (!d || !d->cap || !d->slots) return NULL;
-    /* A None-box key arrives as the sentinel `mojo_dict_key_word` returns;
-     * probe the keykind-3 domain, not a str key of its bytes. */
-    if (key == _none_probe_key) keykind = 3;
     if (keykind == 3) {
         uint64_t mask = (uint64_t)d->cap - 1;
         uint64_t h = _ik_hash(0) & mask;
@@ -11729,16 +11636,7 @@ static char *_key_error_text_msg(char *key)
 }
 
 static void _raise_key_error_text(char *key)
-{
-    /* A None-box key's probe text is the static sentinel, not its spelling:
-     * CPython's `KeyError: None` names the key object, so spell it None and
-     * use the None args element rather than repr-quoting "\x01None". */
-    if (key == _none_probe_key) {
-        _raise_key_error_owned(strdup("None"), _key_args_none());
-        return;
-    }
-    _raise_key_error_owned(_key_error_text_msg(key), _key_args_text(key));
-}
+{ _raise_key_error_owned(_key_error_text_msg(key), _key_args_text(key)); }
 
 /* The KeyError for a missing BYTES key: CPython's `KeyError: b'y'` is
  * `repr(key)`, and mojo_bytes_repr is that repr (NULL is None). Bytes keys
@@ -13314,7 +13212,6 @@ void mojo_set_discard_word(MojoSet *s, int64_t w)
     }
     if (mojo_is_boxed(w)) {
         MojoBox *bx = (MojoBox *)(intptr_t)w;
-        if (bx->kind == 'n') { mojo_set_discard_none(s); return; }
         if (bx->kind == 'i') { mojo_set_discard_int(s, w); return; }
     }
     int64_t sidx = _set_struct_word_slot(s, w);
@@ -14368,30 +14265,6 @@ int64_t mojo_word_subscript(int64_t w, int64_t i)
         return mojo_dict_subscript_boxed((MojoDict *)(intptr_t)w, (char *)(intptr_t)i);
     if (mojo_boxed_is_str(w))
         return (int64_t)(intptr_t)mojo_char_at_str_cp((char *)(intptr_t)w, i);
-    mojo_raise_type_error((char *)"object is not subscriptable");
-    return 0;
-}
-
-/* `w[<str>]` where the receiver is a WORD of unknown kind (the
- * C++20-coroutine emitter's str-keyed-subscript arm, for a subject with
- * no declared container type: `ep['me_key']` on a gdb.Value entry,
- * `d['k']` on an untyped parameter). A str key subscripts exactly one
- * thing in Python -- a mapping -- so the answer is the boxed dict read
- * when the word (or the pointer behind its box) is a registered dict,
- * and a TypeError for every other receiver: a list, str or bytes word
- * indexed by a string, a struct pointer, a scalar. Routing those
- * through `mojo_word_subscript` instead would read the key's pointer
- * bits as an integer index (a garbage char_at / out-of-range list read)
- * and answer silently wrong or with the wrong exception. */
-int64_t mojo_word_subscript_str(int64_t w, char *key)
-{
-    if (mojo_is_registered_dict(w))
-        return mojo_dict_subscript_boxed((MojoDict *)(intptr_t)w, key);
-    if (mojo_is_boxed(w)) {
-        MojoBox *bx = (MojoBox *)(intptr_t)w;
-        if (mojo_is_registered_dict(bx->bits))
-            return mojo_dict_subscript_boxed((MojoDict *)(intptr_t)bx->bits, key);
-    }
     mojo_raise_type_error((char *)"object is not subscriptable");
     return 0;
 }
@@ -20342,17 +20215,8 @@ static void _dict_remove_slot(MojoDict *d, _DictSlot *sl) {
     uint64_t mask = (uint64_t)cap - 1;
     for (int64_t i = 0; i < cap; i++) {
         if (!tmp[i].key || i == skip) continue;
-        /* Each key must land in the bucket its OWN domain's probe hashes to.
-         * The integer domain hashes `ikey`, the str domain its text, and the
-         * None domain (keykind 3) hashes `_ik_hash(0)` -- the SAME constant
-         * `_dict_find_k`/`_dict_lookup_k` probe with and `_dict_grow` uses.
-         * Hashing a None slot as `_str_hash` of its empty `_ikey_lazy` key
-         * put it in a bucket no None probe ever visits, so a None-keyed entry
-         * disappeared from every read after ANY other entry was popped/removed
-         * (`del d[k]` after `d.pop(1)` raised KeyError for a present None key). */
         uint64_t j = (tmp[i].keykind == 2 ? _ik_hash(tmp[i].ikey)
-                      : tmp[i].keykind == 3 ? _ik_hash(0)
-                                            : _str_hash(tmp[i].key)) & mask;
+                                          : _str_hash(tmp[i].key)) & mask;
         while (d->slots[j].key) j = (j + 1) & mask;
         d->slots[j] = tmp[i];
         d->used++;
@@ -23782,7 +23646,6 @@ char *mojo_dict_key_word(int64_t w)
 {
     if (mojo_is_boxed(w)) {
         MojoBox *bx = (MojoBox *)(intptr_t)w;
-        if (bx->kind == 'n') return _none_probe_key;
         if (bx->kind == 'v') return _int_str_transient(bx->bits);
         if (bx->kind == 'b') return _bool_str_transient(bx->bits);
     }
@@ -23896,7 +23759,6 @@ static void _release_key_text(char *s)
    the unreleased conversion. See doc/MEMORY.html, "Transient keys". */
 void mojo_cstr_or_int_release(int64_t orig, char *s) {
     if ((int64_t)(intptr_t)s == orig) return;     /* a borrowed boxed string */
-    if (s == _none_probe_key) return;             /* the static None-key sentinel: never owned */
     /* A POOL block is decided FIRST, because `orig` can be a BOX and `s` a pool
      * block at the same time now: `mojo_cstr_or_int_str` unboxes a kind-'v'
      * integer to its OWN decimal (`_int_str_transient`) so a boxed integer key
@@ -23983,7 +23845,6 @@ char *mojo_word_str_or_none(int64_t v)
 void mojo_dict_key_release(MojoDict *d, int64_t orig, char *s)
 {
     if ((int64_t)(intptr_t)s == orig) return;     /* a borrowed boxed string */
-    if (s == _none_probe_key) return;             /* the static None-key sentinel: never owned */
     if (_key_is_int_text(s)) {
         if (d) {
             int64_t iv;
@@ -29059,106 +28920,6 @@ void mojo_gen_cm_exit_exc(int64_t w)
      * generator handled/suppressed the exception. If it set pending, that's
      * the exception to propagate (possibly the same one re-raised). */
     ((void (*)(void *))sg->destroy)(h);
-}
-
-/* `__enter__` for a context manager reached as an untyped WORD (a dynamic
- * call's result, a container-stored manager): dispatch on the word's
- * runtime class tag through the class table, the ordinary-path analogue
- * of the coroutine body's tag dispatch. A registered generator handle
- * delegates to `mojo_gen_cm_enter` unchanged. (contextlib inner part15:
- * `with managed(21)` over a dyn-call result previously bound the raw
- * word and never called __enter__ at all.) */
-int64_t mojo_dyn_cm_enter(int64_t w)
-{
-    if (_gen_handle_peek(w)) return mojo_gen_cm_enter(w);
-    /* An open-file word (`with open(path) as f:` where `open`'s result is an
-     * untyped word, as in the self-hosted compiler's own `fire.py`): the
-     * file's `__enter__` is itself, and it has no class-table entry for the
-     * getattr below to find -- which turned every such `with` into "object
-     * does not support the context manager protocol". The exit twins close
-     * it. */
-    if (mojo_is_registered_file(w)) return w;
-    /* Instance getattr (bound method) rather than the class table: the
-     * registration constructor files only some method slots there
-     * (__enter__/__exit__ are absent), while the per-TU dispatchers
-     * answer bound methods for every declared method. */
-    int64_t fn = mojo_getattr_default((void *)(intptr_t)w, "__enter__", 0);
-    if (!fn) {
-        mojo_raise_type_error((char *)"object does not support the context manager protocol");
-        return 0;
-    }
-    return mojo_dyn_call(fn, mojo_list_new(), mojo_dict_new());
-}
-
-/* `__exit__` on the normal path for a word-held manager: `__exit__(None,
- * None, None)` through the class table, result discarded. */
-void mojo_dyn_cm_exit_normal(int64_t w)
-{
-    if (_gen_handle_peek(w)) { mojo_gen_cm_exit_normal(w); return; }
-    if (mojo_is_registered_file(w)) { mojo_close((MojoFileHandle)(intptr_t)w); return; }
-    int64_t fn = mojo_getattr_default((void *)(intptr_t)w, "__exit__", 0);
-    if (!fn) return;
-    MojoList *a = mojo_list_new();
-    int64_t none = mojo_box_none();
-    mojo_list_append_int(a, none);
-    mojo_list_append_int(a, none);
-    mojo_list_append_int(a, none);
-    (void)mojo_dyn_call(fn, a, mojo_dict_new());
-}
-
-/* `__exit__` on the exception path for a word-held manager: hand the
- * pending exception's three words to `__exit__(typ, value, tb)`. A
- * truthy answer with no new exception pending suppresses (pending
- * stays cleared); a falsy answer restores the pending exception; an
- * exception raised BY `__exit__` replaces it (already pending).
- * Returns 1 suppressed, 0 propagate-original, -1 __exit__ raised. */
-int64_t mojo_dyn_cm_exit_exc(int64_t w)
-{
-    if (_gen_handle_peek(w)) { mojo_gen_cm_exit_exc(w); return mojo_exc_pending_get() ? -1 : 1; }
-    /* A file's `__exit__` closes it and never suppresses: propagate the
-     * original exception (0), leaving it pending. */
-    if (mojo_is_registered_file(w)) { mojo_close((MojoFileHandle)(intptr_t)w); return 0; }
-    int64_t fn = mojo_getattr_default((void *)(intptr_t)w, "__exit__", 0);
-    if (!fn) return 0;
-    int64_t et = mojo_exc_type_get();
-    char *em = mojo_exc_msg_get();
-    void *eo = mojo_exc_obj_get();
-    mojo_exc_pending_set(0);
-    MojoList *a = mojo_list_new();
-    mojo_list_append_int(a, et);
-    mojo_list_append_int(a, (int64_t)(intptr_t)em);
-    mojo_list_append_int(a, (int64_t)(intptr_t)eo);
-    int64_t suppress = mojo_dyn_call(fn, a, mojo_dict_new());
-    if (mojo_exc_pending_get()) return -1;
-    if (mojo_truthy_word(suppress)) return 1;
-    mojo_exc_type_set(et);
-    mojo_exc_msg_set(em);
-    mojo_exc_obj_set(eo);
-    mojo_exc_pending_set(1);
-    return 0;
-}
-
-/* `.throw(exc)` on a generator handle traveling as an untyped word
- * (dyn-call result, struct field): stage the exception on the handle's
- * throw channel and resume once — the frame's yield await_resume throws
- * it at the suspension point, exactly like the async throw arm. Writes
- * 1/0 to *out_yielded (the generator yielded again vs ended/propagated)
- * and returns the yielded word (boxed by kind) when it yielded.
- * A handle with no gensig registration (not a cpp-compiled generator)
- * is an AttributeError, never a silent no-op (contextlib inner part16). */
-int64_t mojo_dyn_gen_throw(int64_t w, int64_t type, char *msg, void *obj, int64_t *out_yielded)
-{
-    MojoGenSig *sg = _gen_handle_peek(w);
-    if (!sg || !sg->start) {
-        mojo_raise_attribute_error("throw");
-        *out_yielded = 0;
-        return 0;
-    }
-    void *h = (void *)(intptr_t)w;
-    mojo_gen_throw_set(w, type, msg, obj);
-    int yielded = ((bool (*)(void *))sg->resume)(h) ? 1 : 0;
-    *out_yielded = yielded;
-    return yielded ? _gen_sig_value(sg, h, 1) : 0;
 }
 
 /* One non-raising step's VALUE for a compiled generator handle that travels as

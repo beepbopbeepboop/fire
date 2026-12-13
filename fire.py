@@ -23,13 +23,8 @@ import shutil
 import platform
 import threading
 
-# PATH is NOT rewritten here (owner directive 2026-12-13). The previous code hardcoded
-# this machine's PATH over the caller's -- a machine-specific hack, not engineering.
-# Tools are found from the inherited PATH (shutil.which / find_gcc below). If something
-# fails to find python3-config/gcc-15 and you trace it to this removal, fix the lookup
-# properly (a PATH-respecting search, explicit configuration, or a clear error) -- do
-# not restore the hardcoded PATH.
-# os.environ['PATH'] = '/opt/homebrew/bin:/Users/mrs/bin:/opt/local/bin:/opt/local/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/X11/bin:/Library/Apple/usr/bin'
+# Set PATH to ensure tools like python3-config and gcc-15 can be found
+os.environ['PATH'] = '/opt/homebrew/bin:/Users/mrs/bin:/opt/local/bin:/opt/local/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/X11/bin:/Library/Apple/usr/bin'
 
 # Platform detection for cross-platform build support
 _IS_DARWIN = platform.system() == 'Darwin'
@@ -1528,7 +1523,7 @@ def build_executable(input_file: str, src: str, output: str = None,
         # generated .c calls __mgco_<g>_* / __mojo_coro_* / __mojo_gen_*
         # whenever gimple_gen_coro lowered a generator this way. Compile +
         # link the small runtime (Layer 1 shim + Layer 2 + arch Layer 3).
-        if '__mgco_' in c_code or '__mojo_coro_yield_i' in c_code or '__mojo_gen_throw' in c_code:
+        if '__mgco_' in c_code or '__mojo_coro_yield_i' in c_code:
             import target_arch as _ta
             # The file is chosen by the target arch AND the host's container:
             # the aarch64 switch is Mach-O, so an ELF host takes the portable

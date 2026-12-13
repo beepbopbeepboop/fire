@@ -479,15 +479,25 @@ def test_nested_factory_omitted_immutable_default_is_padded():
     import re
     cpp = _compile_cpp(FACTORY_IMMUTABLE_DEFAULT_SRC)
     # The omitted `b` slot is padded with its declared constant at the
-    # call site: `f(1)` becomes `_mojogen_gen_h_f(1, 2)`.
-    assert re.search(r'_mojogen_gen_h_f\(1, 2\)', cpp), cpp
+    # call site. A literal-default factory now lifts to a module-level
+    # `__lift_outer_f_<hash>` (coro._lift_capture_free_nested_scopes admits
+    # literal defaults), so the padded call is that symbol with the
+    # constant word; the cpp nested-helper symbol is the fallback shape
+    # for a factory that does not lift. Either way the slot is padded,
+    # never a short call.
+    assert (re.search(r'_mojogen_gen_h_f\(1, 2\)', cpp)
+            or re.search(r'__lift_outer_f_[a-f0-9]+\(_mj_w\(1\), _mj_w\(2\)\)', cpp)), cpp
     _assert_cpp_syntax_ok(cpp)
+    # And the call-of-call runs: `f(1)(2)` = 2 + captured a(1) = 3.
+    out = _run_program(FACTORY_IMMUTABLE_DEFAULT_SRC)
+    assert out.stdout == '3\n', out.stdout + out.stderr
 
 
 def test_nested_plain_helper_omitted_immutable_default_is_padded():
     import re
     cpp = _compile_cpp(PLAIN_HELPER_IMMUTABLE_DEFAULT_SRC)
-    assert re.search(r'_mojogen_gen_h_h\(1, 2\)', cpp), cpp
+    assert (re.search(r'_mojogen_gen_h_h\(1, 2\)', cpp)
+            or re.search(r'__lift_outer_h_[a-f0-9]+\(_mj_w\(1\), _mj_w\(2\)\)', cpp)), cpp
     _assert_cpp_syntax_ok(cpp)
 
 
@@ -503,10 +513,16 @@ def test_nested_plain_helper_enclosing_name_default_refuses():
     assert "'b'" in msg and 'default' in msg, f"unexpected msg: {msg!r}"
 
 
-def test_nested_plain_helper_keyword_argument_refuses():
-    msg = _refusal(PLAIN_HELPER_KEYWORD_ARG_SRC)
-    assert msg is not None, 'a keyword argument to a nested helper was dropped and still compiled'
-    assert 'keyword' in msg, f"unexpected msg: {msg!r}"
+def test_nested_plain_helper_keyword_argument_compiles_and_binds():
+    # A literal-default helper now lifts to module level
+    # (coro._lift_capture_free_nested_scopes), where the ordinary
+    # module-call keyword binding applies -- `h(1, b=3)` binds b=3
+    # (prints 4), it is not dropped. The cpp nested-helper path still
+    # refuses keyword arguments for a helper that does not lift.
+    cpp = _compile_cpp(PLAIN_HELPER_KEYWORD_ARG_SRC)
+    _assert_cpp_syntax_ok(cpp)
+    out = _run_program(PLAIN_HELPER_KEYWORD_ARG_SRC)
+    assert out.stdout == '4\n', out.stdout + out.stderr
 
 
 # A class pattern in a nested generator's `match` is a TYPE TEST: `case Section():`
@@ -696,3 +712,62 @@ def test_generator_fstring_int_zero_prints_zero():
     assert 'mojo_str((void *)(row->count))' not in cpp, cpp
     out = _run_program(GENERATOR_INT_ZERO_FSTRING_SRC)
     assert out.stdout == GENERATOR_INT_ZERO_FSTRING_OUTPUT, out.stdout + out.stderr
+
+
+# The real summarize_stats.py factory shape (bugs/
+# COMPILE_FAIL_Tools_scripts_summarize_stats blocker 1):
+# `calc_histogram_table(key: str, den: str | None = None)` returning
+# `calc(stats: Stats) -> Rows`, called from a nested generator both with
+# the default omitted and explicit. Before: the factory's literal
+# `= None` default kept it out of coro's capture-free lifting (any
+# `param_defaults` excluded it), and the cpp nested-helper factory path
+# refused the closure's `Stats *` parameter (annotation resolves to a
+# struct pointer, which `_infer_helper_param_ctypes` gated to scalars
+# only) and the `IdentExpr('None')` default spelling at the call site.
+STATS_FACTORY_SRC = (
+    'class Table:\n'
+    '    def __init__(self, title: str, calc):\n'
+    '        self.title = title; self.calc = calc\n'
+    '\n'
+    'class Stats:\n'
+    '    def get(self, key: str) -> int:\n'
+    '        return 10\n'
+    '\n'
+    '    def get_histogram(self, key: str):\n'
+    '        return [(1, 2), (4, 3)]\n'
+    '\n'
+    'def outer():\n'
+    '    def calc_histogram_table(key: str, den: str | None = None):\n'
+    '        def calc(stats: Stats):\n'
+    '            if den:\n'
+    '                denominator = stats.get(den)\n'
+    '            else:\n'
+    '                denominator = 0\n'
+    '                histogram = stats.get_histogram(key)\n'
+    '                for _, v in histogram:\n'
+    '                    denominator += v\n'
+    '            return [denominator]\n'
+    '        return calc\n'
+    '\n'
+    '    def iter_tables(base_stats: Stats):\n'
+    '        yield Table("t", calc_histogram_table("x"))\n'
+    '        yield Table("t2", calc_histogram_table("y", "z"))\n'
+    '\n'
+    '    for t in iter_tables(Stats()):\n'
+    '        rows = t.calc(Stats())\n'
+    '        print(t.title, rows[0])\n'
+    '\n'
+    'outer()\n')
+
+# Omitted den sums the histogram counts (2 + 3); explicit den reads
+# Stats.get instead (10). Both closures run through the compiled
+# program, so the captures (key/den), the Stats* parameter and the
+# padded None default are all exercised at run time, not just emitted.
+STATS_FACTORY_OUTPUT = 't 5\nt2 10\n'
+
+
+def test_stats_param_factory_with_none_default_compiles_and_runs():
+    cpp = _compile_cpp(STATS_FACTORY_SRC)
+    _assert_cpp_syntax_ok(cpp)
+    out = _run_program(STATS_FACTORY_SRC)
+    assert out.stdout == STATS_FACTORY_OUTPUT, out.stdout + out.stderr

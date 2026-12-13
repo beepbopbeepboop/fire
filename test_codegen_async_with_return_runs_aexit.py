@@ -25,7 +25,6 @@ import sys
 os.environ.setdefault('MOJO_CORO', 'cpp')
 
 from test_regress_codegen_async_with_aenter_boxed import _build_async_program
-from exec_budget import run_captured  # noqa: E402
 
 _PASS = 0
 _FAIL = 0
@@ -57,7 +56,7 @@ class Ctx:
 def _run(name, src, expected):
     try:
         exe = _build_async_program(src)
-        r = run_captured([exe],  text=True)
+        r = subprocess.run([exe], capture_output=True, text=True, timeout=30)
         check(name, r.returncode == 0 and r.stdout == expected,
               f'rc={r.returncode} stdout={r.stdout!r} stderr={r.stderr[:200]!r}')
     except Exception as e:
