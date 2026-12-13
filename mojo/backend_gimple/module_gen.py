@@ -23325,8 +23325,7 @@ def gen_module_impl(self, stmts: list):
                 # len()/slice as list ops while self._val stayed char*, so
                 # `self._val += data[...]` emitted raw `char * + MojoList *`
                 # pointer addition and gcc -fgimple died with "internal
-                # compiler error: in build2, at tree.cc" (bugs/
-                # COMPILE_FAIL_Tools_gdb_libpython).
+                # compiler error: in build2, at tree.cc".
                 if not cur or gimple_ctypes.TypeLattice.is_int_word_or_none(cur) \
                         or (gimple_ctypes.TypeLattice.is_list(cur) and not types_is_double):
                     self._inferred_param_types.setdefault(key, {})[pname] = (

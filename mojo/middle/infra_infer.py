@@ -1263,8 +1263,7 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
                     # len()/slice as list ops against a char* self->_val, and
                     # the += emitted raw `char * + MojoList *` pointer
                     # addition — gcc -fgimple "internal compiler error: in
-                    # build2, at tree.cc" (bugs/
-                    # COMPILE_FAIL_Tools_gdb_libpython).
+                    # build2, at tree.cc".
                     if isinstance(node.target, gimple_ctypes.MemberExpr) \
                             and _expr_mentions_param(node.value):
                         _aug_root = node.target.obj

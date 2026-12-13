@@ -1597,6 +1597,19 @@ def _infer_simple_expr_ctype(e, known: dict | None=None, self_fields: dict | Non
                 _gi_rt = method_return_types.get(f'{_base_ctype(_recv_ct)}___getitem__')
                 if TypeLattice.is_py_scalar(_gi_rt) or _is_known_struct_ptr_ctype(_gi_rt, known_structs):
                     return _gi_rt
+        # `obj[<str>]`: the emitter dispatches through
+        # `mojo_word_subscript_str` (`_cpp_str_key_subscript_ex`), an
+        # int64_t word read — a dict value box or a run-time TypeError
+        # (a str key on a string is a TypeError in CPython, which the
+        # dispatch raises). Typing it by the string convention below
+        # put that int64_t word into a `yield_value(char *)` slot
+        # (g++ invalid-conversion error), the same failure the
+        # __getitem__ arm above fixed for its dispatch. No
+        # subject-type gate: this model's `char *` subscript-result
+        # convention makes most subjects look string-typed here.
+        _idx_ct = _infer_simple_expr_ctype(e.index, known, self_fields, async_api, closure_api, known_structs, dict_val_types, method_return_types, fn_return_types, self_struct_ctype, module_global_types)
+        if isinstance(e.index, StringLiteral) or TypeLattice.is_cstr(_idx_ct):
+            return 'int64_t'
         return 'char *'
     if isinstance(e, AwaitExpr):
         _recv_ct = None
