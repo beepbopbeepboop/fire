@@ -143,6 +143,16 @@ def validate_record(key, rec):
         raise ValueError("record %r: returncode must be an int or null" % key)
     if not isinstance(rec["wall_s"], (int, float)) or isinstance(rec["wall_s"], bool):
         raise ValueError("record %r: wall_s must be a number" % key)
+    # `ran_at` is a RECORD_FIELD the freshness gate parses as an instant
+    # (`datetime.fromisoformat`), so the schema must reject what that parse
+    # would choke on: a hand-written "yesterday" is not a record the harness
+    # can have produced, and it would turn a gate failure into a stack trace.
+    ran_at = rec["ran_at"]
+    try:
+        datetime.datetime.fromisoformat(ran_at)
+    except (TypeError, ValueError):
+        raise ValueError("record %r: ran_at must be an ISO-8601 instant, got %r"
+                         % (key, ran_at))
     fp = rec["text_sha256"]
     if not (isinstance(fp, str) and len(fp) == 64
             and all(c in "0123456789abcdef" for c in fp)):
@@ -254,6 +264,33 @@ def measured_peak_mb(stem, output, rc, wall):
     return int(round(peak_gb * 1024))
 
 
+def assert_text_is_still_emitted(stem, measured_text, current_text):
+    """Refuse a record whose proof text the emitter no longer produces.
+
+    The measured text is generated when the run STARTS and the record is
+    written when it ENDS, up to `MEASURE_WALL_S` later. If an emitter change
+    lands in that window -- another lane's commit merged under the run, or an
+    edit in the same tree -- the peak describes text no proof will ever be
+    launched with again, and the record carries a fingerprint that the
+    freshness check rejects. That is not hypothetical: the `wide_expr` record
+    written 2026-12-10T11:57Z measured pre-split text because its run
+    straddled two generator commits (see
+    `test_formal_lean_proof_memory_ceiling.py::test_wide_expr_record_is_fresh`).
+    The freshness test catches that at commit time, but only after the one
+    expensive run has been spent; refusing here costs one regeneration
+    (~2 s) and keeps a stale-on-arrival figure out of the file, the same way
+    `measured_peak_mb` refuses a truncated one.
+    """
+    measured = text_sha256(measured_text)
+    current = text_sha256(current_text)
+    if measured != current:
+        raise RuntimeError(
+            "%s: the emitter changed while the proof ran (measured text %s, "
+            "current text %s); the peak describes text that is no longer "
+            "emitted -- refusing to record it. Re-run the measurement on the "
+            "current tree." % (stem, measured, current))
+
+
 def measure(stem, lean):
     """Run one stem under the ceiling and return its record."""
     ready, lean_path, text = _generate(stem)
@@ -289,6 +326,11 @@ def measure(stem, lean):
         # output.
         print("%s: lean exited %r after %.1fs (%d MB peak); it said: %s"
               % (stem, rc, wall, peak_mb, rejection_summary(text_out) or "<nothing>"))
+    # This record is only worth committing if the emitter still produces the
+    # text that was measured; a long run can straddle an emitter change (the
+    # `wide_expr` record did). Regenerate and compare BEFORE spending a record
+    # on it -- one `_generate` is ~2 s against a run of up to 150 minutes.
+    assert_text_is_still_emitted(stem, text, _generate(stem)[2])
     return build_record(stem, rc, peak_mb, wall, L.lean_version(lean),
                         text, text_out)
 

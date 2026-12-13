@@ -122,6 +122,31 @@ class TestMeasureProofPeaksSchema(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             M.measured_peak_mb("wide_expr", timeout_output, 124, 1200.0)
 
+    def test_a_run_with_no_peak_line_records_nothing(self):
+        """The other half of "records NOTHING": a run the wrapper never
+        accounted for.
+
+        The doc's acceptance names two refusals -- "A run ended on the wall
+        limit, or one with no peak line, records NOTHING." The wall-limit half
+        is `test_wrapper_timeout_is_refused_not_recorded`; this pins the other
+        half, the `peak_gb is None` branch of `measured_peak_mb`. It is the
+        path the driver's OWN `MEASURE_WALL_S` timeout takes (a memslot queue
+        wait that outlives it, say): the driver SIGKILLs the whole tree, so
+        memcap -- which printed its banner before starting the child -- dies
+        before it can print an outcome or a peak line. `memcap_verdict` then
+        reads no peak, and the harness must refuse rather than record a figure
+        it did not measure; dropping this refusal would silently replace an
+        unmeasured stem with a number (or crash on `None * 1024`), the exact
+        failure the refusal exists to prevent. Bug:
+        FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part2-part1-part1.
+        """
+        banner_only = (
+            "memcap: measure-bigbody_proof -- ceiling 8.0 GB across the "
+            "process tree, time limit 149.0 min\n")
+        with self.assertRaises(RuntimeError) as cm:
+            M.measured_peak_mb("bigbody_proof", banner_only, None, 9000.0)
+        self.assertIn("no peak line", str(cm.exception))
+
     def test_ceiling_breach_records_the_peak_reached(self):
         """A memory BREACH is the measurement itself: the peak as reached."""
         breach_output = (
@@ -206,6 +231,8 @@ class TestMeasureProofPeaksSchema(unittest.TestCase):
     def test_schema_rejects_bad_records(self):
         bad = {
             "missing field": {k: v for k, v in _fixture_record().items() if k != "ran_at"},
+            "unparseable ran_at": dict(_fixture_record(), ran_at="yesterday"),
+            "non-string ran_at": dict(_fixture_record(), ran_at=1764000000),
             "missing fingerprint": {k: v for k, v in _fixture_record().items()
                                     if k != "text_sha256"},
             "missing error": {k: v for k, v in _fixture_record().items()
@@ -244,6 +271,26 @@ class TestMeasureProofPeaksSchema(unittest.TestCase):
         for rc in (None, -6, 1, -9):
             with self.subTest(rc=rc):
                 M.validate_record("wide_expr", dict(_fixture_record(), returncode=rc))
+
+    def test_a_peak_measured_on_stale_text_is_refused(self):
+        """The emitter can change under a long run; that record is not written.
+
+        Bug: FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part2-part1-part1.
+        `measure()` generates the proof text when the run STARTS and builds the
+        record when it ENDS, up to 150 minutes later. A run that straddles an
+        emitter change measures text no proof will be launched with again --
+        the `wide_expr` record written 2026-12-10T11:57Z did exactly that and
+        carried a fingerprint the freshness test rejects. The freshness test
+        catches it at commit time, but the one expensive run is already spent;
+        this guard refuses it before the record exists, like `measured_peak_mb`
+        refuses a truncated peak. Unchanged text must still be accepted.
+        """
+        text = "theorem t : 1 = 1 := by rfl\n"
+        M.assert_text_is_still_emitted("wide_expr", text, text)
+        with self.assertRaises(RuntimeError) as cm:
+            M.assert_text_is_still_emitted("wide_expr", text, text + " \n")
+        self.assertIn("emitter changed", str(cm.exception))
+        self.assertIn("refusing to record", str(cm.exception))
 
 
 class TestRegistrationVerdict(unittest.TestCase):
