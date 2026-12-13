@@ -2611,9 +2611,11 @@ def _infer_local_var_types_core(gen, func: gimple_ctypes.FunctionDef) -> dict[st
     # A POINTER-joined name is deliberately NOT forced: None is this
     # codegen's NULL there (see `_local_value_type`), so a container, a string
     # or a known struct pointer keeps its pointer slot and its own consumers.
-    # An ANNOTATED local is a deliberate single type and a module-level name
-    # is a struct field, neither of which the local box describes (the same
-    # two exclusions `mixed_value_locals` makes).
+    # An ANNOTATED local is a deliberate single type, a module-level name is a
+    # struct field, and an UNPACK TARGET's `int64_t` is the storage DEFAULT
+    # rather than evidence (`unpacked_locals`: "the element may be a
+    # container"), so none of the three is a box name here — the same three
+    # exclusions the rest of this pass and `mixed_value_locals` already make.
     _none_box: set = set()
     try:
         from mojo.middle.infra_infer import annotated_local_names
@@ -2631,7 +2633,8 @@ def _infer_local_var_types_core(gen, func: gimple_ctypes.FunctionDef) -> dict[st
                 break
         if not _nb_has_none:
             continue
-        if _nb_name in _ann_names or _nb_name in _globals_tbl:
+        if (_nb_name in _ann_names or _nb_name in _globals_tbl
+                or _nb_name in unpacked_locals):
             continue
         _nb_rt = _as_str(result.get(_nb_name))
         if not (gimple_ctypes.TypeLattice.is_int(_nb_rt)
