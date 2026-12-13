@@ -2502,6 +2502,11 @@ STALE_PER_CHILD_BUDGETS = {
     'test_self_assign_in_init.py': 2,                    # COMPILE 900 s, RUN 60 s
     'test_self_call_in_method.py': 2,                    # COMPILE 900 s, RUN 60 s
     'test_tstring_gimple.py': 2,                         # COMPILE 600 s, RUN 120 s
+    # 2026-12-12: one `subprocess.run(['git', 'merge-tree', ...], timeout=300)`
+    # in the landing-merge pin (the ast walk's count; found by the budgets
+    # census on the part23-part10 tree, where it was the only drift). A
+    # host-tool invocation, not a compile or a run of a built image.
+    'test_land_replan_bridge_decision_regress.py': 1,    # git merge-tree (300 s)
 }
 
 #: Files where a per-child literal is the SUBJECT rather than residue, with the

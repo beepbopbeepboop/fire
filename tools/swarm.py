@@ -24,8 +24,17 @@ import control as C
 import integrate as I
 import task_text as T
 
+# exec_budget lives at the repo root, not in tools/: put the root on the path
+# (the tu_grind.py/pydiff.py shape) so ctl/ctl_script below can run their
+# steps through run_captured's CPU+wall bound. The root on sys.path is also
+# what run_captured's lazy `from tools import procrun` needs.
+_ROOT = os.path.dirname(HERE)
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+from exec_budget import BudgetExceeded, run_captured  # noqa: E402
+
 PREFIXES = ("bug-", "fix-")
-CTL_TIMEOUT_S = 900          # a control.py step that is not done in 15 minutes is wedged, not slow
+CTL_TIMEOUT_S = 900          # a control.py step that is not done in 15 minutes is wedged, not slow; ctl/ctl_script use it as BOTH the wall and the CPU bound (see there)
 def marker(word):
     """A doc's control line `WORD: <value>` as a regex. The line is written by workers inside Markdown, and the
     commonest way to write it is as a heading (`# SPLIT: ...`, 2026-11-12: a replan's perfectly good decomposition
@@ -619,24 +628,33 @@ def feed_view():
 
 
 def ctl_script(script, args, timeout=CTL_TIMEOUT_S):
-    """ctl for another tools/ script (cpu_cap.py)."""
+    """ctl for another tools/ script (cpu_cap.py), under the ctl bound below."""
     try:
-        return subprocess.run([sys.executable, os.path.join(HERE, script)] + list(args),
-                              capture_output=True, text=True, cwd=C.MAIN, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        log("%s %s: timed out after %d s; the pass goes on without it" % (script, " ".join(args), timeout))
+        return run_captured([sys.executable, os.path.join(HERE, script)] + list(args),
+                            cwd=C.MAIN, cpu_s=timeout, wall_s=timeout, subject=script)
+    except BudgetExceeded as e:
+        log("%s %s: timed out after %d s (%s bound); the pass goes on without it"
+            % (script, " ".join(args), timeout, e.kind))
         return subprocess.CompletedProcess(args, 1, "", "")
 
 
 def ctl(args, timeout=CTL_TIMEOUT_S):
-    """Run one control.py subcommand under a timeout. A pass runs these in sequence, and an untimed child that wedges
+    """Run one control.py subcommand under a bound. A pass runs these in sequence, and an untimed child that wedges
     holds the whole pass: no feed, no refill, every slot idle (2026-11-20: cleanup ran 6+ minutes a pass and the feed
-    never came). A timeout is logged, and the pass goes on without that step."""
+    never came). A breach is logged, and the pass goes on without that step.
+
+    The bound is exec_budget.run_captured's CPU+wall pair, both at `timeout`: the WALL bound is the wedge detector it
+    has been since 2026-11-20 -- a step blocked on I/O never burns CPU, so a CPU bound alone would never trip -- and
+    the CPU bound is sized to the same value so that no legitimate step is cut earlier than the wall bound that
+    governed it (the formal/lean.py `--version` probe's shape). What run_captured adds over subprocess.run(timeout=)
+    is the tree kill: a breach stops the child's whole process group, where TimeoutExpired stopped only the child
+    control.py itself spawned. Its stdin is /dev/null, where subprocess.run inherited ours."""
     try:
-        return subprocess.run([sys.executable, os.path.join(HERE, "control.py")] + list(args),
-                              capture_output=True, text=True, cwd=C.MAIN, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        log("control %s: timed out after %d s; the pass goes on without it" % (" ".join(args), timeout))
+        return run_captured([sys.executable, os.path.join(HERE, "control.py")] + list(args),
+                            cwd=C.MAIN, cpu_s=timeout, wall_s=timeout, subject="control.py")
+    except BudgetExceeded as e:
+        log("control %s: timed out after %d s (%s bound); the pass goes on without it"
+            % (" ".join(args), timeout, e.kind))
         return subprocess.CompletedProcess(args, 1, "", "")
 
 

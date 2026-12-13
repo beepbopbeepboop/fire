@@ -111,10 +111,16 @@ def _joined(c: str) -> str:
     return LITERAL_BOUNDARY.sub("", c)
 
 
-def _memslot(label: str, argv: list[str], timeout: int) -> subprocess.CompletedProcess:
+def _memslot(label: str, argv: list[str]) -> subprocess.CompletedProcess:
+    # Both children are compiles (the GENERATE codegen and a `fire.py build`),
+    # so the budget is spelled by its compile NAME here rather than threaded
+    # in as a `timeout` parameter: a parameter on a `[sys.executable, ...]`
+    # argv is classified as a run site by `exec_budget.run_budget_sites`,
+    # which is not what either child is. Both callers passed BUILD_TIMEOUT,
+    # so this is value-identical.
     return subprocess.run(
         [sys.executable, "tools/memslot.py", "--gb", "8", "--label", label, "--", *argv],
-        cwd=ROOT, capture_output=True, text=True, timeout=timeout,
+        cwd=ROOT, capture_output=True, text=True, timeout=BUILD_TIMEOUT,
     )
 
 
@@ -153,8 +159,7 @@ class NvidiaSidecarLauncherAgreementTest(unittest.TestCase):
         source = cls.tmp / "vec_add.mojo"
         source.write_text(PROBE_SRC)
         out = cls.tmp / "vec_add.c"
-        r = _memslot("nvidia-ptx-e2e-gen", [sys.executable, "-c", GENERATE, str(source), str(out)],
-                     BUILD_TIMEOUT)
+        r = _memslot("nvidia-ptx-e2e-gen", [sys.executable, "-c", GENERATE, str(source), str(out)])
         assert r.returncode == 0, r.stdout + r.stderr
         cls.c = out.read_text()
 
@@ -198,8 +203,7 @@ class NvidiaRunOnCudaMachineTest(unittest.TestCase):
             binary = tmp / "vec_add"
             r = _memslot("nvidia-ptx-e2e-build",
                          [sys.executable, "fire.py", "build", "--gpu-target", "nvidia",
-                          "-o", str(binary), str(source)],
-                         BUILD_TIMEOUT)
+                          "-o", str(binary), str(source)])
             self.assertEqual(r.returncode, 0, msg=(r.stdout + r.stderr)[-4000:])
 
             run = run_captured([str(binary)])
