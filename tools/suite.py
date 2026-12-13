@@ -3918,10 +3918,6 @@ test('formal-x86-cost-baseline', [PY, 'test_formal_x86_endtoend_hval_cost_baseli
      cache=True, mem='tiny',
      extra=['test_formal_x86_endtoend_hval_cost_baseline.py',
             'formal/x86_64_endtoend_test.py', 'formal/x86_64_codegen.py'],
-     expect='stale chars pins on master (pinned 525225/308161, measured '
-            '525226/308162); correction verified on '
-            'work/a20s2-formal-x86-endtoend-cos (ffa40e5fb) awaiting '
-            'landing -- drop this marker in the carrying commit',
      desc='x86-64 end-to-end cost baseline char pins (text-only measurement)')
 test('formal-x86-model', [PY, 'formal/x86_64_model_coverage_test.py'],
      deps=['preflight', 'prooflib'], mem='tiny',
