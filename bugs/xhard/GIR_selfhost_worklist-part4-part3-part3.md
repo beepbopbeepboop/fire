@@ -337,3 +337,77 @@ compiled path than `_record_bool_valued` writes; if `[True]`/`[None]` read
 `i`, the literal arms (`isinstance(node, BoolLiteral)` /
 `is_none_literal_expr`) are the failing detection, per the decision table
 above.
+
+## PARKED (2026-12-13, owner directive — cold resume)
+
+Claim: `a20at-gir-selfhost-worklist-`. Branch: `work/a20at-gir-selfhost-worklist-`
+(the claim is not released; resume from this branch, not from a fresh checkout).
+This doc was moved from `bugs/mid/` to `bugs/xhard/` by the park commit.
+
+Commits on the branch, in order:
+
+- `7477c2c07` — round-1 partial fix: key `_bool_valued` by name text through
+  the `_name_set_has`/`_as_str`/`_as_set` views (both lookups and the record
+  side; box-helper names and the `bool(x)` lookup through `_as_str`), plus the
+  compiled-path model test `test_gir_selfhost_worklist_part4_part3_part3.py`
+  and the 2026-12-12 Status entry above.
+- `06829d369` — checkpoint: `_SELFHOST_SIGS['jit_compile_and_execute']` arity
+  6 -> 7 in `gimple_codegen.py`, pinned in `test_gimple.py`'s
+  handwritten-signature guard (see measured evidence).
+- The park commit (immediately after `06829d369`): this doc move + section.
+  Accumulated work is landed to master as-is by the landing stack; this doc
+  is the resume writeup.
+
+Measured evidence:
+
+- Round 1: part-3 model test fails before `7477c2c07`, passes after; part-2
+  pin (`ipnb`/`n`/`bb`/`ii`) PASS; `test_rowless_list_repr.py` PASS;
+  `python3 tools/suite.py stdlib` exit 0 (before the sig fix).
+- First self-host build attempt (after `7477c2c07`, `--gb 30`): gcc failed
+  with `conflicting types for 'jit_compile_and_execute'` — forward declaration
+  6 parameters (`_SELFHOST_SIGS`, `gimple_codegen.py`) against the definition's
+  7. Root cause is master commit `0380f37fa`, which added `gcc_extra_flags`
+  to `fire.py:jit_compile_and_execute` without updating the sig table; the
+  `test_gimple.py` guard did not catch it because `jit_compile_and_execute`
+  was absent from its `subjects`. Fixed by `06829d369`; after it, an
+  `inspect.signature` arity check passes for every `_SELFHOST_SIGS` subject
+  (jit 7=7, Parser/Interpreter rows unchanged).
+- Pre-existing, baseline-identical on clean master `35ecb374c` (not this
+  branch's edits): part-1 test's two identity assertions;
+  `test_mixed_kind_name_representation.py` 60 s case timeouts under load
+  (first nine cases pass; isolated `list_then_int_print` case correct);
+  `test_ptr_registry.py --group kinds_table` tripwire
+  `sizeof(MojoList) == 40` assert.
+
+Exact remaining items, in order:
+
+1. Complete one self-host build including `06829d369`:
+   `python3 tools/memslot.py --gb 30 --minutes 240 --label a20at-gir-selfhost-worklist- -- python3 tools/selfhost_probe.py build <dir>`
+   (a build was queued/running in the background at park time and is
+   UNVERIFIED — check for a produced `mojo_selfhost` binary first; one
+   earlier attempt was killed before starting when the harness daemon
+   stopped, and `--gb 30` builds queue long under sibling-lane contention).
+2. Probe the four shapes against the reference and read
+   `mojo_list_set_kinds` in each `.ci`: `[None]` -> `n`, `[True]` -> `b`,
+   `x = True; [x]` -> `b`, `[1, "two", None, True]` -> `ipnb` (plus the nested
+   `{"outer": {"inner": [None]}}` -> `n`). Then run the Done-when test:
+   `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part4_part3.py`.
+3. If all shapes pass: delete this doc in the same commit and run
+   `python3 tools/dangling_doc_refs.py --ratchet` until clean. If `[x]` still
+   reads `i`: remaining suspect is `_bool_valued` reaching a different set
+   object compiled vs reference. If `[True]`/`[None]` read `i`: the literal
+   arms (`isinstance(node, BoolLiteral)` / `is_none_literal_expr` in
+   `mojo/middle/exprtypes.py`, `_list_literal_slot_kind` in
+   `mojo/backend_gimple/emit_exprs.py`) are the failing detection — use the
+   decision table above; do not touch `_LITERAL_SLOT_KIND_LONG` /
+   `_STRUCT_KIND_BYTE` unless the runtime row alone cannot carry a shape.
+4. Re-verify after any further code change: part-2 pin, part-3 model test,
+   `test_rowless_list_repr.py`, the `test_gimple.py` handwritten-signature
+   guard, `python3 tools/suite.py stdlib` exit 0 (owed again after
+   `06829d369`, which touches `gimple_codegen.py`), and re-run
+   `test_mixed_kind_name_representation.py` + `test_ptr_registry.py
+   --group kinds_table` when the machine is quieter.
+
+Blockers/caveats: no completed self-host build or probe exists yet for this
+branch (item 1-2 unverified); memslot queue contention is the practical
+blocker, not code. Do not weaken the Done-when assertions to pass.
