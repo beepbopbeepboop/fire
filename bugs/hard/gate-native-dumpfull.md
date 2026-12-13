@@ -370,3 +370,52 @@ behaviour rather than fixing a red. Sibling pins (`test_print_frees_fresh_temp.p
 
 Still open from the design-(1) list (not part5): the keyed `sorted(x, key=f)` operand, `min` / `max` inputs, the bytes
 path's `mojo_bytes_from_cstr` intermediate, subscript-of-slice, the raise path (b), and cross-module methods (a).
+
+## Status 2026-12-13b — planning round (branch `work/a20n27-gate-native-dumpfull`, base `965af0246`): ancestry measured, named pins green, closure still needs the gate run (no code changed)
+
+This round ran NO gate/native job (lane directive: disposition rests on ancestry + named spot checks
+only). The Done-when above requires the integrator's full `python3 tools/suite.py native-dumpfull` pass;
+no such verdict is recorded on this tree, and the registry entry is a plain job (`mem=module`, `excl`,
+`deps=['mojoc']`, in the `native` and `gate` buckets) carrying no expect marker and no disabled marker, so
+nothing here measures the job green and the doc stays. Closure cannot be claimed from ancestry plus pins:
+the pins cover four consumer classes, not the whole-closure `--dump-full` byte identity.
+
+Ancestry measured on HEAD `965af0246` (`git merge-base --is-ancestor` on each fix commit): every SPLIT
+part 8–15 has landed on this tree and its part doc been deleted with it — part8 `*` repeat (str
+`906cbec39`, list `48909835a`; `28788199b` is an unlanded parallel variant of the same fix), part9 keyed
+min/max and keyed sorted (`aa6d22f09`), part10 dict.get/list.pop (`f634a7b2b`), part11 subscript of a call
+result (`95396da8e`), part12 dict subscript with a fresh key (`a298806b3`, `2d6faa16d`), part13
+zip/enumerate over a fresh iterable (`2fac06fc4`), part14 fresh slice arg to builtin str methods
+(`96bc90646`), part15 fresh assert condition (`4ffcc9f44`). The page-1 SPLIT line still names part11–part15
+as if open; that is stale — no part doc exists in this tree — and the landing stack may rewrite the line.
+
+Not on this tree: the scalar-conversion increment `daf668522` (`hash`/`int`/`float` of a fresh string,
+`len(<fresh bytes>)`) and the round-2 bytes checkpoint `36610b9c4` with its park record `4c2fc656c` live
+only on branch `work/a20by-gir-selfhost-compiled-`; their pins `test_scalar_conv_frees_fresh_operand.py`
+and `test_bytes_subscript_concat_frees.py` are absent here. (The `bugs/xhard/GIR_selfhost_compiled_output_diverges.md`
+Status 2026-12-13 describes `daf668522` from that branch's viewpoint; its code is compiled by the compiled
+compiler, so its self-host probes remain owed there.)
+
+Named spot checks (the Done-when quick pins), this tree, under `tools/memslot.py --gb 8`: 42 passed
+(`test_call_arg_nonescaping_frees.py`, `test_truthiness_frees_fresh_temp.py`,
+`test_print_frees_fresh_temp.py`, `test_statement_call_result_free.py`).
+
+Exact remaining, in order:
+
+1. Land the `work/a20by-gir-selfhost-compiled-` increments (or replay `daf668522` + `36610b9c4`) — not this
+   lane. Its own owed list (xhard doc, PARKED "Exact remaining" items 2–4): reference-vs-self-hosted
+   probes on the pin shapes (`tools/selfhost_probe.py probe`), `test_gimple.py` failure-set vs the
+   `b02161c90` baseline worktree, and `python3 tools/suite.py stdlib`. Self-host build #3 itself completed
+   (`4c2fc656c` addendum: all touched files compile self-hosted and link).
+2. Still-open design-(1) classes after that branch, per its list (loci `mojo/backend_gimple/emit_calls.py`,
+   `emit_methods.py`, `emit_exprs.py`, `emit_infra.py`'s `free_fresh_read_operand`, and
+   `ownership_destruct.py`'s param/returns-fresh summaries): subscript-of-slice remaining receiver shapes,
+   the raise path (b), cross-module methods (a), `analyze_returns_fresh` transitivity, and member/local-derived
+   `encode()` receivers (declined by design; leak only).
+3. Proving test: `python3 tools/suite.py native-dumpfull` on the integrator's full run (the registered
+   `mojoc` dependency builds the self-hosted binary first). PASS -> delete this doc in the same commit and
+   run `python3 tools/dangling_doc_refs.py --ratchet`. FAIL -> the `.ci` diff against the reference,
+   localized with `tools/selfhost_probe.py` per the xhard doc's method, is the next measurement and this
+   doc stays with the new increment named.
+
+No code changed this round.
