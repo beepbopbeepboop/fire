@@ -451,9 +451,16 @@ def _bind_one(env: dict, st, param: str, render, vtypes: dict = None,
         # ExprStmt's call is skipped by both folds), and each read is
         # stated instead as a readback theorem over the binding's
         # `Template` term (`_template_readback_text`).
-        if getattr(st, _TSTRING_DEAD_ATTR, False) \
-                or getattr(st, _TSTRING_READBACK_ATTR, False):
+        if getattr(st, _TSTRING_DEAD_ATTR, False):
             return env
+        if getattr(st, _TSTRING_READBACK_ATTR, False):
+            # A readback binding binds the SENTINEL, not nothing: its
+            # gated `.value` reads (in any position) resolve through
+            # `_tstring_value_term` to the field's model term, and any
+            # other use of the name refuses at the Var arms on sight
+            # of the prefix.  Dead binds nothing because nothing reads it.
+            _rn = _target_name(st)
+            return {**env, _rn: f"{_TSTRING_SENTINEL_PREFIX}{_rn}"}
         name = _target_name(st)
         env_of = env
         if isinstance(st, AugAssign):
@@ -498,6 +505,15 @@ _TSTRING_MEMO_ATTR = "_formal_tstring_dead"
 #: `_tstring_readback_bindings`).
 _TSTRING_READBACK_ATTR = "_formal_tstring_readback"
 _TSTRING_READBACK_MEMO_ATTR = "_formal_tstring_readback_sites"
+
+#: The env term a readback binding carries in place of a word: its name
+#: is bound to this sentinel (never a Lean term) so the gated `.value`
+#: arms in `_expr_go`/`_expr_go_t` can find the binding's plan info in
+#: the scope and answer with the field's own term, while any OTHER use
+#: of the name reaches the Var arms, which refuse on sight of the
+#: prefix — a Template read as a word has no model term, and emitting
+#: the sentinel (or 0) would state one.
+_TSTRING_SENTINEL_PREFIX = "__tstring_template__"
 
 #: A part's conversion character as its `Conversion` constructor (ProofLib).
 #: `tstring_build_refusal` has already refused every other spelling at build
@@ -656,6 +672,48 @@ def _tstring_gated_read(e, base_interps):
     return None
 
 
+def _tstring_value_term(e, env, scope, typed=False):
+    """The model term for a gated `.value` read, or None when `e` is not one.
+
+    The `.value` of interpolation `i` IS the field expression's value —
+    its term is already in the plan info (rendered at the binding, in
+    this model's rendering) — so the read's model term is that term,
+    and the readback theorem (`<fn>_template_read_*`) is what ties the
+    machine's loaded word to it.  Asked of the scope's registration
+    (keyed by model, because the typed and untyped renderings differ)
+    and of the env sentinel for a bound name; a literal base resolves
+    by node identity.  Every other member kind (`strings`,
+    `expression`, `format_spec`, `conversion`) has NO term here: its
+    loaded word is a strdup copy's address, which no model term names —
+    those reads exist only as readback theorems in gated positions.
+    """
+    if scope is None or env is None:
+        return None
+    templates = getattr(scope, "tstring_templates", None) or {}
+    literals = getattr(scope, "tstring_literals", None) or {}
+
+    def base_interps(b):
+        if isinstance(b, Var):
+            term = env.get(b.name)
+            if isinstance(term, str) \
+                    and term.startswith(_TSTRING_SENTINEL_PREFIX):
+                info = templates.get((typed, b.name))
+                return info["interps"] if info else None
+            return None
+        if _is_tstring(b):
+            info = literals.get((typed, id(b)))
+            return info["interps"] if info else None
+        return None
+
+    g = _tstring_gated_read(e, base_interps)
+    if g is None or g[0] != "value":
+        return None
+    base = g[2]
+    info = (templates.get((typed, base.name)) if isinstance(base, Var)
+            else literals.get((typed, id(base))))
+    return info["interps"][g[1]]["term"] if info else None
+
+
 def _tstring_readback_sites(fn, binding_st, name, node):
     """The gated read sites of `name`, or None when any read is ungated.
 
@@ -698,8 +756,21 @@ def _tstring_readback_sites(fn, binding_st, name, node):
             if g is not None:
                 out.append((g[0], g[1]))
                 return True
-        elif isinstance(node_, Var) and node_.name == name:
-            return False
+        else:
+            # Value position: only `.value` is gated there — its model
+            # term is the field's own term (`_tstring_value_term`).  A
+            # strings/expression/format_spec/conversion load in value
+            # position has no model word (a strdup copy's address), so
+            # it stays ungated and the binding keeps its refusal.
+            g = _tstring_gated_read(
+                node_,
+                lambda b: interps if isinstance(b, Var)
+                and b.name == name else None)
+            if g is not None and g[0] == "value":
+                out.append(("value", g[1]))
+                return True
+            if isinstance(node_, Var) and node_.name == name:
+                return False
         if isinstance(node_, ExprStmt):
             v = node_.value
             if isinstance(v, Call):
@@ -819,6 +890,15 @@ def _tstring_literal_reads(st):
             if _is_tstring(node_):
                 if ctx == "print":
                     record(node_, ("print", None))
+                return
+        elif ctx is None:
+            # Value position: a literal `.value` read terms like a bound
+            # one's (the field's term, by node identity in the scope);
+            # every other literal load stays uncollected and refuses
+            # through the ordinary value-position arms.
+            g = _tstring_gated_read(node_, base_interps)
+            if g is not None and g[0] == "value":
+                record(g[2], ("value", g[1]))
                 return
         if isinstance(node_, ExprStmt):
             v = node_.value
@@ -1071,6 +1151,26 @@ def _tstring_template_plan(fn, tc=None, scope=None, env0=None):
                 "interps": interp_parts, "reads": reads,
                 "readback": bool(reads), "literal": literal}
         infos.append(info)
+        # Register for the gated `.value` arms: the fold that follows
+        # this plan (same scope object, `_scope_of(tc)`) resolves a
+        # value-position read through the sentinel/literal identity to
+        # this info's field terms, under THIS model's rendering.
+        if scope is not None:
+            try:
+                if literal:
+                    reg = getattr(scope, "tstring_literals", None)
+                    if reg is None:
+                        reg = {}
+                        scope.tstring_literals = reg
+                    reg[(typed, id(node))] = info
+                else:
+                    reg = getattr(scope, "tstring_templates", None)
+                    if reg is None:
+                        reg = {}
+                        scope.tstring_templates = reg
+                    reg[(typed, target)] = info
+            except Exception:
+                pass
         for r, read in enumerate(reads):
             chunks.append(_template_readback_text(
                 fn.name, bidx, r, params, info, read))
@@ -1082,6 +1182,13 @@ def _tstring_template_plan(fn, tc=None, scope=None, env0=None):
         if key in dead:
             name, node, reads = dead[key]
             add_info(name, node, reads, env)
+            # Still fold the statement: a readback binding binds its
+            # sentinel here, and a LATER statement's gated `.value`
+            # read (or a later binding's field term naming this one)
+            # resolves through this fold's env — skipping it left the
+            # plan's own fold unable to render `x = t.…​.value`.
+            env = _bind_one(env, st, param, render, vtypes, call_types,
+                            scope)
             continue
         # Literal-base gated reads in this statement (top-level
         # printf/print ExprStmts): their Templates term exactly as a
@@ -1551,6 +1658,15 @@ class _Scope(dict):
         self.admitted = {}
         self.str_addrs: dict = {}
         self.str_literal_locals: dict = {}
+        # The t-string plan's infos, keyed by (typed, binding name) and
+        # (typed, id(literal node)): what lets `_expr_go`/`_expr_go_t`
+        # answer a gated `.value` read with the field's own model term
+        # (registered by `_tstring_template_plan` under the model that
+        # rendered them — the two models' terms differ at declared
+        # widths, so they never share a registration).  Empty on every
+        # program with no gated read, like `admitted` above.
+        self.tstring_templates: dict = {}
+        self.tstring_literals: dict = {}
 
 
 def _call_go(e, param: str, env: dict, scope, render) -> str:
@@ -1864,6 +1980,16 @@ def _cond_nodes(fn, param: str, env: dict = None, vtypes: dict = None,
     # it, for the same reason and the same `_bind_one`.
     _tstring_dead_bindings(fn)
     _tstring_readback_bindings(fn)
+    # The plan registration this walk's scope needs: a gated `.value`
+    # read in a binding this walk folds resolves through the scope's
+    # plan infos (`_tstring_value_term`), and this collector may run
+    # on a fresh scope (`_gen_universal_e2e_cfg`'s `_sscope`) that
+    # `_gen_go`'s plan never saw.  The plan is the same call the fold
+    # makes; its chunks are discarded here, its registration is not.
+    _tstring_template_plan(
+        fn, {"typed": False, "vtypes": vtypes or {},
+             "call_types": call_types or {}}, scope,
+        env0=base)
 
     def walk(stmts, env):
         for st in stmts:
@@ -2301,7 +2427,21 @@ def _expr_go(e, param: str, env: dict, vtypes: dict = None,
     """
     if isinstance(e, Var):
         if e.name in env:
-            return env[e.name]
+            _v = env[e.name]
+            if isinstance(_v, str) \
+                    and _v.startswith(_TSTRING_SENTINEL_PREFIX):
+                # A Template read as a word: only its gated `.value`
+                # reads have a term (handled at the MemberExpr arm);
+                # the Template itself has none, and answering the
+                # sentinel (or 0) here would state one.
+                raise NotImplementedError(
+                    f"model: `{e.name}` is a Template value read as a "
+                    f"word; only gated interpolation `.value` reads have "
+                    f"a model term (the field's own, tied by a readback "
+                    f"theorem) — the Template and its loaded text fields "
+                    f"have no word in this model, so it is refused "
+                    f"rather than modelled as an address or zero")
+            return _v
         raise NotImplementedError(
             f"model: `{e.name}` is read here and this generator binds it to "
             f"nothing (the model's environment is {sorted(env)}); answering 0 "
@@ -2578,6 +2718,13 @@ def _expr_go(e, param: str, env: dict, vtypes: dict = None,
         return _ternary_go(e, param, env, vtypes or {}, call_types or {},
                            scope, _expr_go, _cmp_go)
     if isinstance(e, F.MemberExpr):
+        # A gated `.value` read (value position included): the field's
+        # own model term, tied to the machine's loaded word by the
+        # readback theorem.  Asked before the one-word-struct env arm
+        # below, which would otherwise answer the sentinel itself.
+        _vt = _tstring_value_term(e, env, scope, typed=False)
+        if _vt is not None:
+            return _vt
         try:
             structs_by_name = None
             if scope is not None:
@@ -3013,7 +3160,18 @@ def _expr_go_t(e, param: str, env: dict, vtypes: dict, call_types: dict,
               scope=None) -> str:
     """Typed translation of a Mojo expression to a Lean UInt64 term."""
     if isinstance(e, Var):
-        return env.get(e.name, "(0 : UInt64)")
+        _v = env.get(e.name, "(0 : UInt64)")
+        if isinstance(_v, str) and _v.startswith(_TSTRING_SENTINEL_PREFIX):
+            # The typed twin of `_expr_go`'s sentinel refusal: a Template
+            # read as a word has no term in either model.
+            raise NotImplementedError(
+                f"typed model: `{e.name}` is a Template value read as a "
+                f"word; only gated interpolation `.value` reads have a "
+                f"model term (the field's own, tied by a readback "
+                f"theorem) — the Template and its loaded text fields "
+                f"have no word in this model, so it is refused rather "
+                f"than modelled as an address or zero")
+        return _v
     if isinstance(e, Int):
         return _uint64_lit(e.value)
     if isinstance(e, Bool):
@@ -3144,6 +3302,11 @@ def _expr_go_t(e, param: str, env: dict, vtypes: dict, call_types: dict,
         return _ternary_go(e, param, env, vtypes, call_types, scope,
                            _expr_go_t, _expr_bool_go_t, result_type=t)
     if isinstance(e, F.MemberExpr):
+        # The typed twin of `_expr_go`'s gated `.value` arm: the field's
+        # term in THIS model's rendering (registered under typed=True).
+        _vt = _tstring_value_term(e, env, scope, typed=True)
+        if _vt is not None:
+            return _vt
         try:
             structs_by_name = None
             if scope is not None:
@@ -3193,7 +3356,7 @@ def _stmts_go_t(stmts, param: str, env: dict, fname: str, vtypes: dict,
         return _expr_go_t(st.value, param, env, vtypes, call_types, scope)
     if isinstance(st, (Pass, ExprStmt)):
         return _stmts_go_t(rest, param, env, fname, vtypes, call_types,
-                           loop_counter, helpers)
+                           loop_counter, helpers, scope)
     if isinstance(st, (Assign, AugAssign, VarDecl)):
         # The typed twin of `_stmts_go`'s binder, and the SAME binder with one
         # difference: a name's value is carried at its DECLARED type's 64-bit
@@ -3214,15 +3377,19 @@ def _stmts_go_t(stmts, param: str, env: dict, fname: str, vtypes: dict,
                         wrap=lambda term, name: _t_wrap(
                             term, vtypes.get(name) or DEFAULT_INT_TYPE)
                         if isinstance(st, VarDecl) else term)
+        # `scope` threaded (the TryStmt arm below always did): dropping
+        # it here made every later statement render scopeless — a gated
+        # Template `.value` read could not find its plan info, and a
+        # string literal's intern address was unreachable past stmt 1.
         return _stmts_go_t(rest, param, env, fname, vtypes, call_types,
-                           loop_counter, helpers)
+                           loop_counter, helpers, scope)
     if isinstance(st, IfStmt):
         _c0, _tb0, _eb0 = _if_expand(st)
         cond = _expr_bool_go_t(_c0, param, env, vtypes, call_types, scope)
         t = _stmts_go_t(_tb0 + rest, param, env, fname, vtypes,
-                        call_types, loop_counter, helpers)
+                        call_types, loop_counter, helpers, scope)
         e = _stmts_go_t(_eb0 + rest, param, env, fname, vtypes,
-                        call_types, loop_counter, helpers)
+                        call_types, loop_counter, helpers, scope)
         return f"(if {cond} then {t} else {e})"
     if isinstance(st, WhileStmt):
         raise NotImplementedError(
@@ -3257,6 +3424,12 @@ def _collect_conds_t(fn, param: str, env: dict, vtypes: dict,
     # The readback tag rides beside it, for the same reason.
     _tstring_dead_bindings(fn)
     _tstring_readback_bindings(fn)
+    # The typed plan registration, for the same reason `_cond_nodes`
+    # asks it: this walk's scope may be one `_gen_go`'s plan never saw.
+    _tstring_template_plan(
+        fn, {"typed": True, "vtypes": vtypes or {},
+             "call_types": call_types or {}}, scope,
+        env0=env)
 
     def walk(stmts, env):
         for s in stmts:
@@ -19651,7 +19824,49 @@ def _gen_extern_test(name: str, code: bytes, base: int, test_input: int,
         last = extern_calls[-1]
         _is_strlen_result = (ret_type_of.get(last["sym"], "int") not in ("none", "")
                              and last["sym"] == "strlen")
-        if ret_type_of.get(last["sym"], "int") not in ("none", "") and last["sym"] not in RESULT_BEARING_EXTERNS:
+        # A continuation that LOADS from memory the earlier calls wrote
+        # (a heap record a constructor returned, read back after the last
+        # call) cannot be stated from the concrete pre-call state: its
+        # memory holds the init image and frame stores only, never the
+        # callee's heap writes, so the loaded word reduces to 0 and the
+        # `native_decide` below decides a FALSE equality (`return
+        # t.interpolations[0].value`, measured: `… = mojo 10 is false`).
+        # Frame loads (base SP/X29) are concrete-exact and stay.  When
+        # the continuation to its RET reads through any other base, the
+        # theorem is omitted with a NOTE — the reachability, BL-step,
+        # chain and readback theorems around it are unaffected.
+        _heap_after_call = False
+        if ret_type_of.get(last["sym"], "int") not in ("none", "") \
+                and last["sym"] not in RESULT_BEARING_EXTERNS:
+            _cwords = {base + i: int.from_bytes(code[i:i + 4], "little")
+                       for i in range(0, len(code) - len(code) % 4, 4)}
+            for _pc in range(last["addr"] + 4, exit_addr, 4):
+                _w = _cwords.get(_pc)
+                if _w is None:
+                    continue
+                _idx = _step_branch_index(_w)
+                if _idx == 0:
+                    break
+                if _idx is None:
+                    continue
+                _rhs = _step_rhs(_w, _idx)
+                if _rhs and "mem_read" in _rhs \
+                        and ((_w >> 5) & 0x1f) not in (29, 31):
+                    _heap_after_call = True
+                    break
+        if _heap_after_call:
+            blocks.append(
+                f"/- NO GIVEN-CALLEE-RETURNS THEOREM for the last call "
+                f"(`{last['sym']}` at {last['addr']:#x}): the code after "
+                f"it loads from memory an earlier call wrote (a heap "
+                f"record), which the concrete continuation state does "
+                f"not have — stating the run's answer from that state "
+                f"would assert a loaded word the machine never proved.  "
+                f"The run reaching the call, the BL step itself, and "
+                f"the constructor chains/readbacks are still proved; "
+                f"this one theorem is omitted rather than stated "
+                f"falsely. -/\n")
+        elif ret_type_of.get(last["sym"], "int") not in ("none", "") and last["sym"] not in RESULT_BEARING_EXTERNS:
             last_bl = last["addr"]
             blocks.append(
                 f"/-- All steps after the extern call are verified, GIVEN that the\n"

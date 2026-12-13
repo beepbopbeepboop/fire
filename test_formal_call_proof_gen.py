@@ -886,7 +886,13 @@ class TestGeneratorSource(unittest.TestCase):
                 # Identity: the pointer word itself is compared.
                 ('def main(n) -> Int:\n    t = t"n={n}"\n    u = t\n'
                  '    printf("%d", 1 if u == t else 0)\n    return 0\n',
-                 "identity read")]:
+                 "identity read"),
+                # A conversion load bound to a name: a strdup-table
+                # pointer with no model word (only `.value` terms).
+                ('def main(n) -> Int:\n    t = t"n={n!r}"\n'
+                 '    c = t.interpolations[0].conversion\n'
+                 '    printf("[%s]", c)\n    return 0\n',
+                 "via-name conversion read")]:
             fns_b = [f for f in parse_module(src_bad)
                      if isinstance(f, F.FunctionDef)]
             with self.assertRaises(NotImplementedError, msg=why):
@@ -955,6 +961,55 @@ class TestGeneratorSource(unittest.TestCase):
             _p, err = _generate(tmp, src_div, "tstring_walk_guard")
             self.assertIsNotNone(err)
             self.assertIn("CFG decomposition unsupported", err)
+
+        # ── 6. Value-position `.value` reads term as the field's term ──
+        # `x = t.interpolations[0].value` and `return … .value`: the
+        # model binds the read to the interpolation field's own term
+        # (the readback theorem ties the machine's loaded word to it),
+        # in both models.  Strings/conversion loads in value position
+        # stay refused (layer 2): a strdup pointer has no model word.
+        src_via = ('def main(n) -> Int:\n    t = t"n={n}"\n'
+                   '    x = t.interpolations[0].value\n'
+                   '    printf("%d", x)\n    return 0\n')
+        fns_v = [f for f in parse_module(src_via)
+                 if isinstance(f, F.FunctionDef)]
+        self.assertEqual(
+            [(nm, sites) for _, nm, _n, sites
+             in G._tstring_readback_bindings(fns_v[0])],
+            [("t", [("value", 0)])])
+        src_ret = ('def main(n) -> Int:\n    t = t"n={n}"\n'
+                   '    return t.interpolations[0].value\n')
+        src_litval = ('def main(n) -> Int:\n'
+                      '    x = (t"n={n}").interpolations[0].value\n'
+                      '    printf("%d", x)\n    return 0\n')
+        for arch in ("arm64", "x86_64"):
+            for tag, src_v in (("via", src_via), ("ret", src_ret),
+                               ("litval", src_litval)):
+                with tempfile.TemporaryDirectory(
+                        dir=os.environ.get("TMPDIR")) as tmp:
+                    p, err = _generate(tmp, src_v, f"tstring_val_{tag}_{arch}",
+                                       arch=arch)
+                    self.assertIsNone(err, err)
+                    text = open(p).read()
+                    self.assertIn("def main_template_0", text)
+                    self.assertIn("theorem main_template_read_0_0", text)
+                    self.assertIn("template_interpolation_read", text)
+        # The returned model's answer IS the field term (`n` here).
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src_ret, "tstring_val_ret_go")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("def main_go (n : UInt64) : UInt64 :=", text)
+            # arm64: the given-callee-returns theorem is SUPPRESSED with
+            # a NOTE — its concrete continuation loads the heap record
+            # the constructors wrote, which the pre-call state's memory
+            # does not have, so the run answer it would assert is false
+            # (measured before the suppression: `native_decide` decided
+            # `… = mojo 10` false).  The readback theorem above is the
+            # honest tie for the loaded word.
+            self.assertIn("NO GIVEN-CALLEE-RETURNS THEOREM", text)
+            self.assertNotIn(
+                "theorem main_post_extern_given_callee_returns", text)
 
     def test_model_shape_reader_handles_all_three_shapes(self):
         import formal.arm64_proof_gen as G

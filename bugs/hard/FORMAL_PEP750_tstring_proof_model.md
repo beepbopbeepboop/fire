@@ -836,3 +836,62 @@ provenance-less Template arrivals; `str(t)`/`repr(t)`/`f"{t}"`
 spellings; conversion-text string methods/subscript/containment;
 and the ELF container's own doc.  The doc stays open for this
 remainder; its Done-when remains met.
+
+### 2026-12-13 (twelfth round): value-position `.value` reads term at proof level, both backends
+
+Measured first (proof level, both backends): `x = t.interpolations[0].value`
+and `return t.interpolations[0].value` refused at the binding fold;
+`printf("%d", t.interpolations[0].value + 1)` already proved
+(ExprStmt-gated); via-name `strings[0]`/`.conversion` loads refused
+and stay refused.  The asymmetry is the semantics: an interpolation's
+`.value` word IS the field expression's value, whose model term the
+plan already renders — the loaded pointer words for the text fields
+are strdup copies' addresses no term names.
+
+Landed (structure following the existing patterns, no parallel
+mechanism):
+- Analysis: a `.value` read in ANY position is now a gated site for
+  its binding (recorded beside the printf/print sites); every other
+  member kind in value position stays ungated, as does any bare use
+  of the Template as a word.  Literal-base `.value` reads collect
+  the same way by node identity.
+- Model: a readback binding binds a SENTINEL term instead of
+  nothing (`_bind_one`, both folds + collectors); the plan registers
+  its infos on the scope (`tstring_templates`/`tstring_literals`,
+  keyed by model — typed and untyped terms differ).  `_expr_go` and
+  `_expr_go_t` gained gated `.value` arms answering the field's own
+  term from that registration; the Var arms refuse the sentinel by
+  name, so a Template read as a word still has no term.  The
+  condition collectors run the plan on their own scope (production
+  universal generation reaches them with a fresh scope the plan
+  never saw — measured traceback).
+- En route, a pre-existing typed-fold bug: `_stmts_go_t` recursive
+  calls dropped `scope` (only its TryStmt arm threaded it), so any
+  scoped rendering past the first statement was scopeless.  Threaded
+  through all four recursive calls, matching the untyped fold.
+- Return-position on arm64: generation succeeded but the
+  given-callee-returns theorem was FALSE as stated (its concrete
+  continuation loads the heap record the constructors wrote, which
+  the pre-call state's memory does not have).  `_gen_extern_test`
+  now scans the continuation to its RET and, on finding a load
+  through a non-frame base, omits that one theorem with a NOTE
+  (the chain/readback/universal layers are unaffected; frame loads
+  stay concrete-exact and keep the theorem).
+- Tests: readback test gains layer 6 (value-position analysis,
+  both-arch generation for via-name/return/literal `.value`, the
+  arm64 suppression pinned by its NOTE text, via-name
+  strings/conversion refusals preserved in layer 2); dead-binding
+  test, walk neighbours (overflow guard, if/else merge) and the
+  24-row set re-run green (144 PASS/0 FAIL), Lean layers run.
+
+Still open here, in order: the conversion helper's `char *`
+contract at proof level (a `CallView` contract for
+`mojo_interpolation_conversion_str` plus a chain kind for its BL
+sites — the readback today states the struct byte, and a
+value-position conversion load has no model word); nested-
+statement literal reads; typed/nested-binding breadth (the
+typed `.value` arm exists but typed breadth beyond width-rendered
+fields is unmeasured); provenance-less Template arrivals;
+`str(t)`/`repr(t)`/`f"{t}"` spellings; conversion-text string
+methods/subscript/containment; and the ELF container's own doc.
+The doc stays open for this remainder; its Done-when remains met.
