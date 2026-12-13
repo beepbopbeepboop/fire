@@ -1376,6 +1376,65 @@ def test_docs_ratchet_two_files_red_is_retired():
         'retargeting them'
 
 
+def test_gate_doc_refs_847f30dc_gain_is_retargeted():
+    """The 847f30dc58 gate filing (ledger: doc-refs last good c9bcb9cb40,
+    first bad 847f30dc58, seen red at 847f30dc58 -- the integrate of the
+    type-string-ratchet fix 90d612826): the ratchet was red at that commit
+    for one gain, exiting 1 naming one file -- the --apply-peaks labelling
+    finding doc (SUITE_apply_peaks_labels_any_run_a_full_gate) filed by
+    90d612826 itself, which cited the type-string-ratchet gate doc by its
+    `bugs/` path in the very commit that deleted that doc with its fix and
+    re-enabled its job. The finding doc's own bug (the provenance label a
+    one-job log gets) is still open tooling work, so the doc stays; its
+    citation now names the fix commit 90d612826 instead of the deleted
+    path (retargeted by 928002120). The red reproduced alone at 847f30dc58
+    (`--ratchet` exited 1 naming that one file), so it was not load. This
+    pin asserts the citing text itself, not only a green ratchet, so
+    raising a baseline ceiling cannot mask a reintroduced citation. The
+    deleted stem is assembled below so this file does not itself become a
+    citation."""
+    result = subprocess.run(
+        [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
+        capture_output=True, text=True, cwd=HERE)
+    assert result.returncode == 0, \
+        f'ratchet red after the 847f30dc gain was retargeted:\n' \
+        f'{result.stdout}{result.stderr}'
+    finding_rel = os.path.join(
+        HERE, 'bugs', 'SUITE_apply_peaks_labels_any_run_a_full_gate' + '.md')
+    assert os.path.exists(finding_rel), \
+        'the --apply-peaks labelling finding doc is gone; its bug is ' \
+        'still open tooling work, so the citation should have been ' \
+        'retargeted, not the doc deleted'
+    with open(finding_rel, encoding='utf-8') as f:
+        text = f.read()
+    deleted = 'gate-type-string-ratchet'
+    assert 'bugs/' + deleted + '.md' not in text, \
+        'the finding doc cites the deleted type-string-ratchet gate doc ' \
+        'by path again'
+    assert deleted + '.md' not in text, \
+        'the finding doc cites the deleted type-string-ratchet gate doc ' \
+        'again'
+    assert '90d612826' in text, \
+        'the finding doc no longer names the 90d612826 fix commit that ' \
+        'filed it and re-enabled the type-string-ratchet job'
+    # The filing doc leaves with the fix, and the job comes back enabled:
+    # a marker on a job whose doc is gone is refused at registry load, and
+    # a marker left on a green job is the half-retirement this file exists
+    # to catch.
+    sys.path.insert(0, os.path.join(HERE, 'tools'))
+    import suite  # noqa: E402 — after the sys.path line
+    spec = suite.REGISTRY['doc-refs']
+    assert not spec.disabled, \
+        f'doc-refs is switched off again (disabled={spec.disabled!r}); ' \
+        f'its 847f30dc58 filing doc left with the fix, so the marker ' \
+        f'cannot come back'
+    assert not spec.expect, \
+        f'doc-refs is marked known-failing again (expect={spec.expect!r})'
+    assert not os.path.exists(
+        os.path.join(HERE, 'bugs', 'gate-doc-refs' + '.md')), \
+        'the gate-doc-refs doc is back in the queue after its fix'
+
+
 if __name__ == '__main__':
     test_doc_is_deleted()
     test_ratchet_does_not_gain_after_doc_removal()
@@ -1406,4 +1465,5 @@ if __name__ == '__main__':
     test_gate_doc_refs_02ba526c_gains_are_retargeted()
     test_gate_doc_refs_1742f2d0_gains_are_retargeted()
     test_docs_ratchet_two_files_red_is_retired()
+    test_gate_doc_refs_847f30dc_gain_is_retargeted()
     print('regression: PASS')
