@@ -176,3 +176,93 @@ Still open (the doc is NOT deleted):
    before: with no slot-aligned names there is nothing sound to bind by,
    and the fallthrough is a visible gcc arity error rather than a silent
    wrong value in the common cases. No shape in `funcs/28` hits it.
+
+## PARKED (2026-12-13, owner directive): cold-resume state
+
+Parked by owner directive mid-rebuild. This section is the complete
+resume state. Claim `a20as-gir-selfhost-worklist-` (do not release/renew
+without the parent), worktree
+`/Users/mrs/net/chatgpt/claude/a20-a20as-gir-selfhost-worklist-`, branch
+`work/a20as-gir-selfhost-worklist-`.
+
+Commits on the branch (base `35ecb374c`):
+
+- `d50b295e2` -- the decline-path fix itself: `_decline_spread_dict_pair`
+  + all-`dstar` set-aside + `binder_bound` provenance flag in
+  `mojo/backend_gimple/emit_calls.py` (wrapper in `gimple_codegen.py`),
+  new test `test_gir_selfhost_worklist_part2_part4_part3.py`, and the
+  prior round's dated Status (the section above). Binder untouched.
+- `648986aea` -- `_SELFHOST_SIGS['jit_compile_and_execute']` row 6 -> 7
+  slots in `gimple_codegen.py` (port of the part9 lane's measured
+  root-cause fix: fire.py gained `gcc_extra_flags` as 7th parameter in
+  `0380f37fa`, verified at `fire.py:1283-1284` -- 7 params, five trailing
+  defaulted hence `int64_t`; the stale 6-slot row made single-unit
+  self-host builds fail "conflicting types for 'jit_compile_and_execute'").
+  Also adds `record_binary_shapes.py` (scratch recorder, see below).
+
+Measured evidence (all from the `d50b295e2` round, detailed in the
+Status section above): 22-shape decline battery 6-wrong -> 22/22 SAME vs
+CPython on the reference compiler; new test reference 6/6, compiler
+28/28; parent part2-part4 compiler 28/28; six neighbour tests green;
+`--dump-full` `.ci` byte-identical pre/post fix for previously-working
+shapes (baseline temp worktree `cmp`); `tools/suite.py stdlib` exit 0
+with `compile_stdlib.py` verdict `FAILED: 0 (0 expected, 0 unexpected)`
+on both trees.
+
+UNVERIFIED at park time (do not trust without re-measuring):
+
+- Commit `648986aea` (the sig-row fix) has had NO build or test run
+  against it. The self-host rebuild launched with it was still
+  queued/running when parked: command
+  `python3 tools/memslot.py --gb 30 --minutes 240 --label a20as-gir-selfhost-worklist- -- python3 tools/selfhost_probe.py build /private/var/folders/bt/pjzl0n_w8xn64y008k907xch0000gs/T/opencode/a20as_selfhost`,
+  log at `a20as_selfhost-build.log` beside that directory (in the shared
+  opencode temp root). First launch attempt wedged for 13h: its memslot
+  queue entry vanished from `~/.gmojo/memslot/ledger.json` (a daemon-stop
+  artifact is suspected), so it could never be admitted; the worker killed
+  its own verified tree (memslot pid 37761 SIGTERM; bash parent exited;
+  confirmed gone) and relaunched the identical command. At park time the
+  relaunched build's outcome is unknown -- check the log/binary first;
+  if the memslot process is again absent from the ledger queue with no
+  holder entry, it is wedged the same way: kill by exact pid after a
+  `ps` tree check and relaunch.
+- Machine-wide blocker at park time: memslot budget saturated by
+  sibling lanes' self-host builds (two live 30 GB builds holding 60 GB,
+  strict-FIFO queue ~14 tickets deep incl. two more queued 30 GB
+  builds). Queue waits of hours are expected; that is the queue working
+  as designed, not a stall to work around by shrinking the reservation
+  (sibling-lane measured build peak was 16.1 GB under a 30 GB ceiling,
+  but the gb30 command above is the prescribed one).
+
+Exact remaining steps on resume, in order:
+
+1. Check the relaunched build: tail the build log above; binary must
+   appear as `<dir>/mojo_selfhost`. If failed/wedged, relaunch the same
+   command (kill only your own verified tree by exact pid first).
+2. Run `test_selfhost_sigs.py` and `python3 tools/suite.py stdlib`
+   (the sig-row change touches the compiled path; neither ran against
+   `648986aea`).
+3. `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part2_part4_part3.py`
+   -- all three halves; the probe half covers 28 shapes. Record
+   per-shape verdicts (rc + identical/DIFFERENT) in this doc.
+4. `python3 record_binary_shapes.py <SELFHOST_OUT>/mojo_selfhost` --
+   per-shape bound-by-name vs declined classification measured on the
+   binary's own `.ci` (binder pops `mojo_dict_pop_*` vs decline-path
+   `mojo_dict_get_*` + `mojo_args_extend_word`). Record the table here.
+   This script is scratch: delete it before the closing commit (the
+   classification is recorded in the doc; the script is not a product
+   test).
+5. If any shape diverges on the binary, fix at the first divergence.
+   Locus: `mojo/backend_gimple/emit_calls.py` `_decline_spread_dict_pair`
+   and the `_kwp` capture/read in
+   `_expand_sole_spread_into_fixed_slots` (the `_has_kwp`/`_kwnames`
+   gates and the `mojo_dict_get_*` fill below them), including the
+   still-unmeasured self-host-only variant (tuple-pair subscripts
+   `_kwp[0]`/`_kwp[1]` inside the compiled expander -- the original
+   funcs/28 crash shape). Re-run steps 2-4 after any such fix; a binary
+   built from a tree without the fix does not verify the fix.
+6. Close-out when all 28 shapes probe `identical` rc=0: DELETE this doc
+   (`bugs/xhard/GIR_selfhost_worklist-part2-part4-part3.md`) in the same
+   commit, run `python3 tools/dangling_doc_refs.py --ratchet` until
+   clean, and remove `record_binary_shapes.py` in that commit if still
+   present. Otherwise leave this doc with a dated Status naming the
+   measured divergence and the next step.
