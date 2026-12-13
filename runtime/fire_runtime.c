@@ -10840,6 +10840,24 @@ static char *_fmt_int(int64_t v, char *tmp) {
  * integer therefore allocates no key strings at all. */
 static char _ikey_lazy[1] = {0};
 
+/* The probe text for the None KEY domain (keykind 3). A None key stored in a
+ * slot is keykind 3, and every read of it (`d[None]`, `None in d`, `d.get(None)`)
+ * goes through `mojo_dict_get_none_key_*` / `mojo_dict_contains_none`, which
+ * pass keykind 3 explicitly. A key held in a VARIABLE, however, reaches the
+ * ordinary text-key entry points: a local that is None on one path and an
+ * int/str on another is a box-holding word (see `mixed_value_locals`), and
+ * `mojo_dict_key_word` renders it by kind. For the None box that rendering
+ * must NOT be the text "None" — the None key is not a str key of those four
+ * characters, and keying by it missed the entry the store wrote.
+ *
+ * So `mojo_dict_key_word` hands back this static sentinel instead, and the two
+ * probe chokepoints below (`_dict_find_k`, `_dict_lookup_k`) recognise it by
+ * ADDRESS and switch the probe to keykind 3. Address identity, not `strcmp`,
+ * is what keeps an ordinary user key spelled "\x01None" in the str domain.
+ * The sentinel is never owned by anyone: both release hooks return early for
+ * it, exactly as they do for a borrowed boxed string. */
+static char _none_probe_key[7] = {1, 'N', 'o', 'n', 'e', 0, 0};
+
 static char *_slot_key(_DictSlot *sl)
 {
     if (sl->keykind == 3) {
@@ -11078,6 +11096,10 @@ static _DictSlot *_dict_lookup_ik(MojoDict *d, int64_t k)
 static _DictSlot *_dict_find_k(MojoDict *d, char *key, int64_t keykind)
 {
     int64_t iv;
+    /* The None KEY domain: `mojo_dict_key_word` spells a None-box key as this
+     * sentinel (see `_none_probe_key`), and the probe must ask the keykind-3
+     * arm below rather than look for a str key of its bytes. */
+    if (key == _none_probe_key) keykind = 3;
     /* Only text the INT-key conversion produced enters the integer domain: a
      * STR key that happens to spell a decimal is its own key (`"5"` is not
      * `5`), which is Python's rule and what keeps `{1: 'one', '1': 1}` two
@@ -11123,6 +11145,9 @@ static void _dict_set_raw_seq_kind_k(MojoDict *d, char *key, int64_t val,
         return;
     }
     if (d->used * 2 >= d->cap) _dict_grow(d);
+    /* A None-box key arrives as `mojo_dict_key_word`'s sentinel: store it in
+     * the keykind-3 domain, the same entry `mojo_dict_set_none_key_*` writes. */
+    if (key == _none_probe_key) keykind = 3;
     if (keykind == 2) keykind = 0;   /* a re-insert of an integer slot: the string domain, re-normalised below */
     _DictSlot *sl = _dict_find_k(d, key, keykind);
     if (!sl->key) {
@@ -11499,6 +11524,9 @@ char *mojo_dict_repr_val(MojoDict *d, int64_t v)
 static _DictSlot *_dict_lookup_k(MojoDict *d, char *key, int64_t keykind)
 {
     if (!d || !d->cap || !d->slots) return NULL;
+    /* A None-box key arrives as the sentinel `mojo_dict_key_word` returns;
+     * probe the keykind-3 domain, not a str key of its bytes. */
+    if (key == _none_probe_key) keykind = 3;
     if (keykind == 3) {
         uint64_t mask = (uint64_t)d->cap - 1;
         uint64_t h = _ik_hash(0) & mask;
@@ -11636,7 +11664,16 @@ static char *_key_error_text_msg(char *key)
 }
 
 static void _raise_key_error_text(char *key)
-{ _raise_key_error_owned(_key_error_text_msg(key), _key_args_text(key)); }
+{
+    /* A None-box key's probe text is the static sentinel, not its spelling:
+     * CPython's `KeyError: None` names the key object, so spell it None and
+     * use the None args element rather than repr-quoting "\x01None". */
+    if (key == _none_probe_key) {
+        _raise_key_error_owned(strdup("None"), _key_args_none());
+        return;
+    }
+    _raise_key_error_owned(_key_error_text_msg(key), _key_args_text(key));
+}
 
 /* The KeyError for a missing BYTES key: CPython's `KeyError: b'y'` is
  * `repr(key)`, and mojo_bytes_repr is that repr (NULL is None). Bytes keys
@@ -13212,6 +13249,7 @@ void mojo_set_discard_word(MojoSet *s, int64_t w)
     }
     if (mojo_is_boxed(w)) {
         MojoBox *bx = (MojoBox *)(intptr_t)w;
+        if (bx->kind == 'n') { mojo_set_discard_none(s); return; }
         if (bx->kind == 'i') { mojo_set_discard_int(s, w); return; }
     }
     int64_t sidx = _set_struct_word_slot(s, w);
@@ -20215,8 +20253,17 @@ static void _dict_remove_slot(MojoDict *d, _DictSlot *sl) {
     uint64_t mask = (uint64_t)cap - 1;
     for (int64_t i = 0; i < cap; i++) {
         if (!tmp[i].key || i == skip) continue;
+        /* Each key must land in the bucket its OWN domain's probe hashes to.
+         * The integer domain hashes `ikey`, the str domain its text, and the
+         * None domain (keykind 3) hashes `_ik_hash(0)` -- the SAME constant
+         * `_dict_find_k`/`_dict_lookup_k` probe with and `_dict_grow` uses.
+         * Hashing a None slot as `_str_hash` of its empty `_ikey_lazy` key
+         * put it in a bucket no None probe ever visits, so a None-keyed entry
+         * disappeared from every read after ANY other entry was popped/removed
+         * (`del d[k]` after `d.pop(1)` raised KeyError for a present None key). */
         uint64_t j = (tmp[i].keykind == 2 ? _ik_hash(tmp[i].ikey)
-                                          : _str_hash(tmp[i].key)) & mask;
+                      : tmp[i].keykind == 3 ? _ik_hash(0)
+                                            : _str_hash(tmp[i].key)) & mask;
         while (d->slots[j].key) j = (j + 1) & mask;
         d->slots[j] = tmp[i];
         d->used++;
@@ -23646,6 +23693,7 @@ char *mojo_dict_key_word(int64_t w)
 {
     if (mojo_is_boxed(w)) {
         MojoBox *bx = (MojoBox *)(intptr_t)w;
+        if (bx->kind == 'n') return _none_probe_key;
         if (bx->kind == 'v') return _int_str_transient(bx->bits);
         if (bx->kind == 'b') return _bool_str_transient(bx->bits);
     }
@@ -23759,6 +23807,7 @@ static void _release_key_text(char *s)
    the unreleased conversion. See doc/MEMORY.html, "Transient keys". */
 void mojo_cstr_or_int_release(int64_t orig, char *s) {
     if ((int64_t)(intptr_t)s == orig) return;     /* a borrowed boxed string */
+    if (s == _none_probe_key) return;             /* the static None-key sentinel: never owned */
     /* A POOL block is decided FIRST, because `orig` can be a BOX and `s` a pool
      * block at the same time now: `mojo_cstr_or_int_str` unboxes a kind-'v'
      * integer to its OWN decimal (`_int_str_transient`) so a boxed integer key
@@ -23845,6 +23894,7 @@ char *mojo_word_str_or_none(int64_t v)
 void mojo_dict_key_release(MojoDict *d, int64_t orig, char *s)
 {
     if ((int64_t)(intptr_t)s == orig) return;     /* a borrowed boxed string */
+    if (s == _none_probe_key) return;             /* the static None-key sentinel: never owned */
     if (_key_is_int_text(s)) {
         if (d) {
             int64_t iv;

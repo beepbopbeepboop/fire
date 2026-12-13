@@ -5759,7 +5759,10 @@ def _gen_stmt_IfStmt(gen, node):
         # lowered the test as a None-membership one (printed False for a str
         # key that was present). A name in a WORD local (`int64_t`) cannot be
         # told from 0 at run time, so it stays None when ANY path leaves it
-        # None (the lenient rule; see bugs/hard/CODEGEN_a_none_held...).
+        # None (the lenient rule for a plain word local: a box-holding local,
+        # the representation a None/scalar or None/container reassignment gets,
+        # is answered by its runtime kind instead — see
+        # bugs/CODEGEN_none_held_beside_an_unproven_binding_keeps_a_half_boxed_word.md).
         merged = {}
         _vt = getattr(gen, 'var_types', {}) or {}
         for state in _branch_end_states:

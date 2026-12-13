@@ -9481,16 +9481,28 @@ def _lower_set_method(gen, ov: str, method: str, args: list) -> tuple:
 
 
 def is_none_needle(gen, e) -> bool:
-    """Is the set/dict membership or element NEEDLE `e` the value `None`?
-    True for a `None` literal, and for a local that holds `None` at join points
-    (flow-sensitive). The one predicate every `in` / `add` / `discard` /
-    `remove` arm asks: a None needle owns the tag-3 slot, and the bare word
-    0 it would otherwise lower to is the int 0 slot."""
+    """Is the set/dict membership or element NEEDLE `e` STATICALLY `None`?
+    True for a `None` literal, and for a plain word local that holds `None` at
+    join points (flow-sensitive). The one predicate every static None arm
+    (`in` / `add` / `discard` / `remove` / dict key) asks: a None needle owns
+    the tag-3 slot, and the bare word 0 it would otherwise lower to is the int
+    0 slot.
+
+    A BOX-HOLDING local (`mixed_box_name`: None beside a provable scalar or
+    container, or every binding None) is deliberately NOT answered here. Its
+    word carries the runtime kind -- the shared None box or an int/str/float/
+    bool/container word -- so the word-aware helpers (`mojo_in_dispatch_int`,
+    `mojo_set_add_word`, `mojo_dict_key_word`) answer the None question
+    exactly on every path. Claiming None statically for such a local is what
+    made `n = None; if cond: n = 1` take the None arm on the path where `n`
+    was 1."""
     if isinstance(e, NoneLiteral) or _is_none_literal(e):
         return True
     if isinstance(e, IdentExpr):
         name = _as_str(_as_ident_node(e).name)
         try:
+            if ginf.mixed_box_name(gen, name):
+                return False
             flow_state = getattr(gen, '_flow_none_state', {}) or {}
             if flow_state.get(name) is True:
                 return True
