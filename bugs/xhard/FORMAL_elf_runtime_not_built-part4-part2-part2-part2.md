@@ -48,7 +48,7 @@ controller must route this part to a Linux runner.
 
 Claim: `a20ao3-formal-elf-runtime-no` (registered by parent via `tools/control.py`, 24h; do NOT
 release/renew on resume without checking). Worktree:
-`work/a20ao3-formal-elf-runtime-no`, branch
+`/Users/mrs/net/chatgpt/claude/a20-a20ao3-formal-elf-runtime-no`, branch
 `work/a20ao3-formal-elf-runtime-no`. This doc was moved `bugs/mid/` -> `bugs/xhard/` as part of the
 park (landing stack regenerates indexes; README/index/citations/gates/suite registry deliberately
 untouched by the park commit).

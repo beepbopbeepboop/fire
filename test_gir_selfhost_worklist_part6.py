@@ -19,7 +19,6 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-from exec_budget import COMPILE_TIMEOUT_S  # noqa: E402
 PROGRAM = os.path.join(HERE, 'tools', 'pydiff_corpus', 'strings', '10_fstring_conversions.py')
 
 
@@ -37,7 +36,7 @@ def reference_guard() -> str:
         shutil.copyfile(PROGRAM, src)
         proc = subprocess.run(
             [sys.executable, os.path.join(HERE, 'fire.py'), '--dump-full', src],
-            cwd=work, capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
+            cwd=work, capture_output=True, text=True, timeout=600)
         if proc.returncode != 0:
             return 'reference dump-full exited %d:\n%s%s' % (proc.returncode, proc.stdout, proc.stderr)
         ci = os.path.join(work, os.path.splitext(os.path.basename(PROGRAM))[0] + '.ci')
@@ -109,7 +108,7 @@ def main() -> int:
     proc = subprocess.run(
         [sys.executable, os.path.join(HERE, 'tools', 'selfhost_probe.py'),
          'probe', os.path.abspath(out_dir), PROGRAM],
-        capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
+        capture_output=True, text=True, timeout=600)
     report = proc.stdout + proc.stderr
     line = next((ln for ln in report.splitlines()
                  if ln.startswith('10_fstring_conversions')), '')
