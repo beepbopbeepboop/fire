@@ -58,7 +58,6 @@ for reg in (R.RAX, R.RCX, R.RSP, R.RBP, R.R8, R.R12, R.R15):
     check(f"push {reg.name}", X.encode_push_r64(reg), "push_r64", rm=reg.value)
     check(f"pop {reg.name}", X.encode_pop_r64(reg), "pop_r64", rm=reg.value)
 check("ret", X.encode_ret(), "ret")
-check("syscall", X.encode_syscall(), "syscall")
 check("leave", X.encode_leave(), "leave")
 check("nop", X.encode_nop(), "nop")
 

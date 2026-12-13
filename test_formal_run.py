@@ -3024,12 +3024,18 @@ CASES = [
     # read the struct's first word as a count or a `char *`.
     # `.strings[i]` builds (see the rows above); the subscript of the OTHER
     # array field is still refused, as a bare element with no member read.
+    # The needle is the refusal's own words (field + Template), not the bare
+    # word "Template": the bare-element arm passed the whole SubscriptExpr
+    # to `template_member_refusal`, which read `.member` off it and crashed,
+    # and the traceback's source display of that f-string line contains the
+    # word Template — a crash satisfied this row for years. Only the real
+    # sentence matches now, on both backends.
     ("tstring_member_access_is_refused",
      "def main(n):\n"
      "    t = t\"n={n}\"\n"
      "    printf(\"[%s]\", t.interpolations[0])\n"
      "    return 0\n",
-     "refuse:Template", None),
+     "refuse:reads the field `interpolations` of a Template", None),
     # Each member the field reads do NOT cover is pinned on its own row, so
     # the refusal is per member and not a single example standing for all.
     ("tstring_member_conversion_is_refused",
