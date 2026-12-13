@@ -3861,6 +3861,8 @@ class GimpleGen:
         # never disagree about which entry they mean.
         self._imported_home_param_types: dict[str, list] = {}  # _pair_key(sanitized-home-qualifier, fn-name) -> [param ctypes]
         self._private_struct_pts_cache: dict[str, list] = {}  # '<home module>\x00<fn name>' -> home-private-struct param ctypes, or [] (see _imported_private_struct_pts)
+        self._imported_src_param_types: dict = {}  # '<module>::<name>' -> home-source param ctypes or None (see _imported_src_def_pts)
+        self._imported_alias_pts: dict = {}  # '<module>::<orig>' -> aliased import's param ctypes or None (see _imported_alias_def_pts)
         # _pair_key(sanitized home-module qualifier, fn name) -> [param ctypes] —
         # the WHOLE-PROGRAM-SHARED definition-side truth for free-function
         # signatures, written ONLY by a unit that actually defines the name
@@ -6712,7 +6714,7 @@ class GimpleGen:
         # `None` is the shared None box (non-zero), so every caller's
         # `_ci is not None` was true for a plain local.
         return ginf._closure_info_for_ident(self, name)
-    def _generator_value_ctype_for_next(self, arg):
+    def _generator_value_ctype_for_next(self, arg) -> str:
         return ginf._generator_value_ctype_for_next(self, arg)
     def _collect_return_types(self, stmts: list, acc: list, arms: list = None):
         return ginf._collect_return_types(self, stmts, acc, arms)
