@@ -26,30 +26,21 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 MEMSLOT = [sys.executable, "tools/memslot.py", "--gb", "8", "--label", "gpu-part4"]
 
-from exec_budget import COMPILE_TIMEOUT_S, run_captured  # noqa: E402
-RUN_INTERP_CPU_S = 20  # `fire.py run` interpreter child: ~100x its measured ~0.2 s CPU (exec_budget precedent)
-
 
 def _run_mojo(src: str, label: str, mode: str = "run") -> subprocess.CompletedProcess[str]:
     with tempfile.NamedTemporaryFile("w", suffix=".mojo", delete=False, dir=ROOT / ".tmp") as f:
         f.write(src)
         path = Path(f.name)
     try:
-        argv = ([sys.executable, "tools/memslot.py", "--gb", "8", "--label", label,
-                 "--", sys.executable, "fire.py"]
-                + ([mode] if mode else [])
-                + [str(path)])
-        if mode == "run":
-            # The interpreter engine: a run, bounded by CPU time.
-            return run_captured(argv, cwd=ROOT, text=True,
-                                cpu_s=RUN_INTERP_CPU_S)
-        # Bare `fire.py <file>`: the compiled path, a compile wall budget.
         return subprocess.run(
-            argv,
+            [sys.executable, "tools/memslot.py", "--gb", "8", "--label", label,
+             "--", sys.executable, "fire.py"]
+            + ([mode] if mode else [])
+            + [str(path)],
             cwd=ROOT,
             capture_output=True,
             text=True,
-            timeout=COMPILE_TIMEOUT_S,
+            timeout=300,
         )
     finally:
         path.unlink(missing_ok=True)

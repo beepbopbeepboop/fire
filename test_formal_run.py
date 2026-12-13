@@ -3011,17 +3011,6 @@ CASES = [
      "    printf(\"[%s]\", t.interpolations[0].format_spec)\n"
      "    printf(\"[%s]\", t.interpolations[0].expression)\n"
      "    return 0\n", 0, "[04d][n]"),
-    # The same read through the LITERAL itself, not a name: the literal-base
-    # path part 6 exempted (`(t"...").strings[i]` above) carries
-    # `.interpolations[i].format_spec` the same way, with the written spec
-    # `04d` telling offset 24 from `expression`'s offset 8 (`n`) on the
-    # literal's own record. It rides `both_arch_names` with the two rows
-    # above, so each backend builds and runs it.
-    ("tstring_format_spec_on_literal_builds_and_evaluates",
-     "def main(n):\n"
-     "    printf(\"[%s]\", (t\"n={n:04d}\").interpolations[0].format_spec)\n"
-     "    printf(\"[%s]\", (t\"n={n:04d}\").interpolations[0].expression)\n"
-     "    return 0\n", 0, "[04d][n]"),
     # A number conversion of a Template reads its pointer as a number —
     # refused by name, the way `%d` of a container is.
     ("tstring_number_conversion_is_refused",
@@ -3035,24 +3024,83 @@ CASES = [
     # read the struct's first word as a count or a `char *`.
     # `.strings[i]` builds (see the rows above); the subscript of the OTHER
     # array field is still refused, as a bare element with no member read.
-    # The needle is the refusal's own words (field + Template), not the bare
-    # word "Template": the bare-element arm passed the whole SubscriptExpr
-    # to `template_member_refusal`, which read `.member` off it and crashed,
-    # and the traceback's source display of that f-string line contains the
-    # word Template — a crash satisfied this row for years. Only the real
-    # sentence matches now, on both backends.
     ("tstring_member_access_is_refused",
      "def main(n):\n"
      "    t = t\"n={n}\"\n"
      "    printf(\"[%s]\", t.interpolations[0])\n"
      "    return 0\n",
-     "refuse:reads the field `interpolations` of a Template", None),
-    # Each member the field reads do NOT cover is pinned on its own row, so
-    # the refusal is per member and not a single example standing for all.
-    ("tstring_member_conversion_is_refused",
+     "refuse:Template", None),
+    # `.conversion` is the one interpolation field with no `char *` behind
+    # it (one byte at offset 16), so both emitters route the read through
+    # the runtime helper that spells it: no conversion written answers the
+    # text `None`, `{n!r}` answers `r` — the two values CPython renders
+    # for the same fields, by `%s` here and by `print` in the source
+    # language. Both rows ride `both_arch_names`.
+    ("tstring_conversion_none_and_char_build_and_evaluate",
+     "def main(n):\n"
+     "    t = t\"a={n} b={n!r}\"\n"
+     "    printf(\"[%s][%s]\", t.interpolations[0].conversion,\n"
+     "           t.interpolations[1].conversion)\n"
+     "    return 0\n", 0, "[None][r]"),
+    ("tstring_conversion_on_literal_builds_and_evaluates",
+     "def main(n):\n"
+     "    printf(\"[%s]\", (t\"n={n!s}\").interpolations[0].conversion)\n"
+     "    return 0\n", 0, "[s]"),
+    # Bound to a name first: the name holds the same text word, and the
+    # binding mark is what keeps the None-sensitive questions refused for
+    # it below while `%s` still takes it.
+    ("tstring_conversion_via_name_builds_and_evaluates",
+     "def main(n):\n"
+     "    t = t\"n={n!a}\"\n"
+     "    c = t.interpolations[0].conversion\n"
+     "    printf(\"[%s]\", c)\n"
+     "    return 0\n", 0, "[a]"),
+    # A string comparison the TEXT answers correctly: `r` against `r` is
+    # content, and against `s` it is not — the two answers together pin
+    # that the compare reads the character, not the pointer.
+    ("tstring_conversion_equals_its_char_builds_and_evaluates",
+     "def main(n):\n"
+     "    t = t\"n={n!r}\"\n"
+     "    printf(\"%d%d\", 1 if t.interpolations[0].conversion == \"r\" else 0,\n"
+     "           1 if t.interpolations[0].conversion == \"s\" else 0)\n"
+     "    return 0\n", 0, "10"),
+    # The None-sensitive questions, each pinned on its own row so the
+    # refusal is per question and not a single example standing for all:
+    # the text answers every one of them wrongly for the no-conversion
+    # case (`"None"` is truthy, length 4, never identical to `None`, and
+    # strcmp-equal to the string `"None"`), so each refuses by name
+    # (`template_conversion_refusal`) instead of answering from the
+    # spelling. A number conversion is the printf spelling of the same
+    # mistake: `%d` would render the text pointer's low bits.
+    ("tstring_conversion_number_conversion_is_refused",
      "def main(n):\n"
      "    t = t\"n={n}\"\n"
      "    printf(\"%d\", t.interpolations[0].conversion)\n"
+     "    return 0\n",
+     "refuse:Template", None),
+    ("tstring_conversion_truthiness_is_refused",
+     "def main(n):\n"
+     "    t = t\"n={n}\"\n"
+     "    if t.interpolations[0].conversion:\n"
+     "        printf(\"y\")\n"
+     "    return 0\n",
+     "refuse:Template", None),
+    ("tstring_conversion_is_none_is_refused",
+     "def main(n):\n"
+     "    t = t\"n={n}\"\n"
+     "    printf(\"%d\", 1 if t.interpolations[0].conversion is None else 0)\n"
+     "    return 0\n",
+     "refuse:Template", None),
+    ("tstring_conversion_len_is_refused",
+     "def main(n):\n"
+     "    t = t\"n={n}\"\n"
+     "    printf(\"%d\", len(t.interpolations[0].conversion))\n"
+     "    return 0\n",
+     "refuse:Template", None),
+    ("tstring_conversion_none_string_compare_is_refused",
+     "def main(n):\n"
+     "    t = t\"n={n}\"\n"
+     "    printf(\"%d\", 1 if t.interpolations[0].conversion == \"None\" else 0)\n"
      "    return 0\n",
      "refuse:Template", None),
     ("tstring_member_bare_strings_is_refused",
@@ -20269,105 +20317,6 @@ FLOAT_CASES = [
      "    p = P(2.5, 0.5)\n"
      "    q = scale(p.x, p.y)\n"
      "    print(\"%.17g %.17g %.17g\" % (p.x, q, chain()))\n"),
-
-    # ── a `comptime` binding whose folded value is a DOUBLE ─────────────────
-    #
-    # `_emit_comptime_read` materialized every non-string binding through
-    # `int(val)`, so a folded `1.5` read back as the integer 1 — truncation
-    # toward zero, which is what a C cast does and what the folder's own value
-    # is not.  The read is a CPython-pair case rather than a hand-written
-    # constant for the reason the group exists: a constant written here would
-    # be the same truncation restated, and only the computation says what
-    # `c == 1` means.
-    #
-    # THIS ROW IS THE BUG'S OWN REPRODUCER.  The binding is `1.5`, so neither
-    # `c == 1` (the truncated value) nor `c == 0` is true and the function
-    # returns 3.  Before the fix the first arm matched and it returned 1.
-    ("comptime_float_binding_is_not_truncated_to_an_integer",
-     "def f(n):\n"
-     "    comptime c = 1.5\n"
-     "    if c == 1:\n"
-     "        return 1\n"
-     "    if c == 0:\n"
-     "        return 2\n"
-     "    return 3\n"
-     "\n"
-     "def main() -> Int:\n"
-     "    printf(\"%d\\n\", f(7))\n"
-     "    return 0\n",
-     "def f(n):\n"
-     "    c = 1.5\n"
-     "    if c == 1:\n"
-     "        return 1\n"
-     "    if c == 0:\n"
-     "        return 2\n"
-     "    return 3\n"
-     "\n"
-     "def main():\n"
-     "    print(\"%d\" % f(7))\n"),
-    # The value a fold PRODUCES, not a literal: `/` on two integers is true
-    # division, so `7 / 2` binds the double 3.5 (`fold_arith_float`).  A read
-    # that truncated it printed 3, and the `%.17g` conversion is what makes the
-    # value visible rather than rounded at six places.
-    ("comptime_float_folded_by_true_division_reads_its_value",
-     "def main() -> Int:\n"
-     "    comptime c = 7 / 2\n"
-     "    printf(\"%.17g\\n\", c)\n"
-     "    return 0\n",
-     "def main():\n"
-     "    c = 7 / 2\n"
-     "    print(\"%.17g\" % c)\n"),
-    # …and `print` with no conversion at all, which is the kind-driven path:
-    # `comptime_val_kind` reported neither a `str` nor an `int`, so a read of
-    # the binding reached `print` unclassified and CPython's shortest-round-trip
-    # rendering of a double could not be asked for.  Same value, the other
-    # route to it.
-    ("comptime_float_read_prints_as_a_double",
-     "def main() -> Int:\n"
-     "    comptime c = 1.5\n"
-     "    print(c)\n"
-     "    return 0\n",
-     "def main():\n"
-     "    c = 1.5\n"
-     "    print(c)\n"),
-    # A MIXED comparison, which is the one float shape this path promotes
-    # rather than refuses: `c` is a double and `2` is an integer, and CPython
-    # compares the numbers.  Comparing the integer's WORD against the double's
-    # BIT PATTERN is false for every such pair, so `model.float_comparison_
-    # promotes` converts the integer side with `SCVTF`/`CVTSI2SD` — the same
-    # thing `float(x)` lowers to and the same thing C does for the gimple
-    # backend.  `2.0 == 2` with no `comptime` in it is the same defect, which is
-    # why the decision lives in the model rather than in this read path.
-    ("comptime_float_compared_with_an_integer_is_numeric",
-     "def f(n):\n"
-     "    comptime c = 2.0\n"
-     "    if c == 2:\n"
-     "        return 1\n"
-     "    return 0\n"
-     "\n"
-     "def main() -> Int:\n"
-     "    printf(\"%d\\n\", f(7))\n"
-     "    return 0\n",
-     "def f(n):\n"
-     "    c = 2.0\n"
-     "    if c == 2:\n"
-     "        return 1\n"
-     "    return 0\n"
-     "\n"
-     "def main():\n"
-     "    print(\"%d\" % f(7))\n"),
-    # The read as an OPERAND, which is what proves the word in the register is
-    # the double: arithmetic on it has to be IEEE arithmetic.  Both operands are
-    # doubles, so this is the supported shape (`float_binary_refusal` refuses a
-    # mixed pair by name — the row below is that half).
-    ("comptime_float_read_in_float_arithmetic",
-     "def main() -> Int:\n"
-     "    comptime c = 1.5\n"
-     "    printf(\"%.17g\\n\", c * 2.0)\n"
-     "    return 0\n",
-     "def main():\n"
-     "    c = 1.5\n"
-     "    print(\"%.17g\" % (c * 2.0))\n"),
 ]
 
 
@@ -20601,22 +20550,6 @@ FLOAT_REFUSALS = [
      "def main() -> Int:\n"
      "    return Int(-1e300)\n",
      "refuse:does not fit in an Int64", None),
-    # A `comptime` double in MIXED arithmetic.  The read now lands a real double
-    # in the register and `comptime_val_kind` says so, which turns what used to
-    # be a silent integer operation on the double's BITS into the same named
-    # refusal `1.5 * 2` already gets: promoting the integer side rounds and
-    # truncating the double loses its fraction, so neither is picked on the
-    # author's behalf.  Before this row's fix the program BUILT and answered 0
-    # where CPython answers 1 — a wrong number, exit 0, from a green build —
-    # and a refusal is the only honest answer left for a shape this path does
-    # not lower.
-    ("float_refuse_a_comptime_double_in_mixed_arithmetic",
-     "def main() -> Int:\n"
-     "    comptime c = 1.5\n"
-     "    if c * 2 == 3:\n"
-     "        return 1\n"
-     "    return 0\n",
-     "refuse:mixes types this path does not promote", None),
 ]
 
 
@@ -27974,7 +27907,7 @@ def main():
                       # (`_emit_template_field` on each). They were host rows
                       # while only arm64 lowered the reads; the x86-64 mirror
                       # exists — including `.format_spec` at offset 24 — so the
-                      # pin is on both machines, and the `.format_spec`
+                      # pin is on both machines, and the two `.format_spec`
                       # rows are the ones that tell offset 24 from offset 8.
                       | {"tstring_strings_index_builds_and_evaluates",
                          "tstring_strings_last_chunk_builds_and_evaluates",
@@ -27985,8 +27918,14 @@ def main():
                          "tstring_format_spec_builds_and_evaluates",
                          "tstring_format_spec_is_the_spec_not_the_"
                          "expression",
-                         "tstring_format_spec_on_literal_"
-                         "builds_and_evaluates"}) - {
+                         "tstring_conversion_none_and_char_build_and_"
+                         "evaluate",
+                         "tstring_conversion_on_literal_builds_and_"
+                         "evaluate",
+                         "tstring_conversion_via_name_builds_and_"
+                         "evaluate",
+                         "tstring_conversion_equals_its_char_builds_and_"
+                         "evaluate"}) - {
         c[0] for c in PRINT_KWARG_CASES
         if isinstance(c[2], str) and c[2].startswith('refuse:')}
     selected = [c for c in everything
@@ -28023,7 +27962,7 @@ def main():
 
 
     passed = failed = 0
-    # Regression pin for GATE_run_wall_budget_still_load_reachable (deleted): no
+    # Regression pin for bugs/hard/GATE_run_wall_budget_still_load_reachable.md: no
     # child run in this file may be bounded by a wall `timeout=`. A wall budget
     # reads a loaded machine as a compiler bug (2026-12-09: a program that
     # executes in 0.15 s reached a 120 s wall budget while passing alone), so

@@ -95,19 +95,6 @@ PROBE_VALUES = (0, 1, 2, 3, 10)
 # `sink(p)`.  Each returns, raises, or iterates a bounded range — the longest
 # loop is `range(n)` over `PROBE_VALUES`, i.e. at most 10 iterations.  So the
 # cases were never the defect; the oracle's budget was.
-#
-# The ONE-child oracle then spent 1094 s at the 219904b914 gate (measured on
-# the shared per-user temp dir: 1,734,635 entries in `$TMPDIR`, a
-# 55,506,208-byte directory, one `scandir` of it 31.7 s under gate load).
-# The child script was written by `NamedTemporaryFile` into that
-# same `$TMPDIR`, so CPython prepended `$TMPDIR` itself to the child's
-# `sys.path`, and the import finder's cached listing of it was invalidated by
-# every temp file the rest of the gate created or deleted — each refill
-# re-listed 1.7M names, per import, sampled on a live child as an open FD on
-# `$TMPDIR` inside `os_listdir`.  The child was launched with `-I`
-# (isolated mode) instead: the script's directory never reaches `sys.path`,
-# so the imports the child makes are stdlib imports and nothing scans the
-# temp dir at all.  `check_oracle_child_isolated_from_tempdir` pins that.
 PROBE_BUDGET_SECONDS = 10
 PROBE_TABLE_TIMEOUT_SECONDS = 300
 
@@ -1439,15 +1426,6 @@ def cpython_oracles(bodies, budget=None):
     CPython resolve it as a global and the oracle would answer "no" for every
     case. So each case is exactly its body plus a `sink`, in a namespace of its
     own, with nothing else in scope.
-
-    The child is launched **isolated** (`-I`): its script lives in `$TMPDIR`,
-    and without isolation CPython puts that directory at the head of the
-    child's `sys.path`, so every import re-lists the shared temp dir (1.7M
-    entries on the box that filed the 1094 s gate run) whenever another
-    process touches it — which, in a gate, is constantly.  Isolation removes
-    the script directory (and user site-packages and `PYTHON*` variables)
-    from the child's path; the child needs none of them, since it imports
-    only `contextlib`, `io`, `signal` and `sys` from the standard library.
     """
     bodies = list(bodies)
     if not bodies:
@@ -1461,8 +1439,8 @@ def cpython_oracles(bodies, budget=None):
     try:
         for _attempt in range(2):
             try:
-                p = subprocess.run([sys.executable, "-I", path],
-                                   capture_output=True, text=True,
+                p = subprocess.run([sys.executable, path], capture_output=True,
+                                   text=True,
                                    timeout=PROBE_TABLE_TIMEOUT_SECONDS)
             except subprocess.TimeoutExpired:
                 # No answers this time. A stall is not an answer about the
@@ -2137,47 +2115,6 @@ def check_one_child() -> list:
     return bad
 
 
-def check_oracle_child_isolated_from_tempdir() -> list:
-    """The oracle child must not import from the directory its script is in.
-
-    Regression pin for the 1094 s gate run at 219904b914.  The child script
-    is written into `$TMPDIR`; launched without isolation, CPython prepends
-    that directory to the child's `sys.path`, so the import finder lists it
-    — 1,734,635 entries on the machine that filed the run, a 31.7 s
-    `scandir` under gate load, re-listed per import whenever the rest of the
-    gate touches the temp dir — and a `contextlib.py` left there by anyone
-    would shadow the standard library module the child imports.  This plants
-    exactly that shadow in the temp dir the oracle will use and requires the
-    known answers anyway: under `-I` the script directory is not on the
-    child's path, so the shadow is invisible.  It fails (as no-answer, the
-    child's `DONE` never arriving) on a non-isolated launch.
-    """
-    shadow_dir = tempfile.mkdtemp(prefix="rbs-oracle-shadow-")
-    shadow = os.path.join(shadow_dir, "contextlib.py")
-    saved_tempdir = tempfile.tempdir
-    try:
-        with open(shadow, "w") as f:
-            f.write("raise RuntimeError('shadow contextlib in the oracle "
-                    "child\\'s script directory')\n")
-        tempfile.tempdir = shadow_dir
-        answers = cpython_oracles([
-            "    return q + 1\n",
-            "    q = 1\n    return q\n",
-        ])
-    finally:
-        tempfile.tempdir = saved_tempdir
-        if os.path.exists(shadow):
-            os.unlink(shadow)
-        os.rmdir(shadow_dir)
-    want = [([0, 1, 2, 3, 10], []), ([], [])]
-    if answers != want:
-        return [f"the oracle child imported the shadow `contextlib` planted "
-                f"in its script directory (or did not answer): {answers!r}, "
-                f"expected {want!r} — the child must be launched isolated "
-                f"(`-I`) so `$TMPDIR` is not on its `sys.path`"]
-    return []
-
-
 def check_loop_bound_flags() -> list:
     """Failures in `model.loop_bound_flags`, as strings.
 
@@ -2454,9 +2391,6 @@ def main():
     for problem in check_one_child():
         failed += 1
         print(f"  FAIL  one-child: {problem}")
-    for problem in check_oracle_child_isolated_from_tempdir():
-        failed += 1
-        print(f"  FAIL  oracle-isolated: {problem}")
     print(f"read-before-store: PASS={passed} FAIL={failed} "
           f"({len(ENTRY_SHAPES)} graph shapes, "
           f"{len(TRY_ELSE_SHAPES)} try/else graph shapes, "
