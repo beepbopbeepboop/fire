@@ -541,6 +541,17 @@ keeps "gcc's fault" from becoming an excuse category.
   `_gen_for_list`, or proven-real-list tracking from the
   `_materialize_as_list` sites; counted-subscript spellings
   additionally need a body-mutation proof.
+  **Proven-real half landed:** `_gen_for_list(proven_real=True)` from
+  audited materialized/registry-dispatched sites (fresh lists, drained
+  handles, registered-list and `mojo_iter_word` arms) now emits the raw
+  reload-`data` read behind the len==0→0 select, via the strict-GIMPLE-
+  safe `_mojo_at_int64_t` helper; the direct site (range variables
+  included) and the element-evidence coercion keep the lenient call by
+  design. Still open: no Fire TU vectorizes yet — dispatch-arm bodies
+  carry word-add calls, and call-free emitter loops are refused for
+  loop shape alone (`f64_sqrt_sum` evidence in GCC-LIMIT-1), so the
+  remaining work is loop-shape/body-call removal plus range-vs-list
+  discrimination at the direct site.
 - **G5 Hash determinism/perf** — dict hashing cost vs Rust fixed-seed
   `SipHash` (declared mode) and vs `FxHash`-style (labelled variant):
   algorithm choice is *our* runtime decision, benchmarked honestly

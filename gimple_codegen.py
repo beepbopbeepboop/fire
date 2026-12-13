@@ -6167,8 +6167,9 @@ class GimpleGen:
     def _gen_for_zip_longest(self, node):
         return glo._gen_for_zip_longest(self, node)
     def _gen_for_list(self, var: str, it_val: str, body: list, shadow_name: str | None=None,
-                       share_var_with_sibling_arm: bool=False):
-        return glo._gen_for_list(self, var, it_val, body, shadow_name, share_var_with_sibling_arm)
+                       share_var_with_sibling_arm: bool=False, proven_real: bool=False):
+        return glo._gen_for_list(self, var, it_val, body, shadow_name, share_var_with_sibling_arm,
+                                 proven_real)
     def _gen_for_str(self, var: str, it_val: str, body: list, shadow_name: str | None=None):
         return glo._gen_for_str(self, var, it_val, body, shadow_name)
     def _gen_for_cstr(self, var: str, it_val: str, body: list):
