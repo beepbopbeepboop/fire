@@ -1,9 +1,9 @@
-# Land: should finished branch fix-rescue-compile-fail-tools-cases-generator-analyzer-part3 land?
+# Land: should finished branch fix-proof-bug-land-formal-lambda-capture-refusal-s-2 land?
 
-**Branch:** `work/fix-rescue-compile-fail-tools-cases-generator-analyzer-part3` (task `fix-rescue-compile-fail-tools-cases-generator-analyzer-part3`; its tip is also saved as `refs/archive/work/fix-rescue-compile-fail-tools-cases-generator-analyzer-part3`, so dropping it loses nothing).
-**Age:** last commit 2026-12-11, first unlanded commit 2026-11-15; 2 commit(s) ahead of master, 6351 behind it; task started 2026-12-11 04:28:52
-**Original work:** You are RESCUING work a dead attempt left behind: branch work/bug-compile-fail-tools-cases-generator-a-319802 carries 1 commit(s) master does not (its worktree was /Users/mrs/net/chatgpt/claude/work-6
-**Original claims:** bug:COMPILE_FAIL_Tools_cases_generator_analyzer-part3
+**Branch:** `work/fix-proof-bug-land-formal-lambda-capture-refusal-s-2` (task `fix-proof-bug-land-formal-lambda-capture-refusal-s-2`; its tip is also saved as `refs/archive/work/fix-proof-bug-land-formal-lambda-capture-refusal-s-2`, so dropping it loses nothing).
+**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 2 commit(s) ahead of master, 67 behind it; task started 2026-12-11 04:48:51
+**Original work:** Branch work/bug-land-formal-lambda-capture-refusal-s (a finished worker branch; original task: Fix the bug in bugs/LAND-formal-lambda-capture-refusal-s.md at its ROOT CAUSE. Read the doc's Status/next
+**Original claims:** bug:LAND-formal-lambda-capture-refusal-s
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-11 04:41:24: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-11-15; 2 commit(s) ahead of master, 6351 behind it; task started 2026-12-11 04:28:52)
-  Branch: work/fix-rescue-compile-fail-tools-cases-generator-analyzer-part3
-  Conflicting files: mojo/backend_gimple/emit_resolve.py, mojo/middle/calls_shared.py, test_paren_ternary_gimple_operand.py
+- 2026-12-11 05:13:41: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 2 commit(s) ahead of master, 67 behind it; task started 2026-12-11 04:48:51)
+  Branch: work/fix-proof-bug-land-formal-lambda-capture-refusal-s-2
+  Conflicting files: bugs/OPEN_WORK.md
