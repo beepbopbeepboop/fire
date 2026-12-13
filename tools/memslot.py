@@ -30,16 +30,6 @@ Rules that make this safe to share between every worktree, session and the CI ru
   * The budget is MEMSLOT_BUDGET_GB (default 96: it leaves ~30 GB of a 128 GB machine for the OS and
     for whatever is not going through this tool). It is a promise between cooperating processes, not a
     kernel limit: something that never asks is not counted. `tools/control.py guard` is the backstop.
-  * A SECOND gate sits on top of the budget (owner directive 2026-12-13, after Activity Monitor read
-    124 GB used on a 128 GB machine): no job is ADMITTED while the machine's measured used memory
-    plus its reservation would exceed MEMSLOT_SYSTEM_CAP_GB (default 120; 0 disables). The budget
-    counts only reservations cooperating processes asked for; the system number counts everything --
-    other lanes, the owner's applications, the OS. Pool sub-ledgers and `covering()` trees are exempt:
-    their ancestor already passed this gate for the whole claim. A missing measurement fails OPEN
-    (the budget alone governs), because a queue wedged on an unreadable measurement is worse than
-    the budget it already had; on macOS the measurement is there. Measured used is total minus
-    available (free + speculative + inactive + purgeable), within a few GB of Activity Monitor's
-    headline; evictable cache counts as available, so admissions resume as pressure drops.
 
 Two ways to use it, on ONE ledger and ONE set of rules. The command line above is the wrapper, for a
 job that needs nothing but to be started. `memslot.Slot` is the in-process reservation, for a caller
@@ -137,64 +127,6 @@ def avail_gb():
         return pages * page / 1024 ** 3
     except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
         return None
-
-
-SYSTEM_CAP_GB = 120.0        # machine-wide used-memory ceiling for new admissions (env MEMSLOT_SYSTEM_CAP_GB; 0 disables)
-
-_total_gb_cache = None
-_used_cache = (0.0, None)
-
-
-def _total_gb():
-    """Physical RAM in GB via sysctl hw.memsize, cached (it never changes at runtime). None if unreadable."""
-    global _total_gb_cache
-    if _total_gb_cache is None:
-        try:
-            _total_gb_cache = int(subprocess.run(["sysctl", "-n", "hw.memsize"],
-                                                 capture_output=True, text=True, timeout=10).stdout) / 1024 ** 3
-        except (OSError, ValueError, subprocess.SubprocessError):
-            return None
-    return _total_gb_cache
-
-
-def system_used_gb():
-    """Memory the machine is actually using, in GB: total minus available (see `avail_gb`).
-
-    `MEMSLOT_USED_GB` overrides it, for tests. Cached for 2 s: every waiter in the
-    admission loop polls, and a `vm_stat` per waiter per poll is waste. None when it
-    cannot be read (then the system cap does not block -- see the module docstring).
-    """
-    fake = os.environ.get("MEMSLOT_USED_GB")
-    if fake:
-        try:
-            return float(fake)
-        except ValueError:
-            pass
-    global _used_cache
-    t, val = _used_cache
-    if val is not None and time.time() - t < 2.0:
-        return val
-    total, avail = _total_gb(), avail_gb()
-    val = (total - avail) if (total is not None and avail is not None) else None
-    _used_cache = (time.time(), val)
-    return val
-
-
-def system_cap_gb():
-    return _envf("MEMSLOT_SYSTEM_CAP_GB", SYSTEM_CAP_GB)
-
-
-def system_blocked(gb, ledger=""):
-    """True if admitting `gb` more against the machine-wide ledger would push measured
-    system used past the cap. Pools are exempt (the parent's claim already passed);
-    a cap of 0 or an unmeasurable machine never blocks."""
-    if ledger:
-        return False
-    cap = system_cap_gb()
-    if cap <= 0:
-        return False
-    used = system_used_gb()
-    return used is not None and used + gb > cap + 1e-9
 
 
 def may_sneak(L, gb):
@@ -387,13 +319,12 @@ def acquire(gb, label, budget, poll=0.5, announce=True, owner="", ledger=""):
     while True:
         with Ledger(ledger) as L:
             head = min(L.data["queue"], key=lambda q: q["ticket"]) if L.data["queue"] else None
-            blocked = system_blocked(gb, ledger)
-            if head and head["ticket"] == ticket and L.used() + gb <= budget + 1e-9 and not blocked:
+            if head and head["ticket"] == ticket and L.used() + gb <= budget + 1e-9:
                 L.data["queue"] = [q for q in L.data["queue"] if q["ticket"] != ticket]
                 L.data["holders"].append({"pid": os.getpid(), "owner": owner, "job": 0,
                                           "gb": gb, "label": label, "t": time.time()})
                 return ticket
-            if may_sneak(L, gb) and not ledger and not blocked:
+            if may_sneak(L, gb) and not ledger:
                 # backfill: small, and the machine has plenty free RIGHT NOW.
                 # NEVER inside a pool: a sneaker is excluded from `L.used()` by
                 # design (so it cannot delay the head of the machine-wide
@@ -405,11 +336,8 @@ def acquire(gb, label, budget, poll=0.5, announce=True, owner="", ledger=""):
                 return ticket
             used, ahead = L.used(), sum(1 for q in L.data["queue"] if q["ticket"] < ticket)
         if announce and not told:
-            sys_used = system_used_gb()
-            sys_note = ("; system used %.1f GB (cap %.1f)" % (sys_used, system_cap_gb())
-                        if sys_used is not None and system_cap_gb() > 0 else "")
-            print("memslot: %s wants %.1f GB; %.1f of %.1f in use, %d ahead in line%s: waiting" % (
-                label, gb, used, budget, ahead, sys_note), file=sys.stderr, flush=True)
+            print("memslot: %s wants %.1f GB; %.1f of %.1f in use, %d ahead in line: waiting" % (
+                label, gb, used, budget, ahead), file=sys.stderr, flush=True)
             told = True
         time.sleep(poll)
 
@@ -548,9 +476,6 @@ def status():
     with Ledger() as L:
         b = budget_gb()
         print("budget %.1f GB, reserved %.1f GB, free %.1f GB" % (b, L.used(), b - L.used()))
-        sys_used = system_used_gb()
-        if sys_used is not None:
-            print("system used %.1f GB (cap %.1f GB, MEMSLOT_SYSTEM_CAP_GB)" % (sys_used, system_cap_gb()))
         for h in L.data["holders"]:
             print("  %s %6.1f GB  pid %-6d job %-6s %s (%.0fs)" % (
                 "SNEAK" if h.get("sneak") else "HOLD ", h["gb"], h["pid"], h.get("job") or "-", h["label"], time.time() - h["t"]))

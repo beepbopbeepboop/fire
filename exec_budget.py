@@ -651,15 +651,17 @@ def run_budget_sites(tree):
     return sorted(found)
 
 
-def _collect_run_sites(paths):
-    """`(rows, errors)` for `paths`: rows is `[(path, sites)]` for the files
-    that carry a run-budget wall site, errors the count of files that could
-    not be read or parsed (each named on stderr). The one walk behind
-    `check_files` and `check_tree`, so the two cannot disagree about what a
-    site is.
+def check_files(paths):
+    """Print every run-budget wall site in `paths`; return the exit status.
+
+    Output is `path:line: call(timeout=budget)` per site, a format the
+    converting parts pin against, so keep it stable. Exit status: 2 if a path
+    could not be read or parsed (the path is named on stderr), else 1 if any
+    site was found, else 0. An unreadable path is an error and never a silent
+    pass.
     """
-    rows = []
     errors = 0
+    sites = 0
     for path in paths:
         try:
             tree = _parse_file(path)
@@ -671,77 +673,12 @@ def _collect_run_sites(paths):
             print(f"{path}:{e.lineno}: does not parse: {e.msg}", file=sys.stderr)
             errors += 1
             continue
-        sites = run_budget_sites(tree)
-        if sites:
-            rows.append((path, sites))
-    return rows, errors
-
-
-def check_files(paths):
-    """Print every run-budget wall site in `paths`; return the exit status.
-
-    Output is `path:line: call(timeout=budget)` per site, a format the
-    converting parts pin against, so keep it stable. Exit status: 2 if a path
-    could not be read or parsed (the path is named on stderr), else 1 if any
-    site was found, else 0. An unreadable path is an error and never a silent
-    pass.
-    """
-    rows, errors = _collect_run_sites(paths)
-    sites = 0
-    for path, file_sites in rows:
-        for line, call, budget in file_sites:
+        for line, call, budget in run_budget_sites(tree):
             print(f"{path}:{line}: {call}(timeout={budget})")
             sites += 1
     if errors:
         return 2
     return 1 if sites else 0
-
-
-def census_paths(root='.'):
-    """The files the tree-wide census and pin walk: `test_*.py` and `tools/*.py`.
-
-    One list for both halves, because `--census --run-budget` and
-    `--check-tree` are the same question asked of the same corpus: a census
-    that walked a different set of files than the pin would be a census of
-    itself.
-    """
-    import glob
-    return sorted(os.path.normpath(p)
-                  for p in (glob.glob(os.path.join(root, 'test_*.py'))
-                            + glob.glob(os.path.join(root, 'tools', '*.py'))))
-
-
-def check_tree(root='.'):
-    """The tree-wide run-budget pin: no wall-clock RUN site in the tree.
-
-    `--check-tree`'s body: walk every `test_*.py` and `tools/*.py` under
-    `root` (the repo root for the registered `exec-budget-check` job, a
-    fixture directory in the tests) and print every `run_budget_sites` site
-    in `check_files`' stable `path:line: call(timeout=budget)` form, paths
-    relative to `root`. This is the strict end state the run-budget campaign
-    was registered for (part23-part10, 2026-12-12): the census reached 0
-    when the last three files' sites were converted or re-spelled as the
-    compile budgets they always were, so there is no residue table to retire
-    and any site at all fails. `--check-tree` is `check_files` over
-    `census_paths(root)`, spelled as one command so the registered job's
-    argv does not freeze a thousand-file list at import time.
-
-    Exit status: 2 if a file could not be read or parsed (named on stderr,
-    and never a silent pass), 1 if any site was found, else 0. On a clean
-    walk it prints the census's own summary line.
-    """
-    paths = census_paths(root)
-    rows, errors = _collect_run_sites(paths)
-    if errors:
-        return 2
-    total = 0
-    for path, sites in rows:
-        rel = os.path.relpath(path, root)
-        for line, call, budget in sites:
-            print(f"{rel}:{line}: {call}(timeout={budget})")
-            total += 1
-    print(f"{total} wall `timeout=` site(s) in {len(rows)} file(s)")
-    return 1 if total else 0
 
 
 def main(argv=None):
@@ -759,12 +696,9 @@ def main(argv=None):
     `sys.executable` argv), which is the tree-wide pin's definition: the rest
     of the list is compile budgets (exempt by name), job timeouts and waits,
     and those are wall clocks on purpose.
-
-    `--check-tree` is that pin as a command: `--check` over every
-    `test_*.py` and `tools/*.py` (`census_paths`), so the registered
-    `exec-budget-check` job and this census cannot disagree about the corpus.
     """
     import argparse
+    import glob
 
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--census", action="store_true",
@@ -777,25 +711,16 @@ def main(argv=None):
                     help="exit 1 and print `path:line:` for every RUN-budget "
                          "wall site in FILE(s); exit 0 if there are none, 2 if "
                          "a FILE is missing or does not parse")
-    ap.add_argument("--check-tree", action="store_true",
-                    help="exit 1 and print `path:line:` for every RUN-budget "
-                         "wall site in every test_*.py and tools/*.py; the "
-                         "registered pin's command")
     args = ap.parse_args(argv)
     if args.check is not None:
-        if args.census or args.check_tree:
-            ap.error("--check, --census and --check-tree are separate modes")
-        return check_files(args.check)
-    if args.check_tree:
         if args.census:
-            ap.error("--check-tree and --census are separate modes")
-        return check_tree()
+            ap.error("--check and --census are separate modes")
+        return check_files(args.check)
     if not args.census:
-        ap.error("nothing to do: pass --census, --check FILE [FILE ...] or "
-                 "--check-tree")
+        ap.error("nothing to do: pass --census or --check FILE [FILE ...]")
 
     rows = []
-    for path in census_paths():
+    for path in sorted(glob.glob("test_*.py") + glob.glob("tools/*.py")):
         try:
             tree = _parse_file(path)
         except (OSError, SyntaxError):

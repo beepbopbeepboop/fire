@@ -277,8 +277,8 @@ def no_admission_fallback(proof_text: str) -> str:
 # different rather than silently relabelled.
 _DEFAULT_TERM_PROP = "s.x0 = mojo n"
 
-# The compositional walk's switchover (part2 step 4; landed by 896c5aea9).
-# Off, the walk
+# The compositional walk's switchover (part2 step 4 of
+# `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md`).  Off, the walk
 # planner below plans nothing and `_gen_universal_e2e_cfg` emits exactly the
 # per-leaf DFS it emits today, byte for byte; on, a program whose shape the
 # planner covers gets the shared-continuation walk instead, and every shape
@@ -5152,6 +5152,25 @@ _STEP_CONDS = [
     (0xffe08000, 0x8b208000),  # 92 ADD extended (SXTB/SXTH/SXTW/SXTX), SP class
     (0xffe08000, 0xcb208000),  # 93 SUB extended (SXTB/SXTH/SXTW/SXTX), SP class
     (0xffe08000, 0xeb208000),  # 94 SUBS/CMP extended (SXTB/SXTH/SXTW/SXTX)
+    # 95-103: the 32-BIT extended-register forms (sf=0), appended after 94.
+    # Measured on hardware (2026-12-12, Apple Silicon): `Rn = 31` reads SP
+    # and `Rd = 31` writes SP in ADD/SUB exactly as the 64-bit forms do
+    # (clang's assembler refuses the `w31` spellings, but the encodings
+    # execute as SP forms); the result is truncated to 32 bits and
+    # zero-extended, and SUBS flags are 32-bit (`arm64_subs_flags32`).
+    # One row per op per option family, mirroring 86-94: UXTX (011) owns
+    # its mask row (0xffe0e000) so it keeps 86-88's unguarded imm3, and the
+    # unsigned/signed rows (0xffe08000) claim 000-010 / 100-111 with the
+    # imm3 <= 4 guard `_EXT_UNSIGNED_ROWS`/`_EXT_SIGNED_ROWS` enforce.
+    (0xffe0e000, 0x0b206000),  # 95 ADD extended 32-bit (UXTX)
+    (0xffe0e000, 0x4b206000),  # 96 SUB extended 32-bit (UXTX)
+    (0xffe0e000, 0x6b206000),  # 97 SUBS/CMP extended 32-bit (UXTX)
+    (0xffe08000, 0x0b200000),  # 98 ADD extended 32-bit (UXTB/UXTH/UXTW), SP class
+    (0xffe08000, 0x4b200000),  # 99 SUB extended 32-bit (UXTB/UXTH/UXTW), SP class
+    (0xffe08000, 0x6b200000),  # 100 SUBS/CMP extended 32-bit (UXTB/UXTH/UXTW)
+    (0xffe08000, 0x0b208000),  # 101 ADD extended 32-bit (SXTB/SXTH/SXTW/SXTX), SP class
+    (0xffe08000, 0x4b208000),  # 102 SUB extended 32-bit (SXTB/SXTH/SXTW/SXTX), SP class
+    (0xffe08000, 0x6b208000),  # 103 SUBS/CMP extended 32-bit (SXTB/SXTH/SXTW/SXTX)
 ]
 
 # Rows whose words carry an imm3 field the model accepts only up to 4. The
@@ -5159,8 +5178,12 @@ _STEP_CONDS = [
 # so `_step_branch_index` enforces it for these rows: a word with imm3 > 4 is
 # left UNCLAIMED, and `_unmodelled_instruction` refuses it by name. The Lean
 # branches carry the same guard (`if imm3 > 4 then none`).
-_EXT_UNSIGNED_ROWS = (89, 90, 91)
-_EXT_SIGNED_ROWS = (92, 93, 94)
+_EXT_UNSIGNED_ROWS = (89, 90, 91, 98, 99, 100)
+_EXT_SIGNED_ROWS = (92, 93, 94, 101, 102, 103)
+# The extended-register rows whose words carry the imm3 <= 4 guard as a
+# `work_step_*` hypothesis (`himm`): the generated step-RESULT closer
+# discharges it with `(by decide)` on the literal word.
+_EXT_GUARDED_ROWS = _EXT_UNSIGNED_ROWS + _EXT_SIGNED_ROWS
 
 
 def _step_branch_index(w: int):
@@ -5589,20 +5612,43 @@ def _step_rhs(w: int, idx: int):
         b = f"((arm64_reg {rm} s) <<< UInt64.ofNat {imm3})"
         diff = f"({a} - {b})"
         return f"some {{ (arm64_set_reg {rd} s {diff}) with nzcv := arm64_subs_flags {a} {b} }}"
+    if idx in (95, 96, 97):  # ADD/SUB/SUBS extended 32-bit, UXTX (option 011)
+        # The 32-bit twin of 86-88: same SP reads/writes (measured on
+        # hardware), result truncated to 32 bits, SUBS flags 32-bit.
+        rn = (w >> 5) & 0x1f
+        rm = (w >> 16) & 0x1f
+        imm3 = (w >> 10) & 0x7
+        a = f"(arm64_reg_or_sp {rn} s)"
+        b = f"((arm64_reg {rm} s) <<< UInt64.ofNat {imm3})"
+        if idx == 97:  # SUBS/CMP: Rd = 31 is the zero register
+            diff = f"(({a} - {b}) &&& 0xffffffff)"
+            return f"some {{ (arm64_set_reg {rd} s {diff}) with nzcv := arm64_subs_flags32 {a} {b} }}"
+        v = f"(({a} {'+' if idx == 95 else '-'} {b}) &&& 0xffffffff)"
+        return (f"some {{ s with sp := {v} }}" if rd == 31
+                else f"some (arm64_set_reg {rd} s {v})")
     if idx in _EXT_UNSIGNED_ROWS:
-        # ADD/SUB/SUBS extended, UXTB/UXTH/UXTW (option 000/001/010), 64-bit:
-        # `Rm`'s low 8/16/32 bits, zero-extended, then shifted left by imm3.
-        # imm3 > 4 is unallocated and has no RHS (`_step_branch_index` does not
-        # claim it, so this is the defensive second half).
+        # ADD/SUB/SUBS extended, UXTB/UXTH/UXTW (option 000/001/010), rows
+        # 89-91 (64-bit) and 98-100 (32-bit): `Rm`'s low 8/16/32 bits,
+        # zero-extended through the model's own `arm64_ext_unsigned`, then
+        # shifted left by imm3.  imm3 > 4 is unallocated and has no RHS
+        # (`_step_branch_index` does not claim it, so this is the defensive
+        # second half).  The 32-bit rows truncate the result and take
+        # 32-bit SUBS flags, as 95-97 do.
         imm3 = (w >> 10) & 0x7
         if imm3 > 4:
             return None
         rn = (w >> 5) & 0x1f
         rm = (w >> 16) & 0x1f
         opt = (w >> 13) & 0x7
-        mask = {0: "0xff", 1: "0xffff", 2: "0xffffffff"}[opt]
         a = f"(arm64_reg_or_sp {rn} s)"
-        b = f"((arm64_reg {rm} s &&& {mask}) <<< UInt64.ofNat {imm3})"
+        b = f"(arm64_ext_unsigned {rm} {opt} s <<< UInt64.ofNat {imm3})"
+        if idx >= 98:  # 32-bit rows: truncate, 32-bit flags
+            if idx == 100:  # SUBS/CMP
+                diff = f"(({a} - {b}) &&& 0xffffffff)"
+                return f"some {{ (arm64_set_reg {rd} s {diff}) with nzcv := arm64_subs_flags32 {a} {b} }}"
+            v = f"(({a} {'+' if idx == 98 else '-'} {b}) &&& 0xffffffff)"
+            return (f"some {{ s with sp := {v} }}" if rd == 31
+                    else f"some (arm64_set_reg {rd} s {v})")
         if idx == 89:  # ADD: Rd = 31 is SP
             v = f"({a} + {b})"
             return (f"some {{ s with sp := {v} }}" if rd == 31
@@ -5616,10 +5662,12 @@ def _step_rhs(w: int, idx: int):
         return f"some {{ (arm64_set_reg {rd} s {diff}) with nzcv := arm64_subs_flags {a} {b} }}"
     if idx in _EXT_SIGNED_ROWS:
         # ADD/SUB/SUBS extended, SXTB/SXTH/SXTW/SXTX (option 100/101/110/111,
-        # rows 92-94), 64-bit: `Rm`'s low 8/16/32 bits SIGN-extended, then
-        # shifted left by imm3; imm3 > 4 is unallocated and has no RHS
+        # rows 92-94 64-bit, 101-103 32-bit): `Rm`'s low 8/16/32 bits
+        # SIGN-extended through `arm64_ext_signed`, then shifted left by
+        # imm3; imm3 > 4 is unallocated and has no RHS
         # (`_step_branch_index` does not claim it, so this is the defensive
-        # second half).
+        # second half).  The 32-bit rows truncate the result and take
+        # 32-bit SUBS flags, as 95-97 do.
         imm3 = (w >> 10) & 0x7
         if imm3 > 4:
             return None
@@ -5628,6 +5676,13 @@ def _step_rhs(w: int, idx: int):
         opt = (w >> 13) & 0x7
         a = f"(arm64_reg_or_sp {rn} s)"
         b = f"(arm64_ext_signed {rm} {opt} s <<< UInt64.ofNat {imm3})"
+        if idx >= 101:  # 32-bit rows: truncate, 32-bit flags
+            if idx == 103:  # SUBS/CMP
+                diff = f"(({a} - {b}) &&& 0xffffffff)"
+                return f"some {{ (arm64_set_reg {rd} s {diff}) with nzcv := arm64_subs_flags32 {a} {b} }}"
+            v = f"(({a} {'+' if idx == 101 else '-'} {b}) &&& 0xffffffff)"
+            return (f"some {{ s with sp := {v} }}" if rd == 31
+                    else f"some (arm64_set_reg {rd} s {v})")
         if idx == 92:  # ADD: Rd = 31 is SP
             v = f"({a} + {b})"
             return (f"some {{ s with sp := {v} }}" if rd == 31
@@ -5982,6 +6037,45 @@ def _step_rhs_generic(idx: int):
     if idx == 79:
         return (f"some (arm64_set_reg {_RD} s "
                 f"(fcvtzsBits (arm64_reg_d {_RN} s)))")
+    # 86-103: the extended-register class, word-relative twin of `_step_rhs`'s
+    # arms and of the `work_step_*_ext_*` lemmas' conclusions, which state the
+    # `Rd = 31` SP case as an `if` over the word's own field (the
+    # `work_step_add_imm64` shape), NOT wrapped in `some (…)`.  The 32-bit
+    # rows (95-103) truncate the result to 32 bits and take 32-bit SUBS
+    # flags, exactly as the model branches spell them.
+    if idx >= 86:
+        _IMM3 = "(((w >>> 10) &&& 0x7).toNat)"
+        _OPT = "(((w >>> 13) &&& 0x7).toNat)"
+        _EA = f"(arm64_reg_or_sp {_RN} s)"
+
+        def _ext_rhs(_b, _op, _trunc, _flags):
+            _v = f"({_EA} {_op} {_b})" + (" &&& 0xffffffff" if _trunc else "")
+            if _flags is None:
+                return (f"(if {_RD} = 31 then some {{ s with sp := {_v} }} "
+                        f"else some (arm64_set_reg {_RD} s {_v}))")
+            _d = f"({_EA} - {_b})" + (" &&& 0xffffffff" if _trunc else "")
+            return (f"some {{ (arm64_set_reg {_RD} s {_d}) with "
+                    f"nzcv := {_flags} {_EA} {_b} }}")
+
+        _BP = f"(arm64_reg {_RM} s <<< UInt64.ofNat {_IMM3})"
+        _BU = f"(arm64_ext_unsigned {_RM} {_OPT} s <<< UInt64.ofNat {_IMM3})"
+        _BS = f"(arm64_ext_signed {_RM} {_OPT} s <<< UInt64.ofNat {_IMM3})"
+        _EXT_GENERIC = {
+            86: (_BP, "+", False, None), 87: (_BP, "-", False, None),
+            88: (_BP, "-", False, "arm64_subs_flags"),
+            89: (_BU, "+", False, None), 90: (_BU, "-", False, None),
+            91: (_BU, "-", False, "arm64_subs_flags"),
+            92: (_BS, "+", False, None), 93: (_BS, "-", False, None),
+            94: (_BS, "-", False, "arm64_subs_flags"),
+            95: (_BP, "+", True, None), 96: (_BP, "-", True, None),
+            97: (_BP, "-", True, "arm64_subs_flags32"),
+            98: (_BU, "+", True, None), 99: (_BU, "-", True, None),
+            100: (_BU, "-", True, "arm64_subs_flags32"),
+            101: (_BS, "+", True, None), 102: (_BS, "-", True, None),
+            103: (_BS, "-", True, "arm64_subs_flags32"),
+        }
+        if idx in _EXT_GENERIC:
+            return _ext_rhs(*_EXT_GENERIC[idx])
     if idx in (54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 85):
         _I9G = "(((w >>> 12) &&& 0x1ff).toNat)"
         _IDX = "(((w >>> 10) &&& 0xfff).toNat)"
@@ -6124,6 +6218,29 @@ _WORK_STEP = [
     (77, "work_step_fmov_v_gpr", [(0xfffffc00, 0x9e660000)]),
     (78, "work_step_scvtf", [(0xfffffc00, 0x9e620000)]),
     (79, "work_step_fcvtzs", [(0xfffffc00, 0x9e780000)]),
+    # The extended-register class (86-103), APPENDED with their arms in
+    # lib/ProofLibSteps8.lean.  Rows 89-94 and 98-103 carry the imm3 <= 4
+    # guard as the lemma's `himm` hypothesis; the run-cert closer discharges
+    # it with `(by decide)` (see `_EXT_GUARDED_ROWS`).  The UXTX rows
+    # (86-88, 95-97) are unguarded, exactly as their model branches are.
+    (86, "work_step_add_ext_uxtx", [(0xffe0e000, 0x8b206000)]),
+    (87, "work_step_sub_ext_uxtx", [(0xffe0e000, 0xcb206000)]),
+    (88, "work_step_subs_ext_uxtx", [(0xffe0e000, 0xeb206000)]),
+    (89, "work_step_add_ext_uxt", [(0xffe08000, 0x8b200000)]),
+    (90, "work_step_sub_ext_uxt", [(0xffe08000, 0xcb200000)]),
+    (91, "work_step_subs_ext_uxt", [(0xffe08000, 0xeb200000)]),
+    (92, "work_step_add_ext_sxt", [(0xffe08000, 0x8b208000)]),
+    (93, "work_step_sub_ext_sxt", [(0xffe08000, 0xcb208000)]),
+    (94, "work_step_subs_ext_sxt", [(0xffe08000, 0xeb208000)]),
+    (95, "work_step_add_ext_uxtx32", [(0xffe0e000, 0x0b206000)]),
+    (96, "work_step_sub_ext_uxtx32", [(0xffe0e000, 0x4b206000)]),
+    (97, "work_step_subs_ext_uxtx32", [(0xffe0e000, 0x6b206000)]),
+    (98, "work_step_add_ext_uxt32", [(0xffe08000, 0x0b200000)]),
+    (99, "work_step_sub_ext_uxt32", [(0xffe08000, 0x4b200000)]),
+    (100, "work_step_subs_ext_uxt32", [(0xffe08000, 0x6b200000)]),
+    (101, "work_step_add_ext_sxt32", [(0xffe08000, 0x0b208000)]),
+    (102, "work_step_sub_ext_sxt32", [(0xffe08000, 0x4b208000)]),
+    (103, "work_step_subs_ext_sxt32", [(0xffe08000, 0x6b208000)]),
 ]
 
 _WORK_STEP_BY_IDX = {idx: (lemma, tests) for idx, lemma, tests in _WORK_STEP}
@@ -6408,10 +6525,8 @@ def _step_facts(w: int, idx: int) -> tuple:
     that was 4 809 `native_decide`s in the proof, and this change plus the
     image-read ones below took it to 247 and moved the file's memory wall
     hundreds of lines later.  `decide` reduces the same closed proposition
-    without a compiler process.  (The remaining wall was the machine
-    half's 2^6 path certificates -- the eval_eq bridge red-on-head bug,
-    closed by the compositional nested walk and the cont_K guard-chain
-    fix, with the bigbody proof checking at its registered ceiling.)
+    without a compiler process.  (The remaining wall is the machine half's
+    2^6 path certificates -- see `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head.md`.)
     """
     facts = []
     for j, (mask, b) in enumerate(_STEP_CONDS):
@@ -6997,13 +7112,13 @@ def _regs_written(w: int, idx: int):
     # and `{rd}` otherwise.  `_written_expr` cannot read register 31 (there is
     # no `arm64_reg 31`), which is why the conditional is needed rather than
     # the plain `{rd}` the register-arithmetic rows use.
-    if idx in (6, 66, 88, 91, 94):
+    if idx in (6, 66, 88, 91, 94, 97, 100, 103):
         return {rd} if rd != 31 else set()
     if (w & 0xffe00c00) == 0x9a800400 and not ((w & 0xffff0fe0) == 0x9a9f07e0):
         return {rd}
     if (w & 0xffe00c00) in (0xda800000, 0xda800400):
         return {rd}
-    if idx in (1, 2, 3, 4, 5, 7, 8, 20, 23, 24, 25, 26, 27, 28, 29, 30, 33, 68, 69, 84, 85, 86, 87, 89, 90, 92, 93):
+    if idx in (1, 2, 3, 4, 5, 7, 8, 20, 23, 24, 25, 26, 27, 28, 29, 30, 33, 68, 69, 84, 85, 86, 87, 89, 90, 92, 93, 95, 96, 98, 99, 101, 102):
         return {rd}
     if idx in (9, 10, 11, 12):
         return {rd}
@@ -8027,8 +8142,8 @@ def _gen_block_cond_fact(name: str, tag: str, words: dict, block: dict,
                          run_pcs: list, exit_expr: str, src: str,
                          var_regs: dict, tw_defs: str,
                          narrow_bounds: dict = None) -> str:
-    """Emit one block's GENERIC condition fact, `{S}_cond` (part2 step 2;
-    landed 2026-12-08, rounds 5-7 of the eval-eq bridge part2 doc).
+    """Emit one block's GENERIC condition fact, `{S}_cond` (step 2 of
+    `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md`).
 
     The per-visit `hcond_<bi>` is stated about the path's state and closed per
     path by `rw [hsid_<bi>]`.  When the branch's own block decides it -- the
@@ -8131,8 +8246,8 @@ def _gen_block_state_summaries(name: str, words: dict, tag: str,
                                regs=(0,)) -> str:
     """Emit one `{S}_sum_x{r}` theorem per register the block writes.
 
-    The per-block state summary the compositional walk composes (part2 step 1;
-    landed 2026-12-08): a fact about the
+    The per-block state summary the compositional walk composes (step 1 of
+    `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md`): a fact about the
     value the block leaves in a register, generic in the entry state, proved
     from the block's OWN `_qS/_qT` defs -- no path, no `hsid` chain.  A
     summary the terminal value flow can cite is a constant-size fact about
@@ -8197,8 +8312,8 @@ def _gen_block_state_summaries(name: str, words: dict, tag: str,
 
 def _gen_block_frame_facts(name: str, tag: str, words: dict, run_pcs: list,
                            exit_expr: str, regs, svc_assumed: bool) -> str:
-    """Emit one block's generic FRAME facts, `{S}_frame_x{r}` (part2 step 2,
-    rest; landed 2026-12-08).
+    """Emit one block's generic FRAME facts, `{S}_frame_x{r}` (step 2, rest, of
+    `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md`).
 
     A condition's register hypothesis `hx_<v> : st.x<R> = <v>` is about the
     state a branch is decided in, which is generally a LATER block's entry
@@ -12272,18 +12387,25 @@ def _unmodelled_instruction(word: int):
                 f"Emitted by the `through_value` arm of a call in "
                 f"`formal/arm64_codegen.py` (indirect call through x{n}).")
     if (((word >> 21) & 0x7) == 0x1 and ((word >> 24) & 0x1f) == 0x0b):
-        # Extended register class: model 64-bit UXTX (option=011, rows 86-88),
-        # UXTB/UXTH/UXTW (option=000/001/010, rows 89-91) and
-        # SXTB/SXTH/SXTW/SXTX (option=100/101/110/111, rows 92-94), imm3 0..4.
+        # Extended register class: modelled at BOTH widths -- UXTX
+        # (option=011, rows 86-88 64-bit / 95-97 32-bit), UXTB/UXTH/UXTW
+        # (option=000/001/010, rows 89-91 / 98-100) and SXTB/SXTH/SXTW/SXTX
+        # (option=100/101/110/111, rows 92-94 / 101-103), imm3 0..4 for the
+        # non-UXTX options.  What reaches the refusal below is only an
+        # imm3 > 4 word of a non-UXTX option (unallocated encoding).
         sf = (word >> 31) & 1
         option = (word >> 13) & 0x7
         imm3_field = (word >> 10) & 0x7
-        modelled_base = ((word & 0xffe0e000) in (0x8b206000, 0xcb206000, 0xeb206000)
+        modelled_base = ((word & 0xffe0e000) in (0x8b206000, 0xcb206000, 0xeb206000,
+                                                  0x0b206000, 0x4b206000, 0x6b206000)
                          or (word & 0xffe08000) in (0x8b200000, 0xcb200000, 0xeb200000,
-                                                     0x8b208000, 0xcb208000, 0xeb208000))
-        if sf == 1 and modelled_base and (option == 0x3 or imm3_field <= 0x4):
-            # The modelled class (UXTX rows 86-88 take any imm3, as before;
-            # the unsigned rows 89-91 take imm3 0..4): nothing to refuse here.
+                                                     0x8b208000, 0xcb208000, 0xeb208000,
+                                                     0x0b200000, 0x4b200000, 0x6b200000,
+                                                     0x0b208000, 0x4b208000, 0x6b208000))
+        if modelled_base and (option == 0x3 or imm3_field <= 0x4):
+            # The modelled class (UXTX rows 86-88/95-97 take any imm3, as
+            # before; the unsigned/signed rows take imm3 0..4): nothing to
+            # refuse here.
             pass
         else:
             # op (bit 30) and S (bit 29) name all four: ADD, ADDS, SUB, SUBS/CMP.
@@ -12311,13 +12433,14 @@ def _unmodelled_instruction(word: int):
                     "bit 21 set — which is where the architecture keeps the SP "
                     "encoding for `Rn`. The shifted-register row the step table has "
                     "(`0x8b000000` / `0xcb000000`) is a DIFFERENT class and reads "
-                    "`Rn = 31` as the zero register. This class is modelled for 64-bit "
-                    "UXTX (option=011, rows 86-88), UXTB/UXTH/UXTW (option=000/001/010, "
-                    "rows 89-91) and SXTB/SXTH/SXTW/SXTX (option=100/101/110/111, "
-                    "rows 92-94), with imm3 0..4; the narrow-width forms and the W-register "
+                    "`Rn = 31` as the zero register. This class is modelled at both "
+                    "widths for UXTX (option=011, rows 86-88 64-bit / 95-97 32-bit), "
+                    "UXTB/UXTH/UXTW (option=000/001/010, rows 89-91 / 98-100) and "
+                    "SXTB/SXTH/SXTW/SXTX (option=100/101/110/111, rows 92-94 / 101-103), "
+                    "with imm3 0..4 for the non-UXTX options; "
                     + ("imm3=%d is an UNALLOCATED encoding for the extended options (only "
                        "imm3 0..4 is modelled), so the word is refused rather than computed. "
-                       % _imm3 if sf == 1 and ((_opt <= 0x2 or _opt >= 0x4) and _imm3 > 0x4) else "")
+                       % _imm3 if modelled_base and _opt != 0x3 and _imm3 > 0x4 else "")
                     + _dec)
     top = word & 0xffc00000
     if top in (0xf8000000, 0xf8400000):
@@ -15940,8 +16063,8 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
 
     # --- the compositional walk over the block sequence (part2 step 4) ------
     #
-    # part2 step 4, FIRST INCREMENT -- the one-merge "terminal-at-merge"
-    # shape (landed by 896c5aea9).  The DFS above
+    # `bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md` step 4, FIRST
+    # INCREMENT -- the one-merge "terminal-at-merge" shape.  The DFS above
     # emits the whole continuation below a `cbz` once per CFG path through it,
     # so every block below the branch is re-visited per leaf (the Done-when
     # test's measurement: `bigbody`'s `hcond`/`h_adv` counts 1/2/4/8/16/32
@@ -16595,27 +16718,12 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             into byte `if`-chains hides the stack spill from
             `mem_read_after_write_u64`, and the `(sp - 16) + 8` wrap then
             leaves its disjointness side condition for `omega`, which the
-            `disch` discharger carries.  `facts` (the nested walk's guard
-            arms only) are `(k, register, bound)` triples for the carried
-            `hv_k` the flag DOES depend on: every register named by this
-            block or by an earlier block on the walked guard path, because
-            the running sum is spilled and reloaded through those blocks
-            (`_path_guard_facts`).  The dead flag is a fact about the PATH:
-            it is a bound on the carried values (`hv_k : st.xR = if … then
-            vT else vF`, each `≤ max vT vF`), so each fact is restated as
-            its own bound lemma `hb_k` and the flag is unfolded to
-            bitvector form and closed with `bv_decide` over those bounds.
-            No case split: splitting on K facts is 2^K leaves whose proof
-            terms the kernel will not check (`bigbody`, K = 6), while the
-            bounds are K independent two-case facts.  The bound is spelled
-            as a numeral (`≤ 1`), not `UInt64.ofNat 1`: `bv_decide`
-            abstracts the numeral inside `UInt64.ofNat` as an opaque
-            variable and the bound stops constraining anything (measured).
-            A single-fact guard
-            keeps the split as a fallback behind the same deciders; with
-            one fact it is two leaves.  `facts=()` callers (the DFS /
-            terminal dead FALL arms) keep the bare `native_decide` closer,
-            byte-identical to before."""
+            `disch` discharger carries.  `facts` are the carried `hv_k` whose
+            register this block's run reads (`_emit_nested_body`'s
+            `_guard_facts`): the dead flag is a fact about the PATH, so the
+            goal is rewritten with them and the remaining `if`s split -- over
+            exactly those facts, so the split count is bounded by the block,
+            not by the number of carried facts in the chain."""
             def_names = run_info[bi][4]
             prop = f"¬ ({condtxt})" if dead_taken else condtxt
             A(f"{IND}have hguard_{bi} : {prop} := by")
@@ -16628,17 +16736,9 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
               f"[mem_read_after_write_u64, mem_read_after_write_u64_ne, "
               f"mem_read_two_writes_same]")
             if facts:
-                for k, reg, bound in facts:
-                    A(f"{IND}  have hb_{k} : (st).x{reg} ≤ {bound} := by")
-                    A(f"{IND}    rw [hv_{k}]; split <;> simp")
-                _closer = (f"{IND}  all_goals first | done | native_decide | "
-                           f"(try simp only [arm64_adds_flags, "
-                           f"arm64_subs_flags, arm64_matches_condition]; "
-                           f"bv_decide)")
-                if len(facts) == 1:
-                    _closer += (f" | ((repeat' split) <;> first | done | "
-                                f"decide | bv_decide)")
-                A(_closer)
+                A(f"{IND}  try simp only [{', '.join(f'hv_{k}' for k in facts)}]")
+                A(f"{IND}  all_goals first | done | native_decide | "
+                  f"((repeat' split) <;> first | done | decide | bv_decide)")
             else:
                 A(f"{IND}  all_goals native_decide")
             if dead_taken:
@@ -16830,36 +16930,17 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             """The carried `hv_k` (1-indexed) whose register block `bi`'s own
             instructions name.  Every register field of every word is taken,
             so this over-approximates the read set: an extra fact costs one
-            more bound lemma, a missing one is an unproved goal.  Registers
-            the flag reads only through the stack (spilled by an earlier
-            block) are NOT found here; `_path_guard_facts` widens the set
-            along the walked guard path."""
+            more `simp only` rewrite and one more split, a missing one is an
+            unproved goal.  Registers the flag reads only through the stack
+            (spilled by an earlier block) are NOT found here; the path-wide
+            variant closes more guards but its split count is 2^K, which the
+            kernel cannot check at K = 6 (`bigbody`)."""
             named = set()
             for pc in blocks[bi]["instrs"]:
                 w = words.get(pc)
                 if w is not None:
                     named |= {w & 0x1f, (w >> 5) & 0x1f, (w >> 16) & 0x1f}
             return [k for k in range(1, K + 1) if Rs[k - 1] in named]
-
-        def _path_guard_facts(gi):
-            """The `(k, register, bound)` triples guard `gi`'s dead arm
-            closes over: every carried fact named by guard `gi`'s own block
-            or by any block walked before it on the guard chain (the earlier
-            guards and their fall chains).  The flag's operands are the
-            running sum reloaded from the stack, so they are built from the
-            carried values those earlier blocks read -- `bigbody`'s guard
-            36 reads `hv_1..hv_6` though its own instructions name only
-            `x25`.  `bound` is `max vT vF`, the largest value `hv_k`'s
-            `if` can take; `_emit_dead_arm` restates each as `hb_k` and
-            closes over the bounds, so the set may be the whole path
-            without a 2^K split."""
-            ks = set()
-            for j in range(gi + 1):
-                ks.update(_guard_facts(guards[j]["G"]))
-                if j < gi:
-                    for bi in guards[j]["fp"]:
-                        ks.update(_guard_facts(bi))
-            return [(k, Rs[k - 1], max(Vs[k - 1])) for k in sorted(ks)]
 
         def _emit_chain(chain, E, fuel_M, IND, hsids, defs):
             """One arm chain's steps + the continuation hypotheses an arm
@@ -16940,22 +17021,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             """The ONE terminal value flow: unfold the guard fold and the
             ret projection over `st`, rewrite with the carried
             branch-selected values, then decide the model's nested ifs case
-            by case -- the `eval_eq_mojo` bridge's shape.
-
-            `_VSP` is NOT in the first simp set: its `u64_sub_sub` /
-            `u64_sub_add` folds rewrite each block boundary's `sp`
-            arithmetic into a different syntactic address form
-            (`sp - (0 + 16)`, `sp - (0 + 16 - 8)`, ...), so the reads the
-            ret epilogue makes no longer match the writes the guard blocks
-            made and the memory peel below cannot fire at all -- measured
-            on `bigbody` (five guard blocks; `seq2`'s single guard happens
-            not to diverge): 64 unsolved `mem_read_u64` goals, one per
-            terminal case.  The peel runs first, on the address forms the
-            block definitions write (the dead guard arms' shape, discharger
-            included: `decide` alone cannot prove the `(sp-16)+8` wrap),
-            and `_VSP` is applied after it, where its value-flow lemmas
-            (cset/fdiv bridges, slot read-through) still reach whatever
-            goal remains."""
+            by case -- the `eval_eq_mojo` bridge's shape."""
             A(f"{IND}-- terminal value flow: the guard fold over `st`, the "
               f"carried branch-selected values, the model's nested ifs")
             A(f"{IND}have h8 : (8 : UInt64) = UInt64.ofNat 8 := rfl")
@@ -16964,12 +17030,10 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                           + (go_lemmas or [])
                           + [f"hv_{k}" for k in range(1, K + 1)])
             A(f"{IND}simp +decide only [h8, mojo, {name}_go, "
-              f"{', '.join(simp_names)}]")
-            A(f"{IND}all_goals try simp (disch := first | decide | omega) "
-              f"[mem_read_after_write_u64, "
+              f"{', '.join(simp_names)}, {_VSP}]")
+            A(f"{IND}all_goals try simp [mem_read_after_write_u64, "
               f"mem_read_after_write_u64_ne, mem_read_two_writes_same]")
             A(f"{IND}all_goals try rfl")
-            A(f"{IND}try simp only [{_VSP}]")
             _bcs = " <;> ".join(
                 f"by_cases hc_s{k} : {_src_of(Cs[k - 1])}"
                 for k in range(1, K + 1))
@@ -17009,7 +17073,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             A(f"{IND}·")
             if g["dead_taken"]:
                 _emit_dead_arm(G, condtxt, BIND, hsids2, defs2,
-                               dead_taken=True, facts=_path_guard_facts(k))
+                               dead_taken=True, facts=_guard_facts(G))
             else:
                 E_T, f_T = _edge(G, s_G, taken, f_G, cbz_pc, BIND, True)
                 _trap_chain(g["tp"], E_T, f_T, BIND)
@@ -18055,7 +18119,13 @@ def _gen_step_result_lemmas(name: str, code: bytes, base: int,
             # mismatch" in 60 of 94 corpus examples), so the fallback rewrites
             # with the lemma and then `arm64_shifted_reg_zero`, which is the
             # library fact that a zero shift field makes the two reads equal.
-            _exact = f"{lemma} s {name}_code {pc} ({w} : UInt32) h hinsn hw"
+            # The extended-register unsigned/signed lemmas (rows 89-94,
+            # 98-103) take the imm3 <= 4 guard as a hypothesis; on the
+            # literal word `by decide` discharges it, and a word whose
+            # imm3 > 4 never reaches here (`_step_branch_index` does not
+            # claim it).
+            _himm = " (by decide)" if idx in _EXT_GUARDED_ROWS else ""
+            _exact = f"{lemma} s {name}_code {pc} ({w} : UInt32) h hinsn hw{_himm}"
             _closer = (f"simpa [h] using ({_exact})" if _pc_dependent else
                        f"first | exact {_exact} | "
                        f"(rw [{_exact}]; "

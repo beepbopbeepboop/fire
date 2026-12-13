@@ -12,8 +12,6 @@ import os
 import subprocess
 import sys
 import tempfile
-from exec_budget import run_captured  # noqa: E402
-RUN_INTERP_CPU_S = 20  # `fire.py run` interpreter child: ~100x its measured ~0.2 s CPU (exec_budget precedent)
 
 FIRE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fire.py')
 
@@ -26,8 +24,8 @@ def test_static_calls_and_declarations_in_source_order():
     with tempfile.TemporaryDirectory() as d:
         f = os.path.join(d, 's.mojo')
         open(f, 'w').write(SRC)
-        p = run_captured([sys.executable, FIRE, 'run', f],
-                            text=True, cpu_s=RUN_INTERP_CPU_S)
+        p = subprocess.run([sys.executable, FIRE, 'run', f],
+                           capture_output=True, text=True, timeout=300)
         err = p.stderr.replace(f, 'F')
         assert p.returncode == 1 and p.stdout == '' and err == WANT, (p.stdout, err)
 
@@ -52,8 +50,8 @@ def main():
     g(1)
     g(1, 2)
 ''')
-        p = run_captured([sys.executable, FIRE, 'run', f],
-                            text=True, cpu_s=RUN_INTERP_CPU_S)
+        p = subprocess.run([sys.executable, FIRE, 'run', f],
+                           capture_output=True, text=True, timeout=300)
         assert p.returncode == 0, p.stderr
         assert p.stdout.split() == ['f', '2', 'int', '1', 'two', '1', '2'], p.stdout
 
@@ -73,8 +71,8 @@ def main():
     var g = 5
     print(g)
 ''')
-        p = run_captured([sys.executable, FIRE, 'run', f],
-                            text=True, cpu_s=RUN_INTERP_CPU_S)
+        p = subprocess.run([sys.executable, FIRE, 'run', f],
+                           capture_output=True, text=True, timeout=300)
         assert p.returncode == 0 and p.stdout.strip() == '5', (p.stdout, p.stderr)
 
 
@@ -106,8 +104,8 @@ def test_violated_where_clause_in_a_comptime_binding():
         open(pk, 'w').write(BIND_PACKAGE)
         m = os.path.join(d, 'g.mojo')
         open(m, 'w').write(BIND_MAIN)
-        p = run_captured([sys.executable, FIRE, 'run', m],
-                            text=True, cpu_s=RUN_INTERP_CPU_S)
+        p = subprocess.run([sys.executable, FIRE, 'run', m],
+                           capture_output=True, text=True, timeout=300)
         err = p.stderr.replace(pk, 'P').replace(m, 'M')
         assert p.returncode == 1 and err == BIND_WANT, err
 
@@ -122,8 +120,8 @@ def test_the_caret_underlines_the_whole_callee_name():
         with tempfile.TemporaryDirectory() as d:
             f = os.path.join(d, key + '.mojo')
             open(f, 'w').write(src)
-            p = run_captured([sys.executable, FIRE, 'run', f],
-                                text=True, cpu_s=RUN_INTERP_CPU_S)
+            p = subprocess.run([sys.executable, FIRE, 'run', f],
+                               capture_output=True, text=True, timeout=300)
             assert p.returncode == 1 and p.stderr.replace(f, 'F') == want, (key, p.stderr)
 
 

@@ -2298,18 +2298,26 @@ shifted-register class, where 31 is the zero register for `ADD`, `SUB` and
 `SUBS` alike.  `NEG Xd, Xn` is `SUB Xd, XZR, Xn`, which is a shifted-register
 word, which is why reading `Rn` as SP there modelled `-x` as `sp - x`.
 
-**Coverage note (UXTX extended-register class).**  The SP encoding for `Rn`
-in the add/subtract extended-register class is modelled for the UXTX option
-(`option=011`, `imm3 <= 4`) by `arm64_step` branches 86-88
-(`0x8b206000`/`0xcb206000`/`0xeb206000`, mask `0xffe0e000`), and for the
-unsigned options UXTB/UXTH/UXTW (`option=000/001/010`, `imm3 <= 4`) by branches
-89-91 (mask `0xffe08000`), so words such as `add x0, sp, x16`, `sub x0, sp, x16`,
-`cmp sp, x16`, and `add x0, sp, w16, uxtw` are decoded and stepped with `Rn`
-read as SP.  The SIGNED options (SXTB/SXTH/SXTW/SXTX) are modelled by
-branches 92-94 (mask 0xffe08000, option bit 15 = 1) alongside the unsigned
-options; only the 32-bit forms in that class remain outside the model and are
-refused rather than mis-read;
-`bugs/xhard/FORMAL_arm64_instruction_coverage.md` is where their census belongs.
+**Coverage note (extended-register class).**  The SP encoding for `Rn`
+in the add/subtract extended-register class is modelled for every option
+at both widths: UXTX (`option=011`) by `arm64_step` branches 86-88 (64-bit,
+`0x8b206000`/`0xcb206000`/`0xeb206000`, mask `0xffe0e000`) and 95-97 (32-bit,
+`0x0b206000`/`0x4b206000`/`0x6b206000`), the unsigned options
+UXTB/UXTH/UXTW (`option=000/001/010`, `imm3 <= 4`) by branches 89-91
+(64-bit) and 98-100 (32-bit) (mask `0xffe08000`), and the signed options
+SXTB/SXTH/SXTW/SXTX (`option=100..111`, `imm3 <= 4`) by branches 92-94
+(64-bit) and 101-103 (32-bit), so words such as `add x0, sp, x16`,
+`sub x0, sp, x16`, `cmp sp, x16`, and `add x0, sp, w16, uxtw` are decoded
+and stepped with `Rn` read as SP.  The 32-bit forms truncate the result
+to 32 bits (zero-extended), compute SUBS flags at bit 31
+(`arm64_subs_flags32`), and — measured on hardware 2026-12-12 — read
+`Rn = 31` as SP and write `Rd = 31` to SP exactly as the 64-bit forms do,
+even though clang's assembler refuses the `w31` spellings.  What remains
+outside the model in this class is only the unallocated `imm3 > 4`
+encoding of the non-UXTX options, which the unsigned/signed branches
+refuse (`none`) and `_unmodelled_instruction` names.  The census is
+pinned by `test_formal_call_proof_gen.py`'s extended-register tests
+(`test_extend_census_names_every_refused_option` and neighbours).
 
 The 7 spellings this replaces were `if rn = 31 then s.sp else arm64_reg rn s`
 inline, in the unsigned-offset load/store cases, the unscaled LDUR/STUR ones,
@@ -2470,6 +2478,22 @@ def arm64_subs_flags (a b : UInt64) : UInt8 :=
   let v := ((a ^^^ b) &&& (a ^^^ diff)) >>> 63
   (if diff = 0 then 0x2 else if (diff >>> 63) = 1 then 0x1 else 0)
     ||| (if a ≥ b then 0x4 else 0)
+    ||| (if v = 1 then 0x8 else 0)
+
+/-- NZCV flags produced by a 32-BIT subtraction `a - b`: the same four flags
+    as `arm64_subs_flags` computed at bit 31 over the low 32 bits of the
+    operands.  A separate definition rather than `arm64_subs_flags` on
+    truncated operands, because that would report N from bit 63 (always 0 on
+    a zero-extended 32-bit value) and C from the 64-bit comparison.  Measured
+    against hardware 2026-12-12 (`subs w0, w1, w2, uxtw`): `0x80000000 - 1`
+    sets C and V, `0 - 1` sets N, equal operands set Z and C. -/
+def arm64_subs_flags32 (a b : UInt64) : UInt8 :=
+  let a32 := a &&& 0xffffffff
+  let b32 := b &&& 0xffffffff
+  let diff := (a32 - b32) &&& 0xffffffff
+  let v := ((a32 ^^^ b32) &&& (a32 ^^^ diff)) >>> 31
+  (if diff = 0 then 0x2 else if (diff >>> 31) = 1 then 0x1 else 0)
+    ||| (if a32 ≥ b32 then 0x4 else 0)
     ||| (if v = 1 then 0x8 else 0)
 
 /-- NZCV flags produced by an ADDITION `a + b` (`ADDS`/`CMN`): N is the sum's
@@ -3667,6 +3691,98 @@ def arm64_step (s : Arm64State) (code : Nat → UInt8) : Option Arm64State :=
     let a := arm64_reg_or_sp rn s
     let b := arm64_ext_signed rm opt s <<< UInt64.ofNat imm3
     some { (arm64_set_reg rd s (a - b)) with nzcv := arm64_subs_flags a b }
+  -- ADD Xd|SP, Xn|SP, Xm, UXTX #imm3 (EXTENDED-register class, 32-BIT forms,
+  -- rows 95-97): `0x0b206000`/`0x4b206000`/`0x6b206000`, mask `0xffe0e000`.
+  -- Measured on hardware 2026-12-12: the 32-bit forms take the same SP
+  -- encoding as the 64-bit ones (`Rn = 31` reads SP, `Rd = 31` writes SP),
+  -- the result is truncated to 32 bits and zero-extended, and SUBS flags
+  -- come from `arm64_subs_flags32`.  imm3 > 4 is an unallocated encoding
+  -- the model treats as the shift (never emitted), as rows 86-88 do.
+  else if (insn &&& 0xffe0e000) = 0x0b206000 then
+    let rd := (insn &&& 0x1f).toNat
+    let rn := ((insn >>> 5) &&& 0x1f).toNat
+    let rm := ((insn >>> 16) &&& 0x1f).toNat
+    let imm3 := ((insn >>> 10) &&& 0x7).toNat
+    let v := (arm64_reg_or_sp rn s + (arm64_reg rm s <<< UInt64.ofNat imm3)) &&& 0xffffffff
+    if rd = 31 then some { s with sp := v } else some (arm64_set_reg rd s v)
+  else if (insn &&& 0xffe0e000) = 0x4b206000 then
+    let rd := (insn &&& 0x1f).toNat
+    let rn := ((insn >>> 5) &&& 0x1f).toNat
+    let rm := ((insn >>> 16) &&& 0x1f).toNat
+    let imm3 := ((insn >>> 10) &&& 0x7).toNat
+    let v := (arm64_reg_or_sp rn s - (arm64_reg rm s <<< UInt64.ofNat imm3)) &&& 0xffffffff
+    if rd = 31 then some { s with sp := v } else some (arm64_set_reg rd s v)
+  else if (insn &&& 0xffe0e000) = 0x6b206000 then
+    let rd := (insn &&& 0x1f).toNat
+    let rn := ((insn >>> 5) &&& 0x1f).toNat
+    let rm := ((insn >>> 16) &&& 0x1f).toNat
+    let imm3 := ((insn >>> 10) &&& 0x7).toNat
+    let a := arm64_reg_or_sp rn s
+    let b := arm64_reg rm s <<< UInt64.ofNat imm3
+    some { (arm64_set_reg rd s ((a - b) &&& 0xffffffff)) with nzcv := arm64_subs_flags32 a b }
+  -- ADD/SUB/SUBS Xd|SP, Xn|SP, Xm, UXTB|UXTH|UXTW #imm3 (rows 98-100,
+  -- 32-bit): mask `0xffe08000` fixes option bit 15 to 0 and sf to 0, so
+  -- options 000/001/010 are claimed here (011 is claimed by 95-97 first);
+  -- imm3 > 4 is refused (`none`), matching `_step_branch_index`.
+  else if (insn &&& 0xffe08000) = 0x0b200000 then
+    let rd := (insn &&& 0x1f).toNat
+    let rn := ((insn >>> 5) &&& 0x1f).toNat
+    let rm := ((insn >>> 16) &&& 0x1f).toNat
+    let imm3 := ((insn >>> 10) &&& 0x7).toNat
+    let opt := ((insn >>> 13) &&& 0x7).toNat
+    if imm3 > 4 then none else
+    let v := (arm64_reg_or_sp rn s + (arm64_ext_unsigned rm opt s <<< UInt64.ofNat imm3)) &&& 0xffffffff
+    if rd = 31 then some { s with sp := v } else some (arm64_set_reg rd s v)
+  else if (insn &&& 0xffe08000) = 0x4b200000 then
+    let rd := (insn &&& 0x1f).toNat
+    let rn := ((insn >>> 5) &&& 0x1f).toNat
+    let rm := ((insn >>> 16) &&& 0x1f).toNat
+    let imm3 := ((insn >>> 10) &&& 0x7).toNat
+    let opt := ((insn >>> 13) &&& 0x7).toNat
+    if imm3 > 4 then none else
+    let v := (arm64_reg_or_sp rn s - (arm64_ext_unsigned rm opt s <<< UInt64.ofNat imm3)) &&& 0xffffffff
+    if rd = 31 then some { s with sp := v } else some (arm64_set_reg rd s v)
+  else if (insn &&& 0xffe08000) = 0x6b200000 then
+    let rd := (insn &&& 0x1f).toNat
+    let rn := ((insn >>> 5) &&& 0x1f).toNat
+    let rm := ((insn >>> 16) &&& 0x1f).toNat
+    let imm3 := ((insn >>> 10) &&& 0x7).toNat
+    let opt := ((insn >>> 13) &&& 0x7).toNat
+    if imm3 > 4 then none else
+    let a := arm64_reg_or_sp rn s
+    let b := arm64_ext_unsigned rm opt s <<< UInt64.ofNat imm3
+    some { (arm64_set_reg rd s ((a - b) &&& 0xffffffff)) with nzcv := arm64_subs_flags32 a b }
+  -- ADD/SUB/SUBS Xd|SP, Xn|SP, Xm, SXTB|SXTH|SXTW|SXTX #imm3 (rows 101-103,
+  -- 32-bit): mask `0xffe08000` fixes option bit 15 to 1 and sf to 0, so
+  -- options 100-111 are claimed here; imm3 > 4 is refused (`none`).
+  else if (insn &&& 0xffe08000) = 0x0b208000 then
+    let rd := (insn &&& 0x1f).toNat
+    let rn := ((insn >>> 5) &&& 0x1f).toNat
+    let rm := ((insn >>> 16) &&& 0x1f).toNat
+    let imm3 := ((insn >>> 10) &&& 0x7).toNat
+    let opt := ((insn >>> 13) &&& 0x7).toNat
+    if imm3 > 4 then none else
+    let v := (arm64_reg_or_sp rn s + (arm64_ext_signed rm opt s <<< UInt64.ofNat imm3)) &&& 0xffffffff
+    if rd = 31 then some { s with sp := v } else some (arm64_set_reg rd s v)
+  else if (insn &&& 0xffe08000) = 0x4b208000 then
+    let rd := (insn &&& 0x1f).toNat
+    let rn := ((insn >>> 5) &&& 0x1f).toNat
+    let rm := ((insn >>> 16) &&& 0x1f).toNat
+    let imm3 := ((insn >>> 10) &&& 0x7).toNat
+    let opt := ((insn >>> 13) &&& 0x7).toNat
+    if imm3 > 4 then none else
+    let v := (arm64_reg_or_sp rn s - (arm64_ext_signed rm opt s <<< UInt64.ofNat imm3)) &&& 0xffffffff
+    if rd = 31 then some { s with sp := v } else some (arm64_set_reg rd s v)
+  else if (insn &&& 0xffe08000) = 0x6b208000 then
+    let rd := (insn &&& 0x1f).toNat
+    let rn := ((insn >>> 5) &&& 0x1f).toNat
+    let rm := ((insn >>> 16) &&& 0x1f).toNat
+    let imm3 := ((insn >>> 10) &&& 0x7).toNat
+    let opt := ((insn >>> 13) &&& 0x7).toNat
+    if imm3 > 4 then none else
+    let a := arm64_reg_or_sp rn s
+    let b := arm64_ext_signed rm opt s <<< UInt64.ofNat imm3
+    some { (arm64_set_reg rd s ((a - b) &&& 0xffffffff)) with nzcv := arm64_subs_flags32 a b }
   else
     none
 

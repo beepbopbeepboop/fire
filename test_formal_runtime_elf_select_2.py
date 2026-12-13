@@ -3,7 +3,7 @@
 runtime library for an ELF image whose program calls no `mojo_*` helper and
 has no capturing lambda.
 
-Part 2 of the replan of the ELF runtime-library selection pin
+Part 2 of the replan of `bugs/hard/FORMAL_elf_runtime_not_built-part4-part1-part2.md`
 (FORMAL_elf_runtime_elf_select part 2). Parts 1 and 3 cover the
 selection for a word-shaped call and the cross-host refusal; this part pins the
 empty case, which must NOT put the runtime on the link line: a load command for
