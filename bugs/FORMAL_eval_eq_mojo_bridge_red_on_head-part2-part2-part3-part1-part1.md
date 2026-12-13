@@ -196,3 +196,23 @@ memcap MEMORY breach IS a measurement and records its peak.
   the overlapping measurement doc was moved the same way (`2db751c57`) and
   is deleted by this landing. The measurement itself remains NOT done: it
   is the integrator's heavy run under Measurement above.
+- 2026-12-12, LAND of the rescue branch
+  `work/fix-rescue-formal-eval-eq-mojo-bridge-red-on-head-part2-part`
+  (ADAPT; its LAND doc is deleted by that commit): the branch's code/test
+  commits `38ddc48dc` and `22db35661` are landed — `measure()` now refuses
+  a record whose proof text the emitter changed under the run
+  (`assert_text_is_still_emitted`, regenerated after the run),
+  `validate_record` rejects a non-ISO-8601 `ran_at`, and
+  `test_bigbody_record_is_fresh` checks the committed record's shape as
+  well as its fingerprint. Verified under memslot 8 GB:
+  `test_measure_proof_peaks.py` 21/21 OK (including the new stale-text and
+  no-peak-line pins, both absent/failing on pre-change master);
+  `test_bigbody_record_is_fresh` still RED with exactly "no bigbody_proof
+  record" and `test_bigbody_freshness_accepts_a_record_of_the_current_text`
+  green. The branch's other two commits are dropped as obsolete against
+  master: its doc-only audit (`5262c8e23`) targeted the duplicate doc
+  deleted by `1705c0e68` and recorded a since-superseded fingerprint, and
+  its `DOCREFS_gir_listvar_...` filing (`15f7b4565`) describes a file and
+  citation no longer on master (`dangling_doc_refs.py --ratchet` exits 0).
+  The measurement itself remains NOT done: it is the integrator's heavy
+  run under Measurement above.
