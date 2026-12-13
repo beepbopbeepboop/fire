@@ -1692,37 +1692,23 @@ def _list_literal_tuple_slots(gen, v):
     list could not tell its string slot from an int one."""
     if not isinstance(v, gimple_ctypes.ListExpr) or not v.elements:
         return None
-    # Explicit typed loops, no `any(<generator>)` / `next(iter(<set>))` /
-    # list-of-sets: the self-hosted binary evaluates the generator form
-    # truthy and answered `next(iter(ts))` with `TypeError: object is not
-    # iterable`. The per-slot "one type across the elements" test is a plain
-    # compare of every row's slot against the first row's.
-    arity: int = -1
-    nrows: int = 0
-    cells: list[str] = []
+    arity = None
+    slots = None
     for el in v.elements:
         if not isinstance(el, gimple_ctypes.TupleExpr) or not el.elements:
             return None
-        for _sub in el.elements:
-            if isinstance(_sub, gimple_ctypes.UnaryOp) and _as_str(_sub.op) == '*':
-                return None
-        if arity < 0:
+        if any(isinstance(sub, gimple_ctypes.UnaryOp) and sub.op == '*' for sub in el.elements):
+            return None
+        if arity is None:
             arity = len(el.elements)
+            slots = [set() for _ in range(arity)]
         if len(el.elements) != arity:
             return None
-        for _sub in el.elements:
-            _qt: str = _as_str(gen._quick_type(_sub))
-            cells.append(_qt)
-        nrows += 1
-    out: list[str] = []
-    for _i in range(arity):
-        _first: str = cells[_i]
-        for _r in range(nrows):
-            _cur: str = cells[_r * arity + _i]
-            if _cur != _first:
-                return None
-        out.append(_first)
-    return out
+        for i, sub in enumerate(el.elements):
+            slots[i].add(gen._quick_type(sub))
+    if any(len(ts) != 1 for ts in slots):
+        return None
+    return [next(iter(ts)) for ts in slots]
 
 
 def _collect_local_container_elems(gen, stmts: list) -> None:
@@ -2608,67 +2594,6 @@ def _infer_local_var_types_core(gen, func: gimple_ctypes.FunctionDef) -> dict[st
         if not types:
             types = ['int64_t']
         result[_as_str(vname)] = gimple_ctypes.TypeLattice.join_all(types)
-
-    # A local that holds `None` on one path and a value this pass cannot prove
-    # is a POINTER on another is the box-holding word, and its slot is forced
-    # to `int64_t` here, at the DECLARATION, not only at the emission that
-    # happens to lower the store first. `None` and the integer 0 share the
-    # bare word, so a scalar slot (`int64_t`/`int`/`_Bool`/`double`) cannot
-    # spell None at all: `n = None; if cond: n = f()` where `f`'s return type
-    # is unknown declared `n` from that one binding and the None store became
-    # a bare 0, so `n in [1, None]` answered as the INTEGER 0 and missed (the
-    # same shape read the 0 key out of `d[n]`). The box is the declaration's
-    # answer whenever the joined type is a scalar, and `mixed_value_locals`
-    # boxes exactly the names recorded here (`gen._none_box_bodies`), so the
-    # slot and the stores cannot disagree.
-    #
-    # A POINTER-joined name is deliberately NOT forced: None is this
-    # codegen's NULL there (see `_local_value_type`), so a container, a string
-    # or a known struct pointer keeps its pointer slot and its own consumers.
-    # An ANNOTATED local is a deliberate single type, a module-level name is a
-    # struct field, and an UNPACK TARGET's `int64_t` is the storage DEFAULT
-    # rather than evidence (`unpacked_locals`: "the element may be a
-    # container"), so none of the three is a box name here — the same three
-    # exclusions the rest of this pass and `mixed_value_locals` already make.
-    _none_box: set = set()
-    try:
-        from mojo.middle.infra_infer import annotated_local_names
-        _ann_names: set = annotated_local_names(func.body or [])
-    except Exception:
-        _ann_names = set()
-    _globals_tbl = getattr(gen, '_global_var_types', None) or {}
-    for _nb in inferred:
-        _nb_name = _as_str(_nb)
-        _nb_binds = _as_list(inferred[_nb])
-        _nb_has_none = False
-        for _nb_t in _nb_binds:
-            if _as_str(_nb_t) == _NONE_TYPE_MARKER:
-                _nb_has_none = True
-                break
-        if not _nb_has_none:
-            continue
-        if (_nb_name in _ann_names or _nb_name in _globals_tbl
-                or _nb_name in unpacked_locals):
-            continue
-        _nb_rt = _as_str(result.get(_nb_name))
-        if not (gimple_ctypes.TypeLattice.is_int(_nb_rt)
-                or gimple_ctypes.TypeLattice.is_float(_nb_rt)
-                or gimple_ctypes.TypeLattice.is_bool(_nb_rt)):
-            continue
-        result[_nb_name] = 'int64_t'
-        _none_box.add(_nb_name)
-    if _none_box:
-        # Keyed by BODY IDENTITY, not by function name: this pass is handed a
-        # bare `FunctionDef` (so a struct method's row is keyed
-        # `Struct.method` by its caller) while the emission holds
-        # `gen._cur_func_body`, and a lifted closure's row is written at its
-        # lift. The body is the one thing both sides have in common, and the
-        # AST is alive for the whole compile.
-        _nbb = getattr(gen, '_none_box_bodies', None)
-        if _nbb is None:
-            _nbb = {}
-            gen._none_box_bodies = _nbb
-        _nbb[gimple_exprtypes._nid(func.body)] = _none_box
 
     # A name the scan called a confident scalar is only that if NONE of its
     # bindings is a container. `confident_scalars.add` is decided while the

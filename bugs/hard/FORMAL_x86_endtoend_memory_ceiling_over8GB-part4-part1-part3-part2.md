@@ -7,9 +7,8 @@ Part 2 of `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part
 Depends on `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1-part1.md`
 (the fresh, fingerprinted `wide_expr` measurement; an integrator run, already filed
 in `bugs/` and NOT repeated here). Siblings already on disk and NOT repeated here:
-the shared-simp hoist (the parent doc's Option A reduction; landed 2026-12-12 in
-`formal/x86_64_endtoend_test.py` as `SIMP_HOIST` — one `have hsimp<p>` bundle per
-path in `_emit_leaf_rw` — its doc deleted with the fix) and part 1 / part 3 of this
+the simp-set hoist (landed 2026-12-12 as the per-path `x86_simp` macro; the
+parent doc's Option A reduction) and part 1 / part 3 of this
 SPLIT (the fit branch, and the `formal-x86-endtoend` `expect=` reconciliation,
 which only a fit can trigger).
 
@@ -54,9 +53,8 @@ emitter says nothing about the current text, however recent its `ran_at`.
     stale 7987 MB figure (1433 MB / 17.9%) must not be recorded as the gap:
     it measured the pre-split text.
   - Ensure the next reduction is filed exactly once, by this decision tree:
-    1. If the shared-simp hoist (the parent bug's hoist part; landed
-       2026-12-12, its doc deleted with the fix) has not landed yet (check
-       the emitter for `SIMP_HOIST`), it is
+    1. If the hoist (the per-path `x86_simp` macro, checked in the emitter
+       for `_step_simp`) has not landed yet, it is
        the next reduction: name it as the next step in both Status entries
        and file nothing new. Do not duplicate it under `bugs/`.
     2. If that hoist has landed and the fresh peak still does not fit, file
@@ -64,7 +62,7 @@ emitter says nothing about the current text, however recent its `ran_at`.
        `CHAIN_BLOCK` tunable named in the parent doc's round 5, with the stem
        `FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part4`
        (part 4 of the split): in
-       `formal/x86_64_endtoend_test.py:4151`, `CHAIN_BLOCK = {"wide_expr": 16}`,
+       `formal/x86_64_endtoend_test.py:4078`, `CHAIN_BLOCK = {"wide_expr": 16}`,
        try a smaller block (8, then 4; one variable at a time), update
        `PINNED["wide_expr"]` in `test_formal_x86_endtoend_hval_cost_baseline.py`
        in the same commit, keep `all_goals sorry` counts unchanged, and give
@@ -146,10 +144,8 @@ pointed to exactly once. On the fit branch it is closed inapplicable as above.
     above no longer describe the file (the two reds they did not list are
     `test_list_literal_index_record_is_fresh` and
     `test_bigbody_ceiling_matches_policy`).
-  - Next reduction (decision-tree step 1): the hoist in the shared-simp
-    part of the parent bug (since landed 2026-12-12; doc deleted with the
-    fix) had NOT landed as of this entry - its Status then still said
-    "Not started", and
+  - Next reduction (decision-tree step 1): the hoist had NOT landed at that
+    writing - its doc's Status still said "Not started", and
     `formal/x86_64_endtoend_test.py` still carries only
     `CHAIN_BLOCK = {"wide_expr": 16}` (554be63ef) with no hoisted shared-simp
     `have`. So the hoist is the next reduction if the fresh peak misses

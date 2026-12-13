@@ -66,10 +66,8 @@ from mojo.middle.closures import closure_lifted_name
 from mojo.middle.funcs_shared import _scan_from_imports_flat
 from fire_compiler import (
     _BUILTIN_TRAITS, CallExpr, FloatLiteral, FromImportStmt, FunctionDef,
-    IdentExpr, IntLiteral, MemberExpr, Parser, ReturnStmt, StringLiteral,
-    StructDef, SubscriptExpr, TupleExpr, VarDecl, _as_callexpr_node,
-    _as_funcdef_node, _as_ident_node, _as_member_node, _as_structdef_node,
-    py_tokenize,
+    IdentExpr, IntLiteral, MemberExpr, Parser, StringLiteral, StructDef,
+    SubscriptExpr, TupleExpr, VarDecl, py_tokenize,
 )
 
 # Literal expression -> the exact Mojo type the elaborator should bind for it.
@@ -817,8 +815,8 @@ def _d2_ctor_args(work, base, node):
 # `emit_resolve._materialize_generic_struct_mentions` (the `.o` route's
 # annotation hook) must decline the same bases, or the two materialization
 # routes disagree about what a mention means. The second reader was added when
-# the 2-argument `Pointer[T, origin]` bracket started binding (the
-# prelude-`sort` work): `std/memory/pointer.mojo`'s own
+# the 2-argument `Pointer[T, origin]` bracket started binding (part 2 of
+# CODEGEN_prelude_sort_is_not_resolved): `std/memory/pointer.mojo`'s own
 # `Pointer[Bool, MutOrigin]` annotation then materialized a REAL struct
 # (`_mlir_value` a struct field) in an instance TU where every other site reads
 # the erased word, and the instance died on `int64_t _Bool * _t3 = _t4;`
@@ -3538,17 +3536,14 @@ _COMPTIME_ALIAS_HEAD_RE = re.compile(
 # `_ProductN.__next__` (N >= 3): the template's
 # `rebind_var[Self.Element](_flatten(next(self._inner)))` — `_flatten` is a
 # comptime-for variadic the emit side cannot lower (it reached the C as
-# `indirect call via SubscriptExpr` -> 0, and later as a bare weak stub
-# returning 0). The nested `__next__` returns a LIST-BACKED right-nested
-# 2-tuple `[head, tail-list]`; the flattened element N is the head plus
-# the tail's N-1 slots, read through the exact word-subscript idiom the
-# emit side already lowers (`mojo_list_get_int`, measured on the
-# product2 ladder C). The rewrite is AST-shaped (see
-# `_rewrite_product_next_stmts`) so ONE implementation serves both shapes
-# that carry this body: a `_ProductN` INSTANTIATION materialized into a
-# caller TU below, and the `_ProductN` TEMPLATE a defining module emits
-# in its own TU (`std/itertools`), which `run()` deliberately does not
-# materialize (see the local-generic guard in `seed`).
+# `indirect call via SubscriptExpr` -> 0). The nested `__next__` returns a
+# LIST-BACKED right-nested 2-tuple `[head, tail-list]`; the flattened
+# element N is the head plus the tail's N-1 slots, read through the exact
+# word-subscript idiom the emit side already lowers (`mojo_list_get_int`,
+# measured on the product2 ladder C).
+_FLAT_NEXT_RE = re.compile(
+    r'([ \t]*)return\s+rebind_var\[Self\.Element\]'
+    r'\(_flatten\(next\(self\._inner\)\)\)')
 
 # `_Product2.__next__`'s element copy, `unsafe_value().copy()` on the
 # tagged-Optional side-band word: the emit side's `.copy()` gate admits
@@ -3985,186 +3980,6 @@ def _eval_pointer_fields(work, mm, base, concrete):
     return ''.join(out), keys or None
 
 
-def _eval_direct_annotation_mentions(work, mm, base, concrete):
-    """Materialize DIRECT generic mentions in `concrete`'s annotations:
-    a method return/param annotation or field type that spells
-    `Other[args]` outright (`LinkedList.__reversed__` returns
-    `_LinkedListIter[Int, origin_of(self), forward=False,]`) rather than
-    through a `Self.<alias>` the alias helpers above can see. Elaboration
-    substitutes the enclosing struct's parameters into such an annotation
-    but never enqueues the named instantiation, so the mention reached
-    every resolver unresolved and erased to `int64_t` — `__reversed__`'s
-    signature-table `ret_type` was the box, and NO `forward=False`
-    `_LinkedListIter` existed anywhere in the TU (measured: 0 occurrences
-    of `forward_4_False` in the linked client C against 175 of
-    `forward_4_True`, the alias-routed twin).
-
-    Normalization mirrors `_struct_bind_args` (infer-only prefix filled,
-    `Origin[..]` parameters erased to `_ERASED_ORIGIN`) and additionally
-    reads `name=value` entries by parameter name, because the stdlib
-    spells the distinguishing argument that way (`forward=False`); a
-    trailing comma's empty entry is dropped. Only TOP-LEVEL LEAF mentions
-    (no other mention nested inside, and not itself nested inside one) are
-    rewritten in one pass — an enclosing mention's arguments would
-    otherwise be read in their pre-rewrite spelling, and rewriting an
-    INNER component changes the enclosing mention's identity against the
-    spelling the factory seed and the emit-time route compute from the
-    raw text (measured 2026-12-13 on test_map/test_drop/test_take: a
-    `_ListIterOwned[CopyCounter[NoneType]]` inner rewritten leaf-first
-    materialized correctly in-TU while the emit route still mangled the
-    raw spelling, leaving `_init`/`_alloc` helpers for a typedef-less
-    `_ListIterOwned_1_T_31_CopyCounter...` — the nested shape is the
-    `_rewrite_annotations` mangled_raw bridge's, and stays its). Mentions
-    inside a struct HEADER (parameter list and base/`where` constraints,
-    e.g. `Copyable where conforms_to(InnerIteratorType, Copyable)` after
-    substitution) are likewise left raw: `elaborate.
-    check_copy_move_synthesis` matches those constraint atoms textually
-    across structs, and rewriting one side's spelling (measured
-    test_drop/test_take: `_DropIterator`'s
-    `conforms_to(_ListIterOwned[Int], ...)` mangled while the enclosing
-    `_TakeIterator`'s nested spelling stayed raw) spuriously refuses
-    the fieldwise copy. Call-position mentions (`Base[args](...)`) are
-    left to the call-site machinery, which already resolves them. Every
-    refusal leaves the mention exactly as written. Returns (concrete,
-    keys)."""
-    import elaborate
-    mentions = _mentions(concrete)
-    if not mentions:
-        return concrete, None
-    spans = [(s, e) for _b, _a, s, e in mentions]
-    # Struct-header spans (`struct Name[...](bases):`): mentions starting
-    # inside one are constraint text, not annotations (see docstring).
-    _header_spans = []
-    for _hm in re.finditer(r'\bstruct\s+\w+', concrete):
-        _open = concrete.find('(', _hm.end())
-        if _open < 0:
-            continue
-        _depth, _j = 0, _open
-        while _j < len(concrete):
-            if concrete[_j] == '(':
-                _depth += 1
-            elif concrete[_j] == ')':
-                _depth -= 1
-                if _depth == 0:
-                    break
-            _j += 1
-        if _depth == 0:
-            _header_spans.append((_hm.start(), _j + 1))
-
-    def _in_header(s):
-        return any(a <= s < b for a, b in _header_spans)
-
-    def _leaf(idx):
-        s, e = spans[idx]
-        for j in range(len(spans)):
-            if j != idx and s <= spans[j][0] and spans[j][1] <= e:
-                return False
-        return True
-
-    def _contained(idx):
-        s, e = spans[idx]
-        for j in range(len(spans)):
-            if j != idx and spans[j][0] <= s and e <= spans[j][1]:
-                return True
-        return False
-
-    def _bind(mbase, margs):
-        # (mangled, key) for one mention, or None on any refusal.
-        asrc = _module_src(work.gen, mbase, 'struct')
-        atmpl = elaborate.extract_struct_source(asrc, mbase) if asrc else None
-        if not atmpl:
-            return None
-        params = elaborate.type_param_names(atmpl)
-        if not params or any(p.startswith('*') for p in params):
-            return None
-        positional, kwargs = [], {}
-        for a in margs:
-            if not a:
-                continue
-            km = re.match(r'^([A-Za-z_]\w*)\s*=\s*(.+)$', a, re.S)
-            if (km and km.group(1) in params
-                    and not km.group(2).startswith('=')):
-                kwargs[km.group(1)] = km.group(2).strip()
-            else:
-                positional.append(a)
-        bound = _struct_bind_args(atmpl, positional, _ERASED_ORIGIN)
-        if bound is None:
-            return None
-        if kwargs:
-            # Overlay the by-name arguments at their declaration
-            # positions (the same plist reading `_struct_bind_args`
-            # does); a gap before a named parameter means some earlier
-            # parameter has neither a written nor a defaulted value the
-            # positional prefix can supply, so decline.
-            hm = mm.head_match(atmpl)
-            if not hm:
-                return None
-            plist = [p.strip() for p in
-                     gimple_exprtypes._split_top_level_commas(hm.params)
-                     if p.strip()]
-            marker = -1
-            for k, p in enumerate(plist):
-                if p.startswith('//'):
-                    marker = k
-            infer_n = len(plist[:marker]) if marker >= 0 else 0
-            explicit = [re.split(r'[:=]', p, 1)[0].strip()
-                        for p in plist[marker + 1:]
-                        if not elaborate._is_param_marker(p)]
-            for kname, kval in kwargs.items():
-                if kname not in explicit:
-                    return None
-                pos = infer_n + explicit.index(kname)
-                if pos < len(bound):
-                    bound[pos] = kval
-                elif pos == len(bound):
-                    bound.append(kval)
-                else:
-                    return None
-        targs = elaborate.bind_type_args(atmpl, bound, True)
-        if targs is None or not all(
-                isinstance(v, str) and v for v in targs.values()):
-            return None
-        if not all(_is_concrete(v) for v in targs.values()):
-            return None
-        return (mm.mangle(mbase, targs),
-                ('struct', mbase, tuple(targs[p] for p in params)))
-
-    edits, keys = [], []
-    for idx, (mbase, margs, ms, me) in enumerate(mentions):
-        if mbase == base or mbase in _NEVER_MATERIALIZED_STRUCTS:
-            continue
-        if mbase in _IN_TU_LIST_BASES:
-            # List/Array have their own seed machinery and runtime
-            # representation (`MojoList *`); materializing the mention
-            # as a struct here retypes every `List[T]` annotation as a
-            # struct pointer (measured: test_simd/test_list subscript
-            # stores refused on `List_1_T_3_Int`).
-            continue
-        if not _leaf(idx) or _contained(idx) or _in_header(ms):
-            continue
-        if ms > 0 and concrete[ms - 1] == '.':
-            continue
-        if me < len(concrete) and concrete[me] == '(':
-            continue
-        # A sibling of the enclosing struct (the usual shape: an
-        # iterator struct beside its container) may not be registered
-        # yet; register it from the enclosing struct's home text the way
-        # the alias helpers do, then read its module.
-        _register_named(work.gen,
-                        work.gen._imported_generic_structs.get(base),
-                        [mbase])
-        got = _bind(mbase, margs)
-        if got is None:
-            continue
-        edits.append((ms, me, got[0]))
-        keys.append(got[1])
-    if not edits:
-        return concrete, None
-    for ms, me, name in sorted(edits, reverse=True):
-        concrete = concrete[:ms] + name + concrete[me:]
-    return concrete, keys or None
-
-
 def _eval_comptime_type_aliases(work, mm, module_src, base, targs, concrete):
     """Evaluate the `comptime <alias> = <Base>[<concrete args>]` type
     aliases of a spliced generic struct. Returns (concrete, nested_keys):
@@ -4277,145 +4092,22 @@ def _eval_comptime_type_aliases(work, mm, module_src, base, targs, concrete):
     return concrete, [k for n, k in paired if n in used] or None
 
 
-def _is_flatten_next_return(stmt):
-    """True for `return rebind_var[..](_flatten(next(self._inner)))` — the
-    exact `_ProductN.__next__` shape (see the comment above
-    `_ELEM_COPY_RE`, which this AST test serves). The bracket index is
-    not compared: a materialized instantiation may already have had
-    `Self.Element` substituted by the monomorphizer, and the arity
-    guard lives with the caller, not here."""
-    if not isinstance(stmt, ReturnStmt):
-        return False
-    v = stmt.value
-    if not isinstance(v, CallExpr):
-        return False
-    outer = _as_callexpr_node(v)
-    if len(outer.args or []) != 1:
-        return False
-    f = outer.func
-    if not isinstance(f, SubscriptExpr):
-        return False
-    if not isinstance(f.obj, IdentExpr):
-        return False
-    if _as_ident_node(f.obj).name != 'rebind_var':
-        return False
-    inner = outer.args[0]
-    if not isinstance(inner, CallExpr):
-        return False
-    flat = _as_callexpr_node(inner)
-    if len(flat.args or []) != 1:
-        return False
-    if not isinstance(flat.func, IdentExpr):
-        return False
-    if _as_ident_node(flat.func).name != '_flatten':
-        return False
-    nx = flat.args[0]
-    if not isinstance(nx, CallExpr):
-        return False
-    nxt = _as_callexpr_node(nx)
-    if len(nxt.args or []) != 1:
-        return False
-    if not isinstance(nxt.func, IdentExpr):
-        return False
-    if _as_ident_node(nxt.func).name != 'next':
-        return False
-    arg = nxt.args[0]
-    if not isinstance(arg, MemberExpr):
-        return False
-    mem = _as_member_node(arg)
-    if not isinstance(mem.obj, IdentExpr):
-        return False
-    return (_as_ident_node(mem.obj).name == 'self'
-            and mem.member == '_inner')
-
-
-def _rewrite_product_next_method(method, arity):
-    """Splice the flatten replacement into one `__next__` body. Only the
-    measured arities (3, 4) are rewritten; any other shape, or a body
-    without the exact flatten return, is left untouched (the honest stub
-    exactly, as before)."""
-    if arity not in (3, 4):
-        return
-    _m = _as_funcdef_node(method)
-    if _m.name != '__next__':
-        return
-    body = _m.body or []
-    matched = False
-    for _st in body:
-        if _is_flatten_next_return(_st):
-            matched = True
-            break
-    if not matched:
-        return
-    slots = ', '.join(['_r[0]'] + [f'_m[{k}]' for k in range(arity - 1)])
-    src = ('var _r = next(self._inner)\n'
-           'var _m = _r[1]\n'
-           f'return ({slots})\n')
-    new_body = []
-    for stmt in body:
-        if _is_flatten_next_return(stmt):
-            # Parse the replacement fresh per match and re-stamp it with
-            # the original return's line, so `#line` diagnostics keep
-            # pointing at the stdlib line the user wrote.
-            for _r in Parser(py_tokenize(src)).parse_module():
-                _r.line = stmt.line
-                _r.col = stmt.col
-                _walk_ast_invalidate(_r)
-                new_body.append(_r)
-        else:
-            new_body.append(stmt)
-    _m.body = new_body
-    # The body's statement list changed under a node earlier passes may
-    # already have walked (the census in
-    # `test_every_ast_mutation_site_invalidates_the_walk_memo` requires
-    # the invalidation at the write).
-    _walk_ast_invalidate(_m)
-
-
-def _rewrite_product_next_stmts(stmts, arity):
-    """Apply `_rewrite_product_next_method` to every struct in `stmts`.
-
-    Used for a materialized `_ProductN` instantiation (arity = the number
-    of bound type arguments, as the text rewrite this replaces had it).
-    Structs of any other name are still walked — the matcher only fires
-    on the exact `_flatten(next(self._inner))` return inside a
-    `__next__` — but callers pass only the measured arities."""
-    for _s in stmts:
-        if not isinstance(_s, StructDef):
-            continue
-        _sd = _as_structdef_node(_s)
-        for _mn in _sd.methods or []:
-            if isinstance(_mn, FunctionDef):
-                _rewrite_product_next_method(_mn, arity)
-
-
-def rewrite_product_next_templates(stmts):
-    """The same flatten rewrite for `_ProductN` TEMPLATES defined in the
-    TU being compiled (`std/itertools/itertools.mojo`'s own `_Product3` /
-    `_Product4`).
-
-    `run()` below refuses to materialize a struct defined in this file
-    (the local-generic guard in `seed`: the module's own struct/method
-    emission must serve it), so without this pass the template's
-    `__next__` called the bare `_flatten` weak stub and returned its 0 —
-    measured on the stdlib dylib build of `std/itertools`: the module C
-    defined `std_itertools_itertools__Product3___next__` calling
-    `_flatten(...)` (stubbed, "unavailable in compiled mode") and never
-    named `forget_deinit`, the `_flatten` body's only imported call.
-    Arity is the struct's own type-parameter count, and the name must
-    agree with it (`_Product3` <-> 3), so no other struct is touched."""
-    for _s in stmts:
-        if not isinstance(_s, StructDef):
-            continue
-        _sd = _as_structdef_node(_s)
-        _n = len(getattr(_sd, 'type_param_names', None) or [])
-        if _n not in (3, 4):
-            continue
-        if _sd.name != f'_Product{_n}':
-            continue
-        for _mn in _sd.methods or []:
-            if isinstance(_mn, FunctionDef):
-                _rewrite_product_next_method(_mn, _n)
+def _rewrite_product_next(base, targs, concrete):
+    """The `_ProductN.__next__` flatten rewrite — see _FLAT_NEXT_RE. Only
+    the measured arities (3, 4) are rewritten; any other shape keeps the
+    honest stub exactly."""
+    if not base.startswith('_Product') or len(targs) not in (3, 4):
+        return concrete
+    m = _FLAT_NEXT_RE.search(concrete)
+    if m is None:
+        return concrete
+    n = len(targs)
+    ind = m.group(1)
+    slots = ', '.join(['_r[0]'] + [f'_m[{k}]' for k in range(n - 1)])
+    repl = (f'{ind}var _r = next(self._inner)\n'
+            f'{ind}var _m = _r[1]\n'
+            f'{ind}return ({slots})')
+    return concrete[:m.start()] + repl + concrete[m.end():]
 
 
 def _rewrite_product2_elem_copy(base, targs, concrete):
@@ -4727,14 +4419,7 @@ def _materialize(work, key):
         concrete, _fnested = _eval_pointer_fields(work, mm, base, concrete)
         if _fnested:
             _nested = (_nested or []) + _fnested
-        concrete, _dnested = _eval_direct_annotation_mentions(
-            work, mm, base, concrete)
-        if _dnested:
-            _nested = (_nested or []) + _dnested
-        # `_ProductN.__next__`'s flatten return is rewritten on the PARSED
-        # statements below (`_rewrite_product_next_stmts`, the same helper
-        # `rewrite_product_next_templates` applies to a defining module's
-        # own template), not on this text.
+        concrete = _rewrite_product_next(base, targs, concrete)
         concrete = _rewrite_product2_elem_copy(base, targs, concrete)
     if kind == 'struct' and base in _IN_TU_ITER_BODIES:
         concrete = _rewrite_inner_bodies(work, base, concrete)
@@ -4784,12 +4469,6 @@ def _materialize(work, key):
     except Exception as e:
         work.refuse(f'{base}[{", ".join(args)}]: parse: {type(e).__name__}: {e}')
         return None
-    # The `_ProductN.__next__` flatten rewrite, on the parsed statements
-    # (see `_rewrite_product_next_stmts`). Only the measured arities and
-    # the `_Product` bases it was measured on; anything else keeps its
-    # body exactly as parsed.
-    if kind == 'struct' and base.startswith('_Product') and len(targs or {}) in (3, 4):
-        _rewrite_product_next_stmts(parsed, len(targs))
     return {'kind': kind, 'base': base, 'args': tuple(args), 'targs': targs,
             'mangled': mangled, 'parsed': parsed, 'sites': _sites_of(parsed),
             'src_path': src_path, 'src': concrete, 'nested': _nested}

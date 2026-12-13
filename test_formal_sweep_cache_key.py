@@ -63,8 +63,6 @@ sys.path.insert(0, os.path.join(HERE, "tools"))
 import cas  # noqa: E402
 import formal.imports as I  # noqa: E402
 import formal_sweep as S  # noqa: E402
-from exec_budget import run_captured  # noqa: E402
-FAKE_BUILD_TIMEOUT_S = 6  # the fake build's deliberate timeout: the subject is that the bound fires and takes the whole tree down
 
 FLAGS = ("--formal", "--no-prove", "--backend=arm64")
 CRITERIA = "test"
@@ -224,7 +222,7 @@ def test_the_timeout_takes_the_whole_tree(tmpdir):
         caught = None
         try:
             S._run_build(os.path.join(tmpdir, "prog.mojo"),
-                         os.path.join(tmpdir, "out"), FLAGS, timeout=FAKE_BUILD_TIMEOUT_S,
+                         os.path.join(tmpdir, "out"), FLAGS, timeout=6,
                          mem_gb=0)
         except subprocess.TimeoutExpired as e:
             timed_out, caught = True, e
@@ -280,8 +278,8 @@ def _pid_alive(pid):
     # A zombie is not running, but `kill(pid, 0)` still succeeds; its parent
     # (the killed build) is gone, so init reaps it — poll once more briefly.
     try:
-        out = run_captured(["ps", "-o", "stat=", "-p", str(pid)],
-                              text=True).stdout
+        out = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)],
+                             capture_output=True, text=True, timeout=10).stdout
         return bool(out.strip()) and "Z" not in out
     except Exception:  # noqa: BLE001
         return True

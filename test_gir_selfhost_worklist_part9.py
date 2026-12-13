@@ -25,7 +25,6 @@ import sys
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-from exec_budget import SWEEP_TIMEOUT_S  # noqa: E402
 PROBE = os.path.join(HERE, 'tools', 'selfhost_probe.py')
 PROGRAMS = [
     os.path.join(HERE, 'tools', 'pydiff_corpus', 'funcs', '32_recursion_accumulator.py'),
@@ -44,7 +43,7 @@ class SelfhostWorklistPart9(unittest.TestCase):
             os.path.isfile(os.path.join(out_dir, 'mojo_selfhost')),
             f'no mojo_selfhost in SELFHOST_OUT={out_dir!r}')
         r = subprocess.run([sys.executable, PROBE, 'probe', out_dir] + PROGRAMS,
-                           capture_output=True, text=True, timeout=SWEEP_TIMEOUT_S)
+                           capture_output=True, text=True, timeout=900)
         report = r.stdout + r.stderr
         for prog in PROGRAMS:
             name = os.path.splitext(os.path.basename(prog))[0]

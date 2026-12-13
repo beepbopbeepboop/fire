@@ -7,9 +7,8 @@ Part 1 of `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part
 Depends on `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1-part1.md`
 (the fresh, fingerprinted `wide_expr` measurement; an integrator run, already filed
 in `bugs/` and NOT repeated here). Siblings already on disk and NOT repeated here:
-the shared-simp hoist (the gap-branch reduction from the parent doc; landed
-2026-12-12 as `SIMP_HOIST` in `formal/x86_64_endtoend_test.py`, its doc
-deleted with the fix) and part 2 / part 3 of
+the simp-set hoist (landed 2026-12-12 as the per-path `x86_simp` macro; the
+gap-branch reduction from the parent doc) and part 2 / part 3 of
 this SPLIT (the gap branch, and the `formal-x86-endtoend` `expect=` reconciliation).
 
 ## Goal

@@ -147,7 +147,6 @@ sys.path.insert(0, ROOT)
 import formal.build as B          # noqa: E402
 import formal.x86_64_decode as D  # noqa: E402
 import formal.lean as L           # noqa: E402
-from exec_budget import run_captured  # noqa: E402
 
 #: Where Lean's library and the `X86.olean` this test needs live.
 #:
@@ -2577,20 +2576,15 @@ def _path_simp(forms, path, extra=()):
     hypothesis that states it.
     """
     names = set(extra)
-    for form in forms:
-        names.update(n for n in _SIMP_FORMS.get(form, ())
-                     if n not in ("mem_read_bytes", "mem_write_bytes"))
+    names.update(_path_simp_defs(forms))
     return ", ".join(list(path) + sorted(names))
 
 
 def _path_simp_defs(forms):
-    """The definition half of `_path_simp`'s set, sorted, as a tuple.
+    """The definition names `_path_simp` adds for a path's `forms`, sorted.
 
-    The same exclusion (`mem_read_bytes`/`mem_write_bytes`) and the same
-    source table, split out so a step rule can carry its defs BESIDE its case
-    facts instead of only inside the joined text: the shared-simp hoist in
-    `_emit_leaf_rw` bundles the defs of a whole path into one `have`, and it
-    needs them as names, not as a substring of a `simp [...]` argument.
+    Depends only on the forms, so every step between two forks of one path gets
+    the same tuple: the per-path macro in `emit_terminates` is keyed on it.
     """
     names = set()
     for form in forms:
@@ -4043,29 +4037,15 @@ class _Rule(str):
     concatenated and spliced exactly as before); `before`/`after` are the
     state names the step reads and writes, which the split-chain emitter needs
     and which cannot be recovered from the text.
-
-    `simp_hs`/`simp_cases`/`simp_defs`/`k` decompose the step's side-condition
-    `simp [hsK, …cases…, …defs…]` into the one name that changes per step
-    (`simp_hs`), the branch facts in scope at the step (`simp_cases`), the
-    definitions read off the path's forms (`simp_defs`), and the step index
-    `k` (the `hK` the finished rule cites).  They are `None`/empty on the
-    initial step, whose `simp only [i0, X86State.init]` has no `hsK` to
-    hoist around.  `_emit_leaf_rw`'s shared-simp hoist rewrites a rule from
-    these parts; with the hoist off the parts are unused and the text is the
-    joined string exactly as before.
     """
 
-    def __new__(cls, text, before, after, simp_hs=None, simp_cases=(),
-                simp_defs=(), k=None):
+    def __new__(cls, text, before, after):
         self = str.__new__(cls, text)
         self.before, self.after = before, after
-        self.simp_hs, self.simp_cases = simp_hs, tuple(simp_cases)
-        self.simp_defs, self.k = tuple(simp_defs), k
         return self
 
 
-def _emit_leaf_rw(emit, steps, tail, exit_addr, block, hoist=False,
-                  hoist_counter=None):
+def _emit_leaf_rw(emit, steps, tail, exit_addr, block):
     """Emit a path's closing rewrite, optionally cut into `have` blocks.
 
     `steps[j]` is the `_Rule` that takes the run from `steps[j].before` to
@@ -4080,50 +4060,7 @@ def _emit_leaf_rw(emit, steps, tail, exit_addr, block, hoist=False,
     fuel literal is spelled out, so the `have` statement matches the goal the
     previous run left (checked by elaboration in
     test_formal_x86_endtoend_split_chain.py).
-
-    With `hoist` the shared simp set is emitted ONCE per path, before the
-    `hblk` runs (or the single `rw`): every step's side condition repeats the
-    same branch facts and definitions, only its `hsK` state equation changes,
-    so the union of the path's case facts and defs becomes one
-    `have hsimp<p> := And.intro …` and each step is
-    `x86_exec_go_exit_step (by decide) (by simp [hsK, hsimp<p>]) hK`.
-    `simp` splits a conjunction hypothesis it is handed, so the bundled
-    facts fire exactly as the spelled list did (measured by elaboration in
-    the split-chain test); a def is bundled as its `<def>.eq_def`, the
-    equation `simp [<def>]` unfolds through, not the def's name.  The bundle
-    is the UNION over the path's steps: a component an early step does not
-    need is merely unused there, and every component is in scope at the leaf,
-    which is where the bundle is emitted and the steps are cited.  The
-    initial step (`simp only [i0, …]`, no decomposition) is never rewritten.
-    `hoist_counter` is a one-element list numbering the bundles across one
-    `emit_terminates` call, so no two leaves share a name.
     """
-    if hoist:
-        cases, defs, made = [], set(), False
-        for st in steps:
-            if getattr(st, "simp_hs", None) is None:
-                continue
-            made = True
-            for c in st.simp_cases:
-                if c not in cases:
-                    cases.append(c)
-            defs.update(st.simp_defs)
-        components = cases + ["%s.eq_def" % d for d in sorted(defs)]
-        if made and components:
-            if hoist_counter is None:
-                hoist_counter = [0]
-            name = "hsimp%d" % hoist_counter[0]
-            hoist_counter[0] += 1
-            expr = components[-1]
-            for c in reversed(components[:-1]):
-                expr = "And.intro %s (%s)" % (c, expr)
-            emit("have %s := %s" % (name, expr))
-            steps = [_Rule("x86_exec_go_exit_step (by decide) "
-                           "(by simp [%s, %s]) h%d"
-                           % (st.simp_hs, name, st.k), st.before, st.after)
-                     if getattr(st, "simp_hs", None) is not None else st
-                     for st in steps]
-
     if block is None or len(steps) <= block:
         emit("rw [%s]" % ",\n    ".join(steps + tail))
         return
@@ -4151,19 +4088,8 @@ def _emit_leaf_rw(emit, steps, tail, exit_addr, block, hoist=False,
 #: Its peak is unmeasured with the split (the integrator measures it).
 CHAIN_BLOCK = {"wide_expr": 16}
 
-#: Per-stem shared-simp hoist for the closing `rw` (see `_emit_leaf_rw`).
-#: Keyed by stem for the same reason as `CHAIN_BLOCK`, and `wide_expr` is its
-#: target: 892 step mentions over 177 distinct steps repeat a simp list of
-#: defs (~106 KB of text) and branch facts (~23 KB) that only the `hsK` name
-#: distinguishes, at every step of every one of its 11 paths.  Composes with
-#: the `have hblk` split above -- the bundle is emitted first, the hblk runs
-#: cite the shortened steps.  Its peak effect is unmeasured (the integrator's
-#: `measure_proof_peaks.py wide_expr` run, part 3 of the parent bug); what is
-#: checked here is the text shape and that the hoisted form elaborates.
-SIMP_HOIST = frozenset({"wide_expr"})
 
-
-def emit_terminates(path, chain_block=None, simp_hoist=None):
+def emit_terminates(path, chain_block=None):
     """For EVERY input, the model runs this image to the exit pc.
 
     This is the theorem that scales.  `emit` states the value left in `rax`,
@@ -4180,11 +4106,9 @@ def emit_terminates(path, chain_block=None, simp_hoist=None):
     joins the `simp` sets, so a step after a fork resolves its `rip` from the
     branch's own successor equation.
     """
-    stem = os.path.splitext(os.path.basename(path))[0]
     if chain_block is None:
-        chain_block = CHAIN_BLOCK.get(stem)
-    if simp_hoist is None:
-        simp_hoist = stem in SIMP_HOIST
+        chain_block = CHAIN_BLOCK.get(
+            os.path.splitext(os.path.basename(path))[0])
     code, info, insns, shapes = _plan(path)
     base, entry = info["base_addr"], info["func_offset"]
     root = _tree(code, info, shapes)
@@ -4262,6 +4186,9 @@ def emit_terminates(path, chain_block=None, simp_hoist=None):
     # fact (see the walk).  They are top-level, so the theorem sees them.
     for form in _register_only_forms(root):
         out.extend(_mem_fact_lines(form))
+    # Where the per-path simp macros go (see `_step_simp`): they are discovered
+    # by the walk below, and must precede the theorem that cites them.
+    macros_at = len(out)
     out.append("/-- For EVERY input, the model runs this image to one of %d halt\n"
                "    addresses: the exit sentinel, or a `call` that leaves the image.\n"
                "    The path tree is walked once per branch outcome; the holes this\n"
@@ -4307,11 +4234,6 @@ def emit_terminates(path, chain_block=None, simp_hoist=None):
     # makes the difference.
     crossed = [False]
 
-    # Numbering supply for the per-path shared-simp bundles (`hsimp<p>`):
-    # one list shared by every leaf `_emit_leaf_rw` call in this emission, so
-    # bundle names are unique across the file and assigned in walk order.
-    hsimp_counter = [0]
-
     # The walk's peel name supply: `{triple: hpeel<j>}`, filled by `_abs_peel`
     # in first-use order as `emit_value_facts` runs.  The facts themselves are
     # spliced into `out` before the walk's lines once the walk has run (see
@@ -4319,6 +4241,29 @@ def emit_terminates(path, chain_block=None, simp_hoist=None):
     # fork — is in their scope, and the supply holds exactly the triples the
     # emitted `rw`s cite.
     peel_names = {}
+    # The per-path step macros, `{definition tuple: macro name}`, when the split
+    # form is in use (see `_step_simp`); emitted ahead of the theorem below.
+    simp_macros = {}
+
+    def _step_simp(fs_path, hs, cases):
+        """The `simp` proof of one `x86_exec_go_exit_step` side condition.
+
+        Unsplit, it is the literal list `_path_simp` builds: the step's `hs`,
+        the cases, and the path's definitions, repeated at every step.  With a
+        block size (`chain_block`), the definitions are the same for every step
+        between two forks, so they move into one macro per distinct tuple,
+        `macro "x86_simp<n>" hs:simpLemma,+ : tactic => simp [$hs,*, defs]`.
+        Each step then cites `x86_simp<n> hs<k>, hc<j>, ...`: the hypotheses
+        are the caller's locals, so they are macro arguments (a literal local
+        does not reach a macro body under hygiene; a definition name is global,
+        so it stays literal).  Both forms prove the same side condition.
+        """
+        if chain_block is None:
+            return "simp [%s]" % _path_simp(fs_path, (hs,), extra=cases)
+        defs = _path_simp_defs(fs_path)
+        if defs not in simp_macros:
+            simp_macros[defs] = "x86_simp%d" % len(simp_macros)
+        return "%s %s" % (simp_macros[defs], ", ".join([hs] + list(cases)))
 
     def walk(node, state, ind, cases, rules, hs_in=None, hs_path=(),
              fs_path=(), hmem_path=(), mem_path=(), hval_base=None):
@@ -4483,8 +4428,7 @@ def emit_terminates(path, chain_block=None, simp_hoist=None):
                                        else hs_in))
             _emit_leaf_rw(emit, rules,
                           ["x86_exec_go_exit_at (by decide) hhalt%d" % k],
-                          node.addr, chain_block, hoist=simp_hoist,
-                          hoist_counter=hsimp_counter)
+                          node.addr, chain_block)
             emit("simp")
             return
 
@@ -4639,12 +4583,9 @@ def emit_terminates(path, chain_block=None, simp_hoist=None):
             # `match` on a literal: `x86_set_flag4` after the `imul` row was
             # corrected, and `x86_set_reg_narrow` after the `setcc` row was.
             step_rule = _Rule(
-                "x86_exec_go_exit_step (by decide) (by simp [%s]) h%d"
-                % (_path_simp(fs_path, (hs_in or ("hs%d" % k),),
-                              extra=cases), k), state, nxt,
-                simp_hs=(hs_in if hs_in else "hs%d" % k),
-                simp_cases=tuple(cases),
-                simp_defs=_path_simp_defs(fs_path), k=k)
+                "x86_exec_go_exit_step (by decide) (by %s) h%d"
+                % (_step_simp(fs_path, hs_in or ("hs%d" % k), cases), k),
+                state, nxt)
 
         if node.kind == "jcc":
             # The condition is over the state the branch READS -- the one this
@@ -4812,8 +4753,7 @@ def emit_terminates(path, chain_block=None, simp_hoist=None):
             emit("  all_goals sorry")
             _emit_leaf_rw(emit, rules + [step_rule],
                           ["x86_exec_go_exit_at (by decide) hrip"], 0,
-                          chain_block, hoist=simp_hoist,
-                          hoist_counter=hsimp_counter)
+                          chain_block)
             emit("simp")
             return
 
@@ -4852,6 +4792,14 @@ def emit_terminates(path, chain_block=None, simp_hoist=None):
     if peel_names:
         out[peel_at:peel_at] = ["  " + _peel_fact_line(name, triple)
                                for triple, name in peel_names.items()]
+    # Spliced before the theorem, after the peel facts (which sit past
+    # `macros_at`, so their own index is unaffected).
+    if simp_macros:
+        out[macros_at:macros_at] = [
+            'macro "%s" hs:Lean.Parser.Tactic.simpLemma,+ : tactic =>'
+            " `(tactic| simp [$hs,*%s])"
+            % (name, "".join(", " + n for n in defs))
+            for defs, name in simp_macros.items()] + [""]
     return "\n".join(out) + "\n"
 
 
@@ -5457,8 +5405,9 @@ def main(argv):
             print("  [skip] %-14s does not build (%s)" % (name, exc))
             continue
         try:
-            expected = run_captured(["arch", "-x86_64", r["path"]],
-                                       text=True).returncode
+            expected = subprocess.run(["arch", "-x86_64", r["path"]],
+                                      capture_output=True, text=True,
+                                      timeout=60).returncode
         except Exception as exc:                          # noqa: BLE001
             print("  [skip] %-14s does not run (%s)" % (name, exc))
             continue

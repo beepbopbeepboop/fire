@@ -1263,7 +1263,8 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
                     # len()/slice as list ops against a char* self->_val, and
                     # the += emitted raw `char * + MojoList *` pointer
                     # addition — gcc -fgimple "internal compiler error: in
-                    # build2, at tree.cc".
+                    # build2, at tree.cc" (bugs/
+                    # COMPILE_FAIL_Tools_gdb_libpython).
                     if isinstance(node.target, gimple_ctypes.MemberExpr) \
                             and _expr_mentions_param(node.value):
                         _aug_root = node.target.obj
@@ -3233,8 +3234,8 @@ def _seed_addressed_locals(gen, body: list):
             if isinstance(_kp[1], IdentExpr):
                 gen._addressed_locals.add(_as_str(_as_ident_node(_kp[1]).name))
 
-def _generator_value_ctype_for_next(gen, arg) -> str:
-    """The value ctype `next(<arg>)` will produce, or '' when `arg` does
+def _generator_value_ctype_for_next(gen, arg):
+    """The value ctype `next(<arg>)` will produce, or None when `arg` does
     not resolve to a registered generator api.
 
     The four registries, in the order that can actually answer, and what each
@@ -3256,81 +3257,47 @@ def _generator_value_ctype_for_next(gen, arg) -> str:
         cross-module generator alias, and a generator whose identity is known
         only from the enclosing function's `for x in gen(...)`.
 
-    '' means "not a generator this pass knows", and the caller keeps today's
+    None means "not a generator this pass knows", and the caller keeps today's
     answer. That is the important direction: this function only ever adds
     certainty."""
-    # Every registry read is a membership test + indexed read into a TYPED
-    # dict view, and the answer a `str` ('' = none): a `.get()` miss is the
-    # truthy None box in the self-hosted compiler, which `is not None` / `or`
-    # read as a hit (the caller then dereferenced it; compiling any module
-    # with `x = next(...)` died with `KeyError('<x>')`, mojoc88).
-    _gav: dict = _as_dict(getattr(gen, '_generator_var_api', None) or {})
-    _gapi: dict = _as_dict(getattr(gen, '_generator_api', None) or {})
-    _gimp: dict = _as_dict(getattr(gen, '_imported_generator_bindings', None) or {})
+    _gav = getattr(gen, '_generator_var_api', None) or {}
     if isinstance(arg, gimple_ctypes.IdentExpr):
-        _an: str = _as_str(arg.name)
-        _cn: str = _an
-        _cnames: dict = _as_dict(gen._c_names)
-        if _an in _cnames:
-            _cn = _as_str(_cnames[_an])
-        if _cn in _gav:
-            return _gvc_value_ctype(_gav[_cn])
-        _vc: str = _gvc_tbl_value_ctype(_gapi, _an)
-        if not _vc:
-            _vc = _gvc_tbl_value_ctype(_gimp, _an)
-        if _vc:
-            return _vc
-        _fnret: dict = _as_dict(getattr(gen, '_fn_returns_generator', None) or {})
-        if _an in _fnret:
-            _prov: str = _as_str(_fnret[_an])
-            if _prov:
-                _vc = _gvc_tbl_value_ctype(_gapi, _prov)
-                if _vc:
-                    return _vc
-        return ''
+        _an = _as_str(arg.name)
+        _by_val = _gav.get(gen._c_names.get(_an, _an))
+        if _by_val is not None:
+            return _by_val.get('value_ctype')
+        for _tbl in (getattr(gen, '_generator_api', None) or {},
+                     getattr(gen, '_imported_generator_bindings', None) or {}):
+            _e = _tbl.get(_an)
+            if isinstance(_e, dict) and _e.get('value_ctype'):
+                return _e['value_ctype']
+        _prov = (getattr(gen, '_fn_returns_generator', None) or {}).get(_an)
+        if _prov:
+            _pe = (getattr(gen, '_generator_api', None) or {}).get(_prov)
+            if isinstance(_pe, dict) and _pe.get('value_ctype'):
+                return _pe['value_ctype']
+        return None
     if isinstance(arg, gimple_ctypes.CallExpr):
         if isinstance(arg.func, gimple_ctypes.IdentExpr):
-            _fn: str = _as_str(arg.func.name)
-            _vc = _gvc_tbl_value_ctype(_gapi, _fn)
-            if not _vc:
-                _vc = _gvc_tbl_value_ctype(_gimp, _fn)
-            if _vc:
-                return _vc
-            return ''
+            _fn = _as_str(arg.func.name)
+            for _tbl in (getattr(gen, '_generator_api', None) or {},
+                         getattr(gen, '_imported_generator_bindings', None) or {}):
+                _e = _tbl.get(_fn)
+                if isinstance(_e, dict) and _e.get('value_ctype'):
+                    return _e['value_ctype']
+            return None
         if isinstance(arg.func, gimple_ctypes.MemberExpr) and isinstance(arg.func.obj, gimple_ctypes.IdentExpr):
-            _vts: dict = _as_dict(gen.var_types)
-            _onm: str = _as_str(arg.func.obj.name)
-            _ot = _elem_name(_as_str(_vts[_onm]) if _onm in _vts else '')
+            _ot = _elem_name(gen.var_types.get(_as_str(arg.func.obj.name), ''))
             if not gimple_ctypes.TypeLattice.ends_in_star(_ot):
-                return ''
+                return None
             _sn = gimple_exprtypes._struct_name_of(_ot)
             if _sn not in gen.struct_field_types:
-                return ''
-            _mapi: dict = _as_dict(getattr(gen, '_generator_method_api', None) or {})
-            _mkey = (_sn, _as_str(arg.func.member))
-            if _mkey in _mapi:
-                _vc = _gvc_value_ctype(_mapi[_mkey])
-                if _vc:
-                    return _vc
-    return ''
-
-
-def _gvc_value_ctype(entry) -> str:
-    """`entry['value_ctype']` for a generator-api record, '' when the record
-    is not a dict or carries none (see `_generator_value_ctype_for_next`)."""
-    if not isinstance(entry, dict):
-        return ''
-    _e: dict = _as_dict(entry)
-    if 'value_ctype' not in _e:
-        return ''
-    return _as_str(_e['value_ctype'])
-
-
-def _gvc_tbl_value_ctype(tbl: dict, name: str) -> str:
-    """`tbl[name]['value_ctype']`, '' on any miss."""
-    if name not in tbl:
-        return ''
-    return _gvc_value_ctype(tbl[name])
+                return None
+            _me = (getattr(gen, '_generator_method_api', None) or {}).get(
+                (_sn, _as_str(arg.func.member)))
+            if isinstance(_me, dict) and _me.get('value_ctype'):
+                return _me['value_ctype']
+    return None
 
 
 def _closure_info_for_ident(gen, name: str) -> ClosureInfo:
@@ -4128,33 +4095,6 @@ def _each_binding(body: list, include_defs: bool = False) -> list:
     walk(body)
     return out
 
-
-def annotated_local_names(body: list) -> set:
-    """The names declared with a TYPE ANNOTATION in `body`, as a fresh set.
-
-    An annotation is a DELIBERATE single C type, so it outranks every
-    body-derived mixed-kind verdict: the declaration pass reads it as the
-    local's type (`_infer_local_var_types_core`'s VarDecl arm) and the mixed
-    scans must not turn such a name into the box. ONE walker for that
-    question, because the declaration and the scans deciding it separately is
-    how a name could be declared for its annotation and boxed by the body, or
-    the reverse — `_scalar_mixed_prescan` and the None-box declaration rule in
-    `resolve_shared` both ask here.
-
-    # The `VarDecl` half (`var x: T = ...`) is the one the scans have always
-    # read. A body-level annotated assignment arrives as an ANNOTATED
-    # `AssignStmt` (`x: T = v` is desugared, not a VarDecl), and it is
-    # deliberately NOT included: the scans' `annotated` set has never carried
-    # it, and widening it here would change which names `mixed_scalar_locals` /
-    # `mixed_value_locals` box — a separate decision from this walker's
-    # spelling."""
-    out: set = set()
-    for s in _each_binding(body):
-        if isinstance(s, gimple_ctypes.VarDecl):
-            if (getattr(s, 'type_ann', None) is not None
-                    and isinstance(getattr(s, 'name', None), str)):
-                out.add(_as_str(s.name))
-    return out
 
 
 def _prebound_local_ctypes(gen, body: list) -> dict:
@@ -5531,39 +5471,6 @@ def _fn_def_returns_closure(fn) -> bool:
         return False
     return True
 
-def _cri_mro(name, sdef_by: dict, bases_map: dict, seen=None) -> list:
-    """The struct's MRO names over `bases_map` (DFS pre-order, first
-    occurrence wins). Module-level, mirroring module_gen's `_gmp_mro` —
-    the same shape the self-hosted path compiles."""
-    if seen is None:
-        seen = set()
-    if name not in sdef_by:
-        return []
-    if name in seen:
-        return [name]
-    seen.add(name)
-    out = [name]
-    for b in bases_map.get(name, []):
-        for x in _cri_mro(b, sdef_by, bases_map, seen):
-            if x not in out:
-                out.append(x)
-    return out
-
-
-def _cri_find_method(struct_name, method_name, mros: dict, sdef_by: dict):
-    """`(declaring struct name, FunctionDef)` for `struct_name`'s resolved
-    implementation of `method_name`, or `(None, None)` — the first definer
-    in MRO order wins, so a subclass override shadows the base body."""
-    for cn in mros.get(struct_name, [struct_name]):
-        sd = sdef_by.get(cn)
-        if sd is None:
-            continue
-        for m in sd.methods:
-            if m.name == method_name:
-                return cn, m
-    return None, None
-
-
 def _build_closure_returning_methods(stmts: list) -> dict:
     """`{(struct name, method name): FunctionDef}` for struct methods whose
     every call hands back a closure (see `_fn_def_returns_closure`). The
@@ -5573,19 +5480,7 @@ def _build_closure_returning_methods(stmts: list) -> dict:
     therefore never lists it. A name is included only when the struct and
     the method are each defined exactly once in the module, so a call
     `S.m(...)` / `obj.m(...)` (obj's struct known) provably reaches that
-    body; anything else is absent, the conservative default.
-
-    Inherited keys: a SUBCLASS that does not override the method resolves
-    to the same declaring body, so `(Sub, m)` is registered alongside
-    `(Base, m)` whenever Sub's MRO-first definer of `m` is Base's node
-    (the `_gmp_find_method` pattern module_gen uses for generator
-    methods). This is the Lib/contextlib.py layout: `AsyncContextDecorator`
-    defines `__call__` returning the nested async `inner`, and the
-    decorator instance has the SUBCLASS's struct — a declaring-struct-only
-    key made `d(foo)` in a coroutine body miss the closure-returning
-    assignment typing entirely. An override in the subclass (or anywhere
-    above the declaring struct in its MRO) shadows the base body and gets
-    no inherited key."""
+    body; anything else is absent, the conservative default."""
     counts = {}
     for n in gimple_exprtypes._walk_ast(stmts):
         if isinstance(n, (FunctionDef, StructDef)):
@@ -5612,247 +5507,6 @@ def _build_closure_returning_methods(stmts: list) -> dict:
                 continue
             if _fn_def_returns_closure(m):
                 out[(s.name, m.name)] = m
-    if out:
-        _sdef_by = {}
-        _bases_map = {}
-        for s in stmts:
-            if isinstance(s, StructDef) and counts.get(s.name) == 1:
-                _sdef_by[s.name] = s
-                _bases_map[s.name] = list(getattr(s, 'bases', None) or [])
-        if _sdef_by:
-            _mros = {}
-            for _nm in _sdef_by:
-                _mros[_nm] = _cri_mro(_nm, _sdef_by, _bases_map)
-            _decls = []
-            for _k in out:
-                _decls.append((_k[0], _k[1], out[_k]))
-            for _decl_name, _mname, _fn in _decls:
-                for _recv_name in _sdef_by:
-                    if _recv_name == _decl_name:
-                        continue
-                    _owner, _found = _cri_find_method(
-                        _recv_name, _mname, _mros, _sdef_by)
-                    if _found is _fn:
-                        out[(_recv_name, _mname)] = _fn
-    return out
-
-def _build_global_callable_names(stmts: list, methods: dict = None, extra_fns: dict = None) -> set:
-    """`{name}` for MODULE-LEVEL globals every top-level binding of which
-    provably hands back a closure: a callable WORD a compiled coroutine
-    body may call through `mojo_dyn_call` exactly like a callable-valued
-    parameter or word local (contextlib inner part11: `g = make()`,
-    `@asynccontextmanager`-decorated helpers, `@Dec()`-decorated async
-    functions — all called/awaited by bare name from coroutine bodies).
-
-    Proven shapes, per top-level binding (anything else poisons the name):
-      - `name = <lambda>` / `name: T = <lambda>`;
-      - `name = factory(...)` where `factory` is a top-level function
-        defined exactly once whose every return is a closure
-        (`_fn_def_returns_closure` — `make`, `make_cm`,
-        `asynccontextmanager` in a single-module compile);
-      - `name = other` where `other` is itself proven here (fixpoint);
-      - a decorated `def name(...)` whose EVERY decorator is either a
-        struct-instance application `Dec(...)` with `(Dec, '__call__')`
-        in `methods`, or a bare factory function returning a closure
-        (decorators reach this builder desugared to
-        `name = Dec()(name__undecorated)` / `name = deco(name__undecorated)`
-        assignments, whose identical shapes are proven above).
-
-    A plain undecorated `def`, any import binding, a struct of the same
-    name, a `global name` store anywhere in the module, or any unproven
-    binding shape keeps the name out — the conservative default, since a
-    dynamic call through a value that is not a closure word would be a
-    wild call, not the `TypeError` CPython raises."""
-    if methods is None:
-        methods = _build_closure_returning_methods(stmts)
-    fn_by_name = {}
-    fn_dup = set()
-    struct_names = set()
-    for s in stmts:
-        if isinstance(s, FunctionDef):
-            _nm = _as_str(s.name)
-            if _nm in fn_by_name:
-                fn_dup.add(_nm)
-            else:
-                fn_by_name[_nm] = s
-        elif isinstance(s, StructDef):
-            struct_names.add(_as_str(s.name))
-    for _nm in fn_dup:
-        if _nm in fn_by_name:
-            del fn_by_name[_nm]
-    # Imported factory functions (the post-merge caller passes the
-    # imported modules' top-level defs): an own-module binding
-    # `managed = asynccontextmanager(...)` proves through the IMPORTED
-    # factory's own body exactly as through a same-module one. Own names
-    # win; a name defined twice among the imports is dropped.
-    if extra_fns:
-        for _nm in extra_fns:
-            if _nm in fn_by_name:
-                continue
-            _fn2 = extra_fns[_nm]
-            if _fn2 is None:
-                continue
-            fn_by_name[_nm] = _fn2
-
-    def _factory_returns_closure(_fn) -> bool:
-        # `_fn_def_returns_closure`, plus the desugared-decorator shape it
-        # cannot see: a nested def reaches this builder as
-        # `helper__undecorated` while `return helper` reads the decorated
-        # binding assigned `helper = wraps(func)(helper__undecorated)` in
-        # the body (Lib/contextlib.py's `asynccontextmanager` helper).
-        # A decorator-factory application `D(args)(nested)` derives a
-        # closure name by the decorator contract; any other derivation
-        # (`x = len(inner)`) derives nothing.
-        if _fn is None:
-            return False
-        if _fn_def_returns_closure(_fn):
-            return True
-        if getattr(_fn, 'is_generator', False) or getattr(_fn, 'is_async', False):
-            return False
-        if getattr(_fn, 'comptime_params', None):
-            return False
-        if getattr(_fn, 'decorators', None):
-            return False
-        _derived = set()
-        for _n in gimple_exprtypes._walk_ast(_fn.body):
-            if isinstance(_n, gimple_ctypes.FunctionDef) and _n is not _fn:
-                _derived.add(_as_str(_n.name))
-        for _n in gimple_exprtypes._walk_own_body(_fn.body):
-            if (isinstance(_n, AssignStmt) and isinstance(_n.target, IdentExpr)):
-                # The desugared application arrives cast-wrapped
-                # (`helper = (word)wraps(func)(helper__undecorated)`):
-                # unwrap casts before the shape test.
-                _v2 = _n.value
-                for _ in range(4):
-                    if isinstance(_v2, gimple_ctypes.CastExpr):
-                        _v2 = getattr(_v2, 'value', None)
-                    else:
-                        break
-                if isinstance(_v2, CallExpr) and isinstance(_v2.func, CallExpr):
-                    for _a in (_v2.args or []):
-                        if isinstance(_a, IdentExpr) and _as_str(_a.name) in _derived:
-                            _derived.add(_as_str(_n.target.name))
-                            break
-        _rets = []
-        for _n in gimple_exprtypes._walk_own_body(_fn.body):
-            if isinstance(_n, gimple_ctypes.ReturnStmt):
-                _rets.append(_n)
-        if not _rets:
-            return False
-        for _r in _rets:
-            _v = _r.value
-            if isinstance(_v, gimple_ctypes.LambdaExpr):
-                continue
-            if isinstance(_v, IdentExpr) and _as_str(_v.name) in _derived:
-                continue
-            return False
-        return True
-
-    def _deco_proven(_d) -> bool:
-        if isinstance(_d, CallExpr) and isinstance(_d.func, IdentExpr):
-            _sn = _as_str(_d.func.name)
-            return _sn in struct_names and (_sn, '__call__') in methods
-        if isinstance(_d, IdentExpr):
-            _fn = fn_by_name.get(_as_str(_d.name))
-            return _fn is not None and _factory_returns_closure(_fn)
-        return False
-
-    def _value_shape(_v):
-        # 'proven' / 'alias:<name>' / 'bad'
-        # Decorator applications reach this builder cast-wrapped
-        # (`managed = (word)asynccontextmanager(managed__undecorated)`):
-        # unwrap casts before the shape test (bounded).
-        for _ in range(4):
-            if isinstance(_v, gimple_ctypes.CastExpr):
-                _v = getattr(_v, 'value', None)
-            else:
-                break
-        if isinstance(_v, LambdaExpr):
-            return 'proven'
-        if isinstance(_v, CallExpr) and isinstance(_v.func, IdentExpr):
-            _fn = fn_by_name.get(_as_str(_v.func.name))
-            if _fn is not None and _factory_returns_closure(_fn):
-                return 'proven'
-            return 'bad'
-        if (isinstance(_v, CallExpr) and isinstance(_v.func, CallExpr)
-                and isinstance(_v.func.func, IdentExpr)):
-            # A decorator application `Dec()(foo)` reaching this builder
-            # already desugared (`foo__undecorated` + this assignment):
-            # the outer call goes through the fresh instance's `__call__`,
-            # proven when that method is closure-returning.
-            _sn = _as_str(_v.func.func.name)
-            if _sn in struct_names and (_sn, '__call__') in methods:
-                return 'proven'
-            return 'bad'
-        if isinstance(_v, IdentExpr):
-            return 'alias:' + _as_str(_v.name)
-        return 'bad'
-
-    _bindings = {}
-    _alias_of = {}
-    _poisoned = set()
-    for _s in stmts:
-        if isinstance(_s, FunctionDef):
-            _nm = _as_str(_s.name)
-            _decos = getattr(_s, 'decorators', None) or []
-            _ok = bool(_decos)
-            for _d in _decos:
-                if not _deco_proven(_d):
-                    _ok = False
-            _bindings.setdefault(_nm, []).append(_ok)
-            if not _ok:
-                _poisoned.add(_nm)
-        elif isinstance(_s, AssignStmt) and isinstance(_s.target, IdentExpr):
-            _nm = _as_str(_s.target.name)
-            _shape = _value_shape(_s.value)
-            if _shape == 'proven':
-                _bindings.setdefault(_nm, []).append(True)
-            elif _shape.startswith('alias:'):
-                _bindings.setdefault(_nm, []).append(True)
-                _alias_of[_nm] = _shape[6:]
-            else:
-                _bindings.setdefault(_nm, []).append(False)
-                _poisoned.add(_nm)
-        elif isinstance(_s, VarDecl) and _s.value is not None:
-            _nm = _as_str(_s.name)
-            _shape = _value_shape(_s.value)
-            if _shape == 'proven':
-                _bindings.setdefault(_nm, []).append(True)
-            elif _shape.startswith('alias:'):
-                _bindings.setdefault(_nm, []).append(True)
-                _alias_of[_nm] = _shape[6:]
-            else:
-                _bindings.setdefault(_nm, []).append(False)
-                _poisoned.add(_nm)
-        elif isinstance(_s, (ImportStmt, FromImportStmt)):
-            for _bn in bound_name_set([_s]):
-                _poisoned.add(_as_str(_bn))
-    for _n in gimple_exprtypes._walk_ast(stmts):
-        if isinstance(_n, GlobalStmt):
-            for _gn in (getattr(_n, 'names', None) or []):
-                _poisoned.add(_as_str(_gn))
-    out = set()
-    for _nm in _bindings:
-        if _nm in _poisoned or _nm in struct_names:
-            continue
-        if all(_bindings[_nm]):
-            out.add(_nm)
-    # Alias propagation: `h = g` proven only once `g` itself is proven
-    # (and stays unproven when `g` is poisoned or unknown).
-    _changed = True
-    while _changed:
-        _changed = False
-        for _nm in list(out):
-            _tgt = _alias_of.get(_nm)
-            if _tgt is not None and _tgt not in out:
-                out.discard(_nm)
-                _changed = True
-        for _nm in _alias_of:
-            if _nm not in out and _nm not in _poisoned and _nm in _bindings \
-                    and all(_bindings[_nm]) and _alias_of[_nm] in out \
-                    and _nm not in struct_names:
-                out.add(_nm)
-                _changed = True
     return out
 
 def _build_fresh_returning(funcs: dict, structs: dict = None) -> set:

@@ -11,9 +11,8 @@ here:
   `bugs/mid/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part1-part1-part1.md`;
 - the fit branch (the `PROOF_MEMORY_MB` entry), owned by
   `bugs/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3-part1-part1.md`;
-- the hoist (the next reduction when it lands; landed 2026-12-12 as
-  `SIMP_HOIST` in `formal/x86_64_endtoend_test.py` — one `have hsimp<p>`
-  bundle per path in `_emit_leaf_rw` — its doc deleted with the fix):
+- the hoist (the next reduction when it lands; landed 2026-12-12 as the
+  per-path `x86_simp` macro in `formal/x86_64_endtoend_test.py`);
 - the original hard doc whose `## Status` must carry the same record:
   `bugs/hard/FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1-part3.md`.
 
@@ -97,8 +96,7 @@ check is NOT-READY, not done, and no verdict may be quoted from a stale peak.
   `wide_expr` record (peak 7987 MB, `ran_at` 2026-12-10T11:57:13+00:00, wall 5641.98 s,
   returncode 1), in 0.001 s. So the classification is NOT-READY: no branch can be taken
   and nothing from the 7987 MB peak may be recorded.
-- Next reduction as of the same state: the hoist (the parent bug's
-  shared-simp part, since landed 2026-12-12 with its doc deleted) then said
+- Next reduction as of the same state: the hoist doc then said
   "Not started. Gated on part 1's measured peak exceeding 6554 MB", and
   `formal/x86_64_endtoend_test.py`'s `CHAIN_BLOCK = {"wide_expr": 16}` still carries the
   comment that the split's peak is unmeasured. So if the fresh peak misses, decision-tree

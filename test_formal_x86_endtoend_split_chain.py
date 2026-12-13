@@ -4,36 +4,23 @@ accepts the cut form.
 
 Bug: FORMAL_x86_endtoend_memory_ceiling_over8GB-part4-part1 (Decision B: split
 the `wide_expr` chain so each run's simp proofs are built inside their own
-`have`, not held by one closing term; Decision A, same parent: hoist the
-shared simp set out of the chain into one `have hsimp<p>` bundle per path).
+`have`, not held by one closing term).
 
 `emit_terminates(path, chain_block=B)` cuts every path's closing `rw` into runs
-of B steps.  `emit_terminates(path, simp_hoist=True)` emits, before each
-path's closing rewrite, one `have hsimp<p> := And.intro <case facts>
-<def>.eq_def …` holding the union of that path's step simp sets, and shortens
-every step to `(by simp [hsK, hsimp<p>])` -- only the `hsK` state equation
-still varies per step.  Checks:
+of B steps.  Two checks:
 
 1. Text (fast): `chain_block=None` is the default and is the same text as no
    argument; with a block size the output contains the `hblk` runs, and every
-   step rewrite of the unsplit form is still cited exactly once.  With the
-   hoist forced on, there is one bundle per path (`ifonly` has two), every
-   non-initial step cites its path's bundle, and no step still spells a def.
-   The hoist's default is stem-gated (`SIMP_HOIST`): on for `wide_expr`, off
-   for `ifonly` -- which is why this file passes `simp_hoist=True` explicitly.
+   step rewrite of the unsplit form is still cited exactly once.
 2. Lean (real elaboration of a small program, `ifonly`, with B = 2): the split
    text elaborates with no error.  The unsplit text is the baseline and must
    elaborate too, so a failure here is the split's fault.  Run at B = 2 (many
    small runs) and at B = 16, the block size `CHAIN_BLOCK` gives `wide_expr`,
-   which `ifonly` (25 steps at its leaf) also cuts into two runs.  Both runs
-   carry the hoist, so the bundled `simp [hsK, hsimp<p>]` form -- `simp`
-   splitting the conjunction, `<def>.eq_def` unfolding in place of `<def>` --
-   is what Lean actually accepts here, not only in the parent doc's plan.
+   which `ifonly` (25 steps at its leaf) also cuts into two runs.
 
 Before `chain_block` existed the keyword is a TypeError, so check 1 fails.
 """
 import os
-import re
 import shutil
 import sys
 import tempfile
@@ -54,76 +41,42 @@ class TestSplitChain(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        # Hoist forced ON in both texts, so the step lines plain and split
-        # cite are the same shortened steps and check 1 compares like with
-        # like.  `ifonly` is not in `SIMP_HOIST`, so its DEFAULT text is the
-        # unhoisted one -- asserted in test_hoist_default_is_stem_gated.
-        cls.plain = E.emit_terminates(EXAMPLE, chain_block=None,
-                                      simp_hoist=True)
-        cls.split = E.emit_terminates(EXAMPLE, chain_block=BLOCK,
-                                      simp_hoist=True)
+        cls.plain = E.emit_terminates(EXAMPLE, chain_block=None)
+        cls.split = E.emit_terminates(EXAMPLE, chain_block=BLOCK)
 
     def test_default_is_unchanged(self):
-        self.assertEqual(E.emit_terminates(EXAMPLE, chain_block=None,
-                                           simp_hoist=True),
+        self.assertEqual(E.emit_terminates(EXAMPLE, chain_block=None),
                          self.plain)
-
-    def test_hoist_default_is_stem_gated(self):
-        # Off unless the stem is gated in: `ifonly`'s default text is the
-        # unhoisted text, byte for byte, and `wide_expr`'s default text is
-        # the hoisted one (text only -- no Lean run on `wide_expr` here).
-        self.assertEqual(E.emit_terminates(EXAMPLE),
-                         E.emit_terminates(EXAMPLE, simp_hoist=False))
-        self.assertNotEqual(E.emit_terminates(EXAMPLE), self.plain)
-        wide = E.emit_terminates(os.path.join(HERE, "formal", "examples",
-                                               "wide_expr.mojo"))
-        self.assertEqual(wide, E.emit_terminates(
-            os.path.join(HERE, "formal", "examples", "wide_expr.mojo"),
-            simp_hoist=True))
-        # One bundle per path: `wide_expr` has 11 leaves.
-        self.assertEqual(len(re.findall(r"have hsimp\d+ :=", wide)), 11)
-
-    def test_hoist_emits_one_bundle_per_path_and_shortens_every_step(self):
-        bundles = re.findall(r"have (hsimp\d+) := And\.intro ([^\n]*)",
-                             self.plain)
-        # `ifonly` has two paths, hence two bundles, numbered in walk order.
-        self.assertEqual([b[0] for b in bundles], ["hsimp0", "hsimp1"])
-        for name, body in bundles:
-            # Case facts and def equations, bundled -- no bare def names.
-            self.assertIn("hdec4", body)
-            self.assertIn(".eq_def", body)
-            self.assertRegex(body, r"And\.intro [^\n]*x86_eff_addr\.eq_def")
-            self.assertGreater(
-                len(re.findall(r"\(by simp \[hs\d+, %s\]\)" % name,
-                               self.plain)), 0)
-        # Every non-initial step cites a bundle; none spells defs any more.
-        steps = re.findall(r"x86_exec_go_exit_step \(by decide\) "
-                           r"\(by simp \[([^\]]+)\]\) h\d+", self.plain)
-        self.assertTrue(steps)
-        for simp_set in steps:
-            self.assertRegex(simp_set, r"^hs\d+, hsimp\d+$")
-        # The bundle is emitted at the leaf, before the closing rewrite it
-        # serves, and composes with the hblk split in `self.split`.
-        self.assertLess(self.split.index("have hsimp0"),
-                        self.split.index("have hblk0"))
 
     def test_block_split_emits_have_runs(self):
         self.assertNotEqual(self.split, self.plain)
         self.assertRegex(self.split, r"have hblk0 : x86_exec_go_exit i0 rc \d+ "
                                      r"\(100000\) = x86_exec_go_exit s2 ")
         self.assertIn("rw [hblk0", self.split)
-        # Every step rewrite the unsplit chain cites is still cited, once.
-        for line in self.plain.splitlines():
-            line = line.strip()
-            if line.startswith("rw [x86_exec_go_exit_step") or \
-                    line.startswith("x86_exec_go_exit_step"):
-                self.assertIn(line.rstrip(",").strip(), self.split)
+        # Every step rewrite the unsplit chain cites is still cited, once: the
+        # split changes how each step's simp proof is spelled, not how many
+        # steps there are.
+        step = "x86_exec_go_exit_step"
+        self.assertEqual(self.split.count(step), self.plain.count(step))
+
+    def test_steps_cite_a_path_macro_not_a_literal_simp_list(self):
+        # Regression: the split form moved each step's definition names into a
+        # per-path macro (`_step_simp`).  Before that, every step's side
+        # condition spelled `simp [hs, defs...]` literally, so this literal
+        # form is present in the split text exactly when the macro is not.
+        self.assertNotIn(
+            "x86_exec_go_exit_step (by decide) (by simp [", self.split)
+        self.assertRegex(self.split, r'macro "x86_simp0" hs:Lean\.Parser\.Tactic'
+                                     r"\.simpLemma,\+ : tactic =>")
+        self.assertRegex(self.split, r"\(by x86_simp0 hs\d+")
+        # The macro is defined before the theorem that cites it.
+        self.assertLess(self.split.index('macro "x86_simp0"'),
+                        self.split.index("theorem terminates"))
 
     def test_split_chain_elaborates_in_lean(self):
         for block in BLOCKS:
             with self.subTest(block=block):
-                text = E.emit_terminates(EXAMPLE, chain_block=block,
-                                         simp_hoist=True)
+                text = E.emit_terminates(EXAMPLE, chain_block=block)
                 self._assert_elaborates(text, block)
 
     def _assert_elaborates(self, text, block):

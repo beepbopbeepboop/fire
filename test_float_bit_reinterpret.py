@@ -25,7 +25,6 @@ sys.path.insert(0, _HERE)
 
 from gimple_codegen import compile_to_gimple  # noqa: E402
 from monomorphize import find_gcc  # noqa: E402
-from exec_budget import COMPILE_TIMEOUT_S, run_captured  # noqa: E402
 
 _RUNTIME = os.path.join(_HERE, 'runtime')
 
@@ -112,9 +111,9 @@ def test_float_bit_reinterpretation_runs_and_matches_ieee754():
         cc = subprocess.run(
             [gcc, '-fgimple', '-x', 'c', f'-I{_RUNTIME}', '-o', exe, c_file,
              os.path.join(_RUNTIME, 'fire_runtime.c'), '-lm'],
-            capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
+            capture_output=True, text=True, timeout=600)
         assert cc.returncode == 0, cc.stderr[-2000:]
-        run = run_captured([exe],  text=True)
+        run = subprocess.run([exe], capture_output=True, text=True, timeout=60)
     assert run.returncode == 0, run.stderr
     got = run.stdout.split()
     want = _expected()
