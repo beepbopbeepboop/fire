@@ -5454,43 +5454,9 @@ def _gen_for_struct_iter(gen, var: str, struct_type: str,
     if (iter_fn in gen.func_return_types
             and (base, '__iter__') not in gen._ambiguous_struct_methods):
         iter_type = gen.func_return_types[iter_fn]
+        iter_var  = gen._new_temp(iter_type)
+        gen._rt_into(iter_var, f"{iter_fn}", [obj_val])
         iter_base = gimple_exprtypes._struct_name_of(iter_type)
-        # A SELF-iterator (`__iter__` returns the same struct, e.g.
-        # `_LinkedListIter.__iter__` -> `Self.IteratorType` = Self, body
-        # `return self.copy()`): driving the receiver directly yields
-        # the same remaining elements the copy would, and avoids routing
-        # through this codegen's `copy()`, which deep-copies pointer
-        # fields with no NULL guard — measured crash in
-        # `_LinkedListIter[...forward=False]___iter__` on
-        # `for x in reversed(ll)`: the copy walks `curr._prev` past the
-        # head node's NULL and dereferences it. Gated on the struct
-        # being drivable itself (`__next__`/`__has_next__` compiled);
-        # the known divergence from the copy spelling is that a second
-        # loop over the same iterator variable continues exhausted
-        # instead of restarting from the copy (Python iterator
-        # semantics; fixing `copy()`'s pointer-field handling is the
-        # general cure and is out of scope here).
-        _drive_self = False
-        if iter_base == base or iter_base not in gen.struct_field_types:
-            # The second disjunct is the unresolved-return spelling:
-            # `_LinkedListIter.__iter__`'s annotation
-            # (`-> Self.IteratorType[origin_of(self)]`) never resolves
-            # through the parametrized-alias helpers (its RHS is bare
-            # `Self`), so its registered return type is the `int64_t`
-            # box — `iter_base` names no struct at all. A `__iter__`
-            # that positively resolves to a DIFFERENT registered
-            # struct keeps the call below untouched.
-            _self_next = gen._struct_method_csym(base, '__next__', '')
-            _self_hasn = gen._struct_method_csym(base, '__has_next__', '')
-            _drive_self = (_self_next in gen.func_return_types
-                           or _self_hasn in gen.func_return_types)
-        if _drive_self:
-            iter_type = struct_type
-            iter_var = obj_val
-            iter_base = base
-        else:
-            iter_var  = gen._new_temp(iter_type)
-            gen._rt_into(iter_var, f"{iter_fn}", [obj_val])
     else:
         iter_type = struct_type
         iter_var  = obj_val
