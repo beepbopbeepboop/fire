@@ -22,6 +22,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import fire_compiler as N
+from exec_budget import run_captured  # noqa: E402
+RUN_INTERP_CPU_S = 20  # `fire.py run` interpreter child: ~100x its measured ~0.2 s CPU (exec_budget precedent)
 
 
 def _parse(src):
@@ -115,9 +117,9 @@ class TestLazyImportInterpreter(unittest.TestCase):
             path = os.path.join(td, "t.mojo")
             with open(path, "w") as f:
                 f.write(source)
-            return subprocess.run(
+            return run_captured(
                 [sys.executable, os.path.join(HERE, "fire.py"), "run", path],
-                capture_output=True, text=True, timeout=60,
+                 text=True, cpu_s=RUN_INTERP_CPU_S,
             )
 
     def test_lazy_import_defers_module_execution(self):
@@ -189,9 +191,9 @@ class TestLazyImportInterpreter(unittest.TestCase):
             path = os.path.join(td, "t.mojo")
             with open(path, "w") as f:
                 f.write(src)
-            r = subprocess.run(
+            r = run_captured(
                 [sys.executable, os.path.join(HERE, "fire.py"), "run", path],
-                capture_output=True, text=True, timeout=60,
+                 text=True, cpu_s=RUN_INTERP_CPU_S,
             )
         self.assertEqual(r.returncode, 0, r.stderr + "\n" + r.stdout)
         self.assertEqual(r.stdout, "before\n7\n")

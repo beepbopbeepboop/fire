@@ -107,16 +107,78 @@ its recorded ~2.3–3.6× band, unchanged by construction). On a TU that
 does reach a proven arm (cross-module generator handle), the read is
 no longer the blocker — gcc's verdict there is now "statement
 clobbers memory: `mojo_add_words`" for the dispatch arms' word-add
-body calls, and call-free emitter loops are still refused
-("unsupported control flow in loop" on `f64_sqrt_sum`'s while+sqrt
-loops, which contain no call at all). So experiment A's attribution
-needs a correction: the goto-BB loop *shape* is a second, independent
-refusal that the plain-C experiments (native `for` loops) cannot see.
-Closing GCC-LIMIT-1 now needs (a) loop-shape work (or body-call
-removal via fw provenance in dispatch arms) and (b) range-vs-list
-discrimination at the direct site so plain list-variable loops can
-take the raw read; the checked-subscript spellings (`index_sum`,
-`popcount64`) additionally need a body-mutation proof.
+body calls.
+
+**Second-gap addendum (2026-12-13, G9 remainder (a) — correction to
+the paragraph above).** The `f64_sqrt_sum` while loops are *not*
+call-free: `run_batch`'s inner loop reads `inp[i]` through
+`mojo_list_get_int_fast`, whose checked slow-path call is the
+clobber gcc names (`fire_runtime.h:1222`
+`mojo_list_get_int_checked`), and `setup`'s loop calls the append
+fast path. Controlled dissection (gcc-mp-15, `-O3 -march=native
+-fno-math-errno`, one factor at a time from the emitted shape, each
+in its own TU; plus Fire `--dump` TUs):
+
+| # | Variant | Verdict |
+|---|---|---|
+| E1 | Plain C `for` / canonical `while` / emitted goto+`_Bool` shape / direct-`if` shape / separate post block / rotated latch test / after-block-first order / uint64 index+cast — int body, `data[i]` | **all vectorized** (16-byte) |
+| E2 | Same spellings, double accumulator (`s += (double)i*1.5`, `s += sqrt(d[i])`) | all refused: `may need non-SLP handling` (FP-reduction reassociation); all vectorize under `-ffast-math`; `-fno-signed-zeros` alone does **not** flip |
+| E3 | Fire while TU, call-free int body (`s += i*3`, hoisted len) | inner loop **vectorized** at base flags — emitted while shape exonerated |
+| E4 | Fire while TU, subscript body (`inp[i]`) | refused by the checked-read clobber (above), not shape |
+| E5 | Fire `for i in range(n)` TU, Int64 bounds, int body | refused: `latch block not empty` + `mojo_range_big_more`/`big_next` clobbers + `mojo_mul_word`/`mojo_add_words` body calls |
+| E6 | Fire `for i in range(n)` TU, same bounds, double body | same shape refusals; body itself call-free |
+
+So the goto-BB/`_Bool`/post-block while shape (and `_loop_head`/
+`_loop_tail`) is **exonerated** — experiment A's attribution was
+wrong; its hand-written GIMPLE shape must have carried a call. Two
+real second gaps remain, both measured above: (i) FP reductions
+need reassociation permission (E2) — Fire deliberately does not
+pass `-ffast-math` (it changes FP results; `fire.py` help), so
+double-accumulator loops cannot soundly vectorize today whatever
+their shape; (ii) the `for`-over-`range` dispatch shape (E5/E6):
+the runtime-decided bignum arms give the loop two backedges and
+in-loop calls on every iteration, and the loop variable's body
+arithmetic goes through word helpers. Gap (ii) is fixed below;
+gap (i) is a flags/semantics boundary, recorded here rather than
+worked around.
+
+**Range-loop landing (this round).** `_gen_for_range` takes a
+proven-plain gate in the same discipline as the proven-real read:
+when start/stop/step each lower to a native integer type AND are
+`_fw_evidenced_operand`-proven (fitting constant, fw-annotated/
+census parameter or local, fw temp; dyn/tagged/may-be-box facts
+refuse), the runtime `mojo_range_is_big` answer is `False` by the
+fixed-width contract those values were proven under, so the loop
+emits plain-only (one test block, one increment block, one
+backedge, no calls; descending and dynamic-step-sign plain arms
+kept). The loop variable is additionally fw-marked for the body —
+at body entry it holds the native counter store just emitted, body
+stores re-decide the mark through the central `_write_dest`
+discard, and the mark is dropped at loop close (a demotion on the
+final iteration, or the pre-loop value on a zero-trip loop, must
+not inherit it) — gated off for boxed-mutable/globals/non-int64
+slots, dyn/tagged names, and bodies that rebind the name through
+paths the central discard cannot see (nested for/comprehension
+targets, with/del/match bindings, nested defs/lambdas). Unproven
+bounds keep the runtime dispatch byte-identically. Measured:
+`for i in range(n)` with an Int64 bound and `s += i*3` body now
+reports `loop vectorized using 16 byte vectors` at base flags
+(was: latch refusal + three clobber classes, 0 loops); the double
+body's only remaining refusal is E2's reassociation (`may need
+non-SLP handling`; vectorizes under `-ffast-math`). No rustbench
+seed case uses a range loop (grep: no `range(` in the corpus), so
+no seed re-measure; the pins are dump-shape + value in
+`test_regress_int64_native_arith.py` (`for_range_plain_*`,
+`for_range_unproven_keeps_big_dispatch`).
+
+Closing GCC-LIMIT-1 now needs (a) body-call removal in dispatch
+arms (fw provenance for list loop variables — unlike the range
+counter, an element word may be a box, so that mark needs its own
+proof) and (b) range-vs-list discrimination at the direct site so
+plain list-variable loops can take the raw read; the
+checked-subscript spellings (`index_sum`, `popcount64`)
+additionally need a body-mutation proof; double reductions stay
+blocked on the reassociation boundary above.
 
 **Residual:** index_sum Δcyc_est 1.37–2.24/op and popcount64
 2.00–2.15/op remain until loop versioning lands. `vec_push`'s consume

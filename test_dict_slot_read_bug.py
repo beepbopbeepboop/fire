@@ -12,10 +12,11 @@ from pathlib import Path
 # Add the current directory to the path so we can import our test helpers
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_gimple_runner import compile_mojo_to_gimple_exe
+from exec_budget import BudgetExceeded, run_captured  # noqa: E402
 
 def run(src: str) -> str:
     exe = compile_mojo_to_gimple_exe(src)
-    r = subprocess.run([exe], capture_output=True, text=True, timeout=30)
+    r = run_captured([exe],  text=True)
     if r.returncode != 0:
         print(f"Command failed with exit code {r.returncode}")
         print(f"stderr: {r.stderr}")
@@ -48,7 +49,7 @@ main()
         else:
             print("No refusal detected - test may be passing or bug not present")
             return 0
-    except subprocess.TimeoutExpired:
+    except (subprocess.TimeoutExpired, BudgetExceeded):
         print("Test timed out")
         return 1
 

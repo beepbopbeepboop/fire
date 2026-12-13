@@ -12,6 +12,8 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+from exec_budget import run_captured  # noqa: E402
+RUN_INTERP_CPU_S = 20  # `fire.py run` interpreter child: ~100x its measured ~0.2 s CPU (exec_budget precedent)
 
 
 def _run_fire(src):
@@ -19,9 +21,9 @@ def _run_fire(src):
         f.write(src)
         path = f.name
     try:
-        return subprocess.run(
+        return run_captured(
             [sys.executable, os.path.join(HERE, "fire.py"), "run", path],
-            capture_output=True, text=True, timeout=60,
+             text=True, cpu_s=RUN_INTERP_CPU_S,
         )
     finally:
         try:

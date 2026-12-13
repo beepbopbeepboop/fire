@@ -33,6 +33,7 @@ import subprocess
 import sys
 
 REPO = os.path.dirname(os.path.abspath(__file__))
+from exec_budget import SWEEP_TIMEOUT_S  # noqa: E402
 MOJOC = os.path.join(REPO, "mojoc")
 
 GB = 1024 ** 3
@@ -54,7 +55,7 @@ def _peak_of(argv):
     )
     env = dict(os.environ, MOJO_HOME=REPO)
     r = subprocess.run([sys.executable, "-c", probe] + argv, cwd=REPO, env=env,
-                       capture_output=True, timeout=1800)
+                       capture_output=True, timeout=SWEEP_TIMEOUT_S)
     maxrss, rc = r.stderr.decode().split()[-2:]
     maxrss = int(maxrss)
     if sys.platform != "darwin":

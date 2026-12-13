@@ -64,6 +64,32 @@ def test_int_true_division_is_float():
     assert rc == 0, out
     assert out == '3.5 2.0 1.75 4.0', repr(out)
 
+def test_folded_constant_true_division_is_float():
+    # The compile-time folder is the second front end for the same rule, and
+    # it answered `/` as FLOOR division until 2026-12-13: `10 / 4 * 2` folded
+    # to the integer 4 (10 // 4 == 2, then * 2), the int-literal fold path
+    # emitted `4LL`, and the compiled program printed `4` where CPython
+    # prints `5.0` (tools/pydiff_corpus/flow/23_mixed_int_float.py, the red
+    # `pydiff-ratchet` gate). The in-process half runs in milliseconds; the
+    # compiled half is the user-visible one.
+    import fire_compiler as N
+    from mojo.middle import comptime
+    expr = N.BinaryOp('*', N.BinaryOp('/', N.IntLiteral(10), N.IntLiteral(4)),
+                      N.IntLiteral(2))
+    assert comptime.eval_const(expr, {}) == 5.0, comptime.eval_const(expr, {})
+    # `/` is not an int operator, so the INT folder must decline it rather
+    # than answer the floor quotient; a non-None answer here is what let the
+    # `*`-fold consume `10 / 4` as an int operand.
+    assert comptime.eval_const_int(expr, {}) is None, \
+        comptime.eval_const_int(expr, {})
+    src = ('def main():\n'
+           '    print(10 / 4 * 2)\n'
+           '    x = 9 / 2 * 2\n'
+           '    print(x)\n')
+    out, rc = run_jit(src)
+    assert rc == 0, out
+    assert out == '5.0\n9.0', repr(out)
+
 def test_integer_modulo_floors_toward_divisor_sign():
     # Python's int `%` takes the divisor's sign (floor), where C's truncates.
     # The plain `%` lowering must correct a nonzero remainder whose sign
@@ -235,6 +261,7 @@ if __name__ == '__main__':
     test_zero_divisor_raises_in_plain_function()
     test_nonzero_integer_division_unchanged()
     test_int_true_division_is_float()
+    test_folded_constant_true_division_is_float()
     test_bool_true_division_is_float()
     test_int_true_division_is_float_in_generator_body()
     test_unsigned_division_matches_real_mojo()

@@ -13,12 +13,13 @@ import subprocess
 import sys
 from pathlib import Path
 from time import time
+COMMAND_TIMEOUT_S = 30  # per-command bound for this script's own phase scripts: a hung phase is reported, not waited on forever
 
 def run_command(cmd, description):
     """Run a command and return success/failure."""
     print(f"Running: {description}...", end=" ", flush=True)
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=COMMAND_TIMEOUT_S)
         if result.returncode == 0:
             print("✓")
             return True

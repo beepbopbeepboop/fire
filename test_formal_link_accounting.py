@@ -1624,7 +1624,7 @@ def test_raise_flushes_stdout():
 def test_every_run_is_cpu_bounded():
     """No child RUN in this file may be bounded by a wall clock.
 
-    Regression pin for `bugs/hard/GATE_run_wall_budget_still_load_reachable.md`
+    Regression pin for `GATE_run_wall_budget_still_load_reachable (deleted)`
     (GATE run-budget part16): a wall budget reads a loaded machine as a
     compiler defect, so `test_raise_flushes_stdout` runs its image through
     `exec_budget.run_captured`. Every remaining `timeout=` is

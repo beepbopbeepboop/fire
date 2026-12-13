@@ -6230,6 +6230,14 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
             if func.member == 'throw':
                 return gen._lower_generator_throw(node, av, api)
             return gen._lower_generator_close(node, av, api)
+        if func.member == 'throw' and gimple_ctypes.TypeLattice.is_word(at):
+            # A generator handle traveling as an untyped word (a struct
+            # field from a dyn construction — the shim __exit__'s
+            # `self.gen.throw(value)`): stage + resume through the
+            # runtime's gensig peek instead of falling through to a
+            # generic method stub that silently dropped the throw
+            # (contextlib inner part16).
+            return gen._lower_dyn_generator_throw(node, av)
 
     # `UnsafePointer[T].alloc(n)` / `OwnedPointer[T].alloc(n)` etc. — the
     # static heap-allocation constructor, whose receiver is the type
@@ -11661,12 +11669,13 @@ def _lsmc_pad_defaults(gen, _is_cls_receiver: bool, _method_dflt_map: dict, _slo
     return None
 
 
-def _virt_dispatch_plan(gen, struct_name, method, overload_id):
+def _virt_dispatch_plan(gen, struct_name, method, overload_id) -> list[str]:
     """Virtual dispatch for a method call on a receiver whose DECLARED
-    struct type is a base class. Returns {'helper': cname, 'ret': ctype}
+    struct type is a base class. Returns [cname, ctype] (a two-element `list[str]`: the helper's C name and
+    its return ctype)
     for the tag-switch helper `_mojo_virt_<base_csym>` (defined in
     module_gen._emit_reflection_dispatch, prototyped right after
-    _emit_struct_method_prototypes), or None when dispatch is inapplicable
+    _emit_struct_method_prototypes), or an EMPTY list when dispatch is inapplicable
     or impossible, in which case the caller keeps the static binding.
 
     Why: CPython resolves `obj.method(...)` on the runtime object's class.
@@ -11697,23 +11706,23 @@ def _virt_dispatch_plan(gen, struct_name, method, overload_id):
     method = _gmm_as_str(method)
     overload_id = _gmm_as_str(overload_id)
     if not struct_name:
-        return None
+        return []
     if struct_name not in (gen.struct_field_types or {}):
-        return None
+        return []
     base_csym = _gmm_as_str(_ggf._struct_method_csym(
         gen, struct_name, method, overload_id))
     if base_csym not in (gen.func_return_types or {}):
-        return None
+        return []
     base_ret = _gmm_as_str(gen.func_return_types[base_csym])
     base_p = (gen.func_param_types or {}).get(base_csym)
     if base_p is None:
         base_p = (gen.func_param_types or {}).get(
             struct_name + '_' + method + overload_id)
     if not base_p:
-        return None
+        return []
     self_ctype = _gmm_as_str(base_p[0])
     if not gimple_ctypes.TypeLattice.ends_in_star(self_ctype):
-        return None
+        return []
     # Transitive subclasses from `gen._struct_bases` (bare name -> base
     # names, module_gen): invert to child -> [parents], then DFS the
     # child edges from the receiver's declared type.
@@ -11798,7 +11807,7 @@ def _virt_dispatch_plan(gen, struct_name, method, overload_id):
         cases.append((_c, _callee, _gmm_as_str(_p[0]),
                       _vk if _api is not None else None, _cpts))
     if not cases:
-        return None
+        return []
     helpers = getattr(gen, '_virt_dispatch_helpers', None)
     if helpers is None:
         helpers = {}
@@ -11820,7 +11829,7 @@ def _virt_dispatch_plan(gen, struct_name, method, overload_id):
             'cases': cases,
             'default_callee': base_csym,
         }
-    return {'helper': helper, 'ret': base_ret}
+    return [helper, base_ret]
 
 
 def _free_fresh_args_of_static_method_call(gen, struct_name, method: str, node, arg_pairs) -> None:
@@ -12173,13 +12182,22 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
     # (`Cls.method(...)` — the receiver is the class marker, not an
     # instance) and `cls.method(...)` classmethod receivers keep the
     # static binding: there is no object tag to switch on.
-    _vdp = None
+    # Typed `str` slots, not a dict-or-None: an untyped `None` is the word 0
+    # in the self-hosted compiler and `is not None` on it is TRUE, which sent
+    # every virtual call through `_vdp['helper']` (TypeError: object is not
+    # subscriptable) once the plan's return type was inferred as a word.
+    _vdp_helper: str = ''
+    _vdp_ret: str = ''
     if (virtual and not is_class_ref
             and not (isinstance(func.obj, gimple_ctypes.IdentExpr)
                      and _gmm_as_str(func.obj.name) == 'cls')):
-        _vdp = _virt_dispatch_plan(gen, struct_name, method, _method_overload_suffix)
-    if _vdp is not None:
-        mangled = _vdp['helper']
+        _vdp_plan: list[str] = _virt_dispatch_plan(gen, struct_name, method, _method_overload_suffix)
+        if len(_vdp_plan) == 2:
+            _vdp_helper = _vdp_plan[0]
+            _vdp_ret = _vdp_plan[1]
+    _vdp_on: bool = _vdp_helper != ''
+    if _vdp_on:
+        mangled = _vdp_helper
     # Prefer the candidate's own precomputed return type (Pass 2b-bis) over
     # func_return_types[suffixed_key], which is only populated once THAT
     # overload's own body is emitted (Phase 2a, declaration order) — a call
@@ -12240,8 +12258,8 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
     # (the plan refused to build one on any ret-type disagreement), so the
     # heuristic lookups above — which key on the helper name and would miss
     # — must not stand: force the planned type.
-    if _vdp is not None:
-        ret_type = _vdp['ret']
+    if _vdp_on:
+        ret_type = _vdp_ret
     # Bind keyword args to the resolved overload's parameter positions,
     # and (when the overload has a `*args` pack, e.g. DeviceGraphBuilder.
     # add_function's *Ts-typed variadic overloads) box the pack-matched
@@ -12533,7 +12551,7 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
     # qualifies: a virtual-dispatch helper may run an override with a different
     # body, a `Cls.m(...)` / `cls.m(...)` call has no receiver argument to
     # offset from, and a generator method's frame outlives the call.
-    _free_static_args = (_vdp is None and not is_class_ref and not _is_cls_receiver)
+    _free_static_args = (not _vdp_on and not is_class_ref and not _is_cls_receiver)
     if gimple_ctypes.TypeLattice.is_void(ret_type):
         _void_res = gen._void_call(mangled, all_arg_pairs)
         if _free_static_args and (getattr(gen, '_method_returns_generator', None) or {}).get((struct_name, method)) is None:

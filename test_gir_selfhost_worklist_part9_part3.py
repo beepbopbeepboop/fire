@@ -34,6 +34,7 @@ import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+from exec_budget import COMPILE_TIMEOUT_S  # noqa: E402
 CORPUS = os.path.join(HERE, 'tools', 'pydiff_corpus')
 ENV_VAR = 'GMH_PARAM_CHAIN'
 
@@ -54,7 +55,7 @@ def run_chain(program_rel, pair):
         env[ENV_VAR] = pair
         proc = subprocess.run(
             [sys.executable, os.path.join(HERE, 'fire.py'), '--dump-full', src],
-            cwd=work, env=env, capture_output=True, text=True, timeout=600)
+            cwd=work, env=env, capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
         prefix = 'PARAM-CHAIN ' + pair.replace(':', '.') + ' '
         lines = [ln for ln in proc.stderr.splitlines() if ln.startswith(prefix)]
         return proc.returncode, proc.stdout + proc.stderr, lines

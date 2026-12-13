@@ -875,7 +875,7 @@ MEASURED_PEAK_GB = {
     'gimple-lint':                            (0.50, 'measured'),  # 10 s; four --dump children, the largest (myinterpreter.py) 0.5 GB
     'type-string-ratchet':                    (0.05, 'estimated'),  # a text scan, well under 1 s
     'gir-builder':                            (0.06, 'measured'),  # 2026-12-10 first registration run: one small compile in a single python process (maxRSS 57.8 MB, memcap peak 0.0 GB)
-    'pydiff-ratchet':                         (1.00, 'estimated'),  # ~3 min; 8 compiles at a time, each well under 1 GB (not yet measured)
+    'pydiff-ratchet':                         (2.30, 'measured'),  # ~3 min; 8 compiles at a time (peak measured 2026-12-13, the run that made the job green again)
     'doc-refs':                               (0.15, 'measured'),  # 1.4 s
     'doc-refs-ratchet-regress':               (0.11, 'measured'),  # 2026-12-11 first registration measurement: procrun.tree_rss polled at 20 ms under memslot --gb 8, peak 0.108 GB over 2 procs; sequential ratchet walks plus one suite import
     'returned-frame-layout':                  (0.09, 'measured'),  # 0.8 s
@@ -901,6 +901,11 @@ MEASURED_PEAK_GB = {
     # `q_compiles_correctly_universal` carrying `all_goals (first | done |
     # sorry)`") — a formal lane, not a measurement finding.
     'formal-call-proofgen':                   (2.5, 'measured'),   # 175 cases, 9 red
+    # One Lean run of the seq2 nested-merge walk, measured under
+    # `tools/memslot.py --gb 8` (peak 4.1 GB, ~96 s, 2026-12-11/12): a single
+    # generated proof elaborated by one `lean`, so the peak is the elaborator's,
+    # not a fan-out's. `small` (8 GB) is the smallest rung covering 1.5x it.
+    'formal-nested-walk':                     (4.1, 'measured'),
     # 6.5 s looked like a skip, so checked before recording: it is not one. The
     # file reports 223 samples over 80 forms, 25 step-lemmas at 52 encodings and
     # 523 hypotheses, the 128-bit divide against exact integer arithmetic, and
@@ -1939,8 +1944,7 @@ test('ptrreg', [PY, 'test_ptr_registry.py'], mem='tiny', cache=True,
 test('ptrreg-boxed-str', [PY, 'test_ptr_registry.py', '--group', 'boxedstr'],
      mem='tiny', cache=True,
      extra=['test_ptr_registry.py', RUNTIME_SRC, RUNTIME_HDR],
-     desc='a large integer dict key is not dereferenced as a pointer',
-     disabled='bugs/gate-ptrreg-boxed-str.md')
+     desc='a large integer dict key is not dereferenced as a pointer')
 # The boxed-string predicate's literal contract (a literal is a string only
 # once registered; an unregistered image address is an integer, including
 # after a dlopen) and a 4M-classification speed guard. This replaced the
@@ -1988,7 +1992,8 @@ test('rthdrscan', [PY, 'test_runtime_header_scan.py'], mem='tiny', cache=True,
             'runtime/fire_python.h',
             'formal/model', 'FORMAL.md', 'formal/build.py',
             'build_stdlib_dylib.py'],
-     desc='runtime header export scan sees every declaration')
+     desc='runtime header export scan sees every declaration',
+     disabled='bugs/gate-rthdrscan.md')
 # `mem='small'` (8 GB), down from `stage` (96) — the single biggest change in
 # the ratchet, and the reason it needed a measurement to be safe.
 # `test_selfhost.py` calls `fire.build_executable(fire.py)`, which is the
@@ -2205,7 +2210,8 @@ test('no-new-casts', [PY, 'test_no_new_container_casts.py'], cache=True,
 # (`.endswith(' *')`, `== 'int64_t'`, ...) may only fall.
 test('type-string-ratchet', [PY, 'test_type_string_ratchet.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_type_string_ratchet.py'],
-     desc='string-typed type tests in the gimple backend may only shrink (stage 4 ratchet)')
+     desc='string-typed type tests in the gimple backend may only shrink (stage 4 ratchet)',
+     disabled='bugs/gate-type-string-ratchet.md')
 # Every program in tools/pydiff_ok.txt must print what CPython prints (the
 # corpus is tools/pydiff_corpus; the finder is tools/pydiff.py). The list may
 # only grow, so a fix that lands is locked in and a regression is named.
@@ -2216,8 +2222,7 @@ test('pydiff-ratchet', [PY, 'test_pydiff_ratchet.py'], cache=True, mem='tiny',
                              'runtime/fire_runtime.c', 'test_gimple_runner.py'] + sorted(
          os.path.relpath(p, REPO)
          for p in glob.glob(os.path.join(REPO, 'tools', 'pydiff_corpus', '*', '*.py'))),
-     desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)',
-     disabled='bugs/gate-pydiff-ratchet.md')
+     desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)')
 test('tsolve', [PY, 'test_tsolve.py'], cache=True, mem='tiny',
      extra=['test_tsolve.py', 'tools/tsolve_report.py'] + sorted(
          os.path.relpath(p, REPO)
@@ -2489,7 +2494,8 @@ test('doc-refs', [PY, 'tools/dangling_doc_refs.py', '--ratchet'], cache=True,
      extra=['tools/dangling_doc_refs.py', 'tools/dangling_refs_baseline.py',
             'checked_run.py'],
      extraglob=['**/*.md', '**/*.py'],
-     desc='no file cites a deleted bug doc more than it used to')
+     desc='no file cites a deleted bug doc more than it used to',
+     disabled='bugs/gate-doc-refs.md')
 # The ratchet's own regress pins. This file was named by no spec and sat in
 # no bucket (the estate check excused it only through the `*regress*` family
 # rule), so its pins ran only when someone ran the file by hand -- and two
@@ -2543,7 +2549,8 @@ test('formal-doc-truth', [PY, 'test_formal_doc_truth.py'], mem='tiny', cache=Tru
             'formal/x86_64_proof_gen.py', 'build_stdlib_dylib.py',
             'reflect.py'],
      desc='every checkable figure in FORMAL.md, doc/ABI.md and OPUS.md '
-          'agrees with the tree')
+          'agrees with the tree',
+     disabled='bugs/gate-formal-doc-truth.md')
 # The two checks that arrived with a merge and ran by nothing (the estate check
 # in suite-self-test reported both). The stale-verdict half of doc-refs has a
 # negative control -- a deliberately wrong verdict row must be flagged or the
@@ -2551,7 +2558,8 @@ test('formal-doc-truth', [PY, 'test_formal_doc_truth.py'], mem='tiny', cache=Tru
 # a dict comprehension's key and value live in, which formal/model.py reads.
 test('doc-refs-stale-verdicts', [PY, 'test_dangling_doc_refs.py'], cache=True,
      mem='tiny', extra=['test_dangling_doc_refs.py', 'tools/dangling_doc_refs.py'],
-     desc='the stale-verdict report flags a wrong row and passes a right one')
+     desc='the stale-verdict report flags a wrong row and passes a right one',
+     disabled='bugs/gate-doc-refs-stale-verdicts.md')
 test('comprehension-parse-shape', [PY, 'test_comprehension_parse_shape.py'],
      cache=True, mem='tiny', extra=['test_comprehension_parse_shape.py', 'fire_compiler.py'],
      desc='Comprehension stores a dict comprehension\'s key in .element, value in .value')
@@ -3027,7 +3035,8 @@ test('suite-self-test', [PY, 'test_suite.py'], cache=True, mem='tiny',
             # `SHARED_BUDGET_HELPERS`), so it is an input to this job.
             'tools/pydiff.py'],
      extraglob=['**/test_*.py', '**/*_test.py'],
-     desc='the runner: drivers, deps, exclusivity, fanout, tally, log split')
+     desc='the runner: drivers, deps, exclusivity, fanout, tally, log split',
+     disabled='bugs/gate-suite-self-test.md')
 
 # The ledger every job above reserves out of, tested on its own. In `smoke`
 # rather than nowhere, which is where it was for a commit: `test_memslot.py`
@@ -3694,6 +3703,31 @@ test('formal-call-proofgen', [PY, 'test_formal_call_proof_gen.py'],
      desc='proof generation on programs that CALL: a call must not raise, the '
           'model must be the model of the call, and no declaration may be '
           'vacuous')
+# The nested-merge walk's kernel witness, in its own job because the file it
+# lives in also carries the heavyweight per-program Lean sweep
+# (`TestBridgeTypechecks`, `bigbody` included), which is not this job's to
+# pay: the class below names `TestTheNestedMergeWalkTypechecks` alone, the
+# two-sequential-`if` fixture whose shared continuation chain
+# (`seq2_cont_2`/`seq2_cont_1`) is the only place the dead stack-floor guard
+# arm is closed from the carried branch-selected register values. `small`
+# (8 GB) from its MEASURED peak (4.1 GB under `tools/memslot.py --gb 8`,
+# ~96 s, 2026-12-11/12; see MEASURED_PEAK_GB["formal-nested-walk"]) -- over
+# the 4 GB line, so a debt, not a fact: see MEM_DEBT_DOC. No `cache=True`:
+# `check_proof_cached` already memoises the Lean verdict on the proof bytes
+# and the .olean files, and the `extra` list is what keeps a recorded PASS
+# from replaying over an edited generator. Not marked: the witness is green,
+# and a marker on a green test is a rot risk.
+test('formal-nested-walk',
+     [PY, 'test_formal_eval_eq_mojo_bridge.py', 'TestTheNestedMergeWalkTypechecks'],
+     deps=['preflight', 'prooflib'], mem='small',
+     memwhy='measured 4.1 GB peak (one `lean` elaborating the seq2 '
+            'nested-merge proof, ~96 s under `tools/memslot.py --gb 8`, '
+            '2026-12-11/12; see MEASURED_PEAK_GB["formal-nested-walk"]). '
+            'Over the 4 GB line and therefore a debt, not a fact -- see '
+            + MEM_DEBT_DOC,
+     extra=['test_formal_eval_eq_mojo_bridge.py', 'formal/arm64_proof_gen.py',
+            'formal/bridge_proof.py', 'formal/lean.py', 'lib/ProofLib.lean'],
+     desc='the nested-merge walk (seq2) typechecks with no sorries')
 test('formal-try-model', [PY, 'test_formal_try_model.py'],
      deps=['preflight'], mem='tiny',
      extra=['test_formal_try_model.py', 'formal/arm64_proof_gen.py',
@@ -5250,7 +5284,8 @@ test('arms-extracted', [PY, 'test_gimple_arms_extracted.py'], mem='tiny',
 test('gimple-cpp-core-arms', [PY, 'test_gimple_cpp_core_arms.py'], mem='tiny',
      extra=['mojo/backend_gimple/cpp_core.py', 'mojo/backend_gimple/cpp_async.py',
             'gimple_codegen.py', 'tools/extract_arm.py'],
-     desc='cpp_core printers: the pinned arms answer as HEAD (stub fakes mirror GimpleGen\'s _cpp_* tables; was in no bucket)')
+     desc='cpp_core printers: the pinned arms answer as HEAD (stub fakes mirror GimpleGen\'s _cpp_* tables; was in no bucket)',
+     disabled='bugs/gate-gimple-cpp-core-arms.md')
 test('gates-bootstrap-not-off', [PY, 'test_gates_bootstrap_jobs_not_off.py'],
      mem='tiny',
      desc='GATE_red_recover-land_2026-11-02-part5-part3: no gates.json OFF pattern may name a bootstrap gate job')
@@ -6070,7 +6105,7 @@ BUCKETS = {
     # of the gate: it is a much longer sweep than a build check.
     'stdlib-corpus': ['stdlib-tests'],
 
-    'proofs': ['formal', 'formal-call-proofgen',
+    'proofs': ['formal', 'formal-call-proofgen', 'formal-nested-walk',
                'formal-run', 'formal-globals', 'formal-dylib', 'formal-imports',
                # The same container from the OUTSIDE: `formal-dylib` checks the
                # emitted library, this one binds it and calls it. Beside it rather

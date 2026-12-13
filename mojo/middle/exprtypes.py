@@ -1381,6 +1381,17 @@ def _infer_simple_expr_ctype(e, known: dict | None=None, self_fields: dict | Non
         # char * and refused the generator (Lib/gettext.py's
         # `_tokenize` shape, `yield mo.lastgroup`). A genuinely unknown
         # module attribute still falls to the final `return None`.
+    # An exception-attribute read on a handler-bound exc var (`char *`
+    # message word in `known`): the None word, mirroring cpp_core's
+    # emission arm — a message carries no cause/context (contextlib
+    # inner part14: Lib/contextlib.py's `exc.__cause__ is value`).
+    if isinstance(e, MemberExpr) and e.member in ('__cause__', '__context__', '__traceback__'):
+        _eroot = e
+        while isinstance(_eroot, MemberExpr):
+            _eroot = _eroot.obj
+        if (isinstance(_eroot, IdentExpr) and known is not None
+                and TypeLattice.is_cstr(known.get(_eroot.name))):
+            return 'int64_t'
     if isinstance(e, IdentExpr):
         if e.name in ('None', 'True', 'False'):
             return 'int64_t'

@@ -1733,6 +1733,57 @@ def main():
     print(s)
 ''',
      '10\n', ['mojo_list_get_int_fast_lenient'], ['->data']),
+    # G9 loop shape (docs/gcc-limitations.md GCC-LIMIT-1 remainder): a
+    # range-for whose bounds are proven native fixed-width words (an
+    # Int64 parameter and literals, `_fw_evidenced_operand`) skips the
+    # runtime bignum dispatch entirely -- no `mojo_range_is_big`/
+    # `mojo_range_big_more` calls (the two-backedge shape gcc's
+    # vectorizer refuses) -- and the loop variable, holding the native
+    # counter at body entry, is fw-evidenced during the body, so its
+    # arithmetic is native instead of `mojo_mul_word`/`mojo_add_words`.
+    ("for_range_plain_no_big_dispatch", '''\
+def run_batch(n: Int64) -> Int64:
+    var s: Int64 = 0
+    for i in range(n):
+        s = s + i * 3
+    return s
+
+def main():
+    print(run_batch(5))
+''',
+     '30\n', [], ['mojo_range_is_big', 'mojo_range_big_more',
+                 'mojo_range_big_next', 'mojo_mul_word', 'mojo_add_words']),
+    # The loop-variable fw mark must not survive a demoting store into
+    # the NEXT iteration's read: the counter store at the top of every
+    # iteration rebinds `i` to the native counter, so the accumulated
+    # sum is 0+1+2 even though each iteration ends by demoting `i` to
+    # a bignum. A stale mark (or a missing rebind) answers garbage here.
+    ("for_range_plain_demote_resets", '''\
+def run_batch(n: Int64) -> Int64:
+    var s: Int64 = 0
+    for i in range(n):
+        s = s + i
+        i = 340282366920938463463374607431768211456
+    return s
+
+def main():
+    print(run_batch(3))
+''',
+     '3\n', [], ['mojo_range_is_big', 'mojo_range_big_more']),
+    # An UNPROVEN bound (an unannotated parameter: a word that may be
+    # a bignum box) keeps the runtime dispatch exactly -- skipping it
+    # would walk box pointers as int64 counters.
+    ("for_range_unproven_keeps_big_dispatch", '''\
+def run_batch(n):
+    var s = 0
+    for i in range(n):
+        s = s + i
+    return s
+
+def main():
+    print(run_batch(5))
+''',
+     '10\n', ['mojo_range_is_big', 'mojo_range_big_more'], []),
 ]
 
 

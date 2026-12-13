@@ -107,6 +107,33 @@ def _gen_for_range(gen, node: gimple_ctypes.ForStmt):
     start_t, start_v = gen.lower_expr(start_expr)
     stop_t, stop_v  = gen.lower_expr(stop_expr)
     step_t, step_v  = gen.lower_expr(step_expr)
+    # PROVEN-PLAIN gate (G9 loop shape, docs/gcc-limitations.md
+    # GCC-LIMIT-1 remainder): the bignum dispatch below is decided at
+    # RUNTIME by `mojo_range_is_big`, so every range loop carries two
+    # backedges and in-loop calls (`mojo_range_big_more`/
+    # `mojo_range_big_next`) whichever arm runs -- gcc's vectorizer
+    # refuses that clone ("latch block not empty"; only its loop-
+    # unswitching rescue of the plain clone ever vectorizes, and only
+    # when the body is otherwise call-free). When every bound is
+    # PROVEN to be a native fixed-width word at compile time -- a
+    # fitting constant, an fw-annotated/census parameter or local, an
+    # fw temp (`_fw_evidenced_operand`'s sources, negative dyn/tagged/
+    # may-be-box evidence included) lowered as a native integer type
+    # -- that runtime answer is `False` by the fixed-width contract
+    # the bound itself was proven under (an fw value is a native
+    # int64 word by construction, never an 'I' box), so the loop is
+    # emitted plain-only: one test block, one increment block, one
+    # backedge, no calls. Every unproven bound keeps the existing
+    # runtime dispatch exactly. Bounds are lowered above unconditionally
+    # and in the same order, so side-effecting bound expressions
+    # evaluate identically either way.
+    from mojo.backend_gimple import emit_exprs as _fw_gex
+    _plain_only = True
+    for _bn, _bt, _bv in ((start_expr, start_t, start_v), (stop_expr, stop_t, stop_v), (step_expr, step_t, step_v)):
+        if _as_str(_bt) not in ('int64_t', 'int', 'uint64_t', 'uint32_t', 'int32_t'):
+            _plain_only = False
+        elif not _fw_gex._fw_evidenced_operand(gen, _bn, _as_str(_bt), _as_str(_bv)):
+            _plain_only = False
     # A DEDICATED internal counter, never the user-visible loop variable
     # `var` itself, drives this loop's own condition/increment — real
     # Mojo/Python's own idiom `for _ in range(...): for _ in range(...):
@@ -145,8 +172,11 @@ def _gen_for_range(gen, node: gimple_ctypes.ForStmt):
     # address, and the plain int64 compare/add below would walk pointers. In
     # that mode each condition and step goes through the exact word helpers
     # instead. A plain loop takes the int64 blocks, unchanged.
-    _big_w = gen._rt_call('int', 'mojo_range_is_big', [ctr, stop_v, step_v])
-    big_t = gen._binop('_Bool', _big_w, '!=', '0')
+    if _plain_only:
+        big_t = ''
+    else:
+        _big_w = gen._rt_call('int', 'mojo_range_is_big', [ctr, stop_v, step_v])
+        big_t = gen._binop('_Bool', _big_w, '!=', '0')
 
     bb_cond       = gen._new_bb()
     bb_cond_plain = gen._new_bb()
@@ -160,29 +190,50 @@ def _gen_for_range(gen, node: gimple_ctypes.ForStmt):
     cond_t = gen._new_temp('_Bool')
     gen._goto(bb_cond)
 
-    gen._emit_label(bb_cond)
-    gen._cond_goto(big_t, bb_cond_big, bb_cond_plain)
-
-    gen._emit_label(bb_cond_plain)
-    if dynamic_step:
-        t_lt   = gen._new_temp('_Bool')
-        t_gt   = gen._new_temp('_Bool')
-        t_spos = gen._new_temp('_Bool')
-        plain_t = gen._new_temp('_Bool')
-        gen._binop_into(t_lt, f"{ctr}", '<', f"{stop_v}")
-        gen._binop_into(t_gt, f"{ctr}", '>', f"{stop_v}")
-        t_zero = gen._new_val('int64_t', "(int64_t)0")
-        gen._binop_into(t_spos, f"{step_v}", '>', t_zero)
-        build.assign(gen, f'{plain_t}', f'{t_spos} ? {t_lt} : {t_gt}')
+    if _plain_only:
+        # The bb_cond_plain computation below, emitted directly in the
+        # cond block (no big dispatch, no second backedge): the single
+        # plain shape measured to vectorize in plain C and in the
+        # emitted `_loop_head`/`_loop_tail` shape alike.
+        gen._emit_label(bb_cond)
+        if dynamic_step:
+            t_lt   = gen._new_temp('_Bool')
+            t_gt   = gen._new_temp('_Bool')
+            t_spos = gen._new_temp('_Bool')
+            plain_t = gen._new_temp('_Bool')
+            gen._binop_into(t_lt, f"{ctr}", '<', f"{stop_v}")
+            gen._binop_into(t_gt, f"{ctr}", '>', f"{stop_v}")
+            t_zero = gen._new_val('int64_t', "(int64_t)0")
+            gen._binop_into(t_spos, f"{step_v}", '>', t_zero)
+            build.assign(gen, f'{plain_t}', f'{t_spos} ? {t_lt} : {t_gt}')
+        else:
+            plain_t = gen._binop('_Bool', ctr, cond_op, f"{stop_v}")
+        gen._copy(cond_t, plain_t)
+        gen._goto(bb_test)
     else:
-        plain_t = gen._binop('_Bool', ctr, cond_op, f"{stop_v}")
-    gen._copy(cond_t, plain_t)
-    gen._goto(bb_test)
+        gen._emit_label(bb_cond)
+        gen._cond_goto(big_t, bb_cond_big, bb_cond_plain)
 
-    gen._emit_label(bb_cond_big)
-    _more_w = gen._rt_call('int', 'mojo_range_big_more', [ctr, stop_v, step_v])
-    gen._copy(cond_t, gen._binop('_Bool', _more_w, '!=', '0'))
-    gen._goto(bb_test)
+        gen._emit_label(bb_cond_plain)
+        if dynamic_step:
+            t_lt   = gen._new_temp('_Bool')
+            t_gt   = gen._new_temp('_Bool')
+            t_spos = gen._new_temp('_Bool')
+            plain_t = gen._new_temp('_Bool')
+            gen._binop_into(t_lt, f"{ctr}", '<', f"{stop_v}")
+            gen._binop_into(t_gt, f"{ctr}", '>', f"{stop_v}")
+            t_zero = gen._new_val('int64_t', "(int64_t)0")
+            gen._binop_into(t_spos, f"{step_v}", '>', t_zero)
+            build.assign(gen, f'{plain_t}', f'{t_spos} ? {t_lt} : {t_gt}')
+        else:
+            plain_t = gen._binop('_Bool', ctr, cond_op, f"{stop_v}")
+        gen._copy(cond_t, plain_t)
+        gen._goto(bb_test)
+
+        gen._emit_label(bb_cond_big)
+        _more_w = gen._rt_call('int', 'mojo_range_big_more', [ctr, stop_v, step_v])
+        gen._copy(cond_t, gen._binop('_Bool', _more_w, '!=', '0'))
+        gen._goto(bb_test)
 
     gen._emit_label(bb_test)
     gen._cond_goto(cond_t, bb_body, bb_after)
@@ -213,24 +264,85 @@ def _gen_for_range(gen, node: gimple_ctypes.ForStmt):
         pass
     else:
         gen._safe_coerce_emit('int64_t', _loop_var_ctype, ctr, gen._write_dest(var))
+    # Loop-variable fw evidence (plain mode only, same gate as above):
+    # at body entry `var` holds the counter the store above just wrote
+    # -- a native int64_t word by construction in a proven-plain loop
+    # -- so reads of it before any body store are fixed-width reads,
+    # and the body's own stores re-decide the mark through the central
+    # `_write_dest` discard (a bignum store demotes it, an fw-evidenced
+    # store re-asserts it) exactly as for any other local. The mark is
+    # dropped when the loop closes: after the loop the variable may
+    # hold a demotion from the final iteration, or its pre-loop value
+    # on a zero-trip loop, so no dynamic evidence survives the loop
+    # (the whole-function census, where it qualifies the name, is
+    # unaffected and remains the authority there). Gated OFF when the
+    # declared slot is not a plain int64_t (boxed-mutable capture,
+    # pointer-reuse discard above, module global), when the name
+    # already carries dyn/tagged/may-be-box facts, or when the body
+    # rebinds the name through a path the central discard cannot see
+    # (a nested for/comprehension target binding the element directly,
+    # a with/del/match binding, a nested def/lambda): those keep
+    # today's word-dispatch body.
+    _fw_var = False
+    if (_plain_only and isinstance(var, str)
+            and _as_str(_loop_var_ctype) == 'int64_t'
+            and var not in gen._boxed_mut_locals
+            and var not in gen._global_var_types):
+        _vcn = gen._cname(var)
+        if not (gen._word_is_dyn(_vcn) or gen._word_is_tagged(_vcn)
+                or gen._word_may_be_box(_vcn)):
+            _fw_var = True
+            for _wn in gimple_exprtypes._walk_ast(node.body):
+                if isinstance(_wn, gimple_ctypes.ForStmt):
+                    if var in for_target_names(_wn.target):
+                        _fw_var = False
+                elif isinstance(_wn, gimple_ctypes.Comprehension):
+                    for _gr in (_wn.generators or []):
+                        if var in for_target_names(_gr.target):
+                            _fw_var = False
+                elif isinstance(_wn, gimple_ctypes.TryStmt):
+                    for _h in (_wn.handlers or []):
+                        if _as_str(getattr(_h, 'name', '')) == var:
+                            _fw_var = False
+                elif isinstance(_wn, gimple_ctypes.WithStmt):
+                    _fw_var = False
+                elif isinstance(_wn, gimple_ctypes.DelStmt):
+                    _fw_var = False
+                elif isinstance(_wn, gimple_ctypes.MatchStmt):
+                    _fw_var = False
+                elif isinstance(_wn, gimple_ctypes.LambdaExpr):
+                    _fw_var = False
+                elif isinstance(_wn, gimple_ctypes.FunctionDef):
+                    _fw_var = False
+                if not _fw_var:
+                    break
+    if _fw_var:
+        gen._fw_locals.add(_as_str(var))
     gen.loop_stack.append((bb_post, bb_after))
     gen._gen_loop_body(node.body)
     gen.loop_stack.pop()
     gen._loop_depth -= 1
+    if _fw_var:
+        gen._fw_locals.discard(_as_str(var))
     gen._goto(bb_post)
 
     gen._emit_label(bb_post)
-    gen._cond_goto(big_t, bb_post_big, bb_post_plain)
+    if _plain_only:
+        step_t = gen._binop('int64_t', ctr, '+', f"{step_v}")
+        gen._copy(ctr, step_t)
+        gen._goto(bb_cond)
+    else:
+        gen._cond_goto(big_t, bb_post_big, bb_post_plain)
 
-    gen._emit_label(bb_post_plain)
-    step_t = gen._binop('int64_t', ctr, '+', f"{step_v}")
-    gen._copy(ctr, step_t)
-    gen._goto(bb_cond)
+        gen._emit_label(bb_post_plain)
+        step_t = gen._binop('int64_t', ctr, '+', f"{step_v}")
+        gen._copy(ctr, step_t)
+        gen._goto(bb_cond)
 
-    gen._emit_label(bb_post_big)
-    _next_w = gen._rt_call('int64_t', 'mojo_range_big_next', [ctr, step_v])
-    gen._copy(ctr, _next_w)
-    gen._goto(bb_cond)
+        gen._emit_label(bb_post_big)
+        _next_w = gen._rt_call('int64_t', 'mojo_range_big_next', [ctr, step_v])
+        gen._copy(ctr, _next_w)
+        gen._goto(bb_cond)
 
     gen._emit_label(bb_after)
 

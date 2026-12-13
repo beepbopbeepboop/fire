@@ -57,5 +57,8 @@ Decision rule for the next round, from that verdict:
 - `add3(*[n, n + 1, n + 2])` DIFFERENT only: the per-element expansion (`emit_calls.py:13193-13200`)
   for a non-literal element.
 
-Related: `GIR_selfhost_worklist-part2-part2-part1.md` covers `print(*[1, 2, 3])`, which is wrong on the
-REFERENCE dump (it lowers to a list repr). That shape is not in this part.
+Related: `print(*[1, 2, 3])` used to be wrong on the REFERENCE dump (it lowered
+to a list repr, printing `[1, 2, 3]`); fixed by splicing literal spreads in
+`_gen_print` (`_splice_known_arity_spreads`, `mojo/backend_gimple/emit_infra.py`,
+commit 51a2237de), and that part's bug doc was deleted with the fix. That shape
+is not in this part.

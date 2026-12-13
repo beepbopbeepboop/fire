@@ -1788,7 +1788,11 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
         f"    {promise} *p;",
         f"    bool await_ready() noexcept {{ return false; }}",
         f"    void await_suspend(std::coroutine_handle<>) noexcept {{}}",
-        f"    int64_t await_resume() noexcept;",
+        # NOT noexcept: await_resume throws a staged `throw()` exception
+        # into the body at the suspension point (the throw_take arm in
+        # the definition below) — noexcept there terminated the process
+        # instead (contextlib inner part16, measured).
+        f"    int64_t await_resume();",
         f"}};",
         f"struct {promise} {{",
         f"    {cpp_value_ctype} current_value{{}};",
@@ -1841,7 +1845,7 @@ def _gen_cpp_generator_unit(gen, fn: gimple_ctypes.FunctionDef,
         f"    {promise}_sent_await yield_value({cpp_value_ctype} v) {{ current_value = v; return {{ this }}; }}",
         f"    void return_void() {{}}",
         f"}};",
-        f"inline int64_t {promise}_sent_await::await_resume() noexcept {{",
+        f"inline int64_t {promise}_sent_await::await_resume() {{",
         f"    int64_t __tt = 0; char *__tm = nullptr; void *__to = nullptr;",
         f"    int64_t __hw = (int64_t)(intptr_t){handle_t}::from_promise(*p).address();",
         f"    if (mojo_gen_throw_take(__hw, &__tt, &__tm, &__to)) {{",
@@ -2321,8 +2325,16 @@ def _compile_nested_generator_closures(gen, outer_fn: gimple_ctypes.FunctionDef,
         # rebindings are fine too provided every one of them precedes the
         # `def` in the enclosing body, so the name is final by then
         # (iterutil's `items = iter(items)` before `def chain()`).
-        _inner_ix = next(_ix for _ix, _st in enumerate(outer_fn.body)
-                         if _st is inner)
+        # An explicit loop, not `next(<genexp>)`: compiling this module with the
+        # self-hosted compiler raised `'_inner_ix'` here (mojoc87), the same
+        # failure as `coro.py`'s `pos = next(...)`.
+        _inner_ix: int = -1
+        for _ix in range(len(outer_fn.body)):
+            if outer_fn.body[_ix] is inner:
+                _inner_ix = _ix
+                break
+        if _inner_ix < 0:
+            raise StopIteration
         _before = outer_fn.body[:_inner_ix]
         _after = outer_fn.body[_inner_ix + 1:]
         if any(_binding_site_count(outer_fn.body, _cn)
@@ -2550,6 +2562,15 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
                 for _s in seen:
                     _only = _s
                 out.append((pn, _only))
+                continue
+            # Word-compatible disagreement (`char *` message word at one
+            # call site, `int64_t` at another — Lib/contextlib.py's
+            # `_fix_exception_context(new_exc, old_exc)`, whose args are
+            # an except-bound message and an exc-details word): both
+            # travel as one 8-byte word, so the helper parameter is the
+            # word type and call sites pass bits unchanged.
+            if seen and seen <= {'char *', 'int64_t'}:
+                out.append((pn, 'int64_t'))
                 continue
             # Last resort: usage-based inference from the helper's own
             # body (`param.partition(...)`, `x in param`, `param[i]`, ...),
@@ -2851,6 +2872,11 @@ def _cpp_compile_nested_sync_helpers(gen, fn: gimple_ctypes.FunctionDef,
         gen._cpp_nested_helper_syms[d.name] = csym
         gen._cpp_nested_helper_defaults[d.name] = _helper_param_defaults(d, params)
         gen._cpp_nested_helper_captures[d.name] = [cn for cn, _ in cap_params]
+        _pt_map = getattr(gen, '_cpp_nested_helper_param_types', None)
+        if _pt_map is None:
+            gen._cpp_nested_helper_param_types = {}
+            _pt_map = gen._cpp_nested_helper_param_types
+        _pt_map[d.name] = [ct for _, ct in params]
         reg_rettypes[d.name] = ret_ct if not gimple_ctypes.TypeLattice.is_void(ret_ct) else 'int64_t'
         return True
 
@@ -3146,6 +3172,12 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
     # test file, so this mirrors the generator project's own narrow
     # "small natural extension" scope rather than opening new
     # complexity.
+    # Expose the current function for lowering helpers, mirroring
+    # _gen_cpp_generator_unit's identical assignment: the athrow tag
+    # recovery in cpp_core._cpp_athrow_exc_parts reads the protocol
+    # companion parameter (`typ` beside `value` in an `__aexit__`
+    # signature) off this node.
+    gen._cpp_current_fn_node = fn
     param_ctypes: list[tuple[str, str]] = []
     for pn, pt in (fn.params or []):
         if pn.startswith('**'):
@@ -3196,6 +3228,19 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
     # type from the identical plain-ctype + mut_capture_names pair,
     # rather than two places independently deciding this.
     for cap_name, cap_ctype in (extra_captures or []):
+        # A struct-pointer CAPTURE (`self` of the enclosing method, above
+        # all) needs its layout typedef visible in this TU exactly like a
+        # struct-pointer ordinary parameter does (the params loop's
+        # identical seeding): the capture lands in this unit's signature
+        # AND in its closure-env struct, both of which spell the type by
+        # name. Without the seed, an enclosing struct reached by NO other
+        # route (Lib/contextlib.py's `AsyncContextDecorator`, whose own
+        # instances are never constructed here — only subclass instances
+        # are) left the preamble typedef BFS without it and g++ rejected
+        # every use ("'AsyncDec' does not name a type").
+        if (gimple_ctypes.TypeLattice.ends_in_star(cap_ctype)
+                and cap_ctype[:-2] in gen.struct_field_types):
+            gen._cpp_param_struct_names.add(cap_ctype[:-2])
         if cap_name in mut_capture_names:
             param_ctypes.append((cap_name, f"{cap_ctype} *"))
         else:
@@ -3436,9 +3481,12 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
         # value-carrying return anywhere (if there IS one and it
         # resolved to None, that's a real "can't infer a scalar type"
         # refusal, not this case, so must not be papered over here).
+        # Own-body only: a nested helper's `return <value>` is not this
+        # unit's return (measured: a nested sync helper returning x+1 in
+        # a void async fn wrongly blocked the void promotion below).
         if value_ctype is None and not any(
                 isinstance(n, gimple_ctypes.ReturnStmt) and n.value is not None
-                for n in gimple_exprtypes._walk_ast(fn.body)):
+                for n in gimple_exprtypes._walk_own_body(fn.body)):
             annotated = gen._resolve_type(fn.return_type) if fn.return_type else None
             if (gimple_ctypes.TypeLattice.is_word(annotated) or gimple_ctypes.TypeLattice.is_double(annotated) or gimple_ctypes.TypeLattice.is_bool(annotated)):
                 value_ctype = annotated
@@ -3472,7 +3520,7 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
         # carrying `return` anywhere in the body at all.
         _has_value_return = any(
             isinstance(n, gimple_ctypes.ReturnStmt) and n.value is not None
-            for n in gimple_exprtypes._walk_ast(fn.body))
+            for n in gimple_exprtypes._walk_own_body(fn.body))
         if not _has_value_return and fn.return_type in (None, 'None'):
             value_ctype = 'void'
             # A C++20 function is only actually TREATED as a coroutine

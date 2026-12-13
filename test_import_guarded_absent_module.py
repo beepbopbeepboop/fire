@@ -34,6 +34,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from gimple_codegen import compile_to_gimple
+from exec_budget import run_captured  # noqa: E402
 
 # A module name no host or stdlib carries, so the missing-module path is taken.
 ABSENT = 'nosuchmod_xyz'
@@ -125,7 +126,7 @@ def test_guarded_call_raises_loud_marker():
         f'        print("loud", e)\n'
         f'main()\n')
     try:
-        r = subprocess.run([exe], capture_output=True, timeout=30)
+        r = run_captured([exe],  text=False)
     finally:
         try:
             os.remove(exe)

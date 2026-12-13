@@ -87,10 +87,10 @@ from mojo.middle.infra_infer import *  # noqa: F401,F403
 from mojo.middle.infra_infer import (
     opaque_container_locals,
     _FC_SEP, _POINTER_CTOR_NAMES, _as_ident_node, _as_int, _as_member_node, _as_set,
-    _as_str, _block_terminates, _closure_info_for_ident, _generator_value_ctype_for_next, _collect_return_types, _build_analysis_funcs, _build_analysis_structs, _build_closure_returning_methods, _build_fresh_returning, _build_fresh_closure_returning, _string_uses_ok, _key_views_ok, _list_elements_ok, _lambda_owned, _call_value_owned, _no_closure_escapes, _compute_closure_candidates, _compute_scoped_closure_candidates, _compute_scoped_fresh_closure_candidates, _compute_owned_free_candidates, _compute_scoped_free_candidates, _compute_str_accumulators, _compute_exc_free_names, _compute_exc_free_bare, _compute_int_keyed_dicts, _scope_decl_name, _is_ctor_display, _empty_ctor_ctype,
+    _as_str, _block_terminates, _closure_info_for_ident, _generator_value_ctype_for_next, _collect_return_types, _build_analysis_funcs, _build_analysis_structs, _build_closure_returning_methods, _build_global_callable_names, _fn_def_returns_closure, _build_fresh_returning, _build_fresh_closure_returning, _string_uses_ok, _key_views_ok, _list_elements_ok, _lambda_owned, _call_value_owned, _no_closure_escapes, _compute_closure_candidates, _compute_scoped_closure_candidates, _compute_scoped_fresh_closure_candidates, _compute_owned_free_candidates, _compute_scoped_free_candidates, _compute_str_accumulators, _compute_exc_free_names, _compute_exc_free_bare, _compute_int_keyed_dicts, _scope_decl_name, _is_ctor_display, _empty_ctor_ctype,
     _function_has_reachable_fallthrough, _infer_param_types, _infer_return_type, _is_free_eligible_function, _is_known_field, _known_field_type,
     _pair_key, _prepass_list_elem, _ptr_slot_in_range, _resolve_member_expr_type, _resolve_type, _scan_container_elems,
-    _seed_addressed_locals, _type_of
+    _seed_addressed_locals, _type_of, annotated_local_names
 )
 # `user_dunder_repr_call` is the SHARED dunder lookup behind both the
 # `repr()` route (`_repr_value`, in emit_resolve.py) and the `str()`/`%s`/
@@ -3011,6 +3011,33 @@ def _emit_cf(gen, kind: str, line: str, val: str, level: int) -> None:
             _emit_cf(gen, kind, line, val, level - 1)
         gen._last_was_terminal = True
         return
+    if fr.frame_kind == 'with' and (kind == 'ret' or kind == 'retv'):
+        # A `return` out of the with body: the value is already lowered
+        # into `val` by _gen_stmt_ReturnStmt (CPython evaluates the return
+        # expression BEFORE __exit__), so stash it, pop the region, run
+        # the items' teardown, then deliver the stashed value through
+        # the outer frames — the try frame's pattern with _with_emit_exits
+        # in place of a finally jump (contextlib inner part15: Dec's
+        # inner printed dec exit before foo ran when the statement-level
+        # interceptor emitted exits before the return lowering).
+        if kind == 'ret':
+            if not fr.has_return_value:
+                _rt = gen.func_ret_type if gen.func_ret_type else 'int64_t'
+                fr.return_value = gen._new_temp(_rt)
+                fr.has_return_value = True
+            _emit_raw(gen, f"  {fr.return_value} = {val};")
+        if fr.region_open:
+            _emit_raw(gen, "  mojo_exc_pop ();")
+        gen._with_emit_exits(fr.ctx_ts, fr.ctx_vs, fr.ctx_sns,
+                             fr.gctx_bases, fr.gctx_vs)
+        fr.teardown_done = True
+        if kind == 'ret':
+            _emit_cf(gen, kind, '  return ' + fr.return_value + ';',
+                     fr.return_value, level - 1)
+        else:
+            _emit_cf(gen, kind, line, val, level - 1)
+        gen._last_was_terminal = True
+        return
     if (fr.frame_kind == 'with' and kind == 'goto' and len(gen.loop_stack) > 0
             and (val == gen._loop_continue_bb() or val == gen._loop_break_bb())):
         # a `break` / `continue` out of the `with` body: pop the stack and
@@ -5717,7 +5744,6 @@ def _scalar_mixed_prescan(gen, body) -> tuple:
     different value types is `'mixed'`. `annotated` is every name declared
     with a type annotation -- a deliberate single type, never a mixed name."""
     dict_val_types: dict = {}
-    annotated: set = set()
 
     def visit(s):
         if isinstance(s, gimple_ctypes.AssignStmt) \
@@ -5730,13 +5756,9 @@ def _scalar_mixed_prescan(gen, body) -> tuple:
                 dict_val_types[_name] = _dv
             elif _prev != _dv:
                 dict_val_types[_name] = 'mixed'
-        elif isinstance(s, gimple_ctypes.VarDecl):
-            if getattr(s, 'type_ann', None) is not None \
-                    and isinstance(s.name, str):
-                annotated.add(_as_str(s.name))
 
     _walk_func_stmts(body, visit)
-    return dict_val_types, annotated
+    return dict_val_types, annotated_local_names(body)
 
 
 def mixed_container_locals(gen) -> set:
@@ -6028,8 +6050,9 @@ def pure_none_locals(gen) -> set:
 def mixed_value_locals(gen) -> set:
     """The names in THIS function's body that must be the box-holding word:
     a CONTAINER beside a provable SCALAR (`int` / `double` / `str` / `bool`),
-    `None` beside a provable SCALAR or CONTAINER, or `None` on every binding;
-    computed once per function and cached.
+    `None` beside a provable SCALAR or CONTAINER, `None` on every binding, or
+    `None` beside a binding the declaration pass could only join to a scalar
+    (see `gen._none_box_bodies`); computed once per function and cached.
 
     The container/scalar twin of `mixed_scalar_locals`, and the case that
     neither of the two existing sets covers: `mixed_container_locals` sees
@@ -6062,8 +6085,11 @@ def mixed_value_locals(gen) -> set:
     binding whose value is not provably a container or a scalar (None, a
     struct pointer, an unresolved call) contributes no kind, so it cannot
     turn an ordinary container local into a box by itself; a name with such an
-    UNPROVEN binding beside `None` is deliberately left as its first-declared
-    type (see bugs/CODEGEN_none_held_beside_an_unproven_binding_keeps_a_half_boxed_word.md)."""
+    UNPROVEN binding beside `None` joins this set when the DECLARATION pass
+    forced its slot to the `int64_t` box (`gen._none_box_bodies`: the joined
+    type is a scalar, where None and the integer 0 are one word) and keeps
+    its pointer slot, unboxed, when the join answered a pointer (None is the
+    NULL that slot already spells)."""
     cached = getattr(gen, '_mixed_value_locals', None)
     if cached is not None:
         return cached
@@ -6139,13 +6165,14 @@ def mixed_value_locals(gen) -> set:
         # A name bound to `None` beside one other provable kind is the
         # box-holding word: None is the shared None box, so it stays distinct
         # from the integer 0 on every path (see the {'none','scalar'} and
-        # {'none','container'} arms below). A name with any OTHER binding --
-        # an unproven call/name this compile cannot type -- has that binding's
-        # C type as its slot (first-decl-wins), and boxing the None side of it
-        # would hand that consumer a box it does not read, so it keeps the
-        # representation it already had. Module globals are excluded outright:
-        # their cross-function type is the module field's, not a local box
-        # (`x = None` then `global x; x = "abc"` must stay a `char *` field).
+        # {'none','container'} arms below). Module globals are excluded
+        # outright: their cross-function type is the module field's, not a
+        # local box (`x = None` then `global x; x = "abc"` must stay a
+        # `char *` field). A name whose other binding this walk cannot prove
+        # is joined by the DECLARATION's own verdict below
+        # (`gen._none_box_bodies`), which is the only side that can tell a
+        # scalar slot (the box is required) from a pointer one (None is NULL
+        # there, and the pointer slot stays).
         if (_ks == {'none'} and _n not in annotated
                 and _n not in unproven
                 and _n not in (getattr(gen, '_global_var_types', None) or {})):
@@ -6181,6 +6208,23 @@ def mixed_value_locals(gen) -> set:
             # `mojo_cstr_or_int_str` and `mojo_in_dispatch_int` all read back
             # by kind, exactly as the container-beside-scalar arm relies on.
             mixed.add(_n)
+    # The declaration's own None-box verdict for this body: names bound to
+    # `None` beside a binding the pre-pass cannot prove is a POINTER, whose
+    # slot `_infer_local_var_types_core` therefore forced to the `int64_t`
+    # box. The two sides must agree exactly — a name declared a word by that
+    # rule but not box-holding here would store its None as the bare 0 the
+    # rule exists to rule out, so this is the BIND half of one decision rather
+    # than a second, independently-drifting scan. Keyed by body identity
+    # because that is what the declaration pass and this emission share (see
+    # `_none_box_bodies` there).
+    _nb_tbl = getattr(gen, '_none_box_bodies', None)
+    if _nb_tbl is not None:
+        _nb_names = _nb_tbl.get(gimple_exprtypes._nid(body))
+        if _nb_names is not None:
+            # `_as_set`, not `set(...)`: the value read back out of an untyped
+            # dict is a word on the self-hosted path, and `set(<word>)` is
+            # "set of int64_t" there (the reason `_as_set` exists).
+            mixed |= _as_set(_nb_names)
     # A PARAMETER whose annotation the body contradicts is the same
     # box-holding word, with the annotation as its first binding. Its reads
     # must dispatch by kind exactly like a local's (print/str go through
@@ -7896,7 +7940,21 @@ def box_word_value(gen, value_node, vtype: str, v: str,
                 and gimple_ctypes.TypeLattice.is_none_type(_as_str(value_node.name))):
         return gen._call_expr('int64_t', 'mojo_box_none', []), 'int64_t'
     if vtype in gimple_ctypes._CONTAINER_KIND_TYPES:
-        return gen._to_int64(vtype, v), 'int64_t'
+        _cw = gen._to_int64(vtype, v)
+        # A container-typed CALL RESULT (or any non-literal read) may be the
+        # NULL pointer a `return None` of a container-returning callee
+        # compiles to. Stored bare into a box-holding local that is the word
+        # 0, which `is None` -- answered by the box's kind
+        # (`mojo_word_is_none`) -- reports as NOT None: `_vdp = None` then
+        # `_vdp = plan(...)` (returning `dict | None`) then
+        # `if _vdp is not None: _vdp['helper']` took the subscript on the
+        # NULL word. The None this word spells is the shared None box, so a
+        # non-literal container store maps NULL to it; a literal can never be
+        # NULL and keeps the bare pointer.
+        if isinstance(value_node, (gimple_ctypes.ListExpr, gimple_ctypes.DictExpr,
+                                   gimple_ctypes.SetExpr, gimple_ctypes.TupleExpr)):
+            return _cw, 'int64_t'
+        return gen._call_expr('int64_t', 'mojo_box_none_if_null', [('int64_t', _cw)]), 'int64_t'
     if gimple_ctypes.TypeLattice.is_double(vtype):
         return gen._call_expr('int64_t', 'mojo_box_from_double', [('double', v)]), 'int64_t'
     if gimple_ctypes.TypeLattice.is_cstr(vtype):
@@ -13534,7 +13592,34 @@ def _peek_is_user_method(gen, call) -> bool:
     return False
 
 
+def _splice_known_arity_spreads(args: list) -> list:
+    """Expand `*<list or tuple literal>` arguments of a print call into their
+    elements, so `print(*[1, 2, 3])` is `print(1, 2, 3)`.
+
+    CPython unpacks the starred container into separate positional arguments,
+    and `print` then joins them with `sep` and ends the line once. Left as one
+    argument, the literal was packed into a single MojoList and printed by its
+    repr (`[1, 2, 3]`), which is not what the reference prints (`1 2 3`).
+
+    Only a literal operand has a known arity here, so only a `ListExpr` or
+    `TupleExpr` spread is spliced; a spread of a name or call keeps its
+    single-argument shape, as before. Nested spreads inside the literal are
+    spliced by the same recursion. Every element is still lowered once, and
+    `_gen_print` lowers all its arguments before the first write, so the order
+    of side effects matches CPython's."""
+    out: list = []
+    for _a in args:
+        if (isinstance(_a, gimple_ctypes.UnaryOp)
+                and ggc._ggc_as_str(_a.op) == '*'
+                and isinstance(_a.operand, (gimple_ctypes.ListExpr, gimple_ctypes.TupleExpr))):
+            out.extend(_splice_known_arity_spreads(_a.operand.elements))
+        else:
+            out.append(_a)
+    return out
+
+
 def _gen_print(gen, args: list, kwargs: list = None):
+    args = _splice_known_arity_spreads(args)
     # print(..., file=sys.stderr): kwargs used to be silently dropped
     # entirely (the file= expression was never even inspected), so every
     # print(..., file=sys.stderr) — the standard error-reporting idiom
