@@ -14,7 +14,8 @@ compiled mode" stub, so the binary prints that line and then raises. The
 program below is that idiom in miniature. It must build with `fire.py build`,
 run, and print exactly what CPython prints.
 
-Run: `python3 test_module_globals_compiled.py`   (a few seconds, < 1 GB)
+Run: `python3 test_module_globals_compiled.py`   (seconds warm; the first build
+in a fresh tree compiles the stdlib dylib on demand, which is minutes, < 1.5 GB)
 """
 import os
 import re
@@ -24,6 +25,8 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 from exec_budget import run_captured  # noqa: E402
+sys.path.insert(0, os.path.join(HERE, 'tools'))
+import memslot  # noqa: E402
 SCRATCH = os.path.join(HERE, '.tmp')
 os.makedirs(SCRATCH, exist_ok=True)
 
@@ -243,6 +246,36 @@ def _filter_selfcheck(src: str) -> str | None:
     return None
 
 
+# How many gigabytes each build reserves. It must NOT exceed the reservation
+# the suite has already made for this job: the runner admits the job for its
+# memclass (`tiny`, 4 GB) and publishes that in `MEMSLOT_HELD`, and
+# `tools/memslot.py`'s `covering` serves a request at or below it out of the
+# job's own admission. A request ABOVE it is a second machine-wide reservation
+# for a process tree that is already accounted for, so it queues behind every
+# other job on the machine -- and this test makes five builds inside one job.
+# That is what made the job red in the gate at 48d0d3e7ed: the five 8 GB
+# requests, against a 4 GB admission, waited behind 33 jobs with the machine's
+# measured use at its cap, and the total outlasted the job's 60-minute timeout
+# (`exit 124`, no verdict). Measured peak for a build is 0.1 GB warm and
+# 1.1 GB for the cold stdlib dylib rebuild (35a4d535c, base 6ce335f52), so
+# 4 GB is the class-sized bound the build actually needs, not a smaller one.
+#
+# Read the number from memslot rather than restating `tiny`'s 4 GB here: the
+# two numbers cannot then drift apart when a registration changes class. Run
+# standalone -- `python3 test_module_globals_compiled.py`, nothing has admitted
+# this tree, so `inherited_gb()` is 0 -- the class's own 4 GB is the bound.
+SLOT_GB = memslot.inherited_gb() or 4.0
+
+# `--minutes` is memcap's wall-clock limit, which starts only after admission.
+# 20 is `tools/suite.py`'s `MEMCLASS_MINUTES['tiny']`, the limit the class
+# table gives a job of this size; the earlier 15 left 2 minutes of margin
+# against the measured 12m56s cold stdlib dylib rebuild (2026-12-13, a loaded
+# machine), and a build that legitimately includes that rebuild must not be
+# killed as if the build were broken. The runner's own job timeout (60 min)
+# stays the outer bound.
+SLOT_MINUTES = 20
+
+
 def _build(src: str, exe: str, label: str):
     """`fire.py build` `src` into `exe`, inside the memory-slot wrapper (the
     same reservation the suite's compile jobs take).
@@ -252,12 +285,12 @@ def _build(src: str, exe: str, label: str):
     On a busy machine a cold build (the stdlib dylib rebuilt on demand after a
     master change) plus its queue wait exceeded a fixed 300 s, and the
     uncaught TimeoutExpired made this job exit 1 at 301 s with no verdict
-    (the gate at 709a2ef119). `--minutes` is memcap's wall-clock limit, which
-    starts only after admission, so a slow build is still bounded.
+    (the gate at 709a2ef119). See `SLOT_GB` for the reservation itself.
     """
     return subprocess.run(
-        [sys.executable, os.path.join(HERE, 'tools', 'memslot.py'), '--gb', '8',
-         '--minutes', '15', '--label', label, '--',
+        [sys.executable, os.path.join(HERE, 'tools', 'memslot.py'),
+         '--gb', f'{SLOT_GB:g}', '--minutes', str(SLOT_MINUTES),
+         '--label', label, '--',
          sys.executable, os.path.join(HERE, 'fire.py'), 'build', '-o', exe, src],
         capture_output=True, text=True, cwd=HERE)
 
