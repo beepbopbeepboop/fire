@@ -547,3 +547,143 @@ Still open (the doc is NOT deleted):
    (values were consumed by position pre-pack), so a keyword naming a
    keyword-only slot after the pack in that sub-shape takes its default
    instead -- pre-existing method-padding behaviour, unchanged here.
+
+## PARKED (2026-12-13, owner directive): cold-resume state
+
+Parked by owner directive 2026-12-13; accumulated work lands to master as-is
+and this task resumes later from this section. Claim
+`a20ce-gir-selfhost-worklist` (not released/renewed by the parked worker),
+worktree `/Users/mrs/net/chatgpt/claude/a20-a20ce-gir-selfhost-worklist`,
+branch `work/a20ce-gir-selfhost-worklist`, base `a50d08fb2` (master
+2026-12-13 03:22). Master has since moved (incl. a6ab8d09e at 05:46 and an
+09:09 integrate tip): expect landing dedupe, especially the runtime hunks
+(already in master via a6ab8d09e -- drop this branch's duplicate if master
+wins) and unknown_decl_check v2 (below).
+
+### Commits on this branch
+
+- `ceacf8f18` (round 1): collapsed zero-positional spread + method/inner
+  generator spreads + post-pack `**kw` fill + `fire.py` async-runtime port
+  (sibling 9cca6c7ca fire.py hunk) + 11 new regression shapes in
+  `test_gir_selfhost_worklist_part2_part4.py`. Evidence then: reference 6/6,
+  compiler 39/39, covering spread tests pass (part8-part1 3/3,
+  missing-required 15/15, unexpected-key 6/6, method-call 12/12,
+  interp double-star 8/8), `suite.py stdlib` stdlib-syntax PASS
+  (MEMLIMIT_GB=8 rerun after a 4 GB RESOURCE cap; stdlib-dylib disabled).
+- `73dfdc089` (round-2 checkpoint): `mojo_dyn_cm_*` registered-file
+  enter/exit port in `runtime/fire_runtime.c` -- provenance: the with-open
+  hunks of a6ab8d09e (external lane), re-derived onto this base. Runtime
+  only; that commit carries no emit-side with-open hunks (checked). The
+  `mojo_box_none_if_null` hunk from the same commit is a different locus
+  (None-box locals) and was NOT ported.
+- `a96a9bb70` (round-2 checkpoint): `unknown_decl_check.py` v2, ported
+  wholesale from p9p2's worktree
+  (`a20-gir-selfhost-worklist-part9-part2/unknown_decl_check.py`, its
+  uncommitted 475-line v2; the committed 374-line base here, on master and
+  on cc2's branch is identical pre-port). No `|` unions on the check path,
+  per-type field-name cache, indexed `_as_list` iteration, `_as_str(n.name)`
+  final filter. A partial variant (de26875e9, "memberships must not lower
+  to int dispatch", 410 lines) also exists on another lane's branch --
+  dedupe at landing, this port is the most complete of the three.
+- `66a707efc` (round-2 checkpoint): capturing-nested-generator
+  capture-splitting in `_emit_generator_start_call` (`emit_calls.py`).
+- The park commit carrying this doc move (bugs/hard -> bugs/xhard) sits on
+  top of the four above; its hash is the branch tip at park time.
+
+### Binary input-reading failure: staged classification (measured)
+
+- Stage (a) dyn-cm file enter -- FIRST and live. Round-1 binary (built from
+  ceacf8f18's tree, memslot --gb 30, peak 14.5 GB) failed EVERY program at
+  input reading: `Error reading <file>: object does not support the context
+  manager protocol` (also on a trivial two-line program and funcs/28).
+  Reference baseline on this base, measured before the port: compiled
+  `with open(...)` shapes rc=1 while plain `open().read()` and the
+  interpreter matched CPython. After 73dfdc089: reference compiled
+  with-open read / write+read / line-iteration all match CPython
+  (batch3, 2026-12-13). Binary-side re-verification is PENDING (no rebuild
+  was done before the park).
+- Stage (b) unknown-declaration -- expected underneath (a) (the sibling
+  part9-part2 binary, whose input reading worked, crashed there on every
+  program; this base's unknown_decl_check was the pre-v2 374-line file).
+  Ported as a96a9bb70. Verified at park on the reference path only:
+  `test_unknown_decl_check.py` PASS (rc=0), and the generated C for
+  unknown_decl_check.py contains zero `mojo_or_word` and zero
+  `mojo_in_dispatch_int`. Binary-side PENDING.
+- Stage (c) further loci may surface after (a)+(b): a6ab8d09e bundles other
+  self-host fixes (None-box locals, virtual-dispatch plan, census param
+  types, split-borrow) that were NOT ported -- only its with-open hunks.
+  If the post-rebuild ladder fails at a new stage, port from a6ab8d09e by
+  locus/file (its stat is in `git show a6ab8d09e`).
+
+### Capturing nested generator + `**` (round-2 item 2): implemented, partially measured
+
+66a707efc splits coro's trailing `__cap_<name>` box-handle args
+(`_apply_nested_async_capture` appends the captured name at call sites,
+the handle param trails the user params) off the user call in
+`_emit_generator_start_call`, binds/pads/packs user slots only, then
+appends the capture pairs last (both binder and positional paths).
+Measured build+run vs CPython (batch artifacts; console was lost to a
+daemon stop and verdicts recovered by rerunning the built exes):
+`cap_plain`, `cap_star_literal`, `cap_spread`, `cap_explicit_kw`,
+`cap_spread_only`, `cap_no_star_spread`, `cap_in_method` -- all SAME.
+Remaining measured gaps, NOT pinned in the test file:
+
+- `cap_kwonly_spread` DIFF: `def gen(n, *xs, b=5, **kw)` capturing +
+  `gen(2, 3, **{"b": 7, "a": 1})` printed `17` (b's default) and yielded
+  the spread dict as an `*xs` element (heap pointer). The binder's
+  trailing-stars guard (`emit_calls.py` ~557, star_slot < len(param_names))
+  declines any kwonly-after-pack name, and the positional fallback packs
+  the spread dict. Locus: that guard / a generator-start vararg-spread
+  binding (the free-function `_bind_vararg_spread_call` shape). This gap
+  is not capture-specific -- it is the guard's model.
+- `cap_param` / `cap_param_plain` rc=1 crash (empty stdout) even WITHOUT
+  a spread: capturing an enclosing PARAMETER (`def main(seed=10)` +
+  nested gen reading `seed`). Likely pre-existing in coro's capture-plan
+  parameter branch (`_apply_nested_async_capture` param case in
+  `mojo/middle/coro.py`) -- outside the `**` scope; disposition on resume:
+  measure plain-capture-param on a clean baseline, then fix there or file
+  it out of this doc explicitly.
+
+### Exact remaining steps on resume
+
+1. Rebuild the binary from the branch tip: `python3 tools/memslot.py --gb 30
+   --minutes 120 --label a20ce-gir-selfhost-worklist -- /opt/homebrew/bin/python3
+   tools/selfhost_probe.py build <ABSOLUTE out dir>` (relative out dirs
+   resolve inside the probe temp dir and lose the binary). Ladder x3 for
+   determinism: trivial two-line program, a `with open()`-reading program,
+   `--dump-full` on a small file. Classify the first failing stage again
+   (see staging above; a6ab8d09e is the port source per locus).
+2. Probe the doc's six shapes + funcs/28
+   (`tools/pydiff_corpus/funcs/28_star_double_star_unpack.py`) with
+   `tools/selfhost_probe.py probe -v`, recording per shape bound-by-name
+   vs declined (static reading: all six bind by name in
+   `_try_lower_call_with_dict_spreads`; the `_kwp` read is unreachable for
+   them -- confirm or correct from the binary). Then the Done-when:
+   `SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part2_part4.py`
+   must pass all three halves.
+3. Pin capturing shapes in the test file's FAMILY_PROGRAMS (plain/star/
+   spread at minimum; compiler half) and re-measure cap_kwonly_spread and
+   cap_param_plain above.
+4. Covering spread tests (names in the round-1 Status) + `python3
+   tools/suite.py stdlib` exit 0 (MEMLIMIT_GB=8 rerun acceptable, say so)
+   on the round-2 checkpoints -- NOT yet run at park time (only
+   test_unknown_decl_check and the batch3 shapes ran).
+5. Doc deletion ONLY if the Done-when passes fully AND item 2's remaining
+   gaps are landed or precisely dispositioned out of this doc's scope;
+   then `python3 tools/dangling_doc_refs.py --ratchet` clean (at park time
+   it was red only on pre-existing citations of the sibling-deleted
+   CODEGEN_prelude_sort_is_not_resolved doc, baseline not updated here).
+
+### Blockers and unverified caveats at park time
+
+- memslot queue saturation throughout round 2 (30+ tickets ahead; single
+  admissions took ~30-70 min). One combined batch's console output was
+  lost to a daemon stop; verdicts were recovered from build artifacts and
+  a rerun writing its own log file (`.tmp/a20ce_batch3.log`, untracked).
+- UD v2 reference parity is verified only by test_unknown_decl_check and
+  the generated-C zero counts; its effect inside the compiled binary is
+  unverified until step 1-2 above.
+- The CM exception path (`with open(...)` whose body raises ->
+  `mojo_dyn_cm_exit_exc` file arm) was not measured on either engine.
+- Round-2 checkpoints have no stdlib-suite verdict yet (step 4).
+- No verification was run solely for this park, per the park directive.
