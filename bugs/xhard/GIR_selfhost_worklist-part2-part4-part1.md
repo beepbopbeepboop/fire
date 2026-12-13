@@ -126,3 +126,124 @@ Still open (this doc is NOT deleted):
    flag=False)` bound by spread prints a garbage first slot and `need` 0; a spread that
    omits several required parameters raises for the first slot only. The last two corners
    are tracked in the parent hard doc's Status.
+
+## PARKED (2026-12-13, owner directive): cold-resume state
+
+Parked by owner directive 2026-12-13; accumulated work lands to master as-is and this
+task resumes later from this section. Claim `a20-gir-selfhost-worklist-part2-part4-`
+(registered by the parent for 24h; the worker did not release or renew it). Worktree
+`/Users/mrs/net/chatgpt/claude/a20-a20-gir-selfhost-worklist-part2-part4-`, branch
+`work/a20-gir-selfhost-worklist-part2-part4-`. At park time the tree is CLEAN: every
+source/test/doc change is committed (commits below); build artifacts under `build/`
+and scratch under `.tmp/` are gitignored and uncommitted.
+
+Commits on this branch, oldest first:
+
+- `ac5b16bc6` — binder round: `_pop_spread_param` tagged= arm (`mojo_dict_pop_tagged`),
+  tagged-default boxing in the fill loop, known-zero-parameter admission in
+  `_try_lower_call_with_dict_spreads`, `_direct_call_binding_message` empty-names bail
+  removed, `myinterpreter.py` surplus `was`/`were` grammar, the Done-when pin test and
+  the two new spread tests, plus the 2026-12-12 Status above.
+- `5ad126ed8` — self-host build enabling fixes (both pre-existing drifts on base
+  `cf4aa5a36`, measured below): `_SELFHOST_SIGS['jit_compile_and_execute']` arity 6 -> 7
+  in `gimple_codegen.py` (+ the row added to `test_gimple.py`'s handwritten-signature
+  subjects), and `fire.py` `build_executable` links `runtime/fire_async_runtime.cpp`
+  when the header is in `c_code` OR `cpp_code` OR sibling companion objects exist.
+- `de26875e9` — `unknown_decl_check.py` v1 adaptation of sibling lane
+  `a20-gir-selfhost-worklist-part9-part2`'s bisect (relayed by the parent): hoisted
+  `_as_str(f.name)`, indexed `_as_list` iteration in `_value`, explicit
+  `_as_str(n.name)` filter loop in `unknown_reads`. The sibling's own fix was
+  uncommitted in their worktree at park time — integrator dedupe needed.
+- The park commit — this doc moved to `bugs/xhard/` with this section (doc-only commit).
+
+Measured this continuation round (all on this branch/tree unless noted):
+
+- Build 1 failed at GCC: `conflicting types for 'jit_compile_and_execute'` — base commit
+  `0380f37fa` (in `cf4aa5a36`) added the 7th parameter `gcc_extra_flags` to `fire.py`'s
+  definition without updating the 6-parameter `_SELFHOST_SIGS` row, and the anti-drift
+  test omitted that row. Fixed in `5ad126ed8`; arity verified 7=7 by `inspect`.
+- Build 2 then failed at link: undefined `mojo_dyn_async_lookup/register/unregister`
+  and `mojo_async_schedule_ready`, referenced from a hash-named CAS sibling object
+  (contextlib `AsyncExitStack` DynAwaiter) while the root `.c` had no async header, so
+  `build_executable` never linked `fire_async_runtime.cpp`. Fixed in `5ad126ed8`; a
+  small contextlib-import repro then built and ran through `fire.py build`.
+- Build 3 compiled and linked ("Built: .../mojo_selfhost") but the copy out failed:
+  my relative output dir resolved inside `selfhost_probe`'s temp dir (it copies while
+  chdir'd there) and the binary was deleted with that TemporaryDirectory. Lesson,
+  now in the remaining-items list: always pass an ABSOLUTE build dir.
+- Build 4 (absolute dir) succeeded: `build/selfhost-a20/mojo_selfhost`. Named test with
+  `SELFHOST_OUT` set: reference PASS 4/4, compiler PASS 4/4, self-hosted FAIL all four
+  shapes rc=1 DIFFERENT. Direct binary smoke: `print(1)`, a plain `add3(1,2,3)` call and
+  the spread shape ALL fail with `use of unknown declaration` (`print` / `a`/`b`/`c`) —
+  before any binder code runs. Empty and `x = 1` programs exit 0.
+- Attribution baseline: temp worktree at cf4aa + only `5ad126ed8` (cherry-pick
+  `fd72e098d` there; worktree
+  `/private/var/folders/bt/pjzl0n_w8xn64y008k907xch0000gs/T/opencode/a20base-cf4aa`,
+  binary at its `build/selfhost-base/mojo_selfhost`). That binary fails `print(1)`,
+  plain and spread programs IDENTICALLY. Conclusion: the unknown-declaration binary
+  failure is pre-existing on this base; the `ac5b16bc6` binder changes are exonerated
+  for it. (Remove that temp worktree on resume once this is recorded.)
+- `de26875e9` verified at reference level: generated C for `unknown_decl_check.py`
+  goes from 3x `mojo_in_dispatch_int` (baseline tree) to 0; `test_unknown_decl_check.py`
+  passes unchanged. BUT a rebuilt binary with the fix (`build/selfhost-a20-fix/`) STILL
+  fails: `print(1)` unknown declaration; plain `add3` segfaults (rc=139) in
+  `mojo_set_contains_str` called from `unknown_decl_check_unknown_reads`; spread shape
+  unknown `a`/`b`/`c`. The v1 fix is necessary but not sufficient.
+- Neighbours re-verified after the enabling fixes: tagged-default test 24/24,
+  zero-param test 24/24, missing-required 15/15, `test_selfhost_sig_types_declared.py`
+  PASS, `test_gimple.py` direct run 486 passed / 10 failed (all in unrelated areas;
+  the suite `gimple` job is DISABLED on this tree via `bugs/gate-gimple.md`, and the
+  handwritten-signature test PASSes including the new subject), `tools/suite.py stdlib`
+  exit 0 on rerun (first attempt RESOURCE-capped at the 4 GB ceiling under load — not
+  a verdict; rerun PASS peak 1.8 GB; stdlib-dylib DISABLED/not run).
+
+Exact remaining items, in order:
+
+1. Bound-side iteration (audited, NOT yet applied — no edits were made). Suspect next
+   locus in `unknown_decl_check.py`: line 225 `self.bound.update(_IDENT_RE.findall(s))`
+   in `_strs`, and line 271 `self.bound.add(node.name)` in `_node`. If boxed names enter
+   `bound`, string membership misses and `mojo_set_contains_str` can crash on box-bit
+   elements (the rc=139 above). Apply `_as_str(...)` at both (explicit `_as_list` loop
+   for the findall result). Also audit `_alias_value_ids`'s dynamic
+   `getattr(a.value, 'name', None) == 'alias'` compare and `format_diagnostic`'s
+   `node.name` read.
+2. Fast iteration vehicle (prepared, result PENDING/UNVERIFIED at park time):
+   `.tmp/a20repro/udc_driver.mojo` imports `unknown_decl_check` and `fire_compiler`,
+   calls `unknown_reads` on an `add3` program and a `print(1)` program, prints counts
+   and names. Its first build under `memslot --gb 8` breached the ceiling (8.4 GB,
+   RESOURCE kill, no verdict); the rerun under `--gb 16` was still running in the
+   background when parked — DO NOT assume its result; on resume, identify that job by
+   exact pid before any kill (CLAUDE.md process-safety rules) or just rerun:
+   reference-compile the driver (`fire.py build`, `--gb 16`), iterate item 1 there
+   until valid programs give count=0 with no crash AND a genuinely unknown name is
+   still reported (add a negative case to the driver first).
+3. Rebuild the self-host binary from this branch with an ABSOLUTE output dir:
+   `python3 tools/memslot.py --gb 30 --minutes 240 --label a20-gir-selfhost-worklist-part2-part4- -- python3 tools/selfhost_probe.py build <ABS dir>`
+   (measured build peak ~16 GB; queue waits dominated wall time this round — up to
+   ~2-3 h including FIFO queue). Smoke the binary directly on `print(1)`, plain and
+   spread programs before the full test.
+4. Named test in full: `SELFHOST_OUT=<ABS dir> python3 test_gir_selfhost_worklist_part2_part4_part1.py`
+   (all three halves). Record per shape bound-by-name vs declined ON THE BINARY from
+   the probe `.ci` work dir (`<dir>/probe/<shape>.ci`: binder signatures are
+   `mojo_dict_copy` + `mojo_dict_pop_int`/`mojo_dict_pop_str` +
+   `mojo_raise_unexpected_keyword`; an `identical` verdict against the reference dump
+   is the primary evidence). If a shape is DIFFERENT, take the first differing step
+   from `probe -v` output and fix at that locus (binder guards/fill loop in
+   `emit_calls.py`, or the next `unknown_decl_check` shape), then rebuild.
+5. If all four shapes pass in full: delete this doc (now under `bugs/xhard/`) in the
+   same commit and run `python3 tools/dangling_doc_refs.py --ratchet` until clean.
+   Dedupe on landing: sibling lane `a20-gir-selfhost-worklist-part9-part2` carries the
+   same `unknown_decl_check` locus fix uncommitted; old branch
+   `work/bug-gir-selfhost-worklist-part2-part4-pa-5` carries a similar pin + tagged fix
+   (superseded by `ac5b16bc6` on the newer base here).
+6. Verification owed on resume: named test (3 halves), tagged + zero-param tests,
+   neighbours (missing-required, unexpected-key, method-call, family pin,
+   `test_unknown_decl_check.py`, `test_selfhost_sig_types_declared.py`), and
+   `python3 tools/suite.py stdlib` exit 0.
+
+Blockers: memslot FIFO queue (machine saturated by parallel lanes; 30 GB builds queue
+for hours) and the still-unproven bound-side hypothesis in item 1. Unverified caveats:
+the `--gb 16` driver build result (item 2); whether the bound-side `_as_str` edits
+cure the binary (no rebuilt binary with them exists yet); the sibling lane's fix was
+also rebuild-pending at park time. Scratch that may need recreating if `.tmp` was
+cleaned: `.tmp/a20repro/{main.mojo,udc_driver.mojo}`, `.tmp/a20binprobe/t{0,1,2,3}.mojo`.
