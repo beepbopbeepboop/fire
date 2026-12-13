@@ -521,3 +521,51 @@ funcs/42 — so the three docs stay and nothing is deleted.
    body-rebind truthiness is the filed doc above).
 4. The one-commit closure (step 3 of the 2026-12-11 entry) once all three
    verdicts are `identical`.
+## Status (2026-12-13, sixth round): the walrus rebind MEASURED and fixed — `(y := <expr>)` was the one name binding that never called the propagate-or-clear rule
+
+Round output: a real partial fix — item 3's "still unmeasured" list (walrus
+binds named in the fifth round) measured at the reference level, the defect it
+exposed fixed at its one site, and pinned. The closure precondition is unchanged —
+no `identical` verdict exists for funcs/26, funcs/41 or funcs/42 — so the three
+docs stay and nothing is deleted.
+
+### Measured (reference-compiled vs CPython, this worktree, 2026-12-13)
+
+- `y = d["f"]` (stored False) then `if (y := 1):` printed falsy (CPython: truthy);
+  `print(y)` after it printed False (CPython: 1).
+- `n = d["n"]` (stored None) then `if (n := 0) is None:` printed yes (CPython: no);
+  `print(n)` printed None (CPython: 0).
+- The walrus-to-0 truthiness spelling happened to be right only because the stale
+  box is falsy-by-coincidence for that check — the same coincidence class as the
+  empty-loop cases of round 4.
+
+### Landed (this branch)
+
+- `mojo/backend_gimple/emit_exprs.py` `_lower_WalrusExpr`: after the store, calls
+  `_note_dict_read_src(gen, node.name, vv)` — the same propagate-or-clear rule the
+  assignment, augassign and with-leaf stores already use (one implementation,
+  imported from `mojo/middle/stmts_shared.py`, the import `emit_funcs.py` already
+  makes). A walrus of a fresh read propagates the record; a walrus of anything else
+  clears it and marks the word unknown.
+- Pin: `test_dict_read_source_propagation.py` test 14 (`SRC_WALRUS` / `EXPECT_WALRUS`,
+  expected answers = CPython). Measured by temporarily removing the call: test 14
+  FAILS with `walrus-bool: falsy`, `walrus-repr: False`, `walrus-none: yes`,
+  `walrus-none-repr: None`; with the call it PASSES (peak 0.2 GB under
+  `tools/memslot.py --gb 8`).
+- Verified: `test_dict_read_source_propagation.py` all 14 PASS;
+  `test_gir_selfhost_worklist_part7_part3.py` PASS and `test_dict_slot_read_regression.py` 7/7 PASS this round (peak 0.2-0.4 GB under `tools/memslot.py --gb 8`).
+
+### Still open
+
+1. The compiled-path proof — the probe (step 1 of the 2026-12-11 entry: build,
+   then both probe tests; funcs/26, funcs/41 and funcs/42 each `identical`). The
+   fixes of rounds 3-6 ride along in the same binary.
+2. The binary's OWN compiled resolution of the rebind and walrus shapes — same probe.
+3. Binding shapes still unmeasured: comprehension targets (bound via
+   `_emit_slot_assign` / `_emit_starred_slot_list` in emit_infra's comprehension
+   lowering — no dispatcher clear like the for loop's), match-statement capture
+   binds, and rebinds UNDER an `_c_names` redirect where the marks are keyed by name
+   while consumers present the redirect temp (records clear under both keys, marks
+   do not). The walrus bind is now measured and fixed.
+4. The one-commit closure (step 3 of the 2026-12-11 entry) once all three verdicts are
+   `identical`.

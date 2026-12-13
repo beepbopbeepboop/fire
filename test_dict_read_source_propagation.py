@@ -741,6 +741,42 @@ EXPECT_KW = (
 )
 
 
+# A walrus rebind of a recorded name (test 14), measured 2026-12-13
+# (reference-compiled vs CPython): `(y := 1)` left the name's OLD dict-read
+# record in place, so `if (y := 1):` printed falsy (the stored False's box
+# was re-read) and `(n := 0) is None` printed yes against a stored None. The
+# walrus is a name binding like `x = <expr>` and takes the same
+# propagate-or-clear (`_note_dict_read_src`) in `_lower_WalrusExpr`.
+SRC_WALRUS = '''
+d = {}
+d["f"] = False
+d["n"] = None
+
+def probes():
+    y = d["f"]
+    if (y := 1):
+        print("walrus-bool: truthy")
+    else:
+        print("walrus-bool: falsy")
+    print("walrus-repr:", y)
+    n = d["n"]
+    if (n := 0) is None:
+        print("walrus-none: yes")
+    else:
+        print("walrus-none: no")
+    print("walrus-none-repr:", n)
+
+probes()
+'''
+
+EXPECT_WALRUS = (
+    "walrus-bool: truthy\n"
+    "walrus-repr: 1\n"
+    "walrus-none: no\n"
+    "walrus-none-repr: 0\n"
+)
+
+
 def run_case(name: str, src: str, expected: str) -> bool:
     print(f"{name}:")
     try:
@@ -803,6 +839,9 @@ def main() -> int:
     ok = run_case("Test 13: a renamed-word parameter (`int` -> `_kw_int`) "
                   "bound from dict reads",
                   SRC_KW, EXPECT_KW) and ok
+    ok = run_case("Test 14: a walrus rebind of a dict-read name (truthiness, "
+                  "repr, `is None` after rebind-to-0)",
+                  SRC_WALRUS, EXPECT_WALRUS) and ok
     print("\n" + "=" * 60)
     if ok:
         print("All read-source propagation cases passed.")

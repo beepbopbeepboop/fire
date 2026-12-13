@@ -43,6 +43,7 @@ from fire_compiler import for_target_is_tuple, for_target_single_name, _as_dict,
 import mojo.middle.types as gimple_ctypes
 from mojo.middle.types import _var_put
 from mojo.middle.types import _elem_name, _elem_put, _struct_import_alias
+from mojo.middle.stmts_shared import _note_dict_read_src
 from mojo.tsolve.sty import _str_eq
 import mojo.ir.build as build
 import mojo.middle.solvers as gimple_solvers
@@ -2176,6 +2177,12 @@ def _lower_WalrusExpr(gen, node) -> tuple[str, str]:
     else:
         dst = _elem_name(gen.var_types[node.name])
     gen._safe_coerce_emit(vtype, dst, vv, gen._write_dest(node.name))
+    # A walrus is a name binding like `x = <expr>`: both per-name dict
+    # records propagate-or-clear here too (see `_note_dict_read_src`).
+    # Without it `(y := 1)` left a recorded name's OLD read in place, so
+    # `if (y := 1):` answered falsy and `(n := 0) is None` answered yes
+    # (measured 2026-12-13, reference-compiled vs CPython).
+    _note_dict_read_src(gen, node.name, vv)
     return dst, gen._write_dest(node.name)
 
 
