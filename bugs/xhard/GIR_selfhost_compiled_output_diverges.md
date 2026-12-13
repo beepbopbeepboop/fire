@@ -1214,3 +1214,13 @@ round-2 has been compiled BY the compiled compiler yet — `ownership_destruct.p
 `emit_exprs.py`, `emit_methods.py`, `module_gen.py`, `fire.py`, `driver.py`, `gimple_codegen.py` are
 all in the self-host closure, so build #3 + probes (items 1–2) are load-bearing, not ceremony.
 Build artifacts in-tree (`build/suite.log` etc.) are gitignored; the shared CAS store is left alone.
+
+## ADDENDUM 2026-12-13 (post-park, parent-recorded from branch commit 4c2fc656c)
+
+Self-host build #3 completed after parking: probe child exited 0 and produced
+`mojo_selfhost` (18.6 MB) on checkpoint `36610b9c4`; the SIGTERM in the
+notification hit the memslot wrapper after the child finished. So all touched
+files compile self-hosted and link (the `fire.py`/`driver.py` link fixes and
+sig row are confirmed at link level). Reference-vs-self-hosted probes on the
+pin shapes, `test_gimple` vs `b02161c90` baseline, and `suite.py stdlib`
+remain owed on resume — see the PARKED section's exact remaining list.
