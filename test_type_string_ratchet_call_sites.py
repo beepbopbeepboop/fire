@@ -103,6 +103,30 @@ A `is_numeric` swap would launder an `int64_t` field's value through
 `intptr_t`; an `is_double` swap would leave `float` there; the Type forms
 fail on the pre-fix membership test, which answers False for a `Type`.
 
+The same pin for the variadic `consume_elements` lowering
+(`emit_methods._lower_variadic_consume_elements`), migrated when the
+ratchet went red again at 847f30dc58 (the fix commit 878cb23be):
+
+  - the receiver test `_as_str(gen._quick_type(recv)) != 'MojoList *'`
+    became `TypeLattice.is_list(...)`;
+  - the element-fetch arm `_suf == 'double'` became
+    `TypeLattice.is_double(_suf)`, where `_suf` is
+    `TypeLattice.list_suffix(elt_t)` (`'double'` / `'str'` / `'int'`).
+
+`_as_str` is the identity in CPython (a static `str` view for the
+self-hosted path), so the old receiver test answered True ("decline")
+for a `Type`-form `MojoList *` -- a `Type` is not the string -- where
+the predicate accepts it: that Type-form case is the one that fails
+on the pre-fix code. The string cases pin the answers both spellings
+share: only an exact `MojoList *` receiver takes the arm (an
+`ends_in_star` swap would take a `MojoDict *` too, a missing type
+crashes nothing), a `double` element fetches `mojo_list_get_double`
+with no coercion, a `float` element fetches the same double slot and
+coerces down to `float`, a `char *` element fetches
+`mojo_list_get_str`, and every other element fetches
+`mojo_list_get_int` as an `int64_t` word (coerced when the declared
+element type is narrower).
+
 Run: `python3 test_type_string_ratchet_call_sites.py` (imports only,
 no compile).
 """
@@ -116,7 +140,7 @@ import fire_compiler as fc
 import mojo.ir.types as gir_types
 from mojo.backend_gimple import cpp_core
 from mojo.backend_gimple.cpp_core import _cpp_global_assign_lines, _cpp_receiver_ctype
-from mojo.backend_gimple.emit_methods import _lower_float_bit_accessor, _lmc_scalar_receiver
+from mojo.backend_gimple.emit_methods import _lower_float_bit_accessor, _lower_variadic_consume_elements, _lmc_scalar_receiver
 from mojo.backend_gimple.emit_calls import _lower_call, _unknown_or_fits
 from mojo.backend_gimple.emit_infra import _mg_arm_guard, _pv_annotation_class, _stringify_value
 from mojo.backend_gimple.emit_resolve import _repr_value
@@ -204,6 +228,13 @@ def main() -> int:
     # is observable without compiling anything. `enode` stays None, so
     # neither site reaches a gen method before its handle arms.
     class _FakeGen:
+        def __init__(self):
+            # `_stringify_value` reads the function-value word table
+            # (`gen._func_value_names`, added when builtin names used as
+            # values learned to print their handle); empty here, so no
+            # operand is a function word and the t-string arms decide.
+            self._func_value_names = {}
+
         def _call_expr(self, _ret, fn, args):
             return '%s(%s)' % (fn, ','.join(v for _t, v in args))
 
@@ -579,6 +610,179 @@ def main() -> int:
         check("_cpp_global_assign_lines(%r) goes through intptr_t" % _ct,
               lambda t=_ct: _global_write(t),
               '_m_globals.g = (%s)(intptr_t)(VAL);' % _ct)
+
+    # emit_methods._lower_variadic_consume_elements(gen, node):
+    # `recv^.consume_elements(handler)` on a `MojoList *` receiver,
+    # lowered as `for i in range(len(recv)): handler(i, recv[i])`. A
+    # fake gen carries the closure registration the function looks the
+    # handler up in, answers the receiver's quick type, and records
+    # the runtime fetches, the coercions and the handler call, so
+    # which fetch suffix / raw type each element spelling picks -- and
+    # whether the arm is taken at all -- is observable without a
+    # compile. The result snapshot is
+    # (return, rt_calls, coercions, void_calls).
+    class _ConsumeCI:
+        lifted_name = 'lifted_handler'
+
+    class _ConsumeGen:
+        def __init__(self, recv_type, elt_t, env=False, registered=True):
+            self._recv_type = recv_type
+            self._closure_envs = {'handler': 'env_var'} if env else {}
+            self._all_closures = (
+                {'sess': {'handler': _ConsumeCI()}} if registered
+                else {'sess': {}})
+            self.current_func_name = 'sess'
+            self.func_param_types = {
+                'lifted_handler': (['env_t', 'int64_t', elt_t] if env
+                                   else ['int64_t', elt_t])}
+            self.rt_calls = []
+            self.coercions = []
+            self.void_calls = []
+
+        def _quick_type(self, _obj):
+            return self._recv_type
+
+        def lower_expr(self, _node):
+            return self._recv_type, 'recv_val'
+
+        def _ensure_local(self, _t, v):
+            return v
+
+        def _rt_call(self, t, fn, args):
+            self.rt_calls.append((t, fn, tuple(args)))
+            return '%s(%s)' % (fn, ','.join(args))
+
+        def _new_val(self, _t, v):
+            return v
+
+        def _new_temp(self, _t):
+            return 'elt_tmp'
+
+        def _new_bb(self):
+            return 'bb'
+
+        def _loop_head(self, *_a):
+            pass
+
+        def _loop_tail(self, *_a):
+            pass
+
+        def _safe_coerce_emit(self, src_t, dst_t, raw, elt):
+            self.coercions.append((src_t, dst_t, raw, elt))
+
+        def _void_call(self, fn, pairs):
+            self.void_calls.append((fn, tuple(pairs)))
+
+    def _consume_result(recv_type, elt_t, env=False, registered=True):
+        gen = _ConsumeGen(recv_type, elt_t, env, registered)
+        node = fc.CallExpr(
+            func=fc.MemberExpr(obj=fc.IdentExpr(name='recv'),
+                               member='consume_elements'),
+            args=[fc.IdentExpr(name='handler')], kwargs=[])
+        ret = _lower_variadic_consume_elements(gen, node)
+        return ret, gen.rt_calls, gen.coercions, gen.void_calls
+
+    _ZERO = ('int64_t', '(int64_t)0')
+    _LEN_CALL = ('int64_t', 'mojo_list_len', ('recv_val',))
+    # A `double` element: the double fetch, no coercion, and the
+    # handler receives the fetched text. (An `int`-word arm here reads
+    # the slot bits through `mojo_list_get_int`.)
+    check("consume_elements('MojoList *', 'double') fetches double",
+          lambda: _consume_result('MojoList *', 'double'),
+          (_ZERO,
+           [_LEN_CALL, ('double', 'mojo_list_get_double',
+                        ('recv_val', '(int64_t)0'))],
+           [],
+           [('lifted_handler',
+             (('int64_t', '(int64_t)0'),
+              ('double', 'mojo_list_get_double(recv_val,(int64_t)0)')))]))
+    # The stage-4 bridge: a Type-form `MojoList *` receiver takes the
+    # same arm. The pre-fix `_as_str(...) != 'MojoList *'` answers True
+    # for a `Type` (`_as_str` is the identity, and a Type is not the
+    # string), so this case declines (None, no calls) on the pre-fix
+    # code -- it is the assertion that fails without the branch's fix.
+    check("consume_elements(Type('MojoList *'), 'double') fetches double",
+          lambda: _consume_result(gir_types.type_named('MojoList *'),
+                                  'double'),
+          (_ZERO,
+           [_LEN_CALL, ('double', 'mojo_list_get_double',
+                        ('recv_val', '(int64_t)0'))],
+           [],
+           [('lifted_handler',
+             (('int64_t', '(int64_t)0'),
+              ('double', 'mojo_list_get_double(recv_val,(int64_t)0)')))]))
+    # A `float` element rides the double fetch (`list_suffix` maps
+    # every float spelling onto the double slot) and coerces down.
+    # (Testing the declared element type against 'double' instead of
+    # the suffix would fetch it as an int word.)
+    check("consume_elements('MojoList *', 'float') fetches double, coerces",
+          lambda: _consume_result('MojoList *', 'float'),
+          (_ZERO,
+           [_LEN_CALL, ('double', 'mojo_list_get_double',
+                        ('recv_val', '(int64_t)0'))],
+           [('double', 'float',
+             'mojo_list_get_double(recv_val,(int64_t)0)', 'elt_tmp')],
+           [('lifted_handler',
+             (('int64_t', '(int64_t)0'), ('float', 'elt_tmp')))]))
+    # A `char *` element fetches through the str suffix as `char *`.
+    check("consume_elements('MojoList *', 'char *') fetches str",
+          lambda: _consume_result('MojoList *', 'char *'),
+          (_ZERO,
+           [_LEN_CALL, ('char *', 'mojo_list_get_str',
+                        ('recv_val', '(int64_t)0'))],
+           [],
+           [('lifted_handler',
+             (('int64_t', '(int64_t)0'),
+              ('char *', 'mojo_list_get_str(recv_val,(int64_t)0)')))]))
+    # Every other element fetches the int word as `int64_t`; a narrower
+    # declared element coerces from it.
+    check("consume_elements('MojoList *', 'int64_t') fetches int",
+          lambda: _consume_result('MojoList *', 'int64_t'),
+          (_ZERO,
+           [_LEN_CALL, ('int64_t', 'mojo_list_get_int',
+                        ('recv_val', '(int64_t)0'))],
+           [],
+           [('lifted_handler',
+             (('int64_t', '(int64_t)0'),
+              ('int64_t', 'mojo_list_get_int(recv_val,(int64_t)0)')))]))
+    check("consume_elements('MojoList *', 'int') fetches int, coerces",
+          lambda: _consume_result('MojoList *', 'int'),
+          (_ZERO,
+           [_LEN_CALL, ('int64_t', 'mojo_list_get_int',
+                        ('recv_val', '(int64_t)0'))],
+           [('int64_t', 'int',
+             'mojo_list_get_int(recv_val,(int64_t)0)', 'elt_tmp')],
+           [('lifted_handler',
+             (('int64_t', '(int64_t)0'), ('int', 'elt_tmp')))]))
+    # A closure-captured handler shifts the element parameter one slot
+    # and is passed the environment variable first; the fetch choice
+    # is unchanged.
+    check("consume_elements('MojoList *', 'double', env) passes env first",
+          lambda: _consume_result('MojoList *', 'double', env=True),
+          (_ZERO,
+           [_LEN_CALL, ('double', 'mojo_list_get_double',
+                        ('recv_val', '(int64_t)0'))],
+           [],
+           [('lifted_handler',
+             (('env_t', 'env_var'), ('int64_t', '(int64_t)0'),
+              ('double', 'mojo_list_get_double(recv_val,(int64_t)0)')))]))
+    # Only an exact `MojoList *` receiver takes the arm. (An
+    # `ends_in_star` / `is_pointer` swap at the receiver test would
+    # take the `MojoDict *` and `char *` receivers into the loop; the
+    # unspaced spelling declines in both.)
+    for _rt in ('MojoDict *', 'char *', 'MojoList*', gir_types.type_named('MojoDict *')):
+        check("consume_elements(%r, 'double') declines" % (_rt,),
+              lambda t=_rt: _consume_result(t, 'double'),
+              (None, [], [], []))
+    # A missing receiver type declines without crashing the predicate.
+    check("consume_elements(None, 'double') declines",
+          lambda: _consume_result(None, 'double'), (None, [], [], []))
+    # An unregistered handler declines even on a list receiver: the
+    # caller then takes the old path unchanged.
+    check("consume_elements('MojoList *', 'double', unregistered) declines",
+          lambda: _consume_result('MojoList *', 'double',
+                                  registered=False),
+          (None, [], [], []))
 
     for b in bad:
         print('  FAIL  ' + b)
