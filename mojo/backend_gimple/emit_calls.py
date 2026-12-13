@@ -3939,7 +3939,9 @@ def _lc_bytearray_ctor(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
 
     One arm of `_lower_call`, which tests the condition and calls this."""
     if len(node.args) == 0:
-        return 'MojoBytes *', gen._rt_call('MojoBytes *', 'mojo_bytearray_new', [])
+        _b0 = gen._rt_call('MojoBytes *', 'mojo_bytearray_new', [])
+        ginf.note_fresh_result(gen, _b0)
+        return 'MojoBytes *', _b0
     at, av = gen.lower_expr(node.args[0])
     for _extra in node.args[1:]:
         gen.lower_expr(_extra)
@@ -3963,8 +3965,14 @@ def _lc_bytearray_ctor(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     else:
         nv = gen._to_int64(at, av)
         _b = gen._call_expr('MojoBytes *', 'mojo_bytes_zeros', [('int64_t', nv)])
-    return 'MojoBytes *', gen._call_expr(
+    _marked = gen._call_expr(
         'MojoBytes *', 'mojo_bytearray_mark', [('MojoBytes *', _b)])
+    # Every arm above allocated `_b` fresh and `mojo_bytearray_mark` returns
+    # that same allocation (it only clears `readonly`), so the marked value
+    # is noted fresh for a read-once consumer (`len(bytearray(s))` releases
+    # it behind the length read, the same credit `bytes()` carries).
+    ginf.note_fresh_result(gen, _marked)
+    return 'MojoBytes *', _marked
 
 
 def _lc_bytes_ctor(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
@@ -19747,6 +19755,10 @@ def _lower_subscript(gen, node: gimple_ctypes.SubscriptExpr) -> tuple[str, str]:
         # `if b[i] == 0:` on a short buffer silently took the true branch.
         idx64 = gen._new_val('int64_t', f"(int64_t) {iv}")
         t = gen._rt_call('int64_t', 'mojo_bytes_get_checked', [f"{ov}", idx64])
+        # The read answers a byte VALUE and keeps nothing of the receiver,
+        # so a fresh receiver (`s.encode()[0]`, `b[1:3][0]`) is dead behind
+        # it. A named receiver fails the fresh predicate and keeps its owner.
+        ginf.free_fresh_read_operand(gen, node.obj, 'MojoBytes *', ov)
         return 'int64_t', t
 
     if gimple_ctypes.TypeLattice.is_memoryview(ot):
@@ -20046,6 +20058,13 @@ def _lower_slice(gen, node: gimple_ctypes.SliceExpr) -> tuple[str, str]:
         # can pick the right endpoint for a negative step (`b[::-1]`).
         bstart_v = 'MOJO_SLICE_STOP_OMITTED' if not node.start else start_v
         t = gen._rt_call('MojoBytes *', 'mojo_bytes_slice', [f"{ov}", f"{bstart_v}", f"{stop_v}", step_v])
+        # `mojo_bytes_slice` copies into a new allocation: note the result
+        # fresh for a read-once consumer (`len(b[1:3])`), and release a
+        # fresh receiver behind the copy (`len(s.encode()[1:3])` leaked
+        # both). A named receiver fails the predicate and keeps its owner;
+        # a bytes-subclass `_data` temp is not in `_fresh_vals` either.
+        ginf.note_fresh_result(gen, t)
+        ginf.free_fresh_read_operand(gen, node.obj, 'MojoBytes *', ov)
         return 'MojoBytes *', t
 
     if gimple_ctypes.TypeLattice.is_memoryview(ot):

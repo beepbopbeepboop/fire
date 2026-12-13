@@ -658,14 +658,20 @@ _SELFHOST_SIGS = {
     'WordFacts_restore_snapshot': ('void', ['WordFacts *', 'MojoDict *'], 'mojo_middle_valueinfo'),
     # Arity AND width must match fire.jit's definition or the closure
     # gets "conflicting types for 'jit_compile_and_execute'".
-    # `auto_gpu` is the 6th parameter, and the self-host lowers a
-    # DEFAULTED parameter to int64_t, not int — measured: declaring it
-    # `int` gave "have '_Bool(char *, char *, int64_t, int64_t,
-    # int64_t, int64_t)'" against the declaration's `int`. The return is
-    # `_Bool`, not the int64_t this table used to claim.
+    # `fire.py`'s definition takes seven parameters (input_file, src,
+    # opt_flag, debug_flag, program_args, auto_gpu, gcc_extra_flags);
+    # `auto_gpu` is the 6th and `gcc_extra_flags` the 7th. The
+    # self-host lowers a DEFAULTED parameter to int64_t, not int —
+    # measured: declaring it `int` gave "have '_Bool(char *, char *,
+    # int64_t, int64_t, int64_t, int64_t)'" against the declaration's
+    # `int`. The return is `_Bool`, not the int64_t this table used to
+    # claim. (This row drifted to six slots when `gcc_extra_flags` was
+    # added to the definition, breaking single-unit self-host builds;
+    # `test_selfhost_sig_types_declared` does not check arity, so the
+    # drift was only visible as a gcc "conflicting types" error.)
     'jit_compile_and_execute': (
         '_Bool', ['char *', 'char *', 'int64_t', 'int64_t', 'int64_t',
-                  'int64_t'], None),
+                  'int64_t', 'int64_t'], None),
 }
 
 # Name set only. The lazy auto-stub path (`_lower_named_call`'s

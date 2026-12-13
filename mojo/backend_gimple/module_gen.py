@@ -19696,7 +19696,20 @@ def _gmp_emit_agen_word_prelude(self, _has_agen_word: bool, parts: list[str]) ->
     """Async-runtime prelude for a unit that uses async words: the MojoAsync typedef and the runtime header, then the async API declarations.
 
     One pass of `gen_module_impl`, which calls this once."""
-    if self._supported_async or self._supported_async_closures or self._nested_async_api or _has_agen_word:
+    # `_supported_async_gen` belongs here for the same reason it is in the
+    # companion-.cpp preamble's condition (~line 7573): an async-generator-
+    # only unit (a struct-yielding agen has `agen_word` false, so
+    # `_has_agen_word` misses it) still emits the DynAwaiter/SleepAwaiter
+    # machinery in its .cpp, which calls `mojo_dyn_async_*` symbols only
+    # `fire_async_runtime.cpp` defines. Without the include here, the
+    # textual `'fire_async_runtime.h' in c_code` check in fire.py/driver.py
+    # does not link that runtime and the build dies at link with undefined
+    # `_mojo_dyn_async_lookup`/`_mojo_async_schedule_ready` (measured on a
+    # struct-yielding agen; the self-host closure's contextlib agen reached
+    # the same shape).
+    if (self._supported_async or self._supported_async_gen
+            or self._supported_async_closures or self._nested_async_api
+            or _has_agen_word):
         parts.append('typedef struct MojoAsync MojoAsync;')
         parts.append('#include <fire_async_runtime.h>')
         for _api in list(self._async_api.values()) + list(self._nested_async_api.values()):
@@ -29033,7 +29046,11 @@ def gen_module_impl(self, stmts: list):
         # checks above — `.keys() & {...}` is the identical crash pattern.
         or 'AsyncRT_DeviceContext_enqueueHostFunction' in self.func_param_types
         or 'AsyncRT_DeviceContext_enqueueHostFunctionRange' in self.func_param_types)
-    if _needs_async_runtime_h and not (self._supported_async or self._supported_async_closures
+    # `_supported_async_gen` excluded for the same reason as the other
+    # four: `_gmp_emit_agen_word_prelude` now emits the typedef+include for
+    # it, and emitting both would duplicate the typedef in one TU.
+    if _needs_async_runtime_h and not (self._supported_async or self._supported_async_gen
+                                        or self._supported_async_closures
                                         or self._nested_async_api or _has_agen_word):
         parts.append('typedef struct MojoAsync MojoAsync;')
         parts.append('#include <fire_async_runtime.h>')

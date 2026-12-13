@@ -9766,17 +9766,31 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
         return _lower_list_repeat(gen, left_node, lv, rv)
 
     # MojoBytes + MojoBytes → concat ; MojoBytes * int → repeat
+    # Both helpers COPY their operand into a new allocation, so a fresh
+    # operand is dead behind the call and the result is noted fresh for
+    # its own consumer (`len(s.encode() + b"x")` freed neither before).
+    # Named operands fail the fresh predicate and keep their owner.
     if op == '+' and gimple_ctypes.TypeLattice.is_bytes(lt) and gimple_ctypes.TypeLattice.is_bytes(rt):
-        return 'MojoBytes *', gen._call_expr(
+        _bres = gen._call_expr(
             'MojoBytes *', 'mojo_bytes_concat', [('MojoBytes *', lv), ('MojoBytes *', rv)])
+        ginf.note_fresh_result(gen, _bres)
+        ginf.free_fresh_read_operand(gen, left_node, lt, lv)
+        ginf.free_fresh_read_operand(gen, right_node, rt, rv)
+        return 'MojoBytes *', _bres
     if op == '*' and gimple_ctypes.TypeLattice.is_bytes(lt) and (gimple_ctypes.TypeLattice.is_int_word(rt) or gimple_ctypes.TypeLattice.is_uword(rt)):
         cnt = gen._cast('int64_t', f"{rv}")
-        return 'MojoBytes *', gen._call_expr(
+        _bres = gen._call_expr(
             'MojoBytes *', 'mojo_bytes_repeat', [('MojoBytes *', lv), ('int64_t', cnt)])
+        ginf.note_fresh_result(gen, _bres)
+        ginf.free_fresh_read_operand(gen, left_node, lt, lv)
+        return 'MojoBytes *', _bres
     if op == '*' and gimple_ctypes.TypeLattice.is_bytes(rt) and (gimple_ctypes.TypeLattice.is_int_word(lt) or gimple_ctypes.TypeLattice.is_uword(lt)):
         cnt = gen._cast('int64_t', f"{lv}")
-        return 'MojoBytes *', gen._call_expr(
+        _bres = gen._call_expr(
             'MojoBytes *', 'mojo_bytes_repeat', [('MojoBytes *', rv), ('int64_t', cnt)])
+        ginf.note_fresh_result(gen, _bres)
+        ginf.free_fresh_read_operand(gen, right_node, rt, rv)
+        return 'MojoBytes *', _bres
 
     # `bytes + X` / `X + bytes` where the other operand isn't statically a
     # MojoBytes* — coerce it and concat, never fall through to the scalar
@@ -9801,13 +9815,34 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
             if gimple_ctypes.TypeLattice.is_bytes(ct):
                 return cv
             if gimple_ctypes.TypeLattice.is_cstr(ct):
-                return gen._rt_call('MojoBytes *', 'mojo_bytes_from_cstr', [cv])
+                _bt = gen._rt_call('MojoBytes *', 'mojo_bytes_from_cstr', [cv])
+                ginf.note_fresh_result(gen, _bt)
+                return _bt
             if gimple_ctypes.TypeLattice.is_memoryview(ct):
-                return gen._rt_call('MojoBytes *', 'mojo_memoryview_tobytes', [cv])
+                _bt = gen._rt_call('MojoBytes *', 'mojo_memoryview_tobytes', [cv])
+                ginf.note_fresh_result(gen, _bt)
+                return _bt
             return gen._coerce_to_type('int64_t', 'MojoBytes *', gen._to_int64(ct, cv))
-        return 'MojoBytes *', gen._call_expr(
+        _lv2 = _as_bytes(lt, lv)
+        _rv2 = _as_bytes(rt, rv)
+        _bres = gen._call_expr(
             'MojoBytes *', 'mojo_bytes_concat',
-            [('MojoBytes *', _as_bytes(lt, lv)), ('MojoBytes *', _as_bytes(rt, rv))])
+            [('MojoBytes *', _lv2), ('MojoBytes *', _rv2)])
+        ginf.note_fresh_result(gen, _bres)
+        # Behind the concat copy: the operand temps themselves (a fresh
+        # bytes operand on one side, a fresh char* the from_cstr copy read
+        # on the other) and the built intermediates `_as_bytes` allocated
+        # for this concat alone. Each temp is freed at most once: the
+        # predicate and the membership guard both key on `_fresh_vals`,
+        # and a side `_as_bytes` passed through unchanged (`_lv2 == lv`)
+        # is freed only by the predicate arm.
+        ginf.free_fresh_read_operand(gen, left_node, lt, lv)
+        ginf.free_fresh_read_operand(gen, right_node, rt, rv)
+        if _lv2 != lv and _lv2 in gen._fresh_vals:
+            ginf.free_fresh_container(gen, _lv2, 'MojoBytes *')
+        if _rv2 != rv and _rv2 in gen._fresh_vals:
+            ginf.free_fresh_container(gen, _rv2, 'MojoBytes *')
+        return 'MojoBytes *', _bres
 
     # MojoStr == / != → mojo_str_eq
     if op in ('==', '!=') and gimple_ctypes.TypeLattice.is_str(lt) and gimple_ctypes.TypeLattice.is_str(rt):
