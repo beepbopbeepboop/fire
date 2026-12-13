@@ -429,7 +429,17 @@ def without_claims(block):
             cells[2] = ' — '
             run.append('|'.join(cells))
             continue
-        out.extend(sorted(run))
+        # NAME order, keyed on the doc cell's name — not whole-line order.
+        # The two differ for a stem that is a prefix of another separated by
+        # `-` (`...-part4.md` vs `...-part4-part1.md`): whole-line order
+        # compares `.md` against `-` and puts the longer stem first, while
+        # `rows()`/`render()` order by the name itself, shorter stem first.
+        # Keying on the cell keeps "name order" literally true and makes the
+        # reduction independent of which spelling a future edit touches.
+        def _row_name(ln):
+            cell = ln.split('|')[1].strip().strip('`')
+            return cell[:-3] if cell.endswith('.md') else cell
+        out.extend(sorted(run, key=_row_name))
         run = []
         line = re.sub(r', \d+ claimed\b', ', — claimed', line)
         line = re.sub(r'^(\*\*)\d+ documents about the formal backend, '

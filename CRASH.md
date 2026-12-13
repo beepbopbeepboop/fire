@@ -60,15 +60,18 @@ reproducible on a two-line program. Signal is SIGSEGV (11), shell status 139.
 > The other two are still `expect=`. The census is CLAUDE.md, "Known-failing
 > tests", or `python3 tools/suite.py --list`.
 
-One root cause makes three registered steps red. They are marked
-`expect=` in `tools/suite.py` and report as EXPECTED, and five more steps
-skip behind them:
+One root cause made three registered steps red. At the time of writing
+they were marked `expect=` in `tools/suite.py` and reported as EXPECTED,
+and five more steps skipped behind them. (Updated against the registry:
+`ab-native` and `native-dumpfull` now carry no marker, and
+`bootstrap-stage2-dumps` is `disabled=` — registered, not run, its gate
+doc the switch.)
 
 | step | state |
 |---|---|
 | `ab-native` | EXPECTED — now `disabled=`, not run (see the banner) |
 | `native-dumpfull` | EXPECTED |
-| `bootstrap-stage2-dumps` | EXPECTED — all **45** sub-jobs `exit -11` |
+| `bootstrap-stage2-dumps` | DISABLED — all **45** sub-jobs `exit -11` |
 | `bootstrap-stage2-transitive`, `bootstrap-stage3-dumps`, `bootstrap-stage3-transitive`, `bootstrap-verify`, `bootstrap-validate` | SKIP, all `dependency did not pass` |
 
 So `make gate` currently reports `19 passed, 0 failed, 5 skipped, 3
