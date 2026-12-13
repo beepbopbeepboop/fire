@@ -4913,6 +4913,98 @@ def _lambda_pairs_ret_type(gen, pairs) -> str:
     return agreed
 
 
+def _factory_returns_defined_callable(stmts, fname) -> bool:
+    """True when the top-level `fname` in `stmts` returns a callable DEFINED
+    in this module: a nested def of its own body, a lambda, or a top-level
+    def of the same module (`def _mk(): def f(x): ...; return f` — the
+    shape `Lib/os.py`'s `_fscodec` factory and `test_link_mode.py`'s
+    shadow case share).
+
+    Purely syntactic, computed from the AST before any body is emitted —
+    the same position `_lambda_ret_type` occupies for a lambda bound
+    directly to a global. It exists for the Phase-1.7 pre-scan, which
+    records a global bound by calling such a factory in
+    `_global_callable_ret_types`: the runtime carry
+    (`carry_callable_ret_from_call`) cannot record it, because a module
+    toplevel store is lowered BEFORE the factory's body (measured
+    2026-12-12: `_return_callable_ret_types` is still empty at the
+    `f = _mk()` store), and the whole-program table is the only record
+    that survives into an importing module. Control flow walked: direct
+    body statements plus `if`/`try`/`while`/`for`/`with` bodies (an
+    `elif`/`match` arm is not walked — a factory whose only callable
+    return hides there keeps today's placeholder behaviour)."""
+    factory = None
+    top_names = []
+    for s in (stmts or []):
+        if isinstance(s, FunctionDef):
+            top_names.append(_as_str(s.name))
+            if factory is None and _as_str(s.name) == _as_str(fname):
+                factory = s
+    if factory is None:
+        return False
+    defined = []
+    returns = []
+    stack = list(factory.body or [])
+    while stack:
+        st = stack.pop()
+        if isinstance(st, FunctionDef):
+            defined.append(_as_str(st.name))
+        elif isinstance(st, ReturnStmt):
+            returns.append(st)
+        elif isinstance(st, IfStmt):
+            stack.extend(st.then_body or [])
+            stack.extend(st.else_body or [])
+        elif isinstance(st, TryStmt):
+            stack.extend(st.body or [])
+            stack.extend(st.else_body or [])
+            stack.extend(st.finally_body or [])
+            for _h in (st.handlers or []):
+                stack.extend(_h.body or [])
+        elif isinstance(st, (WhileStmt, ForStmt)):
+            stack.extend(st.body or [])
+            stack.extend(st.else_body or [])
+        elif isinstance(st, WithStmt):
+            stack.extend(st.body or [])
+    for r in returns:
+        v = r.value
+        if isinstance(v, LambdaExpr):
+            return True
+        if isinstance(v, IdentExpr):
+            vn = _as_str(v.name)
+            if vn in defined or vn in top_names:
+                return True
+    return False
+
+
+def _phase17_note_factory_callable_global(self, gname, value, stmts) -> None:
+    """Phase-1.7 record for a global bound by a factory call (`f = _mk()`
+    over `def _mk(): def f(x): ...; return f`): the VALUE is a callable
+    defined by the factory, so record that fact in the whole-program
+    `_global_callable_ret_types` table, keyed by the global's bare name.
+
+    Recorded here, in the pre-scan, for the same reason the lambda arm
+    records its own: the runtime carry (`carry_callable_ret_from_call`)
+    runs at the toplevel store, which is lowered BEFORE the factory's
+    body, so `_return_callable_ret_types` is still empty there (measured
+    2026-12-12) and the fact would otherwise exist in no whole-program
+    table. The consumer is a cross-module member call (`a_os.f(41)` in
+    `emit_methods`' `_mgc` arm): since S3 erasure typed the factory's
+    return — and therefore this global's FIELD — as the `int64_t` word,
+    that arm's `void *`-field gate no longer fires and the call lowered
+    to the NULL placeholder (the linkmode gate regression, rc 139);
+    this record is the evidence that admits the word field. `stmts` is
+    own-module statements first, then imported ones
+    (`_phase17_stmts`), so a from-imported factory resolves the same way
+    the callee return-type lookup above it does. The recorded type is
+    the consumers' own default for an unrecorded callable
+    (`_lower_fnptr_call`'s `func_return_types.get(name, 'int64_t')`), so
+    presence — not a narrower guess at the callable's return — is what
+    changes, and a same-module call through this global answers exactly
+    as before. `value` is the CallExpr whose func is a bare IdentExpr
+    (the caller's branch guarantees the shape)."""
+    if _factory_returns_defined_callable(stmts, _as_str(value.func.name)):
+        self._global_callable_ret_types[gname] = 'int64_t'
+
 
 
 
@@ -26628,6 +26720,8 @@ def gen_module_impl(self, stmts: list):
                     # pointer field the 12278/12292 rule gives every other
                     # kind, so they are deliberately left unset here.
                     self._global_c_decl_types[_gname] = 'int64_t'
+            _phase17_note_factory_callable_global(
+                self, _gname, _value, _phase17_stmts)
         elif isinstance(_value, LambdaExpr):
             # `e = lambda: False` at module scope. The lambda's own C return
             # type is `join_all([_quick_type(body)])` -- exactly what
