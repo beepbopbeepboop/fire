@@ -223,6 +223,20 @@ def encode_ret() -> bytes:
     return bytes([0xC3])
 
 
+def encode_syscall() -> bytes:
+    """`syscall` — 0F 05. Transfers to the Linux kernel with the syscall
+    number in RAX and arguments in RDI, RSI, RDX, R10, R8, R9.
+
+    Only the ELF startup stub emits this today (the container whose process
+    entry the kernel/loader jumps to, so there is no `ret` target): the
+    Mach-O image returns to dyld instead, and every other exit on this
+    backend is a call to the C library's `exit` (`_emit_call_exit`), whose
+    Darwin/Linux number difference is exactly why that spelling exists for
+    shared code. The decoder's inverse is `syscall` in
+    `formal/x86_64_decode.py`."""
+    return bytes([0x0F, 0x05])
+
+
 def encode_leave() -> bytes:
     """mov rsp, rbp ; pop rbp — the epilogue paired with push rbp / mov rbp,rsp."""
     return bytes([0xC9])
