@@ -1,9 +1,9 @@
-# Land: should finished branch bug-gate-doc-refs land?
+# Land: should finished branch fix-proof-bug-land-formal-lambda-capture-refusal-s-2 land?
 
-**Branch:** `work/bug-gate-doc-refs` (task `bug-gate-doc-refs`; its tip is also saved as `refs/archive/work/bug-gate-doc-refs`, so dropping it loses nothing).
-**Age:** last commit 2026-12-10, first unlanded commit 2026-12-10; 1 commit(s) ahead of master, 11 behind it; task started 2026-12-10 02:35:53
-**Original work:** Fix the bug in gate-doc-refs (deleted) at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or report). QUICK tests only:
-**Original claims:** bug:gate-doc-refs, gate:doc-refs
+**Branch:** `work/fix-proof-bug-land-formal-lambda-capture-refusal-s-2` (task `fix-proof-bug-land-formal-lambda-capture-refusal-s-2`; its tip is also saved as `refs/archive/work/fix-proof-bug-land-formal-lambda-capture-refusal-s-2`, so dropping it loses nothing).
+**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 2 commit(s) ahead of master, 67 behind it; task started 2026-12-11 04:48:51
+**Original work:** Branch work/bug-land-formal-lambda-capture-refusal-s (a finished worker branch; original task: Fix the bug in bugs/LAND-formal-lambda-capture-refusal-s.md at its ROOT CAUSE. Read the doc's Status/next
+**Original claims:** bug:LAND-formal-lambda-capture-refusal-s
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,9 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-10 02:51:44: conflicts with master (last commit 2026-12-10, first unlanded commit 2026-12-10; 1 commit(s) ahead of master, 11 behind it; task started 2026-12-10 02:35:53)
-  Branch: work/bug-gate-doc-refs
-  Conflicting files: bugs/OPEN_WORK.md
-- 2026-12-10 03:34:01: conflicts with master (last commit 2026-12-10, first unlanded commit 2026-12-10; 1 commit(s) ahead of master, 21 behind it; task started 2026-12-10 03:08:21)
-  Branch: work/bug-land-gate-doc-refs
+- 2026-12-11 05:13:41: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 2 commit(s) ahead of master, 67 behind it; task started 2026-12-11 04:48:51)
+  Branch: work/fix-proof-bug-land-formal-lambda-capture-refusal-s-2
   Conflicting files: bugs/OPEN_WORK.md
