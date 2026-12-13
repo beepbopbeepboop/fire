@@ -25,3 +25,34 @@ Systemic finding (2026-12-10, do not retry blindly): ~150 GimpleGen attributes a
 Master-tip self-host build break (2026-12-11): after master absorbed other lanes' typing work, `python3 fire.py build fire.py` refuses several modules with "a name bound to a container or pointer value ... also bound to a tagged generator word" (a parameter or local rebound to a different kind). Fixed on this branch: `cpp_core._cpp_literal_slot_ctype`, `_cpp_lower_posix_idioms`, the async-with protocol slots, `emit_calls._cont_arg` holders. STILL REFUSED at the last build (mojoc56): `myinterpreter.py` — `'args'` (MojoList *) and `'value'` (_AutoStubValue *) rebound in some function (find with `grep -a "ERROR: compiling" build log`; candidates for `args`: eval_CallExpr/invoke at the `args = _mojo_builtin_args(...)` rebind). Last good measurement is mojoc51 (232 SAME); no new measurement is possible until these refusals are cleared.
 
 Scan/emission agreement for `gen`/`self` params exposes more of the same class (2026-12-11): seeding the scan's unannotated `gen`/`self` first params from `_selfhost_gen_self_param_ctype` (`resolve_shared._infer_return_elem_type` + `_infer_local_var_types_core`; patch preserved at tree root `b-scan-seeding.patch`, NOT landed) makes the scan type receivers `GimpleGen *` as emission does — but in a monolith build it then refuses `cpp_core` (bisected: with seeding, 2 refusals and the module dropped from `fire.ci`; without, clean). Mechanism: dict-get bindings off `gen` (`gen._generator_api.get(...)` cpp_core.py:2792, `getattr(gen, '_cpp_generator_var_api', {}).get(...)` :1060/:2441/:6734, `_generator_home_api.get` :2815/:13145, and `_cpp_tagged_next_api`'s triple-bound `api` :3481-3485) scan-type `MojoDict *` instead of the int64 word the slot historically carried, and the tagged-word store refusal (emit_stmts) fires. Cure per the landed pattern above (`_star: int = -1` slots, no-rebind helpers): annotate the word-slot locals `: int` or split names per binding; instance count unenumerated (the compile aborts at the first). Land the seeding together with those cures. (The `-Wint-conversion` build break that prompted this investigation is fixed without it: the frozen GimpleGen sigs now agree with the definitions — `emit_funcs._sgfs_inferred_ret` presence seeding plus word-annotation preference, and the `GimpleGen._get_fn_body -> list` annotation; gcc-verified.)
+
+## Status 2026-12-13 (gir-reg: self-host regression round, mojoc122)
+
+Evidence root: /Users/mrs/net/chatgpt/claude/gir-artifacts (per-program results `prog/res*.txt`, harness `prog/cmp_t.sh`,
+write-up `patches/reg.md`, net fix `reg/fix.diff` + `reg/fix_runtime.diff`, disassembly diff tools `reg/fcmp.py`, `reg/fd2.py`).
+
+Landed: the 13 regressions of mojoc113 against mojoc104 (classes/25, containers/30, flow/13,15,16,18,41,43, funcs/20,29,37,
+min/try_except, params/08) came from three defects, all fixed:
+- bare `except:` capture decided by `ownership_destruct._exc_candidate_name`, whose `_starts_upper` test read a boxed `exc_type`
+  through an unwrapping `isinstance(x, str)` (now `_starts_lower`, byte-level);
+- pairs repr (`emit_infra._list_repr_fn`): `_nested_elem_types` read untyped (typed helpers `_nested_pair_spec`/`_nested_elem_text`);
+- runtime `_slot_box_cached`: the per-slot box cache was sized once and read past its end after an append, so a 1-char string
+  came back as a "box" (the funcs/39 flake); the cache now grows with the list (`test_ptr_registry.py --group boxkinds`).
+
+Measured (mojoc122, 2026-12-13): 279 SAME of 293, a superset of mojoc104's 276 (funcs/39 SAME 8/8 runs); 13 DIFF + params/41.
+Still differing (`prog/res122.txt`): classes/07, flow/14, 24, 35, funcs/09, 22, 26, 27, min/big_int_bitwise, min/ptr_print,
+params/32, 33, strings/32. flow/14, params/33 and strings/32 were already DIFF in mojoc104 (patches/stab.md); the rest are
+the older untyped-word clusters (default-argument capture, kwargs/varargs packing `*extra` padded with 0, global constants,
+gen-with-args). params/41 is refused by both engines (`_mojo_dflt_` cell design in patches/c4.md), not a self-host divergence.
+Next step per cluster: diff the program's .ci against the reference (`prog/cmp_t.sh`, output in /tmp/gcdev/cmpt/<name>/{s,p}) and
+apply the `reg/fcmp.py` disassembly diff against mojoc104.
+
+`--dump-full fire.py` by the compiled compiler: NOT achieved. Last data (patches/full3.md, full4.md): the run dies or is memcap-killed
+(70 GB / 90 min on mojoc88; mojoc111 repro of module_gen 31 min, ~2.9 GB live, ownership_check SIGSEGV fixed by `not sdef`).
+Open sub-errors: module_gen `//`, ownership_check `+`, `load_module_from_path`. No whole-fire run was made this round (40 GB rule).
+Master itself (d3cd868c2) is not self-host-buildable: gcc fails at fire_compiler.py:11169 "invalid argument to gimple call"
+(log: reg/drv_master_build.log); the build tree used was e6f1b06ad-based. Next step: bisect master's first bad commit with `reg/drv.py`.
+
+Held back (not landed; diffs preserved in gir-artifacts/stale-diffs/): `wt-d2.diff` (d2c: 9 more programs but flow/33 segfaults ~50%
+of runs; suspects `desired.append(f + '')` in module_gen, `_exc_name_text` read in stmts_shared) and `wt-gc.diff` (GC docs, plus S4
+type-solver parameter adoption behind `FIRE_TSOLVE_PARAMS=1`, default off). Type solver status: bugs/hard/GIR_type_solver.md stays.

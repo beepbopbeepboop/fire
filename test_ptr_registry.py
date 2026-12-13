@@ -1333,6 +1333,26 @@ static void test_box_kinds(void) {
         /* bare (unboxed) string pointer: should not be boxed */
         int64_t bare = (int64_t)(intptr_t)"bare_string";
         assert(!mojo_is_boxed(bare) && mojo_box_word(bare) == bare);
+
+        /* The per-slot box cache follows the list as it grows: a boxed read creates it at the
+         * list's current length, a later append lengthens the list, and a read of the new slot
+         * must find a zeroed cache cell (and create its box), never the bytes past the end of the
+         * old cache. The sanitizer variant faults on the old behaviour; the plain variants see
+         * the garbage as a "box" whenever the neighbouring block is non-zero. */
+        const char *s0 = "f", *s1 = "g", *s2 = "h";
+        MojoList *grow = mojo_list_new();
+        mojo_list_append_str_kinded(grow, s0);
+        int64_t g0 = mojo_list_get_boxed(grow, 0);
+        assert(mojo_is_boxed(g0) && mojo_box_word(g0) == (int64_t)(intptr_t)s0);
+        mojo_list_append_str_kinded(grow, s1);
+        mojo_list_append_str_kinded(grow, s2);
+        int64_t g2 = mojo_list_get_boxed(grow, 2);
+        int64_t g1 = mojo_list_get_boxed(grow, 1);
+        assert(mojo_is_boxed(g2) && mojo_box_word(g2) == (int64_t)(intptr_t)s2);
+        assert(mojo_is_boxed(g1) && mojo_box_word(g1) == (int64_t)(intptr_t)s1);
+        assert(mojo_list_get_boxed(grow, 0) == g0);        /* the earlier box is still the cached one */
+        assert(mojo_list_get_boxed(grow, 2) == g2);
+        mojo_list_free(grow);
 }
 
 int main(int argc, char **argv) {

@@ -9308,6 +9308,37 @@ def _fstring_sub_exprs(gen, node) -> list:
 
 
 
+def _nested_pair_spec(gen, rav: str) -> list:
+    """The `[first, second]` pair spec recorded in `gen._nested_elem_types[rav]`
+    (what `enumerate(x)` / `zip(a, b)` results carry), or `[]` when `rav` has no
+    entry or its entry is a plain element ctype string.
+
+    The table is declared `dict[str, str]` yet holds a pair LIST for those
+    results, so it is read through `_as_dict`'s untyped-value view: the value
+    stays a raw word. The previous `object` local bound to `None` beside that
+    read was a tagged word in the compiled compiler, and the str-typed read
+    was boxed as a STRING on the way in, so `isinstance(nested, list)` was
+    False and every list of pairs printed through `_mojo_repr_list`
+    (containers/30, funcs/37)."""
+    _tbl: dict = _as_dict(gen._nested_elem_types)
+    if rav in _tbl:
+        _v = _tbl[rav]
+        if isinstance(_v, list):
+            return _as_list(_v)
+    return []
+
+
+def _nested_elem_text(gen, rav: str) -> str:
+    """`gen._nested_elem_types[rav]` when it is a plain ctype string, else ''
+    (an absent entry, or a pair spec -- see `_nested_pair_spec`)."""
+    _tbl: dict = _as_dict(gen._nested_elem_types)
+    if rav in _tbl:
+        _v = _tbl[rav]
+        if isinstance(_v, str):
+            return _as_str(_v)
+    return ''
+
+
 def _list_repr_fn(gen, rav: str) -> str:
     """Choose the list-repr runtime helper for a `MojoList *` value.
 
@@ -9395,10 +9426,8 @@ def _list_repr_fn(gen, rav: str) -> str:
     # `[first, second]` pair list for enumerate/zip results, so a local inferred from
     # the read was a `str` and `isinstance(nested, list)` was statically False in the
     # compiled compiler (the pairs printed through `_mojo_repr_list`).
-    nested: object = None
-    if rav in gen._nested_elem_types:
-        nested = gen._nested_elem_types[rav]
-    if isinstance(nested, list) and len(nested) == 2 and gimple_ctypes.TypeLattice.is_word(_as_str(nested[0])):
+    nested: list = _nested_pair_spec(gen, rav)
+    if len(nested) == 2 and gimple_ctypes.TypeLattice.is_word(_as_str(nested[0])):
         if gimple_ctypes.TypeLattice.is_double(_as_str(nested[1])):
             return 'mojo_repr_list_pairs_d'
         if (gimple_ctypes.TypeLattice.is_str(_as_str(nested[1])) or gimple_ctypes.TypeLattice.is_cstr(_as_str(nested[1]))):
@@ -9409,7 +9438,7 @@ def _list_repr_fn(gen, rav: str) -> str:
     # sentinel heuristic. The nested entry here is the inner list's ELEMENT
     # type (a bare 'int64_t'), not a per-slot pair spec, so it is a
     # different shape from the enumerate/zip pairs handled above.
-    if gimple_ctypes.TypeLattice.is_list(gimple_ctypes._elem_stored(gen, rav)) and gimple_ctypes.TypeLattice.is_word(_as_str(nested)):
+    if gimple_ctypes.TypeLattice.is_list(gimple_ctypes._elem_stored(gen, rav)) and gimple_ctypes.TypeLattice.is_word(_nested_elem_text(gen, rav)):
         return 'mojo_repr_list_intlists'
     # A list of inner lists/tuples whose slots are NOT all one kind —
     # `[(1.5, 2)]`, `[('a', 0, 1) for i in range(2)]` — goes before the

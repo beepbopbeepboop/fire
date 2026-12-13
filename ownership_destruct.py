@@ -2362,17 +2362,30 @@ def _exc_name_text(x) -> str:
     return ''
 
 
-def _starts_upper(s: str) -> bool:
-    """Is the first character of `s` an uppercase letter? An ASCII range test, not
-    `s[:1].isupper()`: that slice-then-method form answered False in the compiled
-    compiler, so `except ValueError:` looked like a bind-all `except e:` and its
-    handler was never listed by `analyze_bare_exc_handlers` (no `mojo_exc_free`)."""
+def _starts_lower(s: str) -> bool:
+    """Does `s` start like a bind-all NAME (`e`, `caught_err`, `_exc`): an ASCII
+    lowercase letter, an underscore, or a non-ASCII lowercase letter?
+
+    The positive form of the question `_exc_candidate_name` asks (it used to be
+    `not _starts_upper(et)`, an ASCII range test that replaced a slice-then-
+    `.isupper()` that answered False in the compiled compiler), because the
+    negative form was also True for a string that is not
+    text at all. The compiled parser stores the `exc_type` of `except
+    ValueError:` as a boxed word (its local holds a str, a list, an expression
+    and None, so it is a tagged word), `_exc_name_text` hands that box back as
+    the "string" (its `isinstance(x, str)` unwraps the box and answers True,
+    and the return is the box itself, not its payload), and the box's first
+    byte is the 0x01 of its magic: not upper, so the typed nameless handler
+    looked like a bind-all `except e:` and `analyze_bare_exc_handlers` never
+    listed it -- no `mojo_exc_obj_get` capture at handler entry in
+    flow/13, 15, 16, 18, 41, 43, funcs/20, 29, params/08, min/try_except and
+    classes/25. A lowercase-identifier start is true of no box."""
     if len(s) == 0:
         return False
     c: int = ord(s[0])
     if c < 128:
-        return c >= 65 and c <= 90
-    return s[0].isupper()
+        return (c >= 97 and c <= 122) or c == 95
+    return s[0].islower()
 
 
 def _exc_candidate_name(handler) -> str:
@@ -2392,7 +2405,7 @@ def _exc_candidate_name(handler) -> str:
     if nm:
         return nm
     et = _exc_name_text(handler.exc_type)
-    if et and not _starts_upper(et):
+    if et and _starts_lower(et):
         return et
     return ''
 

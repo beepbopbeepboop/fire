@@ -1224,3 +1224,15 @@ files compile self-hosted and link (the `fire.py`/`driver.py` link fixes and
 sig row are confirmed at link level). Reference-vs-self-hosted probes on the
 pin shapes, `test_gimple` vs `b02161c90` baseline, and `suite.py stdlib`
 remain owed on resume — see the PARKED section's exact remaining list.
+
+## Status 2026-12-13 (gir-reg: regression round, mojoc113 -> mojoc122)
+
+Upstream None-box churn (not the in-flight agent edits) regressed 13 corpus programs between mojoc104 and mojoc113 (266 vs 276 SAME).
+Root causes, all compiled-binary quirks of the known class (None is word 0, untyped reads unwrap/misread boxes, caches sized once):
+`ownership_destruct._exc_candidate_name` (boxed `exc_type` through `isinstance(str)`), `emit_infra._list_repr_fn` (untyped
+`_nested_elem_types`), and the runtime per-slot box cache read past its end after `append` (a layout-dependent flake that flipped
+funcs/39 between runs; fixed in `_slot_box_cached`, pinned in `test_ptr_registry.py` boxkinds).
+Counts: mojoc113 266, mojoc120 268, mojoc121 278 (funcs/39 flaky), mojoc122 279 SAME (superset of mojoc104's 276; 13 DIFF, params/41 refused by both engines).
+Evidence: gir-artifacts/prog/res113/120/121/122.txt, patches/reg.md, reg/fix.diff, reg/fix_runtime.diff.
+Next step: whole-fire `--dump-full` by the compiled compiler remains blocked (memory/time and three open module errors; see
+bugs/hard/GIR_selfhost_worklist.md Status 2026-12-13); master's own self-host build is broken at fire_compiler.py:11169.

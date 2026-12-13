@@ -2163,6 +2163,9 @@ typedef struct {
                        * grow path (`_list_word_push`) copies through the
                        * capacity header instead. */
     void   **boxes;   /* lazily allocated, one entry per list element */
+    int64_t  nboxes;  /* entries `boxes` holds: the list's length when the cache was made or last
+                       * grown (`_slot_box_cached` grows it as the list does); meaningless while
+                       * `boxes` is NULL */
     /* How to REPR one element of this list, or NULL. Same "the information
      * travels with the value" bargain as `kinds`, and for the same reason: the
      * codegen knows a literal's element type where it BUILDS the list and has
@@ -2988,6 +2991,21 @@ static int64_t _slot_box_cached(MojoList *l, int64_t idx, char kind)
         if (!nb) return l->data[idx];
         if (r->boxes) free(r->boxes);
         r->boxes = nb;
+        r->nboxes = l->len;
+    } else if (r->nboxes < l->len) {
+        /* The list grew after its cache was made (an `append` does not drop the cache, and
+         * need not: the boxes already handed out still describe their slots). The cache was
+         * sized to the length at creation, so a read of a slot past that end read the
+         * neighbouring heap block as a box pointer -- whatever bytes lay there (0x68, the 'h'
+         * of the next string in `_lambda_env_final`'s `wanted` list) came back as the "box",
+         * and which bytes those were depended on the malloc layout, so the self-hosted
+         * compiler's output flipped between runs. Grow it zero-filled. */
+        void **nb = (void **)calloc((size_t)l->len, sizeof(void *));
+        if (!nb) return l->data[idx];
+        memcpy(nb, r->boxes, (size_t)r->nboxes * sizeof(void *));
+        free(r->boxes);
+        r->boxes = nb;
+        r->nboxes = l->len;
     }
     if (idx < 0 || idx >= l->len) return l->data[idx];
     if (!r->boxes[idx]) {
