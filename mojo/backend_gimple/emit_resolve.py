@@ -6202,7 +6202,7 @@ def _compr_enumerate_loop(gen, node, gen0, res: str, res_type: str, it_val: str,
             int_ptr = gen._cast('int64_t', temp_str)
             gen._copy(f"{val_c}", f"{int_ptr}")
     else:
-        raw64 = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [it_val, idx64])
+        raw64 = gen._rt_call('int64_t', 'mojo_list_get_int', [it_val, idx64])
         target_type = gen._type_of(val_var)
         if target_type and not gimple_ctypes.TypeLattice.is_word(target_type):
             gen._safe_coerce_emit('int64_t', target_type, raw64, val_c)
@@ -6230,7 +6230,7 @@ def _compr_enumerate_loop(gen, node, gen0, res: str, res_type: str, it_val: str,
                     gen._copy(f"{_vc}", f"{_bv}")
                     gen._actual_types[_vn] = 'char *'
             else:
-                _iv = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [_pair_ptr, f"{_vi}"])
+                _iv = gen._rt_call('int64_t', 'mojo_list_get_int', [_pair_ptr, f"{_vi}"])
                 if gimple_ctypes.TypeLattice.is_word(_vt):
                     gen._copy(f"{_vc}", _iv)
                 else:

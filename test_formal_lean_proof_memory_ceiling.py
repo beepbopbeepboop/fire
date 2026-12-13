@@ -575,24 +575,45 @@ class TestMemoryCeilingTableMatchesRecord(unittest.TestCase):
                          "default")
 
     def test_bigbody_ceiling_matches_policy(self):
-        """Bug FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3.
+        """`bigbody_proof` ceiling registration, per the measured record.
 
         `bigbody_proof` is the generated `bigbody` proof whose measured peak
-        decides its `-M`. Until its record is committed (part 2-part2) this is
-        RED on purpose: `proof_memory_mb("bigbody_proof.lean")` silently
-        resolves to the corpus default 6144, and a ceiling that fires there is
-        misread as "the checker ran out". When the record exists, the table
-        entry must equal `proof_ceiling_mb(peak)`, or the stem must be absent
-        when that ceiling exceeds `CEILING_MAX_MB`, and the resolver must agree
-        with the table either way.
+        decides its `-M`. Before its record was committed,
+        `proof_memory_mb("bigbody_proof.lean")` silently resolved to the
+        corpus default 6144, and a ceiling that fires there is misread as
+        "the checker ran out". When the record exists, the table entry must
+        equal `proof_ceiling_mb(peak)`, or the stem must be absent when that
+        ceiling exceeds `CEILING_MAX_MB`, and the resolver must agree with
+        the table either way.
+
+        A REFUSED record (`returncode` != 0) backs no entry at all: its peak
+        is how far Lean got before it died, not what the proof costs (the
+        `_pinning_records` policy, and the measurement doc's Acceptance: a
+        refused record's stem stays out and `formal/lean.py` is untouched).
+        The committed record is refused -- Lean rejected the text at line
+        13974 (`The prover found a potentially spurious counterexample`) --
+        so this branch pins the stem's absence; a future clean record
+        switches to the ceiling branch below automatically.
         """
         record = self._record()
         self.assertIn(
             "bigbody_proof", record,
-            "formal/proof_memory_peaks.json has no bigbody_proof record; part "
-            "2-part2 must measure it (tools/measure_proof_peaks.py "
-            "bigbody_proof, alone, under memslot) before this can pass.")
-        peak = record["bigbody_proof"]["peak_rss_mb"]
+            "formal/proof_memory_peaks.json has no bigbody_proof record; "
+            "measure it (tools/measure_proof_peaks.py bigbody_proof, alone, "
+            "under memslot) before this can pass.")
+        rec = record["bigbody_proof"]
+        if rec.get("returncode") != 0:
+            self.assertNotIn(
+                "bigbody_proof", L.PROOF_MEMORY_MB,
+                "a refused bigbody_proof record (returncode %r, error %r) "
+                "cannot back a ceiling: its peak %d MB is how far Lean got "
+                "before it died, not what the proof costs"
+                % (rec.get("returncode"), rec.get("error"),
+                   rec["peak_rss_mb"]))
+            self.assertEqual(L.proof_memory_mb("bigbody_proof.lean"),
+                             L.LEAN_MEMORY_MB)
+            return
+        peak = rec["peak_rss_mb"]
         ceiling = L.proof_ceiling_mb(peak)
         if ceiling is None:
             self.assertNotIn(
