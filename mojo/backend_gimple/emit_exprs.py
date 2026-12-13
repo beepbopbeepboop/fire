@@ -7217,8 +7217,26 @@ def _fwg_children(node):
     _out = []
     for _fname in _fnames:
         _child = getattr(node, _fname, None)
-        if _child is not node:
-            _out.append(_child)
+        if _child is node:
+            continue
+        # Scalar field values (name/member/op strings, line/col ints, a
+        # FloatLiteral's float) never need descending into: every caller
+        # below is a node walker whose first act on a scalar is to reject
+        # it. They must not be handed down anyway -- measured: the
+        # compiled binary segfaulted in `mojo_is_tuple` (addr 0x2a, a raw
+        # int field value dereferenced as a list pointer) when
+        # `_fwl_collect`'s `isinstance(node, (list, tuple))` met an int
+        # child in an int64-typed slot, on any `%`/`//` by a literal.
+        # `type(...) is` identity tests are deref-safe on a raw word;
+        # an `isinstance` scalar test is not the tool here (it can
+        # misfire on a boxed node -- see `_walk_ast_into`'s ordering
+        # note), and a tuple test on a scalar is the crash itself.
+        if _child is None:
+            continue
+        _ct = type(_child)
+        if _ct is int or _ct is str or _ct is float or _ct is bool:
+            continue
+        _out.append(_child)
     return _out
 
 
