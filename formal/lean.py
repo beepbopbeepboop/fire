@@ -394,6 +394,12 @@ LEAN_HEARTBEATS = 200000
 #: by its own measurement line, and flagged in the heartbeat doc's Status.
 PROOF_MEMORY_MB: dict[str, int] = {
     "wide_recv": 8192,
+    # Derived from the rc=0 `bigbody_proof` record in
+    # formal/proof_memory_peaks.json (peak 6451 MB at -M 8192;
+    # proof_ceiling_mb(6451) = 8192).  The prior record was refused
+    # (spurious counterexample at the cont_6 guard sites) and backed no
+    # entry; the guard-chain/`hv` emission fix made the record clean.
+    "bigbody_proof": 8192,
 }
 #: The memory-ceiling policy (part 3, bug FORMAL_x86_endtoend_memory_ceiling-part3):
 #: a proof's `-M` ceiling is `ceil_to_512(peak_rss_mb * CEILING_MARGIN)`, floored
