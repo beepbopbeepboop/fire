@@ -3521,7 +3521,7 @@ def _pts_memo_put(memo: dict, key: str, have: bool, pts: list) -> None:
     local that was initialised `= None` is not reliable there (mojoc86 iterated
     the word 0 in `list(pts)`)."""
     if have:
-        memo[key] = list(pts)
+        memo[key] = pts  # same object, NOT a copy: callers pad it in place and the memo must see that
     else:
         memo[key] = [_PTS_MEMO_NONE]
 
@@ -3605,7 +3605,7 @@ def _imported_src_def_pts(gen, bare_name: str) -> list | None:
                     # definer's `N *`); the raw importer resolver would
                     # fall to `int64_t` and hash a suffix the definer
                     # never emits.
-                    pts = list(gen._home_signature_ctypes(home, _fs))
+                    pts = gen._home_signature_ctypes(home, _fs)
                     have = True
                     break
     except Exception:
@@ -3646,7 +3646,7 @@ def _imported_alias_def_pts(gen, bare_name: str) -> list | None:
             if (isinstance(_fs, gimple_ctypes.FunctionDef)
                     and _as_str(_fs.name) == orig
                     and not (getattr(_fs, 'comptime_params', None) or [])):
-                pts = list(gen._home_signature_ctypes(home, _fs))
+                pts = gen._home_signature_ctypes(home, _fs)
                 have = True
                 break
     except Exception:
