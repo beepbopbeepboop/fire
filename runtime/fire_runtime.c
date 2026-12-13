@@ -29053,6 +29053,13 @@ void mojo_gen_cm_exit_exc(int64_t w)
 int64_t mojo_dyn_cm_enter(int64_t w)
 {
     if (_gen_handle_peek(w)) return mojo_gen_cm_enter(w);
+    /* An open-file word (`with open(path) as f:` where `open`'s result is an
+     * untyped word, as in the self-hosted compiler's own `fire.py`): the
+     * file's `__enter__` is itself, and it has no class-table entry for the
+     * getattr below to find -- which turned every such `with` into "object
+     * does not support the context manager protocol". The exit twins close
+     * it. (Ported from a6ab8d09e's with-open hunks.) */
+    if (mojo_is_registered_file(w)) return w;
     /* Instance getattr (bound method) rather than the class table: the
      * registration constructor files only some method slots there
      * (__enter__/__exit__ are absent), while the per-TU dispatchers
@@ -29070,6 +29077,7 @@ int64_t mojo_dyn_cm_enter(int64_t w)
 void mojo_dyn_cm_exit_normal(int64_t w)
 {
     if (_gen_handle_peek(w)) { mojo_gen_cm_exit_normal(w); return; }
+    if (mojo_is_registered_file(w)) { mojo_close((MojoFileHandle)(intptr_t)w); return; }
     int64_t fn = mojo_getattr_default((void *)(intptr_t)w, "__exit__", 0);
     if (!fn) return;
     MojoList *a = mojo_list_new();
@@ -29089,6 +29097,9 @@ void mojo_dyn_cm_exit_normal(int64_t w)
 int64_t mojo_dyn_cm_exit_exc(int64_t w)
 {
     if (_gen_handle_peek(w)) { mojo_gen_cm_exit_exc(w); return mojo_exc_pending_get() ? -1 : 1; }
+    /* A file's `__exit__` closes it and never suppresses: propagate the
+     * original exception (0), leaving it pending. */
+    if (mojo_is_registered_file(w)) { mojo_close((MojoFileHandle)(intptr_t)w); return 0; }
     int64_t fn = mojo_getattr_default((void *)(intptr_t)w, "__exit__", 0);
     if (!fn) return 0;
     int64_t et = mojo_exc_type_get();
