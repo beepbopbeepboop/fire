@@ -1366,6 +1366,44 @@ def _emit_generator_start_call(gen, node: gimple_ctypes.CallExpr, api: dict,
     _gen_pnames = list(api.get('param_names')
                        or gen._func_param_names.get(fname_raw) or [])
 
+    # Capturing nested generators: coro's capture rewrite appends the
+    # enclosing locals' box handles as trailing hidden parameters
+    # (`__cap_<name>`, `_apply_nested_async_capture`) and a matching
+    # trailing argument -- the captured NAME itself -- at every call site
+    # in the enclosing body. Those trailing slots/args are not user
+    # arguments: the binder's trailing-stars guard declines the call
+    # (`gen(2, 3, **{"a": 1})` on a capturing nested gen reached gcc with
+    # "too few arguments to function '__mgco_main_gen_start'; expected 4,
+    # have 3"), and the positional path packed the box handle into
+    # `*args`. Split the capture args off here, bind/pad/pack the USER
+    # call against the user slots only, then append the capture pairs
+    # (lowered where they stand, the same IdentExpr materialization
+    # `_emit_nested_generator_start_call` uses for its captures).
+    _gen_cap_nodes: list = []
+    _gen_user_expected = _gen_expected
+    _gen_cap_pnames = []
+    for _cpn in _gen_pnames:
+        _cpns = _as_str(_cpn)
+        if _cpns.startswith('__cap_'):
+            _gen_cap_pnames.append(_cpns)
+    if _gen_cap_pnames and len(_gen_expected) > len(_gen_cap_pnames):
+        _gargs_all = list(getattr(node, 'args', None) or [])
+        _ncap = len(_gen_cap_pnames)
+        _cap_tail_ok = len(_gargs_all) >= _ncap
+        _cap_i = 0
+        while _cap_tail_ok and _cap_i < _ncap:
+            _ta = _gargs_all[len(_gargs_all) - _ncap + _cap_i]
+            _want = _gen_cap_pnames[_cap_i][len('__cap_'):]
+            if not isinstance(_ta, gimple_ctypes.IdentExpr) or _as_str(_ta.name) != _want:
+                _cap_tail_ok = False
+            _cap_i += 1
+        if _cap_tail_ok:
+            _gen_cap_nodes = _gargs_all[len(_gargs_all) - _ncap:]
+            node.args = _gargs_all[:len(_gargs_all) - _ncap]
+            _gen_user_expected = list(_gen_expected[:len(_gen_expected) - _ncap])
+            if _gen_star is None:
+                _gen_nfixed = len(_gen_user_expected)
+
     # A call-site `**dict` spread is not a positional argument: bind by
     # parameter name with runtime lookups. A positional guess is never correct.
     # (call-site **dict spread miscompile)
@@ -1375,11 +1413,32 @@ def _emit_generator_start_call(gen, node: gimple_ctypes.CallExpr, api: dict,
     # stripped here -- otherwise the binder's slot-alignment guard declines every
     # generator with a star slot, and the call falls back to the positional path,
     # which then packs `*xs` a second time.
-    _gen_bind_names = [_as_str(_pn) for _pn in _gen_pnames
-                       if not _as_str(_pn).startswith('*')]
+    # Excluding by '*' SPELLING is not enough: a C++-path generator's api
+    # records BARE names (`['n', 'xs', 'kw']`, `_cpp_generator_param_names`),
+    # so the binder treated the pack/dict slots as ordinary required
+    # parameters and raised "missing 1 required positional argument:
+    # 'kw'" for `gen(2, 3, **{"a": 1})` on a nested generator. Excluding
+    # by slot INDEX (the api's star/kwargs slots) covers both spellings;
+    # it applies only when the name list is slot-aligned with the expected
+    # ctypes (the `_func_param_names` fallback is ordinary-names-only and
+    # already star-free).
+    _gen_star_api = api.get('star_slot')
+    _gen_bind_names = []
+    _gen_aligned = len(_gen_pnames) == len(_gen_expected)
+    for _gb_i in range(len(_gen_pnames)):
+        _gb_pn = _as_str(_gen_pnames[_gb_i])
+        if _gb_pn.startswith('*'):
+            continue
+        if _gb_pn.startswith('__cap_'):
+            continue
+        if _gen_aligned and _gen_star_api is not None and _gb_i == _gen_star_api:
+            continue
+        if _gen_aligned and _gen_kwslot is not None and _gen_kwslot >= 0 and _gb_i == _gen_kwslot:
+            continue
+        _gen_bind_names.append(_gb_pn)
     _spread_pairs = _try_lower_call_with_dict_spreads(
         gen, node, f"{api['base']}_start", fname_raw,
-        _gen_expected, _gen_dflts, _gen_bind_names,
+        _gen_user_expected, _gen_dflts, _gen_bind_names,
         kwslot=_gen_kwslot, for_generator_start=True,
         star_slot=(-1 if api.get('star_slot') is None else api['star_slot']))
     if _spread_pairs is not None:
@@ -1389,6 +1448,8 @@ def _emit_generator_start_call(gen, node: gimple_ctypes.CallExpr, api: dict,
         # would fold the pack and the dict into one new list and leave the
         # start call one argument short ("expected 3, have 2").
         arg_pairs = _spread_pairs
+        for _cap_node2 in _gen_cap_nodes:
+            arg_pairs.append(gen.lower_expr(_cap_node2))
         arg_pairs = _box_generator_start_args(gen, node, api, fname_raw,
                                               arg_pairs, _gen_pnames,
                                               _gen_expected)
@@ -1415,13 +1476,23 @@ def _emit_generator_start_call(gen, node: gimple_ctypes.CallExpr, api: dict,
     # arguments to function '<base>_start'" compile error since
     # `<base>_start`'s real C signature has one slot per Python
     # parameter, unconditionally.
+    # The call's keyword arguments are lowered ONCE here, into a name-keyed
+    # dict both the pre-pack padding below and the post-pack `**kw` fill
+    # consume from (each consumption pops its entry, so the dict slot
+    # packs exactly the keywords no named slot took). Explicit loop with
+    # `_as_str` keys, not a dict comprehension over the kwargs tuples --
+    # the tuple-unpacked key erases to int64_t in the compiled compiler
+    # (the pointer-decimal trap the method twin documents).
+    _gen_kwarg_dict = {}
+    for _gkn2, _gke2 in _gen_kwargs:
+        _gen_kwarg_dict[_as_str(_gkn2)] = gen.lower_expr(_gke2)
     if _gen_expected and len(arg_pairs) < _gen_nfixed:
-        _gen_kwarg_dict = {kn: gen.lower_expr(ke) for kn, ke in _gen_kwargs}
         _gen_kwarg_values = list(_gen_kwarg_dict.values())
         while len(arg_pairs) < _gen_nfixed:
             _pos = len(arg_pairs)
             if _gen_kwslot >= 0 and _pos == _gen_kwslot:
                 arg_pairs.append(('MojoDict *', gen._pack_kwargs_dict(_gen_kwarg_dict)))
+                _gen_kwarg_dict = {}
                 _gen_kwarg_values = []
                 continue
             # A keyword argument binds to the slot of its own NAME, not to the
@@ -1431,6 +1502,7 @@ def _emit_generator_start_call(gen, node: gimple_ctypes.CallExpr, api: dict,
                     and _gen_pnames[_pos] in _gen_kwarg_dict):
                 _kv = _gen_kwarg_dict[_gen_pnames[_pos]]
                 arg_pairs.append(_kv)
+                _gen_kwarg_dict.pop(_as_str(_gen_pnames[_pos]), None)
                 if _kv in _gen_kwarg_values:
                     _gen_kwarg_values.remove(_kv)
                 continue
@@ -1463,11 +1535,58 @@ def _emit_generator_start_call(gen, node: gimple_ctypes.CallExpr, api: dict,
                 else:
                     _pct0 = _gen_expected[_pos] if _pos < len(_gen_expected) else None
                     arg_pairs.append(_null_default_pair(_pct0))
-    else:
-        for _, _ke in _gen_kwargs:
-            gen.lower_expr(_ke)
     if _gen_star is not None:
         arg_pairs = _pack_generator_star_args(gen, arg_pairs, _gen_star)
+    # Post-pack fill: slots between the pack and the `**kw` dict slot
+    # (keyword-only parameters declared after `*args`), then the dict
+    # slot itself. The pre-pack padding loop stops at `_gen_nfixed` (the
+    # pack slot), so without this the start call was one argument short
+    # whenever the callee declared `**kw` and the call supplied no spread
+    # for the binder to own (`gen(2, 3)` / `gen(2, 3, a=1)` on
+    # `def gen(n, *xs, **kw)` -- measured gcc "too few arguments ...
+    # expected 3, have 2", for the free, method and nested generators
+    # alike). Each filled slot takes its keyword by name, else its
+    # declared default by name (the `_trailing_default_at` offset counts
+    # source params, which the pack slot skews post-pack); the dict slot
+    # packs whatever keywords no named slot consumed — an EMPTY dict
+    # when there are none, exactly as CPython hands `**kw` `{}`.
+    if _gen_expected and _gen_kwslot >= 0 and len(arg_pairs) <= _gen_kwslot:
+        _gdflt_by_name = {}
+        for _gd2 in _gen_dflts:
+            if isinstance(_gd2, tuple) and len(_gd2) == 2:
+                _gdflt_by_name[_as_str(_gd2[0])] = _gd2[1]
+        while len(arg_pairs) < _gen_kwslot:
+            _pos = len(arg_pairs)
+            _pname2 = (_as_str(_gen_pnames[_pos])
+                       if _pos < len(_gen_pnames) else '')
+            if _pname2 in _gen_kwarg_dict:
+                arg_pairs.append(_gen_kwarg_dict.pop(_pname2))
+                continue
+            _dv2 = _gdflt_by_name.get(_pname2) if len(_pname2) > 0 else None
+            if _dv2 is not None:
+                if _gen_is_cpp and isinstance(_dv2, (gimple_ctypes.IdentExpr, gimple_ctypes.MemberExpr)) \
+                        and not (isinstance(_dv2, gimple_ctypes.IdentExpr)
+                                 and _dv2.name in ('None', 'True', 'False')):
+                    _gsv2 = _callable_value_symbol(
+                        gen, gimple_ctypes.IdentExpr(fname_raw, node.line, node.col))
+                    if _gsv2 is not None:
+                        _gw2 = gen._call_expr('int64_t', 'mojo_gen_default_word',
+                                              [('void *', _gsv2[1]), ('int64_t', str(_pos))])
+                        arg_pairs.append(('int64_t', _gw2))
+                        continue
+                _pct2 = _gen_expected[_pos] if _pos < len(_gen_expected) else None
+                arg_pairs.append(gen._default_expr_to_pair(_dv2, param_ctype=_pct2))
+            else:
+                _pct2 = _gen_expected[_pos] if _pos < len(_gen_expected) else None
+                arg_pairs.append(_null_default_pair(_pct2))
+        if len(arg_pairs) == _gen_kwslot:
+            arg_pairs.append(('MojoDict *', gen._pack_kwargs_dict(_gen_kwarg_dict)))
+            _gen_kwarg_dict = {}
+    # Capturing nested generator: the box-handle slots trail the user
+    # slots, so their pairs go last, after pack/dict filling (see the
+    # split at the top of this function).
+    for _cap_node3 in _gen_cap_nodes:
+        arg_pairs.append(gen.lower_expr(_cap_node3))
     arg_pairs = _box_generator_start_args(gen, node, api, fname_raw,
                                           arg_pairs, _gen_pnames,
                                           _gen_expected)
@@ -1651,7 +1770,15 @@ def _nested_generator_start_arg_pairs(gen, node: gimple_ctypes.CallExpr,
     form is threaded; a keyword or defaulted argument is refused rather than
     silently mis-slotted into a capture's position."""
     user_n = len(api['params']) - len(api['captures'])
-    if getattr(node, 'kwargs', None) or len(node.args) != user_n:
+    # A `**` spread lives in `node.args`, not `node.kwargs`, so the kwargs
+    # test alone let one slip through as the positional pack/dict argument
+    # (measured: a gcc "too few arguments" at the start call instead of
+    # this refusal). It is refused with the keywords, honestly.
+    _nested_has_dstar = False
+    for _na in getattr(node, 'args', None) or []:
+        if isinstance(_na, gimple_ctypes.UnaryOp) and _as_str(_na.op) == '**':
+            _nested_has_dstar = True
+    if getattr(node, 'kwargs', None) or _nested_has_dstar or len(node.args) != user_n:
         raise RuntimeError(
             "cannot compile module: call to nested generator "
             f"{api.get('nested_name', '<nested>')!r} with keyword or defaulted "
@@ -15124,6 +15251,30 @@ def _trailing_spread_dict_split(call_node, arg_pairs):
     return list(arg_pairs[:-1]), _dict_pair
 
 
+def _spread_missing_required_check(gen, dvar, name_s, fname_raw, keyword_only: bool):
+    """Emit the runtime contains-test for a REQUIRED parameter bound from a
+    `**` spread: when the (copied) mapping does not carry `name_s`, raise
+    CPython's missing-required TypeError instead of letting the pop's typed
+    zero fallback bind silently. The binder's fill loop phrases the same
+    check inline (74fd6702d); this is its collapsed-packer twin, for the
+    fixed slots before `*args` and the trailing keyword-only slots after
+    it, which the binder declines."""
+    _has = gen._call_expr('int', 'mojo_dict_contains',
+                          [('MojoDict *', dvar), ('char *', f'"{name_s}"')])
+    _bb_bad = gen._new_bb()
+    _bb_ok = gen._new_bb()
+    gen._cond_goto(_has, _bb_ok, _bb_bad)
+    gen._emit_label(_bb_bad)
+    if keyword_only:
+        _miss_msg = ("%s() missing 1 required keyword-only "
+                     "argument: '%s'" % (_as_str(fname_raw), name_s))
+    else:
+        _miss_msg = ("%s() missing 1 required positional "
+                     "argument: '%s'" % (_as_str(fname_raw), name_s))
+    _emit_binding_type_error(gen, _miss_msg)
+    gen._emit_label(_bb_ok)
+
+
 def _pack_vararg_trailing_params(gen, fname, fname_raw, arg_pairs, kwarg_dict,
                                   call_has_spread: bool = False, call_node=None):
     """Shared by `_lower_named_call` (value-consuming call sites) and
@@ -15194,11 +15345,14 @@ def _pack_vararg_trailing_params(gen, fname, fname_raw, arg_pairs, kwarg_dict,
     # becomes the keyword source for the trailing keyword-only slots. Any
     # other spread keeps the packer out of the call, as before.
     _spread_dict = None
+    _have_spread_dict: bool = False
+    _orig_pairs = arg_pairs
     if call_has_spread:
         _split = _trailing_spread_dict_split(call_node, arg_pairs)
-        if _split is None or len(_split[0]) < _n_fixed2:
+        if _split is None:
             return arg_pairs, kwarg_dict
         arg_pairs, _spread_dict = _split
+        _have_spread_dict = True
     _trailing_ptypes = _vararg_ptypes[_sentinel_idx + 1:]
     _trailing_dflts = _pdefs_for(gen, fname, fname_raw)
     # Every C slot by its parameter name (`_callee_slot_layout`, the same
@@ -15213,7 +15367,71 @@ def _pack_vararg_trailing_params(gen, fname, fname_raw, arg_pairs, kwarg_dict,
     _slot_names: list = []
     if _by_name:
         _slot_names = _layout2[0]
-    if _by_name and len(arg_pairs) < _n_fixed2:
+    # The spread dict is COPIED once (`mojo_dict_copy`) before any pop, so the
+    # caller's mapping is never mutated -- the same rule the binder keeps.
+    # The copy is created by whichever arm first pops from it (the short-
+    # fixed fill below, else the trailing-slot fills) and then shared, so a
+    # key popped for a fixed slot cannot be seen again by a trailing one.
+    # Presence is a boolean flag, not `_spread_dvar is None`: a
+    # None-literal-initialized local tested with `is None` is the shape that
+    # read wrong for `_kwp` in the binder's decline path (fca35dff2).
+    _spread_dvar = None
+    _have_spread_dvar: bool = False
+    if _have_spread_dict and len(arg_pairs) < _n_fixed2:
+        # Fewer positionals than fixed parameters beside a `**` spread:
+        # `f(**{"b": 3})` on `def f(a, *xs, b=5)`. The split used to decline
+        # this shape outright (`len(_split[0]) < _n_fixed2`), so the dict
+        # rode downstream as a positional and `a` took the null default
+        # (measured `0|0|3` where CPython raises TypeError for missing
+        # `a`). Each omitted fixed slot is bound by its explicit keyword,
+        # else by the spread's entry of its name, else by its own default;
+        # a required slot the mapping does not carry raises CPython's
+        # missing-required TypeError at run time (the binder's fill-loop
+        # rule, 74fd6702d). Without the fixed names this arm cannot bind
+        # by name and keeps the old decline.
+        _fixed_names: list = []
+        if _by_name:
+            _fixed_names = _slot_names
+        else:
+            _pn_tbl2: dict = gen._func_param_names
+            if _as_str(fname_raw) in _pn_tbl2:
+                _fixed_names = _pn_tbl2[_as_str(fname_raw)]
+            elif _as_str(fname) in _pn_tbl2:
+                _fixed_names = _pn_tbl2[_as_str(fname)]
+        if len(_fixed_names) < _n_fixed2:
+            return _orig_pairs, kwarg_dict
+        _spread_dvar = gen._rt_call('MojoDict *', 'mojo_dict_copy',
+                                    [f"{_spread_dict[1]}"])
+        _have_spread_dvar = True
+        _fdflt_by_name = {}
+        for _fd2 in _trailing_dflts:
+            if isinstance(_fd2, tuple) and len(_fd2) == 2:
+                _fdflt_by_name[_as_str(_fd2[0])] = _fd2[1]
+        _filled_pairs = list(arg_pairs)
+        _fi = len(arg_pairs)
+        while _fi < _n_fixed2:
+            _fname2 = _as_str(_fixed_names[_fi])
+            _fpt2 = _as_str(_vararg_ptypes[_fi])
+            if _fname2 in kwarg_dict:
+                _filled_pairs.append(kwarg_dict.pop(_fname2))
+            else:
+                _fhas_dflt = (_fname2 in _fdflt_by_name
+                              and _fdflt_by_name[_fname2] is not None)
+                if _fhas_dflt:
+                    _fdv2 = gen._default_expr_to_pair(
+                        _fdflt_by_name[_fname2], param_ctype=_fpt2)
+                elif gimple_ctypes.TypeLattice.is_cstr(_fpt2) or gimple_ctypes.TypeLattice.is_double(_fpt2):
+                    _fdv2 = _null_default_pair(_fpt2)
+                else:
+                    _fdv2 = (_fpt2 if _is_pointer_ctype(_fpt2) else 'int', '0')
+                if not _fhas_dflt:
+                    _spread_missing_required_check(
+                        gen, _spread_dvar, _fname2, fname_raw, False)
+                _filled_pairs.append(_pop_spread_param(
+                    gen, _spread_dvar, _fname2, _fpt2, _fdv2, fname_raw))
+            _fi += 1
+        arg_pairs = _filled_pairs
+    elif _by_name and len(arg_pairs) < _n_fixed2:
         # Fewer positionals than fixed parameters: each omitted one is bound
         # by its keyword if the call names it, else by its own default. Done
         # BEFORE the prefix slice below, which otherwise takes the first
@@ -15234,12 +15452,12 @@ def _pack_vararg_trailing_params(gen, fname, fname_raw, arg_pairs, kwarg_dict,
     if _kind_bytes2:
         _pack_vararg_kinds(gen, _lst2, ''.join(_kind_bytes2))
     _mark_varargs_pack(gen, _lst2)
-    # The spread dict is COPIED once (`mojo_dict_copy`) before any pop, so the
-    # caller's mapping is never mutated -- the same rule the binder keeps.
-    _spread_dvar = None
-    if _spread_dict is not None and _trailing_ptypes:
+    # The spread copy above (short-fixed fill) is shared with the trailing
+    # fills; create it here only when that arm did not.
+    if not _have_spread_dvar and _have_spread_dict and _trailing_ptypes:
         _spread_dvar = gen._rt_call('MojoDict *', 'mojo_dict_copy',
                                     [f"{_spread_dict[1]}"])
+        _have_spread_dvar = True
     _trailing_pairs = []
     if _by_name:
         # Each trailing keyword-only slot is the slot NAMED here: its keyword,
@@ -15264,6 +15482,9 @@ def _pack_vararg_trailing_params(gen, fname, fname_raw, arg_pairs, kwarg_dict,
                 _dv = (gen._default_expr_to_pair(_tdflt_by_name[_tname],
                                                  param_ctype=_tpt)
                        if _has_dflt else _null_default_pair(_tpt))
+                if not _has_dflt and not gimple_ctypes.TypeLattice.is_dict(_tpt):
+                    _spread_missing_required_check(
+                        gen, _spread_dvar, _tname, fname_raw, True)
                 _trailing_pairs.append(_pop_spread_param(
                     gen, _spread_dvar, _tname, _tpt, _dv, fname_raw))
             elif _tname in _tdflt_by_name and _tdflt_by_name[_tname] is not None:
@@ -15288,6 +15509,9 @@ def _pack_vararg_trailing_params(gen, fname, fname_raw, arg_pairs, kwarg_dict,
                 # zero), exactly as the binder's by-name pop does.
                 _dv = (gen._default_expr_to_pair(_trailing_names_defaults[_i2][1])
                        if _has_dflt else _null_default_pair(_tpt))
+                if not _has_dflt and not gimple_ctypes.TypeLattice.is_dict(_tpt):
+                    _spread_missing_required_check(
+                        gen, _spread_dvar, _as_str(_tname), fname_raw, True)
                 _trailing_pairs.append(_pop_spread_param(
                     gen, _spread_dvar, _as_str(_tname), _tpt, _dv, fname_raw))
             elif _has_dflt:
@@ -15295,6 +15519,26 @@ def _pack_vararg_trailing_params(gen, fname, fname_raw, arg_pairs, kwarg_dict,
                     gen._default_expr_to_pair(_trailing_names_defaults[_i2][1]))
             else:
                 _trailing_pairs.append((_tpt, '0'))
+    if _have_spread_dvar:
+        # Every parameter has now been popped from the spread copy (fixed
+        # slots by the short-fill arm, trailing slots above), so a key
+        # still in it names no parameter. CPython raises TypeError here
+        # (`f(1, 2, **{"zz": 3})` on `def f(a, *xs, b=5)`); the binder's
+        # no-kwslot arm raises the same (74fd6702d's leftover branch).
+        # A callee that DOES declare `**kwargs` keeps its leftovers for
+        # that slot, so the check stands down there.
+        _kwslot_here = gen._func_kwargs_slot.get(fname_raw, -1)
+        if _kwslot_here < 0:
+            _left = gen._rt_call('int64_t', 'mojo_dict_len', [f"{_spread_dvar}"])
+            _has_left = gen._cmp(_left, '!=', gen._new_val('int64_t', '0'))
+            _bb_u = gen._new_bb()
+            _bb_done = gen._new_bb()
+            gen._cond_goto(_has_left, _bb_u, _bb_done)
+            gen._emit_label(_bb_u)
+            _fname_lit = gen._intern_string(gimple_ctypes._c_escape(fname_raw))
+            gen._emit_call('void', '', 'mojo_raise_unexpected_keyword',
+                           [('char *', _fname_lit), ('MojoDict *', _spread_dvar)])
+            gen._emit_label(_bb_done)
     arg_pairs = _fixed2 + [('MojoList *', _lst2)] + _trailing_pairs
     return arg_pairs, kwarg_dict
 

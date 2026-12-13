@@ -7328,6 +7328,34 @@ def _cpp_generator_param_names(fn, receiver: str = '') -> list:
     return names
 
 
+def _cpp_generator_star_kw_slots(fn):
+    """`(star_slot, kwargs_slot)` of a C++-path generator's SOURCE params,
+    each None when the def declares no such parameter.
+
+    The slot indices are into `fn.params` — which is also the slot order
+    `_gen_cpp_generator_unit`'s `param_ctypes` uses (the receiver lead
+    REPLACES `params[0]`'s slot for a method, and a staticmethod has no
+    lead, so index-in-params == index-in-ctypes either way) and the order
+    `_cpp_generator_param_names` returns. The C++ registrations carried
+    neither key, so the call sites could not pack a `*args` tail or bind
+    a `**` spread by name for a C++-path generator: `_generator_star_slot`
+    answered None (the pack slot took the raw positional, cast to
+    `MojoList *`) and the by-name binder treated the bare `xs`/`kw`
+    names as ordinary required parameters. The stack-switch (coro.py)
+    registrations already carry both keys; this is their twin."""
+    _star = None
+    _kw = None
+    _i = 0
+    for _pn, _pt in (getattr(fn, 'params', None) or []):
+        _pns = _as_str(_pn)
+        if _pns.startswith('**'):
+            _kw = _i
+        elif _pns.startswith('*'):
+            _star = _i
+        _i += 1
+    return _star, _kw
+
+
 def _async_value_api(self, c_name):
     """The registration of the compiled ASYNC function whose bare C symbol is
     `c_name`, or None.
@@ -25754,8 +25782,10 @@ def gen_module_impl(self, stmts: list):
         computation _gen_cpp_generator_unit used to build `base` itself,
         so registry key and emitted symbol always agree."""
         self._supported_generators[s.name] = s
+        _free_star, _free_kw = _cpp_generator_star_kw_slots(s)
         self._generator_api[s.name] = {
             'base': base, 'value_ctype': value_ctype, 'params': param_ctypes,
+            'star_slot': _free_star, 'kwargs_slot': _free_kw,
             # The SOURCE parameter names, one per `params` slot, in order.
             # Every consumer that binds a call's keyword arguments to slots
             # by name reads this (`cpp_core._cpp_generator_call_slot_pairs`);
@@ -26203,8 +26233,10 @@ def gen_module_impl(self, stmts: list):
             _gen_method_keys_done.add(key)
             _gen_method_ids_done.add(id(m))
             self._supported_generator_methods[key] = m
+            _meth_star, _meth_kw = _cpp_generator_star_kw_slots(m)
             self._generator_method_api[key] = {
                 'base': base, 'value_ctype': value_ctype, 'params': param_ctypes,
+                'star_slot': _meth_star, 'kwargs_slot': _meth_kw,
                 # Source parameter names, one per `params` slot (see
                 # `_register_free_generator`'s identical key): keyword
                 # arguments at a delegated call bind to their slot by name.
