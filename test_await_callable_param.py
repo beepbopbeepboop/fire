@@ -301,14 +301,20 @@ def main():
     # its unit (the shim's `AsyncExitStack.callback` shape, which used
     # to refuse the whole unit over the captured variadic call and then
     # materialize as the literal 0).
+    # Composed with the a20bu2 dyn construction (2026-12-13 integration):
+    # callable-word callees stay on stack-switch (run_word claims via
+    # evidence, top drives the defined callee by its real trampoline),
+    # so the .ci carries `__mgco_run_word_start` as a DEFINED symbol and
+    # no `_mojoasync_` extern for it; the weak stub name for the word
+    # itself must nowhere appear.
     test_default_backend_emission("default_backend_param_await_chain", """\
 async def run_word(w):
     await w()
 
 async def top(cb):
     await run_word(cb)
-""", ['_mojoasync_run_word_start'], ['__mgco_w_start', '__mgco_run_word_start'],
-        ['_mojoasync_run_word'])
+""", ['__mgco_run_word_start'], ['__mgco_w_start', '_mojoasync_run_word'],
+        [])
 
     test_default_backend_emission("default_backend_nested_async_noawait", """\
 class S:
@@ -328,6 +334,9 @@ async def top():
     # pair goes to C++ together and the async-with caller with it --
     # emission must succeed (no _async_with_check RuntimeError) with no
     # weak stub for either half.
+    # Composed: _drive claims stack-switch via callable-word evidence,
+    # so the __aenter__/__aexit__ pair claims stack-switch together and
+    # no C++ unit is emitted for CM.
     test_default_backend_emission("default_backend_async_with_pair", """\
 async def _drive(cb):
     await cb()
@@ -344,8 +353,8 @@ class CM:
 async def main2(cb):
     async with CM(cb) as cm:
         pass
-""", [], ['__mgco_CM___aexit___start', '__mgco_CM___aenter___start'],
-        ['_mojoasync_CM'])
+""", ['__mgco_CM___aexit___start', '__mgco_CM___aenter___start'],
+        ['_mojoasync_CM'], [])
 
     print(f"\n{_PASS} passed, {_FAIL} failed")
     return 0 if _FAIL == 0 else 1

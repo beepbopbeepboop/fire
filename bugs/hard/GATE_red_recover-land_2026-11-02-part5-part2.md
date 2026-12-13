@@ -105,3 +105,34 @@ verify in the binary); then run the Done-when command. Also open:
 sync `ExitStack.callback`'s nested `_run` still drops `*args`/`**kwds`
 captures in the GIMPLE lift (silent wrong args, no stub — pre-existing
 since the shim landed Dec-10, not a bootstrap blocker).
+
+## Status 2026-12-13 round 2 (integration pre-check vs a20bu2, measured)
+
+Sibling lane a20bu2 landed the same stage-1 outcome by the dyn-call
+construction mechanism (`_scan_callable_word_vars` + ordinary-call handle
+construction in `_await_drive_stmts`, commit 8d17f3461, on master via
+stack-10). Pre-check in temp worktrees (removed after measurement):
+
+- Order A (this branch's 7d69766d5 + cherry-pick 8d17f3461): textual
+  conflicts only in test_suite.py census prose (lists identical) and
+  part5.md modify/delete; coro.py auto-merged. Semantics CONFLICTED:
+  bu2's stackswitch pins went 1/8 (link failures) because my
+  eligibility refusal routes callable-word awaits to the C++ backend,
+  whose companion a single-.ci build does not link. My pins stayed
+  12/12-class (emission-level only).
+- Order B (8d17f3461 + cherry-pick 7d69766d5): same sole conflict
+  (test_suite.py prose); coro.py byte-identical to order A (same md5),
+  so pin behaviour is order-independent.
+- Composition (now in this branch's coro.py): my bound-callee refusal
+  exempts names with callable-word evidence (`_scan_callable_word_vars`
+  computed once per function in `_async_awaits_ok`/`_async_for_ok`).
+  Re-measured in the order-A tree with the exemption: bu2 gimple pins
+  8/8, captured-callable 9/9, imported-class-ctor 1/1, and
+  test_await_callable_param 10/12 — the 2 failures are my
+  default-backend emission pins encoding the refusal-only routing
+  (cpp externs); updated to the composed expectations (defined-callee
+  trampolines, no word stub, no _mojoasync_ externs for those shapes).
+  Verdict for the landing stack: mechanisms compose iff the refusal
+  yields to evidence; bu2's dyn construction owns callable-word
+  callees, my refusal+coherence owns evidence-less bound callees,
+  unclaimed module callees and lone __aenter__/__aexit__ halves.
