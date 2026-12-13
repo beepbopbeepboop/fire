@@ -789,6 +789,46 @@ def _write_stamp(stamp: str, source: str, olean: str,
     os.replace(tmp, stamp)
 
 
+def _pre_stamp_accepts(source: str, olean: str, stamp: str) -> bool:
+    """An `.olean` built by something that did not write a stamp (a fresh
+    clone, or the Makefile) is accepted when it is newer than its source;
+    `ensure_library` then records its digests, so a later run is a stat."""
+    return (not os.path.isfile(stamp) and os.path.isfile(olean)
+            and os.path.getmtime(olean) >= os.path.getmtime(source))
+
+
+def library_module_is_current(stem: str, lib_dir: str) -> bool:
+    """Would `ensure_library` skip this library module's build right now?
+
+    The READ-ONLY half of `ensure_library`'s decision (the same
+    `_library_is_current` + `_pre_stamp_accepts` pair, which is what keeps the
+    two from drifting). A caller that has to BOOK the build before it starts
+    asks here instead of discovering the cost halfway through a reservation
+    sized for something smaller — `tools/measure_proof_peaks.py` gives a cold
+    run the library build's own class for exactly that reason.
+    """
+    source = os.path.join(lib_dir, stem + ".lean")
+    if not os.path.isfile(source):
+        return True
+    olean = os.path.join(lib_dir, stem + ".olean")
+    stamp = olean + ".srcsha256"
+    return (_library_is_current(source, olean, stamp,
+                                _effective_digest(stem, lib_dir))
+            or _pre_stamp_accepts(source, olean, stamp))
+
+
+def library_needs_build(lib_dir: str) -> list:
+    """The `LIBRARY_MODULES` whose `.olean` an `ensure_library` call would build.
+
+    Empty on a warm tree. The cold build is the expensive prerequisite every
+    proof consumes (27 MB, ~80 s per module, several modules in parallel; the
+    suite books it as its own `prooflib` job and measured 9.0 GB cold), so a
+    caller that performs it owes the machine a reservation for it.
+    """
+    return [stem for stem in LIBRARY_MODULES
+            if not library_module_is_current(stem, lib_dir)]
+
+
 def _module_imports(source: str) -> set:
     """The `LIBRARY_MODULES` names this library source's `import` lines name.
 
@@ -1745,8 +1785,7 @@ def ensure_library(lean: str, lib_dir: str, timeout: int | None = None,
         # accept it if it is newer than the source, then record its digests so
         # later touches are free. Stamp-only, so no lock needed — and
         # _write_stamp is itself atomic.
-        if (not os.path.isfile(stamp) and os.path.isfile(olean)
-                and os.path.getmtime(olean) >= os.path.getmtime(source)):
+        if _pre_stamp_accepts(source, olean, stamp):
             _write_stamp(stamp, source, olean, digest)
             return
         key = _olean_key(stem, source, lean, digest)
