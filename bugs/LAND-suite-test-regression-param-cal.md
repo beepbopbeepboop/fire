@@ -2,8 +2,8 @@
 
 **Branch:** `work/bug-land-suite-test-regression-param-cal` (task `bug-land-suite-test-regression-param-cal`; its tip is also saved as `refs/archive/work/bug-land-suite-test-regression-param-cal`, so dropping it loses nothing).
 **Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 3 commit(s) ahead of master, 23 behind it; task started 2026-12-11 02:47:38
-**Original work:** Fix the bug in bugs/LAND-suite-test-regression-param-callee-u.md at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, o
-**Original claims:** bug:LAND-suite-test-regression-param-callee-u
+**Original work:** Fix the bug in the LAND-suite-test-regression-param-callee-u decision (deleted 2026-12-12, DROP: its change is already on master via 154c41649) at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, o
+**Original claims:** the LAND-suite-test-regression-param-callee-u decision above
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
