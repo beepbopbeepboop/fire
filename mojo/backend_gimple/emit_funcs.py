@@ -1764,17 +1764,20 @@ def _selfhost_scan_gimplegen_extra_fields(_src_dir=None) -> dict[str, str]:
     (root `gimple_*.py` + `mojo/middle` + `mojo/backend_gimple`).
 
     `_src_dir` (`gen._selfhost_src_dir`, threaded through from
-    `_selfhost_register_gimplegen`) is tried FIRST, same fallback order as
-    `_selfhost_load_gimplegen_class` in gimple_codegen.py: in the COMPILED
-    binary `_SELFHOST_DIR` is `dirname(abspath(__file__))`, and `__file__`
-    there is `<bootstrap>`, so it can resolve to a directory with no
-    implementation siblings at all.
+    `_selfhost_register_gimplegen`) is tried FIRST, then
+    `gimple_codegen._SELFHOST_DIR` — the same fallback order as
+    `_selfhost_load_gimplegen_class` in gimple_codegen.py. The process CWD
+    and its parent are deliberately NOT candidates (part 10 parts 1/3): a
+    directory that happens to hold a `gimple_*.py` would otherwise be
+    scanned as compiler source. In the COMPILED binary `_SELFHOST_DIR` is
+    the build-time source directory (`module_loader.compiler_source_dir`,
+    part 2), not the CWD, so no CWD fallback is needed there either.
 
     File discovery goes through `gimple_codegen._selfhost_impl_py_files`
     (os.listdir-based): confirmed by hand that `glob.glob` silently returns
     0 matches self-hosted regardless of directory correctness."""
     _files: list[str] = []
-    for _cand_dir in (_src_dir, gimple_codegen._SELFHOST_DIR, '.', '..'):
+    for _cand_dir in (_src_dir, gimple_codegen._SELFHOST_DIR):
         if _cand_dir is None:
             continue
         _cand_files: list[str] = _selfhost_impl_py_files(_cand_dir)

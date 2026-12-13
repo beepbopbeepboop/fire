@@ -7232,6 +7232,41 @@ def _selfhost_load_gimplegen_class(_src_dir=None):
     return _cls
 
 
+def _selfhost_entry_src_dir(filename: str) -> str:
+    """The source directory to register GimpleGen from when `filename` is a
+    compiler entry point (`fire.py` / `mojo_main.py` / `fire_compiler.py`),
+    or `''` when it is not — the sole decision behind `_run_pipeline`'s
+    self-host seed (see the long comment at its call site).
+
+    Two signals qualify an entry, either rooted in the entry file's OWN
+    directory or in `_SELFHOST_DIR` (the compiler's own directory, baked at
+    build time in the compiled binary — part 2), never in a bare lookup
+    against the process CWD:
+
+      * the entry's directory IS `_SELFHOST_DIR`. For a bare filename
+        (`'fire.py'`) that directory is `''`, whose `abspath` is the CWD —
+        so a bare entry qualifies exactly when the CWD is the compiler's
+        own tree (the run-from-the-repo-root shape), and not when the CWD
+        merely holds a `fire_compiler.py` copy (part 10 remainder: the old
+        bare `os.path.isfile('fire_compiler.py')` fallback);
+      * the entry's directory holds a `fire_compiler.py` sibling — a
+        compiler-shaped tree at the entry's own path (a fresh checkout, or
+        stage2's `'../fire.py'`), whether or not it is `_SELFHOST_DIR`.
+
+    The returned directory is the entry's own when it holds
+    `gimple_codegen.py`, else `_SELFHOST_DIR` — the directory
+    `_selfhost_register_gimplegen` then loads GimpleGen from.
+    """
+    if not filename or os.path.basename(filename) not in ('fire.py', 'mojo_main.py', 'fire_compiler.py'):
+        return ''
+    _sh_dir = os.path.dirname(filename)
+    _sh_sibling = bool(_sh_dir) and os.path.isfile(os.path.join(_sh_dir, 'fire_compiler.py'))
+    if not (os.path.abspath(_sh_dir) == _SELFHOST_DIR or _sh_sibling):
+        return ''
+    return _sh_dir if (_sh_dir and os.path.isfile(
+        os.path.join(_sh_dir, 'gimple_codegen.py'))) else _SELFHOST_DIR
+
+
 def _selfhost_register_gimplegen(gen):
     """One-time (per top-level compile) GimpleGen self-host registry seed.
 
@@ -7844,32 +7879,23 @@ def _run_pipeline(mojo_src: str, *, do_imports: bool = False, filename: str = ""
     # relative-looking filename that happens to share this process's CWD" —
     # restored it, just widened to also cover 'fire_compiler.py' (the
     # actual motivating case for broadening this at all).
-    # `_SELFHOST_DIR` is `dirname(abspath(__file__))` — in the COMPILED
-    # binary `__file__` is `<bootstrap>`, so `_SELFHOST_DIR` resolves to the
-    # process CWD (e.g. `stage2/`), never the real source dir, and the
-    # `== _SELFHOST_DIR` check always failed there. That is why
-    # `MOJO_NO_SHIM=1 make bootstrap` never registered the synthetic
-    # GimpleGen struct and stage2's fire.ci was missing ~1400 lines of
-    # `GimpleGen__*` method externs + the full typedef vs stage1. Accept a
-    # second, path-independent signal: the entry file is one of the
-    # compiler's own named files AND `fire_compiler.py` sits right next to
-    # it (only true for a genuine compiler-source checkout, never for a
-    # user program that happens to be named `fire.py`).
-    _sh_dir = os.path.dirname(filename)
-    _sh_sibling = os.path.isfile(os.path.join(_sh_dir, 'fire_compiler.py')) if _sh_dir else \
-        os.path.isfile('fire_compiler.py')
-    if ((do_imports or link_mode) and filename
-            and os.path.basename(filename) in ('fire.py', 'mojo_main.py', 'fire_compiler.py')
-            and (os.path.abspath(_sh_dir) == _SELFHOST_DIR or _sh_sibling)):
-        # Hand the resolved source dir to `_selfhost_load_gimplegen_class`:
-        # in the compiled binary `_SELFHOST_DIR` (== CWD) is wrong, so its
-        # `os.path.join(_SELFHOST_DIR, 'gimple_codegen.py')` did not exist
-        # and it returned None -> NOTHING registered -> the frozen
-        # GimpleGen signature table was empty and stage2's ~200
-        # `GimpleGen__*` method signatures were re-inferred per temp_gen
-        # (timing-dependent -> `CallExpr *` vs stage1's boxed `int64_t`).
-        gen._selfhost_src_dir = _sh_dir if (_sh_dir and os.path.isfile(
-            os.path.join(_sh_dir, 'gimple_codegen.py'))) else _SELFHOST_DIR
+    # The decision itself is `_selfhost_entry_src_dir` (one answer, part 10
+    # remainder): basename in the allowlist AND (entry's own directory is
+    # `_SELFHOST_DIR`, or it holds a `fire_compiler.py` sibling). It used
+    # to also accept a bare `os.path.isfile('fire_compiler.py')` against
+    # the process CWD when the entry filename had no directory — a user
+    # program named `fire.py` compiled from a directory holding a stray
+    # `fire_compiler.py` copy was then taken as a compiler entry. That
+    # fallback dated from when `_SELFHOST_DIR` resolved to the CWD in the
+    # compiled binary and the `== _SELFHOST_DIR` check always failed there
+    # (which is why `MOJO_NO_SHIM=1 make bootstrap` once never registered
+    # the synthetic GimpleGen struct); since part 2 `_SELFHOST_DIR` is the
+    # baked/MOJO_HOME compiler directory, so the CWD lookup is neither
+    # needed nor safe. Hand the resolved source dir to
+    # `_selfhost_load_gimplegen_class` via `gen._selfhost_src_dir`.
+    _sh_src = _selfhost_entry_src_dir(filename) if (do_imports or link_mode) else ''
+    if _sh_src:
+        gen._selfhost_src_dir = _sh_src
         _selfhost_register_gimplegen(gen)
     # Seed the self-import guard with the ROOT file's own identity — see
     # `_compiling_file_paths`'s declaration for why this is needed (a bare
