@@ -472,7 +472,15 @@ def _cpp_pad_struct_method_call_args(gen, sym: str, bare: str,
     expected = gen.func_param_types.get(sym) or gen.func_param_types.get(bare)
     if not expected or len(expected) == 0 or '...' in expected:
         return args
-    expected_non_self = len(expected) - 1
+    # A @staticmethod's registered signature carries NO receiver slot
+    # (its C prototype has none either), unlike an ordinary/classmethod
+    # entry whose slot 0 is the receiver. Counting that phantom slot
+    # made `expected_non_self` one short, so the cast gate below never
+    # fired and a word argument reached a `MojoDict *` parameter raw
+    # (g++: invalid conversion int64_t -> MojoDict*).
+    _static_keys = getattr(gen, '_static_methods', ()) or ()
+    _recv_slots = 0 if (sym in _static_keys or bare in _static_keys) else 1
+    expected_non_self = len(expected) - _recv_slots
     if len(args) >= expected_non_self:
         out = list(args)
     else:
@@ -487,12 +495,13 @@ def _cpp_pad_struct_method_call_args(gen, sym: str, bare: str,
             else:
                 _dt, dval = gen._default_expr_to_pair(
                     dv, cxx=True,
-                    param_ctype=(expected[pos + 1]
-                                 if pos + 1 < len(expected) else None))
+                    param_ctype=(expected[pos + _recv_slots]
+                                 if pos + _recv_slots < len(expected) else None))
                 out.append(dval)
     # Cast every supplied argument to its positional parameter's real C
     # type (the SAME registry `expected` comes from — slot 0 is the
-    # receiver, hence the +1). The lowered argument text's own C type is
+    # receiver, hence the +1, except a @staticmethod's entry which has
+    # no receiver slot). The lowered argument text's own C type is
     # whatever the expression happened to infer (a char * local passed to
     # an int64_t param: pathlib's `Path__from_parsed_string(self,
     # path_str)`), so the raw call text previously emitted hard g++
@@ -504,7 +513,7 @@ def _cpp_pad_struct_method_call_args(gen, sym: str, bare: str,
     if len(out) == expected_non_self:
         casted = []
         for i, a in enumerate(out):
-            pt = expected[i + 1]
+            pt = expected[i + _recv_slots]
             if (gimple_ctypes.TypeLattice.is_c_scalar(pt)
                     or (isinstance(pt, str) and gimple_ctypes.TypeLattice.ends_in_star(pt))):
                 casted.append(f"({pt})({a})")
@@ -2049,31 +2058,39 @@ def _cpp_prescan_dict_struct_values(gen, fn):
 # miss, then an honest refusal, for a generator that really was compiled.
 
 
-def _cpp_refuse_str_key_subscript(gen, e):
-    """Refuse a str-KEYED subscript `obj[<str>]` that reached _cpp_expr's
-    generic (non-container) lowering.
+def _cpp_str_key_subscript_ex(gen, e, obj, idx):
+    """The lowering of a str-KEYED subscript `obj[<str>]` that reached
+    _cpp_expr's generic (non-container) lowering, or None when the index
+    is not provably a string (the caller's existing fall-through then
+    applies, exactly as before).
 
     A str index on a subject this emitter has no container type for is a
     mapping lookup (`ep['me_key']` on a gdb.Value entry, `d['k']` on an
-    untyped parameter). Both generic subscript fall-throughs in _cpp_expr
-    would emit C that cannot compile: `mojo_char_at_str(obj, "k")` passes a
-    `const char *` where the int64_t index belongs, and `(obj)["k"]` is a raw
-    C++ subscript on a pointer. A str index on a string is a TypeError in
-    real Python, so there is no valid string reading to fall back to either.
-    The scalar model cannot represent the mapping, so refuse honestly; the
-    declared-MojoDict/-list branches above this call still handle a real
-    container. An index of unknown type (a plain untyped name) keeps the
-    int64_t default and is not refused, exactly as before.
+    untyped parameter). The generic fall-throughs would emit C that
+    cannot compile: `mojo_char_at_str(obj, "k")` passes a `const char *`
+    where the int64_t index belongs, and `(obj)["k"]` is a raw C++
+    subscript on a pointer. Instead, dispatch on the runtime kind
+    through `mojo_word_subscript_str` — the same word-dispatch model the
+    stack-switch backend's dyn-word arm uses: a registered dict takes
+    the boxed dict read, and every other receiver (a list/str/struct
+    word) raises TypeError at run time, exactly as CPython refuses a str
+    key on a non-mapping. Declared-MojoDict/-list subjects never reach
+    here (their arms run first). No subject-type gate: this emitter
+    types every subscript result `char *` by convention, so a
+    `char *`-declared subject (`ep = entries[i]`) is not provably a
+    string, and the runtime dispatch raises correctly even when the
+    word really is a string's bits (not a registered dict). An index
+    of unknown type (a plain untyped name) keeps the int64_t default
+    and is not dispatched, exactly as before.
     """
     self_fields = getattr(gen, '_cpp_gen_self_fields', None)
     ictype = gimple_exprtypes._infer_simple_expr_ctype(
         e.index, gen._cpp_declared, self_fields, gen._async_api)
-    if gimple_ctypes.TypeLattice.is_cstr(ictype) or isinstance(e.index, gimple_ctypes.StringLiteral):
-        raise gimple_exprtypes._UnsupportedGeneratorShape(
-            "a str-keyed subscript (`obj[<str>]`) is not supported in a "
-            "compiled generator/coroutine body (the subject is not a "
-            "declared str or container, so the key is a mapping lookup this "
-            "scalar model cannot represent)")
+    if not (gimple_ctypes.TypeLattice.is_cstr(ictype)
+            or isinstance(e.index, gimple_ctypes.StringLiteral)):
+        return None
+    return _cpp_call_ex('mojo_word_subscript_str',
+                        [f'(int64_t)({obj})', f'(char *)({idx})'])
 
 
 def _cpp_ternary_word_join(then_t, else_t) -> str | None:
@@ -5926,10 +5943,12 @@ def _cpx_call_member(gen, e) -> Ex:
     # (real Python scoping — checked first via _cpp_declared);
     # compiled GENERATOR methods are excluded exactly like the
     # cls-branch above (a generator method needs coroutine-
-    # construction handling, not an ordinary C call); classmethods
-    # called through ANOTHER class's name are refused honestly (a
-    # cross-class classmethod call needs a receiver-class VALUE
-    # this scalar body model has no representation for).
+    # construction handling, not an ordinary C call); a @classmethod
+    # called through its class name takes the class's type-tag word as
+    # its `cls` receiver — the same placeholder the ordinary path
+    # passes for `Cls.cm(...)` (a `(int64_t)<tag>LL` constant, see
+    # emit_exprs' class-as-value arm), which is all a classmethod body
+    # ever reads `cls` as in this scalar model (its own int64_t slot).
     if isinstance(e.func.obj, gimple_ctypes.IdentExpr) \
             and e.func.obj.name not in (gen._cpp_declared or ()) \
             and e.func.member in gen._struct_method_names.get(
@@ -5944,14 +5963,20 @@ def _cpx_call_member(gen, e) -> Ex:
                 "are not supported in a compiled generator/"
                 "coroutine body (they need coroutine-construction "
                 "handling)")
-        if _cls_mangled in gen._classmethod_names:
-            raise gimple_exprtypes._UnsupportedGeneratorShape(
-                f"{_cls_struct}.{e.func.member}(...): a "
-                "@classmethod called through its class name is not "
-                "supported in a compiled generator/coroutine body")
+        _is_classmethod = _cls_mangled in gen._classmethod_names
         args = [gen._cpp_expr(a) for a in e.args]
         _first_arg = 0
-        if _cls_mangled not in gen._static_methods:
+        if _is_classmethod:
+            # `Cls.cm(args)`: the `cls` receiver word is the class's
+            # type tag (or the 0 placeholder for a struct with no
+            # registered base, mirroring emit_exprs' class-as-value
+            # arm); the caller's arguments bind AFTER it, exactly as
+            # the cls-branch above prepends its `cls` local.
+            if _cls_struct in gen._struct_bases:
+                _recv = f"(int64_t){gimple_exprtypes._struct_type_id(_cls_struct)}LL"
+            else:
+                _recv = "(int64_t)0"
+        elif _cls_mangled not in gen._static_methods:
             # Ordinary method in unbound form: the FIRST argument is
             # the instance (real Python `Cls.method(inst, ...)`
             # semantics); with no argument there is no receiver to
@@ -6479,6 +6504,25 @@ def _cpx_call_member(gen, e) -> Ex:
                     f'local {e.func.obj.name}.{e.func.member}()')
         return ex_text('0')
     obj = gen._cpp_expr(e.func.obj)
+    # A receiver that already stubbed to the opaque `0` (a module-member
+    # call this emitter cannot lower, e.g. `gdb.lookup_type("PyObject")`)
+    # stays stubbed through the chain: the generic fallback below would
+    # emit `0.pointer().pointer()` — not C++ at all (g++ reads
+    # `0.pointer` as a numeric literal suffix). Same stub convention as
+    # the scalar-local arm immediately above.
+    _obj_text = obj.show() if isinstance(obj, Ex) else str(obj)
+    _obj_norm = _obj_text.replace(' ', '')
+    while _obj_norm.startswith('(') and _obj_norm.endswith(')'):
+        _obj_norm = _obj_norm[1:-1]
+    _recv_ct = _cpp_receiver_ctype(gen, e.func.obj)
+    if (_obj_norm == '0'
+            or (isinstance(e.func.obj, gimple_ctypes.CallExpr)
+                and _recv_ct is not None
+                and gimple_ctypes.TypeLattice.is_word(_recv_ct))):
+        gimple_ctypes._debug_note('stubbed operation',
+                    f'generator-body chained method call on a stubbed '
+                    f'receiver .{e.func.member}()')
+        return ex_text('0')
     # `args_text`, not `args`: `args` is a LIST elsewhere in this
     # function, and the compiled compiler gives one name one declared
     # type, so formatting the joined string through `{args}` called
@@ -8535,7 +8579,9 @@ def _cpx_subscript_expr(gen, e) -> Ex:
             # A dynamic word (a parameter declared `object`) is a list or a
             # string; which one is only known now.
             return _cpp_call_ex('mojo_getitem_word', [f'(int64_t)({obj})', f'(int64_t)({idx})'])
-        _cpp_refuse_str_key_subscript(gen, e)
+        _sk_ex = _cpp_str_key_subscript_ex(gen, e, obj, idx)
+        if _sk_ex is not None:
+            return _sk_ex
         return _cpp_call_ex('mojo_char_at_str_cp', [f'(char *)({obj})', idx])
     # Subscripting a CALL RESULT whose declared return type is a
     # container pointer: `detect_encoding(readline)[0]` where
@@ -8576,7 +8622,9 @@ def _cpx_subscript_expr(gen, e) -> Ex:
         _ksfx, key_expr = gen._cpp_dict_key_access(e.index, idx)
         return _cpp_call_ex(f'mojo_dict_get_int{_ksfx}',
                             [_cpp_as('MojoDict *', obj), key_expr])
-    _cpp_refuse_str_key_subscript(gen, e)
+    _sk_ex = _cpp_str_key_subscript_ex(gen, e, obj, idx)
+    if _sk_ex is not None:
+        return _sk_ex
     if _obj_ct is not None:
         if gimple_ctypes.TypeLattice.is_cstr(_obj_ct):
             return _cpp_call_ex('mojo_char_at_str_cp',
@@ -8584,6 +8632,15 @@ def _cpx_subscript_expr(gen, e) -> Ex:
         if gimple_ctypes.TypeLattice.is_list(_obj_ct):
             return _cpp_call_ex('mojo_list_get_int',
                                 [_cpp_as('MojoList *', obj), f"(int64_t)({idx})"])
+    if _obj_ct is None or gimple_ctypes.TypeLattice.is_word(_obj_ct):
+        # A word-typed (or untyped) member/subscript subject indexed by
+        # an int (`self.co_localsplusnames[i]` on an int64_t field): the
+        # raw `(obj)[i]` fallback below is not C++ on an integer.
+        # Dispatch on the runtime kind through `mojo_word_subscript`,
+        # the same entry the dyn-word arm of the ordinary path uses; a
+        # non-subscriptable word raises TypeError there.
+        return _cpp_call_ex('mojo_word_subscript',
+                            [f'(int64_t)({obj})', f'(int64_t)({idx})'])
     e_ix = Ex('index')
     e_ix.a = _paren_ex(ex_text(obj))
     e_ix.b = ex_text(idx)
@@ -10749,6 +10806,26 @@ def _cps_assign_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
             and isinstance(s.value.func, gimple_ctypes.IdentExpr)
             and s.value.func.name in gen.func_return_types
             and gimple_ctypes.TypeLattice.is_list(gen.func_return_types[s.value.func.name]))
+        # A METHOD call RHS (`entries, n = PyDictObjectPtr._get_entries(k)`
+        # / `self._get_entries(k)`): the return type is registered under
+        # the MANGLED `Struct_method` key, never the bare member name
+        # the IdentExpr arm above reads, so without this the unpack
+        # fell into the unresolved-call stub below — the call emitted
+        # for side effects and every target bound to 0 — even though
+        # the callee's MojoList* tuple return is fully known.
+        _tup_mangled = None
+        if (isinstance(s.value, gimple_ctypes.CallExpr)
+                and isinstance(s.value.func, gimple_ctypes.MemberExpr)
+                and isinstance(s.value.func.obj, gimple_ctypes.IdentExpr)):
+            if (s.value.func.obj.name == 'self'
+                    and getattr(gen, '_cpp_gen_self_struct', None)):
+                _tup_mangled = f"{gen._cpp_gen_self_struct}_{s.value.func.member}"
+            elif s.value.func.obj.name in gen._struct_method_names:
+                _tup_mangled = f"{s.value.func.obj.name}_{s.value.func.member}"
+        if (_tup_mangled is not None
+                and _tup_mangled in gen.func_return_types
+                and gimple_ctypes.TypeLattice.is_list(gen.func_return_types[_tup_mangled])):
+            _tup_is_list_call = True
         # os.path.split(p) returns MojoList* [dirname, basename]; treat
         # as list-valued for tuple unpacking like other MojoList* calls.
         _tup_is_split_call = (isinstance(s.value, gimple_ctypes.CallExpr)
@@ -10843,7 +10920,9 @@ def _cps_assign_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
         _tup_is_unresolved_call = (_tup_callee is not None
             and not _tup_is_list_val
             and _tup_callee not in gen.func_return_types
-            and _tup_callee not in gen._KNOWN_SIGS)
+            and _tup_callee not in gen._KNOWN_SIGS
+            and _tup_mangled not in gen.func_return_types
+            and _tup_mangled not in gen._KNOWN_SIGS)
         lines = []
         if _tup_is_pop or _tup_is_boxed_ident:
             _ubox = gen._cpp_fresh_name("_mg_unpack")

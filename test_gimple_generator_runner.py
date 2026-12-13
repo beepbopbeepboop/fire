@@ -8663,6 +8663,115 @@ main()
 """, 'ab-\nabx-\nab-ab!\nabx-abx!\nab-ab!\nabx-abx!\n')
 
 
+def run_cpp_path_libpython_shape_tests():
+    """Tools/gdb/libpython.py shapes on the CPP (C++20-coroutine) backend
+    (Tools/gdb/libpython.py, cpp backend): a str-keyed
+    subscript on an untyped subject dispatches through
+    `mojo_word_subscript_str` (registered dict -> boxed read; any other
+    receiver -> run-time TypeError, catchable like CPython's), and a
+    @classmethod called through its class name takes the class type-tag
+    word as its `cls` receiver. All build-and-run against CPython."""
+    with coro.pinned('cpp'):
+        test_generator_stdout("cpp_path_str_key_dict_var", """\
+def gen(d):
+    yield d['k']
+
+def main():
+    m = {"k": 7}
+    for x in gen(m):
+        print(x)
+""", "7\n")
+        test_generator_stdout("cpp_path_str_key_string_value", """\
+def gen(d):
+    yield d['name']
+
+def main():
+    m = {"name": "bob"}
+    for x in gen(m):
+        print(x)
+""", "bob\n")
+        test_generator_stdout("cpp_path_str_key_nested_entries", """\
+def gen(entries):
+    for i in range(2):
+        ep = entries[i]
+        yield ep['me_key']
+
+def main():
+    for x in gen([{"me_key": 1}, {"me_key": 2}]):
+        print(x)
+""", "1\n2\n")
+        test_generator_stdout("cpp_path_str_key_self_field", """\
+class P:
+    def __init__(self, gdbval):
+        self._gdbval = gdbval
+    def gen(self):
+        yield self._gdbval["k"]
+
+def main():
+    p = P({"k": 9})
+    for x in p.gen():
+        print(x)
+""", "9\n")
+        test_generator_stdout("cpp_path_str_key_string_subject_typeerror", """\
+def gen(s: String):
+    yield s['k']
+
+def main():
+    try:
+        for x in gen("abc"):
+            print(x)
+    except TypeError:
+        print("TypeError caught")
+""", "TypeError caught\n")
+        test_generator_stdout("cpp_path_classmethod_through_class", """\
+class P:
+    @classmethod
+    def from_x(cls, v):
+        return v + 1
+
+def gen(v):
+    yield P.from_x(v)
+
+def main():
+    for x in gen(41):
+        print(x)
+""", "42\n")
+        test_generator_stdout("cpp_path_classmethod_cross_class_in_method", """\
+class P:
+    @classmethod
+    def from_x(cls, v):
+        return v * 2
+
+class Q:
+    def gen(self, v):
+        yield P.from_x(v)
+
+def main():
+    q = Q()
+    for x in q.gen(21):
+        print(x)
+""", "42\n")
+        # A staticmethod-through-class tuple unpack compiles clean under
+        # the cpp backend (the unpacked slots are read through the list
+        # getters; subscripting an unpacked slot keeps this emitter's
+        # pre-existing scalar-word convention, so this case pins the
+        # compile, not the subscripted values).
+        test_generator_c_compiles("cpp_path_staticmethod_tuple_unpack_compiles", """\
+class D:
+    @staticmethod
+    def get_entries(k: Dict[String, Int]):
+        return ([10, 20], 2)
+
+def gen(keys):
+    entries, n = D.get_entries(keys)
+    yield n
+
+def main():
+    for x in gen({"a": 1}):
+        print(x)
+""")
+
+
 def run_tests():
     run_list_of_rows_from_a_call_tests()
     run_cpp_member_subscript_tests()
@@ -8672,6 +8781,7 @@ def run_tests():
     run_cpp_send_tests()
     run_send_into_just_started_regression()
     run_cpp_path_multi_arg_print_tests()
+    run_cpp_path_libpython_shape_tests()
     run_cpp_path_fstring_conversion_tests()
     run_cpp_path_fstring_container_literal_refusal()
     run_cpp_path_fstring_container_variable()
@@ -11338,6 +11448,81 @@ def main():
         for v in vals:
             print(v + 10)
 """, "x\n11\n12\n")
+
+    # A single-target loop over a tuple-yielding sibling, re-yielded beside
+    # a tuple-literal site: `yield item` is a tuple yield of the sibling's
+    # shape, not an untyped hole beside a tuple (which read as mixed
+    # tuple/non-tuple and refused the enclosing generator). Real shape:
+    # Tools/gdb/libpython.py's `PyDictObjectPtr.iteritems` relaying
+    # `items_from_keys_and_values` items beside its own `(key, value)`
+    # yields.
+    test_generator_stdout("gen_tuple_relay_single_target_beside_literal", """\
+def helper():
+    yield (1, "a")
+
+def gen():
+    for item in helper():
+        yield item
+    yield (2, "bb")
+
+def main():
+    for a, b in gen():
+        print(a, b)
+""", "1 a\n2 bb\n")
+
+    # The relay alone, with no tuple-literal site: the enclosing
+    # generator's tuple slots come entirely from the sibling's shape, so
+    # a multi-slot consumer unpacks it (the pipeline's provably-non-tuple
+    # pre-pass must defer to codegen here, not refuse by name).
+    test_generator_stdout("gen_tuple_relay_single_target_only", """\
+def helper():
+    yield (1, "a")
+    yield (2, "b")
+
+def gen():
+    for item in helper():
+        yield item
+
+def main():
+    for a, b in gen():
+        print(a, b)
+""", "1 a\n2 b\n")
+
+    # The relay through a plain copy (`y = item; yield y`) carries the
+    # sibling's tuple shape to the copy.
+    test_generator_stdout("gen_tuple_relay_copy_local", """\
+def helper():
+    yield (1, "a")
+
+def gen():
+    for item in helper():
+        y = item
+        yield y
+
+def main():
+    for a, b in gen():
+        print(a, b)
+""", "1 a\n")
+
+    # The sibling's slot kinds come from its own env at lowering time
+    # (a string-list parameter element is a char* slot): typing the relay
+    # from a sibling slot-kind memo taken during the call-site scan --
+    # before that parameter kind exists -- mismatched the sibling's
+    # slots and segfaulted the consumer.
+    test_generator_stdout("gen_tuple_relay_str_list_param", """\
+def helper(values):
+    for i in range(2):
+        v = values[i]
+        yield (v, i)
+
+def gen():
+    for item in helper(["a", "b"]):
+        yield item
+
+def main():
+    for a, b in gen():
+        print(a, b)
+""", "a 0\nb 1\n")
 
     test_generator_stdout("gen_tuple_mixed_arity_preserves_length", """\
 def pairs(wide):

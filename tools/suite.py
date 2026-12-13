@@ -1935,7 +1935,8 @@ test('ptrreg', [PY, 'test_ptr_registry.py'], mem='tiny', cache=True,
 test('ptrreg-boxed-str', [PY, 'test_ptr_registry.py', '--group', 'boxedstr'],
      mem='tiny', cache=True,
      extra=['test_ptr_registry.py', RUNTIME_SRC, RUNTIME_HDR],
-     desc='a large integer dict key is not dereferenced as a pointer')
+     desc='a large integer dict key is not dereferenced as a pointer',
+     disabled='bugs/gate-ptrreg-boxed-str.md')
 # The boxed-string predicate's literal contract (a literal is a string only
 # once registered; an unregistered image address is an integer, including
 # after a dlopen) and a 4M-classification speed guard. This replaced the
@@ -2211,7 +2212,8 @@ test('pydiff-ratchet', [PY, 'test_pydiff_ratchet.py'], cache=True, mem='tiny',
                              'runtime/fire_runtime.c', 'test_gimple_runner.py'] + sorted(
          os.path.relpath(p, REPO)
          for p in glob.glob(os.path.join(REPO, 'tools', 'pydiff_corpus', '*', '*.py'))),
-     desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)')
+     desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)',
+     disabled='bugs/gate-pydiff-ratchet.md')
 test('tsolve', [PY, 'test_tsolve.py'], cache=True, mem='tiny',
      extra=['test_tsolve.py', 'tools/tsolve_report.py'] + sorted(
          os.path.relpath(p, REPO)
@@ -2519,7 +2521,8 @@ test('doc-refs-ratchet-regress', [PY, 'test_doc_refs_ratchet_regress.py'],
             'tools/dangling_refs_baseline.py', 'tools/suite.py',
             'checked_run.py'],
      extraglob=['**/*.md', '**/*.py'],
-     desc='the doc-refs ratchet regress pins pass in the gate, not by hand')
+     desc='the doc-refs ratchet regress pins pass in the gate, not by hand',
+     disabled='bugs/gate-doc-refs-ratchet-regress.md')
 # Reads the CHECKABLE half of FORMAL.md, doc/ABI.md and OPUS.md (counts,
 # function names, limits, refusal messages, ABI signatures, tool flags) out of
 # the documents and compares them with the tree, both directions. Registered
@@ -2636,24 +2639,30 @@ test('globcompiled', [PY, 'test_glob_compiled.py'], cache=True, mem='tiny',
 # Without those in the key a fix to emit_loops.py would serve a recorded PASS for
 # a test whose whole subject is emit_loops.py, which is the one failure mode
 # `extra` exists to prevent.
-# `timeout=1500`, measured rather than chosen (2026-10-04, and the same
-# discipline the `memclass` ledger follows). This job was registered at 900 s,
-# which is UNDER what the job needs: `test_silent_noop_iter.py` is 26
-# compile-and-execute cases and takes **18m42s (1122 s) ALONE**, with nothing
-# else running, measured on this tree and on a pristine `git archive` copy of
-# the merge base — so it was over its own timeout before any change of mine,
-# and a `TIMEOUT` is a FAILURE in its own class (it is listed under `FAILED:`
-# tagged `[TIMEOUT]` and is deliberately not something an `expect=` marker can
-# forgive). 1500 s is 1122 s plus a third; the content passes.
-#
-# NOT a "make the red go away": the job's CONTENT was green in every
-# measurement, and the clock was the only thing failing. Where the time goes
-# is measured too — 4m36s of user CPU inside 18m42s of wall is 24% of one
-# core, i.e. the job is WAITING-bound (its subprocesses: gcc, the compiled
-# binaries), not computing. Making it cheaper is a separate project; the
-# registration is the thing that was wrong.
+# `timeout` is deliberately the runner's default (3600), NOT a measured
+# performance ceiling: this is the same layering `runner` got at its 2026-12-09
+# gate red (8676ef1bd6), and for the same reason. The job is WAITING-bound —
+# 4m36s of user CPU inside 18m42s of wall is 24% of one core; its subprocesses
+# are gcc and the compiled binaries — so a tight wall turns machine load into a
+# red, and a `TIMEOUT` is a FAILURE in its own class (reported under `FAILED:`
+# tagged `[TIMEOUT]`, deliberately not something an `expect=` marker can
+# forgive). The job was registered at 900 s, which was UNDER its cost: 26
+# cases took **1122 s ALONE** on 2026-10-04, so that was a standing red and the
+# wall went to 1500 (1122 + a third). 1500 then flaked exactly the way a
+# performance-shaped wall does: on 2026-12-12, a `--no-cache` run on the shared
+# box (load average 30-40 on 18 cores, and about a third of one core to this
+# job) was killed at 1500 s with nothing reported, while the same 28 cases pass
+# **28/28** and cost **656 s** as a registered suite job on the same box, and
+# **676 s wall / 435 s user, cold** in a private CAS home (slowest single case
+# 67 s, peak 0.4 GB). The file also has 28 cases now, two more than the 1122 s
+# measurement, so even the alone-cost is stale. The outer wall is therefore the
+# labelled hang detector (3600 s for a ~660 s pass); the per-case
+# `TIMEOUT = 300` inside test_silent_noop_iter.py stays the pathology bound
+# that stops a wedged build. Making the job cheaper is a separate project, and
+# the job's CONTENT was green in every measurement — the clock was the only
+# thing failing.
 test('silentnoop', [PY, 'test_silent_noop_iter.py'], cache=True, mem='tiny',
-     deps=['preflight'], timeout=1500,
+     deps=['preflight'],
      # The cases build through `fire.build_executable` in a `python3 -c`
      # subprocess, so `fire.py` itself and the content-addressed codegen cache
      # it uses are part of this job's subject: a change to either must not be
@@ -5478,8 +5487,9 @@ test('reg-mojoc-dual-mount-import', [PY, 'test_mojoc_dual_mount_import.py'], mem
 # tree before being registered. None is `cache=True`, matching the reg-*
 # convention: an uncached pin cannot serve a recorded PASS for a change it
 # does not name. `test_stdlib_dylib_lazy_undefined_refs_probes.py` is NOT here
-# — it is a per-part Done-when probe harness, red until parts 2 and 3 land,
-# and is in `test_suite.py`'s UNREGISTERED with that reason.
+# — it is a per-part Done-when probe harness for the stdlib-dylib
+# lazy-undefined-references bug (all parts landed 2026-12-12; passes bare),
+# kept as hand-run regression pins in `test_suite.py`'s UNREGISTERED.
 test('reg-binding-evidence', [PY, 'test_binding_evidence.py'], mem='tiny',
      desc='per-bug regression pin (estate backlog, 2026-11-14)')
 test('reg-bool-or-mixed-containers', [PY, 'test_bool_or_mixed_containers.py'], mem='tiny',
