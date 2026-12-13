@@ -6026,9 +6026,10 @@ def pure_none_locals(gen) -> set:
 
 
 def mixed_value_locals(gen) -> set:
-    """The names in THIS function's body bound to a CONTAINER and to a
-    provable SCALAR (`int` / `double` / `str` / `bool`), computed once per
-    function and cached.
+    """The names in THIS function's body that must be the box-holding word:
+    a CONTAINER beside a provable SCALAR (`int` / `double` / `str` / `bool`),
+    `None` beside a provable SCALAR or CONTAINER, or `None` on every binding;
+    computed once per function and cached.
 
     The container/scalar twin of `mixed_scalar_locals`, and the case that
     neither of the two existing sets covers: `mixed_container_locals` sees
@@ -6046,11 +6047,23 @@ def mixed_value_locals(gen) -> set:
     dispatchers (`mojo_cstr_or_int_str`, `mojo_len_word`, `mojo_truthy_word`),
     which already recognise every kind this set can hold.
 
+    `None` is in this set for the same reason as a str/float: its bare word 0
+    is the integer 0, so a local that is None on one path and a scalar or
+    container on another could not answer a membership or dict-key question by
+    its VALUE (the static flow state had to pick None whenever ANY path left it
+    None). Its store is the shared None box (`mojo_box_none`), which the same
+    word-aware consumers read back as kind 'n' — see
+    `is_none_needle` (a box-holding local is not answered statically) and
+    `mojo_in_dispatch_int` (the runtime's box-aware membership arm).
+
     An ANNOTATED local is declared as its one type on purpose and is not a
-    mixed-kind name (the same exclusion `mixed_scalar_locals` makes). A
+    mixed-kind name (the same exclusion `mixed_scalar_locals` makes) — except
+    for the None arms, which exclude annotated and module-global names too. A
     binding whose value is not provably a container or a scalar (None, a
     struct pointer, an unresolved call) contributes no kind, so it cannot
-    turn an ordinary container local into a box by itself."""
+    turn an ordinary container local into a box by itself; a name with such an
+    UNPROVEN binding beside `None` is deliberately left as its first-declared
+    type (see bugs/CODEGEN_none_held_beside_an_unproven_binding_keeps_a_half_boxed_word.md)."""
     cached = getattr(gen, '_mixed_value_locals', None)
     if cached is not None:
         return cached
@@ -6123,20 +6136,50 @@ def mixed_value_locals(gen) -> set:
 
     mixed = set()
     for _n, _ks in kinds.items():
-        # Only a name whose EVERY binding is None: then the box is the whole
-        # story and nothing else can disagree with it. A name with any other
-        # binding -- proven (a str/container) or unproven (a call/name this
-        # compile cannot type) -- has that binding's C type as its slot
-        # (first-decl-wins), and boxing the None side of it would hand the
-        # other consumer a box, so it keeps the representation it already
-        # had. Module globals are excluded outright: their cross-function
-        # type is the module field's, not a local box (`x = None` then
-        # `global x; x = "abc"` must stay a `char *` field).
+        # A name bound to `None` beside one other provable kind is the
+        # box-holding word: None is the shared None box, so it stays distinct
+        # from the integer 0 on every path (see the {'none','scalar'} and
+        # {'none','container'} arms below). A name with any OTHER binding --
+        # an unproven call/name this compile cannot type -- has that binding's
+        # C type as its slot (first-decl-wins), and boxing the None side of it
+        # would hand that consumer a box it does not read, so it keeps the
+        # representation it already had. Module globals are excluded outright:
+        # their cross-function type is the module field's, not a local box
+        # (`x = None` then `global x; x = "abc"` must stay a `char *` field).
         if (_ks == {'none'} and _n not in annotated
                 and _n not in unproven
                 and _n not in (getattr(gen, '_global_var_types', None) or {})):
             mixed.add(_n)
         elif _ks == {'container', 'scalar'} and _n not in annotated:
+            mixed.add(_n)
+        elif (_ks == {'none', 'scalar'} and _n not in annotated
+                and _n not in unproven
+                and _n not in (getattr(gen, '_global_var_types', None) or {})):
+            # None beside a provable scalar: the first binding is `None`, a
+            # later one an int/float/str literal (or the reverse). The bare
+            # `int64_t` word for None is 0 -- the same bits as the integer 0
+            # -- so a membership test on the local (`n in ["a", 1]`) cannot
+            # tell which path ran: the static flow state is forced to answer
+            # "None" whenever ANY path leaves the local None, which is wrong
+            # on every path that reassigned it (and answering "int" is wrong
+            # on the None path). Box the None side by kind instead, exactly
+            # as the container-beside-scalar arm above boxes its scalar side:
+            # the local then holds the shared None box or an int box, and the
+            # word-aware consumers (`mojo_in_dispatch_int`, `mojo_box_word`,
+            # `mojo_repr_boxed`) answer from the runtime kind. This is the
+            # value-level fix the flow-sensitive join tracking needs; a
+            # static classification cannot be right for both paths.
+            mixed.add(_n)
+        elif (_ks == {'none', 'container'} and _n not in annotated
+                and _n not in (getattr(gen, '_global_var_types', None) or {})):
+            # None beside a CONTAINER (`x = None` then `if cond: x = []`).
+            # Same reason as the scalar arm above: the static flow state
+            # claims None on the container path, so `x in [[1], None]`
+            # answered False where CPython says True. The box carries both
+            # kinds already -- a container store is its bare pointer word
+            # (`box_word_value`'s container arm), which `mojo_len_word`,
+            # `mojo_cstr_or_int_str` and `mojo_in_dispatch_int` all read back
+            # by kind, exactly as the container-beside-scalar arm relies on.
             mixed.add(_n)
     # A PARAMETER whose annotation the body contradicts is the same
     # box-holding word, with the annotation as its first binding. Its reads
@@ -10724,7 +10767,7 @@ def _compr_list_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
         bb_cond = gen._new_bb(); bb_body = gen._new_bb()
         bb_post = gen._new_bb(); bb_after = gen._new_bb()
         gen._loop_head(idx64, len64, bb_cond, bb_body, bb_post, bb_after, False)
-        raw_elem = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [_iv, idx64])
+        raw_elem = gen._rt_call('int64_t', 'mojo_list_get_int', [_iv, idx64])
         sub_list = gen._coerce_to_type('int64_t', 'MojoList *', raw_elem)
 
         def _emit_slot_assign(ptr, vn, i, se, boxed_slots):
@@ -10740,7 +10783,7 @@ def _compr_list_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
             # — a stage2-vs-stage3 non-determinism source.
             _p = _as_str(ptr)
             if vn.startswith('(') and vn.endswith(')'):
-                raw_n = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [_p, f"{i}"])
+                raw_n = gen._rt_call('int64_t', 'mojo_list_get_int', [_p, f"{i}"])
                 nested_ptr = gen._coerce_to_type('int64_t', 'MojoList *', raw_n)
                 nested_names = _split_top_level_comma(vn[1:-1].strip())
                 for j, nn in enumerate(nested_names):
@@ -10774,7 +10817,7 @@ def _compr_list_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
                     gen._word_mark_boxed_container(cv)
                     build.assign(gen, f'{cv}', f'{raw}')
                 else:
-                    raw = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [_p, f"{i}"])
+                    raw = gen._rt_call('int64_t', 'mojo_list_get_int', [_p, f"{i}"])
                     if gimple_ctypes.TypeLattice.is_word(vt):
                         gen._copy(f"{cv}", raw)
                     else:
@@ -10904,7 +10947,7 @@ def _compr_list_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
             int_ptr = gen._cast('int64_t', temp_str)
             gen._copy(f"{_tgt}", f"{int_ptr}")
     else:
-        raw64 = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [_iv, idx64])
+        raw64 = gen._rt_call('int64_t', 'mojo_list_get_int', [_iv, idx64])
         # The loop variable may have been first declared elsewhere in this
         # function with a non-int64_t C type (e.g. `f` used as a string in
         # one branch and as a node handle in `for f in node.fields` later —

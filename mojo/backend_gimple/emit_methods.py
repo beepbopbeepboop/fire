@@ -3182,7 +3182,7 @@ def _lmc_word_update(gen, node: gimple_ctypes.CallExpr, ot: str, ov) -> tuple[st
             _elv = gen._rt_call('char *', 'mojo_list_get_str', [lv, _idx])
             gen._rt_void('mojo_set_add_str', [sp, _elv])
         else:
-            _elv = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [lv, _idx])
+            _elv = gen._rt_call('int64_t', 'mojo_list_get_int', [lv, _idx])
             gen._rt_void('mojo_set_add_int', [sp, _elv])
         gen._loop_tail(_idx, bb_cond, '', bb_loop_after, False)
 
@@ -5586,7 +5586,7 @@ def _lmc_taskgroup_wait(gen, _wait_obj) -> tuple[str, str]:
         idx64 = gen._new_val('int64_t', "(int64_t)0")
         bb_cond = gen._new_bb(); bb_body = gen._new_bb(); bb_after = gen._new_bb()
         gen._loop_head(idx64, len64, bb_cond, bb_body, '', bb_after, False)
-        raw_h = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [f"{list_expr}", idx64])
+        raw_h = gen._rt_call('int64_t', 'mojo_list_get_int', [f"{list_expr}", idx64])
         gen._rt_void('__mojo_async_run_gen', [raw_h])
         gen._rt_void('__mojo_gen_destroy', [raw_h])
         gen._loop_tail(idx64, bb_cond, '', bb_after, False)
@@ -5599,7 +5599,7 @@ def _lmc_taskgroup_wait(gen, _wait_obj) -> tuple[str, str]:
         bb_cond = gen._new_bb(); bb_body = gen._new_bb()
         bb_post = gen._new_bb(); bb_after = gen._new_bb()
         gen._loop_head(idx64, len64, bb_cond, bb_body, bb_post, bb_after, False)
-        raw_h = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [f"{list_expr}", idx64])
+        raw_h = gen._rt_call('int64_t', 'mojo_list_get_int', [f"{list_expr}", idx64])
         h_expr = gen._cast('MojoAsync *', raw_h)
         gen._rt_void(f"{base}_translate_pending_exc", [f"{h_expr}"])
         # 'int', not '_Bool' -- see the identical comment on this
@@ -5849,12 +5849,7 @@ def _lower_variadic_consume_elements(gen, node):
         _raw_t = 'double'
     else:
         _raw_t = 'int64_t'
-    if _suf == 'int':
-        # The loop-controlled int fetch: the lenient inlinable twin (the
-        # load stays in this TU instead of a registry-probing call).
-        _raw = gen._rt_call(_raw_t, 'mojo_list_get_int_fast_lenient', [_lv, _idx])
-    else:
-        _raw = gen._rt_call(_raw_t, 'mojo_list_get_' + _suf, [_lv, _idx])
+    _raw = gen._rt_call(_raw_t, 'mojo_list_get_' + _suf, [_lv, _idx])
     _elt = _raw
     if _raw_t != _elt_t:
         _elt = gen._new_temp(_elt_t)
@@ -8910,20 +8905,6 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
                     ginf.mark_runtime_kinded_container(gen, ov)
                     ginf.note_field_slot_kinds(gen, ov)
                 else:
-                    # A value whose static type is a non-word fixed-width
-                    # integer (uint64_t &c.) is a PLAIN word by its C type --
-                    # no 'v' box can be held in it -- so its append may take
-                    # the inlinable mojo_list_append_int_fast, which stores
-                    # in the caller's TU when the list has capacity, no
-                    # kinds row and no tuple marker, and defers to
-                    # mojo_list_append_int for every other shape (row
-                    # extension, tuple refusal, growth). Captured HERE,
-                    # before the c_int/_Bool coercion below retypes `at` to
-                    # the word: word-typed values keep the kinded arm (an
-                    # int64_t word may be a box). Mirrors the bit_count
-                    # guard's non-word arm (_INT_TYPE_INFO).
-                    _append_fw_plain = (_elem_name(at) in _INT_TYPE_INFO
-                                        and not gimple_ctypes.TypeLattice.is_int_word(at))
                     if (gimple_ctypes.TypeLattice.is_c_int(at) or gimple_ctypes.TypeLattice.is_bool(at)):
                         av = gen._coerce_to_type(at, 'int64_t', av)
                         at = 'int64_t'
@@ -8944,13 +8925,6 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
                                         ('char', "'" + _prior_i + "'")])
                         gen._word_mark_slot_kinds(ov)
                         ginf.note_field_slot_kinds(gen, ov)
-                    elif _append_fw_plain:
-                        # Explicit int64_t coercion, as the c_int arm above:
-                        # the self-hosted compiler has no sig entry to widen
-                        # by (see that arm's comment).
-                        gen._emit_call('void', '', 'mojo_list_append_int_fast',
-                                       [('MojoList *', ov),
-                                        ('int64_t', gen._coerce_to_type(at, 'int64_t', av))])
                     else:
                         gen._emit_call('void', '', 'mojo_list_append_int', [('MojoList *', ov), (at, av)])
             # If the appended value was a list literal, record its element type
@@ -9347,7 +9321,7 @@ def _lower_set_method(gen, ov: str, method: str, args: list) -> tuple:
             _elv = gen._rt_call('char *', 'mojo_list_get_str', [lv, _idx])
             gen._rt_void('mojo_set_add_str', [ov, _elv])
         else:
-            _elv = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [lv, _idx])
+            _elv = gen._rt_call('int64_t', 'mojo_list_get_int', [lv, _idx])
             gen._rt_void('mojo_set_add_int', [ov, _elv])
         gen._loop_tail(_idx, bb_cond, '', bb_after, False)
         return 'int', gen._new_val('int', '0')
@@ -9481,16 +9455,28 @@ def _lower_set_method(gen, ov: str, method: str, args: list) -> tuple:
 
 
 def is_none_needle(gen, e) -> bool:
-    """Is the set/dict membership or element NEEDLE `e` the value `None`?
-    True for a `None` literal, and for a local that holds `None` at join points
-    (flow-sensitive). The one predicate every `in` / `add` / `discard` /
-    `remove` arm asks: a None needle owns the tag-3 slot, and the bare word
-    0 it would otherwise lower to is the int 0 slot."""
+    """Is the set/dict membership or element NEEDLE `e` STATICALLY `None`?
+    True for a `None` literal, and for a plain word local that holds `None` at
+    join points (flow-sensitive). The one predicate every static None arm
+    (`in` / `add` / `discard` / `remove` / dict key) asks: a None needle owns
+    the tag-3 slot, and the bare word 0 it would otherwise lower to is the int
+    0 slot.
+
+    A BOX-HOLDING local (`mixed_box_name`: None beside a provable scalar or
+    container, or every binding None) is deliberately NOT answered here. Its
+    word carries the runtime kind -- the shared None box or an int/str/float/
+    bool/container word -- so the word-aware helpers (`mojo_in_dispatch_int`,
+    `mojo_set_add_word`, `mojo_dict_key_word`) answer the None question
+    exactly on every path. Claiming None statically for such a local is what
+    made `n = None; if cond: n = 1` take the None arm on the path where `n`
+    was 1."""
     if isinstance(e, NoneLiteral) or _is_none_literal(e):
         return True
     if isinstance(e, IdentExpr):
         name = _as_str(_as_ident_node(e).name)
         try:
+            if ginf.mixed_box_name(gen, name):
+                return False
             flow_state = getattr(gen, '_flow_none_state', {}) or {}
             if flow_state.get(name) is True:
                 return True
@@ -10900,7 +10886,7 @@ def _lower_bytes_method(gen, ov: str, method: str, args: list, kwargs=None) -> t
             gen._cond_goto(_jc, _bb, _ba)
             gen._emit_label(_bb)
             _raw = gen._cast(
-                _je, gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [f"{it}", f"{_ji}"]))
+                _je, gen._rt_call('int64_t', 'mojo_list_get_int', [f"{it}", f"{_ji}"]))
             _pl = gen._new_val('int64_t', f"(int64_t) {_raw}->_data")
             gen._emit_call('void', '', 'mojo_list_append_int',
                            [('MojoList *', _conv), ('int64_t', _pl)])

@@ -10725,7 +10725,7 @@ def _lower_compare_chain(gen, node: gimple_ctypes.CompareChain) -> tuple[str, st
         if op in ('in', 'not in'):
             cmp_type, cmp_val = gen._lower_in_dispatch(
                 lt, lv, rt, rv, negate=(op == 'not in'),
-                x_is_none=gmp.is_none_needle(gen, node.operands[i]),
+                x_is_none=_in_needle_is_none(gen, node.operands[i], lv),
                 x_is_word=ginf.is_box_word_expr(gen, node.operands[i], lv))
         else:
             cmp_type, cmp_val = gen._lower_binary_tail(op, left_node, lt, lv, right_node, rt, rv)
@@ -11645,6 +11645,25 @@ def _lower_in_range(gen, x_val: str, range_args: list,
     return _in_question_result(gen, res, negate)
 
 
+def _in_needle_is_none(gen, node, lv) -> bool:
+    """Is the `in` needle a STATIC None, for `_lower_in_dispatch`'s None arm?
+
+    A `None` literal is. A local in `_flow_none_state` is, but only when the
+    local's word does not carry a runtime kind: a box-holding word holds the
+    shared None box or another kind's box, so `mojo_in_dispatch_int` answers
+    the None question from the box itself and is exact on every path. Claiming
+    None statically for such a local is what made a reassigned local take the
+    None-needle arm (`n = None; if cond: n = 1; n in ["a", 1]` answered
+    False). Literals keep the static arm: their box is known, and the arm is
+    the one the None-slot list shapes were pinned against.
+    """
+    if not gmp.is_none_needle(gen, node):
+        return False
+    if _is_none_literal(node):
+        return True
+    return not ginf.is_box_word_expr(gen, node, lv)
+
+
 def _lower_in_impl(gen, node: gimple_ctypes.BinaryOp, negate: bool) -> tuple[str, str]:
     xt, xv = gen.lower_expr(node.left)
     # Same boxed-pointer-mistyped-as-int64_t issue as the `rt` resolution
@@ -11664,7 +11683,7 @@ def _lower_in_impl(gen, node: gimple_ctypes.BinaryOp, negate: bool) -> tuple[str
     elif gimple_ctypes.TypeLattice.ends_in_star(xt) and not gimple_ctypes.TypeLattice.is_cstr(xt) and gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, xv)):
         xv = gen._cast(xt, xv)
     return gen._lower_in_impl_values(xt, xv, node.right, negate,
-                                     x_is_none=gmp.is_none_needle(gen, node.left),
+                                     x_is_none=_in_needle_is_none(gen, node.left, xv),
                                      x_is_word=ginf.is_box_word_expr(gen, node.left, xv),
                                      left_node=node.left)
 
