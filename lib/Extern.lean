@@ -457,6 +457,42 @@ theorem template_at_agrees {mem : Nat → UInt8} {addr : Nat}
     obtain ⟨hv, hc, he, hs⟩ := interpolation_at_agrees (hrec i hi) (hrec2 i hi2)
     exact ⟨hv, hc, he, hs⟩
 
+/-- READBACK, strings: from a `TemplateAt` fact, the word a machine read of
+    `t.strings[i]` loads — the strings-array pointer word at the struct, the
+    slot word at `8 * i` in that array, and the literal run that slot points
+    at.  This is the heap-read half of the constructor tie: `TemplateAt` pins
+    the array and the runs, and a read of the field is those two loads.  The
+    proof generator's per-read theorems are this lemma instantiated (the
+    chain theorem supplies the `TemplateAt` hypothesis at the constructor's
+    returned state), so the read of a heap array has a stated, proved shape
+    rather than a word the model cannot name. -/
+theorem template_strings_read {mem : Nat → UInt8} {addr : Nat} {t : Template}
+    (h : TemplateAt mem addr t) (i : Nat)
+    (hi : i ≤ t.interpolations.length) :
+    ∃ sa p : UInt64, mem_read_u64 mem addr = sa ∧
+      mem_read_u64 mem (sa.toNat + 8 * i) = p ∧
+      cstringBytes_at mem p.toNat (utf8Bytes (t.strings.getD i "")) := by
+  obtain ⟨⟨sa, hsa, hstr⟩, _, _⟩ := h
+  obtain ⟨p, hp, cp⟩ := hstr i hi
+  exact ⟨sa, p, hsa, hp, cp⟩
+
+/-- READBACK, interpolations: from a `TemplateAt` fact, the record word a
+    machine read of `t.interpolations[i]` loads — the interpolations-array
+    pointer word at the struct, the slot word at `8 * i` in that array, and
+    the `InterpolationAt` record that slot points at.  The field reads
+    (`.value`, `.expression`, `.conversion`, `.format_spec`) are projections
+    of that record (`InterpolationAt`'s own components), which is how the
+    proof generator states them. -/
+theorem template_interpolation_read {mem : Nat → UInt8} {addr : Nat} {t : Template}
+    (h : TemplateAt mem addr t) (i : Nat)
+    (hi : i < t.interpolations.length) :
+    ∃ ia rec : UInt64, mem_read_u64 mem (addr + 8) = ia ∧
+      mem_read_u64 mem (ia.toNat + 8 * i) = rec ∧
+      InterpolationAt mem rec.toNat
+        (t.interpolations.getD i (mojo_interpolation_new 0 "" Conversion.none "")) := by
+  obtain ⟨_, ⟨ia, hia, hrec⟩, _⟩ := h
+  exact ⟨ia, mem_read_u64 mem (ia.toNat + 8 * i), hia, rfl, hrec i hi⟩
+
 /-- The register-level view a constructor contract reads, for one architecture:
     the memory, the `i`-th integer ARGUMENT word (in the ABI's order: AAPCS64
     `x0..x3`, System V `rdi, rsi, rdx, rcx`), and the integer RESULT word

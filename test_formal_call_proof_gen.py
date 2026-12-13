@@ -808,6 +808,141 @@ class TestGeneratorSource(unittest.TestCase):
                 n, 0,
                 "the full proof carries a sorry: " + detail[-400:])
 
+    def test_a_tstring_member_read_is_stated_as_a_readback(self):
+        """A binding read ONLY through gated printf/print member reads
+        gets a proof: the `Template` term and its constructor chain as
+        for a dead binding, plus one readback theorem per read site
+        (`<fn>_template_read_*`) stating the loaded words and runs over
+        lib/Extern.lean's `template_strings_read` /
+        `template_interpolation_read` projections of `TemplateAt`.
+
+        Before this, every read refused at the binding fold — measured:
+        `t.strings[0]` in a printf, `print(t)`, a `.conversion` read and
+        an identity read all exited 1 with the value-position refusal,
+        though the word flow never evaluates a printf/print ExprStmt's
+        arguments.  The binding now drops from the fold exactly as a
+        dead one does, gated on EVERY read being a direct member read
+        inside a printf/print statement; a read in any other position
+        (bound to a name, compared, returned) is still refused, pinned
+        below.  Layers: analysis+plan text, ungated refusals preserved,
+        full generation on both architectures, and a Lean check of the
+        readback theorems themselves over the `TemplateAt` hypothesis.
+        """
+        import formal.arm64_proof_gen as G
+        import fire_compiler as F
+        from formal.build import parse_module
+        from types import SimpleNamespace
+
+        src_all = ('def main(n) -> Int:\n'
+                   '    t = t"n={n!r:04d}"\n'
+                   '    printf("[%s]", t.strings[0])\n'
+                   '    printf("%d", t.interpolations[0].value)\n'
+                   '    printf("[%s]", t.interpolations[0].expression)\n'
+                   '    printf("[%s]", t.interpolations[0].format_spec)\n'
+                   '    printf("[%s]", t.interpolations[0].conversion)\n'
+                   '    print(t)\n'
+                   '    return 0\n')
+        fns = [f for f in parse_module(src_all) if isinstance(f, F.FunctionDef)]
+        tc = {"typed": False, "vtypes": {},
+              "call_types": {f.name: G.DEFAULT_INT_TYPE for f in fns},
+              "str_addrs": {}}
+
+        # ── 1. The analysis gates exactly the six direct reads ──
+        rb = G._tstring_readback_bindings(fns[0])
+        self.assertEqual([(nm, sites) for _, nm, _n, sites in rb],
+                         [("t", [("strings", 0), ("value", 0),
+                                  ("expression", 0), ("format_spec", 0),
+                                  ("conversion", 0), ("print", None)])])
+        chunks, infos = G._tstring_template_plan(fns[0], tc)
+        self.assertEqual([(i["target"], i["readback"]) for i in infos],
+                         [("t", True)])
+        joined = "\n\n".join(chunks)
+        self.assertIn("def main_template_0 (n : UInt64) : Template :=", joined)
+        for r in range(6):
+            self.assertIn(f"theorem main_template_read_0_{r}", joined)
+        self.assertIn("template_strings_read hT 0 (by simp only "
+                      "[main_template_0, mojo_template_new", joined)
+        self.assertIn("template_interpolation_read hT 0 (by simp only "
+                      "[main_template_0, mojo_template_new", joined)
+        self.assertIn('cstringBytes_at mem p.toNat (utf8Bytes "n=")', joined)
+        self.assertIn('cstringBytes_at mem e.toNat (utf8Bytes "n")', joined)
+        self.assertIn('cstringBytes_at mem e.toNat (utf8Bytes "04d")', joined)
+        self.assertIn("conversionByte Conversion.repr", joined)
+        # The word flow generates (the binding dropped like a dead one):
+        go_defs = "\n\n".join(
+            G._go_defs_for(SimpleNamespace(functions=fns, externs=[]),
+                           fns[0], tc))
+        self.assertIn("def main_go (n : UInt64) : UInt64 :=", go_defs)
+        self.assertIn("theorem main_template_read_0_0", go_defs)
+
+        # ── 2. Ungated reads still refuse ──
+        for src_bad, why in [
+                # Bound to a name first: the read's VALUE is used.
+                ('def main(n) -> Int:\n    t = t"n={n}"\n'
+                 '    x = t.strings[0]\n    printf("[%s]", x)\n'
+                 '    return 0\n', "via-name read"),
+                # Identity: the pointer word itself is compared.
+                ('def main(n) -> Int:\n    t = t"n={n}"\n    u = t\n'
+                 '    printf("%d", 1 if u == t else 0)\n    return 0\n',
+                 "identity read")]:
+            fns_b = [f for f in parse_module(src_bad)
+                     if isinstance(f, F.FunctionDef)]
+            with self.assertRaises(NotImplementedError, msg=why):
+                G._go_defs_for(SimpleNamespace(functions=fns_b, externs=[]),
+                               fns_b[0], tc)
+
+        # ── 3. Full generation: x86 both shapes; arm64 print-only ──
+        # arm64 full generation of src_all stops at the universal walk:
+        # the name-bound reads' runtime bound check is a codegen-invented
+        # conditional branch AFTER the constructor BLs, with no source
+        # condition for the walk's fact machinery (measured: a string
+        # subscript's bound check and a literal-base read — no runtime
+        # branch — both pass the same walk on arm64).  That refusal is
+        # pinned here so the walk fix, when it lands, fails this test
+        # loudly instead of silently changing the claim; the model,
+        # readback and chain layers below it are asserted directly.
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src_all, "tstring_read_x86_64",
+                               arch="x86_64")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("def main_template_0", text)
+            self.assertIn("theorem main_template_read_0_0", text)
+            self.assertIn("theorem main_template_read_0_5", text)
+            self.assertIn("template_strings_read", text)
+            self.assertIn("theorem main_post_extern_template_0", text)
+        src_print = ('def main(n) -> Int:\n    t = t"n={n}"\n'
+                     '    print(t)\n    return 0\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src_print, "tstring_read_arm64")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("def main_template_0", text)
+            self.assertIn("theorem main_template_read_0_0", text)
+            self.assertIn("theorem main_post_extern_template_0", text)
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            _p, err = _generate(tmp, src_all, "tstring_read_arm64_walk")
+            self.assertIsNotNone(err)
+            self.assertIn("CFG decomposition unsupported", err)
+
+        # ── 4. The readback theorems Lean-check over the hypothesis ──
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            mini = "import Extern\n\n" + "\n\n".join(chunks) + "\n"
+            mp = os.path.join(tmp, "readback.lean")
+            with open(mp, "w") as fh:
+                fh.write(mini)
+            got = _check_proof(mp)
+            if got is None:
+                self.skipTest(
+                    "Lean library not built: the readback text checks ran, "
+                    "but the theorems were not typechecked")
+            ok, detail, n = got
+            self.assertTrue(ok, detail[-1200:])
+            self.assertEqual(
+                n, 0,
+                "a readback theorem was admitted rather than proved: "
+                + detail[-400:])
+
     def test_model_shape_reader_handles_all_three_shapes(self):
         import formal.arm64_proof_gen as G
         cases = [

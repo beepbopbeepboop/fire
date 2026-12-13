@@ -713,3 +713,75 @@ refused today by a generic door, measured above, none widened
 here); string methods/subscript/containment on conversion text;
 and the ELF container's own doc. The doc's Done-when (fifth round)
 remains met; it stays open for this remainder.
+
+### 2026-12-12 (tenth round): proof-generator readback for gated member reads + print(t)
+
+Measured first, proof level (both backends): a dead binding proves;
+every read shape — `t.strings[0]` in a printf, `print(t)`,
+interpolation `.value`/`.conversion` reads, an identity read —
+refused at the binding fold with the value-position refusal, though
+both folds skip an `ExprStmt` printf/print call whole and never
+evaluate its arguments.  The heap-read domain the seventh round
+called research-scale turns out to have a narrow, honest landing
+through that skip:
+
+Landed:
+- `lib/Extern.lean`: `template_strings_read` and
+  `template_interpolation_read` — sorry-free projections of
+  `TemplateAt` (the strings-array pointer word, the slot word, the
+  `cstringBytes_at` run; the interpolations-array pointer, the
+  record word, the `InterpolationAt` record).
+- Generator analysis `_tstring_readback_bindings`: a top-level
+  t-string binding whose EVERY read is gated — a direct member read
+  (`strings[i]`, `interpolations[i].value`/`.expression`/
+  `.format_spec`/`.conversion`, literal index in range) or the
+  Template itself, inside a printf/print ExprStmt.  Tagged like a
+  dead binding (`_bind_one` drops it from the word flow, both
+  models, collectors included), termed by the existing plan (the
+  constructor chains compose unchanged — the count gate now counts
+  dead-or-readback bindings), plus one arch-neutral readback
+  theorem per site (`<fn>_template_read_<k>_<r>`): GIVEN `TemplateAt`
+  for the model term at an arbitrary memory/address (instantiate
+  with the chain's conclusion at the returned state), THEN the
+  loaded words and runs, proved by the Extern projections — no
+  `sorry`.  A `.conversion` site states the struct byte through
+  `conversionByte` (the helper's `char *` answer is out of the
+  image); a `print` site states the `TemplateAt` fact itself.
+  Index bounds are proved by unfolding the Template def and
+  `mojo_template_new` to a numeral length first (`decide` alone
+  refuses: free variables in the bound's type — measured).
+- Measured end-to-end after: x86_64 proves the name-bound read
+  shapes fully (generation + Lean, readback theorems included).
+  arm64 proves `print(t)` and literal-base reads, but a NAME-BOUND
+  member read stops at the universal theorem's CFG walk
+  ("CFG decomposition unsupported"): the runtime bound-check branch
+  is codegen-invented (no source condition for the walk's fact
+  machinery) and sits after the constructor BLs.  Controls measured
+  this round: a string subscript's bound check and a literal-base
+  template read both pass the same walk on arm64 — the refusal is
+  specific to an invented branch past out-of-image calls, a
+  pre-existing walk limit now exposed by (not caused by) the
+  readback wiring.  The model, readback and chain layers all
+  generate on arm64; only the universal walk refuses, and the new
+  test pins that refusal by name so the walk fix fails it loudly.
+- Tests: `test_a_tstring_member_read_is_stated_as_a_readback` in
+  `test_formal_call_proof_gen.py` (analysis+plan text for all six
+  gated shapes, ungated via-name/identity refusals preserved,
+  x86 full generation, arm64 print-only full generation, the arm64
+  walk refusal pinned, and a Lean check of the readback theorems
+  themselves — run, not skipped, this round); the dead-binding
+  Done-when test and the 24-row t-string set from rounds 8–9
+  re-run green.  (`test_formal_run.py` CASES are `--no-prove` by
+  design, so the proof pin lives in the proof-gen test, the
+  precedent the dead-binding Done-when set.)
+
+Still open here, in order: the arm64 universal walk for
+codegen-invented bound branches after out-of-image calls (above);
+the proof generator's remaining member domain — value-position
+reads (bound to a name, returned, compared: identity included),
+literal-base reads as model terms, and the conversion helper's
+`char *` contract at proof level; typed/nested-binding breadth;
+provenance-less Template arrivals; `str(t)`/`repr(t)`/`f"{t}"`
+spellings; conversion-text string methods/subscript/containment;
+and the ELF container's own doc.  The doc stays open for this
+remainder; its Done-when remains met.

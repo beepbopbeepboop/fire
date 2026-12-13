@@ -445,7 +445,14 @@ def _bind_one(env: dict, st, param: str, render, vtypes: dict = None,
         # binding (the target is read somewhere, or the binding is nested in
         # a branch or loop) falls through to `render`, which refuses: there
         # is still no word for a Template a value flow reads.
-        if getattr(st, _TSTRING_DEAD_ATTR, False):
+        # A READBACK binding (its only reads are gated printf/print member
+        # reads, `_tstring_readback_bindings`) binds nothing here for the
+        # same reason: the word flow never evaluates those reads (an
+        # ExprStmt's call is skipped by both folds), and each read is
+        # stated instead as a readback theorem over the binding's
+        # `Template` term (`_template_readback_text`).
+        if getattr(st, _TSTRING_DEAD_ATTR, False) \
+                or getattr(st, _TSTRING_READBACK_ATTR, False):
             return env
         name = _target_name(st)
         env_of = env
@@ -484,6 +491,13 @@ _TSTRING_DEAD_ATTR = "_formal_dead_tstring"
 
 #: The memo key holding `_tstring_dead_bindings`' result on the function node.
 _TSTRING_MEMO_ATTR = "_formal_tstring_dead"
+
+#: The per-statement tag `_tstring_readback_bindings` sets and `_bind_one`
+#: reads, and the memo key holding its result.  Same mechanism as the dead
+#: tag above, for the binding whose reads are all gated member reads (see
+#: `_tstring_readback_bindings`).
+_TSTRING_READBACK_ATTR = "_formal_tstring_readback"
+_TSTRING_READBACK_MEMO_ATTR = "_formal_tstring_readback_sites"
 
 #: A part's conversion character as its `Conversion` constructor (ProofLib).
 #: `tstring_build_refusal` has already refused every other spelling at build
@@ -607,7 +621,152 @@ def _tstring_dead_bindings(fn):
     return out
 
 
-def _template_def_text(fname, idx, target, params, strings, interp_parts):
+def _tstring_gated_read(e, name, interps):
+    """`(kind, index)` when `e` is a DIRECT gated member read of `name`.
+
+    The shapes are the emitters' (`<T>.strings[i]`,
+    `<T>.interpolations[i].<member>` over a literal index in range):
+    `kind` is `"strings"` or the interpolation member name.  Asked
+    structurally of the index's VALUE here rather than the node's kind,
+    because the readback theorem needs the literal slot to state — a
+    non-literal index has no statement to emit."""
+    if isinstance(e, F.SubscriptExpr) and isinstance(e.obj, F.MemberExpr) \
+            and e.obj.member == "strings" \
+            and isinstance(e.obj.obj, Var) and e.obj.obj.name == name \
+            and isinstance(e.index, Int) \
+            and isinstance(e.index.value, int) \
+            and 0 <= e.index.value <= len(interps):
+        return ("strings", e.index.value)
+    if isinstance(e, F.MemberExpr) \
+            and e.member in ("value", "expression", "format_spec",
+                             "conversion") \
+            and isinstance(e.obj, F.SubscriptExpr) \
+            and isinstance(e.obj.obj, F.MemberExpr) \
+            and e.obj.obj.member == "interpolations" \
+            and isinstance(e.obj.obj.obj, Var) \
+            and e.obj.obj.obj.name == name \
+            and isinstance(e.obj.index, Int) \
+            and isinstance(e.obj.index.value, int) \
+            and 0 <= e.obj.index.value < len(interps):
+        return (e.member, e.obj.index.value)
+    return None
+
+
+def _tstring_readback_sites(fn, binding_st, name, node):
+    """The gated read sites of `name`, or None when any read is ungated.
+
+    A read is GATED when it occurs inside the arguments of a `print` /
+    `printf` CALL STATEMENT and is either the Template itself (print
+    only) or a direct member read (`_tstring_gated_read`).  Those are
+    exactly the reads the word flow never evaluates — both folds skip
+    an `ExprStmt` whole (`_stmts_go`/`_stmts_go_t`) — so dropping the
+    binding from the fold loses nothing the model's answer needs, and
+    each site is stated instead as a readback theorem over the
+    binding's `Template` term (`_template_readback_text`), tied to the
+    machine by the constructor chain's `TemplateAt`.
+
+    Every other occurrence of the name — a value position, a condition,
+    a rebinding target, a read inside a non-print ExprStmt — is ungated
+    and returns None: the conservative direction, costing the refusal
+    the dead analysis already costs for a read binding.  An empty list
+    means no reads at all (the dead case, not this one's)."""
+    from formal import model as M
+    _strings, interps = M.tstring_template_parts(node)
+    out = []
+
+    def walk(node_, ctx):
+        if node_ is None or isinstance(node_, (str, int, float, bool)):
+            return True
+        if isinstance(node_, (list, tuple)):
+            return all(walk(x, ctx) for x in node_)
+        if isinstance(node_, dict):
+            return all(walk(x, ctx) for x in node_.values())
+        if ctx is not None:
+            if isinstance(node_, Var) and node_.name == name:
+                if ctx == "print":
+                    out.append(("print", None))
+                    return True
+                return False
+            g = _tstring_gated_read(node_, name, interps)
+            if g is not None:
+                out.append(g)
+                return True
+        elif isinstance(node_, Var) and node_.name == name:
+            return False
+        if isinstance(node_, ExprStmt):
+            v = node_.value
+            if isinstance(v, Call):
+                callee = _call_name(v)
+                if callee in ("print", "printf"):
+                    for a in (v.args or []):
+                        if not walk(a, callee):
+                            return False
+                    for kw in (getattr(v, "kwargs", None) or []):
+                        val = kw.value if hasattr(kw, "value") else kw
+                        if not walk(val, None):
+                            return False
+                    return True
+            return walk(v, None)
+        if isinstance(node_, Call):
+            # A nested call's CALLEE is never a gated read (a Template
+            # callee is not a print operand), whatever the context: walk
+            # it ungated, and only its arguments inherit the context.
+            if not walk(node_.func, None):
+                return False
+            for a in (node_.args or []):
+                if not walk(a, ctx):
+                    return False
+            return walk(getattr(node_, "kwargs", None) or [], None)
+        for f in getattr(node_, "__dataclass_fields__", {}):
+            if not walk(getattr(node_, f), None if ctx is None else ctx):
+                return False
+        return True
+
+    for st in (getattr(fn, "body", None) or []):
+        if st is binding_st:
+            continue
+        if not walk(st, None):
+            return None
+    return out
+
+
+def _tstring_readback_bindings(fn):
+    """fn's READBACK top-level t-string bindings, as `(stmt, name, node,
+    sites)` quadruples (`sites` from `_tstring_readback_sites`, non-empty).
+
+    The dead mechanism's twin for a binding that IS read — but only
+    through gated printf/print member reads, which the word flow never
+    evaluates.  Tags each such statement (`_TSTRING_READBACK_ATTR`), which
+    `_bind_one` reads exactly as it reads the dead tag, and memoizes on
+    the function node.  A binding with an ungated read (a value position,
+    an alias, a condition, a rebinding) is not here and keeps the
+    pre-mechanism refusal at the fold."""
+    memo = getattr(fn, _TSTRING_READBACK_MEMO_ATTR, None)
+    if memo is not None:
+        return memo
+    out = []
+    for st in (getattr(fn, "body", None) or []):
+        b = _tstring_binding_target(st)
+        if b is None:
+            continue
+        name, node = b
+        sites = _tstring_readback_sites(fn, st, name, node)
+        if not sites:
+            continue
+        try:
+            setattr(st, _TSTRING_READBACK_ATTR, True)
+        except Exception:
+            continue
+        out.append((st, name, node, sites))
+    try:
+        setattr(fn, _TSTRING_READBACK_MEMO_ATTR, out)
+    except Exception:
+        pass
+    return out
+
+
+def _template_def_text(fname, idx, target, params, strings, interp_parts,
+                       readback=False):
     """The `Template`-valued model term for one dead t-string binding.
 
     `interp_parts` entries carry `term` (the field's value term, over the
@@ -624,6 +783,17 @@ def _template_def_text(fname, idx, target, params, strings, interp_parts):
         % (p["term"], _lean_string_lit(p["expr"]),
            _TSTRING_CONV_LEAN[p["conv"]], _lean_string_lit(p["spec"]))
         for p in interp_parts) + "]"
+    if readback:
+        tail = (f"The binding is read ONLY through gated printf/print "
+                f"member reads, which both folds skip as ExprStmt calls; "
+                f"each such read is stated as a readback theorem over "
+                f"this term (`{fname}_template_read_*`, lib/Extern.lean), "
+                f"and a read in any other position is refused, as "
+                f"before. -/\n")
+    else:
+        tail = (f"The binding is DEAD — `{target}` is never read — which "
+                f"is why `{fname}_go`'s word flow does not carry it; a "
+                f"read of it is refused, as before. -/\n")
     return (
         f"/-- The Template denoted by `{fname}`'s t-string binding "
         f"`{target} = t\"...\"`: the model term for the object the machine "
@@ -632,12 +802,105 @@ def _template_def_text(fname, idx, target, params, strings, interp_parts):
         f"cannot name a heap object, so this is where the binding lives in "
         f"the model: as a `Template` term, with the machine linked to it by "
         f"the constructor contracts' post-extern theorem "
-        f"(`{fname}_post_extern_template_*`, lib/Extern.lean).  The binding "
-        f"is DEAD — `{target}` is never read — which is why `{fname}_go`'s "
-        f"word flow does not carry it; a read of it is refused, as before. -/\n"
+        f"(`{fname}_post_extern_template_*`, lib/Extern.lean).  "
+        + tail +
         f"def {fname}_template_{idx}{sig} : Template :=\n"
         f"  mojo_template_new {strs}\n"
         f"    {interps}")
+
+
+def _template_readback_text(fname, idx, r, params, info, read):
+    """One `<fn>_template_read_<idx>_<r>` theorem: a gated member read,
+    stated over the binding's `Template` term.
+
+    Architecture-neutral by construction — the binders are a memory and
+    an address, not a machine state — so both backends emit this text
+    from the one plan.  The hypothesis is the `TemplateAt` fact itself:
+    instantiate it with the constructor chain's conclusion
+    (`<fn>_post_extern_template_<idx>`, at `s_ret.mem`/`s_ret.x0`) and
+    the read is tied to the machine's heap arrays; stated alone it is
+    exactly the readback projection of that fact (`template_strings_read`
+    / `template_interpolation_read` in lib/Extern.lean, plus the
+    `InterpolationAt` components), proved by `exact`/`obtain` — no
+    `sorry`, and no word the model cannot name, because the loaded
+    pointer stays inside the existential the conclusion states.
+
+    `read` is one site from `_tstring_readback_sites`: `("print", None)`
+    for a print operand (the whole Template — the `TemplateAt` fact IS
+    the readback; walking it is the runtime helper's contract, named
+    in the doc Status), else `(member, index)` with member `strings`
+    or an interpolation field.  A `.conversion` site states the struct
+    BYTE (offset 16), not the helper's returned `char *`: the helper
+    call is out of the image, and its contract is the remainder the
+    doc names."""
+    kind, i = read
+    sig = (" " + " ".join(f"({p} : UInt64)" for p in params)) if params else ""
+    app = (" " + " ".join(params)) if params else ""
+    tmpl = f"{fname}_template_{idx}{app}"
+    name = f"{fname}_template_read_{idx}_{r}"
+    head = (
+        f"/-- Readback for one gated read of `{fname}`'s Template binding "
+        f"`{info['target']}`: GIVEN `TemplateAt` for the binding's model "
+        f"term at an arbitrary memory/address (instantiate with the "
+        f"constructor chain's conclusion at the returned state), THEN "
+        f"the loaded word(s) and the run/field they name.  Proved by the "
+        f"lib/Extern.lean readback projections — no `sorry`. -/\n"
+        f"theorem {name}{sig} (mem : Nat → UInt8) (addr : Nat)\n"
+        f"    (hT : TemplateAt mem addr ({tmpl})) :\n")
+    if kind == "print":
+        return (head +
+                f"    TemplateAt mem addr ({tmpl}) := by\n"
+                f"  exact hT")
+    # The index bound, proved against the CONCRETE list in the Template
+    # def: `decide` alone refuses (the bound's type mentions the free
+    # parameter binders inside the def application — measured: "Expected
+    # type must not contain free variables"), so the def and
+    # `mojo_template_new` are unfolded and the length reduced to a
+    # numeral first, which `decide` then closes.
+    bound = (f"(by simp only [{fname}_template_{idx}, mojo_template_new, "
+             f"List.length_cons, List.length_nil]; decide)")
+    if kind == "strings":
+        chunk = info["strings"][i]
+        return (head +
+                f"    ∃ sa p : UInt64, mem_read_u64 mem addr = sa ∧\n"
+                f"      mem_read_u64 mem (sa.toNat + 8 * {i}) = p ∧\n"
+                f"      cstringBytes_at mem p.toNat (utf8Bytes {_lean_string_lit(chunk)}) := by\n"
+                f"  exact template_strings_read hT {i} {bound}")
+    # Interpolation field reads share the record load.
+    tail = (
+        f"    ∃ ia rec : UInt64, mem_read_u64 mem (addr + 8) = ia ∧\n"
+        f"      mem_read_u64 mem (ia.toNat + 8 * {i}) = rec ∧\n")
+    proof_pre = (
+        f"  obtain ⟨ia, rec, h1, h2, h3⟩ :=\n"
+        f"    template_interpolation_read hT {i} {bound}\n")
+    if kind == "value":
+        term = info["interps"][i]["term"]
+        return (head + tail +
+                f"      mem_read_u64 mem rec.toNat = {term} := by\n" +
+                proof_pre +
+                f"  obtain ⟨hv, _, _, _⟩ := h3\n"
+                f"  exact ⟨ia, rec, h1, h2, hv⟩")
+    if kind in ("expression", "format_spec"):
+        off = 8 if kind == "expression" else 24
+        text = (info["interps"][i]["expr"] if kind == "expression"
+                else info["interps"][i]["spec"])
+        pat = ("⟨_, ⟨e, he, ce⟩, _, _⟩" if kind == "expression"
+               else "⟨_, _, _, ⟨e, he, ce⟩⟩")
+        return (head +
+                f"    ∃ ia rec e : UInt64, mem_read_u64 mem (addr + 8) = ia ∧\n"
+                f"      mem_read_u64 mem (ia.toNat + 8 * {i}) = rec ∧\n"
+                f"      mem_read_u64 mem (rec.toNat + {off}) = e ∧\n"
+                f"      cstringBytes_at mem e.toNat (utf8Bytes {_lean_string_lit(text)}) := by\n" +
+                proof_pre +
+                f"  obtain {pat} := h3\n"
+                f"  exact ⟨ia, rec, e, h1, h2, he, ce⟩")
+    # conversion: the struct byte, stated through conversionByte.
+    ctor = _TSTRING_CONV_LEAN[info["interps"][i]["conv"]]
+    return (head + tail +
+            f"      mem (rec.toNat + 16) = conversionByte {ctor} := by\n" +
+            proof_pre +
+            f"  obtain ⟨_, _, hc, _⟩ := h3\n"
+            f"  exact ⟨ia, rec, h1, h2, hc⟩")
 
 
 def _model_entry_env(tc, params):
@@ -657,8 +920,8 @@ def _model_entry_env(tc, params):
 
 
 def _tstring_template_plan(fn, tc=None, scope=None, env0=None):
-    """`(chunks, infos)` — the Template model terms for fn's DEAD top-level
-    t-string bindings, and the per-binding parts behind them.
+    """`(chunks, infos)` — the Template model terms for fn's dead and
+    readback top-level t-string bindings, and the per-binding parts.
 
     `chunks` are the Lean definition texts (`_gen_go` emits them beside
     `<fn>_go`); `infos[i]` is the structured form of chunk i — target, the
@@ -682,8 +945,16 @@ def _tstring_template_plan(fn, tc=None, scope=None, env0=None):
     call_types = (tc or {}).get("call_types") or {}
     typed = bool(tc and tc.get("typed"))
     render = _expr_go_t if typed else _expr_go
-    dead = {(id(st)): (name, node)
+    # Dead bindings and readback bindings term the same way (a `Template`
+    # def the chains instantiate); they differ only in `reads` — empty for
+    # dead, the gated sites for readback, each of which also gets its
+    # readback theorem chunk right after the def.  The two analyses are
+    # disjoint by construction (dead = no reads, readback = only gated
+    # reads), so one map keyed by statement serves both.
+    dead = {(id(st)): (name, node, [])
             for st, name, node in _tstring_dead_bindings(fn)}
+    for st, name, node, sites in _tstring_readback_bindings(fn):
+        dead[id(st)] = (name, node, sites)
     env = dict(env0) if env0 is not None else {p: p for p in params}
     chunks, infos = [], []
     for st in (fn.body or []):
@@ -691,7 +962,12 @@ def _tstring_template_plan(fn, tc=None, scope=None, env0=None):
             break
         key = id(st)
         if key in dead:
-            name, node = dead[key]
+            name, node, reads = dead[key]
+            # The binding index is the infos position, NOT len(chunks):
+            # a readback binding's theorems are chunks too, and the
+            # chain names its Template `<fn>_template_<k>` by infos
+            # order — the two numberings must not drift apart.
+            bidx = len(infos)
             refusal = M.tstring_build_refusal(node)
             if refusal is not None:
                 # The build refused this shape before the image existed, so
@@ -710,10 +986,16 @@ def _tstring_template_plan(fn, tc=None, scope=None, env0=None):
                 term = render(field, param, env, vtypes, call_types, scope)
                 interp_parts.append({"expr": expr_text, "spec": spec,
                                      "conv": conv, "term": term})
-            chunks.append(_template_def_text(fn.name, len(chunks), name,
-                                             params, strings, interp_parts))
-            infos.append({"target": name, "node": node, "strings": strings,
-                          "interps": interp_parts})
+            chunks.append(_template_def_text(fn.name, bidx, name,
+                                             params, strings, interp_parts,
+                                             readback=bool(reads)))
+            info = {"target": name, "node": node, "strings": strings,
+                    "interps": interp_parts, "reads": reads,
+                    "readback": bool(reads)}
+            infos.append(info)
+            for r, read in enumerate(reads):
+                chunks.append(_template_readback_text(
+                    fn.name, bidx, r, params, info, read))
             continue
         if typed:
             env = _bind_one(env, st, param, _expr_go_t, vtypes, call_types,
@@ -1485,8 +1767,10 @@ def _cond_nodes(fn, param: str, env: dict = None, vtypes: dict = None,
     # The dead-t-string tag, read through `_bind_one` below: this walk folds
     # the same binding statements the model's fold does, so it must see the
     # same rule about what binds nothing.  Idempotent and memoized on `fn`,
-    # so a call after `_gen_go`'s is free.
+    # so a call after `_gen_go`'s is free.  The readback tag rides beside
+    # it, for the same reason and the same `_bind_one`.
     _tstring_dead_bindings(fn)
+    _tstring_readback_bindings(fn)
 
     def walk(stmts, env):
         for st in stmts:
@@ -2877,7 +3161,9 @@ def _collect_conds_t(fn, param: str, env: dict, vtypes: dict,
     conds = []
     # The dead-t-string tag, for the same reason `_cond_nodes` asks it: this
     # typed walk folds the same binding statements through the same `_bind_one`.
+    # The readback tag rides beside it, for the same reason.
     _tstring_dead_bindings(fn)
+    _tstring_readback_bindings(fn)
 
     def walk(stmts, env):
         for s in stmts:
@@ -18655,9 +18941,10 @@ def _template_chain_sites(name, extern_calls, fn, tc, scope, func_entry, func_en
     the previous site and this one (`seg`), and the intern-table addresses of its
     parts (`addrs`).  The site-to-term mapping is by ORDER and gated three ways,
     because the emitter publishes no link from a `BL` to the t-string that invented
-    it: the site count must equal the dead-binding count (a t-string built in a
-    branch, in a callee, or read rather than dead-bound has a constructor site this
-    plan does not term), each site's segment between the previous `mojo_template_new`
+    it: the site count must equal the termed-binding count (dead or
+    readback-bound; a t-string built in a branch, in a callee, or read in
+    any ungated position has a constructor site this plan does not term),
+    each site's segment between the previous `mojo_template_new`
     and it must be exactly its field-count many `mojo_interpolation_new` calls, and
     every part text must be in the image's intern table (`scope.str_addrs`).  A site
     that fails a gate is skipped with a NOTE rather than mapped by guesswork — the
@@ -18679,8 +18966,8 @@ def _template_chain_sites(name, extern_calls, fn, tc, scope, func_entry, func_en
     if len(sites) != len(infos):
         return (
             f"/- NO Template chains: {len(sites)} `mojo_template_new` call "
-            f"site(s) in the entry, but {len(infos)} DEAD top-level t-string "
-            f"binding(s) with `Template` terms.  The site-to-term mapping is "
+            f"site(s) in the entry, but {len(infos)} top-level t-string "
+            f"binding(s) with `Template` terms (dead or readback).  The site-to-term mapping is "
             f"not 1:1 — a t-string built in a branch, in a callee, or read "
             f"rather than dead-bound has a constructor site this plan does "
             f"not term — so no chain is emitted rather than one mapped by "
