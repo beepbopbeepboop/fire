@@ -32,6 +32,7 @@ CASES = [
     ("popq %rbx", lambda: X.encode_pop_r64(Reg.RBX)),
     ("popq %r13", lambda: X.encode_pop_r64(Reg.R13)),
     ("retq", lambda: X.encode_ret()),
+    ("syscall", lambda: X.encode_syscall()),
     ("leaveq", lambda: X.encode_leave()),
     ("nop", lambda: X.encode_nop()),
     ("movq $42, %rax", lambda: X.encode_mov_r64_imm32(Reg.RAX, 42)),
