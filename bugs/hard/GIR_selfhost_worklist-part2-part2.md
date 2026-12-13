@@ -1,3 +1,5 @@
+SPLIT: GIR_selfhost_worklist-part2-part2-part1, GIR_selfhost_worklist-part2-part2-part2
+
 # GIR self-host worklist part 2 part 2: the list-literal spread arm of `lower_call_args`
 
 Split from `GIR_selfhost_worklist-part2` (hard). `funcs/28` crashes the self-hosted compiler with
