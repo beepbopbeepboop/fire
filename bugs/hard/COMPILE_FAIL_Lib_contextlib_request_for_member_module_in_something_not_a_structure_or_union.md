@@ -1,3 +1,133 @@
+## 2026-12-12 (continuation) — (2) fixed correct vs CPython; (1) loud refusal + composition design recorded
+
+The two remainders named in the entry below, in order. Measured shapes
+are build+RUN BIT-EXACT vs CPython unless marked REFUSED.
+
+### (2) Stack-switch `async with` over a method-produced manager — FIXED (correct dispatch)
+
+`mojo/backend_gimple/emit_methods.py`, in `_lower_method_call` beside the
+existing `(struct, method)` generator-method hit:
+
+* **MRO resolution** (`_gm_api_via_mro`): a compiled async method is
+  registered under its DEFINING struct only, so `cm.__aenter__()` on a
+  subclass instance (protocol inherited, `CM(Deco, ACM)`) missed and
+  stubbed. The lookup now walks `_struct_bases` (declaration order,
+  visited-set bounded) and constructs through the owner's api, receiver
+  explicitly cast to the owner pointer (gcc rejects the uncast
+  incompatible-pointer assignment a typed subclass local would make).
+* **Runtime-tag dispatch** (`_lmc_async_protocol_tag_dispatch`): when the
+  receiver's static type has no protocol at any MRO level — the
+  `async with self._recreate_cm():` shape, declared return = decorator
+  base, runtime object = subclass — one arm per struct whose MRO
+  resolves the method, selected on `mojo_read_type_tag_safe(recv)`,
+  mirroring round 1's bridge keying and the C++ backend's
+  `_cpw_async_with` table. No arm -> catchable `TypeError` at run time.
+  Restricted to `__aenter__`/`__aexit__` with side-effect-free
+  arguments (each arm re-lowers through `_lmc_generator_method`):
+  exactly the fabricated protocol calls, never a guessed pick.
+
+Measured (stack-switch, build+run == CPython): parameter manager,
+`self._recreate_cm()` in a method, local typed manager, direct
+variable manager — all `enter/body/exit`; subclass OVERRIDE wins
+(`sub enter/body/sub exit`); constructor manager unchanged-correct;
+manager with no protocol at all fails loudly (rc 1, no body output;
+CPython raises TypeError likewise). Under `cpp` the same shapes either
+already ran correct (method/override/direct) or refuse as before
+(parameter manager — pre-existing cpp limitation, untouched).
+
+### (1) Awaiting a returned nested closure — LOUD REFUSAL (design decision, evidence below)
+
+**Decision taken: refuse loudly at eligibility, do not half-compose.**
+Composition cannot be proven sound per-shape today: the awaited callee
+is a VALUE, so whether its subtree is C++-pure (drivable via dyn ops)
+or awaits stack-switch functions (no dyn record exists for A3 handles;
+the C++ DynAwaiter already throws "object is not awaitable" there) is
+unknowable at the call site. A composition that works only for the pure
+subtree silently diverges (runtime TypeError) for the mixed one —
+worse than an honest compile refusal naming the function.
+
+Landed (`mojo/middle/coro.py`): the bare-name arm of `_await_stmt_ok`
+trusted spelling alone (`await f(...)` for ANY bare name), emitting
+`__mgco_<f>_start` calls no backend defines for returned closures,
+imports, `anext`, or parameter callees — all measured stubbing to
+`unavailable in compiled mode` + `0` (or crashing). It now whitelists
+only what this backend actually emits a `_start` for
+(`_bare_async_callable_ok` / `_bare_async_gen_ok`, twin tables
+`_TOP_ASYNC_FNS` / `_TOP_ASYNC_GEN_FNS` filled per `lower()` call,
+on-demand callee eligibility with a cycle guard, body-local shadowing
+excluded, nested defs of the same body allowed). Non-whitelisted shapes
+make the containing function stack-switch-INELIGIBLE: C++ fallback
+(correct where it has an arm — sync-fn nested closures and `anext`
+`__aenter__` now run correctly under cpp, measured) or its own loud
+generation refusal. Also fixed in passing: `_async_awaits_ok` /
+`_async_for_ok` now walk ONE scope (`stop_at_defs`) — judging `main`
+on `outer`'s awaits against `main`'s name sets refused a working
+doubly-nested async-for shape (found by the generator-runner
+before/after diff; now builds and prints CPython's `15`).
+
+Measured (build+run): returned-method-closure — SS **REFUSED**
+(`cannot compile module: function(s) main_async`), cpp REFUSED, was
+stub+`0` / crash. Returned sync-fn closure — SS REFUSED (was stub),
+cpp runs `42` == CPython. `await anext(g)` `__aenter__` — SS REFUSED
+by name at the async-with check (was: A3-"eligible" stub `_start`),
+cpp runs `41` == CPython. Forward bare-name await of a later-defined
+own-module def, nested-in-body awaits, async-for over own-module
+generators: unchanged-correct on SS (whitelist guards measured).
+Imported bare-name await measured stubbing today (`__mgco_afn_start`)
+— refused on SS now, no working shape lost.
+
+**Composition design (the named remainder — first-class async-callable
+values).** Handles: A3 = `MojoGenerator *` (`fire_coro_gen.c`, live
+registry `mgen_reg_has`); C++ = `MojoAsync *` + a `mojo_dyn_async_ops_t`
+record registered from each `{base}_start`
+(`fire_async_runtime.cpp: mojo_dyn_async_register`). Conversion points
+that must land together:
+
+1. *SS -> C++ handle*: a runtime helper (e.g.
+   `__mojo_async_run_dyn_word(handle) -> int64_t`) in
+   `fire_async_runtime.cpp`: dyn-ops lookup (miss = the
+   "a coroutine was expected" ValueError convention), schedule +
+   drain the C++ scheduler reentrantly from inside the stack-switched
+   body, `take_exc` -> `mojo_exc_*` + `mojo_raise`, `value_word` ->
+   result, then unregister+destroy (DynAwaiter ownership). Declared to
+   A3 bodies via `coro.register`'s extern tables; emitted by
+   `_await_drive_stmts` as a new arm for await-through-value.
+2. *C++ -> A3 handle*: register dyn ops for A3 handles at construction
+   (the `emit_c` trampoline template in `coro.py`): `is_done` needs a
+   `MojoGen.done` accessor shim, `value_word` via
+   `__mojo_gen_value`/`__mojo_gen_retval` by the unit's kind,
+   `destroy` via `__mojo_gen_destroy`, `take_exc` via the exc-pending
+   globals snapshot at completion. `set_continuation` has no A3
+   analogue — the C++ DynAwaiter would need a resume-loop driving mode
+   for A3 handles (forwarding wait-descriptors) instead of scheduling.
+3. *Result typing*: await-through-value has no static result kind
+   (`_result_kind_of` defaults today); composition must carry the
+   boxed/tagged word convention for dynamic results end-to-end (the
+   `_generator_value_kind` 'w' channel), or restrict (1) to proven
+   scalar-kind callees.
+
+Until 1+2 land, the refusal above is the correct behaviour. This doc
+stays open for that composition (and round 1's 3 pre-existing full-file
+TU errors).
+
+### Verification (this round)
+
+    test_regress_codegen_contextlib_inner_default_backend.py -> 10/10 PASS
+      (round-1 pins + returned-closure loud refusals SS/cpp, forward
+       bare-await guard, method-produced manager inherited+override
+       build+run vs CPython)
+    sibling part-tests (decorator_shape, aexit_vararg, param_callee,
+      variadic_closure, untyped_manager_dispatch build+RUN,
+      async_with_return_runs_aexit, async_with_vararg_aexit) -> all PASS
+    test_coro_nested_async_capture.py -> 24/24 PASS
+    test_gimple.py            after 486/10 == baseline (round-1 HEAD) 486/10, identical failures
+    test_gimple_generator_runner.py
+                              after 567/1 (star_args_aexit link, standing on baseline too);
+                              baseline 566-567/1-2 (same standing failure + one tmp-dir flake)
+    compile_to_gimple(coro.py / emit_methods.py) proxies -> OK, new symbols present
+    compile_stdlib.py         after 610 passed FAILED 0 (0 unexpected) == baseline
+    build_stdlib_dylib.py     after skips 0 == baseline 0
+
 ## 2026-12-12 — default-backend `inner` refusal closed at generation+link (partial; cross-backend await remains)
 
 Re-measured on this tree (`compile_to_gimple_with_cpp`, `do_imports=False`,

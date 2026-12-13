@@ -3757,6 +3757,38 @@ _ASYNC_METHOD_NAMES: set = set()
 # this pass, so a var bound from one is still refused rather than guessed.
 _ASYNC_FN_NAMES: set = set()
 
+# This module's OWN top-level `async def` FunctionsDefs by bare name --
+# plain async defs and async GENERATORS in twin tables, filled fresh at
+# the top of each lower() call (before the method fixpoint, so eligibility
+# can consult them in any source order). The evidence `_await_stmt_ok`'s
+# bare-name arm needs: `await f(...)` drives a coroutine constructed by
+# calling `__mgco_<f>_start`, which exists ONLY when `f` is one of these
+# defs AND that def itself passes `_eligible_async*`. Anything else the
+# old rule waved through by spelling alone -- a local bound to a nested
+# closure returned from a factory (`inner = Deco()(work); await inner()`),
+# an imported async function, `await anext(g)`, a parameter callee --
+# emitted a call to a `_start` symbol no backend defines, which the
+# ordinary lowering stubbed as "unavailable in compiled mode" returning
+# 0 (measured: prints the stub message + 0 where CPython prints 42).
+# Refusing those shapes HERE makes the containing function
+# stack-switch-INELIGIBLE instead of silently wrong: it falls to the
+# C++20 backend, which either lowers it correctly (its param-callee /
+# anext arms) or refuses it by name at generation. Deliberately
+# same-module only, like `_ASYNC_FN_NAMES`: a cross-module bare-name
+# await measured as the same stub (`__mgco_afn_start`), so no working
+# shape is lost by refusing it on this backend.
+_TOP_ASYNC_FNS: dict = {}
+_TOP_ASYNC_GEN_FNS: dict = {}
+
+# Names whose eligibility `_bare_async_callable_ok` is currently
+# recomputing, up-stack: async defs that await EACH OTHER (a cycle) are
+# judged optimistically at the back-edge -- if either passes every other
+# check the main lower loop lowers both and both `_start` symbols exist;
+# if one fails another check it is refused there and its caller is
+# refused at drive time by the ordinary eligibility re-check in the
+# main loop. Cleared at the top of each lower() call.
+_ELIG_CHECKING: set = set()
+
 # Names of every StructDef in the module currently being lowered --
 # populated fresh at the top of each lower() call. Lets a struct-typed
 # PARAM on a top-level (non-method) async def keep its pointer type: it is
@@ -3970,6 +4002,57 @@ def _await_target_name(node) -> str | None:
     return None
 
 
+def _bare_async_callable_ok(name, nested_names, shadow_names) -> bool:
+    """True iff a bare-name `await name(...)` in the body being judged
+    constructs its coroutine from a `_start` symbol THIS backend will
+    actually emit: a nested `async def` of this very body (hoisted and
+    qualified by `_drive_callee_base`), or this module's own top-level
+    plain `async def` that itself passes `_eligible_async`. A name the
+    body binds itself (parameter, local) shadows any top-level def of
+    the same spelling -- the drive loop is name-based, so accepting it
+    would call the top-level function instead of the bound value.
+    Everything else (a returned nested closure, an import, anext, a
+    parameter callee, an async GENERATOR) is refused here so the caller
+    falls to the C++ backend instead of stubbing -- see
+    `_TOP_ASYNC_FNS`'s comment for the measurements."""
+    if name in nested_names:
+        return True
+    if name in shadow_names:
+        return False
+    fn = _TOP_ASYNC_FNS.get(name)
+    if fn is None:
+        return False
+    if name in _ELIG_CHECKING:
+        return True
+    _ELIG_CHECKING.add(name)
+    try:
+        return _eligible_async(fn)[0]
+    finally:
+        _ELIG_CHECKING.discard(name)
+
+
+def _bare_async_gen_ok(name, nested_names, shadow_names) -> bool:
+    """The `_async_for_drive_stmts` twin of `_bare_async_callable_ok`:
+    `async for x in name(...):` only ever drives a compiled async
+    GENERATOR, so the whitelist is this body's nested async defs plus
+    this module's own top-level async generators that pass
+    `_eligible_async_gen`."""
+    if name in nested_names:
+        return True
+    if name in shadow_names:
+        return False
+    fn = _TOP_ASYNC_GEN_FNS.get(name)
+    if fn is None:
+        return False
+    if name in _ELIG_CHECKING:
+        return True
+    _ELIG_CHECKING.add(name)
+    try:
+        return _eligible_async_gen(fn)[0]
+    finally:
+        _ELIG_CHECKING.discard(name)
+
+
 def _await_held_handle(node):
     """`await task^` / `await task` -- awaiting an ALREADY-CONSTRUCTED
     coroutine handle (e.g. one held from create_task/create_raising_task),
@@ -4000,12 +4083,14 @@ def _is_async_method_call(node) -> bool:
             and not getattr(node, 'kwargs', None))
 
 
-def _await_stmt_ok(s, task_vars: set) -> bool:
+def _await_stmt_ok(s, task_vars: set, nested_names=frozenset(),
+                   shadow_names=frozenset()) -> bool:
     inner = s.value.value
     if _is_asyncio_sleep_call(inner) or _is_asyncio_sock_recv_call(inner):
         return True
-    if _await_target_name(inner) is not None:
-        return True
+    _tn = _await_target_name(inner)
+    if _tn is not None:
+        return _bare_async_callable_ok(_tn, nested_names, shadow_names)
     if _is_future_wait_call(inner):
         return True
     if _is_async_method_call(inner):
@@ -4393,12 +4478,33 @@ def _async_awaits_ok(fn: N.FunctionDef) -> bool:
     forms _rewrite_async_stmts desugars. Anything else (nested inside a
     larger expression, or an unrecognized callee shape) => ineligible."""
     task_vars = _scan_task_vars(fn)
-    total = sum(1 for n in _walk(fn) if isinstance(n, N.AwaitExpr))
+    # The bare-name whitelist's two name sets (see
+    # `_bare_async_callable_ok`): this body's own nested async defs, and
+    # every name the body binds itself (parameters, `var` locals, plain
+    # assignments -- walked with nested defs pruned, since a nested
+    # def's locals are its own scope, not this body's shadows).
+    nested_names = _nested_async_names(fn.body)
+    shadow_names = set()
+    for _pn, _pa in (fn.params or []):
+        shadow_names.add(_cm_as_str(_pn).lstrip('*'))
+    for _bs in (fn.body or []):
+        for _bn in _walk(_bs, True):
+            if isinstance(_bn, N.VarDecl):
+                shadow_names.add(_cm_as_str(_bn.name))
+            elif isinstance(_bn, N.AssignStmt) \
+                    and isinstance(_bn.target, N.IdentExpr):
+                shadow_names.add(_cm_as_str(_bn.target.name))
+    # Scoped walk (nested defs pruned): an await inside a nested def is
+    # judged by THAT def's own lowering (`_hoist_nested_async` re-runs
+    # eligibility on it), not against this body's name sets -- walking
+    # into `outer`'s body here refused `main` for outer's `async for`
+    # over outer's own nested generator, which outer's judgement passes.
+    total = sum(1 for n in _walk(fn, True) if isinstance(n, N.AwaitExpr))
     ok = 0
-    for s in _walk(fn):
+    for s in _walk(fn, True):
         if isinstance(s, (N.ExprStmt, N.AssignStmt, N.VarDecl, N.ReturnStmt)) \
                 and isinstance(getattr(s, 'value', None), N.AwaitExpr) \
-                and _await_stmt_ok(s, task_vars):
+                and _await_stmt_ok(s, task_vars, nested_names, shadow_names):
             ok += 1
     return ok == total
 
@@ -4568,7 +4674,20 @@ def _async_for_ok(fn: N.FunctionDef) -> bool:
     """Every `async for x in <iter>:` must target a plain single name and
     iterate a plain call to a bare top-level name -- the only shape
     _async_for_drive_stmts desugars."""
-    for n in _walk(fn):
+    nested_names = _nested_async_names(fn.body)
+    shadow_names = set()
+    for _pn, _pa in (fn.params or []):
+        shadow_names.add(_cm_as_str(_pn).lstrip('*'))
+    for _bs in (fn.body or []):
+        for _bn in _walk(_bs, True):
+            if isinstance(_bn, N.VarDecl):
+                shadow_names.add(_cm_as_str(_bn.name))
+            elif isinstance(_bn, N.AssignStmt) \
+                    and isinstance(_bn.target, N.IdentExpr):
+                shadow_names.add(_cm_as_str(_bn.target.name))
+    # Scoped walk, as in `_async_awaits_ok`: a nested def's `async for`
+    # is judged by that def's own lowering against its own nested names.
+    for n in _walk(fn, True):
         if isinstance(n, N.ForStmt) and getattr(n, 'is_async', False):
             # `for_target_is_tuple`, so the 1-tuple `async for (x,) in ...` is
             # refused here for the reason it is un-desugarable (one name, but
@@ -4576,7 +4695,14 @@ def _async_for_ok(fn: N.FunctionDef) -> bool:
             # the parser used to make unanswerable.
             if not isinstance(n.target, str) or for_target_is_tuple(n.target):
                 return False
-            if _await_target_name(n.iterable) is None:
+            _an = _await_target_name(n.iterable)
+            if _an is None:
+                return False
+            # Same bare-name whitelist as `_await_stmt_ok`, twin table:
+            # the drive loop constructs `__mgco_<name>_start`, which only
+            # exists for this body's nested async defs and this module's
+            # own eligible async generators.
+            if not _bare_async_gen_ok(_an, nested_names, shadow_names):
                 return False
     return True
 
@@ -8688,6 +8814,9 @@ def lower(stmts: list, closure_stmts: list = (),
     _PARAM_NAMES.clear()
     _ASYNC_METHOD_NAMES.clear()
     _ASYNC_FN_NAMES.clear()
+    _TOP_ASYNC_FNS.clear()
+    _TOP_ASYNC_GEN_FNS.clear()
+    _ELIG_CHECKING.clear()
     _STRUCT_NAMES.clear()
     _UNTHREADABLE_NESTED_ASYNC_GENS.clear()
     _STRUCT_NAMES.update(s.name for s in stmts if isinstance(s, N.StructDef))
@@ -8781,6 +8910,18 @@ def lower(stmts: list, closure_stmts: list = (),
                 _MODULE_FUNC_NAMES.add(_cm_as_str(_m.name))
         elif isinstance(_s, N.FunctionDef):
             _MODULE_FUNC_NAMES.add(_cm_as_str(_s.name))
+    # This module's own top-level async defs by bare name, split plain vs
+    # generator -- the bare-name await whitelist's evidence (see
+    # `_TOP_ASYNC_FNS`). Filled here, before the method fixpoint below
+    # judges anything, so a forward reference (`await` of a def later in
+    # the file) resolves by name exactly as the main loop's lowering
+    # order does not depend on.
+    for _s in stmts:
+        if isinstance(_s, N.FunctionDef) and getattr(_s, 'is_async', False):
+            if any(isinstance(_n, N.YieldExpr) for _n in _walk(_s)):
+                _TOP_ASYNC_GEN_FNS[_cm_as_str(_s.name)] = _s
+            else:
+                _TOP_ASYNC_FNS[_cm_as_str(_s.name)] = _s
     # Before `_scan_callsite_param_kinds`, which reaches the table through
     # `_argkind` to type a call argument that is itself a call.
     _scan_func_ret_kinds(stmts)

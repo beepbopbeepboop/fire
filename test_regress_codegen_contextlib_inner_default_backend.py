@@ -40,6 +40,18 @@ Cases:
     `fire.py build` (the link step is what the capture fix restores;
     generation alone passed with an undeclared `Deco *` in the TU).
 
+Continuation round (2026-12-12) cases, same file:
+  * (1) awaiting a returned nested closure through its value is refused
+    LOUDLY by name on the stack-switch backend (was: `__mgco_inner_start`
+    unavailable-stub returning 0) -- the whitelist in coro's
+    `_await_stmt_ok` (`_bare_async_callable_ok`) makes the caller
+    stack-switch-ineligible instead of stubbing; forward bare-name
+    awaits of own-module defs still compile+run;
+  * (2) `async with self._recreate_cm():` on the stack-switch backend
+    dispatches on the manager's runtime class (MRO + tag dispatch in
+    emit_methods, mirroring the bridge's keying) and runs as CPython,
+    inherited-protocol and override-wins variants.
+
 Run:  python3 test_regress_codegen_contextlib_inner_default_backend.py
 """
 import os
@@ -174,10 +186,170 @@ def test_reduced_inner_shape_builds_links_and_runs():
           f'rc={r2.returncode} stdout={r2.stdout!r} stderr={r2.stderr[-200:]!r}')
 
 
+def _fire_build_run(src, mode):
+    """(build_rc, run_rc, stdout, stderr_tail) for one tiny program built
+    with `fire.py build` under the named coroutine backend."""
+    wd = tempfile.mkdtemp(prefix='mojo_contextlib_inner_')
+    src_path = os.path.join(wd, 'prog.mojo')
+    out_path = os.path.join(wd, 'prog.out')
+    with open(src_path, 'w') as f:
+        f.write(src)
+    env = dict(os.environ)
+    env['MOJO_CORO'] = mode
+    r = subprocess.run(
+        [sys.executable, os.path.join(HERE, 'fire.py'), 'build',
+         '-o', out_path, src_path],
+        capture_output=True, text=True, env=env, cwd=HERE, timeout=600)
+    if r.returncode != 0:
+        return r.returncode, None, '', (r.stderr or '')[-400:]
+    r2 = subprocess.run([out_path], capture_output=True, text=True, timeout=60)
+    return 0, r2.returncode, r2.stdout, (r2.stderr or '')[-300:]
+
+
+def _expect_refused(name, src, mode, needle):
+    """The shape must be refused LOUDLY at compile time on this backend:
+    an exception naming the function/shape, never a stubbed program."""
+    try:
+        with coro.pinned(mode):
+            gimple_codegen.compile_to_gimple_with_cpp(
+                src, do_imports=False, filename='shape.mojo')
+    except Exception as e:
+        check(name, needle in str(e), f'exception: {str(e)[:300]}')
+        return
+    check(name, False, 'compiled without refusing')
+
+
+ACMBASE = '''
+class ACM:
+    async def __aenter__(self):
+        print("enter")
+        return self
+    async def __aexit__(self, t, e, tb):
+        print("exit")
+        return False
+'''
+
+
+def test_returned_nested_closure_refused_loudly_stackswitch():
+    # (1) A nested closure returned from a factory and awaited through
+    # the returned value: the stack-switch drive loop used to emit
+    # `__mgco_inner_start` (a symbol no backend defines), stubbing the
+    # call to 0 and printing 0 where CPython prints 42. It must now be
+    # refused by name (the caller is stack-switch-ineligible and the
+    # C++ backend refuses the same shape at generation), never stubbed.
+    src = '''
+import asyncio
+class Deco:
+    def __call__(self, func):
+        async def inner(x):
+            return await func(x)
+        return inner
+async def work(x):
+    return x + 1
+async def main_async():
+    inner = Deco()(work)
+    r = await inner(41)
+    print(r)
+def main():
+    asyncio.run(main_async())
+'''
+    _expect_refused('returned nested closure (method): stack-switch refuses by name',
+                    src, 'stackswitch', 'main_async')
+    _expect_refused('returned nested closure (method): cpp refuses by name',
+                    src, 'cpp', 'main_async')
+    src2 = '''
+import asyncio
+def make():
+    async def inner(x):
+        return x + 1
+    return inner
+async def main_async():
+    f = make()
+    r = await f(41)
+    print(r)
+def main():
+    asyncio.run(main_async())
+'''
+    _expect_refused('returned nested closure (sync fn): stack-switch refuses by name',
+                    src2, 'stackswitch', 'main_async')
+
+
+def test_forward_bare_await_still_compiles_stackswitch():
+    # Guard for the whitelist: a forward reference to a later-defined
+    # top-level async def resolves by name and still compiles+runs.
+    src = '''
+import asyncio
+async def main_async():
+    r = await helper(41)
+    print(r)
+async def helper(x):
+    return x + 1
+def main():
+    asyncio.run(main_async())
+'''
+    brc, rrc, out, err = _fire_build_run(src, 'stackswitch')
+    check('forward bare-name await runs under stack-switch',
+          brc == 0 and rrc == 0 and out == '42\n',
+          f'build_rc={brc} run_rc={rrc} stdout={out!r} err={err!r}')
+
+
+def test_async_with_method_produced_manager_dispatches():
+    # (2) `async with self._recreate_cm():` -- declared return type is
+    # the decorator base (no protocol), runtime object is the subclass
+    # (protocol inherited or overridden). Must dispatch to the runtime
+    # class's protocol and run exactly as CPython, on the stack-switch
+    # backend: inherited (method on self), and override-wins variants.
+    src = 'import asyncio\n' + ACMBASE + '''
+class Deco:
+    def _recreate_cm(self):
+        return self
+class CM(Deco, ACM):
+    async def run(self):
+        async with self._recreate_cm():
+            print("body")
+async def main_async():
+    cm = CM()
+    await cm.run()
+def main():
+    asyncio.run(main_async())
+'''
+    brc, rrc, out, err = _fire_build_run(src, 'stackswitch')
+    check('async with method-produced manager (inherited protocol) matches CPython',
+          brc == 0 and rrc == 0 and out == 'enter\nbody\nexit\n',
+          f'build_rc={brc} run_rc={rrc} stdout={out!r} err={err!r}')
+    src2 = 'import asyncio\n' + ACMBASE + '''
+class Deco:
+    def _recreate_cm(self):
+        return self
+class CM(Deco, ACM):
+    async def __aenter__(self):
+        print("sub enter")
+        return self
+    async def __aexit__(self, t, e, tb):
+        print("sub exit")
+        return False
+    async def run(self):
+        async with self._recreate_cm():
+            print("body")
+async def main_async():
+    cm = CM()
+    await cm.run()
+def main():
+    asyncio.run(main_async())
+'''
+    brc, rrc, out, err = _fire_build_run(src2, 'stackswitch')
+    check('async with method-produced manager (override wins) matches CPython',
+          brc == 0 and rrc == 0 and out == 'sub enter\nbody\nsub exit\n',
+          f'build_rc={brc} run_rc={rrc} stdout={out!r} err={err!r}')
+
+
 def run_all():
     test_contextlib_compiles_under_default_backend()
     test_reduced_inner_shape_tag_dispatch()
     test_reduced_inner_shape_builds_links_and_runs()
+    test_returned_nested_closure_refused_loudly_stackswitch()
+    test_forward_bare_await_still_compiles_stackswitch()
+    test_async_with_method_produced_manager_dispatches()
     print(f'\nResults: {_PASS} passed, {_FAIL} failed')
     return _FAIL == 0
 
