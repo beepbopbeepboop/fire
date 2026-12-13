@@ -732,3 +732,51 @@ direct-elaborate trigger):
   currently disagree, and the comptime folder's rule is load-bearing
   elsewhere (2026-11-12, `LinkedList[CopyCountedStruct]`).
 * A `_printf` for the compiled path (unchanged from the entry above).
+
+## Status (2026-12-12, continuation): builtin iteration synthesis landed -- the real modular file now passes
+
+Decision taken (parent-delegated): **synthesize the builtin requirements**,
+guarded to the builtin iteration family only. The auto-derive rule is NOT
+changed anywhere else.
+
+* `elaborate.check_conformance`: when the trait is unresolved in-source
+  and names `Iterable`/`IterableOwned`/`Iterator`, synthesize its
+  definition from the builtin source (embedded in `elaborate.py`) and run
+  the ordinary method-requirement machinery against it -- but only when
+  the struct actually declares that conformance; an undeclared trait
+  keeps the historical conservative accept. Before the machinery runs, a
+  DECLARED conditional conformance (`Iterable where conforms_to(T,
+  Movable)`) is evaluated with declared-bases semantics
+  (`_declared_conforms`: no auto-derived `Movable`/`Copyable` for declared
+  structs; compiler-synthesized scalar conformances and unknown names
+  stay undecidable/accepting). An `Iterator` bound checks the declared
+  `Iterable` condition first, matching modular's diagnostic. A provably
+  false condition fails with modular's exact sentence, e.g.
+  `'S[T]' does not implement all requirements for 'Iterable'`.
+* The compile-path `violated constraint` handlers now emit that sentence
+  as its own `error:` line when the checker's message carries it as a
+  complete quoted sentence (FileCheck matches per line; the wrapped
+  two-line form never matched). Existing `invalid call to '<fn>':
+  violated constraint` assertions are unaffected (substring kept).
+* Measured: `tools/modular_filecheck.py
+  moco_4400_no_crash_on_bind_parameter.mojo` -- **PASS rc=1** (was FAIL
+  rc=0). Direct pins: `check_conformance(src, 'S[NotMovable]', 'Iterator')`
+  is `(False, ["'S[T]' does not implement all requirements for
+  'Iterable'"])`; declared predicate answers `Int`/`Movable` True,
+  unknown name None, `NotMovable`/`Movable` False. Regressions:
+  `test_builtin_iteration_conditional_conformance` and
+  `test_builtin_iteration_positive_payload` (15/15 in the file).
+* No stdlib regression under synthesis (the reversal condition did not
+  trigger): cold `compile_stdlib.py` **610 passed, 0 failed**, peak
+  4.1 GB (round-1 baseline 4.3 GB). Conformance battery green except
+  `test_where_message_diagnostic.py` / `test_where_alias_diagnostic.py`,
+  which fail identically at the round-1 commit (pre-existing
+  `cannot compile in-process` bracketed-call refusal, verified in a
+  temp worktree). `suite.py stdlib-syntax` again RESOURCE-caps cold
+  (peak >4 GB ceiling; baseline-identical, see round-1 entry).
+
+**Still open in this file:** a `_printf` for the compiled path. Measured
+2026-12-12: `_printf["third: "]()` lowers to `(int64_t)0 /* indirect call
+via SubscriptExpr */` -- the call and its arguments are dropped silently
+(the interpreter shim in `myinterpreter.py` already implements the
+subset `%d/%i/%u/%s/%c` + `%%`).

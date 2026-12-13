@@ -1523,14 +1523,217 @@ def _trait_method_requirements(trait_def, struct_name, methods_by_name,
                 return
 
 
+# -- Builtin iteration traits, synthesized -----------------------------------
+# `Iterable` / `IterableOwned` / `Iterator` are builtin traits: a module
+# that names them in a bound or a base list almost never defines them, so
+# `_extract_trait_def` finds nothing and the conformance check accepted
+# every binding -- including one whose conditional conformance is provably
+# false (`S[NotMovable]` for `I: Iterator`, moco_4400; modular reports it
+# as `'S[T]' does not implement all requirements for 'Iterable'`). For
+# these three traits ONLY, the checker synthesizes the definition from the
+# builtin source below and runs the ordinary method-requirement machinery
+# against it, and it evaluates a struct's DECLARED conditional conformance
+# to them with declared-bases semantics: `conforms_to(T, Movable)` is true
+# only when the concrete type's declared bases (closed over the builtin
+# hierarchy) name `Movable`. The shared comptime folder auto-derives
+# `Movable`/`Copyable` for any struct in its bases map -- load-bearing for
+# comptime folding elsewhere (`LinkedList[CopyCountedStruct]`, 2026-11-12)
+# -- so that rule is NOT changed here; it is bypassed only inside this
+# builtin-iteration synthesis, where modular's answer is the declared one.
+# A struct that does not declare the trait at all keeps the historical
+# conservative accept (this checker has always answered True for a trait
+# it cannot resolve), and an undecidable condition accepts too: synthesis
+# can only ever turn a provably-false declared conformance into the
+# diagnostic, never invent one for an unknown shape.
+_BUILTIN_ITERATION_TRAITS = ('Iterable', 'IterableOwned', 'Iterator')
+
+_BUILTIN_ITERATION_TRAIT_SRC = '''
+trait Iterable:
+    comptime IteratorType[iterable_mut: Bool, iterable_origin: Origin[mut=iterable_mut]]: Iterator
+    def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
+        ...
+
+trait IterableOwned:
+    comptime IteratorOwnedType: Iterator
+    def __iter__(var self) -> Self.IteratorOwnedType:
+        ...
+
+trait Iterator(Deinitable, Movable):
+    comptime Element: Movable
+    def __next__(mut self) raises StopIteration -> Self.Element:
+        ...
+'''
+
+_BUILTIN_SYNTH_TRAITS: dict = {}
+
+# Builtin trait hierarchy edges (stdlib `std/traits`, `std/builtin/value`):
+# the parent an explicitly declared trait carries with it.
+_BUILTIN_TRAIT_PARENTS = {
+    'Copyable': ('Movable',),
+    'ImplicitlyCopyable': ('Copyable',),
+    'Iterator': ('Deinitable', 'Movable'),
+    'TrivialRegisterPassable': ('Deinitable', 'ImplicitlyCopyable',
+                                'Movable', 'RegisterPassable'),
+}
+
+
+def _synthesized_builtin_trait(name: str):
+    """The parsed builtin `TraitDef` for `name`, synthesized once from
+    `_BUILTIN_ITERATION_TRAIT_SRC`, or None when `name` is not one."""
+    if name in _BUILTIN_SYNTH_TRAITS:
+        return _BUILTIN_SYNTH_TRAITS[name]
+    try:
+        _stmts = Parser(py_tokenize(_BUILTIN_ITERATION_TRAIT_SRC)).parse_module()
+    except Exception:
+        return None
+    for _s in _stmts:
+        if isinstance(_s, TraitDef):
+            _BUILTIN_SYNTH_TRAITS[_as_str(_s.name)] = _s
+    if name in _BUILTIN_SYNTH_TRAITS:
+        return _BUILTIN_SYNTH_TRAITS[name]
+    return None
+
+
+def _declared_conforms(struct_name, trait_name, bases_map):
+    """`conforms_to` under DECLARED-bases semantics: True/False when the
+    declaration map decides it, None when it cannot (an unknown struct
+    name -- its declarations live in a module this map never read).
+    Unlike `mojo.middle.comptime.conforms_to`, no trait is auto-derived
+    for a declared struct: `Movable`/`Copyable` count only when declared
+    or reached through the builtin hierarchy above. Compiler-synthesized
+    scalar conformances keep the folder's answer, exactly as there."""
+    if not isinstance(struct_name, str) or not isinstance(trait_name, str):
+        return None
+    def _base_of(t):
+        return t.strip().split('.')[-1].split('[', 1)[0].strip()
+    _x = _base_of(struct_name)
+    _y = _base_of(trait_name)
+    if _y == 'AnyType':
+        return True
+    if _x == _y:
+        return True
+    if _x in (_comptime.TRIVIAL_REGISTER_PASSABLE_TYPES or ()):
+        return conforms_to(_x, _y, bases_map)
+    if not bases_map or _x not in bases_map:
+        return None
+    _seen = set()
+    _queue = [_x]
+    while _queue:
+        _cur = _queue.pop()
+        if _cur in _seen:
+            continue
+        _seen.add(_cur)
+        for _b in (bases_map.get(_cur) or ()):
+            _bn = _base_of(_b if isinstance(_b, str) else '')
+            if _bn and _bn not in _seen:
+                _queue.append(_bn)
+        for _b in (_BUILTIN_TRAIT_PARENTS.get(_cur) or ()):
+            if _b not in _seen:
+                _queue.append(_b)
+    return _y in _seen
+
+
+def _declared_condition_verdict(module_src, cond_text, bindings):
+    """True/False for a base-list condition (`conforms_to(T, Movable)`)
+    under declared semantics with `bindings` substituted, None when the
+    condition is not a plain conjunction of `conforms_to` terms or a term
+    is undecidable. Only a provably-false verdict may fail a conformance."""
+    _text = _substitute_constraint_text(cond_text or '', bindings).strip()
+    if not _text:
+        return True
+    _bases = _where_conformance_bases(module_src)
+    _verdicts = []
+    for _part in _text.split(' and '):
+        _m = re.fullmatch(
+            r'\(?\s*conforms_to\(\s*([A-Za-z_][\w.]*)\s*,\s*([A-Za-z_][\w.]*)\s*\)\s*\)?',
+            _part.strip())
+        if _m is None:
+            return None
+        _verdicts.append(_declared_conforms(_m.group(1), _m.group(2), _bases))
+    if any(_v is False for _v in _verdicts):
+        return False
+    if _verdicts and all(_v is True for _v in _verdicts):
+        return True
+    return None
+
+
+def _generic_struct_spelling(sd) -> str:
+    """The generic spelling of a struct definition (`S[T]`), the name form
+    the existing 'default' requirement failure reports."""
+    _nm = _as_str(getattr(sd, 'name', ''))
+    _params = _sd_bracket_param_names(sd)
+    if _params:
+        return '%s[%s]' % (_nm, ', '.join(_params))
+    return _nm
+
+
+def _builtin_iteration_condition_failure(module_src, type_name, trait_base):
+    """The failure list for a provably-false DECLARED conditional
+    conformance of `type_name`'s struct to a builtin iteration trait, or
+    None when no declared condition decides against it. An `Iterator`
+    bound checks the struct's `Iterable` conformance first: modular's
+    diagnostic for the false condition names `Iterable` (the
+    `IteratorType` member's trait), and `S` declares both conditions on
+    the same predicate, so the first false one in that order is the
+    reported requirement."""
+    _sd, _info = _find_struct_def(module_src, type_name)
+    if _sd is None:
+        return None
+    _conds = _struct_conformance_conditions(module_src, _as_str(_sd.name))
+    if not _conds:
+        return None
+    _bindings = _struct_targ_bindings(
+        module_src, _sd, _info.get('targs_list') or [])
+    _order = ['Iterable', 'Iterator'] if trait_base == 'Iterator' else [trait_base]
+    for _tr in _order:
+        if _tr not in _conds:
+            continue
+        _cond = _conds[_tr]
+        if _cond is None:
+            continue
+        if _declared_condition_verdict(module_src, _cond, _bindings) is False:
+            return ["'%s' does not implement all requirements for '%s'"
+                    % (_generic_struct_spelling(_sd), _tr)]
+    return None
+
+
+def _struct_declares_trait(module_src, sd, trait_base) -> bool:
+    """Whether `sd` declares a conformance to `trait_base` in its base
+    list (conditional or not), read from the declaration text."""
+    _conds = _struct_conformance_conditions(module_src, _as_str(sd.name))
+    if _conds and trait_base in _conds:
+        return True
+    for _b in (getattr(sd, 'bases', None) or []):
+        _bb, _ = _split_base_type_args(_as_str(_b))
+        if _bb.split('.')[-1] == trait_base:
+            return True
+    return False
+
+
 def check_conformance(module_src: str, type_name: str, trait_name: str) -> tuple:
     """Does concrete `type_name` satisfy `trait_name`? Returns (ok, missing)."""
     trait_base, trait_args = _split_base_type_args(trait_name)
     trait_def = _extract_trait_def(module_src, trait_base)
+    _synth_builtin = False
+    if trait_def is None and trait_base in _BUILTIN_ITERATION_TRAITS:
+        # Builtin iteration trait this module does not define: a declared
+        # conditional conformance whose condition is provably false under
+        # declared semantics fails here, with modular's diagnostic; a
+        # declared conformance with no false condition continues into the
+        # ordinary requirement machinery against the synthesized
+        # definition below. An undeclared trait keeps the accept.
+        _bfail = _builtin_iteration_condition_failure(
+            module_src, type_name, trait_base)
+        if _bfail is not None:
+            return False, _bfail
+        trait_def = _synthesized_builtin_trait(trait_base)
+        _synth_builtin = trait_def is not None
     if trait_def is None:
         return True, []
     sd, info = _find_struct_def(module_src, type_name)
     if sd is None:
+        return True, []
+    if _synth_builtin and not _struct_declares_trait(module_src, sd, trait_base):
         return True, []
     bindings = _struct_targ_bindings(module_src, sd, info.get('targs_list') or [])
     # bind trait type params from trait_name args if available (best-effort)

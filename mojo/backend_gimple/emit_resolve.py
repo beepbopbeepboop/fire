@@ -5216,6 +5216,23 @@ def _struct_import_hops(gen, module: str, base: str):
     return out
 
 
+def _violated_constraint_diagnostic(_cat, g, _exc_name, _msg):
+    """The `invalid call ... violated constraint` diagnostic for a
+    `ConformanceError` from `check_bounds`, with the missing-requirements
+    sentence as its own `error:` line when the checker's message carries
+    one as a complete quoted sentence (`'S[T]' does not implement all
+    requirements for 'Iterable'` -- modular's standalone diagnostic shape
+    for a failed conformance, and the line its FileCheck tests match).
+    The full checker message stays on the note line either way, so no
+    information moves; only the standalone sentence gains its own line."""
+    _out = f"{_cat}error: invalid call to '{g}': violated constraint\n"
+    _why = _msg.rsplit('): ', 1)[-1] if '): ' in _msg else ''
+    if _why.startswith("'") and ' does not implement all requirements for ' in _why:
+        _out += f"{_cat}error: {_why}\n"
+    _out += f"note: {_exc_name}: {_msg}"
+    return _out
+
+
 def _check_bare_generic_call_bounds(gen, node: gimple_ctypes.CallExpr):
     """Raise the diagnostic for a bare generic call in STATEMENT position
     whose inferred type arguments provably violate the callee's bounds --
@@ -5362,9 +5379,8 @@ def _check_bare_generic_call_bounds(gen, node: gimple_ctypes.CallExpr):
         _cln = getattr(node, 'line', 0) or 0
         _clc = getattr(node, 'col', 0) or 0
         _cat = f'{_cf}:{_cln}:{_clc}: ' if _cf else f'{_cln}:{_clc}: '
-        raise RuntimeError(
-            f"{_cat}error: invalid call to '{g}': violated constraint\n"
-            f"note: ConformanceError: {_ce}")
+        raise RuntimeError(_violated_constraint_diagnostic(
+            _cat, g, 'ConformanceError', str(_ce)))
     except Exception:
         return
     _cache[_ckey] = True
@@ -5695,9 +5711,8 @@ def _elaborate_generic_call(gen, node: gimple_ctypes.CallExpr):
             _cln = getattr(node, 'line', 0) or 0
             _clc = getattr(node, 'col', 0) or 0
             _cat = f'{_cfn}:{_cln}:{_clc}: ' if _cfn else f'{_cln}:{_clc}: '
-            raise RuntimeError(
-                f"{_cat}error: invalid call to '{g}': violated constraint\n"
-                f"note: {type(_elab_e).__name__}: {_elab_e}")
+            raise RuntimeError(_violated_constraint_diagnostic(
+                _cat, g, type(_elab_e).__name__, str(_elab_e)))
         gimple_ctypes._debug_note('generic call elaboration failed')
         info = None
     if _bare_in_own_instance and (
