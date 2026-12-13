@@ -7793,7 +7793,13 @@ def _gen_stmt_ExprStmt(gen, node):
             # index `_pos - _n_req` below is only right when the defaults are
             # the tail of the C list (see `_lnc_pad_args`'s identical lookup).
             _slot_names_s, _ = ggc._callee_slot_layout(gen, raw_name, len(expected_params))
-            _dflt_by_pos_s = {_as_str(_dp[0]): _dp[1] for _dp in _dflts}
+            # One `str` view for both ends: the imported `_as_str`
+            # quick-types an erased word in the self-hosted binary, and the
+            # key (from the recorded defaults) and the lookup (from
+            # `_callee_slot_layout`'s names) are different string objects,
+            # so a pointer-stringified key would miss. Same view as the
+            # kwarg LOOKUP above (`ggc._ggc_as_str`).
+            _dflt_by_pos_s = {ggc._ggc_as_str(_dp[0]): _dp[1] for _dp in _dflts}
             _pos = len(arg_pairs)
             while _pos < len(expected_params):
                 # A `'...'` packing sentinel is not a fillable parameter —
@@ -7823,7 +7829,7 @@ def _gen_stmt_ExprStmt(gen, node):
                     continue
                 _dv = None
                 if _slot_names_s is not None:
-                    _dv = _dflt_by_pos_s.get(_as_str(_slot_names_s[_pos]))
+                    _dv = _dflt_by_pos_s.get(ggc._ggc_as_str(_slot_names_s[_pos]))
                 elif _dflts and 0 <= _pos - _n_req < len(_dflts):
                     _dv = _dflts[_pos - _n_req][1]
                 # The declared parameter type decides the shape of "no
