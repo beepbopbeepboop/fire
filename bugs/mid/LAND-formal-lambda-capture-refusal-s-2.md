@@ -1,9 +1,9 @@
-# Land: should finished branch bug-land-formal-comprehension-set-litera-3 land?
+# Land: should finished branch fix-proof-bug-land-formal-lambda-capture-refusal-s-2 land?
 
-**Branch:** `work/bug-land-formal-comprehension-set-litera-3` (task `bug-land-formal-comprehension-set-litera-3`; its tip is also saved as `refs/archive/work/bug-land-formal-comprehension-set-litera-3`, so dropping it loses nothing).
-**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 25 behind it; task started 2026-12-11 14:53:53
-**Original work:** Fix the bug in LAND-formal-comprehension-set-litera-2 (deleted) at its ROOT CAUSE. Read the doc's Status/next step first; it may already be fixed on master (then delete the doc with a pinning test, or r
-**Original claims:** bug:LAND-formal-comprehension-set-litera-2
+**Branch:** `work/fix-proof-bug-land-formal-lambda-capture-refusal-s-2` (task `fix-proof-bug-land-formal-lambda-capture-refusal-s-2`; its tip is also saved as `refs/archive/work/fix-proof-bug-land-formal-lambda-capture-refusal-s-2`, so dropping it loses nothing).
+**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 2 commit(s) ahead of master, 67 behind it; task started 2026-12-11 04:48:51
+**Original work:** Branch work/bug-land-formal-lambda-capture-refusal-s (a finished worker branch; original task: Fix the bug in bugs/LAND-formal-lambda-capture-refusal-s.md at its ROOT CAUSE. Read the doc's Status/next
+**Original claims:** bug:LAND-formal-lambda-capture-refusal-s
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-11 15:28:42: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 1 commit(s) ahead of master, 25 behind it; task started 2026-12-11 14:53:53)
-  Branch: work/bug-land-formal-comprehension-set-litera-3
+- 2026-12-11 05:13:41: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 2 commit(s) ahead of master, 67 behind it; task started 2026-12-11 04:48:51)
+  Branch: work/fix-proof-bug-land-formal-lambda-capture-refusal-s-2
   Conflicting files: bugs/OPEN_WORK.md
