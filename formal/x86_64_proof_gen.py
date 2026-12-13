@@ -1033,9 +1033,34 @@ def generate_x86_64_proof(prog, code, info) -> str:
     # same table, on this backend and on arm64's.
     tc = {"typed": typed, "vtypes": vtypes, "call_types": call_types,
           "str_addrs": dict(info.get("str_addrs") or {})}
+    # Attach structs (arm64's `generate_arm64_proof` twin): without it
+    # every scope derived from this tc renders struct constructions as
+    # calls with no model, and a Template field's construction-site
+    # slot evidence cannot be read at all.
+    try:
+        _sb = None
+        if hasattr(prog, 'structs_by_name') and getattr(prog, 'structs_by_name') is not None:
+            _sb = getattr(prog, 'structs_by_name')
+        elif hasattr(prog, 'structs') and getattr(prog, 'structs') is not None:
+            _structs = getattr(prog, 'structs')
+            if isinstance(_structs, dict):
+                _sb = _structs
+            elif isinstance(_structs, (list, tuple)):
+                _sb = {getattr(s, 'name'): s for s in _structs if getattr(s, 'name')}
+        if _sb is None and isinstance(info, dict):
+            _sb = info.get('structs_by_name') or info.get('structs')
+        if _sb is not None:
+            tc['structs_by_name'] = _sb
+    except Exception:
+        pass
     from formal import arm64_proof_gen as _AP
     _vscope = _AP._Scope()
     _vscope.str_addrs = tc["str_addrs"]
+    try:
+        if tc.get('structs_by_name'):
+            _vscope.structs_by_name = tc['structs_by_name']
+    except Exception:
+        pass
 
     # The INDEPENDENT specification this program asks to be checked against, or
     # None.  Read for the same reason and with the same reader as on arm64: it
@@ -1067,7 +1092,9 @@ def generate_x86_64_proof(prog, code, info) -> str:
                             if _template_chains else _conv_chains)
     _tie_emitted = (f"theorem {func_name}_post_extern_template_" in _template_chains
                     or f"theorem {func_name}_post_extern_conversion_" in _template_chains
-                    or bool(AP._tstring_param_arrivals(fn)))
+                    or bool(AP._tstring_param_arrivals(fn))
+                    or bool(AP._tstring_field_arrivals(
+                        fn, tc.get("structs_by_name") or tc.get("structs") or {})))
     _extern_imp = "import Extern\n" if _tie_emitted else ""
 
     parts = [_PREAMBLE.format(

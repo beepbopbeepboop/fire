@@ -1278,12 +1278,11 @@ def struct_ctor_field_value(struct_def, call, field, decls: dict = None):
 
     None means "this construction says nothing about that field", and it is the
     answer for every case where the question is not decidable rather than
-    merely absent: no `__init__` at all (the positional filling of a struct
-    that declares no constructor is a different question, and `S()` brings
-    every slot up from its class default instead), an arity that matches no
-    declared overload or more than one, a keyword against a declared
-    constructor, a body statement this path refuses to lower, and a field the
-    constructor does not assign. Every one of those is a refusal at the
+    merely absent: an arity that matches no declared overload or more than
+    one, a keyword against a declared constructor, a body statement this
+    path refuses to lower, and a field the constructor does not assign (or,
+    with no declared constructor, no positional/keyword argument and no
+    class-level default fills). Every one of those is a refusal at the
     CONSTRUCTION for all but the last, so a program that reaches codegen is
     only ever asking about a construction that really does perform the store.
 
@@ -1296,6 +1295,45 @@ def struct_ctor_field_value(struct_def, call, field, decls: dict = None):
     first instruction."""
     shapes = struct_init_shapes(struct_def)
     if not shapes:
+        # No declared `__init__`: Mojo's positional filling puts the
+        # call's arguments into the fields IN DECLARATION ORDER (the
+        # shape `struct_frame_slots` describes and the positional
+        # construction lowers), so the value this construction puts in
+        # `field` is the argument at that field's index — or the
+        # class-level default when the call supplies none, which is
+        # the same "expression the image will evaluate into the slot"
+        # this function returns for the `__init__` arm.  This is
+        # CONSTRUCTION-SITE evidence (one call, read at that call),
+        # never annotation evidence: a field no argument and no
+        # default fills answers None, exactly as an unassigned
+        # `__init__` field does above.  Keyword arguments bind by
+        # field name.  (PEP 750 field arrivals read this arm: a
+        # `Template` field's slot kind is the construction argument's
+        # kind, established only where every construction agrees —
+        # `_constructed_field_kind`'s unanimity, unchanged.)
+        try:
+            names = struct_field_names(struct_def)
+        except Exception:
+            return None
+        if field not in names:
+            return None
+        args = list(getattr(call, "args", None) or [])
+        if len(args) > len(names):
+            return None
+        idx = names.index(field)
+        if idx < len(args):
+            return args[idx]
+        for kw in (getattr(call, "kwargs", None) or []):
+            kname = getattr(kw, "name", None)
+            kval = getattr(kw, "value", None)
+            if kname is None and isinstance(kw, (list, tuple)) \
+                    and len(kw) == 2:
+                kname, kval = kw
+            if kname == field:
+                return kval
+        for fdecl in struct_fields(struct_def):
+            if struct_field_name(fdecl) == field:
+                return getattr(fdecl, "value", None)
         return None
     # `init_overload_for_call` and not `init_overload_for_arity`, because this
     # question is "which expression does THIS call put in this field" and a

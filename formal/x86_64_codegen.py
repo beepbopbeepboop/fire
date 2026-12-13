@@ -13462,8 +13462,14 @@ ctor_field_value=self._ctor_field_value_for(name),
 
         def ctor_field_value(struct_name, call, field):
             st = structs.get(struct_name)
-            if st is None or not M.struct_is_framed(st):
+            if st is None:
                 return None
+            # No framed gate (arm64's twin carries the same removal and
+            # the same reason): a one-word METHOD receiver is answered
+            # by `_declared_kind_for` from the declaration, but a plain
+            # LOCAL bound to a one-word construction has no declaration
+            # answer -- its construction argument, unanimity-enforced
+            # upstream in `_constructed_field_kind`, is the evidence.
             if M.struct_field_written_outside_init(st, field):
                 return None
             return M.struct_ctor_field_value(st, call, field, structs)

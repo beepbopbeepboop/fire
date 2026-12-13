@@ -1407,19 +1407,8 @@ class TestGeneratorSource(unittest.TestCase):
                                 "plain_intra_arm64")
             self.assertIsNotNone(err)
             self.assertIn("straight-line leaf", err)
-        # Via-name supply does NOT fall out: the binding fold refuses
-        # the literal at the binding, before the call is reached.
-        src_via = ('def f(t: Template) -> Int:\n'
-                   '    printf("[%s]", t.strings[0])\n    return 0\n'
-                   'def main(n) -> Int:\n    t = t"n={n}"\n'
-                   '    return f(t)\n')
-        for arch in ("arm64", "x86_64"):
-            with tempfile.TemporaryDirectory(
-                    dir=os.environ.get("TMPDIR")) as tmp:
-                _p, err = _generate(tmp, src_via, f"tstring_via_{arch}",
-                                    arch=arch)
-                self.assertIsNotNone(err)
-                self.assertIn("VALUE position", err)
+        # Via-name supply landed in round 14 (layer 14): the binding
+        # is readback-tagged with the call argument as a gated site.
         # An ungated callee read keeps the refusal (scan None; the
         # fold refuses the subscript read as a value).
         fns_ug = [f for f in parse_module(
@@ -1437,21 +1426,10 @@ class TestGeneratorSource(unittest.TestCase):
                                 '    return f(t"n={n}")\n',
                                 "tstring_ungated_arm64")
             self.assertIsNotNone(err)
-        # Field arrival: the multi-field holder refuses at the emitter's
-        # field-of-field line (value gate: annotation alone does not
-        # establish the slot), the one-field holder at field-access
-        # (layer 11).  Neither is tied; both refuse by name.
-        src_field_multi = ('struct S:\n    var t: Template\n'
-                           '    var n: Int\n'
-                           'def main(n) -> Int:\n'
-                           '    s = S(t"n={n}", 1)\n'
-                           '    printf("[%s]", s.t.strings[0])\n'
-                           '    return 0\n')
-        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            _p, err = _generate(tmp, src_field_multi,
-                                "tstring_field_multi_arm64")
-            self.assertIsNotNone(err)
-            self.assertIn("field of a field", err)
+        # Field arrival landed for the multi-field construction in
+        # round 14 (layer 14): construction-site slot evidence, not
+        # annotation.  The store-before-read guard stays refused
+        # there.
         # Container-element: a DIRECT element read generates (halt
         # reachability only — no readback tied, asserted so the exit
         # is never read as a per-element tie); a BOUND list refuses
@@ -1475,6 +1453,97 @@ class TestGeneratorSource(unittest.TestCase):
                                 "tstring_cont_bound_arm64")
             self.assertIsNotNone(err)
             self.assertIn("ListExpr", err)
+
+        # ── 14. Via-name caller supply; field-slot evidence ──
+        # A readback-tagged binding passed as a bare call argument is
+        # a gated supply site; the intercept renders it under the
+        # same constant-binder condition as a literal.  x86_64
+        # generates with BOTH readbacks (caller's callarg projection
+        # and callee's arrival); arm64 stops at the leaf boundary.
+        src_via = ('def f(t: Template) -> Int:\n'
+                   '    printf("[%s]", t.strings[0])\n    return 0\n'
+                   'def main(n) -> Int:\n    t = t"n={n}"\n'
+                   '    return f(t)\n')
+        _fns_via = [x for x in parse_module(src_via)
+                    if isinstance(x, F.FunctionDef)]
+        _main_via = [x for x in _fns_via if x.name == "main"][0]
+        _sites_via = [sites for _s, _n, _nd, sites in
+                      G._tstring_readback_bindings(_main_via)]
+        self.assertTrue(any(("callarg", None) in s for s in _sites_via))
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            _p, err = _generate(tmp, src_via, "tstring_via_arm64")
+            self.assertIsNotNone(err)
+            self.assertIn("straight-line leaf", err)
+            self.assertNotIn("VALUE position", err)
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src_via, "tstring_via_x86",
+                               arch="x86_64")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("theorem f_template_param_read_t_0", text)
+            self.assertIn("theorem main_template_read_0_0", text)
+            self.assertIn("(f_go (0 : UInt64))", text)
+        # An ungated callee read still refuses (the intercept's
+        # condition is the callee-side scan, unchanged).
+        src_via_ug = ('def f(t: Template) -> Int:\n'
+                      '    x = t.strings[0]\n    printf("[%s]", x)\n'
+                      '    return 0\n'
+                      'def main(n) -> Int:\n    t = t"n={n}"\n'
+                      '    return f(t)\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            _p, err = _generate(tmp, src_via_ug, "tstring_via_ug_arm64")
+            self.assertIsNotNone(err)
+            self.assertIn("list subscript", err)
+        # Field slot evidence is construction-site evidence: the
+        # no-__init__ positional filling answers the stored
+        # expression, and a field nothing fills answers None.
+        from formal import model as _M
+        _items = parse_module(
+            'struct S:\n    var t: Template\n    var n: Int\n'
+            'def main(n):\n    s = S(t"n={n}", 1)\n    return 0\n')
+        _st = [x for x in _items if type(x).__name__ == "StructDef"][0]
+        _call = None
+        for _f in _items:
+            if isinstance(_f, F.FunctionDef):
+                for _stt in (_f.body or []):
+                    _v = getattr(_stt, "value", None)
+                    if isinstance(_v, F.CallExpr):
+                        _call = _v
+        self.assertIsNotNone(_call)
+        self.assertTrue(_M.is_tstring_literal(
+            _M.struct_ctor_field_value(_st, _call, "t")))
+        self.assertIsNone(_M.struct_ctor_field_value(_st, _call, "missing"))
+        # Multi-field holder: builds with the field-load readback on
+        # both backends (strings and .value sites).
+        src_field_multi = ('struct S:\n    var t: Template\n'
+                           '    var n: Int\n'
+                           'def main(n) -> Int:\n'
+                           '    s = S(t"n={n}", 1)\n'
+                           '    printf("[%s]", s.t.strings[0])\n'
+                           '    return 0\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, src_field_multi,
+                                   f"tstring_field_multi_{arch}", arch=arch)
+                self.assertIsNone(err, err)
+                self.assertIn("theorem main_template_field_read_s_t_0",
+                              open(p).read())
+        # A store to the field before the read tombstones the slot
+        # evidence: refused by name at the emitter, both backends.
+        src_field_store = ('struct S:\n    var t: Template\n'
+                           '    var n: Int\n'
+                           'def main(n) -> Int:\n'
+                           '    s = S(t"x", 1)\n    s.t = t"n={n}"\n'
+                           '    printf("[%s]", s.t.strings[0])\n'
+                           '    return 0\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                _p, err = _generate(tmp, src_field_store,
+                                    f"tstring_field_store_{arch}", arch=arch)
+                self.assertIsNotNone(err)
+                self.assertIn("field of a field", err)
 
     def test_model_shape_reader_handles_all_three_shapes(self):
         import formal.arm64_proof_gen as G

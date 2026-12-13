@@ -1311,3 +1311,65 @@ spellings; conversion-text string methods/subscript/containment;
 and the ELF container's own doc.  The doc stays open for this
 remainder; its Done-when remains met.
 
+### 2026-12-13 (twenty-first round): via-name caller supply landed; multi-field field arrival tied from construction evidence
+
+(1) Via-name supply, landed: a bare call argument in value
+position is now a gated supply site in
+`_tstring_readback_sites` (`("callarg", None)` — the binding is
+readback-tagged, binds its sentinel, and gets a TemplateAt-
+projection readback like a print operand), and `_call_arg_term`
+accepts a sentinel-bound argument under the same
+constant-binder condition as a literal.  Measured: x86_64
+whole-programme via-name case generates with BOTH readbacks
+(caller's `main_template_read_0_0` callarg projection + the
+callee arrival) and `main_go` citing `f_go (0 : UInt64)`; arm64
+stops at the same straight-line-leaf boundary as the literal
+case (plain control, layer 13).  Ungated callee reads still
+refuse in the fold (pinned); a via-name argument to a NON-
+Template parameter refuses at the sentinel Var arm on arm64
+(its x86 generation is invalid-proof rather than refused —
+pre-existing x86 sentinel handling, not pinned as a tie).
+Helper-returned arrivals do NOT fall out (return read ungated)
+— recorded unchanged.
+
+(2) Field arrival, multi-field landed from construction-site
+evidence only: `struct_ctor_field_value` gained the no-`__init__`
+positional-filling arm (field index -> positional argument, else
+keyword, else class-level default, else None — the expression
+the construction actually stores), and both emitters' ctor hooks
+dropped the framed-only gate (a one-word METHOD receiver is
+still answered from its declaration; a plain local's construction
+argument is its only evidence).  The VALUE gate
+(`struct_field_kind`) is untouched — annotation alone still
+classifies nothing, and an unestablished slot still refuses.
+Measured: a multi-field holder constructed in-function then
+read gated (`s.t.strings[0]`, `.value`, `.conversion`) builds,
+runs correctly, and PROVES on BOTH backends with a field-load
+readback (`main_template_field_read_s_t_0` — generic theorem
+over the loaded slot word, `hslot` + `TemplateAt` hypotheses,
+per `_tstring_field_arrivals`: single construction, declared
+Template field, all reads gated).  A store to the field before
+the read tombstones the evidence and refuses by name at the
+emitter (pinned); `len(s.t)` now refuses as len of a Template
+by name (correct classification, pinned loci in layer 11/14
+neighbours).  Three fresh scopes in `_gen_universal_e2e_cfg`
+now copy `structs_by_name` from `tc` (theirs silently never
+fired — `prog`/`info` are not that function's parameters), and
+x86_64's tc carries it likewise; without them the collectors'
+folds rendered constructions as model-less calls.  ONE-FIELD
+holder still refuses: the build rewrites `s.t` to the bare `s`,
+whose Ident kind is the construction-independent default — the
+per-site ctor door covers MemberExpr only, and the declaration
+door is the VALUE gate above.  Method-receiver `self.t` same
+locus.  Recorded precisely; not forced.
+
+Still open here, in order: TemplateAt instantiation at call
+sites (binder-in-signature programme); helper-return threading;
+the walk's non-leaf intra-image call follow (arm64 caller
+proofs); one-field/method-receiver field classification;
+per-element container tie; the trap-stop terminal theorem
+proper; `str(t)`/`repr(t)`/`f"{t}"` spellings; conversion-text
+string methods/subscript/containment; and the ELF container's
+own doc.  The doc stays open for this remainder; its Done-when
+remains met.
+
