@@ -1,3 +1,152 @@
+## 2026-12-13 — PARKED (cold-resume record; owner directive 2026-12-13)
+
+Parked by owner directive: accumulated work lands to master as-is;
+this doc moves `bugs/hard/` -> `bugs/xhard/` for later resumption.
+All rounds below this section are the accumulated Status history
+(kept intact). This section is the complete resume state.
+
+**Where:** worktree `/Users/mrs/net/chatgpt/claude/a20-a20aw-compile-fail-lib-conte`,
+branch `work/a20aw-compile-fail-lib-conte`, claim
+`a20aw-compile-fail-lib-conte` (registered via tools/control.py by
+the parent session; NOT released by the parked worker -- the
+landing stack owns claim lifecycle from here).
+
+**Commits on the branch (oldest first):**
+
+* `2f2398fa9` CODEGEN: bridge A3 protocol methods into cpp _async_api;
+  register struct captures. — contextlib.py compiles under the
+  default backend (was refused on `inner`); cpp nested-closure
+  struct-capture preamble registration.
+* `1bd4a1190` CODEGEN: loud refusal for await-through-returned-closure;
+  runtime-tag protocol dispatch on stack-switch. — bare-name await
+  whitelist (unknown names -> SS-ineligible -> cpp fallback or its
+  loud refusal, never stub); `async with` over method-produced
+  managers dispatches correctly (MRO + tag dispatch in emit_methods).
+* `7f46d71a4` CODEGEN: await-through-value composition (SS leg landed;
+  mixed-subtree leg loud). — `__mojo_async_run_dyn_value` runtime
+  helper (bound-method unwrap, kind discipline), kind recording in
+  handle struct + mgen registry, drive arm + provenance eligibility,
+  capture-free nested value materialization.
+* `d61aa0d65` CODEGEN: C++->SS composition leg (A3 dyn-ops registration
+  + DynAwaiter SS mode); loud kind refusal on cpp dyn awaits. —
+  trampoline dyn registration, DynAwaiter stack-switch driving mode
+  (pad-contained `__mojo_async_run_ss_gen`), chained instance-call
+  dispatch in cpp bodies, non-int kind refusal in DynAwaiter.
+* `125a7ff4a` CODEGEN: mixed-mode param callee + capturing closure
+  materialization; parking boundary measured. — cpp `_start` return
+  registration + `_quick_type` arm; `_async_value_api` A3 scan +
+  `_cpp_async_value_names` union; `__mojo_async_run_gen`/
+  `__mojo_gen_retval`/`iscoroutine` dyn fallback; emit_c env
+  trampoline + make_closure for capturing nested defs; bounded
+  SS<->C++ drain alternation in `__mojo_async_run_ss_gen`.
+
+**What landed, per round (measured build+RUN vs CPython unless noted):**
+
+* R1: `Lib/contextlib.py` (3.14.6) compiles under BOTH backends
+  (SS ci 383,393 B + cpp 106,221 B). Reduced inner shape TU
+  syntax-clean + links.
+* R2: method-produced-manager `async with` correct on SS (inherited,
+  override-wins, param/local/direct); no-protocol manager loud
+  rc=1. Returned closures: SS loud refusal (was stub+0/crash),
+  cpp refusal; sync-fn closures ran correct under cpp already.
+* R3: SS composition leg — returned sync-fn closures compose on
+  both backends (42; sleep inside; exceptions propagate); non-int
+  kinds loud TypeError on SS; method closure loud (cpp->SS leg
+  missing then).
+* R4: C++->SS leg — returned METHOD closure awaiting A3 `work`:
+  **42 on both backends** (was loud TypeError / generation
+  refusal); exception form `caught` on both; sleep form 42 on
+  both. Cpp wrong-kind silent print (double bits as int) fixed to
+  loud TypeError on both backends.
+* R5: param-callee in DEFAULT MIXED mode fixed (42 both backends;
+  three stacked loci: void return registration, A3 fnvalue
+  resolution in cpp bodies, run_gen dyn fallback). Capturing and
+  variadic nested closures returned as values compose on SS
+  (int capture 42, str capture 6, variadic 3, variadic+capture 42).
+  Parking: bounded alternation implemented and measured
+  insufficient (below).
+
+**Measured evidence at park time (round-5 final state):**
+
+* Pins `test_regress_codegen_contextlib_inner_default_backend.py`:
+  22/22 PASS (contextlib compiles SS; reduced shape; returned
+  closures compose/refuse per backend; forward-await guard;
+  method-manager dispatch inherited+override; param-callee mixed;
+  capture/variadic composition; parking loud).
+* Sibling part-tests (8 files incl. scaffold 11/11): PASS.
+* `test_coro_nested_async_capture.py`: 24/24.
+* `test_gimple.py`: 486 passed / 10 failed — identical failure set
+  to round-4-HEAD baseline (detached worktree comparison).
+* Generator runner: 567/1 (standing `star_args_async_method_aexit_shape`
+  link failure only, also on baseline).
+* Header scan: 77/25 — identical on baseline (pre-existing census drift).
+* Stdlib (direct `compile_stdlib.py` + `build_stdlib_dylib.py` vs
+  detached round-4-HEAD baseline worktree): 610 passed / FAILED 0
+  (0 unexpected); dylib skips 0 — identical before/after.
+* Self-host proxies for changed compiler files (coro.py,
+  calls_shared.py, module_gen.py): OK at their round checkpoints.
+
+**Exact remaining items (in order), loci and next steps:**
+
+1. **Cross-scheduler parking (scheduler merge).** Smallest shape:
+   SS `work(fut)` awaiting a Future only a C++ task completes
+   (setter created via `asyncio.create_task` inside a cpp nested
+   closure; round-5 P3 shape in the test file
+   `test_cross_scheduler_parking_stays_loud`). Current: SS drive
+   alternates SS/C++ drains (≤9 rounds in
+   `__mojo_async_run_ss_gen`, fire_coro_gen.c) and still reports
+   did-not-complete. Measured root: duplicate-runtime state --
+   exe and `libmojostdlib.dylib` each carry their own SS ready
+   queues/futwait tables/timer heaps; the C++ setter's
+   `set_result` wakes the waiter in its copy, invisible to the
+   copy driving. Merge requirements: one ready queue + one
+   futwait registry shared by both copies (single-runtime link or
+   shared-state registry), wake ordering (SS->C++ completion must
+   schedule the C++ waiter without inline resume), cancellation
+   (abandoned parked coro closable across schedulers). Until
+   then: loud TypeError by name, pinned.
+2. **Variadic nested closure on the cpp backend crashes**
+   (`mojo_list_len` on a non-list; verified identical on round-4
+   tree -- pre-existing). SS side composes correctly (round 5).
+   Locus: cpp variadic closure args/kwds packing at the call
+   (`_cpp_dyn_call_expr` / make_closure wrap in cpp_async.py).
+   Next step: reproduce with the V shape from the test file under
+   `MOJO_CORO=cpp`, inspect the packed (args, kwds) the trampoline
+   receives vs `_start`'s expected (packed, dict) order.
+3. **Capturing nested defs read as values from C++ coroutine
+   bodies**: loud null-word refusal (materialization is a
+   `.ci`-side emission; the `cxx` spelling in
+   `calls_shared._callable_value_symbol` returns None for the
+   capturing arm). Next step: emit the make_closure construction
+   in cpp bodies too (env construction from captures in cpp
+   scope, mirroring the existing cpp-closure arm at
+   `_cap_api`), or refuse at eligibility in cpp units by name.
+4. **Round-1's 3 full-file TU errors** (pre-existing on both
+   backends, generation-only status quo): `_fix_exception_context`
+   undeclared in AsyncExitStack.__aexit__'s unit; that unit's
+   `throw` conversion; `exc.__cause__` on `char *` in
+   _AsyncGeneratorContextManager.__aexit__. Loci: nested-helper
+   compilation in cpp_async + exc-arg typing. Untouched by
+   rounds 1-5 (different loci); left named.
+
+**Blockers:** none for resumption. The parking item needs a
+link-model decision (single runtime copy vs shared-state registry)
+-- that is the first decision a resumer must make; everything else
+is bounded work at named loci.
+
+**Unverified caveats (honest):** full-file `contextlib.py` has
+never been LINKED (only generated, both backends; its TU still has
+the 3 errors in item 4). Composition pins cover return shapes
+through factories/decorators, not arbitrary user await-through-value
+traffic (args are eligibility-restricted: literals/idents only, no
+star spreads, no double-typed names -- those keep refusals).
+`__mojo_gen_dyn_register` resolves the registry via
+`dlsym(RTLD_DEFAULT)` from `fire_coro_gen.c` (Linux `-ldl` link
+dependence is the tree's existing posture; macOS gate measured).
+The SS membership proof's shape fallback (handle-kind byte +
+allocation guards in `__mojo_async_run_ss_value`) is heuristic for
+words neither registry knows -- documented at its definition.
+
 ## 2026-12-13 (continuation round 5) — mixed-mode param callee fixed; capturing closures materialized; parking boundary measured
 
 ### (1) Param-callee under the DEFAULT MIXED backend — FIXED (42 == CPython, both backends)
