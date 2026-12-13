@@ -1540,11 +1540,13 @@ def _trait_method_requirements(trait_def, struct_name, methods_by_name,
 # comptime folding elsewhere (`LinkedList[CopyCountedStruct]`, 2026-11-12)
 # -- so that rule is NOT changed here; it is bypassed only inside this
 # builtin-iteration synthesis, where modular's answer is the declared one.
-# A struct that does not declare the trait at all keeps the historical
-# conservative accept (this checker has always answered True for a trait
-# it cannot resolve), and an undecidable condition accepts too: synthesis
-# can only ever turn a provably-false declared conformance into the
-# diagnostic, never invent one for an unknown shape.
+# An undecidable condition accepts, and an unresolvable struct (not
+# defined in the source at hand) keeps the historical conservative
+# accept; synthesis can only turn a PROVABLY false declared condition,
+# or a missing/mismatched required method on a resolvable struct, into
+# the diagnostic -- never invent one for an unknown shape. Extending
+# the requirement machinery to undeclared conformances was measured,
+# not assumed (full battery identical, cold stdlib 610/0, 2026-12-13).
 _BUILTIN_ITERATION_TRAITS = ('Iterable', 'IterableOwned', 'Iterator')
 
 _BUILTIN_ITERATION_TRAIT_SRC = '''
@@ -1697,43 +1699,32 @@ def _builtin_iteration_condition_failure(module_src, type_name, trait_base):
     return None
 
 
-def _struct_declares_trait(module_src, sd, trait_base) -> bool:
-    """Whether `sd` declares a conformance to `trait_base` in its base
-    list (conditional or not), read from the declaration text."""
-    _conds = _struct_conformance_conditions(module_src, _as_str(sd.name))
-    if _conds and trait_base in _conds:
-        return True
-    for _b in (getattr(sd, 'bases', None) or []):
-        _bb, _ = _split_base_type_args(_as_str(_b))
-        if _bb.split('.')[-1] == trait_base:
-            return True
-    return False
-
-
 def check_conformance(module_src: str, type_name: str, trait_name: str) -> tuple:
     """Does concrete `type_name` satisfy `trait_name`? Returns (ok, missing)."""
     trait_base, trait_args = _split_base_type_args(trait_name)
     trait_def = _extract_trait_def(module_src, trait_base)
-    _synth_builtin = False
     if trait_def is None and trait_base in _BUILTIN_ITERATION_TRAITS:
         # Builtin iteration trait this module does not define: a declared
         # conditional conformance whose condition is provably false under
-        # declared semantics fails here, with modular's diagnostic; a
-        # declared conformance with no false condition continues into the
-        # ordinary requirement machinery against the synthesized
-        # definition below. An undeclared trait keeps the accept.
+        # declared semantics fails here, with modular's diagnostic;
+        # otherwise the synthesized definition runs the ordinary
+        # requirement machinery below -- for an UNDECLARED conformance
+        # too (missing `__next__`/`__iter__` is a real failure, as
+        # modular answers). Measured safe rather than assumed:
+        # extending synthesis past declared conformances kept the full
+        # conformance battery identical and cold compile_stdlib at
+        # 610/0 (2026-12-13). Only an unresolvable struct (`sd is None`
+        # below -- defined in a module this source cannot read) keeps
+        # the historical conservative accept.
         _bfail = _builtin_iteration_condition_failure(
             module_src, type_name, trait_base)
         if _bfail is not None:
             return False, _bfail
         trait_def = _synthesized_builtin_trait(trait_base)
-        _synth_builtin = trait_def is not None
     if trait_def is None:
         return True, []
     sd, info = _find_struct_def(module_src, type_name)
     if sd is None:
-        return True, []
-    if _synth_builtin and not _struct_declares_trait(module_src, sd, trait_base):
         return True, []
     bindings = _struct_targ_bindings(module_src, sd, info.get('targs_list') or [])
     # bind trait type params from trait_name args if available (best-effort)

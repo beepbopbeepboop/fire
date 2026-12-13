@@ -514,6 +514,31 @@ def test_builtin_iteration_conditional_conformance():
     assert "does not implement all requirements for 'Iterable'" in text, text
 
 
+def test_builtin_iteration_undeclared_conformance():
+    # Synthesis runs for UNDECLARED builtin-iteration conformances too:
+    # a resolvable struct with no Iterator declaration and no __next__
+    # fails modular-matching, whole-program. Measured safe before
+    # landing (2026-12-13): full conformance battery identical, cold
+    # compile_stdlib 610/0 -- the historical conservative accept survives
+    # only for structs this source cannot resolve at all.
+    src = (
+        'struct Foo:\n'
+        '    var x: Int\n'
+        '    def __init__(out self, x: Int):\n'
+        '        self.x = x\n'
+        '\n'
+        'def needs_iterator[I: Iterator](x: I):\n'
+        '    pass\n'
+        '\n'
+        'def main():\n'
+        '    needs_iterator(Foo(1))\n'
+    )
+    ok, missing = elaborate.check_conformance(src, 'Foo', 'Iterator')
+    assert not ok, (ok, missing)
+    assert missing == ["missing method '__next__'"], missing
+    _assert_err(src, "missing method '__next__'")
+
+
 def test_builtin_iteration_positive_payload():
     # Same shape with the payload declaring the traits the conditions
     # name: the synthesized check passes and the program compiles.
