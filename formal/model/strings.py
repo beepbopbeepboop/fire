@@ -3363,13 +3363,50 @@ def printf_missing_operand_refusal(callee: str, fmt_text, nargs: int):
     )
 
 
+def printf_conversion_value_refusal(callee: str, fmt_text, args: list,
+                                    conversion_of=None):
+    """Why a non-`%s` conversion of a Template `.conversion` is refused.
+
+    A `.conversion` read answers TEXT on this path (see
+    `template_conversion_refusal`): the `char *` its runtime helper
+    spells `None` or the one character. `%s` is the one conversion that
+    rendering is correct for — it is what CPython writes for the same
+    two values — and the one this function lets through. Every other
+    conversion reads the word as a number or a double and would render
+    the text pointer's low bits, so it is refused by name, with the
+    question spelled (`being read with `%d``), ahead of the class checks
+    whose evidence cannot see this shape at all (its kind is `str`, and
+    a kind is a claim about the WORD, which is exactly the text).
+
+    `conversion_of` is the emitter's own structural test (a direct
+    `.conversion` read, or a name this function bound to one), and
+    `None` — no backend hook — is the permissive direction every
+    sibling hook takes: it never refuses.
+    """
+    if conversion_of is None:
+        return None
+    convs = printf_conversion_specifiers(fmt_text)
+    if convs is None:
+        return None
+    for j, conv in enumerate(convs):
+        if j >= len(args) or conv == "s":
+            continue
+        if conversion_of(args[j]):
+            return template_conversion_refusal(
+                args[j], f"read with `%{conv}` in {callee}'s format string")
+    return None
+
+
 def printf_format_refusal(callee: str, fmt_text, args: list, text_of,
-                         text_of_arg=None, class_of=None, container_of=None):
+                         text_of_arg=None, class_of=None, container_of=None,
+                         conversion_of=None):
     """Any reason `callee`'s FORMAT cannot be used, or None if it can.
 
     **The one entry point both backends ask**, and the reason it exists rather
-    than two: there are now five ways a format string fails here — a `%s`
-    handed something that is not text (`printf_text_conversion_refusal`), a
+    than two: there are now six ways a format string fails here — a non-`%s`
+    conversion of a Template `.conversion`
+    (`printf_conversion_value_refusal`), a `%s` handed something that is not
+    text (`printf_text_conversion_refusal`), a
     conversion with no argument behind it
     (`printf_missing_operand_refusal`), a WIDTH on a `%s` whose argument is
     text that is not ASCII (`printf_text_width_refusal`), a conversion whose
@@ -3402,6 +3439,8 @@ def printf_format_refusal(callee: str, fmt_text, args: list, text_of,
     caller with no `ValueKinds` passes None.
     """
     return (printf_missing_operand_refusal(callee, fmt_text, len(args))
+            or printf_conversion_value_refusal(callee, fmt_text, args,
+                                               conversion_of)
             or printf_text_conversion_refusal(callee, fmt_text, args, text_of,
                                              text_of_arg)
             or printf_container_conversion_refusal(callee, fmt_text, args,
@@ -4034,6 +4073,22 @@ def tstring_build_refusal(node) -> str | None:
 # is per-field.
 TSTRING_TEMPLATE_HELPER = "mojo_template_new"
 TSTRING_INTERPOLATION_HELPER = "mojo_interpolation_new"
+# The runtime entry point a `.conversion` READ calls: the struct field is one
+# bare char byte (0 = none) with no `char *` behind it, so the emitters hand
+# the interpolation record to this helper and take its `char *` answer — the
+# one-character string, or the literal text `None` — exactly as the compiled
+# (gimple) lowering already routes the same member read
+# (`mojo/backend_gimple/emit_exprs.py`, `Interpolation.conversion`).
+TSTRING_CONVERSION_HELPER = "mojo_interpolation_conversion_str"
+# The runtime entry point a `print(<template>)` operand calls: the
+# helper walks the struct the constructors built and answers its
+# `Template(strings=(...), interpolations=(...))` spelling as a fresh
+# `char *` — the spelling the interpreter and the compiled path both
+# print byte-for-byte (`test_tstring_gimple.py`), trailing
+# `self_documenting=False` included. Named once here so the link-line
+# scan (`formal/build.py::_runtime_word_calls`) and both emitters'
+# `TemplatePrintOperand` arms cannot disagree about the symbol.
+TSTRING_REPR_HELPER = "mojo_template_repr"
 
 
 def tstring_runtime_helpers(node) -> tuple:
@@ -4087,15 +4142,18 @@ def template_member_refusal(expr) -> str:
     """Why `<template>.<member>` cannot be answered on this path, yet.
 
     A Template value IS built here now (both emitters call the runtime
-    constructors), so this is not the old "no Template exists" refusal:
-    it is the narrower, honest remainder. The C struct's fields
-    (`strings` array, `interpolations` array, `count`) are heap arrays,
-    while every sequence this path reads — a list, a tuple, a string —
-    is a frame blob or a `char *`, so answering `.strings` needs a
-    conversion (array → blob, with a run-time count the frame cannot
-    reserve for) that has no lowering yet. Reading the struct as though
-    a field were a frame slot would answer with the array POINTER or the
-    count word dressed as the field, so it is refused by name instead.
+    constructors), and the subscripted reads ARE lowered (`strings[i]`,
+    `interpolations[i].value`/`.expression`/`.format_spec`, and
+    `.conversion` as its helper-spelled text), so this is not the old
+    "no Template exists" refusal: it is the narrower, honest remainder —
+    the BARE fields. The C struct's fields (`strings` array,
+    `interpolations` array, `count`) are heap arrays, while every
+    sequence this path reads — a list, a tuple, a string — is a frame
+    blob or a `char *`, so answering bare `.strings` needs a conversion
+    (array → blob, with a run-time count the frame cannot reserve for)
+    that has no lowering yet. Reading the struct as though a field were
+    a frame slot would answer with the array POINTER or the count word
+    dressed as the field, so it is refused by name instead.
 
     `expr` is the whole read the emitters refused: usually a MemberExpr
     (`t.interpolations`, `t.interpolations[0].conversion`), but a bare
@@ -4117,7 +4175,10 @@ def template_member_refusal(expr) -> str:
     return (
         f"{spelled(expr)} reads the field `{field}` of a Template "
         f"value (a PEP 750 t-string), and this path builds the Template "
-        f"but has no lowering for its fields yet: the runtime struct "
+        f"and lowers its subscripted reads (`strings[i]`, "
+        f"`interpolations[i].value`, `.expression`, `.format_spec`, and "
+        f"`.conversion` as text) but has no lowering for the bare field "
+        f"itself: the runtime struct "
         f"holds heap arrays (`strings`, `interpolations`) and a count, "
         f"while every sequence read here is a frame blob with a "
         f"compile-time reservation, so there is no blob to convert the "
@@ -4125,8 +4186,50 @@ def template_member_refusal(expr) -> str:
         f"have. Reading the struct's first word as the field would "
         f"answer with an array address, so it is refused rather than "
         f"read. What can be done with the Template today: bind it, pass "
-        f"it, test it (`if t:`, `t == t`), and let the interpolation "
-        f"expressions evaluate")
+        f"it, test it (`if t:`, `t == t`), read its subscripted fields, "
+        f"and let the interpolation expressions evaluate")
+
+
+def template_conversion_refusal(expr, question: str) -> str:
+    """Why a Template interpolation's `conversion` cannot be asked `question`.
+
+    The semantics decision this refusal records, measured against every
+    engine this tree has: CPython's `Interpolation.conversion` is `None`
+    or a one-character string; the struct here holds ONE char byte at
+    offset 16 (0 = none) with no `char *` behind it; and the compiled
+    (gimple) lowering already answered the read by routing it through
+    `mojo_interpolation_conversion_str`, which spells the byte as its
+    one-character string or the literal text `None` and types the read
+    `char *` (`mojo/backend_gimple/emit_exprs.py`,
+    `runtime/fire_runtime.c`). The formal emitters take that same
+    decision — the read IS the text — because it is exactly right for
+    the contexts that RENDER text (`%s`, `print`, `==` against a string
+    literal), where CPython writes `None`/`r` for the same two values.
+
+    But the text is not the value, and the contexts that ask the
+    None-or-character question of it would answer from its characters:
+    truthiness of the four-character string `"None"`, identity against
+    `None` (a pointer is never the None word), a length of 4. Those are
+    refused by name — `question` spells which one was asked — rather
+    than answered from the spelling. The word flow carries no
+    None-or-`str` kind to answer them with; that is the remainder this
+    refusal names, not a hole in it.
+    """
+    return (
+        f"{spelled(expr)} is a Template interpolation's `conversion` "
+        f"(a PEP 750 t-string) and is being {question}, but this path "
+        f"answers a `.conversion` read as TEXT: the runtime helper "
+        f"`mojo_interpolation_conversion_str` spells the byte `None` or "
+        f"its one character (`'r'`/`'s'`/`'a'`), exactly as the compiled "
+        f"path reads it, so the word in hand is a `char *` to that text "
+        f"and not the None-or-single-character value CPython holds. "
+        f"Asking the None-or-character question of the text would answer "
+        f"from its characters (the truthiness of `\"None\"`, a length of "
+        f"4, an identity that never compares equal to `None`), so it is "
+        f"refused rather than misanswered. What can be done with it "
+        f"today: render it (`printf(\"%s\", …)`, `print`), and compare "
+        f"it with a string (`== \"r\"`)"
+    )
 
 
 def template_subscript_refusal(expr) -> str:
@@ -4141,9 +4244,9 @@ def template_subscript_refusal(expr) -> str:
         f"and index into the struct. Refused rather than read; the "
         f"parts of a Template are reached through its fields in the "
         f"source language (`t.strings[i]`, "
-        f"`t.interpolations[i].value`/`.expression`/`.format_spec`), "
-        f"which this path lowers for those members; the members it "
-        f"does not lower (`.conversion`, a bare `.strings`) are "
+        f"`t.interpolations[i].value`/`.expression`/`.format_spec`/"
+        f"`.conversion`), which this path lowers for those members; "
+        f"the members it does not lower (a bare `.strings`) are "
         f"refused by name there (`template_member_refusal`)")
 
 
@@ -4167,29 +4270,6 @@ def template_index_refusal(expr, field: str, index: int, limit: int) -> str:
         f"The Template's fields are the literal's own parts, so the bound is "
         f"known here (`strings` has the fields plus one, `interpolations` has "
         f"the fields)")
-
-
-def template_print_refusal(arg) -> str:
-    """Why `print(<template>)` cannot be spelled on this path, yet.
-
-    CPython renders a Template as its `repr`
-    (`Template(strings=(...), interpolations=(...))`), which is a
-    rendering of the struct this path builds but does not walk — and
-    every other rendering the print spelling could fall back to is a
-    lie: `%s` would walk the struct bytes as text and `%lld` would
-    print the heap address as a number. Refused by name, the way a
-    `bytes` NAME is refused (`bytes_name_print_refusal`): the value
-    exists, its text form has no lowering.
-    """
-    return (
-        f"print() of `{spelled(arg)}` — a Template value (a PEP 750 "
-        f"t-string) — has no spelling on this path yet. CPython prints "
-        f"a Template's repr, which walks its strings and interpolations; "
-        f"the renderings this path could substitute are both wrong (a "
-        f"`%s` would walk the runtime struct's bytes as text, a number "
-        f"conversion would print the struct's heap address). Refused "
-        f"rather than misprinted: print the parts the source means "
-        f"(a literal chunk, or an interpolation's value bound to a name)")
 
 
 def _is_string_prefix_letter(c: str) -> bool:

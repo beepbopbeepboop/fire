@@ -2765,6 +2765,13 @@ def _declared_value_shape(ann):
         return None
     if annotation_base_name(ann) in STRING_TYPE_CTORS:
         return STR_KIND
+    if annotation_base_name(ann) == "Template":
+        # The same row `declared_type_kind` carries, for the same reason
+        # the String row is in both: two readers of one annotation must
+        # not disagree about what the word holds, or a Template parameter
+        # classified through a call-site chain and one classified from its
+        # own declaration are different kinds of value.
+        return TEMPLATE_KIND
     if return_type_is_blob(ann):
         return LIST_PREFIX
     return None

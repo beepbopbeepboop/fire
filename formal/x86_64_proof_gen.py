@@ -912,6 +912,74 @@ def _template_chain_text_x86(name, k, params, site):
     return "\n".join(L)
 
 
+def _conversion_chain_text_x86(name, k, params, site):
+    """One x86-64 `<name>_post_extern_conversion_<k>` theorem: the arm64
+    conversion chain's shape over `X86State` — GIVEN `TemplateAt` for the
+    model term (instantiate with the template chain's conclusion at
+    `rax`), GIVEN the straight-line loads to the helper call ran
+    (`x86_exec_go_exit`), and GIVEN the helper returned per its System V
+    contract (`ConversionStrReturnsX86`, lib/X86.lean), THEN the returned
+    `rax` points at the conversion text run.  The conclusion is that
+    hypothesis's own `res` field."""
+    from formal import arm64_proof_gen as AP
+
+    info, i = site["info"], site["i"]
+    p = info["interps"][i]
+    interp_term = ("mojo_interpolation_new %s %s %s %s"
+                   % (p["term"], AP._lean_string_lit(p["expr"]),
+                      AP._TSTRING_CONV_LEAN[p["conv"]],
+                      AP._lean_string_lit(p["spec"])))
+    ctor = AP._TSTRING_CONV_LEAN[p["conv"]]
+    binders = " ".join(f"({q} : UInt64)" for q in params)
+    app = (" " + " ".join(params)) if params else ""
+    tmpl = f"{name}_template_{site['info_k']}{app}"
+    bl = site["site"]["addr"]
+    return (
+        f"/-- Step: the conversion text for `{name}`'s t-string binding "
+        f"`{info['target']}`, tied to the model term `{tmpl}`.\n"
+        f"    The helper lives outside the image, so this is conditional "
+        f"on its\n"
+        f"    System V contract (`ConversionStrReturnsX86`, lib/X86.lean): "
+        f"GIVEN `TemplateAt` for the model term (instantiate with\n"
+        f"    `main_post_extern_template_*`'s conclusion), GIVEN the "
+        f"straight-line loads\n"
+        f"    to the helper call ran (`hstep` — `x86_exec_go_exit` "
+        f"through `{name}_code`\n"
+        f"    to the call's address), and GIVEN the helper returned per "
+        f"its contract,\n"
+        f"    THEN the returned `rax` points at the conversion text run. -/\n"
+        f"theorem {name}_post_extern_conversion_{k}"
+        + (f" {binders}" if binders else "") +
+        f" (s_tmpl s_pre s_out : X86State) (rec : Nat)\n"
+        f"    (hT : TemplateAt s_tmpl.mem s_tmpl.rax.toNat ({tmpl}))\n"
+        f"    (hstep : x86_exec_go_exit s_tmpl {name}_code {bl} 100000 "
+        f"= some s_pre)\n"
+        f"    (h_conv : ConversionStrReturnsX86 s_pre s_out rec "
+        f"({interp_term})) :\n"
+        f"    cstringBytes_at s_out.mem s_out.rax.toNat "
+        f"(utf8Bytes (conversionText {ctor})) := by\n"
+        f"  exact h_conv.res")
+
+
+def _gen_conversion_post_extern_chains_x86(name, extern_calls, fn, tc, scope,
+                                           func_entry, func_end):
+    """The x86-64 post-extern conversion theorems, next to the Template
+    chains: site mapping and gates are `arm64_proof_gen`'s
+    `_conversion_chain_sites`, called here rather than re-implemented.
+    Byte-identical empty for a program with no gated conversion read."""
+    from formal import arm64_proof_gen as AP
+    pre, notes, sites = AP._conversion_chain_sites(
+        name, extern_calls, fn, tc, scope, func_entry, func_end)
+    if pre:
+        return pre
+    params = [p[0] for p in (fn.params or [])]
+    out = [_conversion_chain_text_x86(name, s["k"], params, s) for s in sites]
+    text = "\n\n".join(out)
+    if notes:
+        text = ("\n\n".join(notes) + ("\n\n" + text if text else ""))
+    return text
+
+
 def generate_x86_64_proof(prog, code, info) -> str:
     """Generate a Lean 4 proof file for an x86-64-compiled program.
 
@@ -965,9 +1033,37 @@ def generate_x86_64_proof(prog, code, info) -> str:
     # same table, on this backend and on arm64's.
     tc = {"typed": typed, "vtypes": vtypes, "call_types": call_types,
           "str_addrs": dict(info.get("str_addrs") or {})}
+    # Attach structs (arm64's `generate_arm64_proof` twin): without it
+    # every scope derived from this tc renders struct constructions as
+    # calls with no model, and a Template field's construction-site
+    # slot evidence cannot be read at all.
+    try:
+        _sb = None
+        if hasattr(prog, 'structs_by_name') and getattr(prog, 'structs_by_name') is not None:
+            _sb = getattr(prog, 'structs_by_name')
+        elif hasattr(prog, 'structs') and getattr(prog, 'structs') is not None:
+            _structs = getattr(prog, 'structs')
+            if isinstance(_structs, dict):
+                _sb = _structs
+            elif isinstance(_structs, (list, tuple)):
+                _sb = {getattr(s, 'name'): s for s in _structs if getattr(s, 'name')}
+        if _sb is None and isinstance(info, dict):
+            _sb = info.get('structs_by_name') or info.get('structs')
+        if _sb is not None:
+            tc['structs_by_name'] = _sb
+    except Exception:
+        pass
     from formal import arm64_proof_gen as _AP
     _vscope = _AP._Scope()
     _vscope.str_addrs = tc["str_addrs"]
+    try:
+        if tc.get('structs_by_name'):
+            _vscope.structs_by_name = tc['structs_by_name']
+        for _g in (getattr(prog, "functions", None) or []):
+            if getattr(_g, "name", None):
+                _vscope[_g.name] = _g
+    except Exception:
+        pass
 
     # The INDEPENDENT specification this program asks to be checked against, or
     # None.  Read for the same reason and with the same reader as on arm64: it
@@ -988,7 +1084,23 @@ def generate_x86_64_proof(prog, code, info) -> str:
         _gen_template_post_extern_chains_x86(
             func_name, _program_ext, fn, tc, _vscope, _tpl_entry, _tpl_end)
         if _program_ext else "")
-    _tie_emitted = f"theorem {func_name}_post_extern_template_" in _template_chains
+    # The conversion chains ride the same section and the same
+    # `import Extern` gate; "" when no gated conversion read exists.
+    _conv_chains = (
+        _gen_conversion_post_extern_chains_x86(
+            func_name, _program_ext, fn, tc, _vscope, _tpl_entry, _tpl_end)
+        if _program_ext else "")
+    if _conv_chains:
+        _template_chains = ((_template_chains + "\n\n" + _conv_chains)
+                            if _template_chains else _conv_chains)
+    _tie_emitted = (f"theorem {func_name}_post_extern_template_" in _template_chains
+                    or f"theorem {func_name}_post_extern_conversion_" in _template_chains
+                    or bool(AP._tstring_param_arrivals(fn))
+                    or bool(AP._tstring_field_arrivals(
+                        fn, tc.get("structs_by_name") or tc.get("structs") or {}))
+                    or bool(AP._tstring_call_result_bindings(
+                        fn, {getattr(g, "name", ""): g
+                             for g in (getattr(prog, "functions", None) or [])})))
     _extern_imp = "import Extern\n" if _tie_emitted else ""
 
     parts = [_PREAMBLE.format(

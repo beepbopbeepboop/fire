@@ -808,6 +808,851 @@ class TestGeneratorSource(unittest.TestCase):
                 n, 0,
                 "the full proof carries a sorry: " + detail[-400:])
 
+    def test_a_tstring_member_read_is_stated_as_a_readback(self):
+        """A binding read ONLY through gated printf/print member reads
+        gets a proof: the `Template` term and its constructor chain as
+        for a dead binding, plus one readback theorem per read site
+        (`<fn>_template_read_*`) stating the loaded words and runs over
+        lib/Extern.lean's `template_strings_read` /
+        `template_interpolation_read` projections of `TemplateAt`.
+
+        Before this, every read refused at the binding fold — measured:
+        `t.strings[0]` in a printf, `print(t)`, a `.conversion` read and
+        an identity read all exited 1 with the value-position refusal,
+        though the word flow never evaluates a printf/print ExprStmt's
+        arguments.  The binding now drops from the fold exactly as a
+        dead one does, gated on EVERY read being a direct member read
+        inside a printf/print statement; a read in any other position
+        (bound to a name, compared, returned) is still refused, pinned
+        below.  Layers: analysis+plan text, ungated refusals preserved,
+        full generation on both architectures (name-bound and
+        literal-base reads), a Lean check of the readback theorems
+        themselves over the `TemplateAt` hypothesis, and the walk's
+        pre-BL trap guard refusing a live trap before any call.
+        """
+        import formal.arm64_proof_gen as G
+        import fire_compiler as F
+        from formal.build import parse_module
+        from types import SimpleNamespace
+
+        src_all = ('def main(n) -> Int:\n'
+                   '    t = t"n={n!r:04d}"\n'
+                   '    printf("[%s]", t.strings[0])\n'
+                   '    printf("%d", t.interpolations[0].value)\n'
+                   '    printf("[%s]", t.interpolations[0].expression)\n'
+                   '    printf("[%s]", t.interpolations[0].format_spec)\n'
+                   '    printf("[%s]", t.interpolations[0].conversion)\n'
+                   '    print(t)\n'
+                   '    return 0\n')
+        fns = [f for f in parse_module(src_all) if isinstance(f, F.FunctionDef)]
+        tc = {"typed": False, "vtypes": {},
+              "call_types": {f.name: G.DEFAULT_INT_TYPE for f in fns},
+              "str_addrs": {}}
+
+        # ── 1. The analysis gates exactly the six direct reads ──
+        rb = G._tstring_readback_bindings(fns[0])
+        self.assertEqual([(nm, sites) for _, nm, _n, sites in rb],
+                         [("t", [("strings", 0), ("value", 0),
+                                  ("expression", 0), ("format_spec", 0),
+                                  ("conversion", 0), ("print", None)])])
+        chunks, infos = G._tstring_template_plan(fns[0], tc)
+        self.assertEqual([(i["target"], i["readback"]) for i in infos],
+                         [("t", True)])
+        joined = "\n\n".join(chunks)
+        self.assertIn("def main_template_0 (n : UInt64) : Template :=", joined)
+        for r in range(6):
+            self.assertIn(f"theorem main_template_read_0_{r}", joined)
+        self.assertIn("template_strings_read hT 0 (by simp only "
+                      "[main_template_0, mojo_template_new", joined)
+        self.assertIn("template_interpolation_read hT 0 (by simp only "
+                      "[main_template_0, mojo_template_new", joined)
+        self.assertIn('cstringBytes_at mem p.toNat (utf8Bytes "n=")', joined)
+        self.assertIn('cstringBytes_at mem e.toNat (utf8Bytes "n")', joined)
+        self.assertIn('cstringBytes_at mem e.toNat (utf8Bytes "04d")', joined)
+        self.assertIn("conversionByte Conversion.repr", joined)
+        # The word flow generates (the binding dropped like a dead one):
+        go_defs = "\n\n".join(
+            G._go_defs_for(SimpleNamespace(functions=fns, externs=[]),
+                           fns[0], tc))
+        self.assertIn("def main_go (n : UInt64) : UInt64 :=", go_defs)
+        self.assertIn("theorem main_template_read_0_0", go_defs)
+
+        # ── 2. Ungated reads still refuse ──
+        for src_bad, why in [
+                # Bound to a name first: the read's VALUE is used.
+                ('def main(n) -> Int:\n    t = t"n={n}"\n'
+                 '    x = t.strings[0]\n    printf("[%s]", x)\n'
+                 '    return 0\n', "via-name read"),
+                # Identity: the pointer word itself is compared.
+                ('def main(n) -> Int:\n    t = t"n={n}"\n    u = t\n'
+                 '    printf("%d", 1 if u == t else 0)\n    return 0\n',
+                 "identity read")]:
+            fns_b = [f for f in parse_module(src_bad)
+                     if isinstance(f, F.FunctionDef)]
+            with self.assertRaises(NotImplementedError, msg=why):
+                G._go_defs_for(SimpleNamespace(functions=fns_b, externs=[]),
+                               fns_b[0], tc)
+
+        # ── 3. Full generation on both architectures ──
+        # arm64 full generation of src_all used to stop at the universal
+        # walk: its halt_only guard refused on ANY CFG-reachable trap
+        # block, including the bound-check stop AFTER the halt call,
+        # which the modelled run never reaches.  The guard now reads
+        # pre-BL reachability (a stop reachable before any call still
+        # refuses — layer 5 pins that shape), and this layer is the
+        # flip: name-bound reads prove on arm64 too.
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, src_all, f"tstring_read_{arch}",
+                                   arch=arch)
+                self.assertIsNone(err, err)
+                text = open(p).read()
+                self.assertIn("def main_template_0", text)
+                self.assertIn("theorem main_template_read_0_0", text)
+                self.assertIn("theorem main_template_read_0_5", text)
+                self.assertIn("template_strings_read", text)
+                self.assertIn("theorem main_post_extern_template_0", text)
+        # Literal-base reads term the same way: a Template def for the
+        # literal and its readback theorem, on both architectures.
+        src_lit = ('def main(n) -> Int:\n'
+                   '    printf("[%s]", (t"n={n}").strings[0])\n'
+                   '    return 0\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, src_lit, f"tstring_litread_{arch}",
+                                   arch=arch)
+                self.assertIsNone(err, err)
+                text = open(p).read()
+                self.assertIn("def main_template_0", text)
+                self.assertIn("theorem main_template_read_0_0", text)
+                self.assertIn("template_strings_read", text)
+
+        # ── 4. The readback theorems Lean-check over the hypothesis ──
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            mini = "import Extern\n\n" + "\n\n".join(chunks) + "\n"
+            mp = os.path.join(tmp, "readback.lean")
+            with open(mp, "w") as fh:
+                fh.write(mini)
+            got = _check_proof(mp)
+            if got is None:
+                self.skipTest(
+                    "Lean library not built: the readback text checks ran, "
+                    "but the theorems were not typechecked")
+            ok, detail, n = got
+            self.assertTrue(ok, detail[-1200:])
+            self.assertEqual(
+                n, 0,
+                "a readback theorem was admitted rather than proved: "
+                + detail[-400:])
+
+        # ── 5. The walk still refuses a LIVE trap before any call ──
+        # The pre-BL refinement must not become a blanket pass: a
+        # divide-by-zero stop reachable before the first BL falsifies
+        # the halt statement (`none => False`) exactly as before.
+        src_div = ('def main(n) -> Int:\n'
+                   '    printf("%d", 10 // n)\n    return 0\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            _p, err = _generate(tmp, src_div, "tstring_walk_guard")
+            self.assertIsNotNone(err)
+            self.assertIn("CFG decomposition unsupported", err)
+
+        # ── 6. Value-position `.value` reads term as the field's term ──
+        # `x = t.interpolations[0].value` and `return … .value`: the
+        # model binds the read to the interpolation field's own term
+        # (the readback theorem ties the machine's loaded word to it),
+        # in both models.  Strings/conversion loads in value position
+        # stay refused (layer 2): a strdup pointer has no model word.
+        src_via = ('def main(n) -> Int:\n    t = t"n={n}"\n'
+                   '    x = t.interpolations[0].value\n'
+                   '    printf("%d", x)\n    return 0\n')
+        fns_v = [f for f in parse_module(src_via)
+                 if isinstance(f, F.FunctionDef)]
+        self.assertEqual(
+            [(nm, sites) for _, nm, _n, sites
+             in G._tstring_readback_bindings(fns_v[0])],
+            [("t", [("value", 0)])])
+        src_ret = ('def main(n) -> Int:\n    t = t"n={n}"\n'
+                   '    return t.interpolations[0].value\n')
+        src_litval = ('def main(n) -> Int:\n'
+                      '    x = (t"n={n}").interpolations[0].value\n'
+                      '    printf("%d", x)\n    return 0\n')
+        for arch in ("arm64", "x86_64"):
+            for tag, src_v in (("via", src_via), ("ret", src_ret),
+                               ("litval", src_litval)):
+                with tempfile.TemporaryDirectory(
+                        dir=os.environ.get("TMPDIR")) as tmp:
+                    p, err = _generate(tmp, src_v, f"tstring_val_{tag}_{arch}",
+                                       arch=arch)
+                    self.assertIsNone(err, err)
+                    text = open(p).read()
+                    self.assertIn("def main_template_0", text)
+                    self.assertIn("theorem main_template_read_0_0", text)
+                    self.assertIn("template_interpolation_read", text)
+        # The returned model's answer IS the field term (`n` here).
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src_ret, "tstring_val_ret_go")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("def main_go (n : UInt64) : UInt64 :=", text)
+            # arm64: the given-callee-returns theorem is SUPPRESSED with
+            # a NOTE — its concrete continuation loads the heap record
+            # the constructors wrote, which the pre-call state's memory
+            # does not have, so the run answer it would assert is false
+            # (measured before the suppression: `native_decide` decided
+            # `… = mojo 10` false).  The readback theorem above is the
+            # honest tie for the loaded word.
+            self.assertIn("NO GIVEN-CALLEE-RETURNS THEOREM", text)
+            self.assertNotIn(
+                "theorem main_post_extern_given_callee_returns", text)
+
+        # ── 7. The conversion helper's char* contract ties the read ──
+        # Gated and via-name `.conversion` reads now also carry the
+        # post-extern conversion theorem: GIVEN TemplateAt (the chain's
+        # conclusion) and the stepped loads, the helper's returned word
+        # points at the conversion text run (`ConversionStrReturns` /
+        # `…X86` over `conversionText`).  A conversion returned as a
+        # value still refuses: its word is the helper's immortal text
+        # pointer, which no model term names (direct read: struct-field
+        # refusal; via-name return: the sentinel refusal).
+        src_conv = ('def main(n) -> Int:\n    t = t"n={n!r}"\n'
+                    '    printf("[%s]", t.interpolations[0].conversion)\n'
+                    '    return 0\n')
+        src_cvia = ('def main(n) -> Int:\n    t = t"n={n!r}"\n'
+                    '    c = t.interpolations[0].conversion\n'
+                    '    printf("[%s]", c)\n    return 0\n')
+        for arch, contract in (("arm64", "ConversionStrReturns"),
+                               ("x86_64", "ConversionStrReturnsX86")):
+            for tag, src_c in (("gated", src_conv), ("via", src_cvia)):
+                with tempfile.TemporaryDirectory(
+                        dir=os.environ.get("TMPDIR")) as tmp:
+                    p, err = _generate(tmp, src_c, f"tstring_conv_{tag}_{arch}",
+                                       arch=arch)
+                    self.assertIsNone(err, err)
+                    text = open(p).read()
+                    self.assertIn("theorem main_post_extern_conversion_0",
+                                  text)
+                    self.assertIn(contract, text)
+                    self.assertIn("conversionText Conversion.repr", text)
+                    self.assertIn("theorem main_template_read_0_0", text)
+        src_creturn = ('def main(n) -> Int:\n    t = t"n={n!r}"\n'
+                       '    return t.interpolations[0].conversion\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            _p, err = _generate(tmp, src_creturn, "tstring_conv_ret")
+            self.assertIsNotNone(err)
+            self.assertIn("struct field read", err)
+        fns_c = [f for f in parse_module(
+            'def main(n) -> Int:\n    t = t"n={n!r}"\n'
+            '    c = t.interpolations[0].conversion\n    return c\n')
+            if isinstance(f, F.FunctionDef)]
+        with self.assertRaises(NotImplementedError) as caught:
+            G._go_defs_for(SimpleNamespace(functions=fns_c, externs=[]),
+                           fns_c[0], tc)
+        self.assertIn("`.conversion` text pointer", str(caught.exception))
+        # The conversion chain theorem itself typechecks (full file).
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src_cvia, "tstring_conv_lean")
+            self.assertIsNone(err, err)
+            got = _check_proof(p)
+            if got is None:
+                self.skipTest(
+                    "Lean library not built: the conversion text checks "
+                    "ran, but the file was not typechecked")
+            ok, detail, n = got
+            self.assertTrue(ok, detail[-1200:])
+            self.assertEqual(
+                n, 0,
+                "the conversion proof was admitted rather than proved: "
+                + detail[-400:])
+
+        # ── 8. Nested-statement literal reads ──
+        # A literal read inside a compound statement (try/if arm above
+        # the top level) terms exactly like a statement-level one: the
+        # scanner recurses statement bodies, so the Template def and
+        # readback theorem are emitted wherever the read sits.  The
+        # arm64 if refusal below is the universal walk's pre-existing
+        # two-path call limit (a plain printf in one arm refuses the
+        # same way — measured control), not a readback gap.
+        src_try = ('def main(n) -> Int:\n    try:\n'
+                   '        printf("[%s]", (t"n={n}").strings[0])\n'
+                   '    except:\n        printf("x")\n    return 0\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, src_try, f"tstring_try_{arch}",
+                                   arch=arch)
+                self.assertIsNone(err, err)
+                text = open(p).read()
+                self.assertIn("def main_template_0", text)
+                self.assertIn("theorem main_template_read_0_0", text)
+        src_if = ('def main(n) -> Int:\n    if n > 0:\n'
+                  '        printf("[%s]", (t"n={n}").strings[0])\n'
+                  '    return 0\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src_if, "tstring_if_x86", arch="x86_64")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("theorem main_template_read_0_0", text)
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src_if, "tstring_if_arm64")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("theorem main_call_or_return", text)
+            self.assertIn("theorem main_template_read_0_0", text)
+        # The plain single-arm control proves on arm64 (the shape the
+        # extension above landed for): one call in one arm, the other
+        # arm call-free to the return, no live trap stop.
+        src_plain_if = ('def main(n) -> Int:\n    if n > 0:\n'
+                        '        printf("x")\n    return 0\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src_plain_if, "plain_if_arm64")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("theorem main_call_or_return", text)
+            self.assertIn("theorem main_returns_on_other_arm", text)
+        # A while body: the fold now skips ExprStmt body statements
+        # (they change no loop state), so the shared model generates
+        # on x86_64; arm64 still refuses at its loop-invariant layer,
+        # the same UNKNOWN verdict a plain counting loop gets there.
+        src_while = ('def main(n) -> Int:\n    i = 0\n'
+                     '    while i < 2:\n'
+                     '        printf("[%s]", (t"n={n}").strings[0])\n'
+                     '        i += 1\n    return 0\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src_while, "tstring_while_x86",
+                               arch="x86_64")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("theorem main_template_read_0_0", text)
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            _p, err = _generate(tmp, src_while, "tstring_while_arm64")
+            self.assertIsNotNone(err)
+        # An effect-only for-range body (printf only, no accumulator):
+        # the model states it by skipping the loop — every body
+        # statement is an ExprStmt the folds skip whole, so the loop's
+        # term is its continuation.  x86_64 proves it (readback
+        # present); arm64 still refuses at its loop-invariant layer,
+        # the same UNKNOWN verdict a plain counting loop gets there.
+        src_for = ('def main(n) -> Int:\n    for i in range(2):\n'
+                   '        printf("[%s]", (t"n={n}").strings[0])\n'
+                   '    return 0\n')
+        fns_f = [f for f in parse_module(src_for)
+                 if isinstance(f, F.FunctionDef)]
+        go_defs_f = "\n\n".join(
+            G._go_defs_for(SimpleNamespace(functions=fns_f, externs=[]),
+                           fns_f[0], tc))
+        self.assertIn("theorem main_template_read_0_0", go_defs_f)
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src_for, "tstring_for_x86", arch="x86_64")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("theorem main_template_read_0_0", text)
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            _p, err = _generate(tmp, src_for, "tstring_for_arm64")
+            self.assertIsNotNone(err)
+
+        # ── 9. Nested-statement BINDINGS ──
+        # A t-string bound inside a try/if/while body, read back later
+        # in the same nested scope: tagged by the recursive analyses,
+        # termed by the plan in encounter order, sentinel-bound in the
+        # branch folds.  try proves on both architectures (its chain
+        # segment is straight-line); if proves on x86_64 and keeps the
+        # arm64 two-path refusal pinned in layer 8; while proves on
+        # x86_64 (the fold no longer carries the sentinel as loop
+        # state) and keeps arm64's loop-layer refusal.  An ungated
+        # nested read (via-name strings load) still refuses at the fold.
+        src_tryb = ('def main(n) -> Int:\n    try:\n'
+                    '        t = t"n={n}"\n'
+                    '        printf("[%s]", t.strings[0])\n'
+                    '    except:\n        printf("x")\n    return 0\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, src_tryb, f"tstring_trybind_{arch}",
+                                   arch=arch)
+                self.assertIsNone(err, err)
+                text = open(p).read()
+                self.assertIn("def main_template_0", text)
+                self.assertIn("theorem main_template_read_0_0", text)
+                self.assertIn("theorem main_post_extern_template_0", text)
+        src_trydead = ('def main(n) -> Int:\n    try:\n'
+                       '        t = t"n={n}"\n'
+                       '    except:\n        printf("x")\n    return 0\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, src_trydead,
+                                   f"tstring_trydead_{arch}", arch=arch)
+                self.assertIsNone(err, err)
+                text = open(p).read()
+                self.assertIn("def main_template_0", text)
+                self.assertNotIn("theorem main_template_read_0_0", text)
+        src_ifb = ('def main(n) -> Int:\n    if n > 0:\n'
+                   '        t = t"n={n}"\n'
+                   '        printf("[%s]", t.strings[0])\n    return 0\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src_ifb, "tstring_ifbind_x86",
+                               arch="x86_64")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("theorem main_template_read_0_0", text)
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src_ifb, "tstring_ifbind_arm64")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("theorem main_call_or_return", text)
+            self.assertIn("theorem main_template_read_0_0", text)
+        src_wb = ('def main(n) -> Int:\n    i = 0\n'
+                  '    while i < 2:\n        t = t"n={n}"\n'
+                  '        printf("[%s]", t.strings[0])\n'
+                  '        i += 1\n    return 0\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src_wb, "tstring_whilebind_x86",
+                               arch="x86_64")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("theorem main_template_read_0_0", text)
+            self.assertNotIn("__tstring_template__", text)
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            _p, err = _generate(tmp, src_wb, "tstring_whilebind_arm64")
+            self.assertIsNotNone(err)
+        fns_u = [f for f in parse_module(
+            'def main(n) -> Int:\n    if n > 0:\n        t = t"n={n}"\n'
+            '        x = t.strings[0]\n        printf("[%s]", x)\n'
+            '    return 0\n') if isinstance(f, F.FunctionDef)]
+        with self.assertRaises(NotImplementedError):
+            G._go_defs_for(SimpleNamespace(functions=fns_u, externs=[]),
+                           fns_u[0], tc)
+
+        # ── 10. Typed breadth ──
+        # `t: Template = …` annotations, a typed via-name `.value`
+        # (`var x: Int`), and a typed conversion binding term on both
+        # backends (generation + readback present); the typed wrap
+        # cannot smuggle the conversion sentinel past the Var guards
+        # (a returned conversion still refuses by name).
+        typed_cases = [
+            ("tmpl", 'def main(n: UInt8) -> Int:\n'
+                     '    t: Template = t"n={n}"\n'
+                     '    printf("[%s]", t.strings[0])\n    return 0\n'),
+            ("via", 'def main(n: UInt8) -> Int:\n    t = t"n={n}"\n'
+                    '    var x: Int = t.interpolations[0].value\n'
+                    '    printf("%d", x)\n    return 0\n'),
+            ("smuggle", 'def main(n: UInt8) -> Int:\n    t = t"n={n!r}"\n'
+                        '    var c: String = t.interpolations[0].conversion\n'
+                        '    printf("[%s]", c)\n    return 0\n'),
+        ]
+        for arch in ("arm64", "x86_64"):
+            for tag, src_t in typed_cases:
+                with tempfile.TemporaryDirectory(
+                        dir=os.environ.get("TMPDIR")) as tmp:
+                    p, err = _generate(tmp, src_t, f"tstring_typed_{tag}_{arch}",
+                                       arch=arch)
+                    self.assertIsNone(err, err)
+                    text = open(p).read()
+                    self.assertIn("theorem main_template_read_0_0", text)
+        fns_t = [f for f in parse_module(
+            'def main(n: UInt8) -> Int:\n    t = t"n={n!r}"\n'
+            '    var c: String = t.interpolations[0].conversion\n'
+            '    return c\n') if isinstance(f, F.FunctionDef)]
+        tc_t = {"typed": True, "vtypes": {},
+                "call_types": {f.name: G.DEFAULT_INT_TYPE for f in fns_t},
+                "str_addrs": {}}
+        with self.assertRaises(NotImplementedError) as caught:
+            G._go_defs_for(SimpleNamespace(functions=fns_t, externs=[]),
+                           fns_t[0], tc_t)
+        self.assertIn("`.conversion` text pointer", str(caught.exception))
+
+        # ── 11. Provenance-less arrivals refuse by name ──
+        # A Template arriving with no binding/literal provenance in
+        # this function has no plan info and no sound tie: as a typed
+        # parameter its CALLEE reads now tie generically (layer 12)
+        # but the caller still refuses (a t-string literal in value
+        # position, asserted there); as a struct field it is refused
+        # at the emitter (`field access through`, asserted below);
+        # returned from a helper it refuses at the fold (the return
+        # read is ungated and the callee's Template term is not
+        # threaded through the call); from a container the ListExpr
+        # itself has no model value.  None of these may fall through
+        # to the sentinel guards as if provenance existed.
+        src_param = ('def f(t: Template) -> Int:\n'
+                     '    printf("[%s]", t.strings[0])\n    return 0\n'
+                     'def main(n) -> Int:\n    return f(t"n={n}")\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            _p, err = _generate(tmp, src_param, "tstring_param_tmpl")
+            self.assertIsNotNone(err)
+        src_field = ('struct S:\n    var t: Template\n'
+                     'def main(n) -> Int:\n    s = S(t"n={n}")\n'
+                     '    printf("[%s]", s.t.strings[0])\n    return 0\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src_field, "tstring_field_tmpl")
+            # Round 15 flip: the one-field construction binding now
+            # classifies the rewritten bare base (single-binding
+            # construction evidence), and the word-form field
+            # readback is emitted.  The pre-round-12/15 locus this
+            # pin asserted ("field access through") is layer 15's
+            # unestablished-receiver guard to restate, not this one's.
+            self.assertIsNone(err, err)
+            self.assertIn("theorem main_template_field_read_s_t_0",
+                          open(p).read())
+        fns_h = [f for f in parse_module(
+            'def mk(n) -> Int:\n    t = t"n={n}"\n    return t\n'
+            'def main(n) -> Int:\n    u = mk(n)\n'
+            '    printf("[%s]", u.strings[0])\n    return 0\n')
+            if isinstance(f, F.FunctionDef)]
+        with self.assertRaises(NotImplementedError):
+            G._go_defs_for(SimpleNamespace(functions=fns_h, externs=[]),
+                           fns_h[0], tc)
+        fns_c2 = [f for f in parse_module(
+            'def main(n) -> Int:\n    xs = [t"n={n}"]\n'
+            '    printf("[%s]", xs[0].strings[0])\n    return 0\n')
+            if isinstance(f, F.FunctionDef)]
+        with self.assertRaises(NotImplementedError):
+            G._go_defs_for(SimpleNamespace(functions=fns_c2, externs=[]),
+                           fns_c2[0], tc)
+        # The div-trap in one arm PROVES (round 12 flip of the round-11
+        # pin): the terminals' trap weakening restates each `none` arm
+        # and the forced-walk halt guard is relaxed for exactly these
+        # walks, so the disjunction's call arm closes at the trap
+        # instead of refusing.  The straight-line guard (layer 5) is
+        # unchanged — no forced branch, no relaxation.
+        src_divif = ('def main(n) -> Int:\n    if n > 0:\n'
+                     '        printf("%d", 10 // n)\n    return 0\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src_divif, "tstring_div_if_arm64")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("theorem main_call_or_return", text)
+            self.assertIn("none => True", text)
+
+        # ── 12. Template-parameter arrival: entry-state generic readbacks ──
+        # `Template` is a visible declared kind now, so the emitters
+        # classify a Template-annotated parameter as a Template base
+        # and gated reads tie to the ENTRY-state term: an arbitrary
+        # Template quantified in the readback, hypothesised TemplateAt
+        # the parameter word, bound by hypothesis.  The callee's chunks
+        # Lean-check over that hypothesis (mini file, 0 sorries).
+        src_pf = ('def f(t: Template) -> Int:\n'
+                  '    printf("[%s]", t.strings[0])\n'
+                  '    printf("%d", t.interpolations[0].value)\n'
+                  '    return 0\n')
+        fns_pf = [f for f in parse_module(src_pf)
+                  if isinstance(f, F.FunctionDef)]
+        self.assertEqual(
+            G._tstring_param_arrivals(fns_pf[0]),
+            [("t", [("strings", 0), ("value", 0)])])
+        _scope_pf = SimpleNamespace(tstring_templates={},
+                                    tstring_literals={})
+        _chunks_pf, _infos_pf = G._tstring_template_plan(
+            fns_pf[0], None, _scope_pf)
+        self.assertEqual(_infos_pf, [])
+        _joined_pf = "\n".join(_chunks_pf)
+        self.assertIn("theorem f_template_param_read_t_0", _joined_pf)
+        self.assertIn("theorem f_template_param_read_t_1", _joined_pf)
+        self.assertIn("TemplateAt mem t.toNat tmpl_t", _joined_pf)
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            mini = "import Extern\n\n" + "\n\n".join(_chunks_pf) + "\n"
+            mp = os.path.join(tmp, "param_readback.lean")
+            with open(mp, "w") as fh:
+                fh.write(mini)
+            got = _check_proof(mp)
+            if got is None:
+                self.skipTest(
+                    "Lean library not built: the arrival text checks ran, "
+                    "but the theorems were not typechecked")
+            ok, detail, n = got
+            self.assertTrue(ok, detail[-1200:])
+            self.assertEqual(n, 0, detail[-400:])
+        # An UNANNOTATED parameter gets no arrival: the annotation is
+        # the provenance claim, and call-site unanimity is not asked.
+        fns_pu = [f for f in parse_module(
+            'def f(t) -> Int:\n    printf("[%s]", t.strings[0])\n'
+            '    return 0\n') if isinstance(f, F.FunctionDef)]
+        self.assertEqual(G._tstring_param_arrivals(fns_pu[0]), [])
+        # Whole-program caller supply landed in round 13 (layer 13):
+        # the literal-argument intercept renders the call, x86_64
+        # carries the real arrival readback, and arm64 stops at the
+        # walk's pre-existing straight-line-leaf boundary.  The
+        # VALUE-position refusal this pin asserted in round 12 is
+        # layer 13's arm64 outcome to restate, not this layer's.
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src_param, "tstring_param_caller_x86",
+                               arch="x86_64")
+            self.assertIsNone(err, err)
+            self.assertIn("theorem f_template_param_read_t_0", open(p).read())
+
+        # ── 13. Caller-side supply; field/container boundaries ──
+        # A t-string LITERAL passed to a Template parameter whose reads
+        # are all gated renders the call (the callee model is constant
+        # in that binder, so the argument term cannot affect the
+        # composed value).  x86_64 carries the real readback; arm64
+        # stops at the SAME refusal a plain intra-image call into a
+        # callee that calls out hits (control pinned below) — the
+        # walk's straight-line-leaf boundary, not the t-string's.
+        src_caller = ('def f(t: Template) -> Int:\n'
+                      '    printf("[%s]", t.strings[0])\n    return 0\n'
+                      'def main(n) -> Int:\n    return f(t"n={n}")\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            _p, err = _generate(tmp, src_caller, "tstring_caller_arm64")
+            self.assertIsNotNone(err)
+            self.assertIn("straight-line leaf", err)
+            self.assertNotIn("VALUE position", err)
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src_caller, "tstring_caller_x86",
+                               arch="x86_64")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("theorem f_template_param_read_t_0", text)
+            self.assertIn("(f_go (0 : UInt64))", text)
+        src_plain_intra = ('def f(n) -> Int:\n    printf("%d", n)\n'
+                           '    return 0\n'
+                           'def main(n) -> Int:\n    return f(n)\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            _p, err = _generate(tmp, src_plain_intra,
+                                "plain_intra_arm64")
+            self.assertIsNotNone(err)
+            self.assertIn("straight-line leaf", err)
+        # Via-name supply landed in round 14 (layer 14): the binding
+        # is readback-tagged with the call argument as a gated site.
+        # An ungated callee read keeps the refusal (scan None; the
+        # fold refuses the subscript read as a value).
+        fns_ug = [f for f in parse_module(
+            'def f(t: Template) -> Int:\n    x = t.strings[0]\n'
+            '    printf("[%s]", x)\n    return 0\n'
+            'def main(n) -> Int:\n    return f(t"n={n}")\n')
+            if isinstance(f, F.FunctionDef)]
+        self.assertIsNone(G._tstring_param_sites(fns_ug[0], "t"))
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            _p, err = _generate(tmp,
+                                'def f(t: Template) -> Int:\n'
+                                '    x = t.strings[0]\n'
+                                '    printf("[%s]", x)\n    return 0\n'
+                                'def main(n) -> Int:\n'
+                                '    return f(t"n={n}")\n',
+                                "tstring_ungated_arm64")
+            self.assertIsNotNone(err)
+        # Field arrival landed for the multi-field construction in
+        # round 14 (layer 14): construction-site slot evidence, not
+        # annotation.  The store-before-read guard stays refused
+        # there.
+        # Container-element: a DIRECT element read generates (halt
+        # reachability only — no readback tied, asserted so the exit
+        # is never read as a per-element tie); a BOUND list refuses
+        # at the ListExpr model fold.
+        src_cont_direct = ('def main(n) -> Int:\n'
+                           '    printf("[%s]", [t"n={n}"][0].strings[0])\n'
+                           '    return 0\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, src_cont_direct,
+                                   f"tstring_cont_direct_{arch}", arch=arch)
+                self.assertIsNone(err, err)
+                self.assertNotIn("_template_read_", open(p).read())
+        src_cont_bound = ('def main(n) -> Int:\n'
+                          '    xs = [t"n={n}"]\n'
+                          '    printf("[%s]", xs[0].strings[0])\n'
+                          '    return 0\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            _p, err = _generate(tmp, src_cont_bound,
+                                "tstring_cont_bound_arm64")
+            self.assertIsNotNone(err)
+            self.assertIn("ListExpr", err)
+
+        # ── 14. Via-name caller supply; field-slot evidence ──
+        # A readback-tagged binding passed as a bare call argument is
+        # a gated supply site; the intercept renders it under the
+        # same constant-binder condition as a literal.  x86_64
+        # generates with BOTH readbacks (caller's callarg projection
+        # and callee's arrival); arm64 stops at the leaf boundary.
+        src_via = ('def f(t: Template) -> Int:\n'
+                   '    printf("[%s]", t.strings[0])\n    return 0\n'
+                   'def main(n) -> Int:\n    t = t"n={n}"\n'
+                   '    return f(t)\n')
+        _fns_via = [x for x in parse_module(src_via)
+                    if isinstance(x, F.FunctionDef)]
+        _main_via = [x for x in _fns_via if x.name == "main"][0]
+        _sites_via = [sites for _s, _n, _nd, sites in
+                      G._tstring_readback_bindings(_main_via)]
+        self.assertTrue(any(("callarg", None) in s for s in _sites_via))
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            _p, err = _generate(tmp, src_via, "tstring_via_arm64")
+            self.assertIsNotNone(err)
+            self.assertIn("straight-line leaf", err)
+            self.assertNotIn("VALUE position", err)
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src_via, "tstring_via_x86",
+                               arch="x86_64")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("theorem f_template_param_read_t_0", text)
+            self.assertIn("theorem main_template_read_0_0", text)
+            self.assertIn("(f_go (0 : UInt64))", text)
+        # An ungated callee read still refuses (the intercept's
+        # condition is the callee-side scan, unchanged).
+        src_via_ug = ('def f(t: Template) -> Int:\n'
+                      '    x = t.strings[0]\n    printf("[%s]", x)\n'
+                      '    return 0\n'
+                      'def main(n) -> Int:\n    t = t"n={n}"\n'
+                      '    return f(t)\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            _p, err = _generate(tmp, src_via_ug, "tstring_via_ug_arm64")
+            self.assertIsNotNone(err)
+            self.assertIn("list subscript", err)
+        # Field slot evidence is construction-site evidence: the
+        # no-__init__ positional filling answers the stored
+        # expression, and a field nothing fills answers None.
+        from formal import model as _M
+        _items = parse_module(
+            'struct S:\n    var t: Template\n    var n: Int\n'
+            'def main(n):\n    s = S(t"n={n}", 1)\n    return 0\n')
+        _st = [x for x in _items if type(x).__name__ == "StructDef"][0]
+        _call = None
+        for _f in _items:
+            if isinstance(_f, F.FunctionDef):
+                for _stt in (_f.body or []):
+                    _v = getattr(_stt, "value", None)
+                    if isinstance(_v, F.CallExpr):
+                        _call = _v
+        self.assertIsNotNone(_call)
+        self.assertTrue(_M.is_tstring_literal(
+            _M.struct_ctor_field_value(_st, _call, "t")))
+        self.assertIsNone(_M.struct_ctor_field_value(_st, _call, "missing"))
+        # Multi-field holder: builds with the field-load readback on
+        # both backends (strings and .value sites).
+        src_field_multi = ('struct S:\n    var t: Template\n'
+                           '    var n: Int\n'
+                           'def main(n) -> Int:\n'
+                           '    s = S(t"n={n}", 1)\n'
+                           '    printf("[%s]", s.t.strings[0])\n'
+                           '    return 0\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, src_field_multi,
+                                   f"tstring_field_multi_{arch}", arch=arch)
+                self.assertIsNone(err, err)
+                self.assertIn("theorem main_template_field_read_s_t_0",
+                              open(p).read())
+        # A store to the field before the read establishes it by the
+        # store door (round 15): generation succeeds on both
+        # backends but NO field readback is emitted (the store is an
+        # ungated occurrence in the proof scan) — halt-only, pinned
+        # so the exit is never read as a tie.  The construction
+        # evidence tombstone itself is unchanged (the ctor argument
+        # no longer counts once stored over; the STORE is the
+        # evidence now).
+        src_field_store = ('struct S:\n    var t: Template\n'
+                           '    var n: Int\n'
+                           'def main(n) -> Int:\n'
+                           '    s = S(t"x", 1)\n    s.t = t"n={n}"\n'
+                           '    printf("[%s]", s.t.strings[0])\n'
+                           '    return 0\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, src_field_store,
+                                   f"tstring_field_store_{arch}", arch=arch)
+                self.assertIsNone(err, err)
+                self.assertNotIn("_template_field_read_", open(p).read())
+
+        # ── 15. One-field + receiver classification; helper returns ──
+        # One-field holder: the rewritten bare base classifies from
+        # the single construction binding; both backends prove with
+        # the word-form field readback (no frame slot exists).
+        src_field_one = ('struct S:\n    var t: Template\n'
+                         'def main(n) -> Int:\n    s = S(t"n={n}")\n'
+                         '    printf("[%s]", s.t.strings[0])\n'
+                         '    return 0\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, src_field_one,
+                                   f"tstring_field_one_{arch}", arch=arch)
+                self.assertIsNone(err, err)
+                self.assertIn("theorem main_template_field_read_s_t_0",
+                              open(p).read())
+        # Method receiver (multi-field): image-wide construction
+        # unanimity classifies self.t; x86 proves with the receiver
+        # field readback, arm64 stops at the leaf boundary (the
+        # method call is intra-image into a printf-calling callee).
+        src_meth = ('struct S:\n    var t: Template\n    var n: Int\n'
+                    '    def get(self) -> Int:\n'
+                    '        printf("[%s]", self.t.strings[0])\n'
+                    '        return 0\n'
+                    'def main(n) -> Int:\n    s = S(t"n={n}", 1)\n'
+                    '    return s.get()\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            _p, err = _generate(tmp, src_meth, "tstring_meth_arm64")
+            self.assertIsNotNone(err)
+            self.assertIn("straight-line leaf", err)
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src_meth, "tstring_meth_x86",
+                               arch="x86_64")
+            self.assertIsNone(err, err)
+            self.assertIn("theorem S_get_template_field_read_self_t_0",
+                          open(p).read())
+        # Unestablished receiver slot (construction omits the field):
+        # refused at the emitter, both backends — annotation alone
+        # still classifies nothing.
+        src_meth_un = ('struct S:\n    var t: Template\n'
+                       '    var n: Int\n'
+                       '    def get(self) -> Int:\n'
+                       '        printf("[%s]", self.t.strings[0])\n'
+                       '        return 0\n'
+                       'def main(n) -> Int:\n    s = S()\n'
+                       '    return s.get()\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                _p, err = _generate(tmp, src_meth_un,
+                                    f"tstring_meth_un_{arch}", arch=arch)
+                self.assertIsNotNone(err)
+                self.assertIn("field of a field", err)
+        # Helper-returned literal: callee registers its return
+        # template; caller (via-name) gets the generic return
+        # readback on x86; arm64 at the leaf boundary.
+        src_help = ('def mk(n):\n    return t"n={n}"\n'
+                    'def main(n) -> Int:\n    u = mk(n)\n'
+                    '    printf("[%s]", u.strings[0])\n    return 0\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            _p, err = _generate(tmp, src_help, "tstring_help_arm64")
+            self.assertIsNotNone(err)
+            self.assertIn("straight-line leaf", err)
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src_help, "tstring_help_x86",
+                               arch="x86_64")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("def mk_template_0", text)
+            self.assertIn("theorem main_template_return_read_u_0", text)
+        # Forwarding helper (return of a Template PARAMETER) does not
+        # compose: VALUE-position refusal at the call, both backends.
+        src_fwd = ('def fwd(t: Template) -> Template:\n    return t\n'
+                   'def main(n) -> Int:\n    u = fwd(t"n={n}")\n'
+                   '    printf("[%s]", u.strings[0])\n    return 0\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(
+                    dir=os.environ.get("TMPDIR")) as tmp:
+                _p, err = _generate(tmp, src_fwd, f"tstring_fwd_{arch}",
+                                    arch=arch)
+                self.assertIsNotNone(err)
+                self.assertIn("VALUE position", err)
+        # Word-position use of a helper result refuses by name at the
+        # sentinel arm (arm64); x86 records the same refusal in its
+        # placeholder NOTE and claims nothing downstream.
+        src_retword = ('def mk(n) -> Int:\n    return t"n={n}"\n'
+                       'def main(n) -> Int:\n    u = mk(n)\n    return u\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            _p, err = _generate(tmp, src_retword, "tstring_retword_arm64")
+            self.assertIsNotNone(err)
+            self.assertIn("Template value read as a word", err)
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            p, err = _generate(tmp, src_retword, "tstring_retword_x86",
+                               arch="x86_64")
+            self.assertIsNone(err, err)
+            text = open(p).read()
+            self.assertIn("Template value read as a word", text)
+            self.assertNotIn("_template_return_read_", text)
+
     def test_model_shape_reader_handles_all_three_shapes(self):
         import formal.arm64_proof_gen as G
         cases = [
@@ -5142,7 +5987,8 @@ IF_ELSE_MERGES = {
         "        printf(\"hi\\n\")\n"
         "    return 0\n",
         "CONTROL: the call is on ONE arm only, and the other arm reaches the "
-        "return without it, so the refusal must stay"),
+        "return without it -- stated as the one-arm disjunction (call "
+        "reachability on its arm, the model's value on the other)"),
 }
 
 
@@ -5171,12 +6017,22 @@ class TestACallAfterAnIfElseMergeIsReachedOnEveryPath(unittest.TestCase):
             self.assertIsNotNone(self.proofs[name],
                                  f"{name}: no proof was written")
 
-    def test_one_arm_only_call_is_still_refused_as_conditional(self):
+    def test_one_arm_only_call_is_stated_as_a_disjunction(self):
+        # Was: refused as conditional (a single reachability claim is
+        # false for half the inputs).  The one-arm terminal shape now
+        # states it honestly: reachability of the call on its arm OR
+        # the model's value on the call-free arm, one disjunct per arm
+        # under the premise that selects it.
         err = self.errors["one_arm_call_control"]
-        self.assertIsNotNone(err,
-                             "the call is on one arm only, so a proof here "
-                             "would be false for half of the inputs")
-        self.assertIn("behind a CONDITIONAL", err, err)
+        self.assertIsNone(err, err)
+        self.assertIsNotNone(self.proofs["one_arm_call_control"],
+                             "no proof was written")
+        with open(self.proofs["one_arm_call_control"],
+                  encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("theorem main_call_or_return", text)
+        self.assertIn("theorem main_returns_on_other_arm", text)
+        self.assertIn("ONE-ARM CALL DISJUNCTION", text)
 
 
 class TestArityTwoBlockConditionFactBindsItsEntryArgument(unittest.TestCase):
