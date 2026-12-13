@@ -538,6 +538,60 @@ class TestBridgeSimpset(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_the_guard_facts_cover_the_chain_that_set_the_flag(self):
+        """A cont_K guard cites the carried values of every block that set
+        the flag it tests, not only its own block's registers.
+
+        `bigbody`'s guard chain (blocks 20/24/28/32/36) tests a flag an
+        earlier block's run set: block 20's `adds` leaves the nzcv block
+        24's cbz reads, over operands from merges 1 and 2.  Citing only
+        the guard block's own registers rewrote `hv_3` at `hguard_24` and
+        left `¬arm64_adds_flags (st.x20 + st.x21) (if …) …` -- a false
+        decidable residual `native_decide` reports as a spurious
+        counterexample, so the whole `bigbody` proof was refused at
+        `-M 8192` (peak record rc=1).  Each guard's `hv` set is therefore
+        cumulative along the chain: guard b<20+4k> cites `hv_1..hv_{k+2}`.
+        The split branch and the cont_K terminal also close their mem
+        reads with the `toNat_sub`-normalizing discharger (over the
+        opaque entry `sp`, plain `omega` treats each `toNat` as an atom
+        and cannot discharge the byte-range side conditions).
+        Generation only (seconds).
+        """
+        text = _read(self.proofs["bigbody"])
+        lines = text.split("\n")
+        expected = {20: [1, 2], 24: [1, 2, 3], 28: [1, 2, 3, 4],
+                    32: [1, 2, 3, 4, 5], 36: [1, 2, 3, 4, 5, 6]}
+        for bi, want in sorted(expected.items()):
+            with self.subTest(guard=bi):
+                start = next(i for i, l in enumerate(lines)
+                             if f"have hguard_{bi} :" in l)
+                block = lines[start:start + 8]
+                m = re.search(r"try simp only \[([^\]]*)\]",
+                              "\n".join(block))
+                self.assertIsNotNone(
+                    m, f"hguard_{bi} cites no hv facts")
+                got = [int(x) for x in
+                       re.findall(r"hv_(\d+)", m.group(1))]
+                self.assertEqual(
+                    got, want,
+                    f"hguard_{bi} cites hv_{got}; the flag it tests was "
+                    f"set along the guard chain, whose carried values are "
+                    f"hv_{want}")
+                body = "\n".join(block)
+                self.assertIn(
+                    "simp (disch := (try simp only [UInt64.toNat_sub, "
+                    "UInt64.toNat_ofNat]; omega)) only "
+                    "[mem_read_after_write_u64", body,
+                    f"hguard_{bi}'s split branch does not close its mem "
+                    "reads with the toNat-normalizing discharger")
+        term = [l for l in lines if "by_cases hc_s1" in l]
+        self.assertTrue(term, "bigbody emitted no cont_K terminal")
+        self.assertIn(
+            "only [mem_read_after_write_u64, mem_read_after_write_u64_ne, "
+            "mem_read_two_writes_same] <;> decide", term[0],
+            "the cont_K terminal's final case split does not close its "
+            "mem reads with the toNat-normalizing simp + decide")
+
     def test_skey_is_in_the_bridge_simpset(self):
         for name, p in sorted(self.proofs.items()):
             if not p:
