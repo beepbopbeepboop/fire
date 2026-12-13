@@ -781,17 +781,31 @@ int  mojo_exc_pending_get(void);
  *   - the struct must not be copied or moved by value while `data == inl`
  *     (the copy's `data` would point into the original). No code does; a
  *     MojoList is only ever used through a `MojoList *`. */
-/* Two slots inline: the header is 40 B (a 48-byte malloc class, from 56 in
+/* Two slots inline: the header was 40 B (a 48-byte malloc class, from 56 in
  * 64), and a three- or four-element list makes ONE table allocation instead
  * of staying inline — the trade the 2026-12-08 footprint census asked for
  * (85M live lists in 64-byte blocks). Every consumer is symbolic in
- * MOJO_LIST_INLINE; nothing hardcodes the number. */
+ * MOJO_LIST_INLINE; nothing hardcodes the number. The `flags` word below
+ * takes the header to 48 B — still the same malloc class, no second
+ * allocation — because it mirrors the two side registries on the list
+ * itself: MOJO_LIST_HAS_KINDS (a per-slot kinds row exists) and
+ * MOJO_LIST_IS_TUPLE (the tuple marker is registered). The append hot
+ * path must not hash-probe either registry per push (vec_push measured
+ * both probes at ~30% of push time), so each is set where its registry
+ * entry is created (_kinds_row_for_write / mojo_mark_as_tuple) and
+ * cleared at init. The invariant the fast paths rely on is one-sided:
+ * a CLEAR bit guarantees no entry (skip the probe); a stale SET bit
+ * (after _kinds_forget / mojo_list_unmark_tuple on a live list) merely
+ * costs the slow lookup, never a wrong answer. */
 #define MOJO_LIST_INLINE 2
+#define MOJO_LIST_HAS_KINDS 1
+#define MOJO_LIST_IS_TUPLE  2
 typedef struct {
     int64_t *data;
     int64_t  len;
     int64_t  cap;
     int64_t  inl[MOJO_LIST_INLINE];
+    int32_t  flags;
 } MojoList;
 /* The tag a lazy range object carries in its first (`data`) slot -- see
  * MojoRange in fire_runtime.c, which aliases these fields. In the header

@@ -2170,6 +2170,13 @@ static _KindRow *_kinds_row(uint64_t addr)
 static _KindRow *_kinds_row_for_write(uint64_t addr, int *fresh)
 {
     *fresh = 0;
+    /* The per-list mirror (MOJO_LIST_HAS_KINDS): set here, the only
+     * place a kinds row is created, so _list_append_described can
+     * skip the registry probe on every int push to a rowless list.
+     * Every caller passes a MojoList address (the table is keyed by
+     * list), so the cast back is safe; a stale set bit after
+     * _kinds_forget only costs the slow lookup. */
+    if (addr) ((MojoList *)(uintptr_t)addr)->flags |= MOJO_LIST_HAS_KINDS;
     if (!_reg_kinds.cap) _kinds_grow();
     for (;;) {
         uint64_t mask = _reg_kinds.cap - 1;
@@ -5109,10 +5116,15 @@ static _PtrReg _reg_tuple;
 void mojo_mark_as_tuple(MojoList *l) {
     if (!l) return;
     _pr_add(&_reg_tuple, (uint64_t)(uintptr_t)l);
+    l->flags |= MOJO_LIST_IS_TUPLE;
 }
 
 int mojo_is_tuple(MojoList *l) {
     if (!l) return 0;
+    /* Fast path: a clear mirror bit guarantees no tuple registration
+     * (set only in mojo_mark_as_tuple, cleared at init), so the
+     * registry probe runs only for lists that may be tuples. */
+    if (!(l->flags & MOJO_LIST_IS_TUPLE)) return 0;
     return _pr_has(&_reg_tuple, (uint64_t)(uintptr_t)l);
 }
 
@@ -5124,6 +5136,7 @@ int mojo_is_tuple(MojoList *l) {
 void mojo_list_unmark_tuple(MojoList *l) {
     if (!l) return;
     _pr_del(&_reg_tuple, (uint64_t)(uintptr_t)l);
+    l->flags &= ~(int32_t)MOJO_LIST_IS_TUPLE;
 }
 
 /* Every mutating MojoList entry point calls this first, so a tuple-marked
@@ -5855,6 +5868,7 @@ void mojo_list_init(MojoList *l)
     l->data = l->inl;
     l->len  = 0;
     l->cap  = MOJO_LIST_INLINE;
+    l->flags = 0;
     _pr_add(&_reg_list, (uint64_t)(uintptr_t)l);
     /* A NEW list starts describing nothing. The per-address side tables (the
      * tuple marker, the slot kinds and the element repr) are dropped by
@@ -5963,10 +5977,20 @@ static void _list_raw_push(MojoList *l, int64_t raw)
  * (CODEGEN_cpp_callable_default_open_arity, symptom B). */
 static void _list_append_described(MojoList *l, int64_t raw, char kind)
 {
-    _KindRow *r = _kinds_row((uint64_t)(uintptr_t)l);
-    if ((r && r->kinds) || kind != 'i') {
+    if (kind != 'i') {
         _list_word_push(l, kind, raw, 'i');
         return;
+    }
+    /* An int slot goes in unrecorded unless the list already describes
+     * its slots. The mirror flag (set only where a row is created)
+     * makes the common rowless case probe-free; a set flag still pays
+     * the lookup, which answers exactly as before. */
+    if (l->flags & MOJO_LIST_HAS_KINDS) {
+        _KindRow *r = _kinds_row((uint64_t)(uintptr_t)l);
+        if (r && r->kinds) {
+            _list_word_push(l, kind, raw, 'i');
+            return;
+        }
     }
     _list_raw_push(l, raw);
 }
