@@ -122,6 +122,31 @@ class TestMeasureProofPeaksSchema(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             M.measured_peak_mb("wide_expr", timeout_output, 124, 1200.0)
 
+    def test_a_run_with_no_peak_line_records_nothing(self):
+        """The other half of "records NOTHING": a run the wrapper never
+        accounted for.
+
+        The doc's acceptance names two refusals -- "A run ended on the wall
+        limit, or one with no peak line, records NOTHING." The wall-limit half
+        is `test_wrapper_timeout_is_refused_not_recorded`; this pins the other
+        half, the `peak_gb is None` branch of `measured_peak_mb`. It is the
+        path the driver's OWN `MEASURE_WALL_S` timeout takes (a memslot queue
+        wait that outlives it, say): the driver SIGKILLs the whole tree, so
+        memcap -- which printed its banner before starting the child -- dies
+        before it can print an outcome or a peak line. `memcap_verdict` then
+        reads no peak, and the harness must refuse rather than record a figure
+        it did not measure; dropping this refusal would silently replace an
+        unmeasured stem with a number (or crash on `None * 1024`), the exact
+        failure the refusal exists to prevent. Bug:
+        FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part2-part1-part1.
+        """
+        banner_only = (
+            "memcap: measure-bigbody_proof -- ceiling 8.0 GB across the "
+            "process tree, time limit 149.0 min\n")
+        with self.assertRaises(RuntimeError) as cm:
+            M.measured_peak_mb("bigbody_proof", banner_only, None, 9000.0)
+        self.assertIn("no peak line", str(cm.exception))
+
     def test_ceiling_breach_records_the_peak_reached(self):
         """A memory BREACH is the measurement itself: the peak as reached."""
         breach_output = (
