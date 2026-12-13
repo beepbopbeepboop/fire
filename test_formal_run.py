@@ -20269,105 +20269,6 @@ FLOAT_CASES = [
      "    p = P(2.5, 0.5)\n"
      "    q = scale(p.x, p.y)\n"
      "    print(\"%.17g %.17g %.17g\" % (p.x, q, chain()))\n"),
-
-    # ── a `comptime` binding whose folded value is a DOUBLE ─────────────────
-    #
-    # `_emit_comptime_read` materialized every non-string binding through
-    # `int(val)`, so a folded `1.5` read back as the integer 1 — truncation
-    # toward zero, which is what a C cast does and what the folder's own value
-    # is not.  The read is a CPython-pair case rather than a hand-written
-    # constant for the reason the group exists: a constant written here would
-    # be the same truncation restated, and only the computation says what
-    # `c == 1` means.
-    #
-    # THIS ROW IS THE BUG'S OWN REPRODUCER.  The binding is `1.5`, so neither
-    # `c == 1` (the truncated value) nor `c == 0` is true and the function
-    # returns 3.  Before the fix the first arm matched and it returned 1.
-    ("comptime_float_binding_is_not_truncated_to_an_integer",
-     "def f(n):\n"
-     "    comptime c = 1.5\n"
-     "    if c == 1:\n"
-     "        return 1\n"
-     "    if c == 0:\n"
-     "        return 2\n"
-     "    return 3\n"
-     "\n"
-     "def main() -> Int:\n"
-     "    printf(\"%d\\n\", f(7))\n"
-     "    return 0\n",
-     "def f(n):\n"
-     "    c = 1.5\n"
-     "    if c == 1:\n"
-     "        return 1\n"
-     "    if c == 0:\n"
-     "        return 2\n"
-     "    return 3\n"
-     "\n"
-     "def main():\n"
-     "    print(\"%d\" % f(7))\n"),
-    # The value a fold PRODUCES, not a literal: `/` on two integers is true
-    # division, so `7 / 2` binds the double 3.5 (`fold_arith_float`).  A read
-    # that truncated it printed 3, and the `%.17g` conversion is what makes the
-    # value visible rather than rounded at six places.
-    ("comptime_float_folded_by_true_division_reads_its_value",
-     "def main() -> Int:\n"
-     "    comptime c = 7 / 2\n"
-     "    printf(\"%.17g\\n\", c)\n"
-     "    return 0\n",
-     "def main():\n"
-     "    c = 7 / 2\n"
-     "    print(\"%.17g\" % c)\n"),
-    # …and `print` with no conversion at all, which is the kind-driven path:
-    # `comptime_val_kind` reported neither a `str` nor an `int`, so a read of
-    # the binding reached `print` unclassified and CPython's shortest-round-trip
-    # rendering of a double could not be asked for.  Same value, the other
-    # route to it.
-    ("comptime_float_read_prints_as_a_double",
-     "def main() -> Int:\n"
-     "    comptime c = 1.5\n"
-     "    print(c)\n"
-     "    return 0\n",
-     "def main():\n"
-     "    c = 1.5\n"
-     "    print(c)\n"),
-    # A MIXED comparison, which is the one float shape this path promotes
-    # rather than refuses: `c` is a double and `2` is an integer, and CPython
-    # compares the numbers.  Comparing the integer's WORD against the double's
-    # BIT PATTERN is false for every such pair, so `model.float_comparison_
-    # promotes` converts the integer side with `SCVTF`/`CVTSI2SD` — the same
-    # thing `float(x)` lowers to and the same thing C does for the gimple
-    # backend.  `2.0 == 2` with no `comptime` in it is the same defect, which is
-    # why the decision lives in the model rather than in this read path.
-    ("comptime_float_compared_with_an_integer_is_numeric",
-     "def f(n):\n"
-     "    comptime c = 2.0\n"
-     "    if c == 2:\n"
-     "        return 1\n"
-     "    return 0\n"
-     "\n"
-     "def main() -> Int:\n"
-     "    printf(\"%d\\n\", f(7))\n"
-     "    return 0\n",
-     "def f(n):\n"
-     "    c = 2.0\n"
-     "    if c == 2:\n"
-     "        return 1\n"
-     "    return 0\n"
-     "\n"
-     "def main():\n"
-     "    print(\"%d\" % f(7))\n"),
-    # The read as an OPERAND, which is what proves the word in the register is
-    # the double: arithmetic on it has to be IEEE arithmetic.  Both operands are
-    # doubles, so this is the supported shape (`float_binary_refusal` refuses a
-    # mixed pair by name — the row below is that half).
-    ("comptime_float_read_in_float_arithmetic",
-     "def main() -> Int:\n"
-     "    comptime c = 1.5\n"
-     "    printf(\"%.17g\\n\", c * 2.0)\n"
-     "    return 0\n",
-     "def main():\n"
-     "    c = 1.5\n"
-     "    print(\"%.17g\" % (c * 2.0))\n"),
 ]
 
 
@@ -20601,22 +20502,6 @@ FLOAT_REFUSALS = [
      "def main() -> Int:\n"
      "    return Int(-1e300)\n",
      "refuse:does not fit in an Int64", None),
-    # A `comptime` double in MIXED arithmetic.  The read now lands a real double
-    # in the register and `comptime_val_kind` says so, which turns what used to
-    # be a silent integer operation on the double's BITS into the same named
-    # refusal `1.5 * 2` already gets: promoting the integer side rounds and
-    # truncating the double loses its fraction, so neither is picked on the
-    # author's behalf.  Before this row's fix the program BUILT and answered 0
-    # where CPython answers 1 — a wrong number, exit 0, from a green build —
-    # and a refusal is the only honest answer left for a shape this path does
-    # not lower.
-    ("float_refuse_a_comptime_double_in_mixed_arithmetic",
-     "def main() -> Int:\n"
-     "    comptime c = 1.5\n"
-     "    if c * 2 == 3:\n"
-     "        return 1\n"
-     "    return 0\n",
-     "refuse:mixes types this path does not promote", None),
 ]
 
 

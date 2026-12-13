@@ -39,7 +39,15 @@ import os
 import re
 
 import fire_compiler as N
-from fire_compiler import _COMPTIME_TYPE_FUNCS, _BUILTIN_NAMES
+# `_as_str`/`_as_list` are the compiled-backend static-view helpers (identity
+# in CPython, `-> str`/`-> list` annotations that stop the self-hosted
+# compiler erasing the value to a tagged int64 word): every name read back
+# out of a dataclass field, a tuple slot or a list element in this pass must
+# go through them before a set-membership test, or the test lowers to an int
+# dispatch on the box bits and answers by pointer hash, not by content
+# (measured in the compiled binary: 'print'/'len'/parameter names read as
+# undeclared, non-deterministically across runs).
+from fire_compiler import _COMPTIME_TYPE_FUNCS, _BUILTIN_NAMES, _as_list, _as_str
 
 # Fields whose IdentExpr (directly, or inside a tuple/list target) is a
 # declaration rather than a read.
@@ -94,14 +102,31 @@ _KEYWORDS = frozenset({
 # `type_of` / `__type_of` are the compile-time type builtins, whose canonical
 # set is `fire_compiler._COMPTIME_TYPE_FUNCS` (shared with ownership_check):
 # their argument's STATIC TYPE is the result, so no runtime symbol exists.
-_COMPILE_TIME_INTRINSICS = frozenset({
+_INTRINSIC_LITERALS = frozenset({
     'constrained', '__mlir_op', '__mlir_attr', '__mlir_type', 'create_future',
     'Event', 'Future',
-}) | _COMPTIME_TYPE_FUNCS
+})
+# NO `|` unions anywhere on this path, at module level or in a function: the
+# compiled compiler lowers `set_a | set_b` to `mojo_or_word` -- a bitwise OR
+# of the two pointers, double-boxed -- so a union result is a garbage word,
+# not a set (measured in the generated C for both this module's unions and
+# `unknown_reads`' `scan.bound | _known_names()`; module_gen.py's
+# `_gmh_pending_module_global_field_type` note records the same union
+# dropping `_COMPTIME_TYPE_FUNCS` through this very global). Membership is
+# therefore tested against each component set separately
+# (`_known_name_sets`), and the two union-shaped globals below are built by
+# `update` -- kept only for readers outside this module; the check itself
+# never reads them.
+_COMPILE_TIME_INTRINSICS = set(_INTRINSIC_LITERALS)
+_COMPILE_TIME_INTRINSICS.update(_COMPTIME_TYPE_FUNCS)
 
-_RUNTIME_NAMES = frozenset({
+_RUNTIME_NAME_LITERALS = frozenset({
     'self', 'Self', '__file__', '__name__', '__init__', '__class__',
-}) | _KEYWORDS | _COMPILE_TIME_INTRINSICS | _BUILTIN_NAMES  # direct import: `getattr(N, ...)` on a module is a dynamic lookup in the compiled compiler (None/True/... read as undeclared)
+})
+_RUNTIME_NAMES = set(_RUNTIME_NAME_LITERALS)
+_RUNTIME_NAMES.update(_KEYWORDS)
+_RUNTIME_NAMES.update(_COMPILE_TIME_INTRINSICS)
+_RUNTIME_NAMES.update(_BUILTIN_NAMES)  # direct import: `getattr(N, ...)` on a module is a dynamic lookup in the compiled compiler (None/True/... read as undeclared)
 
 # Python's builtin names, as `dir(builtins)` lists them (generated from CPython 3.14). A literal,
 # not `dir(...)` at run time: the self-hosted compiled compiler has no host builtins module to
@@ -190,15 +215,51 @@ def _compiler_runtime_names() -> frozenset:
     # (supplied by _KNOWN_SIGS) read as undeclared there.
     from gimple_codegen import GimpleGen, _RUNTIME_FUNCS
     from mojo.middle.rt_sigs import RT_SIGS
-    return (frozenset(GimpleGen._KNOWN_SIGS) | frozenset(RT_SIGS)
-            | frozenset(_RUNTIME_FUNCS))
+    # A tuple of sets, NOT their union: `|` on sets lowers to `mojo_or_word`
+    # in the compiled compiler (see the note at `_COMPILE_TIME_INTRINSICS`),
+    # so the caller tests membership in each set separately.
+    return (frozenset(GimpleGen._KNOWN_SIGS), frozenset(RT_SIGS),
+            frozenset(_RUNTIME_FUNCS))
 
 
-def _known_names() -> frozenset:
+def _known_name_sets() -> tuple:
+    """Every known-name set, as a tuple to test membership against in turn.
+
+    No union (see `_compiler_runtime_names`): `_PY_BUILTIN_NAMES`, the
+    runtime-name components, the compiler-runtime sets and the stdlib
+    prelude candidates stay separate frozensets, each a bare literal or a
+    table conversion the compiled compiler builds correctly."""
     import module_loader
-    return (_PY_BUILTIN_NAMES | _RUNTIME_NAMES
-            | _compiler_runtime_names()
-            | _stdlib_declared_names(module_loader.STDLIB_PATH))
+    return ((_PY_BUILTIN_NAMES, _RUNTIME_NAME_LITERALS, _KEYWORDS,
+             _INTRINSIC_LITERALS, _COMPTIME_TYPE_FUNCS, _BUILTIN_NAMES)
+            + _compiler_runtime_names()
+            + (_stdlib_declared_names(module_loader.STDLIB_PATH),))
+
+
+# Per-type field-name cache, mirroring `mojo/middle/exprtypes._walk_ast_into`:
+# `dataclasses.fields(node)` elements are `Field` objects in CPython but plain
+# name strings (a `MojoList *` from `_mojo_dispatch_fields`) in the compiled
+# compiler, and a loop variable over them is a tagged-box word there -- so
+# `f.name` in the compiled binary is `mojo_box_int(f)` garbage (measured in
+# the generated C: the field-membership tests received the box itself as an
+# int needle, and `getattr` on a garbage name crashed the binary on import
+# statements). Extracting the names ONCE per type into plain strings -- the
+# form exprtypes' walk uses on both paths -- makes every later iteration
+# yield a real `char *` field name.
+_FIELD_NAMES_CACHE: dict = {}
+
+
+def _field_names(node) -> tuple:
+    """The dataclass field names of `node`'s type, as plain strings."""
+    _nc = type(node)
+    if _nc in _FIELD_NAMES_CACHE:
+        return _FIELD_NAMES_CACHE[_nc]
+    _names = []
+    for _f in dataclasses.fields(node):
+        _names.append(_as_str(_f.name) if hasattr(_f, 'type') else _as_str(_f))
+    _fnames = tuple(_names)
+    _FIELD_NAMES_CACHE[_nc] = _fnames
+    return _fnames
 
 
 class _Scan:
@@ -236,8 +297,17 @@ class _Scan:
             if strs:
                 self._strs(v)
         elif isinstance(v, (list, tuple)):
-            for x in v:
-                self._value(x, binding, strs)
+            # Indexed subscript on the `_as_list` view, not iteration: an
+            # untyped list's elements lower to `mojo_list_get_str` under
+            # iteration (the compiler guesses string elements), which reads
+            # a tuple/node element as a `char *` and silently drops it --
+            # parameter tuples never bound their names that way in the
+            # compiled binary. A subscript of a `MojoList *` view returns
+            # the boxed element with its kind intact, so the recursive
+            # dispatch above sees the str/tuple/node it actually is.
+            _lst = _as_list(v)
+            for _i in range(len(_lst)):
+                self._value(_lst[_i], binding, strs)
         elif isinstance(v, dict):
             for k, x in v.items():
                 if strs and isinstance(k, str):
@@ -282,23 +352,30 @@ class _Scan:
         # same statement is still a binding via _BINDING_FIELDS.
         alias_value = isinstance(node, N.AssignStmt) and getattr(
             node, 'is_alias', False)
-        for f in dataclasses.fields(node):
-            child = getattr(node, f.name)
-            if f.name in _NON_BINDING_STR_FIELDS:
+        for fname in _field_names(node):
+            # `fname` is a plain string from the per-type cache, never a
+            # `Field` read: in the compiled binary the loop variable over
+            # `dataclasses.fields(...)` is a tagged-box word, and testing
+            # `f.name in <frozenset>` there lowered to an int dispatch on
+            # the box bits, so binding fields (`target`, `alias`, ...)
+            # were never recognised and every assignment/parameter target
+            # read as undeclared (see `_field_names`).
+            child = getattr(node, fname)
+            if fname in _NON_BINDING_STR_FIELDS:
                 # An attribute name is neither a read nor a declaration.
                 if isinstance(child, str):
                     continue
-            if alias_value and f.name == 'target':
+            if alias_value and fname == 'target':
                 # `alias Foo = ...` declares Foo, and `alias Foo[T] = ...`
                 # declares the bracket parameters the parser leaves in the
                 # subscript's index. Neither is a read.
                 self._bind_alias_target(child)
                 continue
-            unchecked = (f.name in _UNCHECKED_READ_FIELDS
-                         or (alias_value and f.name == 'value'))
+            unchecked = (fname in _UNCHECKED_READ_FIELDS
+                         or (alias_value and fname == 'value'))
             self._unchecked += unchecked
             try:
-                self._value(child, f.name in _BINDING_FIELDS, strs)
+                self._value(child, fname in _BINDING_FIELDS, strs)
             finally:
                 self._unchecked -= unchecked
 
@@ -336,9 +413,33 @@ def unknown_reads(stmts: list) -> list:
     scan._value(list(stmts or []), False, True)
     if scan.wildcard:
         return []
-    known = scan.bound | _known_names()
-    return sorted((n for n in scan.reads if n.name not in known),
-                  key=lambda n: (n.line, n.col))
+    # No `scan.bound | _known_names()` union: `|` on sets lowers to
+    # `mojo_or_word` in the compiled compiler, so `known` was a garbage
+    # double-boxed word and every membership test against it missed
+    # (measured in the generated C; 'print'/'len' read as undeclared in the
+    # compiled binary, non-deterministically). Test each component set
+    # separately instead.
+    known_sets = _known_name_sets()
+    # Explicit loop + `_as_str(n.name)` before the membership tests, for the
+    # same compiled-mode reason as `fname` above: `scan.reads` elements
+    # lower to int64 words under iteration, so `n.name` was a dynamic
+    # getattr on a word whose result was cast to `char *` unchecked.
+    # `_as_list` gives the reads list its `MojoList *` view so elements
+    # arrive as their node boxes, and `_as_str` unwraps the name to a plain
+    # `char *` needle.
+    unknown = []
+    for n in _as_list(scan.reads):
+        _nm = _as_str(n.name)
+        if _nm in scan.bound:
+            continue
+        _found = False
+        for _ks in known_sets:
+            if _nm in _ks:
+                _found = True
+                break
+        if not _found:
+            unknown.append(n)
+    return sorted(unknown, key=lambda n: (n.line, n.col))
 
 
 def format_diagnostic(filename: str, src: str, node) -> str:

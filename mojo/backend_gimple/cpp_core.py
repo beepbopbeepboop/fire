@@ -3205,16 +3205,6 @@ def _cpp_resolve_generator_call_api(gen, func):
     return None
 
 
-def _cpp_resolve_generator_call_api_or_empty(gen, func) -> dict:
-    """`_cpp_resolve_generator_call_api` for a caller that binds the result to
-    a name it also binds to other dicts: `{}` instead of None, and a declared
-    `dict` return, so the result is a container and never a tagged word."""
-    _found = _cpp_resolve_generator_call_api(gen, func)
-    if _found is None:
-        return {}
-    return _found
-
-
 def _cpp_generator_call_slot_pairs(gen, call, api, sub_params, defaults, *,
                                    leading=(), tail=(), pad_upto=None,
                                    label=''):
@@ -3677,17 +3667,6 @@ def _cpp_nested_generator_api(gen, name: str):
         (getattr(gen, '_cpp_gen_self_name', None), name))
 
 
-def _cpp_nested_generator_api_or_empty(gen, name: str) -> dict:
-    """`_cpp_nested_generator_api` for a caller that binds the result to a name
-    it also binds to other dicts: `{}` (never None, never an untyped `.get()`
-    word) when `name` is not a nested generator of the body being compiled."""
-    _tbl: dict = getattr(gen, '_nested_generator_api', {})
-    _key = (getattr(gen, '_cpp_gen_self_name', None), name)
-    if _key in _tbl:
-        return _tbl[_key]
-    return {}
-
-
 def _cpp_call_arg_expr(gen, a) -> Ex:
     """One call-argument expression for a compiled-generator/coroutine call, as an Ex.
     A list LITERAL has no valid C++ text at an argument position (`_cpp_expr`
@@ -3870,44 +3849,27 @@ def _cpp_next_on_generator_expr(gen, handle_expr, api) -> Ex:
                                f"MojoGenerator *{local_name} = {handle_expr}", stop_tag)
 
 
-def _cpp_api_is_tagged(api) -> bool:
-    """True when `api` (a compiled generator's api dict, or None) is the api of
-    a TAGGED-word generator. `in` + index, not `.get('tagged')`: a missed
-    `.get()` is a truthy box in the compiled compiler."""
-    if api is None:
-        return False
-    if 'tagged' not in api:
-        return False
-    return bool(api['tagged'])
-
-
-def _cpp_tagged_next_api(gen, expr) -> bool:
-    """True when `expr` = `next(<handle>)` reads from a TAGGED-word generator.
-    A tagged generator's slot is one int64_t word that boxes each yield by its
-    kind (`_cpp_tag_yield_sites`), so the value `next()` returns is a word, not
-    a plain integer, and only a consumer that renders it through
-    `mojo_repr_boxed` prints the yielded value. Only the one-argument form is
-    a generator read here (the two-argument `next(g, default)` is not lowered
-    by this emitter).
-
-    One `return` per shape and no local rebound across them: the api used to
-    be bound three times (`.get(...)` word, call result, `None`), which the
-    self-hosted compile refuses (one name cannot hold a container ctype and a
-    tagged word)."""
+def _cpp_tagged_next_api(gen, expr):
+    """The api of the TAGGED-word generator that `expr` = `next(<handle>)`
+    reads from, or None. A tagged generator's slot is one int64_t word that
+    boxes each yield by its kind (`_cpp_tag_yield_sites`), so the value
+    `next()` returns is a word, not a plain integer, and only a consumer that
+    renders it through `mojo_repr_boxed` prints the yielded value. Only the
+    one-argument form is a generator read here (the two-argument `next(g,
+    default)` is not lowered by this emitter)."""
     if not (isinstance(expr, gimple_ctypes.CallExpr)
             and isinstance(expr.func, gimple_ctypes.IdentExpr)
             and expr.func.name == 'next' and len(expr.args) == 1
             and not getattr(expr, 'kwargs', None)):
-        return False
+        return None
     arg = expr.args[0]
     if isinstance(arg, gimple_ctypes.IdentExpr):
-        _var_api: dict = getattr(gen, '_cpp_generator_var_api', {})
-        if arg.name in _var_api:
-            return _cpp_api_is_tagged(_var_api[arg.name])
-        return False
-    if isinstance(arg, gimple_ctypes.CallExpr):
-        return _cpp_api_is_tagged(_cpp_resolve_generator_call_api(gen, arg.func))
-    return False
+        api = getattr(gen, '_cpp_generator_var_api', {}).get(arg.name)
+    elif isinstance(arg, gimple_ctypes.CallExpr):
+        api = _cpp_resolve_generator_call_api(gen, arg.func)
+    else:
+        api = None
+    return api if api is not None and api.get('tagged') else None
 
 
 def _cpp_mark_tagged_word(gen, name: str):
@@ -3932,7 +3894,7 @@ def _cpp_is_tagged_word_expr(gen, expr) -> bool:
         return expr.name in getattr(gen, '_cpp_tagged_word_names', ())
     if isinstance(expr, gimple_ctypes.BinaryOp) and expr.op in ('and', 'or'):
         return _cpp_and_or_is_tagged(gen, expr)
-    return _cpp_tagged_next_api(gen, expr)
+    return _cpp_tagged_next_api(gen, expr) is not None
 
 
 def _cpp_is_str_expr(gen, node) -> bool:
@@ -13903,15 +13865,8 @@ def _cpp_for_generator_delegate(gen, target, call: 'CallExpr', body: list,
                         _walk_ast_invalidate(call.func)
                         break
             sub_name = f"{_self_struct}.{_mname}"
-            # `api` is ALWAYS a dict here ({} = not found): it is bound on every
-            # branch below to a dict literal or a typed dict read, never to an
-            # untyped `.get()` word, because one name cannot hold a container
-            # ctype and a tagged word in the self-hosted compile.
-            _mkey = (_self_struct, _mname)
-            api = {}
-            if _mkey in gen._generator_method_api:
-                api = gen._generator_method_api[_mkey]
-            if (len(api) == 0 or _mkey
+            api = gen._generator_method_api.get((_self_struct, _mname))
+            if (api is None or (_self_struct, _mname)
                     not in gen._supported_generator_methods):
                 raise gimple_exprtypes._UnsupportedGeneratorShape(
                     f"`for ... in {call.func.obj.name}.{call.func.member}(...)` does not "
@@ -13940,8 +13895,10 @@ def _cpp_for_generator_delegate(gen, target, call: 'CallExpr', body: list,
             # `{base}_start/_resume/_value/_destroy` ABI is identical for a
             # foreign unit (extern "C" preamble registered below via
             # `_cpp_xmod_generator_refs`).
-            api = _cpp_resolve_generator_call_api_or_empty(gen, call.func)
-            if len(api) > 0:
+            _module_qualified_api = _cpp_resolve_generator_call_api(
+                gen, call.func)
+            if _module_qualified_api is not None:
+                api = _module_qualified_api
                 sub_name = f"{call.func.obj.name}.{call.func.member}" if isinstance(call.func.obj, gimple_ctypes.IdentExpr) else '<member>'
                 receiver_exprs = []
             else:
@@ -13998,19 +13955,14 @@ def _cpp_for_generator_delegate(gen, target, call: 'CallExpr', body: list,
             receiver_exprs = []
         else:
             receiver_exprs = []
-            api = {}
-            if sub_name in gen._generator_api:
-                api = gen._generator_api[sub_name]
-            if len(api) == 0 or sub_name not in gen._supported_generators:
+            api = gen._generator_api.get(sub_name)
+            if api is None or sub_name not in gen._supported_generators:
                 # ...or one IMPORTED by name (`from .iterutil import
                 # iter_many`), whose compiled api the whole-program
                 # registration bound to this module's name; the same four
                 # extern "C" symbols drive it (registered just below).
-                api = {}
-                _imp_bindings: dict = getattr(gen, '_imported_generator_bindings', {})
-                if sub_name in _imp_bindings:
-                    api = _imp_bindings[sub_name]
-            if len(api) == 0:
+                api = getattr(gen, '_imported_generator_bindings', {}).get(sub_name)
+            if api is None:
                 # A nested generator defined inside this same compiled
                 # generator/coroutine (claimed and compiled with its
                 # enclosing captures by cpp_async._compile_nested_generator_closures),
@@ -14018,8 +13970,8 @@ def _cpp_for_generator_delegate(gen, target, call: 'CallExpr', body: list,
                 # name, nested name) — not in _generator_api. Its _start call
                 # takes the user positional arguments first, then each
                 # captured enclosing name as an ordinary identifier in scope.
-                api = _cpp_nested_generator_api_or_empty(gen, sub_name)
-                if len(api) > 0:
+                api = _cpp_nested_generator_api(gen, sub_name)
+                if api is not None:
                     _caps = api.get('captures') or []
                     _user_n = len(api.get('params') or []) - len(_caps)
                     if getattr(call, 'kwargs', None) or len(call.args) != _user_n:
@@ -17398,19 +17350,16 @@ def _cpp_yield_from(gen, yf: 'YieldFromExpr', indent: str) -> list[Instr]:
     # form is claimed here; a keyword form keeps falling through to the
     # ordinary collection path, which refuses it with the unresolved-callee
     # message it has always produced.
-    # (`{}` is "none" for every api local in this function: each is bound only
-    # to dicts, never to None or an untyped `.get()` word -- one name cannot
-    # hold a container ctype and a tagged word in the self-hosted compile.)
-    _yf_nested_probe: dict = {}
+    _yf_nested_probe = None
     if (isinstance(call, gimple_ctypes.CallExpr)
             and isinstance(call.func, gimple_ctypes.IdentExpr)
             and not _yf_call_had_kwargs):
-        _yf_nested_probe = _cpp_nested_generator_api_or_empty(gen, call.func.name)
-        if len(_yf_nested_probe) > 0:
+        _yf_nested_probe = _cpp_nested_generator_api(gen, call.func.name)
+        if _yf_nested_probe is not None:
             _np_caps = _yf_nested_probe.get('captures') or []
             if len(call.args) != (len(_yf_nested_probe.get('params') or [])
                                   - len(_np_caps)):
-                _yf_nested_probe = {}
+                _yf_nested_probe = None
     # `yield from <module>.<gen>(...)` — a generator of a FOREIGN module in
     # the same whole-program build, resolved through the registry the
     # sibling for-loop delegation already uses
@@ -17418,31 +17367,28 @@ def _cpp_yield_from(gen, yf: 'YieldFromExpr', indent: str) -> list[Instr]:
     # the plain-collection path below, which read the call's handle as a
     # `MojoList *` of strings. Real: c_common/scriptutil.py's
     # `_iter_filenames` doing `yield from fsutil.process_filenames(...)`.
-    _yf_module_api: dict = {}
+    _yf_module_api = None
     if (isinstance(call, gimple_ctypes.CallExpr)
             and isinstance(call.func, gimple_ctypes.MemberExpr)):
-        _yf_module_api = _cpp_resolve_generator_call_api_or_empty(gen, call.func)
-    is_gen_call = is_self_recursive or is_cls_gen_call or is_self_gen_call or is_classname_gen_call or len(_yf_module_api) > 0 or (
+        _yf_module_api = _cpp_resolve_generator_call_api(gen, call.func)
+    is_gen_call = is_self_recursive or is_cls_gen_call or is_self_gen_call or is_classname_gen_call or _yf_module_api is not None or (
         isinstance(call, gimple_ctypes.CallExpr) and isinstance(call.func, gimple_ctypes.IdentExpr)
-        and (call.func.name in gen._generator_api or len(_yf_nested_probe) > 0))
+        and (call.func.name in gen._generator_api or _yf_nested_probe is not None))
     if not is_gen_call:
         return _cpy_unsupported_shape(gen, indent, call)
     receiver_exprs = []
     # Set by the bare-name branch below when the callee is a claimed NESTED
     # generator (see _nested_generator_api); its captures are appended to the
     # argument list after the user positional arguments.
-    _nested_api: dict = {}
+    _nested_api = None
     if is_cls_gen_call or is_self_gen_call or is_classname_gen_call:
         if is_classname_gen_call:
             _call_struct = call.func.obj.name
         else:
             _call_struct = cls_struct
         sub_name = f"{_call_struct}.{call.func.member}"
-        _ymkey = (_call_struct, call.func.member)
-        api = {}
-        if _ymkey in gen._generator_method_api:
-            api = gen._generator_method_api[_ymkey]
-        if (len(api) == 0 or _ymkey
+        api = gen._generator_method_api.get((_call_struct, call.func.member))
+        if (api is None or (_call_struct, call.func.member)
                 not in gen._supported_generator_methods):
             raise gimple_exprtypes._UnsupportedGeneratorShape(
                 f"`yield from {call.func.obj.name}.{call.func.member}(...)` does not "
@@ -17486,7 +17432,7 @@ def _cpp_yield_from(gen, yf: 'YieldFromExpr', indent: str) -> list[Instr]:
             else:
                 receiver_exprs = [_rcv]
     else:
-        if len(_yf_module_api) > 0:
+        if _yf_module_api is not None:
             sub_name = f"{call.func.obj.name}.{call.func.member}"
         else:
             sub_name = call.func.name
@@ -17504,7 +17450,7 @@ def _cpp_yield_from(gen, yf: 'YieldFromExpr', indent: str) -> list[Instr]:
             # need forward declarations ahead of `{impl}`'s own definition
             # — see that flag's own declaration comment for why.
             gen._cpp_gen_self_recursed = True
-        elif len(_yf_module_api) > 0:
+        elif _yf_module_api is not None:
             api = _yf_module_api
             sub_name = f"{call.func.obj.name}.{call.func.member}"
             # Declare this foreign unit's four wrappers in the .cpp preamble
@@ -17515,10 +17461,8 @@ def _cpp_yield_from(gen, yf: 'YieldFromExpr', indent: str) -> list[Instr]:
                     'value_ctype': api.get('value_ctype', 'int64_t'),
                     'params': list(api.get('params') or [])})
         else:
-            api = {}
-            if sub_name in gen._generator_api:
-                api = gen._generator_api[sub_name]
-            if len(api) == 0 or sub_name not in gen._supported_generators:
+            api = gen._generator_api.get(sub_name)
+            if api is None or sub_name not in gen._supported_generators:
                 # A nested generator defined inside this same compiled
                 # generator/coroutine and claimed by
                 # cpp_async._compile_nested_generator_closures: it lives in
@@ -17531,11 +17475,11 @@ def _cpp_yield_from(gen, yf: 'YieldFromExpr', indent: str) -> list[Instr]:
                 # plain positional form is claimed; a keyword argument or a
                 # mismatched arity stays refused by the generic fallback
                 # below, with the same unresolved-callee message as before.
-                _ng_api = _cpp_nested_generator_api_or_empty(gen, sub_name)
-                _ng_caps = (_ng_api.get('captures') or []) if len(_ng_api) > 0 else []
+                _ng_api = _cpp_nested_generator_api(gen, sub_name)
+                _ng_caps = (_ng_api.get('captures') or []) if _ng_api else []
                 _ng_user_n = (len(_ng_api.get('params') or []) - len(_ng_caps)
-                              if len(_ng_api) > 0 else -1)
-                if (len(_ng_api) > 0 and not _yf_call_had_kwargs
+                              if _ng_api else -1)
+                if (_ng_api is not None and not _yf_call_had_kwargs
                         and len(call.args) == _ng_user_n):
                     api = _ng_api
                     _nested_api = _ng_api
@@ -17567,7 +17511,7 @@ def _cpp_yield_from(gen, yf: 'YieldFromExpr', indent: str) -> list[Instr]:
         _leading.append((_rex, None))
     _tail = []
     _pad_upto = len(sub_params)
-    if len(_nested_api) > 0:
+    if _nested_api is not None:
         # A claimed nested generator's _start signature is
         # (user args..., captured enclosing names...) — the same assembly
         # emit_calls._nested_generator_start_arg_pairs performs for the
