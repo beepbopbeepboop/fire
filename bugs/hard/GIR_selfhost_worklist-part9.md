@@ -237,3 +237,102 @@ Reading only. The fourth round's open question is answered as far as source read
   readings decide between step 1 (`_static_arg_container`), step 3 (`len(_types) == 1`), and step 4
   (the `for _fn in _pct` loop).
 - Still no compiler change. The Done-when test remains the only proof, and it needs the built binary.
+
+### Sixth status (2026-12-13, lane a20n43-gir-selfhost-worklist-part9): chain measured identical on the binary by part 2; both downstream crash loci fixed on master but never rebuilt; consolidation + exact integrator sequence
+
+Verdict: planning round (outcome 3). No compiler change this round. The five
+readings above predate two measurements/fixes that change what the next round
+does, and this Status consolidates them so the next round executes without
+re-investigating. Branch `work/a20n43-gir-selfhost-worklist-part9`, base
+`833796e00`; every commit named below is an ancestor of that base (checked
+with `git merge-base --is-ancestor`).
+
+#### What has already landed since the fifth reading (do not redo)
+
+- Part 1, step 5: `42900519d` — `funcs_shared._param_ctype` consults
+  `_callsite_container_ctype` (unanimous `_param_container_types`) at the
+  bare-default point, so the signature no longer depends on step 4 having run.
+  Current form in `mojo/middle/funcs_shared.py` `_callsite_container_ctype`
+  (~388): membership on both levels, never `.get()` + `is None`.
+- Part 3 membership rounds: `e18aa98d7`, landed as `46ed96f91` — the chain
+  readers (steps 1, 2, 4, 5) and the five `_free_params` loops read by
+  membership. Verified present on this tree: `_static_arg_container`
+  (module_gen.py ~23896, IdentExpr arm membership at ~23956/~23985),
+  `_gmh_is_noncontainer_arg` (~13681, hit-arm return at ~13740-13742),
+  `_gmh_resolve_param_containers` (~13746, membership at ~13766).
+- Part 2 binary measurement: `9cca6c7ca` — `chain digits:acc` on a compiled
+  binary built from this tree shows **all four steps identical** to the
+  reference (`['MojoList *']` / `['n']` / `'MojoList *'` / `'MojoList *'`);
+  `flatten:acc`, `flatten:items`, `sum_to:acc` identical too. So no chain
+  step differs for `digits:acc`; landed part 1 + part 3 already carry the
+  typing. That commit also fixed two measured self-host build blockers
+  (`_SELFHOST_SIGS['jit_compile_and_execute']` 7th param; `fire.py`
+  async-runtime link hoist) so the binary links at all (peak 15.3 GB).
+- Downstream crash 1 (universal "use of unknown declaration"): fixed by the
+  `unknown_decl_check.py` v2 port in `776a762fc` (build8 ladder-green on the
+  part-2 branch: trivial programs rc=0, missing name still rejected) and
+  re-landed/ported in `a935a3282`.
+- Downstream crash 2 (`mojo_is_tuple` SIGSEGV, addr 0x2a, on `n % 10` /
+  `n // 10` via the fw census walk): candidate fixes are `776a762fc`'s
+  `_fwg_children` scalar filter (`mojo/backend_gimple/emit_exprs.py` ~7215;
+  **unverified** — no rebuild has run with it) and `a935a3282`'s guarded
+  emission (`mojo_isinstance_p(_, 8)` in `emit_calls.py` ~9364 and the
+  `emit_exprs.py` `type().__name__` arms; verified in generated C and on a
+  compiled reference program, **not rebuilt into a self-host binary**).
+
+#### Fresh measurements this round (reference path, this tree)
+
+- `PARAM-CHAIN digits.acc container_obs=['MojoList *'] noncontainer_obs=['n'] container_types='MojoList *' inferred='MojoList *'`
+- `PARAM-CHAIN first_negative.items container_obs=['MojoList *'] noncontainer_obs=[] container_types='MojoList *' inferred='MojoList *'`
+- Signatures: `MojoList * digits_2f7ad9 (int64_t n, MojoList * acc)`
+  (prototype + definition) and
+  `int64_t first_negative_815e8f (MojoList * items)` (prototype + definition).
+- Tests under `tools/memslot.py --gb 8`: `test_gir_selfhost_worklist_part9_part1`
+  + `_part2` + `_part3` + `_part3_regression` + `_chain` = 29/29 OK.
+- Done-when tests (`test_gir_selfhost_worklist_part9.py`,
+  `_funcs32`, `_first_negative`) with `SELFHOST_OUT` unset: 3/3 fail naming
+  the variable — their designed behaviour without a binary.
+- `python3 tools/dangling_doc_refs.py --ratchet`: exit 0, no file gained a
+  citation (7 stale xhard baseline entries noted by the ledger are
+  pre-existing, not failures).
+
+#### Audit this round: the round-3 `.get(k, ())` sites that remain
+
+Three sites still use `.get(key, ())` + `in`: module_gen.py ~24979
+(`_param_elem_mixed`), ~25360 and ~25421 (`_int_maybe`). None is a chain
+step 1-4 reader (they are element-mixed / forwardable helpers); the fifth
+reading's reasoning stands for them (the `()` default is a registered empty
+list and answers `in` False), the chain was measured identical on the
+binary with them present, and `_fwl_collect` (~7641) now recurses only
+through the scalar-filtered `_fwg_children`. Leave them alone unless the
+rebuild probe below names one.
+
+#### Exact next step (integrator; the only remaining proof)
+
+Not attempted in this lane: the rebuild needs a `--gb 30` reservation
+(peak ~15 GB) under a wrapper this lane was capped below, and measured
+35-90 min under current machine load — the integrator's run, as in every
+prior round.
+
+1. Rebuild: `python3 tools/memslot.py --gb 30 --minutes 120 --label <label> -- python3 tools/selfhost_probe.py build <abs-dir>` (absolute path required).
+2. Ladder (each twice, deterministic rc=0): `print(1)`, `x=1; print(x)`,
+   `n % 10`, `n // 10`, `acc.append(n % 10)`, both corpus programs. A truly
+   missing name must still be rejected rc=1.
+3. `python3 tools/selfhost_probe.py chain <dir> digits:acc` and
+   `chain <dir> first_negative:items --file tools/pydiff_corpus/params/21_early_returns.py`
+   — all four steps identical on both sides.
+4. `probe` on both corpus programs reports `identical`; then
+   `SELFHOST_OUT=<dir> python3 -m unittest test_gir_selfhost_worklist_part9 test_gir_selfhost_worklist_part9_funcs32 test_gir_selfhost_worklist_part9_first_negative`
+   passes, plus the 29 reference-path tests above and
+   `python3 tools/suite.py stdlib` exit 0 (`MEMLIMIT_GB=8` acceptable if
+   RESOURCE-capped, said so).
+5. On `identical` for BOTH programs: delete this doc, part 2's doc
+   (`bugs/xhard/…-part2.md`) and part 3's doc (`bugs/hard/…-part3.md`) in
+   that same commit and run `python3 tools/dangling_doc_refs.py --ratchet`
+   clean. This parent doc stays until part 3's binary probe passes too.
+6. If `probe` still reports DIFFERENT while `chain` is identical, the
+   defect is downstream of the chain (diff the `.ci` with `probe -v`):
+   bisect the corpus program by construct on the binary
+   (`flatten`/`isinstance`, list equality in `main`, recursion,
+   `shared = []` forwarding) and fix at the named locus — do not reopen
+   steps 1-4 or default site B's veto.
