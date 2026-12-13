@@ -2321,8 +2321,16 @@ def _compile_nested_generator_closures(gen, outer_fn: gimple_ctypes.FunctionDef,
         # rebindings are fine too provided every one of them precedes the
         # `def` in the enclosing body, so the name is final by then
         # (iterutil's `items = iter(items)` before `def chain()`).
-        _inner_ix = next(_ix for _ix, _st in enumerate(outer_fn.body)
-                         if _st is inner)
+        # An explicit loop, not `next(<genexp>)`: compiling this module with the
+        # self-hosted compiler raised `'_inner_ix'` here (mojoc87), the same
+        # failure as `coro.py`'s `pos = next(...)`.
+        _inner_ix: int = -1
+        for _ix in range(len(outer_fn.body)):
+            if outer_fn.body[_ix] is inner:
+                _inner_ix = _ix
+                break
+        if _inner_ix < 0:
+            raise StopIteration
         _before = outer_fn.body[:_inner_ix]
         _after = outer_fn.body[_inner_ix + 1:]
         if any(_binding_site_count(outer_fn.body, _cn)
