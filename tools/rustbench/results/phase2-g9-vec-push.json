@@ -1,0 +1,118 @@
+{
+ "env": {
+  "date": "2026-12-12T23:18:00-0800",
+  "git_commit": "ed3bea09d",
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25) (Homebrew)",
+  "gcc": "gcc-mp-15 (MacPorts gcc15 15.3.0_0+stdlib_flag) 15.3.0",
+  "python": "3.15.2",
+  "machine": "arm64",
+  "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+  "loadavg_at_start": [
+   38.64208984375,
+   34.1416015625,
+   36.77880859375
+  ],
+  "rust_profiles": {
+   "debug": [
+    "-C",
+    "opt-level=0",
+    "-C",
+    "debug-assertions=on",
+    "-C",
+    "overflow-checks=on"
+   ],
+   "R2": [
+    "-C",
+    "opt-level=2",
+    "-C",
+    "codegen-units=1"
+   ],
+   "R3": [
+    "-C",
+    "opt-level=3",
+    "-C",
+    "codegen-units=1",
+    "-C",
+    "overflow-checks=off"
+   ],
+   "best": [
+    "-C",
+    "opt-level=3",
+    "-C",
+    "codegen-units=1",
+    "-C",
+    "lto=fat",
+    "-C",
+    "panic=abort",
+    "-C",
+    "target-cpu=native",
+    "-C",
+    "overflow-checks=off"
+   ]
+  },
+  "fire_profiles": {
+   "debug": "-O0",
+   "G2": "-O2",
+   "G3": "-O3",
+   "Gs": "-Os",
+   "G3n": "-O3 -march=native -fno-math-errno",
+   "G3l": "-O3 -march=native -fno-math-errno -flto"
+  },
+  "ghz_calibration_est": 2.670184,
+  "ghz_assumption": "LCG dependent mul-add chain, assumed 4 cycles/iter; cycles_est only"
+ },
+ "headline": "R3:G3",
+ "rows": [
+  {
+   "id": "data/vec_push",
+   "size": 1024,
+   "equiv": "EXACT",
+   "op": "Vec.push amortised from empty + sum",
+   "checksums": {
+    "rust-R3": 523776,
+    "fire-G3": 523776
+   },
+   "build_s": {
+    "rust-R3": 0.95,
+    "fire-G3": 1.05
+   },
+   "errors": {},
+   "correct_headline": true,
+   "fire_timing": {
+    "method": "runner-process",
+    "reps": 65536,
+    "baseline_s": 0.029912166064605117
+   },
+   "stats": {
+    "rust-R3": {
+     "ns_per_op_median": 1.05131669921875,
+     "spread_pct_p90_p10": 1.0795149646327964,
+     "procs": [
+      1.039967578125,
+      1.09221044921875,
+      1.05131669921875
+     ],
+     "cycles_est_per_op": 2.8072090291867187
+    },
+    "fire-G3": {
+     "ns_per_op_median": 3.0878049735172386,
+     "spread_pct_p90_p10": 7.170973276021715,
+     "procs": [
+      3.2369922992048217,
+      3.0878049735172386,
+      2.866379304050648
+     ]
+    }
+   },
+   "rust_allocs_per_rep": {
+    "R3": [
+     9.000005086263021,
+     16352.000759548611
+    ]
+   },
+   "ratio_fire_over_rust": 2.937083540870068,
+   "verdict": "LOSE-BIG",
+   "cycles_est_delta_per_op": 5.437798406219436
+  }
+ ]
+}

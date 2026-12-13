@@ -1431,13 +1431,38 @@ def _instance_module_object(gen, module: str, gcc: str, flags: tuple,
     except Exception:
         return None
     if key in _INSTANCE_MODULE_OBJECTS:
-        return _INSTANCE_MODULE_OBJECTS[key] or None
+        _memo = _INSTANCE_MODULE_OBJECTS[key]
+        if not _memo:
+            return None
+        # The memoised module object's OWN dependencies ride along on
+        # every call: a different unit gen may link this object next, and
+        # its `_link_objects` is where the caller records link needs.
+        for _d in _memo[1]:
+            if _d and _d != _memo[0] and _d not in gen._link_objects:
+                gen._link_objects.append(_d)
+        return _memo[0]
+
+    _deps_box: dict = {}
 
     def build():
         import build_stdlib_dylib as _bsd
         _c = _bsd.compile_module_to_c(src_text, src_path,
                                       module.replace('.', '_'),
                                       arch=getattr(gen, '_target_arch', None))
+        # The objects THIS module's elaborated generic calls produced
+        # (`compile_module_to_c` records its gen's `_link_objects` in
+        # `_LAST_INSTANCE_OBJECTS`): the module object only DECLARES those
+        # callees (`std.sys._build`'s `is_defined["DEBUG"]()` instance and
+        # kin), so without recording them here the object links against
+        # symbols nothing on the caller's link line defines — measured:
+        # `_is_defined_4_name_17__...DEBUG...` undefined from
+        # `_std_sys__build_is_debug_build` in the prelude-`sort` program,
+        # one level below the instance whose TU recorded the module
+        # object. Recorded as a `.links` sidecar under the same key,
+        # exactly as `instantiate` records a unit's own dependencies, so
+        # a cache hit can hand them back without recompiling.
+        _deps_box['links'] = json.dumps(
+            list(_bsd._LAST_INSTANCE_OBJECTS or [])).encode()
         _wd = tempfile.mkdtemp(prefix='mojo_modobj_')
         _cf = os.path.join(_wd, 'm.c')
         _of = os.path.join(_wd, 'm.o')
@@ -1453,7 +1478,25 @@ def _instance_module_object(gen, module: str, gcc: str, flags: tuple,
     except Exception:
         _INSTANCE_MODULE_OBJECTS[key] = ''
         return None
-    _INSTANCE_MODULE_OBJECTS[key] = _path
+    if _hit and cas.lookup(key, '.links') is None:
+        # Built before the sidecar existed (or a crash between the two
+        # publishes): rebuild once to learn the dependency list, leaving
+        # the object itself published by the same build.
+        _path = cas.publish(key, '.o', build())
+    if 'links' in _deps_box:
+        cas.publish(key, '.links', _deps_box['links'])
+    _deps: tuple = ()
+    _lpath = cas.lookup(key, '.links')
+    if _lpath is not None:
+        try:
+            with open(_lpath, 'rb') as _f:
+                _deps = tuple(str(x) for x in json.loads(_f.read().decode()))
+        except Exception:
+            _deps = ()
+    for _d in _deps:
+        if _d and _d != _path and _d not in gen._link_objects:
+            gen._link_objects.append(_d)
+    _INSTANCE_MODULE_OBJECTS[key] = (_path, _deps)
     return _path
 
 
@@ -1528,7 +1571,7 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
     materialize them instead of erasing each mention to its builtin C type (an
     erased `Span[Int, MutOrigin]` parameter kept the unqualified
     `Span_unsafe_ptr` call and nothing defined it; part 5 of
-    CODEGEN_prelude_sort_is_not_resolved). Registered on the unit's generator
+    the prelude-`sort` instance-chain work). Registered on the unit's generator
     before it compiles, and folded into the CAS key with their source digests —
     the same reasoning as `_sibling_fingerprints`, because a changed struct
     source changes the unit's meaning without changing its text.
@@ -1771,7 +1814,7 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
         # than this one. Those overloads often carry `comptime assert(False)`
         # / `constrained[False]` poison-pill guards that are correct when the
         # overload is selected but false-positive hard errors when compiled
-        # out of context here (bugs/hard/DIAGNOSTICS_missing_validation_modular.md).
+        # out of context here (diagnostics missing-validation work).
         # Mark the gen so the backend can suppress such inapplicable-overload
         # diagnostics without hiding real diagnostics in normal compilation.
         gen._is_elaborated_instantiation = True
@@ -1826,7 +1869,7 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
         # identity of the generator that produced the list and its contents, so
         # a dependency that never reaches a caller can be followed from the unit
         # that was supposed to record it (part 5 of
-        # CODEGEN_prelude_sort_is_not_resolved). Inert without the variable.
+        # the prelude-`sort` link chain). Inert without the variable.
         if os.environ.get('MOJO_LINKS_DEBUG'):
             sys.stderr.write('BUILD %s gen=%s nobj=%d links=%r\n' % (
                 mangled[:36], hex(id(gen)), len(gen._link_objects),

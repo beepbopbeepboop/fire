@@ -11,6 +11,7 @@ no translation unit here defines. The table now leaves those entries out; the in
 """
 import os, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
+from exec_budget import SWEEP_TIMEOUT_S, run_captured  # noqa: E402
 
 PROGRAM = """\
 from std.iter import peekable
@@ -30,12 +31,12 @@ def main():
         with open(src, "w") as f:
             f.write(PROGRAM)
         b = subprocess.run([sys.executable, os.path.join(HERE, "fire.py"), "build", src, "-o", exe],
-                           capture_output=True, text=True, cwd=HERE, timeout=1200)
+                           capture_output=True, text=True, cwd=HERE, timeout=SWEEP_TIMEOUT_S)
         if b.returncode != 0 or not os.path.exists(exe):
             print("FAIL peekable_iterator_link: fire.py build did not produce a binary (exit %d)" % b.returncode)
             print((b.stdout + b.stderr).strip().splitlines()[-1][:300] if (b.stdout + b.stderr).strip() else "")
             return 1
-        r = subprocess.run([exe], capture_output=True, text=True, timeout=60)
+        r = run_captured([exe],  text=True)
         if r.returncode != 0 or r.stdout != EXPECTED:
             print("FAIL peekable_iterator_link: exit %d, stdout %r, stderr %r"
                   % (r.returncode, r.stdout, r.stderr.strip()[:200]))

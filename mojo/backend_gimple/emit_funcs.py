@@ -3050,10 +3050,10 @@ def _home_def_return_type(gen, qualifier: str, bare_name: str):
     if name is not None:
         bare_name = name
     key = _pair_key(qualifier, bare_name)
-    got = store.get(key)
-    if got is None:
+    _hrt: dict = _as_dict(store)
+    if key not in _hrt:
         return _early_return_decision(gen, qualifier, bare_name)
-    return got
+    return _hrt[key]
 
 
 def _effective_def_name(gen, module: str, declared_name, symbol) -> str:
@@ -3112,8 +3112,12 @@ def _home_def_return_type_by_module(gen, module: str, bare_name: str):
     if _store is None or not _mod or not _name or _mod == 'unknown':
         return None
     from mojo.middle.module_shared import module_qualifier
-    return _store.get(_pair_key(module_qualifier(_mod),
-                                _effective_def_name(gen, _mod, _name, _name)))
+    _hrt: dict = _as_dict(_store)
+    _hkey: str = _pair_key(module_qualifier(_mod),
+                           _effective_def_name(gen, _mod, _name, _name))
+    if _hkey not in _hrt:
+        return None
+    return _hrt[_hkey]
 
 
 def _definer_name(gen, qualifier: str, sym: str):
@@ -3340,12 +3344,14 @@ def _imported_def_pts(gen, bare_name: str) -> list | None:
     which has no call sites and freezes int64_t. Preferring the definer's
     truth keeps both halves of one mangled symbol on one suffix regardless
     of which module's inference saw what."""
-    _def_store = getattr(gen, '_home_def_param_types', None)
-    store = getattr(gen, '_imported_home_param_types', None)
+    _def_store: dict = _as_dict(
+        getattr(gen, '_home_def_param_types', None) or {})
+    store: dict = _as_dict(
+        getattr(gen, '_imported_home_param_types', None) or {})
     if not store and not _def_store:
         return None
 
-    def _sanitize(q):
+    def _sanitize(_qref: str) -> str:
         # `module_qualifier`, not a fourth spelling of the rule: this half
         # receives an ALREADY-sanitized FromImportStmt home (`_common`), so
         # its own lstrip is a no-op here — but keeping it means the read
@@ -3354,12 +3360,12 @@ def _imported_def_pts(gen, bare_name: str) -> list | None:
         # write side from ever matching this one (see
         # _record_home_def_pts).
         from mojo.middle.module_shared import module_qualifier
-        return module_qualifier(q)
+        return module_qualifier(_qref)
 
     # Tier order deliberately mirrors _func_qualifier (scope stack, then
     # _own_imported_func_home, then shared _imported_func_home) so both
     # halves of one mangled symbol resolve the same binding.
-    candidate_quals = []
+    candidate_quals: list[str] = []
     # Typed views (`_as_list` / `_as_dict`), not the bare `getattr` word: the
     # self-hosted path indexes an untyped word through `mojo_word_subscript`,
     # which refuses a container it has not registered (TypeError: object is
@@ -3375,15 +3381,17 @@ def _imported_def_pts(gen, bare_name: str) -> list | None:
                 candidate_quals.append(frame[bare_name])
                 break
     if not candidate_quals:
-        own_home = getattr(gen, '_own_imported_func_home', None)
+        own_home: dict = _as_dict(
+            getattr(gen, '_own_imported_func_home', None) or {})
         if own_home and bare_name in own_home:
-            q = own_home[bare_name]
-            if q != gimple_codegen._AMBIGUOUS_FUNC_HOME:
-                candidate_quals.append(q)
+            _own_q: str = _as_str(own_home[bare_name])
+            if _own_q != gimple_codegen._AMBIGUOUS_FUNC_HOME:
+                candidate_quals.append(_own_q)
     if not candidate_quals:
-        shared_home = getattr(gen, '_imported_func_home', None)
+        shared_home: dict = _as_dict(
+            getattr(gen, '_imported_func_home', None) or {})
         if shared_home and bare_name in shared_home:
-            candidate_quals.append(shared_home[bare_name])
+            candidate_quals.append(_as_str(shared_home[bare_name]))
     if not candidate_quals:
         # Last-resort candidate: the symbol's OWN import entry, the exact
         # mirror of _func_qualifier's tier 4 (same guards: a 'signature' is
@@ -3409,8 +3417,8 @@ def _imported_def_pts(gen, bare_name: str) -> list | None:
             _entry_mod = _idp_str(_imp_entry, 'module')
             if _entry_mod and _entry_mod != 'unknown':
                 candidate_quals.append(_entry_mod)
-    for q in candidate_quals:
-        _sq = _sanitize(q)
+    for _cq in candidate_quals:
+        _sq: str = _sanitize(_cq)
         _be = _idp_entry(gen, bare_name)
         _bon = _idp_str(_be, 'original_name')
         _bmod = _idp_str(_be, 'module')
@@ -3444,10 +3452,10 @@ def _imported_def_pts(gen, bare_name: str) -> list | None:
         # FunctionDef (`_home_signature_ctypes`), which for an unannotated
         # parameter can freeze a different type and hash a different suffix
         # (the per-file `undefined symbol _helper_f_9f63a2` against the
-        # definition's `helper_f_815e8f`). `q` is the UNsanitized ref
+        # definition's `helper_f_815e8f`). `_cq` is the UNsanitized ref
         # `_parsed_import` opens — the sanitizer is a display rule for the
         # store keys, not part of file resolution.
-        pts = _published_def_pts(gen, q, bare_name)
+        pts = _published_def_pts(gen, _cq, bare_name)
         if pts is not None:
             return pts
         if store and _pk in store:
@@ -3462,10 +3470,28 @@ def _opaque_struct_tags(gen, pts):
     imported function's home module, see `_effective_param_types_hash`)
     replaced by what THIS unit can name: `N *` when the unit really knows the
     struct, else the opaque `int64_t` word every unknown struct is boxed as.
-    Anything else is returned unchanged, and None stays None."""
+    Anything else is returned unchanged, and None stays None.
+
+    The bare spelling `N *` of an imported GENERIC template the unit does
+    NOT otherwise know takes the same erasure: this unit's typedefs for
+    such an `N` are its mangled instantiations (`_Opts_1_T_1_1`), never
+    the bare template name, so spelling `N *` in an extern or a call
+    temp is an unknown-type error (measured: the lazy-undefined-refs p7
+    synthetic, `extern int64_t p7s_def__impl_9f8d69 (_Opts * o)` against
+    a TU spelling only `_Opts_1_T_1_1` — gcc `unknown type name
+    '_Opts'`; `_Opts` absent from `struct_field_types` there). A generic
+    name the unit DOES know (`Span`, present in `struct_field_types`)
+    keeps its bare spelling on every path — the stdlib extern block
+    declares it from the export signature text, and erasing only here
+    made the two declarations of one symbol disagree (`conflicting
+    types ... have 'int64_t(Span *)'`, measured on
+    `std/collections/string/string_span.mojo`). The hash list
+    (`_effective_param_types_hash`) is untouched, so the overload suffix
+    still agrees with the definer."""
     if not pts:
         return pts
     _known = getattr(gen, 'struct_field_types', None)
+    _imp_gen = getattr(gen, '_imported_generic_structs', None) or {}
     _out = []
     for _p in pts:
         _s = _as_str(_p)
@@ -3475,9 +3501,37 @@ def _opaque_struct_tags(gen, pts):
                 _out.append(_base + ' *')
             else:
                 _out.append('int64_t')
+        elif (_s[-2:] == ' *' and _s[:-2].strip() in _imp_gen
+              and not (_known and _s[:-2].strip() in _known)):
+            _out.append('int64_t')
         else:
             _out.append(_p)
     return _out
+
+
+_PTS_MEMO_NONE = '\x01none'
+
+
+def _pts_memo_put(memo: dict, key: str, have: bool, pts: list) -> None:
+    """Store an answer in a per-gen memo dict: `pts` when `have`, else the
+    "no answer" marker.
+
+    "No answer" is a flag, not `pts is None`: the self-hosted backend has two
+    spellings of None (word 0 and the shared box), so `is None` on an untyped
+    local that was initialised `= None` is not reliable there (mojoc86 iterated
+    the word 0 in `list(pts)`)."""
+    if have:
+        memo[key] = pts  # same object, NOT a copy: callers pad it in place and the memo must see that
+    else:
+        memo[key] = [_PTS_MEMO_NONE]
+
+
+def _pts_memo_get(memo: dict, key: str) -> list | None:
+    """The inverse of `_pts_memo_put` (the caller checked `key in memo`)."""
+    hit: list = _as_list(memo[key])
+    if len(hit) == 1 and _as_str(hit[0]) == _PTS_MEMO_NONE:
+        return None
+    return hit
 
 
 def _imported_src_def_pts(gen, bare_name: str) -> list | None:
@@ -3509,19 +3563,15 @@ def _imported_src_def_pts(gen, bare_name: str) -> list | None:
     and re-parsing a module per call site is the thing this cache exists to
     avoid. Returns None when the module or the declaration cannot be found,
     leaving the previous fallbacks untouched."""
-    _isyms = _as_dict(getattr(gen, 'imported_symbols', None))
-    mod0 = _as_dict(_isyms[bare_name]) if bare_name in _isyms else {}
-    mod = _as_str(_as_dict(mod0).get('module')) if mod0 else ''
+    mod0: dict = _idp_entry(gen, bare_name)
+    mod: str = _idp_str(mod0, 'module')
     if not mod or mod == 'unknown':
         return None
-    memo = getattr(gen, '_imported_src_param_types', None)
-    if memo is None:
-        memo = {}
-        gen._imported_src_param_types = memo
+    memo: dict = gen._imported_src_param_types
     _key = _as_str(mod) + '::' + _as_str(bare_name)
     if _key in memo:
-        return memo[_key]
-    src_name = _as_str(_as_dict(mod0).get('original_name')) or bare_name
+        return _pts_memo_get(memo, _key)
+    src_name: str = _idp_str(mod0, 'original_name') or bare_name
     home = mod
     try:
         found = _find_symbol_home_module(gen, mod, src_name, 'fn')
@@ -3529,7 +3579,8 @@ def _imported_src_def_pts(gen, bare_name: str) -> list | None:
             home = found
     except Exception:
         pass
-    pts = None
+    pts: list = []
+    have: bool = False
     try:
         _pi = _parsed_import(gen, home)
         _src = _as_str(_pi[1]) if _pi else ''
@@ -3555,11 +3606,14 @@ def _imported_src_def_pts(gen, bare_name: str) -> list | None:
                     # fall to `int64_t` and hash a suffix the definer
                     # never emits.
                     pts = gen._home_signature_ctypes(home, _fs)
+                    have = True
                     break
     except Exception:
-        pts = None
-    memo[_key] = pts
-    return pts
+        have = False
+    _pts_memo_put(memo, _key, have, pts)
+    if have:
+        return pts
+    return None
 
 
 def _imported_alias_def_pts(gen, bare_name: str) -> list | None:
@@ -3567,21 +3621,17 @@ def _imported_alias_def_pts(gen, bare_name: str) -> list | None:
     read from its defining module's own source. The local-name store key can
     belong to a DIFFERENT function of that module (`get_preprocessor as
     _get_preprocessor` vs the module's own `_get_preprocessor`)."""
-    _isyms = _as_dict(getattr(gen, 'imported_symbols', None))
-    info = _as_dict(_isyms[bare_name]) if bare_name in _isyms else {}
-    orig = _as_str(info.get('original_name')) if info else ''
+    info: dict = _idp_entry(gen, bare_name)
+    orig: str = _idp_str(info, 'original_name')
     if not orig or orig == bare_name:
         return None
-    mod = _as_str(info.get('module')) if info else ''
+    mod: str = _idp_str(info, 'module')
     if not mod or mod == 'unknown':
         return None
-    memo = getattr(gen, '_imported_alias_pts', None)
-    if memo is None:
-        memo = {}
-        gen._imported_alias_pts = memo
+    memo: dict = gen._imported_alias_pts
     _key = mod + '::' + orig
     if _key in memo:
-        return memo[_key]
+        return _pts_memo_get(memo, _key)
     home = mod
     try:
         found = _find_symbol_home_module(gen, mod, orig, 'fn')
@@ -3589,18 +3639,22 @@ def _imported_alias_def_pts(gen, bare_name: str) -> list | None:
             home = found
     except Exception:
         pass
-    pts = None
+    pts: list = []
+    have: bool = False
     try:
         for _fs in (_parsed_import(gen, home)[2] or []):
             if (isinstance(_fs, gimple_ctypes.FunctionDef)
                     and _as_str(_fs.name) == orig
                     and not (getattr(_fs, 'comptime_params', None) or [])):
                 pts = gen._home_signature_ctypes(home, _fs)
+                have = True
                 break
     except Exception:
-        pts = None
-    memo[_key] = pts
-    return pts
+        have = False
+    _pts_memo_put(memo, _key, have, pts)
+    if have:
+        return pts
+    return None
 
 
 def _effective_param_types(gen, bare_name: str) -> list | None:
@@ -3645,7 +3699,9 @@ def _effective_param_types_hash(gen, bare_name: str) -> list | None:
         # textual import signature was unusable (two overloads -> `(...)`).
         pts = _imported_src_def_pts(gen, bare_name)
     if pts is None:
-        pts = gen.func_param_types.get(bare_name)
+        _fpt: dict = _as_dict(gen.func_param_types)
+        if bare_name in _fpt:
+            pts = _fpt[bare_name]
     if pts is None:
         pts = _import_entry_param_types(gen, bare_name)
     if pts:
@@ -3663,8 +3719,8 @@ def _home_private_struct_pts(gen, info: dict) -> list | None:
     parse, the name is not defined exactly once (overloads share a name and the
     extern is variadic), or the entry is a re-export (the FunctionDef is not in
     that file)."""
-    _mod = _as_str(info.get('module'))
-    _name = _as_str(info.get('original_name'))
+    _mod = _idp_str(info, 'module')
+    _name = _idp_str(info, 'original_name')
     if not _mod or not _name:
         return None
     _stmts = gen._parsed_import(_mod)[2] or []
@@ -3711,11 +3767,11 @@ def _imported_private_struct_pts(gen, bare_name: str) -> list | None:
     per generator (every reference to the name asks, and the home module's
     statements are scanned each time otherwise). The cache holds `[]` for
     "no home-private struct" so the typed field never holds None."""
-    _info = _as_dict(_as_dict(getattr(gen, 'imported_symbols', None)).get(bare_name))
-    if not _info or not _as_str(_info.get('signature')):
+    _info: dict = _idp_entry(gen, bare_name)
+    if not _info or not _idp_str(_info, 'signature'):
         return None
-    _kmod = _as_str(_info.get('module'))
-    _kname = _as_str(_info.get('original_name'))
+    _kmod = _idp_str(_info, 'module')
+    _kname = _idp_str(_info, 'original_name')
     if not _kmod or not _kname:
         return None
     _key = _kmod + '\x00' + _kname
@@ -3748,11 +3804,13 @@ def _import_entry_param_types(gen, bare_name: str) -> list | None:
     entry (`{module, return_type: 'unknown'}`) can never be hashed as a
     function.
     """
-    _info = _as_dict(_as_dict(getattr(gen, 'imported_symbols', None)).get(bare_name))
-    if not _info or not _as_str(_info.get('signature')):
+    _info: dict = _idp_entry(gen, bare_name)
+    if not _info or not _idp_str(_info, 'signature'):
         return None
-    _cps = _info.get('c_parameters')
-    if not isinstance(_cps, list) or not _cps:
+    if 'c_parameters' not in _info:
+        return None
+    _cps: list = _as_list(_info['c_parameters'])
+    if not _cps:
         return None
     _out = []
     for _cp in _cps:

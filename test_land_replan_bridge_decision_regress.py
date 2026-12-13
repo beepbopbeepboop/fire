@@ -70,6 +70,7 @@ import os
 import subprocess
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+from exec_budget import run_captured  # noqa: E402
 
 # sha256 of the fork snapshot of bugs/OPEN_WORK.md (the merge-base blob,
 # 55174eb5e...). The landing capsule's index is exactly this; any other
@@ -136,9 +137,9 @@ def test_landing_merge_is_clean():
     capsule also trips the fork-snapshot check in the pin above, so the two
     functions guard the root cause from both ends.
     """
-    r = subprocess.run(
+    r = run_captured(
         ['git', 'merge-tree', '--write-tree', 'master', 'HEAD'],
-        capture_output=True, text=True, cwd=HERE, timeout=300)
+         text=True, cwd=HERE, cpu_s=120)
     assert r.returncode == 0, \
         'the landing merge is not clean -- this branch must not carry a ' \
         'regenerated bugs/OPEN_WORK.md (or any generated file master also ' \

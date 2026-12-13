@@ -184,7 +184,7 @@ def test_compiler_hub_attribute_resolves():
 
 
 def test_every_run_is_cpu_bounded():
-    """Regression pin for bugs/hard/GATE_run_wall_budget_still_load_reachable.md.
+    """Regression pin for GATE_run_wall_budget_still_load_reachable (deleted).
 
     No child run in this file may carry a wall `timeout=`: every run goes
     through `run_captured` and is bounded by CPU time. Compiles keep their

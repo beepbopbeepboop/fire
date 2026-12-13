@@ -19,6 +19,8 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+from exec_budget import run_captured  # noqa: E402
+RUN_INTERP_CPU_S = 20  # `fire.py run` interpreter child: ~100x its measured ~0.2 s CPU (exec_budget precedent)
 
 
 class TestDisjointBaseInterpreter(unittest.TestCase):
@@ -27,9 +29,9 @@ class TestDisjointBaseInterpreter(unittest.TestCase):
             path = os.path.join(td, "t.mojo")
             with open(path, "w") as f:
                 f.write(source)
-            r = subprocess.run(
+            r = run_captured(
                 [sys.executable, os.path.join(HERE, "fire.py"), "run", path],
-                capture_output=True, text=True, timeout=30,
+                 text=True, cpu_s=RUN_INTERP_CPU_S,
             )
         return r
 
@@ -152,8 +154,8 @@ class TestDisjointBaseInterpreter(unittest.TestCase):
         )
         r = self._run_fire(src)
         self.assertEqual(r.returncode, 0, r.stderr + "\n" + r.stdout)
-        oracle = subprocess.run(
-            [sys.executable, "-c", src], capture_output=True, text=True, timeout=30,
+        oracle = run_captured(
+            [sys.executable, "-c", src],  text=True, 
         )
         self.assertEqual(oracle.returncode, 0, oracle.stderr)
         self.assertEqual(r.stdout, oracle.stdout)

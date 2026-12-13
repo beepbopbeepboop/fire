@@ -76,6 +76,7 @@ import tempfile
 REPO = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, REPO)
 from build_config import find_asan_cc, find_gcc  # noqa: E402
+from exec_budget import run_captured  # noqa: E402
 
 HARNESS = r'''
 #include "fire_runtime.c"
@@ -91,10 +92,11 @@ HARNESS = r'''
  * A set slot is 24 B — `tag` and the insertion `seq` as two 4-byte fields
  * beside the two value words (which are NOT a union: a tuple's tag-0 slot
  * keeps its content key in `val_s` beside its word in `val_i`, see
- * _set_word_key) — and a list header is 40 B over a TWO-slot inline buffer,
+ * _set_word_key) — and a list header is 48 B over a TWO-slot inline buffer
+ * (40 B, plus the `flags` word that mirrors the kinds and tuple registries),
  * so MojoSet (4 count/pointer words + 8 inline slots) is 224 B. */
 _Static_assert(sizeof(_SetSlot) == 24, "set slot is 24 B");
-_Static_assert(sizeof(MojoList) == 40, "list header is 40 B");
+_Static_assert(sizeof(MojoList) == 48, "list header is 48 B");
 _Static_assert(MOJO_LIST_INLINE == 2, "list inline buffer is 2 slots");
 _Static_assert(sizeof(MojoSet) == 224, "set header + 8 inline slots of 24 B");
 
@@ -139,9 +141,9 @@ static void test_ptrreg(void) {
  * own properties, both measured: its home function used to be a bare
  * `addr & mask`, and heap MojoLists were 64 bytes apart (sizeof was 56,
  * malloc's size class rounding up), so EVERY row shared one probe cluster —
- * the lists are 40 B in 48-byte blocks since the 2026-12-08 shrink, and 48
- * still shares the factor 16 with every power-of-two table, so the
- * multiplicative hash is what keeps the clusters apart and stays required;
+ * the lists are 48 B (one malloc block) since the `flags` word joined the
+ * header, and a 48-byte stride still shares the factor 16 with every
+ * power-of-two table, so the multiplicative hash is what keeps the clusters apart and stays required;
  * and its delete cleared the slot instead of closing the probe gap, so one
  * list's free made every later member of the cluster unfindable — a live
  * list silently losing the element kinds that describe it. Checked here
@@ -153,11 +155,20 @@ static char *test_repr_fn(int64_t v) {
     return s;
 }
 
+/* The kinds registry is keyed by MojoList address, and the runtime's append
+ * path sets MOJO_LIST_HAS_KINDS in the list it is handed
+ * (_kinds_row_for_write). So every key this test uses must be writable
+ * list-shaped memory, as a real list is; a synthetic number would be a
+ * wild store. The pool is zero-initialised BSS, and only the addresses are
+ * searched, so the pool costs nothing until a row is written into it. */
+#define KPOOL (1 << 16)
+static MojoList kpool[KPOOL];
+
 static void test_kinds_table(void) {
     enum { M = 512 };
     static uint64_t live[M]; static int present[M];
     static char ktag[M][4];
-    for (int i = 0; i < M; i++) { live[i] = addr(i) + (i * 64);   /* 64-byte stride */
+    for (int i = 0; i < M; i++) { live[i] = (uint64_t)(uintptr_t)&kpool[i];
                                   ktag[i][0] = "dipnsl"[i % 6]; ktag[i][1] = 0; }
     srand(4242);
     int nlive = 0;
@@ -190,8 +201,8 @@ static void test_kinds_table(void) {
     /* The delete, forced. The home function is a multiplicative hash, so two
      * real heap lists no longer collide by construction (that WAS the bug:
      * a bare `addr & mask` put every row in one cluster because malloc handed
-     * out 64-byte blocks and sizeof(MojoList) was 56 — the lists are 40 B in
-     * 48-byte blocks now, and a 48-byte stride still lands on few distinct
+     * out 64-byte blocks and sizeof(MojoList) was 56 — the lists are 48 B
+     * blocks now, and a 48-byte stride still lands on few distinct
      * homes of a power-of-two table, so the hash is still what the test's
      * collision-avoidance rests on). So the deletion rule
      * cannot be pinned by hoping for a collision — find an address that
@@ -210,8 +221,9 @@ static void test_kinds_table(void) {
     mojo_list_set_kinds(p1, "dp");
     uint64_t a1 = (uint64_t)(uintptr_t)p1;
     uint64_t a2 = 0;
-    for (uint64_t cand = a1 + 8; cand < a1 + (1ULL << 20); cand += 8) {
-        if (_kinds_home(cand) == _kinds_home(a1)) { a2 = cand; break; }
+    for (size_t j = 0; j < KPOOL; j++) {
+        uint64_t cand = (uint64_t)(uintptr_t)&kpool[j];
+        if (cand != a1 && _kinds_home(cand) == _kinds_home(a1)) { a2 = cand; break; }
     }
     assert(a2 != 0);
     int fresh = 0;
@@ -1397,7 +1409,7 @@ def _asserts_live(tmp, cc):
                        capture_output=True, text=True)
     if b.returncode != 0:
         return "unbuildable: " + b.stderr[-300:]
-    r = subprocess.run([exe], capture_output=True, text=True, timeout=60)
+    r = run_captured([exe],  text=True)
     if r.returncode == 0:
         return ("disabled: the harness's asserts compiled out, so every case "
                 "below is a no-op reporting PASS")
@@ -1414,7 +1426,7 @@ def _build_and_run(tmp, cc, opt, extra=(), group=None):
     if b.returncode != 0:
         return None, b.stderr[-1500:]
     argv = [exe] + ([group] if group else [])
-    r = subprocess.run(argv, capture_output=True, text=True, timeout=300)
+    r = run_captured(argv,  text=True)
     return r, ""
 
 

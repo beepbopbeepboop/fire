@@ -38,7 +38,7 @@ linked. Both are two-line programs, measured at 0.0045-0.0050 s of child CPU
 `RUN_CPU_BUDGET_S` (10 s) is over 2000x the healthy case and a wall budget is
 not: under the gate's load a runnable child that fast was reported as a
 timeout, i.e. as a compiler bug
-(`bugs/hard/GATE_run_wall_budget_still_load_reachable.md`).
+(`GATE_run_wall_budget_still_load_reachable (deleted)`).
 """
 import os
 import re

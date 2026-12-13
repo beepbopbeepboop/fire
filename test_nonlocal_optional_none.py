@@ -27,6 +27,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SCRATCH = os.path.join(HERE, '.tmp')
 os.makedirs(SCRATCH, exist_ok=True)
 sys.path.insert(0, HERE)
+from exec_budget import COMPILE_TIMEOUT_S, run_captured  # noqa: E402
 
 PROGRAM = r'''
 from dataclasses import dataclass
@@ -128,8 +129,7 @@ def main() -> int:
         with open(src, 'w') as f:
             f.write(PROGRAM)
 
-        ref = subprocess.run([sys.executable, '-I', src], capture_output=True, text=True,
-                             timeout=120)
+        ref = run_captured([sys.executable, '-I', src],  text=True)
         if ref.returncode != 0:
             print(f'FAIL  test_nonlocal_optional_none  CPython exit {ref.returncode}: '
                   f'{ref.stderr[:500]}')
@@ -140,13 +140,13 @@ def main() -> int:
             [sys.executable, os.path.join(HERE, 'tools', 'memslot.py'), '--gb', '8',
              '--label', 'nonlocal-optional-build', '--',
              sys.executable, os.path.join(HERE, 'fire.py'), 'build', '-o', exe, src],
-            capture_output=True, text=True, cwd=HERE, timeout=600)
+            capture_output=True, text=True, cwd=HERE, timeout=COMPILE_TIMEOUT_S)
         if build.returncode != 0 or any('error:' in ln for ln in (build.stdout + build.stderr).splitlines()):
             print(f'FAIL  test_nonlocal_optional_none  build exit {build.returncode}: '
                   f'{(build.stdout + build.stderr)[:500]!r}')
             return 1
 
-        got = subprocess.run([exe], capture_output=True, text=True, timeout=60)
+        got = run_captured([exe],  text=True)
         if got.returncode != 0:
             print(f'FAIL  test_nonlocal_optional_none  binary exit {got.returncode}: '
                   f'{(got.stdout + got.stderr)[:500]!r}')
