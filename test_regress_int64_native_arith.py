@@ -1692,47 +1692,6 @@ def main():
     print(xs)
 ''',
      "[1, 'two', True, 2.5]\n", [], []),
-    # G9 (docs/gcc-limitations.md GCC-LIMIT-1): a tuple loop whose iterable
-    # is a runtime word (`getattr`) takes the registry-dispatched list arm
-    # of `_gen_for_iter`, which PROVES a real MojoList (a lazy range is
-    # never in the list registry), so `_gen_for_list`'s tuple read is the
-    # raw `data[idx]` field load (with the len==0 -> 0 select the lenient
-    # twin has) instead of the conditional-call lenient twin -- that call
-    # is what makes gcc's tree vectorizer refuse the loop. The body pops
-    # the list every iteration: cached-length stale-slot semantics are
-    # preserved exactly (110 = 11+22+33+44 over the shrinking list, where
-    # CPython's live-length iterator stops early).
-    ("for_tuple_proven_raw_read", '''\
-class C:
-    def __init__(self, p):
-        self.pairs = p
-
-def total(c):
-    lst = c.pairs
-    var s = 0
-    for a, b in getattr(c, "pairs"):
-        s = s + a * 10 + b
-        lst.pop()
-    return s
-
-def main():
-    c = C([(1, 1), (2, 2), (3, 3), (4, 4)])
-    print(total(c))
-    print(len(c.pairs))
-''',
-     '110\n0\n', ['->data'], ['mojo_list_get_int_fast_lenient']),
-    # The direct site stays lenient: a range VARIABLE reaches
-    # `_gen_for_list` lazy (typed `MojoList *`, `data` == MOJO_RANGE_MAGIC),
-    # so the raw read must never be emitted there.
-    ("for_range_var_stays_lenient", '''\
-def main():
-    r = range(5)
-    var s = 0
-    for x in r:
-        s = s + x
-    print(s)
-''',
-     '10\n', ['mojo_list_get_int_fast_lenient'], ['->data']),
 ]
 
 

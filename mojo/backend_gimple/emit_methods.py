@@ -6154,14 +6154,6 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr, _no_dyn_split: bool = 
             if func.member == 'throw':
                 return gen._lower_generator_throw(node, av, api)
             return gen._lower_generator_close(node, av, api)
-        if func.member == 'throw' and gimple_ctypes.TypeLattice.is_word(at):
-            # A generator handle traveling as an untyped word (a struct
-            # field from a dyn construction — the shim __exit__'s
-            # `self.gen.throw(value)`): stage + resume through the
-            # runtime's gensig peek instead of falling through to a
-            # generic method stub that silently dropped the throw
-            # (contextlib inner part16).
-            return gen._lower_dyn_generator_throw(node, av)
 
     # `UnsafePointer[T].alloc(n)` / `OwnedPointer[T].alloc(n)` etc. — the
     # static heap-allocation constructor, whose receiver is the type

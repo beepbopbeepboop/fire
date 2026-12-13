@@ -1457,10 +1457,7 @@ def test_gate_doc_refs_847f30dc_gain_is_retargeted():
     pin asserts the citing text itself, not only a green ratchet, so
     raising a baseline ceiling cannot mask a reintroduced citation. The
     deleted stem is assembled below so this file does not itself become a
-    citation. The finding doc has since left with its own fix
-    (52d161910), so the text assertions cannot read a doc that is gone;
-    what is pinned instead is that it stays gone, beside the green
-    ratchet and the enabled job."""
+    citation."""
     result = subprocess.run(
         [sys.executable, os.path.join(HERE, 'tools', 'dangling_doc_refs.py'), '--ratchet'],
         capture_output=True, text=True, cwd=HERE)
@@ -1469,10 +1466,22 @@ def test_gate_doc_refs_847f30dc_gain_is_retargeted():
         f'{result.stdout}{result.stderr}'
     finding_rel = os.path.join(
         HERE, 'bugs', 'SUITE_apply_peaks_labels_any_run_a_full_gate' + '.md')
-    assert not os.path.exists(finding_rel), \
-        'the --apply-peaks labelling finding doc is back; it left with ' \
-        'its fix (52d161910), so its retargeted text went with it -- a ' \
-        're-filed occurrence takes a new doc name'
+    assert os.path.exists(finding_rel), \
+        'the --apply-peaks labelling finding doc is gone; its bug is ' \
+        'still open tooling work, so the citation should have been ' \
+        'retargeted, not the doc deleted'
+    with open(finding_rel, encoding='utf-8') as f:
+        text = f.read()
+    deleted = 'gate-type-string-ratchet'
+    assert 'bugs/' + deleted + '.md' not in text, \
+        'the finding doc cites the deleted type-string-ratchet gate doc ' \
+        'by path again'
+    assert deleted + '.md' not in text, \
+        'the finding doc cites the deleted type-string-ratchet gate doc ' \
+        'again'
+    assert '90d612826' in text, \
+        'the finding doc no longer names the 90d612826 fix commit that ' \
+        'filed it and re-enabled the type-string-ratchet job'
     # The filing doc leaves with the fix, and the job comes back enabled:
     # a marker on a job whose doc is gone is refused at registry load, and
     # a marker left on a green job is the half-retirement this file exists

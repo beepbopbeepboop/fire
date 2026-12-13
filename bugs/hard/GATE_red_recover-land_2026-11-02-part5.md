@@ -83,3 +83,56 @@ chain is the same command with each job name in turn.
 - `bootstrap-stage1-transitive` needs `bootstrap-stage1-dumps` first (it is a
   dependency, run automatically by `suite.py`), and `stage2-cc` builds
   `stage2/mojo` from `stage1/fire.ci`.
+
+## Status 2026-12-12 — measured: one stub left, and it is not a one-symbol registration
+
+Step 3 is already done: `tools/gates.json` no longer matches any of the
+three bootstrap jobs (`python3 tools/control.py gate list` shows only
+`^(mojoc|selfhost)$` OFF), and `test_gates_bootstrap_jobs_not_off.py`
+passes 2/2. The orphaned first entry no longer sweeps in
+`bootstrap-stage1-transitive`.
+
+Step 1 was measured by actually turning the job on in a scratch edit
+(remove `disabled=` in `tools/suite.py`, delete
+`bugs/gate-bootstrap-stage1-transitive.md`, take the name out of both
+`expected_disabled` censuses in `test_suite.py`) and running the named
+command with a raised timeout for machine contention:
+
+    python3 tools/suite.py --timeout 14400 bootstrap-stage1-transitive
+
+Result (`build/suite.log`): `bootstrap-clean` + `bootstrap-stage1-dumps`
+42/42 pass; `bootstrap-stage1-transitive` **FAIL** (1488 s, peak
+15.4 GB — a failed run, so not a trusted measurement):
+
+```
+exit 0, but the output contains
+'# ERROR: compiling imported module|unavailable in compiled mode'
+```
+
+There is no `# ERROR: compiling imported module` line. Enumerating stub
+definitions in the produced `stage1/fire.ci` gives exactly **2
+definitions of 1 name**, `__mgco_contextlib_w_start`, called only from
+`__mgco_contextlib__run_word_body` — `runtime/host_shims/contextlib.mojo:87`
+`async def _run_word(w): await w()`. A minimal probe
+(`compile_to_gimple` on `async def run_word(w): await w()`) reproduces
+it in isolation (2 stub definitions; a defined-async callee gives 0).
+Full probe, root cause (`mojo/middle/coro.py:_await_drive_stmts` builds
+`{base}_start` for a parameter name) and fix plan:
+`bugs/hard/CODEGEN_await_callable_param_stackswitch_stub.md`.
+
+Per this doc's rule — fix a remaining stub here only if it is a
+one-symbol registration — the job was **not** re-enabled: the scratch
+edits were reverted exactly, the gate doc restored, and
+`bootstrap-stage1-transitive` still carries
+`disabled='bugs/gate-bootstrap-stage1-transitive.md'` (censuses back to
+twelve). Step 2 (stage2/stage3 chain) was not run: it is part2's doc,
+its first job is still disabled under
+`bugs/gate-bootstrap-stage2-dumps.md`, and the undefined cpp-only
+`_make_closure` externs in the stage-1 artifact are in its way.
+
+Next round: fix `CODEGEN_await_callable_param_stackswitch_stub` (its
+plan steps 1–4), then re-enable as described there (its last paragraph:
+registry line, gate-doc deletion, both censuses twelve → eleven), and
+re-run this doc's command to a PASS line in `build/suite.log` before
+deleting this doc. The umbrella doc named in Goal 4 was already retired
+by the split at the top of this file; nothing cites it any more.

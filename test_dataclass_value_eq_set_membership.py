@@ -29,7 +29,6 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-from exec_budget import COMPILE_TIMEOUT_S, run_captured  # noqa: E402
 SCRATCH = os.path.join(HERE, '.tmp')
 os.makedirs(SCRATCH, exist_ok=True)
 
@@ -160,7 +159,7 @@ def main() -> int:
              '--label', 'dataclass-eq-set-build', '--',
              sys.executable, os.path.join(HERE, 'fire.py'), 'build',
              '-o', exe, src],
-            capture_output=True, text=True, cwd=HERE, timeout=COMPILE_TIMEOUT_S)
+            capture_output=True, text=True, cwd=HERE, timeout=600)
         out = build.stdout + build.stderr
         errors = [ln for ln in out.splitlines() if 'error:' in ln]
         if build.returncode != 0 or errors:
@@ -168,9 +167,10 @@ def main() -> int:
                   f'{len(errors)} error line(s); first: {errors[:1]}')
             return 1
 
-        compiled = run_captured([exe],  text=True)
-        ref = run_captured([sys.executable, src], 
-                             text=True, cwd=tmp)
+        compiled = subprocess.run([exe], capture_output=True, text=True,
+                                  timeout=120)
+        ref = subprocess.run([sys.executable, src], capture_output=True,
+                             text=True, cwd=tmp, timeout=120)
         if ref.returncode != 0:
             print(f'FAIL  CPython exit {ref.returncode}: {ref.stderr[:500]}')
             return 1

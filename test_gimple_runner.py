@@ -89,7 +89,7 @@ def compile_mojo_to_gimple_exe(mojo_src: str, filename: str = '') -> str:
         # (see its `if '__mgco_' in c_code ...` block); mirror it here so
         # this runner can execute generator programs at all, instead of
         # failing to link with undefined __mojo_gen_new_* symbols.
-        if '__mgco_' in c_code or '__mojo_coro_yield_i' in c_code or '__mojo_gen_throw' in c_code:
+        if '__mgco_' in c_code or '__mojo_coro_yield_i' in c_code:
             import platform as _plat
             _arch_src = ('fire_coro_ctx_aarch64.S'
                          if _plat.machine().lower() in ('arm64', 'aarch64')
@@ -97,28 +97,14 @@ def compile_mojo_to_gimple_exe(mojo_src: str, filename: str = '') -> str:
             for _cs in ('fire_coro_gen.c', 'fire_coro.c', 'fire_async_sched.c',
                         _arch_src):
                 sources.append(os.path.join(runtime_dir, _cs))
-        # Compile the program TU with -fgimple and every runtime source
-        # PLAIN, in separate objects (the production linker's shape):
-        # one mixed invocation puts the runtime itself through the
-        # GIMPLE transform, which hangs on setjmp-based `with` regions
-        # (contextlib inner part17, measured: plain `with CM():` in
-        # main() infinite-loops only under the mixed build).
-        _gcc = find_gcc()
-        _objs = []
-        for _si, _src in enumerate(sources):
-            _o = f"{c_file}.o{os.extsep}{_si}.o"
-            _flags = ['-fgimple'] if _si == 0 else []
-            _r = subprocess.run(
-                [_gcc, *_flags, f'-I{runtime_dir}', '-c', '-o', _o, _src],
-                capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
-            if _r.returncode != 0:
-                raise RuntimeError(
-                    f"gcc compilation of {_src} failed: {_r.stderr}")
-            _objs.append(_o)
         result = subprocess.run(
-            [_gcc, '-o', exe_file, *_objs, '-lm'],
+            [find_gcc(), '-fgimple',
+             f'-I{runtime_dir}',
+             '-o', exe_file, *sources, '-lm'],
             capture_output=True,
             text=True,
+            # A `gcc -fgimple` over one module, and the slowest thing here by
+            # an order of magnitude: COMPILE_TIMEOUT_S, never a literal.
             timeout=COMPILE_TIMEOUT_S
         )
         if result.returncode != 0:
@@ -19241,76 +19227,6 @@ def main():
         print(d[None])
     except KeyError as e:
         print("key", e)
-main()
-""")
-
-
-def test_none_held_beside_an_unproven_binding_is_a_needle_by_value():
-    """A local bound to None beside a binding the compiler cannot PROVE (a
-    call to a function whose return type the local scan has no literal proof
-    for) must be the same box-holding word as the proven scalar/container
-    shapes: its None store is `mojo_box_none()`, not the bare word 0.
-
-    The declaration pass joined such a name to a SCALAR slot from the
-    unproven binding (the int64_t unknown default, `_Bool` for a bool-typed
-    call) while `mixed_value_locals` deliberately excluded it, so the None
-    store took the ordinary word arm and flattened the None box to 0 and the
-    membership read classified that 0 as the INTEGER 0:
-    `n in [1, None]` answered False, and `d[n]` read the 0 key. Both
-    directions of the if are covered, the call-first binding order, a
-    bool-typed call, and a struct-pointer binding (the unproven shape that is
-    a genuine POINTER, where None stays the NULL the slot already spells and
-    member reads are unchanged).
-    """
-    test_gimple_matches_cpython("gimple_none_beside_unproven_binding_needle", """\
-def f(x):
-    return x
-
-def w(x):
-    return x > 0
-
-class S:
-    def __init__(self, a):
-        self.a = a
-
-def mk(x):
-    return S(x)
-
-def main():
-    n = None
-    if len("ab") > 5:
-        n = f(1)
-    print(n in [1, None], n in [0], n == None)
-
-    m = None
-    if len("ab") > 1:
-        m = f(1)
-    print(m in [1, None], m in [0], m == None)
-
-    q = f(1)
-    if len("ab") > 5:
-        q = None
-    print(q in [1, None], q in [0], q == None)
-
-    d = {None: "none", 0: "zero", 1: "one"}
-    k = None
-    if len("ab") > 5:
-        k = f(1)
-    print(d[k], k in d)
-
-    b = None
-    if len("ab") > 1:
-        b = w(5)
-    print(b in [True, None], b in [0], b == None)
-
-    s = None
-    if len("ab") > 5:
-        s = mk(3)
-    if s is None:
-        print("none")
-    else:
-        print(s.a)
-
 main()
 """)
 

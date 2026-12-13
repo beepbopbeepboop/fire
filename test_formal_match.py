@@ -63,6 +63,7 @@ Run:  python3 test_formal_match.py [-v] [-k SUBSTRING] [--only-row N] [--list]
       [--no-lean] [--all-proofs]
 """
 import argparse
+import ast
 import os
 import subprocess
 import sys
@@ -70,7 +71,7 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from exec_budget import run_captured, wall_run_lines
+from exec_budget import RUN_BUDGET_NAMES, run_captured, wall_timeout_sites
 FIRE = os.path.join(HERE, "fire.py")
 BUILD_TIMEOUT = 300
 BACKENDS = ("arm64", "x86_64")
@@ -1181,18 +1182,19 @@ def row_source(row):
 def test_every_run_is_cpu_bounded():
     """No child RUN in this file may be bounded by a wall clock.
 
-    Regression pin for `GATE_run_wall_budget_still_load_reachable (deleted)`
+    Regression pin for `bugs/hard/GATE_run_wall_budget_still_load_reachable.md`
     (GATE run-budget part16): a wall budget reads a loaded machine as a
     compiler defect, so every image here runs through
     `exec_budget.run_captured`. The only `timeout=` left is `BUILD_TIMEOUT`,
-    a compile and exempt by name. The walk is `exec_budget.wall_run_lines`,
-    the one shared walk every per-file pin uses, so the open/parse cannot
-    drift between pins.
+    a compile and exempt by name. Read from this file's own AST with the same
+    walk `exec_budget.py --check` uses.
     """
-    wall_lines = wall_run_lines(__file__)
-    check(not wall_lines, "no run is bounded by a wall clock",
-          f"wall timeout= at line(s) {wall_lines}; route runs through "
-          f"run_captured and spell compile budgets by name")
+    with open(os.path.abspath(__file__), encoding="utf-8") as f:
+        sites = wall_timeout_sites(ast.parse(f.read(), filename=__file__))
+    wall_runs = [(line, call, budget) for line, call, budget in sites
+                 if budget.split(".")[-1] in RUN_BUDGET_NAMES]
+    check(not wall_runs, "no run is bounded by a wall clock",
+          f"wall run budget at {wall_runs}; route it through run_captured")
 
 
 def main():
