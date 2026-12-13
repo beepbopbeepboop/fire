@@ -1,9 +1,9 @@
-# Land: should finished branch bug-land-formal-x86-endtoend-memory-ceil land?
+# Land: should finished branch fix-proof-bug-land-formal-lambda-capture-refusal-s-2 land?
 
-**Branch:** `work/bug-land-formal-x86-endtoend-memory-ceil` (task `bug-land-formal-x86-endtoend-memory-ceil`; its tip is also saved as `refs/archive/work/bug-land-formal-x86-endtoend-memory-ceil`, so dropping it loses nothing).
-**Age:** last commit 2026-12-10, first unlanded commit 2026-12-09; 5 commit(s) ahead of master, 34 behind it; task started 2026-12-09 23:57:44
-**Original work:** Finish the branch `work/bug-formal-x86-endtoend-memory-ceiling-o-2` at its ROOT CAUSE (the list_literal_index memory-ceiling land; that residue doc was dropped as obsolete in commit 79cabb164, which adjudicated the same commits). Read the branch's own Status/next step first; it may already be fixed on master (then drop it with a pinning test,
-**Original claims:** bug:LAND-formal-x86-endtoend-memory-ceiling-o-2
+**Branch:** `work/fix-proof-bug-land-formal-lambda-capture-refusal-s-2` (task `fix-proof-bug-land-formal-lambda-capture-refusal-s-2`; its tip is also saved as `refs/archive/work/fix-proof-bug-land-formal-lambda-capture-refusal-s-2`, so dropping it loses nothing).
+**Age:** last commit 2026-12-11, first unlanded commit 2026-12-11; 2 commit(s) ahead of master, 67 behind it; task started 2026-12-11 04:48:51
+**Original work:** Branch work/bug-land-formal-lambda-capture-refusal-s (a finished worker branch; original task: Fix the bug in bugs/LAND-formal-lambda-capture-refusal-s.md at its ROOT CAUSE. Read the doc's Status/next
+**Original claims:** bug:LAND-formal-lambda-capture-refusal-s
 
 This branch holds finished work that is not on master, and nothing is landing or continuing it. Sort it out:
 decide what it is worth now, then act on the decision. Use your judgment; landing is one outcome of three.
@@ -31,6 +31,6 @@ A commit exists that records the decision: the change (LAND/ADAPT) or the reason
 (DROP), and this doc is gone.
 
 ## Status
-- 2026-12-10 00:42:14: conflicts with master (last commit 2026-12-10, first unlanded commit 2026-12-09; 5 commit(s) ahead of master, 34 behind it; task started 2026-12-09 23:57:44)
-  Branch: work/bug-land-formal-x86-endtoend-memory-ceil
+- 2026-12-11 05:13:41: conflicts with master (last commit 2026-12-11, first unlanded commit 2026-12-11; 2 commit(s) ahead of master, 67 behind it; task started 2026-12-11 04:48:51)
+  Branch: work/fix-proof-bug-land-formal-lambda-capture-refusal-s-2
   Conflicting files: bugs/OPEN_WORK.md
