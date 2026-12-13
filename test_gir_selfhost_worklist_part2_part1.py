@@ -66,6 +66,37 @@ PROGRAMS = {
         + '    print(add3(*args))\n'
         + '\nmain()\n'
     ),
+    # The method-call twin of the arm program (round 2): the same spread
+    # against a fixed method, and a `*args` method.
+    'method_var_spread': (
+        'class Calc:\n'
+        '    def add3(self, a, b, c):\n'
+        '        return a + 10 * b + 100 * c\n\n'
+        + 'def main():\n'
+        + '    calc = Calc()\n'
+        + '    args = [1, 2, 3]\n'
+        + '    print(calc.add3(*args))\n'
+        + '\nmain()\n'
+    ),
+    'method_vararg_spread': (
+        'class Calc:\n'
+        '    def gvar(self, *xs):\n'
+        '        s = 0\n'
+        '        for x in xs:\n'
+        '            s = s + x\n'
+        '        return str(len(xs)) + ":" + str(s)\n\n'
+        + 'def main():\n'
+        + '    calc = Calc()\n'
+        + '    args = [1, 2, 3]\n'
+        + '    print(calc.gvar(*args))\n'
+        + '\nmain()\n'
+    ),
+    # A literal spread printed (the static-expansion arm of `print`).
+    'print_literal_spread': (
+        'def main():\n'
+        '    print(*[1, 2, 3])\n'
+        '\nmain()\n'
+    ),
 }
 
 # The wider family of the unknown-arity consumer (`_expand_sole_spread_into_
@@ -240,6 +271,330 @@ FAMILY_PROGRAMS = {
         + 'def main():\n'
         + '    print(apply([1, 2, 3]))\n'
         + '    print(add3(*getargs()))\n'
+        + '\nmain()\n'
+    ),
+    # --- Round 2: method-call unknown spreads (emit_methods loci) ---
+    # Ordinary instance methods never expanded the spread (the container
+    # bound as parameter 0); a `*args` method packed the list as its sole
+    # element. Each shape below was measured BAD before the round-2 fix.
+    'method_pos_after': (
+        'class Calc:\n'
+        '    def add3(self, a, b, c):\n'
+        '        return a + 10 * b + 100 * c\n\n'
+        + 'def main():\n'
+        + '    calc = Calc()\n'
+        + '    args = [1, 2]\n'
+        + '    print(calc.add3(*args, 3))\n'
+        + '\nmain()\n'
+    ),
+    'method_two_spreads': (
+        'class Calc:\n'
+        '    def add3(self, a, b, c):\n'
+        '        return a + 10 * b + 100 * c\n\n'
+        + 'def main():\n'
+        + '    calc = Calc()\n'
+        + '    a = [1]\n'
+        + '    b = [2, 3]\n'
+        + '    print(calc.add3(*a, *b))\n'
+        + '\nmain()\n'
+    ),
+    'method_str_var': (
+        'class Calc:\n'
+        '    def show3(self, a, b, c):\n'
+        '        return str(a) + "|" + str(b) + "|" + str(c)\n\n'
+        + 'def main():\n'
+        + '    calc = Calc()\n'
+        + '    args = ["x", "y", "z"]\n'
+        + '    print(calc.show3(*args))\n'
+        + '\nmain()\n'
+    ),
+    'method_tagged_spread': (
+        'class Calc:\n'
+        '    def show3(self, a, b, c):\n'
+        '        return str(a) + "|" + str(b) + "|" + str(c)\n\n'
+        + 'def main():\n'
+        + '    calc = Calc()\n'
+        + '    print(calc.show3(None, False, True))\n'
+        + '    args = [None, False, True]\n'
+        + '    print(calc.show3(*args))\n'
+        + '\nmain()\n'
+    ),
+    'method_too_few_raises': (
+        'class Calc:\n'
+        '    def add3(self, a, b, c):\n'
+        '        return a + 10 * b + 100 * c\n\n'
+        + 'def main():\n'
+        + '    calc = Calc()\n'
+        + '    args = [1, 2]\n'
+        + '    try:\n'
+        + '        print(calc.add3(*args))\n'
+        + '    except TypeError:\n'
+        + '        print("TypeError")\n'
+        + '\nmain()\n'
+    ),
+    'method_too_many_raises': (
+        'class Calc:\n'
+        '    def add3(self, a, b, c):\n'
+        '        return a + 10 * b + 100 * c\n\n'
+        + 'def main():\n'
+        + '    calc = Calc()\n'
+        + '    args = [1, 2, 3, 4]\n'
+        + '    try:\n'
+        + '        print(calc.add3(*args))\n'
+        + '    except TypeError:\n'
+        + '        print("TypeError")\n'
+        + '\nmain()\n'
+    ),
+    # A literal surplus against a fixed method: statically counted, and
+    # previously a gcc "too many arguments" hard error at build time.
+    'method_too_many_literal_raises': (
+        'class Calc:\n'
+        '    def add3(self, a, b, c):\n'
+        '        return a + 10 * b + 100 * c\n\n'
+        + 'def main():\n'
+        + '    calc = Calc()\n'
+        + '    try:\n'
+        + '        print(calc.add3(*[1, 2, 3, 4]))\n'
+        + '    except TypeError:\n'
+        + '        print("TypeError")\n'
+        + '\nmain()\n'
+    ),
+    'method_fixed_vararg_missing_raises': (
+        'class Calc:\n'
+        '    def gfix(self, a, *xs):\n'
+        '        return str(a) + "|" + str(len(xs))\n\n'
+        + 'def main():\n'
+        + '    calc = Calc()\n'
+        + '    args = []\n'
+        + '    try:\n'
+        + '        print(calc.gfix(*args))\n'
+        + '    except TypeError:\n'
+        + '        print("TypeError")\n'
+        + '\nmain()\n'
+    ),
+    'method_defaults_missing_raises': (
+        'class Calc:\n'
+        '    def fdef(self, a, b=2, c=3):\n'
+        '        return a + 10 * b + 100 * c\n\n'
+        + 'def main():\n'
+        + '    calc = Calc()\n'
+        + '    args = []\n'
+        + '    try:\n'
+        + '        print(calc.fdef(*args))\n'
+        + '    except TypeError:\n'
+        + '        print("TypeError")\n'
+        + '\nmain()\n'
+    ),
+    'method_bool_default': (
+        'class Calc:\n'
+        '    def fflag(self, a, flag=True):\n'
+        '        return str(a) + "|" + str(flag)\n\n'
+        + 'def main():\n'
+        + '    calc = Calc()\n'
+        + '    args = [1]\n'
+        + '    print(calc.fflag(*args))\n'
+        + '    args2 = [1, False]\n'
+        + '    print(calc.fflag(*args2))\n'
+        + '\nmain()\n'
+    ),
+    'method_bare_stmt': (
+        'class Calc:\n'
+        '    def sink(self, a, b, c):\n'
+        '        print("sink=" + str(a + 10 * b + 100 * c))\n'
+        '        return "ok"\n\n'
+        + 'def main():\n'
+        + '    calc = Calc()\n'
+        + '    args = [1, 2, 3]\n'
+        + '    calc.sink(*args)\n'
+        + '\nmain()\n'
+    ),
+    'method_kwp_supplies': (
+        'class Calc:\n'
+        '    def show3(self, a, b, c):\n'
+        '        return str(a) + "|" + str(b) + "|" + str(c)\n\n'
+        + 'def main():\n'
+        + '    calc = Calc()\n'
+        + '    args = [1]\n'
+        + '    print(calc.show3(*args, **{"b": 2, "c": 3}))\n'
+        + '\nmain()\n'
+    ),
+    'method_kwp_missing_raises': (
+        'class Calc:\n'
+        '    def show3(self, a, b, c):\n'
+        '        return str(a) + "|" + str(b) + "|" + str(c)\n\n'
+        + 'def main():\n'
+        + '    calc = Calc()\n'
+        + '    args = [1]\n'
+        + '    try:\n'
+        + '        print(calc.show3(*args, **{"b": 2}))\n'
+        + '    except TypeError:\n'
+        + '        print("TypeError")\n'
+        + '\nmain()\n'
+    ),
+    'method_kwp_tagged': (
+        'class Calc:\n'
+        '    def show3(self, a, b, c):\n'
+        '        return str(a) + "|" + str(b) + "|" + str(c)\n\n'
+        + 'def main():\n'
+        + '    calc = Calc()\n'
+        + '    print(calc.show3(None, False, True))\n'
+        + '    args = [1]\n'
+        + '    print(calc.show3(*args, **{"b": None, "c": False}))\n'
+        + '\nmain()\n'
+    ),
+    'method_classmethod_spread': (
+        'class Calc:\n'
+        '    @classmethod\n'
+        '    def make3(cls, a, b, c):\n'
+        '        return a + 10 * b + 100 * c\n\n'
+        + 'def main():\n'
+        + '    args = [1, 2, 3]\n'
+        + '    print(Calc.make3(*args))\n'
+        + '    calc = Calc()\n'
+        + '    print(calc.make3(*args))\n'
+        + '\nmain()\n'
+    ),
+    'method_staticmethod_spread': (
+        'class Calc:\n'
+        '    @staticmethod\n'
+        '    def add3(a, b, c):\n'
+        '        return a + 10 * b + 100 * c\n\n'
+        + 'def main():\n'
+        + '    args = [1, 2, 3]\n'
+        + '    print(Calc.add3(*args))\n'
+        + '    calc = Calc()\n'
+        + '    print(calc.add3(*args))\n'
+        + '\nmain()\n'
+    ),
+    'method_class_ref_raises': (
+        'class Calc:\n'
+        '    def add3(self, a, b, c):\n'
+        '        return a + 10 * b + 100 * c\n\n'
+        + 'def main():\n'
+        + '    args = [1, 2, 3]\n'
+        + '    try:\n'
+        + '        print(Calc.add3(*args))\n'
+        + '    except TypeError:\n'
+        + '        print("TypeError")\n'
+        + '\nmain()\n'
+    ),
+    'method_super_spread': (
+        'class Base:\n'
+        '    def add3(self, a, b, c):\n'
+        '        return a + 10 * b + 100 * c\n\n'
+        + 'class Child(Base):\n'
+        + '    def go(self, args):\n'
+        + '        return super().add3(*args)\n\n'
+        + 'def main():\n'
+        + '    child = Child()\n'
+        + '    print(child.go([1, 2, 3]))\n'
+        + '\nmain()\n'
+    ),
+    # --- Round 2: builtin print/len spreads ---
+    'print_mixed_literal': (
+        'def main():\n'
+        '    print(0, *[1, 2], 3)\n'
+        '\nmain()\n'
+    ),
+    'print_sep_literal': (
+        'def main():\n'
+        '    print(*[1, 2], sep="-")\n'
+        '\nmain()\n'
+    ),
+    'print_tuple_var': (
+        'def main():\n'
+        '    t = (1, 2, 3)\n'
+        '    print(*t)\n'
+        '\nmain()\n'
+    ),
+    'len_literal_nested': (
+        'def main():\n'
+        '    print(len(*[[1, 2]]))\n'
+        '\nmain()\n'
+    ),
+    'len_var_list': (
+        'def main():\n'
+        '    args = [[1, 2]]\n'
+        '    print(len(*args))\n'
+        '\nmain()\n'
+    ),
+    'len_var_str': (
+        'def main():\n'
+        '    args = ["abcd"]\n'
+        '    print(len(*args))\n'
+        '\nmain()\n'
+    ),
+    'len_spread_raises': (
+        'def main():\n'
+        '    args = []\n'
+        '    try:\n'
+        '        print(len(*args))\n'
+        '    except TypeError:\n'
+        '        print("TypeError")\n'
+        '    args2 = [1, 2]\n'
+        '    try:\n'
+        '        print(len(*args2))\n'
+        '    except TypeError:\n'
+        '        print("TypeError")\n'
+        '\nmain()\n'
+    ),
+    # --- Round 2: bytes spread (the deref-arm exclusion) ---
+    'bytes_var_spread': (
+        'def pair2(a, b):\n'
+        '    return str(a) + str(b)\n\n'
+        + 'def main():\n'
+        + '    s = b"ab"\n'
+        + '    print(pair2(*s))\n'
+        + '\nmain()\n'
+    ),
+    # --- Round 2: the *args-callee binder's **dict supply / duplicate /
+    # leftover judgments (this doc's consumer delegates to that binder) ---
+    'binder_dict_supplies_required': (
+        'def g(a, *xs):\n'
+        '    return str(a) + "|" + str(len(xs))\n\n'
+        + 'def main():\n'
+        + '    args = []\n'
+        + '    print(g(*args, **{"a": 1}))\n'
+        + '\nmain()\n'
+    ),
+    'binder_duplicate_raises': (
+        'def g(a, *xs):\n'
+        '    return str(a) + "|" + str(len(xs))\n\n'
+        + 'def main():\n'
+        + '    args = [7, 8]\n'
+        + '    try:\n'
+        + '        print(g(*args, **{"a": 1}))\n'
+        + '    except TypeError:\n'
+        + '        print("TypeError")\n'
+        + '\nmain()\n'
+    ),
+    'binder_leftover_raises': (
+        'def g(a, *xs):\n'
+        '    return str(a) + "|" + str(len(xs))\n\n'
+        + 'def main():\n'
+        + '    args = [7]\n'
+        + '    try:\n'
+        + '        print(g(*args, **{"b": 1}))\n'
+        + '    except TypeError:\n'
+        + '        print("TypeError")\n'
+        + '\nmain()\n'
+    ),
+    'binder_kwonly_trailing': (
+        'def g(a, *xs, b=5):\n'
+        '    return str(a) + "|" + str(len(xs)) + "|" + str(b)\n\n'
+        + 'def main():\n'
+        + '    args = [1, 2]\n'
+        + '    print(g(*args, **{"b": 9}))\n'
+        + '\nmain()\n'
+    ),
+    'method_binder_dict_supplies': (
+        'class C:\n'
+        '    def gfix(self, a, *xs):\n'
+        '        return str(a) + "|" + str(len(xs))\n\n'
+        + 'def main():\n'
+        + '    c = C()\n'
+        + '    args = []\n'
+        + '    print(c.gfix(*args, **{"a": 5}))\n'
         + '\nmain()\n'
     ),
 }

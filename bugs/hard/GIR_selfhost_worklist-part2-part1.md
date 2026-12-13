@@ -188,3 +188,99 @@ runs `tools/selfhost_probe.py probe <SELFHOST_OUT>` on PROGRAMS and asserts rc=0
 `identical`. It FAILS (does not skip) when `SELFHOST_OUT` is unset.
 
     SELFHOST_OUT=<dir> python3 test_gir_selfhost_worklist_part2_part1.py
+
+## Status (2026-12-13, round 2): method spreads, print/len spreads, bytes spread, and the *args-binder `**` judgments landed; binary verdict still queued
+
+Measured first on the reference compiler (per-shape `fire.py build` + run vs CPython),
+then fixed at each locus. All shapes below were BAD before this round.
+
+**Method calls** (`emit_methods.py`). Ordinary instance methods never expanded an
+unknown-arity spread (the container bound as parameter 0; `*args` methods packed the
+list as their sole element; str parameters crashed printing a list pointer). Landed:
+- `_expand_method_unknown_spread` (new): fixed methods go through round 1's
+  `_expand_sole_spread_into_fixed_slots` with candidate-aligned hint names (tagged
+  reads, missing/surplus TypeErrors); `*args` methods go through
+  `_bind_spread_vararg_call` with non-self `ptypes_override` (new optional binder
+  parameter) and the `**kwargs` slot index derived from the aligned names.
+- `_expand_sole_spread_into_fixed_slots` gained `hint_names`/`hint_star` (method
+  callees have no free-function layout row; the hint drives the kwp dict-read names,
+  the surplus guard, and missing-name messages).
+- The chosen-candidate path (`_build_call_args_for_candidate`) is bypassed for
+  spread calls without written kwargs or ref-scalar params (it bound the container
+  as parameter 0 and zero-padded); written-kwargs spreads keep the builder.
+- `_lmc_unbound_class_receiver` (`Cls.m(...)` classmethod/staticmethod/unbound):
+  expands via the same helper instead of per-arg `lower_expr`, and its zero-pad now
+  raises missing-required for slots with no recorded default.
+- Static surplus judgment in `_lower_struct_method_call`: a literal/elem-expanded
+  over-arity call emitted the runtime too-many TypeError instead of a gcc
+  "too many arguments" hard error (truncated afterwards only to keep the
+  unreachable emission gcc-valid).
+- The receiver heuristic no longer reads a real classmethod's `cls` placeholder slot
+  as a static: instance classmethod calls shifted every argument by one slot
+  (`calc.make3(1, 2, 3)` reached the body as cls=1, a=2, b=3, c=pad-0).
+- `_lsmc_pad_defaults`: bool/None defaults fill tagged into word parameters, and a
+  named slot with no recorded default raises missing-required instead of the
+  typed zero.
+- `_box_param_call_args` (emit_infra): the spread early returns now preserve
+  already-tagged slot words (`_preserve_tagged_arg_vals`), which method calls lost
+  (their callee key misses `_callee_param_is_tagged`'s csym map).
+
+**Builtin `print`/`len`** (`emit_infra.py` `_gen_print`, `emit_calls.py`
+`_lower_builtin_len`): `print(*[1, 2])`, `print(*t)` (tuple variable) and
+`len(*[[1, 2]])` / `len(*args)` (one element, any container kind) now match CPython,
+including `len`'s exactly-one-argument TypeError for empty/multi-element spreads
+(runtime count check for unknown containers). `_gen_print` lowers through
+`lower_call_arg_pairs` with per-part nodes kept index-aligned; a spread node's
+`_quick_type` (the container's type) no longer routes tuple-slot elements into the
+list-repr arm (was a segfault).
+
+**Bytes spread**: `pair2(*s)` with `s: bytes` dereferenced the bytes struct
+(`_t = *s`, gcc "aggregate value used where an integer was expected") because
+`MojoBytes *` was missing from `lower_call_arg_pairs`' container exclusions in the
+pointer-deref arm. Added; bytes now unpack as ints through the unknown-arity arm.
+
+**The `*args`-callee binder's `**` judgments** (`_bind_spread_vararg_call`, the binder
+this doc's consumer delegates to — landed here; the fixed-callee by-name binder
+`_try_lower_call_with_dict_spreads` remains part 4's): a required parameter is now
+supplied by the `**` dict (the dict read is no longer gated on the parameter having
+a default), a name supplied both positionally and by dict raises multiple-values,
+a dict miss on a required parameter raises missing-required, and leftover keys
+against a callee with no `**kwargs` slot raise unexpected-keyword on a popped copy
+(the caller's dict is never mutated).
+
+Verified this round: the Done-when test — reference half 6/6, compiler half 52/52
+shapes match CPython (self-hosted half fails unset, by design).
+`test_gir_selfhost_worklist_part2_part4.py` — reference + compiler 28/28 pass.
+`test_selfhost_sig_types_declared.py` passes. `python3 tools/suite.py stdlib` exits 0
+on retry (`stdlib-syntax` ok; first attempt RESOURCE-capped at its 4 GB ceiling
+under machine load, peak 2.3 GB on the retry). `test_dict_spread_method_call.py`
+12/12 engine outputs agree. `test_gir_selfhost_worklist_part8_part3.py` times out in
+this tree's runner route under current machine load — measured as a launch-contention
+flake, not a regression: its compiled exe stalls ~22-35 s in dyld launch (0.002 s
+user time) on BOTH this tree and a 903067cce baseline worktree, and produces the
+expected output when run untimed; the 903067cce baseline passes the test by timing
+luck. All three touched compiler modules re-verified to compile standalone
+(`compile_to_gimple(do_imports=False)`, no refusals) after the mixed-kind fix above.
+
+Still open (the doc is NOT deleted):
+
+1. **Self-hosted binary verdict**: round 1's queued build hit a mixed-kind refusal
+   in the new `_lmc_unbound_class_receiver` code (`arg_pairs` bound to both a
+   container and the None word) — fixed (int presence flag) and all three touched
+   modules re-verified to compile standalone; the build was relaunched with an
+   ABSOLUTE output path into `build/selfhost-a20cc/` and was queued at commit time.
+   Next step unchanged: `SELFHOST_OUT=<dir> python3
+   test_gir_selfhost_worklist_part2_part1.py` plus the part2/part3/part4 Done-when
+   companions, per-shape identical/different recorded here.
+2. **`print(*args)` with an unknown-arity container** still prints the list
+   (`[1, 2, 3]` for CPython's `1 2 3`): `_gen_print`'s parts list is compile-time,
+   and the runtime-loop emission (with the separator's first-argument logic) is a
+   separate change to that function's emission loop. `len(*"ab")` likewise keeps
+   the old path (answers 2 where CPython raises) — the str-container spread count
+   is not statically 1 and the unknown-container arm declines non-list types.
+3. **Chosen-path spreads with written kwargs** keep the candidate builder (binds
+   the container as parameter 0) — the bypass declines when `node.kwargs` is
+   present because the builder's by-name overlay has no expansion twin yet.
+4. Generator-method call loci (`_lmc_generator_method`, generator-start packing)
+   were not measured this round; a spread into a generator method takes those
+   paths, not the ones fixed here.
