@@ -3135,8 +3135,14 @@ def test_a_disabled_test_is_registered_but_never_runs():
     # `formal-doc-truth`, `formal-read-before-store` and `rthdrscan` (the
     # census-duo and read-before-store integrator landings) -- each passing
     # and each gate doc deleted with its fix, so the census is twelve.
+    # Later still `bootstrap-stage1-transitive` came back on (2026-12-13:
+    # the stage1 closure's last stub, `__mgco_contextlib_w_start`, is gone
+    # -- stack-switch await through a callable word now constructs via
+    # the ordinary dyn call; pinned by test_await_callable_param_gimple.py
+    # and the job itself), its gate doc deleted with the re-enable, so
+    # the census is eleven. `bootstrap-stage2-dumps` stays.
     expected_disabled = [
-        'bootstrap-stage1-transitive', 'bootstrap-stage2-dumps',
+        'bootstrap-stage2-dumps',
         'formal-optional', 'formal-os', 'formal-receiver-position',
         'formal-sweep-truth', 'formal-time', 'gimple', 'gimplegenerators',
         'gimplerunner', 'sqliteruntime', 'stdlib-dylib',
@@ -3355,8 +3361,11 @@ def test_the_disabled_markers_in_the_registry_are_honest():
     # later that day (`linkmode`, `doc-refs-stale-verdicts`,
     # `formal-doc-truth`, `formal-read-before-store`, `rthdrscan`) leave
     # it the same way, taking the census from seventeen names to twelve.
+    # `bootstrap-stage1-transitive` leaves it the same way on 2026-12-13
+    # (eleven names): the stage1 closure is stub-free and its gate doc is
+    # deleted with the re-enable (see the `disabled:` census above).
     expected_disabled = [
-        'bootstrap-stage1-transitive', 'bootstrap-stage2-dumps',
+        'bootstrap-stage2-dumps',
         'formal-optional', 'formal-os', 'formal-receiver-position',
         'formal-sweep-truth', 'formal-time', 'gimple', 'gimplegenerators',
         'gimplerunner', 'sqliteruntime', 'stdlib-dylib',
@@ -5702,6 +5711,7 @@ UNREGISTERED = {
     'test_async_callee_first_order.py': _STANDALONE_TEST_REASON,
     'test_async_fn_as_value.py': _STANDALONE_TEST_REASON,
     'test_await_callable_param.py': _STANDALONE_TEST_REASON,
+    'test_await_callable_param_gimple.py': _STANDALONE_TEST_REASON,
     'test_await_captured_callable.py': _STANDALONE_TEST_REASON,
     'test_await_imported_class_ctor.py': _STANDALONE_TEST_REASON,
     'test_bf16_scalar_print.py': _STANDALONE_TEST_REASON,
