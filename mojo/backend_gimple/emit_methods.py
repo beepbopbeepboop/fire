@@ -2339,6 +2339,59 @@ def _lower_float_bit_accessor(gen, ov_local, ot, method):
     return 'int64_t', t
 
 
+# `int.bit_count()` (Python 3.10+ / 3.8 `int.bit_length` sibling): the popcount
+# of the receiver's magnitude. CPython defines it on the SIGN-MAGNITUDE value
+# (`(-5).bit_count() == (5).bit_count() == 2`, `(-1).bit_count() == 1`), so a
+# negative receiver is taken absolute first — in the receiver's own width, so
+# `Int8(-128).bit_count() == 1`, not the 64-bit two's-complement reading.
+# Width/signedness per scalar-int C spelling; `char` is deliberately absent
+# (its signedness is the platform's, and no Python-level receiver carries it).
+_INT_TYPE_INFO = {
+    'int8_t': (8, True), 'uint8_t': (8, False),
+    'int16_t': (16, True), 'uint16_t': (16, False),
+    'int32_t': (32, True), 'uint32_t': (32, False),
+    'int': (32, True), 'unsigned int': (32, False),
+    'int64_t': (64, True), 'uint64_t': (64, False),
+    '_Bool': (8, False),
+}
+
+
+def _lower_int_bit_accessor(gen, ov_local, ot):
+    """`x.bit_count()` on an integer scalar receiver.
+
+    Returns the popcount of |x| (CPython semantics: `bit_count` counts the
+    1-bits of the absolute value) as an `int64_t` word (the count is <= 64,
+    so it always fits), via `__builtin_popcountll` on the unsigned lane.
+    The absolute value is the branchless two's-complement trick in the
+    64-bit lane — `(u ^ s) - s` with `s` the arithmetic sign extension
+    (0 or -1) — which needs no branch and cannot overflow (unsigned wrap),
+    then masked back to the receiver's width for narrow signed types, whose
+    cast to the 64-bit lane sign-extends."""
+    width, signed = _INT_TYPE_INFO[_elem_name(ot)]
+    u = gen._new_temp('unsigned long long')
+    gen._cast_into(u, 'unsigned long long', ov_local)
+    if signed:
+        ov64 = gen._new_temp('int64_t')
+        gen._cast_into(ov64, 'int64_t', ov_local)
+        sgn = gen._new_temp('int64_t')
+        gen._binop_into(f'{sgn}', f'{ov64}', '>>', f'{width - 1}')
+        sgnu = gen._new_temp('unsigned long long')
+        gen._cast_into(sgnu, 'unsigned long long', sgn)
+        xored = gen._new_temp('unsigned long long')
+        gen._binop_into(f'{xored}', f'{u}', '^', f'{sgnu}')
+        absu = gen._new_temp('unsigned long long')
+        gen._binop_into(f'{absu}', f'{xored}', '-', f'{sgnu}')
+        u = absu
+        if width < 64:
+            mask = (1 << width) - 1
+            masked = gen._new_temp('unsigned long long')
+            gen._binop_into(f'{masked}', f'{u}', '&', f'{mask}ULL')
+            u = masked
+    t = gen._new_temp('int64_t')
+    build.assign(gen, f'{t}', f'(int64_t)__builtin_popcountll({u})')
+    return 'int64_t', t
+
+
 def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, ot: str, ov) -> tuple[str, str]:
     """A method on a scalar receiver (int, float, bool).
 
@@ -2468,6 +2521,20 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
          or gimple_ctypes.TypeLattice.is_narrow_float(ot)) and not node.args
             and method in _FLOAT_BIT_ACCESSORS):
         return _lower_float_bit_accessor(gen, ov_local, ot, method)
+    # `x.bit_count()` on a PROVEN integer scalar (a typed Int64/UInt64/Int8...
+    # local or parameter): popcount of the magnitude (see
+    # `_lower_int_bit_accessor`). On a WORD-typed (`int64_t`/`int`) receiver a
+    # dyn-word — whose kind only the runtime knows — keeps the getattr
+    # fallback, so a struct instance that defines its own `bit_count` still
+    # dispatches to it; a non-word scalar receiver (`uint64_t` &c.) needs no
+    # such guard, since its C type already proves the value is that integer.
+    if (method == 'bit_count' and not node.args
+            and not getattr(node, 'kwargs', None)
+            and _elem_name(ot) in _INT_TYPE_INFO
+            and (not gimple_ctypes.TypeLattice.is_int_word(ot)
+                 or not (isinstance(func, gimple_ctypes.MemberExpr)
+                         and gen._is_dyn_word(func.obj, ov)))):
+        return _lower_int_bit_accessor(gen, ov_local, ot)
     if node.args:
         at, av = gen.lower_expr(node.args[0])
         # Coerce argument to the same type; GIMPLE requires separate cast stmt.
