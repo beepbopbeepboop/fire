@@ -7,7 +7,7 @@ generic `@inline(.always)` helper whose body is one
 `debug_assert[assert_mode=_AssertMode[cpu_default]]`. Neither the generic
 instantiation nor the comptime-conditional mode is elaborated into an
 importing instance TU (the `links_out` gap of
-the prelude-sort-is-not-resolved bug, fixed in 7deba0b00), so every indexed access
+`bugs/CODEGEN_prelude_sort_is_not_resolved.md`), so every indexed access
 (`pop(i)`, `maybe_pop(i)`, `insert`, `__getitem__`) bound to the weak stub
 that printed `check_bounds: unavailable in compiled mode` (stdout, no
 newline, glued to the next output) and checked NOTHING -- a valid index

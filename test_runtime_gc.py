@@ -10,6 +10,8 @@ Each case is a small C program that includes fire_runtime.c, built with the defa
   - realloc and free keep the table consistent (a freed-then-reused address is not stale);
   - collection stress: a linked structure is built while a collection runs on every 7th
     allocation, and every node is still intact at the end;
+  - the threshold is NET heap growth (a freed block is credited back), so allocate-then-free churn
+    never collects while real growth still does;
   - with MOJO_GC=0 nothing is ever freed by the collector.
 """
 import os
@@ -161,6 +163,24 @@ int main(void) {
 }
 '''
 
+CHURN = r'''
+static void *g_held[64];
+int main(void) {
+    mojo_gc_collect_now();
+    unsigned long long base = _gc_ncollect;
+    for (int i = 0; i < 200; i++) { void *p = malloc(1 << 20); free(p); }
+    if (_gc_ncollect != base) {
+        printf("FAIL %llu collections for allocate-then-free churn\n", _gc_ncollect - base);
+        return 1;
+    }
+    /* net growth still triggers a collection */
+    for (int i = 0; i < 64; i++) g_held[i] = malloc(1 << 20);
+    if (_gc_ncollect == base) { printf("FAIL no collection for 64 MB of net growth\n"); return 1; }
+    printf("OK\n");
+    return 0;
+}
+'''
+
 CASES = [
     ('unreachable freed, reachable kept', {'MOJO_GC': '1'}, KEPT),
     ('a cycle is freed; a block reachable only through a block is kept', {'MOJO_GC': '1'}, CYCLE),
@@ -170,6 +190,8 @@ CASES = [
     ('stress: collect on every 7th allocation while a list is built and walked',
      {'MOJO_GC_STRESS': '7'}, STRESS),
     ('with MOJO_GC=0 nothing is collected', {'MOJO_GC': '0'}, OFF),
+    ('the threshold counts net growth: allocate-then-free churn does not collect',
+     {'MOJO_GC': '1', 'MOJO_GC_MB': '16'}, CHURN),
 ]
 
 
