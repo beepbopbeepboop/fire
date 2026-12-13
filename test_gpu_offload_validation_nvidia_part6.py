@@ -160,6 +160,49 @@ def test_asan_and_plain_never_share_a_cache_artifact():
         assert_asan_report(run(asan2))
 
 
+ALLOC_TYPED_PROBE = '''def main():
+    var p = alloc[Int]({length = 2}).unsafe_leak()
+    p[unsafe_offset=0] = 40
+    p[unsafe_offset=1] = 2
+    print(p[unsafe_offset=0] + p[unsafe_offset=1])
+'''
+
+ALLOC_TYPED_OOB_PROBE = '''def main():
+    var p = alloc[Int]({length = 1}).unsafe_leak()
+    p[unsafe_offset=1] = 4
+'''
+
+
+def test_alloc_typed_leak_spelling_is_a_real_heap_buffer():
+    """`alloc[T]({length = N}).unsafe_leak()` -- the spelling Modular's
+    `sanitize_address.mojo` uses -- must lower to a real N-element heap
+    buffer on the compiled path. Before: the parser discarded the
+    `{length = N}` fields and the backend only recognised
+    `alloc(Layout[S].single())`, so the leaked value was a generic-call
+    stub temp and the `unsafe_offset` store below went through the
+    list-subscript path (measured: SIGSEGV in `mojo_list_set_int`)."""
+    require_clang()
+    with tempfile.TemporaryDirectory() as tmp:
+        out = os.path.join(tmp, 'alloc_typed')
+        build_ok(write_probe(tmp, 'alloc_typed', ALLOC_TYPED_PROBE), out, [])
+        r = run(out)
+        assert_clean(r)
+        assert '42' in r.stdout, r.stdout
+
+
+def test_alloc_typed_leak_spelling_oob_write_is_caught_by_asan():
+    """The Modular sanitize shape: one past a 1-element typed allocation
+    must be stopped by ASan (`WRITE of size 8`), not segfault or pass."""
+    require_clang()
+    with tempfile.TemporaryDirectory() as tmp:
+        out = os.path.join(tmp, 'alloc_typed_oob')
+        build_ok(write_probe(tmp, 'alloc_typed_oob', ALLOC_TYPED_OOB_PROBE),
+                 out, ['--sanitize', 'address', '-O0'])
+        r = run(out)
+        assert_asan_report(r)
+        assert 'main' in r.stderr, r.stderr
+
+
 def test_hello_world_asan_build_runs_normally():
     require_clang()
     with tempfile.TemporaryDirectory() as tmp:

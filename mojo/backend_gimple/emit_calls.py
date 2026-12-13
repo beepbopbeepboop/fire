@@ -2390,14 +2390,71 @@ def _layout_single_elem(node):
     return elems[0] if len(elems) == 1 else None
 
 
+def _alloc_typed_leak_parts(node):
+    """`(elem_expr, count_expr_or_None)` for `alloc[T](layout)`, or None.
+
+    The typed spelling Modular's own tests use (`alloc[Int]({length = 1})`
+    in `sanitize_address.mojo`): the element type is the `alloc[...]` index
+    and the count is the layout's `length` field, spelled either as the
+    anonymous-struct literal `{length = N}` (now preserved on
+    `DictExpr.struct_fields` by the parser instead of discarded) or as
+    `Layout[T](length=N)`. `Layout[T].single()` is the count-1 case. An
+    empty/no-length layout returns None: guessing a length would hand back
+    a buffer of the wrong size, which is worse than not matching."""
+    if not (isinstance(node, gimple_ctypes.CallExpr)
+            and isinstance(node.func, gimple_ctypes.SubscriptExpr)
+            and isinstance(node.func.obj, gimple_ctypes.IdentExpr)
+            and node.func.obj.name == 'alloc' and len(node.args) == 1
+            and not getattr(node, 'kwargs', None)):
+        return None
+    idx = node.func.index
+    elems = idx.elements if isinstance(idx, gimple_ctypes.TupleExpr) else [idx]
+    if len(elems) != 1:
+        return None
+    elem = elems[0]
+    lay = node.args[0]
+    if isinstance(lay, gimple_ctypes.DictExpr):
+        for _nm, _val in getattr(lay, 'struct_fields', None) or []:
+            if _nm == 'length' and _val is not None:
+                return (elem, _val)
+        return None
+    if isinstance(lay, gimple_ctypes.CallExpr):
+        if (not lay.args and isinstance(lay.func, gimple_ctypes.MemberExpr)
+                and lay.func.member == 'single'
+                and isinstance(lay.func.obj, gimple_ctypes.SubscriptExpr)
+                and isinstance(lay.func.obj.obj, gimple_ctypes.IdentExpr)
+                and lay.func.obj.obj.name == 'Layout'):
+            return (elem, None)
+        if (not lay.args and isinstance(lay.func, gimple_ctypes.SubscriptExpr)
+                and isinstance(lay.func.obj, gimple_ctypes.IdentExpr)
+                and lay.func.obj.name == 'Layout'):
+            for _nm, _val in getattr(lay, 'kwargs', None) or []:
+                if _nm == 'length':
+                    return (elem, _val)
+    return None
+
+
 def _lower_alloc_single_leak(gen, node: gimple_ctypes.CallExpr):
     """`alloc(Layout[S].single()).unsafe_leak()` -- one zeroed `S` on the heap,
     handed out as a bare `S *` (the leak is the point: the caller owns it and
     frees it with `dealloc(ThinAllocation(unsafe_owned_ptr=p)...)`). Shares
     the `_alloc_n_<S>` helper with `UnsafePointer[S].alloc(1)`, so a struct
     element gets its `__mojo_type_id` header set. Returns None when `node` is
-    not that exact shape."""
+    not that exact shape.
+
+    Also lowers the typed spelling `alloc[T]({length = N}).unsafe_leak()`
+    (and `alloc[T](Layout[T](length=N)).unsafe_leak()`): before this, the
+    typed spelling fell through to the generic call stub, so the leaked
+    "pointer" was a bogus temp and a following `p[unsafe_offset=...]` store
+    went through the list-subscript path and segfaulted instead of writing
+    the heap buffer (measured on Modular's `sanitize_address.mojo`)."""
     elem = _layout_single_elem(node.func.obj)
+    count_expr = None
+    if elem is None:
+        parts = _alloc_typed_leak_parts(node.func.obj)
+        if parts is not None:
+            elem = parts[0]
+            count_expr = parts[1]
     if elem is None or node.args:
         return None
     ann = gen._type_expr_to_ann(elem)
@@ -2407,7 +2464,12 @@ def _lower_alloc_single_leak(gen, node: gimple_ctypes.CallExpr):
     if not gimple_ctypes.TypeLattice.ends_in_star(ptr_ctype):
         ptr_ctype = ptr_ctype + ' *'
     elem_ctype = ptr_ctype[:-2].strip()
-    n_val = gen._new_val('int64_t', '(int64_t)1')
+    if count_expr is None:
+        n_val = gen._new_val('int64_t', '(int64_t)1')
+    else:
+        _nt, _nv = gen.lower_expr(count_expr)
+        n_val = _nv if gimple_ctypes.TypeLattice.is_word(_nt) \
+            else gen._cast('int64_t', _nv)
     gen._ptr_alloc_n_needed.add(elem_ctype)
     t = gen._new_temp(ptr_ctype)
     gen._rt_into(t, f"_alloc_n_{gimple_ctypes._c_id(elem_ctype)}", [n_val])

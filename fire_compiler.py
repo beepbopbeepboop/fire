@@ -586,6 +586,13 @@ class DictExpr:
     pairs: list  # [(key_expr, val_expr), ...]
     line: int = 0
     col: int = 0
+    # `{field = value, ...}` struct-initializer fields, as
+    # [(name_str_or_None, value_expr), ...]. `pairs` stays empty for this
+    # spelling (every consumer that reads `pairs` keeps today's behaviour);
+    # the fields are preserved so a consumer that IS the initializer's
+    # target type (the compiled `alloc[T]({length = N})` lowering) can read
+    # the length instead of discarding it at parse time.
+    struct_fields: list = field(default_factory=list)
 
 @dataclass
 class SetExpr:
@@ -8914,19 +8921,32 @@ class Parser:
         first = self._parse_expr(0)
         # Check for struct initializer syntax: {field = value, ...}
         if self._peek().kind == "ASSIGN":
-            # This is a struct initializer with named fields
+            # This is a struct initializer with named fields. The fields are
+            # PRESERVED (as `struct_fields`, with `pairs` empty exactly as
+            # before) rather than parsed-and-discarded: `pairs` consumers
+            # see no change, and a target-aware consumer (the compiled
+            # `alloc[T]({length = N})` lowering) can read the field values
+            # the spelling carries.
             self._advance()  # skip =
-            self._parse_expr(0)  # parse and discard field value
-            # Skip any remaining fields
+            _first_val = self._parse_expr(0)
+            struct_fields = [(
+                first.name if isinstance(first, IdentExpr) else None,
+                _first_val,
+            )]
             while self._peek().kind == "COMMA":
                 self._advance()
                 if self._peek().kind == "RBRACE": break
-                self._parse_expr(0)  # skip field name
-                if self._peek().kind == "ASSIGN": self._advance()
-                self._parse_expr(0)  # skip field value
+                _fname = self._parse_expr(0)
+                _fval = None
+                if self._peek().kind == "ASSIGN":
+                    self._advance()
+                    _fval = self._parse_expr(0)
+                struct_fields.append((
+                    _fname.name if isinstance(_fname, IdentExpr) else None,
+                    _fval,
+                ))
             self._expect("RBRACE")
-            # Return as dict for now (struct init not semantically tracked)
-            return DictExpr(pairs=[])
+            return DictExpr(pairs=[], struct_fields=struct_fields)
         if self._peek().kind == "COLON":
             self._advance(); val = self._parse_expr(0)
             if self._is_kw("for"):
