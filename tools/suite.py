@@ -967,6 +967,9 @@ MEASURED_PEAK_GB = {
     # Added by --apply-peaks from a 1-job run of this job alone, 2026-12-12
     # (not MEASURED_RUN's run; the row's own provenance is this comment).
     'linked-list-check-bounds':               (0.2, 'measured'),
+    # 2026-12-12, the pin's own one-job run (~1050 files parsed, a few
+    # seconds): memcap's poll of the whole process tree, 0.1 GB.
+    'exec-budget-check':                      (0.1, 'measured'),
 }
 
 # How much room above a measured peak a class must leave. 1.5x, and the reason
@@ -2183,8 +2186,7 @@ test('linkmode', [PY, 'test_link_mode.py'], cache=True, mem='tiny',
      timeout=7200,
      extra=GIMPLE_SOURCES + ['fire_compiler.py', 'myinterpreter.py', 'fire.py',
                              'driver.py', 'test_link_mode.py'],
-     desc='the real driver.compile_program link-mode pipeline',
-     disabled='bugs/gate-linkmode.md')
+     desc='the real driver.compile_program link-mode pipeline')
 test('no-new-casts', [PY, 'test_no_new_container_casts.py'], cache=True,
      mem='tiny', extra=GIMPLE_SOURCES + ['test_no_new_container_casts.py'],
      desc='grow-only allowlist on ad-hoc container casts (text scan)')
@@ -2542,8 +2544,7 @@ test('formal-doc-truth', [PY, 'test_formal_doc_truth.py'], mem='tiny', cache=Tru
 # a dict comprehension's key and value live in, which formal/model.py reads.
 test('doc-refs-stale-verdicts', [PY, 'test_dangling_doc_refs.py'], cache=True,
      mem='tiny', extra=['test_dangling_doc_refs.py', 'tools/dangling_doc_refs.py'],
-     desc='the stale-verdict report flags a wrong row and passes a right one',
-     disabled='bugs/gate-doc-refs-stale-verdicts.md')
+     desc='the stale-verdict report flags a wrong row and passes a right one')
 test('comprehension-parse-shape', [PY, 'test_comprehension_parse_shape.py'],
      cache=True, mem='tiny', extra=['test_comprehension_parse_shape.py', 'fire_compiler.py'],
      desc='Comprehension stores a dict comprehension\'s key in .element, value in .value')
@@ -3013,8 +3014,7 @@ test('suite-self-test', [PY, 'test_suite.py'], cache=True, mem='tiny',
             # `SHARED_BUDGET_HELPERS`), so it is an input to this job.
             'tools/pydiff.py'],
      extraglob=['**/test_*.py', '**/*_test.py'],
-     desc='the runner: drivers, deps, exclusivity, fanout, tally, log split',
-     disabled='bugs/gate-suite-self-test.md')
+     desc='the runner: drivers, deps, exclusivity, fanout, tally, log split')
 
 # The ledger every job above reserves out of, tested on its own. In `smoke`
 # rather than nowhere, which is where it was for a commit: `test_memslot.py`
@@ -4476,8 +4476,7 @@ test('formal-x86-dylib', [PY, 'test_formal_x86_64_dylib.py'], mem='tiny',
 test('formal-read-before-store', [PY, 'test_formal_read_before_store.py'],
      mem='tiny', deps=['preflight'],
      extra=['test_formal_read_before_store.py', 'formal/model'],
-     desc='read-before-store dominance, against CPython in both directions',
-     disabled='bugs/gate-formal-read-before-store.md')
+     desc='read-before-store dominance, against CPython in both directions')
 # `iter_statement_nodes` against the full `iter_nodes`, over the three node
 # shapes that hid a store from a walk without `_STATEMENT_CONSTRUCTS`: a class
 # nested in a method, an `except` arm, a `match` arm. `struct_receiver_stores`
@@ -6337,6 +6336,22 @@ BUCKETS['check'].append('int64-native-arith')
 # The fp16-parameter pin; its registration above says why `check` (2.1 s, no
 # Lean, no build) as well as `x86`.
 BUCKETS['check'].append('runtime-fp16-param-x86-64')
+# The tree-wide run-budget pin (GATE_run_wall_budget_still_load_reachable
+# part23-part10): a run bounded by a WALL clock is a timeout the machine's load
+# can reach, which is how a correct compiler got reported as a miscompile, so
+# a run site belongs on `exec_budget.run_captured`/`run_program` (CPU-bounded).
+# `--check-tree` is `exec_budget.py --check` over every `test_*.py` and
+# `tools/*.py` -- the same corpus as `--census --run-budget`, through the one
+# shared `census_paths()`, so the pin and the census cannot disagree about
+# what a run site is. The census reached 0 in 2026-12-12's conversions, so
+# this is the strict prohibition, not a ratchet: any site fails. Not cached:
+# the input IS the whole tree's call sites, and a recorded PASS would replay
+# over exactly the new site this pin exists to catch. ~1050 files parsed,
+# a few seconds, 0.1 GB: a `check` member, not a heavy one.
+test('exec-budget-check', [PY, 'exec_budget.py', '--check-tree'], mem='tiny',
+     desc='every run site in test_*.py and tools/*.py is bounded by CPU time, '
+          'not a wall clock (`exec_budget.run_captured`/`run_program`)')
+BUCKETS['check'].append('exec-budget-check')
 
 # A name that is both a bucket and a test would make `suite.py <name>` mean
 # whichever one won the lookup, silently. There is no good reason to want one,

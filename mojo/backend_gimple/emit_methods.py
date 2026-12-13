@@ -4950,18 +4950,52 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
                 # non-fnptr unexported value keeps today's placeholder
                 # behavior), and first-wins on the accessor table, the
                 # same policy as the other two registration sites.
+                #
+                # The S3-erased twin of the `void *` field (the linkmode
+                # gate regression, measured 2026-12-12): a factory the
+                # solver answers `dyn` (`def _mk(): def f(x): ...; return f`
+                # — the nested-def binding is `dyn` in the summarizer) now
+                # RETURNS THE TAGGED WORD (`emit_funcs._solver_erased_word`),
+                # so `_mk` is `int64_t`, the global it binds (`f = _mk()`)
+                # is declared `int64_t` by every global scan that keys on
+                # the callee's return type, and the definer's accessor is
+                # `int64_t ..._mojo_global_get_f`. The word is the RAW
+                # fnptr bits (`_box_mixed_return_arm`'s fallthrough for a
+                # pointer with no box kind), so the accessor read is a
+                # callable value `_lower_fnptr_call_value` casts to
+                # `void *` — but only under evidence it IS callable: a
+                # plain `int64_t` field with no callable store on record
+                # keeps the placeholder behavior above. The evidence is
+                # `_global_callable_ret_types`, the whole-program table
+                # `_note_global_callable_store` writes for exactly a
+                # callable stored into a module global (keyed by bare
+                # name, the same key `_lower_fnptr_call` already trusts
+                # for a global callee) — plus, for a factory-bound global
+                # like this one, the Phase-1.7 pre-scan's syntactic
+                # record (`module_gen._factory_returns_defined_callable`),
+                # because the runtime carry at the toplevel store runs
+                # before the factory's body is emitted and records
+                # nothing there. The accessor is registered under
+                # the FIELD's own ctype, not a hardcoded `void *`: the
+                # definer's accessor is generated from the same
+                # `_module_globals` triple, so the importer's extern and
+                # the definition cannot disagree.
                 _mg_ft = None
                 if (not _mgc_raw
                         and method_name not in gen.imported_symbols
                         and _mgc_sub_ref in getattr(gen, '_compiled_modules', ())):
                     _mg_ft = gen._module_global_field_type(
                         _mgc_sub_ref, method_name)
-                if (_mg_ft is not None and gimple_ctypes.TypeLattice.is_voidp(_mg_ft[0])
+                if (_mg_ft is not None
+                        and (gimple_ctypes.TypeLattice.is_voidp(_mg_ft[0])
+                             or (gimple_ctypes.TypeLattice.is_word(_mg_ft[0])
+                                 and method_name in (getattr(
+                                     gen, '_global_callable_ret_types', None) or {})))
                         and method_name not in gen._imported_global_accessors):
                     _mg_csym = (f"{gimple_ctypes._c_field_name(str(_mgc_sub_ref))}"
                                 f"__mojo_global_get_"
                                 f"{gimple_ctypes._c_field_name(method_name)}")
-                    gen._imported_global_accessors[method_name] = ('void *', _mg_csym)
+                    gen._imported_global_accessors[method_name] = (_mg_ft[0], _mg_csym)
                 _bare_node = gimple_ctypes.CallExpr(
                     func=gimple_ctypes.IdentExpr(
                         name=_mgc_callee, line=getattr(node, 'line', 0)),
@@ -9481,16 +9515,28 @@ def _lower_set_method(gen, ov: str, method: str, args: list) -> tuple:
 
 
 def is_none_needle(gen, e) -> bool:
-    """Is the set/dict membership or element NEEDLE `e` the value `None`?
-    True for a `None` literal, and for a local that holds `None` at join points
-    (flow-sensitive). The one predicate every `in` / `add` / `discard` /
-    `remove` arm asks: a None needle owns the tag-3 slot, and the bare word
-    0 it would otherwise lower to is the int 0 slot."""
+    """Is the set/dict membership or element NEEDLE `e` STATICALLY `None`?
+    True for a `None` literal, and for a plain word local that holds `None` at
+    join points (flow-sensitive). The one predicate every static None arm
+    (`in` / `add` / `discard` / `remove` / dict key) asks: a None needle owns
+    the tag-3 slot, and the bare word 0 it would otherwise lower to is the int
+    0 slot.
+
+    A BOX-HOLDING local (`mixed_box_name`: None beside a provable scalar or
+    container, or every binding None) is deliberately NOT answered here. Its
+    word carries the runtime kind -- the shared None box or an int/str/float/
+    bool/container word -- so the word-aware helpers (`mojo_in_dispatch_int`,
+    `mojo_set_add_word`, `mojo_dict_key_word`) answer the None question
+    exactly on every path. Claiming None statically for such a local is what
+    made `n = None; if cond: n = 1` take the None arm on the path where `n`
+    was 1."""
     if isinstance(e, NoneLiteral) or _is_none_literal(e):
         return True
     if isinstance(e, IdentExpr):
         name = _as_str(_as_ident_node(e).name)
         try:
+            if ginf.mixed_box_name(gen, name):
+                return False
             flow_state = getattr(gen, '_flow_none_state', {}) or {}
             if flow_state.get(name) is True:
                 return True

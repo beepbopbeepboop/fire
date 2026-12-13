@@ -2502,6 +2502,14 @@ STALE_PER_CHILD_BUDGETS = {
     'test_self_assign_in_init.py': 2,                    # COMPILE 900 s, RUN 60 s
     'test_self_call_in_method.py': 2,                    # COMPILE 900 s, RUN 60 s
     'test_tstring_gimple.py': 2,                         # COMPILE 600 s, RUN 120 s
+    # 2026-12-12: one `subprocess.run(['git', 'merge-tree', ...], timeout=300)`
+    # in the replan-bridge landing-merge pin that landed that day (a
+    # `git merge-tree` of master against HEAD). A real child budget -- a
+    # host-tool invocation, not a compile or a run of a built image -- the ast
+    # walk's count, recorded rather than converted. Added independently on
+    # the part23-part10 and gate-suite-self-test trees (each its only census
+    # drift); the merge of the two keeps this one row.
+    'test_land_replan_bridge_decision_regress.py': 1,    # git merge-tree (300 s)
 }
 
 #: Files where a per-child literal is the SUBJECT rather than residue, with the
@@ -3115,7 +3123,19 @@ def test_a_disabled_test_is_registered_but_never_runs():
     # instance whose comptime `FPUtils[dtype]` references erased to `float`,
     # fixed by 244efdbef and pinned by test_stdlib_dylib_degraded_module.py,
     # so the job is back on and its doc is gone.
-    expected_disabled = []  # 2026-11-29: both bootstrap disabled= markers lifted to run the chain under the gate
+    # 2026-12-12: the gate ledger has since switched seventeen further jobs
+    # off, each with its own gate doc in bugs/ as the switch, while
+    # suite-self-test was itself off; suite-self-test leaves this census as
+    # this fix re-enables it, and each name below leaves when its own gate
+    # doc is deleted with its fix.
+    expected_disabled = [
+        'bootstrap-stage1-transitive', 'bootstrap-stage2-dumps',
+        'doc-refs-stale-verdicts', 'formal-doc-truth', 'formal-optional',
+        'formal-os', 'formal-read-before-store', 'formal-receiver-position',
+        'formal-sweep-truth', 'formal-time', 'gimple', 'gimplegenerators',
+        'gimplerunner', 'linkmode', 'rthdrscan', 'sqliteruntime',
+        'stdlib-dylib',
+    ]
     check('disabled: the real registry has no job that is not run',
           sorted(real) == sorted(expected_disabled),
           f'{sorted(real)} — a disabled job in the registry must be named in '
@@ -3324,7 +3344,17 @@ def test_the_disabled_markers_in_the_registry_are_honest():
     # its census was already synced and the job passes) and `stdlib-dylib`
     # left it (its monomorphized `_ldexp_impl` skip is fixed by
     # 244efdbef, pinned by test_stdlib_dylib_degraded_module.py).
-    expected_disabled = []  # 2026-11-29: both bootstrap disabled= markers lifted to run the chain under the gate
+    # 2026-12-12: the same seventeen-name census as the `disabled:` section
+    # above (the gate ledger's switches, each with its gate doc in bugs/);
+    # suite-self-test leaves it as this fix re-enables it.
+    expected_disabled = [
+        'bootstrap-stage1-transitive', 'bootstrap-stage2-dumps',
+        'doc-refs-stale-verdicts', 'formal-doc-truth', 'formal-optional',
+        'formal-os', 'formal-read-before-store', 'formal-receiver-position',
+        'formal-sweep-truth', 'formal-time', 'gimple', 'gimplegenerators',
+        'gimplerunner', 'linkmode', 'rthdrscan', 'sqliteruntime',
+        'stdlib-dylib',
+    ]
     check('disabled markers: the state the section is written for is stated, '
           'not assumed',
           sorted(real) == sorted(expected_disabled),
@@ -4683,6 +4713,24 @@ _GIR_TUPLE_SPREAD_PART_REASON = (
     'program per case, no self-hosted binary). Delete the entry with the part '
     'doc when the part lands, or register it in a bucket then.')
 
+# The GIR self-host worklist's per-part Done-when pins (the parts the hard
+# GIR_selfhost_worklist queue was split into, 2026-12-11): each drives the
+# self-hosted `mojoc` binary — or its reference oracle where the part is the
+# reference half — on one shape, and names its part and defect in its own
+# docstring. A self-host probe is a whole-closure compile, minutes of real
+# compilation, which is the formal per-construct suites' reason for running
+# by hand rather than from a gate; each runs by its own part doc's command
+# (`python3 <file>`). Delete the entry with the part doc when the part
+# lands, or register it in a bucket then.
+_GIR_WORKLIST_PART_REASON = (
+    'A per-part Done-when pin/probe of one split part of the hard '
+    'GIR_selfhost_worklist queue: it drives the self-hosted binary (or its '
+    'reference oracle for a reference-half part) on the one shape its part '
+    'names, run by its own part doc\'s command (`python3 <file>`). Not a '
+    'registered job: a self-host probe is a whole-closure compile, minutes '
+    'of real compilation, like the formal per-construct suites. Delete the '
+    'entry with the part doc when the part lands, or register it then.')
+
 UNREGISTERED = {
     # The Mathlib coexistence regression (ProofLib + Mathlib + Aesop in one
     # file). Its coexistence half needs `.lake/`, a Lake fetch and the Mathlib
@@ -5630,6 +5678,169 @@ UNREGISTERED = {
     'test_gir_tuple_spread_dict_slot.py': _GIR_TUPLE_SPREAD_PART_REASON,
     'test_gir_stmt_spread_expansion.py': _GIR_TUPLE_SPREAD_PART_REASON,
     'test_gir_module_tuple_kinds.py': _GIR_TUPLE_SPREAD_PART_REASON,
+    # Declared as a group 2026-12-12 (the gate-suite-self-test fix): the standalone
+    # per-bug regression pins below landed while `suite-self-test` was OFF
+    # (its registration carried a `disabled=` switch), each added next to
+    # its fix by a round told not to register in tools/suite.py, and each
+    # asserting the fixed behaviour when run directly (`python3 <file>`)
+    # with the bug and fix named in its own docstring. The measurement is
+    # the estate walk itself: these are exactly the files it named (114 of
+    # them; the 37 GIR self-host worklist part probes follow under their
+    # own reason). A cheap one wants registering in a bucket, which
+    # supersedes its entry here — the estate check's `resolved` assertion
+    # enforces the removal.
+    'test_analyzer_build_admission.py': _STANDALONE_TEST_REASON,
+    'test_assert_frees_fresh_condition.py': _STANDALONE_TEST_REASON,
+    'test_async_callee_first_order.py': _STANDALONE_TEST_REASON,
+    'test_async_fn_as_value.py': _STANDALONE_TEST_REASON,
+    'test_await_callable_param.py': _STANDALONE_TEST_REASON,
+    'test_await_captured_callable.py': _STANDALONE_TEST_REASON,
+    'test_await_imported_class_ctor.py': _STANDALONE_TEST_REASON,
+    'test_bf16_scalar_print.py': _STANDALONE_TEST_REASON,
+    'test_build_link_failure_is_not_success.py': _STANDALONE_TEST_REASON,
+    'test_bytes_frees_cstr_intermediate.py': _STANDALONE_TEST_REASON,
+    'test_closure_module_alias_import.py': _STANDALONE_TEST_REASON,
+    'test_codegen_async_await_in_finally.py': _STANDALONE_TEST_REASON,
+    'test_codegen_async_instance_dunder_call.py': _STANDALONE_TEST_REASON,
+    'test_codegen_async_method_exc_args.py': _STANDALONE_TEST_REASON,
+    'test_codegen_async_method_self_call.py': _STANDALONE_TEST_REASON,
+    'test_codegen_async_variadic_closure_call.py': _STANDALONE_TEST_REASON,
+    'test_codegen_async_with_return_runs_aexit.py': _STANDALONE_TEST_REASON,
+    'test_codegen_async_with_vararg_aexit.py': _STANDALONE_TEST_REASON,
+    'test_codegen_contextlib_aexit_asyncgen.py': _STANDALONE_TEST_REASON,
+    'test_codegen_dyn_await_aclose.py': _STANDALONE_TEST_REASON,
+    'test_codegen_dyn_await_anext.py': _STANDALONE_TEST_REASON,
+    'test_codegen_dyn_await_athrow.py': _STANDALONE_TEST_REASON,
+    'test_codegen_dyn_await_handle.py': _STANDALONE_TEST_REASON,
+    'test_codegen_metaclass_value_class_creation.py': _STANDALONE_TEST_REASON,
+    'test_codegen_plugin_hook_comptime_if_not_folded.py': _STANDALONE_TEST_REASON,
+    'test_codegen_selfhost_conforms_to_real_sources.py': _STANDALONE_TEST_REASON,
+    'test_codegen_toplevel_caller_scope.py': _STANDALONE_TEST_REASON,
+    'test_compiler_debug_prints.py': _STANDALONE_TEST_REASON,
+    'test_concrete_type_arg.py': _STANDALONE_TEST_REASON,
+    'test_const_int_magnitude_bound.py': _STANDALONE_TEST_REASON,
+    'test_container_subscript_static_kinds.py': _STANDALONE_TEST_REASON,
+    'test_cpp_short_circuit_tristate.py': _STANDALONE_TEST_REASON,
+    'test_dataclass_value_eq_set_membership.py': _STANDALONE_TEST_REASON,
+    'test_default_literal_param_ctype_erased.py': _STANDALONE_TEST_REASON,
+    'test_dict_get_list_pop_free_fresh_receiver.py': _STANDALONE_TEST_REASON,
+    'test_dict_keyerror_message.py': _STANDALONE_TEST_REASON,
+    'test_dict_spread_method_call.py': _STANDALONE_TEST_REASON,
+    'test_dict_spread_missing_required.py': _STANDALONE_TEST_REASON,
+    'test_dict_spread_unexpected_key.py': _STANDALONE_TEST_REASON,
+    'test_elaborate_arch_plumb.py': _STANDALONE_TEST_REASON,
+    'test_elf_arches.py': _STANDALONE_TEST_REASON,
+    'test_erased_base_constraint_annotation.py': _STANDALONE_TEST_REASON,
+    'test_erased_field_annotation_gates.py': _STANDALONE_TEST_REASON,
+    'test_erased_param_annotation_gates.py': _STANDALONE_TEST_REASON,
+    'test_erased_return_annotation_gates.py': _STANDALONE_TEST_REASON,
+    'test_exec_budget_stdin.py': _STANDALONE_TEST_REASON,
+    'test_fleet_ledger.py': _STANDALONE_TEST_REASON,
+    'test_foreign_module_c_clang.py': _STANDALONE_TEST_REASON,
+    'test_fstring_conversion_frees_fresh_operand.py': _STANDALONE_TEST_REASON,
+    'test_gimple_generator_runner_early_exit.py': _STANDALONE_TEST_REASON,
+    'test_gimple_list_repr_precedence.py': _STANDALONE_TEST_REASON,
+    'test_gimple_none_literal_unboxed_positions.py': _STANDALONE_TEST_REASON,
+    'test_gimple_raise_exception_class.py': _STANDALONE_TEST_REASON,
+    'test_gimple_string_char_at_nul.py': _STANDALONE_TEST_REASON,
+    'test_gimple_string_escape_utf8.py': _STANDALONE_TEST_REASON,
+    'test_gimple_string_nul_literal.py': _STANDALONE_TEST_REASON,
+    'test_gimple_symbol_decl_agreement.py': _STANDALONE_TEST_REASON,
+    'test_gir_spread_dict_midcall_listliteral.py': _STANDALONE_TEST_REASON,
+    'test_gir_spread_fixed_default_star_extra.py': _STANDALONE_TEST_REASON,
+    'test_gpu_offload_validation_nvidia_part1.py': _STANDALONE_TEST_REASON,
+    'test_gpu_offload_validation_nvidia_part2.py': _STANDALONE_TEST_REASON,
+    'test_gpu_offload_validation_nvidia_part3.py': _STANDALONE_TEST_REASON,
+    'test_gpu_offload_validation_nvidia_part4.py': _STANDALONE_TEST_REASON,
+    'test_gpu_offload_validation_nvidia_part5.py': _STANDALONE_TEST_REASON,
+    'test_gpu_offload_validation_nvidia_part6.py': _STANDALONE_TEST_REASON,
+    'test_gpu_offload_validation_nvidia_part7.py': _STANDALONE_TEST_REASON,
+    'test_gpu_offload_validation_part3b.py': _STANDALONE_TEST_REASON,
+    'test_gpu_offload_validation_part3c.py': _STANDALONE_TEST_REASON,
+    'test_import_guarded_absent_module.py': _STANDALONE_TEST_REASON,
+    'test_import_try_except_arm_alternation.py': _STANDALONE_TEST_REASON,
+    'test_in_frees_fresh_operand.py': _STANDALONE_TEST_REASON,
+    'test_inline_module_qualifier_empty_key.py': _STANDALONE_TEST_REASON,
+    'test_interp_double_star_spread_binding.py': _STANDALONE_TEST_REASON,
+    'test_join_frees_fresh_operand.py': _STANDALONE_TEST_REASON,
+    'test_minmax_frees_fresh_operand.py': _STANDALONE_TEST_REASON,
+    'test_mlir_bracket_type.py': _STANDALONE_TEST_REASON,
+    'test_monomorph_arch_key.py': _STANDALONE_TEST_REASON,
+    'test_nested_generator_bool_capture.py': _STANDALONE_TEST_REASON,
+    'test_nested_generator_str_capture.py': _STANDALONE_TEST_REASON,
+    'test_no_new_casts_cpp_re_sites.py': _STANDALONE_TEST_REASON,
+    'test_nonlocal_optional_none.py': _STANDALONE_TEST_REASON,
+    'test_nvidia_ptx_emitter.py': _STANDALONE_TEST_REASON,
+    'test_params41_reference_refusal.py': _STANDALONE_TEST_REASON,
+    'test_percent_c_static_width.py': _STANDALONE_TEST_REASON,
+    'test_percent_format_frees_fresh_operand.py': _STANDALONE_TEST_REASON,
+    'test_plain_call_missing_required.py': _STANDALONE_TEST_REASON,
+    'test_print_frees_fresh_temp.py': _STANDALONE_TEST_REASON,
+    'test_raise_frees_fresh_temp.py': _STANDALONE_TEST_REASON,
+    'test_reg_builtin_type_handles.py': _STANDALONE_TEST_REASON,
+    'test_repeat_frees_fresh_list_operand.py': _STANDALONE_TEST_REASON,
+    'test_repeat_frees_fresh_string_operand.py': _STANDALONE_TEST_REASON,
+    'test_repr_frees_fresh_operand.py': _STANDALONE_TEST_REASON,
+    'test_rowless_list_repr.py': _STANDALONE_TEST_REASON,
+    'test_runtime_gc.py': _STANDALONE_TEST_REASON,
+    'test_self_assign_in_init.py': _STANDALONE_TEST_REASON,
+    'test_self_call_in_method.py': _STANDALONE_TEST_REASON,
+    'test_selfhost_probe_verdict.py': _STANDALONE_TEST_REASON,
+    'test_signature_ctypes_blank_evidence.py': _STANDALONE_TEST_REASON,
+    'test_simd_narrow_float_floor_build.py': _STANDALONE_TEST_REASON,
+    'test_simd_struct_never_elaborated.py': _STANDALONE_TEST_REASON,
+    'test_slice_frees_fresh_receiver.py': _STANDALONE_TEST_REASON,
+    'test_sorted_frees_fresh_operand.py': _STANDALONE_TEST_REASON,
+    'test_statement_call_result_free.py': _STANDALONE_TEST_REASON,
+    'test_str_method_frees_fresh_arg.py': _STANDALONE_TEST_REASON,
+    'test_subscript_frees_fresh_string_receiver.py': _STANDALONE_TEST_REASON,
+    'test_subscript_of_call_result_frees_fresh_receiver.py': _STANDALONE_TEST_REASON,
+    'test_subscript_of_slice_frees_fresh_receiver.py': _STANDALONE_TEST_REASON,
+    'test_sum_frees_fresh_operand.py': _STANDALONE_TEST_REASON,
+    'test_truthiness_frees_fresh_temp.py': _STANDALONE_TEST_REASON,
+    'test_tstring_gimple.py': _STANDALONE_TEST_REASON,
+    'test_type_string_ratchet_call_sites.py': _STANDALONE_TEST_REASON,
+    'test_width_piece_returned_ownership.py': _STANDALONE_TEST_REASON,
+    'test_zip_enumerate_frees_fresh_iterable.py': _STANDALONE_TEST_REASON,
+    'tools/test_orch_drop_decision.py': _STANDALONE_TEST_REASON,
+    # The 37 GIR self-host worklist per-part pins/probes (see `_GIR_WORKLIST_PART_REASON` above).
+    'test_gir_selfhost_worklist_part10.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part10_part1.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part10_part2.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part10_part2_bake.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part1_part1.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part1_part2.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part2_part1_part1.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part2_part1_part2.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part2_part1_part3.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part2_part2.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part2_part3.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part2_part4.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part4.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part4_part1.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part4_part2.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part4_part3.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part4_part3_part1.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part4_part3_part2.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part4_part4.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part5.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part6.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part6_part1.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part6_part2.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part7.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part7_part1.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part7_part2.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part7_part2_part1.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part8.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part8_part1.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part8_part2.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part8_part3.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part9.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part9_chain.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part9_first_negative.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part9_part1.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part9_part2.py': _GIR_WORKLIST_PART_REASON,
+    'test_gir_selfhost_worklist_part9_part3.py': _GIR_WORKLIST_PART_REASON,
 }
 
 
@@ -7173,7 +7384,13 @@ def test_the_formal_doc_index_is_current():
     for r in F.rows():
         by_area.setdefault(r[1], []).append(r[0])
     crowded = sorted(g for g in by_area.values() if len(g) >= 2)
-    planted_claim = ({sorted(crowded[0])[-1]: ['planted-worker']}
+    # `live_claims()` is keyed by STEM (see `rows()`: "The claim lookup stays
+    # on the STEM"), while `rows()`' name is now the repo-relative path — so
+    # the planted claim must be keyed by the basename, or `render()` never
+    # sees it and the block below is not mixed at all. That mismatch is what
+    # turned this check red once documents moved into class subdirectories.
+    planted_claim = ({os.path.basename(sorted(crowded[0])[-1]):
+                      ['planted-worker']}
                      if crowded else {})
     real_live_claims = F.live_claims
     F.live_claims = lambda: planted_claim
@@ -7186,6 +7403,15 @@ def test_the_formal_doc_index_is_current():
         return [[ln for ln in part.splitlines() if F._is_row(ln)]
                 for part in re.split(r'^### ', block, flags=re.M)]
 
+    def name_of(ln):
+        # The doc cell's name, stem-path form — the order `render()` sorts
+        # by. Whole-line order is a different order for a stem that is a
+        # prefix of another separated by `-` (`.md` sorts after `-`), so
+        # comparing against `sorted(grp)` would find "unsorted" groups that
+        # no claim caused.
+        cell = ln.split('|')[1].strip().strip('`')
+        return cell[:-3] if cell.endswith('.md') else cell
+
     on_disk = row_order(mixed_block)
     after = row_order(F.without_claims(mixed_block))
     mixed = [grp for grp in on_disk
@@ -7194,8 +7420,8 @@ def test_the_formal_doc_index_is_current():
     check('formal doc index: the reduction puts the CLAIM-dependent ORDER back, '
           'and the sort it undoes is really there',
           bool(mixed)
-          and any(grp != sorted(grp) for grp in on_disk)
-          and all(grp == sorted(grp) for grp in after)
+          and any(grp != sorted(grp, key=name_of) for grp in on_disk)
+          and all(grp == sorted(grp, key=name_of) for grp in after)
           and F.without_claims(rendered).strip() == reduced.strip(),
           'a check that excludes the claim COLUMN still sees what the claim '
           'DECIDES, because `render()` sorts by `(not claimed_by, name)`: a '

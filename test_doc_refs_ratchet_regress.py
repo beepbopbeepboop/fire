@@ -361,7 +361,9 @@ def test_gate_doc_refs_c57b6813_gains_are_retargeted():
         landed (704e9d578 and f240fbe91, each deleting its doc);
       * the mach-O load-routines LAND doc named the LC_ROUTINES_64
         load-command doc by path (fixed in 498a18992, doc removed in
-        06234eb7d); and
+        06234eb7d; the LAND doc itself has since been deleted by its
+        own already-on-master decision, so its pin below now asserts
+        the deletion); and
       * the receiver-position LAND doc named the receiver-position doc
         by path (a list subscript lowered to the count instead of the
         element).
@@ -394,28 +396,34 @@ def test_gate_doc_refs_c57b6813_gains_are_retargeted():
             f'the ELF part4 doc cites the deleted {part} doc by path again'
     assert '704e9d578' in elf_text and 'f240fbe91' in elf_text, \
         'the ELF part4 doc no longer names the part2/part3 landing commits'
-    macho_deleted = 'FORMAL_macho_load_routines_64_cmd_size'
-    with open(os.path.join(HERE, 'bugs',
-                           'LAND-formal-macho-load-routines-64-cmd-si.md'),
-              encoding='utf-8') as f:
-        macho_text = f.read()
-    assert macho_deleted + '.md' not in macho_text, \
-        'the mach-O LAND doc cites the deleted load-routines doc again'
-    assert 'bugs/' + macho_deleted not in macho_text, \
-        'the mach-O LAND doc cites the deleted load-routines doc by path again'
-    assert '498a18992' in macho_text, \
-        'the mach-O LAND doc no longer names the LC_ROUTINES_64 fix commit'
-    receiver_deleted = 'FORMAL_receiver_position'
-    with open(os.path.join(HERE, 'bugs',
-                           'LAND-formal-receiver-position.md'),
-              encoding='utf-8') as f:
-        receiver_text = f.read()
-    assert receiver_deleted + '.md' not in receiver_text, \
-        'the receiver LAND doc cites the deleted receiver-position doc again'
-    assert 'bugs/' + receiver_deleted not in receiver_text, \
-        'the receiver LAND doc cites the deleted doc by path again'
-    assert 'instead of the element' in receiver_text, \
-        'the receiver LAND doc no longer names the bug by its symptom'
+    # The mach-O LAND doc was deleted by its own decision (a20x9 round):
+    # its branch's emitter fixes are on master in improved form
+    # (498a18992 for LC_ROUTINES_64/LC_SOURCE_VERSION and the no-globals
+    # __LINKEDIT layout, 924eb0503 for LC_FUNCTION_STARTS and the
+    # chained-fixups starts table), pinned by
+    # test_formal_macho_routines_64.py and test_formal_dylib.py's
+    # dyld-shaped load-command test. The stem is assembled so this file
+    # does not itself become a citation of the deleted doc.
+    land_macho = os.path.join(
+        HERE, 'bugs', 'LAND-formal-macho-load-routines-64-cmd-si' + '.md')
+    assert not os.path.exists(land_macho), \
+        'the mach-O LAND doc is back; its already-on-master decision ' \
+        '(498a18992, 924eb0503) landed when it was deleted -- a re-file ' \
+        'needs its own decision commit'
+    # The receiver LAND doc has since been deleted by its own landing
+    # decision (the a20aa-land-formal-receiver-p round): the subject
+    # branch's only still-unlanded content was its pinning test, the
+    # receiver doc it named was already deleted on master, and the
+    # `DBG LOWSUB` print it removed was already gone. The pin now asserts
+    # the deletion; the stem is assembled so this file does not itself
+    # become a citation.
+    receiver_land = os.path.join(
+        HERE, 'bugs', 'LAND-formal-receiver-position' + '.md')
+    assert not os.path.exists(receiver_land), \
+        'the receiver LAND doc is back; its LAND decision landed (the ' \
+        'plain list-subscript pin is in test_formal_receiver_position.py ' \
+        'and the receiver doc it named was already deleted on master) ' \
+        '-- a resurrection needs its own decision commit'
 
 
 def test_gate_doc_refs_af228_gains_are_retargeted():
@@ -481,7 +489,11 @@ def test_gate_doc_refs_9f6376bc_gains_are_retargeted():
         quoted the deleted ceil-3 path verbatim in its own text, so the
         report itself was a second gain from its first commit.
     The ceil-4 line now names the bug and its deleting commits instead of
-    the path; the ceil-4 doc itself stays, its LAND decision still open.
+    the path. The ceil-4 doc's own LAND decision has since landed as a DROP
+    (its branch content was reverted by cf295739c and adjudicated by
+    077fc9afd, so the doc leaves with that decision), and the ceil-6 doc's
+    generated line, which cited the ceil-4 doc by path, was retargeted the
+    same way -- to the bug and its adjudicating commits, not the path.
     The finding doc was the report of this exact red, so it leaves with
     the fix, the way a fixed bug's doc does -- a new occurrence takes a
     new doc name, it does not resurrect this one. This pin asserts the
@@ -495,19 +507,26 @@ def test_gate_doc_refs_9f6376bc_gains_are_retargeted():
         f'ratchet red after the 9f6376bc37 gains were retargeted:\n' \
         f'{result.stdout}{result.stderr}'
     deleted = 'LAND-formal-x86-endtoend-memory-ceil-3'
-    ceil4 = os.path.join(HERE, 'bugs',
-                         'LAND-formal-x86-endtoend-memory-ceil-4' + '.md')
-    assert os.path.exists(ceil4), \
-        'the ceil-4 LAND doc is gone; its decision is still open, so the ' \
-        'citation should have been retargeted, not the doc deleted'
-    with open(ceil4, encoding='utf-8') as f:
-        ceil4_text = f.read()
-    assert deleted + '.md' not in ceil4_text, \
-        'the ceil-4 LAND doc cites the deleted ceil-3 doc again'
-    assert 'bugs/' + deleted not in ceil4_text, \
-        'the ceil-4 LAND doc cites the deleted ceil-3 doc by path again'
-    assert '899e06a32' in ceil4_text and '077fc9afd' in ceil4_text, \
-        'the ceil-4 LAND doc no longer names the ceil-3 deleting and ' \
+    ceil4_stem = 'LAND-formal-x86-endtoend-memory-ceil-4'
+    ceil4 = os.path.join(HERE, 'bugs', ceil4_stem + '.md')
+    assert not os.path.exists(ceil4), \
+        'the ceil-4 LAND doc is back; it left with its own DROP decision ' \
+        '(branch content reverted by cf295739c, adjudicated by 077fc9afd)'
+    ceil6 = os.path.join(HERE, 'bugs',
+                         'LAND-formal-x86-endtoend-memory-ceil-6' + '.md')
+    assert os.path.exists(ceil6), \
+        'the ceil-6 LAND doc is gone; its own decision owns it now'
+    with open(ceil6, encoding='utf-8') as f:
+        ceil6_text = f.read()
+    assert ceil4_stem + '.md' not in ceil6_text, \
+        'the ceil-6 LAND doc cites the deleted ceil-4 doc again'
+    assert 'bugs/' + ceil4_stem not in ceil6_text, \
+        'the ceil-6 LAND doc cites the deleted ceil-4 doc by path again'
+    assert deleted + '.md' not in ceil6_text, \
+        'the ceil-6 LAND doc cites the deleted ceil-3 doc again'
+    assert '899e06a32' in ceil6_text and '077fc9afd' in ceil6_text \
+        and 'cf295739c' in ceil6_text, \
+        'the ceil-6 LAND doc no longer names the ceil-4 deleting and ' \
         'adjudicating commits'
     assert not os.path.exists(
         os.path.join(HERE, 'bugs', 'GATE_doc_refs_ratchet_red' + '.md')), \
@@ -520,11 +539,16 @@ def test_gate_doc_refs_2026_12_10_gains_are_retargeted():
     """Master (tip 90e733a77, 2026-12-10) went red on doc-refs:
     `tools/dangling_doc_refs.py --ratchet` named two files citing docs that
     had moved or been deleted, both at a baseline of 0:
-      * bugs/hard/FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3.md cited
-        two eval-eq part-1 docs that no longer exist. The bridge-lane peak
-        harness landed as c7cb3e0c5 (its doc was deleted with it), and the
-        frame-carry shrink has no doc at a bugs/ path any more, so the doc
-        now names the commits instead of the deleted paths;
+      * the hard eval-eq part-3 registration doc cited two eval-eq part-1
+        docs that no longer exist. The bridge-lane peak harness landed as
+        c7cb3e0c5 (its doc was deleted with it), and the frame-carry shrink
+        has no doc at a bugs/ path any more, so the doc named the commits
+        instead of the deleted paths. That doc itself was then deleted by
+        the bigbody_proof measurement landing (the record committed to
+        `formal/proof_memory_peaks.json`, its ceiling decision applied:
+        the record was refused, so the stem stays out of
+        `PROOF_MEMORY_MB`), so this pin now asserts it stays gone -- the
+        same shape as the deleted part-2 doc pin below;
       * test_gir_selfhost_worklist_part9.py cited the GIR part-9 doc at the
         bugs/ root; it lives in bugs/mid/ now. Retargeted.
     The stems are assembled from pieces so this file does not itself become
@@ -536,22 +560,15 @@ def test_gate_doc_refs_2026_12_10_gains_are_retargeted():
         f'ratchet red after the 2026-12-10 gains were retargeted:\n' \
         f'{result.stdout}{result.stderr}'
     eval_eq = 'FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part3'
-    # 5aa601a29 moved it from bugs/mid/ to bugs/hard/ (its split parts went to
-    # bugs/ and bugs/mid/); read it where it lives now, not at the old path.
-    with open(os.path.join(HERE, 'bugs', 'hard', eval_eq + '.md'),
-              encoding='utf-8') as f:
-        eval_eq_text = f.read()
+    assert not os.path.exists(os.path.join(HERE, 'bugs', 'hard', eval_eq + '.md')), \
+        f'{eval_eq}.md is back in bugs/hard/; the bigbody_proof measurement ' \
+        'landing deleted it with its fix'
     for gone in ('FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part2-part1',
                  'FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1'):
         assert not os.path.exists(os.path.join(HERE, 'bugs', gone + '.md')), \
             f'{gone} is back at the bugs/ root; its fix deleted or moved it'
         assert not os.path.exists(os.path.join(HERE, 'bugs', 'mid', gone + '.md')), \
             f'{gone} is back in bugs/mid/; its fix deleted or moved it'
-        assert 'bugs/' + gone + '.md' not in eval_eq_text and \
-               'bugs/mid/' + gone + '.md' not in eval_eq_text, \
-            f'{eval_eq}.md cites {gone} by path again'
-    assert 'c7cb3e0c5' in eval_eq_text, \
-        f'{eval_eq}.md no longer names the commit that landed its step 1'
     gir = 'GIR_selfhost_worklist-part9'
     assert os.path.exists(os.path.join(HERE, 'bugs', 'hard', gir + '.md')), \
         f'{gir} left bugs/hard/; retarget the citer, do not delete it'
@@ -975,30 +992,22 @@ def test_gate_doc_refs_2026_12_11_gains_are_retargeted():
         f'ratchet red after the 2026-12-11 gains were retargeted:\n' \
         f'{result.stdout}{result.stderr}'
     bridge = 'FORMAL_eval_eq_mojo_bridge_red_on_head'
-    # The bridge part-1-half doc: the frame-carry shrink's own doc is deleted
-    # with its fix (c7cb3e0c5), and the ceiling-registration part lives in
-    # bugs/mid/ after 28743f54d.
-    # e65f45163 moved this doc from the bugs/ root to bugs/mid/, and
-    # 618d840d0 moved it on to bugs/hard/; the pin follows it there.
-    with open(os.path.join(
-            HERE, 'bugs', 'hard', bridge + '-part2-part2-part2-part1' + '.md'),
-            encoding='utf-8') as f:
-        text = f.read()
-    deleted_shrink = 'bugs/hard/' + bridge + '-part2-part2-part1' + '.md'
-    assert deleted_shrink not in text, \
-        'the peak-record doc cites the frame-carry shrink at the deleted ' \
-        'doc path again; that doc went with its fix (c7cb3e0c5)'
-    assert 'c7cb3e0c5' in text, \
-        ('the peak-record doc no longer names the frame-carry shrink fix '
-         'commit c7cb3e0c5')
-    # The ceiling-registration part went to bugs/mid/ in 28743f54d and came
-    # back to bugs/hard/ in 5aa601a29; the citation names the current path.
+    # The bridge part-1-half (peak-record) doc and the ceiling-registration
+    # part it pointed at both LANDED and were deleted with the bigbody_proof
+    # measurement (the record committed to formal/proof_memory_peaks.json;
+    # the record was refused, so the stem stays out of PROOF_MEMORY_MB).
+    # The assertions that used to read those docs -- no citation of the
+    # frame-carry shrink at its deleted path, the fix commit named, the
+    # ceiling part's current path -- cannot see docs that are gone; what is
+    # pinned instead is that both stay gone.
+    peak_doc = 'bugs/hard/' + bridge + '-part2-part2-part2-part1' + '.md'
+    assert not os.path.exists(os.path.join(HERE, peak_doc)), \
+        f'{peak_doc} is back after the bigbody measurement landed and ' \
+        'deleted it with its fix'
     ceiling_part = 'bugs/hard/' + bridge + '-part2-part2-part3' + '.md'
-    assert os.path.exists(os.path.join(HERE, ceiling_part)), \
-        f'{ceiling_part} is not where the ceiling-registration part lives'
-    assert ceiling_part in text, \
-        'the peak-record doc lost its pointer to the ceiling-registration ' \
-        'part at its current bugs/hard/ path'
+    assert not os.path.exists(os.path.join(HERE, ceiling_part)), \
+        f'{ceiling_part} is back after the bigbody measurement landed ' \
+        'and deleted it with its fix'
     # The ret-block part-2 doc LANDED and was deleted with its fix
     # (2026-12-12: the ret carry cites the chain blocks' `{S}_win_frame`
     # lemmas). The two assertions that used to read it -- no literal `...`
@@ -1237,8 +1246,7 @@ def test_gate_doc_refs_02ba526c_gains_are_retargeted():
     # `a9334fe05`, and part 2 (the measured clang-fallback seam that makes
     # a foreign-arch dylib build define its generic-instance objects
     # end-to-end — case 2c PASSes on a Darwin host) as `26427f0be` +
-    # `b179b19c0`. Neither doc can come back, and the parent doc names
-    # both fixes' commits, never the deleted paths. (Part 2's old
+    # `b179b19c0`. Neither doc can come back. (Part 2's old
     # citations of the fp16 runtime doc — `dbf65dd72` — and of the dylib
     # gate doc, whose job `b08331bf9` re-enabled, went with the part 2
     # doc itself.)
@@ -1248,59 +1256,58 @@ def test_gate_doc_refs_02ba526c_gains_are_retargeted():
     part2_deleted = 'CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3-part1-part2'
     assert not os.path.exists(os.path.join(HERE, 'bugs', part2_deleted + '.md')), \
         f'the deleted {part2_deleted} doc is back; its fix deleted it'
-    parent_rel = 'bugs/hard/CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3-part1.md'
-    with open(os.path.join(HERE, parent_rel), encoding='utf-8') as f:
+    # The parent doc also left the queue with its fix: `0c2181b70` deleted
+    # the host-only gate (`_inst_ok`/`_inst_cross`) so generic-instance
+    # objects link for every arch, and the seam above (`26427f0be` +
+    # `b179b19c0`, on `a9334fe05`) makes case 2c PASS end-to-end on a
+    # Darwin host. Its doc cannot come back, and the grandparent doc
+    # names those fix commits, never the deleted path.
+    parent_deleted = 'CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3-part1'
+    assert not os.path.exists(
+        os.path.join(HERE, 'bugs', 'hard', parent_deleted + '.md')), \
+        f'the deleted {parent_deleted} doc is back; its fix deleted it'
+    grandparent_rel = os.path.join(
+        'bugs', 'hard',
+        'CODEGEN_cross_arch_dylib_generic_instances_unlinked-part3.md')
+    with open(os.path.join(HERE, grandparent_rel), encoding='utf-8') as f:
         text = f.read()
-    assert part1_deleted not in text, \
-        f'{parent_rel} cites the deleted part 1 doc again'
-    assert part2_deleted not in text, \
-        f'{parent_rel} cites the deleted part 2 doc again'
+    assert parent_deleted not in text, \
+        f'{grandparent_rel} cites the deleted parent doc again'
+    assert part1_deleted not in text and part2_deleted not in text, \
+        f'{grandparent_rel} cites a deleted child doc again'
+    assert '0c2181b70' in text, \
+        f'{grandparent_rel} no longer names the gate-removal commit 0c2181b70'
     assert 'a9334fe05' in text, \
-        f'{parent_rel} no longer names the part 1 fix commit a9334fe05'
+        f'{grandparent_rel} no longer names the part 1 fix commit a9334fe05'
     assert '26427f0be' in text and 'b179b19c0' in text, \
-        f'{parent_rel} no longer names the part 2 fix commits'
+        f'{grandparent_rel} no longer names the part 2 fix commits'
     dylib_gate_deleted = 'gate-dylib-generic-instances'
     assert not os.path.exists(os.path.join(HERE, 'bugs', dylib_gate_deleted + '.md')), \
         f'the deleted {dylib_gate_deleted} doc is back; it left with the ' \
         f'job re-enable'
     # The eval_eq bigbody-peak part-1 doc's two stale paths: the siblings
-    # moved to bugs/mid/ and bugs/hard/; the citations name the current
-    # directories, and the docs are still there (their work is open, so the
-    # fix is a retarget, not a delete).
-    # 07630bd1f moved this doc from bugs/mid/ to bugs/hard/ (the class move
-    # updated the derived index and the README, not this pin), so the read
-    # follows it to bugs/hard/. Reading the retired bugs/mid/ path is what
-    # made the 20a05f2bf9 gate red with a FileNotFoundError here, and the
-    # ledger that filed this job's side on that red (53801aae2) is retired
-    # by this same round: the marker comes off and the filing doc leaves.
+    # moved to bugs/mid/ and bugs/hard/; the citations named the current
+    # directories. Both that doc and its sibling part 2 have since LANDED
+    # and been deleted with the bigbody_proof measurement (the record
+    # committed; refused, so the stem stays out of PROOF_MEMORY_MB), so the
+    # assertions that read them -- the landed `{S}_win_frame` lemmas named,
+    # the sibling pointer at its current path -- cannot see docs that are
+    # gone. What is pinned instead is that both stay gone, and that the
+    # prerequisite sub-part 2 (deleted with its fix: the chain blocks'
+    # `{S}_win_frame` lemmas, cited from `_ret_and_terminal`) stays gone;
+    # the `{S}_win_frame` naming itself is pinned by TestBridgeSimpset.
     bridge = 'FORMAL_eval_eq_mojo_bridge_red_on_head'
-    with open(os.path.join(HERE, 'bugs', 'hard',
-                           bridge + '-part2-part2-part3-part1' + '.md'),
-              encoding='utf-8') as f:
-        text = f.read()
-    # The prerequisite sub-part 2 LANDED and was deleted with its fix
-    # (2026-12-12: the chain blocks' `{S}_win_frame` lemmas, cited from
-    # `_ret_and_terminal`), so the peak-record doc names the landed fix and
-    # neither retired spelling of the path comes back.
+    peak_doc = bridge + '-part2-part2-part3-part1'
+    assert not os.path.exists(os.path.join(HERE, 'bugs', 'hard', peak_doc + '.md')), \
+        f'bugs/hard/{peak_doc}.md is back after the bigbody measurement ' \
+        'landed and deleted it with its fix'
     sub2 = bridge + '-part2-part1-part2-part2'
     assert not os.path.exists(os.path.join(HERE, 'bugs', 'hard', sub2 + '.md')), \
         f'bugs/hard/{sub2}.md is back after its fix landed and deleted it'
-    for stale in ('bugs/mid/' + sub2 + '.md', 'bugs/hard/' + sub2 + '.md'):
-        assert stale not in text, \
-            f'the peak-record doc cites {stale} again; that doc left with ' \
-            f'its fix'
-    assert '{S}_win_frame' in text, \
-        'the peak-record doc no longer names the landed `{S}_win_frame` ' \
-        'lemmas it waits on'
     sib2 = bridge + '-part2-part2-part3-part2'
-    assert os.path.exists(os.path.join(HERE, 'bugs', 'hard', sib2 + '.md')), \
-        f'bugs/hard/{sib2}.md is not where the sibling part 2 lives'
-    assert 'bugs/' + sib2 + '.md' not in text, \
-        'the peak-record doc cites the sibling part 2 at the bugs/ root ' \
-        'again, where it no longer lives'
-    assert 'bugs/hard/' + sib2 + '.md' in text, \
-        'the peak-record doc lost its pointer to the sibling part 2 in ' \
-        'bugs/hard/'
+    assert not os.path.exists(os.path.join(HERE, 'bugs', 'hard', sib2 + '.md')), \
+        f'bugs/hard/{sib2}.md is back after the bigbody measurement ' \
+        'landed and deleted it with its fix'
     # The bracketed-method-field-set registration pin's two gate-doc
     # citations: the doc left with the job's re-enable (cd0d35ba3), so the
     # pin text names that commit instead of the path.

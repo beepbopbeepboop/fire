@@ -17357,6 +17357,8 @@ def main():
                   test_textwrap_dedent_matches_cpython,
                   test_mixed_return_none_string_and_set_arms,
                   test_none_held_in_local_with_if_join_is_none_needle,
+                  test_none_held_in_a_reassigned_local_is_a_needle_by_value,
+                  test_none_held_in_a_reassigned_local_keys_a_dict_by_value,
                   test_or_chain_of_bool_word_and_dict_does_not_run_len_on_a_bool,
                   test_and_chain_with_a_bool_call_and_an_empty_list_caller,
                   test_and_chain_with_a_classmethod_bool_call_does_not_run_len_on_a_bool,
@@ -19092,6 +19094,139 @@ def main():
     if len("ab") > 5:
         n = 1
     print(n in ["a", None])
+main()
+""")
+
+
+def test_none_held_in_a_reassigned_local_is_a_needle_by_value():
+    """A local bound to None on one path and to a scalar on another is ANSWERED
+    BY ITS RUNTIME VALUE, not by a static "None on some path" claim.
+
+    A word local cannot spell None and 0 apart, so the flow-sensitive state
+    used to force the None needle whenever ANY path left the local None: with
+    the branch taken (`n = 1`) `n in ["a", 1]` answered False and `n in
+    ["a", None]` answered True, both backwards. The local is now a box-holding
+    word (the shared None box on the None path, an int box on the other), and
+    every needle/key arm asks the word's runtime kind. Covers an if join in
+    both directions, a while join, a try/except join, and set and dict
+    membership, plus `.add`/`.discard` of such a local."""
+    test_gimple_matches_cpython("gimple_none_reassigned_local_needle_by_value", """\
+def check_taken():
+    n = None
+    if len("ab") > 1:
+        n = 1
+    print(n in ["a", 1], n in ["a", None])
+
+def check_not_taken():
+    n = None
+    if len("ab") > 5:
+        n = 1
+    print(n in ["a", 1], n in ["a", None])
+
+def check_while():
+    n = None
+    i = 0
+    while i < 2:
+        n = 1
+        i += 1
+    print(n in ["a", 1])
+
+def check_try():
+    n = None
+    try:
+        n = 1
+        raise ValueError("x")
+    except ValueError:
+        pass
+    print(n in ["a", 1])
+
+def check_set():
+    n = None
+    if len("ab") > 1:
+        n = 1
+    s = {0, 1}
+    print(n in s, n in {None})
+
+def check_set_add():
+    n = None
+    if len("ab") > 1:
+        n = 1
+    s = set()
+    s.add(n)
+    print(len(s), 1 in s, None in s, 0 in s)
+
+def check_set_add_none():
+    n = None
+    if len("ab") > 5:
+        n = 1
+    s = {0}
+    s.add(n)
+    print(len(s), None in s, 0 in s)
+    s.discard(n)
+    print(len(s), None in s, 0 in s)
+
+def check_dict_taken():
+    n = None
+    if len("ab") > 1:
+        n = 1
+    d = {0: "zero", 1: "one"}
+    print(n in d, n in {0: "zero"})
+
+def check_dict_not_taken():
+    n = None
+    if len("ab") > 5:
+        n = 1
+    d = {0: "zero"}
+    print(n in d)
+
+def main():
+    check_taken()
+    check_not_taken()
+    check_while()
+    check_try()
+    check_set()
+    check_set_add()
+    check_set_add_none()
+    check_dict_taken()
+    check_dict_not_taken()
+
+main()
+""")
+
+
+def test_none_held_in_a_reassigned_local_keys_a_dict_by_value():
+    """The same box-holding local used as a DICT KEY: `d[k]`, `d.get(k)`,
+    `d[k] = v`, `d.pop(k)` and `del d[k]` must select the None-key domain
+    (keykind 3) exactly when the runtime word is the None box, and the int key
+    otherwise.
+
+    `mojo_dict_key_word` answers the static None-key sentinel for the None box,
+    and every dict probe recognises it by address (see `_none_probe_key`), so
+    one lowering serves both paths. The final `pop` before the `del` pins the
+    deletion rehash: a keykind-3 slot hashed as its empty `_ikey_lazy` text
+    moved to a bucket no None probe visits, so the present None key raised
+    KeyError after any other entry had been removed."""
+    test_gimple_matches_cpython("gimple_none_reassigned_local_dict_key", """\
+def main():
+    k = None
+    if len("ab") > 1:
+        k = 1
+    d = {None: "none", 0: "zero", 1: "one"}
+    print(d[k], d.get(k))
+    d[k] = "set"
+    print(d[k], d[None], d[1], len(d))
+    k2 = None
+    if len("ab") > 5:
+        k2 = 1
+    print(d[k2], d.get(k2))
+    print(d.pop(k))
+    print(len(d), 1 in d)
+    del d[k2]
+    print(len(d), None in d)
+    try:
+        print(d[None])
+    except KeyError as e:
+        print("key", e)
 main()
 """)
 

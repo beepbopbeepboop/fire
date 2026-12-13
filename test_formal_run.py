@@ -3011,6 +3011,17 @@ CASES = [
      "    printf(\"[%s]\", t.interpolations[0].format_spec)\n"
      "    printf(\"[%s]\", t.interpolations[0].expression)\n"
      "    return 0\n", 0, "[04d][n]"),
+    # The same read through the LITERAL itself, not a name: the literal-base
+    # path part 6 exempted (`(t"...").strings[i]` above) carries
+    # `.interpolations[i].format_spec` the same way, with the written spec
+    # `04d` telling offset 24 from `expression`'s offset 8 (`n`) on the
+    # literal's own record. It rides `both_arch_names` with the two rows
+    # above, so each backend builds and runs it.
+    ("tstring_format_spec_on_literal_builds_and_evaluates",
+     "def main(n):\n"
+     "    printf(\"[%s]\", (t\"n={n:04d}\").interpolations[0].format_spec)\n"
+     "    printf(\"[%s]\", (t\"n={n:04d}\").interpolations[0].expression)\n"
+     "    return 0\n", 0, "[04d][n]"),
     # A number conversion of a Template reads its pointer as a number —
     # refused by name, the way `%d` of a container is.
     ("tstring_number_conversion_is_refused",
@@ -3024,12 +3035,18 @@ CASES = [
     # read the struct's first word as a count or a `char *`.
     # `.strings[i]` builds (see the rows above); the subscript of the OTHER
     # array field is still refused, as a bare element with no member read.
+    # The needle is the refusal's own words (field + Template), not the bare
+    # word "Template": the bare-element arm passed the whole SubscriptExpr
+    # to `template_member_refusal`, which read `.member` off it and crashed,
+    # and the traceback's source display of that f-string line contains the
+    # word Template — a crash satisfied this row for years. Only the real
+    # sentence matches now, on both backends.
     ("tstring_member_access_is_refused",
      "def main(n):\n"
      "    t = t\"n={n}\"\n"
      "    printf(\"[%s]\", t.interpolations[0])\n"
      "    return 0\n",
-     "refuse:Template", None),
+     "refuse:reads the field `interpolations` of a Template", None),
     # Each member the field reads do NOT cover is pinned on its own row, so
     # the refusal is per member and not a single example standing for all.
     ("tstring_member_conversion_is_refused",
@@ -27842,7 +27859,7 @@ def main():
                       # (`_emit_template_field` on each). They were host rows
                       # while only arm64 lowered the reads; the x86-64 mirror
                       # exists — including `.format_spec` at offset 24 — so the
-                      # pin is on both machines, and the two `.format_spec`
+                      # pin is on both machines, and the `.format_spec`
                       # rows are the ones that tell offset 24 from offset 8.
                       | {"tstring_strings_index_builds_and_evaluates",
                          "tstring_strings_last_chunk_builds_and_evaluates",
@@ -27852,7 +27869,9 @@ def main():
                          "build_and_evaluate",
                          "tstring_format_spec_builds_and_evaluates",
                          "tstring_format_spec_is_the_spec_not_the_"
-                         "expression"}) - {
+                         "expression",
+                         "tstring_format_spec_on_literal_"
+                         "builds_and_evaluates"}) - {
         c[0] for c in PRINT_KWARG_CASES
         if isinstance(c[2], str) and c[2].startswith('refuse:')}
     selected = [c for c in everything
