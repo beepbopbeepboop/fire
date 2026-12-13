@@ -1,4 +1,4 @@
-SPLIT: FORMAL_PEP750_tstring_proof_model-part5 (fixed 2026-12-10, doc deleted), FORMAL_PEP750_tstring_proof_model-part6, FORMAL_PEP750_tstring_proof_model-part7
+SPLIT: FORMAL_PEP750_tstring_proof_model-part5 (fixed 2026-12-10, doc deleted), FORMAL_PEP750_tstring_proof_model-part6 (fixed 2026-12-10 in 2d9c36175, doc deleted), FORMAL_PEP750_tstring_proof_model-part7
 
 # FORMAL: PEP 750 t-strings — proof model lacks Template/Interpolation types
 
@@ -557,12 +557,15 @@ The parts:
   test_x86_with_field_template_is_tied_and_lean_checked` is its Done-when,
   Lean-checking the with-field x86 file at the field-less test's two
   trust-boundary sorries.
-- `-part6`: the x86_64 MIRROR of the arm64 member reads (900a428c2):
-  `t.strings[i]`, `t.interpolations[i].value`, `.expression`. x86 refuses
-  every Template field read by name today (the two "arm64 twin" refusal arms,
-  formal/x86_64_codegen.py L8070 and L10000); the part routes the five
-  answered tstring rows through the both-arch runner and mirrors arm64's
-  acceptance set exactly, in both directions.
+- `-part6` (landed 2026-12-10 in 2d9c36175, doc deleted): the x86_64 MIRROR
+  of the arm64 member reads (900a428c2): `t.strings[i]`,
+  `t.interpolations[i].value`, `.expression`. The mirror landed over the
+  shared texts and `_TSTR_*` offsets with arm64's acceptance set exactly,
+  in both directions (the run-time `count` check for a name-bound base,
+  the compile-time `template_index_refusal` for a literal base past its
+  parts, and the by-name refusals for every other shape); the five
+  answered tstring rows run through the both-arch runner (see the Status
+  entry below).
 - `-part7`: the `.format_spec` read on both architectures — the `char *` at
   offset 24, the same shape as `.expression` (arm64 extends the 900a428c2
   loader; x86 rides part6's mirrored loader, so part7 depends on part6 for its
@@ -596,3 +599,46 @@ the next round does not re-derive them):
 - The ELF runtime container stays filed on its own at
   bugs/hard/FORMAL_elf_runtime_not_built.md, not as a part (container
   program), as the sixth round decided.
+
+### 2026-12-12: part 6 verified on master, doc deleted; bare-element refusal fixed
+
+- `-part6` (doc deleted): `formal/x86_64_codegen.py` carries the mirror of
+  the arm64 Template loader (`_template_field_parts` / `_is_template_base`
+  / `_template_field_kind` / `_emit_template_field` over the shared
+  `_TSTR_*` offsets and the shared refusal texts), landed in 2d9c36175,
+  which explicitly left the doc deletions out. So `t.strings[i]`,
+  `t.interpolations[i].value` and `.expression` build and evaluate on
+  x86_64 with the same answers as arm64: a name-bound base's literal index
+  is checked at run time against the struct's `count` word (strings
+  `index <= count`, interpolations `index < count`) and stops with the
+  shared out-of-range message and exit 1; a literal base past its own
+  parts is refused at compile time (`template_index_refusal`).
+- This round re-verified the landed mirror against part 6's Done-when
+  rather than re-landing code: the five answered rows
+  (`tstring_strings_index_builds_and_evaluates`,
+  `tstring_strings_last_chunk_builds_and_evaluates`,
+  `tstring_strings_index_on_literal_builds_and_evaluates`,
+  `tstring_strings_out_of_range_stops_before_printing`,
+  `tstring_interpolation_value_and_expression_build_and_evaluate`)
+  are in `both_arch_names` and pass with `-v` showing `arm64: exit=`
+  beside `x86_64: exit=` for each, under `tools/memslot.py --gb 8`.
+  The out-of-range row's comment no longer calls it host-only.
+- Same round, the bare-element refusal this loader's mirror carries:
+  `t.interpolations[0]` (no member read after the subscript) passed the
+  whole SubscriptExpr to `template_member_refusal`, which read
+  `.member` off it and crashed with AttributeError instead of refusing —
+  and the row passed anyway, because its needle was the bare word
+  Template from the traceback's source display. The shared text now
+  names a subscript's member-node field (`t.interpolations[0]` reads
+  the field `interpolations` ...), MemberExpr callers unchanged, and
+  the row's needle is the refusal's own words. No doc is filed for it:
+  the fix landed with this entry.
+- The LAND chain that carried part 6's first landing attempt is closed:
+  the subject branch's loader is superseded on master by 2d9c36175
+  (which adds the `.format_spec` arm part 7 owns), its six other
+  same-run cluster filings were fixed on master by the 2026-12-11
+  nine-reds landing (7513809f5; the sqlite and string-concat rows were
+  renamed to their new behaviour there), and both LAND decision docs
+  are deleted with this entry. `-part7`'s docs, `.conversion`,
+  `print(t)` and the proof generator's member refusal remain open
+  here, unchanged.

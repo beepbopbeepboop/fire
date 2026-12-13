@@ -5,9 +5,9 @@ SPLIT line); part 7 is itself a part of the parent PEP 750 proof-model doc.
 This is the x86_64 half of the `.format_spec` read, plus the row routing that
 makes the read a claim about BOTH architectures.
 
-**Lands after part6 of the same parent — the parent SPLIT line's
-`FORMAL_PEP750_tstring_proof_model-part6`, the x86 mirror of the Template field
-reads (`.strings[i]`, `.interpolations[i].value`, `.expression`) — and after
+**Lands after part6 of the same parent — the x86 mirror of the Template field
+reads (`.strings[i]`, `.interpolations[i].value`, `.expression`), fixed in
+2d9c36175 and its doc deleted) — and after
 this part's `-part7-part1`** (the arm64 arm and the two rows it adds). Neither
 is optional: this part extends part6's loader with one more member and promotes
 part1's rows, so it neither re-implements the loader nor invents the rows.
