@@ -49,9 +49,22 @@ STEMS = ("wide_expr", "list_literal_index")
 #: chars move and `hcnt` is 3.  `by_decide` does NOT move: the fact is proved
 #: by `_BYTES` (`native_decide`), like every other closed fact about `rc`.
 #: `wide_expr` has no shift step at all, which its 0 pins.
+#:
+#: 2026-12-12, the shared-simp hoist (Decision A of the same parent bug):
+#: `wide_expr`'s step side conditions no longer spell the shared defs/case
+#: facts per step -- one `have hsimp<p> := And.intro …` per path (11) holds
+#: them and each step is `simp [hsK, hsimp<p>]`.  So `wide_expr` chars drop
+#: 525225 -> 408831 (measured against the pre-hoist text's own 525226, the
+#: one-char drift the sibling pin correction owns) and `x86_eff_addr` drops
+#: 1075 -> 194, the mentions that remain being the bundles' `.eq_def`s and
+#: the other simp lists that were never part of the step sets.  Every
+#: structural count is unchanged, `all_goals sorry` included (not a pinned
+#: field here; counted in the emitter tests).  `list_literal_index` is not
+#: hoisted (the hoist is stem-gated to `wide_expr`), so its numbers do not
+#: move in this commit.
 PINNED = {
     "wide_expr": {
-        "chars": 525225,
+        "chars": 408831,
         "hval": 5,
         "hmem": 155,
         "hs": 178,
@@ -64,7 +77,7 @@ PINNED = {
         "peel_same_total": 0,
         "peel_same_distinct": 0,
         "by_decide": 914,
-        "x86_eff_addr": 1075,
+        "x86_eff_addr": 194,
         "hmem_simp_only_total": 0,
         "hmem_simp_only_distinct": 0,
         "mem_fact_theorems": 16,
