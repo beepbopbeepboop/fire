@@ -3177,6 +3177,280 @@ def _lower_bitcast_call(gen, node):
     return _emit_bits_to_float(gen, target, at, av)
 
 
+def _printf_rewritten_format(fmt):
+    """(rewritten_format, entries) for the format string of a compiled
+    `_printf` call, or a loud `RuntimeError` naming the unsupported shape.
+
+    `entries` names every consumed argument in order: `'*'` for a dynamic
+    width/precision argument, else the conversion class (`int`, `uint`,
+    `float`, `str`, `char`, `ptr`). Integer conversions are rewritten to
+    their `ll` form so the widened arguments match the format; float
+    conversions are read as `double`; `s`/`c`/`p` carry no length (a wide
+    `%ls`/`%lc` or a long-double `%Lf` is loud-unsupported, as are `%n`,
+    positional `%2$d`, and any unknown conversion -- never a silent
+    misprint). Flags, width and precision otherwise pass through to libc
+    `printf` verbatim, so the output is libc's by construction."""
+    _specs = []
+    _out = []
+    _i = 0
+    _n = len(fmt)
+    while _i < _n:
+        _ch = fmt[_i]
+        if _ch != '%':
+            _out.append(_ch)
+            _i = _i + 1
+            continue
+        _i = _i + 1
+        _flags = ''
+        while _i < _n and fmt[_i] in '-+ #0\'':
+            _flags = _flags + fmt[_i]
+            _i = _i + 1
+        _width = ''
+        _width_star = False
+        if _i < _n and fmt[_i] == '*':
+            _width = '*'
+            _width_star = True
+            _i = _i + 1
+        else:
+            while _i < _n and '0' <= fmt[_i] and fmt[_i] <= '9':
+                _width = _width + fmt[_i]
+                _i = _i + 1
+            if _i < _n and fmt[_i] == '$':
+                raise RuntimeError(
+                    '_printf: positional format arguments (%2$d) are not '
+                    'supported by the compiled lowering')
+        _prec = None
+        _prec_star = False
+        if _i < _n and fmt[_i] == '.':
+            _i = _i + 1
+            if _i < _n and fmt[_i] == '*':
+                _prec = '*'
+                _prec_star = True
+                _i = _i + 1
+            else:
+                _prec = ''
+                while _i < _n and '0' <= fmt[_i] and fmt[_i] <= '9':
+                    _prec = _prec + fmt[_i]
+                    _i = _i + 1
+        _length = ''
+        if _i < _n and fmt[_i] in 'hljzL':
+            if fmt[_i] == 'l' and _i + 1 < _n and fmt[_i + 1] == 'l':
+                _length = 'll'
+                _i = _i + 2
+            elif fmt[_i] == 'h' and _i + 1 < _n and fmt[_i + 1] == 'h':
+                _length = 'hh'
+                _i = _i + 2
+            else:
+                _length = fmt[_i]
+                _i = _i + 1
+        if _i >= _n:
+            raise RuntimeError(
+                '_printf: incomplete conversion at end of format string '
+                'is not supported by the compiled lowering')
+        _conv = fmt[_i]
+        _i = _i + 1
+        _spec = '%' + _flags + _width
+        if _prec is not None:
+            _spec = _spec + '.' + _prec
+        if _conv == '%':
+            _out.append('%%')
+            continue
+        if _width_star:
+            _specs.append('*')
+        if _prec_star:
+            _specs.append('*')
+        if _conv == 'd' or _conv == 'i':
+            _out.append(_spec + 'll' + _conv)
+            _specs.append('int')
+        elif _conv == 'u' or _conv == 'x' or _conv == 'X' or _conv == 'o':
+            _out.append(_spec + 'll' + _conv)
+            _specs.append('uint')
+        elif _conv in 'fFeEgGaA':
+            if _length == 'L':
+                raise RuntimeError(
+                    '_printf: long double conversion (%' + _conv +
+                    ') is not supported by the compiled lowering')
+            _out.append(_spec + _conv)
+            _specs.append('float')
+        elif _conv == 's' or _conv == 'c':
+            if _length == 'l' or _length == 'L':
+                raise RuntimeError(
+                    '_printf: wide conversion (%l' + _conv +
+                    ') is not supported by the compiled lowering')
+            _out.append(_spec + _conv)
+            _specs.append('str' if _conv == 's' else 'char')
+        elif _conv == 'p':
+            _out.append(_spec + 'p')
+            _specs.append('ptr')
+        elif _conv == 'n':
+            raise RuntimeError(
+                '_printf: %n is not supported by the compiled lowering')
+        else:
+            raise RuntimeError(
+                "_printf: conversion '%" + _conv +
+                "' is not supported by the compiled lowering")
+    return ''.join(_out), _specs
+
+
+def _printf_arg_is_span(gen, expr):
+    """Whether `expr` demonstrably produces a Span: a direct
+    `as_c_string_span()` call, or a local bound exactly once to such a
+    call / a `Span[...]` annotation. A Span lowered through the
+    single-unit stub is an `int64_t` 0 word, indistinguishable by type
+    from a boxed string -- provenance is the only proof available, and
+    `%s` on it must decline rather than print the stub word."""
+    if isinstance(expr, gimple_ctypes.CallExpr):
+        _f = expr.func
+        return (isinstance(_f, gimple_ctypes.MemberExpr)
+                and _as_str(_f.member) == 'as_c_string_span')
+    if not isinstance(expr, gimple_ctypes.IdentExpr):
+        return False
+    _body = getattr(gen, '_cur_func_body', None)
+    if _body is None:
+        return False
+    _name = _as_str(expr.name)
+    _hits = []
+    try:
+        _nodes = gimple_exprtypes._walk_ast(_body)
+    except Exception:
+        return False
+    for _n in _nodes:
+        if isinstance(_n, gimple_ctypes.VarDecl) and _as_str(_n.name) == _name:
+            _hits.append(_n)
+    if len(_hits) != 1:
+        return False
+    _decl = _hits[0]
+    if isinstance(_decl.type_ann, str) and _decl.type_ann.strip().startswith('Span['):
+        return True
+    return _printf_arg_is_span(gen, _decl.value)
+
+
+def _lower_printf_call(gen, node):
+    """`std.io.io._printf[fmt](*args)`: a C `printf` with a comptime format
+    and no newline (the stdlib's `_printf_cpu` calls
+    `KGEN_CompilerRT_fprintf`). The elaborated generic body -- a variadic
+    pack forwarded to an external fprintf -- is not instantiable here, so
+    the call fell to the indirect-call catch-all and silently vanished,
+    arguments included (measured: `(int64_t)0 /* indirect call via
+    SubscriptExpr */`, modular `error_handling.mojo`). Lower the supported
+    directly to libc `printf` with the format rewritten to match the
+    widened arguments; the conversion grammar and loud-decline policy
+    live in `_printf_rewritten_format`. Argument/ctype mismatches are
+    loud too, with ONE documented exception: a `Span *` argument to
+    `%s` declines silently to the previous stub, because in the
+    single-unit path `as_c_string_span()` itself stubs to 0 (measured
+    2026-12-12) -- the data is already lost upstream of this call, and
+    the stdlib's own `debug_assert` relies on the decline;
+    Span-to-char* extraction is the named remainder there, not a
+    silent misprint here. A locally bound `_printf` and a non-literal
+    format decline silently (not demonstrably the builtin). A `file=`
+    keyword is loud-unsupported: this lowering writes stdout only."""
+    if not (isinstance(node.func, gimple_ctypes.SubscriptExpr)
+            and isinstance(node.func.obj, gimple_ctypes.IdentExpr)
+            and _as_str(node.func.obj.name) == '_printf'):
+        return None
+    if '_printf' in (getattr(gen, 'var_types', None) or {}):
+        return None
+    if '_printf' in (getattr(gen, '_local_def_nodes', None) or {}):
+        return None
+    _idx = node.func.index
+    if not isinstance(_idx, gimple_ctypes.StringLiteral):
+        return None
+    if node.kwargs:
+        raise RuntimeError(
+            '_printf: keyword arguments (file=) are not supported by '
+            'the compiled lowering, which writes stdout only')
+    _parsed = _printf_rewritten_format(_as_str(_idx.value))
+    _new_fmt = _parsed[0]
+    _specs = _parsed[1]
+    _args = node.args or []
+    if len(_args) != len(_specs):
+        raise RuntimeError(
+            '_printf: %d argument(s) for a format needing %d is not '
+            'supported by the compiled lowering'
+            % (len(_args), len(_specs)))
+    _int_ctypes = ('int64_t', 'int32_t', 'int16_t', 'int8_t', 'int',
+                   'uint64_t', 'uint32_t', 'uint16_t', 'uint8_t',
+                   'unsigned int', '_Bool', 'char')
+    _float_ctypes = ('double', 'float')
+    for _ai in range(len(_args)):
+        _a = _args[_ai]
+        if isinstance(_a, gimple_ctypes.UnaryOp) and _as_str(_a.op) in ('*', '**'):
+            raise RuntimeError(
+                '_printf: spread arguments are not supported by the '
+                'compiled lowering')
+        _qt = _as_str(gen._quick_type(_a) or '')
+        _cls = _specs[_ai]
+        if _cls == '*':
+            if _qt not in _int_ctypes:
+                raise RuntimeError(
+                    '_printf: dynamic width/precision argument %d has '
+                    'estimated type %s, not an integer' % (_ai, _qt))
+        elif _cls == 'str':
+            if _qt == 'Span *' or _printf_arg_is_span(gen, _a):
+                return None
+            if _qt not in ('char *', 'MojoStr *', 'int64_t') \
+                    and not _qt.endswith(' *'):
+                raise RuntimeError(
+                    '_printf: %%s argument %d has estimated type %s, '
+                    'not a string' % (_ai, _qt))
+        elif _cls == 'float':
+            if _qt not in _float_ctypes:
+                raise RuntimeError(
+                    '_printf: floating conversion argument %d has '
+                    'estimated type %s, not a float' % (_ai, _qt))
+        elif _cls == 'ptr':
+            if not (_qt.endswith(' *') or _qt == 'int64_t'):
+                raise RuntimeError(
+                    '_printf: %%p argument %d has estimated type %s, '
+                    'not a pointer' % (_ai, _qt))
+        elif _qt not in _int_ctypes:
+            raise RuntimeError(
+                '_printf: integer conversion argument %d has '
+                'estimated type %s, not an integer' % (_ai, _qt))
+    _fmt_node = gimple_ctypes.StringLiteral(value=_new_fmt,
+                                             line=node.line, col=node.col)
+    _fmt_ct, _fmt_val = gen.lower_expr(_fmt_node)
+    _arg_texts = []
+    _releases = []
+    for _ai in range(len(_args)):
+        _at, _av = gen.lower_expr(_args[_ai])
+        _cls = _specs[_ai]
+        if _cls == '*':
+            _arg_texts.append('(int)' + _av)
+        elif _cls == 'int':
+            _arg_texts.append('(long long)' + _av)
+        elif _cls == 'uint':
+            _arg_texts.append('(unsigned long long)' + _av)
+        elif _cls == 'float':
+            _arg_texts.append('(double)' + _av)
+        elif _cls == 'char':
+            _arg_texts.append('(int)' + _av)
+        elif _cls == 'ptr':
+            _arg_texts.append('(void *)' + _av)
+        elif _cls == 'str' and _at == 'MojoStr *':
+            _arg_texts.append('mojo_str_data(' + _av + ')')
+        elif _cls == 'str' and _at in _int_ctypes:
+            _ts = gen._new_temp('char *')
+            build.assign(gen, f'{_ts}',
+                         f'mojo_cstr_or_int_str({_av})')
+            _arg_texts.append(_ts)
+            _releases.append((_av, _ts))
+        elif _cls == 'str' and _at.endswith(' *'):
+            _arg_texts.append('(char *)' + _av)
+        else:
+            _arg_texts.append(_av)
+    _t = gen._new_temp('int64_t')
+    _rhs = '(int64_t)printf(' + _fmt_val
+    for _txt in _arg_texts:
+        _rhs = _rhs + ', ' + _txt
+    _rhs = _rhs + ')'
+    build.assign(gen, f'{_t}', _rhs, '  /* _printf */')
+    for _orig_word, _str_temp in _releases:
+        gen._rt_void('mojo_cstr_or_int_release', [_orig_word, _str_temp])
+    return 'int64_t', _t
+
+
 def _emit_bits_to_float(gen, target, at, av):
     """Reinterpret the integer word `av` (C type `at`) as a `target` float or
     double: the one lowering behind `bitcast[...]` and `SIMD[...](from_bits=)`.
@@ -6541,6 +6815,13 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
                 _lc = _lower_siter_collect_list(gen, _av0)
                 if _lc:
                     return _lc
+    # `std.io.io._printf[fmt](*args)`: a C printf whose elaborated body is a
+    # variadic pack forwarded to an external fprintf. Lower the supported
+    # subset directly (see `_lower_printf_call`); every other shape declines
+    # here and keeps the paths below unchanged.
+    _pf = _lower_printf_call(gen, node)
+    if _pf:
+        return _pf
     # A `.mojoc` struct record carries no template, but a `Struct[Args](...)`
     # naming one still has a bracket bound to check — route it through the
     # same arm so `_ensure_generic_struct` can refuse a non-conforming type

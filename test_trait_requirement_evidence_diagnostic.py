@@ -333,6 +333,58 @@ def test_positive_movable_element_satisfies_iterator():
 
 
 def test_positive_moco_compile_returns_normally():
+    # Positive control for the whole-program moco_4400 check below: the
+    # payload here genuinely conforms to MovableT, so `S[M]` implements
+    # Iterable and the compile must return normally (no
+    # RecursionError/MemoryError, no diagnostic).
+    #
+    # This used to be `S[Int](1)` with an `Int` field, on the premise that
+    # Int is movable. Under the checker's own evidence rule it is not a
+    # conforming payload: `check_conformance(src, 'S[Int]', 'Iterable')`
+    # is False (the `__iter__` evidence `conforms_to(Int, MovableT)` is not
+    # implied), so the old shape passed only because the whole-program
+    # path stubbed the call without checking. Measured 2026-12-12.
+    src = (
+        'trait MovableT:\n'
+        '    pass\n'
+        'struct M(MovableT):\n'
+        '    var x: Int\n'
+        '    def __init__(out self, x: Int):\n'
+        '        self.x = x\n'
+        'trait Iterable:\n'
+        '    def __iter__(self) -> Self: ...\n'
+        '\n'
+        'struct S[T: AnyType](Iterable):\n'
+        '    var v: Self.T\n'
+        '    def __init__(out self, v: Self.T):\n'
+        '        self.v = v\n'
+        '    def __iter__(self) -> Self where conforms_to(T, MovableT):\n'
+        '        return self\n'
+        '\n'
+        'def needs_iterator[I: Iterable](x: I):\n'
+        '    pass\n'
+        '\n'
+        'def main():\n'
+        '    var s = S(M(1))\n'
+        '    needs_iterator(s)\n'
+    )
+    text, err = _compile(src)
+    if text is not None and 'cannot compile in-process' in text:
+        elaborate.Elaborator().elaborate_generic_call(src, 'needs_iterator', ['S[M]'])
+        return
+    assert text is None, f'expected success, got: {text}'
+
+
+# 8. MOCO-4400, whole program: a same-module generic struct local
+def test_moco_4400_whole_program_local():
+    # The doc's narrowed next step (DIAGNOSTICS_missing_validation_modular,
+    # 2026-11-20): `var s = S(NotMovable(1))` proves `s: S[NotMovable]`, the
+    # bare `needs_iterator(s)` binds `I` from that proof, and the violated
+    # Iterable bound is a compile error from `compile_to_gimple` ALONE --
+    # no direct-elaborate trigger (test_moco_4400_no_crash above still
+    # carries its trigger for the explicit-bracket shape). Measured
+    # 2026-12-12: previously this compiled to a bare `needs_iterator (s);`
+    # weak stub and exited 0.
     src = (
         'trait MovableT:\n'
         '    pass\n'
@@ -344,8 +396,8 @@ def test_positive_moco_compile_returns_normally():
         '    def __iter__(self) -> Self: ...\n'
         '\n'
         'struct S[T: AnyType](Iterable):\n'
-        '    var v: Int\n'
-        '    def __init__(out self, v: Int):\n'
+        '    var v: Self.T\n'
+        '    def __init__(out self, v: Self.T):\n'
         '        self.v = v\n'
         '    def __iter__(self) -> Self where conforms_to(T, MovableT):\n'
         '        return self\n'
@@ -354,15 +406,146 @@ def test_positive_moco_compile_returns_normally():
         '    pass\n'
         '\n'
         'def main():\n'
-        '    needs_iterator(S[Int](1))\n'
+        '    var s = S(NotMovable(1))\n'
+        '    needs_iterator(s)\n'
     )
-    # compile_to_gimple must return normally (no RecursionError/MemoryError)
-    # Try normal compile; if bracketed call in this path is unsupported, use elaborator positive check.
-    text, err = _compile(src)
-    if text is not None and 'cannot compile in-process' in text:
-        elaborate.Elaborator().elaborate_generic_call(src, 'needs_iterator', ['S[Int]'])
-        return
-    assert text is None, f'expected success, got: {text}'
+    text = _assert_err(src, "does not implement all requirements for 'Iterable'")
+    assert "type 'S[NotMovable]' does not conform to trait 'Iterable'" in text, text
+
+
+def test_moco_4400_whole_program_annotated_and_direct():
+    # The two other spellings that prove the same instantiation: an
+    # annotation naming it, and a direct bracketed constructor argument.
+    _head = (
+        'trait MovableT:\n'
+        '    pass\n'
+        'struct NotMovable:\n'
+        '    var x: Int\n'
+        '    def __init__(out self, x: Int):\n'
+        '        self.x = x\n'
+        'trait Iterable:\n'
+        '    def __iter__(self) -> Self: ...\n'
+        '\n'
+        'struct S[T: AnyType](Iterable):\n'
+        '    var v: Self.T\n'
+        '    def __init__(out self, v: Self.T):\n'
+        '        self.v = v\n'
+        '    def __iter__(self) -> Self where conforms_to(T, MovableT):\n'
+        '        return self\n'
+        '\n'
+        'def needs_iterator[I: Iterable](x: I):\n'
+        '    pass\n'
+        '\n'
+        'def main():\n'
+    )
+    _assert_err(
+        _head + '    var s: S[NotMovable] = S(NotMovable(1))\n    needs_iterator(s)\n',
+        "does not implement all requirements for 'Iterable'")
+    _assert_err(
+        _head + '    needs_iterator(S[NotMovable](NotMovable(1)))\n',
+        "does not implement all requirements for 'Iterable'")
+
+
+# 9. MOCO-4400 with the BUILTIN iteration traits (the real modular file shape)
+def _builtin_iteration_src(payload_bases):
+    return (
+        '@fieldwise_init\n'
+        'struct S[T: AnyType](\n'
+        '    Copyable where conforms_to(T, Copyable),\n'
+        '    Iterable where conforms_to(T, Movable),\n'
+        '    Iterator where conforms_to(T, Movable),\n'
+        '    Movable,\n'
+        '):\n'
+        '    comptime IteratorType[\n'
+        '        mut: Bool, //, origin: Origin[mut=mut]\n'
+        '    ]: Iterator where conforms_to(Self.T, Movable) = Self\n'
+        '    comptime IteratorOwnedType: Iterator where conforms_to(\n'
+        '        Self.T, Movable\n'
+        '    ) = Self\n'
+        '    comptime Element: Movable where conforms_to(Self.T, Movable) = Self.T\n'
+        '\n'
+        '    var _v: Self.T\n'
+        '\n'
+        '    def __iter__(\n'
+        '        ref self,\n'
+        '    ) -> Self.IteratorType[origin_of(self)] where conforms_to(Self.T, Copyable):\n'
+        '        return self.copy()\n'
+        '\n'
+        '    def __next__(\n'
+        '        mut self,\n'
+        '    ) raises StopIteration -> Self.Element where conforms_to(Self.T, Movable):\n'
+        '        raise StopIteration()\n'
+        '\n'
+        '\n'
+        '@fieldwise_init\n'
+        'struct NotMovable(' + payload_bases + '):\n'
+        '    var x: Int\n'
+        '\n'
+        '\n'
+        'def needs_iterator[I: Iterator](x: I):\n'
+        '    pass\n'
+        '\n'
+        '\n'
+        'def foo():\n'
+        '    var s = S(NotMovable(1))\n'
+        '    needs_iterator(s)\n'
+    )
+
+
+def test_builtin_iteration_conditional_conformance():
+    # The real modular shape (moco_4400_no_crash_on_bind_parameter.mojo):
+    # builtin Iterator/Iterable, conditional conformances on
+    # `conforms_to(T, Movable)`, payload declaring only Deinitable. The
+    # synthesized builtin check rejects it with modular's exact line,
+    # whole-program, through compile_to_gimple alone. Measured
+    # 2026-12-12: previously accepted silently (rc=0) because the traits
+    # are unresolved in-source and the shared folder auto-derives Movable.
+    src = _builtin_iteration_src('Deinitable')
+    ok, missing = elaborate.check_conformance(src, 'S[NotMovable]', 'Iterator')
+    assert not ok, (ok, missing)
+    assert missing == ["'S[T]' does not implement all requirements for 'Iterable'"], missing
+    # Declared-semantics pins: scalar synthesized conformances keep the
+    # folder's answer; an unknown struct is undecidable, never false.
+    bases = elaborate._where_conformance_bases(src)
+    assert elaborate._declared_conforms('Int', 'Movable', bases) is True
+    assert elaborate._declared_conforms('NotInModule', 'Movable', bases) is None
+    assert elaborate._declared_conforms('NotMovable', 'Movable', bases) is False
+    text = _assert_err(src, "error: 'S[T]' does not implement all requirements for 'Iterable'")
+    assert "does not implement all requirements for 'Iterable'" in text, text
+
+
+def test_builtin_iteration_undeclared_conformance():
+    # Synthesis runs for UNDECLARED builtin-iteration conformances too:
+    # a resolvable struct with no Iterator declaration and no __next__
+    # fails modular-matching, whole-program. Measured safe before
+    # landing (2026-12-13): full conformance battery identical, cold
+    # compile_stdlib 610/0 -- the historical conservative accept survives
+    # only for structs this source cannot resolve at all.
+    src = (
+        'struct Foo:\n'
+        '    var x: Int\n'
+        '    def __init__(out self, x: Int):\n'
+        '        self.x = x\n'
+        '\n'
+        'def needs_iterator[I: Iterator](x: I):\n'
+        '    pass\n'
+        '\n'
+        'def main():\n'
+        '    needs_iterator(Foo(1))\n'
+    )
+    ok, missing = elaborate.check_conformance(src, 'Foo', 'Iterator')
+    assert not ok, (ok, missing)
+    assert missing == ["missing method '__next__'"], missing
+    _assert_err(src, "missing method '__next__'")
+
+
+def test_builtin_iteration_positive_payload():
+    # Same shape with the payload declaring the traits the conditions
+    # name: the synthesized check passes and the program compiles.
+    src = _builtin_iteration_src('Deinitable, Movable, Copyable')
+    ok, missing = elaborate.check_conformance(src, 'S[NotMovable]', 'Iterator')
+    assert ok and missing == [], (ok, missing)
+    _assert_ok(src)
 
 
 if __name__ == '__main__':

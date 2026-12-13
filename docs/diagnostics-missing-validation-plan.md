@@ -1,6 +1,7 @@
 # DIAGNOSTICS missing-validation umbrella — remaining work plan
 
-Umbrella: `bugs/hard/DIAGNOSTICS_missing_validation_modular.md`.
+Umbrella: the diagnostics missing-validation work (fixed 2026-12-13;
+commits 4c47b484d, 7afe095c9, 8241ee8ef, 955031047, 0c10fd8e2).
 
 Landed 2026-11-09 (see the umbrella's Status): missing-module diagnostic
 (inline + link, first missing component), `out` + return type, runtime assert
