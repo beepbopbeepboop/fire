@@ -8,7 +8,7 @@ carry `X` the compiler used to stop the whole closure with
 and wrong for a guarded one: the program handles the absence itself.
 
 Policy (the guarded-import part of the CODEGEN python stdlib closure
-compilation bug, split out of bugs/xhard/CODEGEN_python_stdlib_closure_compilation.md):
+compilation bug, split out of bugs/hard/CODEGEN_python_stdlib_closure_compilation.md):
 
   * an import inside a `try` body whose handler catches a failed import
     (`ImportError`, `ModuleNotFoundError`, `Exception`, `BaseException`, a bare
@@ -34,7 +34,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from gimple_codegen import compile_to_gimple
-from exec_budget import run_captured  # noqa: E402
 
 # A module name no host or stdlib carries, so the missing-module path is taken.
 ABSENT = 'nosuchmod_xyz'
@@ -126,7 +125,7 @@ def test_guarded_call_raises_loud_marker():
         f'        print("loud", e)\n'
         f'main()\n')
     try:
-        r = run_captured([exe],  text=False)
+        r = subprocess.run([exe], capture_output=True, timeout=30)
     finally:
         try:
             os.remove(exe)

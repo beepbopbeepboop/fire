@@ -32,7 +32,6 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-from exec_budget import SWEEP_TIMEOUT_S, run_captured  # noqa: E402
 
 HELLO_SRC = """\
 def main():
@@ -59,7 +58,7 @@ def _run(args, label):
            "--gb", "8", "--label", label, "--",
            sys.executable, str(ROOT / "fire.py")] + list(args)
     return subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True,
-                          timeout=SWEEP_TIMEOUT_S)
+                          timeout=900)
 
 
 class NvidiaTargetAcceleratorTest(unittest.TestCase):
@@ -80,7 +79,7 @@ class NvidiaTargetAcceleratorTest(unittest.TestCase):
                   "-o", str(out), str(self.hello)], "p3-before")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn("--target-accelerator", r.stderr)
-        b = run_captured([str(out)],  text=True)
+        b = subprocess.run([str(out)], capture_output=True, text=True, timeout=60)
         self.assertEqual(b.returncode, 0, b.stderr)
         self.assertEqual(b.stdout.strip(), "hi")
 
@@ -90,7 +89,7 @@ class NvidiaTargetAcceleratorTest(unittest.TestCase):
                   "--target-accelerator=nvidia:sm_90a", "-o", str(out)],
                  "p3-after")
         self.assertEqual(r.returncode, 0, r.stderr)
-        b = run_captured([str(out)],  text=True)
+        b = subprocess.run([str(out)], capture_output=True, text=True, timeout=60)
         self.assertEqual(b.returncode, 0, b.stderr)
         self.assertEqual(b.stdout.strip(), "hi")
 

@@ -163,6 +163,71 @@ def main():
     f([1, 2], [3])
 main()
 """,
+    # The Lib/http/client.py `_send_output` shape (the stdlib-closure umbrella,
+    # CODEGEN_python_stdlib_closure_compilation): `chunks` bound to a
+    # generator-method call, to `iter(message_body)` and to `(message_body,)`
+    # in one function whose `message_body=None` parameter reads are seeded
+    # bind-tagged by `_reset_func`, so `iter()`'s identity lowering carried a
+    # tagged word into the `MojoList *` the tuple binding declared — refused
+    # ("also to a tagged generator word here"). `tagged_mixed_name` now counts
+    # the copy/`iter()` of a default-None parameter as a tagged binding, so
+    # the name is box-holding and every arm reads back by kind.
+    'http_send_output_chunks_shape': """\
+class C:
+    def _read(self, r):
+        d = r.read(3)
+        if d:
+            yield d
+    def send(self, mb=None):
+        if hasattr(mb, 'read'):
+            chunks = self._read(mb)
+        else:
+            try:
+                chunks = iter(mb)
+            except TypeError:
+                chunks = (mb,)
+        for c in chunks:
+            print(c)
+def main():
+    c = C()
+    c.send(b'xy')
+    c.send([b'a', b'bc'])
+main()
+""",
+    # A bare copy of a default-None parameter beside a tuple binding: the same
+    # seeded bind-tagged read, without the `iter()` in between.
+    'none_default_param_copy_beside_tuple': """\
+def f(x, mb=None):
+    if x:
+        chunks = mb
+    else:
+        chunks = (mb,)
+    for c in chunks:
+        print(c)
+def main():
+    f(True, [b'a', b'bc'])
+    f(False, b'xy')
+main()
+""",
+    # The Lib/multiprocessing/shared_memory.py `encoded_value` shape: a
+    # ternary whose arms need the word (`_ternary_arms_need_word`: a text arm
+    # beside a numeric/word arm) bound beside a bytes declaration. The lowering
+    # marks that result bind-tagged; `tagged_mixed_name` asks the SAME
+    # predicate (moved to emit_infra so the two readers cannot drift), so the
+    # name is box-holding instead of refused.
+    'ternary_encode_beside_bytes_binding': """\
+def f(value):
+    if isinstance(value, (str, bytes)):
+        encoded = value
+        encoded = value.encode() if isinstance(value, str) else value
+    else:
+        encoded = b'z'
+    print(encoded)
+def main():
+    f('abc')
+    f(b'de')
+main()
+""",
 }
 
 
@@ -195,13 +260,14 @@ def _probe_tagged_mixed_name() -> bool:
     from gimple_codegen import GimpleGen
     import mojo.backend_gimple.emit_infra as ginf
 
-    def gen_for(body, mixed):
+    def gen_for(body, mixed, dn_params=()):
         gen = GimpleGen()
         gen._cur_func_body = body
         gen._cur_func_params = set()
         gen._local_bindings_cache = {}
         gen._ret_may_hold_mixed = set(mixed)
         gen._generator_api = {}
+        gen._cur_default_none_params = set(dn_params)
         return gen
 
     call = N.CallExpr(func=N.IdentExpr('_target_of'),
@@ -221,6 +287,45 @@ def _probe_tagged_mixed_name() -> bool:
     got = ginf.tagged_mixed_name(gen_for(mixed_body, set()), 'target')
     print(f"{'PASS' if not got else 'FAIL'}  probe: no mixed callee registered stays unclaimed")
     ok = ok and not got
+    # `iter(x)` / a bare copy of an unannotated `= None`-default parameter
+    # (Lib/http/client.py's `_send_output`): `_reset_func` seeds that
+    # parameter's reads bind-tagged and `iter()` is the identity, so both
+    # spellings are tagged bindings of the target beside the tuple binding.
+    iter_call = N.CallExpr(func=N.IdentExpr('iter'),
+                           args=[N.IdentExpr('mb')], kwargs=[])
+    tuple_val = N.TupleExpr([N.IdentExpr('mb')])
+    iter_body = [
+        N.AssignStmt(N.IdentExpr('chunks'), iter_call),
+        N.AssignStmt(N.IdentExpr('chunks'), tuple_val),
+    ]
+    got = ginf.tagged_mixed_name(gen_for(iter_body, set(), {'mb'}), 'chunks')
+    print(f"{'PASS' if got else 'FAIL'}  probe: iter() of a default-None param beside a tuple is tagged-mixed")
+    ok = ok and got
+    got = ginf.tagged_mixed_name(gen_for(iter_body, set()), 'chunks')
+    print(f"{'PASS' if not got else 'FAIL'}  probe: iter() of an ordinary name stays unclaimed")
+    ok = ok and not got
+    copy_body = [
+        N.AssignStmt(N.IdentExpr('chunks'), N.IdentExpr('mb')),
+        N.AssignStmt(N.IdentExpr('chunks'), tuple_val),
+    ]
+    got = ginf.tagged_mixed_name(gen_for(copy_body, set(), {'mb'}), 'chunks')
+    print(f"{'PASS' if got else 'FAIL'}  probe: a copy of a default-None param beside a tuple is tagged-mixed")
+    ok = ok and got
+    # A ternary whose arms need the word (text beside numeric), beside a
+    # bytes binding (Lib/multiprocessing/shared_memory.py's `encoded_value`):
+    # the scan asks `_ternary_arms_need_word`, the same predicate the lowering
+    # marks the result with.
+    tern = N.TernaryExpr(condition=N.IdentExpr('value'),
+                         then_val=N.StringLiteral('a'),
+                         else_val=N.IntLiteral(1))
+    tern_body = [
+        N.AssignStmt(N.IdentExpr('encoded'), tern),
+        N.AssignStmt(N.IdentExpr('encoded'),
+                     N.StringLiteral('z', is_bytes=True)),
+    ]
+    got = ginf.tagged_mixed_name(gen_for(tern_body, set()), 'encoded')
+    print(f"{'PASS' if got else 'FAIL'}  probe: a word-needing ternary beside a bytes binding is tagged-mixed")
+    ok = ok and got
     return ok
 
 
