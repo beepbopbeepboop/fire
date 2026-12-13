@@ -21254,24 +21254,56 @@ static int _mojo_sort_keys_kind(MojoList *keys)
     return MOJO_KIND_INT;
 }
 
-/* The one ordering loop: a STABLE insertion sort, permuting `l` in place and
- * — when `keys` is given — the parallel key list with it, so the two stay
- * aligned (that is why mojo_sorted_by_keys has always permuted both).
+/* The one ordering loop: a STABLE bottom-up mergesort, permuting `l`
+ * in place and -- when `keys` is given -- the parallel key list with
+ * it, so the two stay aligned (that is why mojo_sorted_by_keys has
+ * always permuted both).
  *
- * Stable is a Python guarantee, not a nicety: `sorted(pairs, key=lambda p:
- * p[1])` keeps equal keys in their input order, and the pairs repro's two
- * `('al', ...)` entries depend on it. The selection-ish loop this replaces
- * swapped any out-of-order pair, which could move an equal element past its
- * predecessor. Adjacent swaps that stop on `c == 0` never do.
+ * Stable is a Python guarantee, not a nicety: `sorted(pairs,
+ * key=lambda p: p[1])` keeps equal keys in their input order, and the
+ * pairs repro's two `('al', ...)` entries depend on it. Mergesort
+ * taking the left run on equality (and, under `reverse`, only taking
+ * the right run on a strict descend) preserves it in both directions,
+ * exactly as the adjacent-swap insertion sort this replaces did.
  *
- * A sort PERMUTES the slots, so a recorded per-slot kinds string has to move
- * with them. Dropping it (what the keyed path used to do) loses each slot's
- * kind: the repr then falls back to its "a zero word is a boxed None" guess,
- * and `sorted([3, -7, 2, 0, -1], key=...)` printed `[None, -1, 2, 3, -7]`.
- * A FRESH string rather than an in-place edit, because the recorded one is
- * shared with every copy and slice taken from this list (mojo_list_inherit_
- * kinds hands over the same pointer) — the same rule mojo_list_reverse and
- * mojo_list_reversed follow. */
+ * The elements travel as (value, key, kind bytes) records so the
+ * recorded per-slot kinds string permutes with the slots by
+ * construction -- the same fresh-string rule the other permuting
+ * entry points follow (the row is shared with copies/slices, so it is
+ * rebuilt, never edited in place). The recorded byte travels verbatim
+ * (a 0 hole stays 0); the compare uses the effective byte (0 read as
+ * INT), matching the old loop's row reads.
+ *
+ * One ordering needs no comparator machinery at all: a keyless sort
+ * whose resolved kind is INT and whose every slot is a plain word --
+ * not a struct instance (no `__lt__` probe per compare) and not an
+ * 'I' box (no limb compare). The scan that proves it runs each probe
+ * ONCE per element; the old loop ran both probes per compare, on top
+ * of insertion sort's O(n^2) compares (the rustbench sort_i64 case
+ * measured ~1550x Rust there). That ordering takes a stable LSD
+ * radix pass over the raw slots (below); everything else orders
+ * through the mergesort and _mojo_sort_cmp_pair, unchanged. If the
+ * sort buffers cannot be allocated, the stable insertion sort below
+ * remains as the fallback. */
+typedef struct {
+    int64_t val;     /* slot of the list being ordered */
+    int64_t kval;    /* parallel key slot (valid only when keys) */
+    char    kind;    /* effective kind of val (a 0 row byte read as INT) */
+    char    kkind;   /* effective kind of kval */
+    char    rkind;   /* recorded row byte of val, verbatim */
+    char    rkkey;   /* recorded row byte of kval, verbatim */
+} _MojoSortElem;
+
+static int _mojo_sort_elem_cmp(const _MojoSortElem *a, const _MojoSortElem *b,
+                               int has_keys, int plain_int)
+{
+    if (plain_int)
+        return (a->val > b->val) - (a->val < b->val);
+    if (has_keys)
+        return _mojo_sort_cmp_pair(a->kval, a->kkind, b->kval, b->kkind, 0);
+    return _mojo_sort_cmp_pair(a->val, a->kind, b->val, b->kind, 0);
+}
+
 static void _mojo_permute_by(MojoList *l, MojoList *keys, int kind, int reverse)
 {
     int64_t n = l->len;
@@ -21293,6 +21325,142 @@ static void _mojo_permute_by(MojoList *l, MojoList *keys, int kind, int reverse)
         size_t cap = (size_t)keys->len > klen ? (size_t)keys->len : klen;
         kk_new = (char *)calloc(cap + 1, 1);
         if (kk_new) memcpy(kk_new, kk, klen);
+    }
+
+    /* Plain-int radix path: a keyless INT sort whose every slot is a
+     * plain word (the scan below negates exactly the two non-plain
+     * arms of _mojo_sort_cmp's INT case -- a struct word answering
+     * through `__lt__`, an 'I' box answering through the limb
+     * compare) orders by signed word value, and a stable LSD radix
+     * pass over the raw slots is the cheapest way to compute that:
+     * 8 passes of 8-bit digits (256 buckets, fits L1), sign bit
+     * flipped for signed order, bucket order reversed for `reverse`
+     * (each pass stays stable, so equal elements keep input order in
+     * both directions -- the insertion sort this and the mergesort
+     * below replaced had the same property). The recorded kinds
+     * bytes ride along in their own ping-pong buffer (lk_new is the
+     * calloc'd copy, already in-bounds). Falls through to the
+     * mergesort on any doubt. */
+    if (!keys && kind == MOJO_KIND_INT && n <= 0xFFFFFFFFLL) {
+        const char *lrow = lk_new ? lk_new : lk;
+        int plain = !(lk && !lk_new);
+        if (plain && lrow) {
+            for (int64_t i = 0; i < n && plain; i++)
+                if (lrow[i] && lrow[i] != MOJO_KIND_INT) plain = 0;
+        }
+        for (int64_t i = 0; plain && i < n; i++) {
+            int64_t w = l->data[i];
+            if (_mojo_is_struct_word(w)) plain = 0;
+            else if (mojo_is_boxed(w)
+                     && ((MojoBox *)(intptr_t)w)->kind == 'I') plain = 0;
+        }
+        int64_t *tmpv = plain
+            ? (int64_t *)malloc((size_t)n * sizeof(int64_t)) : NULL;
+        char *tmpk = (plain && lk_new)
+            ? (char *)malloc((size_t)n) : NULL;
+        if (plain && tmpv && (!lk_new || tmpk)) {
+            int64_t *src = l->data, *dst = tmpv;
+            char *srck = lk_new, *dstk = tmpk;
+            uint32_t cnt[256];
+            for (int pass = 0; pass < 8; pass++) {
+                int shift = pass * 8;
+                memset(cnt, 0, sizeof cnt);
+                for (int64_t i = 0; i < n; i++)
+                    cnt[((((uint64_t)src[i]) ^ 0x8000000000000000ULL)
+                         >> shift) & 0xFFULL]++;
+                size_t run = 0;
+                if (!reverse) {
+                    for (int d = 0; d < 256; d++) {
+                        size_t c = cnt[d]; cnt[d] = (uint32_t)run; run += c;
+                    }
+                } else {
+                    for (int d = 255; d >= 0; d--) {
+                        size_t c = cnt[d]; cnt[d] = (uint32_t)run; run += c;
+                    }
+                }
+                for (int64_t i = 0; i < n; i++) {
+                    uint32_t dgt = (uint32_t)(((((uint64_t)src[i])
+                        ^ 0x8000000000000000ULL) >> shift) & 0xFFULL);
+                    size_t at = cnt[dgt]++;
+                    dst[at] = src[i];
+                    if (srck) dstk[at] = srck[i];
+                }
+                int64_t *tv = src; src = dst; dst = tv;
+                char *tk = srck; srck = dstk; dstk = tk;
+            }
+            free(tmpv);
+            free(tmpk);
+            if (lk_new) mojo_list_set_kinds(l, lk_new);
+            return;
+        }
+        free(tmpv);
+        free(tmpk);
+    }
+    {
+        _MojoSortElem *elems =
+            (_MojoSortElem *)malloc((size_t)n * sizeof(_MojoSortElem));
+        _MojoSortElem *tmp =
+            (_MojoSortElem *)malloc((size_t)n * sizeof(_MojoSortElem));
+        if (elems && tmp) {
+            /* The calloc'd row copies are in-bounds row sources even
+             * when a recorded row is shorter than the list. */
+            const char *lrow = lk_new ? lk_new : lk;
+            const char *krow = kk_new ? kk_new : kk;
+            int plain_int = !keys && kind == MOJO_KIND_INT;
+            for (int64_t i = 0; i < n; i++) {
+                _MojoSortElem *e = &elems[i];
+                e->val = l->data[i];
+                e->kval = keys ? keys->data[i] : 0;
+                e->rkind = lrow ? lrow[i] : 0;
+                e->rkkey = krow ? krow[i] : 0;
+                e->kind = lrow ? (e->rkind ? e->rkind : MOJO_KIND_INT) : kind;
+                e->kkind = krow ? (e->rkkey ? e->rkkey : MOJO_KIND_INT) : kind;
+                if (plain_int && e->kind != MOJO_KIND_INT) plain_int = 0;
+            }
+            if (plain_int) {
+                for (int64_t i = 0; i < n; i++) {
+                    int64_t w = elems[i].val;
+                    if (_mojo_is_struct_word(w)) { plain_int = 0; break; }
+                    if (mojo_is_boxed(w)
+                            && ((MojoBox *)(intptr_t)w)->kind == 'I') {
+                        plain_int = 0;
+                        break;
+                    }
+                }
+            }
+            _MojoSortElem *src = elems, *dst = tmp;
+            for (int64_t width = 1; width < n; width *= 2) {
+                for (int64_t lo = 0; lo < n; lo += 2 * width) {
+                    int64_t mid = lo + width < n ? lo + width : n;
+                    int64_t hi = lo + 2 * width < n ? lo + 2 * width : n;
+                    int64_t i = lo, j = mid, k = lo;
+                    while (i < mid && j < hi) {
+                        int c = _mojo_sort_elem_cmp(&src[i], &src[j],
+                                                    keys != NULL, plain_int);
+                        if (reverse ? (c < 0) : (c > 0))
+                            dst[k++] = src[j++];
+                        else
+                            dst[k++] = src[i++];
+                    }
+                    while (i < mid) dst[k++] = src[i++];
+                    while (j < hi) dst[k++] = src[j++];
+                }
+                _MojoSortElem *sw = src; src = dst; dst = sw;
+            }
+            for (int64_t i = 0; i < n; i++) {
+                l->data[i] = src[i].val;
+                if (keys) keys->data[i] = src[i].kval;
+                if (lk_new) lk_new[i] = src[i].rkind;
+                if (kk_new) kk_new[i] = src[i].rkkey;
+            }
+            free(elems);
+            free(tmp);
+            if (lk_new) mojo_list_set_kinds(l, lk_new);
+            if (kk_new) mojo_list_set_kinds(keys, kk_new);
+            return;
+        }
+        free(elems);
+        free(tmp);
     }
 
     for (int64_t i = 1; i < n; i++) {
@@ -21343,8 +21511,7 @@ static void _mojo_permute_by(MojoList *l, MojoList *keys, int kind, int reverse)
         }
     }
     if (lk_new) mojo_list_set_kinds(l, lk_new);
-    if (kk_new) mojo_list_set_kinds(keys, kk_new);
-}
+    if (kk_new) mojo_list_set_kinds(keys, kk_new);}
 
 /* `l.sort()`, in place.  `kind` is the ELEMENT kind codegen knew at the call
    site (a MOJO_KIND_* byte), 0 for "it did not know" — see _mojo_sort_kind.

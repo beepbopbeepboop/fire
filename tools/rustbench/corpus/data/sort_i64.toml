@@ -5,4 +5,4 @@ sizes = [4096]
 seed = 12648430
 ops_per_rep = "size"
 [mode]
-note = "clone/copy inside timed region both sides (declared); stable-vs-unstable unobservable: checksum is position-weighted over sorted values, ties identical values"
+note = "clone/copy inside timed region both sides (declared); stable-vs-unstable unobservable: checksum is position-weighted over sorted values, ties identical values. Fire spelling is typed (List[Int64] in/out, UInt64 wrapping checksum): the plain-Python spelling boxed every setup element as 'I' (mask literal > int64max) and the sort compared limbs"
