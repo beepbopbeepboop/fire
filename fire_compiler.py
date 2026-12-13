@@ -7330,7 +7330,8 @@ class Parser:
             value = self._parse_expr(0)
             cond = MatchCaseIf(pattern=pattern, value=value)
             self._expect("COLON"); body=self._parse_block()
-            elifs, else_body = [], None
+            elifs: list = []
+            else_body = None
             while self._is_kw("elif"):
                 self._advance()
                 ec = self._parse_if_cond()
@@ -7345,7 +7346,8 @@ class Parser:
             return ComptimeIfStmt(condition=cond,then_body=body,elifs=elifs,else_body=else_body)
         cond=self._parse_expr(0)
         self._expect("COLON"); body=self._parse_block()
-        elifs, else_body = [], None
+        elifs: list = []
+        else_body = None
         while self._is_kw("elif"):
             self._advance()
             ec = self._parse_if_cond()
@@ -11418,7 +11420,8 @@ class Parser:
         cond = self._parse_if_cond()
         self._expect("COLON")
         body = self._parse_block()
-        elifs, else_body = [], None
+        elifs: list = []
+        else_body = None
         self._skip_newlines()
         while self._is_kw("elif"):
             self._advance()

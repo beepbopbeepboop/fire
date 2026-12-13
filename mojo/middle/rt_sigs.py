@@ -1208,6 +1208,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_unbox_keep_none': ['int64_t', 'int64_t'],
     'mojo_unbox_keep_none_bool': ['int64_t', 'int64_t'],
     'mojo_unbox_plain': ['int64_t', 'int64_t'],
+    'mojo_unbox_ptr': ['int64_t', 'int64_t'],
     'mojo_unpack_target_word': ['int64_t', 'int64_t'],
     'mojo_unsupported_intrinsic': ['void', 'char *'],
     'mojo_unsupported_iter': ['void', 'char *'],

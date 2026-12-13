@@ -3273,6 +3273,27 @@ def _shadow_check(gen, bare_name: str, measured: str) -> None:
                 + ' measured=' + measured)
 
 
+def _idp_entry(gen, bare_name: str) -> dict:
+    """`gen.imported_symbols[bare_name]` as a dict, `{}` when absent.
+
+    `in` + an indexed read rather than `.get(bare_name)`: a `.get()` miss is a
+    truthy BOX in the self-hosted compiler, which `_as_dict(...) or {}` then
+    kept and `.get('original_name')` dereferenced as a dict (SIGSEGV in
+    `_imported_def_pts` under `gmp_emit_imported_symbol_stubs`, mojoc84)."""
+    syms: dict = _as_dict(getattr(gen, 'imported_symbols', None) or {})
+    entry: dict = {}
+    if bare_name in syms:
+        entry = _as_dict(syms[bare_name])
+    return entry
+
+
+def _idp_str(entry: dict, key: str) -> str:
+    """`entry[key]` as a `str`, '' when the key is absent (see `_idp_entry`)."""
+    if key in entry:
+        return _as_str(entry[key])
+    return ''
+
+
 def _imported_def_pts(gen, bare_name: str) -> list | None:
     """BUG-2026-024 helper: the parameter ctypes recorded for `bare_name` by
     its HOME module at FromImportStmt registration time
@@ -3382,34 +3403,34 @@ def _imported_def_pts(gen, bare_name: str) -> list | None:
         # here keeps name and params on one binding. The store keys below are
         # (sanitized home module, name), so a same-bare-name entry from a
         # different module (a reflected struct or global) cannot hit.
-        _imp_entry = _as_dict(
-            _as_dict(getattr(gen, 'imported_symbols', None)).get(bare_name))
-        if (_imp_entry and _as_str(_imp_entry.get('signature'))
-                and _imp_entry.get('return_type') != 'unknown'):
-            _entry_mod = _as_str(_imp_entry.get('module'))
+        _imp_entry = _idp_entry(gen, bare_name)
+        if (_imp_entry and _idp_str(_imp_entry, 'signature')
+                and _idp_str(_imp_entry, 'return_type') != 'unknown'):
+            _entry_mod = _idp_str(_imp_entry, 'module')
             if _entry_mod and _entry_mod != 'unknown':
                 candidate_quals.append(_entry_mod)
     for q in candidate_quals:
         _sq = _sanitize(q)
-        _be = _as_dict(
-            _as_dict(getattr(gen, 'imported_symbols', None)).get(bare_name)) or {}
-        _bon = _as_str(_be.get('original_name'))
-        _bmod = _as_str(_be.get('module'))
+        _be = _idp_entry(gen, bare_name)
+        _bon = _idp_str(_be, 'original_name')
+        _bmod = _idp_str(_be, 'module')
         if (_bon and _bon != bare_name and _bmod
                 and _sanitize(_bmod) == _sq):
-            if _def_store:
-                _apts = _def_store.get(_pair_key(_sq, _bon))
+            _ak = _pair_key(_sq, _bon)
+            if _def_store and _ak in _def_store:
+                _apts = _def_store[_ak]
                 if _apts is not None:
                     return _apts
-            if store:
-                _apts = store.get(_pair_key(_sq, _bon))
+            if store and _ak in store:
+                _apts = store[_ak]
                 if _apts is not None:
                     return _apts
             _apts = _imported_alias_def_pts(gen, bare_name)
             if _apts is not None:
                 return _apts
-        if _def_store:
-            pts = _def_store.get(_pair_key(_sq, bare_name))
+        _pk = _pair_key(_sq, bare_name)
+        if _def_store and _pk in _def_store:
+            pts = _def_store[_pk]
             if pts is not None:
                 return pts
         # A SEPARATELY compiled definer committed its signature into ITS OWN
@@ -3429,8 +3450,8 @@ def _imported_def_pts(gen, bare_name: str) -> list | None:
         pts = _published_def_pts(gen, q, bare_name)
         if pts is not None:
             return pts
-        if store:
-            pts = store.get(_pair_key(_sq, bare_name))
+        if store and _pk in store:
+            pts = store[_pk]
             if pts is not None:
                 return pts
     return None
@@ -3488,7 +3509,8 @@ def _imported_src_def_pts(gen, bare_name: str) -> list | None:
     and re-parsing a module per call site is the thing this cache exists to
     avoid. Returns None when the module or the declaration cannot be found,
     leaving the previous fallbacks untouched."""
-    mod0 = _as_dict(_as_dict(getattr(gen, 'imported_symbols', None)).get(bare_name))
+    _isyms = _as_dict(getattr(gen, 'imported_symbols', None))
+    mod0 = _as_dict(_isyms[bare_name]) if bare_name in _isyms else {}
     mod = _as_str(_as_dict(mod0).get('module')) if mod0 else ''
     if not mod or mod == 'unknown':
         return None
@@ -3545,7 +3567,8 @@ def _imported_alias_def_pts(gen, bare_name: str) -> list | None:
     read from its defining module's own source. The local-name store key can
     belong to a DIFFERENT function of that module (`get_preprocessor as
     _get_preprocessor` vs the module's own `_get_preprocessor`)."""
-    info = _as_dict(_as_dict(getattr(gen, 'imported_symbols', None)).get(bare_name))
+    _isyms = _as_dict(getattr(gen, 'imported_symbols', None))
+    info = _as_dict(_isyms[bare_name]) if bare_name in _isyms else {}
     orig = _as_str(info.get('original_name')) if info else ''
     if not orig or orig == bare_name:
         return None
