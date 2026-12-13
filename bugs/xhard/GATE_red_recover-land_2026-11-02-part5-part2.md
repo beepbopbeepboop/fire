@@ -136,3 +136,95 @@ stack-10). Pre-check in temp worktrees (removed after measurement):
   yields to evidence; bu2's dyn construction owns callable-word
   callees, my refusal+coherence owns evidence-less bound callees,
   unclaimed module callees and lone __aenter__/__aexit__ halves.
+
+## PARKED 2026-12-13 (owner directive; resume from here)
+
+Cold-resume state. Claim `a20bv-gate-red-recover-land-` (registered by
+parent for 24h; not released/renewed by me). Worktree
+`/Users/mrs/net/chatgpt/claude/a20-a20bv-gate-red-recover-land-`,
+branch `work/a20bv-gate-red-recover-land-`. Commits on it:
+`7d69766d5` (round 1 partial: stage1 stub-free + stage2-cc companion
+link + stage1-transitive re-enable; full inventory in the 2026-12-13
+Status above), `146685319` (round 2 checkpoint: bu2 composition, see
+below), then this park commit (doc move alone). Temp integration
+worktrees a20bv-integA/integB were removed after measurement (their
+detached commits b921fa738/887340946 discarded; the exemption patch
+they carried is in 146685319).
+
+Round-1 mechanisms (in 7d69766d5, do not re-litigate): A3 eligibility
+refusals + backend coherence fixpoint + __aenter__/__aexit__ pairing
+in `mojo/middle/coro.py`; cpp starred-call decline in `cpp_core.py`;
+`has_cursor` predicate in `itcursor.py`; dump-full companion sidecar
+(`fire_gen.cpp`) + two-step g++ link in `Makefile` stage2/mojo;
+`_SELFHOST_SIGS` jit arity fix; `mojo_is_tuple`/`_kinds_row_for_write`
+allocation guards in `runtime/fire_runtime.c`.
+
+Integration vs a20bu2 (8d17f3461, on master via stack-10) — MEASURED
+this round in temp worktrees: textual merge clean both cherry-pick
+orders except test_suite.py census prose (final lists identical) and
+part5.md modify/delete; merged coro.py byte-identical both orders.
+Semantics conflicted before composition: my refusal routed
+callable-word awaits to C++ and bu2's stackswitch pins went 1/8
+(single-.ci link failures on companion externs). Composition (in
+146685319): `_bare_await_callee_refused` exempts names with
+callable-word evidence (`_scan_callable_word_vars`, computed once per
+function in `_async_awaits_ok`/`_async_for_ok`); bu2's dyn handle
+construction in `_await_drive_stmts`/`_async_for_drive_stmts` owns
+evidence shapes. Re-measured composed: bu2 gimple pins 8/8, captured
+9/9, imported-ctor 1/1, mine 10/12 (2 default-backend shape pins
+updated to composed expectations in 146685319). Landing-stack map:
+conflicting loci are exactly `_bare_await_callee_refused` +
+`_await_bound_names` (mine) vs `_CALLABLE_WORD_VARS` population in
+`_lower_one_async(_gen)` (bu2's); compose by evidence exemption as
+landed here. bu2's own landed commit observed suite
+`bootstrap-stage1-transitive` PASS (1122.1s) on master — that is
+bu2's measurement, not this lane's.
+
+Stage2-dumps remainders (bisects measured on the round-1 stage2
+binary in this worktree; note main coro.py has since gained the bu2
+composition — redump+relink before trusting new stage2 measurements):
+
+- fire.py defs 8-19 genexp: CONFIRMED `_first_input_index` (def 16):
+  prefix through def 15 dumps clean, through def 16 fails, and the
+  single-function probe fails identically:
+  `generator expression could not be compiled into a generator:
+  __genexp_0`. Minimal probes (stage2 `--dump`): FAIL — `next()` over
+  a genexp over `range(...)` in all variants tried (list-param capture
+  g1, scalar capture g2, and even NO capture g5
+  `next((i for i in range(3) if i > 1), 0)`); PASS — genexp over a
+  local list (g3), hand-written generator (g4), plain for-loop (g6).
+  So the failing shape tracks the pure-iter-call outer iterable
+  (`range(...)`, the desugar's capture_outer/inline path in
+  fire_compiler `_GenexpDesugarer.desugar`) more than captures per
+  se. Next: read `_verify_desugared_genexps` inputs and the generator
+  eligibility/canonicalization of `__genexp_0` in the compiled path
+  (probe files were `.tmp/a20bv/genexp/` in this worktree; shapes are
+  recorded above — regenerate them, .tmp is scratch).
+- fire.py defs 20-39: `object is not subscriptable` on the full file;
+  NOT bisected yet.
+- myinterpreter.py: `object is not an iterator`; prefixes through
+  def 40 clean, later bisect session was memcap-killed before the
+  verdict — NOT bisected yet.
+- Unverified-by-design this round: sync `ExitStack.callback` nested
+  `_run` dropping *args/**kwds captures (noted in round-1 Status);
+  user-program `async with` over the shim in default env hits
+  pre-existing cpp gaps (sync fn value as callback arg).
+
+Suite-level stage1 verification state: NO suite PASS claimed by this
+lane. Round 1's suite run was killed by me at 77 min in the memslot
+queue (2/46: suite-self-test PASS, stdlib-syntax RESOURCE load
+artifact); manual exact-command dump-full passed clean (twice), and
+standalone `compile_stdlib.py` was 610/0 at 1.5 GB peak. On resume,
+run `python3 tools/suite.py bootstrap-stage1-transitive` with a
+generous timeout when the queue admits it honestly.
+
+Exact next steps on resume: (1) fix the genexp-over-range locus with
+build+RUN pins vs CPython (minimal shapes above); (2) bisect fire.py
+defs 20-39 and myinterpreter.py past def 40 by def-prefix dumps on the
+recompiled stage-2 binary (one memslot session per file, recipe in
+the gate doc Status); (3) fix each locus with pins; (4) per fix batch:
+stage1 redump + `make stage2/mojo` relink, then stage2-dumps items;
+(5) Done-when `python3 tools/suite.py bootstrap-stage3-dumps` — on
+green, remove stage2-dumps `disabled=`, delete
+`bugs/gate-bootstrap-stage2-dumps.md` (it stays at that path until
+then; not moved by this park), sync censuses, run the ratchet.
