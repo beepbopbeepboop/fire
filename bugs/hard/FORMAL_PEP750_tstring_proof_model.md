@@ -785,3 +785,54 @@ provenance-less Template arrivals; `str(t)`/`repr(t)`/`f"{t}"`
 spellings; conversion-text string methods/subscript/containment;
 and the ELF container's own doc.  The doc stays open for this
 remainder; its Done-when remains met.
+
+### 2026-12-13 (eleventh round): the arm64 walk proves name-bound reads; literal-base reads term like bindings
+
+The tenth round's arm64 walk refusal, traced to its single locus:
+`_gen_universal_e2e_cfg`'s `halt_only` guard refused on ANY
+CFG-reachable trap block.  The halt statement is "the run REACHES
+the first out-of-image call" — a bounded stop AFTER that call
+cannot falsify it (the model answers `none` at the call), but raw
+CFG reachability counted it.  Controls measured first: a string
+subscript folds its bound check away (no branch — not a control
+for this shape at all), a literal-base template read has no
+runtime branch, and a divide-by-zero trap BEFORE any call still
+refuses after the fix (pinned in the test).
+
+Landed:
+- `_cfg_pre_bl_reachable_indices` (`formal/arm64_proof_gen.py`):
+  the reach set a run executes before its first `bl` block (bl
+  blocks entered, not expanded; trap blocks likewise).  The
+  `halt_only` guard now refuses only on a trap start in THAT set —
+  a live trap before any call still refuses, unchanged; the
+  template bound-check stop after the constructor calls no longer
+  does.  Measured: name-bound `strings[i]`/`.conversion`/`.value`
+  reads now prove on arm64 (exit 0, Lean-checked by the build),
+  joining x86_64.
+- Literal-base gated reads term like bindings: the plan scans
+  top-level printf/print ExprStmts for direct literal-base member
+  reads (`_tstring_literal_reads`, the same gated matcher with the
+  literal as base) and emits a `Template` term plus readback
+  theorems per literal occurrence, in encounter order — the order
+  the constructor BLs occur, which is what the chain's site gates
+  count (a dirty segment still skips its chain with a NOTE).
+  Nested-statement literals are not collected (top-level only,
+  the bindings' restriction); the count gate keeps that honest.
+- The readback test's pinned arm64 refusal flips to proved on
+  both architectures (name-bound and literal-base), with the
+  div-by-zero guard layer keeping the walk's genuine-refusal half
+  pinned.  The dead-binding test and the 24-row t-string set
+  re-run green (144 PASS/0 FAIL); the readback Lean layer ran.
+
+Still open here, in order: value-position member reads at proof
+level (bound to a name, returned, compared — the go model carries
+no heap word for a loaded pointer, so this needs a memory-carrying
+model extension, not another gated shape); the conversion
+helper's `char *` contract at proof level (a `CallView` contract
+for `mojo_interpolation_conversion_str` plus a chain kind for its
+BL sites — the readback today states the struct byte); nested-
+statement literal reads; typed/nested-binding breadth;
+provenance-less Template arrivals; `str(t)`/`repr(t)`/`f"{t}"`
+spellings; conversion-text string methods/subscript/containment;
+and the ELF container's own doc.  The doc stays open for this
+remainder; its Done-when remains met.

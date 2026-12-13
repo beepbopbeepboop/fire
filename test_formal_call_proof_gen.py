@@ -825,8 +825,10 @@ class TestGeneratorSource(unittest.TestCase):
         inside a printf/print statement; a read in any other position
         (bound to a name, compared, returned) is still refused, pinned
         below.  Layers: analysis+plan text, ungated refusals preserved,
-        full generation on both architectures, and a Lean check of the
-        readback theorems themselves over the `TemplateAt` hypothesis.
+        full generation on both architectures (name-bound and
+        literal-base reads), a Lean check of the readback theorems
+        themselves over the `TemplateAt` hypothesis, and the walk's
+        pre-BL trap guard refusing a live trap before any call.
         """
         import formal.arm64_proof_gen as G
         import fire_compiler as F
@@ -891,39 +893,39 @@ class TestGeneratorSource(unittest.TestCase):
                 G._go_defs_for(SimpleNamespace(functions=fns_b, externs=[]),
                                fns_b[0], tc)
 
-        # ── 3. Full generation: x86 both shapes; arm64 print-only ──
-        # arm64 full generation of src_all stops at the universal walk:
-        # the name-bound reads' runtime bound check is a codegen-invented
-        # conditional branch AFTER the constructor BLs, with no source
-        # condition for the walk's fact machinery (measured: a string
-        # subscript's bound check and a literal-base read — no runtime
-        # branch — both pass the same walk on arm64).  That refusal is
-        # pinned here so the walk fix, when it lands, fails this test
-        # loudly instead of silently changing the claim; the model,
-        # readback and chain layers below it are asserted directly.
-        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, src_all, "tstring_read_x86_64",
-                               arch="x86_64")
-            self.assertIsNone(err, err)
-            text = open(p).read()
-            self.assertIn("def main_template_0", text)
-            self.assertIn("theorem main_template_read_0_0", text)
-            self.assertIn("theorem main_template_read_0_5", text)
-            self.assertIn("template_strings_read", text)
-            self.assertIn("theorem main_post_extern_template_0", text)
-        src_print = ('def main(n) -> Int:\n    t = t"n={n}"\n'
-                     '    print(t)\n    return 0\n')
-        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, src_print, "tstring_read_arm64")
-            self.assertIsNone(err, err)
-            text = open(p).read()
-            self.assertIn("def main_template_0", text)
-            self.assertIn("theorem main_template_read_0_0", text)
-            self.assertIn("theorem main_post_extern_template_0", text)
-        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            _p, err = _generate(tmp, src_all, "tstring_read_arm64_walk")
-            self.assertIsNotNone(err)
-            self.assertIn("CFG decomposition unsupported", err)
+        # ── 3. Full generation on both architectures ──
+        # arm64 full generation of src_all used to stop at the universal
+        # walk: its halt_only guard refused on ANY CFG-reachable trap
+        # block, including the bound-check stop AFTER the halt call,
+        # which the modelled run never reaches.  The guard now reads
+        # pre-BL reachability (a stop reachable before any call still
+        # refuses — layer 5 pins that shape), and this layer is the
+        # flip: name-bound reads prove on arm64 too.
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, src_all, f"tstring_read_{arch}",
+                                   arch=arch)
+                self.assertIsNone(err, err)
+                text = open(p).read()
+                self.assertIn("def main_template_0", text)
+                self.assertIn("theorem main_template_read_0_0", text)
+                self.assertIn("theorem main_template_read_0_5", text)
+                self.assertIn("template_strings_read", text)
+                self.assertIn("theorem main_post_extern_template_0", text)
+        # Literal-base reads term the same way: a Template def for the
+        # literal and its readback theorem, on both architectures.
+        src_lit = ('def main(n) -> Int:\n'
+                   '    printf("[%s]", (t"n={n}").strings[0])\n'
+                   '    return 0\n')
+        for arch in ("arm64", "x86_64"):
+            with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+                p, err = _generate(tmp, src_lit, f"tstring_litread_{arch}",
+                                   arch=arch)
+                self.assertIsNone(err, err)
+                text = open(p).read()
+                self.assertIn("def main_template_0", text)
+                self.assertIn("theorem main_template_read_0_0", text)
+                self.assertIn("template_strings_read", text)
 
         # ── 4. The readback theorems Lean-check over the hypothesis ──
         with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
@@ -942,6 +944,17 @@ class TestGeneratorSource(unittest.TestCase):
                 n, 0,
                 "a readback theorem was admitted rather than proved: "
                 + detail[-400:])
+
+        # ── 5. The walk still refuses a LIVE trap before any call ──
+        # The pre-BL refinement must not become a blanket pass: a
+        # divide-by-zero stop reachable before the first BL falsifies
+        # the halt statement (`none => False`) exactly as before.
+        src_div = ('def main(n) -> Int:\n'
+                   '    printf("%d", 10 // n)\n    return 0\n')
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            _p, err = _generate(tmp, src_div, "tstring_walk_guard")
+            self.assertIsNotNone(err)
+            self.assertIn("CFG decomposition unsupported", err)
 
     def test_model_shape_reader_handles_all_three_shapes(self):
         import formal.arm64_proof_gen as G

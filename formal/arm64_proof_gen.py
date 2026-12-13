@@ -621,34 +621,38 @@ def _tstring_dead_bindings(fn):
     return out
 
 
-def _tstring_gated_read(e, name, interps):
-    """`(kind, index)` when `e` is a DIRECT gated member read of `name`.
+def _tstring_gated_read(e, base_interps):
+    """`(kind, index, base)` when `e` is a DIRECT gated member read.
 
     The shapes are the emitters' (`<T>.strings[i]`,
     `<T>.interpolations[i].<member>` over a literal index in range):
-    `kind` is `"strings"` or the interpolation member name.  Asked
-    structurally of the index's VALUE here rather than the node's kind,
-    because the readback theorem needs the literal slot to state — a
-    non-literal index has no statement to emit."""
+    `kind` is `"strings"` or the interpolation member name, `base` is
+    the Template-valued base node (a bound name for the readback
+    analysis, a t-string literal for the literal scan), and
+    `base_interps(base)` answers that base's interpolation parts or
+    None when `base` is not the base being asked about — one matcher,
+    two bases, so the two analyses cannot accept different shapes.
+    Asked structurally of the index's VALUE here rather than the node's
+    kind, because the readback theorem needs the literal slot to state
+    — a non-literal index has no statement to emit."""
     if isinstance(e, F.SubscriptExpr) and isinstance(e.obj, F.MemberExpr) \
-            and e.obj.member == "strings" \
-            and isinstance(e.obj.obj, Var) and e.obj.obj.name == name \
-            and isinstance(e.index, Int) \
-            and isinstance(e.index.value, int) \
-            and 0 <= e.index.value <= len(interps):
-        return ("strings", e.index.value)
+            and e.obj.member == "strings":
+        interps = base_interps(e.obj.obj)
+        if interps is not None and isinstance(e.index, Int) \
+                and isinstance(e.index.value, int) \
+                and 0 <= e.index.value <= len(interps):
+            return ("strings", e.index.value, e.obj.obj)
     if isinstance(e, F.MemberExpr) \
             and e.member in ("value", "expression", "format_spec",
                              "conversion") \
             and isinstance(e.obj, F.SubscriptExpr) \
             and isinstance(e.obj.obj, F.MemberExpr) \
-            and e.obj.obj.member == "interpolations" \
-            and isinstance(e.obj.obj.obj, Var) \
-            and e.obj.obj.obj.name == name \
-            and isinstance(e.obj.index, Int) \
-            and isinstance(e.obj.index.value, int) \
-            and 0 <= e.obj.index.value < len(interps):
-        return (e.member, e.obj.index.value)
+            and e.obj.obj.member == "interpolations":
+        interps = base_interps(e.obj.obj.obj)
+        if interps is not None and isinstance(e.obj.index, Int) \
+                and isinstance(e.obj.index.value, int) \
+                and 0 <= e.obj.index.value < len(interps):
+            return (e.member, e.obj.index.value, e.obj.obj.obj)
     return None
 
 
@@ -687,9 +691,12 @@ def _tstring_readback_sites(fn, binding_st, name, node):
                     out.append(("print", None))
                     return True
                 return False
-            g = _tstring_gated_read(node_, name, interps)
+            g = _tstring_gated_read(
+                node_,
+                lambda b: interps if isinstance(b, Var)
+                and b.name == name else None)
             if g is not None:
-                out.append(g)
+                out.append((g[0], g[1]))
                 return True
         elif isinstance(node_, Var) and node_.name == name:
             return False
@@ -765,8 +772,80 @@ def _tstring_readback_bindings(fn):
     return out
 
 
+def _tstring_literal_reads(st):
+    """`[(literal node, sites), ...]` for gated LITERAL-base reads in `st`.
+
+    The binding analysis's twin for a read whose base is the t-string
+    literal itself (`(t"n={n}").strings[0]` in a printf): the same
+    printf/print ExprStmt gating, the same direct shapes
+    (`_tstring_gated_read` with the literal as base), grouped by the
+    literal NODE — each occurrence builds its own Template in the
+    machine, so each is its own info.  Only the statement handed in is
+    walked (the plan calls this per top-level statement, matching the
+    bindings' top-level restriction); a read in any other position is
+    simply not collected here and keeps refusing through the ordinary
+    value-position arms."""
+    from formal import model as M
+    out = []
+    by_id = {}
+
+    def record(base, site):
+        ent = by_id.get(id(base))
+        if ent is None:
+            ent = [base, []]
+            by_id[id(base)] = ent
+            out.append(ent)
+        ent[1].append(site)
+
+    def base_interps(b):
+        return M.tstring_template_parts(b)[1] if _is_tstring(b) else None
+
+    def walk(node_, ctx):
+        if node_ is None or isinstance(node_, (str, int, float, bool)):
+            return
+        if isinstance(node_, (list, tuple)):
+            for x in node_:
+                walk(x, ctx)
+            return
+        if isinstance(node_, dict):
+            for x in node_.values():
+                walk(x, ctx)
+            return
+        if ctx is not None:
+            g = _tstring_gated_read(node_, base_interps)
+            if g is not None:
+                record(g[2], (g[0], g[1]))
+                return
+            if _is_tstring(node_):
+                if ctx == "print":
+                    record(node_, ("print", None))
+                return
+        if isinstance(node_, ExprStmt):
+            v = node_.value
+            if isinstance(v, Call) and _call_name(v) in ("print", "printf"):
+                callee = _call_name(v)
+                for a in (v.args or []):
+                    walk(a, callee)
+                for kw in (getattr(v, "kwargs", None) or []):
+                    walk(kw.value if hasattr(kw, "value") else kw, None)
+                return
+            walk(v, None)
+            return
+        if isinstance(node_, Call):
+            walk(node_.func, None)
+            for a in (node_.args or []):
+                walk(a, ctx)
+            walk(getattr(node_, "kwargs", None) or [], None)
+            return
+        for f in getattr(node_, "__dataclass_fields__", {}):
+            walk(getattr(node_, f), ctx)
+
+    walk(st, None)
+    return [(n, s) for n, s in out]
+
+
 def _template_def_text(fname, idx, target, params, strings, interp_parts,
-                       readback=False):
+                       readback=False, literal=False):
     """The `Template`-valued model term for one dead t-string binding.
 
     `interp_parts` entries carry `term` (the field's value term, over the
@@ -794,9 +873,11 @@ def _template_def_text(fname, idx, target, params, strings, interp_parts,
         tail = (f"The binding is DEAD — `{target}` is never read — which "
                 f"is why `{fname}_go`'s word flow does not carry it; a "
                 f"read of it is refused, as before. -/\n")
+    denoted = (f"a t-string literal `{target}` read in a printf/print "
+               f"statement" if literal else
+               f"`{fname}`'s t-string binding `{target} = t\"...\"`")
     return (
-        f"/-- The Template denoted by `{fname}`'s t-string binding "
-        f"`{target} = t\"...\"`: the model term for the object the machine "
+        f"/-- The Template denoted by {denoted}: the model term for the object the machine "
         f"builds via the runtime constructors (`mojo_interpolation_new` per "
         f"field, `mojo_template_new` over the two arrays).  A `UInt64` word "
         f"cannot name a heap object, so this is where the binding lives in "
@@ -957,46 +1038,58 @@ def _tstring_template_plan(fn, tc=None, scope=None, env0=None):
         dead[id(st)] = (name, node, sites)
     env = dict(env0) if env0 is not None else {p: p for p in params}
     chunks, infos = [], []
+
+    def add_info(target, node, reads, env_now, literal=False):
+        # The binding index is the infos position, NOT len(chunks): a
+        # readback binding's theorems are chunks too, and the chain
+        # names its Template `<fn>_template_<k>` by infos order — the
+        # two numberings must not drift apart.
+        bidx = len(infos)
+        refusal = M.tstring_build_refusal(node)
+        if refusal is not None:
+            # The build refused this shape before the image existed, so
+            # reaching here means a caller bypassed the pipeline; the
+            # refusal is the same one the emitters raise.
+            raise NotImplementedError(refusal)
+        strings, interps = M.tstring_template_parts(node)
+        interp_parts = []
+        for expr_text, spec, conv in interps:
+            if conv not in _TSTRING_CONV_LEAN:
+                raise NotImplementedError(
+                    f"model: a t-string field carries the conversion "
+                    f"`!{conv}`, which has no `Conversion` constructor "
+                    f"to cite in the Template term")
+            field = M.tstring_expr_node(expr_text, node)
+            term = render(field, param, env_now, vtypes, call_types, scope)
+            interp_parts.append({"expr": expr_text, "spec": spec,
+                                 "conv": conv, "term": term})
+        chunks.append(_template_def_text(fn.name, bidx, target,
+                                         params, strings, interp_parts,
+                                         readback=bool(reads),
+                                         literal=literal))
+        info = {"target": target, "node": node, "strings": strings,
+                "interps": interp_parts, "reads": reads,
+                "readback": bool(reads), "literal": literal}
+        infos.append(info)
+        for r, read in enumerate(reads):
+            chunks.append(_template_readback_text(
+                fn.name, bidx, r, params, info, read))
+
     for st in (fn.body or []):
         if isinstance(st, Return):
             break
         key = id(st)
         if key in dead:
             name, node, reads = dead[key]
-            # The binding index is the infos position, NOT len(chunks):
-            # a readback binding's theorems are chunks too, and the
-            # chain names its Template `<fn>_template_<k>` by infos
-            # order — the two numberings must not drift apart.
-            bidx = len(infos)
-            refusal = M.tstring_build_refusal(node)
-            if refusal is not None:
-                # The build refused this shape before the image existed, so
-                # reaching here means a caller bypassed the pipeline; the
-                # refusal is the same one the emitters raise.
-                raise NotImplementedError(refusal)
-            strings, interps = M.tstring_template_parts(node)
-            interp_parts = []
-            for expr_text, spec, conv in interps:
-                if conv not in _TSTRING_CONV_LEAN:
-                    raise NotImplementedError(
-                        f"model: a t-string field carries the conversion "
-                        f"`!{conv}`, which has no `Conversion` constructor "
-                        f"to cite in the Template term")
-                field = M.tstring_expr_node(expr_text, node)
-                term = render(field, param, env, vtypes, call_types, scope)
-                interp_parts.append({"expr": expr_text, "spec": spec,
-                                     "conv": conv, "term": term})
-            chunks.append(_template_def_text(fn.name, bidx, name,
-                                             params, strings, interp_parts,
-                                             readback=bool(reads)))
-            info = {"target": name, "node": node, "strings": strings,
-                    "interps": interp_parts, "reads": reads,
-                    "readback": bool(reads)}
-            infos.append(info)
-            for r, read in enumerate(reads):
-                chunks.append(_template_readback_text(
-                    fn.name, bidx, r, params, info, read))
+            add_info(name, node, reads, env)
             continue
+        # Literal-base gated reads in this statement (top-level
+        # printf/print ExprStmts): their Templates term exactly as a
+        # binding's do, in encounter order — the order their
+        # constructor BLs occur, which is what the chain's site
+        # mapping counts.
+        for lit_node, sites in _tstring_literal_reads(st):
+            add_info(M.spelled(lit_node), lit_node, sites, env, literal=True)
         if typed:
             env = _bind_one(env, st, param, _expr_go_t, vtypes, call_types,
                             scope,
@@ -11772,6 +11865,38 @@ def _cfg_reachable_indices(blocks: list, func_entry: int, trap: set,
     return reach
 
 
+def _cfg_pre_bl_reachable_indices(blocks: list, func_entry: int, trap: set,
+                                  dead_edges: set) -> set:
+    """The indices a run executes BEFORE its first `BL` block.
+
+    `_cfg_reachable_indices`' walk with `bl` blocks as terminals: a `bl`
+    block is ENTERED but not expanded, because out past a call the model
+    answers `none` at the callee and no execution it follows goes there.
+    This is the reach set a `halt_only` statement ("the run REACHES the
+    halt address") is actually about: a bounded stop past the halt call
+    cannot falsify it, however reachable it is in the raw CFG, while a
+    stop reachable before any call still can.  Trap blocks themselves
+    are entered but not expanded, as in `_cfg_reachable_indices`."""
+    by_start = {b["start"]: i for i, b in enumerate(blocks)}
+    order = sorted(range(len(blocks)), key=lambda i: blocks[i]["start"])
+    fall = {order[k]: order[k + 1] for k in range(len(order) - 1)}
+    reach, stack = set(), [by_start[func_entry]]
+    while stack:
+        i0 = stack.pop()
+        if i0 in reach:
+            continue
+        reach.add(i0)
+        b0 = blocks[i0]
+        if b0["start"] in trap or b0["kind"] == "bl":
+            continue
+        succ = [by_start[t] for t in b0["targets"]
+                if t in by_start and (b0["start"], t) not in dead_edges]
+        if b0["kind"] == "seq" and i0 in fall:
+            succ.append(fall[i0])
+        stack.extend(j for j in succ if j not in reach)
+    return reach
+
+
 def _reachable_trap_stop(blocks: list, words: dict) -> bool:
     """Whether a run can enter a block that ends in a trap `BL`.
 
@@ -13102,15 +13227,30 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                             if t in _halt_blocks}
     # `halt_only`'s statement is `none => False`: "the run REACHES the halt
     # address and never halts on the way".  A bounded stop the run can enter
-    # makes that FALSE -- the model answers `none` there, so for some argument
-    # there is no final state -- and this is therefore a REFUSAL, not a weaker
-    # statement.  It used to fall through to the `none => True` arm and produce
-    # a theorem `DylibExport.total_of_halts` cannot take (a type error at the
-    # application), which is the shape the branching-export test caught for the
-    # stack-floor guard's DEAD edge; a LIVE trap edge has no such escape, so
-    # the walk says so here and the dylib emitter does not claim `Total` at all
-    # (`_dylib_can_halt` reads the same reachability).
-    if halt_only and any(blocks[i]["start"] in _trap for i in _reach_i):
+    # BEFORE that address makes that FALSE -- the model answers `none` there,
+    # so for some argument there is no final state -- and this is therefore a
+    # REFUSAL, not a weaker statement.  It used to fall through to the
+    # `none => True` arm and produce a theorem `DylibExport.total_of_halts`
+    # cannot take (a type error at the application), which is the shape the
+    # branching-export test caught for the stack-floor guard's DEAD edge; a
+    # LIVE trap edge has no such escape, so the walk says so here and the
+    # dylib emitter does not claim `Total` at all (`_dylib_can_halt` reads
+    # the same reachability).
+    #
+    # "Before" is the operative word, and it is PRE-BL reachability, not raw
+    # CFG reachability: the halt address IS a call, and the model answers
+    # `none` there, so no execution the statement quantifies over goes past
+    # it.  A bounded stop that sits after the first call -- the runtime
+    # bound check of a name-bound Template field read is the measured case:
+    # constructor BLs, then cmp/B.HS over the stop block, exit 1 from the
+    # arm64 universal theorem while the same program proved on x86_64 --
+    # cannot falsify reachability of the halt, and refusing it here cost
+    # every such program its proof for a stop its own statement never
+    # reaches.  A stop reachable before any `BL` still refuses, unchanged.
+    if halt_only and any(
+            blocks[i]["start"] in _trap
+            for i in _cfg_pre_bl_reachable_indices(
+                blocks, func_entry, _trap, _dead_edges)):
         return None
     if fuel is not None:
         _acyclic = all(t > b["instrs"][-1] for b in _reach for t in b["targets"])
