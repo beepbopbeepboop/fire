@@ -47,7 +47,6 @@ The one build it performs is a two-line program, to prove the audit does not
 fire on a sound image (an audit that fires on everything is an audit people
 learn to ignore).
 """
-import ast
 import os
 import re
 import sys
@@ -64,8 +63,8 @@ sys.path.insert(0, REPO)
 import formal.build as B
 import formal.imports as I
 import formal.model as M
-from exec_budget import (COMPILE_TIMEOUT_S, RUN_BUDGET_NAMES, run_captured,
-                        wall_timeout_sites)  # per-child budgets
+from exec_budget import (COMPILE_TIMEOUT_S, run_captured,
+                        wall_run_lines)  # per-child budgets
 
 RESULTS = []
 
@@ -1629,15 +1628,14 @@ def test_every_run_is_cpu_bounded():
     (GATE run-budget part16): a wall budget reads a loaded machine as a
     compiler defect, so `test_raise_flushes_stdout` runs its image through
     `exec_budget.run_captured`. Every remaining `timeout=` is
-    `COMPILE_TIMEOUT_S`, a compile and exempt by name. Read from this file's
-    own AST with the same walk `exec_budget.py --check` uses.
+    `COMPILE_TIMEOUT_S`, a compile and exempt by name. The walk is
+    `exec_budget.wall_run_lines`, the one shared walk every per-file pin
+    uses, so the open/parse cannot drift between pins.
     """
-    with open(os.path.abspath(__file__), encoding='utf-8') as f:
-        sites = wall_timeout_sites(ast.parse(f.read(), filename=__file__))
-    wall_runs = [(line, call, budget) for line, call, budget in sites
-                 if budget.split('.')[-1] in RUN_BUDGET_NAMES]
-    check(not wall_runs, 'no run is bounded by a wall clock',
-          f'wall run budget at {wall_runs}; route it through run_captured')
+    wall_lines = wall_run_lines(__file__)
+    check(not wall_lines, 'no run is bounded by a wall clock',
+          f'wall timeout= at line(s) {wall_lines}; route runs through '
+          f'run_captured and spell compile budgets by name')
 
 
 def main():
