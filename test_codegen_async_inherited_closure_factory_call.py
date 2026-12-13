@@ -537,13 +537,10 @@ def main():
 
 
 def test_imported_contextlib_reuse_and_direct_manager():
-    # NOTE (measured 2026-12-13, bug doc part13): an exception raised in
-    # the `async with` body is NOT thrown into the async generator on
-    # the compiled path — `athrow` re-raises the staged exception
-    # without resuming the body, so neither the generator's `except`
-    # nor its `finally` runs (CPython: both run; `except` may suppress).
-    # That is an agen-athrow resumption defect, identical same-module
-    # and imported; it is deliberately not pinned here.
+    # NOTE: the throw-into-generator cases (except-suppress, finally,
+    # mismatch) live in the part13 tests below; this case stays on the
+    # normal path. (Yield-from-handler inside the generator still
+    # diverges — bug doc remainder.)
     _run_imported('imported Dec as manager + managed reuse', '''import asyncio
 from contextlib import asynccontextmanager, AsyncContextDecorator
 
@@ -574,6 +571,157 @@ async def main_co():
 def main():
     asyncio.run(main_co())
 ''', 'dec enter\nin dec\ndec exit\nenter 1\na 2\nexit 1\nenter 2\nb 4\nexit 2\n')
+
+
+# ---------------------------------------------------------------------------
+# Part13: `athrow` resumption — an exception in the `async with` body is
+# thrown into the async generator at its yield: `except` may suppress,
+# `finally` runs, a mismatched exception propagates through `__aexit__`.
+# ---------------------------------------------------------------------------
+
+_CM_HEAD = '''import asyncio
+
+async def agen():
+    try:
+        yield 14
+    finally:
+        print("gen cleanup")
+
+class CM:
+    def __init__(self):
+        self.gen = agen()
+    async def __aenter__(self):
+        return await anext(self.gen)
+    async def __aexit__(self, typ, value, traceback):
+        if typ is None:
+            try:
+                await anext(self.gen)
+            except StopAsyncIteration:
+                return False
+            else:
+                try:
+                    raise RuntimeError("generator didn't stop")
+                finally:
+                    await self.gen.aclose()
+        else:
+            try:
+                await self.gen.athrow(value)
+            except StopAsyncIteration as exc:
+                return exc is not value
+            except BaseException as exc:
+                if exc is not value:
+                    raise
+                return False
+
+'''
+
+
+def test_throw_runs_finally_and_propagates():
+    _run('athrow runs generator finally, mismatch propagates', _CM_HEAD + '''
+async def main_co():
+    try:
+        async with CM() as v:
+            print("value", v)
+            raise ValueError("boom")
+    except ValueError:
+        print("outer caught")
+    print("done")
+
+def main():
+    asyncio.run(main_co())
+''', 'value 14\ngen cleanup\nouter caught\ndone\n')
+
+
+def test_throw_suppressed_by_generator_except():
+    src = _CM_HEAD.replace('''    finally:
+        print("gen cleanup")''', '''    except ValueError:
+        print("gen caught")''') + '''
+async def main_co():
+    try:
+        async with CM() as v:
+            print("value", v)
+            raise ValueError("boom")
+    except ValueError:
+        print("outer caught")
+    print("done")
+
+def main():
+    asyncio.run(main_co())
+'''
+    _run('athrow suppressed by generator except', src,
+         'value 14\ngen caught\ndone\n')
+
+
+def test_throw_mismatched_exception_propagates():
+    src = _CM_HEAD.replace('''    finally:
+        print("gen cleanup")''', '''    except ValueError:
+        print("gen caught")''') + '''
+async def main_co():
+    try:
+        async with CM() as v:
+            print("value", v)
+            raise TypeError("boom")
+    except TypeError:
+        print("outer caught type")
+    except ValueError:
+        print("outer caught value")
+    print("done")
+
+def main():
+    asyncio.run(main_co())
+'''
+    _run('athrow mismatched exception propagates', src,
+         'value 14\nouter caught type\ndone\n')
+
+
+def test_imported_throw_suppressed_by_generator_except():
+    _run_imported('imported athrow suppressed by generator except', '''import asyncio
+from contextlib import asynccontextmanager
+
+@asynccontextmanager
+async def managed(n):
+    try:
+        yield n * 2
+    except ValueError:
+        print("gen caught")
+
+async def main_co():
+    try:
+        async with managed(7) as v:
+            print("value", v)
+            raise ValueError("boom")
+    except ValueError:
+        print("outer caught")
+    print("done")
+
+def main():
+    asyncio.run(main_co())
+''', 'value 14\ngen caught\ndone\n')
+
+
+def test_imported_throw_finally_and_mismatch():
+    _run_imported('imported athrow finally + mismatch propagates', '''import asyncio
+from contextlib import asynccontextmanager
+
+@asynccontextmanager
+async def managed(n):
+    try:
+        yield n * 2
+    finally:
+        print("gen cleanup")
+
+async def main_co():
+    try:
+        async with managed(7) as v:
+            print("value", v)
+            raise TypeError("boom")
+    except TypeError:
+        print("outer caught type")
+    print("done")
+
+def main():
+    asyncio.run(main_co())
+''', 'value 14\ngen cleanup\nouter caught type\ndone\n')
 
 
 def run_all():

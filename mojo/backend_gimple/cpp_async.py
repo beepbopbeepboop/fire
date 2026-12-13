@@ -3146,6 +3146,12 @@ def _gen_cpp_async_unit(gen, fn: gimple_ctypes.FunctionDef, extra_captures: list
     # test file, so this mirrors the generator project's own narrow
     # "small natural extension" scope rather than opening new
     # complexity.
+    # Expose the current function for lowering helpers, mirroring
+    # _gen_cpp_generator_unit's identical assignment: the athrow tag
+    # recovery in cpp_core._cpp_athrow_exc_parts reads the protocol
+    # companion parameter (`typ` beside `value` in an `__aexit__`
+    # signature) off this node.
+    gen._cpp_current_fn_node = fn
     param_ctypes: list[tuple[str, str]] = []
     for pn, pt in (fn.params or []):
         if pn.startswith('**'):

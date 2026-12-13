@@ -13003,6 +13003,15 @@ def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
         return (f"co_await _mojoasync_DynAwaiter"
                 f"{{(void *)(intptr_t){_base}_start({_args})}}")
 
+    # Exception-path slots (part13, declared at the body site below):
+    # fresh names hoisted above the arm defs so the nested arm closures
+    # capture already-bound locals on the self-hosted path too.
+    _mg_staged = gen._cpp_fresh_name('_mg_astaged')
+    _mg_suppress = gen._cpp_fresh_name('_mg_asuppress')
+    _mg_exited = gen._cpp_fresh_name('_mg_aexited')
+    _mg_hasexc = gen._cpp_fresh_name('_mg_ahasexc')
+    _mg_exc_var = gen._cpp_fresh_name('_mg_e')
+
     def _enter_arm(api, ind):
         _call = _protocol_await(api, [])
         if alias_name:
@@ -13012,6 +13021,25 @@ def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
     def _exit_arm(api, ind):
         return [_cpp_ir_line(ind, 'expr',
                              f"(void)({_protocol_await(api, ['0', '0', '0'])})")]
+
+    def _exit_arm_exc(api, ind):
+        # The exception path's `__aexit__` (part13): receives the staged
+        # exception's words (type tag / message-as-value / no traceback —
+        # the same three words `_MojoCppExc` carries, which is what an
+        # `__aexit__` body consumes: `athrow(value)` re-derives tag/msg
+        # from the value word untagged, the established lenient shape)
+        # and its result lands in `_mg_suppress` (declared by the caller
+        # below): truthy suppresses the staged exception, falsy rethrows.
+        _call = _protocol_await(api, [f"(int64_t)({_mg_staged}.type_id)",
+                                      f"(int64_t)(intptr_t)({_mg_staged}.msg)",
+                                      '0'])
+        return [_cpp_assign_line(_mg_suppress,
+                                 f"(int64_t)(intptr_t)({_call})", ind)]
+
+    def _exit_lines_exc(ind):
+        if aexit_table is None:
+            return _exit_arm_exc(aexit_api, ind)
+        return _tag_dispatch(aexit_table, _exit_arm_exc, ind, '__aexit__')
 
     def _tag_dispatch(table, arm, ind, proto):
         """`if`/`else if` over the manager's runtime class tag: the arm of the
@@ -13050,8 +13078,12 @@ def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
             gen._cpp_func_scope_decls.append(f"{gimple_exprtypes._c_to_cpp_scalar_type(aenter_vct)} {alias_name};")
     lines.extend(_enter_lines(indent))
 
-    # Body + __aexit__ on normal path. (Exceptions in body not fully
-    # propagated to __aexit__ args in this narrow lowering.)
+    # Body + __aexit__ on normal path, plus the exception path (part13):
+    # the body runs inside a try whose catch stages the exception and
+    # calls __aexit__ with its words, suppressing on a truthy result —
+    # mirroring CPython's `async with` protocol (this is what lets a
+    # @asynccontextmanager generator's except/finally around its yield
+    # ever see a body exception, via `athrow`).
     #
     # A `return` inside the body must run __aexit__ first (real shape:
     # Lib/contextlib.py's inner(): `async with self._recreate_cm(): return
@@ -13158,6 +13190,18 @@ def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
             else:
                 _rewritten.append(_ln)
         _body_lines = _rewritten
+    # Exception path (part13): the body and its return tail run inside
+    # a try; a body exception is staged and delivered to __aexit__ with
+    # the exc words, suppressing iff __aexit__ answers truthy — exactly
+    # CPython's protocol. `_mg_exited` marks that __aexit__ already ran
+    # (the return tail below): an exception escaping THAT call is not
+    # delivered to a second __aexit__, it propagates as-is. The normal
+    # fallthrough __aexit__ runs once, in the `else` arm.
+    lines.append(_cpp_ir_line(indent, 'decl', f"bool {_mg_exited} = false"))
+    lines.append(_cpp_ir_line(indent, 'decl', f"bool {_mg_hasexc} = false"))
+    lines.append(_cpp_ir_line(indent, 'decl', f"bool {_mg_suppress} = false"))
+    lines.append(_cpp_ir_line(indent, 'decl', f"_MojoCppExc {_mg_staged}{{}}"))
+    lines.append(_cpp_ir_line(indent, 'try'))
     if _has_ret:
         lines.append(_cpp_ir_line(indent, 'block'))
     lines.extend(_body_lines)
@@ -13171,6 +13215,7 @@ def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
         _lbl.label = _done_label
         lines.append(_lbl)
         lines.append(_cpp_ir_line(indent, 'if', _pend))
+        lines.append(_cpp_assign_line(_mg_exited, 'true', indent + '    '))
         lines.extend(_exit_lines(indent + '    '))
         _co = Instr('coreturn')
         if _stash is not None:
@@ -13178,7 +13223,26 @@ def _cpw_async_with(gen, s, declared: dict, indent: str) -> list[Instr]:
         _co.indent = len(indent) + 4
         lines.append(_co)
         lines.append(_cpp_ir_line(indent, 'end'))
-    lines.extend(_exit_lines(indent))
+    lines.append(_cpp_ir_line(indent, 'end'))
+    lines.append(_cpp_ir_line(indent, 'catch', f"_MojoCppExc &{_mg_exc_var}"))
+    lines.append(_cpp_ir_line(indent + '    ', 'if', _mg_exited))
+    lines.append(_cpp_ir_line(indent + '        ', 'throw', _mg_exc_var))
+    lines.append(_cpp_ir_line(indent + '    ', 'end'))
+    lines.append(_cpp_assign_line(_mg_staged, _mg_exc_var, indent + '    '))
+    lines.append(_cpp_assign_line(_mg_hasexc, 'true', indent + '    '))
+    lines.append(_cpp_ir_line(indent, 'end'))
+    lines.append(_cpp_ir_line(indent, 'if', _mg_hasexc))
+    lines.extend(_exit_lines_exc(indent + '    '))
+    lines.append(_cpp_ir_line(indent + '    ', 'if', f"!{_mg_suppress}"))
+    lines.append(_cpp_ir_line(indent + '        ', 'throw', _mg_staged))
+    lines.append(_cpp_ir_line(indent + '    ', 'end'))
+    # Close the `_mg_hasexc` if before its `else` (else binds the nearest
+    # open if — dangling-else would attach the fallthrough exit to the
+    # suppress check and it would never run on the normal path).
+    lines.append(_cpp_ir_line(indent, 'end'))
+    lines.append(_cpp_ir_line(indent, 'else'))
+    lines.extend(_exit_lines(indent + '    '))
+    lines.append(_cpp_ir_line(indent, 'end'))
     return lines
 
 
@@ -16109,6 +16173,25 @@ def _cpp_athrow_exc_parts(gen, arg):
         return (f"(int64_t){gen._exc_type_id(arg.func.name)}", _msg)
     if isinstance(arg, gimple_ctypes.IdentExpr) and gen._is_exc_class_name(arg.name):
         return (f"(int64_t){gen._exc_type_id(arg.name)}", _as_ex('nullptr'))
+    # The held value's tag survives in exactly one more shape: the
+    # context-manager protocol body `__aexit__(self, typ, value, tb)`
+    # doing `await g.athrow(value)` — `value`'s companion `typ` parameter
+    # IS its tag (the async-with lowering staged the real type_id there).
+    # Injecting tag 0 instead makes the generator's first typed handler
+    # match leniently AND makes `athrow_result`'s rethrow match the
+    # consumer's first `except StopAsyncIteration` — both wrong
+    # (contextlib inner part13, measured: finally-around-yield
+    # suppressed instead of propagating).
+    if isinstance(arg, gimple_ctypes.IdentExpr):
+        _cfn = getattr(gen, '_cpp_current_fn_node', None)
+        _params = getattr(_cfn, 'params', None) or []
+        for _pi in range(len(_params)):
+            if _as_str(_params[_pi][0]) == arg.name and _pi > 0:
+                _prev = _as_str(_params[_pi - 1][0])
+                if _prev in ('typ', 'exc_type', 'exception_type'):
+                    _tag_txt = gen._cpp_kw_param_renames.get(_prev, _prev) \
+                        if getattr(gen, '_cpp_kw_param_renames', None) else _prev
+                    return (f"(int64_t)({_tag_txt})", _cpp_exc_msg_cpp(gen, arg))
     return ("(int64_t)0", _cpp_exc_msg_cpp(gen, arg))
 
 
