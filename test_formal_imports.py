@@ -60,7 +60,8 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-from exec_budget import run_captured   # noqa: E402
+from exec_budget import (NON_RUN_BUDGET_NAMES, run_captured,   # noqa: E402
+                         wall_run_lines)
 
 #: How long this process waits for a `Popen` it has just `terminate()`d to be
 #: reaped. NOT a per-child budget, and named here so the widened estate check
@@ -5543,27 +5544,21 @@ def test_every_run_is_cpu_bounded(tmpdir, _shared):
     """Regression pin for bugs/hard/GATE_run_wall_budget_still_load_reachable.md.
 
     No run of a child in this file may be bounded by a wall `timeout=`
-    keyword set to a run budget: a wall budget reads a loaded machine as a
-    compile bug (2026-12-09). Every run goes through `run_captured` ->
-    `exec_budget.run_program`, which bounds it by CPU time. Reads this file's
-    own AST, so it cannot drift from the call sites it pins. A `wait()` on a
-    process this file has already terminated is a reap window, not a run, and
-    is not counted.
+    keyword: a wall budget reads a loaded machine as a compile bug
+    (2026-12-09). Every run goes through `run_captured` ->
+    `exec_budget.run_program`, which bounds it by CPU time. The walk is
+    `exec_budget.wall_run_lines`, the one shared walk every per-file pin
+    uses, so the open/parse cannot drift between pins. A `wait()` on a
+    process this file has already terminated is a reap window, not a run,
+    so `SIGTERM_REAP_S` joins the compile/link names in the exempt set.
     """
-    import ast
-    with open(os.path.abspath(__file__)) as f:
-        tree = ast.parse(f.read())
-    wall_runs = sorted(
-        node.lineno for node in ast.walk(tree)
-        if isinstance(node, ast.Call)
-        for kw in node.keywords
-        if kw.arg == "timeout"
-        and isinstance(kw.value, ast.Name)
-        and kw.value.id in ("RUN_TIMEOUT_S", "RUN_TIMEOUT"))
-    if wall_runs:
+    wall_lines = wall_run_lines(
+        __file__, exempt=NON_RUN_BUDGET_NAMES | {"SIGTERM_REAP_S"})
+    if wall_lines:
         raise TestFailure(
-            f"wall-clock run budget timeout= on a call at line(s) {wall_runs}; "
-            f"route the run through exec_budget.run_captured")
+            f"wall-clock timeout= on a call at line(s) {wall_lines}; "
+            f"route runs through exec_budget.run_captured and spell "
+            f"compile budgets by name")
 
 
 TESTS = [

@@ -85,12 +85,16 @@ def test_no_file_keeps_its_own_pin_walk():
     itself may carry its own parse-and-walk for a CPU-bound pin -- each pin
     calls `wall_run_lines(__file__)` instead, so the open/parse cannot drift
     between pins. Before the conversion 45 test files kept their own copy of
-    the walk; this lists them and fails."""
+    the walk; this lists them and fails. The sites-returning walk spelled
+    with a file-local parse, then a name filter of its own, is the same
+    duplication in the other shape, so it is the second half of the needle
+    (part23 close-out, 2026-12-12)."""
     import checked_run
-    # The needle is split so this file does not itself contain the contiguous
-    # pattern (the acceptance grep would flag it): the halves concatenate to
-    # the walk's call shape.
-    needle = 'wall_timeout_lines(' 'ast.parse'
+    # The needles are split so this file does not itself contain the
+    # contiguous patterns (the acceptance grep would flag it): the halves
+    # concatenate to the walks' call shapes.
+    needles = ('wall_timeout_lines(' 'ast.parse',
+               'wall_timeout_sites(' 'ast.parse')
     bad = []
     for dirpath, dirnames, filenames in os.walk(HERE):
         dirnames[:] = [d for d in dirnames
@@ -103,8 +107,9 @@ def test_no_file_keeps_its_own_pin_walk():
             if rel == 'exec_budget.py':
                 continue
             with open(path, encoding='utf-8', errors='replace') as f:
-                if needle in f.read():
-                    bad.append(rel)
+                text = f.read()
+            if any(needle in text for needle in needles):
+                bad.append(rel)
     assert not bad, (
         f'{len(bad)} file(s) keep their own wall-timeout pin walk; convert '
         f'each to exec_budget.wall_run_lines(__file__): {sorted(bad)}')

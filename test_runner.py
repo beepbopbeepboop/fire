@@ -546,15 +546,17 @@ _RUN_CPU_BOUNDED_BATCH = (
 
 
 def _converted_run_sites_carry_no_wall_budget():
+    # The census definition (`exec_budget.run_budget_sites`), not a second
+    # name filter over the broad walk: a param-threaded budget on a
+    # `sys.executable` run is a run site the name filter alone would miss.
     import ast
-    from exec_budget import RUN_BUDGET_NAMES, wall_timeout_sites
+    from exec_budget import run_budget_sites
     found = []
     for rel in _RUN_CPU_BOUNDED_BATCH:
         with open(os.path.join(HERE, rel), encoding='utf-8') as f:
             tree = ast.parse(f.read(), filename=rel)
-        for line, call, budget in wall_timeout_sites(tree):
-            if budget.split('.')[-1] in RUN_BUDGET_NAMES:
-                found.append(f'{rel}:{line}: {call}(timeout={budget})')
+        for line, call, budget in run_budget_sites(tree):
+            found.append(f'{rel}:{line}: {call}(timeout={budget})')
     assert not found, 'run site(s) still on a wall budget: ' + '; '.join(found)
 
 

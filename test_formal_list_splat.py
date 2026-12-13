@@ -47,15 +47,13 @@ separately is a program that builds on one machine and dies on the other.
 """
 
 import argparse
-import ast
 import os
 import platform
 import subprocess
 import sys
 import tempfile
 
-from exec_budget import (BudgetExceeded, RUN_BUDGET_NAMES, run_captured,
-                         wall_timeout_sites)
+from exec_budget import BudgetExceeded, run_captured, wall_run_lines
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
@@ -421,16 +419,15 @@ def test_every_run_is_cpu_bounded():
     (GATE run-budget part16): a wall budget reads a loaded machine as a
     compiler defect, so every image and CPython run here goes through
     `exec_budget.run_captured`. The only `timeout=` left is `BUILD_TIMEOUT`,
-    a compile and exempt by name. Read from this file's own AST with the same
-    walk `exec_budget.py --check` uses.
+    a compile and exempt by name. The walk is `exec_budget.wall_run_lines`,
+    the one shared walk every per-file pin uses, so the open/parse cannot
+    drift between pins.
     """
-    with open(os.path.abspath(__file__), encoding="utf-8") as f:
-        sites = wall_timeout_sites(ast.parse(f.read(), filename=__file__))
-    wall_runs = [(line, call, budget) for line, call, budget in sites
-                 if budget.split(".")[-1] in RUN_BUDGET_NAMES]
-    return not wall_runs, (
-        f"wall-clock run budget at {wall_runs}; route the run through "
-        f"run_captured / exec_budget.run_program")
+    wall_lines = wall_run_lines(__file__)
+    return not wall_lines, (
+        f"wall-clock timeout= at line(s) {wall_lines}; route runs through "
+        f"run_captured / exec_budget.run_program and spell compile budgets "
+        f"by name")
 
 
 def main():
