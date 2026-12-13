@@ -60,3 +60,4 @@ deleted in the same commit, as for any bug.
 | `GIR_selfhost_worklist-part2-part2.md` | see doc | workers |
 | `GIR_selfhost_worklist-part7-part1.md` | see doc | workers |
 | `GIR_selfhost_worklist.md` | see doc | workers |
+| `GIR_selfhost_worklist-part9-part3.md` | see doc | workers |
