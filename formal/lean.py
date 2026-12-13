@@ -394,12 +394,14 @@ LEAN_HEARTBEATS = 200000
 #: by its own measurement line, and flagged in the heartbeat doc's Status.
 PROOF_MEMORY_MB: dict[str, int] = {
     "wide_recv": 8192,
-    # Derived from the rc=0 `bigbody_proof` record in
-    # formal/proof_memory_peaks.json (peak 6451 MB at -M 8192;
-    # proof_ceiling_mb(6451) = 8192).  The prior record was refused
-    # (spurious counterexample at the cont_6 guard sites) and backed no
-    # entry; the guard-chain/`hv` emission fix made the record clean.
-    "bigbody_proof": 8192,
+    # Derived from the harness record (tools/measure_proof_peaks.py
+    # bigbody_proof, 2026-12-13: rc=0 under -M 8192, peak 6144 MB ->
+    # ceil_to_512(6144 * 1.25) = 7680). The corpus default tripped the
+    # kernel mid-file: the retained proof environment of the 1.14 MB
+    # bridge proof crosses 6144 MB during the continuation chain, so
+    # every later declaration's kernel check reported excessive memory
+    # while the same text elaborates clean uncapped.
+    "bigbody_proof": 7680,
 }
 #: The memory-ceiling policy (part 3, bug FORMAL_x86_endtoend_memory_ceiling-part3):
 #: a proof's `-M` ceiling is `ceil_to_512(peak_rss_mb * CEILING_MARGIN)`, floored

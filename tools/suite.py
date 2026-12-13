@@ -901,6 +901,11 @@ MEASURED_PEAK_GB = {
     # `q_compiles_correctly_universal` carrying `all_goals (first | done |
     # sorry)`") — a formal lane, not a measurement finding.
     'formal-call-proofgen':                   (2.5, 'measured'),   # 175 cases, 9 red
+    # One Lean run of the seq2 nested-merge walk, measured under
+    # `tools/memslot.py --gb 8` (peak 4.1 GB, ~96 s, 2026-12-11/12): a single
+    # generated proof elaborated by one `lean`, so the peak is the elaborator's,
+    # not a fan-out's. `small` (8 GB) is the smallest rung covering 1.5x it.
+    'formal-nested-walk':                     (4.1, 'measured'),
     # 6.5 s looked like a skip, so checked before recording: it is not one. The
     # file reports 223 samples over 80 forms, 25 step-lemmas at 52 encodings and
     # 523 hypotheses, the 128-bit divide against exact integer arithmetic, and
@@ -3698,6 +3703,31 @@ test('formal-call-proofgen', [PY, 'test_formal_call_proof_gen.py'],
      desc='proof generation on programs that CALL: a call must not raise, the '
           'model must be the model of the call, and no declaration may be '
           'vacuous')
+# The nested-merge walk's kernel witness, in its own job because the file it
+# lives in also carries the heavyweight per-program Lean sweep
+# (`TestBridgeTypechecks`, `bigbody` included), which is not this job's to
+# pay: the class below names `TestTheNestedMergeWalkTypechecks` alone, the
+# two-sequential-`if` fixture whose shared continuation chain
+# (`seq2_cont_2`/`seq2_cont_1`) is the only place the dead stack-floor guard
+# arm is closed from the carried branch-selected register values. `small`
+# (8 GB) from its MEASURED peak (4.1 GB under `tools/memslot.py --gb 8`,
+# ~96 s, 2026-12-11/12; see MEASURED_PEAK_GB["formal-nested-walk"]) -- over
+# the 4 GB line, so a debt, not a fact: see MEM_DEBT_DOC. No `cache=True`:
+# `check_proof_cached` already memoises the Lean verdict on the proof bytes
+# and the .olean files, and the `extra` list is what keeps a recorded PASS
+# from replaying over an edited generator. Not marked: the witness is green,
+# and a marker on a green test is a rot risk.
+test('formal-nested-walk',
+     [PY, 'test_formal_eval_eq_mojo_bridge.py', 'TestTheNestedMergeWalkTypechecks'],
+     deps=['preflight', 'prooflib'], mem='small',
+     memwhy='measured 4.1 GB peak (one `lean` elaborating the seq2 '
+            'nested-merge proof, ~96 s under `tools/memslot.py --gb 8`, '
+            '2026-12-11/12; see MEASURED_PEAK_GB["formal-nested-walk"]). '
+            'Over the 4 GB line and therefore a debt, not a fact -- see '
+            + MEM_DEBT_DOC,
+     extra=['test_formal_eval_eq_mojo_bridge.py', 'formal/arm64_proof_gen.py',
+            'formal/bridge_proof.py', 'formal/lean.py', 'lib/ProofLib.lean'],
+     desc='the nested-merge walk (seq2) typechecks with no sorries')
 test('formal-try-model', [PY, 'test_formal_try_model.py'],
      deps=['preflight'], mem='tiny',
      extra=['test_formal_try_model.py', 'formal/arm64_proof_gen.py',
@@ -6074,7 +6104,7 @@ BUCKETS = {
     # of the gate: it is a much longer sweep than a build check.
     'stdlib-corpus': ['stdlib-tests'],
 
-    'proofs': ['formal', 'formal-call-proofgen',
+    'proofs': ['formal', 'formal-call-proofgen', 'formal-nested-walk',
                'formal-run', 'formal-globals', 'formal-dylib', 'formal-imports',
                # The same container from the OUTSIDE: `formal-dylib` checks the
                # emitted library, this one binds it and calls it. Beside it rather
