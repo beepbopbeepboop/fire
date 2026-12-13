@@ -1899,8 +1899,8 @@ def eval_const(node, bindings: dict, platform: str = None, conforms_to_pred=None
     # CompilationTarget.has_neon(): ...` chain must keep only the branch the
     # host can take, because every other branch names target-specific
     # definitions that do not exist on this host and cannot be linked. See
-    # CODEGEN_stdlib_dylib_lazy_undefined_refs-part4: the fold was missing,
-    # so the lowering emitted a call (and an extern) into every arm.
+    # the stdlib-dylib lazy-undefined-references fix (part 4): the fold was
+    # missing, so the lowering emitted a call (and an extern) into every arm.
     _ctv = _eval_compilation_target_pred(node)
     if _ctv is not None:
         return _ctv

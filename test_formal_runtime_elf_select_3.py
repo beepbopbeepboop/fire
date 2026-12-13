@@ -2,7 +2,7 @@
 """test_formal_runtime_elf_select_3.py -- the cross-host ELF ask gets NO runtime
 library (`formal/build.py::_runtime_library_for`).
 
-Part 3 of the replan of `bugs/hard/FORMAL_elf_runtime_not_built-part4-part1-part2.md`.
+Part 3 of the replan of the ELF runtime-library selection pin.
 Parts 1 and 2 pin the selection on the matching host. This part pins the
 refusal: an ELF image asked for on a macOS host (`default_format` returns
 'macho') has no ELF linker and no Linux sysroot to build the runtime with, so

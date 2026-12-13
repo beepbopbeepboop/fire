@@ -5478,8 +5478,9 @@ test('reg-mojoc-dual-mount-import', [PY, 'test_mojoc_dual_mount_import.py'], mem
 # tree before being registered. None is `cache=True`, matching the reg-*
 # convention: an uncached pin cannot serve a recorded PASS for a change it
 # does not name. `test_stdlib_dylib_lazy_undefined_refs_probes.py` is NOT here
-# — it is a per-part Done-when probe harness, red until parts 2 and 3 land,
-# and is in `test_suite.py`'s UNREGISTERED with that reason.
+# — it is a per-part Done-when probe harness for the stdlib-dylib
+# lazy-undefined-references bug (all parts landed 2026-12-12; passes bare),
+# kept as hand-run regression pins in `test_suite.py`'s UNREGISTERED.
 test('reg-binding-evidence', [PY, 'test_binding_evidence.py'], mem='tiny',
      desc='per-bug regression pin (estate backlog, 2026-11-14)')
 test('reg-bool-or-mixed-containers', [PY, 'test_bool_or_mixed_containers.py'], mem='tiny',
