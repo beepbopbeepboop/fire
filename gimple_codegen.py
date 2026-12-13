@@ -5655,7 +5655,7 @@ class GimpleGen:
     def _pack_vararg_trailing_params(self, fname, fname_raw, arg_pairs, kwarg_dict: dict, call_has_spread: bool = False, call_node=None):
         return ggc._pack_vararg_trailing_params(self, fname, fname_raw, arg_pairs, kwarg_dict, call_has_spread, call_node=call_node)
 
-    def _expand_sole_spread_into_fixed_slots(self, node: CallExpr, fname, fname_raw, arg_pairs, expected_params, arg_kinds):
+    def _expand_sole_spread_into_fixed_slots(self, node: CallExpr, fname, fname_raw, arg_pairs, expected_params, arg_kinds: list):
         return ggc._expand_sole_spread_into_fixed_slots(self, node, fname, fname_raw, arg_pairs, expected_params, arg_kinds)
 
     def _lower_named_call(self, fname_raw: str, node: CallExpr) -> tuple[str, str]:

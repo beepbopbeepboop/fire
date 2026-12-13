@@ -14658,14 +14658,23 @@ def dual_spell_variadic_decls(code: str) -> str:
     """
     if '(...)' not in code:
         return code
-    out = []
-    for line in code.split('\n'):
-        out.extend(_dual_spell_variadic_line(line))
+    # The rows are appended by the per-line helper into ONE typed `list[str]`,
+    # not returned as a list and re-read here: the loop variable over a
+    # returned list has no preserved element type on the self-hosted path, so
+    # `for _row in _rows: out.append(_row)` appended each row as a BOXED word
+    # (`mojo_list_append_word`) and `'\n'.join(out)` then wrote the raw 8-byte
+    # words into the unit's text -- every compiled `--dump-full` output was
+    # that garbage, the first bytes of it where the header comment belongs.
+    out: list[str] = []
+    for _ln in code.split('\n'):
+        _line: str = _ln
+        _dual_spell_variadic_line(_line, out)
     return '\n'.join(out)
 
 
-def _dual_spell_variadic_line(line: str) -> list[str]:
-    """One line of `dual_spell_variadic_decls`: itself, or the 5-line block.
+def _dual_spell_variadic_line(line: str, out: list[str]) -> None:
+    """One line of `dual_spell_variadic_decls`: itself, or the 5-line block,
+    appended to `out` (a `list[str]`).
 
     A `str`-annotated function rather than the loop body inline, for the reason
     `_text_after_last`'s docstring records: the loop variable over
@@ -14675,7 +14684,8 @@ def _dual_spell_variadic_line(line: str) -> list[str]:
     boundary the parameter is a `char *`, exactly as `_is_extern_decl(stmt)` is
     the boundary for the same scan one level up.
     """
-    i = line.find('(...);')
+    i: int = line.find('(...);')
+    end: int = 0
     if i >= 0:
         end = i + len('(...);')
     else:
@@ -14684,15 +14694,24 @@ def _dual_spell_variadic_line(line: str) -> list[str]:
         # and all on the one line.
         i = line.find('(...) {')
         if i < 0:
-            return [line]
+            # An OWNED copy, not `line` itself: the caller's `code.split('\n')`
+            # list frees its strings when its loop ends, which is before the
+            # caller's `'\n'.join(out)` reads them -- appending the borrowed
+            # pointer left every unchanged line dangling in the joined text
+            # (the garbage at the head of every compiled `--dump-full` unit).
+            _own: str = line[0:len(line)]
+            out.append(_own)
+            return
         end = i + len('(...) {')
-    decl = line[:end]
-    rest = line[end:]
-    return ['#if defined(__clang__)',
-            decl.replace('(...)', '()') + rest,
-            '#else',
-            decl + rest,
-            '#endif']
+    decl: str = line[:end]
+    rest: str = line[end:]
+    _clang_row: str = decl.replace('(...)', '()') + rest
+    _gcc_row: str = decl + rest
+    out.append('#if defined(__clang__)')
+    out.append(_clang_row)
+    out.append('#else')
+    out.append(_gcc_row)
+    out.append('#endif')
 
 
 def _gmh_sn_def_name(_si, _sn):
@@ -19292,19 +19311,27 @@ def _gmp_collect_boxed_return_names(self, all_functions: list,
         return _out
 
     for _fn in all_functions:
-        if isinstance(_fn, FunctionDef) and getattr(_fn, 'return_type', None) is None:
-            _one(getattr(_fn, 'body', None), _as_str(_fn.name), None,
-                 _va_names(_fn), _unann_names(_fn))
+        # Typed field reads, not `getattr(_fn, 'return_type', None) is None`:
+        # on the self-hosted path that test was false for EVERY function (the
+        # absent annotation is the word 0, and the 3-arg getattr's None default
+        # is the None box), so `_one` never ran and no pass-through / mixed
+        # return was recorded (params/18_recursion_fib lost its None guard).
+        if isinstance(_fn, FunctionDef):
+            _fnd: FunctionDef = _as_funcdef_node(_fn)
+            if _ann_absent(_fnd.return_type):
+                _one(_fnd.body, _as_str(_fnd.name), None,
+                     _va_names(_fnd), _unann_names(_fnd))
     for _st in all_structs_for_methods:
         if not isinstance(_st, StructDef):
             continue
         _sname = _as_str(_st.name)
         _moids_e = funcs_shared._struct_method_overload_ids(_st)
         for _mi, _m in enumerate(_st.methods):
-            if getattr(_m, 'return_type', None) is None:
-                _one(getattr(_m, 'body', None),
-                     _sname + '_' + _as_str(_m.name), _sname, _va_names(_m),
-                     _unann_names(_m))
+            _md: FunctionDef = _as_funcdef_node(_m)
+            if _ann_absent(_md.return_type):
+                _one(_md.body,
+                     _sname + '_' + _as_str(_md.name), _sname, _va_names(_md),
+                     _unann_names(_md))
                 # S3 (bugs/hard/GIR_type_solver.md): the definer's return decision, made HERE
                 # before any call site or body is emitted, and published for the call sites
                 # to read. `erased` (a `dyn` answer) also names the bare key so the call sites
@@ -25285,35 +25312,51 @@ def gen_module_impl(self, stmts: list):
     # refuses it at compile time.
     _ret_mixed: set = set()
 
-    def _note_mixed_return(_mf_name, _mf_body, _erasable=False):
+    def _note_mixed_return(_mf_name: str, _mf_body: list, _erasable: bool) -> None:
         # The SAME entry point the definition emitter uses, overlays and all:
         # it records the mix in `_mixed_return_bodies` when (and only when) it widens the
         # return type, so a call site marked here and the definition emitting
         # there are answering one question.
         if funcs_shared.body_returns_mixed_word(self, _mf_body):
-            _ret_mixed.add(_as_str(_mf_name))
+            _ret_mixed.add(_mf_name)
             return
         # S3 `erased` (bugs/hard/GIR_type_solver.md): a free function the solver answers
         # `dyn` returns the tagged word too. The definer decides the same thing in
         # `emit_funcs._record_home_def_return_type`, so the call sites marked here agree.
         if (_erasable and _mf_body is not None
                 and _ggf_dup._solver_erased_word(
-                    self, _as_str(_mf_name), self._infer_return_type(_mf_body))):
+                    self, _mf_name, self._infer_return_type(_mf_body))):
             _ggf_dup._mark_erased_body(self, _mf_body)
-            _ret_mixed.add(_as_str(_mf_name))
+            _ret_mixed.add(_mf_name)
 
-    for _rf_name in _fn_by_name:
-        _rf_fn = _fn_by_name[_rf_name]
-        if getattr(_rf_fn, 'return_type', None) is not None:
+    # Typed views, no `getattr(<untyped dict value>, ..., None)`: the value read
+    # out of `_fn_by_name` is a boxed word on the self-hosted path, so the
+    # `getattr` missed and answered its None default as the None BOX, which the
+    # `is not None` word test then took for "annotated" and skipped every
+    # top-level function -- none was ever recorded as returning the tagged
+    # word, and `print(find(...))` of an `int | None` function lost its
+    # `mojo_repr_boxed` (min/none_print). Every default is passed explicitly:
+    # a nested def's defaulted keyword is not padded by the compiled call.
+    _overloads: dict = _as_dict(getattr(self, '_local_def_overloads', None) or {})
+    for _rf_key in _fn_by_name:
+        _rf_name: str = _as_str(_rf_key)
+        _rf_fn: FunctionDef = _as_funcdef_node(_fn_by_name[_rf_name])
+        # `_ann_absent` over the typed field read: the absent annotation is the
+        # word 0 on the self-hosted path, which `is not None` takes for a
+        # real annotation (and the 3-arg `getattr` answered its None default
+        # box on a miss), so every function was skipped here.
+        if not _ann_absent(_rf_fn.return_type):
             continue
         # An overload set keeps its measured answer (`emit_funcs._def_is_canonical`): only
         # a single definition's bare name is its own, so only it can be erased.
-        _overloads = getattr(self, '_local_def_overloads', None) or {}
-        _note_mixed_return(_rf_name, getattr(_rf_fn, 'body', None),
-                           _erasable=not _overloads.get(_rf_name))
+        _rf_erasable: bool = True
+        if _rf_name in _overloads:
+            if _overloads[_rf_name]:
+                _rf_erasable = False
+        _note_mixed_return(_rf_name, _rf_fn.body, _rf_erasable)
     for _gni in range(len(_gmi_src)):
-        _note_mixed_return(_as_str(_gmi_lift[_gni]),
-                           getattr(_gmi_def[_gni], 'body', None))
+        _gni_def: FunctionDef = _as_funcdef_node(_gmi_def[_gni])
+        _note_mixed_return(_as_str(_gmi_lift[_gni]), _gni_def.body, False)
     self._ret_may_hold_mixed = _ret_mixed
 
     _STRUCT_FALLBACKS = ('MojoDict *', 'MojoList *', 'MojoSet *', 'MojoBytes *',

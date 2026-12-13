@@ -1637,8 +1637,14 @@ def eval_const(node, bindings: dict, platform: str = None, conforms_to_pred=None
             return None
         if _cfn == 'ord':
             _ov = eval_const(node.args[0], bindings, platform, conforms_to_pred)
-            if isinstance(_ov, str) and len(_ov) == 1:
-                return ord(_ov)
+            if isinstance(_ov, str):
+                # A typed `str` view: `ord` of the untyped fold result lowered
+                # to a call on the boxed word and folded `ord("a") + 25` to 26
+                # on the self-hosted path (strings/32_ord_chr_iterate).
+                _os: str = _ov
+                if len(_os) == 1:
+                    _oc: int = ord(_os)
+                    return _oc
             return None
         _bits = _SCALAR_CTOR_BITS.get(_cfn)
         if _bits is not None:

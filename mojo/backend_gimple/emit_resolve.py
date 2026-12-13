@@ -6656,7 +6656,7 @@ def _compr_enumerate_loop(gen, node, gen0, res: str, res_type: str, it_val: str,
     bb_cond = gen._new_bb(); bb_body = gen._new_bb()
     bb_post = gen._new_bb(); bb_after = gen._new_bb()
     gen._loop_head(idx64, len64, bb_cond, bb_body, bb_post, bb_after, False)
-    if start_val is not None:
+    if start_val is not None and len(start_val) > 0:
         disp_idx = gen._binop('int64_t', idx64, '+', f"{start_val}")
         gen._copy(f"{idx_c}", disp_idx)
     else:

@@ -7940,7 +7940,21 @@ def box_word_value(gen, value_node, vtype: str, v: str,
                 and gimple_ctypes.TypeLattice.is_none_type(_as_str(value_node.name))):
         return gen._call_expr('int64_t', 'mojo_box_none', []), 'int64_t'
     if vtype in gimple_ctypes._CONTAINER_KIND_TYPES:
-        return gen._to_int64(vtype, v), 'int64_t'
+        _cw = gen._to_int64(vtype, v)
+        # A container-typed CALL RESULT (or any non-literal read) may be the
+        # NULL pointer a `return None` of a container-returning callee
+        # compiles to. Stored bare into a box-holding local that is the word
+        # 0, which `is None` -- answered by the box's kind
+        # (`mojo_word_is_none`) -- reports as NOT None: `_vdp = None` then
+        # `_vdp = plan(...)` (returning `dict | None`) then
+        # `if _vdp is not None: _vdp['helper']` took the subscript on the
+        # NULL word. The None this word spells is the shared None box, so a
+        # non-literal container store maps NULL to it; a literal can never be
+        # NULL and keeps the bare pointer.
+        if isinstance(value_node, (gimple_ctypes.ListExpr, gimple_ctypes.DictExpr,
+                                   gimple_ctypes.SetExpr, gimple_ctypes.TupleExpr)):
+            return _cw, 'int64_t'
+        return gen._call_expr('int64_t', 'mojo_box_none_if_null', [('int64_t', _cw)]), 'int64_t'
     if gimple_ctypes.TypeLattice.is_double(vtype):
         return gen._call_expr('int64_t', 'mojo_box_from_double', [('double', v)]), 'int64_t'
     if gimple_ctypes.TypeLattice.is_cstr(vtype):

@@ -1692,23 +1692,37 @@ def _list_literal_tuple_slots(gen, v):
     list could not tell its string slot from an int one."""
     if not isinstance(v, gimple_ctypes.ListExpr) or not v.elements:
         return None
-    arity = None
-    slots = None
+    # Explicit typed loops, no `any(<generator>)` / `next(iter(<set>))` /
+    # list-of-sets: the self-hosted binary evaluates the generator form
+    # truthy and answered `next(iter(ts))` with `TypeError: object is not
+    # iterable`. The per-slot "one type across the elements" test is a plain
+    # compare of every row's slot against the first row's.
+    arity: int = -1
+    nrows: int = 0
+    cells: list[str] = []
     for el in v.elements:
         if not isinstance(el, gimple_ctypes.TupleExpr) or not el.elements:
             return None
-        if any(isinstance(sub, gimple_ctypes.UnaryOp) and sub.op == '*' for sub in el.elements):
-            return None
-        if arity is None:
+        for _sub in el.elements:
+            if isinstance(_sub, gimple_ctypes.UnaryOp) and _as_str(_sub.op) == '*':
+                return None
+        if arity < 0:
             arity = len(el.elements)
-            slots = [set() for _ in range(arity)]
         if len(el.elements) != arity:
             return None
-        for i, sub in enumerate(el.elements):
-            slots[i].add(gen._quick_type(sub))
-    if any(len(ts) != 1 for ts in slots):
-        return None
-    return [next(iter(ts)) for ts in slots]
+        for _sub in el.elements:
+            _qt: str = _as_str(gen._quick_type(_sub))
+            cells.append(_qt)
+        nrows += 1
+    out: list[str] = []
+    for _i in range(arity):
+        _first: str = cells[_i]
+        for _r in range(nrows):
+            _cur: str = cells[_r * arity + _i]
+            if _cur != _first:
+                return None
+        out.append(_first)
+    return out
 
 
 def _collect_local_container_elems(gen, stmts: list) -> None:
