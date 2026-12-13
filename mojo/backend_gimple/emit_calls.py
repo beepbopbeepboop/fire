@@ -11011,47 +11011,6 @@ def _lower_builtin_reversed(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str
         if _n:
             gen._nested_elem_types[cp] = _n
         return 'MojoList *', cp
-    # A struct with its OWN `__reversed__` (LinkedList): dispatch through
-    # it, exactly as `_gen_for_struct_iter` resolves an overloaded
-    # `__iter__` through the signature table — preferring the ref-self
-    # overload (`self_owned=False`), since `reversed(x)` must not consume
-    # `x`. Confined to a return type that is a materialized struct OTHER
-    # than the container itself (an iterator struct): the bare-name
-    # alias in `func_return_types` points at whichever overload
-    # registered last and cannot be trusted for the choice, and a
-    # same-struct return keeps the fallthrough below (the consuming
-    # `for` then drives the container's own protocol as it always has).
-    # Before this arm, `for x in reversed(ll)` lowered `reversed(ll)` to
-    # `ll` unchanged and the loop drove `__iter__` — silently FORWARD
-    # (measured on LinkedList[Int/String]: `1 2 3` / `a b c`).
-    if (gimple_ctypes.TypeLattice.ends_in_star(at)
-            and not gimple_ctypes.TypeLattice.is_voidp(at)):
-        _rbase = gimple_exprtypes._struct_name_of(at)
-        _rcands = (getattr(gen, '_struct_method_signatures', {}) or {}).get(
-            _sms_key(_rbase, '__reversed__'))
-        if _rcands:
-            _rchosen = None
-            for _want_owned in (False, True):
-                for _cand in _rcands:
-                    if bool(_cand.get('self_owned')) == _want_owned:
-                        _rchosen = _cand
-                        break
-                if _rchosen is not None:
-                    break
-            _rtype = _rchosen.get('ret_type') if _rchosen is not None else None
-            _rret_base = (gimple_exprtypes._struct_name_of(_rtype)
-                          if _rtype else None)
-            if (_rret_base and _rret_base != _rbase
-                    and _rret_base in (getattr(gen, 'struct_field_types', {})
-                                       or {})):
-                _rres = gen._new_temp(_rtype)
-                gen._rt_into(
-                    _rres,
-                    gen._struct_method_csym(
-                        _rbase, '__reversed__',
-                        _rchosen.get('overload_id') or ''),
-                    [av])
-                return _rtype, _rres
     # An unrecognized argument type (a Mojo container struct with its own
     # `__reversed__`, a struct pointer, …). A real general fix is
     # `__reversed__` dispatch + the struct iterator protocol (see

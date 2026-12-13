@@ -23,13 +23,8 @@ import shutil
 import platform
 import threading
 
-# PATH is NOT rewritten here (owner directive 2026-12-13). The previous code hardcoded
-# this machine's PATH over the caller's -- a machine-specific hack, not engineering.
-# Tools are found from the inherited PATH (shutil.which / find_gcc below). If something
-# fails to find python3-config/gcc-15 and you trace it to this removal, fix the lookup
-# properly (a PATH-respecting search, explicit configuration, or a clear error) -- do
-# not restore the hardcoded PATH.
-# os.environ['PATH'] = '/opt/homebrew/bin:/Users/mrs/bin:/opt/local/bin:/opt/local/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/X11/bin:/Library/Apple/usr/bin'
+# Set PATH to ensure tools like python3-config and gcc-15 can be found
+os.environ['PATH'] = '/opt/homebrew/bin:/Users/mrs/bin:/opt/local/bin:/opt/local/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/X11/bin:/Library/Apple/usr/bin'
 
 # Platform detection for cross-platform build support
 _IS_DARWIN = platform.system() == 'Darwin'

@@ -22474,10 +22474,13 @@ def gen_module_impl(self, stmts: list):
         _mk_maybe: dict[int, int] = {}
         _mk_slots: dict = {}
         # `callee_kinds` is `self._return_maybe_kinds` itself, and `_mk` grows it as the round goes, so
-        # a later body must see what an earlier one added. The `,name,` needle is built per callee kind
-        # per body, NOT cached in a list of strings across calls: a cached `list` of freshly concatenated
-        # strings, cleared and refilled, faulted inside `mojo_str_contains` under the collector
-        # (MOJO_GC_STRESS=1 reproduces it on a 20-line program); the collector now frees the temporaries.
+        # a later body must see what an earlier one added. The `,name,` spelling the reuse test looks
+        # for is therefore built once per MEMBER and rebuilt only when the set has grown, not once per
+        # member per body (a string per callee kind per body: ~15M permanent strings in a whole-closure
+        # compile, none ever freed by the self-hosted binary).
+        _ck_text: list = []
+        _ck_count: list = [-1]
+
         def _mk(name, body, params=None):
             _k = gimple_exprtypes._nid(body)    # not the bare list address (see `exprtypes._nid`)
             if _k not in _mk_maybe:
@@ -22485,8 +22488,13 @@ def gen_module_impl(self, stmts: list):
                 if callee_kinds is not None and _k in _mk_first_maybe:
                     _reuse = True
                     _first_keys = _as_str(_mk_first_calls[_k])
-                    for _ck0 in callee_kinds:
-                        if (',' + _as_str(_ck0) + ',') in _first_keys:
+                    if len(callee_kinds) != _ck_count[0]:
+                        _ck_text.clear()
+                        for _ck0 in callee_kinds:
+                            _ck_text.append(',' + _as_str(_ck0) + ',')
+                        _ck_count[0] = len(callee_kinds)
+                    for _ck_t in _ck_text:
+                        if _as_str(_ck_t) in _first_keys:
                             _reuse = False
                             break
                 # `1 if x else 0`, never `bool(x)`: in the self-hosted
