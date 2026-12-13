@@ -308,36 +308,102 @@ def _note_rtobj_binding(gen, name, vtype, val):
         gen._rtobj_kinds.pop(('l', name), None)
 
 def _note_dict_read_src(gen, name, val):
-    """`name` is being bound to the lowered value word `val`: the dict
-    read-source record travels with the copy, and a binding that is NOT a
-    recorded read CLEARS it, so a stale record can never re-read an entry
-    the name has moved off.
+    """`name` is being bound to the lowered value word `val`: BOTH per-name
+    dict records travel with the copy, and a binding that is NOT a recorded
+    read CLEARS them, so a stale record can never re-read an entry the name
+    has moved off.
 
-    The record (`_record_dict_read_src`'s (dict, key) pair, emitted by the
-    subscript reads) is keyed by the OPERAND's name by its consumers -- the
-    None-identity and double-equality arms (`_lbt_boxed_none_compare`, the
-    `==` twin), the `not` arm and `_ensure_bool_cond`'s truthiness arm --
-    which re-read the entry through the tagged companion
-    (`mojo_dict_subscript_tagged`) and ask the runtime (`mojo_word_is_none`
-    / `mojo_box_eq` / `mojo_truthy_word`). Unpropagated, the record stayed
-    on the subscript's own temp -- correct for the direct shape (`if d[k]:`,
-    the containers/18 family) and wrong for every name the read was bound
-    to: the boxed accessor answers a kind-1/3/4 slot (double, bool, None)
-    with a BOX, whose address is non-zero, so `x = d[k]; if x:` read a
-    stored False as truthy and `x = d[k]; if x is None:` read a stored None
-    as "not None" (measured 2026-12-12, reference-compiled vs CPython; the
-    tuple-unpack binding via `_assign_target` was the same gap). The
-    sibling `_dict_slot_reads` propagation next to every call site is why
-    the repr of the same read was always correct; this is the same fact
-    for the re-read consumers. One implementation, every binding site."""
+    The two records are the subscript reads' pair of facts about the same
+    read. `_dict_read_src` (`_record_dict_read_src`'s (dict, key, key
+    ctype) pair) is what the consumers -- the None-identity and
+    double-equality arms (`_lbt_boxed_none_compare`, the `==` twin), the
+    `not` arm and `_ensure_bool_cond`'s truthiness arm -- re-read through
+    the tagged companion (`mojo_dict_subscript_tagged`) and ask the runtime
+    (`mojo_word_is_none` / `mojo_box_eq` / `mojo_truthy_word`).
+    `_dict_slot_reads` (`_mark_unknown_dict_value`'s (dict, key, key kind))
+    is what repr/stringify asks for a slot whose kind is only known at run
+    time. Unpropagated, the read-source record stayed on the subscript's own
+    temp -- correct for the direct shape (`if d[k]:`, the containers/18
+    family) and wrong for every name the read was bound to: the boxed
+    accessor answers a kind-1/3/4 slot (double, bool, None) with a BOX,
+    whose address is non-zero, so `x = d[k]; if x:` read a stored False as
+    truthy and `x = d[k]; if x is None:` read a stored None as "not None"
+    (measured 2026-12-12, reference-compiled vs CPython; the tuple-unpack
+    binding via `_assign_target` was the same gap). The sibling
+    `_dict_slot_reads` record was propagated by an inline block next to this
+    call for the same reason -- which is why the repr of the same read was
+    always correct; the two blocks are now this one implementation, each
+    table propagating or clearing on its own membership test (the tables
+    are recorded at slightly different subscript sites, so one read can be
+    in one and not the other). One implementation, every binding site."""
     _drsrc = getattr(gen, '_dict_read_src', None)
-    if _drsrc is None:
-        return
-    _k = _as_str(val)
-    if _k in _drsrc:
-        _drsrc[_as_str(name)] = _drsrc[_k]
-    else:
-        _drsrc.pop(_as_str(name), None)
+    if _drsrc is not None:
+        _k = _as_str(val)
+        if _k in _drsrc:
+            _drsrc[_as_str(name)] = _drsrc[_k]
+        else:
+            _drsrc.pop(_as_str(name), None)
+    _dsr = getattr(gen, '_dict_slot_reads', None)
+    if _dsr is not None:
+        if val in _dsr:
+            _dsr[_as_str(name)] = _dsr[val]
+        else:
+            _dsr.pop(_as_str(name), None)
+
+def _note_dict_rebind(gen, name):
+    """`name` is being rebound by a site whose value is not a lowered
+    expression word -- a for-loop target, bound to iteration elements the
+    loop machinery reads inside the loop. Neither record can survive the
+    rebind: the name's value from the loop on is an element of whatever the
+    iterable holds, never a copy of a recorded `d[k]` read, so both are
+    CLEARED here -- the one point in `_gen_stmt_ForStmt` before any path
+    binds, which covers every for path and leaves any record the path
+    itself makes for element reads (made after this) standing. The
+    consumers then answer off the name's own word through the marks the
+    loop machinery already sets for a target (`_dyn_word_locals`, the
+    boxed/slot-kinds marks) -- the same arms an unrecorded for-target takes.
+
+    Measured 2026-12-12 (reference-compiled vs CPython, this worktree):
+    the un-cleared record made `x = d["f"]; for x in [1, 2]: pass; if x:`
+    print the re-read entry (falsy) where CPython prints the element's
+    answer (truthy), and `print(x)` after the loop printed the entry
+    instead of the element; the same staleness broke `not`, `==` and
+    `is None` after the loop, and every consumer plus the repr after an
+    augmented-assignment rebind (`z = d["f"]; z += 1` printed False for 1,
+    the `mojo_add_words` result being correct on the word).
+
+    A name that CARRIED a record gets the MAYBE_NONE mark before the clear:
+    its current word may be a box (the recorded read's value -- a kind-1/3/4
+    slot answers with a BOX) that a loop which never runs leaves in place,
+    and the `is None` / `== None` consumers must ask that box's kind. The
+    dyn marks the loop machinery sets for a target are deliberately excluded
+    from the None-identity gate (an erased pointer's NULL IS None while a
+    container slot's None is the shared box -- see
+    `_lbt_boxed_none_compare`'s NOTE), so without the mark the stale box
+    word-compared "not None" (measured: `n = d["n"]; for n in []; if n is
+    None:` printed no where CPython says yes). MAYBE_NONE is the narrow mark
+    for exactly that question, and `mojo_word_is_none` answers a plain
+    element word "not None", so the mark is correct for a loop that runs and
+    one that does not."""
+    _n = _as_str(name)
+    _drsrc = getattr(gen, '_dict_read_src', None)
+    _dsr = getattr(gen, '_dict_slot_reads', None)
+    if ((_drsrc is not None and _n in _drsrc)
+            or (_dsr is not None and _n in _dsr)):
+        gen._word_mark_maybe_none(_n)
+        # The generic for path already declares its target a word of unknown
+        # kind (`_dyn_word_locals`, so the truthiness arm asks
+        # `mojo_truthy_word`); the range/zip paths do not, and their raw
+        # `!= 0` read the stale box as truthy (measured: `x = d["f"]; for x
+        # in range(0): pass; if x:` printed truthy for the stored False).
+        # A recorded name gets the same mark the generic path gives every
+        # target -- the name's value from here on is an element or the old
+        # box, a runtime kind in both cases.
+        gen._dyn_word_locals.add(_n)
+    if _drsrc is not None:
+        _drsrc.pop(_n, None)
+    if _dsr is not None:
+        _dsr.pop(_n, None)
 
 def _assign_target(gen, tgt, et, ev):
     """Assign a lowered value (et, ev) to one unpack target, which may be a
@@ -433,14 +499,9 @@ def _assign_target(gen, tgt, et, ev):
             gen._dyn_word_locals.add(tgt.name)
         else:
             gen._dyn_word_locals.discard(tgt.name)
-        # A `d[k]` read whose value kind lives on the slot: keep the mapping
-        # only when this assignment forwards that exact temp/word.
-        _dsr = getattr(gen, '_dict_slot_reads', None)
-        if _dsr is not None:
-            if ev in _dsr:
-                _dsr[tgt.name] = _dsr[ev]
-            else:
-                _dsr.pop(tgt.name, None)
+        # Both per-name dict records (the slot-read mapping and the
+        # read-source pair) propagate-or-clear at this binding: see the
+        # helper's docstring.
         _note_dict_read_src(gen, tgt.name, ev)
         _note_rtobj_binding(gen, tgt.name, et, ev)
         # A `MojoBoundMethod *` value stored into a local whose declared C

@@ -27,6 +27,13 @@ so a stale record cannot re-read an entry the name has moved off.
 Each program FAILS on the pre-fix source (the wrong answers are the measured
 pre-fix output) and passes after; the guard cases (rebind, chain, the direct
 shapes) passed before and must keep passing.
+
+Tests 4-6 extend the pin to the REBIND shapes the statement-level fix did not
+cover -- a for-loop target and an augmented assignment rebinding a recorded
+name (measured 2026-12-12: the un-cleared record made every consumer plus the
+repr answer off the OLD entry after `for x in [1, 2]` and after `z += 1`;
+the empty-loop guards are the stale-word cases). See the comment above
+`SRC_FOR_REBIND` for the measured wrong answers.
 """
 
 import subprocess
@@ -166,6 +173,167 @@ EXPECT_UNPACK = (
 )
 
 
+# The rebind shapes the statement-level fix did NOT cover, measured 2026-12-12
+# (reference-compiled vs CPython): a for-loop target and an augmented
+# assignment rebind a name that carries a record, and the un-cleared record
+# made every consumer PLUS the repr answer off the OLD entry:
+#
+#     x = d["f"]             # d["f"] is False -- recorded
+#     for x in [1, 2]: pass
+#     if x: ...              # printed falsy: the re-read entry, x is 2
+#     print(x)               # printed False: the re-read entry
+#     n = d["n"]             # d["n"] is None -- recorded
+#     for n in [7]: pass
+#     if n is None: ...      # printed yes: the re-read entry, n is 7
+#     z = d["f"]; z += 1
+#     if z: ...              # printed falsy: the re-read entry, z is 1
+#     print(z)               # printed False: the re-read entry
+#
+# The fix clears both records at the rebind (the for dispatcher's one point
+# before any path binds; the augassign store chokepoint) and marks a recorded
+# name the way the generic for path marks every target (`_dyn_word_locals`,
+# MAYBE_NONE for the is-None gate), so the consumers answer off the name's
+# own word -- correct for a loop that runs (the element) and one that does
+# not (the stale word, read by kind: a stored False is falsy, a stored None
+# is None). The empty-loop guards below are the stale-word cases: they pass
+# before the fix only by the stale record re-reading the entry the name
+# still holds, and must keep passing after it.
+
+# For-target rebind: an executed loop (every consumer off the element), and
+# the empty loop (every consumer off the stale word).
+SRC_FOR_REBIND = '''
+d = {}
+d["f"] = False
+d["t"] = True
+d["n"] = None
+
+def probes():
+    x = d["f"]
+    for x in [1, 2]:
+        pass
+    if x:
+        print("for-bool: truthy")
+    else:
+        print("for-bool: falsy")
+    print("for-repr:", x)
+    n = d["n"]
+    for n in [7]:
+        pass
+    if n is None:
+        print("for-isnone: yes")
+    else:
+        print("for-isnone: no")
+    w = d["f"]
+    for w in []:
+        pass
+    if w:
+        print("empty-truthy: truthy")
+    else:
+        print("empty-truthy: falsy")
+    if w is None:
+        print("empty-isnone: yes")
+    else:
+        print("empty-isnone: no")
+    print("empty-repr:", w)
+
+probes()
+'''
+
+EXPECT_FOR_REBIND = (
+    "for-bool: truthy\n"
+    "for-repr: 2\n"
+    "for-isnone: no\n"
+    "empty-truthy: falsy\n"
+    "empty-isnone: no\n"
+    "empty-repr: False\n"
+)
+
+# The other for paths (range / enumerate / zip) with an empty loop, and the
+# augmented-assignment rebind with its consumers.
+SRC_FOR_PATHS = '''
+d = {}
+d["f"] = False
+d["n"] = None
+
+def probes():
+    x = d["f"]
+    for x in range(0):
+        pass
+    if x:
+        print("empty-range: truthy")
+    else:
+        print("empty-range: falsy")
+    if x is None:
+        print("empty-range-isnone: yes")
+    else:
+        print("empty-range-isnone: no")
+    y = d["n"]
+    for i, y in enumerate([]):
+        pass
+    if y is None:
+        print("empty-enum-isnone: yes")
+    else:
+        print("empty-enum-isnone: no")
+    w = d["f"]
+    for a, w in zip([], []):
+        pass
+    if w:
+        print("empty-zip: truthy")
+    else:
+        print("empty-zip: falsy")
+    z = d["f"]
+    z += 1
+    if z:
+        print("aug-truthy: truthy")
+    else:
+        print("aug-truthy: falsy")
+    print("aug-repr:", z)
+    if z is None:
+        print("aug-isnone: yes")
+    else:
+        print("aug-isnone: no")
+
+probes()
+'''
+
+EXPECT_FOR_PATHS = (
+    "empty-range: falsy\n"
+    "empty-range-isnone: no\n"
+    "empty-enum-isnone: yes\n"
+    "empty-zip: falsy\n"
+    "aug-truthy: truthy\n"
+    "aug-repr: 1\n"
+    "aug-isnone: no\n"
+)
+
+# The augmented-assignment rebind's remaining consumers (`not`, `==`, repr).
+SRC_AUG_CONSUMERS = '''
+d = {}
+d["f"] = False
+
+def probes():
+    z = d["f"]
+    z += 1
+    if not z:
+        print("aug-not: true")
+    else:
+        print("aug-not: false")
+    if z == 1:
+        print("aug-eq: true")
+    else:
+        print("aug-eq: false")
+    print("aug-val:", z)
+
+probes()
+'''
+
+EXPECT_AUG_CONSUMERS = (
+    "aug-not: false\n"
+    "aug-eq: true\n"
+    "aug-val: 1\n"
+)
+
+
 def run_case(name: str, src: str, expected: str) -> bool:
     print(f"{name}:")
     try:
@@ -198,6 +366,15 @@ def main() -> int:
                   SRC_NONE, EXPECT_NONE) and ok
     ok = run_case("Test 3: the tuple-unpack binding (`_assign_target`)",
                   SRC_UNPACK, EXPECT_UNPACK) and ok
+    ok = run_case("Test 4: the for-target rebind (executed loop off the "
+                  "element, empty loop off the stale word)",
+                  SRC_FOR_REBIND, EXPECT_FOR_REBIND) and ok
+    ok = run_case("Test 5: the other for paths (range/enumerate/zip empty) "
+                  "and the augmented-assignment rebind",
+                  SRC_FOR_PATHS, EXPECT_FOR_PATHS) and ok
+    ok = run_case("Test 6: the augmented-assignment consumers "
+                  "(`not`, `==`, repr)",
+                  SRC_AUG_CONSUMERS, EXPECT_AUG_CONSUMERS) and ok
     print("\n" + "=" * 60)
     if ok:
         print("All read-source propagation cases passed.")

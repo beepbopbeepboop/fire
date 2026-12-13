@@ -38,7 +38,7 @@ import mlir
 # inside the compiler's own import cycle, and the call became a weak
 # "unavailable in compiled mode" stub returning 0.
 from fire_compiler import (for_target_is_tuple, for_target_single_name,
-                           for_target_tree, target_slots)
+                           for_target_names, for_target_tree, target_slots)
 import mojo.middle.types as gimple_ctypes
 # Top-level, not function-local: the match lowering below reads
 # `formal_model.match_pattern_kind` etc. through this alias, and in the
@@ -85,7 +85,7 @@ from mojo.middle.stmts_shared import _note_rtobj_binding
 from mojo.middle.stmts_shared import (
     _annotation_container_elem_type, _annotation_dict_nested_val_type, _annotation_dict_val_type, _as_str, _assign_target, _collect_isinstance_narrowings, _handler_bind_name,
     _handler_exc_name, _is_except_as_member_target, _is_genexp, _isinstance_narrow_struct, _iter_ast, _narrow_key_for_expr,
-    _note_dict_read_src, _pair_key, _seed_genexp_list_narrowing, _with_item_alias_name
+    _note_dict_read_src, _note_dict_rebind, _pair_key, _seed_genexp_list_narrowing, _with_item_alias_name
 )
 from mojo.middle.types import _is_empty_container_literal
 from mojo.middle.calls_shared import _is_pointer_ctype
@@ -2158,22 +2158,17 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         # A None stored into a heap-boxed capture cell is the shared None box
         # (see boxed_capture_none_store), not the bare word 0.
         vtype, v = ginf.boxed_capture_none_store(gen, tname, node.value, vtype, v)
-        # Propagate `d[k]` slot-read tracking to the assigned local name so
-        # later reads/prints of the name can recover the slot's runtime kind.
-        _dsr = getattr(gen, '_dict_slot_reads', None)
-        if _dsr is not None:
-            if v in _dsr:
-                _dsr[_as_str(tname)] = _dsr[v]
-            else:
-                _dsr.pop(_as_str(tname), None)
-        # The same propagation for the read-SOURCE record (the (dict, key)
-        # pair `_record_dict_read_src` keeps): see the helper's docstring for
-        # the measured shapes it repairs -- `x = d[k]` then `if x:` / `not x`
-        # / `x == 0` / `x is None` all answered off the box's ADDRESS, because
-        # the boxed accessor answers a double/bool/None slot with a non-zero
-        # box and the record stayed on the subscript's temp. One
-        # implementation, shared with the `_assign_target` (tuple-unpack)
-        # binding site in `mojo/middle/stmts_shared.py`.
+        # Both per-name dict records propagate-or-clear at this binding: the
+        # slot-read mapping (later reads/prints of the name recover the
+        # slot's runtime kind) and the read-SOURCE pair (the None-identity /
+        # `==`-double / `not` / truthiness consumers re-read through the
+        # tagged twin) -- see the helper's docstring for the measured shapes
+        # it repairs -- `x = d[k]` then `if x:` / `not x` / `x == 0` /
+        # `x is None` all answered off the box's ADDRESS, because the boxed
+        # accessor answers a double/bool/None slot with a non-zero box and
+        # the records stayed on the subscript's temp. One implementation,
+        # shared with the `_assign_target` (tuple-unpack) binding site in
+        # `mojo/middle/stmts_shared.py`.
         _note_dict_read_src(gen, tname, v)
         # Track frozendict/dict fromkeys callable values
         try:
@@ -4215,6 +4210,16 @@ def _gen_stmt_AugAssignStmt(gen, node):
             dst = 'int64_t'
         gen._track_pointer_actual_type(tname, dst, v, vtype)
         gen._safe_coerce_emit(vtype, dst, v, gen._write_dest(tname))
+        # The augmented store REBINDS the target to the operator's result --
+        # a value that is never a copy of a recorded `d[k]` read -- so both
+        # per-name dict records must not survive it: an un-cleared record
+        # made every consumer plus the repr answer off the OLD entry (the
+        # measured `z = d["f"]; z += 1; print(z)` printing False for the
+        # `mojo_add_words` result 1 that is correctly on the word). The
+        # in-place arms above (`lst += other`, `s |= other`, a struct
+        # `__iOP__`) return before this store and rebind nothing, so their
+        # name keeps its value and any record with it.
+        _note_dict_read_src(gen, tname, v)
         # BUG-2026-035 residual D: the aug store hook. The fake BinaryOp's
         # result `v` was just lowered — if THIS operation went native (both
         # operands fw-evidenced), `v` is an fw temp and the target keeps its
@@ -7182,6 +7187,19 @@ def _gen_stmt_ForStmt(gen, node):
     # lands on the same target both times.
     if isinstance(node.target, str) and not for_target_is_tuple(node.target):
         node.target = for_target_single_name(node.target)
+    # The loop REBINDS every target name to iteration elements -- values that
+    # are never copies of a recorded `d[k]` read -- so a record the name
+    # carried from an earlier binding cannot survive the loop: the consumers
+    # would re-read the old entry for a name that has moved off (measured
+    # 2026-12-12: `x = d["f"]; for x in [1, 2]: pass; if x:` printed the
+    # re-read entry where CPython prints the element's answer, and
+    # `print(x)` printed the entry instead of the element). This is the one
+    # point before any path binds, so every for path (range / enumerate /
+    # zip / zip_longest / generic / unrolled / regex) is covered, and any
+    # record a path itself makes for element reads -- made after this --
+    # stands. A starred leaf binds its name without the star.
+    for _drt in for_target_names(node.target):
+        _note_dict_rebind(gen, _drt[1:].strip() if _drt.startswith('*') else _drt)
     # `for i in reversed(range(...))` — rewrite to an equivalent descending
     # `range(...)` ForStmt and take the fast integer-loop path, instead of
     # `_lower_builtin_reversed` (which only materializes list/str/bytes and
