@@ -59,16 +59,6 @@ _SCRATCH_CHUNK = 4080
 DARWIN_SYS_WRITE = 4
 DARWIN_SYS_EXIT = 1
 
-#: Linux `__NR_exit_group` on arm64 (asm-generic/unistd.h): the number the
-#: ELF startup stub loads into X8 before its `svc #0`. The Linux arm64
-#: syscall convention is X8 = number, X0..X7 = arguments, `svc #0` — a
-#: different register AND a different immediate from the Darwin trap above
-#: (X16, `svc #0x80`), which is why the ELF tail cannot reuse `_emit_exit`'s
-#: spelling. `exit_group` (94) rather than `exit` (93) for the reason the
-#: x86-64 twin states at its `LINUX_SYS_EXIT_GROUP`: it is what glibc's
-#: `exit` issues.
-LINUX_SYS_EXIT_GROUP = 94
-
 # `RLIMIT_STACK` — the `getrlimit(2)` SELECTOR whose soft limit is how much
 # stack the process may use — lives in `model.RLIMIT_STACK` rather than here:
 # both backends' startup stubs read it, and a copy in each module is how they
@@ -704,8 +694,7 @@ class ARM64Codegen:
 dylib_exports: list = None, globals_base: int = None,
                  import_aliases: dict = None, extern_decls: dict = None,
                  entry_args: list = None, opt: bool = False,
-                 disable_stack_limit: bool = False,
-                 target_fmt: str = "macho"):
+                 disable_stack_limit: bool = False):
         # The verified peephole pass (`formal/peephole.py`), off by default.
         # `compile()` runs it AFTER `resolve()` — it reads the patched branch
         # displacements — and refuses to run any rule whose Lean theorem
@@ -713,15 +702,6 @@ dylib_exports: list = None, globals_base: int = None,
         self.opt = bool(opt)
         self.test_input = test_input
         self.disable_stack_limit = bool(disable_stack_limit)
-        # The container this unit is emitted for, `"macho"` or `"elf"` — the
-        # same platform fact the x86-64 backend carries as `_target_fmt`.
-        # Its one use here is the startup stub's tail: a Mach-O image
-        # returns to dyld (which exits with the entry's return value), an
-        # ELF image's entry is jumped to, so the stub must end the process
-        # itself with a Linux `exit_group` syscall (`_emit_elf_exit_tail`).
-        # Defaults to `"macho"`, the container every direct construction
-        # outside `formal.build._make_codegen` has always meant.
-        self._target_fmt = target_fmt
         # The startup stub's argument values, already NORMALISED by
         # `formal/build.py::_make_codegen` (the one place both backends are
         # constructed), so this backend and its proof generator read the same
@@ -1210,21 +1190,8 @@ dylib_exports: list = None, globals_base: int = None,
                 self._emit_mov_imm(_ARG_X_REGS[_ai], _av)
             self.asm.emit(encode_bl(0))
             self.asm.emit_label_rel(first_func_name, here_offset=-4)
-            if self._target_fmt == "elf":
-                # An ELF image has no dyld to return to: the process entry
-                # is JUMPED to (by ld.so, ultimately by the kernel), so the
-                # stub's `ret` would take its target from X30 instead —
-                # which the stack-floor init's own call above has already
-                # spent. The ELF tail ends the process itself, with the
-                # entry's result as the exit status, and restores X29/X30
-                # first; see `_emit_elf_exit_tail`. The Mach-O stub keeps
-                # its `ret`: dyld calls the entry point as a function and
-                # exits with its return value, which is the contract that
-                # path runs on.
-                self._emit_elf_exit_tail()
-            else:
-                self.asm.emit(encode_ldp_sp_post(29, 30))
-                self.asm.emit(encode_ret())
+            self.asm.emit(encode_ldp_sp_post(29, 30))
+            self.asm.emit(encode_ret())
 
         # A LIBRARY's stack-floor initializer, when one is needed. It is emitted
         # BEFORE the bodies, where the startup stub sits in an executable: it is
@@ -3658,58 +3625,6 @@ dylib_exports: list = None, globals_base: int = None,
             self.asm.emit(encode_ldp_sp_post(0, 31))
         return terminated
 
-    def _emit_elf_exit_tail(self) -> None:
-        """End an ELF process with the entry function's result, in X0.
-
-        Reached only from the startup stub, immediately after the `bl` to
-        the entry function returns, so X0 holds its result and the saved
-        X29/X30 pair the stub pushed on entry is still on top of the stack
-        (SP points at it, 16-byte aligned).
-
-        The sequence mirrors `_emit_exit`'s computed form, with the Linux
-        trap spelling instead of the Darwin one:
-
-        * `stp x0, xzr, [sp, #-16]!` — park the status on the stack across
-          the flush. A stack slot rather than a callee-saved register,
-          because `_emit_exit(status=None)` reaches for exactly this pair
-          for exactly this reason: the call below clobbers every
-          caller-saved register, X0 included, and 16 bytes keeps SP
-          16-byte aligned for that call.
-        * `fflush(NULL)` — a raw `svc` exit does not touch stdio, and
-          stdout is block-buffered whenever it is not a terminal, so
-          without this a program that printed and returned would leave
-          its output in the buffer (the measured arm64/x86-64 divergence
-          `_emit_exit`'s docstring records). Emitted as `mov x0, #0` +
-          an extern `bl`, with the call recorded in `_compiler_trap_addrs`
-          by the same scan `_emit_trap_flush` makes, so the proof
-          generator subtracts a call the program never made. Hand-emitted
-          rather than via `_emit_trap_flush` because this is the stub, not
-          a function body: there is no current function for `_emit_call`
-          to attribute the call to.
-        * `ldp x0, xzr, [sp], #16 ; and x0, x0, #EXIT_STATUS_BITS` — the
-          status back, masked to the byte `exit(3)` would deliver, as
-          `_emit_exit`'s computed form masks it.
-        * `ldp x29, x30, [sp], #16` — the stub's own frame restore, the
-          instruction the Mach-O tail pairs with its `ret`.
-        * `movz x8, #LINUX_SYS_EXIT_GROUP ; svc #0` — the Linux
-          `exit_group` syscall: X8 is the number, X0 (already the status,
-          return register and first syscall argument being the same
-          register on this ABI) needs no move. Nothing follows the `svc`:
-          it does not return.
-        """
-        self.asm.emit(encode_stp_sp_pre(0, 31))
-        before = len(self.asm.extern_refs)
-        self._emit_mov_imm("X0", 0)
-        self._emit_extern_call("fflush")
-        self._compiler_trap_addrs.update(
-            addr for sym, addr, _, kind in self.asm.extern_refs[before:]
-            if kind == "bl" and sym == "fflush")
-        self.asm.emit(encode_ldp_sp_post(0, 31))
-        self.asm.emit(encode_and_xd_xn_imm(0, 0, M.EXIT_STATUS_BITS))
-        self.asm.emit(encode_ldp_sp_post(29, 30))
-        self.asm.emit(encode_movz_xd_imm(8, LINUX_SYS_EXIT_GROUP))
-        self.asm.emit(encode_svc(0))
-
     def _emit_exit(self, status) -> None:
         """Leave the machine with `status`: flush every open stream, then the
         raw Darwin trap.  Never returns, and nothing is emitted after it.
@@ -5161,23 +5076,18 @@ dylib_exports: list = None, globals_base: int = None,
             return
 
         if isinstance(expr, F.LambdaExpr):
-            # Lifted by build._lift_lambdas for call/assign sites; a
-            # residual bare lambda (argument position) materializes as the
-            # address of its lifted symbol when registered, else 0.
-            lam_name = getattr(expr, "_lifted_name", None)
-            if lam_name and lam_name in self._functions:
-                lam_func = self._functions[lam_name]
-                capture_names = getattr(lam_func, "_capture_names", [])
-                if capture_names:
-                    # Capturing lambda: create closure struct [code_ptr, env_ptr]
-                    self._emit_closure_creation(lam_name, expr)
-                    return
-                else:
-                    # Non-capturing lambda: just the function address
-                    self.asm.emit_adrp_add(0, lam_name)
-                    return
-            self.asm.emit(encode_movz_wd_imm(0, 0))
-            return
+            # The safety net, and now a refusal rather than a materialised
+            # word: `_lift_lambdas` lifts (and `_name_lifted_lambda_values`
+            # names) every lambda it reaches, and refuses a capturing one
+            # before lifting, so a LambdaExpr here is one the lift did not
+            # reach -- a parameter default's value, a lambda nested inside
+            # another lambda's body. Materialising 0 (or an address x86-64
+            # does not materialise) built a program whose call through the
+            # word segfaulted; refuse it by name, in the model's words, on
+            # both backends.
+            raise CodegenError(M.unlifted_lambda_refusal(
+                expr, getattr(self._cur_fn, "name", None)
+                or self._current_function or ""))
 
         if isinstance(expr, F.DottedLiteral):
             # DottedLiteral: .VariantName - an enum variant reference without
@@ -13618,55 +13528,17 @@ ctor_field_value=self._ctor_field_value_for(name),
             if area:
                 self.asm.emit(encode_add_xd_xn_imm(31, 31, area))
         elif through_value:
-            # Check if the callee is a closure or a raw function pointer
-            callee_kind = self._vkinds.kind_of(e.func)
-            if M.is_closure_kind(callee_kind):
-                # Closure call: closure struct is [code_ptr, env_ptr]
-                # X16 holds the closure pointer (popped from stack)
-                # Load env_ptr = [X16 + 8] FIRST (before overwriting X16)
-                self.asm.emit(encode_ldr_xt_xn_imm(17, 16, 8))
-                # Load code_ptr = [X16]
-                self.asm.emit(encode_ldr_xt_xn_imm(16, 16, 0))
-                # Check if env_ptr is 0 (non-capturing function reference)
-                self.asm.emit(encode_cmp_xn_imm(17, 0))
-                # If env_ptr != 0, we need to pass it as first argument (X0)
-                # The lifted lambda expects (__env, arg1, arg2, ...) where __env
-                # is the captured environment. The call site passes the closure
-                # pointer in X0 and the actual arguments in X1, X2, ... We need
-                # to replace X0 with env_ptr and keep X1-X7 as the actual args.
-                # Use a label for the non-capturing case
-                self._if_counter += 1
-                non_capturing_label = f"non_capturing_{self._if_counter}"
-                # CBZ X17, non_capturing_label - if env_ptr == 0, skip capturing code
-                self.asm.emit(encode_cbz_xn(0, 17))
-                self.asm.emit_label_rel(non_capturing_label, here_offset=-4)
-                # Capturing closure: env_ptr in X17, code_ptr in X16
-                # Replace X0 (closure pointer) with env_ptr; keep X1-X7 as-is
-                self.asm.emit(encode_mov_zr_xn(0, 17))
-                # Call the function
-                self.asm.emit(encode_blr_xn(16))
-                # Branch past the non-capturing case
-                self._if_counter += 1
-                after_capturing_label = f"after_capturing_{self._if_counter}"
-                self.asm.emit(encode_b(0))
-                self.asm.emit_label_rel(after_capturing_label, here_offset=-4)
-                # Non-capturing label (reached by CBZ when env_ptr == 0)
-                self.asm.label(non_capturing_label)
-                # Non-capturing: just call code_ptr directly (args already in X0-X7)
-                self.asm.emit(encode_blr_xn(16))
-                self.asm.label(after_capturing_label)
-            elif M.is_function_ptr_kind(callee_kind):
-                # Raw function pointer: X16 already holds the code address
-                # Just call it directly
-                self.asm.emit(encode_blr_xn(16))
-            else:
-                # `BLR X16` — the branch-with-link through the word, and the one
-                # instruction `encode_blr_xn` was defined for since before any
-                # lowering called it.  Same frame discipline as the `BL` below it:
-                # this backend puts nothing in X30 across a call (an argument
-                # expression that itself calls runs BEFORE either of them), so the
-                # link register needs no save for the indirect form either.
-                self.asm.emit(encode_blr_xn(16))
+            # `BLR X16` -- the branch-with-link through the word. A word
+            # callee is a raw function pointer on this path: a capturing
+            # lambda is refused in the shared lift (`formal/build.py`
+            # `_lift_lambdas`) before any emitter runs, and a lifted one
+            # arrives here already named, so there is no closure struct
+            # `[code_ptr, env_ptr]` for this branch to load an environment
+            # from. Same frame discipline as the `BL` below it: this
+            # backend puts nothing in X30 across a call (an argument
+            # expression that itself calls runs BEFORE either of them), so
+            # the link register needs no save for the indirect form either.
+            self.asm.emit(encode_blr_xn(16))
         else:
             self.asm.emit(encode_bl(0))
             # The NAME a call reaches, not the label this image happens to keep
@@ -17464,119 +17336,6 @@ ctor_field_value=self._ctor_field_value_for(name),
         self.asm.emit(encode_mov_zr_xn(0, base_reg))
 
 
-
-    def _emit_malloc(self, size: int) -> int:
-        """Allocate memory using heap_malloc (exported from heap host module), return pointer in X16.
-        Returns 0 on failure.
-        """
-        # Align size to 16 bytes for proper alignment of closure structs
-        size = (size + 15) & ~15
-        
-        # Move size to X0 (first argument for heap_malloc)
-        self._emit_mov_imm("X0", size)
-        
-        # Call heap_malloc via extern call
-        self._emit_extern_call("heap_malloc", total=1)
-        
-        # Result is in X0, move to X16
-        self.asm.emit(encode_mov_zr_xn(16, 0))
-        return 16  # X16 holds the pointer
-
-    def _emit_env_allocation(self, capture_names: list) -> int:
-        """Allocate and initialize environment struct for captured variables.
-        Returns register number holding pointer to environment struct, or 0 on failure.
-        """
-        if not capture_names:
-            return 0
-        
-        # Environment struct layout: [var1, var2, ...] (each 8 bytes)
-        env_size = len(capture_names) * 8
-        env_ptr_reg = self._emit_malloc(env_size)
-        if env_ptr_reg == 0:
-            return 0
-        
-        # env_ptr is in X16 (returned by _emit_malloc)
-        # Initialize each captured variable
-        for i, cname in enumerate(capture_names):
-            # Load the captured variable's value from current frame
-            # Use _load_var which correctly handles register homes, spills, and frame slots
-            self._load_var(cname, 0)
-            
-            # Store at offset i*8 in environment
-            # env_ptr is in X16, value is in X0
-            offset = i * 8
-            self.asm.emit(encode_str_xt_xn_imm(0, 16, offset))
-        
-        return 16  # Return env_ptr register (X16)
-
-    def _emit_closure_creation(self, lam_name: str, lam_expr: F.LambdaExpr) -> None:
-        """Create a closure struct for a capturing lambda and return its address in X0.
-        
-        Closure layout (16 bytes):
-        [0]: code_ptr (Pointer[UInt8]) - function entry point
-        [8]: env_ptr  (Pointer[UInt8]) - captured environment
-        
-        The environment is allocated on the heap and contains captured variables.
-        """
-        # Prevent double emission in two-pass compilation
-        if getattr(self, "_closure_emitted", None) is None:
-            self._closure_emitted = set()
-        if lam_name in self._closure_emitted:
-            return
-        self._closure_emitted.add(lam_name)
-        
-        lam_func = self._functions.get(lam_name)
-        if not lam_func:
-            self.asm.emit(encode_movz_wd_imm(0, 0))
-            return
-        
-        capture_names = getattr(lam_func, "_capture_names", [])
-        if not capture_names:
-            # Non-capturing lambda, just return function address
-            self.asm.emit_adrp_add(0, lam_name)
-            return
-        
-        # Single allocation for closure + environment
-        # Layout: [code_ptr (8), env_ptr (8), captured_var_0 (8), captured_var_1 (8), ...]
-        # env_ptr points to the captured_vars section (offset 16)
-        num_captures = len(capture_names)
-        total_size = 16 + num_captures * 8
-        # Align to 16 bytes
-        total_size = (total_size + 15) & ~15
-        
-        closure_ptr_reg = self._emit_malloc(total_size)
-        if closure_ptr_reg == 0:
-            self.asm.emit(encode_movz_wd_imm(0, 0))
-            return
-        
-        # Check for NULL pointer from malloc
-        self._if_counter += 1
-        malloc_fail_label = f"malloc_fail_{self._if_counter}"
-        self.asm.emit(encode_cbz_xn(0, 16))
-        self.asm.emit_label_rel(malloc_fail_label, here_offset=-4)
-        # malloc failed - call exit(1)
-        self._emit_mov_imm("X0", 1)
-        self._emit_extern_call("exit", total=1)
-        self.asm.label(malloc_fail_label)
-        
-        # closure_ptr is in X16
-        # Store code pointer at offset 0
-        self.asm.emit_adrp_add(1, lam_name)
-        self.asm.emit(encode_str_xt_xn_imm(1, 16, 0))
-        
-        # Compute env_ptr = closure_ptr + 16 (points to captured variables)
-        # Store env_ptr at offset 8
-        self.asm.emit(encode_add_xd_xn_imm(1, 16, 16))
-        self.asm.emit(encode_str_xt_xn_imm(1, 16, 8))
-        
-        # Initialize captured variables at offsets 16, 24, 32, ...
-        for i, cname in enumerate(capture_names):
-            self._load_var(cname, 0)
-            offset = 16 + i * 8
-            self.asm.emit(encode_str_xt_xn_imm(0, 16, offset))
-        
-        # Return closure pointer in X0
-        self.asm.emit(encode_mov_zr_xn(0, 16))
 
 def _always_returns(stmts: list) -> bool:
     """Whether a statement list provably returns on every path.

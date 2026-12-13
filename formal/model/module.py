@@ -1794,7 +1794,7 @@ def capturing_lambda_refusal(free, base: str) -> str:
     """
     names = ", ".join(f"`{n}`" for n in sorted(free))
     return (
-        f"the lambda in {base!r} reads {names} from the scope it is "
+        f"the lambda assigned to {base!r} reads {names} from the scope it is "
         f"written in, and a lambda has no environment to be given them: this "
         f"path lifts a lambda to a module-level function of its OWN declared "
         f"parameters, so a name that is not one of those has nowhere to live in "
@@ -1804,6 +1804,54 @@ def capturing_lambda_refusal(free, base: str) -> str:
         f"inner(): return m` builds and this does not. Pass the value instead: "
         f"`lambda v: v * m` becomes `lambda v, m: v * m` and the caller passes "
         f"`m` as a second argument")
+
+
+def unlifted_lambda_refusal(lam, fn_name: str) -> str:
+    """A lambda that reached an emitter without being lifted, in its own terms.
+
+    The safety net behind `formal/build.py`'s `_lift_lambdas`: that walk
+    lifts a lambda in assignment, immediate-call, argument, return and
+    stored positions, and REFUSES a capturing one there
+    (`capturing_lambda_refusal`). A lambda in a position the walk does not
+    reach -- a parameter default's own value, a lambda nested inside
+    another lambda's body -- used to reach `_emit_expr` unlifted, where
+    arm64 materialised its lifted address if it had one and 0 otherwise
+    and x86-64 always materialised 0: a word no call through it can honour
+    (measured: `def h(g=lambda v: v + G)` built on both backends and
+    segfaulted when called). Both emitters now raise this instead, with
+    the same words, so a position with no lifted symbol is a refusal
+    rather than a fabricated word.
+
+    `free` is `free_names_in_lambda` minus the lambda's own parameters,
+    named when there are any: a net asked from an emitter has no enclosing
+    function's bound set to intersect with (that intersection is the
+    lift's question, asked before lifting), so this sentence names what
+    the body reads and says the position has no symbol, rather than
+    claiming every free name is a capture of an enclosing frame.
+    """
+    declared = {pn for pn, _pd in (getattr(lam, "params", None) or [])}
+    free = free_names_in_lambda(lam) - declared
+    who = fn_name or "<module>"
+    if free:
+        names = ", ".join(f"`{n}`" for n in sorted(free))
+        return (
+            f"{who}: a lambda here reads {names} and was not lifted, and a "
+            f"lambda has no environment to be given them: this path lifts a "
+            f"lambda only where the lift can name it -- assigned to a name, "
+            f"called at once, passed as an argument, handed back, or stored "
+            f"-- and a lambda in this position (a parameter default, a "
+            f"lambda nested inside another lambda) has no lifted symbol and "
+            f"no environment to be given the names it reads. Bind it to a "
+            f"name first (`f = lambda ...`), or pass the value it reads as "
+            f"an argument to the lambda")
+    return (
+        f"{who}: a lambda here was not lifted, so it has no symbol on this "
+        f"path: this path lifts a lambda only where the lift can name it -- "
+        f"assigned to a name, called at once, passed as an argument, handed "
+        f"back, or stored -- and a lambda in this position (a parameter "
+        f"default, a lambda nested inside another lambda) cannot be given "
+        f"a function address to materialise. Bind it to a name first "
+        f"(`f = lambda ...`) so the lift can name it")
 
 
 def name_resolves_without_a_local(name: str) -> bool:

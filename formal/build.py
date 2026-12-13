@@ -657,15 +657,16 @@ def _lift_lambdas(functions) -> list:
     - `(lambda ...)(args)` → IdentExpr of the lifted symbol as callee.
     - Residual bare lambdas (args, ternaries, …) get `_lifted_name` set so
       codegen can materialize the function address via ADRP.
+    - A lambda that CAPTURES a name bound in its enclosing function is
+      refused here by name (`model.capturing_lambda_refusal`), before any
+      emitter runs: the lifted body would have no home for that name, and
+      an environment is never supplied at the positions a lambda can
+      escape to (passed, returned, stored).
 
     Returns the original function list plus the lifted defs (appended).
     """
     lifted: list = []
     used_names = {f.name for f in functions}
-    # Every name each function binds, for `make_fn`'s capture check. Keyed by
-    # the function's own name, which is the `owner` every lambda in its body
-    # is walked under.
-    owner_locals = {f.name: _names_bound_in(f) for f in functions}
     counter = [0]
 
     def fresh_name(base: str) -> str:
@@ -680,62 +681,74 @@ def _lift_lambdas(functions) -> list:
         used_names.add(name)
         return name
 
-    def make_fn(lam: F.LambdaExpr, base: str, owner: str) -> str:
+    def make_fn(lam: F.LambdaExpr, base: str, enclosing_bound) -> str:
         name = fresh_name(base)
-        # Determine captured variables
+        # A lambda that reads its ENCLOSING scope is refused here, before it
+        # is lifted. The lift is to a module-level function of the lambda's
+        # OWN declared parameters, so a name bound in the enclosing function
+        # has no home in the lifted body and the emitter would answer with a
+        # register-allocator sentence (`'m' has no home`) for what is a fact
+        # about the language: a nested `def` gets an environment (the
+        # by-value capture parameters `_flatten_closures` prepends) and a
+        # lambda never participates in that mechanism, so a capturing lambda
+        # has nowhere to put the enclosing frame's value. Asked in the
+        # SHARED lift, ahead of either emitter and of `print()`'s
+        # string-or-number classification, so the sentence a reader gets is
+        # about the lambda and is identical on both backends and on the
+        # executable and dylib paths (`a_lambda_closing_over_a_loop_variable_
+        # binds_late` used to be refused by print about its CallExpr
+        # argument, naming neither the lambda nor `i`).
+        #
+        # CAPTURE means bound in the enclosing function: `free_names_in_lambda`
+        # (which also reads the lambda's parameter DEFAULTS, so
+        # `lambda k=i: k` captures `i` through its default) minus the
+        # lambda's own parameters, intersected with the enclosing function's
+        # bound names. A free name NOT bound there is a module-level name --
+        # a global, a module function, a builtin, a type -- and the lifted
+        # top-level function resolves those exactly as any top-level function
+        # does, so `lambda v: dbl(v)` and `lambda v: v + G` lift and build
+        # (measured: under the short-lived `__env` attempt below they were
+        # refused with "missing required argument 'v'", because the prepended
+        # environment parameter shifted every call's binding).
+        #
+        # There is deliberately no `__env` parameter any more. That attempt
+        # (2026-12-02) prepended an environment pointer no caller supplied:
+        # a lambda assigned and called in place refused on the shifted
+        # binding, and one passed as an argument or handed back BUILT and
+        # crashed or answered wrongly, because nothing created the
+        # environment those shapes needed (measured 2026-12-10: four cases
+        # in `test_formal_closures.py`). Refusing the capture by name is
+        # the honest answer until a
+        # closure ABI supplies the environment at every position a lambda
+        # can escape to.
         declared = set(pn for pn, _pd in (lam.params or []))
         free = M.free_names_in_lambda(lam) - declared
-        # A name the ENCLOSING function binds is a local the lifted body cannot
-        # reach: the lift is to a module-level function of the lambda's own
-        # parameters, and no call site passes an environment. Refused here, in
-        # the lift, so the reader gets the lambda's own reason before any later
-        # pass classifies the call that uses it (a `print()` of a call through
-        # the lambda's value is otherwise refused by print-kind, not by capture).
-        # Module-level names (functions, globals, builtins) are not locals of
-        # `owner` and keep the path they have always taken.
-        captured = free & owner_locals.get(owner, frozenset())
-        if captured:
-            raise CodegenError(M.capturing_lambda_refusal(captured, base))
+        captures = free & set(enclosing_bound)
+        if captures:
+            raise CodegenError(M.capturing_lambda_refusal(captures, base))
 
         params = []
         param_has_default: dict = {}
         param_defaults: dict = {}
-        capture_names = []
-        capture_types = {}
-        
-        if free:
-            # Capturing lambda: prepend environment pointer as first parameter
-            # The environment is passed as a pointer to a heap-allocated struct
-            params.append(("__env", "Pointer[UInt8]"))
-            # Track captured variable names and their types for environment layout
-            for fname in sorted(free):
-                capture_names.append(fname)
-                # For now, assume all captures are Int (will be refined later)
-                capture_types[fname] = "Int"
-        
         for pname, pdefault in (lam.params or []):
             ptype = "int"
             if pdefault is not None:
                 param_has_default[pname] = True
                 param_defaults[pname] = pdefault
             params.append((pname, ptype))
-        
+
         # Move the lambda's body to the lifted function, and clear the lambda's body
         # to prevent the build pass from walking into it
         lam_body = lam.body
         lam.body = []
-        
+
         # Wrap expression body in ReturnStmt if needed (lambda body is an expression, not stmt list)
         if not isinstance(lam_body, list):
             lam_body = [F.ReturnStmt(lam_body, line=lam.line, col=lam.col)]
         elif lam_body and not isinstance(lam_body[0], (F.ReturnStmt, F.ExprStmt, F.AssignStmt, F.IfStmt, F.WhileStmt, F.ForStmt)):
             # List but first element is not a statement - wrap it
             lam_body = [F.ReturnStmt(lam_body[0], line=lam.line, col=lam.col)]
-        
-        # Rewrite the lambda body to access captured variables through the environment
-        if capture_names:
-            lam_body = _rewrite_captured_vars(lam_body, capture_names)
-        
+
         fdef = F.FunctionDef(
             name=name,
             params=params,
@@ -746,118 +759,32 @@ def _lift_lambdas(functions) -> list:
             line=lam.line,
             col=lam.col,
         )
-        # Store capture info on the function for later codegen
-        fdef._capture_names = capture_names
-        fdef._capture_types = capture_types
         lifted.append(fdef)
         lam._lifted_name = name
-        lam._capture_names = capture_names
         return name
 
-    def _rewrite_captured_vars(body: list, capture_names: list) -> list:
-        """Rewrite captured variable references in the lambda body to access the environment struct.
-        
-        The environment is passed as the first parameter (__env). Captured variables
-        are stored in the environment struct at offsets 0, 8, 16, etc.
-        """
-        if not capture_names:
-            return body
-        
-        def rewrite_expr(expr):
-            if expr is None or isinstance(expr, (str, int, float, bool)):
-                return expr
-            if isinstance(expr, F.IdentExpr):
-                if expr.name in capture_names:
-                    # Replace captured variable with environment access: __env[idx]
-                    idx = capture_names.index(expr.name)
-                    env_ptr = F.IdentExpr(name="__env", line=expr.line, col=expr.col)
-                    subscript = F.SubscriptExpr(
-                        obj=env_ptr,
-                        index=F.IntLiteral(value=idx, line=expr.line, col=expr.col),
-                        line=expr.line,
-                        col=expr.col
-                    )
-                    return subscript
-                return expr
-            if isinstance(expr, F.CallExpr):
-                new_func = expr.func
-                new_args = [rewrite_expr(a) for a in (expr.args or [])]
-                new_kwargs = [(k, rewrite_expr(v)) for k, v in (expr.kwargs or [])]
-                return F.CallExpr(func=new_func, args=new_args, kwargs=expr.kwargs,
-                                 line=expr.line, col=expr.col)
-            if isinstance(expr, F.BinaryOp):
-                return F.BinaryOp(op=expr.op, left=rewrite_expr(expr.left), right=rewrite_expr(expr.right),
-                                 line=expr.line, col=expr.col)
-            if isinstance(expr, F.UnaryOp):
-                return F.UnaryOp(op=expr.op, operand=rewrite_expr(expr.operand),
-                                line=expr.line, col=expr.col)
-            if isinstance(expr, F.SubscriptExpr):
-                return F.SubscriptExpr(obj=rewrite_expr(expr.obj), index=rewrite_expr(expr.index),
-                                      line=expr.line, col=expr.col)
-            if isinstance(expr, F.MemberExpr):
-                return F.MemberExpr(obj=rewrite_expr(expr.obj), member=expr.member,
-                                   line=expr.line, col=expr.col)
-            if isinstance(expr, F.ReturnStmt):
-                return F.ReturnStmt(value=rewrite_expr(expr.value), line=expr.line, col=expr.col)
-            if isinstance(expr, F.IfStmt):
-                return F.IfStmt(condition=rewrite_expr(expr.condition),
-                               then_body=[rewrite_expr(s) for s in (expr.then_body or [])],
-                               elifs=[(rewrite_expr(c), [rewrite_expr(s) for s in b]) for c, b in (expr.elifs or [])],
-                               else_body=[rewrite_expr(s) for s in (expr.else_body or [])],
-                               line=expr.line, col=expr.col)
-            if isinstance(expr, F.WhileStmt):
-                return F.WhileStmt(condition=rewrite_expr(expr.condition),
-                                  body=[rewrite_expr(s) for s in (expr.body or [])],
-                                  else_body=[rewrite_expr(s) for s in (expr.else_body or [])],
-                                  line=expr.line, col=expr.col)
-            if isinstance(expr, F.ForStmt):
-                return F.ForStmt(target=rewrite_expr(expr.target), iterable=rewrite_expr(expr.iterable),
-                                body=[rewrite_expr(s) for s in (expr.body or [])],
-                                else_body=[rewrite_expr(s) for s in (expr.else_body or [])],
-                                line=expr.line, col=expr.col)
-            # For other node types, return as-is (simplified)
-            return expr
-        
-        def rewrite_stmt(stmt):
-            if stmt is None:
-                return None
-            if isinstance(stmt, F.ReturnStmt):
-                return F.ReturnStmt(value=rewrite_expr(stmt.value), line=stmt.line, col=stmt.col)
-            if isinstance(stmt, F.ExprStmt):
-                return F.ExprStmt(expr=rewrite_expr(stmt.expr), line=stmt.line, col=stmt.col)
-            if isinstance(stmt, F.AssignStmt):
-                return F.AssignStmt(target=stmt.target, value=rewrite_expr(stmt.value),
-                                   line=stmt.line, col=stmt.col)
-            return stmt  # Simplified - keep other statements as-is
-        
-        new_body = []
-        for stmt in body:
-            new_body.append(rewrite_stmt(stmt))
-        return new_body
 
-
-
-    def walk_expr(expr, owner_name: str) -> None:
+    def walk_expr(expr, owner_name: str, enclosing_bound) -> None:
         if expr is None or isinstance(expr, (str, int, float, bool)):
             return
         if isinstance(expr, F.LambdaExpr):
-            make_fn(expr, owner_name, owner_name)
+            make_fn(expr, owner_name, enclosing_bound)
             return
         if isinstance(expr, F.CallExpr):
             if isinstance(expr.func, F.LambdaExpr):
                 # Immediately-invoked: lift, then call the named symbol.
-                lam_name = make_fn(expr.func, owner_name, owner_name)
+                lam_name = make_fn(expr.func, owner_name, enclosing_bound)
                 expr.func = F.IdentExpr(lam_name, line=expr.func.line,
                                         col=expr.func.col)
             else:
-                walk_expr(expr.func, owner_name)
+                walk_expr(expr.func, owner_name, enclosing_bound)
             for a in list(expr.args or []):
-                walk_expr(a, owner_name)
+                walk_expr(a, owner_name, enclosing_bound)
             for _k, kv in list(expr.kwargs or []):
-                walk_expr(kv, owner_name)
+                walk_expr(kv, owner_name, enclosing_bound)
             return
         if isinstance(expr, F.AssignStmt):
-            walk_expr(expr.value, owner_name)
+            walk_expr(expr.value, owner_name, enclosing_bound)
             return
         # Generic structural walk over known expr shapes.
         for attr in ("left", "right", "operand", "value", "obj", "index",
@@ -867,9 +794,9 @@ def _lift_lambdas(functions) -> list:
             if sub is not None and not isinstance(sub, (str, int, float, bool)):
                 if isinstance(sub, list):
                     for x in sub:
-                        walk_expr(x, owner_name)
+                        walk_expr(x, owner_name, enclosing_bound)
                 elif hasattr(sub, "__dict__"):
-                    walk_expr(sub, owner_name)
+                    walk_expr(sub, owner_name, enclosing_bound)
         for attr in ("args", "elements", "operands", "values", "pairs",
                      "generators", "keywords"):
             sub = getattr(expr, attr, None)
@@ -878,15 +805,15 @@ def _lift_lambdas(functions) -> list:
                     if isinstance(x, tuple):
                         for y in x:
                             if hasattr(y, "__dict__"):
-                                walk_expr(y, owner_name)
+                                walk_expr(y, owner_name, enclosing_bound)
                     elif hasattr(x, "__dict__"):
-                        walk_expr(x, owner_name)
+                        walk_expr(x, owner_name, enclosing_bound)
         if isinstance(expr, F.DictExpr):
             for k, v in expr.pairs or []:
-                walk_expr(k, owner_name)
-                walk_expr(v, owner_name)
+                walk_expr(k, owner_name, enclosing_bound)
+                walk_expr(v, owner_name, enclosing_bound)
 
-    def walk_body(body: list, owner_name: str) -> list:
+    def walk_body(body: list, owner_name: str, enclosing_bound) -> list:
         """Return a new body with lambda-assigns replaced (def injected elsewhere)."""
         out = []
         for stmt in body or []:
@@ -895,7 +822,7 @@ def _lift_lambdas(functions) -> list:
                          "finally_body"):
                 sub = getattr(stmt, attr, None)
                 if isinstance(sub, list):
-                    setattr(stmt, attr, walk_body(sub, owner_name))
+                    setattr(stmt, attr, walk_body(sub, owner_name, enclosing_bound))
             elifs = getattr(stmt, "elifs", None)
             if elifs:
                 new_elifs = []
@@ -903,7 +830,7 @@ def _lift_lambdas(functions) -> list:
                     if (isinstance(c, tuple) and len(c) >= 2
                             and isinstance(c[1], list)):
                         new_elifs.append(
-                            (c[0], walk_body(c[1], owner_name), *c[2:]))
+                            (c[0], walk_body(c[1], owner_name, enclosing_bound), *c[2:]))
                     else:
                         new_elifs.append(c)
                 stmt.elifs = new_elifs
@@ -912,39 +839,52 @@ def _lift_lambdas(functions) -> list:
                 for h in handlers:
                     hb = getattr(h, "body", None)
                     if isinstance(hb, list):
-                        h.body = walk_body(hb, owner_name)
+                        h.body = walk_body(hb, owner_name, enclosing_bound)
             finally_body = getattr(stmt, "finally_body", None)
             if isinstance(finally_body, list):
-                stmt.finally_body = walk_body(finally_body, owner_name)
+                stmt.finally_body = walk_body(finally_body, owner_name, enclosing_bound)
             cases = getattr(stmt, "cases", None)
             if cases:
                 for c in cases:
                     cb = getattr(c, "body", None)
                     if isinstance(cb, list):
-                        c.body = walk_body(cb, owner_name)
+                        c.body = walk_body(cb, owner_name, enclosing_bound)
 
             if (isinstance(stmt, F.AssignStmt)
                     and isinstance(stmt.value, F.LambdaExpr)
                     and isinstance(stmt.target, F.IdentExpr)):
                 # `name = lambda ...` → top-level def; drop the assign.
-                make_fn(stmt.value, stmt.target.name, owner_name)
+                make_fn(stmt.value, stmt.target.name, enclosing_bound)
                 continue
 
             for attr in ("value", "iterable", "condition", "subject", "test"):
                 sub = getattr(stmt, attr, None)
                 if sub is not None and hasattr(sub, "__dict__"):
-                    walk_expr(sub, owner_name)
+                    walk_expr(sub, owner_name, enclosing_bound)
             targets = getattr(stmt, "targets", None)
             if isinstance(targets, list):
                 for t in targets:
                     if hasattr(t, "__dict__"):
-                        walk_expr(t, owner_name)
+                        walk_expr(t, owner_name, enclosing_bound)
             out.append(stmt)
         return out
 
     for fn in functions:
-        fn.body = walk_body(fn.body, fn.name)
-        # Default values / param-level lambdas (rare): leave as-is.
+        # The names a lambda written in THIS function captures are the ones
+        # this function binds (`_names_bound_in`: parameters, assignments,
+        # `for` targets, comprehension targets). The module body is the one
+        # exception: the names it binds ARE the module globals, and a lifted
+        # lambda reads those as every top-level function does, so they are
+        # not captures and the bound set is empty there.
+        if getattr(fn, M.MODULE_BODY_TAG, False):
+            enclosing_bound = set()
+        else:
+            enclosing_bound = _names_bound_in(fn)
+        fn.body = walk_body(fn.body, fn.name, enclosing_bound)
+        # Default values / param-level lambdas (rare): leave as-is. A lambda
+        # there is not lifted by this walk; the emitters refuse a LambdaExpr
+        # that reaches emission rather than materialising 0 / an address
+        # for it (see `model.unlifted_lambda_refusal`).
     return functions + lifted
 
 
@@ -974,10 +914,12 @@ def _name_lifted_lambda_values(functions) -> None:
     which is a shape they already lower: `f = g; print(f(1))` and `h(g, 1)` both
     work today, so an argument that IS a function is a word holding a code
     address and a call through it is emitted. The two emitters' `LambdaExpr`
-    branch stays as the safety net for a lambda `_lift_lambdas` did not reach
-    (a default argument's own value); it is unreachable for a lifted one after
-    this pass, and deleting it would remove the only refusal a future lambda
-    position has.
+    branch is the safety net for a lambda `_lift_lambdas` did not reach
+    (a default argument's own value, a lambda nested inside another
+    lambda's body): unreachable for a lifted one after this pass, it
+    REFUSES (`model.unlifted_lambda_refusal`) rather than materialising a
+    word, because a lambda with no lifted symbol has no address either
+    backend can honestly hand a call.
 
     Deliberately does NOT descend into a `LambdaExpr`: once a lambda is replaced
     by a read of its symbol its body belongs to the lifted `FunctionDef`, and a
@@ -997,14 +939,8 @@ def _name_lifted_lambda_values(functions) -> None:
             name = getattr(node, "_lifted_name", None)
             if not name:
                 return None
-            # Only replace NON-CAPTURING lambdas with IdentExpr.
-            # Capturing lambdas need to remain as LambdaExpr so codegen
-            # can emit closure creation at the use site.
-            capture_names = getattr(node, "_capture_names", None)
-            if capture_names:
-                # Capturing lambda: leave as LambdaExpr for codegen to handle
-                return None
-            # Non-capturing lambda: replace with function reference
+            # A capturing lambda never reaches here: `make_fn` refused it
+            # before lifting, so every lifted lambda is named.
             return F.IdentExpr(name, line=getattr(node, "line", 0),
                                col=getattr(node, "col", 0))
         if isinstance(node, list):
@@ -1160,11 +1096,6 @@ def _make_codegen(arch: str, fmt: str, test_input,
                             comptime_hook=comptime_hook,
                             dylib_exports=dylib_exports,
                             globals_base=gbase,
-                            # The container, for the same startup-stub reason
-                            # x86-64 receives it below: only the ELF tail
-                            # ends the process with a syscall instead of
-                            # returning to its loader.
-                            target_fmt=fmt,
                             import_aliases=import_aliases,
                             extern_decls=extern_decls,
                             entry_args=entry_args,

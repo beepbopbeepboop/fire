@@ -412,7 +412,7 @@ def _emit_starred_slot_list(gen, list_ptr: str, name: str, start: str,
         _rd = gen._rt_call('double', 'mojo_list_get_double', [_lp, _i])
         gen._void_call('mojo_list_append_double', [('MojoList *', _dst), ('double', _rd)])
     else:
-        _rd = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [_lp, _i])
+        _rd = gen._rt_call('int64_t', 'mojo_list_get_int', [_lp, _i])
         gen._void_call('mojo_list_append_int', [('MojoList *', _dst), ('int64_t', _rd)])
     gen._loop_tail(_i, _cond, '', _after, False)
 
