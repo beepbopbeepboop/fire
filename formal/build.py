@@ -662,6 +662,10 @@ def _lift_lambdas(functions) -> list:
     """
     lifted: list = []
     used_names = {f.name for f in functions}
+    # Every name each function binds, for `make_fn`'s capture check. Keyed by
+    # the function's own name, which is the `owner` every lambda in its body
+    # is walked under.
+    owner_locals = {f.name: _names_bound_in(f) for f in functions}
     counter = [0]
 
     def fresh_name(base: str) -> str:
@@ -676,12 +680,23 @@ def _lift_lambdas(functions) -> list:
         used_names.add(name)
         return name
 
-    def make_fn(lam: F.LambdaExpr, base: str) -> str:
+    def make_fn(lam: F.LambdaExpr, base: str, owner: str) -> str:
         name = fresh_name(base)
         # Determine captured variables
         declared = set(pn for pn, _pd in (lam.params or []))
         free = M.free_names_in_lambda(lam) - declared
-        
+        # A name the ENCLOSING function binds is a local the lifted body cannot
+        # reach: the lift is to a module-level function of the lambda's own
+        # parameters, and no call site passes an environment. Refused here, in
+        # the lift, so the reader gets the lambda's own reason before any later
+        # pass classifies the call that uses it (a `print()` of a call through
+        # the lambda's value is otherwise refused by print-kind, not by capture).
+        # Module-level names (functions, globals, builtins) are not locals of
+        # `owner` and keep the path they have always taken.
+        captured = free & owner_locals.get(owner, frozenset())
+        if captured:
+            raise CodegenError(M.capturing_lambda_refusal(captured, base))
+
         params = []
         param_has_default: dict = {}
         param_defaults: dict = {}
@@ -826,12 +841,12 @@ def _lift_lambdas(functions) -> list:
         if expr is None or isinstance(expr, (str, int, float, bool)):
             return
         if isinstance(expr, F.LambdaExpr):
-            make_fn(expr, owner_name)
+            make_fn(expr, owner_name, owner_name)
             return
         if isinstance(expr, F.CallExpr):
             if isinstance(expr.func, F.LambdaExpr):
                 # Immediately-invoked: lift, then call the named symbol.
-                lam_name = make_fn(expr.func, owner_name)
+                lam_name = make_fn(expr.func, owner_name, owner_name)
                 expr.func = F.IdentExpr(lam_name, line=expr.func.line,
                                         col=expr.func.col)
             else:
@@ -912,7 +927,7 @@ def _lift_lambdas(functions) -> list:
                     and isinstance(stmt.value, F.LambdaExpr)
                     and isinstance(stmt.target, F.IdentExpr)):
                 # `name = lambda ...` → top-level def; drop the assign.
-                make_fn(stmt.value, stmt.target.name)
+                make_fn(stmt.value, stmt.target.name, owner_name)
                 continue
 
             for attr in ("value", "iterable", "condition", "subject", "test"):
@@ -1145,6 +1160,11 @@ def _make_codegen(arch: str, fmt: str, test_input,
                             comptime_hook=comptime_hook,
                             dylib_exports=dylib_exports,
                             globals_base=gbase,
+                            # The container, for the same startup-stub reason
+                            # x86-64 receives it below: only the ELF tail
+                            # ends the process with a syscall instead of
+                            # returning to its loader.
+                            target_fmt=fmt,
                             import_aliases=import_aliases,
                             extern_decls=extern_decls,
                             entry_args=entry_args,

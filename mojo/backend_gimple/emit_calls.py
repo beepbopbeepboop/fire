@@ -6038,6 +6038,132 @@ def _lc_type_arm(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     return 'int64_t', _tn
 
 
+def _check_bounds_callee_enabled(gen, node):
+    """Whether `node` is a call of stdlib `check_bounds` whose CPU bounds
+    check is ON (bare call, or `check_bounds[cpu_default=True](...)`):
+    returns True. `check_bounds[cpu_default=False](...)` returns False (the
+    check is compiled out; the call still evaluates its arguments). Anything
+    else returns None -- not this helper, lower it the ordinary way.
+
+    `std.collections.check_bounds` is a generic `@inline(.always)` function
+    whose body is one `debug_assert[assert_mode=_AssertMode[cpu_default]]`
+    over `UInt(index(idx)) < UInt(size)`. Neither the generic instantiation
+    nor the comptime-conditional mode is elaborated into an importing
+    instance TU (the `links_out` collection gap of
+    `bugs/CODEGEN_prelude_sort_is_not_resolved.md`), so every call site --
+    LinkedList `_get_node_ptr`, List/Span/Array/Deque indexing and insert,
+    valid indices included -- bound to the weak stub that printed
+    `check_bounds: unavailable in compiled mode` (stdout, no newline) and
+    checked nothing. The check is emitted at the call site instead
+    (`_lower_check_bounds_call`); the semantics are exactly that one
+    unsigned compare.
+
+    Provenance guard, so a program's own same-named helper is never
+    hijacked. Measured shapes (2026-12-12, LinkedList indexed pops):
+    an elaborated inst TU carries `imported_symbols['check_bounds'] ==
+    {'module': 'std.collections'}`; a stdlib struct's method body inlined
+    into the CLIENT TU (`_get_node_ptr` in a `fire.py build` client unit)
+    carries NO record at all -- not in `imported_symbols`, not in
+    `_imported_func_home`, not in the struct-home tables -- and binds by
+    bare name alone. So the rule is: decline on any POSITIVE evidence the
+    name is the program's own (a top-level `def check_bounds` in this
+    module; a local/parameter/global binding of the name; an import
+    record naming a module other than std.collections; a tier-3 home
+    naming a non-stdlib module), accept otherwise. A program's own
+    helper always leaves one of those records in the TU that calls it
+    (its def, or its import); the stdlib helper, elaborated or inlined,
+    leaves none that contradicts. Any other bracket shape (a
+    non-literal `cpu_default`, extra comptime arguments) or a kwarg
+    spelling declines rather than guessing.
+    """
+    fn = node.func
+    if isinstance(fn, gimple_ctypes.IdentExpr):
+        name = _as_str(fn.name)
+        enabled = True
+    elif (isinstance(fn, gimple_ctypes.SubscriptExpr)
+          and isinstance(getattr(fn, 'obj', None), gimple_ctypes.IdentExpr)):
+        name = _as_str(fn.obj.name)
+        idx = fn.index
+        elems = idx.elements if isinstance(idx, gimple_ctypes.TupleExpr) else [idx]
+        if len(elems) != 1 or not isinstance(elems[0], gimple_ctypes.BoolLiteral):
+            return None
+        enabled = bool(elems[0].value)
+    else:
+        return None
+    if name != 'check_bounds':
+        return None
+    if 'check_bounds' in getattr(gen, '_local_top_level_func_names', ()):
+        return None
+    if 'check_bounds' in gen.var_types \
+            or 'check_bounds' in getattr(gen, '_global_var_types', {}):
+        return None
+    _imp = gen.imported_symbols.get('check_bounds')
+    if _imp is not None:
+        _mod = _as_str(_imp.get('module') or '')
+        if _mod not in ('std.collections', 'collections') \
+                and not _mod.endswith('.check_bounds'):
+            return None
+    else:
+        _home = _as_str(getattr(gen, '_imported_func_home', {}).get('check_bounds') or '')
+        if _home and _home != 'std.collections.check_bounds' \
+                and not (_home.startswith('std.') and _home.endswith('.check_bounds')):
+            return None
+    if getattr(node, 'kwargs', None):
+        return None
+    if len(node.args) not in (2, 3):
+        return None
+    return enabled
+
+
+def _lower_check_bounds_call(gen, node: gimple_ctypes.CallExpr):
+    """`check_bounds(idx, size[, location])` from std.collections, lowered
+    at the call site (see `_check_bounds_callee_enabled` for why the call
+    cannot reach the helper's own body). Both arguments -- and the
+    location, when present -- are always evaluated, in order, so side
+    effects are preserved either way; with the check on, the branch is the
+    source's own `UInt(idx) < UInt(size)`: both words cast to `uint64_t`
+    first, so a negative index fails, exactly as `UInt(-1)` huge does in
+    Mojo. The trap block reports to stderr and traps, mirroring
+    `_gen_stmt_AssertStmt`'s runtime-assert shape."""
+    enabled = _check_bounds_callee_enabled(gen, node)
+    if enabled is None:
+        return None
+    it, iv = gen.lower_expr(node.args[0])
+    st, sv = gen.lower_expr(node.args[1])
+    for _extra in node.args[2:]:
+        gen.lower_expr(_extra)
+    if enabled:
+        iw = gen._to_int64(it, iv)
+        sw = gen._to_int64(st, sv)
+        iu = gen._cast('uint64_t', iw)
+        su = gen._cast('uint64_t', sw)
+        cond = gen._cmp(iu, '<', su)
+        bb_ok = gen._new_bb()
+        bb_trap = gen._new_bb()
+        gen._cond_goto(cond, bb_ok, bb_trap)
+        gen._emit_label(bb_trap)
+
+        def _cb_msg(text: str) -> None:
+            gen._emit_call('void', '', 'mojo_print_stderr',
+                           [('char *', gen._new_val(
+                               'char *', gen._intern_string(
+                                   gimple_ctypes._c_escape(text))))])
+
+        _cb_msg('Assert Error: index ')
+        gen._emit_call('void', '', 'mojo_print_stderr',
+                       [('char *', gen._stringify_value(it, iv, node.args[0]))])
+        _cb_msg(' is out of bounds, valid range is 0 to ')
+        _hi = gen._binop('int64_t', sw, '-', gen._new_val('int64_t', '1'))
+        gen._emit_call('void', '', 'mojo_print_stderr',
+                       [('char *', gen._stringify_value('int64_t', _hi,
+                                                        node.args[1]))])
+        _cb_msg('\n')
+        gen._rt_void('__builtin_trap', [])
+        gen._goto(bb_ok)
+        gen._emit_label(bb_ok)
+    return 'int64_t', gen._new_val('int64_t', '0')
+
+
 def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # Truthiness, not `is not None`: in the self-hosted binary an untyped
     # None return is the erased word 0, which `is not None` takes for a value
@@ -6045,6 +6171,13 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     _out_call = _lower_out_param_call(gen, node)
     if _out_call:
         return _out_call
+    # std.collections `check_bounds`: the generic @inline helper is never
+    # elaborated into an importing instance TU, so without this every
+    # indexed access bound to the weak "unavailable in compiled mode" stub
+    # (noise on stdout, no check at all). Emitted at the call site instead.
+    _cb_call = _lower_check_bounds_call(gen, node)
+    if _cb_call:
+        return _cb_call
     if (isinstance(node.func, gimple_ctypes.IdentExpr)
             and re.match(r'^__mojo_tuple_box_\d+$', _as_str(node.func.name))):
         return _lower_tuple_box_call(gen, node)

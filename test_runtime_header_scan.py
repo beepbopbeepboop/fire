@@ -813,34 +813,32 @@ def test_every_declaration_is_seen():
     # drift this check exists to catch), and `--fix` wrote every quoted figure
     # above from the live scan.
     for header, want in (('fire_runtime.h', 1080),   # --fix writes the live figure
-    # 1054 -> 1080 (2026-12-12, re-measure): TWENTY-NINE declarations added and
-    # THREE removed since the 1054 rung, read off the header diff against
-    # cd8265f2c. The removed three are `mojo_bytes_translate_del` (box; its
-    # `delbytes` parameter moved onto `mojo_bytes_translate`, box before and
-    # after), `mojo_open_default` and `mojo_sprintf_ptr` (both word-shaped).
-    # Of the additions, ELEVEN are word-shaped (`mojo_builtin_type_handle`,
-    # `mojo_func_value_repr`, `mojo_hasher_update_bytes`,
-    # `mojo_percent_int_word`, `mojo_raise_key_error_int`,
-    # `mojo_raise_key_error_none`, `mojo_setattr_any`, `mojo_str_sep_or_none`,
-    # `mojo_str_struct_word`, `mojo_unbox_keep_none_bool`, `mojo_unbox_ptr`)
-    # and EIGHTEEN box-shaped (`mojo_bfloat16_to_bits`, `mojo_bytes_free`,
-    # `mojo_bytes_sep_or_none`, `mojo_dict_adopt_key`, the five
-    # `mojo_dict_pop_none_key_*` spellings, `mojo_dict_union_spread`,
-    # `mojo_half_to_bits`, `mojo_hasher_update_double`,
-    # `mojo_hasher_update_float`, `mojo_open_vf`,
+    # 1054 -> 1080 (2026-12-12, the `gate-formal-doc-truth` census repair):
+    # TWENTY-SIX net declarations, read off the header by diffing the scan
+    # at the 1054 rung (cd8265f2c) against HEAD -- 29 added, 3 removed, none
+    # of them this repair's work. Added: the dict None-key pop family
+    # (`mojo_dict_pop_none_key_{boxed,double,int,str,tagged}`), the
+    # sep-or-none pair (`mojo_str_sep_or_none`, `mojo_bytes_sep_or_none`),
+    # the hasher updates (`mojo_hasher_update_{bytes,double,float}`), the
+    # fp16/bfloat16 bit readers (`mojo_half_to_bits`,
+    # `mojo_bfloat16_to_bits`), `mojo_bytes_free`,
+    # `mojo_builtin_type_handle`, `mojo_dict_adopt_key`,
+    # `mojo_dict_union_spread`, `mojo_func_value_repr`, `mojo_open_vf`,
+    # `mojo_percent_int_word`, `mojo_raise_key_error_{int,none}`,
     # `mojo_raise_unexpected_keyword`, `mojo_re_getattr_ex`,
-    # `mojo_register_setattr_dispatch`, `mojo_register_struct_str`): word
-    # 575 -> 584 (+11 -2), box 599 -> 616 (+18 -1), total 1174 -> 1200. All of
-    # it landed on master without a rung -- the drift this job was disabled
-    # for carrying. The §6 triple moved 575/496/426 -> 584/505/434: the eleven
-    # word additions are all in the core runtime unit the dylib exports and the
-    # two word removals were exported too, so exported tracks word (+9) and
-    # the unexported gap is unchanged at 79; `mojo_func_value_repr` and
-    # `mojo_setattr_any` take a `void *` parameter and `mojo_sprintf_ptr` (the
-    # third `void *`-parameter name in the delta) left, so the heap-handle set
-    # moved 70 -> 71 and reachable gained 8. `--fix` wrote every quoted figure
-    # from this scan, and the rthdrscan job's `disabled=` marker comes off in
-    # the same commit.
+    # `mojo_register_setattr_dispatch`, `mojo_register_struct_str`,
+    # `mojo_setattr_any`, `mojo_str_struct_word`,
+    # `mojo_unbox_keep_none_bool` and `mojo_unbox_ptr` (11 word-shaped).
+    # Removed: `mojo_bytes_translate_del` (box-shaped), `mojo_sprintf_ptr`
+    # and `mojo_open_default` (both word-shaped). Net: word 575 -> 584,
+    # box 599 -> 616, total 1174 -> 1200; `--fix` wrote every quoted figure
+    # from this scan, and the §2.2 percentage moved 49.0% -> 48.7% with it.
+    # The §6 triple moved with the word row, measured (not scanned) by
+    # `test_formal_runtime_link.py` on both architectures: 575/496/426 ->
+    # 584/505/434, handles 70 -> 71 (the two added `void *`-parameter words
+    # `mojo_func_value_repr` / `mojo_setattr_any` less the removed
+    # `mojo_sprintf_ptr`), so the unexported gap stays 79 -- which is why
+    # --fix's derived gap figure needed the measured exports row under it.
     # 1047 -> 1054 (2026-12-10, the lazy-range family, landed on master while
     # the runtime-link census repair was being landed): SEVEN declarations —
     # `mojo_range_lazy`, `mojo_range_len`, `mojo_range_get`,
