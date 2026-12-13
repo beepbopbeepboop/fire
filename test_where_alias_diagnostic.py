@@ -15,6 +15,8 @@ sys.path.insert(0, HERE)
 
 from diagnostic_build import build_refusal
 from gimple_codegen import compile_to_gimple
+from exec_budget import run_captured  # noqa: E402
+RUN_INTERP_CPU_S = 20  # `fire.py run` interpreter child: ~100x its measured ~0.2 s CPU (exec_budget precedent)
 
 
 def _compile(src):
@@ -172,8 +174,8 @@ def _run_program(src):
     p = os.path.join(d, 't.mojo')
     with open(p, 'w') as fh:
         fh.write(src)
-    r = subprocess.run([sys.executable, os.path.join(HERE, 'fire.py'), 'run', p],
-                       capture_output=True, text=True, timeout=120)
+    r = run_captured([sys.executable, os.path.join(HERE, 'fire.py'), 'run', p],
+                        text=True, cpu_s=RUN_INTERP_CPU_S)
     return r.returncode, r.stdout + r.stderr
 
 

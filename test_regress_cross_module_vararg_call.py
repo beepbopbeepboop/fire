@@ -26,6 +26,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from gimple_codegen import compile_to_gimple
+from exec_budget import COMPILE_TIMEOUT_S  # noqa: E402
 
 def _compile(src, filename):
     return compile_to_gimple(src, do_imports=True, filename=filename, auto_gpu=False)
@@ -147,7 +148,7 @@ def main():
             result = subprocess.run(
                 ['gcc-mp-15', '-fgimple', '-fsyntax-only', '-I', os.path.join(HERE, 'runtime'), tf.name],
                 capture_output=True,
-                timeout=30
+                timeout=COMPILE_TIMEOUT_S
             )
         os.unlink(tf.name)
         if result.returncode != 0:

@@ -12,6 +12,8 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+from exec_budget import run_captured  # noqa: E402
+RUN_INTERP_CPU_S = 20  # `fire.py run` interpreter child: ~100x its measured ~0.2 s CPU (exec_budget precedent)
 FIRE = os.path.join(HERE, 'fire.py')
 REAL = '/Users/mrs/net/chatgpt/claude/modular/mojo/test/mojo-parser/diagnostic_format.mojo'
 FILECHECK = '/opt/homebrew/opt/llvm/bin/FileCheck'
@@ -22,8 +24,8 @@ SRC = '''def main():
 
 
 def fire(args, path):
-    p = subprocess.run([sys.executable, FIRE] + args + ['run', path],
-                       capture_output=True, text=True, timeout=300)
+    p = run_captured([sys.executable, FIRE] + args + ['run', path],
+                        text=True, cpu_s=RUN_INTERP_CPU_S)
     return p.returncode, p.stdout + p.stderr
 
 

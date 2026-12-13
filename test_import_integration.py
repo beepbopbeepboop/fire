@@ -166,7 +166,7 @@ def test_every_run_is_cpu_bounded():
 
     A wall budget reads a loaded machine as a compile bug: a compiled program
     that executes in milliseconds was reported as a timeout under the gate's
-    load (bugs/hard/GATE_run_wall_budget_still_load_reachable.md). Runs go
+    load (GATE_run_wall_budget_still_load_reachable (deleted)). Runs go
     through `exec_budget.run_captured`, bounded by CPU time; compiles and links
     keep their wall budgets. The AST walk is `exec_budget.wall_run_lines`,
     shared with the other suites' pins, so it cannot drift from the call sites.

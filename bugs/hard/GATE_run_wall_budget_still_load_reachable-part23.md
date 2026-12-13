@@ -48,5 +48,5 @@ own, per CLAUDE.md "consolidate duplicates".
 ## Done when
 
 `python3 exec_budget.py --census --run-budget` prints `0 wall ...` and
-`python3 test_suite.py` passes. Only then is `GATE_run_wall_budget_still_load_reachable.md` deleted (its own
+`python3 test_suite.py` passes. Only then is `GATE_run_wall_budget_still_load_reachable (deleted)` deleted (its own
 Done-when).

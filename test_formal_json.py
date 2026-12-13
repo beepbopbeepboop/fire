@@ -1030,7 +1030,7 @@ def group_absent(tmpdir, verbose):
 def group_budget(tmpdir, verbose):
     """No child RUN in this file may be bounded by a wall clock.
 
-    Regression pin for `bugs/hard/GATE_run_wall_budget_still_load_reachable.md`
+    Regression pin for `GATE_run_wall_budget_still_load_reachable (deleted)`
     (GATE run-budget part16). A wall budget reads a loaded machine as a
     compiler defect, so every run here goes through `exec_budget.run_captured`;
     the only `timeout=` left is the compile budget `BUILD_TIMEOUT`, exempt by

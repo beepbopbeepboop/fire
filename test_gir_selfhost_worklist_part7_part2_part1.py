@@ -28,6 +28,7 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+from exec_budget import COMPILE_TIMEOUT_S  # noqa: E402
 PROGRAM = os.path.join(HERE, 'tools', 'pydiff_corpus', 'funcs', '42_print_file_stderr.py')
 RELPATH = 'funcs/42_print_file_stderr.py'
 OK_LIST = os.path.join(HERE, 'tools', 'pydiff_ok.txt')
@@ -100,7 +101,7 @@ def check_shape() -> list:
 
 def check_reference() -> list:
     r = subprocess.run([sys.executable, PYDIFF, PROGRAM],
-                       capture_output=True, text=True, timeout=600)
+                       capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
     if r.returncode != 0 or '1 programs: OK 1' not in r.stdout:
         return ['reference pydiff does not match CPython for funcs/42:\n'
                 + r.stdout + r.stderr]

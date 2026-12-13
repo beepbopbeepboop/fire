@@ -34,6 +34,7 @@ import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+from exec_budget import COMPILE_TIMEOUT_S  # noqa: E402
 PROGRAMS = {
     '32_recursion_accumulator': {
         'path': os.path.join(HERE, 'tools', 'pydiff_corpus', 'funcs',
@@ -100,7 +101,7 @@ def _reference_c(program_path):
         shutil.copyfile(program_path, src)
         proc = subprocess.run(
             [sys.executable, os.path.join(HERE, 'fire.py'), '--dump-full', src],
-            cwd=work, capture_output=True, text=True, timeout=600)
+            cwd=work, capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
         if proc.returncode != 0:
             raise AssertionError(
                 'reference --dump-full exited %d for %s:\n%s%s'

@@ -30,6 +30,7 @@ sys.path.insert(0, _HERE)
 
 import build_config  # noqa: E402
 import gimple_codegen  # noqa: E402
+from exec_budget import COMPILE_TIMEOUT_S, run_captured  # noqa: E402
 
 RUNTIME_INC = os.path.join(_HERE, 'runtime')
 
@@ -78,7 +79,7 @@ def main():
         cc = subprocess.run(
             [build_config.find_gcc(), '-fgimple', '-fsyntax-only', '-Os', '-g',
              '-ftrivial-auto-var-init=zero', f'-I{RUNTIME_INC}', c_file],
-            capture_output=True, text=True, timeout=120)
+            capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
         if 'invalid types in conversion' in cc.stderr:
             failures.append('gcc: ' + cc.stderr.strip()[:800])
         elif cc.returncode != 0:
@@ -91,12 +92,11 @@ def main():
             link = subprocess.run(
                 [build_config.find_gcc(), '-fgimple', f'-I{RUNTIME_INC}',
                  '-o', exe, c_file, os.path.join(RUNTIME_INC, 'fire_runtime.c'), '-lm'],
-                capture_output=True, text=True, timeout=180)
+                capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
             if link.returncode != 0:
                 failures.append('gcc link failed: ' + link.stderr.strip()[:800])
             else:
-                run = subprocess.run([exe], capture_output=True, text=True,
-                                     timeout=60)
+                run = run_captured([exe],  text=True)
                 if run.returncode != 0 or run.stdout.strip() != '2':
                     failures.append(
                         f'expected "2", got rc={run.returncode} '

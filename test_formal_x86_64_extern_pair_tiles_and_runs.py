@@ -58,6 +58,7 @@ from test_formal_x86_64_dylib import (  # noqa: E402  (shared reader/runner)
     run_x86_64,
     segments_and_sections,
 )
+from exec_budget import run_captured  # noqa: E402
 
 EXPECTED_SEGMENTS = ["__PAGEZERO", "__TEXT", "__DATA_CONST", "__DATA",
                      "__LINKEDIT"]
@@ -158,8 +159,8 @@ def test_single_extern_x86_64_runs_exit_42(tmpdir, shared):
     with open(out, "wb") as f:
         f.write(img)
     os.chmod(out, 0o755)
-    signed = subprocess.run(["codesign", "-s", "-", out],
-                            capture_output=True, text=True, timeout=60)
+    signed = run_captured(["codesign", "-s", "-", out],
+                             text=True)
     check(signed.returncode == 0,
           f"codesign refused the x86-64 extern executable: "
           f"{(signed.stderr or signed.stdout).strip()[-300:]}")

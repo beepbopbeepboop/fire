@@ -23,6 +23,7 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+from exec_budget import run_captured  # noqa: E402
 SCRATCH = os.path.join(HERE, '.tmp')
 os.makedirs(SCRATCH, exist_ok=True)
 
@@ -273,8 +274,7 @@ def _case_text_into_int_refused_at_run_time(tmp: str) -> str | None:
     src = os.path.join(tmp, 'text_into_int.py')
     with open(src, 'w') as f:
         f.write(TEXT_INTO_INT)
-    ref = subprocess.run([sys.executable, src], capture_output=True, text=True,
-                         timeout=120)
+    ref = run_captured([sys.executable, src],  text=True)
     if ref.stdout != 'N\n':
         return (f'the CPython reference no longer rebinds N to the text '
                 f'(exit {ref.returncode}, stdout {ref.stdout!r}); this case '
@@ -287,7 +287,7 @@ def _case_text_into_int_refused_at_run_time(tmp: str) -> str | None:
         return (f'the text-into-int globals() store does not BUILD (a run-time '
                 f'key is refused when it runs, not at build): '
                 f'{(build.stdout + build.stderr)[-400:]!r}')
-    got = subprocess.run([exe], capture_output=True, text=True, timeout=60)
+    got = run_captured([exe],  text=True)
     if got.returncode == 0:
         return ('the text-into-int store ran to completion: it must be refused, '
                 f'not stored (stdout {got.stdout!r})')
@@ -329,8 +329,7 @@ def _case_del_globals_matches_cpython(tmp: str) -> str | None:
     src = os.path.join(tmp, 'del_prog.py')
     with open(src, 'w') as f:
         f.write(DELETE_PROGRAM)
-    ref = subprocess.run([sys.executable, src], capture_output=True, text=True,
-                         timeout=120)
+    ref = run_captured([sys.executable, src],  text=True)
     if ref.returncode != 0:
         return f'CPython exit {ref.returncode}: {ref.stderr[:500]}'
     exe = os.path.join(tmp, 'del-bin')
@@ -338,7 +337,7 @@ def _case_del_globals_matches_cpython(tmp: str) -> str | None:
     errs = _program_errors(build.stdout + build.stderr, src)
     if build.returncode != 0 or errs:
         return f'del build exit {build.returncode}: {errs[:1]}'
-    got = subprocess.run([exe], capture_output=True, text=True, timeout=60)
+    got = run_captured([exe],  text=True)
     if got.returncode != 0:
         return f'del binary exit {got.returncode}: {(got.stdout + got.stderr)[:500]!r}'
     if got.stdout != ref.stdout:
@@ -404,8 +403,7 @@ def main() -> int:
             print(f'FAIL  test_module_globals_compiled  {bad}')
             return 1
 
-        ref = subprocess.run([sys.executable, src], capture_output=True, text=True,
-                             timeout=120)
+        ref = run_captured([sys.executable, src],  text=True)
         if ref.returncode != 0:
             print(f'FAIL  test_module_globals_compiled  CPython exit {ref.returncode}: '
                   f'{ref.stderr[:500]}')
@@ -419,7 +417,7 @@ def main() -> int:
                   f'{errs[:1]}')
             return 1
 
-        got = subprocess.run([exe], capture_output=True, text=True, timeout=60)
+        got = run_captured([exe],  text=True)
         if got.returncode != 0 or 'unavailable in compiled mode' in got.stdout + got.stderr:
             print(f'FAIL  test_module_globals_compiled  binary exit {got.returncode}: '
                   f'{(got.stdout + got.stderr)[:500]!r}')
@@ -438,8 +436,8 @@ def main() -> int:
         ov_src = os.path.join(tmp, 'overflow_prog.py')
         with open(ov_src, 'w') as f:
             f.write(OVERFLOW_PROGRAM)
-        ov_ref = subprocess.run([sys.executable, ov_src], capture_output=True,
-                                text=True, timeout=120)
+        ov_ref = run_captured([sys.executable, ov_src], 
+                                text=True)
         if ov_ref.returncode != 0:
             print(f'FAIL  test_module_globals_compiled  overflow CPython exit '
                   f'{ov_ref.returncode}: {ov_ref.stderr[:500]}')
@@ -451,7 +449,7 @@ def main() -> int:
             print(f'FAIL  test_module_globals_compiled  overflow build exit '
                   f'{ov_build.returncode}: {ov_errs[:1]}')
             return 1
-        ov_got = subprocess.run([ov_exe], capture_output=True, text=True, timeout=60)
+        ov_got = run_captured([ov_exe],  text=True)
         if ov_got.returncode != 0:
             print(f'FAIL  test_module_globals_compiled  overflow binary exit '
                   f'{ov_got.returncode}: {(ov_got.stdout + ov_got.stderr)[:500]!r}')
@@ -471,8 +469,8 @@ def main() -> int:
         imp_src = os.path.join(imp_dir, 'main.py')
         with open(imp_src, 'w') as f:
             f.write(IMPORTED_OVERFLOW_MAIN)
-        imp_ref = subprocess.run([sys.executable, imp_src], capture_output=True,
-                                 text=True, timeout=120, cwd=imp_dir)
+        imp_ref = run_captured([sys.executable, imp_src], 
+                                 text=True,  cwd=imp_dir)
         if imp_ref.returncode != 0:
             print(f'FAIL  test_module_globals_compiled  imported-overflow CPython '
                   f'exit {imp_ref.returncode}: {imp_ref.stderr[:500]}')
@@ -486,8 +484,8 @@ def main() -> int:
             print(f'FAIL  test_module_globals_compiled  imported-overflow build '
                   f'exit {imp_build.returncode}: {_errlines[:3]!r}')
             return 1
-        imp_got = subprocess.run([imp_exe], capture_output=True, text=True,
-                                 timeout=60, cwd=imp_dir)
+        imp_got = run_captured([imp_exe],  text=True,
+                                  cwd=imp_dir)
         if imp_got.returncode != 0:
             print(f'FAIL  test_module_globals_compiled  imported-overflow binary '
                   f'exit {imp_got.returncode}: {(imp_got.stdout + imp_got.stderr)[:500]!r}')

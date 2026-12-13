@@ -11,6 +11,8 @@ import os
 import subprocess
 import sys
 import tempfile
+from exec_budget import run_captured  # noqa: E402
+RUN_INTERP_CPU_S = 20  # `fire.py run` interpreter child: ~100x its measured ~0.2 s CPU (exec_budget precedent)
 
 FIRE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fire.py')
 
@@ -28,8 +30,8 @@ def test_ambiguous_candidate_selection():
         open(pk, 'w').write(PACKAGE)
         m = os.path.join(d, 'k.mojo')
         open(m, 'w').write(MAIN)
-        p = subprocess.run([sys.executable, FIRE, 'run', m],
-                           capture_output=True, text=True, timeout=300)
+        p = run_captured([sys.executable, FIRE, 'run', m],
+                            text=True, cpu_s=RUN_INTERP_CPU_S)
         err = p.stderr.replace(pk, 'P').replace(m, 'M')
         assert p.returncode == 1 and p.stdout == '' and err == WANT, err
 

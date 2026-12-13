@@ -19,11 +19,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_gimple_runner import compile_mojo_to_gimple_exe
+from exec_budget import run_captured  # noqa: E402
 
 def run(src: str) -> tuple:
     """Compile a Mojo source to GIMPLE executable and return (stdout, stderr, returncode)."""
     exe = compile_mojo_to_gimple_exe(src)
-    r = subprocess.run([exe], capture_output=True, text=True, timeout=30)
+    r = run_captured([exe],  text=True)
     return r.stdout, r.stderr, r.returncode
 
 def main():
@@ -52,7 +53,7 @@ main()
         # Execute the program to verify correct behavior
         exe_path = stdout.strip() if stdout else None
         if exe_path and returncode == 0:
-            run_r = subprocess.run([exe_path], capture_output=True, text=True, timeout=10)
+            run_r = run_captured([exe_path],  text=True)
             print(f"  Program output: {run_r.stdout.strip()}")
             # Verify the program actually works
             if "hello" in run_r.stdout:
