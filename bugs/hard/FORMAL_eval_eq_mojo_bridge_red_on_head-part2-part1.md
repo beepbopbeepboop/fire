@@ -1,4 +1,4 @@
-SPLIT: FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part1, FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2, FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3
+SPLIT: FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part1, FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part2, FORMAL_eval_eq_mojo_bridge_red_on_head-part2-part1-part3 (part3 landed: part1 `2cd60b206` declared the per-arm `{S}_arm<k>_frame` lemmas, part2 `b1c903927` made the cont arm carries cite them, part3 `29925024b` removed the uncited `{S}_mem_frame` emission; the part3 doc is deleted with its verification on this tree)
 
 # FORMAL: nested-walk frame carries are inline frame-step simps; name them per block (part 1 of 3)
 
