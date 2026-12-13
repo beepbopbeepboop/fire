@@ -11179,6 +11179,169 @@ def _lower_builtin_zip_n(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     return 'void *', acc_v
 
 
+def _emit_reversed_append(gen, res, elem, val):
+    """Append one collected element to the reversed-copy list `res` through
+    the accessor `elem`'s own C type needs (the dispatch
+    `_materialize_cursor_remaining` uses for a list read-back)."""
+    if gimple_ctypes.TypeLattice.is_cstr(elem):
+        gen._rt_void('mojo_list_append_str', [res, val])
+    elif gimple_ctypes.TypeLattice.is_double(elem):
+        gen._rt_void('mojo_list_append_double', [res, val])
+    elif gimple_ctypes.TypeLattice.is_c_float(elem):
+        _dv = gen._cast('double', val)
+        gen._rt_void('mojo_list_append_double', [res, _dv])
+    else:
+        gen._rt_void('mojo_list_append_int', [res, gen._to_int64(elem, val)])
+
+
+def _lower_reversed_struct_iter(gen, at, av):
+    """`reversed(x)` over a struct container with its own `__reversed__`:
+    the eagerly-reversed-copy model of `_lower_builtin_reversed`, driven
+    through the container's FORWARD iterator instead of a `MojoList *`.
+
+    The fallthrough this arm replaces returned the container UNCHANGED, so
+    `for x in reversed(l)` over a `LinkedList` iterated FORWARD (measured:
+    the loop called the forward `__iter__` overload). Dispatching to the
+    container's `__reversed__` method instead is not available: its body
+    (`return {Pointer(to=self)}`) lowers as a SET literal and its
+    `forward=False` iterator instantiation is never materialized (its
+    bracket kwarg `forward=False` binds positionally to garbage in
+    `bind_type_args`), so the method returns a `MojoSet *` cast to
+    `int64_t`. Collecting through the forward iterator — the same
+    resolution `_gen_for_struct_iter` (emit_loops) performs, ref overload
+    preferred, raise-exhaustion or `__has_next__` loop — and reversing the
+    copy is semantically identical for the single consumption every real
+    call site does, exactly as the list/str/bytes arms above model it.
+
+    Every check runs BEFORE anything is emitted: a shape this arm cannot
+    drive declines (None) and the caller keeps the old fallthrough
+    byte-for-byte."""
+    if not (gimple_ctypes.TypeLattice.ends_in_star(at)
+            and not gimple_ctypes.TypeLattice.is_voidp(at)):
+        return None
+    base = gimple_exprtypes._struct_name_of(at)
+    if not base:
+        return None
+    _sigs = getattr(gen, '_struct_method_signatures', None) or {}
+    if not _sigs.get(_sms_key(base, '__reversed__')):
+        return None
+    _frt = gen.func_return_types or {}
+    _amb = getattr(gen, '_ambiguous_struct_methods', ()) or ()
+    # The forward iterator, resolved exactly as `_gen_for_struct_iter`:
+    # the bare `__iter__` when it is unambiguous, else the signature
+    # table's ref overload preferred over the owned one.
+    iter_fn = gen._struct_method_csym(base, '__iter__', '')
+    iter_type = ''
+    iter_call = ''
+    iter_base = ''
+    if iter_fn in _frt and (base, '__iter__') not in _amb:
+        iter_type = _frt[iter_fn]
+        iter_call = iter_fn
+        iter_base = gimple_exprtypes._struct_name_of(iter_type) or ''
+    else:
+        _chosen = None
+        for _want_owned in (False, True):
+            for _cand in (_sigs.get(_sms_key(base, '__iter__')) or ()):
+                if bool(_cand.get('self_owned')) == _want_owned:
+                    _chosen = _cand
+                    break
+            if _chosen is not None:
+                break
+        if _chosen is None:
+            return None
+        iter_type = _chosen.get('ret_type') or ''
+        iter_base = (gimple_exprtypes._struct_name_of(iter_type)
+                     if iter_type else '')
+        if not iter_base:
+            return None
+        if iter_base != base:
+            iter_call = gen._struct_method_csym(
+                base, '__iter__', _chosen.get('overload_id') or '')
+    if not iter_base:
+        return None
+    next_fn = gen._struct_method_csym(iter_base, '__next__', '')
+    has_fn = gen._struct_method_csym(iter_base, '__has_next__', '')
+    if next_fn not in _frt:
+        return None
+    elem = _frt[next_fn]
+    if not elem or gimple_ctypes.TypeLattice.is_void(elem):
+        return None
+    _use_raise = False
+    if has_fn not in _frt:
+        # No expressible condition except exhaustion-by-raise, and only
+        # for an iterator this compiler materialized itself (the same
+        # gate `_gen_for_struct_iter` applies).
+        if iter_base not in (getattr(gen, '_intu_prereg_structs', ()) or ()):
+            return None
+        _use_raise = True
+    # ---- resolved; emit the collect-and-reverse ----
+    res = gen._new_temp('MojoList *')
+    gen._rt_into(res, 'mojo_list_new', [])
+    if iter_base == base:
+        iter_var = av
+    else:
+        iter_var = gen._new_temp(iter_type)
+        gen._rt_into(iter_var, iter_call, [av])
+    if _use_raise:
+        # The setjmp exhaustion frame of `_gen_for_struct_iter`, pushed
+        # once at loop entry and popped exactly once, on exhaustion.
+        gen._func_used_setjmp = True
+        bb_enter = gen._new_bb()
+        bb_body = gen._new_bb()
+        bb_after = gen._new_bb()
+        bb_exc = gen._new_bb()
+        gen._goto(bb_enter)
+        gen._emit_label(bb_enter)
+        sj_ret = gen._new_temp('int')
+        cond_t = gen._new_temp('_Bool')
+        temp_top1 = gen._new_temp('int')
+        temp_inc = gen._new_temp('int')
+        temp_top2 = gen._new_temp('int')
+        build.assign(gen, f'{temp_top1}', '_mojo_exc_top')
+        gen._binop_into(temp_inc, temp_top1, '+', '1')
+        build.assign(gen, '_mojo_exc_top', f'{temp_inc}')
+        build.assign(gen, f'{temp_top2}', '_mojo_exc_top')
+        gen._rt_void('mojo_cleanup_checkpoint_save', [])
+        gen._rt_into(sj_ret, 'setjmp', [f"_mojo_exc_stack[{temp_top2}]"])
+        gen._binop_into(cond_t, sj_ret, '!=', '0')
+        gen._cond_goto(cond_t, bb_exc, bb_body)
+        gen._emit_label(bb_body)
+        _v = gen._rt_call(elem, next_fn, [f"{iter_var}"])
+        _emit_reversed_append(gen, res, elem, _v)
+        gen._goto(bb_body)
+        gen._emit_label(bb_exc)
+        gen._rt_void('mojo_exc_pop', [])
+        exc_t = gen._new_temp('int64_t')
+        is_stop = gen._new_temp('_Bool')
+        bb_reraise = gen._new_bb()
+        gen._rt_into(exc_t, 'mojo_exc_type_get', [])
+        _sid = gen._new_val('int64_t', str(gen._exc_type_id('StopIteration')))
+        gen._binop_into(is_stop, exc_t, '==', _sid)
+        gen._cond_goto(is_stop, bb_after, bb_reraise)
+        gen._emit_label(bb_reraise)
+        gen._rt_void('mojo_raise', [])
+        gen._emit_label(bb_after)
+    else:
+        bb_cond = gen._new_bb()
+        bb_body = gen._new_bb()
+        bb_after = gen._new_bb()
+        gen._goto(bb_cond)
+        gen._emit_label(bb_cond)
+        hn_t = gen._new_temp('int')
+        cond_t = gen._new_temp('_Bool')
+        gen._rt_into(hn_t, f"{has_fn}", [f"{iter_var}"])
+        gen._binop_into(cond_t, hn_t, '!=', '0')
+        gen._cond_goto(cond_t, bb_body, bb_after)
+        gen._emit_label(bb_body)
+        _v = gen._rt_call(elem, next_fn, [f"{iter_var}"])
+        _emit_reversed_append(gen, res, elem, _v)
+        gen._goto(bb_cond)
+        gen._emit_label(bb_after)
+    gen._void_call('mojo_list_reverse', [('MojoList *', res)])
+    _elem_put(gen, res, elem)
+    return 'MojoList *', res
+
+
 def _lower_builtin_reversed(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     """reversed(x) — a reverse iterator over a sequence.
 
@@ -11221,6 +11384,9 @@ def _lower_builtin_reversed(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str
         gen._emit_call('void', '', 'mojo_list_reverse', [('MojoList *', _keys)])
         _elem_put(gen, _keys, 'char *')
         return 'MojoList *', _keys
+    _struct_rev = _lower_reversed_struct_iter(gen, at, av)
+    if _struct_rev is not None:
+        return _struct_rev
     if gimple_ctypes.TypeLattice.is_int_word_or_voidp(at):
         # A BOXED handle: an unannotated parameter, a comprehension result,
         # or anything else this codegen erased to an untyped int64_t. The

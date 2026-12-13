@@ -248,7 +248,13 @@ def _mentions(ann: str):
     out = []
     for base, bs, open_at, close in found:
         inner = ann[open_at + 1:close].strip()
-        args = ([a.strip() for a in gimple_exprtypes._split_top_level_commas(inner)]
+        # Empty pieces dropped: a substituted annotation can carry a
+        # trailing comma (`_LinkedListIter[Int,origin_of(self),
+        # forward=False,]` in a concrete `__reversed__` return), and the
+        # parser accepts that spelling -- an empty "argument" must not
+        # fail the concreteness gate and silently un-enqueue the mention.
+        args = ([a.strip() for a in gimple_exprtypes._split_top_level_commas(inner)
+                 if a.strip()]
                 if inner else [])
         out.append((base, args, bs, close + 1))
     return out
@@ -522,11 +528,21 @@ def _bind_simd_mentions(tmpl, mojos):
     monomorphized body fails gcc, and a bfloat16 SIMD instantiation that
     trips a comptime assertion — both surfaced as stdlib dylib skips)."""
     params = None
-    for s in Parser(py_tokenize(tmpl)).parse_module():
-        if isinstance(s, FunctionDef):
-            params = [p[0] for p in (s.params or [])]
-            anns = [p[1] for p in (s.params or [])]
-            break
+    try:
+        for s in Parser(py_tokenize(tmpl)).parse_module():
+            if isinstance(s, FunctionDef):
+                params = [p[0] for p in (s.params or [])]
+                anns = [p[1] for p in (s.params or [])]
+                break
+    except Exception:
+        # `extract_fn_source` can hand back an indented fragment (a
+        # method-shaped `scatter` template, measured when a grafted
+        # `_LinkedListIter[...]` body that calls it was walked): no SIMD
+        # mention can be read from it, so decline -- the caller then
+        # takes its old path instead of the whole compile dying on a
+        # parse error in a template it only meant to peek at. Mirrors
+        # the guarded parse just above (_fn_has_comptime_bodies).
+        return {}
     if not params:
         return {}
     import elaborate as el
@@ -3296,8 +3312,23 @@ def _collect_inner(work, rec, queue):
             # REAL struct too: a field annotated `Optional[Int64]` whose type
             # erased to `int64_t` is a boxed integer, which is the failure this
             # whole pass exists to remove.
+            # Two declines, both measured on `_LinkedListIter`'s `__init__`
+            # parameter `Pointer[LinkedList[Self.Element], MutAnyOrigin]`
+            # (the plain `comptime Element = Int` alias evaluation leaves
+            # `Self.Element` standing): a NEVER-materialized base
+            # (`Pointer`/`Optional`/... -- erased-word structs every other
+            # route declines, and this gate did not) grafted a bogus
+            # `Pointer[LinkedList[Self.Element]]` instance whose bodies
+            # reference undefined litref helpers at link; and ANY residual
+            # `Self.` in an argument is unresolvable at this locus (alias
+            # pairing enqueues its own resolved keys; the annotation
+            # resolvers read `Self.<alias>` through `comptime_aliases`).
+            # `_is_concrete` alone passes `LinkedList[Self.Element]` --
+            # it only inspects the head before `[`.
             if (base in gen._imported_generic_structs and args
-                    and all(_is_concrete(a) for a in args)):
+                    and base not in _NEVER_MATERIALIZED_STRUCTS
+                    and all(_is_concrete(a) for a in args)
+                    and not any('Self.' in a for a in args)):
                 key = ('struct', base, tuple(args))
                 work.enqueue(key, depth + 1, queue)
 
@@ -3567,9 +3598,10 @@ _ELEM_COPY_RE = re.compile(
 
 
 def _erased_pointee_struct(resolved):
-    """`(Struct, scalar args)` when the first argument of an erased-word
+    """`(Struct, args)` when the first argument of an erased-word
     alias (`Optional[Pointer[Node[Int], o]]`, `Pointer[Node[Int], o]`) is a
-    pointer to a generic struct instantiated at scalar types, else None."""
+    pointer to a generic struct instantiated at scalar types, or at a
+    struct element type (`Node[Ctr]`, `Node[Optional[Int]]`), else None."""
     if not resolved:
         return None
     arg = resolved[0].strip()
@@ -3590,7 +3622,23 @@ def _erased_pointee_struct(resolved):
     pargs = [a.strip() for a in
              gimple_exprtypes._split_top_level_commas(m.group(2))
              if a.strip()]
-    if not pargs or not all(a in gimple_ctypes._TYPE_MAP for a in pargs):
+    # Scalar spellings qualify as before; a STRUCT element type now
+    # qualifies too (`Node[Ctr]`, `Node[Optional[Int]]`): measured on
+    # `LinkedList[Ctr]` -- the scalar-only gate left `_head`/`_tail`
+    # erased to `int64_t *`, so `current.unsafe_value()` in `index()`
+    # composed the undefined extern `_int64_t_unsafe_value` and the
+    # link died, although `Node[Ctr]` itself grafts fine. A residual
+    # `Self.` argument (`LinkedList[Self.Element]`) is still declined:
+    # `_is_concrete` rejects the `Self` head, so it never reaches the
+    # mangled name.
+    def _pointee_arg_ok(a):
+        if a in gimple_ctypes._TYPE_MAP:
+            return True
+        if not _is_concrete(a):
+            return False
+        _head = a.split('[', 1)[0].strip()
+        return _head[:1].isupper()
+    if not pargs or not all(_pointee_arg_ok(a) for a in pargs):
         return None
     return m.group(1), pargs
 
