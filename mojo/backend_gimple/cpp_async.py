@@ -3086,6 +3086,26 @@ def _enclosing_scope_with_locals(gen, outer_fn: gimple_ctypes.FunctionDef) -> di
     for name, ctype in widened.items():
         if ctype in _GENERATOR_PARAM_CTYPES and name not in scope:
             scope[name] = ctype
+    # Proven container/scalar kinds beat the widened word: a coro body's
+    # parameters cross as int64_t words, so the widened table types a list
+    # parameter `int64_t` and the nested frame dispatched its methods
+    # dynamically (AttributeError at run time). The container contract
+    # (`_param_container_types`, folded from the call-site scan for plain
+    # outers and from `_mark_coro_param_elem_kinds` for coro bodies) and
+    # the body's own marked str params carry the proof.
+    for _pn2, _pct2 in (getattr(gen, '_param_container_types', None) or {}).get(
+            outer_fn.name, {}).items():
+        _pct2s = gimple_ctypes._as_str(_pct2)
+        if _pct2s in _GENERATOR_PARAM_CTYPES:
+            scope[gimple_ctypes._as_str(_pn2)] = _pct2s
+    for _cn2, _ct2 in (getattr(outer_fn, '_mojo_coro_param_container_kinds', None) or {}).items():
+        _ct2s = gimple_ctypes._as_str(_ct2)
+        if _ct2s in _GENERATOR_PARAM_CTYPES:
+            scope[gimple_ctypes._as_str(_cn2)] = _ct2s
+    for _sn2 in (getattr(outer_fn, '_mojo_coro_param_str_params', None) or ()):
+        _sns = gimple_ctypes._as_str(_sn2)
+        if scope.get(_sns) not in ('MojoList *', 'MojoDict *', 'MojoSet *'):
+            scope[_sns] = 'char *'
     for stmt in outer_fn.body:
         if (isinstance(stmt, gimple_ctypes.VarDecl) and isinstance(stmt.name, str)
                 and ',' not in stmt.name and stmt.name not in scope

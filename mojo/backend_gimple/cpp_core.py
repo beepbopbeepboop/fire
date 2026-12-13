@@ -5656,6 +5656,42 @@ def _cpx_call_member(gen, e) -> Ex:
             if e.args:
                 return _cpp_call_ex("mojo_list_pop_at", [f"{_cont_ref}", f"(int64_t)({gen._cpp_expr(e.args[0])})"])
             return _cpp_call_ex("mojo_list_pop", [f"{_cont_ref}"])
+        if (gimple_ctypes.TypeLattice.is_list(_cont_ct)
+                and e.func.member in ('index', 'count', 'remove')
+                and len(e.args) == 1 and not e.kwargs):
+            # `<list>.index(x)` / `.count(x)` / `.remove(x)` on a typed list
+            # local/parameter: the runtime find/count/remove helpers the
+            # plain path uses, with the needle domain from the needle's own
+            # inferred ctype (a captured str parameter in a nested frame
+            # types `char *` once its capture is proven, so the str helper
+            # fires without a cast guess). `index` raises on a miss through
+            # `mojo_index_or_raise`, exactly as the plain arm wraps it. A
+            # needle of unknown domain keeps the int helper, as before.
+            _nv_ct = gimple_exprtypes._infer_simple_expr_ctype(
+                e.args[0], gen._cpp_declared,
+                getattr(gen, '_cpp_gen_self_fields', None),
+                gen._async_api) or 'int64_t'
+            _nv_arg = gen._cpp_expr(e.args[0])
+            if e.func.member == 'remove':
+                if gimple_ctypes.TypeLattice.is_cstr(_nv_ct):
+                    return _paren_ex(_cpp_comma_ex(_cpp_call_ex('mojo_list_remove_str', [_cont_ref, f"(char *)({_nv_arg})"]), ex_text('0')))
+                if gimple_ctypes.TypeLattice.is_double(_nv_ct):
+                    return _paren_ex(_cpp_comma_ex(_cpp_call_ex('mojo_list_remove_double', [_cont_ref, f"(double)({_nv_arg})"]), ex_text('0')))
+                return _paren_ex(_cpp_comma_ex(_cpp_call_ex('mojo_list_remove_int', [_cont_ref, f"(int64_t)({_nv_arg})"]), ex_text('0')))
+            _find_fn = ('mojo_list_index_str' if gimple_ctypes.TypeLattice.is_cstr(_nv_ct)
+                        else 'mojo_list_index_double' if gimple_ctypes.TypeLattice.is_double(_nv_ct)
+                        else 'mojo_list_index_int')
+            _count_fn = ('mojo_list_count_str' if gimple_ctypes.TypeLattice.is_cstr(_nv_ct)
+                         else 'mojo_list_count_double' if gimple_ctypes.TypeLattice.is_double(_nv_ct)
+                         else 'mojo_list_count_int')
+            _cast = ('char *' if gimple_ctypes.TypeLattice.is_cstr(_nv_ct)
+                     else 'double' if gimple_ctypes.TypeLattice.is_double(_nv_ct)
+                     else 'int64_t')
+            if e.func.member == 'index':
+                _inner = _cpp_call_ex(_find_fn, [_cont_ref, f"({_cast})({_nv_arg})"])
+                return _cpp_call_ex('mojo_index_or_raise',
+                                    [_inner, '"list.index(x): x not in list"'])
+            return _cpp_call_ex(_count_fn, [_cont_ref, f"({_cast})({_nv_arg})"])
         if (gimple_ctypes.TypeLattice.is_list(_cont_ct) and e.func.member == 'extend'
                 and len(e.args) == 1 and not e.kwargs):
             # `<list-local>.extend(<iterable>)`. A list/tuple LITERAL

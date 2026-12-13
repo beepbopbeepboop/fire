@@ -2,6 +2,63 @@ SPLIT: CODEGEN_python_stdlib_closure_compilation-part1, the part 2 guarded `exce
 
 # CODEGEN: no Python stdlib module is compiled into a linked binary
 
+**Status 2026-12-13 (fifth entry): open — partial fix landed (nested
+GENERATOR captures type by proven container kind; `.index`/`.count`/
+`remove` dispatch on typed list receivers in cpp bodies).**
+
+- **Nested-generator captures** (`cpp_async._enclosing_scope_with_locals`
+  + `coro._lower_escaping_generators`): a capture threaded into a nested
+  generator frame was typed from the widened inferred table (`int64_t`)
+  even when its container kind was proven, so `.index`/`.count`
+  dispatched through the runtime getattr table and raised
+  `AttributeError` at run time. The scope now overrides widened words
+  with proven kinds (`_param_container_types`, the body's own marked
+  container/str params), captures take `list`/`dict`/`str` annotations
+  from call-site-literal evidence recomputed at lift time
+  (`_container_param_callsites`, `_str_param_callsites`, single-literal
+  binders — the scan registries do not exist yet when the lift runs), and
+  the moved generator's own parameters take unanimous literal kinds from
+  its direct calls. Param, tuple, local, and plain-outer escaping shapes
+  all run to CPython's answers now.
+- **Typed list receivers in cpp bodies** (`cpp_core`): `.index`/`.count`/
+  `.remove` on a `MojoList *` local/parameter had no arm and fell to a
+  literal C++ member call (invalid on a pointer). They now lower through
+  the same runtime helpers as the plain path, needle domain from the
+  needle's inferred ctype, `index` wrapped in `mojo_index_or_raise`.
+
+Verified: mixed-kind 12/12; mixed-yield subset 51/51 (new genuine
+oracles: nested-gen param/tuple/local captures, plain-outer escaping
+capture); **cold `compile_stdlib.py -j8`: PASSED 610, FAILED 0
+(0 expected, 0 unexpected)**, peak 2.8 GB. Suite `stdlib` attempted: queued 47 min
+inside suite admission without ever spawning, then killed; the direct
+cold run is the same script to completion.
+
+Remaining, measured this round:
+
+- **(3) `bpayload` — plumbing attempted, passes still disagree, recorded
+  precise.** Bytes now counts as a container kind in the pre-pass
+  conflict set (a bytes+list name conflicts in the return-typing passes),
+  but the declaration-feeding module pass still answers `MojoBytes *` for
+  `bpayload`: its scratch types `payload` from the declared `int64_t`
+  field (no container kind contributed by the copy), while emission-time
+  seeding types `payload` `MojoList *` from container usage. The missing
+  observation is payload's emit-time container kind inside the module-pass
+  scratch; `_scan_container_elems` does not supply it for a
+  field-bound local (its evidence is literals/appends/subscripts in the
+  body), and the emit-time refinement that does type it `MojoList *`
+  (receiver-usage seeding in gen_func) has no pre-pass counterpart.
+  Admission stays refused; scan-only admission would box into the
+  `MojoBytes *` slot.
+- **(4) `pdb` dropper — bisected to full-module context, upstream
+  ingredient not isolated.** Verbatim `Pdb` class + async caller
+  compiles; minimal 2-base/qualified-super shapes compile. In the full
+  module `Pdb.__init__` never registers a callable ctor (some other
+  `Pdb` method/class-attr shape upstream drops it to prototype-only via
+  the per-method transactional fallback), so `cpp_core`'s
+  unresolved-callee fallthrough fires. Next bisect axis: grow the
+  verbatim class method-by-method toward the full class body.
+- `tokenlist`, `unittest.mock`, `asyncio.base_events`: unchanged.
+
 **Status 2026-12-13 (fourth entry): open — partial fix landed (nested
 captures route by proven container kind; bare container yields print
 correctly).** Round-5 loci, each bisected on minimal repros first:

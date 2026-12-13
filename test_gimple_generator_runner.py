@@ -3797,6 +3797,75 @@ def main():
 main()
 """)
 
+    # A nested GENERATOR capturing a container from its enclosing scope:
+    # the captures thread into the nested frame with their proven kinds
+    # (container captures as `list`, str needle captures as `str`), so
+    # `.index`/`.count` dispatch on the typed receiver instead of the
+    # runtime getattr table (AttributeError before).
+    test_generator_matches_cpython("generator_nested_gen_capture_index", """\
+def g(lst, x):
+    def h():
+        yield lst.index(x)
+    yield from h()
+
+def gl(x):
+    lst = ['a', 'b']
+    def h():
+        yield lst.index(x)
+    yield from h()
+
+def main():
+    for v in g(['a', 'b'], 'b'):
+        print(v)
+    for v in g(('a', 'b'), 'b'):
+        print(v)
+    for v in gl('b'):
+        print(v)
+main()
+""", """\
+def g(lst, x):
+    def h():
+        yield lst.index(x)
+    yield from h()
+
+def gl(x):
+    lst = ['a', 'b']
+    def h():
+        yield lst.index(x)
+    yield from h()
+
+def main():
+    for v in g(['a', 'b'], 'b'):
+        print(v)
+    for v in g(('a', 'b'), 'b'):
+        print(v)
+    for v in gl('b'):
+        print(v)
+main()
+""")
+
+    test_generator_matches_cpython("generator_nested_gen_capture_plain_outer", """\
+def f(lst, x):
+    def h():
+        yield lst.index(x)
+    return h()
+
+def main():
+    for v in f(['a', 'b'], 'b'):
+        print(v)
+main()
+""", """\
+def f(lst, x):
+    def h():
+        yield lst.index(x)
+    return h()
+
+def main():
+    for v in f(['a', 'b'], 'b'):
+        print(v)
+main()
+""")
+
     # A BARE container yield carries the container pointer word in a
     # `MojoList *` slot (the dict kind's twin), never the element kind's
     # scalar slot — the elem-kind answer printed the header bytes as text.

@@ -8106,6 +8106,117 @@ def _lower_callable_choices(stmts: list) -> None:
                 _rewrite_fn(m)
 
 
+def _str_param_callsites(outer, sources, names) -> set:
+    """The subset of unannotated parameter `names` of `outer` whose EVERY
+    visible call in `sources` passes a provably-str literal argument
+    (`_argkind(arg, None) == 'p'` or an omitted-to-str-literal default, via
+    `_callsite_arg_expr`), with at least one such call. The str twin of
+    `_bool_param_callsites`, recomputed here for the same reason (the lift
+    runs before the call-site scan). A spread, an unprovable argument, or
+    no visible call disqualifies: typing the capture `str` on thinner
+    evidence would render a non-string word through the str helpers."""
+    positions = {}
+    for _i in range(len(outer.params)):
+        _pn = outer.params[_i][0]
+        if not _pn.startswith('*') and _pn.lstrip('*') in names:
+            positions[_pn.lstrip('*')] = _i
+    if not positions:
+        return set()
+    seen = set()
+    bad = set()
+    for _src in sources:
+        if not _src:
+            continue
+        for _call, _enc in scoped_calls(_src):
+            _fn = _call.func
+            _matches = (isinstance(_fn, N.IdentExpr) and _fn.name == outer.name) or \
+                (isinstance(_fn, N.MemberExpr) and _fn.member == outer.name)
+            if not _matches:
+                continue
+            for _nm, _pi in positions.items():
+                _e = _callsite_arg_expr(_call, _nm, _pi, outer)
+                if _e is None or _argkind(_e, None) != 'p':
+                    bad.add(_nm)
+                else:
+                    seen.add(_nm)
+    return seen - bad
+
+
+def _container_param_callsites(outer, sources, names) -> dict:
+    """{name: 'MojoList *'/'MojoDict *'} for unannotated parameters `names`
+    of `outer` whose EVERY visible call in `sources` passes a syntactic
+    container literal (or omits to a container-literal default, answered by
+    `_callsite_arg_expr`), all agreeing on one container C type, with at
+    least one such call. The container twin of `_bool_param_callsites`:
+    recomputed here because `_lower_escaping_generators` runs before the
+    call-site scan populates `_CALLSITE_PARAM_CONTAINERS`. A spread, an
+    unprovable argument, a disagreeing container, or no visible call
+    disqualifies the name — an unseen caller could still pass a scalar."""
+    positions = {}
+    for _i in range(len(outer.params)):
+        _pn = outer.params[_i][0]
+        if not _pn.startswith('*') and _pn.lstrip('*') in names:
+            positions[_pn.lstrip('*')] = _i
+    if not positions:
+        return {}
+    seen = set()
+    bad = set()
+    agreed: dict = {}
+    for _src in sources:
+        if not _src:
+            continue
+        for _call, _enc in scoped_calls(_src):
+            _fn = _call.func
+            _matches = (isinstance(_fn, N.IdentExpr) and _fn.name == outer.name) or \
+                (isinstance(_fn, N.MemberExpr) and _fn.member == outer.name)
+            if not _matches:
+                continue
+            for _nm, _pi in positions.items():
+                _e = _callsite_arg_expr(_call, _nm, _pi, outer)
+                _cf = _container_facts_of(_e, None) if _e is not None else None
+                if _cf is None or _cf[0] not in ('MojoList *', 'MojoDict *'):
+                    bad.add(_nm)
+                else:
+                    seen.add(_nm)
+                    if _nm in agreed and agreed[_nm] != _cf[0]:
+                        bad.add(_nm)
+                    agreed[_nm] = _cf[0]
+    return {_nm: _ct for _nm, _ct in agreed.items()
+            if _nm in seen and _nm not in bad}
+
+
+def _container_capture_kind(name: str, outer, outer_idx: dict,
+                            param_container_ok: dict) -> str | None:
+    """'list'/'dict' when the enclosing name `name` provably holds that
+    container, so a moved generator must take it as a `list`/`dict`
+    parameter instead of the dynamic `object` word (which dispatched
+    `.index`/`.count` through the runtime getattr table and missed). The
+    container twin of `_is_str_capture`: an annotated container parameter
+    of `outer`, call-site-proven container parameter
+    (`_container_param_callsites`), or a local whose ONE binder is a
+    list/tuple/dict display. Anything else keeps `object`."""
+    for _pn, _pa in outer.params:
+        if _pn.lstrip('*') == name and isinstance(_pa, str):
+            if _pa == 'list' or _pa.startswith('list[') \
+                    or _pa == 'List' or _pa.startswith('List['):
+                return 'list'
+            if _pa == 'dict' or _pa.startswith('dict[') \
+                    or _pa == 'Dict' or _pa.startswith('Dict['):
+                return 'dict'
+            return None
+    _ok = (param_container_ok or {}).get(name)
+    if _ok == 'MojoList *':
+        return 'list'
+    if _ok == 'MojoDict *':
+        return 'dict'
+    _val = unique_literal_value(name, outer_idx, {})
+    if isinstance(_val, (N.ListExpr, N.TupleExpr)):
+        return 'list'
+    if isinstance(_val, N.DictExpr):
+        return 'dict'
+    return None
+
+
 def _is_str_capture(name: str, outer, outer_idx: dict) -> bool:
     """Is the enclosing name `name` a str, so that a moved generator must take
     it as a `str` parameter? Either an annotated `str` parameter of `outer`, or
@@ -8502,6 +8613,29 @@ def _lower_escaping_generators(stmts: list, closure_stmts: list = ()) -> None:
         _bool_param_ok = _bool_param_callsites(
             outer, [stmts] + list(closure_stmts), _bool_needed) \
             if _bool_needed else set()
+        # Container evidence for captures, same recomputation reason: a
+        # list/dict capture typed `object` dispatches its methods through
+        # the runtime getattr table and misses (AttributeError: index).
+        _container_needed = set()
+        for _nm2, _c2 in allgens.items():
+            for _cn2 in _c2['caps']:
+                for _pn2, _pa2 in outer.params:
+                    if (_pn2.lstrip('*') == _cn2 and not _pn2.startswith('*')
+                            and _pa2 is None):
+                        _container_needed.add(_cn2)
+        _container_param_ok = _container_param_callsites(
+            outer, [stmts] + list(closure_stmts), _container_needed) \
+            if _container_needed else {}
+        _str_needed = set()
+        for _nm2, _c2 in allgens.items():
+            for _cn2 in _c2['caps']:
+                for _pn2, _pa2 in outer.params:
+                    if (_pn2.lstrip('*') == _cn2 and not _pn2.startswith('*')
+                            and _pa2 is None):
+                        _str_needed.add(_cn2)
+        _str_param_ok = _str_param_callsites(
+            outer, [stmts] + list(closure_stmts), _str_needed) \
+            if _str_needed else set()
         # Which of them move: every escaping one, and a non-escaping one the
         # stack-switch hoist does not take (`_hoist_nested_sync_generator`'s own
         # conditions) or that a moved generator calls.
@@ -8593,6 +8727,46 @@ def _lower_escaping_generators(stmts: list, closure_stmts: list = ()) -> None:
             continue
         for nm, c in cand.items():
             c['base'] = (f'{owner_struct}__' if owner_struct else '') + f'{outer.name}__{nm}__esc'
+            # The moved generator's OWN parameters take proven literal
+            # kinds from its direct calls in `outer` (computed before the
+            # rewrite below prepends captures): unanimous str/container
+            # evidence types the parameter instead of the dynamic word,
+            # so a needle parameter reaches the typed dispatch arms.
+            _pk_seen = {}
+            _pk_bad = set()
+            for _n in _walk(outer):
+                if not (isinstance(_n, N.CallExpr)
+                        and isinstance(_n.func, N.IdentExpr)
+                        and _n.func.name == nm):
+                    continue
+                _pairs = []
+                for _i2, _a2 in enumerate(getattr(_n, 'args', []) or []):
+                    if _i2 < len(c['node'].params):
+                        _pairs.append((c['node'].params[_i2][0], _a2))
+                for _kn2, _a2 in (getattr(_n, 'kwargs', None) or []):
+                    _pairs.append((_kn2, _a2))
+                for _pn2, _a2 in _pairs:
+                    if _pn2.startswith('*'):
+                        continue
+                    if isinstance(_a2, N.UnaryOp) and _a2.op in ('*', '**'):
+                        _pk_bad.add(_pn2)
+                        continue
+                    _cf2 = _container_facts_of(_a2, None)
+                    _ann2 = None
+                    if _cf2 is not None and _cf2[0] == 'MojoList *':
+                        _ann2 = 'list'
+                    elif _cf2 is not None and _cf2[0] == 'MojoDict *':
+                        _ann2 = 'dict'
+                    elif _argkind(_a2, None) == 'p':
+                        _ann2 = 'str'
+                    if _ann2 is None:
+                        _pk_bad.add(_pn2)
+                    elif _pn2 in _pk_seen and _pk_seen[_pn2] != _ann2:
+                        _pk_bad.add(_pn2)
+                    else:
+                        _pk_seen[_pn2] = _ann2
+            c['param_kinds'] = {_p3: _a3 for _p3, _a3 in _pk_seen.items()
+                                if _p3 not in _pk_bad}
 
         def _mk(nm0, ln0, col0):
             return N.IdentExpr(name=nm0, line=ln0, col=col0)
@@ -8630,7 +8804,10 @@ def _lower_escaping_generators(stmts: list, closure_stmts: list = ()) -> None:
             tramp_params = list(inner.params)
             _dyn = []
             for _pn, _pa in tramp_params:
-                if _pa is None and not _pn.startswith('*') and not _evidently_int_name(_pn, inner.body):
+                if _pa is None and not _pn.startswith('*') \
+                        and _pn in (c.get('param_kinds') or {}):
+                    _dyn.append((_pn, c['param_kinds'][_pn]))
+                elif _pa is None and not _pn.startswith('*') and not _evidently_int_name(_pn, inner.body):
                     _dyn.append((_pn, 'object'))
                 else:
                     _dyn.append((_pn, _pa))
@@ -8666,6 +8843,13 @@ def _lower_escaping_generators(stmts: list, closure_stmts: list = ()) -> None:
                     gen_def.params.append((cn, None))
                 elif _is_str_capture(cn, outer, outer_idx):
                     gen_def.params.append((cn, 'str'))
+                elif cn in _str_param_ok:
+                    gen_def.params.append((cn, 'str'))
+                elif _container_capture_kind(
+                        cn, outer, outer_idx, _container_param_ok) is not None:
+                    gen_def.params.append(
+                        (cn, _container_capture_kind(
+                            cn, outer, outer_idx, _container_param_ok)))
                 else:
                     gen_def.params.append((cn, 'object'))
             gen_def.params.extend(_dyn)
