@@ -688,6 +688,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_list_get_int': ['int64_t', 'MojoList *', 'int64_t'],
     'mojo_list_get_int_checked': ['int64_t', 'MojoList *', 'int64_t'],
     'mojo_list_get_int_fast': ['int64_t', 'MojoList *', 'int64_t'],
+    'mojo_list_get_int_fast_lenient': ['int64_t', 'MojoList *', 'int64_t'],
     'mojo_list_get_kinds': ['char *', 'MojoList *'],
     'mojo_list_get_str': ['char *', 'MojoList *', 'int64_t'],
     'mojo_list_get_str_checked': ['char *', 'MojoList *', 'int64_t'],

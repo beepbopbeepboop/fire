@@ -1222,6 +1222,24 @@ static inline int64_t mojo_list_get_int_fast(MojoList *l, int64_t i)
     return mojo_list_get_int_checked(l, i);
 }
 
+/* The lenient twin, for loop-INTERNAL reads (the element they load is
+ * addressed by a loop-controlled index: for/enumerate/zip tuple reads).
+ * Identical semantics to mojo_list_get_int -- NULL and empty answer 0, a
+ * lazy range defers, and there is NO bounds check beyond the empty test,
+ * so an index past a list shrunk mid-iteration reads the stale slot
+ * exactly as the out-of-line lenient form always has -- but the load and
+ * the lazy-range test live in the caller's TU, so gcc sees the load
+ * instead of an opaque call that probes the range registry (a hash
+ * lookup) on every element. The slow path remains mojo_list_get_int. */
+static inline int64_t mojo_list_get_int_fast_lenient(MojoList *l, int64_t i)
+{
+    if (__builtin_expect(l && l->data != (int64_t *)(uintptr_t)MOJO_RANGE_MAGIC, 1)) {
+        if (l->len == 0) return 0;
+        return l->data[i < 0 ? i + l->len : i];
+    }
+    return mojo_list_get_int(l, i);
+}
+
 /* A double travels as its IEEE-754 BITS inside an int64_t — a list slot, a
  * box, or the int64_t the homogenized `mojo_fnptr_call_N` helpers return for
  * a callable value. The one definition of the conversion in each direction.

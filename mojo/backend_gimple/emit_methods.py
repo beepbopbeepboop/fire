@@ -3182,7 +3182,7 @@ def _lmc_word_update(gen, node: gimple_ctypes.CallExpr, ot: str, ov) -> tuple[st
             _elv = gen._rt_call('char *', 'mojo_list_get_str', [lv, _idx])
             gen._rt_void('mojo_set_add_str', [sp, _elv])
         else:
-            _elv = gen._rt_call('int64_t', 'mojo_list_get_int', [lv, _idx])
+            _elv = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [lv, _idx])
             gen._rt_void('mojo_set_add_int', [sp, _elv])
         gen._loop_tail(_idx, bb_cond, '', bb_loop_after, False)
 
@@ -5586,7 +5586,7 @@ def _lmc_taskgroup_wait(gen, _wait_obj) -> tuple[str, str]:
         idx64 = gen._new_val('int64_t', "(int64_t)0")
         bb_cond = gen._new_bb(); bb_body = gen._new_bb(); bb_after = gen._new_bb()
         gen._loop_head(idx64, len64, bb_cond, bb_body, '', bb_after, False)
-        raw_h = gen._rt_call('int64_t', 'mojo_list_get_int', [f"{list_expr}", idx64])
+        raw_h = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [f"{list_expr}", idx64])
         gen._rt_void('__mojo_async_run_gen', [raw_h])
         gen._rt_void('__mojo_gen_destroy', [raw_h])
         gen._loop_tail(idx64, bb_cond, '', bb_after, False)
@@ -5599,7 +5599,7 @@ def _lmc_taskgroup_wait(gen, _wait_obj) -> tuple[str, str]:
         bb_cond = gen._new_bb(); bb_body = gen._new_bb()
         bb_post = gen._new_bb(); bb_after = gen._new_bb()
         gen._loop_head(idx64, len64, bb_cond, bb_body, bb_post, bb_after, False)
-        raw_h = gen._rt_call('int64_t', 'mojo_list_get_int', [f"{list_expr}", idx64])
+        raw_h = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [f"{list_expr}", idx64])
         h_expr = gen._cast('MojoAsync *', raw_h)
         gen._rt_void(f"{base}_translate_pending_exc", [f"{h_expr}"])
         # 'int', not '_Bool' -- see the identical comment on this
@@ -5849,7 +5849,12 @@ def _lower_variadic_consume_elements(gen, node):
         _raw_t = 'double'
     else:
         _raw_t = 'int64_t'
-    _raw = gen._rt_call(_raw_t, 'mojo_list_get_' + _suf, [_lv, _idx])
+    if _suf == 'int':
+        # The loop-controlled int fetch: the lenient inlinable twin (the
+        # load stays in this TU instead of a registry-probing call).
+        _raw = gen._rt_call(_raw_t, 'mojo_list_get_int_fast_lenient', [_lv, _idx])
+    else:
+        _raw = gen._rt_call(_raw_t, 'mojo_list_get_' + _suf, [_lv, _idx])
     _elt = _raw
     if _raw_t != _elt_t:
         _elt = gen._new_temp(_elt_t)
@@ -9321,7 +9326,7 @@ def _lower_set_method(gen, ov: str, method: str, args: list) -> tuple:
             _elv = gen._rt_call('char *', 'mojo_list_get_str', [lv, _idx])
             gen._rt_void('mojo_set_add_str', [ov, _elv])
         else:
-            _elv = gen._rt_call('int64_t', 'mojo_list_get_int', [lv, _idx])
+            _elv = gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [lv, _idx])
             gen._rt_void('mojo_set_add_int', [ov, _elv])
         gen._loop_tail(_idx, bb_cond, '', bb_after, False)
         return 'int', gen._new_val('int', '0')
@@ -10874,7 +10879,7 @@ def _lower_bytes_method(gen, ov: str, method: str, args: list, kwargs=None) -> t
             gen._cond_goto(_jc, _bb, _ba)
             gen._emit_label(_bb)
             _raw = gen._cast(
-                _je, gen._rt_call('int64_t', 'mojo_list_get_int', [f"{it}", f"{_ji}"]))
+                _je, gen._rt_call('int64_t', 'mojo_list_get_int_fast_lenient', [f"{it}", f"{_ji}"]))
             _pl = gen._new_val('int64_t', f"(int64_t) {_raw}->_data")
             gen._emit_call('void', '', 'mojo_list_append_int',
                            [('MojoList *', _conv), ('int64_t', _pl)])

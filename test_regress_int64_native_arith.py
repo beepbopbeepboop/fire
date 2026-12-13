@@ -1592,6 +1592,61 @@ def main():
     print(total(xs))
 ''',
      '72\n', ['__builtin_popcountll'], []),
+    # Loop-internal reads take the lenient inlinable twin: the element load
+    # and the lazy-range test live in the caller's TU instead of an opaque
+    # mojo_list_get_int call (a registry hash probe per element). The
+    # must_not fragment is anchored by the regex's ` ?\(` tail, so the
+    # fast_lenient spelling does not trip it.
+    ("for_loop_lenient_fast_typed", '''\
+def total(xs: List[UInt64]) -> UInt64:
+    var acc: UInt64 = 0
+    for v in xs:
+        acc = acc + v
+    return acc
+
+def main():
+    var xs: List[UInt64] = []
+    xs.append(UInt64(10))
+    xs.append(UInt64(20))
+    xs.append(UInt64(30))
+    print(total(xs))
+''',
+     '60\n', ['mojo_list_get_int_fast_lenient'], ['mojo_list_get_int']),
+    ("for_enumerate_lenient_fast", '''\
+def main():
+    var s = 0
+    for i, v in enumerate([5, 6, 7]):
+        s = s + i * 10 + v
+    print(s)
+''',
+     '48\n', ['mojo_list_get_int_fast_lenient'], ['mojo_list_get_int']),
+    ("for_zip_lenient_fast", '''\
+def main():
+    var s = 0
+    for a, b in zip([1, 2, 3], [10, 20, 30]):
+        s = s + a + b
+    print(s)
+''',
+     '66\n', ['mojo_list_get_int_fast_lenient'], ['mojo_list_get_int']),
+    # Mutation during iteration: the loop caches the length up front and
+    # reads past a shrunk list's end through the LENIENT twin, so the
+    # stale slots still in the allocation are summed (s = 1+2+3+4 = 10)
+    # where CPython's live-length iterator stops at 3. That divergence is
+    # the pre-existing cached-length lowering, unchanged by the twin swap;
+    # this pin guards against regressing the read to the CHECKED twin,
+    # which would raise IndexError mid-loop instead.
+    ("for_loop_shrink_lenient_read", '''\
+def main():
+    var lst = [1, 2, 3, 4]
+    var s = 0
+    for x in lst:
+        s = s + x
+        if len(lst) > 2:
+            lst.pop()
+    print(s)
+    print(len(lst))
+''',
+     '10\n2\n', ['mojo_list_get_int_fast_lenient'], []),
 ]
 
 
